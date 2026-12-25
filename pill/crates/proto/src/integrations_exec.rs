@@ -128,7 +128,7 @@ pub const INTEGRATION_EGRESS_TIER_FEATURES: [(&str, &str); 3] = [(INTEGRATION_EG
 /// are too: each waits on the forge in a task of its own, and none is kept
 /// for a replay (a merge asked again is asked of the forge again, which
 /// says it is merged).
-pub const UNRECORDED_SETUP_COMMANDS: [&str; 22] = [
+pub const UNRECORDED_SETUP_COMMANDS: [&str; 24] = [
     "integration.install",
     "integration.profile_secret_set",
     "integration.profile_secret_clear",
@@ -151,6 +151,8 @@ pub const UNRECORDED_SETUP_COMMANDS: [&str; 22] = [
     OPEN_PRIVACY_PANE_COMMAND,
     PR_REFRESH_COMMAND,
     PR_ACTION_COMMAND,
+    WEB_DEPLOY_PROMOTE_ASK_COMMAND,
+    WEB_DEPLOY_ROLLBACK_COMMAND,
 ];
 
 /// A pull request's snapshot fetched from its forge again and committed as
@@ -161,6 +163,14 @@ pub const PR_REFRESH_COMMAND: &str = "integration.pr_refresh";
 /// its forge as the member (`NI-W2`), the Inbox ask that pins it settled:
 /// the member's alone, never an agent's tool.
 pub const PR_ACTION_COMMAND: &str = "integration.pr_action";
+/// A web deploy's preview put to the owner for Production (NI-W1): the
+/// hub raises its own pre-flight ask in Inbox (`category: deploy`), pinning
+/// the release deliverable, and promotes only on that ask's yes. The
+/// owner's alone, from the card, never an agent's `integration_exec`.
+pub const WEB_DEPLOY_PROMOTE_ASK_COMMAND: &str = "integration.web_deploy_promote_ask";
+/// A web deploy's Production rolled back to its previous healthy deploy
+/// (NI-W1), on the profile's machine: the owner's one tap on the card.
+pub const WEB_DEPLOY_ROLLBACK_COMMAND: &str = "integration.web_deploy_rollback";
 
 /// A `secret_lease` part's vault unlocked for a while, after the member's
 /// own check on his device (Face ID, a passkey): the owner's alone, never
@@ -232,7 +242,7 @@ pub const UNRECORDED_PLUGIN_COMMANDS: [&str; 4] = ["integration.plugin_check", "
 /// [`UNRECORDED_SETUP_COMMANDS`], [`UNRECORDED_PLUGIN_COMMANDS`] and a
 /// metered render's approval, cancel and the member's own upsert
 /// ([`crate::media_render::MEDIA_RENDER_COMMANDS`], NI-W7).
-pub const UNRECORDED_INTEGRATION_COMMANDS: [&str; 30] = [
+pub const UNRECORDED_INTEGRATION_COMMANDS: [&str; 32] = [
     EXTENSION_PAIR_COMMAND,
     UNRECORDED_SETUP_COMMANDS[0],
     UNRECORDED_SETUP_COMMANDS[1],
@@ -256,6 +266,8 @@ pub const UNRECORDED_INTEGRATION_COMMANDS: [&str; 30] = [
     UNRECORDED_SETUP_COMMANDS[19],
     UNRECORDED_SETUP_COMMANDS[20],
     UNRECORDED_SETUP_COMMANDS[21],
+    UNRECORDED_SETUP_COMMANDS[22],
+    UNRECORDED_SETUP_COMMANDS[23],
     UNRECORDED_PLUGIN_COMMANDS[0],
     UNRECORDED_PLUGIN_COMMANDS[1],
     UNRECORDED_PLUGIN_COMMANDS[2],
@@ -8193,6 +8205,17 @@ mod tests {
         ] {
             assert!(!op.needs_owner_step_terminal_feature(), "{op:?}");
         }
+    }
+
+    /// NI-W1: a web deploy's promotion ask and its rollback are the owner's
+    /// own setup steps, each once, never a record command.
+    #[test]
+    fn a_web_deploys_promotion_and_rollback_are_the_owners_unrecorded_steps() {
+        for name in [WEB_DEPLOY_PROMOTE_ASK_COMMAND, WEB_DEPLOY_ROLLBACK_COMMAND] {
+            assert!(UNRECORDED_SETUP_COMMANDS.contains(&name) && UNRECORDED_INTEGRATION_COMMANDS.contains(&name), "{name}");
+            assert!(name.starts_with("integration.web_deploy_"), "{name}");
+        }
+        assert_ne!(WEB_DEPLOY_PROMOTE_ASK_COMMAND, WEB_DEPLOY_ROLLBACK_COMMAND);
     }
 
     /// §15.3: a live sign-in's contract: its feature always said, its three

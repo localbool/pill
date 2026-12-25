@@ -94,7 +94,7 @@ import { placementCloses } from "../deliverables/surfaceModel";
 import type { Place } from "../route";
 import { isPopoutWindow, offersPopout, openInNewWindow, popoutShortcutLabel, threadPopoutTarget } from "../shell/popout";
 import type { DeliverablePlacement } from "../deliverables/adapterContract";
-import { LooseDeliverables, TurnDeliverables, deliverableRefreshKey, openDeliverable, useThreadDeliverables } from "./DeliverableCard";
+import { LooseDeliverables, TurnDeliverables, deliverableRefreshKey, openDeliverable, releaseCardWord, useThreadDeliverables } from "./DeliverableCard";
 // Metered media and 3D renders (NI-W7): their cards at the end of the flow, their rows in the background group.
 import { MediaRenderCards, useThreadRenders } from "./MediaRenderCard";
 import { RENDER_BLOCK_PREFIX, renderTrayItems, touchesRender } from "./mediaRender";
@@ -4573,7 +4573,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
         node: d.source?.kind === "node" ? d.source.node : null,
         path: d.source?.kind === "node" ? d.source.path : null,
         attachment: d.source?.kind === "artifact" ? d.source.attachment : null,
-        release: isReleaseDeliverable(d),
+        release: isReleaseDeliverable(d) && releaseCardWord(d),
         beside: sameTarget(shownBeside, { kind: "deliverable", id: d.id }),
         turnKey: turnOf.get(d.id) ?? null,
       }));

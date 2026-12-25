@@ -619,7 +619,7 @@ describe("a provider's file in a thread's card and a notice's", () => {
     }
     // Right after the name, in the head.
     assert.match(card, /<span class="dlc-name">\{props\.deliverable\.name\}<\/span>\s*<Show when=\{providerName\(\)\}>/);
-    assert.match(notice, /<span class="dlc-name">\{release\(\) \? RELEASE_CARD_WORD : p\(\)\.name\}<\/span>\s*<Show when=\{providerName\(\)\}>/);
+    assert.match(notice, /<span class="dlc-name">\{release\(\) \? releaseCardWord\(loaded\(\)\?\.deliverable \?\? \{\}\) : p\(\)\.name\}<\/span>\s*<Show when=\{providerName\(\)\}>/);
     assert.match(lineage, /\.dlc-head>\.dlc-prov\{[^}]*padding:0;border-radius:0;background-color:transparent;box-shadow:none;color:var\(--u-text-2\)/);
     // A block (the badge's inline-flex would keep a long product from its ellipsis).
     assert.match(lineage, /\.dlc-head>\.dlc-prov\{display:block;/);

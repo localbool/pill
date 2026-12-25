@@ -53,25 +53,51 @@ export interface AppBuildReleaseV1 {
   published_at: number | null;
 }
 
+/** The hosts a web deploy comes from (NI-W1): the catalog's ids. */
+export type WebDeployProvider = "vercel" | "cloudflare" | "netlify" | "railway" | "flyctl";
+export type WebDeployEnvironment = "production" | "preview" | "staging";
+export type WebDeployStatus = "ready" | "building" | "queued" | "failed" | "canceled" | "rolled_back";
+export type WebDeployTargetKind = "worker" | "pages" | "site" | "service" | "app";
+
 /**
- * A web deploy (NI-W1: Vercel, Cloudflare, Netlify, Railway, Fly.io), the same shell's other kind. The contract only:
- * NI-W1 brings its parser and its card, so until then a `web_deploy` payload reads as none (fail-closed).
+ * One deploy of a web app (NI-W1: Vercel, Cloudflare, Netlify, Railway, Fly.io), as the hub snapshots it after a deploy,
+ * a promotion or a rollback ran: the same shell's other kind (`kind: "web_deploy"`), one revision per deploy.
  */
 export interface WebDeployReleaseV1 {
   schema: 1;
   kind: "web_deploy";
-  provider: string;
+  provider: WebDeployProvider;
+  /** Always the provider's own name (`Fly.io`), whatever the snapshot said. */
   provider_name: string;
   deploy_id: string;
-  /** The deploy's own `https://` address. */
+  /** The deploy's own `https://` address, checked (`safeDeployUrl`). */
   url: string;
+  /** The domain it serves, when it has one (`pill.dev`). */
+  target_domain: string | null;
   name: string;
-  environment: "production" | "preview" | (string & {});
+  environment: WebDeployEnvironment;
+  status: WebDeployStatus;
   branch: string | null;
   commit: string | null;
+  /** The deliverable's revision: 1 for its first deploy. */
   revision: number;
+  build_duration_ms: number | null;
+  /** The profile the deploy ran as; shown only when it is not the default. */
+  profile: string | null;
+  previous_healthy_deploy_id: string | null;
+  previous_healthy_url: string | null;
+  previous_healthy_commit: string | null;
+  can_promote: boolean;
+  can_rollback: boolean;
+  promoted_from_deploy_id: string | null;
+  rolled_back_to_deploy_id: string | null;
   warnings: string[];
   published_at: number | null;
+  target_kind: WebDeployTargetKind | null;
+  site_id: string | null;
+  project_id: string | null;
+  service_name: string | null;
+  image_ref: string | null;
 }
 
 export type ReleaseDeliverableV1 = AppBuildReleaseV1 | WebDeployReleaseV1;
@@ -117,11 +143,21 @@ export function checkedIcon(v: unknown): string | null {
 }
 
 /**
- * The release a snapshot holds, or null when it is not one this file trusts whole: its JSON (text or parsed), schema 1,
- * an AppDrop `app_build` with a drop id, a share link that is exactly the drop's, a name, a platform and a revision. A
- * part that does not hold (an icon, a label, a warning) is dropped alone.
+ * The release a snapshot holds, or null when it is not one this file trusts whole: its JSON (text, bytes or parsed),
+ * schema 1, and either an AppDrop `app_build` (a drop id, a share link that is exactly the drop's, a name, a platform
+ * and a revision) or a `web_deploy` (`parseWebDeploy`). A part that does not hold (an icon, a label, a warning, a
+ * previous deploy's address) is dropped alone.
  */
-export function parseReleasePayload(raw: unknown): AppBuildReleaseV1 | null {
+export function parseReleasePayload(raw: unknown): ReleaseDeliverableV1 | null {
+  const v = decodedJson(raw);
+  if (!isObj(v) || v.schema !== 1) return null;
+  if (v.kind === "app_build") return parseAppBuild(v);
+  if (v.kind === "web_deploy") return parseWebDeploy(v);
+  return null;
+}
+
+/** A snapshot's JSON: text, bytes (strict UTF-8) or already parsed; null when it can't be read. */
+function decodedJson(raw: unknown): unknown {
   let v: unknown = raw;
   if (typeof raw === "string") {
     try {
@@ -136,7 +172,12 @@ export function parseReleasePayload(raw: unknown): AppBuildReleaseV1 | null {
       return null;
     }
   }
-  if (!isObj(v) || v.schema !== 1 || v.kind !== "app_build" || v.provider !== "appdrop") return null;
+  return v;
+}
+
+/** An AppDrop `app_build`, whole, or null. */
+function parseAppBuild(v: Record<string, unknown>): AppBuildReleaseV1 | null {
+  if (v.schema !== 1 || v.kind !== "app_build" || v.provider !== "appdrop") return null;
   const dropId = typeof v.drop_id === "string" && DROP_ID_RE.test(v.drop_id) ? v.drop_id : null;
   if (!dropId) return null;
   const share = appdropShareUrl(dropId);
@@ -173,6 +214,210 @@ export function parseReleasePayload(raw: unknown): AppBuildReleaseV1 | null {
     warnings,
     published_at: safeUint(v.published_at),
   };
+}
+
+// ------------------------------------------------------------------------------------------------- web deploys
+
+/** The web deploy providers, by catalog id, with the name each card says. */
+export const WEB_DEPLOY_PROVIDERS: Readonly<Record<WebDeployProvider, string>> = {
+  vercel: "Vercel",
+  cloudflare: "Cloudflare",
+  netlify: "Netlify",
+  railway: "Railway",
+  flyctl: "Fly.io",
+};
+const ENVIRONMENTS: readonly WebDeployEnvironment[] = ["production", "preview", "staging"];
+const STATUSES: readonly WebDeployStatus[] = ["ready", "building", "queued", "failed", "canceled", "rolled_back"];
+const TARGET_KINDS: readonly WebDeployTargetKind[] = ["worker", "pages", "site", "service", "app"];
+/** The longest deploy address read. */
+export const DEPLOY_URL_MOST = 2048;
+/** What a card's head says a web deploy is, in place of `App build`. */
+export const WEB_DEPLOY_CARD_WORD = "Web deploy";
+
+/** Whether a catalog id is one of the web deploy providers. */
+export function isWebDeployProvider(id: unknown): id is WebDeployProvider {
+  return typeof id === "string" && Object.hasOwn(WEB_DEPLOY_PROVIDERS, id);
+}
+
+/** Whether a deliverable's source is a web deploy's: a provider document of one of the five hosts. */
+export function isWebDeploySource(source: { kind?: string; provider?: string } | null | undefined): boolean {
+  return !!source && source.kind === "provider" && isWebDeployProvider(source.provider);
+}
+
+/** A deploy's own id, a site's, a project's or a service's: letters, digits and `._:-`, at most 128. */
+const DEPLOY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+/** A git branch as people name them: no leading `-`, no `..`, no spaces, at most 200. */
+const BRANCH_RE = /^(?!-)(?!.*\.\.)[A-Za-z0-9._/+-]{1,200}$/;
+/** A commit's hash, 7 to 64 hex digits. */
+const COMMIT_RE = /^[0-9a-fA-F]{7,64}$/;
+/** A domain: dotted labels and a letter TLD, at most 253. */
+const DOMAIN_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+/** A profile's slug. */
+const PROFILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+/** An image reference (`registry.fly.io/app:deployment-01H…`, `@sha256:…`). */
+const IMAGE_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,299}$/;
+
+const matched = (v: unknown, re: RegExp): string | null => (typeof v === "string" && re.test(v) ? v : null);
+
+/**
+ * A deploy's address, kept only when it is a public `https://` name, as the hub keeps one: a URL that parses, `https`,
+ * no user or password, no whitespace, control character, invisible format mark or backslash, at most 2048 characters,
+ * and a host that is a DNS name: never an IP literal (IPv4 in any form `URL` reads, or IPv6), `localhost`, a single
+ * label, or an internal name (`.local`, `.internal`, `.localhost`, `.home.arpa`). Null for anything else.
+ */
+export function safeDeployUrl(v: unknown): string | null {
+  // Counted in bytes, as the hub counts it and a QR code holds it.
+  if (typeof v !== "string" || !v || v.length > DEPLOY_URL_MOST || new TextEncoder().encode(v).length > DEPLOY_URL_MOST) return null;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u0020\u007f-\u009f\u2028\u2029\\]/.test(v)) return null;
+  if (/\p{Cf}/u.test(v)) return null;
+  if (!v.startsWith("https://")) return null;
+  let u: URL;
+  try {
+    u = new URL(v);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" || u.username || u.password) return null;
+  const host = u.hostname.toLowerCase();
+  if (!host) return null;
+  // An IP literal is never a deploy's address (`URL` writes `0x7f.1` and `2130706433` as `127.0.0.1`).
+  if (host.startsWith("[") || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return null;
+  if (!host.includes(".") || host === "localhost" || /\.(?:localhost|local|internal|home\.arpa|lan|intranet)$/.test(host)) return null;
+  return v;
+}
+
+/**
+ * A web deploy, whole, or null: one of the five providers, a deploy id, a public `https://` address, a name, an
+ * environment, a status and a revision. The provider's name is the card's own, never the snapshot's. Promote holds only
+ * for a ready deploy that is not production, Roll back only with a previous healthy deploy to go back to.
+ */
+function parseWebDeploy(v: Record<string, unknown>): WebDeployReleaseV1 | null {
+  if (v.schema !== 1 || v.kind !== "web_deploy" || !isWebDeployProvider(v.provider)) return null;
+  const provider = v.provider;
+  const deployId = matched(v.deploy_id, DEPLOY_ID_RE);
+  const url = safeDeployUrl(v.url);
+  const name = clean(v.name, NAME_MOST);
+  const environment = ENVIRONMENTS.find((e) => e === v.environment);
+  const status = STATUSES.find((s) => s === v.status);
+  const revision = safeUint(v.revision);
+  if (!deployId || !url || !name || !environment || !status || !revision) return null;
+  const domain = typeof v.target_domain === "string" ? v.target_domain.trim().toLowerCase() : null;
+  const commit = matched(v.commit, COMMIT_RE)?.toLowerCase() ?? null;
+  const prevId = matched(v.previous_healthy_deploy_id, DEPLOY_ID_RE);
+  const prevCommit = matched(v.previous_healthy_commit, COMMIT_RE)?.toLowerCase() ?? null;
+  const profile = matched(v.profile, PROFILE_RE);
+  const warnings = Array.isArray(v.warnings) ? v.warnings.map((w) => clean(w, WARNING_MOST)).filter((w): w is string => !!w).slice(0, WARNINGS_MOST) : [];
+  return {
+    schema: 1,
+    kind: "web_deploy",
+    provider,
+    provider_name: WEB_DEPLOY_PROVIDERS[provider],
+    deploy_id: deployId,
+    url,
+    target_domain: domain && DOMAIN_RE.test(domain) ? domain : null,
+    name,
+    environment,
+    status,
+    branch: matched(v.branch, BRANCH_RE),
+    commit,
+    revision,
+    build_duration_ms: safeUint(v.build_duration_ms),
+    profile,
+    previous_healthy_deploy_id: prevId,
+    previous_healthy_url: prevId ? safeDeployUrl(v.previous_healthy_url) : null,
+    previous_healthy_commit: prevId ? prevCommit : null,
+    can_promote: v.can_promote === true && status === "ready" && environment !== "production",
+    can_rollback: v.can_rollback === true && !!prevId && prevId !== deployId,
+    promoted_from_deploy_id: matched(v.promoted_from_deploy_id, DEPLOY_ID_RE),
+    rolled_back_to_deploy_id: matched(v.rolled_back_to_deploy_id, DEPLOY_ID_RE),
+    warnings,
+    published_at: safeUint(v.published_at),
+    target_kind: TARGET_KINDS.find((k) => k === v.target_kind) ?? null,
+    site_id: matched(v.site_id, DEPLOY_ID_RE),
+    project_id: matched(v.project_id, DEPLOY_ID_RE),
+    service_name: clean(v.service_name, 120),
+    image_ref: matched(v.image_ref, IMAGE_RE),
+  };
+}
+
+/** `Prod`, `Preview`, `Staging`. */
+export function webDeployEnvLabel(e: WebDeployEnvironment): string {
+  return e === "production" ? "Prod" : e === "staging" ? "Staging" : "Preview";
+}
+
+/** `Ready`, `Building`, `Queued`, `Failed`, `Canceled`, `Rolled back`. */
+export function webDeployStatusLabel(s: WebDeployStatus): string {
+  return s === "rolled_back" ? "Rolled back" : s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+/** `Deploy #N`: the deliverable's revision. */
+export function deployBadgeLabel(revision: number): string {
+  return `Deploy #${revision}`;
+}
+
+/** A commit as people read one: its first 7 hex digits. */
+export function shortCommit(c: string | null | undefined): string {
+  return c ? c.slice(0, 7) : "";
+}
+
+/** A build's length in tabular figures: `0s`, `42s`, `1m 05s`, `1h 02m`; "" when unknown. */
+export function formatDeployDuration(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return "";
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+/** An address as its bar says it: no scheme, no trailing `/`. */
+export function urlLabel(url: string): string {
+  return url.replace(/^https:\/\//, "").replace(/\/$/, "");
+}
+
+/** What Roll back goes back to: the previous healthy deploy's short commit, else its id (cut to 16). */
+export function rollbackTargetLabel(r: Pick<WebDeployReleaseV1, "previous_healthy_commit" | "previous_healthy_deploy_id">): string {
+  if (r.previous_healthy_commit) return shortCommit(r.previous_healthy_commit);
+  const id = r.previous_healthy_deploy_id ?? "";
+  return id.length > 16 ? `${id.slice(0, 15)}…` : id;
+}
+
+/** Whether a deploy offers Promote to Prod: ready, not production, its snapshot says it can. */
+export function offersPromote(r: Pick<WebDeployReleaseV1, "can_promote" | "status" | "environment">): boolean {
+  return r.can_promote && r.status === "ready" && r.environment !== "production";
+}
+
+/** Whether a deploy offers Roll back: its snapshot says it can, with a previous healthy deploy to go back to. */
+export function offersRollback(r: Pick<WebDeployReleaseV1, "can_rollback" | "previous_healthy_deploy_id">): boolean {
+  return r.can_rollback && !!r.previous_healthy_deploy_id;
+}
+
+/** One line of a web deploy's Compare ledger. */
+export interface WebDeployDelta {
+  key: "environment" | "status" | "domain" | "url" | "branch" | "commit" | "revision" | "warnings";
+  label: string;
+  before: string;
+  after: string;
+  changed: boolean;
+}
+
+/** The fields Compare sets side by side, earlier deploy first: Environment, Status, Domain, URL, Branch, Commit, Revision, Warnings. */
+export function webDeployDeltas(before: WebDeployReleaseV1, after: WebDeployReleaseV1): WebDeployDelta[] {
+  const none = "None";
+  const warn = (r: WebDeployReleaseV1) => (r.warnings.length ? `${r.warnings.length} ${r.warnings.length === 1 ? "warning" : "warnings"}` : none);
+  const rows: WebDeployDelta[] = [
+    { key: "environment", label: "Environment", before: webDeployEnvLabel(before.environment), after: webDeployEnvLabel(after.environment), changed: false },
+    { key: "status", label: "Status", before: webDeployStatusLabel(before.status), after: webDeployStatusLabel(after.status), changed: false },
+    { key: "domain", label: "Domain", before: before.target_domain ?? none, after: after.target_domain ?? none, changed: false },
+    { key: "url", label: "URL", before: urlLabel(before.url), after: urlLabel(after.url), changed: false },
+    { key: "branch", label: "Branch", before: before.branch ?? none, after: after.branch ?? none, changed: false },
+    { key: "commit", label: "Commit", before: shortCommit(before.commit) || none, after: shortCommit(after.commit) || none, changed: false },
+    { key: "revision", label: "Revision", before: deployBadgeLabel(before.revision), after: deployBadgeLabel(after.revision), changed: false },
+    { key: "warnings", label: "Warnings", before: warn(before), after: warn(after), changed: false },
+  ];
+  for (const r of rows) r.changed = r.before !== r.after;
+  return rows;
 }
 
 // ------------------------------------------------------------------------------------------------------- words

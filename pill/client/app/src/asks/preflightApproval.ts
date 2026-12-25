@@ -261,6 +261,7 @@ export function mimeWord(type: string): string {
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "XLSX",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": "PPTX",
     "text/calendar": "ICS",
+    "application/vnd.pill.release+json": "Release",
   };
   if (known[t]) return known[t]!;
   const sub = t.split("/")[1]?.split(/[;+]/)[0] ?? "";

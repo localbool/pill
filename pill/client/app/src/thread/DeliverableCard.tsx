@@ -22,7 +22,7 @@ import { useNearViewport } from "../deliverables/viewport";
 import type { DeliverableDetail, DeliverableRecord, DeliverableRevisionRecord, ThreadDeliverableRevisionLatest } from "../deliverables/types";
 import { besideOf, openBeside, sameTarget } from "./besideStore";
 import { Ic } from "../ui";
-import { isReleaseDeliverable } from "../deliverables/release/releaseTypes";
+import { WEB_DEPLOY_CARD_WORD, isReleaseDeliverable, isWebDeploySource } from "../deliverables/release/releaseTypes";
 import { isPullRequestDeliverable, prCardWord } from "../deliverables/pullRequest/prTypes";
 import { prCardHidden } from "../deliverables/pullRequest/prFeature";
 import { providerNameOf } from "../deliverables/providerUrl";
@@ -411,7 +411,7 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
         <Show when={!pr()} fallback={<span class="dlc-name">{prCardWord(props.deliverable)}</span>}>
           <Show
             when={!release()}
-            fallback={<span class="dlc-name">{RELEASE_CARD_WORD}</span>}
+            fallback={<span class="dlc-name">{releaseCardWord(props.deliverable)}</span>}
           >
             <Show when={!hasCrop()}>
               <Ic i="i-doc" class="ic s dlc-ic" />
@@ -481,6 +481,14 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
 
 /** What a release's card head says in place of the name its card already shows: what the card is. */
 export const RELEASE_CARD_WORD = "App build";
+
+/**
+ * What a release's card head says, by what it is: `Web deploy` for a deploy of one of the five web hosts (NI-W1, its
+ * source the host's own), else `App build` (AppDrop's).
+ */
+export function releaseCardWord(d: { source?: { kind?: string; provider?: string } | null }): string {
+  return isWebDeploySource(d.source) ? WEB_DEPLOY_CARD_WORD : RELEASE_CARD_WORD;
+}
 
 /**
  * A crop's stand-in until its file opens, here and on a Notice's card in the Inbox: the bars the file shows while it

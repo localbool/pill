@@ -13,7 +13,9 @@
 //! what it asks for. An agent's tools that would make what no screen shows
 //! may ask the same list (`WayIn::offers_feature` in the hub), as
 //! `media_renders`' do; a pull request card's are not offered at all
-//! (`pill_hub::Config::withheld_tools`).
+//! (`pill_hub::Config::withheld_tools`); and a feature the hub acts on by
+//! itself asks it in its own code: `web_deploy_release` keeps no deploy and
+//! refuses its commands where it is not offered (`integrations::web_deploy`).
 //!
 //! The app's copy of the ids is `client/app/src/features.ts`; its tests hold
 //! the two alike.

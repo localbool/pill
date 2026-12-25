@@ -42,7 +42,7 @@ import { queuedReplies, repliesToSend } from "../deliverables/replyQueue";
 import { deliverableBrief, noticeFilesBrief } from "../deliverables/threadBrief";
 import { DeliverableView, type DeliverableLoaded } from "../deliverables/DeliverableView";
 import { useNearViewport } from "../deliverables/viewport";
-import { CropWait, RELEASE_CARD_WORD } from "../thread/DeliverableCard";
+import { CropWait, releaseCardWord } from "../thread/DeliverableCard";
 import { isReleaseDeliverable } from "../deliverables/release/releaseTypes";
 import { isPullRequestDeliverable, prCardWord } from "../deliverables/pullRequest/prTypes";
 import { PrLiveCard } from "../deliverables/pullRequest/PrLiveCard";
@@ -1082,7 +1082,7 @@ export function NoticeCard(props: { notice: string; project: string | null }): J
         >
           <article class="ue-card dlc akn-card" data-release={release() ? "true" : undefined}>
             <header class="dlc-head">
-              <span class="dlc-name">{release() ? RELEASE_CARD_WORD : p().name}</span>
+              <span class="dlc-name">{release() ? releaseCardWord(loaded()?.deliverable ?? {}) : p().name}</span>
               <Show when={providerName()}>{(name) => <span class="dlc-prov dlv-prov-badge">{name()}</span>}</Show>
               <span class="dlc-rev">{word()}</span>
               <button type="button" class="btn dlc-act" onClick={open}>

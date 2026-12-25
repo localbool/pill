@@ -120,7 +120,7 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 /// `integration_pr_card`: see [`INTEGRATION_PR_CARD_FEATURE`].
 ///
 /// `dictation_chunked_audio`: see [`DICTATION_CHUNKED_AUDIO_FEATURE`].
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE];
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE];
 
 /// The feature that says a hub takes a recording of any length in pieces:
 /// [`Wanted::DictationBegin`] as PCM (what
@@ -212,6 +212,12 @@ pub const PAGE_WINDOW_FEATURE: &str = "page_window";
 
 /// The feature a hub says it keeps a View's member-scoped store with.
 pub const SIDEBAR_PAGE_MEMBER_STORE_FEATURE: &str = "sidebar_page_member_store";
+
+/// The feature a hub says it takes a web deploy's two owner actions with
+/// ([`crate::integrations_exec::WEB_DEPLOY_PROMOTE_ASK_COMMAND`] and
+/// [`crate::integrations_exec::WEB_DEPLOY_ROLLBACK_COMMAND`]). On a hub that
+/// did not say so a deploy's card is read alone: neither is offered or sent.
+pub const WEB_DEPLOY_ACTIONS_FEATURE: &str = "web_deploy_actions";
 
 /// The feature a hub says it keeps a member's sign-ins for Views with.
 pub const PAGE_AUTH_FEATURE: &str = "sidebar_page_auth";
@@ -2667,6 +2673,9 @@ mod tests {
     fn a_sign_in_rides_a_get_and_its_debug_holds_no_value() {
         use crate::sidebar_page::{PageAuthBundle, PageAuthClientAction, PageAuthKind, PageAuthScope};
         assert!(CLIENT_FEATURES.contains(&PAGE_AUTH_FEATURE));
+        // NI-W1: a web deploy card's owner actions, on a hub that says it takes them.
+        assert_eq!(WEB_DEPLOY_ACTIONS_FEATURE, "web_deploy_actions");
+        assert_eq!(CLIENT_FEATURES.iter().filter(|f| **f == WEB_DEPLOY_ACTIONS_FEATURE).count(), 1);
         let bundle = PageAuthBundle {
             kind: PageAuthKind::OAuth,
             access_token: Some("tok_access_9f8e7d".into()),

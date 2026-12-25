@@ -3994,6 +3994,319 @@ async fn a_setup_step_on_the_members_direct_word_runs_and_the_record_keeps_its_l
     assert!(line["asked_by"].as_str().is_some_and(|m| m.starts_with("mem_")), "{line}");
 }
 
+// ------------------------------------------------------------ NI-W1 web deploys
+
+/// Vercel and Netlify beside the eight, as bundled.
+fn with_web_deploys(into: &Path) {
+    for id in ["vercel", "netlify"] {
+        let manifest = std::fs::read_to_string(plugins().join("integrations").join(id).join("pill-plugin.json")).unwrap();
+        let to = into.join("integrations").join(id);
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(to.join("pill-plugin.json"), manifest).unwrap();
+    }
+}
+
+/// `integration` connected on `node` while the hub is stopped, as one
+/// connected before it was held back ([`HIDDEN_BUILT_IN_INTEGRATIONS`], as
+/// Netlify is today): it still runs, only a new connection is refused.
+/// [`connected_before`] for a hub that is a program of its own.
+fn connected_while_stopped(hub: &HubProcess, integration: &str, node: &str) {
+    let mut connect: pill_proto::IntegrationConnect = serde_json::from_value(json!({ "integration_id": integration, "default_node": node })).unwrap();
+    pill_hub::integrations::connect_tiers_in(&Catalog::load(&plugins()), &mut connect);
+    let owner = pill_proto::Actor::Member { member: hub.owner.parse().expect("the owner's id") };
+    let mut store = pill_record::SqliteStore::open(hub.data.join("record.db")).expect("the stopped hub's record");
+    let envelope = pill_proto::Envelope::new(format!("test-connected-before:{integration}"), owner, pill_proto::Command::IntegrationConnect(connect));
+    pill_record::RecordStore::apply(&mut store, &envelope, now_ms()).unwrap_or_else(|why| panic!("{integration} not connected: {why:?}"));
+}
+
+/// The studio's next order answered as a run that printed `stdout` and
+/// `stderr` and ended with `exit`.
+async fn studio_ran(w: &mut World, stdout: &str, stderr: &str, exit: i32) -> IntegrationOrder {
+    let order = tokio::time::timeout(QUICK, w.studio.until("the studio's order", order_of)).await.expect("the studio is asked");
+    let ran = IntegrationRunOutput { exit_code: Some(exit), stdout: stdout.into(), stdout_base64: None, stderr: stderr.into(), truncated: false, duration_ms: 12, live_view_url: None };
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
+    order
+}
+
+fn argv_of(order: &IntegrationOrder) -> Vec<String> {
+    match &order.op {
+        IntegrationOp::Exec { run, .. } => run.argv.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What `vercel promote <preview> --yes` prints (69.1.0): a new Production
+/// build has begun, and it ends with 0 without waiting for it.
+fn began(id: &str) -> String {
+    format!("> Successfully created new deployment of web at https://vercel.com/pill-tech/web/{id}\n")
+}
+
+/// What `vercel inspect --wait --json` prints of the deploy `id`.
+fn inspected(id: &str, state: &str) -> String {
+    let made = json!({ "id": format!("dpl_{id}"), "name": "web", "url": format!("web-{}-pill.vercel.app", id.to_lowercase()), "target": "production", "readyState": state, "createdAt": T_VERCEL, "contextName": "pill-tech" });
+    serde_json::to_string_pretty(&made).unwrap() + "\n"
+}
+const T_VERCEL: i64 = 1_797_957_900_000;
+
+/// The thread runs `integration` with `args`; the studio prints what it is
+/// given. The call's answer.
+async fn deploy(w: &mut World, integration: &str, args: &[&str], stdout: &str, stderr: &str, exit: i32) -> Value {
+    let call = w.call(EXEC_TOOL, json!({ "integration": integration, "args": args, "timeout_s": 20 })).await;
+    let order = studio_ran(w, stdout, stderr, exit).await;
+    assert_eq!(argv_of(&order), words(args));
+    let result = w.result(&call).await;
+    assert_eq!(result.error, None, "{}", result.content);
+    serde_json::from_str(&result.content).unwrap_or_else(|err| panic!("{err}: {}", result.content))
+}
+
+fn row_of(w: &mut World, kind: &str, id: &str) -> Value {
+    let rows = w.client.get("rows", json!({ "kind": kind }));
+    rows.as_array().and_then(|rows| rows.iter().find(|r| r["row"]["id"] == id).map(|r| r["row"].clone())).unwrap_or_else(|| panic!("no {kind} {id}"))
+}
+
+/// The outward action a yes to `ask` recorded, once it is no longer open.
+fn settled_for(w: &mut World, ask: &str) -> Value {
+    let mut client = w.hub.client();
+    let ask = ask.to_owned();
+    wait("the promotion's action settled", QUICK, move || {
+        let rows = client.get("rows", json!({ "kind": "outward_action" }));
+        rows.as_array()?.iter().map(|r| r["row"].clone()).find(|a| a["references"].as_array().is_some_and(|refs| refs.iter().any(|r| r == ask.as_str())) && a["status"] != "open")
+    })
+}
+
+/// The owner's yes to the hub's promotion ask.
+fn approve(w: &mut World, ask: &str) {
+    w.client.done("ask.answer", json!({ "ask": ask, "part": "promote", "value": { "kind": "yes" }, "through": "web" }));
+}
+
+/// The owner's Promote to Prod: the hub's ask's id.
+fn promote_ask(w: &mut World, deliverable: &str) -> String {
+    let raised = w.client.done("integration.web_deploy_promote_ask", json!({ "deliverable": deliverable }));
+    raised["output"]["ask"]["id"].as_str().unwrap_or_else(|| panic!("no ask: {raised}")).to_owned()
+}
+
+/// #55660 P2, end to end: on a hub as it ships (`web_deploy_release`
+/// hidden) a thread's deploy runs and answers as any other integration's,
+/// and is kept as no release; both commands are
+/// refused on the owner's own line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn web_deploys_are_run_and_never_kept_on_a_hub_that_does_not_offer_them() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    let mut w = World::open_with("integrations-proxy-web-dark", &features, Runs::Laptop, |hub, plugins, _| {
+        with_web_deploys(plugins);
+        hub.stop();
+        hub.start_again();
+    })
+    .await;
+    let studio = w.studio_id.clone();
+    w.connect("vercel", &studio, Some(("Work", "work")), "admin");
+    for args in [&["deploy"][..], &["deploy", "--prod"][..]] {
+        let ran = deploy(&mut w, "vercel", args, "https://web-d1-pill.vercel.app\n", "Inspect: https://vercel.com/pill-tech/web/D1 [2s]\nPreview: https://web-d1-pill.vercel.app [40s]\n", 0).await;
+        assert_eq!(ran["exit_code"], 0, "the run itself is untouched: {ran}");
+        for key in ["deliverable_id", "revision_id", "web_deploy", "web_deploy_warning"] {
+            assert_eq!(ran.get(key), None, "{key}: {ran}");
+        }
+    }
+    let kept = w.client.get("rows", json!({ "kind": "deliverable" }));
+    assert_eq!(kept.as_array().map(Vec::len), Some(0), "{kept}");
+    for command in ["integration.web_deploy_promote_ask", "integration.web_deploy_rollback"] {
+        let refused = w.client.cmd(command, json!({ "deliverable": "del_01ARZ3NDEKTSV4RRFFQ69G5FAV" })).unwrap_err();
+        assert!(refused.to_string().contains("not turned on in this hub"), "{command}: {refused}");
+    }
+}
+
+/// NI-W1 end to end on a machine that runs Vercel and Netlify: each deploy
+/// the thread runs is kept as its release card; the owner's rollback and
+/// the yes to the hub's own promotion ask run on that machine under the
+/// team and profile the deploy ran as; the healthy Production deploy a
+/// rollback put back stays the one to go back to (P1-1); a promotion that
+/// ran is settled done even when its card could not be kept (P1-2); a new
+/// Production deploy withdraws a promotion ask left standing (P2-3); a
+/// Netlify `--json` deploy and a failed run are kept too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn web_deploys_are_kept_promoted_on_the_hubs_yes_and_rolled_back_on_their_machine() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    let mut w = World::open_with("integrations-proxy-web-deploys", &features, Runs::Laptop, |hub, plugins, studio| {
+        with_web_deploys(plugins);
+        hub.set_env("PILL_HUB_FEATURES", "web_deploy_release");
+        hub.stop();
+        connected_while_stopped(hub, "netlify", studio);
+        hub.start_again();
+    })
+    .await;
+    let studio = w.studio_id.clone();
+    w.connect("vercel", &studio, Some(("Work", "work")), "admin");
+    let inspect = |id: &str| format!("Inspect: https://vercel.com/pill-tech/web/{id} [2s]\n");
+
+    // Two Production deploys: the second can go back to the first.
+    let p1 = deploy(&mut w, "vercel", &["deploy", "--prod"], "https://web-p1-pill.vercel.app\n", &format!("{}Production: https://web-p1-pill.vercel.app [40s]\n", inspect("P1")), 0).await;
+    let deliverable = p1["deliverable_id"].as_str().unwrap_or_else(|| panic!("kept: {p1}")).to_owned();
+    assert_eq!((p1["web_deploy"]["environment"].as_str(), p1["web_deploy"]["can_rollback"].as_bool()), (Some("production"), Some(false)), "{p1}");
+    let p2 = deploy(&mut w, "vercel", &["deploy", "--prod"], "https://web-p2-pill.vercel.app\n", &format!("{}Production: https://web-p2-pill.vercel.app [40s]\n", inspect("P2")), 0).await;
+    assert_eq!(p2["deliverable_id"], deliverable.as_str(), "one card per project");
+    assert_eq!((p2["web_deploy"]["can_rollback"].as_bool(), p2["web_deploy"]["previous_healthy_deploy_id"].as_str()), (Some(true), Some("dpl_P1")), "{p2}");
+
+    // The owner's rollback runs on the studio, under the deploy's team.
+    let rolling = {
+        let mut client = w.hub.client();
+        let deliverable = deliverable.clone();
+        tokio::task::spawn_blocking(move || client.cmd("integration.web_deploy_rollback", json!({ "deliverable": deliverable })))
+    };
+    let order = studio_ran(&mut w, "", "> Success! web was rolled back to web-p1-pill.vercel.app (dpl_P1) [1s]\n", 0).await;
+    assert_eq!(argv_of(&order), words(&["rollback", "https://web-p1-pill.vercel.app", "--yes", "--scope", "pill-tech"]));
+    let IntegrationOp::Exec { run, .. } = &order.op else { unreachable!() };
+    assert_eq!(run.profile, "work", "as the profile the deploy ran as");
+    let rolled = rolling.await.unwrap().unwrap_or_else(|refused| panic!("{refused}"));
+    assert_eq!(rolled["output"]["deliverable"]["op"], "revision", "{rolled}");
+
+    // P1-1: a preview after the rollback stands on the deploy it put back.
+    let d3 = deploy(&mut w, "vercel", &["deploy"], "https://web-d3-pill.vercel.app\n", &format!("{}Preview: https://web-d3-pill.vercel.app [30s]\n", inspect("D3")), 0).await;
+    assert_eq!((d3["web_deploy"]["environment"].as_str(), d3["web_deploy"]["can_promote"].as_bool(), d3["web_deploy"]["previous_healthy_deploy_id"].as_str()), (Some("preview"), Some(true), Some("dpl_P1")), "{d3}");
+
+    // The owner's yes to the hub's own ask promotes it on the studio.
+    let ask = promote_ask(&mut w, &deliverable);
+    assert_eq!(promote_ask(&mut w, &deliverable), ask, "asked again: the one still open");
+    approve(&mut w, &ask);
+    let order = studio_ran(&mut w, "", &began("N4"), 0).await;
+    assert_eq!(argv_of(&order), words(&["promote", "https://web-d3-pill.vercel.app", "--yes", "--scope", "pill-tech"]));
+    // Vercel builds it again: the hub waits for that build, on the same machine, profile and team.
+    let order = studio_ran(&mut w, &inspected("N4", "READY"), "", 0).await;
+    assert_eq!(argv_of(&order), words(&["inspect", "https://vercel.com/pill-tech/web/N4", "--wait", "--timeout=9m", "--json", "--scope", "pill-tech"]));
+    let IntegrationOp::Exec { run, .. } = &order.op else { unreachable!() };
+    assert_eq!(run.profile, "work");
+    let done = settled_for(&mut w, &ask);
+    assert_eq!(done["status"], "resolved", "{done}");
+    assert_eq!(done["summary"], "Promoted to Production at https://web-n4-pill.vercel.app", "the new deploy's address, never the preview's");
+    assert_eq!(row_of(&mut w, "deliverable", &deliverable)["revision_count"], 6, "P1, P2, rolled back, D3, building, ready");
+
+    // The next Production deploy goes back to that new deploy, at its own address: one that served Production.
+    let p5 = deploy(&mut w, "vercel", &["deploy", "--prod"], "https://web-p5-pill.vercel.app\n", &format!("{}Production: https://web-p5-pill.vercel.app [40s]\n", inspect("P5")), 0).await;
+    assert_eq!(p5["web_deploy"]["previous_healthy_deploy_id"], "dpl_N4", "{p5}");
+    let rolling = {
+        let mut client = w.hub.client();
+        let deliverable = deliverable.clone();
+        tokio::task::spawn_blocking(move || client.cmd("integration.web_deploy_rollback", json!({ "deliverable": deliverable })))
+    };
+    let order = studio_ran(&mut w, "", "> Success! web was rolled back to web-n4-pill.vercel.app (dpl_N4) [1s]\n", 0).await;
+    assert_eq!(argv_of(&order), words(&["rollback", "https://web-n4-pill.vercel.app", "--yes", "--scope", "pill-tech"]));
+    rolling.await.unwrap().unwrap_or_else(|refused| panic!("{refused}"));
+
+    // P1-2: a promotion that ran is done even when its card is not kept.
+    let d5 = deploy(&mut w, "vercel", &["deploy"], "https://web-d5-pill.vercel.app\n", &format!("{}Preview: https://web-d5-pill.vercel.app [30s]\n", inspect("D5")), 0).await;
+    assert_eq!(d5["web_deploy"]["can_promote"], true, "{d5}");
+    let ask = promote_ask(&mut w, &deliverable);
+    w.client.done("deliverable.archive", json!({ "deliverable": deliverable, "archived": true }));
+    approve(&mut w, &ask);
+    studio_ran(&mut w, "", &began("N6"), 0).await;
+    studio_ran(&mut w, &inspected("N6", "READY"), "", 0).await;
+    let done = settled_for(&mut w, &ask);
+    assert_eq!(done["status"], "resolved", "it ran: never cancelled for the card: {done}");
+    assert!(done["summary"].as_str().unwrap_or_default().contains("card not updated"), "{done}");
+    w.client.done("deliverable.archive", json!({ "deliverable": deliverable, "archived": false }));
+
+    // P2-3: a new Production deploy withdraws a promotion ask left standing.
+    let d7 = deploy(&mut w, "vercel", &["deploy"], "https://web-d7-pill.vercel.app\n", &format!("{}Preview: https://web-d7-pill.vercel.app [30s]\n", inspect("D7")), 0).await;
+    assert_eq!(d7["web_deploy"]["can_promote"], true, "{d7}");
+    let standing = promote_ask(&mut w, &deliverable);
+    deploy(&mut w, "vercel", &["deploy", "--prod"], "https://web-p8-pill.vercel.app\n", &format!("{}Production: https://web-p8-pill.vercel.app [40s]\n", inspect("P8")), 0).await;
+    assert_eq!(row_of(&mut w, "ask", &standing)["state"], "withdrawn");
+
+    // The thread's own `rollback` and `promote` name a deploy and print next to nothing: each lands on the card that
+    // keeps that deploy, never a card of its own, and the deploy after a rollback can go back to what it put back.
+    let back = deploy(&mut w, "vercel", &["rollback", "web-p1-pill.vercel.app", "--yes"], "", "> Success! web was rolled back to web-p1-pill.vercel.app (dpl_P1) [1s]\n", 0).await;
+    assert_eq!(back["deliverable_id"], deliverable.as_str(), "{back}");
+    assert_eq!((back["web_deploy"]["status"].as_str(), back["web_deploy"]["deploy_id"].as_str()), (Some("rolled_back"), Some("dpl_P1")), "{back}");
+    let on = deploy(&mut w, "vercel", &["promote", "https://web-d7-pill.vercel.app", "--yes"], "", &began("N9"), 0).await;
+    assert_eq!(on["deliverable_id"], deliverable.as_str(), "{on}");
+    // Its Production build has only begun: the new deploy, never the preview nor ready.
+    assert_eq!((on["web_deploy"]["environment"].as_str(), on["web_deploy"]["status"].as_str(), on["web_deploy"]["deploy_id"].as_str()), (Some("production"), Some("building"), Some("dpl_N9")), "{on}");
+    assert_eq!((on["web_deploy"]["promoted_from_deploy_id"].as_str(), on["web_deploy"]["url"].as_str(), on["web_deploy"]["previous_healthy_deploy_id"].as_str()), (Some("dpl_D7"), Some("https://vercel.com/pill-tech/web/N9"), Some("dpl_P1")), "{on}");
+    let p10 = deploy(&mut w, "vercel", &["deploy", "--prod"], "https://web-p10-pill.vercel.app\n", &format!("{}Production: https://web-p10-pill.vercel.app [40s]\n", inspect("P10")), 0).await;
+    assert_eq!((p10["web_deploy"]["can_rollback"].as_bool(), p10["web_deploy"]["previous_healthy_deploy_id"].as_str()), (Some(true), Some("dpl_P1")), "{p10}");
+    // A rollback its machine stopped before it ended: nobody knows, so it is said to be checked, never "not run".
+    let rolling = {
+        let mut client = w.hub.client();
+        let deliverable = deliverable.clone();
+        tokio::task::spawn_blocking(move || client.cmd("integration.web_deploy_rollback", json!({ "deliverable": deliverable })))
+    };
+    let order = tokio::time::timeout(QUICK, w.studio.until("the studio's order", order_of)).await.expect("the studio is asked");
+    let stopped = IntegrationRunOutput { exit_code: None, stdout: String::new(), stdout_base64: None, stderr: String::new(), truncated: false, duration_ms: 12, live_view_url: None };
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(stopped) })).await;
+    let refused = rolling.await.unwrap().unwrap_err().to_string();
+    assert!(refused.contains("may have run"), "{refused}");
+    let d11 = deploy(&mut w, "vercel", &["deploy"], "https://web-d11-pill.vercel.app\n", &format!("{}Preview: https://web-d11-pill.vercel.app [30s]\n", inspect("D11")), 0).await;
+    assert_eq!(d11["web_deploy"]["can_promote"], true, "{d11}");
+    let waiting = promote_ask(&mut w, &deliverable);
+
+    // A failed run is kept as failed, the healthy deploy under it kept; Production did not change, so the ask stands.
+    let failed = deploy(&mut w, "vercel", &["deploy", "--prod"], "https://web-f9-pill.vercel.app\n", &format!("{}Error: Command \"npm run build\" exited with 1\n", inspect("F9")), 1).await;
+    assert_eq!((failed["exit_code"].as_i64(), failed["web_deploy"]["status"].as_str(), failed["web_deploy"]["previous_healthy_deploy_id"].as_str()), (Some(1), Some("failed"), Some("dpl_P10")), "{failed}");
+    assert_eq!(row_of(&mut w, "ask", &waiting)["state"], "open", "a failed deploy withdraws nothing");
+
+    // Netlify's `--json` deploy: its own card, by its site. Netlify was
+    // connected before it was held back; its profile is added as ever.
+    let docs = w.client.created("integration.profile_add", json!({ "integration_id": "netlify", "name": "Docs", "slug": "docs", "account_label": "octo", "capability_tier": "admin" }));
+    w.hub.signed_in(&docs);
+    w.grant("netlify", "admin");
+    let site = r#"{"site_id":"3b1c","site_name":"pill-docs","deploy_id":"65f0aa11bb22cc33dd44ee55","deploy_url":"https://65f0aa11bb22cc33dd44ee55--pill-docs.netlify.app","logs":"https://app.netlify.com/projects/pill-docs/deploys/65f0aa11bb22cc33dd44ee55"}"#;
+    let docs = deploy(&mut w, "netlify", &["deploy", "--json", "--site", "3b1c"], site, "", 0).await;
+    assert_ne!(docs["deliverable_id"], deliverable.as_str());
+    assert_eq!((docs["web_deploy"]["environment"].as_str(), docs["web_deploy"]["can_promote"].as_bool()), (Some("preview"), Some(true)), "{docs}");
+}
+
+/// A Vercel promotion comes to what its new Production build comes to: a
+/// build that failed or was not seen to end is never Production's, its
+/// action is cancelled saying which, and the healthy deploy under it is
+/// still the one the next Production deploy goes back to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn web_deploys_a_vercel_build_that_failed_or_still_runs_is_never_ready() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    let mut w = World::open_with("integrations-proxy-web-builds", &features, Runs::Laptop, |hub, plugins, _| {
+        with_web_deploys(plugins);
+        hub.set_env("PILL_HUB_FEATURES", "web_deploy_release");
+        hub.stop();
+        hub.start_again();
+    })
+    .await;
+    let studio = w.studio_id.clone();
+    w.connect("vercel", &studio, Some(("Work", "work")), "admin");
+    let said = |id: &str, env: &str| format!("Inspect: https://vercel.com/pill-tech/web/{id} [2s]\n{env}: https://web-{}-pill.vercel.app [40s]\n", id.to_lowercase());
+    let p1 = deploy(&mut w, "vercel", &["deploy", "--prod"], "", &said("P1", "Production"), 0).await;
+    let deliverable = p1["deliverable_id"].as_str().unwrap_or_else(|| panic!("kept: {p1}")).to_owned();
+
+    for (preview, built, state, stderr, status, told) in [
+        ("D2", "N2", "ERROR", "", "failed", "Production build failed"),
+        ("D3", "N3", "BUILDING", "WARN! stopped waiting after 9 minutes, the deployment is still in progress\n", "building", "Production build still running; check Vercel"),
+    ] {
+        let kept = deploy(&mut w, "vercel", &["deploy"], "", &said(preview, "Preview"), 0).await;
+        assert_eq!(kept["web_deploy"]["can_promote"], true, "{kept}");
+        let ask = promote_ask(&mut w, &deliverable);
+        let facts = row_of(&mut w, "ask", &ask)["parts"][0]["spec"]["facts"].clone();
+        assert!(facts.as_array().unwrap().iter().any(|f| f["label"] == "Build" && f["value"] == "Rebuilds with Production settings"), "the owner is told it is a new build: {facts}");
+        approve(&mut w, &ask);
+        studio_ran(&mut w, "", &began(built), 0).await;
+        studio_ran(&mut w, &inspected(built, state), stderr, 1).await;
+        let done = settled_for(&mut w, &ask);
+        assert_eq!(done["status"], "cancelled", "{done}");
+        assert!(done["summary"].as_str().unwrap_or_default().starts_with(told), "{done}");
+        let head = row_of(&mut w, "deliverable", &deliverable)["head_revision"].as_str().unwrap().to_owned();
+        let summary = row_of(&mut w, "deliverable_revision", &head)["summary"].as_str().unwrap_or_default().to_owned();
+        assert!(summary.ends_with(&format!("Prod {status}")), "{summary}");
+    }
+    // Neither was Production's: the next goes back to the last that was.
+    let p4 = deploy(&mut w, "vercel", &["deploy", "--prod"], "", &said("P4", "Production"), 0).await;
+    assert_eq!((p4["web_deploy"]["can_rollback"].as_bool(), p4["web_deploy"]["previous_healthy_deploy_id"].as_str()), (Some(true), Some("dpl_P1")), "{p4}");
+
+    // A rollback Vercel skipped changed nothing, though it ended with 0.
+    let rolling = {
+        let mut client = w.hub.client();
+        tokio::task::spawn_blocking(move || client.cmd("integration.web_deploy_rollback", json!({ "deliverable": deliverable })))
+    };
+    studio_ran(&mut w, "", "> Rollback was skipped\n", 0).await;
+    let refused = rolling.await.unwrap().unwrap_err().to_string();
+    assert!(refused.contains("Vercel skipped it"), "{refused}");
+}
+
 /// The order, when it is an install.
 fn install_of(frame: &HubFrame) -> Option<IntegrationOrder> {
     order_of(frame).filter(|order| matches!(order.op, IntegrationOp::Install { .. }))

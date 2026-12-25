@@ -1,0 +1,136 @@
+/* The Web Deploy Release Card (NI-W1): who the deploy is, where it lives, what the owner does with it. Flat tone steps,
+   the kit's own way round in Dark and in Light: on the card's ground stands the well (the address, the confirm, the
+   ledger, the spec sheet); in it, what is raised (a button, a row that moved) is lighter and what is sunk (the address)
+   is darker, so what is read never looks like what is pressed. Every control a pill, one of them solid; no box outline,
+   no ring, no shadow at rest, no status dot. The one fixed colour is the QR code's own light plate (qr.ts), which a
+   phone's camera reads in Dark and in Light alike. */
+
+.wdc,.wdc-delta{--_wd-well:color-mix(in srgb,var(--u-text) 6%,transparent);--_wd-up:color-mix(in srgb,var(--u-text) 9%,transparent);--_wd-down:var(--u-ground);--_wd-step:color-mix(in srgb,var(--u-text) 11%,transparent);--_wd-prod:color-mix(in srgb,var(--u-text) 20%,transparent);--_wd-split:color-mix(in srgb,var(--u-text) 22%,transparent)}
+:is(html,.pd)[data-mode=paper] :is(.wdc,.wdc-delta){--_wd-up:var(--u-paper);--_wd-down:color-mix(in srgb,var(--u-text) 5%,transparent);--_wd-step:color-mix(in srgb,var(--u-text) 9%,transparent)}
+.pd[data-mode=ink] :is(.wdc,.wdc-delta){--_wd-up:color-mix(in srgb,var(--u-text) 9%,transparent);--_wd-down:var(--u-ground);--_wd-step:color-mix(in srgb,var(--u-text) 11%,transparent)}
+.wdc{min-width:0;color:var(--u-text);font:var(--u-t-ui)}
+.wdc-in{display:grid;gap:14px;min-width:0}
+.wdc .num,.wdc-delta .num{font-variant-numeric:tabular-nums}
+
+/* Who it is: the provider's mark on its tile; the name with its state beside it (under it where there is no room) and
+   its one badge at the end; the facts as tokens. Two lines stand exactly the mark's height. */
+.wdc-id{display:grid;grid-template-columns:44px minmax(0,1fr);gap:12px;align-items:start;min-width:0}
+.wdc-mark{display:grid;place-items:center;width:44px;height:44px;border-radius:12px;background:var(--_wd-well);color:var(--u-text)}
+.wdc-mark svg,.wdc-mark .u-ic{display:block;width:22px;height:22px}
+.wdc-idt{display:grid;gap:6px;min-width:0}
+.wdc-top{display:flex;align-items:flex-start;gap:12px;min-width:0}
+.wdc-who{display:flex;flex:1 1 auto;flex-wrap:wrap;align-items:center;gap:6px 10px;min-width:0}
+.wdc-name{flex:0 1 auto;min-width:0;max-width:100%;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--u-t-title);letter-spacing:-.015em}
+.rba[data-placement=inline] .wdc-name{font:var(--u-t-bar);line-height:22px;letter-spacing:-.01em}
+.wdc-pill{display:inline-flex;flex:none;align-items:center;min-height:22px;padding:0 9px;border-radius:var(--u-r-pill);background:var(--_wd-well);color:var(--u-text);font:var(--u-t-small);white-space:nowrap}
+/* The badge stands on the middle of the name's own line, whichever size the name is. */
+.wdc-pill.is-badge{margin-block:2px;color:var(--u-text-2)}
+.rba[data-placement=inline] .wdc-pill.is-badge{margin-block:0}
+.wdc-tags{display:flex;flex:0 1 auto;flex-wrap:wrap;gap:6px;min-width:0;margin:0;padding:0;list-style:none}
+/* Prod stands a clear step over Preview, never solid: solid is what is pressed. */
+.wdc-pill.is-env[data-env=production]{background:var(--_wd-prod)}
+.wdc-pill.is-status[data-status=building],.wdc-pill.is-status[data-status=queued],.wdc-pill.is-status[data-status=canceled],.wdc-pill.is-old{color:var(--u-text-2)}
+.wdc-pill.is-status[data-status=failed],.wdc-pill.is-fault{color:var(--u-fault)}
+/* The facts: tokens split by hairlines, wrapping whole. A hairline stands in the middle of the gap before its token, so
+   the one that would open a line falls outside the list and is cut with it. */
+.wdc-meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 17px;min-width:0;margin:0;padding:0;overflow:hidden;list-style:none;color:var(--u-text-2);font:var(--u-t-small)}
+.wdc-meta>.wdc-tok{position:relative;display:flex;flex:0 1 auto;align-items:center;gap:5px;min-width:0;max-width:100%}
+.wdc-meta>.wdc-tok::before{content:"";position:absolute;inset-block-start:3px;inset-inline-start:-9px;width:1px;height:10px;background:var(--_wd-split)}
+.wdc-tok>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wdc-tok>.u-ic{flex:none;width:12px;height:12px}
+.wdc-tok.is-provider{color:var(--u-text)}
+.wdc-tok.is-commit{font:var(--u-t-code);font-size:12px;line-height:16px;font-variant-numeric:tabular-nums}
+
+/* Where it lives: its own well. At a desk, the code with the address and its buttons beside it; elsewhere they take the
+   width. The address is sunk in the well, two lines at most, its characters its own (no ligature joins `://` or `--`). */
+.wdc-get{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:center;min-width:0;padding:12px;border-radius:var(--u-r-window);background:var(--_wd-well)}
+.wdc-get[data-qr=true]{grid-template-columns:auto minmax(0,1fr)}
+.wdc-qr{box-sizing:border-box;width:128px;padding:6px;line-height:0;border-radius:12px;background:#f4f4f1;overflow:hidden}
+.rba[data-placement=panel] .wdc-qr{width:136px}
+.rba[data-placement=fullpage] .wdc-qr,.rba[data-placement=mobile] .wdc-qr,.wdc-qr-more .wdc-qr{width:168px}
+.wdc-qr svg{display:block;width:100%;height:auto}
+.wdc-acts{min-width:0;container-type:inline-size}
+.wdc-link{display:grid;gap:10px;min-width:0}
+.wdc-url{box-sizing:border-box;display:flex;align-items:center;gap:8px;min-width:0;min-height:36px;margin:0;padding:6px 14px;border-radius:var(--u-r-pill);background:var(--_wd-down);color:var(--u-text);font:var(--u-t-code);font-size:12px;line-height:16px;font-variant-ligatures:none}
+.wdc-url>.u-ic{flex:none;width:14px;height:14px;color:var(--u-text-2)}
+.wdc-url>span{display:-webkit-box;min-width:0;overflow:hidden;overflow-wrap:anywhere;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.wdc-btns{display:flex;flex-wrap:wrap;gap:8px;min-width:0}
+/* No code to show and room to spare: the address and its buttons in one bar. */
+@container (min-width:520px){
+  .wdc-get:not([data-qr=true],:has(.wdc-qr-t)) .wdc-link{display:flex;align-items:center}
+  .wdc-get:not([data-qr=true],:has(.wdc-qr-t)) .wdc-url{flex:1 1 auto}
+  .wdc-get:not([data-qr=true],:has(.wdc-qr-t)) .wdc-btns{flex:none;flex-wrap:nowrap}
+}
+.wdc .wdc-btn{box-sizing:border-box;text-decoration:none}
+.wdc .wdc-btn:not(.pri){background:var(--_wd-step)}
+.wdc :is(.wdc-get,.wdc-confirm) .wdc-btn:not(.pri),.wdc-confirm>.wdc-pill{background:var(--_wd-up)}
+.wdc-qr-more{display:grid;justify-items:start}
+
+/* What the owner does: Promote to Prod (its ask in Inbox) and Roll back (confirmed in its own tone-stepped bar). */
+.wdc-ops{display:flex;flex-wrap:wrap;gap:10px;min-width:0}
+.wdc-op{display:flex;flex-wrap:wrap;align-items:center;gap:10px;min-width:0;max-width:100%}
+.wdc-op[data-op=rollback]:has(.wdc-confirm){flex:1 1 100%}
+.wdc-confirm{display:flex;flex:1 1 auto;flex-wrap:wrap;align-items:center;gap:10px;min-width:0;padding:8px 8px 8px 16px;border-radius:var(--u-r-window);background:var(--_wd-well)}
+.wdc-target{display:flex;flex:0 1 auto;align-items:baseline;gap:8px;min-width:0;margin:0}
+.wdc-k{color:var(--u-text-2);font:var(--u-t-small)}
+.wdc-v{font:var(--u-t-code);font-size:12px;line-height:16px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.wdc-confirm-btns{display:flex;flex:none;gap:8px;margin-inline-start:auto}
+
+/* Warnings: each a line with its mark, in their own well. */
+.wdc-warn{display:grid;gap:6px;min-width:0;padding:12px 16px;border-radius:var(--u-r-window);background:var(--_wd-well)}
+.wdc-warn-h{margin:0;color:var(--u-text-2);font:var(--u-t-head)}
+.wdc-warn ul{display:grid;gap:6px;margin:0;padding:0;list-style:none}
+.wdc-warn li{display:grid;grid-template-columns:16px minmax(0,1fr);gap:8px;min-width:0}
+.wdc-warn li>.u-ic{width:16px;height:16px;margin-top:2px;color:var(--u-text-2)}
+.wdc-warn li>span{overflow-wrap:anywhere}
+
+/* Expanded and Full screen: the reading column's width, a larger mark over the name and its state, and the spec sheet:
+   two ledgers of a name and its value side by side, one under the other where there is no room for both. */
+.rba[data-placement=fullpage]>.wdc,.rba[data-placement=mobile]>.wdc{max-width:var(--u-read)}
+.wdc:is([data-placement=fullpage],[data-placement=mobile])>.wdc-in{gap:16px}
+.wdc:is([data-placement=fullpage],[data-placement=mobile]) .wdc-id{grid-template-columns:56px minmax(0,1fr);gap:16px;align-items:center}
+.wdc:is([data-placement=fullpage],[data-placement=mobile]) .wdc-mark{width:56px;height:56px;border-radius:16px}
+.wdc:is([data-placement=fullpage],[data-placement=mobile]) .wdc-mark :is(svg,.u-ic){width:28px;height:28px}
+.wdc:is([data-placement=fullpage],[data-placement=mobile]) .wdc-tags{flex-basis:100%}
+.wdc-sheet{min-width:0;padding:8px 20px;border-radius:var(--u-r-window);background:var(--_wd-well);container-type:inline-size}
+.wdc-sheet-in{display:grid;grid-template-columns:minmax(0,1fr);min-width:0}
+@container (min-width:560px){
+  .wdc-sheet-in{grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:0 32px}
+}
+.wdc-facts{display:grid;align-content:start;min-width:0;margin:0}
+.wdc-fact{display:grid;grid-template-columns:88px minmax(0,1fr);gap:12px;align-items:baseline;min-width:0;padding:8px 0}
+.wdc-fact>dt{color:var(--u-text-2)}
+.wdc-fact>dd{min-width:0;margin:0;overflow-wrap:anywhere}
+.wdc-fact>dd.is-code{font:var(--u-t-code);font-size:12px;line-height:16px;font-variant-numeric:tabular-nums;font-variant-ligatures:none}
+.wdc-fact[data-status=failed]>dd{color:var(--u-fault)}
+
+/* A finger: every control a thumb's size. A phone: the state under the name on every card alike, the actions stacked the
+   card's width, the confirm too. */
+@media (pointer:coarse){
+  .wdc .u-btn{min-height:44px;min-width:44px}
+}
+.wdc[data-surface=tablet] .u-btn,.wdc[data-phone] .u-btn,.phn .wdc .u-btn,html[data-u-at=phone] .wdc .u-btn{min-height:44px;min-width:44px}
+.wdc[data-surface=tablet] .wdc-url,.wdc[data-phone] .wdc-url{min-height:44px}
+.wdc[data-phone] .wdc-tags{flex-basis:100%}
+.wdc[data-phone] .wdc-btns,.wdc[data-phone] .wdc-ops,.wdc[data-phone] .wdc-op,.wdc[data-phone] .wdc-confirm-btns{display:grid;grid-template-columns:minmax(0,1fr);width:100%}
+.wdc[data-phone] .wdc-btn{width:100%;min-width:0}
+.wdc[data-phone] .wdc-confirm{display:grid;padding:12px}
+.wdc[data-phone] .wdc-target{padding:2px 4px}
+.wdc[data-phone] :is(.wdc-op,.wdc-confirm)>.wdc-pill{justify-self:start}
+.wdc[data-phone] .wdc-sheet{padding:8px 16px}
+
+/* Compare: the earlier deploy and this one, field by field, in one well. What did not move is quiet on both sides; what
+   moved is a band a tone up, its name and new value in the text's own colour. The band's corners sit inside the well's. */
+.wdc-delta{min-width:0;margin:0 0 20px;color:var(--u-text);font:var(--u-t-ui)}
+.wdc-delta-in{display:grid;gap:2px;min-width:0;padding:4px;border-radius:var(--u-r-window);background:var(--_wd-well)}
+.wdc-dr{display:grid;grid-template-columns:minmax(88px,.7fr) minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:baseline;min-width:0;padding:7px 12px;border-radius:var(--u-r-panel);color:var(--u-text-2)}
+.wdc-dr.wdc-dh{padding-block:8px 4px;font:var(--u-t-small)}
+.wdc-dr.wdc-dh>:last-child{color:var(--u-text)}
+.wdc-dk,.wdc-db,.wdc-da{min-width:0;overflow-wrap:anywhere}
+.wdc-dr[data-changed=true]{background:var(--_wd-up)}
+.wdc-dr[data-changed=true]>:is(.wdc-dk,.wdc-da){color:var(--u-text)}
+.wdc-dr[data-changed=true]>.wdc-da{font:var(--u-t-name);font-variant-numeric:tabular-nums}
+.wdc-sr{position:absolute;inset-inline-start:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media (max-width:600px){
+  .wdc-dr{grid-template-columns:80px minmax(0,1fr) minmax(0,1fr);gap:10px;padding-inline:10px}
+}

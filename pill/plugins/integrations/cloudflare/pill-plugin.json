@@ -211,7 +211,8 @@
       "Give a flag its value in the call: any argument holding :file (--name:file <path>) is refused.",
       "Results are JSON on stdout; notices and errors go to stderr, and a failed call ends stderr with one line of JSON.",
       "If a call fails with 'Unexpected end of JSON input', another call was most likely renewing the sign-in at that moment: run a read once more; before repeating a change, check whether it was made.",
-      "Sign-in belongs to the owner: cf auth login, logout, create, delete, activate and deactivate are blocked, and so is making, rolling or changing an API token (accounts tokens, user tokens). If cf auth whoami --json does not say tokenValid is true, ask the owner to sign in again."
+      "Sign-in belongs to the owner: cf auth login, logout, create, delete, activate and deactivate are blocked, and so is making, rolling or changing an API token (accounts tokens, user tokens). If cf auth whoami --json does not say tokenValid is true, ask the owner to sign in again.",
+      "Pill keeps every cf deploy, workers versions upload, workers deployments create and pages deploy run through integration_exec as a Web Deploy Release Card on the thread (deliverable_id and revision_id come back in the answer). The card has no Promote or Roll back for Cloudflare. Before a Production deploy, raise a pre-flight approval (category deploy) in Inbox pinning the release card, and deploy only on the owner's yes."
     ]
   },
   "permissions": {

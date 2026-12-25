@@ -143,7 +143,8 @@
       "vercel firewall publish and firewall discard apply or drop production firewall changes immediately.",
       "vercel buy, domains buy/renew, project buy and integration add charge the account.",
       "vercel api with -X DELETE/POST/PATCH (and --dangerously-skip-permissions) calls any write endpoint directly.",
-      "vercel tokens revoke and connect revoke-tokens cut off other tools' access."
+      "vercel tokens revoke and connect revoke-tokens cut off other tools' access.",
+      "Pill keeps every vercel deploy, promote and rollback run through integration_exec as a Web Deploy Release Card on the thread (deliverable_id and revision_id come back in the answer). Never promote a preview to Production yourself: the owner presses Promote to Prod on the card, which raises a pre-flight approval (category deploy) in Inbox pinning that preview, and Pill promotes only on that yes. If no release card comes back, or it shows no Promote to Prod, raise a pre-flight approval (category deploy) in Inbox pinning that preview yourself, and promote only on the owner's yes."
     ]
   },
   "permissions": {

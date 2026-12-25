@@ -1,8 +1,9 @@
 // The release deliverable's adapter (NI-P2, `application/vnd.pill.release+json`): reads the hub's snapshot of one
-// published build (bytes held on this device, a hub stream, a pill.link relay, a desktop or mobile shell's file alike,
-// through `useBytes`), checks it fail-closed (`parseReleasePayload`), and draws the build's card. In Compare (on the
-// main side) it reads the earlier build too and sets the two side by side as a ledger, and tells the stepper which
-// fields moved. Nothing here is edited: a build is published again, never changed in place.
+// published build or web deploy (bytes held on this device, a hub stream, a pill.link relay, a desktop or mobile shell's
+// file alike, through `useBytes`), checks it fail-closed (`parseReleasePayload`), and draws its card: AppDrop's App Build
+// Card for an `app_build`, the Web Deploy Release Card (NI-W1) for a `web_deploy`. In Compare (on the main side) it
+// reads the earlier one too and sets the two side by side as a ledger (only two of one kind), and tells the stepper which
+// fields moved. Nothing here is edited: a build is published again, a site deployed again, never changed in place.
 
 import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -11,9 +12,22 @@ import type { CompareChange } from "../notes/notesModel";
 import { Notice, useBytes, useViewerSaveState } from "../adapters/shared";
 import { getPlatform } from "../../platform";
 import { AppBuildCard, ReleaseDeltaLedger } from "./AppBuildCard";
-import { installSurfaceOf, isReleaseMediaType, liveLinkOf, parseReleasePayload, releaseDeltas, webOsOf, type AppBuildReleaseV1 } from "./releaseTypes";
+import { WebDeployCard, WebDeployDeltaLedger, webDeploySurfaceOf } from "./WebDeployCard";
+import {
+  installSurfaceOf,
+  isReleaseMediaType,
+  liveLinkOf,
+  parseReleasePayload,
+  releaseDeltas,
+  webDeployDeltas,
+  webOsOf,
+  type AppBuildReleaseV1,
+  type ReleaseDeliverableV1,
+  type WebDeployReleaseV1,
+} from "./releaseTypes";
 import { useTailscaleConnected } from "./tailscaleDetect";
 import "./release-card.css";
+import "./web-deploy-card.css";
 
 /** The most of a snapshot read: its JSON with a 256 KiB icon is well under it. */
 export const RELEASE_MOST = 512 * 1024;
@@ -50,7 +64,12 @@ function useDevice(): () => { platformKind: string; phone: boolean; coarse: bool
 }
 
 /** The snapshot at an address, read and checked: `wait`, the build, or why it can't be shown. */
-type Read = { s: "wait" } | { s: "ok"; release: AppBuildReleaseV1 } | { s: "no"; why: string };
+type Read = { s: "wait" } | { s: "ok"; release: ReleaseDeliverableV1 } | { s: "no"; why: string };
+
+/** The read's release when it is an app build, else null. */
+const appBuildOf = (r: Read): AppBuildReleaseV1 | null => (r.s === "ok" && r.release.kind === "app_build" ? r.release : null);
+/** The read's release when it is a web deploy, else null. */
+const webDeployOf = (r: Read): WebDeployReleaseV1 | null => (r.s === "ok" && r.release.kind === "web_deploy" ? r.release : null);
 
 function useRelease(url: () => string): () => Read {
   const bytes = useBytes(url, RELEASE_MOST);
@@ -78,7 +97,11 @@ function ReleaseView(props: DeliverableAdapterProps): JSX.Element {
     () => {
       const a = now();
       const b = props.compareWith ? before() : null;
-      return a.s === "ok" && b?.s === "ok" ? releaseDeltas(b.release, a.release).filter((d) => d.changed) : null;
+      if (!b) return null;
+      const [apps, webs] = [[appBuildOf(b), appBuildOf(a)], [webDeployOf(b), webDeployOf(a)]] as const;
+      if (apps[0] && apps[1]) return releaseDeltas(apps[0], apps[1]).filter((d) => d.changed);
+      if (webs[0] && webs[1]) return webDeployDeltas(webs[0], webs[1]).filter((d) => d.changed);
+      return null;
     },
     (moved) => {
       const changes: CompareChange[] | null = moved ? moved.map((d) => ({ selector: null, where: d.label, how: "changed" })) : null;
@@ -88,31 +111,47 @@ function ReleaseView(props: DeliverableAdapterProps): JSX.Element {
   return (
     <div class="rba" data-placement={props.placement}>
       <Show
-        when={now().s === "ok" ? (now() as { release: AppBuildReleaseV1 }).release : null}
+        when={now().s === "ok"}
         fallback={
           <Show when={now().s === "no"} fallback={<ReleaseWait />}>
             <Notice title={(now() as { why: string }).why} />
           </Show>
         }
       >
-        {(release) => (
-          <>
-            <Show when={props.compareWith && before().s === "ok" ? (before() as { release: AppBuildReleaseV1 }).release : null}>
-              {(earlier) => <ReleaseDeltaLedger before={earlier()} after={release()} />}
-            </Show>
-            <AppBuildCard
-              release={release()}
-              placement={props.placement}
-              surface={surface()}
-              platformKind={device().platformKind}
-              webOs={device().webOs}
-              phone={device().phone}
-              tailscale={tailscale()}
-              supersededByHead={liveLink(release().revision).superseded}
-              latestRevision={liveLink(release().revision).latest}
-            />
-          </>
-        )}
+        <Show when={appBuildOf(now())}>
+          {(release) => (
+            <>
+              <Show when={props.compareWith ? appBuildOf(before()) : null}>{(earlier) => <ReleaseDeltaLedger before={earlier()} after={release()} />}</Show>
+              <AppBuildCard
+                release={release()}
+                placement={props.placement}
+                surface={surface()}
+                platformKind={device().platformKind}
+                webOs={device().webOs}
+                phone={device().phone}
+                tailscale={tailscale()}
+                supersededByHead={liveLink(release().revision).superseded}
+                latestRevision={liveLink(release().revision).latest}
+              />
+            </>
+          )}
+        </Show>
+        <Show when={webDeployOf(now())}>
+          {(deploy) => (
+            <>
+              <Show when={props.compareWith ? webDeployOf(before()) : null}>{(earlier) => <WebDeployDeltaLedger before={earlier()} after={deploy()} />}</Show>
+              <WebDeployCard
+                release={deploy()}
+                placement={props.placement}
+                surface={webDeploySurfaceOf(device())}
+                deliverable={props.deliverable.id}
+                revision={props.revision?.id ?? props.deliverable.head_revision ?? null}
+                project={props.deliverable.project ?? null}
+                superseded={liveLink(deploy().revision).superseded}
+              />
+            </>
+          )}
+        </Show>
       </Show>
     </div>
   );

@@ -498,6 +498,11 @@ fn provider_words(provider: &str) -> &'static str {
         "github" => "GitHub",
         "gitlab" => "GitLab",
         "forgejo" => "Forgejo",
+        "vercel" => "Vercel",
+        "cloudflare" => "Cloudflare",
+        "netlify" => "Netlify",
+        "railway" => "Railway",
+        "flyctl" => "Fly.io",
         _ => "That provider",
     }
 }

@@ -1070,7 +1070,8 @@ async fn kept_where_for(way: &WayIn, actor: &Actor, deliverable: &Deliverable, a
 /// next build (`integration_appdrop_publish`); a pull request's snapshot
 /// (GitHub, GitLab or Forgejo, as `application/vnd.pill.pull-request+json`)
 /// is what its forge says, each added by fetching it again
-/// (`integration_pr_snapshot`). None for any other.
+/// (`integration_pr_snapshot`); and a web deploy's are its deploys
+/// (`integration_exec`, NI-W1). None for any other.
 fn published_only(source: &DeliverableSource, media_type: &str) -> Option<ToolError> {
     match source {
         DeliverableSource::Provider { provider, .. } if provider == crate::integrations::appdrop::INTEGRATION => Some(ToolError::new(
@@ -1080,6 +1081,11 @@ fn published_only(source: &DeliverableSource, media_type: &str) -> Option<ToolEr
         DeliverableSource::Provider { provider, .. } if crate::integrations::git_forge::is_pr_snapshot(provider, media_type) => Some(ToolError::new(
             "provider_document",
             format!("a pull request's card is what its forge says: `{}` fetches it again and adds it here as the next revision", crate::integrations::git_forge::SNAPSHOT_TOOL),
+        )),
+        // A web deploy's revisions are its deploys, promotions and rollbacks (NI-W1).
+        DeliverableSource::Provider { provider, .. } if crate::integrations::web_deploy::is_provider(provider) => Some(ToolError::new(
+            "provider_document",
+            format!("a {} deploy changes by deploying again: `integration_exec` adds each deploy, promotion and rollback here as the next revision", crate::integrations::web_deploy::provider_name(provider).unwrap_or("web")),
         )),
         _ => None,
     }
@@ -6584,6 +6590,11 @@ mod tests {
         assert_eq!(refused["code"], "provider_document", "{refused}");
         assert!(refused.to_string().contains("integration_appdrop_publish"), "{refused}");
         let google = DeliverableSource::Provider { provider: "google_workspace".into(), external_id: "doc".into(), url: None };
+        for provider in ["vercel", "cloudflare", "netlify", "railway", "flyctl"] {
+            let deploy = DeliverableSource::Provider { provider: provider.into(), external_id: "pill-site".into(), url: Some("https://pill-site.example.dev".into()) };
+            let refused = published_only(&deploy, "application/vnd.pill.release+json").expect("a web deploy is refused").to_json();
+            assert!(refused.to_string().contains("integration_exec"), "{refused}");
+        }
         assert!(published_only(&google, "application/vnd.google-apps.document").is_none());
         assert!(published_only(&DeliverableSource::Artifact { attachment: "att_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap() }, "text/plain").is_none());
     }

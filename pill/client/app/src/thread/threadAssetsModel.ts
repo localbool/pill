@@ -23,7 +23,7 @@ export interface Asset {
   key: string;
   category: AssetCategory;
   name: string;
-  /** What it is, one word: PDF, Image, Chart, Table, View, Doc, App build… */
+  /** What it is, in a word or two: PDF, Image, Chart, Table, View, Doc, App build, Web deploy… */
   type: string;
   /** Short tokens after it: a revision, Beside, Proposed, a chart's kind, a table's rows. */
   tokens: string[];
@@ -44,7 +44,8 @@ export interface AssetDeliverable {
   node?: string | null;
   path?: string | null;
   attachment?: string | null;
-  release?: boolean;
+  /** A release: what its card's head says it is (`Web deploy`), or `true` for an app build. */
+  release?: boolean | string;
   beside?: boolean;
   proposed?: boolean;
   /** The turn its card stands in, when it stands in one. */
@@ -95,8 +96,8 @@ export function pathCategory(path: string): AssetCategory {
 }
 
 /** What a file is, one word, from its type and name. */
-export function typeWord(mime: string | null | undefined, name: string, release = false): string {
-  if (release) return "App build";
+export function typeWord(mime: string | null | undefined, name: string, release: boolean | string = false): string {
+  if (release) return typeof release === "string" ? release : "App build";
   const m = (mime ?? "").toLowerCase();
   // A forge's pull request kept by the hub (NI-W2): its JSON snapshot is a pull request to the person, never a file.
   if (m.split(";")[0]!.trim() === "application/vnd.pill.pull-request+json") return "Pull request";

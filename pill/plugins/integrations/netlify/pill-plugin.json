@@ -105,7 +105,8 @@
       "netlify blobs:delete deletes stored blobs for good.",
       "netlify api runs any Netlify API method, including deleteSite, deleteDeploy and other write operations.",
       "netlify link and netlify unlink (.netlify/state.json), netlify status and netlify logs rely on a linked project folder, and do not work in Pill: every run starts in a fresh, empty working folder removed when the call ends, so no link carries over to the next call. Pass --site <id-or-name> explicitly on site commands (and --dir /absolute/path/to/build for deploy).",
-      "On macOS every profile shares ~/Library/Preferences/netlify/config.json: rely on the profile's token, and never run commands that write global config (login, logout, switch)."
+      "On macOS every profile shares ~/Library/Preferences/netlify/config.json: rely on the profile's token, and never run commands that write global config (login, logout, switch).",
+      "Pill keeps every netlify deploy (pass --json) and api restoreSiteDeploy / rollbackSiteDeploy run through integration_exec as a Web Deploy Release Card on the thread (deliverable_id and revision_id come back in the answer). Never publish a draft deploy to Production yourself: the owner presses Promote to Prod on the card, which raises a pre-flight approval (category deploy) in Inbox pinning that preview, and Pill promotes only on that yes. If no release card comes back, or it shows no Promote to Prod, raise a pre-flight approval (category deploy) in Inbox pinning that draft yourself, and publish only on the owner's yes."
     ]
   },
   "permissions": {

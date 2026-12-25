@@ -125,7 +125,8 @@
       "railway delete deletes a whole project; railway service delete, environment delete, volume delete and bucket delete remove resources and their data for good.",
       "railway variable delete/set changes service configuration and can trigger redeploys.",
       "railway scale and railway domain change capacity, cost and public exposure.",
-      "railway api runs any GraphQL query or mutation against the account."
+      "railway api runs any GraphQL query or mutation against the account.",
+      "Pill keeps every railway up and railway redeploy run through integration_exec as a Web Deploy Release Card on the thread (deliverable_id and revision_id come back in the answer). Before a Production deploy, raise a pre-flight approval (category deploy) in Inbox pinning the preview's release card, and deploy only on the owner's yes."
     ]
   },
   "permissions": {

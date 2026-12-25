@@ -1482,6 +1482,8 @@ impl Hub {
         // Link from the answer itself, whether a watch follows it or not.
         if runs_here {
             integrations::stripe_link::listen(&way);
+            // A web deploy's promotion runs on the owner's yes to the hub's own ask (NI-W1).
+            integrations::web_deploy::listen(&way);
             // A lease a member's yes lent is held live from the answer.
             secret_leases::listen(&way);
             // *Keep in-app only* takes a card's live link down from the

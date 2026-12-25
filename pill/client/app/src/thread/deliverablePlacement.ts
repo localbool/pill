@@ -54,15 +54,16 @@ export const TURN_TAIL_MS = 2_000;
 
 /**
  * The tools that write a deliverable, by tool id (`mcp__pill__deliverable_register`, `deliverable_patch`, a revision
- * committed from its bytes, a working asset promoted, …), and AppDrop's publish, whose build the hub keeps as a release
- * deliverable (one revision per build), and a forge's pull request snapshot or refresh (NI-W2), which the hub keeps as a
- * pull request deliverable (one revision per change).
+ * committed from its bytes, a working asset promoted, …), AppDrop's publish, whose build the hub keeps as a release
+ * deliverable (one revision per build), a forge's pull request snapshot or refresh (NI-W2), which the hub keeps as a
+ * pull request deliverable (one revision per change), and `integration_exec`, whose web deploy (Vercel, Cloudflare,
+ * Netlify, Railway, Fly.io) the hub keeps as a release deliverable too (NI-W1).
  */
-const WRITE_TOOL = /(^|[\s:_.])(deliverable_(register|patch|propose|commit|promote)|integration_appdrop_publish|integration_pr_(snapshot|refresh))$/;
+const WRITE_TOOL = /(^|[\s:_.])(deliverable_(register|patch|propose|commit|promote)|integration_appdrop_publish|integration_pr_(snapshot|refresh)|integration_exec)$/;
 /** The same calls by the hub's label (`Register a deliverable`, `Edit a deliverable`, `Propose a deliverable edit`,
- * `Commit a deliverable revision`, `Promote a deliverable`, `Published an app with AppDrop`), for a call whose node
- * said no tool id. */
-const WRITE_LABEL = /\b(register(ed|ing)?|patch(ed|ing)?|edit(ed|ing)?|propos(e|ed|ing)|commit(s|ted|ting)?|promot(e|ed|ing))\b[^\n]*\bdeliverable\b|\bPublished an app with AppDrop\b/i;
+ * `Commit a deliverable revision`, `Promote a deliverable`, `Published an app with AppDrop`, `Used an integration`), for
+ * a call whose node said no tool id. */
+const WRITE_LABEL = /\b(register(ed|ing)?|patch(ed|ing)?|edit(ed|ing)?|propos(e|ed|ing)|commit(s|ted|ting)?|promot(e|ed|ing))\b[^\n]*\bdeliverable\b|\bPublished an app with AppDrop\b|\bUsed an integration\b/i;
 
 /** Whether a deliverable is a working asset (a row with no role is a Deliverable). */
 export const isWorkingAsset = (d: object): boolean => (d as { role?: unknown }).role === "working_asset";

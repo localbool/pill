@@ -350,9 +350,9 @@ describe("the wiring", () => {
       assert.match(c, /<div class="dlc-crop-in" inert=\{!release\(\)\}>/, rel);
     }
     const card = code("thread/DeliverableCard.tsx");
-    assert.match(card, /fallback=\{<span class="dlc-name">\{RELEASE_CARD_WORD\}<\/span>\}/);
+    assert.match(card, /fallback=\{<span class="dlc-name">\{releaseCardWord\(props\.deliverable\)\}<\/span>\}/);
     assert.match(card, /export const RELEASE_CARD_WORD = "App build";/);
-    assert.match(code("asks/NoticeView.tsx"), /\{release\(\) \? RELEASE_CARD_WORD : p\(\)\.name\}/);
+    assert.match(code("asks/NoticeView.tsx"), /\{release\(\) \? releaseCardWord\(loaded\(\)\?\.deliverable \?\? \{\}\) : p\(\)\.name\}/);
   });
 
   test("a release offers no Download, no Upload revised file and no raw Open in its provider, in View and Surface alike", () => {

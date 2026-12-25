@@ -80,6 +80,7 @@ mod owner_step;
 pub mod reconcile;
 pub mod run_cloud_guard;
 pub mod stripe_link;
+pub mod web_deploy;
 pub mod sessions;
 pub mod vault_lease;
 pub use owner_step::{OwnerStepRegistry, OWNER_STEP_POLL_WAIT_DEFAULT_MS, OWNER_STEP_REGISTRY_MOST};
@@ -2645,12 +2646,14 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
             // cloud browser supervised) runs even when the file could not
             // be written; only then is that said, with how the run ended.
             let mut unwritten: Option<String> = None;
+            // A web deploy is read and kept only where the hub offers it (NI-W1).
+            let web_deploys = web_deploy::is_provider(&integration) && way.offers_feature(web_deploy::FEATURE);
             let mut answer = match &output_lease {
                 Some(lease) => {
                     let raw = output_file_bytes(&out);
                     // A view of the bytes for the hooks alone, never said
                     // back, and made only for those that read it.
-                    let needs_hook_stdout = integration == stripe_link::INTEGRATION || integration == sessions::AGENT_BROWSER;
+                    let needs_hook_stdout = integration == stripe_link::INTEGRATION || integration == sessions::AGENT_BROWSER || (web_deploys && web_deploy::reads_output(&integration, &argv));
                     if let (true, Ok(raw)) = (needs_hook_stdout, &raw) {
                         out.stdout = String::from_utf8_lossy(raw).into_owned();
                     }
@@ -2700,6 +2703,13 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
             // waiting on the member, an Inbox ask that settles by itself.
             if integration == stripe_link::INTEGRATION {
                 let extra = Box::pin(stripe_link::after_exec(way, thread, profile.as_ref(), &host, &argv, &out)).await;
+                if let Some(map) = answer.as_object_mut() {
+                    map.extend(extra);
+                }
+            }
+            // A web deploy, promotion or rollback kept as its release card (NI-W1).
+            if web_deploys {
+                let extra = Box::pin(web_deploy::after_exec(way, thread, profile.as_ref(), &integration, &argv, &out)).await;
                 if let Some(map) = answer.as_object_mut() {
                     map.extend(extra);
                 }
@@ -5168,7 +5178,7 @@ pub const OWNER_STEP_INPUT_COMMAND: &str = pill_proto::integrations_exec::OWNER_
 /// the owner's alone, held on the way in, never written, never kept for a
 /// replay and never logged with its arguments ([`unrecorded`]). The list the
 /// feed holds them aside by, from `pill-proto`, so the two never drift.
-pub const UNRECORDED_COMMANDS: [&str; 30] = pill_proto::integrations_exec::UNRECORDED_INTEGRATION_COMMANDS;
+pub const UNRECORDED_COMMANDS: [&str; pill_proto::integrations_exec::UNRECORDED_INTEGRATION_COMMANDS.len()] = pill_proto::integrations_exec::UNRECORDED_INTEGRATION_COMMANDS;
 /// Reads one of the owner's plugin files on a machine: what it would add.
 pub const PLUGIN_CHECK_COMMAND: &str = pill_proto::integrations_exec::UNRECORDED_PLUGIN_COMMANDS[0];
 /// Keeps one of the owner's plugins, in test.
@@ -5827,6 +5837,7 @@ async fn unrecorded_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -
         pill_proto::integrations_exec::WALLET_UPDATE_COMMAND | pill_proto::integrations_exec::SPEND_CHECK_COMMAND => return Box::pin(stripe_link::command(way, actor, name, args)).await,
         // A pull request's card refreshed or acted on by the member (NI-W2).
         pill_proto::integrations_exec::PR_REFRESH_COMMAND | pill_proto::integrations_exec::PR_ACTION_COMMAND => return Box::pin(git_forge::command(way, actor, name, args)).await,
+        pill_proto::integrations_exec::WEB_DEPLOY_PROMOTE_ASK_COMMAND | pill_proto::integrations_exec::WEB_DEPLOY_ROLLBACK_COMMAND => return Box::pin(web_deploy::command(way, actor, name, args)).await,
         // A lease's vault unlocked or locked, or a lease revoked (NI-P3).
         pill_proto::integrations_exec::SECRET_LEASE_UNLOCK_COMMAND | pill_proto::integrations_exec::SECRET_LEASE_LOCK_COMMAND | pill_proto::integrations_exec::SECRET_LEASE_REVOKE_COMMAND => {
             return Box::pin(crate::secret_leases::command(way, actor, name, args)).await

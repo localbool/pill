@@ -131,6 +131,9 @@ const KEPT_OFF: readonly string[] = [
   // member sees it now (its head commit, its open ask). Replayed after a reload, a merge could land commits pushed since.
   "integration.pr_refresh",
   "integration.pr_action",
+  // A web deploy's promotion asked for, or production rolled back (NI-W1): each acts on the deploy as it stands now.
+  "integration.web_deploy_promote_ask",
+  "integration.web_deploy_rollback",
 ];
 
 /**

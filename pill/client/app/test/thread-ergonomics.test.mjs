@@ -547,6 +547,9 @@ describe("the thread's Deliverables and files", () => {
     assert.deepEqual([cad.category, cad.type], ["file", "File"]);
     assert.equal(A.keptCategory({ name: "Scan", mime: "image/tiff" }), "image");
     assert.equal(A.typeWord("image/png", "Scan"), "Image");
+    // A release is what its card's head says: an app build, or a web deploy (NI-W1).
+    assert.equal(A.typeWord("application/vnd.pill.release+json", "pill-site", "Web deploy"), "Web deploy");
+    assert.equal(A.typeWord("application/vnd.pill.release+json", "Launch build", true), "App build");
     assert.equal(A.typeWord("text/markdown", "a.md"), "Doc");
     assert.equal(A.typeWord("", "budget.xlsx"), "Sheet");
     assert.equal(A.typeWord("application/octet-stream", "blob"), "Deliverable");

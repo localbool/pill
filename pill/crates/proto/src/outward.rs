@@ -257,7 +257,7 @@ pub struct OutwardListArgs {
 /// a soft hyphen, the bidi embeddings, overrides and isolates, zero-width
 /// joiners and spaces, a byte order mark, tags. Kept, they would hide or
 /// reorder what a line says where it is shown.
-pub(crate) fn is_format(c: char) -> bool {
+pub fn is_format(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
