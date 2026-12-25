@@ -98,6 +98,8 @@ export function pathCategory(path: string): AssetCategory {
 export function typeWord(mime: string | null | undefined, name: string, release = false): string {
   if (release) return "App build";
   const m = (mime ?? "").toLowerCase();
+  // A forge's pull request kept by the hub (NI-W2): its JSON snapshot is a pull request to the person, never a file.
+  if (m.split(";")[0]!.trim() === "application/vnd.pill.pull-request+json") return "Pull request";
   const ext = (/\.([a-z0-9]+)$/i.exec(name)?.[1] ?? "").toLowerCase();
   if (m === "application/pdf" || ext === "pdf") return "PDF";
   if ((m.startsWith("image/") && !isCadImage(m)) || ["png", "jpg", "jpeg", "gif", "webp", "heic", "avif", "svg"].includes(ext)) return "Image";

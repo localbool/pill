@@ -12,7 +12,8 @@
 //! are answered as any other. What is gated is what the app shows, and so
 //! what it asks for. An agent's tools that would make what no screen shows
 //! may ask the same list (`WayIn::offers_feature` in the hub), as
-//! `media_renders`' do.
+//! `media_renders`' do; a pull request card's are not offered at all
+//! (`pill_hub::Config::withheld_tools`).
 //!
 //! The app's copy of the ids is `client/app/src/features.ts`; its tests hold
 //! the two alike.
@@ -137,7 +138,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     redpill("disk_retention_ui", "A machine's disk retention and clean-up in Settings"),
     hidden("role_context_window_ui", "A role's context window and cold compaction in Settings"),
     hidden("multimodal_input_controls", "What a model takes as input, set by hand"),
-    hidden("git_forges_pr_card", "Git Forges native PR deliverable card & actions (NI-W2)"),
+    // The card, its actions and the two tools that keep one: the hub offers
+    // its threads those tools only where this is said
+    // (`pill_hub::Config::withheld_tools`).
+    redpill("git_forges_pr_card", "Git Forges native PR deliverable card & actions (NI-W2)"),
     // Google Cloud and Firebase have no other way in: the app lists them, and
     // the hub's tools name them to an agent, only where this is said.
     stable("integration_code_sign_in", "GCP & Firebase browser OAuth code-paste sign-in ways"),

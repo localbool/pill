@@ -68,7 +68,9 @@ import { dropGoneReplies } from "./goneReplies";
 import { repliesToSend } from "./replyQueue";
 import { sendAttachAware } from "./holdCompat";
 import { ProviderBar, ProviderHostContext, providerAdapter } from "./adapters/ProviderAdapter";
-import { isReleaseDeliverable } from "./release/releaseTypes";
+// A release (NI-P2) and a pull request (NI-W2) are read alike here: each is the hub's own snapshot of a provider's object
+// (`hubSnapshot.ts`), never a provider's document, never downloaded, uploaded over or dragged out raw.
+import { isHubSnapshotDeliverable as isReleaseDeliverable } from "./hubSnapshot";
 import { initialProviderMode, providerDocOf, providerProductName, providerRefusal, pushRefusalWords, type ProviderBusy, type ProviderMode, type ProviderStatus, type ProviderSyncAnswer } from "./providerUrl";
 import "./deliverables.css";
 

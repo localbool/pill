@@ -37,11 +37,12 @@ export function mimeOfName(name: string): string {
 
 /**
  * The types a held `blob:` address may carry: pictures (never SVG), recordings, a PDF, plain text and data, Office
- * files, a release deliverable's JSON (`application/vnd.pill.release+json`), and bytes. Opened in a tab, none of them runs
+ * files, a release deliverable's JSON (`application/vnd.pill.release+json`), a pull request's
+ * (`application/vnd.pill.pull-request+json`), and bytes. Opened in a tab, none of them runs
  * as a page of the app's origin.
  */
 const HELD_SAFE =
-  /^(?:image\/(?:png|jpeg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon|heic|heif)|audio\/[a-z0-9.+-]+|video\/[a-z0-9.+-]+|application\/(?:pdf|json|sarif\+json|vnd\.pill\.release\+json|x-ndjson|zip|octet-stream|vnd\.openxmlformats-officedocument\.[a-z0-9.-]+)|text\/(?:plain|csv|markdown|tab-separated-values))$/;
+  /^(?:image\/(?:png|jpeg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon|heic|heif)|audio\/[a-z0-9.+-]+|video\/[a-z0-9.+-]+|application\/(?:pdf|json|sarif\+json|vnd\.pill\.release\+json|vnd\.pill\.pull-request\+json|x-ndjson|zip|octet-stream|vnd\.openxmlformats-officedocument\.[a-z0-9.-]+)|text\/(?:plain|csv|markdown|tab-separated-values))$/;
 
 /**
  * The type held bytes are given (`#14990` P2-N5): what the Blob says, else what the host said, else its name's (plain

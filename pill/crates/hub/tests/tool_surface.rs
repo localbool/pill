@@ -522,7 +522,11 @@ async fn the_full_surface_lists_every_tool_and_no_tool_find_or_tool_run() {
     assert!(!names.contains(&TOOL_FIND) && !names.contains(&TOOL_RUN), "{names:?}");
     // Its tier's tools, and a sandbox's own (`sandbox_preview`,
     // `sandbox_destroy`), offered to every thread but a contact's.
-    assert_eq!(names.len(), pill_hub::tools::WORKER_TOOLS.len() + pill_hub::tools::sandbox_read_tools().len(), "{names:?}");
+    // But a pull request card's two, which this hub, of the Stable track,
+    // does not offer (`Config::withheld_tools`).
+    let withheld = pill_hub::integrations::git_forge::TOOLS;
+    assert!(withheld.iter().all(|tool| !names.contains(tool)), "{names:?}");
+    assert_eq!(names.len(), pill_hub::tools::WORKER_TOOLS.len() - withheld.len() + pill_hub::tools::sandbox_read_tools().len(), "{names:?}");
     for (n, tool) in [TOOL_FIND, TOOL_RUN].into_iter().enumerate() {
         let why = call(&mut w, &format!("meta-{n}"), &tid, tool, json!({ "query": "wiki", "name": "wiki_index" })).await.unwrap_err();
         assert!(why.contains("is not one of this thread's tools"), "{tool}: {why}");

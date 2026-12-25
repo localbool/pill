@@ -217,12 +217,19 @@ impl World {
 }
 
 async fn world(name: &str) -> World {
+    world_offering(name, None).await
+}
+
+/// A hub of the Stable track told `features` (`PILL_HUB_FEATURES`).
+async fn world_offering(name: &str, features: Option<&str>) -> World {
     let scratch = Scratch::new(name);
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
     let clock = Arc::new(ManualClock::at(1_900_000_000_000));
     let mut config = Config::at(&data);
     config.tick_ms = 50;
+    config.app_version = "0.1.1+abc123".into();
+    config.features_override = features.map(str::to_owned);
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
     let hub = Hub::start(config, clock.clone()).await.unwrap();
     let member = Actor::Member { member: MemberId::parse(&owner).unwrap() };
@@ -255,6 +262,37 @@ async fn world(name: &str) -> World {
 const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 // ---------------------------------------------------------------- tests
+
+/// A pull request card's two tools (NI-W2) go with its part of the app: a
+/// hub that does not say `feat:git_forges_pr_card` lists neither, finds
+/// neither, and does neither called by name or through `tool_run`; one that
+/// says it has both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pull_request_cards_tools_are_only_where_the_hub_offers_its_part() {
+    let tools = pill_hub::integrations::git_forge::TOOLS;
+    let calls = [(tools[0], json!({ "url": "not a pull request" })), (tools[1], json!({ "deliverable": "none" }))];
+
+    let mut off = world_offering("w2-tools-off", None).await;
+    let writer = off.writer.clone();
+    let mut on = world_offering("w2-tools-on", Some("git_forges_pr_card")).await;
+    let on_writer = on.writer.clone();
+    for (tool, args) in calls {
+        let through = json!({ "name": tool, "args": args });
+        for (name, given) in [(tool, args.clone()), ("tool_run", through)] {
+            let why = off.call(&writer, name, given).await.expect_err("withheld").to_string();
+            assert!(!why.contains("pull request") && !why.contains("card's deliverable id"), "{tool} by {name} did its work: {why}");
+        }
+        // Where it is offered the same call reaches the forge's own code.
+        let why = on.call(&on_writer, tool, args).await.expect_err("names no pull request").to_string();
+        assert!(why.contains("pull request") || why.contains("card's deliverable id"), "{tool}: {why}");
+    }
+    for (w, thread, there) in [(&mut off, &writer, false), (&mut on, &on_writer, true)] {
+        let found = w.call(thread, "tool_find", json!({ "query": "pull request card snapshot refresh", "family": "integration" })).await.unwrap().to_string();
+        for tool in tools {
+            assert_eq!(found.contains(tool), there, "{tool}: {found}");
+        }
+    }
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_agent_inspects_patches_and_proposes_through_the_preservation_gate() {
@@ -412,6 +450,51 @@ async fn a_text_deliverable_is_previewed_and_compared_by_lines_and_never_patched
     assert_eq!(drift["code"], "source_drift", "{drift}");
     assert!(!drift.to_string().contains("deliverable_commit_revision"), "{drift}");
     w.hub.stop().await;
+}
+
+/// A member's Refresh, Approve or Merge of a pull request's card commits
+/// its next revision as the member (`integrations::git_forge`), as does an
+/// AppDrop build's: what the provider says, never an edit of theirs, so the
+/// card's thread is not woken. A file they edit still wakes it, a file kept
+/// from the same forge under another media type among them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_members_revision_of_a_published_card_wakes_nobody_and_a_file_they_edit_still_does() {
+    let mut w = world("ni-w2-card-wakes").await;
+    let (writer, member, docs) = (w.writer.clone(), w.member.clone(), w.docs.clone());
+    let mut revisions = Vec::new();
+    for (n, (provider, external_id, media_type)) in [
+        ("github", "github.com/pill-tech/pill#4182", "application/vnd.pill.pull-request+json"),
+        ("gitlab", "gitlab.com/group/sub/app#57", "application/vnd.pill.pull-request+json"),
+        ("forgejo", "forge.example/tools/box#88", "application/vnd.pill.pull-request+json"),
+        ("appdrop", "abcde12345", "application/vnd.pill.release+json"),
+        ("github", "github.com/pill-tech/pill/README.md", "text/markdown"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = DeliverableSource::Provider { provider: provider.into(), external_id: external_id.into(), url: None };
+        let id = match w.done(&member, "deliverable.register", json!({ "project": docs, "thread": writer, "name": external_id, "media_type": media_type, "source": source })).await.output {
+            Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable, .. } } => deliverable,
+            other => panic!("{other:?}"),
+        };
+        let content = json!({ "kind": "attachment", "attachment": format!("att_01ARZ3NDEKTSV4RRFFQ69G5F{n:02}") });
+        let applied = w.done(&member, "deliverable.commit_revision", json!({ "deliverable": id, "content_ref": content, "sha256": "a".repeat(64), "byte_size": 10, "summary": "As its provider says it" })).await;
+        match &applied.output {
+            Output::Deliverable { deliverable: pill_proto::DeliverableOut::Revision { revision, .. } } => revisions.push((provider, media_type, revision.clone())),
+            other => panic!("{other:?}"),
+        }
+    }
+    // A file on a machine, edited last: told of, as is the forge's document.
+    let (_, edited) = w.register("Plan.xlsx", XLSX, "/work/plan.xlsx", Some(&writer), workbook()).await;
+    w.told(&writer, edited.as_str(), 1).await;
+    let (_, _, document) = revisions.pop().unwrap();
+    w.told(&writer, document.as_str(), 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let queued = w.queued(&writer).await;
+    for (provider, media_type, revision) in revisions {
+        assert!(!queued.iter().any(|text| text.contains(revision.as_str())), "{provider} {media_type}: its thread was woken: {queued:?}");
+    }
+    assert_eq!(queued.len(), 2, "the two edits alone: {queued:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

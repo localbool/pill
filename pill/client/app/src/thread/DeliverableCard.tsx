@@ -23,6 +23,8 @@ import type { DeliverableDetail, DeliverableRecord, DeliverableRevisionRecord, T
 import { besideOf, openBeside, sameTarget } from "./besideStore";
 import { Ic } from "../ui";
 import { isReleaseDeliverable } from "../deliverables/release/releaseTypes";
+import { isPullRequestDeliverable, prCardWord } from "../deliverables/pullRequest/prTypes";
+import { prCardHidden } from "../deliverables/pullRequest/prFeature";
 import { providerNameOf } from "../deliverables/providerUrl";
 import { keepRecords } from "./deliverablePlacement";
 import { canOpenNewWindow, capturePopoutClicks, deliverablePopoutTarget, openInNewWindow, takePopoutClick } from "../shell/popout";
@@ -345,8 +347,12 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
   const [crop, setCrop] = createSignal<HTMLElement | null>(null, { ownedWrite: true });
   const near = useNearViewport(crop);
   // A release (NI-P2, an app build) is live where it stands: its QR code, Install and Copy share link are pressed in the
-  // card, which already says the app's name, version and build, so the head says only what the card is.
-  const release = () => isReleaseDeliverable(props.deliverable);
+  // card, which already says the app's name, version and build, so the head says only what the card is. A pull request
+  // (NI-W2) is live alike: its Refresh and Open on its forge are pressed in the card, which says its repository, number
+  // and title, so its head says only that it is a pull request (or a GitLab merge request).
+  // On a hub that does not offer that card it is a file as any other.
+  const pr = () => isPullRequestDeliverable(props.deliverable) && !prCardHidden();
+  const release = () => isReleaseDeliverable(props.deliverable) || pr();
   /** A cloud provider's product (`Google Docs`), said in the head as quiet metadata; null for any other file. */
   const providerName = () => (release() ? null : providerNameOf(props.deliverable));
   /** Whether there is a file to crop: a provider's document never pulled into Pill has none. */
@@ -381,8 +387,10 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
     <article
       ref={(el: HTMLElement) => (card = el)}
       class="ue-card dlc"
+      aria-label={pr() ? prCardWord(props.deliverable) : undefined}
       data-deliverable={props.deliverable.id}
-      data-release={release() ? "true" : undefined}
+      data-release={release() && !pr() ? "true" : undefined}
+      data-pr={pr() ? "true" : undefined}
       data-compact={hasCrop() ? undefined : "true"}
       data-bare={props.deliverable.source.kind !== "provider" && hasNoPreview(props.deliverable) ? "true" : undefined}
       onClick={(e: MouseEvent) => !hasCrop() && !takePopoutClick(e, popout) && open(false)}
@@ -400,20 +408,22 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
             <Ic i="i-grip" />
           </span>
         </Show>
-        <Show
-          when={!release()}
-          fallback={<span class="dlc-name">{RELEASE_CARD_WORD}</span>}
-        >
-          <Show when={!hasCrop()}>
-            <Ic i="i-doc" class="ic s dlc-ic" />
-          </Show>
-          <span class="dlc-name">{props.deliverable.name}</span>
-          <Show when={providerName()}>{(p) => <span class="dlc-prov dlv-prov-badge">{p()}</span>}</Show>
-          <Show when={cardStatus(shownRev())}>
-            <span class={["dlc-rev", { "is-proposed": shownRev()?.state === "proposed" }]}>{cardStatus(shownRev())}</span>
-          </Show>
-          <Show when={summary()}>
-            <span class="dlc-sum">{summary()}</span>
+        <Show when={!pr()} fallback={<span class="dlc-name">{prCardWord(props.deliverable)}</span>}>
+          <Show
+            when={!release()}
+            fallback={<span class="dlc-name">{RELEASE_CARD_WORD}</span>}
+          >
+            <Show when={!hasCrop()}>
+              <Ic i="i-doc" class="ic s dlc-ic" />
+            </Show>
+            <span class="dlc-name">{props.deliverable.name}</span>
+            <Show when={providerName()}>{(p) => <span class="dlc-prov dlv-prov-badge">{p()}</span>}</Show>
+            <Show when={cardStatus(shownRev())}>
+              <span class={["dlc-rev", { "is-proposed": shownRev()?.state === "proposed" }]}>{cardStatus(shownRev())}</span>
+            </Show>
+            <Show when={summary()}>
+              <span class="dlc-sum">{summary()}</span>
+            </Show>
           </Show>
         </Show>
         <Show when={notes()}>
@@ -432,13 +442,18 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
           type="button"
           class={["btn", "dlc-act", { pri: action() === "Review" }]}
           aria-pressed={action() === "Beside" ? "true" : undefined}
+          aria-label={pr() ? action() : undefined}
+          title={pr() ? action() : undefined}
           onClick={(e: MouseEvent) => {
             // The compact card opens on a press anywhere in it: Open is that press, never a second one.
             e.stopPropagation();
             if (!takePopoutClick(e, popout)) open(action() === "Compare" || action() === "Review");
           }}
         >
-          {action()}
+          {/* A pull request's is one more quiet icon at the end of the card's first line, beside Refresh and Open on its forge. */}
+          <Show when={pr()} fallback={action()}>
+            <Ic i={action() === "Beside" ? "i-beside" : "i-full"} class="u-ic" />
+          </Show>
         </button>
       </header>
       <Show when={hasCrop()}>

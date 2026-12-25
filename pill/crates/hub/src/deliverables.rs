@@ -1055,15 +1055,94 @@ async fn kept_where_for(way: &WayIn, actor: &Actor, deliverable: &Deliverable, a
 
 /// Why a deliverable is never committed, patched or proposed by hand: an
 /// AppDrop link's builds are its revisions, each added by publishing the
-/// next build (`integration_appdrop_publish`). None for any other.
-fn published_only(source: &DeliverableSource) -> Option<ToolError> {
+/// next build (`integration_appdrop_publish`); a pull request's snapshot
+/// (GitHub, GitLab or Forgejo, as `application/vnd.pill.pull-request+json`)
+/// is what its forge says, each added by fetching it again
+/// (`integration_pr_snapshot`). None for any other.
+fn published_only(source: &DeliverableSource, media_type: &str) -> Option<ToolError> {
     match source {
         DeliverableSource::Provider { provider, .. } if provider == crate::integrations::appdrop::INTEGRATION => Some(ToolError::new(
             "provider_document",
             format!("an AppDrop build changes by publishing the next build to its link: `{}` adds it here as the next revision", crate::integrations::appdrop::PUBLISH_TOOL),
         )),
+        DeliverableSource::Provider { provider, .. } if crate::integrations::git_forge::is_pr_snapshot(provider, media_type) => Some(ToolError::new(
+            "provider_document",
+            format!("a pull request's card is what its forge says: `{}` fetches it again and adds it here as the next revision", crate::integrations::git_forge::SNAPSHOT_TOOL),
+        )),
         _ => None,
     }
+}
+
+/// A thread's call of the record's own deliverable tools refused as
+/// [`published_only`] refuses the hub's: `deliverable_commit_revision` on a
+/// published provider card (an AppDrop build, a pull request's card),
+/// `deliverable_resolve_proposal` accepting a revision of one, or
+/// `deliverable_register` taking a pull request's place
+/// ([`card_place_taken`]). Its refusal as the tool says it, none for any
+/// other call. The hub's own keeps of a card (`git_forge::keep_snapshot`,
+/// `appdrop`) send to the record directly, never through a thread's tool
+/// call, and a member's commits never come this way.
+pub(crate) async fn raw_revision_refused(record: &Record, tool: &str, args: &Value) -> Option<String> {
+    let text = |key: &str| args.get(key).and_then(Value::as_str).map(str::trim);
+    // An id that is none is the record's to refuse.
+    let refused = match tool {
+        "deliverable_register" => card_place_taken(args),
+        "deliverable_commit_revision" => {
+            let id: DeliverableId = text("deliverable")?.parse().ok()?;
+            revision_refused(record.read_fast(move |store| store.find::<Deliverable>(id.as_str())).await)
+        }
+        "deliverable_resolve_proposal" if text("decision") == Some("accept") => {
+            let id: DeliverableRevisionId = text("revision")?.parse().ok()?;
+            let read = record.read_fast(move |store| match store.find::<DeliverableRevision>(id.as_str())? {
+                Some(revision) => store.find::<Deliverable>(revision.deliverable.as_str()),
+                None => Ok(None),
+            });
+            revision_refused(read.await)
+        }
+        _ => None,
+    };
+    refused.map(|refused| refused.to_json().to_string())
+}
+
+/// Whether a revision written by hand is refused, from the deliverable as
+/// it was read: a published card's is, one there is none of is the
+/// record's to refuse, and one that could not be read is refused too, never
+/// let through unchecked.
+fn revision_refused<E: std::fmt::Display>(read: Result<Option<Deliverable>, E>) -> Option<ToolError> {
+    match read {
+        Ok(row) => row.and_then(|row| published_only(&row.source, &row.media_type)),
+        Err(why) => {
+            eprintln!("pill-hub: a thread's revision was refused, its deliverable not read: {why}");
+            Some(ToolError::new("unavailable", "the deliverable could not be read, so nothing was written: retry in a moment"))
+        }
+    }
+}
+
+/// Whether a thread's `deliverable_register` takes a pull request's place:
+/// a forge's document that names one (`<host>/<repo>#<number>`), whatever
+/// media type it says, or that says it is a pull request's card. A source
+/// is registered once in its project, so one kept by hand would leave the
+/// forge's own card nowhere to go: `integration_pr_snapshot` alone keeps
+/// one. The source is read as the record keys it (its provider in any case,
+/// both ends trimmed). One named by its `deliverable` is only looked up or
+/// linked: its source is not read.
+fn card_place_taken(args: &Value) -> Option<ToolError> {
+    use crate::integrations::git_forge;
+    if args.get("deliverable").is_some_and(|named| !named.is_null()) {
+        return None;
+    }
+    // A source that is none is the record's to refuse.
+    let source: DeliverableSource = serde_json::from_value(args.get("source")?.clone()).ok()?;
+    let DeliverableSource::Provider { provider, external_id, url } = source else { return None };
+    let provider = provider.trim().to_lowercase();
+    let says_card = args.get("media_type").and_then(Value::as_str).is_some_and(|media_type| git_forge::is_pr_snapshot(&provider, media_type));
+    let names_one = git_forge::pr_of_source(&DeliverableSource::Provider { provider, external_id: external_id.trim().to_owned(), url }).is_some();
+    (says_card || names_one).then(|| {
+        ToolError::new(
+            "provider_document",
+            format!("a pull request's card is kept from its forge alone: `{}` registers it, or answers with the one there is", git_forge::SNAPSHOT_TOOL),
+        )
+    })
 }
 
 /// New bytes kept by their content, in pieces (never one command's worth
@@ -3027,7 +3106,7 @@ impl Deliverables {
             return Err(ToolError::new("archived", "the deliverable is archived"));
         }
         // An AppDrop build is never edited or proposed: only published.
-        if let Some(refused) = published_only(&deliverable.source) {
+        if let Some(refused) = published_only(&deliverable.source, &deliverable.media_type) {
             return Err(refused);
         }
         // A provider's copy: what only its sync writes is never an edit's.
@@ -3670,7 +3749,7 @@ impl Deliverables {
                     return Err(ToolError::new("archived", "the deliverable is archived"));
                 }
                 if let DeliverableSource::Provider { provider, .. } = &deliverable.source {
-                    if let Some(refused) = published_only(&deliverable.source) {
+                    if let Some(refused) = published_only(&deliverable.source, &deliverable.media_type) {
                         return Err(refused);
                     }
                     return Err(ToolError::new("provider_document", format!("a {provider} document changes at its provider: sync it (`{}`), or edit its synced copy (`{PATCH}`, `{PROPOSE}`)", crate::deliverable_providers::SYNC)));
@@ -5132,6 +5211,12 @@ async fn wake_for_revision(record: &Record, deliverables: &Arc<Deliverables>, ev
         .read(move |store| {
             let Some(deliverable) = store.find::<Deliverable>(d.as_str())? else { return Ok(None) };
             let Some(revision) = store.find::<DeliverableRevision>(r.as_str())? else { return Ok(None) };
+            // A published card (a pull request's, an AppDrop build) is what
+            // its provider says: the member's Refresh, Approve or Merge adds
+            // its next revision, never an edit of theirs to tell the thread.
+            if published_only(&deliverable.source, &deliverable.media_type).is_some() {
+                return Ok(None);
+            }
             let Some(thread) = deliverable.thread.clone() else { return Ok(None) };
             if deliverable.archived || !may_wake(store, &thread, &deliverable.id, &by)? {
                 return Ok(None);
@@ -6483,12 +6568,39 @@ mod tests {
     #[test]
     fn an_appdrop_build_is_only_published_never_committed_patched_or_proposed() {
         let appdrop = DeliverableSource::Provider { provider: "appdrop".into(), external_id: "abcde12345".into(), url: Some("https://appdrop.app/d/abcde12345".into()) };
-        let refused = published_only(&appdrop).expect("an AppDrop build is refused").to_json();
+        let refused = published_only(&appdrop, "application/vnd.pill.release+json").expect("an AppDrop build is refused").to_json();
         assert_eq!(refused["code"], "provider_document", "{refused}");
         assert!(refused.to_string().contains("integration_appdrop_publish"), "{refused}");
         let google = DeliverableSource::Provider { provider: "google_workspace".into(), external_id: "doc".into(), url: None };
-        assert!(published_only(&google).is_none());
-        assert!(published_only(&DeliverableSource::Artifact { attachment: "att_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap() }).is_none());
+        assert!(published_only(&google, "application/vnd.google-apps.document").is_none());
+        assert!(published_only(&DeliverableSource::Artifact { attachment: "att_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap() }, "text/plain").is_none());
+    }
+
+    /// A pull request's card (`NI-W2`) is only ever fetched again from its
+    /// forge: never committed, patched or proposed by hand. Another
+    /// document of the same provider, of another media type, is left alone.
+    #[test]
+    fn a_pull_request_card_is_only_fetched_again_never_committed_patched_or_proposed() {
+        for provider in ["github", "gitlab", "forgejo"] {
+            let source = DeliverableSource::Provider { provider: provider.into(), external_id: "forge.example/team/app#7".into(), url: Some("https://forge.example/team/app/pull/7".into()) };
+            let refused = published_only(&source, "application/vnd.pill.pull-request+json; charset=utf-8").expect("a pull request card is refused").to_json();
+            assert_eq!(refused["code"], "provider_document", "{refused}");
+            assert!(refused.to_string().contains("integration_pr_snapshot"), "{refused}");
+            assert!(published_only(&source, "text/markdown").is_none(), "{provider}: another media type is not a card");
+        }
+        let other = DeliverableSource::Provider { provider: "notion".into(), external_id: "x#1".into(), url: None };
+        assert!(published_only(&other, "application/vnd.pill.pull-request+json").is_none());
+    }
+
+    /// A thread's revision whose deliverable could not be read is refused,
+    /// never let through unchecked; one there is none of is the record's to
+    /// refuse.
+    #[test]
+    fn a_revision_whose_deliverable_cannot_be_read_is_refused() {
+        let refused = revision_refused(Err(pill_record::StoreError::Other("database is locked".into()))).expect("refused").to_json();
+        assert_eq!(refused["code"], "unavailable", "{refused}");
+        assert!(!refused.to_string().contains("locked"), "{refused}");
+        assert!(revision_refused::<pill_record::StoreError>(Ok(None)).is_none());
     }
 
     #[test]

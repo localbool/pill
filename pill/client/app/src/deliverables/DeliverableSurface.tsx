@@ -83,7 +83,9 @@ import { PendingTray } from "./notes/PendingTray";
 import { ProposalBanner } from "./notes/ProposalBanner";
 import { officeKindOf, deliverableExt } from "./office/officeFormats";
 import { resolveDeliverableAdapter } from "./registry";
-import { isReleaseDeliverable } from "./release/releaseTypes";
+// A release (NI-P2) and a pull request (NI-W2) are read alike here: each is the hub's own snapshot of a provider's object
+// (`hubSnapshot.ts`), never a provider's document, never downloaded, uploaded over or dragged out raw.
+import { isHubSnapshotDeliverable as isReleaseDeliverable } from "./hubSnapshot";
 import { Ic, ago } from "../ui";
 import { morph, type FilePlace } from "../shell/morph";
 import { popoutMenu } from "../shell/popoutDesktop";

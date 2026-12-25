@@ -533,7 +533,8 @@ impl Hub {
         // keys and gateway that need none of it; taken where the tools are.
         let catalog = tokio::task::spawn_blocking({
             let only = config.tools.clone();
-            move || tools::Catalog::build(only.as_deref())
+            let withheld = config.withheld_tools();
+            move || tools::Catalog::build(only.as_deref()).withholding(withheld)
         });
         let (tx, rx) = mpsc::unbounded_channel::<Msg>();
         let outbox = Outbox::with_bound(config.node_queue);

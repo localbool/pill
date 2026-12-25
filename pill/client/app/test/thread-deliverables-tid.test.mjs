@@ -32,6 +32,7 @@ const { useThreadDeliverables } = await load("thread/DeliverableCard", {
   "./besideStore": "const besideOf = () => null, openBeside = () => {}, sameTarget = () => false;",
   "../ui": "const Ic = () => null;",
   "../deliverables/release/releaseTypes": "const isReleaseDeliverable = () => false;",
+  "../deliverables/pullRequest/prFeature": "const prCardHidden = () => false;",
   "./deliverablePlacement": "const keepRecords = (was, got) => got;",
   "../files/desktopNative": "const isLocalAbsolutePath = () => false, localNodeOr = (n, h) => h, mintedStage = (f) => f, useNativeFileDrag = () => ({ available: false, down: () => {}, staging: () => null, bind: () => {} });",
   "./thisComputer": "const useThisComputer = () => () => false;",

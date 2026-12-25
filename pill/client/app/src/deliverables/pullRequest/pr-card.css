@@ -1,0 +1,242 @@
+/* The pull request card (NI-W2, the Native PR Deliverable Card): one quiet grid on its surface's own tone. Every name
+   stands on one edge, every value on the next, every chevron and icon on the far one; the state is its only badge.
+   Values are words, never chips. Depth is a tone step alone (`--u-ground`, `--u-panel`, `--u-control`, read through the
+   kit's `--u-step`): no box line, no ring, no shadow at rest. Every control is a full pill (`--u-r-pill`); a list and
+   the composer are soft surfaces. Roles and type are the kit's (`--u-*`); two inks, and the fault colour only ever on a
+   word. No orange: the forges' marks are drawn in the text's colour (forgeMark.tsx). */
+
+.fpr-host{box-sizing:border-box;min-width:0;padding:16px;container-type:inline-size}
+.fpr-host[data-placement=fullpage],.fpr-host[data-placement=mobile]{display:grid;justify-items:center;padding-block:24px;padding-inline:16px}
+/* Expanded on a desktop: one centred 720px column. A tablet's or a phone's surface is narrower than that column and
+   its gutters, so the card takes the surface's width there. */
+.fpr-host[data-placement=fullpage]>*,.fpr-host[data-placement=mobile]>*{width:100%;max-width:720px}
+@container (max-width:767.98px){
+  .fpr-host[data-placement=fullpage]>*,.fpr-host[data-placement=mobile]>*{max-width:none}
+}
+.fpr-wait{padding:16px}
+
+/* The card reaches 8px past its column on either side, its own padding taking them back: a line that opens and a quiet
+   icon keep their words and marks on the column's edges, their hover ground in that room. Words are placed to the
+   fraction of a pixel, so their gaps stay even where the system would round each letter to a whole one. */
+.fpr{box-sizing:border-box;display:grid;gap:16px;min-width:0;margin-inline:-8px;padding-inline:8px;color:var(--u-text);font:var(--u-t-ui)}
+.fpr,.fpr-delta,.fpr-bar{text-rendering:geometricPrecision}
+:is(.fpr,.fpr-bar) :is(button,textarea){text-rendering:inherit}
+.fpr-host[data-placement=fullpage]>.fpr,.fpr-host[data-placement=mobile]>.fpr{width:calc(100% + 16px);max-width:736px}
+@container (max-width:767.98px){
+  .fpr-host[data-placement=fullpage]>.fpr,.fpr-host[data-placement=mobile]>.fpr{max-width:none}
+}
+.fpr .num,.fpr-delta .num{font-variant-numeric:tabular-nums}
+.fpr .u-btn{box-sizing:border-box;border-radius:var(--u-r-pill)}
+.fpr ul,.fpr dl,.fpr dd{margin:0;padding:0;list-style:none}
+/* What a line says second. */
+.fpr-2{color:var(--u-text-2)}
+
+/* Which one it is, in the second ink on one line: the mark, the repository, its number, its state; Refresh and Open on
+   the forge at its end. Then its title. */
+.fpr-id{display:grid;gap:8px;min-width:0}
+.fpr-id-bar{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;min-width:0}
+.fpr-id-top{display:flex;align-items:center;gap:4px;min-width:0;min-height:24px;color:var(--u-text-2)}
+.fpr-mark{flex:none;width:16px;height:16px;margin-inline-end:4px;color:var(--u-text-2)}
+.fpr-fp{display:flex;min-width:0;white-space:pre}
+.fpr-cut{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.fpr-keep{flex:none;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+/* A repository's owner (a GitLab path's groups) is said whole or not at all (`fitOwner`): where the line has no room for
+   it, the repository's own name stands alone, its number straight after it. */
+.fpr-repo{display:flex;flex:none;white-space:pre}
+.fpr-id-top[data-short]>.fpr-repo{flex:0 1 auto;min-width:0}
+.fpr-id-top[data-short]>.fpr-repo>.fpr-owner{display:none}
+.fpr-id-top[data-short]>.fpr-repo>.fpr-keep{flex:0 1 auto;min-width:0}
+.fpr-ref{flex:none}
+.fpr-state{display:inline-flex;flex:none;align-items:center;min-height:24px;margin-inline-start:8px;padding-inline:10px;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text);font:var(--u-t-small);white-space:nowrap}
+.fpr-state:is([data-state=draft],[data-state=closed]){color:var(--u-text-2)}
+.fpr-title{margin:0;font:var(--u-t-title);letter-spacing:0;text-wrap:balance;overflow-wrap:anywhere}
+.fpr[data-placement=inline] .fpr-title,.fpr[data-placement=inbox] .fpr-title{font:var(--u-t-bar)}
+
+/* A quiet control: its icon alone, no ground until it is pointed at. Its ink is said at two classes, over the screens'
+   own `.scr button`. */
+.fpr-ic.fpr-ic{color:var(--u-text-2)}
+.fpr-ic{display:inline-flex;flex:none;align-items:center;justify-content:center;box-sizing:border-box;min-width:32px;height:32px;margin:0;padding:0;border:0;border-radius:var(--u-r-pill);background:transparent;font:var(--u-t-ui);text-decoration:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.fpr-ic>.u-ic{flex:none;width:16px;height:16px}
+.fpr-ic:disabled{opacity:var(--u-dim);cursor:default}
+.fpr-ic[aria-busy=true]{opacity:1}
+.fpr-refresh[aria-busy=true]>.u-ic{animation:fpr-turn 900ms linear infinite}
+@keyframes fpr-turn{to{transform:rotate(1turn)}}
+@media (prefers-reduced-motion:reduce){
+  .fpr-refresh[aria-busy=true]>.u-ic{animation:none;opacity:var(--u-dim)}
+}
+.fpr-ic.fpr-ic:is(:focus-visible,[aria-expanded=true]){background:var(--u-step);color:var(--u-text)}
+@media (hover:hover){
+  .fpr-ic.fpr-ic:hover:not(:disabled){background:var(--u-step);color:var(--u-text)}
+}
+.fpr-util{display:flex;align-items:center;margin-block:-4px;margin-inline-end:var(--fpr-end,-8px)}
+
+/* The grid: names on one edge in the second ink, values on the next, a chevron on the far edge of a line that opens.
+   Every line is as tall as the next. A place that holds the card beside names of its own sets the names' width
+   (`--fpr-kw`), so its values and the card's stand on one edge (pr-preflight.css). */
+.fpr-grid,.fpr-kv,.fpr-sec{display:grid;min-width:0}
+.fpr-r{display:grid;grid-template-columns:var(--fpr-kw,60px) minmax(0,1fr);align-items:center;column-gap:16px;box-sizing:border-box;min-width:0;min-height:32px;padding-block:6px}
+.fpr-k,.fpr-dk{min-width:0;color:var(--u-text-2);font:var(--u-t-ui);overflow-wrap:anywhere}
+.fpr-v{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 12px;min-width:0;color:var(--u-text);font:var(--u-t-ui)}
+.fpr-counts{min-width:0}
+.fpr-count,.fpr-size,.fpr-dt{white-space:nowrap}
+:is(.fpr-merge,.fpr-count,.fpr-li-v,.fpr-dt)[data-fault=true]{color:var(--u-fault)}
+.fpr-flow{flex-wrap:nowrap;gap:0 8px}
+.fpr-br{flex:0 1 auto;min-width:0;overflow:hidden;font:var(--u-t-code);font-size:12px;text-overflow:ellipsis;white-space:nowrap}
+.fpr-base{flex:0 0 auto;max-width:50%}
+.fpr-arrow{flex:none;color:var(--u-text-2)}
+/* Head into base reads the way the line does: right to left, the arrow points left. */
+.fpr-arrow:is([dir=rtl],[dir=rtl] *){transform:scaleX(-1)}
+.fpr-sha{font:var(--u-t-code);font-size:12px}
+/* Lines added in the text's ink, lines removed in the second: two tones of one ink, no hue. */
+.fpr-add{color:var(--u-text)}
+.fpr-del{color:var(--u-text-2)}
+.fpr-del:not(:first-child){margin-inline-start:-4px}
+
+/* A line that opens: the whole line is pressed, its ground drawn only under a pointer. */
+.fpr-fold.fpr-fold{grid-template-columns:var(--fpr-kw,60px) minmax(0,1fr) auto;width:calc(100% + 16px);margin:0;margin-inline:-8px;padding-inline:8px;border:0;border-radius:var(--u-r-pill);background:transparent;color:var(--u-text);font:var(--u-t-ui);text-align:start;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.fpr-fold.fpr-fold:focus-visible{background:var(--u-step)}
+@media (hover:hover){
+  .fpr-fold.fpr-fold:hover{background:var(--u-step)}
+}
+.fpr-chev{flex:none;width:16px;height:16px;color:var(--u-text-2);transition:transform var(--u-move) var(--u-ease)}
+.fpr-chev:is([dir=rtl],[dir=rtl] *){transform:rotate(180deg)}
+.fpr-fold[aria-expanded=true]>.fpr-chev{transform:rotate(90deg)}
+
+/* What a line opens to: rows on one soft step, its outer edge on the names' edge; what a row is on one side, what it
+   says on the other. */
+.fpr .fpr-list{display:grid;min-width:0;margin-block:4px 8px;padding:4px;border-radius:var(--u-r-panel);background:var(--u-step)}
+.fpr-li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:16px;box-sizing:border-box;min-width:0;min-height:28px;padding-block:4px;padding-inline:8px;border-radius:var(--u-r-hover);color:var(--u-text);font:var(--u-t-ui);text-decoration:none}
+.fpr-li-n{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fpr-li-v{color:var(--u-text-2);white-space:nowrap}
+a.fpr-li{cursor:pointer;-webkit-tap-highlight-color:transparent}
+a.fpr-li:focus-visible{background:color-mix(in srgb,var(--u-text) 7%,transparent)}
+@media (hover:hover){
+  a.fpr-li:hover{background:color-mix(in srgb,var(--u-text) 7%,transparent)}
+}
+.fpr-files{min-width:0}
+.fpr-file{grid-template-columns:12px minmax(0,1fr) auto;column-gap:12px}
+.fpr-fs{color:var(--u-text-2);font:var(--u-t-code);font-size:12px}
+.fpr-fp{font:var(--u-t-code);font-size:12px}
+.fpr-fp>.fpr-cut{color:var(--u-text-2)}
+.fpr-fd{display:grid;grid-template-columns:var(--fpr-cols,auto);gap:12px;text-align:end}
+.fpr-same{grid-column:1/-1;color:var(--u-text-2)}
+.fpr-li.fpr-more{color:var(--u-text-2)}
+
+/* A refusal, said as the hub said it, with its mark; what the forge took. */
+.fpr-err,.fpr-done{display:flex;align-items:flex-start;gap:8px;min-width:0;margin:0;font:var(--u-t-ui)}
+.fpr-err{color:var(--u-fault)}
+.fpr-done{color:var(--u-text)}
+.fpr-err>.u-ic,.fpr-done>.u-ic{flex:none;width:16px;height:16px;margin-block-start:2px}
+.fpr-err>span{min-width:0;overflow-wrap:anywhere}
+
+/* The action bar, one step at a time in one place: what is recommended in the solid button, then the quieter ones, an
+   ask's Decline at the far end. */
+.fpr-bar{display:grid;align-content:start;gap:12px;min-width:0;container-type:inline-size}
+.fpr-bar-row,.fpr-confirm{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.fpr-split{display:inline-flex;align-items:center;min-width:0;border-radius:var(--u-r-pill);background:var(--u-step)}
+.fpr-split>.fpr-merge-b.fpr-merge-b{min-width:0;padding-inline:14px 6px;background:transparent}
+.fpr-merge-m>.u-ic{transform:rotate(90deg);transition:transform var(--u-move) var(--u-ease)}
+.fpr-merge-m[aria-expanded=true]>.u-ic{transform:rotate(-90deg)}
+.fpr-split>.fpr-merge-m.fpr-merge-m:is(:focus-visible,[aria-expanded=true]){background:color-mix(in srgb,var(--u-text) 14%,var(--u-step))}
+@media (hover:hover){
+  .fpr-split>.fpr-merge-m.fpr-merge-m:hover:not(:disabled){background:color-mix(in srgb,var(--u-text) 14%,var(--u-step))}
+}
+.fpr-split.pri{background:var(--u-button)}
+.fpr-split.pri>.fpr-merge-b.fpr-merge-b,.fpr-split.pri>.fpr-merge-m.fpr-merge-m{color:var(--u-on-button)}
+.fpr-split.pri>.fpr-merge-m.fpr-merge-m:is(:focus-visible,[aria-expanded=true]){background:color-mix(in srgb,var(--u-on-button) 18%,var(--u-button));color:var(--u-on-button)}
+@media (hover:hover){
+  .fpr-split.pri>.fpr-merge-m.fpr-merge-m:hover:not(:disabled){background:color-mix(in srgb,var(--u-on-button) 18%,var(--u-button));color:var(--u-on-button)}
+}
+.fpr-seg{display:inline-flex;align-items:center;justify-self:start;min-width:0;max-width:100%;border-radius:var(--u-r-pill);background:var(--u-step)}
+.fpr-seg-b{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;height:var(--u-tap);min-width:56px;margin:0;padding-inline:14px;border:0;border-radius:var(--u-r-pill);background:transparent;color:var(--u-text-2);font:var(--u-t-ui);white-space:nowrap;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.fpr-seg-b[aria-checked=true]{background:color-mix(in srgb,var(--u-text) 16%,transparent);color:var(--u-text)}
+.fpr-seg-b:disabled{opacity:var(--u-dim);cursor:default}
+.fpr-decline{margin-inline-start:auto}
+/* Pressed where the actions took more than one line, at any width: Cancel and Confirm take a whole line each, Cancel the
+   one Merge was on, so no second tap there reaches Confirm. */
+.fpr-confirm[data-stacked=true]{display:grid;grid-template-columns:minmax(0,1fr)}
+.fpr-confirm[data-stacked=true]>*{width:100%;margin:0}
+/* Too narrow for one line (a phone): the solid button a line of its own, the rest two to a line under it, every edge on
+   the card's. Two controls share one line. */
+@container (max-width:379.98px){
+  .fpr-bar-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .fpr-bar-row>*{width:100%;margin:0}
+  .fpr-bar-row>:first-child:not(:nth-last-child(2)),.fpr-bar-row>:last-child:nth-child(2n):not(:nth-child(2)){grid-column:1/-1}
+  .fpr-split{display:flex}
+  .fpr-split>.fpr-merge-b.fpr-merge-b{flex:1 1 auto;padding-inline:14px 0}
+  .fpr-bar-row>.fpr-split:first-child:not(:nth-last-child(2))>.fpr-merge-b{padding-inline-start:44px}
+  .fpr-seg{display:flex;justify-self:stretch}
+  .fpr-seg-b{flex:1 1 auto;padding-inline:8px}
+}
+
+/* Request changes: one borderless 16px surface a step off its own, its words on no box of their own, its Cancel and
+   Request changes inside it. It grows with its words. Focus deepens the surface's tone. */
+.fpr-compose{display:grid;gap:8px;min-width:0;padding:12px;border-radius:var(--u-r-window);background:var(--u-step)}
+.fpr-compose:focus-within{background:color-mix(in srgb,var(--u-text) 8%,var(--u-step))}
+.fpr-ta{display:block;box-sizing:border-box;field-sizing:content;width:100%;min-height:72px;max-height:264px;margin:0;padding:4px;border:0;border-radius:0;outline:none;background:transparent;box-shadow:none;color:var(--u-text);font:var(--u-t-read);resize:none}
+@supports not (field-sizing:content){
+  .fpr-ta{resize:vertical}
+}
+.fpr-ta::placeholder{color:var(--u-text-2)}
+.fpr-compose-acts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+
+/* Compare: what moved, on the card's own grid over the card itself: the same names on the same edge, the earlier
+   snapshot in the second ink, this one's moved words in the text's. */
+.fpr-delta{min-width:0;margin-block-end:32px}
+.fpr-delta-in{display:grid;min-width:0}
+.fpr-dr{display:grid;grid-template-columns:var(--fpr-kw,60px) repeat(2,minmax(0,1fr));align-items:baseline;column-gap:16px;box-sizing:border-box;min-height:32px;padding-block:6px}
+.fpr-dh{color:var(--u-text-2);font:var(--u-t-small)}
+.fpr-db,.fpr-da{min-width:0;color:var(--u-text-2);font:var(--u-t-ui)}
+.fpr-dt[data-moved=true]:not([data-fault]){color:var(--u-text)}
+.fpr-dr[data-key=diff] .fpr-dt:not(:first-child){margin-inline-start:4px}
+
+/* A finger: every control a thumb's size, no two boxes meeting. The grid's lines all take that height, those that open
+   and those that do not, so the grid keeps one step. An icon's mark keeps to its box's far side, on the card's edge. */
+@media (pointer:coarse){
+  :is(.fpr,.fpr-bar) :is(.u-btn,.fpr-seg-b,.fpr-ic,.fpr-fold){min-width:44px;min-height:44px}
+  .fpr-seg-b{height:44px}
+  .fpr-r{min-height:44px}
+  .fpr-li{min-height:32px}
+  .fpr-ck>.fpr-li{min-height:44px}
+  .fpr-util{margin-block:-10px}
+  .fpr-util>.fpr-ic{justify-content:flex-end;padding-inline-end:8px}
+}
+:is(.phn,html[data-u-at=phone]) :is(.fpr,.fpr-bar) :is(.u-btn,.fpr-seg-b,.fpr-ic,.fpr-fold){min-width:44px;min-height:44px}
+:is(.phn,html[data-u-at=phone]) .fpr-seg-b{height:44px}
+:is(.phn,html[data-u-at=phone]) .fpr-r{min-height:44px}
+:is(.phn,html[data-u-at=phone]) .fpr-ck>.fpr-li{min-height:44px}
+:is(.phn,html[data-u-at=phone]) .fpr-util{margin-block:-10px}
+
+/* A pull request's card in a thread, a Notice or Inbox is live (`dlc-live`): its own height, pressed where it is,
+   never a crop that opens the file, nor one faded at its foot. One surface under its quiet head: no line between. */
+/* The card is a soft panel of its own, a tone step off the ground, its chips and pills a step off the panel. */
+.dlc[data-pr=true]{--u-surf:var(--u-panel);--u-step:var(--u-control);--u-hover:color-mix(in srgb,var(--u-control) 60%,transparent);border-radius:var(--u-r-panel);background:var(--u-panel)}
+.dlc[data-pr=true]>.dlc-head{padding-block:4px;padding-inline:16px 8px}
+.dlc[data-pr=true]>.dlc-head>.dlc-name{color:var(--u-text-2);font:var(--u-t-small);letter-spacing:.01em}
+.dlc[data-pr=true]>.dlc-crop.dlc-live{height:auto;margin:0;border:0;border-radius:0;cursor:auto}
+.dlc[data-pr=true]>.dlc-crop.dlc-live>.dlc-crop-in{height:auto;pointer-events:auto}
+.dlc[data-pr=true] .dlc-crop.dlc-live :is(.dlv,.dlv-canvas,.dlv-state){border-radius:0;background:transparent}
+.dlc[data-pr=true] .dlc-crop.dlc-live .dlv{height:auto;max-height:none}
+.dlc[data-pr=true] .dlc-crop.dlc-live .dlv-canvas{min-height:0;max-height:none;overflow:visible}
+/* One line in place of two: the card's first line already says what it is, so its head's word is not drawn (a reader
+   hears it as the card's own name) and its one control (Beside, Open), an icon like the card's own, stands at that line's end after them. A head that says
+   more (its notes, its revision) keeps a line of its own over the card. */
+.dlc[data-pr=true]{position:relative}
+.dlc[data-pr=true] .fpr-host{padding-block-start:4px}
+.dlc[data-pr=true]>.dlc-head>.dlc-act.dlc-act{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:32px;min-width:32px;height:32px;padding:0;border-radius:var(--u-r-pill);background:transparent;color:var(--u-text-2)}
+.dlc[data-pr=true]>.dlc-head>.dlc-act>.u-ic{flex:none;width:16px;height:16px}
+.dlc[data-pr=true]>.dlc-head>.dlc-act.dlc-act:focus-visible{background:var(--u-step);color:var(--u-text)}
+@media (hover:hover){
+  .dlc[data-pr=true]>.dlc-head>.dlc-act.dlc-act:hover{background:var(--u-step);color:var(--u-text)}
+}
+.dlc[data-pr=true]:not(:has(>.dlc-head>:is(.dlc-notes,.dlc-rev))){--fpr-end:24px}
+.dlc[data-pr=true]:not(:has(>.dlc-head>:is(.dlc-notes,.dlc-rev)))>.dlc-head{position:absolute;z-index:1;inset-block-start:12px;inset-inline-end:8px;min-height:0;padding:0}
+.dlc[data-pr=true]:not(:has(>.dlc-head>:is(.dlc-notes,.dlc-rev)))>.dlc-head>.dlc-name{display:none}
+.dlc[data-pr=true]:not(:has(>.dlc-head>:is(.dlc-notes,.dlc-rev))) .fpr-host{padding-block-start:16px}
+@media (pointer:coarse){
+  .dlc[data-pr=true]>.dlc-head>.dlc-act.dlc-act{justify-content:flex-end;width:44px;min-width:44px;height:44px;padding-inline-end:8px}
+  .dlc[data-pr=true]:not(:has(>.dlc-head>:is(.dlc-notes,.dlc-rev))){--fpr-end:36px}
+  .dlc[data-pr=true]:not(:has(>.dlc-head>:is(.dlc-notes,.dlc-rev)))>.dlc-head{inset-block-start:6px}
+}
+/* While its snapshot is read, a live card holds a floor: the thread never jumps as it opens. */
+.dlc[data-pr=true] .dlc-crop.dlc-live .dlv-state{min-height:200px}

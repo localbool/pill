@@ -1651,6 +1651,32 @@ pub enum Output {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ask_id: Option<String>,
     },
+    /// `integration.pr_refresh` (`NI-W2`): a pull request's snapshot as its
+    /// forge says it now (`snapshot`, `PullRequestSnapshotV1`), and the
+    /// revision of its deliverable that holds it: a new one when it
+    /// `changed`, else the head as it was. Never a token.
+    IntegrationPrSnapshot { deliverable: DeliverableId, revision: DeliverableRevisionId, revision_number: u64, changed: bool, snapshot: Value },
+    /// `integration.pr_action` (`NI-W2`): a pull request approved, sent
+    /// back with changes asked for, or merged at its forge as the member;
+    /// its deliverable's revision after (when the snapshot was fetched
+    /// again), the outward action that records it, whether the ask that
+    /// pins it was `settled`, and a merge's commit where the forge said one.
+    IntegrationPrAction {
+        action: String,
+        ok: bool,
+        deliverable: DeliverableId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<DeliverableRevisionId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision_number: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outward_action: Option<OutwardActionId>,
+        settled: bool,
+        #[serde(default)]
+        merge_sha: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snapshot: Option<Value>,
+    },
     /// `integration.secret_lease_unlock` / `_lock` / `_revoke`: where a
     /// `secret_lease` part's vault and lease stand now. Never a secret.
     SecretLeaseVaultState {

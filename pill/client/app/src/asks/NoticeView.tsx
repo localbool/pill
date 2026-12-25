@@ -44,6 +44,9 @@ import { DeliverableView, type DeliverableLoaded } from "../deliverables/Deliver
 import { useNearViewport } from "../deliverables/viewport";
 import { CropWait, RELEASE_CARD_WORD } from "../thread/DeliverableCard";
 import { isReleaseDeliverable } from "../deliverables/release/releaseTypes";
+import { isPullRequestDeliverable, prCardWord } from "../deliverables/pullRequest/prTypes";
+import { PrLiveCard } from "../deliverables/pullRequest/PrLiveCard";
+import { prCardHidden } from "../deliverables/pullRequest/prFeature";
 import { providerNameOf } from "../deliverables/providerUrl";
 import type { DeliverablePlacement } from "../deliverables/adapterContract";
 import { placementCloses } from "../deliverables/surfaceModel";
@@ -1069,23 +1072,30 @@ export function NoticeCard(props: { notice: string; project: string | null }): J
   return (
     <Show when={pin()}>
       {(p) => (
-        <article class="ue-card dlc akn-card" data-release={release() ? "true" : undefined}>
-          <header class="dlc-head">
-            <span class="dlc-name">{release() ? RELEASE_CARD_WORD : p().name}</span>
-            <Show when={providerName()}>{(name) => <span class="dlc-prov dlv-prov-badge">{name()}</span>}</Show>
-            <span class="dlc-rev">{word()}</span>
-            <button type="button" class="btn dlc-act" onClick={open}>
-              Open
-            </button>
-          </header>
-          <div class={["dlc-crop", { "dlc-live": release() }]} aria-hidden={release() ? undefined : "true"} onClick={() => !release() && open()} ref={(el) => setCrop(el)}>
-            <div class="dlc-crop-in" inert={!release()}>
-              <Show when={near()} fallback={<CropWait />}>
-                <DeliverableView target={{ kind: "deliverable", id: p().deliverable }} rev={p().revision ?? null} placement="inline" onLoaded={setLoaded} />
-              </Show>
+        // A pull request (NI-W2) is live in its own card: its Refresh and Open on its forge are pressed in place. On a
+        // hub that does not offer that card it is a file as any other.
+        <Show
+          when={!isPullRequestDeliverable(p()) || prCardHidden()}
+          fallback={<PrLiveCard class="akn-card" deliverable={p().deliverable} rev={p().revision ?? null} word={prCardWord(p())} status={word()} onOpen={open} onLoaded={setLoaded} />}
+        >
+          <article class="ue-card dlc akn-card" data-release={release() ? "true" : undefined}>
+            <header class="dlc-head">
+              <span class="dlc-name">{release() ? RELEASE_CARD_WORD : p().name}</span>
+              <Show when={providerName()}>{(name) => <span class="dlc-prov dlv-prov-badge">{name()}</span>}</Show>
+              <span class="dlc-rev">{word()}</span>
+              <button type="button" class="btn dlc-act" onClick={open}>
+                Open
+              </button>
+            </header>
+            <div class={["dlc-crop", { "dlc-live": release() }]} aria-hidden={release() ? undefined : "true"} onClick={() => !release() && open()} ref={(el) => setCrop(el)}>
+              <div class="dlc-crop-in" inert={!release()}>
+                <Show when={near()} fallback={<CropWait />}>
+                  <DeliverableView target={{ kind: "deliverable", id: p().deliverable }} rev={p().revision ?? null} placement="inline" onLoaded={setLoaded} />
+                </Show>
+              </div>
             </div>
-          </div>
-        </article>
+          </article>
+        </Show>
       )}
     </Show>
   );

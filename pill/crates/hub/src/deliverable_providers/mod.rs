@@ -494,6 +494,10 @@ fn provider_words(provider: &str) -> &'static str {
         stub_providers::NOTION => "Notion",
         stub_providers::FIGMA => "Figma",
         crate::integrations::appdrop::INTEGRATION => "AppDrop",
+        // A pull request's card (`crate::integrations::git_forge`).
+        "github" => "GitHub",
+        "gitlab" => "GitLab",
+        "forgejo" => "Forgejo",
         _ => "That provider",
     }
 }

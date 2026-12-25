@@ -116,7 +116,9 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 /// that said so: an older one knows neither the command nor the way.
 ///
 /// `remote_commands_threads`: see [`REMOTE_COMMANDS_THREADS_FEATURE`].
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE];
+///
+/// `integration_pr_card`: see [`INTEGRATION_PR_CARD_FEATURE`].
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE];
 
 /// The feature that says a client holds a bounded working set
 /// ([`CLIENT_FEATURES`]).
@@ -141,6 +143,12 @@ pub const THREADS_PAGE_FILTERS_FEATURE: &str = "threads_page_filters";
 /// unscoped, its `total` and `has_more` of the wider list, so a client
 /// asks them only of one that said this.
 pub const THREADS_PAGE_SCOPES_FEATURE: &str = "threads_page_scopes";
+
+/// The feature that says a hub takes a pull request card's commands
+/// (`integration.pr_refresh`, `integration.pr_action`). A hub that did not
+/// say so knows neither, so a client draws the card read-only and sends
+/// them only to one that did.
+pub const INTEGRATION_PR_CARD_FEATURE: &str = "integration_pr_card";
 
 /// The longest `query` a page of [`Wanted::ThreadsPage`] is narrowed by,
 /// in characters, once trimmed: a longer one is answered `failed`.
@@ -3399,6 +3407,14 @@ mod tests {
         let ClientFrame::Get(GetRequest { what: Wanted::ThreadJobs { thread }, .. }) = &frame else { panic!("{frame:?}") };
         assert_eq!(thread.to_string(), "thr_01JD0000000000000000000001");
         assert_eq!(serde_json::to_string(&frame).unwrap(), text, "and back the same");
+    }
+
+    /// A pull request card's commands are offered under a feature of their
+    /// own: welcomed to a client that says it, never to one that does not.
+    #[test]
+    fn a_pull_request_cards_commands_are_a_feature_of_their_own() {
+        assert_eq!(INTEGRATION_PR_CARD_FEATURE, "integration_pr_card");
+        assert_eq!(CLIENT_FEATURES.iter().filter(|said| **said == INTEGRATION_PR_CARD_FEATURE).count(), 1);
     }
 
     /// A page's scopes ride the `get` only when given, under a feature of

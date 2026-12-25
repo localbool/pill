@@ -26,6 +26,11 @@ import { ANSWER_EARLIER, REWRITTEN, isInactiveRefusal, isRewrittenRefusal } from
 import { balanceFault, balanceOf, categoryWord, isLedger, mimeWord, money, pinnedRoute, preflightDone, readPreflight, signerWord } from "./preflightApproval";
 import type { Fact, PinnedDeliverable } from "./preflightApproval";
 import type { BeforeSend, EnsureActive } from "./AskCard";
+import { prFactSaid, prIntent, prPinOf, prTargetSaid } from "./prPreflight";
+import { hubFeaturesSaid, hubSupportsPrCardActions, prCardHidden } from "../deliverables/pullRequest/prFeature";
+import { pinRowOf } from "../deliverables/pullRequest/prRows";
+import { prSnapshotOf } from "../deliverables/pullRequest/prStore";
+import { PrPinnedCard, PrPreflightActions } from "./PrPreflightActions";
 import "../design/ni-p3-asks.css";
 
 export { isPreflightPart } from "./preflightApproval";
@@ -110,6 +115,27 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
   const askId = () => str(props.ask.id);
   const pid = () => str(props.part.id);
   const x = createMemo(() => readPreflight(props.part.spec));
+  // A pull request's (NI-W2): its live card in place of its pin's row, and its own actions (`PrPreflightActions.tsx`),
+  // once a pinned deliverable's own row says it is a forge's pull request card. While a row is still read, neither
+  // those actions nor the part's own Approve: a pin that is not one reads as every other pre-flight approval does.
+  // On a hub that does not offer the card, never one: the pin keeps its row, the head line its target.
+  const prRead = createMemo(() => (prCardHidden() ? null : prPinOf(x(), pinRowOf)));
+  const prPin = () => {
+    const r = prRead();
+    return r === "wait" ? null : r;
+  };
+  /** Its own actions: on a hub that takes them. On one that does not, its card is read-only and the part's own buttons answer. */
+  const prActs = () => !!prPin() && hubSupportsPrCardActions();
+  // Until the hub says what it takes, none of the part's own either: its Approve (`Merge`) would only answer the ask.
+  const prWait = () => prRead() === "wait" || (!!prPin() && !hubFeaturesSaid());
+  const pinned = () => x().deliverables.filter((d) => d !== prPin());
+  /** The pull request its card draws, once read: what it says itself is not said again over it. */
+  const prShown = () => prSnapshotOf(prPin()?.deliverable);
+  /** The head line names what the card does not: left out where the card names the same pull request. */
+  const named = () => {
+    const s = prShown();
+    return !s || (!!x().target && !prTargetSaid(s, x().target));
+  };
   const answer = () => props.part.answer as Row | undefined;
   const balance = createMemo(() => balanceOf(x()));
   const ledger = createMemo(() => isLedger(x()));
@@ -125,7 +151,8 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
     const p = x();
     const out: Fact[] = [];
     if (p.profile) out.push({ label: "Account", value: p.profile, tone: "normal" });
-    out.push(...p.facts);
+    const s = prShown();
+    out.push(...(s ? p.facts.filter((f) => !prFactSaid(s, f)) : p.facts));
     if (p.undo) out.push({ label: "Undo", value: p.undo, tone: "normal" });
     return out;
   });
@@ -150,6 +177,12 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
     const [ask, part] = [askId(), pid()];
     setWhy((await props.ensureActive?.({ kind })) || (await answerOnce(ask, part, { kind })));
     setBusy("");
+  };
+  /** A pull request's quiet Decline: the ask's own No, held as any press is. */
+  const declinePr = async (e: Event): Promise<string> => {
+    if (props.beforeSend && !props.beforeSend(e)) return "";
+    const [ask, part] = [askId(), pid()];
+    return (await props.ensureActive?.({ kind: "no" })) || answerOnce(ask, part, { kind: "no" });
   };
   /** A ledger that does not balance (or whose totals say other than its lines) is never approved here. */
   const blocked = () => !!balance() && !balance()!.balanced;
@@ -182,11 +215,13 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
       <Show when={props.heading}>
         <H>{heading()}</H>
       </Show>
-      <div class="nip-who">
-        <Ic i={x().category === "signature" ? "i-sign" : x().category === "finance" ? "i-card" : x().category === "deploy" ? "i-cloud" : x().category === "pull_request" ? "i-commit" : "i-edit"} class="ic s" />
-        <strong class="nip-name">{x().target || x().action}</strong>
-        <Chip>{categoryWord(x().category)}</Chip>
-      </div>
+      <Show when={named()}>
+        <div class="nip-who">
+          <Ic i={x().category === "signature" ? "i-sign" : x().category === "finance" ? "i-card" : x().category === "deploy" ? "i-cloud" : x().category === "pull_request" ? "i-commit" : "i-edit"} class="ic s" />
+          <strong class="nip-name">{x().target || x().action}</strong>
+          <Chip>{categoryWord(x().category)}</Chip>
+        </div>
+      </Show>
       <Show when={x().chips.length}>
         <ul class="nip-chips" aria-label="Checks">
           <For each={x().chips}>
@@ -205,9 +240,10 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
         </ul>
       </Show>
       <Facts facts={facts()} />
-      <Show when={x().deliverables.length}>
+      <Show when={prPin()}>{(d) => <PrPinnedCard pin={d()} onOpen={() => openPinned(d(), props.ask)} />}</Show>
+      <Show when={pinned().length}>
         <ul class="nip-files" aria-label="Deliverables">
-          <For each={x().deliverables}>
+          <For each={pinned()}>
             {(d) => (
               <li>
                 <button type="button" class="nip-file" aria-label={`Open ${d.title || "Deliverable"}`} onClick={() => openPinned(d, props.ask)}>
@@ -374,18 +410,23 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
           </p>
         }
       >
-        <Show when={props.live || props.trail}>
-          <div class="nip-acts">
-            <Show when={props.live}>
-              <Btn kind="pri" aria-busy={busy() === "yes" ? "true" : undefined} disabled={busy() !== "" || blocked()} onClick={(e) => void act("yes", e)}>
-                {x().approveLabel}
-              </Btn>
-              <Btn aria-busy={busy() === "no" ? "true" : undefined} disabled={busy() !== ""} onClick={(e) => void act("no", e)}>
-                {x().declineLabel}
-              </Btn>
-            </Show>
-            {props.trail}
-          </div>
+        <Show
+          when={!prActs()}
+          fallback={<PrPreflightActions ask={props.ask} part={props.part} pin={prPin()!} intent={prIntent(x())} live={props.live} trail={props.trail} beforeSend={props.beforeSend} ensureActive={props.ensureActive} declineLabel={x().declineLabel} decline={declinePr} />}
+        >
+          <Show when={props.live || props.trail}>
+            <div class="nip-acts">
+              <Show when={props.live && !prWait()}>
+                <Btn kind="pri" aria-busy={busy() === "yes" ? "true" : undefined} disabled={busy() !== "" || blocked()} onClick={(e) => void act("yes", e)}>
+                  {x().approveLabel}
+                </Btn>
+                <Btn aria-busy={busy() === "no" ? "true" : undefined} disabled={busy() !== ""} onClick={(e) => void act("no", e)}>
+                  {x().declineLabel}
+                </Btn>
+              </Show>
+              {props.trail}
+            </div>
+          </Show>
         </Show>
         <Show when={why()}>
           <p class="nip-why" role="alert">

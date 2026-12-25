@@ -467,7 +467,7 @@ const TOKEN_LEAST: usize = 8;
 /// `A-Za-z0-9_-`, all of that run hidden with its prefix. A token a tool
 /// wrote that was not among those it answered with is never said back
 /// either.
-fn scrub_forge_tokens(text: &str) -> String {
+pub(crate) fn scrub_forge_tokens(text: &str) -> String {
     let is_token_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
@@ -1064,7 +1064,7 @@ impl Forges {
     }
 
     /// Where the forge's API is for an account.
-    fn base(api: &pill_proto::wire::ForgeApi, account: &GitAccount) -> String {
+    pub(crate) fn base(api: &pill_proto::wire::ForgeApi, account: &GitAccount) -> String {
         if let Some(own) = api.hosts.get(&account.host.to_ascii_lowercase()) {
             if account.base_url.is_none() {
                 return own.trim_end_matches('/').to_owned();
@@ -1092,6 +1092,36 @@ impl Forges {
                 return Err(format!("the forge answered {status}: {said}"));
             }
             Ok(value)
+        })
+        .await
+        .map_err(|_| format!("{url} did not answer within {} s", API_WAIT.as_secs()))?
+    }
+
+    /// One call of a forge's API with `method` and, for a write, a JSON
+    /// `body`, signed with `header: value`: its status and its answer read
+    /// as JSON (none, an empty or unreadable answer), within [`API_WAIT`]
+    /// and [`API_MOST`]. Never follows a redirect (the hub's client follows
+    /// none); a status that is no success is the caller's to read. A
+    /// reason never names the token: the value is sent as a sensitive
+    /// header and is in no reason.
+    pub(crate) async fn send_json(&self, method: hyper::Method, url: &str, header: &str, value: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
+        let mut signed = hyper::header::HeaderValue::from_str(value).map_err(|_| "the forge's token cannot go in a header".to_owned())?;
+        signed.set_sensitive(true);
+        let mut builder = hyper::Request::builder().method(method).uri(url).header(header, signed).header("accept", "application/json").header("user-agent", "pill-hub");
+        let bytes = match body {
+            Some(body) => {
+                builder = builder.header("content-type", "application/json");
+                Bytes::from(serde_json::to_vec(body).map_err(|err| err.to_string())?)
+            }
+            None => Bytes::new(),
+        };
+        let request = builder.body(Full::new(bytes)).map_err(|_| format!("{url} cannot be asked"))?;
+        let client = self.client().await?;
+        tokio::time::timeout(API_WAIT, async {
+            let response = client.request(request).await.map_err(|err| scrub_forge_tokens(&format!("{url}: {err}")))?;
+            let status = response.status().as_u16();
+            let body = Limited::new(response.into_body(), API_MOST).collect().await.map_err(|err| scrub_forge_tokens(&format!("{url}: {err}")))?.to_bytes();
+            Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
         })
         .await
         .map_err(|_| format!("{url} did not answer within {} s", API_WAIT.as_secs()))?

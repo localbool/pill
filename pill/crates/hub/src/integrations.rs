@@ -71,6 +71,7 @@ use serde_json::{json, Value};
 use crate::way_in::WayIn;
 
 pub mod appdrop;
+pub mod git_forge;
 pub mod health;
 pub mod oauth_broker;
 pub mod oauth_pkce;
@@ -120,7 +121,7 @@ pub const EXTENSION_PAIR_TOOL: &str = "integration_extension_pair";
 pub const SETUP_TOOLS: [&str; 8] = [PLUGIN_CHECK_TOOL, PROFILE_TEST_TOOL, OWNER_STEP_TOOL, OWNER_STEP_START_TOOL, OWNER_STEP_POLL_TOOL, OWNER_STEP_CANCEL_TOOL, OWNER_STEP_INPUT_TOOL, EXTENSION_PAIR_TOOL];
 /// The hub's Layer-2 integration tools, metered renders' among them
 /// ([`media_render::TOOLS`], NI-W7).
-pub const TOOLS: [&str; 20] = [
+pub const TOOLS: [&str; 22] = [
     CATALOG_TOOL,
     EXEC_TOOL,
     SUGGEST_TOOL,
@@ -141,6 +142,8 @@ pub const TOOLS: [&str; 20] = [
     media_render::TOOLS[2],
     media_render::TOOLS[3],
     media_render::TOOLS[4],
+    git_forge::TOOLS[0],
+    git_forge::TOOLS[1],
 ];
 /// What the catalog lists at most in one answer.
 pub const CATALOG_MOST: usize = 40;
@@ -2037,6 +2040,7 @@ pub fn specs() -> Vec<ToolSpec> {
     let mut all = base_specs();
     all.extend(appdrop::specs());
     all.extend(media_render::specs());
+    all.extend(git_forge::specs());
     all
 }
 
@@ -2204,6 +2208,7 @@ pub async fn call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> (
         REQUEST_ACCESS_TOOL => request_access(way, thread, args).await,
         appdrop if appdrop::TOOLS.contains(&appdrop) => Box::pin(appdrop::call(way, thread, appdrop, args)).await,
         render if media_render::TOOLS.contains(&render) => Box::pin(media_render::call(way, thread, render, args)).await,
+        forge if git_forge::TOOLS.contains(&forge) => Box::pin(git_forge::call(way, thread, forge, args)).await,
         other => Err(format!("`{other}` is not an integration tool")),
     };
     match done {
@@ -5163,7 +5168,7 @@ pub const OWNER_STEP_INPUT_COMMAND: &str = pill_proto::integrations_exec::OWNER_
 /// the owner's alone, held on the way in, never written, never kept for a
 /// replay and never logged with its arguments ([`unrecorded`]). The list the
 /// feed holds them aside by, from `pill-proto`, so the two never drift.
-pub const UNRECORDED_COMMANDS: [&str; 28] = pill_proto::integrations_exec::UNRECORDED_INTEGRATION_COMMANDS;
+pub const UNRECORDED_COMMANDS: [&str; 30] = pill_proto::integrations_exec::UNRECORDED_INTEGRATION_COMMANDS;
 /// Reads one of the owner's plugin files on a machine: what it would add.
 pub const PLUGIN_CHECK_COMMAND: &str = pill_proto::integrations_exec::UNRECORDED_PLUGIN_COMMANDS[0];
 /// Keeps one of the owner's plugins, in test.
@@ -5820,6 +5825,8 @@ async fn unrecorded_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -
         OPEN_PRIVACY_PANE_COMMAND => open_privacy_pane(way, actor, args).await,
         OWNER_STEP_START_COMMAND | OWNER_STEP_POLL_COMMAND | OWNER_STEP_CANCEL_COMMAND | OWNER_STEP_INPUT_COMMAND => owner_step::command(way, actor, name, args).await,
         pill_proto::integrations_exec::WALLET_UPDATE_COMMAND | pill_proto::integrations_exec::SPEND_CHECK_COMMAND => return Box::pin(stripe_link::command(way, actor, name, args)).await,
+        // A pull request's card refreshed or acted on by the member (NI-W2).
+        pill_proto::integrations_exec::PR_REFRESH_COMMAND | pill_proto::integrations_exec::PR_ACTION_COMMAND => return Box::pin(git_forge::command(way, actor, name, args)).await,
         // A lease's vault unlocked or locked, or a lease revoked (NI-P3).
         pill_proto::integrations_exec::SECRET_LEASE_UNLOCK_COMMAND | pill_proto::integrations_exec::SECRET_LEASE_LOCK_COMMAND | pill_proto::integrations_exec::SECRET_LEASE_REVOKE_COMMAND => {
             return Box::pin(crate::secret_leases::command(way, actor, name, args)).await

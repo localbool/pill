@@ -2559,6 +2559,11 @@ pub const WORKER_TOOLS: &[&str] = &[
     crate::integrations::media_render::UPDATE_TOOL,
     crate::integrations::media_render::STATUS_TOOL,
     crate::integrations::media_render::CANCEL_TOOL,
+    // A pull request kept as a live card (`integrations::git_forge`), and
+    // fetched again: both commit a deliverable's revision, so held from a
+    // thread that only reads (`READS_ONLY_HELD`).
+    crate::integrations::git_forge::SNAPSHOT_TOOL,
+    crate::integrations::git_forge::REFRESH_TOOL,
     // Deliverables, co-edited (`deliverables.rs`): inspected and compared
     // (reads), patched and proposed, and a revision committed from its
     // bytes, from a cloud sandbox too (never offered to a thread that only
@@ -2895,6 +2900,10 @@ pub const READS_ONLY_HELD: &[&str] = &[
     // Nor does it publish an app with AppDrop: it lists links and reads
     // their crash reports alone.
     crate::integrations::appdrop::PUBLISH_TOOL,
+    // Nor does it keep a pull request's card or fetch one again: each
+    // commits a deliverable's revision.
+    crate::integrations::git_forge::SNAPSHOT_TOOL,
+    crate::integrations::git_forge::REFRESH_TOOL,
     // Nor does it add a deliverable's revision, settle a proposal, leave
     // or discard a note, or archive one.
     "deliverable_commit_revision",
@@ -3056,6 +3065,10 @@ pub const REWIND_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"th
 /// Why a thread that only reads is refused `integration_appdrop_publish`.
 pub const APPDROP_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it may list AppDrop links (`integration_appdrop_drops`) and read their crash reports (`integration_appdrop_crashes`), never publish"}"#;
 
+/// Why a thread that only reads is refused `integration_pr_snapshot` or
+/// `integration_pr_refresh`: each commits a pull request card's revision.
+pub const PR_CARD_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it keeps no pull request card and fetches none again (each commits a revision); read a card that is there (`deliverable_inspect`), or flag what it needs to your own Hive (ask_raise or board_post)"}"#;
+
 /// Whether an `ask_raise`'s arguments name any deliverable to pin. None, a
 /// null and an empty list name none; anything else does, so what cannot be
 /// read is never let through as naming none.
@@ -3133,6 +3146,8 @@ pub fn reads_only_refused(tool: &str) -> &'static str {
         READS_ONLY_DISCUSSION_REFUSED
     } else if tool == crate::integrations::appdrop::PUBLISH_TOOL {
         APPDROP_READS_ONLY_REFUSED
+    } else if crate::integrations::git_forge::TOOLS.contains(&tool) {
+        PR_CARD_READS_ONLY_REFUSED
     } else if matches!(tool, "resource_take" | "resource_give_back" | "board_channel_pref") {
         READS_ONLY_CHANGE_REFUSED
     } else if tool == "node_remote_commands_configure" {
@@ -5384,6 +5399,7 @@ fn waits_long(tool: &str, args: &Value) -> bool {
     let blocking = args.get("blocking").and_then(Value::as_bool);
     match tool {
         "recall_ask" | CHANNEL_SEND | "integration_exec" | crate::integrations::appdrop::PUBLISH_TOOL => true,
+        crate::integrations::git_forge::SNAPSHOT_TOOL | crate::integrations::git_forge::REFRESH_TOOL => true,
         crate::file_save::ATTACHMENT_SAVE | crate::file_save::FILES_SAVE_FROM_NODE | crate::file_save::WIKI_ASSET_SAVE | crate::deliverables::SAVE => true,
         "consult_model" => blocking != Some(false),
         crate::ops::WAIT => true,
@@ -5622,6 +5638,9 @@ pub fn long_poll(tool: &str, arguments: &Value) -> bool {
         // An AppDrop build installed for, read and uploaded where it is (up
         // to 500 MB) takes minutes.
         crate::integrations::appdrop::PUBLISH_TOOL => true,
+        // A pull request read whole from its forge (several calls, and a
+        // profile's token asked of its machine first) may take a minute.
+        crate::integrations::git_forge::SNAPSHOT_TOOL | crate::integrations::git_forge::REFRESH_TOOL => true,
         // A file of up to 64 MiB carried into the thread's folder a chunk
         // at a time (`crate::file_save`) may take minutes.
         crate::file_save::ATTACHMENT_SAVE | crate::file_save::FILES_SAVE_FROM_NODE | crate::file_save::WIKI_ASSET_SAVE | crate::deliverables::SAVE => true,
@@ -6139,6 +6158,19 @@ impl Catalog {
             }
             unsaid(&mut tool.input);
         }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
+    /// The catalog without these of the hub's own tools
+    /// ([`hub_tools`], [`crate::Config::withheld_tools`]): in no list, found
+    /// by no search, and refused when called anyway ([`Tools::dispatch`]).
+    pub fn withholding(mut self, names: &[&str]) -> Catalog {
+        if names.is_empty() {
+            return self;
+        }
+        self.list.retain(|tool| !names.contains(&tool.name.as_str()));
+        self.schemas.retain(|name, _| !names.contains(&name.as_str()));
         self.digest = digest_of(&self.list);
         self
     }
@@ -7455,6 +7487,10 @@ impl Tools {
         // An integration run on the machine that keeps it, or asked for:
         // done by the hub, held to the thread's access first.
         if crate::integrations::TOOLS.contains(&frame.tool.as_str()) {
+            // A pull request card's: only where this hub offers it.
+            if crate::integrations::git_forge::TOOLS.contains(&frame.tool.as_str()) && !self.list.iter().any(|tool| tool.name == frame.tool) {
+                return (String::new(), Some(self.refused(&frame.thread, caller, &frame.tool).await), ArgsWrong::None);
+            }
             begun(start).await;
             let (content, error) = crate::integrations::call(&self.way, &frame.thread, &frame.tool, &arguments).await;
             return (content, error, ArgsWrong::None);
@@ -7621,6 +7657,17 @@ impl Tools {
         // command or by a read that names one.
         if read.is_none() || self.integration_reads.contains(&frame.tool) {
             if let Some(why) = self.not_offered(&frame.thread, &frame.tool, &arguments).await {
+                return (String::new(), Some(why), ArgsWrong::None);
+            }
+        }
+        // A published provider card (a pull request's, an AppDrop build)
+        // is what its provider says: never a revision a thread adds, a
+        // proposal it accepts, or a pull request's place it registers by
+        // the record's own tools, as the hub's refuse it
+        // (`deliverables::published_only`). The hub's own keeps send to
+        // the record directly, never as a thread's call.
+        if read.is_none() {
+            if let Some(why) = crate::deliverables::raw_revision_refused(&self.way.record, &frame.tool, &arguments).await {
                 return (String::new(), Some(why), ArgsWrong::None);
             }
         }
@@ -8614,6 +8661,26 @@ mod tests {
         }
     }
 
+    /// A tool withheld is in no list and has no schema, the digest is the
+    /// shorter list's, and every other tool is as it was.
+    #[test]
+    fn a_catalog_withholds_only_the_tools_it_is_told_to() {
+        let whole = Catalog::build(None);
+        let forge = crate::integrations::git_forge::TOOLS;
+        let (list, digest) = (whole.list.clone(), whole.digest.clone());
+        let same = whole.withholding(&[]);
+        assert_eq!((&same.list, &same.digest), (&list, &digest), "nothing withheld");
+        for name in forge {
+            assert!(same.schemas.contains_key(name) && list.iter().any(|tool| tool.name == name), "{name}");
+        }
+        let held = same.withholding(&forge);
+        let left: Vec<ToolSpec> = list.into_iter().filter(|tool| !forge.contains(&tool.name.as_str())).collect();
+        assert_eq!(held.list, left);
+        assert_eq!(held.digest, digest_of(&left));
+        assert_ne!(held.digest, digest, "a node is sent the shorter list");
+        assert!(forge.iter().all(|name| !held.schemas.contains_key(*name)));
+    }
+
     fn result_call(tool: &str) -> ToolCallFrame {
         ToolCallFrame { call: "c7".into(), thread: ThreadId::parse("thr_01JD0000000000000000000012").unwrap(), tool: tool.into(), arguments: json!({}), at: 0 }
     }
@@ -9030,6 +9097,13 @@ mod tests {
             assert!(WORKER_TOOLS.contains(&tool) && crate::integrations::TOOLS.contains(&tool), "{tool}");
         }
         assert!(!READS_ONLY_HELD.contains(&crate::integrations::appdrop::DROPS_TOOL) && !READS_ONLY_HELD.contains(&crate::integrations::appdrop::CRASHES_TOOL));
+        // A pull request's card (NI-W2): offered to workers, deferred, held
+        // from a thread that only reads (each commits a revision).
+        for tool in crate::integrations::git_forge::TOOLS {
+            assert!(WORKER_TOOLS.contains(&tool) && crate::integrations::TOOLS.contains(&tool) && pill_proto::tool_run::HUB_OWN_TOOLS.contains(&tool), "{tool}");
+            assert!(READS_ONLY_HELD.contains(&tool) && reads_only_refused(tool) == PR_CARD_READS_ONLY_REFUSED, "{tool}");
+            assert!(long_poll(tool, &json!({})) && waits_long(tool, &json!({})), "{tool}");
+        }
     }
 
     /// The git tools that only read stop where they stand once their node
@@ -12947,7 +13021,9 @@ mod tests {
         let tool = |name: &str| all.iter().find(|tool| tool.name == name).unwrap_or_else(|| panic!("`{name}` is a tool"));
         let worker = held_to(all.clone(), &AssistantCaller::Worker { drafts_outward: false });
         let names_for = |query: &str| -> Vec<String> { find(&worker, &[], query, None)["matches"].as_array().unwrap().iter().map(|one| one["name"].as_str().unwrap().to_owned()).collect() };
-        let gitish = |name: &str| ["git_", "branch_", "pr_"].iter().any(|head| name.starts_with(head));
+        // A forge's pull request kept as a card (`integration_pr_*`) is one
+        // of its pull-request tools too.
+        let gitish = |name: &str| ["git_", "branch_", "pr_", "integration_pr_"].iter().any(|head| name.starts_with(head));
         // A forge's name alone: its Git, branch and pull-request tools first.
         for forge in ["github", "gitlab"] {
             let names = names_for(forge);

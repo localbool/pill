@@ -2021,3 +2021,45 @@ export const notNowSays = (names: string): string => `Not now. Carry on without 
 
 /** Tells a thread's agent the member declined a suggestion ("Not now", 8.1): a message of theirs in the thread. */
 export const declineSuggestion = (thread: string, names: string) => call("thread.send", { thread, text: notNowSays(names) });
+
+// ------------------------------------------------------------------ a pull request card (NI-W2)
+
+/** What `integration.pr_refresh` answers: the pull request deliverable, its newest revision, and the snapshot it holds. */
+export interface PrRefreshOutput {
+  deliverable?: string;
+  revision?: string;
+  revision_number?: number;
+  changed?: boolean;
+  snapshot?: unknown;
+}
+
+/** What `integration.pr_action` answers: done, the ask settled when one was named, the snapshot after it. */
+export interface PrActionOutput extends PrRefreshOutput {
+  action?: "approve" | "request_changes" | "merge";
+  ok?: boolean;
+  outward_action?: string;
+  settled?: boolean;
+  merge_sha?: string | null;
+}
+
+/**
+ * One action on a pull request, as the member takes it: on its deliverable, or on an ask's part that pins it (`ask`,
+ * `part`, the pinned `deliverable` it acts on, and the ask's revision as drawn, `expect_rev`). Each names the head it
+ * was read at (`head_sha`), so the hub refuses it once newer commits landed.
+ */
+export interface PrActionArgs {
+  deliverable?: string;
+  ask?: string;
+  part?: string;
+  action: "approve" | "request_changes" | "merge";
+  comment?: string;
+  merge_method?: "squash" | "merge" | "rebase";
+  head_sha?: string;
+  expect_rev?: number;
+}
+
+/** Reads a pull request again from its forge (by its deliverable, or an ask's part that pins it): a new revision when it changed. */
+export const prRefresh = (a: { deliverable: string } | { ask: string; part: string }) => call<PrRefreshOutput>("integration.pr_refresh", { ...a });
+
+/** Approves a pull request, requests changes on it, or merges it. The hub's refusal comes back as its own words. */
+export const prAction = (a: PrActionArgs) => call<PrActionOutput>("integration.pr_action", { ...a });

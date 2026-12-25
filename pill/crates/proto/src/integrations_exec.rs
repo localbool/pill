@@ -122,7 +122,13 @@ pub const INTEGRATION_EGRESS_TIER_FEATURES: [(&str, &str); 3] = [(INTEGRATION_EG
 /// [`REMOTE_MCP_OAUTH_START_COMMAND`] and the three after it) is one too: a
 /// start carries a client secret, a finish a returned code, and a poll
 /// waits in a task of its own; none is ever kept for a replay.
-pub const UNRECORDED_SETUP_COMMANDS: [&str; 20] = [
+///
+/// A pull request's snapshot refreshed or acted on from Inbox or a
+/// deliverable card (`NI-W2`, [`PR_REFRESH_COMMAND`], [`PR_ACTION_COMMAND`])
+/// are too: each waits on the forge in a task of its own, and none is kept
+/// for a replay (a merge asked again is asked of the forge again, which
+/// says it is merged).
+pub const UNRECORDED_SETUP_COMMANDS: [&str; 22] = [
     "integration.install",
     "integration.profile_secret_set",
     "integration.profile_secret_clear",
@@ -143,7 +149,18 @@ pub const UNRECORDED_SETUP_COMMANDS: [&str; 20] = [
     PROFILE_SECRET_IMPORT_COMMAND,
     OWNER_STEP_INPUT_COMMAND,
     OPEN_PRIVACY_PANE_COMMAND,
+    PR_REFRESH_COMMAND,
+    PR_ACTION_COMMAND,
 ];
+
+/// A pull request's snapshot fetched from its forge again and committed as
+/// its deliverable's next revision when it changed (`NI-W2`): the member's
+/// alone, from a pull request card or an Inbox ask.
+pub const PR_REFRESH_COMMAND: &str = "integration.pr_refresh";
+/// A pull request approved, sent back with changes asked for, or merged at
+/// its forge as the member (`NI-W2`), the Inbox ask that pins it settled:
+/// the member's alone, never an agent's tool.
+pub const PR_ACTION_COMMAND: &str = "integration.pr_action";
 
 /// A `secret_lease` part's vault unlocked for a while, after the member's
 /// own check on his device (Face ID, a passkey): the owner's alone, never
@@ -215,7 +232,7 @@ pub const UNRECORDED_PLUGIN_COMMANDS: [&str; 4] = ["integration.plugin_check", "
 /// [`UNRECORDED_SETUP_COMMANDS`], [`UNRECORDED_PLUGIN_COMMANDS`] and a
 /// metered render's approval, cancel and the member's own upsert
 /// ([`crate::media_render::MEDIA_RENDER_COMMANDS`], NI-W7).
-pub const UNRECORDED_INTEGRATION_COMMANDS: [&str; 28] = [
+pub const UNRECORDED_INTEGRATION_COMMANDS: [&str; 30] = [
     EXTENSION_PAIR_COMMAND,
     UNRECORDED_SETUP_COMMANDS[0],
     UNRECORDED_SETUP_COMMANDS[1],
@@ -237,6 +254,8 @@ pub const UNRECORDED_INTEGRATION_COMMANDS: [&str; 28] = [
     UNRECORDED_SETUP_COMMANDS[17],
     UNRECORDED_SETUP_COMMANDS[18],
     UNRECORDED_SETUP_COMMANDS[19],
+    UNRECORDED_SETUP_COMMANDS[20],
+    UNRECORDED_SETUP_COMMANDS[21],
     UNRECORDED_PLUGIN_COMMANDS[0],
     UNRECORDED_PLUGIN_COMMANDS[1],
     UNRECORDED_PLUGIN_COMMANDS[2],

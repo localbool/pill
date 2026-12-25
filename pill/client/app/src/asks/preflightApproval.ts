@@ -5,6 +5,7 @@
 // only says what the part shows. Pure.
 
 import { amountWords } from "./spendApproval";
+import { prSettled } from "./prPreflight";
 
 type Obj = Record<string, unknown>;
 const s = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
@@ -291,8 +292,11 @@ export function signerWord(status: string): { word: string; tone: ChipTone } {
   return { word: status.charAt(0).toUpperCase() + status.slice(1).replace(/_/g, " "), tone: "quiet" };
 }
 
-/** What a settled one's answer says, as a chip: the approve label done, or declined. */
+/** What a settled one's answer says, as a chip: the approve label done, or declined; a pull request's by how it settled. */
 export function preflightDone(part: unknown, p: Pick<Preflight, "approveLabel" | "category">): { word: string; no: boolean } {
+  // A pull request's (NI-W2): Approved, Merged or Changes requested by what the hub settled it through (`prPreflight.ts`).
+  const pr = p.category === "pull_request" ? prSettled(part) : null;
+  if (pr) return pr;
   const v = s(o(o(o(part).answer).value).kind);
   if (v === "no") return { word: "Declined", no: true };
   if (v === "text") return { word: "Answered in words", no: true };

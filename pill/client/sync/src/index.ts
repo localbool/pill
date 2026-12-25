@@ -20,7 +20,7 @@ export type { ListSpec } from "./lists.js";
 export type { Answer, BoardAsk, FilesAsk, ItemsPageQuery, NoticesPageQuery, PageAuthAsk, PageAuthChange, PageResult, ThreadsPageQuery, Picks, SidebarPageStoreChange, Status, ViewContractChange, SyncPhase, SyncProgress, Window } from "./protocol.js";
 export { messageSender, startOf, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, THREADS_PAGE_FILTERS, THREADS_PAGE_QUERY_MAX, THREADS_PAGE_SCOPES, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE } from "./frames.js";
 export type { PageAuthBundle, PageAuthClientAction, PageAuthKind, PageAuthScope, PageAuthStatus } from "./frames.js";
-export { TERMINAL_PTY } from "./frames.js";
+export { INTEGRATION_PR_CARD, TERMINAL_PTY } from "./frames.js";
 export type { TerminalEventFrame, TerminalEventKind, TerminalNodeNote, TerminalSessionInfo } from "./frames.js";
 export type { AnyRow, ThreadPageBucket, ChannelAddress, GroupMember, MessageSender, ResolvedGroupMember, Row, Piece, Json, Expect, ChangedFile, ChangesGot, ChannelSentGot, DiffNote, SentOnChannel, Provider, HarnessSignInAction, HarnessSignInUsage, HarnessSignInUsageWindow, NodeHarnessSignIn, HarnessUpdatesAction, NodeHarnessUpdate, CuaPipFrame, IntegrationPipFrame, IntegrationPipFrameEvent, IntegrationSessionFramesGot, IntegrationSessionKind, IntegrationSessionLiveUrlFrame, IntegrationSessionLiveUrlEvent, IntegrationSessionRow, IntegrationSessionState, IntegrationSessionStopReason, NotifyFrame, NotifyDismissFrame, QuickApprove, QuickReply, QuickReplyField, RegisterPushFrame } from "./frames.js";
 export { ID_PREFIX, isBoardChannelId, isContactId, isDeliverableId, isItemId, isMemberId, isNodeId, isOutcomeId, isPageId, isPlaceId, isProjectId, isRoutineId, isThreadId, isTypedId, ulid, rowId } from "./ids.js";

@@ -33,6 +33,7 @@ const C = await load("thread/DeliverableCard", {
   "./besideStore": "const besideOf = () => null, openBeside = () => {}, sameTarget = () => false;",
   "../ui": "const Ic = () => null;",
   "../deliverables/release/releaseTypes": "const isReleaseDeliverable = () => false;",
+  "../deliverables/pullRequest/prFeature": "const prCardHidden = () => false;",
   "../shell/popout": "const canOpenNewWindow = () => false, capturePopoutClicks = () => {}, deliverablePopoutTarget = () => null, openInNewWindow = () => {}, takePopoutClick = () => false;",
   "../shell/spatialTransition": "const captureOrigin = () => {};",
 });

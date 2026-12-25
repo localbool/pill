@@ -73,6 +73,9 @@ pub const HUB_OWN_TOOLS: &[&str] = &[
     "integration_appdrop_publish",
     "integration_appdrop_drops",
     "integration_appdrop_crashes",
+    // A pull request's snapshot kept as a deliverable (`NI-W2`).
+    "integration_pr_snapshot",
+    "integration_pr_refresh",
     // Saves into a thread's own folder (the hub's `file_save`).
     "deliverable_save",
     "attachment_save",

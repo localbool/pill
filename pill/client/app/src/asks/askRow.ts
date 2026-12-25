@@ -47,12 +47,16 @@ const taken = new Map<string, Set<() => void>>();
  * screen of one of them showing the hub's record (the copy does not hold the ask) reads that record again. Nothing else
  * would tell it: the copy says nothing of a row it never held, and it can miss an ask the hub had raised and closed
  * while the line was behind. Refused, the wake drawn ahead of the hub on the thread that asked goes at once
- * (`droppedHere`, by the command's id), never held for a copy that will not come.
+ * (`droppedHere`, by the command's id), never held for a copy that will not come. A pull request's action (NI-W2) is the
+ * hub's own command, which draws no wake ahead: it names no id.
  */
-export function answering<T extends { id: string; answer: Promise<{ ok: boolean }> }>(asks: readonly string[], sent: T): T {
+export function answering<T extends { id?: string; answer: Promise<{ ok: boolean }> }>(asks: readonly string[], sent: T): T {
   sent.answer.then(
     (a) => {
-      if (!a.ok) return droppedHere(sent.id);
+      if (!a.ok) {
+        if (sent.id) droppedHere(sent.id);
+        return;
+      }
       for (const id of new Set(asks)) for (const told of [...(taken.get(id) ?? [])]) told();
     },
     () => {},

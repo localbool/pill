@@ -615,7 +615,7 @@ impl From<StoreError> for PlanFail {
 /// forge (an address's scheme, any user or key, and its host dropped; an
 /// SCP-like `git@host:` too), in lowercase, with no `/` around it and no
 /// `.git` after it. Never holds a key: what was before an `@` is dropped.
-fn repo_key(repo: &str) -> String {
+pub(crate) fn repo_key(repo: &str) -> String {
     let repo = repo.trim().to_ascii_lowercase();
     let path = match repo.split_once("://") {
         Some((_, rest)) => rest.split_once('/').map_or("", |(_, path)| path).to_owned(),

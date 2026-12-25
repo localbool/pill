@@ -808,7 +808,10 @@ fn a_worker_is_offered_its_tier_within_its_budget() {
     // Measured 212 once Integration Routing's two left; 214 again since a
     // wiki picture is seen and saved (`wiki_asset_read`, `wiki_asset_save`;
     // deferred, never core, the save held from a reader).
-    assert!(worker.len() <= 214, "{} worker tools", worker.len());
+    // 216 since NI-W2's pull request cards (`integration_pr_snapshot`,
+    // `integration_pr_refresh`; deferred, never core, held from a reader)
+    // are a worker's.
+    assert!(worker.len() <= 216, "{} worker tools", worker.len());
     assert!(WORKER_TOOLS.contains(&"project_check_in_state") && worker_names_of(&worker).contains("project_check_in_state"));
     for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }] {
         assert!(allowed("project_check_in_state", &caller) && !listed("project_check_in_state", &caller), "deferred for {caller:?}");
@@ -842,10 +845,11 @@ fn a_worker_is_offered_its_tier_within_its_budget() {
     // tier's (measured 213_195 of 588_982 B, 36.20%).
     // Still 37% with NI-W7's five metered render tools and
     // `deliverable_promote` (+6, deferred, never core) every tier's too
-    // (measured 221_608 of 599_355 B, 36.97%, `-r27`): the next tool that is
-    // every tier's likely takes it over.
+    // (measured 221_608 of 599_355 B, 36.97%, `-r27`).
+    // 38% since NI-W2's two pull request card tools (deferred, never core)
+    // are every tier's (measured 223_077 of 600_824 B, 37.13%).
     eprintln!("worker share: {} of {} bytes as sent", as_sent(&worker), as_sent(&all));
-    assert!(as_sent(&worker) * 100 <= as_sent(&all) * 37, "the worker's list is {} of {} bytes", as_sent(&worker), as_sent(&all));
+    assert!(as_sent(&worker) * 100 <= as_sent(&all) * 38, "the worker's list is {} of {} bytes", as_sent(&worker), as_sent(&all));
     let names = |list: &[ToolSpec]| list.iter().map(|tool| tool.name.clone()).collect::<HashSet<_>>();
     let (worker_names, hive_names, home_names) = (names(&worker), names(&hive), names(&home));
     // The Hive's own (`HIVE_ONLY_TOOLS`, refused outside a project) apart,
@@ -1316,8 +1320,12 @@ mod ceilings {
     // home 548_975, owner 593_116 (they add about 2.1 KB to a worker, a
     // writer and the Hive, 1.4 KB to home and owner). No byte ceiling is
     // raised.
+    // NI-W2's pull request cards (`integration_pr_snapshot`,
+    // `integration_pr_refresh`) join every tier through `WORKER_TOOLS` (+2
+    // each, deferred, never core): worker 216, writer 223, Hive 347. No byte
+    // ceiling is raised.
     pub const WORKER_BYTES: usize = 226_500;
-    pub const WRITER_TOOLS: usize = 221;
+    pub const WRITER_TOOLS: usize = 223;
     pub const WRITER_BYTES: usize = 233_500;
     // `thread_set_auto_settle` (+1 through the Hive's `thread_` prefix; never
     // a worker's or a writer's; deferred, never core, under 1 KB as sent).
@@ -1363,7 +1371,8 @@ mod ceilings {
     // `thread_set_prompt_cache_ttl` (+1 through the Hive's `thread_`
     // prefix; deferred, never core): Hive 343, within main's byte ceiling.
     // With a wiki picture seen and saved (+2, see the worker's note): Hive 345.
-    pub const HIVE_TOOLS: usize = 345;
+    // With NI-W2's two (see the worker's note): Hive 347.
+    pub const HIVE_TOOLS: usize = 347;
     pub const HIVE_BYTES: usize = 383_500;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
@@ -1502,9 +1511,10 @@ mod ceilings {
     // opt-in 1h prompt cache and pre-expiry idle compaction; deferred):
     // home 543, owner 586, within main's byte ceilings.
     // + `wiki_asset_save` (+1, see the worker's note): home 544, owner 587.
-    pub const HOME_TOOLS: usize = 544;
+    // NI-W2 (+2, see the worker's note): home 546, owner 589.
+    pub const HOME_TOOLS: usize = 546;
     pub const HOME_BYTES: usize = 553_000;
-    pub const OWNER_TOOLS: usize = 587;
+    pub const OWNER_TOOLS: usize = 589;
     pub const OWNER_BYTES: usize = 598_000;
 }
 

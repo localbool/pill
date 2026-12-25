@@ -55,9 +55,10 @@ export const TURN_TAIL_MS = 2_000;
 /**
  * The tools that write a deliverable, by tool id (`mcp__pill__deliverable_register`, `deliverable_patch`, a revision
  * committed from its bytes, a working asset promoted, …), and AppDrop's publish, whose build the hub keeps as a release
- * deliverable (one revision per build).
+ * deliverable (one revision per build), and a forge's pull request snapshot or refresh (NI-W2), which the hub keeps as a
+ * pull request deliverable (one revision per change).
  */
-const WRITE_TOOL = /(^|[\s:_.])(deliverable_(register|patch|propose|commit|promote)|integration_appdrop_publish)$/;
+const WRITE_TOOL = /(^|[\s:_.])(deliverable_(register|patch|propose|commit|promote)|integration_appdrop_publish|integration_pr_(snapshot|refresh))$/;
 /** The same calls by the hub's label (`Register a deliverable`, `Edit a deliverable`, `Propose a deliverable edit`,
  * `Commit a deliverable revision`, `Promote a deliverable`, `Published an app with AppDrop`), for a call whose node
  * said no tool id. */

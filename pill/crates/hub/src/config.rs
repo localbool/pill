@@ -793,6 +793,19 @@ impl Config {
         self.vault_password_enabled || self.resolve_advertised_features().tokens.iter().any(|token| token == pill_proto::vault::VAULT_PASSWORD_FEATURE)
     }
 
+    /// The hub's own tools it offers no thread: those of a part of the app
+    /// this hub does not say it offers, so no agent makes what no screen
+    /// draws. A pull request's card (`git_forges_pr_card`) is the one such
+    /// part with tools.
+    pub fn withheld_tools(&self) -> &'static [&'static str] {
+        let said = format!("{}{}", pill_proto::features::FEATURE_PREFIX, crate::integrations::git_forge::FEATURE);
+        if self.resolve_advertised_features().tokens.contains(&said) {
+            &[]
+        } else {
+            &crate::integrations::git_forge::TOOLS
+        }
+    }
+
     /// From the environment, the way the node is configured: the same
     /// binary serves any machine.
     pub fn from_env() -> Result<Config, String> {
@@ -1591,6 +1604,23 @@ mod tests {
         assert!(!config.offers_vault_password());
         config.vault_password_enabled = true;
         assert!(config.offers_vault_password());
+    }
+
+    /// The pull request card's two tools go with its part of the app: on
+    /// Redpill, or where the hub is told to by name; never on Stable.
+    #[test]
+    fn a_pull_request_cards_tools_are_withheld_where_its_part_is_not_offered() {
+        let forge = crate::integrations::git_forge::TOOLS;
+        let mut config = Config::at("/nowhere");
+        config.app_version = "0.1.1+abc123".into();
+        assert_eq!(config.withheld_tools(), forge, "Stable");
+        config.features_override = Some("git_forges_pr_card".into());
+        assert!(config.withheld_tools().is_empty(), "told by name");
+        config.features_override = None;
+        config.app_version = "0.1.1-redpill.46+abc123".into();
+        assert!(config.withheld_tools().is_empty(), "Redpill");
+        config.features_override = Some("-git_forges_pr_card".into());
+        assert_eq!(config.withheld_tools(), forge, "turned off by name");
     }
 
     /// A hub made in code (every test's, every demo's) sends no machine an
