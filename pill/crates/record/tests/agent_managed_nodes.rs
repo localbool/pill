@@ -646,15 +646,22 @@ fn running_on(w: &mut World, project: &ProjectId, title: &str, parent: Option<&T
     let mut create = new_thread(Some(project), title);
     create.target = Some(target(node));
     create.parent = parent.map(|thread| ThreadParent { thread: thread.clone(), parent_as: ParentAs::Helper });
-    let thread: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
-    w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
-    let turn = row_of(w, &thread).turn.expect("a turn");
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(node.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    let by = w.member();
+    let thread = begun_on(w, by, create, node);
     for at in reads {
         w.ok(w.member(), Command::ThreadAllowPaths(ThreadAllowPaths { thread: Some(thread.clone()), paths: vec!["/srv/logs".into()], node: Some((*at).clone()), why: None }));
     }
     let row = row_of(w, &thread);
     assert_eq!((row.state, row.node.as_ref(), row.target.as_ref(), row.node_paths.len()), (ThreadState::Running, Some(node), Some(&target(node)), reads.len()), "the premise");
+    thread
+}
+
+/// The thread `create` makes for `by`, its turn begun on `node`.
+fn begun_on(w: &mut World, by: Actor, create: ThreadCreate, node: &NodeId) -> ThreadId {
+    let thread: ThreadId = made(&w.ok(by, Command::ThreadCreate(create)));
+    w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    let turn = row_of(w, &thread).turn.expect("a turn");
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(node.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
     thread
 }
 
@@ -781,4 +788,53 @@ fn a_move_frees_the_helpers_at_rest_on_a_server_and_is_refused_by_one_running_th
     assert_eq!(told, freed, "each is told");
     let row = row_of(&w, &beside);
     assert_eq!((row.node.as_ref(), row.node_paths.len()), (Some(&id), 1), "a thread not under it keeps its own");
+}
+
+/// A thread moved off its project's server runs next where the project it
+/// comes to puts it: whoever moves it there is held to that, not to the
+/// server it let go of. One that only reads moves none onto a machine so,
+/// whether it lived on the server or was only set to run there; any other
+/// does, where the machine takes work from other places.
+#[test]
+fn a_move_off_a_server_is_held_to_where_the_thread_runs_then() {
+    let mut w = World::new();
+    let shop = w.project("Shop");
+    let other = w.project("Other");
+    let ops = w.thread(Some(&shop), "Ops");
+    let id = server(&mut w, &ops);
+    let studio: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: digest(20) })));
+    let reader = w.role("Reader", |r| r.reads_only = true);
+    let helper = w.role("Helper", |_| ());
+    let writing = w.thread(None, "Writing");
+    let mut reads = new_thread(None, "Reading");
+    reads.role = Some(reader);
+    let reading: ThreadId = made(&w.ok(World::agent(&writing), Command::ThreadCreate(reads)));
+    let hive = w.hive(&shop);
+    let remote = |enabled| Command::NodeRemoteCommandsConfigure(NodeRemoteCommandsConfigure { node: studio.clone(), enabled });
+    for lived in [true, false] {
+        let mut create = new_thread(Some(&shop), "On the server");
+        create.role = Some(helper.clone());
+        create.target = Some(target(&id));
+        let thread = if lived {
+            let thread = begun_on(&mut w, World::agent(&hive), create, &id);
+            rests(&mut w, &thread);
+            thread
+        } else {
+            made(&w.ok(World::agent(&hive), Command::ThreadCreate(create)))
+        };
+        let before = row_of(&w, &thread);
+        assert_eq!((before.node.is_some(), before.target.as_ref()), (lived, Some(&target(&id))), "the premise");
+        let refused = w.refused(World::agent(&reading), move_to(&thread, Some(&other)));
+        assert!(refused.to_string().contains("only reads"), "lived there {lived}: {refused}");
+        assert_eq!(row_of(&w, &thread), before, "nothing changed");
+
+        w.ok(w.member(), remote(false));
+        let refused = w.refused(World::agent(&writing), move_to(&thread, Some(&other)));
+        assert!(refused.to_string().contains("Remote commands are off"), "lived there {lived}: {refused}");
+        assert_eq!(row_of(&w, &thread), before, "nothing changed");
+        w.ok(w.member(), remote(true));
+        w.ok(World::agent(&writing), move_to(&thread, Some(&other)));
+        let row = row_of(&w, &thread);
+        assert_eq!((row.project.as_ref(), &row.node, &row.target), (Some(&other), &None, &None), "lived there {lived}");
+    }
 }

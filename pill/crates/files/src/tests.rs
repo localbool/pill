@@ -1871,6 +1871,12 @@ fn a_large_vault_never_hides_a_hard_link_to_a_key() {
     for never in ["notes.txt", "more.txt", "last.txt", "again.rs"] {
         assert!(walled_read(&repo.join(never), Some(&walls)).error.is_some(), "{never}");
     }
+    // Said as it is: a key found is a key, one that can't be told apart is
+    // refused for that.
+    let key = repo.join("more.txt");
+    assert_eq!(walled_read(&key, Some(&walls)).error, Some(host_never_read(&text(&key))));
+    let unsure = repo.join("again.rs");
+    assert_eq!(walled_read(&unsure, Some(&walls)).error, Some(host_link_unsure(&text(&unsure))));
     assert_eq!(walled_read(&repo.join(".env.example"), Some(&walls)).error, None, "one name");
     let _ = std::fs::remove_dir_all(&root);
 }

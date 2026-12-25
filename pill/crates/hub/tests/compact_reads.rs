@@ -398,7 +398,10 @@ async fn closed_items_are_paged_for_a_thread_and_whole_for_the_members_plain_rea
     keys.sort_unstable();
     assert_eq!(keys, ["items", "project", "rev"], "{keys:?}");
     let of: pill_proto::ProjectId = project.parse().unwrap();
-    let recorded = hub.record.read(move |store| store.closed_items(&of, pill_proto::Revision::ZERO)).await.unwrap();
+    let mut recorded = hub.record.read(move |store| store.closed_items(&of, pill_proto::Revision::ZERO)).await.unwrap();
+    // But whose word placed each, the record's own, told to no one.
+    assert!(recorded.iter().all(|item| item.placed_by.is_some()));
+    recorded.iter_mut().for_each(|item| item.placed_by = None);
     assert_eq!(theirs["items"], serde_json::to_value(&recorded).unwrap(), "whole, in the record's order");
     assert_eq!(theirs["items"].as_array().unwrap().len(), 30);
     assert!(theirs["items"].as_array().unwrap().iter().all(|item| item["proof"]["what"]["note"] == json!(note) && item["body"].as_str().is_some_and(|body| body.len() > 800)));

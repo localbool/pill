@@ -392,7 +392,9 @@ fn gone_at(l: &mut Lab, at: SetAt) -> (&'static str, &'static str) {
             let old = pair(&mut l.w, "Old laptop", 2);
             l.w.ok(l.w.member(), set_role_target(&l.workhorse, target(format!("node:{old}"))));
             revoke(&mut l.w, &old);
-            ("Old laptop is revoked", "its role ")
+            // Which machine it was is told to no work: whom its place was
+            // kept for may have gone with it.
+            ("the machine set there is revoked", "its role ")
         }
         SetAt::Project => {
             let gone = provider(&mut l.w, "Gone");

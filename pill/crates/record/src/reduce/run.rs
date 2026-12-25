@@ -679,8 +679,9 @@ fn create_thread_minted(
         }
         // A routine's run, by its scope's sight, the same way (#12815 L1).
         routine_sees(ctx, RowRef::new(RowKind::Place, place.as_str()), |viewer| viewer.place_seen(ctx, place))?;
-        may::place(ctx, role_id.as_ref(), place)?;
+        // Its reach before its role: what a role may not use is said by name.
         super::reach::used_in(ctx, &ReachTarget::Place { place: place.clone() }, a.project.as_ref())?;
+        may::place(ctx, role_id.as_ref(), place)?;
     }
     // A thread starts another only in a role that may do no more than its
     // own.
@@ -2626,6 +2627,8 @@ pub(crate) fn thread_move(ctx: &mut Ctx, a: &ThreadMove) -> R<Output> {
         super::direct::moved(ctx, held, &mut row)?;
     }
     ctx.put(&mut row)?;
+    // As it was weighed, before anything it was bound to lets go of it.
+    let bound = row.clone();
     let words = match &row.project {
         Some(project) => ctx.need::<Project>(project.as_str())?.name,
         None => "outside projects".to_owned(),
@@ -2690,6 +2693,13 @@ pub(crate) fn thread_move(ctx: &mut Ctx, a: &ThreadMove) -> R<Output> {
             &format!("it moved to {words}"),
             &format!("Moving {title} to {words}"),
         )?;
+        // Let go of the server or the place that said where it runs, it runs
+        // where the project it came to puts it: held to that too, as it was
+        // weighed above still bound to what it left.
+        let settled: Thread = ctx.need(row.id.as_str())?;
+        if (&settled.node, &settled.target, &settled.place, &settled.pinned_place) != (&bound.node, &bound.target, &bound.place, &bound.pinned_place) {
+            super::remote::check_project_move(ctx, &before, &settled)?;
+        }
         // An open ask raised to a Hive thread that no longer sees it (the
         // thread, or one under it, moved behind a sealed wall) is the
         // member's now.

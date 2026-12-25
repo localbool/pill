@@ -342,6 +342,16 @@ pub fn host_never_read(path: &str) -> String {
     format!("{} holds keys, logins or Pill's own state, and is never read", path.trim())
 }
 
+/// What a read is said of a file with another name on the machine (a hard
+/// link), where a folder of keys and logins there holds more files than are
+/// looked at: it may be one of them, so it is refused, by its real reason.
+pub fn host_link_unsure(path: &str) -> String {
+    format!(
+        "{} has another name on this machine (a hard link), and a folder of keys and logins there (`~/.docker` or `~/.kube`, say) holds too many files to tell whether it is one of them, so it is not read",
+        path.trim()
+    )
+}
+
 /// Whether a folder a task may name is still one to ask about before it
 /// leaves the machine unasked: a whole volume ([`whole_volume`]), whose
 /// pack could fill the machine's disk (a sandbox job is refused one

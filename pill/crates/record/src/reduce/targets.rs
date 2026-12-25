@@ -53,13 +53,48 @@ impl Held {
     }
 }
 
+/// Said in place of a machine, by whoever is told why work cannot run where
+/// it is set to, when that work may not be told of the machine ([`untold`]).
+const NONE_REACHED: &str = "no machine this work reaches is set there";
+/// The same of one revoked: whom its place was kept for went with the place,
+/// so no work is told which machine it was.
+const REVOKED: &str = "the machine set there is revoked";
+
+/// What `work` is told in place of the machine `target` names, where it may
+/// not be told of it: neither its name nor its id. None: it may be told (its
+/// machine, or that machine's Isolated VM, reaches it), or no machine is
+/// named, or none has that id. A provider's sandbox is no machine a target
+/// names, so no work is told of one, as `remote::told_of` has it. For what is
+/// said on the hub's behalf, which may itself be told of any
+/// (`remote::told_of`): a start it refuses is told to the project's Hive and
+/// kept on the task.
+fn untold(ctx: &Ctx, target: &ExecTarget, work: &Reaching) -> R<Option<&'static str>> {
+    let Some(node) = target.node() else { return Ok(None) };
+    let Some(row) = ctx.get::<Node>(node.as_str())? else { return Ok(None) };
+    if row.revoked {
+        return Ok(Some(REVOKED));
+    }
+    if row.sandbox.is_some() {
+        return Ok(Some(NONE_REACHED));
+    }
+    let h = held(ctx)?;
+    let reaches = |isolated: bool| pill_proto::targets::machine_reaches(&h.workspace.sandbox_providers, &h.places, node, Some(&row), isolated, work);
+    Ok((!reaches(false) && !(target.isolated() && reaches(true))).then_some(NONE_REACHED))
+}
+
 /// Checks a target for work (`reaching`), or for the whole workspace.
 /// A machine the calling thread's work does not reach reads as one that is
-/// not there, before anything else is said of it.
+/// not there, before anything else is said of it; of what the hub starts,
+/// the work's own reach decides what is said ([`untold`]).
 fn check(ctx: &Ctx, target: &ExecTarget, reaching: Option<&Reaching>) -> R<()> {
     if let Some(node) = target.node() {
         if !super::remote::told_of(ctx, target)? {
             return no(Rejected::NotFound { row: RowRef::new(RowKind::Node, node.as_str()) });
+        }
+    }
+    if let (Actor::Hub, Some(work)) = (&ctx.actor, reaching) {
+        if let Some(why) = untold(ctx, target, work)? {
+            return invalid(why);
         }
     }
     let held = held(ctx)?;
@@ -403,12 +438,18 @@ pub(crate) fn check_for_thread(ctx: &Ctx, target: &ExecTarget, thread: &Thread) 
 
 /// Why `target` cannot be named for `thread` ([`check_for_thread`]), if it
 /// cannot: for a refusal that says where the target is set. Names no
-/// machine the calling thread's work does not reach.
+/// machine the calling thread's work does not reach, nor, for a start of
+/// the hub's, one `thread`'s own does not.
 pub(crate) fn refusal_for_thread(ctx: &Ctx, target: &ExecTarget, thread: &Thread) -> R<Option<String>> {
     if !super::remote::told_of(ctx, target)? {
-        return Ok(Some("no machine this work reaches is set there".to_owned()));
+        return Ok(Some(NONE_REACHED.to_owned()));
     }
     let reaching = reach::reaching(ctx, thread)?;
+    if matches!(ctx.actor, Actor::Hub) {
+        if let Some(why) = untold(ctx, target, &reaching)? {
+            return Ok(Some(why.to_owned()));
+        }
+    }
     Ok(held(ctx)?.places().check(target, Some(&reaching)).err())
 }
 
@@ -618,7 +659,9 @@ pub(crate) fn moved_target_reaches(ctx: &Ctx, project: Option<&ProjectId>, targe
 /// unavailable for now) and a node offline or paused let the worker start
 /// and wait at placement until it can run, so the hub never turns the
 /// task's `auto_dispatch` off for it. None: nothing inherited, or one it
-/// may start at.
+/// may start at. A machine the project's work (or the calling thread's) may
+/// not be told of is not named, whoever asks: the words are kept on the task
+/// and told to the project's Hive ([`untold`]).
 pub(crate) fn inherited_refusal(ctx: &Ctx, project: &ProjectId, role: &Role) -> R<Option<String>> {
     let role_target = role_target(ctx, Some(&role.id))?;
     let project_target = ctx.get::<Project>(project.as_str())?.and_then(|p| p.target);
@@ -633,10 +676,17 @@ pub(crate) fn inherited_refusal(ctx: &Ctx, project: &ProjectId, role: &Role) -> 
     };
     let work = reach::of_work(ctx, Some(project))?;
     let refused = held(ctx)?.places().check_classified(target, Some(&work)).err().filter(|refused| refused.lasting);
-    Ok(refused.map(|refused| {
-        let why = refused.reason;
-        format!("it would run at {target}, set as {at}, where it cannot run now: {why}. Change or clear that target, or name one for the task, then start it again")
-    }))
+    let Some(refused) = refused else { return Ok(None) };
+    let mut unnamed = untold(ctx, target, &work)?;
+    if let (None, Actor::Thread { thread }) = (unnamed, &ctx.actor) {
+        let by: Thread = ctx.need(thread.as_str())?;
+        unnamed = untold(ctx, target, &reach::reaching(ctx, &by)?)?;
+    }
+    let (target, why) = match unnamed {
+        Some(why) => ("a machine".to_owned(), why.to_owned()),
+        None => (target.to_string(), refused.reason),
+    };
+    Ok(Some(format!("it would run at {target}, set as {at}, where it cannot run now: {why}. Change or clear that target, or name one for the task, then start it again")))
 }
 
 /// Whether the reach of the Isolated VM or the sandbox providers a target

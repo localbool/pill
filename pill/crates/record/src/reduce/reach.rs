@@ -385,6 +385,16 @@ pub(crate) fn waits_for(needs: ReachNeeds, reaching: &Reaching) -> Capacity {
     }
 }
 
+/// A resource out of the work's reach, as a refusal says it: by its name,
+/// but a place the hub starts work at by none. Its refusal is told to that
+/// work's Hive, which is told of no machine its work does not reach.
+fn said_as(ctx: &Ctx, target: &ReachTarget, name: String) -> String {
+    match (&ctx.actor, target) {
+        (Actor::Hub, ReachTarget::Place { .. }) => "the place it must run at".to_owned(),
+        _ => name,
+    }
+}
+
 /// A resource used by work of a project (none: outside projects): refused
 /// unless its reach covers it.
 pub(crate) fn used_in(ctx: &Ctx, target: &ReachTarget, project: Option<&ProjectId>) -> R<()> {
@@ -393,6 +403,7 @@ pub(crate) fn used_in(ctx: &Ctx, target: &ReachTarget, project: Option<&ProjectI
     if work.covers(&reach) {
         return Ok(());
     }
+    let name = said_as(ctx, target, name);
     invalid(format!(
         "{name} does not reach {}: set who may use it first, or use one that does",
         where_words(ctx, &work.own)?
@@ -411,6 +422,7 @@ pub(crate) fn used_by(ctx: &Ctx, target: &ReachTarget, thread: &Thread) -> R<Str
     if let ReachTarget::Place { place } = target {
         super::remote::place_reached(ctx, place)?;
     }
+    let name = said_as(ctx, target, name);
     invalid(format!(
         "{name} does not reach this thread ({})",
         where_words(ctx, reaching.blocker())?

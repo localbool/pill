@@ -4397,7 +4397,12 @@ impl<'a> Seer<'a> {
             // only where that place reaches the caller too.
             C::Channels | C::Places | C::Connections | C::GitAccounts => match serde_json::from_value::<Reach>(row["reach"].clone()) {
                 Ok(mut reach) => {
-                    let seen = self.sight.reached(&reach);
+                    // A place on a machine names it: seen only by a thread
+                    // told of that machine (one in an Isolated VM is told of
+                    // none). A revoked machine's is seen by none, stricter
+                    // than `places.list`, which keeps it.
+                    let machine_told = collection != C::Places || row["node"].as_str().is_none_or(|node| self.sight.machines.iter().any(|m| m.as_str() == node));
+                    let seen = machine_told && self.sight.reached(&reach);
                     if seen {
                         self.scrub_reach(&mut reach);
                         row["reach"] = serde_json::to_value(&reach).unwrap_or(Value::Null);
@@ -6861,6 +6866,9 @@ async fn items_closed(record: &Record, sight: &Sight, asked: ItemsClosedArgs) ->
                     item.rev = item.own_revision();
                 }
                 item.own_rev = None;
+                // Nor whose word put its work where it runs, as `Seer::see`
+                // has it: it may name a thread the caller does not see.
+                item.placed_by = None;
             }
             overlaps_told(store, &looking, &mut items)?;
             sources_told(store, &looking, &mut items)?;

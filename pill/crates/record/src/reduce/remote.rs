@@ -437,19 +437,21 @@ pub(crate) fn crossing(ctx: &Ctx, caller: &Thread, before: Option<&Thread>, afte
             };
             Ok((home.as_ref() != Some(&dest) || from_elsewhere).then_some(Onto::Machine(dest)))
         }
-        Lands::Pool => Ok(machines_for(ctx, after)?.iter().any(|m| Some(&m.id) != home.as_ref()).then_some(Onto::Any)),
+        Lands::Pool => Ok(machines_reaching(ctx, after)?.iter().any(|m| Some(&m.id) != home.as_ref()).then_some(Onto::Any)),
     }
 }
 
 /// The machines `thread` may be sent to when nothing names one: each that
-/// reaches its work and takes work now.
-fn machines_for(ctx: &Ctx, thread: &Thread) -> R<Vec<Node>> {
+/// reaches its work. One the member paused or turned off counts: the thread
+/// may be placed there once he resumes it, and no wall is weighed again then
+/// (`pill_hub::targets::exec_withheld` looks only at its remote commands).
+fn machines_reaching(ctx: &Ctx, thread: &Thread) -> R<Vec<Node>> {
     let places = ctx.list::<Place>("1", &[])?;
     let reaching = super::reach::reaching(ctx, thread)?;
     Ok(ctx
         .list::<Node>("1", &[])?
         .into_iter()
-        .filter(|n| n.is_machine() && n.state.takes_work() && pill_proto::targets::machine_reaches(&[], &places, &n.id, Some(n), false, &reaching))
+        .filter(|n| n.is_machine() && pill_proto::targets::machine_reaches(&[], &places, &n.id, Some(n), false, &reaching))
         .collect())
 }
 
@@ -458,9 +460,10 @@ fn machines_for(ctx: &Ctx, thread: &Thread) -> R<Vec<Node>> {
 /// after: refused before anything of it stands (the step is undone whole).
 /// Nothing to hold for the member, the hub, a routine, or a thread that
 /// lands where its caller is. One with nothing to name its machine is
-/// refused when every machine it could be sent to is another's and turned
-/// off; else the hub sends it only to one that takes it
-/// (`pill_hub::targets::exec_withheld`).
+/// refused when every machine it could be sent to is another's with its
+/// remote commands off; else the hub sends it only to one that takes it
+/// (`pill_hub::targets::exec_withheld`), and it waits while that one is
+/// paused or off.
 pub(crate) fn check_move(ctx: &Ctx, before: Option<&Thread>, after: &Thread) -> R<()> {
     let Some(caller) = caller_row(ctx)? else { return Ok(()) };
     match crossing(ctx, &caller, before, after)? {
@@ -474,48 +477,74 @@ pub(crate) fn check_move(ctx: &Ctx, before: Option<&Thread>, after: &Thread) -> 
 }
 
 /// Whether a thread moved between projects goes on where it was: what it
-/// inherits there names the same machine, or none as before. Such a move
-/// puts nothing on another machine.
+/// inherits there names the same machine, or none as before and no machine
+/// reaches it there that did not before (one paused or off counts: it may
+/// take the thread later). Such a move puts nothing on another machine.
 pub(crate) fn stays(ctx: &Ctx, before: &Thread, after: &Thread) -> R<bool> {
-    Ok(lands(ctx, before)? == lands(ctx, after)?)
+    Ok(match (lands(ctx, before)?, lands(ctx, after)?) {
+        (Lands::Pool, Lands::Pool) => {
+            let had = machines_reaching(ctx, before)?;
+            machines_reaching(ctx, after)?.iter().all(|m| had.iter().any(|h| h.id == m.id))
+        }
+        (was, now) => was == now,
+    })
 }
 
-/// Holds a thread the calling thread moves into another project to the
-/// machine it inherits there taking work from other places, as a task's
-/// worker is ([`check_start`]): the project's own setting, so nothing of it
-/// is told to a caller whose work it does not reach. Nothing to hold for the
-/// member, the hub, or one that goes on where it was ([`stays`]).
+/// Holds a thread the calling thread moves into another project, where that
+/// puts it on another machine than the caller's, to the walls every such
+/// move meets ([`caller_walls`]: a thread that only reads moves none there),
+/// then to the machine it inherits there taking work from other places, as a
+/// task's worker is ([`check_start`]): the project's own setting, so nothing
+/// of it is told to a caller whose work it does not reach. Nothing to hold
+/// for the member, the hub, or one that goes on where it was ([`stays`]).
+/// Weighed again once the move is done, where it let go of what the thread
+/// was bound to (`run::thread_move`).
 pub(crate) fn check_project_move(ctx: &Ctx, before: &Thread, after: &Thread) -> R<()> {
     let Some(caller) = caller_row(ctx)? else { return Ok(()) };
     if stays(ctx, before, after)? {
         return Ok(());
     }
+    if elsewhere(ctx, Some(&caller), after)? {
+        caller_walls(ctx, &caller, Some(before), Exec::Thread)?;
+    }
     takes_it_there(ctx, Some(&caller), after).map(|_| ())
 }
 
-/// Refused where `after` lands on another machine than `caller`'s (none: a
-/// caller gone, from elsewhere) that takes no work from other places.
-/// Whether it lands on another machine at all.
-fn takes_it_there(ctx: &Ctx, caller: Option<&Thread>, after: &Thread) -> R<bool> {
+/// Whether `after` lands on another machine than `caller`'s (none: a caller
+/// gone, from elsewhere), or may be sent to one.
+fn elsewhere(ctx: &Ctx, caller: Option<&Thread>, after: &Thread) -> R<bool> {
     let home = caller.map(|caller| home_node(ctx, caller)).transpose()?.flatten();
+    Ok(match lands(ctx, after)? {
+        Lands::Away => false,
+        Lands::Machine(dest) => home.as_ref() != Some(&dest),
+        Lands::Pool => machines_reaching(ctx, after)?.iter().any(|m| Some(&m.id) != home.as_ref()),
+    })
+}
+
+/// Refused where `after` lands on another machine than `caller`'s
+/// ([`elsewhere`]) that takes no work from other places. Whether it lands on
+/// another machine at all.
+fn takes_it_there(ctx: &Ctx, caller: Option<&Thread>, after: &Thread) -> R<bool> {
+    if !elsewhere(ctx, caller, after)? {
+        return Ok(false);
+    }
     match lands(ctx, after)? {
         Lands::Away => Ok(false),
-        Lands::Machine(dest) if home.as_ref() == Some(&dest) => Ok(false),
         Lands::Machine(dest) => match ctx.get::<Node>(dest.as_str())?.is_some_and(|row| !row.remote_commands) {
             true => not_allowed(off_words(ctx, caller, &[dest])),
             false => Ok(true),
         },
-        Lands::Pool if machines_for(ctx, after)?.iter().all(|m| Some(&m.id) == home.as_ref()) => Ok(false),
         Lands::Pool => some_machine_on(ctx, caller, after).map(|()| true),
     }
 }
 
 /// Refused where every machine `after` could be sent to is another's than
 /// `caller`'s (none: a caller gone, from elsewhere) and takes no work from
-/// other places.
+/// other places. One that takes it, but is paused or off now, does not
+/// refuse it: the thread waits for it.
 fn some_machine_on(ctx: &Ctx, caller: Option<&Thread>, after: &Thread) -> R<()> {
     let home = caller.map(|caller| home_node(ctx, caller)).transpose()?.flatten();
-    let machines = machines_for(ctx, after)?;
+    let machines = machines_reaching(ctx, after)?;
     if machines.iter().any(|m| m.remote_commands || Some(&m.id) == home.as_ref()) {
         return Ok(());
     }

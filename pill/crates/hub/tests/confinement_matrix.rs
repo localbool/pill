@@ -229,6 +229,32 @@ impl World {
         self.member.done("project.set_compartment", json!({ "project": self.project, "compartment": wall }));
     }
 
+    /// Why a task dispatched by the project's Hive started no worker.
+    async fn dispatch_refused(&mut self) -> String {
+        let outcome = self.member.created("outcome.create", json!({ "project": self.project, "title": "Ship" }));
+        let project = self.project.clone();
+        let (hive, workhorse) = self
+            .hub
+            .record
+            .read(move |store| {
+                let roles = store.all::<Role>()?;
+                let of = |kind: ProjectRole| roles.iter().find(|r| r.project_role == Some(kind) && matches!(&r.scope, Scope::Project { project: of } if of.as_str() == project)).expect("the project's role").id.clone();
+                Ok((of(ProjectRole::Hive), of(ProjectRole::Workhorse)))
+            })
+            .await
+            .unwrap();
+        let caller = self.worker.clone();
+        let held = self.hub.record.read(move |store| store.find::<Thread>(caller.as_str())).await.unwrap().unwrap().role;
+        assert_eq!(held, Some(hive), "the caller is the project's Hive");
+        let filed = self.member.done("item.file", json!({ "outcome": outcome, "title": "Print it", "holder": { "kind": "agent", "role": workhorse }, "auto_dispatch": false }));
+        let item = filed["output"]["item"].as_str().unwrap_or_else(|| panic!("no item: {filed}")).to_owned();
+        let answer = self.call("item_batch", json!({ "action": "dispatch", "items": [item] })).await;
+        let said = answer.map_or_else(|why| why, |told| told.to_string());
+        let claimed = self.hub.record.read(move |store| store.find::<Item>(&item)).await.unwrap().unwrap().claim;
+        assert!(claimed.is_none(), "no worker was started: {said}");
+        said
+    }
+
     fn everything(&mut self) {
         self.member.done("workspace.set_asks_first", json!({ "asks_first": "everything" }));
     }
@@ -393,6 +419,7 @@ async fn limited_or_sealed_the_machine_is_not_there() {
             ("hub_status", json!({})),
             ("places_list", json!({})),
             ("record_rows", json!({ "collection": "nodes" })),
+            ("record_rows", json!({ "collection": "places", "view": "full" })),
             ("git_detect", json!({})),
         ] {
             match w.call(tool, args).await {
@@ -400,6 +427,9 @@ async fn limited_or_sealed_the_machine_is_not_there() {
                 Err(why) => assert!(!names_it(&why, &w.node), "sealed {sealed}, {tool}: {why}"),
             }
         }
+        // Nor does a task whose worker would inherit it, dispatched.
+        let why = w.dispatch_refused().await;
+        assert!(why.contains("no machine this work reaches") && !names_it(&why, &w.node), "sealed {sealed}: {why}");
         assert_eq!(w.ordered(), Vec::<String>::new(), "the machine was never asked");
         assert!(w.asks().await.is_empty(), "nor the member");
         let files = w.hub.way.files().unwrap().clone();
@@ -530,6 +560,7 @@ async fn an_isolated_thread_reaches_no_machine() {
             ("fleet_status", json!({})),
             ("integration_catalog", json!({ "setup": true })),
             ("record_rows", json!({ "collection": "nodes" })),
+            ("record_rows", json!({ "collection": "places", "view": "full" })),
         ]
     };
     for (tool, args) in metadata() {
@@ -551,4 +582,23 @@ async fn an_isolated_thread_reaches_no_machine() {
         assert!(!names_it(&told, &node), "{tool}: {told}");
     }
     assert_eq!((w.asks().await.len(), w.ordered().len()), (0, 0));
+}
+
+/// Whose word put a task's work where it runs is told to no one, once it is
+/// closed too: read by its id, or in the list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_closed_task_never_says_whose_word_placed_it() {
+    let mut w = world("matrix-closed").await;
+    let outcome = w.member.created("outcome.create", json!({ "project": w.project, "title": "Ship" }));
+    let filed = w.call("item_file", json!({ "outcome": outcome, "title": "Print it" })).await.unwrap();
+    let find = w.hub.record.read(|store| store.all::<Item>()).await.unwrap().into_iter().find(|item| item.title == "Print it").unwrap_or_else(|| panic!("no item: {filed}"));
+    assert_eq!(find.placed_by, Some(Actor::Thread { thread: w.worker.clone() }), "the premise");
+    let item = find.id.to_string();
+    w.member.done("item.close", json!({ "item": item, "proof": { "kind": "manual", "note": "Printed" } }));
+    for args in [json!({ "id": item }), json!({ "view": "full" }), json!({})] {
+        let told = w.call("items_closed", args.clone()).await.unwrap().to_string();
+        assert!(told.contains(&item) && !told.contains("placed_by"), "{args}: {told}");
+    }
+    let told = w.member.ask(json!({ "do": "read", "name": "items.closed", "args": { "project": w.project } })).to_string();
+    assert!(told.contains(&item) && !told.contains("placed_by"), "{told}");
 }

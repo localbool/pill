@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-use pill_proto::node_files::{host_never_read, host_read, is_public_key_name, is_ssh_folder, HostRead};
+use pill_proto::node_files::{host_link_unsure, host_never_read, host_read, is_public_key_name, is_ssh_folder, HostRead};
 use pill_proto::wire::{FileKind, FileMatch, FilePiece, FolderEntry, FolderPage, ListFolder, ReadFile, SearchEnd, SearchFiles, SearchWhat};
 
 pub mod glob;
@@ -896,8 +896,12 @@ pub fn read_unrestricted_walled(order: &ReadFile, walls: Option<&Walls>) -> File
             // link swapped in since, nor a key by a hard link to it.
             #[cfg(any(unix, windows))]
             Some(walls) if walls.is_record_file(&file) => Err(walls.missing(&order.path)),
-            Some(walls) if walls.is_vault_file(&file) || walls.holds_private_key(&path, &file) => Err(host_never_read(&order.path)),
-            _ => Ok(file),
+            Some(walls) => match walls.vault_link(&file) {
+                VaultLink::Unsure => Err(host_link_unsure(&order.path)),
+                VaultLink::No if !walls.holds_private_key(&path, &file) => Ok(file),
+                _ => Err(host_never_read(&order.path)),
+            },
+            None => Ok(file),
         })
         .and_then(|file| read_opened(file, &order.path, order.offset, order.length, lines.as_ref(), &mut piece));
     if let Err(why) = read {
@@ -1045,7 +1049,7 @@ struct HostVaults {
     /// The most entries of each looked at so ([`VAULT_SEEN_MOST`]).
     most: usize,
     /// What each file in them really is, worked out once a file with
-    /// another name is met ([`Walls::is_vault_file`]).
+    /// another name is met ([`Walls::vault_link`]).
     #[cfg(any(unix, windows))]
     ids: Arc<std::sync::OnceLock<VaultIds>>,
 }
@@ -1057,6 +1061,19 @@ struct HostVaults {
 struct VaultIds {
     ids: std::collections::HashSet<WallId>,
     truncated: bool,
+}
+
+/// Whether an opened file is one of the machine's keys and logins under
+/// another name ([`Walls::vault_link`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(any(unix, windows)), allow(dead_code))]
+enum VaultLink {
+    No,
+    /// One of them, or a file that cannot be told apart from one.
+    Key,
+    /// It has another name, and a vault held more than was looked at: it may
+    /// be one of its files, so it is not read either.
+    Unsure,
 }
 
 /// What an agent does with a path held to [`HostVaults`].
@@ -1359,28 +1376,35 @@ impl Walls {
     /// Whether the file opened as `file` is one of the machine's keys and
     /// logins under another name (a hard link): on Unix looked for only where
     /// a file has more than one. Where a vault held more than was looked at,
-    /// a file with more than one name is taken for one of its.
+    /// a file with more than one name may be one of its ([`VaultLink::Unsure`]).
     #[cfg(unix)]
-    fn is_vault_file(&self, file: &std::fs::File) -> bool {
+    fn vault_link(&self, file: &std::fs::File) -> VaultLink {
         use std::os::unix::fs::MetadataExt;
-        file.metadata().is_ok_and(|meta| {
-            meta.nlink() > 1 && {
-                let vaults = self.host.ids();
-                vaults.truncated || vaults.ids.contains(&identity(&meta))
-            }
-        })
+        let Some(meta) = file.metadata().ok().filter(|meta| meta.nlink() > 1) else { return VaultLink::No };
+        let vaults = self.host.ids();
+        match vaults.ids.contains(&identity(&meta)) {
+            true => VaultLink::Key,
+            false if vaults.truncated => VaultLink::Unsure,
+            false => VaultLink::No,
+        }
     }
 
     #[cfg(windows)]
-    fn is_vault_file(&self, file: &std::fs::File) -> bool {
+    fn vault_link(&self, file: &std::fs::File) -> VaultLink {
         use pill_platform::sealed_root::FileIdentity;
         let vaults = self.host.ids();
-        FileIdentity::of(file).map_or(true, |id| vaults.ids.contains(&id)) || (vaults.truncated && FileIdentity::links(file).map_or(true, |links| links > 1))
+        if FileIdentity::of(file).map_or(true, |id| vaults.ids.contains(&id)) {
+            return VaultLink::Key;
+        }
+        match vaults.truncated && FileIdentity::links(file).map_or(true, |links| links > 1) {
+            true => VaultLink::Unsure,
+            false => VaultLink::No,
+        }
     }
 
     #[cfg(not(any(unix, windows)))]
-    fn is_vault_file(&self, _file: &std::fs::File) -> bool {
-        false
+    fn vault_link(&self, _file: &std::fs::File) -> VaultLink {
+        VaultLink::No
     }
 
     /// Whether the file read as a public key at `resolved` holds a private
@@ -2244,7 +2268,7 @@ impl Look<'_> {
             return false;
         }
         #[cfg(any(unix, windows))]
-        if self.walls.is_some_and(|walls| walls.is_record_file(file) || walls.is_vault_file(file)) {
+        if self.walls.is_some_and(|walls| walls.is_record_file(file) || walls.vault_link(file) != VaultLink::No) {
             return false;
         }
         true
