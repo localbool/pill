@@ -1149,34 +1149,40 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p pill/desktop/binaries
-          for b in pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-quickbooks pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph; do
-            src="$RUNNER_TEMP/bin/$ARCH/$b"
+          # `cargo tauri build --target universal-apple-darwin` runs two Cargo
+          # passes (aarch64-apple-darwin and x86_64-apple-darwin), and each
+          # pass's `tauri-build` requires `binaries/<name>-<target>` to exist
+          # before `tauri-bundler` bundles `binaries/<name>-universal-apple-darwin`.
+          stage_sidecar() { # <name> <missing_msg>
+            local b="$1" msg="$2" src="$RUNNER_TEMP/bin/$ARCH/$1" dest="pill/desktop/binaries/$1-$TARGET"
             if [ -f "$src" ]; then
-              cp "$src" "pill/desktop/binaries/$b-$TARGET"
+              cp "$src" "$dest"
             elif [ "$DRY_RUN" = true ]; then
               echo "::warning::$b is not built; this dry run's desktop app ships without it"
-              printf '#!/bin/sh\nexit 1\n' >"pill/desktop/binaries/$b-$TARGET"
+              printf '#!/bin/sh\nexit 1\n' >"$dest"
             else
-              echo "::error::$b is not built for $ARCH: a release's desktop app ships every sidecar"
+              echo "::error::$msg"
               exit 1
             fi
-            chmod +x "pill/desktop/binaries/$b-$TARGET"
+            chmod +x "$dest"
+            if [ "$TARGET" = universal-apple-darwin ]; then
+              local a arch_src arch_dest
+              for a in aarch64 x86_64; do
+                arch_src="$RUNNER_TEMP/bin/$a/$b"
+                arch_dest="pill/desktop/binaries/$b-$a-apple-darwin"
+                if [ -f "$arch_src" ]; then cp "$arch_src" "$arch_dest"; else cp "$dest" "$arch_dest"; fi
+                chmod +x "$arch_dest"
+              done
+            fi
+          }
+          for b in pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-quickbooks pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph; do
+            stage_sidecar "$b" "$b is not built for $ARCH: a release's desktop app ships every sidecar"
           done
           # The Isolated VM's helpers (tauri.<os>.conf.json lists them) and
           # libkrun beside them: Frameworks on macOS, /usr/lib/pill on Linux.
           case "$RUNNER_OS" in macOS) vm="pill-vm-krun pill-vm-darwin pill-vm-net" ;; Linux) vm="pill-vm-krun pill-vm-net" ;; esac
           for b in $vm; do
-            src="$RUNNER_TEMP/bin/$ARCH/$b"
-            if [ -f "$src" ]; then
-              cp "$src" "pill/desktop/binaries/$b-$TARGET"
-            elif [ "$DRY_RUN" = true ]; then
-              echo "::warning::$b is not built; this dry run's desktop app ships without it"
-              printf '#!/bin/sh\nexit 1\n' >"pill/desktop/binaries/$b-$TARGET"
-            else
-              echo "::error::$b is not built for $ARCH"
-              exit 1
-            fi
-            chmod +x "pill/desktop/binaries/$b-$TARGET"
+            stage_sidecar "$b" "$b is not built for $ARCH"
           done
           # Cua Driver (fetched and checked against pill/packaging/cua-driver.json
           # by build-release.sh, in bin/<arch>/cua/), staged in pill/desktop/cua/
