@@ -280,13 +280,24 @@ try {
     await app.run("(__lg.hold = false, true)");
     check(`${tag}: Download reads the whole file`, await wait(`__lg.bytes >= ${size} && !(${busy})`, 90_000), J(await counted()));
   };
-  /** The ask round its pin: Approve's place under the pin's top, the pin's height, and where the pin, Why and Approve start. */
+  /**
+   * The ask round its pin: Approve's place from the pin's top and left, the pin's height, where the pin, Why and the row
+   * Approve is in start, and how far the middle of each line of that row's buttons is from the pin's (one line, or more
+   * where they wrap).
+   */
   const askLines = () =>
     app.run(`(() => {
       const pin = document.querySelector(".akp-file")?.getBoundingClientRect();
-      const said = (words, sel) => [...document.querySelectorAll(sel)].find((e) => e.textContent.trim() === words && e.getClientRects().length)?.getBoundingClientRect();
-      const approve = said("Approve", "button"), why = said("Why", ".main *");
-      return pin && approve && why ? { approve: Math.round(approve.top - pin.top), height: Math.round(pin.height), left: [pin, why, approve].map((b) => Math.round(b.left)) } : null;
+      const said = (words, sel) => [...document.querySelectorAll(sel)].find((e) => e.textContent.trim() === words && e.getClientRects().length);
+      const button = said("Approve", "button"), row = button?.closest(".akp-answers, .akb-acts"), why = said("Why", ".main *")?.getBoundingClientRect();
+      if (!pin || !row || !why) return null;
+      const approve = button.getBoundingClientRect(), lines = new Map();
+      for (const b of row.querySelectorAll("button")) {
+        if (!b.getClientRects().length) continue;
+        const r = b.getBoundingClientRect(), y = Math.round(r.top + r.height / 2), l = lines.get(y);
+        lines.set(y, { left: Math.min(l?.left ?? r.left, r.left), right: Math.max(l?.right ?? r.right, r.right) });
+      }
+      return { approve: Math.round(approve.top - pin.top), across: Math.round(approve.left - pin.left), height: Math.round(pin.height), left: [pin, why, row.getBoundingClientRect()].map((b) => Math.round(b.left)), off: [...lines.values()].map((l) => Math.round((l.left + l.right) / 2 - (pin.left + pin.right) / 2)) };
     })()`);
   /** The pin's own box: no line and no shadow, a tone of its own over the pane, and the file a well inside it. */
   const pinTones = async (tag) => {
@@ -374,7 +385,8 @@ try {
         if (device.touch) check(`ask, relay/${at}: both presses on one line`, new Set(await app.run(`[...document.querySelectorAll(${J(`${GATE} button`)})].map((b) => Math.round(b.getBoundingClientRect().top))`)).size === 1, J(gate));
         check(`ask, relay/${at}: the card is in the middle of the pin`, await centred(`${DLV} .dla-html`, GATE, 60), J(await app.run(`(${CENTRE})(${J(`${DLV} .dla-html`)}, ${J(GATE)})`)));
         const lines = [await askLines()];
-        check(`ask, relay/${at}: the pin starts where Why and Approve do`, lines[0] && Math.max(...lines[0].left) - Math.min(...lines[0].left) <= 1, J(lines[0]));
+        check(`ask, relay/${at}: the pin starts where Why and the answers' row do`, lines[0] && Math.max(...lines[0].left) - Math.min(...lines[0].left) <= 1, J(lines[0]));
+        check(`ask, relay/${at}: Approve and the answers beside it are in the middle of the pin`, lines[0] && lines[0].off.every((v) => Math.abs(v) <= 1), J(lines[0]));
         await app.run("(__lg.hold = true)");
         await press(`${GATE} [data-load]`);
         check(`ask, relay/${at}: its load is seen`, await wait(`(() => { const b = document.querySelector(${J(`${GATE} [data-load]`)}); return b?.textContent.trim() === ${J(`Loading ${mb(LARGE.length)}…`)} && b.getAttribute("aria-disabled") === "true"; })()`), J(await measure(GATE)));
@@ -399,7 +411,7 @@ try {
         await sleep(1500);
         await inView(PAGE);
         lines.push(await askLines());
-        check(`ask, relay/${at}: Approve never moves from load to loaded`, lines.every((l) => l && l.approve === lines[0].approve && l.height === lines[0].height), J(lines));
+        check(`ask, relay/${at}: Approve never moves from load to loaded`, lines.every((l) => l && l.approve === lines[0].approve && l.across === lines[0].across && l.height === lines[0].height), J(lines));
         await shoot("ask-preview", device, mode, after);
 
         // Refused by its hub for its size: the pin still says what it is, and Download.
