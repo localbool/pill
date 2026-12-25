@@ -1347,6 +1347,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       e.stopPropagation();
     };
     const act = sheetKeyAction(e, MAC);
+    // Find and replace where none is drawn (Compare's side, a card) is no key of the grid's: left to go on.
+    if (act === "find-replace" && !ownsFindReplace()) return;
     if (act && (act !== "find" || findInput?.isConnected)) {
       consume();
       run(act);
@@ -1921,6 +1923,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
 
   /** Find and replace's panel (Cmd/Ctrl+Shift+H, Edit › Find and replace): the words to put, its options and scope. */
   const [frOpen, setFrOpen] = createSignal(false, { ownedWrite: true });
+  /** How many times this panel was asked for with Replace (`MobileFind`'s `unfoldReplace`); 0 for Find alone. */
+  const [replaceAsked, setReplaceAsked] = createSignal(0, { ownedWrite: true });
   const [byText, setByText] = createSignal("", { ownedWrite: true });
   const [frOpts, setFrOpts] = createSignal<FindOpts>({ matchCase: false, whole: false, formulas: false }, { ownedWrite: true });
   const [frScope, setFrScope] = createSignal<"sheet" | "all">("all", { ownedWrite: true });
@@ -1932,8 +1936,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     setFound(null);
     scanning = null;
   };
-  const openFindReplace = () => {
+  /** `withReplace`: asked for by name (Cmd/Ctrl+Shift+H, Ctrl+H, the menu), so a short bar's Replace unfolds; false for Find alone. */
+  const openFindReplace = (withReplace = true) => {
     if (props.compact || props.placement === "compare") return;
+    // Opened afresh for Find alone, a short bar's Replace is folded, whatever the last one asked.
+    if (withReplace && offersReplace()) setReplaceAsked((n) => n + 1);
+    else if (!untrack(frOpen)) setReplaceAsked(0);
     // Already open: its Find field takes the keys again, what was found kept.
     if (!untrack(frOpen)) {
       setFrOpen(true);
@@ -1956,6 +1964,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   };
   /** The panel is drawn here: never on a card or Compare's side (their Find is the surface's), and once the book is open. */
   const ownsFindReplace = () => !props.compact && props.placement !== "compare" && phase() === "ready";
+  /** While the book may be edited (a save under way holds the buttons, never takes the row away from the keys). */
+  const offersReplace = () => chromeEdit() && !sheetLocked();
   /** A phone held upright: Find takes the surface's top bar, and its Replace row the bottom one (`MobileFind`). */
   const mobileFind = () => ownsFindReplace() && !!host?.findBarMount?.();
   /** Find and replace's keys in either phone bar, as the panel's: an input method's Escape keeps it open (Review 2 R3). */
@@ -1969,7 +1979,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     }
   };
   // Find in file (the surface's More and Cmd/Ctrl+F) opens this panel, never the surface's field beside it.
-  createEffect(ownsFindReplace, (on) => (on ? host?.registerFind?.({ open: openFindReplace, close: closeFindReplace, isOpen: frOpen }) : undefined));
+  createEffect(ownsFindReplace, (on) => (on ? host?.registerFind?.({ open: () => openFindReplace(false), close: closeFindReplace, isOpen: frOpen }) : undefined));
   /**
    * Find and replace's keys where text is typed (Review 1 P2-3): the panel, the formula bar and a cell's editor answer
    * Cmd/Ctrl+Shift+H, Ctrl+H (off a Mac) and Cmd/Ctrl+F themselves, so the browser's Home, History or page find never
@@ -1981,6 +1991,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     if (act !== "find-replace" && act !== "find") return false;
     if (act === "find" && MAC && !e.metaKey) return false;
     if (act === "find" && !untrack(frOpen) && !findInput?.isConnected) return false;
+    // Compare's side draws no Find and replace: its key is never taken with nothing done.
+    if (act === "find-replace" && !untrack(ownsFindReplace)) return false;
     e.preventDefault();
     e.stopPropagation();
     run(act);
@@ -3303,7 +3315,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
         return void (!off() && format({ ...CLEAR_FORMAT }, "Clear formatting"));
       case "find":
         // Find and replace open: its own Find field takes the keys (the toolbar's gives way to it).
-        return frOpen() ? openFindReplace() : focusFind();
+        return frOpen() ? openFindReplace(false) : focusFind();
       case "find-replace":
         return openFindReplace();
       case "toggle-grid":
@@ -3974,6 +3986,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
               onKey={onPhoneFindKey}
               count={frCount()}
               canStep={!!query().trim()}
+              unfoldReplace={replaceAsked()}
               onPrev={() => void runFind(-1).catch(fail)}
               onNext={() => void runFind(1).catch(fail)}
               onClose={closeFindReplace}
@@ -3997,8 +4010,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
               }}
               optionsSet={frOpts().matchCase || frOpts().whole || frOpts().formulas || frScope() !== "all"}
               replace={
-                // While the book may be edited (a save under way holds the buttons, never takes the row away from the keys).
-                chromeEdit() && !sheetLocked()
+                offersReplace()
                   ? {
                       value: byText(),
                       onInput: (v) => setByText(v),

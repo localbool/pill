@@ -7,9 +7,10 @@
 //
 // On a short, wide surface (a phone on its side, a low split: `isShortWide`) there is no bottom place (`footMount` is
 // null): the Replace stands in the same bar, after the Find. Under 720px of bar it is folded behind a chevron, as the
-// desktop's own is; its field stays in the keys' reach, and unfolds as they land in it (Tab, an editor's Ctrl+H).
+// desktop's own is; its field stays in the keys' reach, and unfolds as they land in it (Tab), or as an editor asks
+// (`unfoldReplace`: Ctrl+H with nothing typed yet, whose keys stay in Find).
 
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createEffect, createSignal } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { Menu, MenuCheckboxItem, MenuContent, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from "@ui-sdk/solid/menu";
 import { Ic } from "../../ui";
@@ -78,6 +79,11 @@ export interface MobileFindProps {
   /** An option is set away from its default: the ⋯ says so. */
   optionsSet: boolean;
   replace?: MobileFindReplace;
+  /**
+   * Find and replace asked for (an editor's Ctrl+H), counted up each time while the bar is open: each count over 0
+   * unfolds the Replace, folded by its chevron since or not. 0, or left out: Find alone, the Replace as it stands.
+   */
+  unfoldReplace?: number;
 }
 
 export default function MobileFind(props: MobileFindProps): JSX.Element {
@@ -89,6 +95,12 @@ export default function MobileFind(props: MobileFindProps): JSX.Element {
   /** The bar's own Replace, unfolded (a bar under 720px; a wider one always shows it). */
   const [unfolded, setUnfolded] = createSignal(false, { ownedWrite: true });
   const inBar = () => !!props.replace && !props.footMount;
+  createEffect(
+    () => props.unfoldReplace ?? 0,
+    (asked) => {
+      if (asked > 0) setUnfolded(true);
+    },
+  );
   let findField: HTMLInputElement | undefined;
   let replaceGroup: HTMLDivElement | undefined;
   /** The chevron: folding the Replace with the keys still in it (Safari's press moves no focus) gives them to Find. */

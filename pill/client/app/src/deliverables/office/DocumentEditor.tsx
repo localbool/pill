@@ -1839,6 +1839,10 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     // Ctrl+H, and ⌘B on the match Find left selected, the keys back on the strip's Find) are the editor's too.
     if ((wrap && wrap.contains(t)) || inFind(t) || t === altInput || !!toolRowEl()?.contains(t)) return true;
     if (t !== document.body && t !== document.documentElement) return false;
+    return wordsPicked();
+  };
+  /** Words selected on the page now, as the browser has them: never `sel`, which outlives a press beside the text. */
+  const wordsPicked = (): boolean => {
     const s = window.getSelection();
     return !!(article && s && s.rangeCount > 0 && !s.isCollapsed && article.contains(s.anchorNode));
   };
@@ -1861,6 +1865,9 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       else findStep(fk === "next" ? 1 : -1);
       return;
     }
+    // The editor itself has the keys (a press on the paper's margin or the ground beside it, or Find just closed): as on
+    // the page's body, only Find's are its own unless words are selected. ⌘K is the app's Search, ⌘\ the sidebar's.
+    if (e.target === wrap && !wordsPicked()) return;
     const a = docsShortcut({ key: e.key, code: e.code, metaKey: e.metaKey, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, altGraph: e.getModifierState?.("AltGraph") });
     if (!a) return;
     const t = e.target as Element;
@@ -1965,6 +1972,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
 
   const [findOpen, setFindOpen] = createSignal(false, { ownedWrite: true });
   const [replaceOpen, setReplaceOpen] = createSignal(false, { ownedWrite: true });
+  /** How many times this Find was asked for with Replace (`MobileFind`'s `unfoldReplace`); 0 for Find alone. */
+  const [replaceAsked, setReplaceAsked] = createSignal(0, { ownedWrite: true });
   const [findQuery, setFindQuery] = createSignal("", { ownedWrite: true });
   const [replaceWith, setReplaceWith] = createSignal("", { ownedWrite: true });
   const [matchCase, setMatchCase] = createSignal(false, { ownedWrite: true });
@@ -2040,9 +2049,9 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     if (!untrack(findOpen)) {
       const active = document.activeElement;
       // What opened it anywhere in the surface (the strip's Find, Expanded's bar Find), never a menu's item, which goes
-      // as its menu closes: the keys go back to it as Find closes.
+      // as its menu closes: the keys go back to it as Find closes. The editor itself (a press on the page) opened nothing.
       const scope = wrap?.closest(".dlv") ?? wrap;
-      const opener = active instanceof HTMLElement && active.isConnected && scope?.contains(active) && !inFind(active) && !active.closest('[role="menu"],[role="menuitem"]') ? active : null;
+      const opener = active instanceof HTMLElement && active.isConnected && scope?.contains(active) && active !== wrap && !inFind(active) && !active.closest('[role="menu"],[role="menuitem"]') ? active : null;
       // A cell's box goes the moment it commits (below): the cell itself is remembered, to open again.
       findReturn = box ? { box } : cellAt ? { cell: cellAt } : opener ? { el: opener } : null;
     }
@@ -2055,6 +2064,9 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       setFindQuery(picked);
       clearFindCounts();
     } else if (!untrack(findOpen)) seekFrom = cellAt ? { block: cellAt.block, cell: { row: cellAt.row, col: cellAt.col }, from: 0 } : { block: untrack(current) ?? 0, from: box?.from ?? 0 };
+    // Opened afresh for Find alone, a short bar's Replace is folded, whatever the last one asked.
+    if (replace && chromeEdit()) setReplaceAsked((n) => n + 1);
+    else if (!untrack(findOpen)) setReplaceAsked(0);
     setFindOpen(true);
     if (withReplace) setReplaceOpen(true);
     // The words to find already there (picked, or the last search): Replace with takes the keys; else Find does. Each
@@ -2084,6 +2096,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     repaintFind();
     const back = findReturn;
     findReturn = null;
+    // A box or a cell that does not open again (held, or read only since) leaves the keys nowhere: seen to once drawn.
+    if (back && !("el" in back)) keepKeys(findFallback);
     // Opened from a paragraph's box or a cell's: the keys go to the match it was on, whichever kind it is (a paragraph's
     // box or a cell's, its words selected); a match that may not be written, or none, sends them back where they were.
     if (back && ("box" in back || "cell" in back)) {
@@ -2109,20 +2123,26 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       // Once the bars are drawn again (a phone's strip stands in its bottom bar again only once Replace has gone from
       // it): what opened Find, else the bar's Find, else the strip's, never the page's body.
       const el = back.el;
-      requestAnimationFrame(() => (el.isConnected && el.getClientRects().length > 0 ? el : findFallback())?.focus({ preventScroll: true }));
+      requestAnimationFrame(() => {
+        if (el.isConnected && el.getClientRects().length > 0) el.focus({ preventScroll: true });
+        // Gone, or a button switched off since, which takes no focus.
+        if (document.activeElement !== el) findFallback()?.focus({ preventScroll: true });
+      });
       return;
     }
     // Opened from the strip or a menu: the match it was at is left selected on the page, so a tool or ⌘B acts on it.
     const picked = !!m && !m.cell && applySel({ block: m.block, from: m.from, to: m.to });
     // Nothing to leave selected, and the keys were in Find: they go to the bar's Find, else the strip's (a phone's is in
     // the surface's bottom bar, drawn again once Find has gone from it), once the bars are drawn, never the body.
-    // On a phone, the words left selected or not: the keys never stay with a Find that has gone.
-    if ((!picked && inBar) || (phone && (inBar || document.activeElement === document.body)))
-      requestAnimationFrame(() => {
-        const a = document.activeElement;
-        if (!a || a === document.body || !a.isConnected) findFallback()?.focus({ preventScroll: true });
-      });
+    // Words left selected: the editor itself takes them (the words stay selected), so ⌘B still acts on the match. On a
+    // phone, the words left selected or not: the keys never stay with a Find that has gone.
+    if (inBar || (phone && focusOnBody())) keepKeys(picked && !phone ? () => wrap ?? null : findFallback);
   }
+  /** Once what is closing is off the page: the keys go to `to`, only if nothing else has them by then. */
+  const keepKeys = (to: () => HTMLElement | null) =>
+    requestAnimationFrame(() => {
+      if (focusOnBody()) to()?.focus({ preventScroll: true });
+    });
   /** Where the keys go as Find closes when what opened it is gone: the bar's Find, the strip's, else the editor. */
   const findFallback = (): HTMLElement | null => {
     const dlv = wrap?.closest(".dlv");
@@ -2662,7 +2682,12 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   }
 
   /** Whether the focus fell to the page's body: what held it was drawn anew or taken away. */
-  const focusLost = () => typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body);
+  const focusOnBody = () => typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body);
+  /**
+   * The same for a picture, whose focus may have fallen to the editor itself: Safari (the Mac app, an iPad) gives a
+   * pressed button's focus to what holds it. ⌘Z does nothing from there (`onShortcut`), so it goes to the paper.
+   */
+  const focusLost = () => focusOnBody() || (!!wrap && document.activeElement === wrap);
   /**
    * The focus put on the paper when the picture that held it is gone (deleted, undone), so ⌘Z and the editor's other
    * keys still reach it (`mine`). It takes the focus only while it holds it: a click on the page is as it always was.
@@ -4436,6 +4461,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       }}
       count={findCountWord(Math.min(findAt(), Math.max(0, matches().length - 1)), matches().length, findQuery())}
       canStep={matches().length > 0}
+      unfoldReplace={replaceAsked()}
       onPrev={() => findStep(-1)}
       onNext={() => findStep(1)}
       onClose={closeFind}
@@ -4550,6 +4576,9 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   return (
     <div
       ref={(el) => (wrap = el)}
+      // Where the keys land when Find closes and nothing else can take them (`findFallback`): never the page's body. A
+      // card has no Find of its own: a press on it moves no focus, as before.
+      tabindex={props.compact ? undefined : -1}
       class="dlv-office-docwrap"
       data-compact={props.compact ? "true" : undefined}
       data-view={pagesOn() ? "pages" : undefined}

@@ -12,6 +12,17 @@
 //     workbook opens their own bars, never the surface's row (`.dlv-find-row`).
 //   - Markdown keeps the surface's field: the bar's Find and More › Find in file open `.dlv-find`.
 //
+//   - Find opened while an Office file is still opening is the surface's; the editor's arrival puts it away. Expanded,
+//     Compare and Expanded again on one page: each has its own Find, never the other's.
+//   - The bar's Find puts away a Find that Ctrl+F or More opened. Escape on a match leaves its words selected and the
+//     keys in the file, and with no Find button drawn the keys go to the document itself, never the page's body.
+//   - A press on a document's margin, or the ground beside its paper, lets go of the words selected: Ctrl+K is the app's
+//     Search and Ctrl+\ the sidebar's, and Ctrl+B changes nothing. On a match Escape left selected, Ctrl+B still acts.
+//   - A picture deleted with its Delete button, or taken by a Redo, with the focus left on the document as Safari leaves
+//     it: Ctrl+Z brings it back.
+//   - Compare's Slides and Sheets leave Ctrl+H and Ctrl+Shift+H alone: neither is taken with nothing done.
+//   - 667×375: Ctrl+H with nothing typed unfolds the Replace, the keys in Find; Ctrl+F leaves it folded.
+//
 // In none of them do two Find bars stand at once. Skipped where there is no built hub or no Chrome.
 
 import { test } from "node:test";
@@ -33,7 +44,7 @@ const DOCFIND = ".dlv-docfind:not(.dlv-doclink):not(.dlv-mfind-foot)";
 const SSFIND = ".dlv-ss-find:not(.dlv-mfind-foot)";
 const SPFIND = ".dlv-sp-find:not(.dlv-mfind-foot)";
 /** What each file is drawn with once it can be found in. */
-const READY = { docx: ".dlv-office-docwrap .dlv-docs-head", xlsx: ".dlv-grid td", pptx: ".dlv-office-deck .dlv-od-slide", md: ".dla-md-body" };
+const READY = { docx: ".dlv-office-docwrap .dlv-docs-head", xlsx: ".dlv-grid td", pptx: ".dlv-office-deck .dlv-od-slide", md: ".dla-md-body", pictured: ".dlv-office-docwrap .dlv-doc-picframe[role=button]" };
 const DEVICES = {
   desktop: { name: "desktop", width: 1440, height: 900, touch: false, mobile: false },
   tablet: { name: "tablet", width: 834, height: 1194, touch: true, mobile: false },
@@ -98,31 +109,33 @@ async function start(t, d) {
   };
   const menuOpen = `[...document.querySelectorAll("[role=menu]")].some((m) => m.getClientRects().length > 0)`;
   const item = (words) => `[...document.querySelectorAll("[role=menu] [role^=menuitem]")].find((x) => x.getClientRects().length > 0 && x.textContent.trim() === ${J(words)})`;
-  /** More › Find in file, pressed as the device presses (a click when a tap was not taken). */
+  /** More › Find in file, pressed as the device presses: a tap that is not taken fails, never clicked instead. */
   const moreFind = async () => {
     const more = `document.querySelector(${J(`${MAIN} [aria-label="More"]`)})`;
     await press(more);
-    await app.until(menuOpen, 5_000).catch(() => app.run(`(${more}.click(), true)`));
+    await app.until(menuOpen, 5_000);
     await app.until(`!!(${item("Find in file")})`, 5_000);
     await sleep(300);
     await press(item("Find in file"));
-    await app.until(`!(${menuOpen})`, 5_000).catch(async () => {
-      await app.run(`((${item("Find in file")})?.click(), true)`);
-      await app.until(`!(${menuOpen})`, 5_000);
-    });
+    await app.until(`!(${menuOpen})`, 5_000);
     await sleep(400);
   };
-  const open = async (kind, view) => {
+  /** The file's page asked for, from wherever the app is: the same page, moved, when it is the file in view. */
+  const go = (kind, view) => app.run(`(__pill.go({ project: ${J(w.project)}, screen: { kind: "deliverable", id: ${J(w.files[kind].deliverable)}${view ? `, view: ${J(view)}` : ""} } }), true)`);
+  const leave = async () => {
     await app.run(`__pill.go({ project: null, screen: { kind: "needs" } })`);
     await app.until(`!document.querySelector(${J(MAIN)})`, 15_000).catch(() => {});
     await sleep(650);
-    await app.run(`__pill.go({ project: ${J(w.project)}, screen: { kind: "deliverable", id: ${J(w.files[kind].deliverable)}${view ? `, view: ${J(view)}` : ""} } })`);
+  };
+  const open = async (kind, view) => {
+    await leave();
+    await go(kind, view);
     await app.until(`!!document.querySelector(${J(`${MAIN} :is(${READY[kind]})`)})`, 45_000);
     if (view) await app.until(`document.querySelector(${J(MAIN)})?.dataset.placement === ${J(view)}`, 15_000);
     await app.run(`document.fonts.ready.then(() => true)`);
     await sleep(1200);
   };
-  return { app, w, state, escape, findKey, press, moreFind, open, until: app.until, item, menuOpen };
+  return { app, w, state, key, escape, findKey, press, moreFind, go, leave, open, until: app.until, item, menuOpen };
 }
 
 /** Only `which` is open, never the surface's field beside it (or only the field, for `generic`). */
@@ -486,6 +499,437 @@ test("in Chrome, a phone on its side (844×390): the Find takes the one bar, its
     assert.ok((await app.run(PHONE)).slots >= 2, "the bar's slots come back");
   } finally {
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: false }).catch(() => {});
+    await app.close();
+  }
+});
+
+/** The three Office files: each one's Find, its field, words it holds, and what in its editor takes the keys. */
+const OFFICE = [
+  { kind: "docx", which: "doc", bar: DOCFIND, focus: "docfind-input", query: "region", body: ".dlv-office-docwrap" },
+  { kind: "xlsx", which: "sheet", bar: SSFIND, focus: "ss-find-q", query: "Gulf", body: ".dlv-grid td[tabindex='0']" },
+  { kind: "pptx", which: "deck", bar: SPFIND, focus: "sp-find-input", query: "launch", body: ".dlv-office-deck" },
+];
+const GENERIC = `${MAIN} .dlv-find`;
+const H = ["h", "KeyH", 72];
+
+test("in Chrome, a desktop: Find opened while an Office file is still opening gives way to the editor's own", { skip, timeout: 300_000 }, async (ctx) => {
+  const t = await start(ctx, DEVICES.desktop);
+  const { app, state, escape, findKey, go, leave, until } = t;
+  try {
+    for (const f of OFFICE) {
+      const at = (what) => `${f.kind} · still opening: ${what}`;
+      await leave();
+      // The editors' engine and the file's bytes held at the network, so the surface stands with no editor in it.
+      await app.send("Network.setCacheDisabled", { cacheDisabled: true });
+      await app.send("Fetch.enable", { patterns: [{ urlPattern: "*/files/*", requestStage: "Request" }] });
+      try {
+        await go(f.kind);
+        await until(`document.querySelector(${J(MAIN)})?.dataset.placement === "fullpage"`, 15_000);
+        await sleep(800);
+        assert.equal(await app.run(`!!document.querySelector(${J(`${MAIN} :is(${READY[f.kind]})`)})`), false, at("no editor yet"));
+        await findKey();
+        await until(`!!document.querySelector(${J(GENERIC)})`, 5_000);
+        await sleep(200);
+        const s = await state();
+        only(s, "generic", at("Ctrl+F"));
+        assert.equal(s.focus, "find-input", at(J(s)));
+      } finally {
+        await app.send("Fetch.disable");
+      }
+      await until(`!!document.querySelector(${J(`${MAIN} :is(${READY[f.kind]})`)})`, 45_000);
+      await until(`!document.querySelector(${J(GENERIC)})`, 5_000);
+      await sleep(400);
+      let s = await state();
+      closed(s, at("the editor in, the surface's field away"));
+      assert.notEqual(s.focus, "body", at(`the keys kept (${J(s)})`));
+      await findKey();
+      await until(`!!document.querySelector(${J(f.bar)})`, 5_000);
+      await sleep(200);
+      s = await state();
+      only(s, f.which, at("Ctrl+F once it is open"));
+      assert.equal(s.focus, f.focus, at(J(s)));
+      await escape();
+      await until(`!document.querySelector(${J(f.bar)})`, 5_000);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("in Chrome, a desktop: Expanded, Compare and Expanded again on one page, each with its own Find; Compare's Slides and Sheets leave Ctrl+H alone", { skip, timeout: 420_000 }, async (ctx) => {
+  const t = await start(ctx, DEVICES.desktop);
+  const { app, state, key, escape, findKey, go, open, until } = t;
+  const placed = (p) => until(`document.querySelector(${J(MAIN)})?.dataset.placement === ${J(p)}`, 15_000);
+  const drawn = (kind) => until(`!!document.querySelector(${J(`${MAIN} :is(${READY[kind]})`)})`, 45_000);
+  try {
+    for (const f of OFFICE) {
+      const at = (what) => `${f.kind} · ${what}`;
+      const ownFind = async (when) => {
+        await findKey();
+        await until(`!!document.querySelector(${J(f.bar)})`, 5_000);
+        await sleep(200);
+        const s = await state();
+        only(s, f.which, at(when));
+        assert.equal(s.focus, f.focus, at(`${when} (${J(s)})`));
+      };
+      await open(f.kind);
+      await app.run(`(document.querySelector(${J(MAIN)}).__same = true)`);
+      await ownFind("Expanded · Ctrl+F");
+
+      // To Compare with the editor's Find still open: it is not drawn there, and Ctrl+F is the surface's.
+      await go(f.kind, "compare");
+      await placed("compare");
+      await drawn(f.kind);
+      await sleep(800);
+      assert.equal(await app.run(`document.querySelector(${J(MAIN)}).__same === true`), true, at("the same surface, moved"));
+      closed(await state(), at("Compare: the editor's Find is not drawn"));
+      await findKey();
+      await until(`!!document.querySelector(${J(GENERIC)})`, 5_000);
+      await sleep(200);
+      let s = await state();
+      only(s, "generic", at("Compare · Ctrl+F"));
+      assert.equal(s.focus, "find-input", at(J(s)));
+
+      // Back in Expanded with the surface's field still open: the editor registers again and the field gives way.
+      await go(f.kind);
+      await placed("fullpage");
+      await drawn(f.kind);
+      await until(`!document.querySelector(${J(GENERIC)})`, 5_000);
+      await sleep(400);
+      s = await state();
+      assert.equal(s.generic, 0, at(`Expanded again: the surface's field is away (${J(s)})`));
+      assert.ok(s.doc + s.sheet + s.deck <= 1, at(`never two bars (${J(s)})`));
+      await ownFind("Expanded again · Ctrl+F");
+      await escape();
+      await until(`!document.querySelector(${J(f.bar)})`, 5_000);
+      closed(await state(), at("Expanded again · Escape"));
+
+      if (f.kind === "docx") continue;
+      // Compare's side draws no Find and replace: its keys go on past the editor, prevented by nothing in it.
+      await go(f.kind, "compare");
+      await placed("compare");
+      await drawn(f.kind);
+      await sleep(800);
+      await app.run(`(window.__h = [], window.__heard ??= (addEventListener("keydown", (e) => { if (e.code === "KeyH") window.__h.push(e.defaultPrevented); }), true))`);
+      for (const [name, modifiers] of [["Ctrl+H", 2], ["Ctrl+Shift+H", 10]]) {
+        const on = await app.run(`(() => { window.__h.length = 0; const e = [...document.querySelectorAll(${J(`${MAIN} ${f.body}`)})].find((x) => x.getClientRects().length > 0); e?.focus({ preventScroll: true }); return !!e && document.activeElement === e; })()`);
+        assert.equal(on, true, at(`Compare: the keys in the ${f.which}`));
+        await key(...H, modifiers);
+        await sleep(300);
+        assert.deepEqual(await app.run(`window.__h`), [false], at(`Compare · ${name}: heard past the editor, not prevented`));
+        closed(await state(), at(`Compare · ${name}: nothing opened`));
+      }
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("in Chrome, a desktop's document: the bar's Find puts away any Find, and Escape on a match never leaves the keys on the body", { skip, timeout: 300_000 }, async (ctx) => {
+  const t = await start(ctx, DEVICES.desktop);
+  const { app, state, escape, findKey, press, moreFind, open, until } = t;
+  const BTN = `document.querySelector(${J(`${MAIN} .dlv-find-btn`)})`;
+  const COUNTED = `/^\\d+ \\/ \\d+/.test(document.querySelector(${J(`${DOCFIND} .dlv-docfind-count`)})?.textContent.trim() ?? "")`;
+  const shut = () => until(`!document.querySelector(${J(DOCFIND)})`, 5_000);
+  try {
+    await open("docx");
+    for (const [how, ask] of [["Ctrl+F", findKey], ["More › Find in file", moreFind]]) {
+      await ask();
+      await until(`!!document.querySelector(${J(DOCFIND)})`, 5_000);
+      await sleep(300);
+      let s = await state();
+      only(s, "doc", how);
+      assert.equal(s.pressed, "true", `${how}: the bar's Find says it is open (${J(s)})`);
+      await press(BTN);
+      await shut();
+      await sleep(300);
+      s = await state();
+      closed(s, `${how}, then the bar's Find`);
+      assert.equal(s.pressed, "false", J(s));
+      assert.notEqual(s.focus, "body", `${how}, then the bar's Find: never the body (${J(s)})`);
+    }
+
+    // On a match: its words stay selected, and the keys are in the editor, whose own keys act on them.
+    // Then a press on the page first: the page itself is not what opened Find, so the match is left selected all the same.
+    for (const [how, ask] of [
+      ["More", moreFind],
+      ["the page focused, Ctrl+F", async () => {
+        await app.run(`(getSelection()?.removeAllRanges(), document.querySelector(${J(`${MAIN} .dlv-office-docwrap`)}).focus({ preventScroll: true }), true)`);
+        await t.key("f", "KeyF", 70, 2);
+      }],
+    ]) {
+      await ask();
+      await until(`document.activeElement?.matches?.(".dlv-docfind-input") === true`, 5_000);
+      await app.run(`(document.activeElement.select(), true)`);
+      await app.send("Input.insertText", { text: "region" });
+      await until(COUNTED, 15_000);
+      await escape();
+      await shut();
+      await sleep(300);
+      const s = await state();
+      closed(s, `${how} · Escape on a match`);
+      assert.equal(s.focus, "surface", `${how} · Escape on a match: the keys in the file (${J(s)})`);
+      assert.equal((await app.run(`getSelection().toString()`)).toLowerCase(), "region", `${how} · Escape on a match: its words left selected`);
+      assert.equal(await app.run(`document.activeElement.matches(".dlv-office-docwrap")`), true, `${how} · Escape on a match: the editor has the keys`);
+    }
+
+    // No match, and no Find button drawn anywhere to go back to: the document itself.
+    await moreFind();
+    await until(`document.activeElement?.matches?.(".dlv-docfind-input") === true`, 5_000);
+    await app.run(`(document.activeElement.select(), true)`);
+    await app.send("Input.insertText", { text: "zzqx" });
+    await sleep(300);
+    await app.run(NO_FIND_BUTTONS);
+    await escape();
+    await shut();
+    await sleep(300);
+    assert.equal(await app.run(`document.activeElement.matches(".dlv-office-docwrap")`), true, `no Find button drawn: the document has the keys (${J(await state())})`);
+  } finally {
+    await app.close();
+  }
+});
+
+/**
+ * In the page: neither the bar's Find nor the strip's drawn, as where a surface offers neither. The document no scroller
+ * either: Chrome lets one take the focus with no `tabindex`, which other browsers do not, so it would hide a missing one.
+ */
+const NO_FIND_BUTTONS = `(document.head.append(Object.assign(document.createElement("style"), { textContent: ".dlv-find-btn,.dlv-strip-find{display:none !important}.dlv-office-docwrap{overflow:visible !important}" })), true)`;
+
+test("in Chrome, a phone's document (390×844) under a finger: Escape on a match after More › Find in file keeps the keys off the body, Find button or none", { skip, timeout: 240_000 }, async (ctx) => {
+  const t = await start(ctx, DEVICES.phone);
+  const { app, state, escape, moreFind, open, until } = t;
+  try {
+    await open("docx");
+    for (const bare of [false, true]) {
+      const at = bare ? "no Find button drawn" : "as it is";
+      await moreFind();
+      await until(`document.activeElement?.matches?.(".dlv-docfind-input") === true`, 5_000);
+      await app.run(`(document.activeElement.select(), true)`);
+      await app.send("Input.insertText", { text: "region" });
+      await until(`/^\\d+ \\/ \\d+/.test(document.querySelector(${J(`${MAIN} .dlv-mfind-n`)})?.textContent.trim() ?? "")`, 15_000);
+      if (bare) await app.run(NO_FIND_BUTTONS);
+      await escape();
+      await until(`!document.querySelector(${J(DOCFIND)})`, 5_000);
+      await sleep(300);
+      const s = await state();
+      closed(s, at);
+      assert.equal(s.focus, "surface", `${at}: never the body (${J(s)})`);
+      if (bare) assert.equal(await app.run(`document.activeElement.matches(".dlv-office-docwrap")`), true, `${at}: the document itself`);
+    }
+  } finally {
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: false }).catch(() => {});
+    await app.close();
+  }
+});
+
+test("in Chrome, a short, wide phone (667×375): Ctrl+H with nothing typed unfolds the Replace, the keys in Find; Ctrl+F leaves it folded", { skip, timeout: 300_000 }, async (ctx) => {
+  const t = await start(ctx, { name: "phone-low", width: 667, height: 375, touch: true, mobile: true });
+  const { app, state, key, escape, findKey, press, open, until } = t;
+  const TOP = `${MAIN} .dlv-bar-find .dlv-mfind-top`;
+  const read = () => app.run(`(() => { const e = document.querySelector(${J(TOP)}); const by = e?.querySelector(".dlv-mfind-by"); return { replace: e?.dataset.replace ?? null, by: by ? Math.round(by.getBoundingClientRect().width) : 0, acts: [...(e?.querySelectorAll(".dlv-mfind-act") ?? [])].filter((b) => b.getClientRects().length > 0).length, query: e?.querySelector(".dlv-mfind-input")?.value ?? null }; })()`);
+  try {
+    for (const f of OFFICE) {
+      const at = (what) => `667×375 · ${f.kind} · ${what}`;
+      const is = async (replace, what) => {
+        await until(`document.querySelector(${J(TOP)})?.dataset.replace === ${J(replace)}`, 5_000).catch(() => {});
+        await sleep(300);
+        const [m, s] = [await read(), await state()];
+        assert.equal(m.replace, replace, at(`${what} (${J(m)})`));
+        assert.equal(m.query, "", at(`${what}: nothing typed`));
+        if (replace === "open") assert.ok(m.by >= 60 && m.acts === 2, at(`${what}: Replace with, Replace and All are drawn (${J(m)})`));
+        else assert.equal(m.acts, 0, at(`${what}: Replace and All put away (${J(m)})`));
+        only(s, f.which, at(what));
+        assert.equal(s.focus, f.focus, at(`${what}: the keys in Find (${J(s)})`));
+      };
+      const shut = async () => {
+        await escape();
+        await until(`!document.querySelector(${J(TOP)})`, 5_000);
+        await sleep(300);
+      };
+      await open(f.kind);
+      await findKey();
+      await is("folded", "Ctrl+F");
+      await shut();
+      assert.equal(await app.run(`(() => { const e = document.querySelector(${J(`${MAIN} ${f.body}`)}); e?.focus({ preventScroll: true }); return !!e && document.activeElement === e; })()`), true, at("the keys in the editor"));
+      await key(...H, 2);
+      await is("open", "Ctrl+H");
+      // The chevron still folds it, and a second Ctrl+H unfolds it again.
+      await press(`document.querySelector(${J(`${TOP} .dlv-mfind-more`)})`);
+      await until(`document.querySelector(${J(TOP)})?.dataset.replace === "folded"`, 5_000);
+      await app.run(`(document.querySelector(${J(`${TOP} .dlv-mfind-input`)}).focus(), true)`);
+      await key(...H, 2);
+      await is("open", "Ctrl+H again, folded by hand");
+      await shut();
+      // Asked for alone afterwards, it is folded: the last Ctrl+H is not remembered.
+      await findKey();
+      await is("folded", "Ctrl+F after Ctrl+H");
+      await shut();
+    }
+  } finally {
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: false }).catch(() => {});
+    await app.close();
+  }
+});
+
+test("in Chrome, a desktop's document: a press on the margin or beside the paper lets go of the words selected, and the app has its shortcuts back", { skip, timeout: 300_000 }, async (ctx) => {
+  const t = await start(ctx, DEVICES.desktop);
+  const { app, key, escape, moreFind, open, until } = t;
+  const WRAP = `${MAIN} .dlv-office-docwrap`;
+  const PAPER = `${WRAP} .dlv-office-doc`;
+  const LINK = ".dlv-doclink-input";
+  const mouse = (type, x, y, buttons) => app.send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" && !buttons ? "none" : "left", buttons, clickCount: type === "mouseMoved" ? 0 : 1 });
+  const click = async (p) => {
+    await mouse("mouseMoved", p.x, p.y, 0);
+    await mouse("mousePressed", p.x, p.y, 1);
+    await mouse("mouseReleased", p.x, p.y, 0);
+    await sleep(300);
+  };
+  /** The words drawn bold, run by run. */
+  const bold = () => app.run(`(() => { const out = []; for (const e of document.querySelectorAll(${J(`${PAPER} [data-block] [data-text]`)})) { const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT); for (let n; (n = w.nextNode()); ) if (n.data.trim() && +getComputedStyle(n.parentElement).fontWeight >= 600) out.push(n.data); } return out; })()`);
+  const now = () => app.run(`(() => { const a = document.activeElement; return { wrap: !!a?.matches(".dlv-office-docwrap"), label: a?.getAttribute("aria-label") ?? null, words: getSelection().toString(), link: !!document.querySelector(${J(LINK)}), folded: !!document.querySelector(".app.sb-off") }; })()`);
+  /** The start of the first line that holds bold words, dragged over with the mouse: some bold, so losing it shows. */
+  const select = async () => {
+    const at = await app.run(`(() => { const e = [...document.querySelectorAll(${J(`${PAPER} [data-block] [data-text]`)})].find((x) => { if (x.textContent.length < 40 || x.closest("table")) return false; const w = document.createTreeWalker(x, NodeFilter.SHOW_TEXT); const kinds = new Set(); for (let n; (n = w.nextNode()); ) if (n.data.trim()) kinds.add(+getComputedStyle(n.parentElement).fontWeight >= 600); return kinds.size === 2; }); if (!e) return null; e.scrollIntoView({ block: "center" }); const r = document.createRange(); r.selectNodeContents(e); const b = r.getClientRects()[0]; return { x: b.left + 1, y: b.top + b.height / 2 }; })()`);
+    assert.ok(at, "a line with some bold words");
+    await mouse("mouseMoved", at.x, at.y, 0);
+    await mouse("mousePressed", at.x, at.y, 1);
+    for (let i = 1; i <= 6; i++) await mouse("mouseMoved", at.x + i * 25, at.y, 1);
+    await mouse("mouseReleased", at.x + 150, at.y, 0);
+    await sleep(300);
+    assert.ok((await now()).words.length > 5, `words selected by the drag (${J(await now())})`);
+  };
+  /** Where a press lands on the paper with no words under it, or on the ground beside the paper. */
+  const PLACES = {
+    "the paper's margin": `(() => { const p = document.querySelector(${J(PAPER)}), b = p.getBoundingClientRect(); for (let y = 200; y < innerHeight - 80; y += 10) for (let x = b.left + 12; x < b.left + 90; x += 10) if (document.elementFromPoint(x, y) === p) return { x, y }; return null; })()`,
+    "the ground beside the paper": `(() => { const w = document.querySelector(${J(WRAP)}), p = document.querySelector(${J(PAPER)}), b = p.getBoundingClientRect(), o = w.getBoundingClientRect(); for (let y = 200; y < innerHeight - 80; y += 10) for (let x = b.right + 8; x < o.right - 20; x += 10) { const e = document.elementFromPoint(x, y); if (e && w.contains(e) && !p.contains(e) && e.matches(".dlv-docs-sheet, .dlv-office-docbody, .dlv-office-docwrap")) return { x, y }; } return null; })()`,
+  };
+  try {
+    await open("docx");
+    const asDrawn = await bold();
+    assert.ok(asDrawn.length > 0, "bold words to lose");
+    for (const [place, find] of Object.entries(PLACES)) {
+      /** Words selected, then let go of with a press on `place`: the editor has the focus, nothing is selected. */
+      const letGo = async (then) => {
+        await select();
+        const p = await app.run(find);
+        assert.ok(p, `${place} is in view`);
+        await click(p);
+        const s = await now();
+        assert.equal(s.words, "", `${place}, before ${then}: nothing selected (${J(s)})`);
+        assert.equal(s.wrap, true, `${place}, before ${then}: the editor has the keys (${J(s)})`);
+        return s;
+      };
+      await letGo("Ctrl+K");
+      await key("k", "KeyK", 75, 2);
+      await until(`document.activeElement?.getAttribute("aria-label") === "Search"`, 5_000).catch(() => {});
+      let s = await now();
+      assert.equal(s.link, false, `${place} · Ctrl+K: no Link (${J(s)})`);
+      assert.equal(s.label, "Search", `${place} · Ctrl+K: the app's Search (${J(s)})`);
+      await escape();
+      await until(`document.activeElement?.getAttribute("aria-label") !== "Search"`, 5_000);
+      await sleep(300);
+
+      const { folded } = await letGo("Ctrl+B");
+      await key("b", "KeyB", 66, 2);
+      await sleep(900);
+      assert.deepEqual(await bold(), asDrawn, `${place} · Ctrl+B: nothing turns bold`);
+
+      await letGo("Ctrl+\\");
+      await key("\\", "Backslash", 220, 2);
+      await until(`!!document.querySelector(".app.sb-off") !== ${folded}`, 5_000).catch(() => {});
+      await sleep(900);
+      s = await now();
+      assert.equal(s.folded, !folded, `${place} · Ctrl+\\: the sidebar's (${J(s)})`);
+      assert.deepEqual(await bold(), asDrawn, `${place} · Ctrl+\\: no formatting lost`);
+      await key("\\", "Backslash", 220, 2);
+      await until(`!!document.querySelector(".app.sb-off") === ${folded}`, 5_000);
+      await sleep(600);
+    }
+
+    // Words really selected are still the editor's, though it is the editor itself that has the focus: a match Escape left.
+    await moreFind();
+    await until(`document.activeElement?.matches?.(".dlv-docfind-input") === true`, 5_000);
+    await app.send("Input.insertText", { text: "region" });
+    await until(`/^\\d+ \\/ \\d+/.test(document.querySelector(${J(`${DOCFIND} .dlv-docfind-count`)})?.textContent.trim() ?? "")`, 15_000);
+    await escape();
+    await until(`!document.querySelector(${J(DOCFIND)})`, 5_000);
+    await sleep(300);
+    const s = await now();
+    assert.ok(s.wrap && s.words.toLowerCase() === "region", `the match selected, the editor with the keys (${J(s)})`);
+    const count = (list) => list.filter((x) => /region/i.test(x)).length;
+    const had = count(await bold());
+    await key("b", "KeyB", 66, 2);
+    let after = had;
+    for (let i = 0; i < 25 && after === had; i++) {
+      await sleep(200);
+      after = count(await bold());
+    }
+    assert.notEqual(after, had, "Ctrl+B acts on the match Escape left selected");
+
+    // Compare draws no word count: Ctrl+Shift+C from the margin goes on past the editor.
+    await open("docx", "compare");
+    await app.run(`(window.__c = [], document.addEventListener("keydown", (e) => { if (e.code === "KeyC") window.__c.push(e.defaultPrevented); }), true)`);
+    const p = await app.run(PLACES["the paper's margin"]);
+    assert.ok(p, "Compare: the paper's margin is in view");
+    await click(p);
+    assert.equal((await now()).wrap, true, "Compare: the editor has the keys");
+    await key("C", "KeyC", 67, 10);
+    await sleep(300);
+    assert.deepEqual(await app.run(`window.__c`), [false], "Compare · Ctrl+Shift+C: heard past the editor, not prevented");
+  } finally {
+    await app.close();
+  }
+});
+
+test("in Chrome, a desktop's document: a picture gone with the focus left on the document, as Safari leaves a pressed button's, comes back with Ctrl+Z", { skip, timeout: 240_000 }, async (ctx) => {
+  const t = await start(ctx, DEVICES.desktop);
+  const { app, w, key, press, open, until } = t;
+  const { registerKept } = await import("./deliverables-seed.mjs");
+  const { docxOf, drawing, para, section, words } = await import("./docx-fixture.mjs");
+  const PIC = `${MAIN} .dlv-office-doc .dlv-doc-picframe`;
+  const DEL = `${MAIN} .dlv-office-doc .dlv-doc-picdel`;
+  const there = `!!document.querySelector(${J(PIC)})`;
+  const focused = () => app.run(`(() => { const a = document.activeElement; return !a || a === document.body ? "body" : a.matches(".dlv-office-docwrap") ? "the editor itself" : a.matches(".dlv-office-doc") ? "the paper" : a.className || a.tagName; })()`);
+  /** The picture picked with a click, then the focus put where Safari leaves it as a button in the editor is pressed. */
+  const pick = async () => {
+    await press(`document.querySelector(${J(PIC)})`);
+    await until(`!!document.querySelector(${J(DEL)})`, 5_000);
+    await sleep(300);
+    await app.run(`(document.querySelector(${J(`${MAIN} .dlv-office-docwrap`)}).focus({ preventScroll: true }), true)`);
+    assert.equal(await focused(), "the editor itself", "the focus where Safari leaves it");
+  };
+  const gone = async (how) => {
+    await until(`!(${there})`, 15_000);
+    await sleep(900);
+    assert.equal(await app.run(there), false, `${how}: the picture is gone`);
+  };
+  const undone = async (how) => {
+    const at = await focused();
+    await key("z", "KeyZ", 90, 2);
+    await until(there, 10_000).catch(() => {});
+    assert.equal(await app.run(there), true, `${how}, then Ctrl+Z: the picture is back (the focus was on ${at})`);
+    await sleep(900);
+  };
+  try {
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    const bytes = Buffer.from(docxOf(para(words("The quarter in one chart.")) + para(drawing(1, "rId1", 3_810_000, 1_905_000)) + para(words("The Levant held its line.")) + section(12240, 15840), png));
+    w.files.pictured = { deliverable: registerKept(app.hub, { project: w.project, thread: w.thread, name: "Chart letter.docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", bytes }) };
+    await open("pictured");
+
+    // `click()` moves no focus, as Safari's press on a button does not: it stays on the editor.
+    await pick();
+    await app.run(`(document.querySelector(${J(DEL)}).click(), true)`);
+    await gone("Delete");
+    await undone("Delete");
+
+    // The picked picture taken by a Redo, drawn away under the same focus.
+    await pick();
+    const redo = `[...document.querySelectorAll('button[aria-label="Redo"]')].find((b) => b.getClientRects().length > 0 && !b.disabled)`;
+    await until(`!!(${redo})`, 5_000);
+    await app.run(`((${redo}).click(), true)`);
+    await gone("Redo");
+    await undone("Redo");
+  } finally {
     await app.close();
   }
 });

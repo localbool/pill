@@ -1362,6 +1362,8 @@ export default function PresentationEditor(props: OfficeEditorProps) {
 
   const [findOpen, setFindOpen] = createSignal(false, { ownedWrite: true });
   const [replaceOpen, setReplaceOpen] = createSignal(false, { ownedWrite: true });
+  /** How many times this Find was asked for with Replace (`MobileFind`'s `unfoldReplace`); 0 for Find alone. */
+  const [replaceAsked, setReplaceAsked] = createSignal(0, { ownedWrite: true });
   const [findQuery, setFindQuery] = createSignal("", { ownedWrite: true });
   const [replaceText, setReplaceText] = createSignal("", { ownedWrite: true });
   const [matchCase, setMatchCase] = createSignal(false, { ownedWrite: true });
@@ -1391,6 +1393,9 @@ export default function PresentationEditor(props: OfficeEditorProps) {
   const openFind = (replace = false) => {
     if (!ownsFind()) return;
     if (editingNow) void commit();
+    // Opened afresh for Find alone, a short bar's Replace is folded, whatever the last one asked.
+    if (replace && props.api.mayEdit()) setReplaceAsked((n) => n + 1);
+    else if (!untrack(findOpen)) setReplaceAsked(0);
     setFindOpen(true);
     if (replace && editable()) setReplaceOpen(true);
     const focusFind = () => {
@@ -2216,8 +2221,8 @@ export default function PresentationEditor(props: OfficeEditorProps) {
     // Iter 3B: Find (Cmd/Ctrl+F) and Find and replace are the deck's own, across its slides (never the surface's find of
     // the drawn words, nor the browser's History), from any field of the deck too, as Google Slides takes them: a shape's
     // words being typed are committed first (`openFind`), the speaker notes as their field lets go of the keys.
-    // Compare's side finds with the surface's field (over both sides): Cmd/Ctrl+F is left to reach it.
-    if (props.placement === "compare" && isFindKey(e)) return;
+    // Compare's side finds with the surface's field (over both sides) and replaces nothing: both keys are left to go on.
+    if (props.placement === "compare" && (isFindKey(e) || isReplaceKey(e))) return;
     if (!props.compact && (isFindKey(e) || isReplaceKey(e))) {
       e.preventDefault();
       e.stopPropagation();
@@ -3999,6 +4004,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                 }}
                 count={findCounter(findIndex(), matches().length, findQuery())}
                 canStep={matches().length > 0}
+                unfoldReplace={replaceAsked()}
                 onPrev={() => stepFind(-1)}
                 onNext={() => stepFind(1)}
                 onClose={closeFind}
