@@ -61,7 +61,7 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use crate::clock::Clock;
-use crate::keys::Keys;
+use crate::keys::{Keys, PillRouterKey};
 use crate::record::Record;
 use crate::signed_in::{Held, Renewer, Unrenewed};
 use crate::tokens::Tokens;
@@ -827,7 +827,21 @@ fn keyless_pill_router(account: &AccountView) -> bool {
     account.kind == AccountKind::Key && account.key_in == Some(pill_proto::KeyIn::None) && account.provider == pill_proto::api::PILL_ROUTER_PROVIDER
 }
 
+/// Why pill-router's key is not handed on: the one kept was given for
+/// another address than the account's.
+pub(crate) const PILL_ROUTER_KEY_ELSEWHERE: &str = "pill-router's key was given for another address: if pill-router was not just changed, paste its key again in Settings → Harnesses → pill-router";
+
 impl Feed {
+    /// Waits until no change of pill-router's key and address is under way
+    /// ([`Keys::pill_router_change`]), where `account` sends that key, and
+    /// holds one off while what this gives is held.
+    async fn settled(&self, account: &AccountView) -> Option<tokio::sync::RwLockReadGuard<'_, ()>> {
+        if account.credential != pill_proto::api::PILL_ROUTER_SECRET_NAME {
+            return None;
+        }
+        Some(self.keys.pill_router_change.read().await)
+    }
+
     /// The secret under the account's credential name, and its version.
     fn kept(&self, account: &AccountView) -> Result<(String, u64), CredentialError> {
         // Leased from the grant broker: nothing is held to read or renew,
@@ -841,10 +855,24 @@ impl Feed {
                 AccountKind::SignIn => "the account has not been signed in yet: sign in and paste what the provider shows".into(),
             }));
         }
+        // pill-router's: only where it was given for the address this
+        // account is reached at, never by its name alone. One given for
+        // another is a change being taken up (or cut short), never a sign-in
+        // needed.
+        let kept = if account.credential == pill_proto::api::PILL_ROUTER_SECRET_NAME {
+            match self.keys.try_pill_router_key(&account.address) {
+                Ok(PillRouterKey::WrongAddress) => return Err(CredentialError::Later(PILL_ROUTER_KEY_ELSEWHERE.into())),
+                Ok(PillRouterKey::Found((key, version))) => Ok(Some((key.to_string(), version))),
+                Ok(PillRouterKey::Missing) => Ok(None),
+                Err(why) => Err(why),
+            }
+        } else {
+            self.keys.try_secret(&account.credential)
+        };
         // One kept that does not open is logged for the operator, and the
         // member is told so: never passed off as nothing kept, and never
         // with the store's own words or a value.
-        match self.keys.try_secret(&account.credential) {
+        match kept {
             Ok(Some(secret)) => Ok(secret),
             Ok(None) => Err(CredentialError::SignIn(format!("nothing is kept under the name `{}`", account.credential))),
             Err(why) => {
@@ -1008,14 +1036,20 @@ impl Feed {
 impl Credentials for Feed {
     fn current<'a>(&'a self, account: &'a AccountView) -> Fut<'a, Result<Credential, CredentialError>> {
         match account.kind {
-            AccountKind::Key => Box::pin(std::future::ready(self.key(account, None))),
+            AccountKind::Key => Box::pin(async move {
+                let _unchanging = self.settled(account).await;
+                self.key(account, None)
+            }),
             AccountKind::SignIn => self.signed_in(account, None),
         }
     }
 
     fn refresh<'a>(&'a self, account: &'a AccountView, stale: &'a Credential) -> Fut<'a, Result<Credential, CredentialError>> {
         match account.kind {
-            AccountKind::Key => Box::pin(std::future::ready(self.key(account, Some(stale.version)))),
+            AccountKind::Key => Box::pin(async move {
+                let _unchanging = self.settled(account).await;
+                self.key(account, Some(stale.version))
+            }),
             AccountKind::SignIn => self.signed_in(account, Some(stale.version)),
         }
     }
@@ -3303,11 +3337,43 @@ mod tests {
         other.provider = "a provider".into();
         assert!(matches!(feed.key(&other, None), Err(CredentialError::SignIn(_))));
         // Keyed: the hub's key, refused once with no newer one, not again.
-        let version = keys.put_secret(pill_proto::api::PILL_ROUTER_SECRET_NAME, "sk-router", 1).unwrap();
         let mut keyed = account(pill_proto::api::PILL_ROUTER_GATEWAY_OPENAI_RESPONSES, AccountKind::Key, pill_proto::api::PILL_ROUTER_SECRET_NAME);
         keyed.provider = pill_proto::api::PILL_ROUTER_PROVIDER.into();
+        assert!(matches!(feed.key(&keyed, None), Err(CredentialError::SignIn(why)) if why.contains("nothing is kept")));
+        // Given for another address: not handed on, by the feed or without
+        // it, and nobody is asked to sign in.
+        keys.put_pill_router_key("sk-router", "http://127.0.0.1:2", 1).unwrap();
+        keyed.address = "http://127.0.0.1:1".into();
+        for newer_than in [None, Some(0)] {
+            assert!(matches!(feed.key(&keyed, newer_than), Err(CredentialError::Later(why)) if why == PILL_ROUTER_KEY_ELSEWHERE));
+        }
+        assert!(crate::decisions::kept_credential(&keys, &keyed).is_err_and(|why| why == PILL_ROUTER_KEY_ELSEWHERE));
+        let version = keys.put_pill_router_key("sk-router", &keyed.address, 1).unwrap();
+        assert_eq!(crate::decisions::kept_credential(&keys, &keyed).unwrap().secret.expose(), "sk-router");
+        // Asked while the two change: answered once they have.
+        let changing = keys.pill_router_change.write().await;
+        assert!(tokio::time::timeout(Duration::from_millis(50), feed.current(&keyed)).await.is_err(), "it waits");
+        drop(changing);
+        assert_eq!(feed.current(&keyed).await.unwrap().secret.expose(), "sk-router");
         assert_eq!(feed.key(&keyed, None).unwrap().secret.expose(), "sk-router");
         assert!(matches!(feed.key(&keyed, Some(version)), Err(CredentialError::SignIn(_))));
+        // It cannot be read (it does not open; then the store itself fails):
+        // said so, by the feed and without it, never as none kept, and never
+        // read again by its name alone.
+        let raw = rusqlite::Connection::open(dir.join("keys.db")).unwrap();
+        for broken in ["UPDATE secret SET value = 'sk-plain'", "ALTER TABLE secret RENAME TO secret_away"] {
+            raw.execute(broken, []).unwrap();
+            assert!(matches!(feed.key(&keyed, None), Err(CredentialError::SignIn(why)) if why.contains("could not be read") && !why.contains("sk-plain")), "{broken}");
+            assert!(crate::decisions::kept_credential(&keys, &keyed).is_err_and(|why| why.contains("could not be read") && !why.contains("sk-plain")), "{broken}");
+        }
+        raw.execute("ALTER TABLE secret_away RENAME TO secret", []).unwrap();
+        // Unreadable and given for another address: that alone is said.
+        keyed.address = "http://127.0.0.1:2".into();
+        assert!(matches!(feed.key(&keyed, None), Err(CredentialError::Later(why)) if why == PILL_ROUTER_KEY_ELSEWHERE));
+        assert!(crate::decisions::kept_credential(&keys, &keyed).is_err_and(|why| why == PILL_ROUTER_KEY_ELSEWHERE));
+        // None kept: said as none.
+        keys.drop_secret(pill_proto::api::PILL_ROUTER_SECRET_NAME).unwrap();
+        assert!(crate::decisions::kept_credential(&keys, &keyed).is_err_and(|why| why.contains("nothing is kept")));
         // A thread bound to a view is held here and told to the record, as
         // any binding is (this feed tells nobody: telling it fails).
         let thread: ThreadId = pill_proto::IdGen::new().id(1_900_000_000_000);

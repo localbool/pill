@@ -39,12 +39,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pill_proto::{Millis, PillRouter, Workspace, WORKSPACE_KEY};
+use pill_proto::{Millis, PillRouter};
 use serde_json::Value;
+use zeroize::Zeroizing;
 
 use crate::clock::Clock;
 use crate::keys::Keys;
-use crate::pill_router::{client, get, post_json, Answer};
+use crate::pill_router::{client, connected, get, post_json, Answer};
 use crate::record::Record;
 use crate::usage::ingest::{RouterDiagnostics, RouterFields};
 use crate::usage::Requests;
@@ -162,13 +163,9 @@ impl Poller {
     /// pill-router as the record has it, while it is connected and on, and
     /// the key the hub holds for it (none where the record says it holds
     /// none: a key left in the store is never sent).
-    async fn current(&self) -> Option<(PillRouter, Option<String>)> {
-        let pr = self.record.read(|store| Ok(store.find::<Workspace>(WORKSPACE_KEY)?.and_then(|ws| ws.pill_router))).await.ok()??;
-        if !pr.enabled {
-            return None;
-        }
-        let key = if pr.has_key { self.keys.secret(crate::way_in::PILL_ROUTER_KEY_SECRET).map(|(value, _)| value) } else { None };
-        Some((pr, key))
+    async fn current(&self) -> Option<(PillRouter, Option<Zeroizing<String>>)> {
+        let now = connected(&self.record, &self.keys).await.ok()??;
+        now.router.enabled.then_some((now.router, now.key.map(|(value, _)| value)))
     }
 
     /// One round: the ids to ask about, asked, and what came back kept.
@@ -177,7 +174,7 @@ impl Poller {
             self.tries.clear();
             return Round::Off;
         };
-        let key = key.as_deref().map(str::trim).filter(|key| !key.is_empty());
+        let key = key.as_ref().map(|key| key.trim()).filter(|key| !key.is_empty());
         let round = ask(&self.requests, &mut self.tries, &pr.url, key, self.clock.now()).await;
         self.say(&round);
         round

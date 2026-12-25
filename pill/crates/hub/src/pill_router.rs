@@ -46,11 +46,12 @@ use pill_proto::{Command, PillRouter, Workspace, WORKSPACE_KEY};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::Notify;
+use zeroize::Zeroizing;
 
 use crate::clock::Clock;
 use crate::decisions::Https;
 use crate::keys::Keys;
-use crate::record::Record;
+use crate::record::{Record, RecordError};
 
 /// How long a look waits to connect.
 pub const CONNECT_WITHIN: Duration = Duration::from_secs(5);
@@ -800,6 +801,29 @@ fn transient(probed: &Probed) -> bool {
     !probed.status.ok && probed.status.data_plane_protected != Some(true)
 }
 
+/// The workspace's pill-router as it is connected now, and the key the hub
+/// holds for it ([`connected`]).
+pub(crate) struct Connected {
+    pub router: PillRouter,
+    /// The key and its version, kept for `router`'s address. None where the
+    /// record says the hub holds none (one left in the store is never sent),
+    /// and where the one held was not given for that address
+    /// ([`Keys::try_pill_router_key`]).
+    pub key: Option<(Zeroizing<String>, u64)>,
+}
+
+/// pill-router's address and its key, read as one: no change of the two is
+/// under way meanwhile ([`Keys::pill_router_change`]). None where none is
+/// connected; one switched off is said as it is. Never called by what holds
+/// `pill_router_change` already, which would wait for itself.
+pub(crate) async fn connected(record: &Record, keys: &Keys) -> Result<Option<Connected>, RecordError> {
+    let _unchanging = keys.pill_router_change.read().await;
+    // On the short readers: a change waits for this.
+    let Some(router) = record.read_fast(|store| Ok(store.find::<Workspace>(WORKSPACE_KEY)?.and_then(|ws| ws.pill_router))).await? else { return Ok(None) };
+    let key = if router.has_key { keys.pill_router_key(&router.url) } else { None };
+    Ok(Some(Connected { router, key }))
+}
+
 /// `text` as the record keeps it: trimmed, with no control characters, at
 /// most `most` characters; none where nothing is left (as
 /// `hub.pill_router_synced` keeps it).
@@ -867,13 +891,9 @@ impl Syncer {
     /// pill-router as the record has it, while it is connected and on, and
     /// the key the hub holds for it with its version (none where the record
     /// says it holds none: a key left in the store is never sent).
-    async fn current(&self) -> Option<(PillRouter, Option<(String, u64)>)> {
-        let pr = self.record.read(|store| Ok(store.find::<Workspace>(WORKSPACE_KEY)?.and_then(|ws| ws.pill_router))).await.ok()??;
-        if !pr.enabled {
-            return None;
-        }
-        let key = if pr.has_key { self.keys.secret(crate::way_in::PILL_ROUTER_KEY_SECRET) } else { None };
-        Some((pr, key))
+    async fn current(&self) -> Option<(PillRouter, Option<(Zeroizing<String>, u64)>)> {
+        let now = connected(&self.record, &self.keys).await.ok()??;
+        now.router.enabled.then_some((now.router, now.key))
     }
 
     /// pill-router as the record has it now, while it is still connected

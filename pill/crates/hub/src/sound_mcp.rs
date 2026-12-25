@@ -680,18 +680,15 @@ impl SoundBridge {
     }
 
     /// The key kept for pill-router at `plan`'s address: read with the
-    /// address the record has now, no change of the two under way
-    /// ([`Keys::pill_router_change`]). None where pill-router was switched
+    /// address the record has now ([`crate::pill_router::connected`]). None where pill-router was switched
     /// off or has moved since `plan` was made: its key is never sent to
     /// where it was.
     async fn key_for(&self, plan: &SoundPlan) -> Option<Zeroizing<String>> {
-        let _unchanging = self.keys.pill_router_change.read().await;
-        // On the short readers: a change waits for this.
-        let router = self.record.read_fast(|store| Ok(store.find::<Workspace>(WORKSPACE_KEY)?.and_then(|ws| ws.pill_router))).await.ok()??;
-        if !router.enabled || !router.has_key || crate::pill_router::root_of(&router.url) != plan.root {
+        let now = crate::pill_router::connected(&self.record, &self.keys).await.ok()??;
+        if !now.router.enabled || crate::pill_router::root_of(&now.router.url) != plan.root {
             return None;
         }
-        self.keys.secret(crate::way_in::PILL_ROUTER_KEY_SECRET).map(|(key, _)| Zeroizing::new(key))
+        now.key.map(|(key, _)| key)
     }
 
     /// The answer to one message of `thread`'s harness, before `deadline`;

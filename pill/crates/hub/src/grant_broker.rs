@@ -60,6 +60,7 @@ use pill_proto::wire::{GrantFile, GrantWrite, HarnessGrant, TurnGrant};
 use pill_proto::Millis;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use zeroize::Zeroizing;
 
 use crate::decisions::Https;
 use crate::keys::Keys;
@@ -745,6 +746,29 @@ struct Answer {
     body: Bytes,
 }
 
+/// Why the broker gave no answer.
+enum Unsent {
+    /// It was not asked: the hub holds no key it may send it
+    /// ([`Broker::key`]).
+    NoKey(String),
+    /// It could not be reached, or did not answer in time or readably; or a
+    /// change of its key and address outlasted the time there was to ask it.
+    Failed(String),
+}
+
+impl From<String> for Unsent {
+    fn from(why: String) -> Unsent {
+        Unsent::Failed(why)
+    }
+}
+
+impl std::fmt::Display for Unsent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Unsent::NoKey(why) | Unsent::Failed(why)) = self;
+        f.write_str(why)
+    }
+}
+
 /// The broker, as the hub talks to it.
 pub struct Broker {
     settings: BrokerSettings,
@@ -752,7 +776,8 @@ pub struct Broker {
     keys: Option<Arc<Keys>>,
     /// The name its key is kept under in `keys`: [`KEY_SECRET`] for the
     /// broker the environment names, `pill-router:key` for the workspace's
-    /// pill-router. Read at each call, so a rotated key is used at once.
+    /// pill-router. Read at each call ([`Broker::key`]), so a rotated key
+    /// is used at once.
     key_secret: &'static str,
     client: tokio::sync::OnceCell<Result<Https, String>>,
     lease_within: Duration,
@@ -801,7 +826,8 @@ impl Broker {
     /// the last one known stays, as the record keeps pill-router's. The
     /// version it takes now.
     pub async fn look_at_feedback_usage(&self) -> u32 {
-        let probed = crate::pill_router::probe(self.url(), self.key().as_deref()).await;
+        let Ok(key) = self.key().await else { return self.feedback_usage_version() };
+        let probed = crate::pill_router::probe(self.url(), key.as_ref().map(|key| key.as_str())).await;
         if probed.status.ok {
             self.set_feedback_usage_version(probed.status.grant_feedback_usage);
         }
@@ -810,7 +836,9 @@ impl Broker {
 
     /// The broker of the workspace's pill-router at `url` (checked), its key
     /// read from `keys` under `pill-router:key` at each call where there is
-    /// one (`keys` is none where the hub holds no key for it).
+    /// one (`keys` is none where the hub holds no key for it). It is this
+    /// `url`'s broker to its end: a key given for another address since is
+    /// never sent to it ([`Broker::key`]).
     pub fn pill_router(url: String, keys: Option<Arc<Keys>>) -> Broker {
         let mut broker = Broker::new(BrokerSettings { url, key: None }, keys);
         broker.key_secret = crate::way_in::PILL_ROUTER_KEY_SECRET;
@@ -861,27 +889,48 @@ impl Broker {
         &self.settings.url
     }
 
-    fn key(&self) -> Option<String> {
-        if let Some(key) = self.settings.key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
-            return Some(key.to_owned());
+    /// The key to send it: none where it takes none. The workspace's
+    /// pill-router's is read once no change of it is under way, and only
+    /// where it was given for this broker's address. A change taken since
+    /// this broker was made (the runner is about to make it anew), or a key
+    /// not held for its address, is an error: it is then asked nothing,
+    /// rather than sent another address's key or taken to need none.
+    async fn key(&self) -> Result<Option<Zeroizing<String>>, Unsent> {
+        let kept = |value: &str| Some(value.trim()).filter(|k| !k.is_empty()).map(|k| Zeroizing::new(k.to_owned()));
+        if let Some(key) = self.settings.key.as_deref().and_then(kept) {
+            return Ok(Some(key));
         }
-        self.keys.as_ref()?.secret(self.key_secret).map(|(value, _)| value.trim().to_owned()).filter(|k| !k.is_empty())
+        let Some(keys) = &self.keys else { return Ok(None) };
+        if self.key_secret != crate::way_in::PILL_ROUTER_KEY_SECRET {
+            return Ok(keys.secret(self.key_secret).and_then(|(value, _)| kept(&value)));
+        }
+        let _unchanging = keys.pill_router_change.read().await;
+        match keys.pill_router_key(&self.settings.url).and_then(|(value, _)| kept(&value)) {
+            Some(key) => Ok(Some(key)),
+            None => Err(Unsent::NoKey(format!("the hub holds no key given for pill-router at {}: if pill-router was not just changed, {}", self.settings.url, self.key_at()))),
+        }
     }
 
     async fn client(&self) -> Result<&Https, String> {
         self.client.get_or_init(|| async { crate::decisions::https(&[]) }).await.as_ref().map_err(Clone::clone)
     }
 
-    /// Posts `body` to `path`, within `within`.
-    async fn post(&self, path: &str, body: &Value, within: Duration) -> Result<Answer, String> {
+    /// Posts `body` to `path`, within `within`, a wait for its key to be
+    /// settled ([`Broker::key`]) counted.
+    async fn post(&self, path: &str, body: &Value, within: Duration) -> Result<Answer, Unsent> {
         let url = format!("{}{path}", self.settings.url);
-        let mut request = hyper::Request::post(&url).header("content-type", "application/json").header("accept", "application/json");
-        if let Some(key) = self.key() {
-            request = request.header("authorization", format!("Bearer {key}"));
-        }
-        let request = request.body(Full::new(Bytes::from(body.to_string()))).map_err(|_| format!("{url} cannot be asked"))?;
         let client = self.client().await?;
-        tokio::time::timeout(within, async {
+        let until = tokio::time::Instant::now() + within;
+        // Out of time before it was asked: said so, never as its silence.
+        let key = tokio::time::timeout_at(until, self.key())
+            .await
+            .map_err(|_| format!("a change of pill-router at {} was still under way after {} s: it was not asked", self.settings.url, within.as_secs()))??;
+        tokio::time::timeout_at(until, async {
+            let mut request = hyper::Request::post(&url).header("content-type", "application/json").header("accept", "application/json");
+            if let Some(key) = key {
+                request = request.header("authorization", format!("Bearer {}", key.as_str()));
+            }
+            let request = request.body(Full::new(Bytes::from(body.to_string()))).map_err(|_| format!("{url} cannot be asked"))?;
             let response = client.request(request).await.map_err(|err| match pill_gateway::tls::handshake_failure(&err) {
                 // A certificate refused is said as it is: hyper's own words
                 // for it are only `client error (Connect)`.
@@ -899,7 +948,11 @@ impl Broker {
 
     /// A lease, as `request` asks for it.
     pub async fn lease(&self, request: &LeaseRequest) -> Result<Lease, LeaseError> {
-        let answer = self.post("/v1/grants/antigravity", &request.body(), self.within(request)).await.map_err(LeaseError::unreachable)?;
+        let answer = self.post("/v1/grants/antigravity", &request.body(), self.within(request)).await.map_err(|err| match err {
+            // The router was not asked: never taken for one that failed.
+            Unsent::NoKey(why) => LeaseError::retryable(why),
+            Unsent::Failed(why) => LeaseError::unreachable(why),
+        })?;
         let Answer { status, retry_after, body } = answer;
         let kind = error_type(&body);
         let model = request.model.as_deref().unwrap_or("its default model");
@@ -999,7 +1052,7 @@ impl Broker {
                 Err(FeedbackError::of_status(status, why))
             }
             Err(why) => {
-                let why = why.replace(access_token, "<token>");
+                let why = why.to_string().replace(access_token, "<token>");
                 eprintln!("pill-hub: a failed Antigravity turn on `{account_id}` was not reported: {why}");
                 Err(FeedbackError::Retryable(why))
             }
@@ -1032,7 +1085,7 @@ impl Broker {
                 Err(FeedbackError::of_status(status, why))
             }
             Err(why) => {
-                let why = hide(why);
+                let why = hide(why.to_string());
                 eprintln!("pill-hub: the usage of a lease of `{account_id}` was not reported: {why}");
                 Err(FeedbackError::Retryable(why))
             }

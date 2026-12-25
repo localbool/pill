@@ -4715,6 +4715,12 @@ fn a_lease_waits_reason_is_one_safe_short_line_and_its_kind_is_named() {
     assert_eq!(lease_wait_reason("pill-router at https://router.tail.ts.net did not answer within 30 s"), "pill-router did not answer within 30 s");
     assert_eq!(lease_wait_reason("pill-router at http://100.64.0.7:8080: pill-router's TLS certificate was not trusted (UnknownIssuer)"), "pill-router: pill-router's TLS certificate was not trusted (UnknownIssuer)");
     assert_eq!(lease_wait_reason("pill-router at https://router.lan/: answered unreadably"), "pill-router: answered unreadably");
+    // Not asked at all: no key for its address, or a change of the two under way (`Broker::post`).
+    assert_eq!(
+        lease_wait_reason("the hub holds no key given for pill-router at http://100.64.0.7:8080: if pill-router was not just changed, paste its key in Settings → Harnesses → pill-router"),
+        "the hub holds no key given for pill-router: if pill-router was not just changed, paste its key in Settings → Harnesses → pill-router"
+    );
+    assert_eq!(lease_wait_reason("a change of pill-router at http://100.64.0.7:8080 was still under way after 15 s: it was not asked"), "a change of pill-router was still under way after 15 s: it was not asked");
     for said in ["pill-router at https://router.tail.ts.net cannot be reached: client error (Connect)", "pill-router at http://192.168.1.20:7070 did not answer within 30 s"] {
         let shown = lease_wait_reason(said);
         assert!(!shown.contains("://") && !shown.contains("tail.ts.net") && !shown.contains("192.168"), "an address shown: {shown}");

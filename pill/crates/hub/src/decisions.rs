@@ -45,7 +45,7 @@ use serde_json::{json, Value};
 use pill_gateway::hub::{AccountView, Credential, Credentials as _, Secret};
 use pill_gateway::subscription::Via;
 
-use crate::keys::Keys;
+use crate::keys::{Keys, PillRouterKey};
 use crate::record::Record;
 
 /// How long one question may take before it counts as failed.
@@ -1193,7 +1193,19 @@ pub(crate) fn kept_credential(keys: &Keys, view: &AccountView) -> Result<Credent
     if view.credential.trim().is_empty() {
         return Err(format!("the account {} has no credential", view.name));
     }
-    let (value, version) = match keys.try_secret(&view.credential) {
+    // pill-router's: only where it was given for the account's address,
+    // never by its name alone, as the feed hands it.
+    let kept = if view.credential == pill_proto::api::PILL_ROUTER_SECRET_NAME {
+        match keys.try_pill_router_key(&view.address) {
+            Ok(PillRouterKey::WrongAddress) => return Err(crate::gateway::PILL_ROUTER_KEY_ELSEWHERE.into()),
+            Ok(PillRouterKey::Found((key, version))) => Ok(Some((key.to_string(), version))),
+            Ok(PillRouterKey::Missing) => Ok(None),
+            Err(why) => Err(why),
+        }
+    } else {
+        keys.try_secret(&view.credential)
+    };
+    let (value, version) = match kept {
         Ok(Some(kept)) => kept,
         Ok(None) => return Err(format!("nothing is kept for the account {}", view.name)),
         Err(why) => {

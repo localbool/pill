@@ -646,6 +646,8 @@ impl Hub {
         stages.enter(phase::Phase::Booting { part: "keys" });
         let keys = Arc::new(Keys::open_given(&config.keys_path(), &config.local_key_path(), config.master_key.clone())?);
         keys.unlocks.use_clock(clock.clone());
+        // Before anything is asked for the key: the gateway's feed below is.
+        settle_pill_router_key(&record, &keys).await;
         move_pairings(&record, &keys).await;
         first_mirror(&record, &keys).await?;
         // A new secret a sealed project asked for before owners were kept
@@ -1094,13 +1096,7 @@ impl Hub {
             // now, and again each time it is connected, changed or
             // disconnected (the runner), with no restart.
             match record.read(|store| Ok(store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.and_then(|ws| ws.pill_router))).await {
-                Ok(pill_router) => {
-                    // A key kept for a pill-router the record says holds
-                    // none, or for none connected (a drop that failed, a
-                    // record put back from before): let go, never sent.
-                    drop_orphaned_pill_router_key(&keys, pill_router.as_ref());
-                    grants.reconfigure_pill_router(pill_router.as_ref(), Some(keys.clone()));
-                }
+                Ok(pill_router) => grants.reconfigure_pill_router(pill_router.as_ref(), Some(keys.clone())),
                 Err(err) => eprintln!("pill-hub: the workspace's pill-router was not read: {err}"),
             }
             // Kept up while their nodes run turns on them: renewed ahead
@@ -2399,6 +2395,11 @@ impl Hub {
             tokio::join!(channels, nodes);
             self.sweeps.abort_all();
             self.settle().await;
+            // No client is left to send another: a change of pill-router
+            // under way keeps its key, tells the record and settles the
+            // two. At most a quarter of the budget, so the rest is left for
+            // what is written below.
+            let _settled = pill_router_settled(&self.keys, PILL_ROUTER_CHANGE_SETTLES.min(within / 4)).await;
             // Through the record's writer: every command before this is committed.
             self.record.barrier().await;
         })
@@ -2487,6 +2488,9 @@ impl Hub {
             task.abort();
             let _ = task.await;
         }
+        // A change of pill-router runs in a task of its own, which none of
+        // the above ends: waited for, and none begun after it.
+        let _settled = pill_router_settled(&self.keys, PILL_ROUTER_CHANGE_SETTLES).await;
         // What an aborted task handed the record's writer is in its queue
         // all the same: committed before this returns.
         self.record.barrier().await;
@@ -2636,6 +2640,23 @@ async fn migrate_legacy_git_accounts(record: &Record, now: pill_proto::Millis) {
     }
 }
 
+/// pill-router's key as the hub starts, before anything may send it and
+/// while no change of it and its address can be under way. One kept for a
+/// pill-router the record says holds none, or for none connected (a drop
+/// that failed, a record put back from before), is let go, never sent; one
+/// kept before the address it was given for was noted with it is bound to
+/// the record's, once.
+async fn settle_pill_router_key(record: &Record, keys: &Keys) {
+    match record.read_fast(|store| Ok(store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.and_then(|ws| ws.pill_router))).await {
+        Ok(pill_router) => {
+            if !drop_orphaned_pill_router_key(keys, pill_router.as_ref()) {
+                bind_pill_router_key(keys, pill_router.as_ref());
+            }
+        }
+        Err(err) => eprintln!("pill-hub: pill-router's key was not looked at, as the record was not read: {err}"),
+    }
+}
+
 /// Lets go of pill-router's key where the record says the hub holds none
 /// for it: pill-router not connected, or connected with no key. Kept where
 /// it holds one.
@@ -2655,6 +2676,41 @@ pub(crate) fn drop_orphaned_pill_router_key(keys: &Keys, pill_router: Option<&pi
             false
         }
     }
+}
+
+/// Notes the address the record has for pill-router as the one its key was
+/// given for, where the key kept says none ([`Keys::bind_pill_router_key`]):
+/// one kept by a hub from before that was noted works on, with nothing
+/// pasted again. One given for another address is never made this one's: a
+/// change cut short left it, and it is not sent until the key is pasted
+/// again.
+fn bind_pill_router_key(keys: &Keys, pill_router: Option<&pill_proto::PillRouter>) {
+    let Some(router) = pill_router.filter(|pr| pr.has_key) else { return };
+    match keys.bind_pill_router_key(&router.url) {
+        Ok(true) => eprintln!("pill-hub: noted the address pill-router's key was given for"),
+        Ok(false) if keys.pill_router_key_address().is_some_and(|url| url != router.url) => {
+            eprintln!("pill-hub: pill-router's key was given for another address than the one it is connected at, so it is not sent: paste its key again in Settings → Harnesses → pill-router");
+        }
+        Ok(false) => {}
+        Err(err) => eprintln!("pill-hub: the address pill-router's key was given for was not noted, so the key is not sent: {err}"),
+    }
+}
+
+/// How long a stop waits for a change of pill-router under way, at most.
+const PILL_ROUTER_CHANGE_SETTLES: Duration = Duration::from_secs(2);
+
+/// Waits for a change of pill-router's key and address under way
+/// ([`Keys::pill_router_change`]) to end, for `most`, so a stop never cuts
+/// one between its two writes; held off from then on while what this gives
+/// is kept. None where it did not end in time: the stop goes on, said. The
+/// key such a change leaves is still sent nowhere but to the address it was
+/// given for.
+async fn pill_router_settled(keys: &Keys, most: Duration) -> Option<tokio::sync::OwnedRwLockWriteGuard<()>> {
+    let settled = tokio::time::timeout(most, keys.pill_router_change.clone().write_owned()).await.ok();
+    if settled.is_none() {
+        eprintln!("pill-hub: a change of pill-router was still under way after {} ms; stopping anyway", most.as_millis());
+    }
+    settled
 }
 
 /// Tells the record whether the hub is told of pill-router's grant broker

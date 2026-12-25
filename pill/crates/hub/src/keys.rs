@@ -27,6 +27,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+use pill_proto::api::PILL_ROUTER_SECRET_NAME;
 use pill_proto::{DeviceId, MemberId, Millis, NodeId, PageAuthBundle, PageAuthKind, PageAuthScope, PageAuthStatus, ProjectId, SidebarPageId, ThreadId, PAGE_AUTH_PER_MEMBER_MOST};
 use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -171,8 +172,10 @@ pub struct Keys {
     /// Held to write while pill-router's key and its address change
     /// together (`pill_router.connect` and `.update`: the key is kept here
     /// before the record takes the address, and put back where it refuses),
-    /// and to read by what needs the two as one ([`crate::sound_mcp`]), so
-    /// a key is never read beside an address it was not given for.
+    /// and while a disconnect lets the key go; to read by what needs the two
+    /// as one ([`crate::pill_router::connected`]) and before a key is sent.
+    /// Whatever a change cut short leaves, each reader is given the key only
+    /// for the address it was kept for ([`Keys::try_pill_router_key`]).
     pub(crate) pill_router_change: Arc<tokio::sync::RwLock<()>>,
     /// What this file held of pairings before the record kept them: moved
     /// into the record once, at start.
@@ -190,6 +193,28 @@ pub struct Keys {
     /// What the Vault password has unlocked now (VP-1): one item for one
     /// use by one thread, and Settings while it is open. In memory alone.
     pub(crate) unlocks: crate::vault_unlock::Unlocks,
+}
+
+/// What is kept beside a secret, in the same write.
+#[derive(Clone, Copy, Default)]
+struct Beside<'a> {
+    /// Who it is kept for.
+    owner: Option<&'a SecretOwner>,
+    /// The hub chose its name ([`Keys::hub_owns`]).
+    hub: bool,
+    /// The one address it may be sent to ([`Keys::try_pill_router_key`]).
+    bound_to: Option<&'a str>,
+}
+
+/// What became of a look for pill-router's key ([`Keys::try_pill_router_key`]).
+pub(crate) enum PillRouterKey {
+    /// Kept for the address asked of: the key and its version.
+    Found((zeroize::Zeroizing<String>, u64)),
+    /// None is kept.
+    Missing,
+    /// One is kept, given for another address, or nothing says for which:
+    /// not opened.
+    WrongAddress,
 }
 
 /// What is told the name of a secret that changed ([`Keys::on_secret_change`]).
@@ -395,6 +420,16 @@ impl Keys {
             let has: bool = conn.prepare("SELECT 1 FROM pragma_table_info('secret_meta') WHERE name = ?1").and_then(|mut stmt| stmt.exists([column]))?;
             if !has {
                 conn.execute_batch(&format!("ALTER TABLE secret_meta ADD COLUMN {column} TEXT;"))?;
+            }
+        }
+        // A store made before pill-router's key was kept with the address it
+        // was given for: that address, and the version of the secret it was
+        // said of. A key put by a hub from before this has a newer version,
+        // so what an earlier one was kept for is never taken as its own.
+        for (column, kind) in [("bound_to", "TEXT"), ("bound_version", "INTEGER")] {
+            let has: bool = conn.prepare("SELECT 1 FROM pragma_table_info('secret_meta') WHERE name = ?1").and_then(|mut stmt| stmt.exists([column]))?;
+            if !has {
+                conn.execute_batch(&format!("ALTER TABLE secret_meta ADD COLUMN {column} {kind};"))?;
             }
         }
         // A store made before password manager sync (VS-1): each synced
@@ -781,7 +816,7 @@ impl Keys {
     /// than the one it holds, so a version that started again at 1 would
     /// leave it on the dropped one.
     pub fn put_secret(&self, name: &str, value: &str, now: Millis) -> Result<u64, String> {
-        self.put_secret_with(name, value, now, None)
+        self.put_secret_with(name, value, now, Beside::default())
     }
 
     /// As [`Keys::put_secret`], and kept for `owner` in the same write: a
@@ -789,10 +824,10 @@ impl Keys {
     /// stays with it however the answer goes, until the secret is dropped.
     #[cfg(test)]
     pub(crate) fn put_secret_owned(&self, name: &str, value: &str, now: Millis, owner: &SecretOwner) -> Result<u64, String> {
-        self.put_secret_with(name, value, now, Some(owner))
+        self.put_secret_with(name, value, now, Beside { owner: Some(owner), ..Beside::default() })
     }
 
-    fn put_secret_with(&self, name: &str, value: &str, now: Millis, owner: Option<&SecretOwner>) -> Result<u64, String> {
+    fn put_secret_with(&self, name: &str, value: &str, now: Millis, beside: Beside<'_>) -> Result<u64, String> {
         if name.trim().is_empty() {
             return Err("a secret needs a name".into());
         }
@@ -814,7 +849,18 @@ impl Keys {
         // A plain value written over a typed one (VC-1) is plain: what was
         // noted of the typed one goes (a vault write notes its own).
         Self::note_typed(&tx, name, &Typed::default())?;
-        if let Some(owner) = owner {
+        if beside.hub {
+            tx.execute("INSERT INTO hub_secret (name, made_at) VALUES (?1, ?2) ON CONFLICT(name) DO NOTHING", params![name, now]).map_err(|err| err.to_string())?;
+        }
+        if let Some(address) = beside.bound_to {
+            tx.execute(
+                "INSERT INTO secret_meta (name, bound_to, bound_version) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(name) DO UPDATE SET bound_to = excluded.bound_to, bound_version = excluded.bound_version",
+                params![name, address, version as i64],
+            )
+            .map_err(|err| err.to_string())?;
+        }
+        if let Some(owner) = beside.owner {
             tx.execute(
                 "INSERT INTO secret_meta (name, owner) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET owner = excluded.owner",
                 params![name, owner.text()],
@@ -1063,15 +1109,80 @@ impl Keys {
 
     /// Keeps a secret under a name the hub chose itself (a pasted key of a
     /// sandbox provider, a channel or a Git account), and remembers that it
-    /// did: only such a secret is ever dropped when no row names it any
-    /// more ([`Keys::hub_owns`]). A secret the member kept, whatever its
-    /// name, is never marked so.
+    /// did, in one write: only such a secret is ever dropped when no row
+    /// names it any more ([`Keys::hub_owns`]). A secret the member kept,
+    /// whatever its name, is never marked so.
     pub(crate) fn put_hub_secret(&self, name: &str, value: &str, now: Millis) -> Result<u64, String> {
-        let version = self.put_secret(name, value, now)?;
+        self.put_secret_with(name, value, now, Beside { hub: true, ..Beside::default() })
+    }
+
+    /// Keeps pill-router's key, as [`Keys::put_hub_secret`] does, with the
+    /// address it was given for (`url`, checked), in one write: it is read
+    /// for no other ([`Keys::try_pill_router_key`]).
+    pub(crate) fn put_pill_router_key(&self, key: &str, url: &str, now: Millis) -> Result<u64, String> {
+        self.put_secret_with(PILL_ROUTER_SECRET_NAME, key, now, Beside { hub: true, bound_to: Some(url), ..Beside::default() })
+    }
+
+    /// Notes `url` as the address pill-router's key was given for, where
+    /// nothing says it of the key kept now: one kept by a hub from before
+    /// that was noted, bound once at the hub's start to the address the
+    /// record has. One bound already, to whatever address, is left as it is.
+    /// Whether it was noted.
+    pub(crate) fn bind_pill_router_key(&self, url: &str) -> Result<bool, String> {
         self.conn()
-            .execute("INSERT INTO hub_secret (name, made_at) VALUES (?1, ?2) ON CONFLICT(name) DO NOTHING", params![name, now])
-            .map_err(|err| err.to_string())?;
-        Ok(version)
+            .execute(
+                "INSERT INTO secret_meta (name, bound_to, bound_version) SELECT name, ?2, version FROM secret WHERE name = ?1 \
+                 ON CONFLICT(name) DO UPDATE SET bound_to = excluded.bound_to, bound_version = excluded.bound_version \
+                 WHERE secret_meta.bound_version IS NOT excluded.bound_version",
+                params![PILL_ROUTER_SECRET_NAME, url],
+            )
+            .map(|noted| noted > 0)
+            .map_err(|err| err.to_string())
+    }
+
+    /// The address pill-router's key kept now was given for. None where none
+    /// is kept, or nothing says it.
+    pub(crate) fn pill_router_key_address(&self) -> Option<String> {
+        self.conn()
+            .query_row("SELECT m.bound_to FROM secret s JOIN secret_meta m ON m.name = s.name AND m.bound_version = s.version WHERE s.name = ?1", [PILL_ROUTER_SECRET_NAME], |row| row.get::<_, Option<String>>(0))
+            .optional()
+            .ok()
+            .flatten()
+            .flatten()
+    }
+
+    /// pill-router's key and its version, to send to `url` (as the record
+    /// has it): the one way it is read to be sent, never [`Keys::secret`]
+    /// or [`Keys::try_secret`], which know of no address. Whether one is
+    /// kept, for which address, and the key itself are one look, so none put
+    /// meanwhile is taken for the one looked for. Given for another address,
+    /// whatever left it so (a change under way, or cut short: the hub ended
+    /// in it, or its answer was lost), it is not opened. An error where it
+    /// could not be read: never taken for none.
+    pub(crate) fn try_pill_router_key(&self, url: &str) -> Result<PillRouterKey, String> {
+        if let Some(why) = self.typed_refusal(PILL_ROUTER_SECRET_NAME) {
+            return Err(why);
+        }
+        self.read_secret(PILL_ROUTER_SECRET_NAME, Some(url))
+    }
+
+    /// [`Keys::try_pill_router_key`], none where there is none for `url` or
+    /// it could not be read: the last is logged.
+    pub(crate) fn pill_router_key(&self, url: &str) -> Option<(zeroize::Zeroizing<String>, u64)> {
+        match self.try_pill_router_key(url) {
+            Ok(PillRouterKey::Found(found)) => Some(found),
+            Ok(PillRouterKey::Missing | PillRouterKey::WrongAddress) => None,
+            Err(why) => {
+                eprintln!("pill-hub: {why}");
+                None
+            }
+        }
+    }
+
+    /// The version of the secret kept under `name`, which is not opened.
+    /// None when none is kept.
+    pub(crate) fn secret_version(&self, name: &str) -> Option<u64> {
+        self.conn().query_row("SELECT version FROM secret WHERE name = ?1", [name], |row| row.get::<_, i64>(0)).optional().ok().flatten().map(|version| version as u64)
     }
 
     /// Keeps a hub secret under `name` only where none is kept there now, in
@@ -1215,14 +1326,30 @@ impl Keys {
     /// for a value handed on. One the Vault password locks is refused
     /// ([`vault_lock::is_vault_locked_err`]), never read as it is sealed.
     pub(crate) fn try_secret_raw(&self, name: &str) -> Result<Option<(String, u64)>, String> {
+        Ok(match self.read_secret(name, None)? {
+            PillRouterKey::Found((mut value, version)) => Some((std::mem::take(&mut *value), version)),
+            PillRouterKey::Missing | PillRouterKey::WrongAddress => None,
+        })
+    }
+
+    /// [`Keys::try_secret_raw`]; with `bound_to`, only one kept for that
+    /// address, read with it in one look: any other is not opened. With
+    /// none, never [`PillRouterKey::WrongAddress`].
+    fn read_secret(&self, name: &str, bound_to: Option<&str>) -> Result<PillRouterKey, String> {
         let row = self
             .conn()
-            .query_row("SELECT value, version, vault_sealed FROM secret WHERE name = ?", [name], |row| {
-                Ok((sealed_of(row.get_ref(0)?, &format!("secret `{name}`")), row.get::<_, i64>(1)? as u64, row.get::<_, i64>(2)? != 0))
-            })
+            .query_row(
+                "SELECT s.value, s.version, s.vault_sealed, CASE WHEN m.bound_version = s.version THEN m.bound_to END \
+                 FROM secret s LEFT JOIN secret_meta m ON m.name = s.name WHERE s.name = ?1",
+                [name],
+                |row| Ok((sealed_of(row.get_ref(0)?, &format!("secret `{name}`")), row.get::<_, i64>(1)? as u64, row.get::<_, i64>(2)? != 0, row.get::<_, Option<String>>(3)?)),
+            )
             .optional()
             .map_err(|err| format!("keys.db: {err}"))?;
-        let Some((sealed, version, locked)) = row else { return Ok(None) };
+        let Some((sealed, version, locked, bound)) = row else { return Ok(PillRouterKey::Missing) };
+        if bound_to.is_some() && bound.as_deref() != bound_to {
+            return Ok(PillRouterKey::WrongAddress);
+        }
         if locked {
             return Err(vault_lock::vault_locked_err(name));
         }
@@ -1232,7 +1359,7 @@ impl Keys {
             .open(&sealed, &seal::secret_aad(name, version))
             .map_err(|err| format!("keys.db: secret `{name}`: {err}"))?;
         let value = String::from_utf8(plain).map_err(|_| format!("keys.db: secret `{name}` is not text"))?;
-        Ok(Some((value, version)))
+        Ok(PillRouterKey::Found((zeroize::Zeroizing::new(value), version)))
     }
 
     /// The names secrets are kept under, with each one's version. Never a
@@ -2087,6 +2214,53 @@ mod tests {
         assert!(!keys.drop_secret_if("remote_mcp:browser-use-cloud:ipf_a", newer).unwrap(), "none kept: nothing to let go");
         let again = keys.put_hub_secret("remote_mcp:browser-use-cloud:ipf_a", "key-c-0123456789", 3).unwrap();
         assert!(again > newer, "kept again after, it is newer than the one let go");
+    }
+
+    /// pill-router's key is kept with the address it was given for, in one
+    /// write, and read for no other. What an earlier key was kept for is
+    /// never taken as a later one's (one a hub from before this put), which
+    /// is bound once, and one bound already is left as it is.
+    #[test]
+    fn pill_routers_key_is_read_for_its_own_address_alone() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-router-key-{}-{}", std::process::id(), random_hex(4).unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (db, local) = (dir.join("keys.db"), dir.join("local.key"));
+        let (one, two) = ("http://127.0.0.1:1", "http://127.0.0.1:2");
+        let keys = Keys::open(&db, &local).unwrap();
+        let read = |keys: &Keys, url: &str| keys.pill_router_key(url).map(|(key, _)| key.to_string());
+        assert!(!keys.bind_pill_router_key(one).unwrap(), "none kept: nothing to bind");
+        assert_eq!((read(&keys, one), keys.pill_router_key_address()), (None, None));
+
+        let first = keys.put_pill_router_key("sk-one", one, 1).unwrap();
+        assert!(keys.hub_owns(PILL_ROUTER_SECRET_NAME));
+        assert_eq!(keys.secret_version(PILL_ROUTER_SECRET_NAME), Some(first));
+        assert_eq!((read(&keys, one).as_deref(), read(&keys, two)), (Some("sk-one"), None));
+        assert!(!keys.bind_pill_router_key(two).unwrap(), "bound already");
+        assert_eq!(keys.pill_router_key_address().as_deref(), Some(one));
+        let second = keys.put_pill_router_key("sk-two", two, 2).unwrap();
+        assert!(second > first);
+        assert_eq!((read(&keys, one), read(&keys, two).as_deref()), (None, Some("sk-two")));
+
+        // Put by an earlier hub, which leaves the older binding beside it.
+        keys.put_hub_secret(PILL_ROUTER_SECRET_NAME, "sk-earlier", 3).unwrap();
+        assert_eq!((read(&keys, one), read(&keys, two)), (None, None));
+        assert!(keys.bind_pill_router_key(one).unwrap());
+        assert_eq!((read(&keys, one).as_deref(), read(&keys, two)), (Some("sk-earlier"), None));
+
+        // A store made before the address was noted: opened, its key kept.
+        drop(keys);
+        let raw = Connection::open(&db).unwrap();
+        raw.execute_batch("ALTER TABLE secret_meta DROP COLUMN bound_to; ALTER TABLE secret_meta DROP COLUMN bound_version;").unwrap();
+        drop(raw);
+        let keys = Keys::open(&db, &local).unwrap();
+        assert_eq!(read(&keys, one), None);
+        assert!(keys.bind_pill_router_key(one).unwrap());
+        assert_eq!(read(&keys, one).as_deref(), Some("sk-earlier"));
+
+        // Let go, its address goes with it.
+        assert!(keys.drop_secret(PILL_ROUTER_SECRET_NAME).unwrap());
+        assert_eq!((read(&keys, one), keys.pill_router_key_address()), (None, None));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

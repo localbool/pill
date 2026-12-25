@@ -3077,7 +3077,11 @@ async fn pill_router_probe(record: &Record, with: &crate::registry::ReadWith<'_>
     if thread && args.get("api_key").is_some_and(|key| !key.is_null()) {
         return Err("a thread sends no key to a pill-router: the one the hub keeps goes to the connected pill-router alone".into());
     }
-    let connected = record.read(|store| Ok(store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.and_then(|ws| ws.pill_router))).await.map_err(store_err)?;
+    // Read as one: the key goes to the address it was kept for alone.
+    let (connected, kept) = match with.way {
+        Some(way) if thread => crate::pill_router::connected(record, &way.keys).await.map_err(store_err)?.map_or((None, None), |now| (Some(now.router), now.key)),
+        _ => (record.read(|store| Ok(store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.and_then(|ws| ws.pill_router))).await.map_err(store_err)?, None),
+    };
     let given = args.get("url").and_then(Value::as_str).map(str::trim).filter(|url| !url.is_empty());
     let given = match (given, &connected) {
         (Some(url), _) => url.to_owned(),
@@ -3085,14 +3089,7 @@ async fn pill_router_probe(record: &Record, with: &crate::registry::ReadWith<'_>
         (None, _) => crate::pill_router::DEFAULT_URL.to_owned(),
     };
     let url = pill_proto::api::check_pill_router_url(&given)?;
-    let kept = if thread {
-        match (&connected, with.way) {
-            (Some(router), Some(way)) if router.has_key && router.url == url => way.keys.secret(crate::way_in::PILL_ROUTER_KEY_SECRET),
-            _ => None,
-        }
-    } else {
-        None
-    };
+    let kept = kept.filter(|_| connected.as_ref().is_some_and(|router| router.url == url));
     let typed = if thread { None } else { args.get("api_key").and_then(Value::as_str).map(str::trim).filter(|key| !key.is_empty()) };
     let key = typed.or(kept.as_ref().map(|(value, _)| value.as_str()));
     let mut probed = crate::pill_router::probe(&url, key).await;

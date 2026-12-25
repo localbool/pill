@@ -1147,8 +1147,13 @@ impl Grants {
     pub fn reconfigure_pill_router(&self, pill_router: Option<&pill_proto::PillRouter>, keys: Option<Arc<Keys>>) {
         let changed = {
             let mut slot = lock(&self.slot);
+            // Its version alone, to tell a key put in place of another: the
+            // key is not read here, but by the broker as it sends it, and
+            // only where it was given for the broker's address
+            // (`Broker::key`). So nothing here waits for a change of the two
+            // under way, and one read in the middle of it sends nothing amiss.
             let key_version = |pr: &pill_proto::PillRouter| match (&keys, pr.has_key) {
-                (Some(keys), true) => keys.secret(crate::way_in::PILL_ROUTER_KEY_SECRET).map(|(_, version)| version),
+                (Some(keys), true) => keys.secret_version(crate::way_in::PILL_ROUTER_KEY_SECRET),
                 _ => None,
             };
             let wanted = pill_router.filter(|pr| pr.enabled).map(|pr| (pr.url.clone(), key_version(pr)));
@@ -6464,7 +6469,7 @@ pub(crate) mod tests {
         let second = Router::start(vec![leased_answer("ag-2", "ya29.two", NOW + 2 * HOUR)]).await;
         let own = account("Antigravity", AccountKind::SignIn, "google-antigravity");
         let (_dir, keys, feed) = feed_of(&[&own], &[("account:Antigravity", held("ya29.local"))]);
-        keys.put_secret(crate::way_in::PILL_ROUTER_KEY_SECRET, "router-key-1", NOW).unwrap();
+        keys.put_pill_router_key("router-key-1", &first.url, NOW).unwrap();
         let accounts = std::slice::from_ref(&own);
         let routing = on_pill_router();
         let grants = Grants::default();
@@ -6487,7 +6492,7 @@ pub(crate) mod tests {
         assert!(revokes(&grants.keep_up(Some(&feed), &routing, accounts, NOW + 1_000).await).is_empty());
 
         // Its key rotated: the lease is taken back, and leased anew with the new key.
-        keys.put_secret(crate::way_in::PILL_ROUTER_KEY_SECRET, "router-key-2", NOW + 2_000).unwrap();
+        keys.put_pill_router_key("router-key-2", &first.url, NOW + 2_000).unwrap();
         grants.reconfigure_pill_router(Some(&pill_router_at(&first.url, true, true)), Some(keys.clone()));
         let frames = grants.keep_up(Some(&feed), &routing, accounts, NOW + 2_000).await;
         assert!(matches!(&revokes(&frames)[..], [g] if g.account == "pill-router:ag-1" && g.version == grant.version + 1), "{frames:?}");
@@ -6498,13 +6503,15 @@ pub(crate) mod tests {
         assert_eq!(leases(&first).len(), 2);
         assert_eq!(leases(&first)[1].authorization.as_deref(), Some("Bearer router-key-2"));
 
-        // Another address: taken back, and leased from the new one.
+        // Another address, with its key: taken back, and leased from the new one.
+        keys.put_pill_router_key("router-key-3", &second.url, NOW + 4_000).unwrap();
         grants.reconfigure_pill_router(Some(&pill_router_at(&second.url, true, true)), Some(keys.clone()));
         assert_eq!(revokes(&grants.keep_up(Some(&feed), &routing, accounts, NOW + 4_000).await).len(), 1);
         let (auth, _) = grants.for_turn(Some(&feed), &node(), "antigravity", &routing, accounts, turn(THREAD, "m4"), NOW + 5_000).await;
         let Ok(TurnAuth::Account { grant: Some(grant) }) = auth else { panic!("{auth:?}") };
         assert_eq!(grant.account, "pill-router:ag-2");
         assert_eq!(leases(&first).len(), 2, "the old address is never asked again");
+        assert_eq!(leases(&second)[0].authorization.as_deref(), Some("Bearer router-key-3"));
 
         // Switched off: taken back, refused with why, nothing leased, never the sign-in.
         grants.reconfigure_pill_router(Some(&pill_router_at(&second.url, false, true)), Some(keys.clone()));
@@ -6534,6 +6541,45 @@ pub(crate) mod tests {
         let (auth, _) = grants.for_turn(Some(&feed), &node(), "antigravity", &routing, accounts, turn(THREAD, "m7"), NOW + 9_000).await;
         assert!(auth.expect_err("refused").contains("not connected"));
         assert_eq!(leases(&second).len(), 2);
+    }
+
+    /// A pill-router's broker is given the key kept for its own address
+    /// alone: one put in place of another there is used at once; one given
+    /// for another address, before the runner has made the broker anew, is
+    /// never sent to it, nor is it asked without one. Asked while the two
+    /// change, it waits for them.
+    #[tokio::test]
+    async fn a_pill_routers_broker_never_sends_another_addresss_key() {
+        let first = Router::start(vec![leased_answer("ag-1", "ya29.one", NOW + HOUR)]).await;
+        let (_dir, keys, _feed) = feed_of(&[], &[]);
+        let broker = Broker::pill_router(first.url.clone(), Some(keys.clone())).with_timeouts(Duration::from_millis(500), Duration::from_millis(500));
+        let request = LeaseRequest { session: node_session("nod_1"), source: LeaseSource::PillRouter { generation: 1 }, ..LeaseRequest::default() };
+        for key in ["key-1", "key-2"] {
+            keys.put_pill_router_key(key, &first.url, NOW).unwrap();
+            broker.lease(&request).await.unwrap();
+            assert_eq!(leases(&first).last().unwrap().authorization.as_deref(), Some(format!("Bearer {key}").as_str()));
+        }
+        keys.put_pill_router_key("key-elsewhere", "https://router.example", NOW).unwrap();
+        let asked = leases(&first).len();
+        let refused = broker.lease(&request).await;
+        assert!(matches!(&refused, Err(LeaseError::Retryable { message, no_eligible: false, broker_transient: false, .. }) if message.contains(&first.url) && !message.contains("key-elsewhere")), "{refused:?}");
+        assert!(matches!(broker.feedback("ag-1", "ya29.one", None, None, "rate_limited", None, "429").await, Err(FeedbackError::Retryable(_))));
+        assert_eq!(broker.look_at_feedback_usage().await, 0);
+        assert_eq!((leases(&first).len(), first.took().len()), (asked, asked), "it was not asked");
+
+        // A change under way, refused in the end: the key is as it was.
+        let changing = keys.pill_router_change.clone().write_owned().await;
+        let waited = broker.lease(&request).await.expect_err("within its time");
+        assert!(waited.broker_transient() && waited.message().contains("still under way") && !waited.message().contains("did not answer"), "{waited}");
+        assert_eq!(first.took().len(), asked);
+        let (put, url) = (keys.clone(), first.url.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            put.put_pill_router_key("key-2", &url, NOW).unwrap();
+            drop(changing);
+        });
+        broker.lease(&request).await.expect("leased once it is settled");
+        assert_eq!(leases(&first).last().unwrap().authorization.as_deref(), Some("Bearer key-2"));
     }
 
     /// A router that answers each lease only once `gate` opens: how many it
@@ -6644,7 +6690,7 @@ pub(crate) mod tests {
         let router = Router::start(vec![leased_answer("ag-1", "ya29.one", NOW + HOUR)]).await;
         let (_dir, keys, _feed) = feed_of(&[], &[]);
         // A key left in the store while the record says none: never sent.
-        keys.put_secret(crate::way_in::PILL_ROUTER_KEY_SECRET, "stale", NOW).unwrap();
+        keys.put_pill_router_key("stale", &router.url, NOW).unwrap();
         let grants = Grants::default();
         grants.reconfigure_pill_router(Some(&pill_router_at(&router.url, true, false)), Some(keys));
         let (auth, _) = grants.for_turn(None, &node(), "antigravity", &on_pill_router(), &[], turn(THREAD, "m1"), NOW).await;
