@@ -618,6 +618,86 @@ pub(super) fn already_handed(sent: &str, running: Option<&str>, open: bool, hand
     open || handed || (sent_turn.is_some() && sent_turn == running) || (sent_turn.is_none() && !message.is_empty() && head != Some(message))
 }
 
+/// What a stop found the turn it was asked for was to run, read as the stop
+/// is told, before anything the hub held for the turn is let go
+/// ([`Runner::note_stopped_take`]): the head of the queue then may be a later
+/// message's by the time the stop is settled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StoppedTake {
+    pub turn: String,
+    /// Its message, still in the thread's queue ([`queued_for_turn`]). None
+    /// where its node has it already, or it was the hub's own run again.
+    pub message: Option<String>,
+    /// The stop is of the turn where it runs, not of its message: its machine
+    /// was turned off, its project moved. The message stays, to run elsewhere,
+    /// unless someone then stops the turn itself.
+    pub turn_alone: bool,
+}
+
+/// The message a turn was last prepared to be sent with
+/// ([`Runner::prepare_dispatch`]), kept while the turn runs: what the turn
+/// takes, wherever it waits (for a lease, its sign-in, a node, a sandbox) and
+/// whatever is moved or put ahead of that message meanwhile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PreparedTake {
+    pub turn: String,
+    pub message: String,
+}
+
+/// The message of `row`'s running turn that still waits in its queue: the
+/// one its node was handed for this very turn (`sent`) and has not answered
+/// for, else the one the hub prepared the turn with (`prepared`), else the
+/// one the record was told it took, else, while the record was told nothing
+/// (`turn_unsaid`), the queue's head. None once its node has it, or it was
+/// taken off the queue, whatever heads the queue then: that is a later
+/// message, for a later turn. None too for a turn the hub runs again
+/// (`carried`): its carry-on is in no queue, and the head waits behind it.
+pub(super) fn queued_for_turn(row: &Thread, sent: &str, prepared: Option<&str>, carried: bool) -> Option<String> {
+    let turn = row.turn.as_ref().filter(|_| row.state == ThreadState::Running)?;
+    let message = match (message_sent_for(sent, turn), prepared) {
+        (Some(message), _) | (None, Some(message)) => message,
+        (None, None) if carried && row.turn_message.is_none() => return None,
+        (None, None) => row.may_take()?,
+    };
+    row.queued.iter().any(|queued| queued.id == message).then(|| message.to_owned())
+}
+
+/// The message kept as handed (`sent`) for the turn `turn`. A compaction of
+/// the hub's own goes ahead of the turn's message, and stays kept as handed
+/// once over, until that message is: it is not the message.
+pub(super) fn message_sent_for<'a>(sent: &'a str, turn: &pill_proto::TurnId) -> Option<&'a str> {
+    let (sent_turn, message) = sent_parts(sent);
+    (sent_turn == Some(turn.as_str()) && !message.is_empty() && !message.starts_with(COMPACT_MESSAGE)).then_some(message)
+}
+
+/// Whether `message` is an edited one of `row`'s that waits for its first
+/// turn: put at the head of the queue as the turn running then was stopped
+/// for it (`thread.edit`), it is the next turn's.
+pub(super) fn waits_as_edit(row: &Thread, message: &str) -> bool {
+    row.versions.iter().any(|version| version.from.is_none() && version.message.as_deref() == Some(message))
+}
+
+/// Whether what heads the queue of `row` may be another turn's than the one
+/// running, by the row alone, the record told no message for that one. It may
+/// be the run again of a turn cut just before it, which the record starts as
+/// it ends the cut one; or the head may be an edit it was stopped for.
+pub(super) fn head_may_be_anothers(row: &Thread) -> bool {
+    let cut_run = || row.last_turn.as_ref().is_some_and(|last| last.how == HowEnded::Interrupted && Some(last.at) == row.running_since);
+    let edit = || row.queued.first().is_some_and(|head| waits_as_edit(row, &head.id));
+    row.turn_message.is_none() && row.turn_unsaid && (cut_run() || edit())
+}
+
+/// Whether the thread's node began the turn `turn` on `message`, handed to it,
+/// by what it showed (`view`): a turn it runs, or whose start is past every
+/// end the record was told of. The start of a turn cut as its node went away
+/// is that turn's, and one of a compaction handed ahead of the message is no
+/// start of it.
+pub(super) fn began_handed_turn(view: &ThreadView, turn: Option<&str>, message: &str) -> bool {
+    let turn = turn.and_then(|turn| pill_proto::TurnId::parse(turn).ok());
+    let handed = sent_for_turn(&view.sent, turn.as_ref()) && sent_parts(&view.sent).1 == message;
+    handed && (view.turn_open || (view.started_seq > view.told_seq && view.started_seq != view.cut_seq))
+}
+
 /// The summary of the message the record queues for a stretch of folded
 /// steers: the hub's words with someone else's among them say a queued
 /// message is in them ([`QUEUED_MIXED`]); a stretch of one sender's is
@@ -815,13 +895,17 @@ impl Runner {
         }
         let assigned = self.transcripts.view(&thread).and_then(|view| view.runner());
         // No node holds the thread (none was handed its turn yet, or the
-        // one it was handed to was let go since): nothing runs to be
-        // stopped and nothing would send a kept stop, so the stop ends the
-        // turn here.
-        if let (None, Order::Interrupt { id, .. }) = (&assigned, &order) {
-            let id = id.clone();
-            self.stop_unhanded(&thread, turn.as_deref(), &id).await;
-            return;
+        // one it was handed to was let go since), or the node that ran its
+        // last turn was never sent this one (it waits for a lease, a
+        // sign-in, a sandbox): nothing runs to be stopped there, and a node
+        // asked to would only say it did, the turn's message left in the
+        // queue. So the stop ends the turn here.
+        if let Order::Interrupt { id, .. } = &order {
+            if assigned.is_none() || Box::pin(self.stop_finds_unsent(&thread, turn.as_deref())).await {
+                let id = id.clone();
+                Box::pin(self.stop_unhanded(&thread, turn.as_deref(), &id)).await;
+                return;
+            }
         }
         // No node holds the thread yet (its first turn waits for a lease or
         // a node): none will come back to be sent what is kept, so a steer
@@ -894,16 +978,201 @@ impl Runner {
         (taken || handed_here).then_some(link)
     }
 
+    /// A stop of `thread`'s turn is told (`detail`): what that turn was to
+    /// run is noted ([`StoppedTake`]), before the stop drops the pickup the
+    /// hub held for it ([`Runner::stop_drops_pickup`]), after which a later
+    /// message may head the queue. Nothing for a turn that is over; asked to
+    /// stop again, what the first stop found stands, but a stop of the turn
+    /// where it runs ([`StoppedTake::turn_alone`]) gives way to one of the
+    /// turn itself: someone's Stop holds for the message, whatever was
+    /// turned off before it.
+    ///
+    /// Stopped for an edit (`why`), the edited message heads the queue
+    /// already, and the turn may even have been prepared with it, started as
+    /// the edit came: it is the next turn's, never this one's.
+    pub(super) async fn note_stopped_take(&mut self, thread: &ThreadId, detail: &serde_json::Value) {
+        let Some(turn) = detail["turn"].as_str() else { return };
+        let why = detail["why"].as_str();
+        let edited = why == Some("edited");
+        let turn_alone = why.is_some() && !edited;
+        let noted = self.stopped_take(thread, turn).cloned();
+        if noted.as_ref().is_some_and(|take| turn_alone || !take.turn_alone) {
+            return;
+        }
+        let Some(row) = self.thread(thread).await.filter(|row| row.turn.as_ref().is_some_and(|now| now.as_str() == turn)) else { return };
+        let message = match noted {
+            Some(take) => take.message,
+            None => self.take_of(&row),
+        };
+        let message = message.filter(|message| !(edited && waits_as_edit(&row, message)));
+        self.stopped_takes.insert(thread.clone(), StoppedTake { turn: turn.to_owned(), message, turn_alone });
+    }
+
+    /// What `row`'s running turn was last prepared to be sent with.
+    fn prepared_for(&self, row: &Thread) -> Option<&str> {
+        let turn = row.turn.as_ref().filter(|_| row.state == ThreadState::Running)?;
+        self.prepared_takes.get(&row.id).filter(|take| take.turn == turn.as_str()).map(|take| take.message.as_str())
+    }
+
+    /// [`queued_for_turn`] of `row`, by what the hub holds of it now. Never a
+    /// carry-on the hub queued: [`Runner::forget_pickup`] unwraps that.
+    fn take_of(&self, row: &Thread) -> Option<String> {
+        let view = self.transcripts.view(&row.id).unwrap_or_default();
+        let held = view.pending_recovery.as_deref().is_some_and(|pending| pending.held && row.turn.as_ref().is_some_and(|turn| turn.as_str() == pending.turn));
+        // Words held until someone acts are never a turn's to let go.
+        let kept = view.pending_recovery.as_deref().is_some_and(|pending| pending.kept);
+        let message = queued_for_turn(row, &view.sent, self.prepared_for(row), self.again.contains_key(&row.id) || held || kept)?;
+        let prompts = self.carry_ons();
+        let ours = row.queued.iter().any(|queued| queued.id == message && is_hub_carry_on(queued, &prompts));
+        (!ours).then_some(message)
+    }
+
+    /// The message of `row`'s running turn that still waits in its queue, as
+    /// a stop asked of the turn found it, else as it is now: what a stop of
+    /// the turn takes out with it. One message, whoever asks and how often:
+    /// once it left the queue, none. Never a message for a later turn: with
+    /// nothing noted (a hub that restarted since the stop), one that may be
+    /// is left where it waits ([`head_may_be_anothers`]).
+    pub(super) fn waiting_take(&self, row: &Thread) -> Option<String> {
+        let turn = row.turn.as_ref().filter(|_| row.state == ThreadState::Running)?;
+        match self.stopped_take(&row.id, turn.as_str()) {
+            Some(take) => take.message.clone().filter(|_| !take.turn_alone).filter(|message| row.queued.iter().any(|queued| queued.id == *message)),
+            None if head_may_be_anothers(row) => None,
+            None => self.take_of(row),
+        }
+    }
+
+    /// What was noted of the stop of `thread`'s turn `turn`.
+    pub(super) fn stopped_take(&self, thread: &ThreadId, turn: &str) -> Option<&StoppedTake> {
+        self.stopped_takes.get(thread).filter(|take| take.turn == turn)
+    }
+
+    /// Whether `row`'s running turn was prepared with a message of the queue
+    /// and nothing of it was sent to any node: it waits (for a lease, its
+    /// sign-in, a node, a sandbox). Sent a compaction first, only once that is
+    /// over: a node away since may be running it still, and is asked to stop
+    /// once it is back, its `NodeUp` taken ([`Runner::taken_link`]).
+    fn waits_unsent(&self, row: &Thread) -> bool {
+        let Some(turn) = row.turn.as_ref().filter(|_| row.state == ThreadState::Running) else { return false };
+        let on_node = self.transcripts.view(&row.id).is_some_and(|view| {
+            let compacted = sent_parts(&view.sent).1.starts_with(COMPACT_MESSAGE) && view.runner().is_some_and(|node| self.taken_link(&row.id, &node).is_some());
+            view.turn_open || (sent_for_turn(&view.sent, Some(turn)) && !compacted)
+        });
+        let ours = self.prepared_for(row).is_some_and(|message| !message.starts_with(AGAIN)) || self.waiting_take(row).is_some();
+        ours && !on_node && !self.compacting.contains_key(&row.id) && !self.handed_running(&row.id, Some(turn.as_str()))
+    }
+
+    /// Whether a stop of `thread`'s turn `turn` finds it running in the
+    /// record with nothing of it sent to any node ([`Runner::waits_unsent`]).
+    async fn stop_finds_unsent(&self, thread: &ThreadId, turn: Option<&str>) -> bool {
+        let Some(row) = self.thread(thread).await else { return false };
+        (turn.is_none() || turn == row.turn.as_ref().map(|turn| turn.as_str())) && self.waits_unsent(&row)
+    }
+
+    /// Settles the stop asked of `row`'s running turn where its node never
+    /// began it: its message, still queued, leaves the queue and is said in
+    /// the thread, a carry-on handed and not begun is let go, and the turn
+    /// ends Interrupted ([`Runner::settle_stopped_start`]). False where the
+    /// turn left neither: its message is its node's, and what waits in the
+    /// queue is for a later turn.
+    pub(super) async fn settle_stop_unbegun(&mut self, row: &Thread) -> bool {
+        let thread = &row.id;
+        let Some(turn) = row.turn.as_ref().filter(|_| row.state == ThreadState::Running) else { return false };
+        let view = self.transcripts.view(thread).unwrap_or_default();
+        let again = message_sent_for(&view.sent, turn).filter(|sent| self.again.get(thread).is_some_and(|again| again.id == *sent)).map(str::to_owned);
+        let Some(message) = self.waiting_take(row).or(again) else { return false };
+        self.unsend_other(thread, Some(turn), &message);
+        self.lease_held.remove(thread);
+        self.waiting.remove(thread);
+        self.wait_why.remove(thread);
+        let carry_on = message.starts_with(AGAIN);
+        Box::pin(self.settle_stopped_start(thread, Some(row), Some(turn.as_str()), &message, carry_on, true)).await;
+        true
+    }
+
+    /// [`Runner::settle_stop_unbegun`] where the node `row`'s thread is on is
+    /// not gone for good: a standalone compaction it was handed before the
+    /// turn is still that node's, as in [`Runner::stop_unsent`], and stays
+    /// known for one, or its start would be taken for a turn of the thread's.
+    pub(super) async fn settle_stop_beside_idle(&mut self, row: &Thread) -> bool {
+        let sent = self.transcripts.view(&row.id).map(|view| view.sent).unwrap_or_default();
+        if !Box::pin(self.settle_stop_unbegun(row)).await {
+            return false;
+        }
+        if compaction::standalone_message(&sent).is_some() {
+            self.transcripts.set(&row.id, Meta::Sent(sent));
+        }
+        true
+    }
+
+    /// Forgets what `thread`'s node is kept as handed unless it is `message`,
+    /// for `turn`: an earlier turn's message, or a compaction that went ahead
+    /// of this one, is no hand-off of the message being stopped.
+    pub(super) fn unsend_other(&self, thread: &ThreadId, turn: Option<&pill_proto::TurnId>, message: &str) {
+        let other = self.transcripts.view(thread).is_some_and(|view| !view.sent.is_empty() && !(sent_for_turn(&view.sent, turn) && sent_parts(&view.sent).1 == message));
+        if other {
+            self.transcripts.set(thread, Meta::Sent(String::new()));
+        }
+    }
+
+    /// Takes the message `id` a stopped turn of `row` was to run out of its
+    /// queue for good, with what was noted for it; said in its thread as it
+    /// was sent unless its node wrote it there (`began`). A notice of the
+    /// hub's own is never lost to a stop, as where its turn waited for room
+    /// ([`pill_record::stop_keeps`]): it stays, held until someone acts
+    /// ([`Runner::stop_keeps_notice`]). Where someone's message waits behind
+    /// it already, they have: that message goes first, and the notice after.
+    pub(super) async fn drop_stopped_take(&mut self, row: &Thread, turn: Option<&str>, id: &str, began: bool) {
+        let thread = &row.id;
+        self.openings.remove(id);
+        self.project_pulses_pending.remove(id);
+        if let Some(queued) = row.queued.iter().find(|queued| queued.id == id).filter(|_| row.state != ThreadState::Archived && !began) {
+            if pill_record::stop_keeps(queued) {
+                if !Box::pin(self.put_ahead_of_notice(row, turn, id)).await {
+                    Box::pin(self.stop_keeps_notice(thread, turn, id)).await;
+                }
+                return;
+            }
+            self.say_stopped_message(thread, queued);
+        }
+        Box::pin(self.dequeue_put_back(thread, id.to_owned(), turn.map(str::to_owned))).await;
+    }
+
+    /// Puts the first message of someone's that waits behind the hub's notice
+    /// `notice`, at the head of `row`'s queue as its turn is stopped, ahead of
+    /// it: a hold on the notice would hold that message back too, though
+    /// nobody stopped it. The notice, and any other before that message, runs
+    /// once it has. False with none to put there (all that waits is the
+    /// hub's), with words held already, or where the record refused.
+    async fn put_ahead_of_notice(&mut self, row: &Thread, turn: Option<&str>, notice: &str) -> bool {
+        let thread = &row.id;
+        let held = self.transcripts.view(thread).and_then(|view| view.pending_recovery).is_some_and(|pending| pending.kept);
+        // As it is now: what was kept for the turn may be folded in since.
+        let Some(row) = Box::pin(self.thread(thread)).await.filter(|row| !held && row.queued.first().is_some_and(|head| head.id == notice)) else { return false };
+        let Some(first) = row.queued.iter().find(|queued| !matches!(queued.by, Actor::Hub)).map(|queued| queued.id.clone()) else { return false };
+        let ahead = Command::ThreadQueuedMove(pill_proto::command::QueuedMove { thread: thread.clone(), message: first.clone(), to: 0 });
+        match self.record.hub(format!("ahead-of-notice:{thread}:{}:{first}", turn.unwrap_or_default()), ahead).await {
+            Ok(_) => true,
+            Err(err) => {
+                eprintln!("pill-hub: thread {thread}'s message {first} could not go ahead of a notice its stop kept: {err}");
+                false
+            }
+        }
+    }
+
     /// Ends a running turn that a stop (`id`) was asked for while no node
-    /// holds its thread: nothing runs to be stopped and nothing would send
-    /// a kept stop. One no node was ever handed (its first, waiting for a
-    /// lease or a node) ends as a stop before a turn began does
-    /// ([`Runner::stopped_before_it_began`]): its message leaves the queue
-    /// for good (a carry-on of the hub's goes). One handed already, whose
-    /// machine was let go since ([`already_handed`]), took its message out
-    /// of the queue when it was handed: what waits there now is a later
-    /// message, and stays. Either way what was kept for it goes into the
-    /// thread's next message, and the turn ends Interrupted. A stop for
+    /// holds its thread, or the one that does was never sent it
+    /// ([`Runner::stop_finds_unsent`]): nothing runs to be stopped and
+    /// nothing would send a kept stop. While its message is still queued
+    /// ([`Runner::waiting_take`]) it ends as a stop before a turn began does
+    /// ([`Runner::stopped_before_it_began`]): that message leaves the queue
+    /// for good, and is said in the thread. One that waits with nothing of
+    /// its own left there (its message edited, or cancelled) just ends.
+    /// Otherwise its node took the
+    /// message (its machine let go since, [`already_handed`]), or it was to
+    /// run a carry-on of the hub's, which goes: what waits in the queue is a
+    /// later message, and stays. Either way what was kept for it goes into
+    /// the thread's next message, and the turn ends Interrupted. A stop for
     /// another turn, or with none running, has nothing to stop.
     pub(super) async fn stop_unhanded(&mut self, thread: &ThreadId, turn: Option<&str>, id: &str) {
         let Some(row) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running) else { return };
@@ -916,6 +1185,8 @@ impl Runner {
         let open = view.as_ref().is_some_and(|view| view.turn_open);
         let sent = view.map(|view| view.sent).unwrap_or_default();
         let handed = already_handed(&sent, running.as_deref(), open, self.handed.contains_key(thread), head.as_deref());
+        let take = self.waiting_take(&row);
+        let unsent = self.waits_unsent(&row);
         // A carry-on of the hub's it would have run goes first: nothing
         // kept is folded into what is let go.
         let carried = self.again.remove(thread);
@@ -936,13 +1207,12 @@ impl Runner {
         if !(self.retrying.get(thread).is_some_and(|r| r.held) || self.signin_held.contains_key(thread)) {
             self.limit_watch.release_held(thread);
         }
-        if let (None, false, Some(head)) = (&carried, handed, head) {
-            self.requeue_tries.remove(&head);
-            self.openings.remove(&head);
-            self.project_pulses_pending.remove(&head);
-            self.clear_steered(thread, &head);
-            let sent = Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: head.clone() });
-            let _ = self.record.hub(queued_sent_id(thread, running.as_deref(), &head), sent).await;
+        if carried.is_none() && (take.is_some() || unsent) {
+            if let Some(running) = &running {
+                self.stop_asked.insert(thread.clone(), running.clone());
+            }
+            Box::pin(self.stop_unsent(thread, running.as_deref(), take.as_deref())).await;
+            return;
         }
         let why = if handed { "it was stopped while its machine was no longer attached" } else { "it was stopped before its turn reached a machine" };
         self.transcripts.set(thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some(why.into()) });

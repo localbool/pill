@@ -1334,6 +1334,8 @@ impl Hub {
             resume_epochs: Default::default(),
             dead_turns: Default::default(),
             stop_asked,
+            stopped_takes: HashMap::new(),
+            prepared_takes: HashMap::new(),
             in_flight: HashMap::new(),
             carry_on_flight: HashMap::new(),
             let_in: Vec::new(),

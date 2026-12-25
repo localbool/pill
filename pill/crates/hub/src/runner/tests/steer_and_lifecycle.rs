@@ -1164,6 +1164,116 @@ fn only_a_turn_never_handed_owns_the_head_of_its_queue() {
     assert!(already_handed("m1", Some(turn), false, false, Some("m2")), "kept before turns were named, no longer first");
 }
 
+/// A stopped message its node wrote is told by its words. The hub's carry-on
+/// is written with its thread's jobs still going, which its queue never held:
+/// it is that carry-on all the same, never said a second time. Anyone's words
+/// differ by any of them.
+#[test]
+fn a_carry_on_written_with_its_jobs_is_the_one_stopped() {
+    let prompts = ["Carry on.".to_owned()];
+    let jobs = format!("{ACTIVE_JOBS_HEADER}\n- `job_01ARZ3NDEKTSV4RRFFQ69G5FA1` (running) \u{2014} make");
+    let wrote = |said: &str, text: &str| {
+        let entry = serde_json::from_value(serde_json::json!({ "kind": "message", "from": { "kind": "thread", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV" }, "text": said })).unwrap_or_else(|err| panic!("a message: {err}"));
+        let piece = wire::EntryFrame { thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(), seq: 1, at: 0, block: 1, open: false, entry: Some(entry), detail: None, turn: None, ask: None, retract: false };
+        wrote_message(&piece, text, &prompts)
+    };
+    assert!(wrote("Carry on.", "Carry on."));
+    assert!(wrote(&format!("Carry on.\n\n{jobs}"), "Carry on."), "with its jobs");
+    assert!(wrote(&format!("Carry on.\n\n{jobs}\n\nShip it"), "Carry on.\n\nShip it"), "someone's words folded in");
+    assert!(!wrote(&format!("Carry on.\n\n{jobs}\n\nShip it"), "Carry on."), "other words folded in");
+    assert!(wrote("Count the links", "Count the links") && !wrote("Count the links", "Count the pages"));
+    assert!(!wrote(&jobs, "Carry on."), "no carry-on at all");
+}
+
+/// itm_01MAC0G2Z1G1C885W7JHTN0JJD: what a stop takes out of the queue is the
+/// stopped turn's own message alone. Never what heads the queue once its node
+/// has that message, nor what waits behind a carry-on of the hub's.
+#[test]
+fn a_stop_takes_out_only_the_message_of_the_turn_it_stops() {
+    let mut w = HiveWorld::new();
+    let hidden = pill_proto::ThreadOrigin::Hub { why: "a test".into(), hidden: false, scope: None };
+    let id = hive_role_thread(&mut w, "Stopped", hidden, None);
+    let turn = pill_proto::TurnId::parse("trn_01M97WB894DPXTHJX8MZNCYCZZ").unwrap();
+    let earlier = pill_proto::TurnId::parse("trn_01M97WB894DPXTHJX8MZNCYCZY").unwrap();
+    let said = |id: &str| recovery_message(id.into(), format!("the words of {id}"), 1);
+    let row = |state: ThreadState, queued: &[&str], told: Option<&str>, unsaid: bool| Thread {
+        state,
+        turn: Some(turn.clone()),
+        queued: queued.iter().map(|id| said(id)).collect(),
+        turn_message: told.map(str::to_owned),
+        turn_unsaid: unsaid,
+        ..w.row(&id)
+    };
+    let sent = |at: &pill_proto::TurnId, message: &str| super::super::sent_value(Some(at), message);
+    let running = ThreadState::Running;
+
+    // Not handed yet, the record told nothing or told of it: its own.
+    assert_eq!(queued_for_turn(&row(running, &["q1", "q2"], None, true), "", None, false).as_deref(), Some("q1"));
+    assert_eq!(queued_for_turn(&row(running, &["q1", "q2"], Some("q1"), false), "", None, false).as_deref(), Some("q1"));
+    // What an earlier turn was handed says nothing of this one.
+    assert_eq!(queued_for_turn(&row(running, &["q1"], None, true), &sent(&earlier, "q0"), None, false).as_deref(), Some("q1"));
+    // Handed, not answered: its own, wherever it waits.
+    assert_eq!(queued_for_turn(&row(running, &["q2", "q1"], Some("q1"), false), &sent(&turn, "q1"), None, false).as_deref(), Some("q1"));
+    // A compaction handed ahead of it: the message it holds back.
+    assert_eq!(queued_for_turn(&row(running, &["q1", "q2"], Some("q1"), false), &sent(&turn, "compact-1"), None, false).as_deref(), Some("q1"));
+
+    // Its node has it: what waits is a later message.
+    assert_eq!(queued_for_turn(&row(running, &["q2"], None, false), &sent(&turn, "q1"), None, false), None);
+    assert_eq!(queued_for_turn(&row(running, &["q2"], None, true), &sent(&turn, "q1"), None, false), None);
+    // A turn its node began, which takes none of the queue.
+    assert_eq!(queued_for_turn(&row(running, &["q2"], None, false), "", None, false), None);
+    // A cut turn's run again: handed, or still to be.
+    assert_eq!(queued_for_turn(&row(running, &["q2"], None, false), &sent(&turn, "again-7"), None, true), None);
+    assert_eq!(queued_for_turn(&row(running, &["q2"], None, true), "", None, true), None);
+    // What the hub prepared the turn with is its own, whatever was put ahead
+    // of it since (moved there, an edit), and nothing is once it is gone.
+    for told in [None, Some("q9")] {
+        assert_eq!(queued_for_turn(&row(running, &["q9", "q1"], told, told.is_none()), "", Some("q1"), false).as_deref(), Some("q1"), "{told:?}");
+    }
+    assert_eq!(queued_for_turn(&row(running, &["q9"], None, true), "", Some("q1"), false), None, "taken off the queue");
+    assert_eq!(queued_for_turn(&row(running, &["q2"], None, true), "", Some("again-7"), false), None, "a carry-on's");
+    // No turn runs: parked with its project, or waiting for room.
+    for state in [ThreadState::Parked, ThreadState::Queued, ThreadState::Warm] {
+        assert_eq!(queued_for_turn(&row(state, &["q1"], None, false), &sent(&turn, "q1"), None, false), None, "{state:?}");
+    }
+    assert_eq!(queued_for_turn(&row(running, &[], None, true), "", None, false), None);
+
+    // With nothing noted of the stop (a hub restarted since), a turn begun
+    // as the last was cut may be its run again: its queue is left alone.
+    let over = |at: Millis, how: HowEnded| Some(pill_proto::TurnOver { turn: earlier.clone(), how, reason: Some("cut".into()), at });
+    let begun = |last: Option<pill_proto::TurnOver>, told: Option<&str>| Thread { running_since: Some(50), last_turn: last, ..row(running, &["q2"], told, told.is_none()) };
+    assert!(head_may_be_anothers(&begun(over(50, HowEnded::Interrupted), None)));
+    assert!(!head_may_be_anothers(&begun(over(50, HowEnded::Interrupted), Some("q2"))), "the record was told its message");
+    assert!(!head_may_be_anothers(&begun(over(49, HowEnded::Interrupted), None)), "ended before, not as it began");
+    assert!(!head_may_be_anothers(&begun(over(50, HowEnded::Completed), None)));
+    assert!(!head_may_be_anothers(&begun(None, None)));
+    // So may the head be, where it is an edit waiting for its first turn.
+    let version = |from: Option<u64>| pill_proto::ThreadVersion { n: 2, parent: 1, edited: Some(1), from, until: None, message: Some("q2".into()), text: "edited".into(), by: None, at: 1 };
+    let edited = |from: Option<u64>, told: Option<&str>| Thread { versions: vec![version(from)], ..begun(None, told) };
+    assert!(waits_as_edit(&edited(None, None), "q2") && !waits_as_edit(&edited(None, None), "q1"));
+    assert!(head_may_be_anothers(&edited(None, None)));
+    assert!(!head_may_be_anothers(&edited(None, Some("q2"))), "the record was told its message");
+    assert!(!head_may_be_anothers(&edited(Some(4), None)), "its first turn started");
+}
+
+/// A stopped message is said in its thread only where its node did not write
+/// it: not once the turn it was handed for began there.
+#[test]
+fn a_handed_turn_began_only_by_a_start_past_every_end_told() {
+    let turn = "trn_01M97WB894DPXTHJX8MZNCYCZZ";
+    let for_turn = super::super::sent_value(Some(&pill_proto::TurnId::parse(turn).unwrap()), "q1");
+    let view = |started_seq: u64, told_seq: u64, turn_open: bool| ThreadView { sent: for_turn.clone(), started_seq, told_seq, turn_open, ..ThreadView::default() };
+    assert!(!began_handed_turn(&view(0, 0, false), Some(turn), "q1"), "nothing there yet");
+    assert!(!began_handed_turn(&view(3, 9, false), Some(turn), "q1"), "the last turn's start");
+    assert!(began_handed_turn(&view(10, 9, false), Some(turn), "q1"), "begun, and over already");
+    assert!(began_handed_turn(&view(10, 9, true), Some(turn), "q1"), "begun, and open");
+    assert!(!began_handed_turn(&ThreadView { cut_seq: 10, ..view(10, 9, false) }, Some(turn), "q1"), "a cut turn's, its end still to come");
+    assert!(!began_handed_turn(&ThreadView { sent: String::new(), ..view(10, 9, true) }, Some(turn), "q1"), "never handed: a turn of its node's own");
+    // A compaction handed ahead of it, begun there: no start of the message.
+    let compacting = ThreadView { sent: super::super::sent_value(Some(&pill_proto::TurnId::parse(turn).unwrap()), "compact-1"), ..view(10, 9, true) };
+    assert!(!began_handed_turn(&compacting, Some(turn), "q1"));
+}
+
 /// A turn its node began is for a person when a member's message is what
 /// it took: one written after the turn before it ended, just before its
 /// start or just after; never one the turn before took, nor another

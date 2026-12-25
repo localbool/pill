@@ -1051,6 +1051,17 @@ pub(crate) struct Runner {
     /// takes it from the stops kept on disk for a node away
     /// ([`crate::orders::kept_stops`]).
     pub stop_asked: HashMap<ThreadId, String>,
+    /// What the turn each of those stops was for was to run, as the stop was
+    /// told ([`Runner::note_stopped_take`]). Kept past that turn's end, for a
+    /// start its node refuses late ([`Runner::refused_as_stopped`]), until a
+    /// later turn is stopped or the thread is removed: matched by the turn's
+    /// id, it says nothing of any other. In memory only: a hub that starts
+    /// again reads it from the record's row.
+    pub(crate) stopped_takes: HashMap<ThreadId, steer::StoppedTake>,
+    /// The message each running turn was last prepared to be sent with
+    /// ([`Runner::prepare_dispatch`]): what a stop takes out with the turn,
+    /// never guessed from what heads the queue by then. In memory only.
+    pub(crate) prepared_takes: HashMap<ThreadId, steer::PreparedTake>,
     /// The message from its queue each thread's running turn was handed,
     /// until that turn's end says whether its harness took it: one that
     /// fails before its harness wrote anything puts it back at the head of
@@ -2225,6 +2236,13 @@ impl Runner {
                         }
                         continue;
                     }
+                    // Stopped by a member, and never begun there: over as
+                    // any such stop, its message never run after it.
+                    if let Some(row) = row.as_ref().filter(|row| views_link && !view.turn_open && self.is_user_stopped(&thread, row.turn.as_ref())) {
+                        if Box::pin(self.settle_stop_unbegun(row)).await {
+                            continue;
+                        }
+                    }
                     let running = row.is_some_and(|row| row.state == ThreadState::Running);
                     if views_link && (view.turn_open || running) {
                         if view.turn_open {
@@ -3218,11 +3236,13 @@ impl Runner {
                             }
                         }
                     } else {
-                        self.requeue_tries.remove(&held.message);
-                        self.clear_steered(&thread, &held.message);
-                        let turn = self.thread(&thread).await.and_then(|row| row.turn).map(|turn| turn.to_string());
-                        let sent = Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: held.message.clone() });
-                        let _ = self.record.hub(queued_sent_id(&thread, turn.as_deref(), &held.message), sent).await;
+                        if let Some(row) = self.thread(&thread).await {
+                            let turn = row.turn.as_ref().map(ToString::to_string);
+                            // Never an edit the turn was stopped for.
+                            if let Some(message) = self.waiting_take(&row) {
+                                Box::pin(self.drop_stopped_take(&row, turn.as_deref(), &message, false)).await;
+                            }
+                        }
                     }
                     self.drain_kept(&thread).await;
                     let why = if held.for_gateway { "it was stopped while it waited for Pill's gateway to connect" } else { "it was stopped while it waited for the record to say how it starts" };

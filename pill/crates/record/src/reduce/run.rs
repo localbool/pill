@@ -9087,6 +9087,15 @@ fn is_hub_task_prompt(id: &str) -> bool {
     id.starts_with(hub::DISPATCHED) || id.starts_with(super::wiki::REVIEW_MESSAGE)
 }
 
+/// Whether a stop of the turn a queued message was for keeps the message, held
+/// until someone acts: a notice of the hub's own, neither a task it set
+/// ([`is_hub_task_prompt`]) nor a message it put back ([`FAILED`],
+/// [`FOLDED`]). For a turn that waits for room and for one no node began.
+pub fn stop_keeps(message: &QueuedMessage) -> bool {
+    let put_back = message.id.starts_with(FAILED) || message.id.starts_with(FOLDED);
+    !put_back && matches!(message.by, Actor::Hub) && !is_hub_task_prompt(&message.id)
+}
+
 /// A turn that runs is stopped by the hub, with everything it started,
 /// and its end comes as `hub.turn_ended`. A turn only wanted, or waiting
 /// for room, is dropped here: nothing of it ran.
@@ -9151,7 +9160,7 @@ pub(crate) fn thread_interrupt(ctx: &mut Ctx, a: &OnThread) -> R<Output> {
     let ours_to_unwrap = origin == QueuedOrigin::Carried || row.cut_for.is_some();
     let head_kind = row.queued.first().map(|head| {
         let put_back = head.id.starts_with(FAILED) || head.id.starts_with(FOLDED);
-        let notice = !put_back && matches!(head.by, Actor::Hub) && !is_hub_task_prompt(&head.id);
+        let notice = stop_keeps(head);
         (head.id.clone(), put_back, notice)
     });
     let kept_notice = head_kind.as_ref().filter(|(_, _, notice)| !ours_to_unwrap && *notice).map(|(id, _, _)| id.clone());

@@ -1484,6 +1484,17 @@ impl Runner {
         // A handoff sent with this turn settles with it: done where the
         // turn ran to its end in the new harness, failed otherwise.
         let ended = turn.clone().or(current.clone());
+        // Stopped by a member, however its end came to be told (its node's
+        // own word of it, its node gone), with its message still queued: its
+        // node's answer for the start is late, or never comes. The message
+        // is over with its turn, never left waiting nor run after the stop.
+        if how != HowEnded::Completed && self.is_user_stopped(thread, ended.as_ref()) {
+            if let Some((row, message)) = row.as_ref().and_then(|row| self.waiting_take(row).map(|message| (row, message))) {
+                let turn = ended.as_ref().map(ToString::to_string);
+                let began = self.transcripts.view(thread).is_some_and(|view| began_handed_turn(&view, turn.as_deref(), &message));
+                Box::pin(self.drop_stopped_take(row, turn.as_deref(), &message, began)).await;
+            }
+        }
         self.handoff_turn_ended(thread, ended.as_ref(), how).await;
         // What was sent for the turn has nothing left to reach.
         self.orders_turn_ended(thread);
@@ -1543,6 +1554,11 @@ impl Runner {
                 self.account_ends_upto(thread, upto);
                 self.chunked.preps.hops.remove(thread);
                 self.started_turn.remove(thread);
+                // Only now: refused, the turn still runs, and is ended again
+                // for the message it had, never what heads the queue since.
+                // What its stop found is kept: its start may be refused yet
+                // ([`Runner::refused_as_stopped`]).
+                self.prepared_takes.remove(thread);
                 self.untold_seen.remove(thread);
                 self.untold_logged.remove(thread);
                 // Whatever ended it (its node's end, that node gone, a stop,
@@ -2496,6 +2512,10 @@ impl Runner {
         let context = ContextAsk { fresh, last: self.project_pulse_sent.get(thread).cloned(), last_cross: self.cross_pulse_sent.get(thread).copied(), at: now, asked: relevance_query(&due.message) };
 
         let turn = due.row.turn.as_ref().map(ToString::to_string);
+        // What the turn takes, however long it waits to be sent.
+        if let Some(turn) = &turn {
+            self.prepared_takes.insert(thread.clone(), PreparedTake { turn: turn.clone(), message: due.message.id.clone() });
+        }
         let preps = &mut self.chunked.preps;
         if preps.hops.get(thread).is_none_or(|hops| hops.turn != turn) {
             preps.turn_started(thread, turn.as_deref(), 0);
@@ -2638,8 +2658,12 @@ impl Runner {
         // Stopped before anything of it was sent (a stop its node was told
         // of, having no turn to stop): never sent now.
         let turn = now.turn.as_ref().map(ToString::to_string);
-        if !due.handed && turn.is_some() && self.asked_to_stop(thread, turn.as_deref()) {
-            Box::pin(self.stop_unsent(thread, turn.as_deref(), &due.message.id)).await;
+        if !due.handed && turn.is_some() && (self.asked_to_stop(thread, turn.as_deref()) || self.is_user_stopped(thread, now.turn.as_ref())) {
+            // What it was to run, never what heads the queue since the stop
+            // let go of its carry-on.
+            let carry_on = self.again.get(thread).is_some_and(|again| again.id == due.message.id);
+            let message = if carry_on { Some(due.message.id.clone()) } else { self.waiting_take(&due.row) };
+            Box::pin(self.stop_unsent(thread, turn.as_deref(), message.as_deref())).await;
             return After::Stopped(ask.held);
         }
         // Another turn, or another message heads its queue.
@@ -2893,18 +2917,27 @@ impl Runner {
         // What its node still runs opens nothing more, as for any stop.
         self.refuse_node_turn(thread, None);
         let turn = key.turn.as_ref().map(ToString::to_string);
-        self.stop_unsent(thread, turn.as_deref(), &key.message).await;
+        // Its own message, unless it was prepared with the edit it is stopped
+        // for ([`Runner::note_stopped_take`]).
+        let row = self.thread(thread).await.filter(|row| row.turn == key.turn);
+        let edited_away = !key.message.starts_with(AGAIN) && row.as_ref().is_some_and(|row| waits_as_edit(row, &key.message) && self.waiting_take(row).is_none());
+        self.stop_unsent(thread, turn.as_deref(), (!edited_away).then_some(key.message.as_str())).await;
         self.tell_stopped(thread, ask.held).await;
     }
 
     /// Ends `thread`'s turn `turn`, stopped with nothing of it sent: its
     /// message leaves the queue and stays said in the thread, as one stopped
-    /// before it began on its node ([`Runner::stopped_before_it_began`]).
-    /// What its earlier harnesses still drain stops too, as on any stop
+    /// before it began on its node ([`Runner::stopped_before_it_began`]);
+    /// with no `message` of its own in the queue (it was to run a carry-on,
+    /// let go with the stop), the turn alone ends. What its earlier harnesses still drain stops too, as on any stop
     /// ([`Runner::send_order`]): their leases go now, and its node, where it
     /// is connected, ends their work.
-    async fn stop_unsent(&mut self, thread: &ThreadId, turn: Option<&str>, message: &str) {
+    pub(super) async fn stop_unsent(&mut self, thread: &ThreadId, turn: Option<&str>, message: Option<&str>) {
+        let stopped_carry_on = format!("{AGAIN}stopped");
+        let message = message.unwrap_or(&stopped_carry_on);
         let sent = self.let_go_unsent(thread, turn, message);
+        let of = turn.and_then(|turn| pill_proto::TurnId::parse(turn).ok());
+        self.unsend_other(thread, of.as_ref(), message);
         Box::pin(self.stopped_before_it_began(thread, turn, message, message.starts_with(AGAIN))).await;
         // A standalone compaction its node was handed before the turn is
         // still that node's, away with it, say: known by this alone once it
@@ -2915,8 +2948,8 @@ impl Runner {
     }
 
     /// What a turn stopped with nothing of it sent leaves of earlier ones
-    /// and of its own waits, let go of. What its node was said to hold,
-    /// forgotten here, is given back.
+    /// and of its own waits, let go of. What its node is said to hold is
+    /// given back, the caller's to forget.
     fn let_go_unsent(&mut self, thread: &ThreadId, turn: Option<&str>, message: &str) -> String {
         if !self.tokens.revoke_draining(thread).is_empty() {
             self.ask_again(thread);
@@ -2926,16 +2959,11 @@ impl Runner {
             let id = format!("interrupt:{thread}:unsent:{}", turn.unwrap_or(message));
             self.transcripts.send_after(&node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
         }
-        // What an earlier turn was handed is not this one's.
-        let sent = self.transcripts.view(thread).map(|view| view.sent).unwrap_or_default();
-        if !sent.is_empty() {
-            self.transcripts.set(thread, Meta::Sent(String::new()));
-        }
         // It waits for no lease, node or read any more.
         self.lease_held.remove(thread);
         self.waiting.remove(thread);
         self.wait_why.remove(thread);
-        sent
+        self.transcripts.view(thread).map(|view| view.sent).unwrap_or_default()
     }
 
     /// A rewind's stop of `thread`'s turn while it was being prepared, or
@@ -2947,6 +2975,10 @@ impl Runner {
     pub(super) async fn stop_rewound(&mut self, thread: &ThreadId, seq: u64) {
         let Some((turn, message)) = self.chunked.preps.kept(thread).map(|(key, _)| (key.turn.as_ref().map(ToString::to_string), key.message.clone())) else { return };
         let sent = self.let_go_unsent(thread, turn.as_deref(), &message);
+        // What an earlier turn was handed is not this one's.
+        if !sent.is_empty() {
+            self.transcripts.set(thread, Meta::Sent(String::new()));
+        }
         // A cut turn's carry-on goes with the conversation set aside.
         if self.again.get(thread).is_some_and(|carry| carry.id.starts_with(AGAIN)) {
             if let Some(gone) = self.again.remove(thread) {
@@ -4634,13 +4666,28 @@ impl Runner {
         if state == Some(ThreadState::Running) && frame_turn.is_some() && frame_turn != current.as_deref() {
             return;
         }
-        let asked = self.asked_to_stop(thread, frame_turn.or(current.as_deref()));
+        let asked = self.stopped_start_asked(thread, row.as_ref(), frame_turn);
         if state == Some(ThreadState::Running) && !asked {
             self.openings.remove(message);
             self.fail_turn_as(thread, message, pill_proto::wire::STOPPED_BEFORE_BEGAN, Refusal::Quiet).await;
             return;
         }
         self.settle_stopped_start(thread, row.as_ref(), frame_turn, message, again, asked).await;
+    }
+
+    /// Whether a member or an agent asked for the stop that kept the start of
+    /// `thread`'s turn `frame_turn` (none named: the one running in `row`)
+    /// from beginning: asked on this run of the hub ([`Runner::asked_to_stop`]),
+    /// or kept on disk with the thread, the turn over some other way or the
+    /// hub restarted since. Not one its project's stop ended: its message
+    /// waits for the project.
+    pub(super) fn stopped_start_asked(&self, thread: &ThreadId, row: Option<&Thread>, frame_turn: Option<&str>) -> bool {
+        let current = row.and_then(|row| row.turn.as_ref()).map(ToString::to_string);
+        if self.asked_to_stop(thread, frame_turn.or(current.as_deref())) {
+            return true;
+        }
+        let turn = frame_turn.and_then(|turn| pill_proto::TurnId::parse(turn).ok());
+        turn.is_some() && self.is_user_stopped(thread, turn.as_ref()) && !row.is_some_and(|row| ended_by_park(row.last_turn.as_ref(), frame_turn))
     }
 
     /// What a start stopped before it began leaves ([`Runner::stopped_before_it_began`],
@@ -4661,6 +4708,8 @@ impl Runner {
             !sent.is_empty() && sent != message
         });
         let mut flight = None;
+        // Its node wrote the message as it began the turn: not said twice.
+        let began = self.transcripts.view(thread).is_some_and(|view| began_handed_turn(&view, frame_turn, message));
         if !handed_since {
             self.handed.remove(thread);
             // Its turn ends here, never through its node's end (HM-15b).
@@ -4717,13 +4766,15 @@ impl Runner {
         if !again {
             // Stopped, not archived nor gone: what was sent stays in the
             // thread, though no turn wrote it there.
-            if asked && !handed_since && state.is_some_and(|state| state != ThreadState::Archived) {
-                if let Some(queued) = row.and_then(|row| row.queued.iter().find(|queued| queued.id == message)) {
-                    self.say_stopped_message(thread, queued);
+            if asked && !began && !handed_since && state.is_some_and(|state| state != ThreadState::Archived) {
+                if let Some(row) = row {
+                    Box::pin(self.drop_stopped_take(row, frame_turn, message, false)).await;
                 }
+            } else {
+                // Out of the queue for good, and with it what was noted for
+                // it: a refusal of it holds nothing back.
+                Box::pin(self.dequeue_put_back(thread, message.to_owned(), frame_turn.map(str::to_owned))).await;
             }
-            let sent = Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: message.to_owned() });
-            let _ = self.record.hub(queued_sent_id(thread, frame_turn, message), sent).await;
         }
         if state == Some(ThreadState::Running) {
             let why = "it was stopped";
@@ -4765,6 +4816,27 @@ impl Runner {
             kept.iter().any(|kept| matches!(kept.order, Order::Interrupt { .. }) && (turn.is_none() || kept.turn.is_none() || kept.turn.as_deref() == turn))
         });
         kept || self.stop_asked.get(thread).is_some_and(|asked| turn.is_none_or(|turn| asked == turn))
+    }
+
+    /// Whether a node's refusal of the start of `thread`'s turn `frame_turn`
+    /// comes of a stop asked of that turn: it still runs in the record, or it
+    /// ended Interrupted since (the node's own word of its end read first).
+    /// An engine stopped as it takes a run up refuses the run, which is no
+    /// failure: its message is never refused, waiting in the queue for good.
+    async fn refused_as_stopped(&self, thread: &ThreadId, frame_turn: Option<&str>) -> bool {
+        let Some(turn) = frame_turn.and_then(|turn| pill_proto::TurnId::parse(turn).ok()) else { return false };
+        if !self.asked_to_stop(thread, frame_turn) && !self.is_user_stopped(thread, Some(&turn)) {
+            return false;
+        }
+        // Its machine was turned off, say: its message runs elsewhere.
+        if self.stopped_take(thread, turn.as_str()).is_some_and(|take| take.turn_alone) {
+            return false;
+        }
+        let Some(row) = self.thread(thread).await else { return false };
+        if row.state == ThreadState::Running {
+            return row.turn.as_ref() == Some(&turn);
+        }
+        row.last_turn.as_ref().is_some_and(|last| last.turn == turn && last.how == HowEnded::Interrupted) && !ended_by_park(row.last_turn.as_ref(), frame_turn)
     }
 
     /// The message kept as the one `thread`'s node was last handed
@@ -5642,6 +5714,8 @@ impl Runner {
         self.signin_runs.remove(thread);
         self.cut_from.remove(thread);
         self.stop_asked.remove(thread);
+        self.stopped_takes.remove(thread);
+        self.prepared_takes.remove(thread);
         self.in_flight.remove(thread);
         self.requeue_tries.retain(|_, (of, _)| of != thread);
         self.clear_resume_wait(thread);
@@ -6097,6 +6171,14 @@ impl Runner {
             self.sent_on.remove(&applied.id);
             self.orders.done(&applied.id);
         }
+        // Its start stopped as its files were copied, or refused as it was
+        // stopped: a stop either way, never a failure to start.
+        let refused = kind == "turn" && !applied.ok && !applied.stopped && Box::pin(self.refused_as_stopped(&thread, frame_turn)).await;
+        if refused {
+            // Said here alone: nobody is told a turn they stopped did not start.
+            eprintln!("pill-hub: thread {thread}'s node refused the start of a turn asked to stop ({}): taken as stopped", applied.error.as_deref().unwrap_or("no reason given"));
+        }
+        let stopped = applied.stopped || refused;
         match kind {
             "create" => {
                 if applied.ok {
@@ -6114,14 +6196,14 @@ impl Runner {
                 // Not begun because a member stopped the thread meanwhile:
                 // its message leaves the queue and the record's turn ends,
                 // as a turn's would; never the message run after it.
-                if !applied.ok && !(applied.stopped && Box::pin(self.compaction_stopped_before_it_began(&thread, frame_turn, rest)).await) {
+                if !applied.ok && !(stopped && Box::pin(self.compaction_stopped_before_it_began(&thread, frame_turn, rest)).await) {
                     Box::pin(self.compaction_refused(&thread, rest, applied.error.as_deref())).await;
                 }
             }
             // A refusal of a turn over since, come late: the turn that runs
             // now is not the one refused, so nothing of it is let go, failed
             // or ended ([`Runner::answers_an_older_turn`]).
-            "turn" if !applied.ok && !applied.stopped && self.answers_an_older_turn(&thread, frame_turn).await => {
+            "turn" if !applied.ok && !stopped && self.answers_an_older_turn(&thread, frame_turn).await => {
                 eprintln!("pill-hub: a node refused a turn of thread {thread} that is over ({}); the one running now is left as it is", applied.error.as_deref().unwrap_or("no reason given"));
             }
             "turn" if rest.starts_with(AGAIN) => {
@@ -6134,7 +6216,7 @@ impl Runner {
                 // (a steer folded in while it was held, and whose it was) on
                 // the message its harness never read, which stays in flight:
                 // a run that fails unread again keeps them ([`unread_with_run_again`]).
-                if !(applied.stopped && !applied.ok) && self.again.get(&thread).is_some_and(|message| message.id == rest) {
+                if !(stopped && !applied.ok) && self.again.get(&thread).is_some_and(|message| message.id == rest) {
                     self.carry_run_again_onto_unread(&thread, rest);
                     self.again.remove(&thread);
                 }
@@ -6181,7 +6263,7 @@ impl Runner {
                     self.lost_drains_taken(&thread);
                     // A fork's first turn, taken, had its conversation.
                     self.fork_carried(&thread);
-                } else if applied.stopped {
+                } else if stopped {
                     self.stopped_before_it_began(&thread, frame_turn, rest, true).await;
                 } else {
                     self.openings.remove(rest);
@@ -6248,10 +6330,10 @@ impl Runner {
                     // A fork's first turn, taken, had its conversation; one
                     // refused is given it again.
                     self.fork_carried(&thread);
-                } else if !applied.stopped && Box::pin(self.remake_lost_thread(&thread, frame_turn, rest, applied.error.as_deref())).await {
+                } else if !stopped && Box::pin(self.remake_lost_thread(&thread, frame_turn, rest, applied.error.as_deref())).await {
                     // Its node had lost the thread: made there again with
                     // its conversation on the next turn, once.
-                } else if applied.stopped {
+                } else if stopped {
                     self.stopped_before_it_began(&thread, frame_turn, rest, false).await;
                 } else {
                     self.openings.remove(rest);
@@ -6515,9 +6597,20 @@ impl Runner {
             // held.
             if self.is_user_stopped(&thread, row.turn.as_ref()) {
                 Box::pin(self.forget_pickup(&thread, Forget::Stop)).await;
+                // All the turn was to run: over as any stopped one, never as
+                // one that could not start.
+                if !self.again.contains_key(&thread) {
+                    let turn = row.turn.as_ref().map(ToString::to_string);
+                    Box::pin(self.stop_unsent(&thread, turn.as_deref(), None)).await;
+                    return;
+                }
                 let Some(now) = self.thread(&thread).await else { return };
                 row = now;
             }
+        }
+        // Stopped meanwhile: over as any stop of a turn never begun.
+        if self.is_user_stopped(&thread, row.turn.as_ref()) && Box::pin(self.settle_stop_beside_idle(&row)).await {
+            return;
         }
         let why = said.as_deref().unwrap_or("no node was there to run it");
         if let Some(first) = row.queued.first() {

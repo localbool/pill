@@ -83,6 +83,18 @@ pub(super) fn streamed_error(error: &str) -> Option<&str> {
     Some(error[at..].trim()).filter(|said| !said.is_empty())
 }
 
+/// The most pieces read for a message its node took and never began a turn
+/// for ([`Runner::say_taken_unbegun`]): past them it is taken as written.
+const TAKEN_READ_MOST: usize = 500;
+
+/// Whether `piece` is a message that says `text`: the hub's carry-on (one of
+/// `prompts`) as it was handed too, which names its thread's jobs in the
+/// turn's frame alone ([`Runner::words_handed`]).
+pub(super) fn wrote_message(piece: &wire::EntryFrame, text: &str, prompts: &[String]) -> bool {
+    let plain = |said: &str| with_active_jobs(said, prompts, None);
+    matches!(&piece.entry, Some(pill_proto::transcript::EntryBody::Message { text: said, .. }) if said == text || plain(said) == plain(text))
+}
+
 /// [`turn_has_harness_output`] over the pieces read. Words and thinking a
 /// retried request took back are kept as pieces with nothing in them
 /// (`retract`), so a turn whose only words were taken back wrote nothing:
@@ -2534,6 +2546,11 @@ impl Runner {
                     continue;
                 }
             }
+            // Stopped, and never begun there: over as any such stop, never
+            // refused, parked for its node, nor told of as interrupted.
+            if !view.turn_open && self.is_user_stopped(&thread, row.turn.as_ref()) && Box::pin(self.settle_stop_unbegun(&row)).await {
+                continue;
+            }
             let why = format!("its node could not be reached for {} s", self.config.node_away_ms / 1000);
             if view.turn_open {
                 // Its end, when the node sends it, is this turn's alone.
@@ -3072,7 +3089,11 @@ impl Runner {
 
     /// A stop its node carried out, a moment on: the turn it was for still
     /// runs in the record, yet its node shows no turn open and none begun
-    /// since. Nothing on the node is left to end it, so it is ended here.
+    /// since. Nothing on the node is left to end it, so it is ended here:
+    /// its message, where it waits in the queue still (the start was never
+    /// answered, or never sent), leaves it with the turn
+    /// ([`Runner::settle_stop_unbegun`]). One its node took and let go of
+    /// before it began is in no queue, and is said in the thread.
     pub(super) async fn on_stop_check(&mut self, thread: ThreadId, turn: String, started_seq: u64) {
         let Some(row) = self.thread(&thread).await else { return };
         if row.state != ThreadState::Running || row.turn.as_ref().map(|t| t.to_string()).as_deref() != Some(turn.as_str()) {
@@ -3098,6 +3119,16 @@ impl Runner {
             Box::pin(self.compaction_stopped(&thread, &compacting, None)).await;
             return;
         }
+        if Box::pin(self.settle_stop_beside_idle(&row)).await {
+            return;
+        }
+        // Stopped where it ran alone (its machine turned off): its node, idle,
+        // never began the message, which is still to run. Kept as handed, it
+        // would leave the queue as delivered ([`Runner::delivered`]).
+        if self.stop_left_unbegun(&row, &view) {
+            self.transcripts.set(&thread, Meta::Sent(String::new()));
+        }
+        self.say_taken_unbegun(&row, &view).await;
         let why = "it was stopped";
         self.busy.remove(&thread);
         self.handed.remove(&thread);
@@ -3105,6 +3136,34 @@ impl Runner {
         let id = format!("turn-ended:{thread}:{turn}:stopped");
         let turn = pill_proto::TurnId::parse(&turn).ok();
         self.end_turn_of(&thread, turn, id, HowEnded::Interrupted, Some(why.into())).await;
+    }
+
+    /// Whether `row`'s running turn was stopped where it ran and not its
+    /// message ([`steer::StoppedTake::turn_alone`]), which still waits in the
+    /// queue though its node was handed it, and never began it.
+    fn stop_left_unbegun(&self, row: &Thread, view: &ThreadView) -> bool {
+        let Some(turn) = row.turn.as_ref().map(ToString::to_string) else { return false };
+        let left = self.stopped_take(&row.id, &turn).filter(|take| take.turn_alone).and_then(|take| take.message.as_deref());
+        left.is_some_and(|message| sent_parts(&view.sent).1 == message && row.queued.iter().any(|queued| queued.id == message) && !began_handed_turn(view, Some(&turn), message))
+    }
+
+    /// The message of `row`'s stopped turn, taken by its node (so out of the
+    /// queue) and dropped there before the turn began, said in its thread as
+    /// it was sent: neither the queue nor a turn shows it otherwise. Nothing
+    /// where its node wrote it, or began the turn.
+    async fn say_taken_unbegun(&self, row: &Thread, view: &ThreadView) {
+        let turn = row.turn.as_ref().map(ToString::to_string);
+        let sent = sent_parts(&view.sent).1;
+        let Some(message) = self.in_flight.get(&row.id).filter(|flight| flight.turn == row.turn && !flight.held && flight.requeued.is_none() && flight.message.id == sent).map(|flight| flight.message.clone()) else { return };
+        if began_handed_turn(view, turn.as_deref(), &message.id) || row.queued.iter().any(|queued| queued.id == message.id) {
+            return;
+        }
+        let (transcripts, id, after, text, prompts) = (self.transcripts.clone(), row.id.clone(), view.told_seq, message.text.clone(), self.carry_ons());
+        let wrote = tokio::task::spawn_blocking(move || transcripts.read(&id, after, TAKEN_READ_MOST, false).map(|pieces| pieces.len() >= TAKEN_READ_MOST || pieces.iter().any(|piece| wrote_message(piece, &text, &prompts)))).await;
+        // Not known: taken as written, never said twice.
+        if matches!(wrote, Ok(Ok(false))) {
+            self.say_stopped_message(&row.id, &message);
+        }
     }
 
     /// A node says a running turn has shown nothing new. The first time,

@@ -24,7 +24,7 @@
 
 use crate::common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::*;
 use pill_proto::transcript::{EntryBody, Progress};
@@ -205,6 +205,19 @@ impl World {
     fn seat(&self, thread: &str) -> Client {
         let key = std::fs::read_to_string(self.hub.data.join("local.key")).expect("the hub's local key");
         Client::connect(&self.hub.socket(), json!({ "kind": "seat", "thread": thread, "key": key.trim() }))
+    }
+
+    /// The stand-in node's connection lost, and the hub knowing it: what
+    /// stands in its place until [`World::back`] is another machine's.
+    async fn lost(&mut self) {
+        let (id, key) = self.hub.pair("a spare");
+        let features: Vec<&str> = self.features.iter().map(String::as_str).collect();
+        let spare = match StandIn::hello_full(&self.hub.address(), &id, &key, None, false, &features).await {
+            Greeted::Welcomed(node, _) => node,
+            Greeted::Refused(why) => panic!("not welcomed: {why}"),
+        };
+        std::mem::replace(&mut self.node, spare).close().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
 
     /// The stand-in node back, saying `live` runs there: after its hub
@@ -416,7 +429,12 @@ async fn a_strict_projects_claude_turns_and_compactions_carry_no_ai_attribution_
 /// A cold thread over its mark, its compaction handed for "Where were we?"
 /// (still first in its queue): the world and that compaction turn.
 async fn compacting(name: &str, env: &[(&str, &str)]) -> (World, StartTurn, u64) {
-    let mut w = world_with(name, FEATURES, cold_role(), env).await;
+    compacting_on(name, FEATURES, env).await
+}
+
+/// [`compacting`], on a node that says `features`.
+async fn compacting_on(name: &str, features: &[&str], env: &[(&str, &str)]) -> (World, StartTurn, u64) {
+    let mut w = world_with(name, features, cold_role(), env).await;
     let seq = w.ran(900_000).await;
     cold().await;
     w.send("Where were we?");
@@ -468,6 +486,72 @@ async fn a_stop_while_the_compaction_runs_ends_the_turn_and_lets_its_message_go(
     answer(&mut w.node, &stop.id, true).await;
     ended_at(&mut w.node, &thread, seq + 1, TurnOutcome::Interrupted).await;
     ended_stopped_and_never_run(&mut w).await;
+}
+
+/// The stopped message is said in its thread, once, and runs in no turn: read
+/// for a while past the first word of it.
+async fn said_once_and_never_run(w: &mut World, message: &str) {
+    let (thread, mut said) = (w.thread.clone(), Vec::new());
+    let deadline = Instant::now() + QUICK;
+    let mut first: Option<Instant> = None;
+    while first.is_none_or(|at| at.elapsed() < Duration::from_secs(2)) {
+        assert!(Instant::now() < deadline, "said in time: {said:?}");
+        match w.node.next(Duration::from_millis(250)).await {
+            Ok(HubFrame::StartTurn(turn)) if turn.thread == thread => panic!("a turn was sent where none may go: {}", turn.message.text),
+            Ok(HubFrame::ThreadEntry(order)) if order.thread == thread => {
+                first.get_or_insert_with(Instant::now);
+                said.push(order);
+            }
+            Ok(_) => {}
+            Err(why) if why.contains("no frame in time") => {}
+            Err(why) => panic!("the line: {why}"),
+        }
+    }
+    assert_eq!(said.len(), 1, "said once: {said:?}");
+    assert_eq!(said[0].key, format!("stopped:{message}"));
+    assert!(matches!(&said[0].entry, EntryBody::Message { text, .. } if text == "Where were we?"), "{:?}", said[0].entry);
+    let row = w.row();
+    assert_eq!(row["last_turn"]["how"], "interrupted", "{row}");
+    assert!(row["state"] != "running" && queued_texts(&row).is_empty(), "{row}");
+}
+
+const FEATURES_WITH_ENTRIES: &[&str] = &["durable_steer", "system_message", HUB_COMPACT_FEATURE, pill_proto::wire::THREAD_ENTRY_FEATURE];
+
+/// Review 1 P1-2: stopped once its compaction is over (lost with its node's
+/// connection) and before its message is sent, that message is still said in
+/// the thread as it leaves the queue: what is kept as handed is the
+/// compaction, never the message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_between_a_compaction_and_its_message_leaves_the_message_in_the_thread() {
+    let (mut w, compact, _) = compacting_on("cold-compaction-stop-between", FEATURES_WITH_ENTRIES, &[]).await;
+    let thread = w.thread.clone();
+    let message = w.row()["queued"][0]["id"].as_str().expect("its message").to_owned();
+    answer(&mut w.node, &compact.id, true).await;
+    w.lost().await;
+    w.client.done("thread.interrupt", json!({ "thread": thread }));
+    w.back(false, &[]).await;
+    said_once_and_never_run(&mut w, &message).await;
+}
+
+/// Review 1 P1-2: its node gone for good while the compaction runs, a stop
+/// still to reach it. The compaction began there, not the message: it is said
+/// in the thread, out of the queue, once a node is back to write it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_whose_node_dies_compacting_leaves_the_message_in_the_thread() {
+    let (mut w, compact, seq) = compacting_on("cold-compaction-stop-away", FEATURES_WITH_ENTRIES, &[("PILL_HUB_NODE_AWAY_MS", "1500")]).await;
+    let thread = w.thread.clone();
+    let message = w.row()["queued"][0]["id"].as_str().expect("its message").to_owned();
+    begun(&mut w.node, &thread, &compact, seq).await;
+    w.lost().await;
+    w.client.done("thread.interrupt", json!({ "thread": thread }));
+    let client = &mut w.client;
+    let row = wait("the turn, ended for its node", SOON, || {
+        let row = client.thread(thread.as_str()).0;
+        (row["state"] != "running").then_some(row)
+    });
+    assert!(queued_texts(&row).is_empty(), "{row}");
+    w.back(false, &[]).await;
+    said_once_and_never_run(&mut w, &message).await;
 }
 
 /// P2-1: a steer while the compaction runs never goes into `/compact`: it

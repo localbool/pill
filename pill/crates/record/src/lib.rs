@@ -79,7 +79,7 @@ pub use reduce::integrations::{given_level_for_thread as integration_given_level
 pub use reduce::setting::{names_by_parts as ask_names_by_parts, CHOSEN_ID_REFUSED, MADE_ID_COMMANDS, MADE_ID_REFUSED};
 pub use reduce::check_ins::{CheckInRetention, CHECK_INS_KEPT_FOR, CHECK_INS_KEPT_MOST, CHECK_INS_SWEPT_MOST, CHECK_IN_IDLE_GRACE};
 pub use reduce::channel::{steers_waiting_channel_messages, WORKSPACE_ROUTINE_CHANNEL_REFUSED};
-pub use reduce::run::{peer_answer_text, FAILED, FOLDED, STOP_KEPT, TURN_PLACEMENT_REFUSED};
+pub use reduce::run::{peer_answer_text, stop_keeps, FAILED, FOLDED, STOP_KEPT, TURN_PLACEMENT_REFUSED};
 pub use reduce::upkeep::{hub_move_already_done, hub_move_refused};
 pub use reduce::registry::reminder as registry_reminder;
 pub use registry::{cursor_of as index_cursor, Preamble, RegistrationSummary};

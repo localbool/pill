@@ -2164,6 +2164,9 @@ async fn a_carry_on_handed_to_a_sandbox_that_went_goes_with_a_stop() {
         assert!(tokio::time::Instant::now() < until, "the stopped turn never ended");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    let row = s.member.thread(thread.as_str()).0;
+    assert_eq!(row["last_turn"]["how"], "interrupted", "stopped, never failed: {row}");
+    untold(&mut s, &thread);
     // Past a redial of the dropped link under way as it ended.
     tokio::time::sleep(Duration::from_millis(500)).await;
     let reached = s.reaches();

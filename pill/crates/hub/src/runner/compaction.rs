@@ -480,12 +480,12 @@ impl Runner {
         // A carry-on of the hub's (never queued) is let go with it.
         if compacting.waiting.starts_with(AGAIN) {
             self.again.remove(thread);
-        } else if !compacting.waiting.is_empty() {
-            self.openings.remove(&compacting.waiting);
-            self.project_pulses_pending.remove(&compacting.waiting);
-            self.clear_steered(thread, &compacting.waiting);
-            let sent = Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: compacting.waiting.clone() });
-            let _ = self.record.hub(queued_sent_id(thread, turn.as_deref(), &compacting.waiting), sent).await;
+        } else if let Some(row) = self.thread(thread).await {
+            // The turn's own, never an edit it was stopped for, which heads
+            // the queue by now.
+            if let Some(message) = self.waiting_take(&row) {
+                Box::pin(self.drop_stopped_take(&row, turn.as_deref(), &message, false)).await;
+            }
         }
         let why = "it was stopped";
         self.transcripts.set(thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some(why.into()) });
@@ -545,7 +545,7 @@ impl Runner {
                 self.compacted_in.insert(thread.clone(), compacting.turn.clone());
                 // A member's stop: the record's turn ends with it, its
                 // message taken from the queue unanswered, never run after.
-                if stop_asked_for(self.stop_asked.get(thread), compacting.turn.as_ref()) {
+                if self.is_user_stopped(thread, compacting.turn.as_ref()) {
                     Box::pin(self.compaction_stopped(thread, &compacting, Some(seq))).await;
                     return true;
                 }
@@ -586,10 +586,18 @@ impl Runner {
         if state == Some(ThreadState::Running) && frame_turn.is_some() && frame_turn != current.as_deref() {
             return true;
         }
-        let asked = self.asked_to_stop(thread, frame_turn.or(current.as_deref()));
+        // A stop asked before the hub restarted is known from disk alone.
+        let asked = self.stopped_start_asked(thread, row.as_ref(), frame_turn);
         if state == Some(ThreadState::Running) && !asked {
             return false;
         }
+        // Held again after a restart, a compaction is taken to hold back what
+        // heads the queue: an edit the turn was stopped for is the next one's.
+        let own = row.as_ref().filter(|row| row.state == ThreadState::Running && waits_as_edit(row, &waiting)).map(|row| self.waiting_take(row));
+        let waiting = match own {
+            Some(own) => own.unwrap_or_else(|| format!("{AGAIN}stopped")),
+            None => waiting,
+        };
         // `view.sent` holds the compaction's own message id (`compact-...`),
         // not the waiting message's: clear it before settling so
         // `settle_stopped_start` does not mistake it for a later hand-off.

@@ -2064,6 +2064,691 @@ async fn a_carry_on_queued_as_the_hub_stopped_is_run_at_its_start() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// -------- a stop as a turn is picked up (itm_01MAC0G2Z1G1C885W7JHTN0JJD)
+
+impl StandIn {
+    /// The last stop of `thread` it was sent.
+    async fn stop_of(&self, thread: &ThreadId) -> String {
+        within("the stop is sent", || async {
+            self.frames.lock().unwrap().iter().rev().find_map(|frame| match frame {
+                HubFrame::Interrupt(order) if order.thread == *thread => Some(order.id.clone()),
+                _ => None,
+            })
+        })
+        .await
+    }
+
+    /// Its line drops: gone, as the hub is told at `at`.
+    async fn goes(&self, hub: &crate::Hub, at: Millis) {
+        hub.nodes.outbox().drop_node(&self.node, "for the test");
+        tell(hub, Msg::NodeDown { node: self.node.clone(), at });
+        hub.settle().await;
+    }
+
+    /// `thread` made on it, a first turn of it run to its end there.
+    async fn ran_once(&self, hub: &crate::Hub, owner: &Actor, title: &str) -> ThreadId {
+        let thread = resting_thread(hub, owner, title).await;
+        say(hub, owner, &thread, "before").await;
+        let first = self.started(&thread, 1).await;
+        self.answers(hub, &first, None);
+        self.caught_up(hub).await;
+        end_turn(hub, &thread, HowEnded::Completed).await;
+        self.caught_up(hub).await;
+        assert!(row_of(hub, &thread).await.queued.is_empty());
+        thread
+    }
+}
+
+/// `thread`'s stopped turn is over, with `queued` left in its queue.
+async fn over_with(hub: &crate::Hub, thread: &ThreadId, turn: &str, queued: &[&str]) -> Thread {
+    let row = within("the stopped turn ends", || async {
+        let row = row_of(hub, thread).await;
+        row.last_turn.as_ref().is_some_and(|last| last.turn.to_string() == turn).then_some(row)
+    })
+    .await;
+    assert_eq!(row.last_turn.as_ref().map(|last| last.how), Some(HowEnded::Interrupted), "{:?}", row.last_turn);
+    assert_eq!(heads(&row), queued, "{:?}", row.state);
+    row
+}
+
+/// A turn that waits to be sent (its node closing), of a thread that ran on
+/// that node before: the node was never sent it, so there is nothing for it
+/// to stop. The stop ends the turn in the hub, its message with it; what was
+/// queued behind it runs, and the stopped message never does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_of_a_turn_never_sent_to_the_threads_node_takes_its_message_with_it() {
+    let (hub, owner, dir) = hub_that_runs("stop-unsent").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let alone = node.ran_once(&hub, &owner, "Alone").await;
+    let behind = node.ran_once(&hub, &owner, "Behind").await;
+    tell(&hub, Msg::NodeStopping { node: node.node.clone() });
+    for thread in [&alone, &behind] {
+        say(&hub, &owner, thread, "stopped").await;
+        node.caught_up(&hub).await;
+        within("prepared, and waiting", || async { (!preps(&hub).await.1.contains(thread)).then_some(()) }).await;
+    }
+    say(&hub, &owner, &behind, "next").await;
+    let (first, second) = (turn_of(&row_of(&hub, &alone).await), turn_of(&row_of(&hub, &behind).await));
+    // The node says each stop is done, as it does of one with nothing to stop.
+    for thread in [&alone, &behind] {
+        stop(&hub, &owner, thread).await;
+        let order = node.stop_of(thread).await;
+        node.answers(&hub, &order, None);
+    }
+    let row = over_with(&hub, &alone, &first, &[]).await;
+    assert!(row.turn.is_none(), "{:?}", row.state);
+    over_with(&hub, &behind, &second, &["next"]).await;
+    node.says_hello(&hub, 1);
+    node.started(&behind, 2).await;
+    node.caught_up(&hub).await;
+    assert_eq!(node.starts(&alone).len(), 1, "never sent: {:?}", node.told(&alone));
+    assert!(!node.told(&behind).contains(&"start stopped".to_owned()), "{:?}", node.told(&behind));
+    assert_eq!(node.told(&behind).last().map(String::as_str), Some("start next"));
+    stopped(hub, dir).await;
+}
+
+/// The same with the thread's node away: the stop is not kept for a node
+/// that has nothing of the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_of_a_turn_waiting_for_its_away_node_ends_it_at_once() {
+    let (hub, owner, dir) = hub_that_runs("stop-unsent-away").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let thread = node.ran_once(&hub, &owner, "Away").await;
+    node.goes(&hub, 1_900_000_000_000).await;
+    say(&hub, &owner, &thread, "stopped").await;
+    within("prepared, and waiting", || async {
+        let row = row_of(&hub, &thread).await;
+        (row.state == ThreadState::Running && preps(&hub).await.1.is_empty()).then_some(())
+    })
+    .await;
+    let turn = turn_of(&row_of(&hub, &thread).await);
+    stop(&hub, &owner, &thread).await;
+    over_with(&hub, &thread, &turn, &[]).await;
+    let node = StandIn::attach(&hub, node.node.clone(), 2);
+    node.caught_up(&hub).await;
+    assert!(node.starts(&thread).is_empty(), "{:?}", node.told(&thread));
+    stopped(hub, dir).await;
+}
+
+/// Sent, and never answered: its node says the stop is done and shows no
+/// turn. The look at the turn after that takes its message out too, and not
+/// the one queued behind it, which runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_done_before_the_start_is_answered_takes_the_message_with_the_turn() {
+    let (hub, owner, dir) = hub_that_runs("stop-check").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let thread = resting_thread(&hub, &owner, "Unanswered").await;
+    say(&hub, &owner, &thread, "stopped").await;
+    let start = node.started(&thread, 1).await;
+    say(&hub, &owner, &thread, "next").await;
+    let turn = turn_of(&row_of(&hub, &thread).await);
+    stop(&hub, &owner, &thread).await;
+    let order = node.stop_of(&thread).await;
+    node.answers(&hub, &order, None);
+    over_with(&hub, &thread, &turn, &["next"]).await;
+    let next = node.started(&thread, 2).await;
+    assert_eq!(node.told(&thread), ["start stopped", "stop", "start next"]);
+    // Its answers, come late, touch nothing of the turn that runs now.
+    for late in [None, Some("the run was refused")] {
+        node.answers(&hub, &start, late);
+        node.caught_up(&hub).await;
+        let row = row_of(&hub, &thread).await;
+        assert_eq!((row.state, heads(&row)), (ThreadState::Running, vec!["next"]), "late: {late:?}");
+    }
+    node.answers(&hub, &next, None);
+    node.caught_up(&hub).await;
+    assert!(row_of(&hub, &thread).await.queued.is_empty());
+    stopped(hub, dir).await;
+}
+
+/// An engine stopped as it takes a run up refuses the run, and its node
+/// answers the start as refused, not as stopped. Asked to stop, that is the
+/// stop: its message is not refused, left in the queue for good behind an
+/// interrupted turn, whichever the hub hears of first, the refusal or the
+/// turn's end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_refused_as_it_is_stopped_leaves_nothing_queued() {
+    let (hub, owner, dir) = hub_that_runs("stop-refused").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for ended_first in [false, true] {
+        let thread = resting_thread(&hub, &owner, &format!("Refused {ended_first}")).await;
+        say(&hub, &owner, &thread, "stopped").await;
+        let start = node.started(&thread, 1).await;
+        let turn = turn_of(&row_of(&hub, &thread).await);
+        stop(&hub, &owner, &thread).await;
+        node.stop_of(&thread).await;
+        if ended_first {
+            end_turn(&hub, &thread, HowEnded::Interrupted).await;
+        }
+        node.answers(&hub, &start, Some("the run was refused"));
+        node.caught_up(&hub).await;
+        let row = over_with(&hub, &thread, &turn, &[]).await;
+        assert!(row.turn.is_none(), "{:?}", row.state);
+        // Nothing is held back by a refusal: the next message runs.
+        say(&hub, &owner, &thread, "next").await;
+        node.started(&thread, 2).await;
+        assert_eq!(node.told(&thread), ["start stopped", "stop", "start next"]);
+    }
+    stopped(hub, dir).await;
+}
+
+/// Its node goes for good with the stop still to reach it: the turn is over
+/// as a stopped one, its message neither refused nor kept for that node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_whose_node_never_comes_back_leaves_nothing_queued() {
+    let (hub, owner, dir) = hub_that_runs("stop-away").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let thread = resting_thread(&hub, &owner, "Gone").await;
+    say(&hub, &owner, &thread, "stopped").await;
+    node.started(&thread, 1).await;
+    let turn = turn_of(&row_of(&hub, &thread).await);
+    let at = 1_900_000_000_000;
+    node.goes(&hub, at).await;
+    stop(&hub, &owner, &thread).await;
+    hub.settle().await;
+    assert_eq!(row_of(&hub, &thread).await.state, ThreadState::Running, "its node may still have it");
+    tell(&hub, Msg::AwayCheck { node: node.node.clone(), since: at });
+    let row = over_with(&hub, &thread, &turn, &[]).await;
+    assert!(row.turn.is_none(), "{:?}", row.state);
+    let node = StandIn::attach(&hub, node.node.clone(), 2);
+    node.caught_up(&hub).await;
+    assert!(node.starts(&thread).is_empty(), "{:?}", node.told(&thread));
+    stopped(hub, dir).await;
+}
+
+/// The same for a turn that waited for its node, which was said to hold an
+/// idle compaction of the thread as it went: with no node come to run it, the
+/// turn is over with its message, and the compaction is still known for one,
+/// so its start is never taken for a turn of the thread's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_of_a_turn_no_node_came_for_keeps_what_its_node_holds_of_an_idle_compaction() {
+    let (hub, owner, dir) = hub_that_runs("stop-no-node-idle").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let thread = resting_with_an_idle_compaction(&hub, &owner, &node, "Idle, away").await;
+    let at = 1_900_000_000_000;
+    node.goes(&hub, at).await;
+    say(&hub, &owner, &thread, "stopped").await;
+    within("prepared, and waiting", || async {
+        let row = row_of(&hub, &thread).await;
+        (row.state == ThreadState::Running && preps(&hub).await.1.is_empty()).then_some(())
+    })
+    .await;
+    let turn = turn_of(&row_of(&hub, &thread).await);
+    stop(&hub, &owner, &thread).await;
+    hub.settle().await;
+    assert_eq!(row_of(&hub, &thread).await.state, ThreadState::Running, "its node may run the compaction still");
+    // Waiting since the clock's one time.
+    tell(&hub, Msg::NoNodeCheck { thread: thread.clone(), since: at });
+    let row = over_with(&hub, &thread, &turn, &[]).await;
+    assert!(row.turn.is_none(), "{:?}", row.state);
+    hub.settle().await;
+    assert_eq!(sent_of(&hub, &thread), "compact-9-1", "what its node holds is still known for a compaction");
+    stopped(hub, dir).await;
+}
+
+/// A compaction went ahead of the turn's message to a node away since. That
+/// node's line is put, its `NodeUp` still to be taken: it may be running the
+/// compaction yet, so a stop is kept for it, never settled as of a turn no
+/// node has. Taken up without it, the stop ends the turn, its message with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_behind_a_compaction_waits_for_its_nodes_return_to_be_taken_up() {
+    let (hub, owner, dir) = hub_that_runs("stop-compaction-node-up").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let thread = node.ran_once(&hub, &owner, "Compacted, away").await;
+    node.goes(&hub, 1_900_000_000_000).await;
+    say(&hub, &owner, &thread, "stopped").await;
+    within("prepared, and waiting", || async {
+        let row = row_of(&hub, &thread).await;
+        (row.state == ThreadState::Running && preps(&hub).await.1.is_empty()).then_some(())
+    })
+    .await;
+    let turn = turn_of(&row_of(&hub, &thread).await);
+    hub.transcripts.set(&thread, Meta::Sent(format!("{turn}:compact-9-1")));
+    // Its line is put, its `NodeUp` still to come.
+    let (line, _rx) = hub.nodes.outbox().line();
+    hub.nodes.outbox().put(&node.node, 2, line);
+    stop(&hub, &owner, &thread).await;
+    hub.settle().await;
+    let row = row_of(&hub, &thread).await;
+    assert_eq!((row.state, heads(&row)), (ThreadState::Running, vec!["stopped"]), "its node may run the compaction still");
+
+    let back = StandIn::attach(&hub, node.node.clone(), 3);
+    back.caught_up(&hub).await;
+    over_with(&hub, &thread, &turn, &[]).await;
+    assert!(back.starts(&thread).is_empty(), "{:?}", back.told(&thread));
+    stopped(hub, dir).await;
+}
+
+/// Its node took the message, so what waits in the queue is a later one: a
+/// stop, whichever way its turn's end is told, leaves that one to run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_after_its_node_took_the_message_keeps_what_waits_behind_it() {
+    let (hub, owner, dir) = hub_that_runs("stop-taken").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for by_node in [false, true] {
+        let thread = resting_thread(&hub, &owner, &format!("Taken {by_node}")).await;
+        say(&hub, &owner, &thread, "stopped").await;
+        let start = node.started(&thread, 1).await;
+        say(&hub, &owner, &thread, "next").await;
+        node.answers(&hub, &start, None);
+        node.caught_up(&hub).await;
+        let row = row_of(&hub, &thread).await;
+        assert_eq!(heads(&row), ["next"]);
+        stop(&hub, &owner, &thread).await;
+        let order = node.stop_of(&thread).await;
+        match by_node {
+            true => end_turn(&hub, &thread, HowEnded::Interrupted).await,
+            false => node.answers(&hub, &order, None),
+        }
+        over_with(&hub, &thread, &turn_of(&row), &["next"]).await;
+        node.started(&thread, 2).await;
+        assert_eq!(node.told(&thread), ["start stopped", "stop", "start next"]);
+    }
+    stopped(hub, dir).await;
+}
+
+/// A project's stop is no stop of the message: a turn parked with it, sent
+/// to its node or not, keeps its message in the queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_projects_stop_keeps_the_message_of_a_turn_never_begun() {
+    let (hub, owner, dir) = hub_that_runs("stop-parks").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for sent in [true, false] {
+        let make = |id: String, name: &str, args: serde_json::Value| {
+            let command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+            hub.record.apply(pill_proto::Envelope::new(id, owner.clone(), command))
+        };
+        let created = |output: Output| match output {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let project = created(make(format!("project-{sent}"), "project.create", serde_json::json!({ "name": format!("Launch {sent}") })).await.unwrap().output);
+        let thread: ThreadId = created(make(format!("thread-{sent}"), "thread.create", serde_json::json!({ "title": "Parked", "project": project })).await.unwrap().output).parse().unwrap();
+        if !sent {
+            tell(&hub, Msg::NodeStopping { node: node.node.clone() });
+        }
+        say(&hub, &owner, &thread, "kept").await;
+        let start = if sent { Some(node.started(&thread, 1).await) } else { None };
+        node.caught_up(&hub).await;
+        owner_does(&hub, &owner, "project.stop", serde_json::json!({ "project": project, "reason": "for the night" })).await;
+        if let Some(start) = start {
+            let applied = wire::Applied { id: start, ok: false, error: Some(wire::STOPPED_BEFORE_BEGAN.into()), stopped: true, rotated: false };
+            tell(&hub, Msg::Applied { node: node.node.clone(), applied });
+        }
+        node.caught_up(&hub).await;
+        let row = row_of(&hub, &thread).await;
+        // Parked, or waiting in the queue for its project to go on.
+        assert!(matches!(row.state, ThreadState::Parked | ThreadState::Queued), "sent: {sent}: {:?}", row.state);
+        assert_eq!(heads(&row), ["kept"], "sent: {sent}");
+        assert_eq!(row.last_turn.as_ref().and_then(|last| last.reason.as_deref()), Some(PROJECT_STOPPED), "sent: {sent}");
+    }
+    stopped(hub, dir).await;
+}
+
+/// The owner's words `text`, the first piece of `thread`'s transcript, as its
+/// node wrote them: what `thread.edit` edits.
+async fn wrote_first(hub: &crate::Hub, node: &StandIn, owner: &Actor, thread: &ThreadId, text: &str) {
+    let Actor::Member { member } = owner else { panic!("{owner:?}") };
+    let entry = pill_proto::transcript::EntryBody::Message { from: MessageFrom::Member { member: member.clone() }, text: text.into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: true, via_from: None, sender_name: None, attached: None };
+    let piece = wire::EntryFrame { thread: thread.clone(), seq: 1, at: 1, block: 1, open: false, entry: Some(entry), detail: None, turn: None, ask: None, retract: false };
+    assert_eq!(hub.transcripts.take(&node.node, &piece), crate::transcripts::Taken::Next);
+    hub.transcripts.write(&node.node, piece).await;
+    hub.transcripts.flush().await;
+}
+
+async fn edit(hub: &crate::Hub, owner: &Actor, thread: &ThreadId, text: &str) {
+    owner_does(hub, owner, "thread.edit", serde_json::json!({ "thread": thread, "message": 1, "text": text })).await;
+}
+
+/// The turn `thread` runs, prepared and left waiting to be sent.
+async fn waiting_turn(hub: &crate::Hub, thread: &ThreadId, but: &str) -> String {
+    within("a turn, prepared and waiting", || async {
+        let row = row_of(hub, thread).await;
+        let turn = row.turn.as_ref().filter(|_| row.state == ThreadState::Running).map(ToString::to_string).filter(|turn| turn != but)?;
+        hub.settle().await;
+        preps(hub).await.1.is_empty().then_some(turn)
+    })
+    .await
+}
+
+/// Review 1 P1-1: an edit stops the turn that runs and puts the edited
+/// message at the head of the queue at once. The stop takes out the message
+/// that turn was being prepared with, never the edit, which runs next.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edit_as_a_turn_is_prepared_runs_and_the_turn_it_stopped_does_not() {
+    let (hub, owner, dir) = hub_that_runs("edit-prep").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let thread = node.ran_once(&hub, &owner, "Edited").await;
+    wrote_first(&hub, &node, &owner, &thread, "before").await;
+    let gate = dispatch::prep_gate::hold(&thread);
+    say(&hub, &owner, &thread, "stopped").await;
+    reading(&gate, 1).await;
+    let turn = turn_of(&row_of(&hub, &thread).await);
+    edit(&hub, &owner, &thread, "the edit").await;
+    over_turn(&hub, &thread, &turn).await;
+    assert_eq!(heads(&row_of(&hub, &thread).await), ["the edit"], "the stopped message alone is out");
+    gate.release();
+    let next = node.started(&thread, 2).await;
+    node.answers(&hub, &next, None);
+    node.caught_up(&hub).await;
+    let told = node.told(&thread);
+    assert!(told.last().is_some_and(|last| last.contains("the edit")), "{told:?}");
+    assert!(!told.iter().any(|told| told.contains("start stopped")), "{told:?}");
+    stopped(hub, dir).await;
+}
+
+/// `thread`'s turn `turn` is over, whatever runs since.
+async fn over_turn(hub: &crate::Hub, thread: &ThreadId, turn: &str) {
+    within("the turn is over", || async { row_of(hub, thread).await.last_turn.as_ref().is_some_and(|last| last.turn.to_string() == turn).then_some(()) }).await;
+}
+
+/// Review 1 P1-1: edited again while the first edit's turn waits to be sent,
+/// the second edit replaces the first in the queue and stops its turn: the
+/// last edit runs, and what waited behind it is still there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edit_edited_again_as_its_turn_waits_runs_as_last_edited() {
+    let (hub, owner, dir) = hub_that_runs("edit-again").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let thread = node.ran_once(&hub, &owner, "Edited twice").await;
+    wrote_first(&hub, &node, &owner, &thread, "before").await;
+    tell(&hub, Msg::NodeStopping { node: node.node.clone() });
+    edit(&hub, &owner, &thread, "the first edit").await;
+    let first = waiting_turn(&hub, &thread, "").await;
+    say(&hub, &owner, &thread, "behind").await;
+    edit(&hub, &owner, &thread, "the last edit").await;
+    over_turn(&hub, &thread, &first).await;
+    waiting_turn(&hub, &thread, &first).await;
+    assert_eq!(heads(&row_of(&hub, &thread).await), ["the last edit", "behind"]);
+    node.says_hello(&hub, 1);
+    node.started(&thread, 2).await;
+    node.caught_up(&hub).await;
+    let told = node.told(&thread);
+    assert!(told.last().is_some_and(|last| last.contains("the last edit")), "{told:?}");
+    assert!(!told.iter().any(|told| told.contains("the first edit")), "{told:?}");
+    stopped(hub, dir).await;
+}
+
+/// Review 1 P1-1: another message moved ahead of the one a turn is being
+/// prepared with, or waits with, is still the next turn's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_moved_ahead_of_a_stopped_turns_own_runs() {
+    let (hub, owner, dir) = hub_that_runs("moved-ahead").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for waits in [false, true] {
+        let thread = node.ran_once(&hub, &owner, &format!("Moved {waits}")).await;
+        let gate = (!waits).then(|| dispatch::prep_gate::hold(&thread));
+        if waits {
+            tell(&hub, Msg::NodeStopping { node: node.node.clone() });
+        }
+        say(&hub, &owner, &thread, "stopped").await;
+        match &gate {
+            Some(gate) => reading(gate, 1).await,
+            None => drop(waiting_turn(&hub, &thread, "").await),
+        }
+        let turn = turn_of(&row_of(&hub, &thread).await);
+        say(&hub, &owner, &thread, "next").await;
+        let next = row_of(&hub, &thread).await.queued[1].id.clone();
+        owner_does(&hub, &owner, "thread.queued_move", serde_json::json!({ "thread": thread, "message": next, "to": 0 })).await;
+        stop(&hub, &owner, &thread).await;
+        over_turn(&hub, &thread, &turn).await;
+        assert_eq!(heads(&row_of(&hub, &thread).await), ["next"], "waits: {waits}");
+        if let Some(gate) = gate {
+            gate.release();
+        }
+        node.says_hello(&hub, 1);
+        node.started(&thread, 2).await;
+        node.caught_up(&hub).await;
+        let told = node.told(&thread);
+        assert_eq!(told.last().map(String::as_str), Some("start next"), "waits: {waits}: {told:?}");
+        assert!(!told.contains(&"start stopped".to_owned()), "waits: {waits}: {told:?}");
+    }
+    stopped(hub, dir).await;
+}
+
+/// Review 1 P2-1: a notice of the hub's own is never lost to a stop, however
+/// its turn is stopped before it began: it stays at the head of the queue,
+/// runs by nothing that looks at every thread, and runs once someone acts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hubs_notice_stopped_as_it_is_picked_up_is_held_until_someone_acts() {
+    let (hub, owner, dir) = hub_that_runs("notice-held").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for how in ["prepared", "waits", "refused", "unanswered"] {
+        let thread = node.ran_once(&hub, &owner, &format!("Told {how}")).await;
+        let gate = (how == "prepared").then(|| dispatch::prep_gate::hold(&thread));
+        if how == "waits" {
+            tell(&hub, Msg::NodeStopping { node: node.node.clone() });
+        }
+        let notice = format!("a job ended ({how})");
+        hub_says(&hub, &thread, &notice).await;
+        let start = match how {
+            "prepared" => {
+                reading(gate.as_ref().unwrap(), 1).await;
+                None
+            }
+            "waits" => {
+                waiting_turn(&hub, &thread, "").await;
+                None
+            }
+            _ => Some(node.started(&thread, 2).await),
+        };
+        let turn = turn_of(&row_of(&hub, &thread).await);
+        stop(&hub, &owner, &thread).await;
+        if let Some(start) = start {
+            let order = node.stop_of(&thread).await;
+            match how {
+                "refused" => node.answers(&hub, &start, Some("the run was refused")),
+                _ => node.answers(&hub, &order, None),
+            }
+        }
+        over_with(&hub, &thread, &turn, &[&notice]).await;
+        if let Some(gate) = gate {
+            gate.release();
+        }
+        let before = node.starts(&thread).len();
+        node.says_hello(&hub, 1);
+        tell(&hub, Msg::Reconcile { node: None, conn: None });
+        tell(&hub, Msg::StaleSweep);
+        node.caught_up(&hub).await;
+        let row = row_of(&hub, &thread).await;
+        assert!(row.turn.is_none() && heads(&row) == [notice.as_str()], "{how}: held: {:?} {:?}", row.state, heads(&row));
+        assert_eq!(node.starts(&thread).len(), before, "{how}: {:?}", node.told(&thread));
+        say(&hub, &owner, &thread, "go on").await;
+        node.started(&thread, before + 1).await;
+        let told = node.told(&thread);
+        assert!(told.last().is_some_and(|last| last.contains(&notice)), "{how}: {told:?}");
+    }
+    stopped(hub, dir).await;
+}
+
+/// Review 2 P2-A: someone's message that waits behind the hub's notice as its
+/// turn is stopped is not held back with it: that message runs, ahead of any
+/// notice, and each notice after it, in order. None is lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_behind_a_stopped_notice_runs_and_the_notice_after_it() {
+    let (hub, owner, dir) = hub_that_runs("notice-behind").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for how in ["prepared", "waits", "refused", "unanswered"] {
+        let thread = node.ran_once(&hub, &owner, &format!("Told {how}")).await;
+        let gate = (how == "prepared").then(|| dispatch::prep_gate::hold(&thread));
+        if how == "waits" {
+            tell(&hub, Msg::NodeStopping { node: node.node.clone() });
+        }
+        let (first, second) = (format!("a job ended ({how})"), format!("another ended ({how})"));
+        hub_says(&hub, &thread, &first).await;
+        let start = match how {
+            "prepared" => {
+                reading(gate.as_ref().unwrap(), 1).await;
+                None
+            }
+            "waits" => {
+                waiting_turn(&hub, &thread, "").await;
+                None
+            }
+            _ => Some(node.started(&thread, 2).await),
+        };
+        hub_says(&hub, &thread, &second).await;
+        say(&hub, &owner, &thread, "mine").await;
+        let turn = turn_of(&row_of(&hub, &thread).await);
+        stop(&hub, &owner, &thread).await;
+        if let Some(start) = &start {
+            let order = node.stop_of(&thread).await;
+            match how {
+                "refused" => node.answers(&hub, start, Some("the run was refused")),
+                _ => node.answers(&hub, &order, None),
+            }
+        }
+        over_turn(&hub, &thread, &turn).await;
+        assert_eq!(heads(&row_of(&hub, &thread).await), ["mine", first.as_str(), second.as_str()], "{how}");
+        if let Some(gate) = gate {
+            gate.release();
+        }
+        node.says_hello(&hub, 1);
+        // Each in a turn of its own, nobody saying anything more.
+        let before = 1 + usize::from(start.is_some());
+        for (n, text) in ["mine", first.as_str(), second.as_str()].into_iter().enumerate() {
+            let next = node.started(&thread, before + n + 1).await;
+            let told = node.told(&thread);
+            assert!(told.last().is_some_and(|last| last.contains(text)), "{how}: {text}: {told:?}");
+            node.answers(&hub, &next, None);
+            node.caught_up(&hub).await;
+            end_turn(&hub, &thread, HowEnded::Completed).await;
+        }
+        node.caught_up(&hub).await;
+        assert!(row_of(&hub, &thread).await.queued.is_empty(), "{how}");
+    }
+    stopped(hub, dir).await;
+}
+
+/// Review 2 P2-B: a machine turned off, and then the owner's Stop of the same
+/// turn: the Stop holds for the message too, whether its machine never comes
+/// back or refuses the start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_after_its_machine_was_turned_off_takes_the_message() {
+    for refused in [false, true] {
+        let (hub, owner, dir) = hub_that_runs(&format!("off-then-stop-{refused}")).await;
+        let node = StandIn::connect(&hub, &owner, 1).await;
+        let thread = node.ran_once(&hub, &owner, "Off, then stopped").await;
+        say(&hub, &owner, &thread, "stopped").await;
+        let start = node.started(&thread, 2).await;
+        let turn = turn_of(&row_of(&hub, &thread).await);
+        let at = 1_900_000_000_000;
+        if !refused {
+            node.goes(&hub, at).await;
+        }
+        owner_does(&hub, &owner, "node.turn_off", serde_json::json!({ "node": node.node })).await;
+        hub.settle().await;
+        stop(&hub, &owner, &thread).await;
+        hub.settle().await;
+        assert_eq!(turn_of(&row_of(&hub, &thread).await), turn, "its node may still have it");
+        match refused {
+            true => node.answers(&hub, &start, Some("the run was refused")),
+            false => tell(&hub, Msg::AwayCheck { node: node.node.clone(), since: at }),
+        }
+        let row = over_with(&hub, &thread, &turn, &[]).await;
+        assert!(row.turn.is_none(), "refused: {refused}: {:?}", row.state);
+        stopped(hub, dir).await;
+    }
+}
+
+/// Step 3 P2-1: a machine turned off stops the turn on it alone. Its stop
+/// confirmed with the turn never begun, the message is not taken for
+/// delivered; and its start refused only once that turn is over, the thread
+/// waiting for room, leaves it queued too, as nobody stopped it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_refused_after_its_machines_stop_is_over_keeps_the_message() {
+    let (hub, owner, dir) = hub_that_runs("off-refused-late").await;
+    owner_does(&hub, &owner, "place.add", serde_json::json!({ "name": "A machine", "where": "away", "at_once": 1, "when_full": { "then": "queue" } })).await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let thread = node.ran_once(&hub, &owner, "Off, refused late").await;
+    say(&hub, &owner, &thread, "kept").await;
+    let start = node.started(&thread, 2).await;
+    let turn = turn_of(&row_of(&hub, &thread).await);
+    // First in line for the room once that turn is over.
+    let ahead = resting_thread(&hub, &owner, "Ahead of it").await;
+    say(&hub, &owner, &ahead, "waits").await;
+    node.caught_up(&hub).await;
+    assert_eq!(row_of(&hub, &ahead).await.state, ThreadState::Queued);
+
+    owner_does(&hub, &owner, "node.turn_off", serde_json::json!({ "node": node.node })).await;
+    let order = node.stop_of(&thread).await;
+    node.answers(&hub, &order, None);
+    over_turn(&hub, &thread, &turn).await;
+    node.caught_up(&hub).await;
+    let row = row_of(&hub, &thread).await;
+    assert_ne!(row.state, ThreadState::Running, "no newer turn runs: {:?}", row.turn);
+    assert_eq!((row.last_turn.as_ref().map(|last| last.how), heads(&row)), (Some(HowEnded::Interrupted), vec!["kept"]));
+
+    node.answers(&hub, &start, Some("the run was refused"));
+    node.caught_up(&hub).await;
+    assert_eq!(heads(&row_of(&hub, &thread).await), ["kept"], "nobody stopped the message");
+    stopped(hub, dir).await;
+}
+
+/// A machine turned off stops the turns on it, not what they were to run: one
+/// that waits there to be sent ends, and its message is still to run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_machine_turned_off_keeps_the_message_of_a_turn_never_sent_to_it() {
+    let (hub, owner, dir) = hub_that_runs("node-off").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let thread = node.ran_once(&hub, &owner, "Off").await;
+    tell(&hub, Msg::NodeStopping { node: node.node.clone() });
+    say(&hub, &owner, &thread, "kept").await;
+    let turn = waiting_turn(&hub, &thread, "").await;
+    owner_does(&hub, &owner, "node.turn_off", serde_json::json!({ "node": node.node })).await;
+    over_turn(&hub, &thread, &turn).await;
+    node.caught_up(&hub).await;
+    assert_eq!(heads(&row_of(&hub, &thread).await), ["kept"]);
+    assert_eq!(node.starts(&thread).len(), 1, "{:?}", node.told(&thread));
+    stopped(hub, dir).await;
+}
+
+/// A cloud sandbox gone with a stop still to reach it, its turn never begun
+/// there: over as a stopped one, its message with it and no other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sandbox_gone_with_a_stop_pending_takes_the_stopped_message_alone() {
+    let (hub, owner, dir) = hub_that_runs("stop-sandbox-gone").await;
+    let machine = StandIn::connect(&hub, &owner, 1).await;
+    let thread = resting_thread(&hub, &owner, "Gone").await;
+    say(&hub, &owner, &thread, "stopped").await;
+    machine.started(&thread, 1).await;
+    say(&hub, &owner, &thread, "next").await;
+    let row = row_of(&hub, &thread).await;
+    let turn = turn_of(&row);
+    stop(&hub, &owner, &thread).await;
+    machine.stop_of(&thread).await;
+    tell(&hub, Msg::SandboxGone { thread: thread.clone(), turn: row.turn, link: node('7'), why: "its sandbox is gone".into() });
+    over_with(&hub, &thread, &turn, &["next"]).await;
+    machine.started(&thread, 2).await;
+    assert_eq!(machine.told(&thread), ["start stopped", "stop", "start next"]);
+    stopped(hub, dir).await;
+}
+
+/// Audit P2: a stop known from disk alone (the hub restarted since it was
+/// asked) still covers a compaction its node refuses to begin: the message it
+/// went ahead of leaves the queue with the turn, and is never handed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compaction_refused_after_a_restart_never_runs_the_message_stopped_before_it() {
+    let (hub, owner, dir) = hub_that_runs("stop-compaction-restart").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let thread = resting_thread(&hub, &owner, "Compacting").await;
+    say(&hub, &owner, &thread, "stopped").await;
+    node.started(&thread, 1).await;
+    say(&hub, &owner, &thread, "next").await;
+    let turn = turn_of(&row_of(&hub, &thread).await);
+    // As a hub that restarted finds it: the compaction kept as handed, the
+    // stop kept with the thread, neither in memory.
+    hub.transcripts.set_durable(&thread, Meta::Sent(format!("{turn}:compact-1"))).await;
+    hub.transcripts.set_durable(&thread, Meta::UserStopped(Some(turn.clone()))).await;
+    tell(&hub, Msg::Reconcile { node: None, conn: None });
+    node.caught_up(&hub).await;
+    assert_eq!(row_of(&hub, &thread).await.state, ThreadState::Running, "the compaction is held again, its answer still to come");
+    node.answers(&hub, &format!("turn:{thread}:{turn}:compact-1"), Some("the harness is not on this node"));
+    over_with(&hub, &thread, &turn, &["next"]).await;
+    node.started(&thread, 2).await;
+    assert_eq!(node.told(&thread), ["start stopped", "start next"], "the stopped message is never handed again");
+    stopped(hub, dir).await;
+}
+
 // -------------------- a reconcile and what the runner has yet to hear
 
 /// Threads left to a write not heard of yet are still held: no tail of

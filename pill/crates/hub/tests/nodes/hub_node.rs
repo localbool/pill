@@ -834,6 +834,184 @@ async fn a_message_stopped_while_its_files_copy_stays_in_its_thread() {
     assert_eq!(could_not_start(&mut client), 0);
 }
 
+/// itm_01MAC0G2Z1G1C885W7JHTN0JJD: a message stopped as its node takes it up
+/// is said into its thread once, and waits in no queue, however the node
+/// answers its start: refused by the engine the stop reached first, never
+/// answered at all, or taken and dropped before the turn began.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_stopped_as_its_node_takes_it_up_stays_in_its_thread_and_in_no_queue() {
+    use pill_proto::transcript::EntryBody;
+    let scratch = Scratch::new("stopped-pickup-stays");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (laptop, key) = hub.pair("My laptop");
+    let mut node = welcomed_taking_entries(&hub.address(), &laptop, &key).await;
+    for answer in ["refused", "never", "taken"] {
+        let text = format!("Look at this ({answer})");
+        let thread = client.created("thread.create", json!({ "title": answer, "harness": "a-harness" }));
+        client.done("thread.send", json!({ "thread": thread, "text": text }));
+        let turn = a_turn(&mut node).await;
+        if answer == "taken" {
+            node.applied(&turn.id).await;
+            row_once(&mut node, &mut client, &thread, "the message taken", |row| row["queued"].as_array().is_none_or(|queued| queued.is_empty())).await;
+        }
+        client.done("thread.interrupt", json!({ "thread": thread }));
+        let stop = a_stop(&mut node, &thread, &turn.id).await;
+        if answer == "refused" {
+            node.send(&NodeFrame::Applied(Applied { id: turn.id.clone(), ok: false, error: Some("the run was refused".into()), stopped: false, rotated: false })).await;
+        }
+        node.send(&stop_done(&stop)).await;
+        let mut said = Vec::new();
+        let deadline = Instant::now() + QUICK;
+        // Past the look the stop's answer arms (a second), for a second one.
+        let mut settled: Option<Instant> = None;
+        while settled.is_none_or(|at| at.elapsed() < Duration::from_secs(2)) {
+            assert!(Instant::now() < deadline, "{answer}: said in time: {said:?}");
+            match node.next(Duration::from_millis(250)).await {
+                Ok(HubFrame::StartTurn(again)) => panic!("{answer}: the stopped message was sent again: {}", again.id),
+                Ok(HubFrame::ThreadEntry(order)) if order.thread.as_str() == thread => {
+                    settled.get_or_insert_with(Instant::now);
+                    said.push(order);
+                }
+                Ok(_) => {}
+                Err(why) if why.contains("no frame in time") => {}
+                Err(why) => panic!("the line: {why}"),
+            }
+        }
+        assert_eq!(said.len(), 1, "{answer}: said once: {said:?}");
+        assert_eq!(said[0].key, format!("stopped:{}", turn.message.id), "{answer}");
+        assert!(matches!(&said[0].entry, EntryBody::Message { text: words, .. } if *words == text), "{answer}: {:?}", said[0].entry);
+        let (row, _) = client.thread(&thread);
+        assert_eq!(row["last_turn"]["how"], "interrupted", "{answer}: {row}");
+        assert!(row["turn"].is_null() && row["state"] != "running", "{answer}: {row}");
+        assert!(row["queued"].as_array().is_none_or(|queued| queued.is_empty()), "{answer}: {row}");
+        assert_eq!(could_not_start(&mut client), 0, "{answer}");
+    }
+}
+
+/// Step 3 Minor 2: the hub's carry-on, taken by its node and stopped before
+/// the turn began. Its node writes it with its thread's jobs still going,
+/// which the queue never held: written so, it is there already, and is not
+/// said a second time. Not written, it is said once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopped_carry_on_its_node_wrote_with_its_jobs_is_not_said_again() {
+    use pill_proto::command::{Command, ThreadText};
+    use pill_proto::transcript::{EntryBody, MessageFrom};
+    let scratch = Scratch::new("stopped-carry-on-jobs");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = std::sync::Arc::new(pill_hub::ManualClock::at(now_ms()));
+    let mut config = pill_hub::Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+    let hub = pill_hub::Hub::start(config, clock).await.unwrap();
+    let mut client = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
+    client.harness("a-harness");
+    let (laptop, key) = ("nod_01JD0000000000000000000001", "the-key-of-node-1");
+    client.done("node.pair", json!({ "id": laptop, "name": "My laptop", "public_key": pill_hub::keys::digest(key) }));
+    let mut node = welcomed_taking_entries(&format!("ws://{}", hub.node_address()), laptop, key).await;
+    for written in [true, false] {
+        let thread = client.created("thread.create", json!({ "title": format!("Written {written}"), "harness": "a-harness" }));
+        let id = thread_id(&thread);
+        client.done("thread.send", json!({ "thread": thread, "text": "Start" }));
+        let first = a_turn(&mut node).await;
+        node.applied(&first.id).await;
+        node.send(&NodeFrame::Entry(mark_piece(&id, 1, started()))).await;
+        node.send(&NodeFrame::Entry(mark_piece(&id, 2, ended(pill_proto::wire::TurnOutcome::Completed)))).await;
+        row_once(&mut node, &mut client, &thread, "its first turn over", |row| row["last_turn"]["how"] == "completed" && row["state"] != "running").await;
+        client.created("job.start", json!({ "thread": thread, "command": "make docs", "notify_on_end": false }));
+
+        let carry_on = hub.config.carry_on.clone();
+        let say = ThreadText { thread: id.clone(), text: carry_on.clone(), mentions: Vec::new(), execution_target: None };
+        hub.record.hub(format!("carry-on-{written}"), Command::ThreadSend(say)).await.unwrap();
+        let turn = a_turn(&mut node).await;
+        assert!(turn.message.text.starts_with(&carry_on) && turn.message.text.contains("make docs"), "handed with its jobs: {:?}", turn.message.text);
+        node.applied(&turn.id).await;
+        row_once(&mut node, &mut client, &thread, "the carry-on taken", |row| row["queued"].as_array().is_none_or(|queued| queued.is_empty())).await;
+        if written {
+            let from = MessageFrom::Thread { thread: id.clone() };
+            let entry = EntryBody::Message { from, text: turn.message.text.clone(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None };
+            let mut piece = mark_piece(&id, 3, started());
+            (piece.block, piece.entry, piece.turn) = (3, Some(entry), None);
+            node.send(&NodeFrame::Entry(piece)).await;
+            node.until("the piece, acknowledged", |frame| matches!(frame, HubFrame::Ack(ack) if ack.thread == id && ack.seq >= 3).then_some(())).await;
+        }
+        client.done("thread.interrupt", json!({ "thread": thread }));
+        let stop = a_stop(&mut node, &thread, &turn.id).await;
+        node.send(&stop_done(&stop)).await;
+        let mut said = Vec::new();
+        let deadline = Instant::now() + QUICK;
+        // A second more once the turn is over.
+        let mut over: Option<Instant> = None;
+        while over.is_none_or(|at| at.elapsed() < Duration::from_secs(1)) {
+            assert!(Instant::now() < deadline, "written: {written}: never over");
+            match node.next(Duration::from_millis(250)).await {
+                Ok(HubFrame::StartTurn(again)) => panic!("written: {written}: sent again: {}", again.id),
+                Ok(HubFrame::ThreadEntry(order)) if order.thread == id && order.key.starts_with("stopped:") => said.push(order.key),
+                Ok(_) => {}
+                Err(why) if why.contains("no frame in time") => {}
+                Err(why) => panic!("the line: {why}"),
+            }
+            if over.is_none() && client.thread(&thread).0["last_turn"]["how"] == "interrupted" {
+                over = Some(Instant::now());
+            }
+        }
+        let want = if written { Vec::new() } else { vec![format!("stopped:{}", turn.message.id)] };
+        assert_eq!(said, want, "written: {written}");
+    }
+    node.close().await;
+    hub.stop().await;
+}
+
+/// Review 2 Minor 1: the record refuses a stopped turn's end, its message out
+/// of the queue already. The turn still runs, and stopped again it ends with
+/// nothing more taken: the message moved ahead of its own is the next turn's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopped_turns_end_told_again_takes_no_second_message() {
+    let scratch = Scratch::new("stopped-end-refused");
+    let refuse = scratch.dir.join("refuse-turn-end");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_TEST_REFUSE_TURN_END", refuse.to_str().unwrap())]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    // Waiting for a machine, its turn told to none: what it is to run is
+    // known to the hub alone.
+    let thread = client.created("thread.create", json!({ "title": "Waits", "harness": "a-harness" }));
+    client.done("thread.send", json!({ "thread": thread, "text": "First" }));
+    let first = a_turn(&mut node).await;
+    node.applied(&first.id).await;
+    row_once(&mut node, &mut client, &thread, "the first message taken", |row| row["queued"].as_array().is_none_or(|queued| queued.is_empty())).await;
+    client.done("thread.interrupt", json!({ "thread": thread }));
+    let stop = a_stop(&mut node, &thread, &first.id).await;
+    node.send(&stop_done(&stop)).await;
+    row_once(&mut node, &mut client, &thread, "the first turn over", |row| row["state"] != "running").await;
+    node.close().await;
+
+    client.done("thread.send", json!({ "thread": thread, "text": "Stopped" }));
+    let turn = wait("its turn, waiting", QUICK, || client.thread(&thread).0["turn"].as_str().map(str::to_owned));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Next" }));
+    let next = client.thread(&thread).0["queued"][1]["id"].as_str().expect("the next message").to_owned();
+    client.done("thread.queued_move", json!({ "thread": thread, "message": next, "to": 0 }));
+    let texts = |row: &serde_json::Value| row["queued"].as_array().cloned().unwrap_or_default().iter().filter_map(|message| message["text"].as_str().map(str::to_owned)).collect::<Vec<_>>();
+    std::fs::write(&refuse, "interrupted").unwrap();
+    client.done("thread.interrupt", json!({ "thread": thread }));
+    wait("the stopped message out", QUICK, || (texts(&client.thread(&thread).0) == ["Next"]).then_some(()));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(client.thread(&thread).0["turn"].as_str(), Some(turn.as_str()), "its end was refused");
+
+    std::fs::remove_file(&refuse).unwrap();
+    client.done("thread.interrupt", json!({ "thread": thread }));
+    let row = wait("the stopped turn over", QUICK, || {
+        let row = client.thread(&thread).0;
+        (row["last_turn"]["turn"].as_str() == Some(turn.as_str())).then_some(row)
+    });
+    assert_eq!(row["last_turn"]["how"], "interrupted", "{row}");
+    assert_eq!(texts(&row), ["Next"], "{row}");
+}
+
 /// Residual 3: a start cut short by a stop the hub sent itself, for
 /// something else of the thread's (a turn its node began by itself, say),
 /// failed at nothing: no notice says it could not start, and its message,

@@ -952,6 +952,7 @@ impl Runner {
                 if self.resume_after.contains_key(thread) && Box::pin(self.overtaken_now(thread)).await {
                     self.clear_resume_wait(thread);
                 }
+                Box::pin(self.note_stopped_take(thread, &event.detail)).await;
                 Box::pin(self.stop_drops_pickup(thread, event.detail["turn"].as_str())).await
             }
             EventKind::TurnEnded if event.detail["reason"].as_str() == Some(INTERRUPTED_BEFORE_START) => {
@@ -1012,8 +1013,9 @@ impl Runner {
     /// already (a stop's own words held: they head the queue), or the
     /// notice heads it no more. A wait for room asked for since the stop
     /// gives up its place right after, the head held now
-    /// ([`Runner::stop_drops_cut_head`]).
-    async fn stop_keeps_notice(&mut self, thread: &ThreadId, turn: Option<&str>, notice: &str) {
+    /// ([`Runner::stop_drops_cut_head`]). So too for a notice whose turn ran
+    /// in the record and began on no node ([`Runner::drop_stopped_take`]).
+    pub(super) async fn stop_keeps_notice(&mut self, thread: &ThreadId, turn: Option<&str>, notice: &str) {
         if self.transcripts.view(thread).and_then(|view| view.pending_recovery).is_some_and(|pending| pending.kept) {
             return;
         }
