@@ -1315,7 +1315,7 @@ export function Composer(props: {
   // Once read they stay known while they read again (a reconnect, a phone resumed), as the roles do above: the list is
   // not loaded then, but holds what it had. With any of them or the workspace row gone, they are not known until all are
   // in again (null; none at all is known, as 0). All in is the engine's own word too (`lineReady`): the list's `loaded`
-  // stays true over a part of them while a resume's redial is held back from the page, or once a resync is cut short.
+  // stays true while a resume's redial is held back from the page, or while what changed comes on a line fallen behind.
   const accountsKnown = createMemo((was?: number | null) => accountsKnownOf(was ?? null, accountsRead.loaded() && lineReady(), tagAccounts().length, !!m.workspace()));
   const tagPillRouter = () => (m.workspace()?.pill_router as Row | undefined) ?? null;
   const { authOf: tagAuthOf } = useAuthOf(tagAccounts, () => m.workspace()?.routing ?? null, tagPillRouter);

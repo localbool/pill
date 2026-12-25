@@ -599,6 +599,13 @@ export class Engine {
   private movedWarm = false;
   /** The catch-up going is such a move's: `caughtUp` stays true through it, and its end is told by itself (`caught_up`). */
   private quietCatchUp = false;
+  /**
+   * The copy, or a collection of it, was emptied after a catch-up had ended, to be sent again: until the next one ends
+   * it holds less than the page was shown (`Status.resent`).
+   */
+  private resent = false;
+  /** What the last status said of the copy: values go before a status that says more (`status`). */
+  private said = { caughtUp: false, first: false };
   /** The device held no copy it could build on when this session started (`SyncProgress.initial`). */
   private startedEmpty = false;
   /** The hub sends catch-ups in parts (its welcome said `catch_up_parts`, and this side asked for them). */
@@ -1103,9 +1110,10 @@ export class Engine {
         if (this.retiredKinds.size > 0) this.saveSoon();
       }
     } catch {
-      // The rest could not be read: what was read stays, and the copy is
-      // caught up whole, as if the device held nothing.
+      // The rest could not be read: the copy is let go and caught up whole, as if the device held nothing. A catch-up
+      // that ended meanwhile was built on it, so it is caught up no more: said before its lists go empty.
       this.copy.clear();
+      this.emptied();
       this.held.clear();
       this.saveWhole = true;
       this.line.restart("the device's copy could not be read whole");
@@ -1491,17 +1499,15 @@ export class Engine {
           break;
         }
         this.noteSinceStart(frame);
-        // A collection sent whole after a move: no moment's catch-up, so it is said as any other.
-        if (this.quietCatchUp && frame.to === undefined && frame.reset?.length) {
-          this.quietCatchUp = false;
-          this.caughtUp = false;
-          this.status();
-        }
+        // A collection sent whole after a move, or on a line that fell behind: no moment's catch-up, so it is said as
+        // any other. One after a drop is said too: the lists it empties are drawn before it ends.
+        if (frame.to === undefined && frame.reset?.length) this.emptied();
         // A catch-up's rows are held back from the page until a part of it the page draws ends (`releaseHeld`).
         heldBack = frame.to === undefined && this.copy.catching;
         this.changed(applied, heldBack);
-        if (frame.to !== undefined) this.settle();
-        else {
+        if (frame.to !== undefined) {
+          if (this.settle()) this.status();
+        } else {
           // Part of a catch-up: how far along it is, said at most every `PROGRESS_EVERY`.
           if (frame.catch_up_total !== undefined) this.prog.totalRows = frame.catch_up_total;
           if (frame.part_total !== undefined) this.prog.partTotalRows = frame.part_total;
@@ -1555,11 +1561,16 @@ export class Engine {
           this.hydrateJobs(t);
         }
         this.caughtUp = true;
+        this.resent = false;
         this.settle();
+        // What it brought goes to the page before anything that says it ended.
+        this.flush();
         this.status();
         if (this.quietCatchUp) {
           this.quietCatchUp = false;
-          this.post({ op: "caught_up" });
+          // While the device's copy is still being read the page was not told it is caught up: the status that does
+          // (`isWhole`) tells this end too.
+          if (this.whole) this.post({ op: "caught_up" });
         }
         break;
       case "done":
@@ -2101,15 +2112,14 @@ export class Engine {
     this.status();
   }
 
-  /** Drops what was drawn ahead for commands the copy has now caught up with. */
-  private settle() {
+  /** Drops what was drawn ahead for commands the copy has now caught up with; whether there was any. */
+  private settle(): boolean {
     const rev = this.copy.rev;
     const before = this.waiting.length;
     this.waiting = this.waiting.filter((w) => w.doneAt === undefined || w.doneAt > rev);
-    if (this.waiting.length !== before) {
-      this.rebuildOverlay();
-      this.status();
-    }
+    if (this.waiting.length === before) return false;
+    this.rebuildOverlay();
+    return true;
   }
 
   /** Works out again what every waiting command draws, and marks what moved. */
@@ -2728,6 +2738,7 @@ export class Engine {
     this.counts.modeReset++;
     if (this.sinceStart) this.sinceStart.cleared = true;
     this.copy.clear();
+    this.emptied();
     this.held.clear();
     this.forgetJobsAsked();
     // What the copy let go of started from bounds nothing of the one that comes.
@@ -2739,6 +2750,18 @@ export class Engine {
     this.refreshAll();
     for (const thread of this.threadSubs.keys()) this.touchedThreads.add(thread);
     this.schedule();
+  }
+
+  /**
+   * The copy, or a collection of it, was just emptied and is sent again: not caught up until that ends. Said before any
+   * list is sent emptied, so the page never reads an empty list as the hub's own word.
+   */
+  private emptied() {
+    this.quietCatchUp = this.movedWarm = false;
+    if (this.resent || !this.everCaughtUp) return;
+    this.resent = true;
+    this.caughtUp = false;
+    this.status();
   }
 
   private unsubscribe(id: number) {
@@ -3601,7 +3624,8 @@ export class Engine {
     if (line === "dialling") return this.everOpened ? "reconnecting" : "connecting";
     // Open: before its welcome, still connecting; then the catch-up's parts; then ready.
     if (!this.welcomed) return this.everOpened ? "reconnecting" : "connecting";
-    if (!this.copy.catching) return this.caughtUp ? "ready" : this.everOpened ? "reconnecting" : "connecting";
+    // Caught up while the rest of the device's copy is still being read: `history`, until it is in.
+    if (!this.copy.catching) return this.caughtUp ? (this.whole ? "ready" : "history") : this.everOpened ? "reconnecting" : "connecting";
     if (this.caughtUp) return "history";
     if (!this.parted) return "core";
     if (this.copy.whole.has("first") || this.copy.whole.has("threads")) return "history";
@@ -3625,7 +3649,17 @@ export class Engine {
     };
   }
 
+  /**
+   * Tells the page how the line and the copy stand. `caughtUp` and `first` are said only once the rest of the device's
+   * copy is read too (`whole`): until then a list of any kind outside `FIRST` is empty for want of reading, not because
+   * the hub holds none. A status that begins to say either goes after every value it speaks for.
+   */
   private status(why?: string) {
+    const caughtUp = this.whole && this.caughtUp;
+    const first = caughtUp || (this.whole && this.copy.whole.has("first"));
+    const more = (caughtUp && !this.said.caughtUp) || (first && !this.said.first);
+    this.said = { caughtUp, first };
+    if (more) this.flush();
     if (this.progressTimer) clearTimeout(this.progressTimer);
     this.progressTimer = null;
     this.lastStatusAt = now();
@@ -3634,8 +3668,9 @@ export class Engine {
       sync: this.syncProgress(),
       ready: this.ready,
       whole: this.whole,
-      caughtUp: this.caughtUp,
-      first: this.caughtUp || this.copy.whole.has("first"),
+      caughtUp,
+      first,
+      ...(this.resent ? { resent: true as const } : {}),
       writer: this.writer,
       rev: this.copy.rev,
       member: this.member,

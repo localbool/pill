@@ -163,7 +163,7 @@ export function turnInput(at: TurnAt): TurnInput | null {
  * workspace row (whose pill-router and routing speak too), is a resync cut short: not known until all are read again.
  *
  * `loaded` is that the copy is whole now, as the engine says it (`lineReady`), never the page's status alone: that one is
- * held back after a resume, and stays caught up through a resync cut short, so a part would be counted as the whole.
+ * held back after a resume, and stays caught up through a resync of changes alone, so a part would be counted as the whole.
  */
 export function accountsKnownOf(was: number | null, loaded: boolean, held: number, hasWorkspace: boolean): number | null {
   if (!hasWorkspace) return null;

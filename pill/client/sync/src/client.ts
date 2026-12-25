@@ -327,9 +327,12 @@ function settled(s: Status | null): boolean {
   return !!s && s.ready && s.line === "open" && s.caughtUp;
 }
 
-/** A status that only says the line is finding its way back, nothing the page must hear at once. */
+/**
+ * A status that only says the line is finding its way back, nothing the page must hear at once. A copy sent again from
+ * nothing (`resent`) is: its lists come short of what is drawn, and must not be read as caught up.
+ */
 function quietable(s: Status): boolean {
-  return s.ready && s.signedOut === undefined && !s.hubKeyChanged && !s.updating && s.line !== "stopped";
+  return s.ready && !s.resent && s.signedOut === undefined && !s.hubKeyChanged && !s.updating && s.line !== "stopped";
 }
 
 export class Pill {

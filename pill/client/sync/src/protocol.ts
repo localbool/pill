@@ -355,10 +355,15 @@ export interface Status {
   whole: boolean;
   /** The hub said this device's token is no paired device's (revoked, or never paired), and why. Everything it held is forgotten and it dials no more. */
   signedOut?: string;
-  /** The copy is at the hub's revision as of the last catch-up. */
+  /**
+   * The copy is at the hub's revision as of the last catch-up, and everything the device held is read (`whole`). Every
+   * value it speaks for was sent before it, so a list that is empty then is empty.
+   */
   caughtUp: boolean;
-  /** What a first screen draws is whole: caught up, or the catch-up's `first` part came (core, the asks, the threads of the project on screen). */
+  /** What a first screen draws is whole: caught up, or the catch-up's `first` part came (core, the asks, the threads of the project on screen), and everything the device held is read. */
   first: boolean;
+  /** The copy, or a collection of it, was emptied after it had caught up and is being sent again: lists may be short of what they were until `caughtUp`. */
+  resent?: true;
   /** This tab writes the device's database; another tab may, and this one takes over when it goes. */
   writer: boolean;
   rev: number;

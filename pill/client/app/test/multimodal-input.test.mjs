@@ -265,7 +265,7 @@ const resumed = (sync) => {
 };
 
 for (const [what, left] of [["some", 1], ["none", 0]])
-  test(`a resync cut short with ${what} of the accounts, held back from the page after a resume: not known, and nothing said by path`, async (t) => {
+  test(`a resync cut short with ${what} of the accounts, just after a resume: the page is told, and nothing said by path`, async (t) => {
     const { sync, hub, known, labels, until, drawn, rows } = await composerOn(t, 3);
     resumed(sync);
     hub.line().drop();
@@ -273,7 +273,7 @@ for (const [what, left] of [["some", 1], ["none", 0]])
     hub.cut(left);
     await until(() => rows().length === left, "what the cut resync brought");
     await drawn();
-    assert.equal(sync.status().caughtUp, true, "the page is still told it is caught up");
+    assert.equal(sync.status().caughtUp, false, "a copy sent again from nothing is said at once, resumed or not");
     assert.deepEqual(known.slice(known.indexOf(3)), [3, null]);
     assert.deepEqual(labels, [""], "never by path: the account that takes PDFs is only missing");
     await hub.welcome(3);
@@ -282,13 +282,13 @@ for (const [what, left] of [["some", 1], ["none", 0]])
     assert.deepEqual(labels, [""]);
   });
 
-test("a `behind` resync cut short: not known until all are in, though the copy still says it is caught up", async (t) => {
+test("a `behind` resync cut short: not caught up, and not known, until all are in", async (t) => {
   const { sync, hub, known, labels, until, drawn, rows } = await composerOn(t, 3);
   hub.behind();
   hub.cut(1);
   await until(() => rows().length === 1, "what the cut resync brought");
   await drawn();
-  assert.equal(sync.status().caughtUp, true, "the page is told so, with no resume");
+  assert.equal(sync.status().caughtUp, false, "its accounts were let go to be sent again");
   assert.deepEqual(known.slice(known.indexOf(3)), [3, null]);
   assert.deepEqual(labels, [""]);
   await hub.welcome(2);
