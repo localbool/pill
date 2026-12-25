@@ -3686,9 +3686,34 @@ pub(crate) fn live_wait(conn: &rusqlite::Connection, thread: &ThreadId, item: Op
 
 /// Whether a thread that ran is truly settled: at rest for a join
 /// ([`Thread::rests_for_join`]: a snooze never runs it again) with nothing
-/// that will wake it again ([`live_wait`]).
+/// that will wake it again ([`live_wait`], and the wakes of the items it is
+/// at work on, [`claimed_item_wakes`]).
 fn truly_settled(ctx: &Ctx, thread: &Thread) -> R<bool> {
-    Ok(thread.rests_for_join() && live_wait(ctx.conn, &thread.id, None)?.is_none())
+    Ok(thread.rests_for_join() && live_wait(ctx.conn, &thread.id, None)?.is_none() && !claimed_item_wakes(ctx, thread)?)
+}
+
+/// Whether a wake that would run the thread again is pending on an open item
+/// it holds a live claim on: fired, it is told to that thread
+/// (`hub::fire_wake_into`), so long as it still sees the item
+/// (`hub::live_claimer`). The one that stands for the event the item closes
+/// on is left out: it comes to close the item, not to wake its worker, whose
+/// work is done until then, and whose parent may be the one to bring it.
+fn claimed_item_wakes(ctx: &Ctx, thread: &Thread) -> R<bool> {
+    for item in ctx.list::<Item>("claim_thread = ? AND state = 'open'", &[Sql::Text(thread.id.to_string())])? {
+        if item.claim.as_ref().is_none_or(|claim| claim.lease_until <= ctx.now) {
+            continue;
+        }
+        let mut pending = ctx.list::<Wake>("target_id = ? AND state = 'pending'", &[Sql::Text(item.id.to_string())])?;
+        if let ClosesOn::Event { pattern } = &item.closes_on {
+            if let Some(at) = pending.iter().position(|wake| wake.due_at.is_none() && wake.event.as_ref() == Some(pattern)) {
+                pending.remove(at);
+            }
+        }
+        if !pending.is_empty() && super::sight::Viewer::thread(ctx, thread)?.sees_item(ctx, &item)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a thread that never ran holds a claim the hub's orphaned-claim

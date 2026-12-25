@@ -849,3 +849,849 @@ fn a_contacts_conversation_is_never_woken_by_nor_told_of_a_workspace_thing() {
         assert_eq!(wake_row(&w, wake).state, WakeState::Pending);
     }
 }
+
+// ------------------------------------------------------------ item wakes
+//
+// A wake on an item (`wake.set` on it, one of its waits) is told to the
+// thread at work on it, as that thread's own wake is. Before, it was marked
+// fired and the claiming thread, at rest, was never told.
+
+fn item_wake(item: &ItemId, due_at: Option<Millis>, event: Option<&str>) -> Command {
+    Command::WakeSet(WakeSet { id: None, target: WakeTarget::Item { item: item.clone() }, due_at, event: event.map(Into::into) })
+}
+
+fn item_of(w: &mut World, project: &ProjectId, title: &str) -> ItemId {
+    let outcome = w.outcome(project, &format!("{title} outcome"));
+    w.file(w.member(), item_under(&outcome, title)).0
+}
+
+/// A project, a thread of it, and an open item that thread holds for a day.
+fn claimed_item(w: &mut World) -> (ProjectId, ThreadId, ItemId) {
+    let p = w.project("Broker merges");
+    let me = w.thread(Some(&p), "Merge #800");
+    let item = item_of(w, &p, "Merge the broker");
+    w.claim(&me, &item, DAY).unwrap();
+    (p, me, item)
+}
+
+/// What reached `thread` in `events`, queued or steered.
+fn reached<'a>(events: &'a [Event], thread: &ThreadId) -> Vec<&'a Event> {
+    events.iter().filter(|e| matches!(e.kind, EventKind::ThreadMessageQueued | EventKind::ThreadSteered) && e.row.id == thread.as_str()).collect()
+}
+
+/// The messages in a thread's queue whose id starts with `stem`.
+fn queued_as(w: &World, thread: &ThreadId, stem: &str) -> Vec<QueuedMessage> {
+    thread_row(w, thread).queued.into_iter().filter(|m| m.id.starts_with(stem)).collect()
+}
+
+fn told_hive(events: &[Event], line: &str) -> bool {
+    events_of(events, EventKind::HiveTold).iter().any(|e| e.detail.to_string().contains(line))
+}
+
+#[test]
+fn a_due_wake_on_a_claimed_item_wakes_the_thread_at_work_on_it() {
+    let mut w = World::new();
+    let (_, me, item) = claimed_item(&mut w);
+    let id: WakeId = made(&w.ok(World::agent(&me), item_wake(&item, Some(w.now + HOUR), None)));
+
+    w.pass(HOUR - MINUTE);
+    w.tick();
+    assert_eq!(wake_row(&w, &id).state, WakeState::Pending);
+    assert!(woken(&w, &me).is_empty(), "not due yet");
+
+    w.pass(2 * MINUTE);
+    let ticked = w.tick();
+    assert_eq!(wake_row(&w, &id).state, WakeState::Fired);
+    let fired = events_of(&ticked, EventKind::WakeFired);
+    assert_eq!(fired.len(), 1, "{ticked:?}");
+    assert_eq!(fired[0].detail["item"], item.as_str());
+    let queued = reached(&ticked, &me);
+    assert_eq!(queued.len(), 1, "{ticked:?}");
+    assert_eq!(queued[0].kind, EventKind::ThreadMessageQueued);
+    assert_eq!(queued[0].detail["wake"], id.as_str(), "{:?}", queued[0].detail);
+    assert_eq!(queued[0].detail["item"], item.as_str(), "{:?}", queued[0].detail);
+    let messages = woken(&w, &me);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(messages[0].id.starts_with(&format!("wake:{id}:")), "{}", messages[0].id);
+    assert!(matches!(messages[0].by, Actor::Hub));
+    assert!(messages[0].text.starts_with(&format!("Your wake {id} fired (for {item}): it was set for ")), "{}", messages[0].text);
+    assert!(messages[0].text.ends_with(" UTC."), "{}", messages[0].text);
+    let row = w.item(&item);
+    assert_eq!((row.state, row.wake_due), (ItemState::Open, None));
+    assert_eq!(row.claim.map(|c| c.thread), Some(me.clone()), "still its claim");
+
+    // Its turn starts on it, and a later tick says nothing more of it (the
+    // hourly word on a running thread's registration aside).
+    assert_eq!(turn_aside(w.hub(wanted(&me)).unwrap().output), Output::Started);
+    w.pass(HOUR);
+    let later = w.tick();
+    assert!(events_of(&later, EventKind::WakeFired).is_empty(), "{later:?}");
+    assert!(reached(&later, &me).iter().all(|e| e.detail.get("wake").is_none()), "{later:?}");
+}
+
+/// An open item's own waits set wakes on it too: a time that comes tells
+/// the thread that holds it.
+#[test]
+fn a_claimed_items_wait_on_a_time_wakes_the_thread_at_work_on_it() {
+    let mut w = World::new();
+    let (_, me, item) = claimed_item(&mut w);
+    let at = w.now + HOUR;
+    w.ok(World::agent(&me), Command::ItemWait(ItemWait { item: item.clone(), on: vec![NewWait { on: WaitOn::Time { at }, stuck_after: None, when: None, on_skip: Default::default() }], replace: false }));
+    assert_eq!(w.item(&item).claim.map(|c| c.thread), Some(me.clone()), "the premise: held while it waits");
+    w.pass(HOUR + MINUTE);
+    let ticked = w.tick();
+    assert!(w.item(&item).open_waits().next().is_none(), "the wait resolved");
+    assert_eq!(reached(&ticked, &me).len(), 1, "{ticked:?}");
+    let messages = woken(&w, &me);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(messages[0].text.contains(&format!("fired (for {item}): it was set for ")), "{}", messages[0].text);
+}
+
+#[test]
+fn an_item_wake_is_steered_into_its_claimers_running_turn() {
+    let mut w = World::new();
+    let (_, me, item) = claimed_item(&mut w);
+    let id: WakeId = made(&w.ok(World::agent(&me), item_wake(&item, Some(w.now + MINUTE), None)));
+    assert_eq!(turn_aside(w.hub(wanted(&me)).unwrap().output), Output::Started);
+    w.pass(2 * MINUTE);
+    let ticked = w.tick();
+    let steered = reached(&ticked, &me);
+    assert_eq!(steered.len(), 1, "{ticked:?}");
+    assert_eq!(steered[0].kind, EventKind::ThreadSteered);
+    assert_eq!(steered[0].detail["wake"], id.as_str());
+    assert_eq!(steered[0].detail["item"], item.as_str());
+    assert_eq!(steered[0].detail["ephemeral"], false, "it outlives its turn");
+    assert!(steered[0].detail["text"].as_str().unwrap().starts_with(&format!("Your wake {id} fired (for {item}): it was set for ")), "{:?}", steered[0].detail);
+    assert!(woken(&w, &me).is_empty(), "steered, not queued behind the turn");
+}
+
+/// A claimer's own wake and its item's, due together, are one message; its
+/// own names no item.
+#[test]
+fn a_thread_wake_and_its_items_wake_due_together_are_one_message() {
+    let mut w = World::new();
+    let (_, me, item) = claimed_item(&mut w);
+    let own: WakeId = made(&w.ok(World::agent(&me), wake_at(&me, w.now + MINUTE)));
+    let items: WakeId = made(&w.ok(World::agent(&me), item_wake(&item, Some(w.now + MINUTE), None)));
+    w.pass(2 * MINUTE);
+    let ticked = w.tick();
+    let queued = reached(&ticked, &me);
+    assert_eq!(queued.len(), 1, "{ticked:?}");
+    assert_eq!(queued[0].detail["wakes"].as_array().map(Vec::len), Some(2), "{:?}", queued[0].detail);
+    let messages = woken(&w, &me);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    let lines: Vec<&str> = messages[0].text.lines().collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with(&format!("Your wake {own} fired: it was set for "))), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with(&format!("Your wake {items} fired (for {item}): it was set for "))), "{lines:?}");
+}
+
+#[test]
+fn an_event_on_a_claimed_item_names_the_thing_to_its_claimer() {
+    let mut w = World::new();
+    let (_, me, item) = claimed_item(&mut w);
+    let id: WakeId = made(&w.ok(World::agent(&me), item_wake(&item, None, Some("ci.passed"))));
+    let pr = pr_thing(&mut w, World::agent(&me), "pr-800", Some("Bump the broker"));
+    let arrived = w.ok(w.member(), ci_passed(&pr));
+    assert_eq!(wake_row(&w, &id).state, WakeState::Fired);
+    let queued = reached(&arrived.events, &me);
+    assert_eq!(queued.len(), 1, "{:?}", arrived.events);
+    assert_eq!(queued[0].detail["thing"], pr.as_str());
+    assert_eq!(queued[0].detail["item"], item.as_str());
+    assert_eq!(queued[0].detail["event"], "ci.passed");
+    assert_eq!(last_line(&w, &me), format!("Your wake {id} fired (for {item}): the event `ci.passed` arrived on `Bump the broker` ({pr})."));
+
+    // With no title, by its key.
+    let id: WakeId = made(&w.ok(World::agent(&me), item_wake(&item, None, Some("ci.passed"))));
+    let bare = pr_thing(&mut w, World::agent(&me), "pr-801", None);
+    w.ok(w.member(), ci_passed(&bare));
+    assert_eq!(last_line(&w, &me), format!("Your wake {id} fired (for {item}): the event `ci.passed` arrived on `{}` ({bare}).", stored_key(&w, &bare)));
+}
+
+/// An item and the thread that holds it, on either side of a sealed wall
+/// since one of them moved: the item into the sealed project, or its claimer.
+/// Its claim stands. Also the project the item is in now, and the claimer's.
+fn walled(w: &mut World, item_moves: bool) -> (ProjectId, ProjectId, ThreadId, ItemId) {
+    let open = w.project("Broker merges");
+    let sealed = sealed_project(w, "Vault");
+    let me = w.discussion(&open, "Merge #810");
+    let item = item_of(w, &open, "Merge the broker");
+    w.claim(&me, &item, DAY).unwrap();
+    let (command, items, mine) = if item_moves {
+        (Command::ItemMove(ItemMove { item: item.clone(), outcome: None, project: Some(sealed.clone()), rank: None }), sealed, open)
+    } else {
+        (Command::ThreadMove(ThreadMove { thread: me.clone(), project: Some(sealed.clone()) }), open, sealed)
+    };
+    w.ok(w.member(), command);
+    assert_eq!(w.item(&item).claim.map(|c| c.thread), Some(me.clone()), "the premise: still its claim");
+    (items, mine, me, item)
+}
+
+/// Nothing of an item's wake reached `thread`: no message, no steer, and
+/// none of `names` anywhere on its row.
+fn hears_nothing(w: &World, events: &[Event], thread: &ThreadId, names: &[&str], what: &str) {
+    assert!(reached(events, thread).is_empty(), "{what}: {events:?}");
+    let row = serde_json::to_string(&thread_row(w, thread)).unwrap();
+    for name in names {
+        assert!(!row.contains(name), "{what}: {name} in {row}");
+    }
+}
+
+/// A claimer across a sealed wall from its item hears nothing of the item's
+/// wakes: not that an event arrived, nor its name, nor that a time came, nor
+/// whose run set it. The wake fires all the same.
+#[test]
+fn an_item_wake_is_never_told_to_a_claimer_across_a_wall() {
+    for item_moves in [false, true] {
+        let what = format!("the item moved {item_moves}");
+        let mut w = World::new();
+        let (items, _, me, item) = walled(&mut w, item_moves);
+        let inside = w.thread(Some(&items), "Sign the papers");
+        let on_event: WakeId = made(&w.ok(World::agent(&inside), item_wake(&item, None, Some("ci.passed"))));
+        let pr = pr_thing(&mut w, World::agent(&inside), "pr-810", Some("Rotate the broker keys"));
+        let arrived = w.ok(World::agent(&inside), ci_passed(&pr));
+        assert_eq!(wake_row(&w, &on_event).state, WakeState::Fired, "{what}");
+        hears_nothing(&w, &arrived.events, &me, &["Your wake", "ci.passed", on_event.as_str(), item.as_str(), pr.as_str(), "Rotate the broker keys"], &what);
+
+        let routine = project_routine(&mut w, &items);
+        let on_time: WakeId = made(&w.ok(Actor::Routine { routine: routine.clone() }, item_wake(&item, Some(w.now + MINUTE), None)));
+        w.pass(2 * MINUTE);
+        let ticked = w.tick();
+        assert_eq!(wake_row(&w, &on_time).state, WakeState::Fired, "{what}");
+        hears_nothing(&w, &ticked, &me, &["Your wake", on_time.as_str(), item.as_str(), routine.as_str()], &what);
+    }
+}
+
+/// Nor of the job or the ask its wake waited on, by id.
+#[test]
+fn an_item_wake_never_names_a_job_or_an_ask_to_a_claimer_across_a_wall() {
+    for item_moves in [false, true] {
+        let what = format!("the item moved {item_moves}");
+        let mut w = World::new();
+        let (items, _, me, item) = walled(&mut w, item_moves);
+        let inside = w.thread(Some(&items), "Build it");
+        let job = a_job(&mut w, &inside, None);
+        let id: WakeId = made(&w.ok(w.member(), item_wake(&item, None, Some(&format!("job.ended:{job}")))));
+        let ended = job_done(&mut w, &job);
+        assert_eq!(wake_row(&w, &id).state, WakeState::Fired, "{what}");
+        hears_nothing(&w, &ended.events, &me, &["Your wake", job.as_str(), id.as_str(), item.as_str()], &what);
+        assert!(!w.store.find::<Job>(job.as_str()).unwrap().unwrap().notified_threads.contains(&me), "{what}");
+
+        let member = w.member();
+        let ask = raise_ask_by(&mut w, member, &inside);
+        let id: WakeId = made(&w.ok(w.member(), item_wake(&item, None, Some(&format!("ask.answered:{ask}")))));
+        let answered = w.ok(w.member(), answer_ask(&ask));
+        assert_eq!(wake_row(&w, &id).state, WakeState::Fired, "{what}");
+        hears_nothing(&w, &answered.events, &me, &["Your wake", ask.as_str(), id.as_str(), item.as_str()], &what);
+        w.tick();
+        hears_nothing(&w, &[], &me, &["Your wake", job.as_str(), ask.as_str()], &what);
+    }
+}
+
+/// A contact's conversation that holds an open project's item sees the item,
+/// but none of the project's threads: it is told a time set on its item came,
+/// never of a job or an ask of theirs, nor that an event arrived on one of the
+/// workspace's things.
+#[test]
+fn an_item_wake_never_names_a_job_or_an_ask_its_claimer_does_not_see() {
+    let mut w = World::new();
+    imessage(&mut w);
+    let (_, hers) = contact(&mut w, "Dana", "+1 555 0123", 2);
+    let p = w.project("Broker merges");
+    let worker = w.thread(Some(&p), "Build it");
+    let item = item_of(&mut w, &p, "Merge the broker");
+    // Her assistant claims nothing itself: the member puts it on the item.
+    w.ok(w.member(), Command::ItemClaim(ItemClaim { item: item.clone(), thread: Some(hers.clone()), lease: DAY }));
+
+    // The premise: she is the item's live claimer, told of its wakes.
+    let on_time: WakeId = made(&w.ok(w.member(), item_wake(&item, Some(w.now + MINUTE), None)));
+    w.pass(2 * MINUTE);
+    let ticked = w.tick();
+    assert_eq!(reached(&ticked, &hers).len(), 1, "{ticked:?}");
+    assert!(last_line(&w, &hers).starts_with(&format!("Your wake {on_time} fired (for {item}): it was set for ")), "{}", last_line(&w, &hers));
+
+    let job = a_job(&mut w, &worker, None);
+    let id: WakeId = made(&w.ok(w.member(), item_wake(&item, None, Some(&format!("job.ended:{job}")))));
+    let ended = job_done(&mut w, &job);
+    assert_eq!(wake_row(&w, &id).state, WakeState::Fired, "a job's end");
+    hears_nothing(&w, &ended.events, &hers, &[job.as_str(), id.as_str()], "a job's end");
+    assert!(!w.store.find::<Job>(job.as_str()).unwrap().unwrap().notified_threads.contains(&hers));
+
+    let member = w.member();
+    let ask = raise_ask_by(&mut w, member, &worker);
+    let id: WakeId = made(&w.ok(w.member(), item_wake(&item, None, Some(&format!("ask.answered:{ask}")))));
+    let answered = w.ok(w.member(), answer_ask(&ask));
+    assert_eq!(wake_row(&w, &id).state, WakeState::Fired, "an ask's answer");
+    hears_nothing(&w, &answered.events, &hers, &[ask.as_str(), id.as_str()], "an ask's answer");
+    let ticked = w.tick();
+    hears_nothing(&w, &ticked, &hers, &[job.as_str(), ask.as_str()], "the next tick");
+
+    let id: WakeId = made(&w.ok(w.member(), item_wake(&item, None, Some("ci.passed"))));
+    let member = w.member();
+    let pr = pr_thing(&mut w, member, "pr-812", Some("Rotate the broker keys"));
+    let arrived = w.ok(w.member(), ci_passed(&pr));
+    assert_eq!(wake_row(&w, &id).state, WakeState::Fired, "a thing's event");
+    hears_nothing(&w, &arrived.events, &hers, &[id.as_str(), "ci.passed", pr.as_str(), "Rotate the broker keys"], "a thing's event");
+
+    // Still told of a time, after all that.
+    let on_time: WakeId = made(&w.ok(w.member(), item_wake(&item, Some(w.now + MINUTE), None)));
+    w.pass(2 * MINUTE);
+    w.tick();
+    assert!(last_line(&w, &hers).starts_with(&format!("Your wake {on_time} fired (for {item}): it was set for ")), "{}", last_line(&w, &hers));
+}
+
+/// A pause of the claimer's own project, across the wall, holds no wake of
+/// the item.
+#[test]
+fn a_walled_claimers_pause_does_not_hold_the_items_wake() {
+    for item_moves in [false, true] {
+        let mut w = World::new();
+        let (_, mine, _, item) = walled(&mut w, item_moves);
+        let id: WakeId = made(&w.ok(w.member(), item_wake(&item, Some(w.now + MINUTE), None)));
+        w.ok(w.member(), Command::ProjectPause(ProjectPause { project: mine, reason: "On hold".into(), keep: Keep::default() }));
+        w.pass(2 * MINUTE);
+        w.tick();
+        assert_eq!(wake_row(&w, &id).state, WakeState::Fired, "the item moved {item_moves}");
+    }
+}
+
+/// An ask of `asker`'s, raised by itself (its project's Hive's to answer).
+fn raise_ask(w: &mut World, asker: &ThreadId) -> AskId {
+    raise_ask_by(w, World::agent(asker), asker)
+}
+
+fn raise_ask_by(w: &mut World, by: Actor, asker: &ThreadId) -> AskId {
+    let mut part = PartKind::Text.example();
+    part["id"] = "p1".into();
+    part["required"] = true.into();
+    made(&w.ok(
+        by,
+        Command::AskRaise(AskRaise {
+            deliverables: Vec::new(),
+            retention_sources: Default::default(),
+            kept_media: Vec::new(),
+            project: None,
+            id: None,
+            item: None,
+            thread: Some(asker.clone()),
+            to: None,
+            title: "Matte or gloss?".into(),
+            attachments: Vec::new(),
+            blocking: false,
+            gate: None,
+            gates: Vec::new(),
+            parts: vec![serde_json::from_value(part).unwrap()],
+            together: false,
+            brief: Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },
+            blocks: Vec::new(),
+        }),
+    ))
+}
+
+fn answer_ask(ask: &AskId) -> Command {
+    Command::AskAnswer(AskAnswer {
+        retention_sources: Default::default(),
+        note_files: Vec::new(),
+        note_stored: Vec::new(),
+        note_refs: Vec::new(),
+        kept_files: Vec::new(),
+        ask: ask.clone(),
+        part: "p1".into(),
+        value: AnswerValue::Text { text: "Gloss.".into() },
+        through: "web".into(),
+        note: String::new(),
+        expect_rev: None,
+    })
+}
+
+fn withdraw_ask(ask: &AskId, note: &str) -> Command {
+    Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: note.into() })
+}
+
+/// The asker, told the answer itself, hears no second message of its
+/// item's wake on it; another thread that holds the item hears the wake.
+#[test]
+fn an_answer_reaches_an_items_claimer_once() {
+    for running in [false, true] {
+        for by_asker in [true, false] {
+            let what = format!("running {running}, claimed by the asker {by_asker}");
+            let mut w = World::new();
+            let (p, me, item) = claimed_item(&mut w);
+            let other = w.thread(Some(&p), "Print the flyers");
+            let asker = if by_asker { me.clone() } else { other };
+            // Raised for it by the member, who then answers it.
+            let member = w.member();
+            let ask = raise_ask_by(&mut w, member, &asker);
+            let event = format!("ask.answered:{ask}");
+            let id: WakeId = made(&w.ok(World::agent(&me), item_wake(&item, None, Some(&event))));
+            if running {
+                assert_eq!(turn_aside(w.hub(wanted(&me)).unwrap().output), Output::Started);
+            }
+            let applied = w.ok(w.member(), answer_ask(&ask));
+            assert_eq!(wake_row(&w, &id).state, WakeState::Fired, "{what}");
+            let told = reached(&applied.events, &me);
+            assert_eq!(told.len(), 1, "{what}: {:?}", applied.events);
+            assert_eq!(told[0].kind, if running { EventKind::ThreadSteered } else { EventKind::ThreadMessageQueued }, "{what}");
+            let stem = if by_asker { "told:" } else { "wake:" };
+            assert!(told[0].detail["message"].as_str().unwrap().starts_with(stem), "{what}: {:?}", told[0].detail);
+            let text = if running { told[0].detail["text"].as_str().unwrap().to_owned() } else { queued_as(&w, &me, stem).pop().expect("a message").text };
+            if by_asker {
+                assert!(text.contains("Gloss."), "{what}: {text}");
+                assert!(!text.contains("Your wake"), "{what}: {text}");
+                assert!(woken(&w, &me).is_empty(), "{what}");
+            } else {
+                assert_eq!(text, format!("Your wake {id} fired (for {item}): the event `{event}` arrived."), "{what}");
+                assert_eq!(told[0].detail["item"], item.as_str(), "{what}");
+            }
+        }
+    }
+}
+
+/// An ask withdrawn takes an open item's wake on its answer with it: a
+/// claimer that did not ask is told, once, however many of its wakes went;
+/// the asker withdrawing quietly is told nothing.
+#[test]
+fn a_withdrawn_ask_tells_the_claimer_of_an_item_that_waited_on_it() {
+    let mut w = World::new();
+    let (p, me, item) = claimed_item(&mut w);
+    let asker = w.thread(Some(&p), "Print the flyers");
+    let ask = raise_ask(&mut w, &asker);
+    let event = format!("ask.answered:{ask}");
+    let id: WakeId = made(&w.ok(World::agent(&me), item_wake(&item, None, Some(&event))));
+    let own: WakeId = made(&w.ok(World::agent(&me), wake_on(&me, &event)));
+    let withdrawn = w.ok(World::agent(&asker), withdraw_ask(&ask, ""));
+    for id in [&id, &own] {
+        assert_eq!(wake_row(&w, id).state, WakeState::Cancelled);
+    }
+    let told: String = queued_as(&w, &me, "told:").into_iter().map(|m| m.text).collect();
+    assert_eq!(told.matches(&format!("Your wake on `{event}` was cancelled")).count(), 1, "once: {told}");
+    assert_eq!(reached(&withdrawn.events, &me).len(), 1, "{:?}", withdrawn.events);
+    assert!(reached(&withdrawn.events, &asker).is_empty(), "{:?}", withdrawn.events);
+
+    // The claimer's own ask, withdrawn quietly by itself: nothing.
+    let mut w = World::new();
+    let (_, me, item) = claimed_item(&mut w);
+    let ask = raise_ask(&mut w, &me);
+    let id: WakeId = made(&w.ok(World::agent(&me), item_wake(&item, None, Some(&format!("ask.answered:{ask}")))));
+    w.ok(World::agent(&me), withdraw_ask(&ask, ""));
+    assert_eq!(wake_row(&w, &id).state, WakeState::Cancelled);
+    assert!(thread_row(&w, &me).queued.is_empty(), "{:?}", thread_row(&w, &me).queued);
+}
+
+/// A wake due at a time too keeps its time: the claimer, still to be woken
+/// by it, is not told its wake went.
+#[test]
+fn a_withdrawn_ask_keeps_the_time_half_of_an_items_wake_and_says_nothing() {
+    let mut w = World::new();
+    let (p, me, item) = claimed_item(&mut w);
+    let asker = w.thread(Some(&p), "Print the flyers");
+    let ask = raise_ask(&mut w, &asker);
+    made::<WakeId>(&w.ok(World::agent(&me), item_wake(&item, Some(w.now + HOUR), Some(&format!("ask.answered:{ask}")))));
+    w.ok(World::agent(&asker), withdraw_ask(&ask, ""));
+    assert!(thread_row(&w, &me).queued.is_empty(), "{:?}", thread_row(&w, &me).queued);
+    w.pass(HOUR + MINUTE);
+    w.tick();
+    assert_eq!(woken(&w, &me).len(), 1, "its time still wakes it");
+}
+
+/// Its project archived with the ask: the claimer is told nothing. Nor is
+/// one across a wall, which may not see the ask: its title is never told.
+#[test]
+fn a_withdrawn_ask_is_never_told_to_a_claimer_of_an_archived_project_or_across_a_wall() {
+    let mut w = World::new();
+    let (p, me, item) = claimed_item(&mut w);
+    let asker = w.thread(Some(&p), "Print the flyers");
+    let ask = raise_ask(&mut w, &asker);
+    let id: WakeId = made(&w.ok(World::agent(&me), item_wake(&item, None, Some(&format!("ask.answered:{ask}")))));
+    let archived = w.ok(w.member(), Command::ProjectArchive(OnProject { project: p }));
+    assert_eq!(wake_row(&w, &id).state, WakeState::Cancelled);
+    assert!(reached(&archived.events, &me).is_empty(), "{:?}", archived.events);
+
+    let mut w = World::new();
+    let open = w.project("Broker merges");
+    let sealed = sealed_project(&mut w, "Vault");
+    let asker = w.thread(Some(&open), "Print the flyers");
+    let mover = w.discussion(&open, "Merge #811");
+    let item = item_of(&mut w, &open, "Merge the broker");
+    w.claim(&mover, &item, DAY).unwrap();
+    let ask = raise_ask(&mut w, &asker);
+    let id: WakeId = made(&w.ok(w.member(), item_wake(&item, None, Some(&format!("ask.answered:{ask}")))));
+    w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: mover.clone(), project: Some(sealed) }));
+    w.ok(World::agent(&asker), withdraw_ask(&ask, ""));
+    assert_eq!(wake_row(&w, &id).state, WakeState::Cancelled);
+    let said = serde_json::to_string(&thread_row(&w, &mover).queued).unwrap();
+    assert!(!said.contains("Matte or gloss?"), "{said}");
+}
+
+fn a_job(w: &mut World, thread: &ThreadId, notify: Option<bool>) -> JobId {
+    made(&w.ok(w.member(), Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test".into(), place: None, sandbox: None, notify_on_end: notify, node: None, folder: None })))
+}
+
+fn job_done(w: &mut World, job: &JobId) -> Applied {
+    w.hub(Command::HubJobState(JobStateSet { job: job.clone(), state: JobState::Done, exit_code: Some(0), reason: None, placement: None, output_bytes: 3, output_tail: None, sandbox_id: None, sandbox_destroyed: false })).unwrap()
+}
+
+/// A job's end reaches an item's claimer as its own wake on it would: one
+/// `job-ended:` message, no wake message beside it, whoever started the
+/// job and whether or not its end wakes them.
+#[test]
+fn a_jobs_end_tells_an_items_claimer_once() {
+    for (own, notify) in [(true, Some(true)), (true, None), (false, Some(true)), (false, None)] {
+        let what = format!("its own {own}, notify {notify:?}");
+        let mut w = World::new();
+        let (p, me, item) = claimed_item(&mut w);
+        let other = w.thread(Some(&p), "Build it");
+        let starter = if own { me.clone() } else { other };
+        let job = a_job(&mut w, &starter, notify);
+        let id: WakeId = made(&w.ok(World::agent(&me), item_wake(&item, None, Some(&format!("job.ended:{job}")))));
+        let ended = job_done(&mut w, &job);
+        assert_eq!(wake_row(&w, &id).state, WakeState::Fired, "{what}");
+        let told = queued_as(&w, &me, pill_record::JOB_ENDED_MSG);
+        assert_eq!(told.len(), 1, "{what}: {told:?}");
+        assert_eq!(told[0].job_ended.iter().map(|e| &e.job).collect::<Vec<_>>(), vec![&job], "{what}");
+        assert!(woken(&w, &me).is_empty(), "{what}: a second message");
+        assert_eq!(reached(&ended.events, &me).len(), 1, "{what}: {:?}", ended.events);
+        let row = w.store.find::<Job>(job.as_str()).unwrap().unwrap();
+        assert_eq!(row.notified_threads.iter().filter(|t| **t == me).count(), 1, "{what}");
+        w.tick();
+        assert_eq!(thread_row(&w, &me).queued.len(), 1, "{what}: the tick tells nothing more");
+    }
+}
+
+/// An item of a paused or stopped project keeps its wake, and so does one
+/// whose claimer's own project is held: it fires, and tells, once the
+/// project goes on.
+#[test]
+fn a_held_claimers_item_wake_waits_until_its_project_goes_on() {
+    for stopped in [false, true] {
+        for elsewhere in [false, true] {
+            let what = format!("stopped {stopped}, claimer elsewhere {elsewhere}");
+            let mut w = World::new();
+            let p = w.project("Broker merges");
+            let me = w.discussion(&p, "Merge #820");
+            let item = item_of(&mut w, &p, "Merge the broker");
+            w.claim(&me, &item, DAY).unwrap();
+            let held = if elsewhere {
+                let q = w.project("Payments");
+                w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: me.clone(), project: Some(q.clone()) }));
+                q
+            } else {
+                p.clone()
+            };
+            assert_eq!(w.item(&item).claim.map(|c| c.thread), Some(me.clone()), "{what}: the premise");
+            let id: WakeId = made(&w.ok(w.member(), item_wake(&item, Some(w.now + MINUTE), None)));
+            let hold = ProjectPause { project: held.clone(), reason: "On hold".into(), keep: Keep::default() };
+            w.ok(w.member(), if stopped { Command::ProjectStop(hold) } else { Command::ProjectPause(hold) });
+            // A stop lets go of the claims of its own items: nobody at work.
+            let still = w.item(&item).claim.is_some();
+            assert_eq!(still, elsewhere || !stopped, "{what}");
+            w.pass(2 * MINUTE);
+            let ticked = w.tick();
+            assert_eq!(wake_row(&w, &id).state, WakeState::Pending, "{what}: {ticked:?}");
+            assert!(woken(&w, &me).is_empty(), "{what}");
+
+            let on = OnProject { project: held };
+            w.ok(w.member(), if stopped { Command::ProjectStart(on) } else { Command::ProjectResume(on) });
+            w.tick();
+            assert_eq!(wake_row(&w, &id).state, WakeState::Fired, "{what}");
+            assert_eq!(woken(&w, &me).len(), usize::from(still), "{what}: {:?}", thread_row(&w, &me).queued);
+        }
+    }
+}
+
+/// A lease run out, a claimer archived, or no claimer: no thread is told,
+/// and the item is placed as before.
+#[test]
+fn an_item_wake_with_no_live_claimer_tells_no_thread_and_is_placed() {
+    // Its lease ran out before any tick lapsed it.
+    let mut w = World::new();
+    let p = w.project("Broker merges");
+    let me = w.thread(Some(&p), "Merge #830");
+    let item = item_of(&mut w, &p, "Merge the broker");
+    w.claim(&me, &item, 5 * MINUTE).unwrap();
+    let id: WakeId = made(&w.ok(World::agent(&me), item_wake(&item, None, Some("ci.passed"))));
+    let pr = pr_thing(&mut w, World::agent(&me), "pr-830", Some("Bump the broker"));
+    w.pass(6 * MINUTE);
+    assert!(w.item(&item).claim.is_some(), "the premise: not lapsed yet");
+    let arrived = w.ok(w.member(), ci_passed(&pr));
+    assert_eq!(wake_row(&w, &id).state, WakeState::Fired);
+    assert!(reached(&arrived.events, &me).is_empty(), "{:?}", arrived.events);
+
+    // Lapsed on the same tick its wake is due, archived, and never claimed.
+    for how in ["lapsed", "archived", "unclaimed"] {
+        let mut w = World::new();
+        let p = w.project("Broker merges");
+        w.hive(&p);
+        let me = w.thread(Some(&p), "Merge #831");
+        let item = item_of(&mut w, &p, "Merge the broker");
+        if how != "unclaimed" {
+            w.claim(&me, &item, 5 * MINUTE).unwrap();
+        }
+        let id: WakeId = made(&w.ok(w.member(), item_wake(&item, Some(w.now + 6 * MINUTE), None)));
+        if how == "archived" {
+            w.ok(w.member(), Command::ThreadArchive(OnThread { thread: me.clone() }));
+        }
+        w.pass(7 * MINUTE);
+        let ticked = w.tick();
+        assert_eq!(wake_row(&w, &id).state, WakeState::Fired, "{how}");
+        assert!(reached(&ticked, &me).is_empty(), "{how}: {ticked:?}");
+        assert!(told_hive(&ticked, "Woken: Merge the broker"), "{how}: Hive places it: {:?}", events_of(&ticked, EventKind::HiveTold));
+    }
+}
+
+/// Invariant 9: an item's wake a routine's run set tells the claimer on
+/// that run's behalf, and the turn it wakes is that run's.
+#[test]
+fn a_routines_item_wake_tells_the_claimer_as_the_runs() {
+    let mut w = World::new();
+    let (p, me, item) = claimed_item(&mut w);
+    let routine = project_routine(&mut w, &p);
+    let id: WakeId = made(&w.ok(Actor::Routine { routine: routine.clone() }, item_wake(&item, Some(w.now + MINUTE), None)));
+    assert_eq!(wake_row(&w, &id).from_routine.as_ref(), Some(&routine), "the premise: the run's wake");
+    w.pass(2 * MINUTE);
+    let ticked = w.tick();
+    let queued = reached(&ticked, &me);
+    assert_eq!(queued.len(), 1, "{ticked:?}");
+    assert_eq!(queued[0].detail["routine"], routine.as_str(), "{:?}", queued[0].detail);
+    assert_eq!(woken(&w, &me)[0].from_routine.as_ref(), Some(&routine));
+    assert_eq!(turn_aside(w.hub(wanted(&me)).unwrap().output), Output::Started);
+    assert_eq!(thread_row(&w, &me).turn_routine.as_ref(), Some(&routine), "the turn it wakes is the run's");
+}
+
+// ------------------------------- a helper that waits on its item's wake
+
+/// A parent at rest, waiting on a helper that ended its turn holding an
+/// item with a wake pending on it, due in two hours.
+struct Joined {
+    w: World,
+    parent: ThreadId,
+    helper: ThreadId,
+    item: ItemId,
+    wake: WakeId,
+}
+
+fn joined(lease: Millis) -> Joined {
+    let (j, ended) = helper_ended(lease, ClosesOn::Manual, true);
+    assert!(j.told(&ended).is_empty(), "told while its helper still waits: {ended:?}");
+    assert_eq!(thread_row(&j.w, &j.parent).waits_on_helpers, vec![j.helper.clone()], "still joined");
+    j
+}
+
+/// A parent at rest and its helper, whose turn has just ended (the events)
+/// holding an item that closes on `closes_on`: with a wake of its own set on
+/// it (`wakes`), or only what it was filed with (`Joined::wake`, either way).
+fn helper_ended(lease: Millis, closes_on: ClosesOn, wakes: bool) -> (Joined, Vec<Event>) {
+    let mut w = World::new();
+    w.place("The office machine", 8);
+    let p = w.project("Broker merges");
+    let lead = w.role("lead", |role| role.at_once = Some(1));
+    let scouts = w.role("scout", |role| role.at_once = Some(3));
+    let parent = w.thread_in(&p, &lead, "The merge train");
+    assert_eq!(turn_aside(w.hub(wanted(&parent)).unwrap().output), Output::Started);
+    let mut create = new_thread(None, "Merge #840");
+    create.parent = Some(ThreadParent { thread: parent.clone(), parent_as: ParentAs::Helper });
+    create.role = Some(scouts);
+    create.first_message = Some("Merge #840".into());
+    let helper: ThreadId = made(&w.ok(World::agent(&parent), Command::ThreadCreate(create)));
+    let took = thread_row(&w, &helper).queued.first().expect("its task").id.clone();
+    w.hub(Command::HubQueuedSent(QueuedOne { thread: helper.clone(), message: took })).unwrap();
+    let outcome = w.outcome(&p, "Merge the broker outcome");
+    let item = w.file(w.member(), ItemFile { closes_on, ..item_under(&outcome, "Merge the broker") }).0;
+    w.claim(&helper, &item, lease).unwrap();
+    if wakes {
+        w.ok(World::agent(&helper), item_wake(&item, Some(w.now + 2 * HOUR), None));
+    }
+    let wake = w.store.all::<Wake>().unwrap().into_iter().filter(|wake| wake.state == WakeState::Pending).max_by_key(|wake| wake.created_rev).expect("a wake on the item").id;
+    w.hub(Command::HubTurnEnded(OnThread { thread: parent.clone() })).unwrap();
+    w.pass(MINUTE);
+    let ended = w.hub(Command::HubTurnEnded(OnThread { thread: helper.clone() })).unwrap();
+    (Joined { w, parent, helper, item, wake }, ended.events)
+}
+
+impl Joined {
+    /// What tells the parent, in `events`, that its helper is done.
+    fn told<'a>(&self, events: &'a [Event]) -> Vec<&'a Event> {
+        events.iter().filter(|e| e.kind == EventKind::ThreadResumeQueued && e.row.id == self.parent.as_str()).collect()
+    }
+
+    fn settled(&self, events: &[Event], what: &str) {
+        assert_eq!(self.told(events).len(), 1, "{what}: {events:?}");
+        assert!(thread_row(&self.w, &self.parent).waits_on_helpers.is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn a_helper_waiting_on_its_items_wake_is_joined_until_the_wake_goes() {
+    let mut j = joined(DAY);
+    j.w.pass(MINUTE);
+    let ticked = j.w.tick();
+    assert!(j.told(&ticked).is_empty(), "{ticked:?}");
+    let (by, wake) = (j.w.member(), j.wake.clone());
+    let cancelled = j.w.ok(by, Command::WakeCancel(OnWake { wake }));
+    j.settled(&cancelled.events, "its wake cancelled");
+}
+
+/// Fired, the wake runs the helper again: only that turn's end tells the
+/// parent.
+#[test]
+fn a_helper_its_items_wake_runs_again_is_told_once_that_turn_ends() {
+    let mut j = joined(DAY);
+    j.w.pass(2 * HOUR);
+    let ticked = j.w.tick();
+    assert_eq!(wake_row(&j.w, &j.wake).state, WakeState::Fired);
+    assert!(j.told(&ticked).is_empty(), "{ticked:?}");
+    let messages = woken(&j.w, &j.helper);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert_eq!(turn_aside(j.w.hub(wanted(&j.helper)).unwrap().output), Output::Started);
+    j.w.hub(Command::HubQueuedSent(QueuedOne { thread: j.helper.clone(), message: messages[0].id.clone() })).unwrap();
+    j.w.pass(MINUTE);
+    let ended = j.w.hub(Command::HubTurnEnded(OnThread { thread: j.helper.clone() })).unwrap();
+    j.settled(&ended.events, "its woken turn ended");
+}
+
+/// Its claim ended by another hand, or its lease run out, the item's wake
+/// wakes it no more: it has settled, and its parent is never left waiting.
+#[test]
+fn a_helper_whose_claim_ends_under_it_has_settled() {
+    type EndClaim = fn(&ItemId) -> Command;
+    let ways: [(&str, EndClaim); 3] = [
+        ("released", |item| Command::ItemRelease(ItemRelease { item: item.clone(), note: None })),
+        ("dropped", |item| Command::ItemDrop(ItemNote { retention_sources: Default::default(), item: item.clone(), note: "Not needed".into() })),
+        ("parked", |item| Command::ItemPark(ItemPark { item: item.clone(), until: Some(i64::from(i32::MAX) * 1_000), event: None, epoch: None })),
+    ];
+    for (what, make) in ways {
+        let mut j = joined(DAY);
+        let (by, command) = (j.w.member(), make(&j.item));
+        let applied = j.w.ok(by, command);
+        j.settled(&applied.events, what);
+    }
+
+    let mut j = joined(DAY);
+    let item = j.item.clone();
+    let closed = j.w.close(&item, "Merged by hand");
+    j.settled(&closed.events, "closed");
+
+    let mut j = joined(30 * MINUTE);
+    j.w.pass(HOUR);
+    let ticked = j.w.tick();
+    assert!(j.w.item(&j.item).claim.is_none(), "the premise: its lease lapsed");
+    assert_eq!(wake_row(&j.w, &j.wake).state, WakeState::Pending, "the premise: the item's wake stays");
+    j.settled(&ticked, "lapsed");
+
+    // Taken over by another thread before the tick lapsed it.
+    let mut j = joined(30 * MINUTE);
+    let p = j.w.item(&j.item).project.expect("a project's");
+    let other = j.w.thread(Some(&p), "Merge #841");
+    j.w.pass(HOUR);
+    let item = j.item.clone();
+    let taken = j.w.claim(&other, &item, DAY).unwrap();
+    j.settled(&taken.events, "taken over");
+}
+
+/// The wake an item closing on an event was filed with is not its worker's
+/// to wait on: the helper's turn ended, its parent is told, who may be the
+/// one to bring the event. A wake it set besides is, and so is the wake of a
+/// wait of the item's, on that very event too.
+#[test]
+fn a_helper_whose_item_closes_on_an_event_has_settled_when_its_turn_ends() {
+    let merged = || ClosesOn::Event { pattern: "pr.merged".into() };
+    let (j, ended) = helper_ended(DAY, merged(), false);
+    assert_eq!(wake_row(&j.w, &j.wake).event.as_deref(), Some("pr.merged"), "the premise: filed with its wake");
+    assert_eq!(wake_row(&j.w, &j.wake).state, WakeState::Pending);
+    j.settled(&ended, "its turn ended");
+
+    let on_event = |event: &str| WaitOn::Event { pattern: event.into() };
+    for other in ["none", "a wake", "a wait on the event it closes on"] {
+        let (mut j, ended) = helper_ended(DAY, merged(), true);
+        assert!(j.told(&ended).is_empty(), "it waits on a wake of its own: {ended:?}");
+        let (by, item) = (World::agent(&j.helper), j.item.clone());
+        let clear = match other {
+            "a wake" => Some(Command::WakeCancel(OnWake { wake: made(&j.w.ok(by, item_wake(&item, None, Some("ci.passed")))) })),
+            "a wait on the event it closes on" => {
+                let wait = NewWait { on: on_event("pr.merged"), stuck_after: None, when: None, on_skip: Default::default() };
+                j.w.ok(by, Command::ItemWait(ItemWait { item: item.clone(), on: vec![wait], replace: false }));
+                let on_it = j.w.store.all::<Wake>().unwrap().into_iter().filter(|wake| wake.state == WakeState::Pending && wake.event.as_deref() == Some("pr.merged")).count();
+                assert_eq!(on_it, 2, "the premise: the wait's wake, beside the one it was filed with");
+                Some(Command::WaitRemove(WaitRemove { waiter: Waiter::Item { item }, on: on_event("pr.merged") }))
+            }
+            _ => None,
+        };
+        let (by, wake) = (j.w.member(), j.wake.clone());
+        let cancelled = j.w.ok(by, Command::WakeCancel(OnWake { wake }));
+        if let Some(clear) = clear {
+            assert!(j.told(&cancelled.events).is_empty(), "it still waits on {other}: {:?}", cancelled.events);
+            let by = j.w.member();
+            let cleared = j.w.ok(by, clear);
+            j.settled(&cleared.events, other);
+        } else {
+            j.settled(&cancelled.events, "its own wake gone, the one its item closes on left");
+        }
+    }
+}
+
+/// Its item moved across a sealed wall from it, or it from its item, the
+/// item's wake tells it nothing: it has settled.
+#[test]
+fn a_helper_walled_from_its_item_has_settled() {
+    let mut j = joined(DAY);
+    let vault = sealed_project(&mut j.w, "Vault");
+    assert_eq!(thread_row(&j.w, &j.parent).waits_on_helpers, vec![j.helper.clone()], "the premise: another project's wall changes nothing");
+    let (by, item) = (j.w.member(), j.item.clone());
+    let moved = j.w.ok(by, Command::ItemMove(ItemMove { item, outcome: None, project: Some(vault), rank: None }));
+    assert_eq!(wake_row(&j.w, &j.wake).state, WakeState::Pending, "the premise: the item's wake stays");
+    j.settled(&moved.events, "its item moved behind a wall");
+
+    let mut j = joined(DAY);
+    let vault = sealed_project(&mut j.w, "Vault");
+    let (by, thread) = (j.w.member(), j.helper.clone());
+    j.w.ok(by, Command::ThreadMove(ThreadMove { thread, project: Some(vault) }));
+    assert_eq!(wake_row(&j.w, &j.wake).state, WakeState::Pending, "the premise: the item's wake stays");
+    assert!(thread_row(&j.w, &j.parent).waits_on_helpers.is_empty(), "its parent waits on it no more");
+}
+
+/// Its item's project put behind a sealed wall from it, or the compartment
+/// that project is in sealed later: the same.
+#[test]
+fn a_helper_whose_items_project_is_sealed_has_settled() {
+    for sealed_later in [false, true] {
+        let what = format!("sealed later {sealed_later}");
+        let mut j = joined(DAY);
+        let other = j.w.project("Vault");
+        let (by, item) = (j.w.member(), j.item.clone());
+        j.w.ok(by, Command::ItemMove(ItemMove { item, outcome: None, project: Some(other.clone()), rank: None }));
+        let by = j.w.member();
+        let compartment: CompartmentId = made(&j.w.ok(by, Command::CompartmentCreate(CompartmentCreate { id: None, name: "The vault's".into(), sealed: !sealed_later })));
+        let put_in = Command::ProjectSetCompartment(ProjectSetCompartment { project: other, compartment: Some(compartment.clone()) });
+        let wall = if sealed_later {
+            let by = j.w.member();
+            j.w.ok(by, put_in);
+            Command::CompartmentUpdate(CompartmentUpdate { compartment, name: None, sealed: Some(true) })
+        } else {
+            put_in
+        };
+        assert_eq!(thread_row(&j.w, &j.parent).waits_on_helpers, vec![j.helper.clone()], "{what}: the premise: no wall yet");
+        let by = j.w.member();
+        let walled = j.w.ok(by, wall);
+        assert_eq!(wake_row(&j.w, &j.wake).state, WakeState::Pending, "{what}: the premise: the item's wake stays");
+        assert_eq!(j.w.item(&j.item).claim.map(|c| c.thread), Some(j.helper.clone()), "{what}: the premise: still its claim");
+        j.settled(&walled.events, &what);
+    }
+}
+
+/// Its item's wake fired and told it nothing, its lease run out before any
+/// tick lapsed it: no turn of its own comes, so it has settled there and then.
+#[test]
+fn a_helper_its_items_wake_fired_untold_has_settled() {
+    let mut j = joined(30 * MINUTE);
+    let (by, item) = (World::agent(&j.helper), j.item.clone());
+    let id: WakeId = made(&j.w.ok(by, item_wake(&item, None, Some("ci.passed"))));
+    let member = j.w.member();
+    let pr = pr_thing(&mut j.w, member.clone(), "pr-843", Some("Bump the broker"));
+    j.w.pass(HOUR);
+    assert!(j.w.item(&j.item).claim.is_some(), "the premise: not lapsed yet");
+    assert_eq!(thread_row(&j.w, &j.parent).waits_on_helpers, vec![j.helper.clone()], "the premise: still joined");
+    let arrived = j.w.ok(member, ci_passed(&pr));
+    assert_eq!(wake_row(&j.w, &id).state, WakeState::Fired);
+    assert!(reached(&arrived.events, &j.helper).is_empty(), "{:?}", arrived.events);
+    j.settled(&arrived.events, "its item's wake fired untold");
+}

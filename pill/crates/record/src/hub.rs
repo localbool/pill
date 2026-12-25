@@ -111,7 +111,9 @@ pub(crate) fn cancel_item_wakes(ctx: &mut Ctx, item: &ItemId) -> R<()> {
 /// [`tell_ask_withdrawn`]'s to say. An item's wait in an archived project
 /// is resolved all the same (nothing of it is told: [`tell_hive_of_item`]).
 /// A wake or wait the answer would never have reached is left as it was,
-/// as the answer leaves it ([`fire_ask_answered`]).
+/// as the answer leaves it ([`fire_ask_answered`]). The thread that holds
+/// an open item, whose wake on the answer alone went, is told as one whose
+/// own wake went is ([`claimer_told_of_ask`]).
 fn cancel_ask_wakes(ctx: &mut Ctx, ask: &Ask, why: &str, tell_asker: bool, explicit: bool) -> R<()> {
     let name = format!("{ASK_ANSWERED}:{}", ask.id);
     let mut woken: Vec<ThreadId> = Vec::new();
@@ -130,6 +132,11 @@ fn cancel_ask_wakes(ctx: &mut Ctx, ask: &Ask, why: &str, tell_asker: bool, expli
                 // whichever came first, and the ask never will.
                 if let Some(due) = wake.due_at {
                     add_wake(ctx, None, wake.target.clone(), Some(due), None)?;
+                } else if let Some(claimer) = claimer_told_of_ask(ctx, ask, item)? {
+                    // The thread at work on it was to be woken by it.
+                    if !woken.contains(&claimer) {
+                        woken.push(claimer);
+                    }
                 }
                 if !items.contains(item) {
                     items.push(item.clone());
@@ -176,6 +183,22 @@ fn cancel_ask_wakes(ctx: &mut Ctx, ask: &Ask, why: &str, tell_asker: bool, expli
         }
     }
     tell_ask_withdrawn(ctx, ask, why, &woken, tell_asker, explicit)
+}
+
+/// The thread that hears an open item's wake on `ask`, withdrawn, was
+/// cancelled: its live claimer ([`live_claimer`]), which the wake would have
+/// woken. Only one the ask reaches itself, as its own wake on it would have
+/// to be: what it is told names the ask by its title, and the item's work
+/// may see an ask its claimer does not.
+fn claimer_told_of_ask(ctx: &Ctx, ask: &Ask, item: &ItemId) -> R<Option<ThreadId>> {
+    let Some(row) = ctx.get::<Item>(item.as_str())?.filter(|row| row.state == ItemState::Open) else {
+        return Ok(None);
+    };
+    let Some(claimer) = live_claimer(ctx, &row)? else {
+        return Ok(None);
+    };
+    let reached = ask_reaches(ctx, ask, true, &WakeTarget::Thread { thread: claimer.id.clone() })?;
+    Ok(reached.then_some(claimer.id))
 }
 
 /// Who is told of a withdrawn ask, once each (never the one acting:
@@ -342,6 +365,9 @@ pub(crate) fn wakes_for_waits(ctx: &mut Ctx, item: &ItemId, waits: &[Wait]) -> R
 struct WakeDelivery {
     thread: ThreadId,
     wake: WakeId,
+    /// The item the wake was on, when it was an item's: `thread` holds its
+    /// claim.
+    item: Option<ItemId>,
     event: Option<String>,
     due_at: Option<Millis>,
     thing: Option<ThingId>,
@@ -355,7 +381,39 @@ struct WakeDelivery {
     quiet: bool,
 }
 
-/// Fires a wake, unless its project holds it. `event` is the name of the
+/// The thread at work on an item now: the one whose claim on it is live, so
+/// long as it is there, not archived, and sees the item. None for an item
+/// nobody holds, or whose lease has run out (the hub's tick lapses it,
+/// [`lapse_leases`]). A claim outlives a move of the item, or of the thread,
+/// across a sealed wall: from then the thread hears nothing of the item, as
+/// of its claim taken back ([`notify_claim_revoked`]), nor does a pause of
+/// its own project hold the item's wakes.
+fn live_claimer(ctx: &Ctx, item: &Item) -> R<Option<Thread>> {
+    let Some(claim) = item.claim.as_ref().filter(|claim| claim.lease_until > ctx.now) else {
+        return Ok(None);
+    };
+    let Some(row) = ctx.get::<Thread>(claim.thread.as_str())?.filter(|row| row.state != ThreadState::Archived) else {
+        return Ok(None);
+    };
+    Ok(Viewer::thread(ctx, &row)?.sees_item(ctx, item)?.then_some(row))
+}
+
+/// The thing a wake arrived on, as `row` may be told of it. A thing is
+/// named only to a thread on its own wall (a report fires no wake across
+/// it anyway): one that straddles, or any other, is told its event arrived,
+/// never on what. A contact's conversation is never told of the workspace's
+/// things.
+fn thing_told<'a>(ctx: &Ctx, row: &Thread, thing: Option<&'a Thing>) -> R<Option<&'a Thing>> {
+    Ok(match thing {
+        Some(thing) if !is_contact_wake_thread(ctx, row)? && wall_of(&crate::reduce::reach::reaching(ctx, row)?) == thing.on_wall() => Some(thing),
+        _ => None,
+    })
+}
+
+/// Fires a wake, unless its project holds it. An item's wake is told to the
+/// thread at work on the item ([`live_claimer`]), as that thread's own wake
+/// would be; an item nobody holds is placed once the change is written
+/// ([`wake_fired`]). `event` is the name of the
 /// event that arrived, when that is why it fires, and `thing` what it
 /// arrived on: a thread woken by it is told which. Telling the thread is
 /// left to [`deliver_thread_wakes`], with every other wake fired on it in
@@ -413,6 +471,15 @@ fn fire_wake_as(
                 // resume.
                 return Ok(None);
             }
+            // The thread at work on it is told. One its own project holds
+            // hears nothing now, so the wake stays pending and fires on
+            // resume or start, as that thread's own would.
+            let claimer = live_claimer(ctx, &it)?;
+            if let Some(row) = &claimer {
+                if thread_held(ctx, row)? {
+                    return Ok(None);
+                }
+            }
             wake.state = WakeState::Fired;
             wake.fired_at = Some(ctx.now);
             ctx.put(&mut wake)?;
@@ -468,7 +535,27 @@ fn fire_wake_as(
             );
             // An item nobody holds by name: the hub starts it itself, or
             // Hive is told, once the change is written ([`wake_fired`]).
-            Ok(None)
+            let Some(row) = claimer else {
+                return Ok(None);
+            };
+            // A workspace thing's event never wakes a contact's conversation
+            // ([`is_contact_wake_thread`]), put on the item or not.
+            if thing.is_some() && is_contact_wake_thread(ctx, &row)? {
+                return Ok(None);
+            }
+            let thing = thing_told(ctx, &row, thing)?;
+            let from_routine = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
+            Ok(Some(WakeDelivery {
+                quiet: told == Some(&row.id),
+                text: wake_text(&wake, event, thing),
+                thread: row.id,
+                wake: wake.id,
+                item: Some(it.id),
+                event: event.map(str::to_owned),
+                due_at: wake.due_at,
+                thing: thing.map(|t| t.id.clone()),
+                from_routine,
+            }))
         }
         WakeTarget::Thread { thread } => {
             // A thread gone or archived has nobody to wake: the wake is
@@ -499,19 +586,7 @@ fn fire_wake_as(
                     }
                 }
             }
-            // A thing is named only to a thread on its own wall (a report
-            // fires no wake across it anyway): one that straddles, or any
-            // other, is told its event arrived, never on what. A contact's
-            // conversation is never told of the workspace's things.
-            let thing = match thing {
-                Some(thing)
-                    if !is_contact_wake_thread(ctx, &row)?
-                        && wall_of(&crate::reduce::reach::reaching(ctx, &row)?) == thing.on_wall() =>
-                {
-                    Some(thing)
-                }
-                _ => None,
-            };
+            let thing = thing_told(ctx, &row, thing)?;
             wake.state = WakeState::Fired;
             wake.fired_at = Some(ctx.now);
             ctx.put(&mut wake)?;
@@ -531,6 +606,7 @@ fn fire_wake_as(
                 text: wake_text(&wake, event, thing),
                 thread,
                 wake: wake.id,
+                item: None,
                 event: event.map(str::to_owned),
                 due_at: wake.due_at,
                 thing: thing.map(|t| t.id.clone()),
@@ -586,6 +662,9 @@ fn deliver_to_thread(ctx: &mut Ctx, thread: &ThreadId, group: &[WakeDelivery], m
     let mut detail = json!({ "wake": first.wake, "event": first.event, "due_at": first.due_at });
     if let Some(thing) = &first.thing {
         detail["thing"] = json!(thing);
+    }
+    if let Some(item) = &first.item {
+        detail["item"] = json!(item);
     }
     if group.len() > 1 {
         detail["wakes"] = json!(group.iter().map(|d| &d.wake).collect::<Vec<_>>());
@@ -746,7 +825,8 @@ pub(crate) const THREAD_WAKE: &str = "wake:";
 pub(crate) const WAKE_LINE: &str = "Your wake ";
 
 /// What a thread is told when its wake fires: which wake, and why now (the
-/// event, and the thing it arrived on, or the time it was set for). Every
+/// event, and the thing it arrived on, or the time it was set for). An
+/// item's wake, told to the thread at work on it, names the item too. Every
 /// line starts with [`WAKE_LINE`].
 pub(crate) fn wake_text(wake: &Wake, event: Option<&str>, thing: Option<&Thing>) -> String {
     format!("{WAKE_LINE}{}", wake_said(wake, event, thing))
@@ -754,6 +834,10 @@ pub(crate) fn wake_text(wake: &Wake, event: Option<&str>, thing: Option<&Thing>)
 
 /// [`wake_text`] after its [`WAKE_LINE`]: the wake, and why it fired.
 fn wake_said(wake: &Wake, event: Option<&str>, thing: Option<&Thing>) -> String {
+    let fired = match &wake.target {
+        WakeTarget::Item { item } => format!("{} fired (for {item})", wake.id),
+        WakeTarget::Thread { .. } => format!("{} fired", wake.id),
+    };
     match (event, wake.due_at) {
         (Some(name), _) => match thing {
             Some(thing) => {
@@ -765,15 +849,12 @@ fn wake_said(wake: &Wake, event: Option<&str>, thing: Option<&Thing>) -> String 
                 let shown = if title.is_empty() { as_data(&thing.key) } else { title };
                 if shown.is_empty() {
                     // Nothing of title or key shows: the thing by its id.
-                    return format!("{} fired: the event `{name}` arrived on {}.", wake.id, thing.id);
+                    return format!("{fired}: the event `{name}` arrived on {}.", thing.id);
                 }
                 let shown = cap_label(&shown, MAX_MENTION_LABEL);
-                format!(
-                    "{} fired: the event `{name}` arrived on `{shown}` ({}).",
-                    wake.id, thing.id
-                )
+                format!("{fired}: the event `{name}` arrived on `{shown}` ({}).", thing.id)
             }
-            None => format!("{} fired: the event `{name}` arrived.", wake.id),
+            None => format!("{fired}: the event `{name}` arrived."),
         },
         (None, Some(at)) => {
             use chrono::{Datelike, Timelike};
@@ -790,9 +871,9 @@ fn wake_said(wake: &Wake, event: Option<&str>, thing: Option<&Thing>) -> String 
                     )
                 })
                 .unwrap_or_else(|| at.to_string());
-            format!("{} fired: it was set for {when}.", wake.id)
+            format!("{fired}: it was set for {when}.")
         }
-        (None, None) => format!("{} fired.", wake.id),
+        (None, None) => format!("{fired}."),
     }
 }
 
@@ -2951,7 +3032,21 @@ fn fire_ask_answered(
     )?;
     for wake in wakes {
         if ask_reaches(ctx, ask, named, &wake.target)? {
-            deliveries.extend(fire_wake_into(ctx, wake, Some(name), None, told)?);
+            let Some(delivery) = fire_wake_into(ctx, wake, Some(name), None, told)? else {
+                continue;
+            };
+            // It reaches the item's work; the thread at work on it hears of
+            // it only when it sees the ask itself: the wake's event names it.
+            if delivery.item.is_some() {
+                let sees = match ctx.get::<Thread>(delivery.thread.as_str())? {
+                    Some(row) => Viewer::thread(ctx, &row)?.sees_ask(ctx, ask)?,
+                    None => false,
+                };
+                if !sees {
+                    continue;
+                }
+            }
+            deliveries.push(delivery);
         }
     }
     for waiter in waiters(ctx, "event", name)? {
@@ -3321,6 +3416,21 @@ fn job_ended_entry(job: &Job) -> JobEndedEntry {
     }
 }
 
+/// The thread an item's wake tells if it fires now: the live claimer
+/// ([`live_claimer`]) of an item still owed that no pause holds.
+fn item_wake_claimer(ctx: &Ctx, wake: &Wake) -> R<Option<Thread>> {
+    let WakeTarget::Item { item } = &wake.target else {
+        return Ok(None);
+    };
+    let Some(row) = ctx.get::<Item>(item.as_str())?.filter(|row| row.state.owed()) else {
+        return Ok(None);
+    };
+    if holding_back(ctx, &row)?.is_some() {
+        return Ok(None);
+    }
+    live_claimer(ctx, &row)
+}
+
 /// The ended jobs of `names` (each a name whose waiters the job's end may
 /// reach) told and fired: the thread its end wakes, and every thread with
 /// a wake it reaches, is told once in a `job-ended:` message
@@ -3328,8 +3438,9 @@ fn job_ended_entry(job: &Job) -> JobEndedEntry {
 /// ([`Job::notified_threads`]); its wakes fire with no message more. One a
 /// paused or stopped project holds stays pending (the thread its end
 /// wakes is given a pending `job.ended:<job>` wake of its own, so the
-/// sweep tells it once the project runs again). Items' wakes and waits
-/// fire as any event's.
+/// sweep tells it once the project runs again). An item's wake tells the
+/// thread at work on it in that same message, when it sees the job; else
+/// items' wakes and waits fire as any event's.
 fn job_ended_reached(ctx: &mut Ctx, id: &str, names: &[String]) -> R<()> {
     let Some(mut job) = ctx.get::<Job>(id)? else {
         return Ok(());
@@ -3377,6 +3488,18 @@ fn job_ended_reached(ctx: &mut Ctx, id: &str, names: &[String]) -> R<()> {
                 tell.push((thread.clone(), job.from_routine.clone().or_else(|| wake.from_routine.clone()), false));
             }
         }
+    }
+    // So is the thread at work on an item a wake of whose it reaches, when
+    // it sees the job itself: told how it ended, not only that it did. One
+    // a pause holds is told nothing yet, and the wake stays pending.
+    for (_, wake) in &item_wakes {
+        let Some(row) = item_wake_claimer(ctx, wake)? else {
+            continue;
+        };
+        if tell.iter().any(|(t, _, _)| *t == row.id) || thread_held(ctx, &row)? || !viewer_sees_job(ctx, &Viewer::thread(ctx, &row)?, &job)? {
+            continue;
+        }
+        tell.push((row.id, job.from_routine.clone().or_else(|| wake.from_routine.clone()), false));
     }
     let entry = job_ended_entry(&job);
     let mut told_now = false;
@@ -3430,7 +3553,19 @@ fn job_ended_reached(ctx: &mut Ctx, id: &str, names: &[String]) -> R<()> {
         }
     }
     for (name, wake) in item_wakes {
-        deliveries.extend(fire_wake_into(ctx, wake, Some(&name), None, None)?);
+        let claimer = item_wake_claimer(ctx, &wake)?;
+        // One that does not see the job hears nothing: the wake's event
+        // names it.
+        let sees = match &claimer {
+            Some(row) => viewer_sees_job(ctx, &Viewer::thread(ctx, row)?, &job)?,
+            None => false,
+        };
+        let told = claimer.map(|row| row.id).filter(|id| job.notified_threads.contains(id));
+        if let Some(delivery) = fire_wake_into(ctx, wake, Some(&name), None, told.as_ref())? {
+            if sees && !delivery.quiet {
+                deliveries.push(delivery);
+            }
+        }
     }
     deliver_thread_wakes(ctx, deliveries)?;
     for name in names {
@@ -6184,6 +6319,7 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
     // waits on otherwise is withdrawn, to be raised again named afresh.
     if matches!(event.kind, E::ProjectCompartmentSet | E::CompartmentUpdated | E::ItemMoved | E::ThreadMoved | E::ReachSet) {
         crate::reduce::wait::held_walls_moved(ctx)?;
+        claims_walled(ctx, event)?;
     }
     match event.kind {
         // A burst of closes may open a micro check-in (Hive Check-In v2):
@@ -6243,7 +6379,13 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
             }
         }
         E::WakeCancelled => {
-            if let Some(Wake { target: WakeTarget::Thread { thread }, .. }) = ctx.get::<Wake>(&event.row.id)? {
+            // An item's wake was to wake the thread at work on it.
+            let waited = match ctx.get::<Wake>(&event.row.id)?.map(|wake| wake.target) {
+                Some(WakeTarget::Thread { thread }) => Some(thread),
+                Some(WakeTarget::Item { item }) => ctx.get::<Item>(item.as_str())?.and_then(|item| item.claim).map(|claim| claim.thread),
+                None => None,
+            };
+            if let Some(thread) = waited {
                 crate::reduce::run::check_settled_helper(ctx, &thread)?;
             }
         }
@@ -6318,7 +6460,14 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
                 reclaimed_stalled(ctx, event)?;
             }
         }
-        E::WakeFired => wake_fired(ctx, event)?,
+        E::WakeFired => {
+            wake_fired(ctx, event)?;
+            // Told of it, the thread at work on the item has a turn to come,
+            // and is not settled; one it told nothing may be.
+            if let Some(claim) = event.detail["item"].as_str().map(|item| ctx.get::<Item>(item)).transpose()?.flatten().and_then(|item| item.claim) {
+                crate::reduce::run::check_settled_helper(ctx, &claim.thread)?;
+            }
+        }
         // A fired wake's `ItemWoken` is placed by its `WakeFired`, never twice.
         E::ItemWoken => woken_directly(ctx, event)?,
         E::ProjectResumed | E::ProjectStarted => {
@@ -6389,6 +6538,49 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
         | E::WorkspaceRoutingSet
         | E::HubNodeSet => ctx.room = true,
         _ => {}
+    }
+    claim_over(ctx, event)
+}
+
+/// An item's claim ended (closed, dropped, parked, let go, handed on, taken
+/// back, lapsed, or taken over once its lease ran out): its wakes wake the
+/// thread that held it no more, so a thread that waited on them alone has
+/// settled with no turn of its own to say so
+/// ([`crate::reduce::run::check_settled_helper`]). Its last past claim says
+/// who held it: the claim is off the row before any of these is reacted to,
+/// and a close or a drop cancels its wakes only after.
+fn claim_over(ctx: &mut Ctx, event: &Event) -> R<()> {
+    use EventKind as E;
+    let over = match event.kind {
+        E::ItemClosed | E::ItemDropped | E::ItemParked | E::ItemReleased | E::ItemHeld | E::ItemClaimReclaimed | E::ItemLeaseLapsed => true,
+        E::ItemClaimed => event.detail["took_over_from"].is_string(),
+        _ => false,
+    };
+    if !over {
+        return Ok(());
+    }
+    let Some(held) = ctx.get::<Item>(&event.row.id)?.and_then(|mut item| item.past_claims.pop()) else {
+        return Ok(());
+    };
+    crate::reduce::run::check_settled_helper(ctx, &held.thread)
+}
+
+/// A wall moved: a thread that no longer sees an item it holds hears
+/// nothing of the item's wakes ([`live_claimer`]), so one that waited on them
+/// alone has settled, as when its claim ends ([`claim_over`]). An item moved
+/// asks it of its own claimer; a thread moved (with the helpers under it), or
+/// a compartment changed, of every claimer: rare, and each a few point reads
+/// for a thread no parent waits on.
+fn claims_walled(ctx: &mut Ctx, event: &Event) -> R<()> {
+    use EventKind as E;
+    let held = match event.kind {
+        E::ItemMoved => ctx.get::<Item>(&event.row.id)?.into_iter().collect(),
+        E::ThreadMoved | E::ProjectCompartmentSet | E::CompartmentUpdated => ctx.list::<Item>(crate::store::CLAIMED_OPEN_ITEMS, &[])?,
+        _ => return Ok(()),
+    };
+    let claimers: BTreeSet<ThreadId> = held.into_iter().filter_map(|item| item.claim).map(|claim| claim.thread).collect();
+    for thread in claimers {
+        crate::reduce::run::check_settled_helper(ctx, &thread)?;
     }
     Ok(())
 }
@@ -16156,6 +16348,24 @@ mod wake_line_tests {
         assert_eq!(lines[3], "Your wake wak_01JD0000000000000000000000 fired: the event `ci.passed` arrived.");
         assert_eq!(lines[4], "Your wake wak_01JD0000000000000000000000 fired: it was set for 2027-01-15 08:00:00 UTC.");
         assert_eq!(lines[5], "Your wake wak_01JD0000000000000000000000 fired.");
+    }
+
+    /// An item's wake, told to the thread at work on it, names the item
+    /// after `fired`, in every arm, and says the rest as a thread's does.
+    #[test]
+    fn an_items_wake_line_names_the_item() {
+        let on_item = |due_at| Wake { target: WakeTarget::Item { item: "itm_01JD0000000000000000000000".parse().expect("an item id") }, ..wake(due_at) };
+        let due = Some(1_800_000_000_000);
+        let titled = thing("pr-1", "Rotate the keys");
+        let bare = thing("\u{2066}\u{200B}", "\u{202E}");
+        for (event, due_at, on) in [(Some("ci.passed"), None, Some(&titled)), (Some("ci.passed"), None, Some(&bare)), (Some("ci.passed"), None, None), (None, due, None), (None, None, None)] {
+            let threads = wake_text(&wake(due_at), event, on);
+            let items = wake_text(&on_item(due_at), event, on);
+            assert!(items.starts_with(WAKE_LINE), "{items}");
+            assert_eq!(items, threads.replacen(" fired", " fired (for itm_01JD0000000000000000000000)", 1));
+        }
+        assert_eq!(wake_text(&on_item(due), None, None), "Your wake wak_01JD0000000000000000000000 fired (for itm_01JD0000000000000000000000): it was set for 2027-01-15 08:00:00 UTC.");
+        assert_eq!(wake_text(&on_item(None), None, None), "Your wake wak_01JD0000000000000000000000 fired (for itm_01JD0000000000000000000000).");
     }
 }
 
