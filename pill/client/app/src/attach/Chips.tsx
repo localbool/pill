@@ -23,6 +23,7 @@ import { openEntity, rememberTitle } from "./entities";
 import { filesOf, pastedFiles } from "./pastedFiles";
 import { captureGhostFilePaste, settledFiles } from "./webkitImagePaste";
 import { SheetGrab } from "../kit/Sheet";
+import { raisesKeyboard } from "../shell/focusBack";
 import { outcomeWhere, pickableOutcomes } from "../outcome/pickable";
 
 /** A new discussion in a project (a new thread from Home) that starts with a reference. */
@@ -43,13 +44,16 @@ function NoteChip(props: { draft: string; note: PendingNote }): JSX.Element {
   const back = () => setTimeout(() => chip?.querySelector<HTMLElement>(".acb")?.focus({ preventScroll: true }));
   // Whether it was spoken as it opened: what Cancel puts back after a keep.
   let wasVoice = false;
-  /** Taken off: the focus goes to the chip after it, else the one before, else the composer's words. */
+  /** Taken off: the focus goes to the chip after it, else the one before, else the composer's words (no keyboard raised). */
   const remove = () => {
     const li = chip;
     const host = li?.closest(".cmp");
     const next = (li?.nextElementSibling ?? li?.previousElementSibling)?.querySelector<HTMLElement>(".acb");
     dropNote(props.draft, props.note.id);
-    setTimeout(() => (next?.isConnected ? next : host?.querySelector<HTMLElement>("#msg"))?.focus({ preventScroll: true }));
+    setTimeout(() => {
+      const to = next?.isConnected ? next : host?.querySelector<HTMLElement>("#msg");
+      if (to && !raisesKeyboard(to)) to.focus({ preventScroll: true });
+    });
   };
   return (
     <li class={{ ach: true, chn: true, "is-editing": editing() }} ref={(el) => (chip = el)}>

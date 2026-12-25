@@ -26,6 +26,7 @@ import type { Shown } from "../asks/pageNotes";
 import { pageKindOf, pageViewId } from "../asks/pageKind";
 import { HtmlView } from "../viz/HtmlView";
 import { cleanHtml, elementAt, heldBy, keyStyles, quoteText, selectorOf } from "./marks";
+import { raisesKeyboard } from "../shell/focusBack";
 
 /**
  * A page of the record. `project`: the project the page belongs to, whose wiki's pictures it draws (none: only
@@ -64,8 +65,11 @@ let opened = 0;
 export const reviewsOpened = (): number => opened;
 /** The Review open now, if any (a waiting opener reads it to let go the moment another is opened). */
 export const reviewShown = shown;
+// Whether the focus stays off what had it as Review opened (`raisesKeyboard`).
+const [quietClose, setQuietClose] = createSignal(false, { ownedWrite: true });
 function show(next: Open | null): void {
   const was = current;
+  if (next && !was) setQuietClose(document.activeElement instanceof HTMLElement && raisesKeyboard(document.activeElement));
   current = next;
   if (next) opened += 1;
   setShown(next);
@@ -455,7 +459,7 @@ export function ReviewHost(): JSX.Element {
     <Dialog open={!!shown()} onOpenChange={(o: boolean) => o || show(null)}>
       <div class="s10h rvw">
         <DialogBackdrop class="veil" />
-        <DialogContent class="rvx">
+        <DialogContent class="rvx" finalFocus={quietClose() ? "none" : "trigger"}>
           <Show when={shown()} keyed>
             {(o) => <Stage open={o} />}
           </Show>

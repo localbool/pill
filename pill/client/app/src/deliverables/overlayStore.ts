@@ -5,6 +5,7 @@
 import { createSignal } from "solid-js";
 import type { DeliverableTarget } from "./DeliverableView";
 import type { DeliverableNoteSink } from "./noteSinkBridge";
+import { focusSpot, type FocusSpot } from "../shell/focusBack";
 import { captureOrigin, collapseGhost, dropOrigin, peekOriginElement, shrinkTarget } from "../shell/spatialTransition";
 
 /** Where a file is among several shown together (a gallery's), and how to open another of them in its place. */
@@ -38,6 +39,8 @@ export interface OverlayOpen extends OverlayRequest {
   /** What opened the first of them (a chip, a picture): focus goes back to it once the overlay closes, however many
    * were opened in its place since (a gallery's Next). */
   opener: HTMLElement | null;
+  /** `opener` as it stood then: its caret, and whether a key opened it (`giveFocusBack`). */
+  back: FocusSpot | null;
   /** What its silhouette shrinks back onto as it closes (the card it was opened from, else `opener`), held weakly and
    * this open's own: a file open in the Side Panel under it keeps its own (Wave N9b follow-up). */
   shrinkEl?: WeakRef<Element> | null;
@@ -89,7 +92,8 @@ function focusedOpener(): HTMLElement | null {
 
 /** Opens a file in the overlay, in place of any open now (keeping the first one's opener). */
 export function openDeliverableOverlay(req: OverlayRequest): OverlayOpen {
-  const open: OverlayOpen = { ...req, seq: ++seq, opener: current ? current.opener : focusedOpener() };
+  const opener = current ? current.opener : focusedOpener();
+  const open: OverlayOpen = { ...req, seq: ++seq, opener, back: current ? current.back : focusSpot(opener) };
   // Opened afresh, it grows from what opened it (a card that said so first keeps its say), and shrinks back onto that
   // as it closes: noted on this open alone, the origin left for the overlay to take as it mounts. One opened in
   // another's place (a gallery's Previous or Next) is there at once, and closes onto the first one's.

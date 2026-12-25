@@ -21,6 +21,7 @@ import type { JSX } from "@solidjs/web";
 import { AlertDialog, AlertDialogBackdrop, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@ui-sdk/solid/alert-dialog";
 import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from "@ui-sdk/solid/dialog";
 import { refocus } from "../settings/Overlay";
+import { raisesKeyboard } from "../shell/focusBack";
 import { Ic } from "../ui";
 import { Btn } from "./Button";
 import { fieldId } from "./Field";
@@ -99,21 +100,26 @@ function handTo(to: HTMLElement, frames = 90): void {
  * Unmade while still open (a caller's `<Show when={asking()}><Confirm open …/></Show>`, a screen that drops its sheet)
  * gives it back the same way, unless the address moved under it: a sheet unmade by a move to another screen leaves the
  * focus to that screen. Checked again a frame on, as a step back through the history lands after its press.
+ *
+ * A field that opened it (a composer's words, a chip in them pressed) is left alone where its focus would raise the
+ * software keyboard (`raisesKeyboard`).
  */
 function useOpener(open: () => boolean, instead?: () => HTMLElement | null): void {
   let opener: HTMLElement | null = null;
   let openedAt = "";
+  let quiet = false;
   const giveBack = () => {
     if (!opener) return;
     const named = instead ? untrack(instead) : null;
     const to = opener;
     opener = null;
     if (named) handTo(named);
-    else refocus(to);
+    else if (!quiet) refocus(to);
   };
   createEffect(open, (o) => {
     if (o) {
       opener = openerNow();
+      quiet = !!opener && raisesKeyboard(opener);
       openedAt = addressNow();
     } else giveBack();
   });
@@ -127,7 +133,7 @@ function useOpener(open: () => boolean, instead?: () => HTMLElement | null): voi
     requestAnimationFrame(() => {
       if (addressMoved(at)) return;
       if (named?.isConnected) handTo(named);
-      else refocus(to);
+      else if (!quiet) refocus(to);
     });
   });
 }

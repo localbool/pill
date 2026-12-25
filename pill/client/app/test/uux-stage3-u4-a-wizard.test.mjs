@@ -867,11 +867,12 @@ test("#18805: step 1 lists folded plugins under Custom plugins, each a plain row
   assert.match(choose, /asked = f\(\)\.plugin\.id;\s*setTarget\(\{ plugin: f\(\)\.plugin, name: foldedName\(f\(\)\.plugin, shownFolded\(\)\) \}\);/);
   // Cancelled while busy: nothing.
   assert.match(choose, /const cancelRemove = \(\) => \{\s*const t = target\(\);\s*if \(!t \|\| removeBusy\(\)\) return;[\s\S]{0,200}setTarget\(null\);\s*\};/);
-  // The kit's Confirm: a named return wins over its opener, nothing named leaves the opener's.
+  // The kit's Confirm: a named return wins over its opener, nothing named leaves the opener's. A field that opened it is left
+  // alone where its focus would raise the software keyboard (`quiet`, shell/focusBack.ts).
   const sheet = source("kit/Sheet.tsx");
   assert.match(sheet, /returnTo\?: \(\) => HTMLElement \| null;/);
   assert.match(sheet, /useOpener\(isOpen, \(\) => props\.returnTo\?\.\(\) \?\? null\);/);
-  assert.match(sheet, /const named = instead \? untrack\(instead\) : null;\s*const to = opener;\s*opener = null;\s*if \(named\) handTo\(named\);\s*else refocus\(to\);/);
+  assert.match(sheet, /const named = instead \? untrack\(instead\) : null;\s*const to = opener;\s*opener = null;\s*if \(named\) handTo\(named\);\s*else if \(!quiet\) refocus\(to\);/);
   // Named, the focus is handed over the dialog's own return (its trigger gone, a neighbour of it), unless the person
   // presses or types meanwhile.
   assert.match(sheet, /function handTo\(to: HTMLElement, frames = 90\): void \{[\s\S]{0,900}window\.addEventListener\("pointerdown", mine, opts\);\s*window\.addEventListener\("keydown", mine, opts\);/);

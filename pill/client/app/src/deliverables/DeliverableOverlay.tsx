@@ -19,6 +19,7 @@ import type { DeliverablePlacement } from "./adapterContract";
 import type { DeliverableSaveCheck } from "./DeliverableSurface";
 import { noteCount } from "./noteSinkBridge";
 import { closeDeliverableOverlay, overlayOpen, overlayShown, type OverlayOpen } from "./overlayStore";
+import { giveFocusBack } from "../shell/focusBack";
 import { expandFrom, shrinkTarget, takeOrigin } from "../shell/spatialTransition";
 import { pullAway } from "../kit/pullAway";
 import "./DeliverableOverlay.css";
@@ -134,13 +135,11 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
     else if (!root.contains(document.activeElement)) root.focus({ preventScroll: true });
   });
   // Focus goes back to what opened the first of them (a chip, a picture, a row) once it closes, as a dialog's does;
-  // never while another file is opened in its place (a gallery's step).
+  // never while another file is opened in its place (a gallery's step), nor to a composer's words where that raises the
+  // software keyboard (a chip pressed leaves the focus in the words, so they are its opener).
   onSettled(() => () => {
-    const opener = o.opener;
-    if (overlayOpen() || !opener) return;
-    queueMicrotask(() => {
-      if (opener.isConnected && !opener.closest("[inert]")) opener.focus({ preventScroll: true });
-    });
+    if (overlayOpen()) return;
+    queueMicrotask(() => giveFocusBack(o.back));
   });
   // The arrow keys step through a gallery, never out of a field, a control or the file itself (a PDF's pages).
   onSettled(() => {

@@ -90,6 +90,7 @@ import { hubUpdating } from "../shell/Updating";
 import { MODIFIERS, focusGivenBack, watchKeysTaken } from "./keysTaken";
 import { MODAL } from "../shell/WhatsNew";
 import { holdReload } from "../shell/unsaved";
+import { openedByKey } from "../shell/focusBack";
 import { openSystem } from "../settings/Settings";
 import { useAuthOf } from "../settings/Auth";
 import { useHubSetup } from "../shell/hub";
@@ -1620,9 +1621,12 @@ export function Composer(props: {
   const [pasteOpen, setPasteOpen] = createSignal<{ id: string; tokenId?: string; text?: string } | null>(null, { ownedWrite: true });
   // Kept in a plain variable too: Enter can come in the same task as the press that opened it.
   let pasteOpenNow = false;
+  // Whether a key opened it: on a finger's screen, only then do the words take the focus back (no keyboard raised).
+  let pasteByKey = false;
   const openPaste = (id: string, tokenId?: string, text?: string) => {
     if (!pasteOf(id)) return;
     pasteOpenNow = true;
+    pasteByKey = openedByKey();
     setPasteOpen({ id, tokenId, ...(text !== undefined ? { text } : {}) });
   };
   /** Let go of the open paste: edits not saved are offered back once (`Edits discarded`, Undo), never asked about. */
@@ -1635,7 +1639,7 @@ export function Composer(props: {
   const closePaste = () => {
     pasteOpenNow = false;
     setPasteOpen(null);
-    requestAnimationFrame(() => field?.focus(true));
+    if (!touchOnly() || pasteByKey) requestAnimationFrame(() => field?.focus(true));
   };
   /** The words as the field holds them now, kept as the draft (a chip changed in place: replaced, taken out, put back). */
   const sync = () => {
