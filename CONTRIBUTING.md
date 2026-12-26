@@ -4,7 +4,8 @@ Thanks for helping. Bug reports, fixes, docs and new channel or sandbox plugins 
 
 For anything bigger than a fix, open an issue first and say what you want to change and why, so
 nobody builds the same thing twice. Security problems go to security@pill.dev, not an issue (see
-[`SECURITY.md`](SECURITY.md)).
+[`SECURITY.md`](SECURITY.md)). For setup or plugin questions before opening an issue, ask in the
+[Pill Discord](https://pill.dev/discord).
 
 Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
