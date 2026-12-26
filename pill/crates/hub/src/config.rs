@@ -746,7 +746,9 @@ impl Config {
             relay_unauth_ms: None,
             relay_unauth_limit: None,
             nodes_url: None,
-            install: "curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash".into(),
+            // `--cli-only`: the bare line asks at a terminal what to
+            // install, and the command pasted after it would be its answer.
+            install: "curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash -s -- --cli-only".into(),
             idle_ms: None,
             helper_wait_ms: None,
             tool_wait_ms: None,
@@ -1785,6 +1787,8 @@ mod tests {
     /// https only, pipes into `bash` (install.sh is a bash script), and every
     /// flag it passes after `-s --` is one the repo's own install.sh takes,
     /// checked by running that script with them and `--help` (no network).
+    /// It says what to install, so install.sh never asks: the app gives it
+    /// with the join (or move-in) command on the next line, pasted together.
     #[test]
     fn the_default_install_line_runs_the_real_install_script_as_written() {
         let install = Config::at("/nowhere").install;
@@ -1803,6 +1807,7 @@ mod tests {
                 Vec::new()
             }
         };
+        assert!(flags.contains(&"--cli-only"), "{install} would ask at a terminal what to install");
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install.sh");
         let out = std::process::Command::new(words[0]).arg(&script).args(&flags).arg("--help").env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default()).output().unwrap();
         assert!(out.status.success(), "{install}: {}", String::from_utf8_lossy(&out.stderr));

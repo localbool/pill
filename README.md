@@ -16,7 +16,7 @@
   <a href="#install"><strong>Install</strong></a> &nbsp;·&nbsp;
   <a href="#macos"><strong>macOS</strong></a> &nbsp;·&nbsp;
   <a href="#linux"><strong>Linux</strong></a> &nbsp;·&nbsp;
-  <a href="#cli--always-on-hub"><strong>CLI &amp; Always-On Hub</strong></a> &nbsp;·&nbsp;
+  <a href="#scripts--servers"><strong>Scripts &amp; Servers</strong></a> &nbsp;·&nbsp;
   <a href="#build-from-source"><strong>Build from Source</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/pill-tech/pill/releases/latest"><strong>Releases</strong></a> &nbsp;·&nbsp;
   <a href="https://pill.dev"><strong>pill.dev</strong></a>
@@ -37,6 +37,22 @@
 ---
 
 ## Install
+
+One line, on macOS or Linux:
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash
+```
+
+It asks what to install, and nothing downloaded runs until the release's signature and checksums
+check out:
+
+1. **Desktop app:** Pill in its own window on this computer.
+2. **Headless server:** an always-on hub for a server, a VM or a Mac with no screen, used from your
+   other devices.
+3. **Join a hub:** adds this machine to a hub you already run.
+
+Or install the desktop app by hand:
 
 ### macOS
 
@@ -60,22 +76,16 @@ for `x86_64` and `ARM64`. In the folder you downloaded it to, set `v` to its ver
 | Fedora / RHEL (`.rpm`) | `sudo dnf install ./Pill-v$v-linux-$(uname -m).rpm` |
 | Any distribution (`.AppImage`) | `chmod +x ./Pill-v$v-linux-$(uname -m).AppImage && ./Pill-v$v-linux-$(uname -m).AppImage` |
 
-### CLI & Always-On Hub
+### Scripts & Servers
 
-On Linux or macOS, one line installs the `pill` CLI, the hub and the node. Nothing downloaded runs
-until the release's signature and checksums check out.
-
-```bash
-curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash
-```
-
-Add `--hub` to also run an always-on hub as a service (systemd on Linux, launchd on macOS):
+Say what to install and it asks nothing. An always-on hub, as a service (systemd on Linux, launchd
+on macOS):
 
 ```bash
 curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash -s -- --hub
 ```
 
-Headless servers, options and upgrades: [Install a release](#install-a-release). Building it
+`--desktop`, `--hub-only`, `--node`, `--cli-only` and upgrades: [Install a release](#install-a-release). Building it
 yourself: [Build from source](#build-from-source).
 
 ### Android
@@ -459,15 +469,23 @@ Found a vulnerability? Email **security@pill.dev**, not a public issue. See [`SE
 
 The quick start is under [Install](#install). The rest of this section is the detail behind it.
 
-On Linux or macOS, one line installs the `pill` CLI, the hub, the node and the rest of a signed
-release into `~/.local/bin` (`/usr/local/bin` for root with `--hub`). Nothing downloaded runs until
-the release's signature and checksums check out.
+At a terminal, the one line asks what to install. With one of these options after `| bash -s --`, it
+asks nothing:
 
-```bash
-curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash
-```
+| Option | Installs |
+| --- | --- |
+| `--desktop` | The desktop app: `Pill.app` on macOS; the `.deb`, `.rpm` or `.AppImage` that fits on Linux |
+| `--hub` | The programs, then a hub and a node beside it, as a service |
+| `--hub-only` | The same with no node on this machine. Other machines can join it once it has an address they can reach: [Add a machine](#add-a-machine) |
+| `--node` | The programs, then this machine as a node of a hub elsewhere, as a service |
+| `--cli-only` | The programs alone: the `pill` CLI, the hub, the node and the rest |
 
-Add `--hub` to also run a hub as a service: a systemd unit on Linux, and on macOS a launchd agent
+The programs go into `~/.local/bin` (`/usr/local/bin` for root with a service). With no terminal (CI,
+cloud-init), or with `--non-interactive` or `PILL_NONINTERACTIVE=1`, it never asks: the programs alone,
+unless an option says more. Whatever it installs is checked first against the release's signed
+manifest, by size and SHA-256.
+
+`--hub` runs a hub as a service: a systemd unit on Linux, and on macOS a launchd agent
 (a LaunchDaemon as root). It makes a workspace on the first run, waits until the hub says it is
 healthy, and prints a pairing link.
 
@@ -488,20 +506,32 @@ To stop and remove the service (add `sudo` if you set it up as root):
 curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash -s -- --uninstall-hub
 ```
 
+To run this machine as a node of a hub elsewhere, put the join token the hub gives you in a file only
+you can read, and give its address (as root, add `--service-user <user>`):
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash -s -- --node --hub-url ws://<address>:<port> --join-file <file>
+```
+
+It joins first, then runs as a service that holds no token: the node's key stays in its data folder
+(`~/.pill/node`, or `/var/lib/pill-node` for root). Run it again with `--node` alone to upgrade.
+`--uninstall-node` stops and removes the service, and keeps the data.
+
 - **Options:** `--data <dir>` sets where the data goes and `--clients <host:port>` sets where the hub
   listens (`127.0.0.1:7420` by default). `--help` lists the rest.
-- **Upgrading:** run the same line again. The hub keeps its data folder, address and user, and
-  reloads onto the new programs. Once it runs, Settings → Updates also updates the hub and every
+- **Upgrading:** run the same line again. The hub keeps its data folder, address and user, and whether
+  it has a node beside it (`--hub-only` or `--with-node` changes that), and where it takes other
+  machines (`PILL_HUB_NODES`, `PILL_HUB_NODES_URL`), and reloads onto the new programs. Once it runs, Settings → Updates also updates the hub and every
   machine you connected from the app, and can do it by itself (**Auto-update**: off by default,
   non-interrupting updates only, or all).
 - **Removing:** `--uninstall-hub` never deletes the data folder, and on Linux it leaves
   `pill-hub.service.d/` drop-ins in place.
 
-Every `--hub` run rewrites the whole unit or plist, so edits made in the file itself don't
+Every `--hub` run rewrites the whole unit or plist, so other edits made in the file itself don't
 survive. On Linux, put your changes in a drop-in instead (`systemctl edit pill-hub.service`, with
 `--user` for a user's own hub); launchd has no drop-ins. Change the data folder and address only
 with `--data` and `--clients`, never in a drop-in: a later `--hub` refuses a drop-in that sets
-`PILL_HUB_DATA` or `PILL_HUB_CLIENTS`, clears `Environment=`, has an `UnsetEnvironment=` or reads
+`PILL_HUB_DATA` or `PILL_HUB_CLIENTS`, sets a `PILL_HUB_LOCAL_NODE` other than the one asked for, clears `Environment=`, has an `UnsetEnvironment=` or reads
 an `EnvironmentFile=`, even when `--data` and `--clients` are given or the unit was removed. A
 drop-in's `User=` is read back and kept when the unit sets none (or the same user), but a later
 `--hub` refuses one that names another user than the unit's `User=` or `--service-user`. To stop
@@ -566,15 +596,18 @@ In a second terminal with the same `PILL_HUB_DATA`, ask for a pairing link and o
 ./pill/target/release/pill-hub cmd device.pair_link '{}'
 ```
 
-Each link pairs one screen, once. The command line pairs the first device only: after that, make
-links in Pill under Settings, Devices. If you lose every paired device, stop the hub and run
-`pill-hub reset-devices`, which signs them all out and lets you start from a new link. To reach the
+Each link pairs one screen, once. The hub's own terminal can pair another at any time: run this
+again, or `pill pair`, which also shows the link as a code to scan and lets you approve the screen that
+opens it (`pill` alone opens the same from its home screen). Or make links in Pill under Settings,
+Devices. If you lose every paired device, pair a new one this way and revoke the lost ones from it, or
+stop the hub and run `pill-hub reset-devices`, which signs them all out. To reach the
 hub from a phone or an iPad, use Tailscale, an address of your own, or a pill.link relay.
 
 ### Add a machine
 
-Restart the hub with `PILL_HUB_NODES=<address>:<port>` on an address the other machine can reach.
-Then make a join token in Pill under Settings, Places, Add machine, and use it on the other machine:
+Restart the hub with `PILL_HUB_NODES=<address>:<port>` on an address the other machine can reach (for a
+hub set up with `--hub` on Linux, `Environment=PILL_HUB_NODES=<address>:<port>` in a drop-in). Then make a
+join token in Pill under Settings, Places, Add machine, and use it on the other machine:
 
 ```bash
 printf '%s' '<token>' | pill-node join --join-stdin --hub ws://<address>:<port>

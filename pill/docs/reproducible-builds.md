@@ -41,14 +41,14 @@ unchanged. Before it writes anything, it:
      so a signature made for anything else is refused;
 2. refuses an expired manifest, a sequence number below the last one it installed, and an older version
    than the one installed (unless you ask for a downgrade);
-3. checks your platform's tarball against the manifest's size and SHA-256 (and against `PILL_SHA256`, when
+3. checks your platform's tarball (or, for the desktop app, its `.dmg`, `.deb`, `.rpm` or `.AppImage`) against the manifest's size and SHA-256 (and against `PILL_SHA256`, when
    you set it), unpacks it, and checks that `pill --version` is the manifest's version.
 
 To install one exact release and pin its hash as well:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh -o install.sh
-PILL_VERSION=1.2.3 PILL_SHA256=<sha256 of the tarball> bash install.sh
+PILL_VERSION=1.2.3 PILL_SHA256=<sha256 of the tarball> bash install.sh --cli-only
 ```
 
 [`install.ps1`](../scripts/install.ps1) checks both formats the same way on Windows, with .NET in place of

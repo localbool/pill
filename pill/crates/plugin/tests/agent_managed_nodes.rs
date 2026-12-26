@@ -461,7 +461,7 @@ fn cloud_init_text(key: &str) -> String {
 /// The two `runcmd` commands of that cloud-init, install then join, each
 /// as the one word after `sh -c`.
 fn runcmd() -> [String; 2] {
-    let install = "curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash";
+    let install = "curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash -s -- --cli-only";
     let join = "printf '%s' 'pj_0123456789abcdef' | pill-node join --join-stdin --hub wss://hub.example.com/nodes";
     [install.to_owned(), format!("({join}) > /var/log/pill-node-join.log 2>&1 < /dev/null &")]
 }

@@ -2160,9 +2160,9 @@ mod tests {
 
     #[test]
     fn cloud_init_starts_the_node_in_the_background_after_its_install() {
-        let snippet = cloud_init("curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash", "printf '%s' 'pj_x' | pill-node join --join-stdin --hub ws://hub:7801");
+        let snippet = cloud_init("curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash -s -- --cli-only", "printf '%s' 'pj_x' | pill-node join --join-stdin --hub ws://hub:7801");
         assert!(snippet.starts_with("#cloud-config\nruncmd:\n"), "{snippet}");
-        assert!(snippet.contains("[sh, -c, \"curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash\"]"), "{snippet}");
+        assert!(snippet.contains("[sh, -c, \"curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash -s -- --cli-only\"]"), "{snippet}");
         assert!(snippet.contains("pill-node join --join-stdin --hub ws://hub:7801) > /var/log/pill-node-join.log 2>&1 < /dev/null &\"]"), "{snippet}");
     }
 }

@@ -15,12 +15,15 @@
 //   pinned-version        PILL_VERSION installs that release; a swapped manifest refused
 //   lying-binary          a pill whose --version is not the manifest's: never moved in
 //   insecure-mirror       an http:// mirror: refused
+//   cli-only              --cli-only, --non-interactive: the programs alone (install.sh)
+//   desktop               --desktop: the desktop app, held to the same manifest (install.sh)
+//   no-desktop            a release with no desktop app: refused (install.sh)
 //   real-pill             the real pill (crates/plugin) shipped, installed, self-checked
 //   truncated             install.sh cut short anywhere runs nothing
 //
 // And the keys baked into both scripts are `pill-release allowed-signers`'.
 
-import { CASES, checkBakedKeys, findPwsh, locatePillBin, locateReleaseBin, realPillCase, truncatedInstallRunsNothing } from "../lib/install.mjs";
+import { CASES, SH_CASES, checkBakedKeys, findPwsh, locatePillBin, locateReleaseBin, realPillCase, truncatedInstallRunsNothing } from "../lib/install.mjs";
 
 export const id = 8;
 export const name = "Install";
@@ -28,6 +31,7 @@ export const name = "Install";
 export function plan(ctx, lane) {
   lane.plan("baked-keys", "install.sh and install.ps1 bake pill-release allowed-signers");
   for (const c of Object.keys(CASES)) lane.plan(`install.sh:${c}`, "a file:// mirror signed with the test keys");
+  for (const c of Object.keys(SH_CASES)) lane.plan(`install.sh:${c}`, "what install.sh alone installs, from the same mirror");
   lane.plan("install.sh:real-pill", "the pill crates/plugin builds, installed and self-checked");
   lane.plan("install.sh:truncated", "install.sh cut short anywhere runs nothing");
   lane.plan("install.ps1", "the same cases under pwsh, when it is installed");
@@ -47,6 +51,10 @@ export async function run(ctx, lane) {
   for (const [c, fn] of Object.entries(CASES)) {
     if (ctx.isAborted?.()) return;
     await lane.check(`install.sh:${c}`, () => fn("sh", ctx.sandbox.dir("lane8", "sh", c), releaseBin));
+  }
+  for (const [c, fn] of Object.entries(SH_CASES)) {
+    if (ctx.isAborted?.()) return;
+    await lane.check(`install.sh:${c}`, () => fn(ctx.sandbox.dir("lane8", "sh", c), releaseBin));
   }
   const realPill = locatePillBin(ctx.env ?? process.env, ctx.bins?.dir ?? null);
   if (realPill.bin) {
