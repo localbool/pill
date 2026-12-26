@@ -12,14 +12,19 @@
 // - A box at its end in the wheel's way: the pane goes on (the browser would keep a latched gesture on the box).
 // - A box that keeps its overscroll (`contain`) with nothing in it to scroll: the browser stops the wheel there all the
 //   same, and the pane never moves. It holds nothing back: the wheel is handed to the pane.
-// - A part of a pane beside what scrolls in it (its bar, its composer, its margin, the setup guide's room): the wheel
-//   goes to the pane's one scroller (`besideFeed`). A pane with two that scroll is left alone: neither is the one.
+// - A part of a pane beside what scrolls in it (its bar, its composer, its margin, the setup guide's room, a docked tree
+//   too short to scroll): the wheel goes to the pane's one scroller (`besideFeed`). Only the panes' own (`FEEDS`) are
+//   counted: a list or a tree beside one that scrolls is no second. With two of them, the one that is the pane's direct
+//   child; with none or several of those, nothing moves.
 //
 // Never: a pinch (Ctrl) or Cmd with the wheel (a zoom), a sideways wheel or Shift (the box's own sideways scroll), a
-// touch (fingers are the browser's: nothing here listens to them), a wheel a handler that ran before this one already
-// took (`defaultPrevented`: this listens first, on the document's capture, so only the browser's own or an earlier
-// capture's), anything over an overlay, a menu, a dialog, a sheet or an Expanded or Compared file (`CONTAINED`), or
-// while a picker holds the page still (thread/scrollHold.ts).
+// touch (fingers are the browser's: one put down only ends a move under way), a wheel a handler that ran before this one
+// already took (`defaultPrevented`: this listens first, on the document's capture, so only the browser's own or an earlier
+// capture's), anything over an overlay, a menu, a dialog, a sheet, a scrim, a panel of content beside the pane or an
+// Expanded or Compared file (`CONTAINED`), a pane that is inert, or while a picker holds the page still
+// (thread/scrollHold.ts).
+//
+// How the pane moves for a wheel taken here (a notch eased, a swipe's glide on WebKitGTK) is shell/paneMotion.ts.
 //
 // A wheel the browser does not let be taken (`!cancelable`) belongs to a gesture it has latched already, on whatever
 // the gesture's first wheel went to (`wheelStep`): taking it here would scroll twice. It is never decided again: on a
@@ -30,7 +35,9 @@
 // goes over them as over anything else. A wheel handed on is marked (`isPassedThroughWheel`): the thread
 // (thread/follow.ts) reads it as the reader's own scroll of the thread, so a scroll up over a table lets go of the end.
 
+import { lessMotion } from "../appearance/motion";
 import { canScroll, pageHeld } from "../thread/scrollHold";
+import { isWebKitGtk, moveBy, paneMotion, wheelKind, type PaneMotion } from "./paneMotion";
 
 /**
  * The panes that scroll as a whole: a thread or discussion, a screen's main pane, a transcript, a wiki page, a page's
@@ -41,10 +48,16 @@ export const FEEDS = ".msgs, .main, .trx, .wk-pane, .u-body, .pj-gl, .ab-logw, .
 
 /** What a wheel beside a pane's scroller is still in: a thread, a screen, the setup guide. */
 export const HOSTS = ".th, .main, .ofl";
-/** What reads the wheel itself (a file's own zoom and pan, a terminal): never handed to a pane from beside it. */
+/** What reads the wheel itself (a file on a page of its own, its zoom and pan; a terminal): never handed to a pane from
+ *  beside it. A file in a side panel is the panel's (`CONTAINED`). */
 export const OWN_WHEEL = ".dlv-page, .tm-host";
 
-/** What keeps its own scroll whatever happens: overlays, menus, dialogs, sheets, Expanded and Compared files. */
+/**
+ * What keeps its own scroll whatever happens: overlays, menus, dialogs, sheets, scrims, Expanded and Compared files, and
+ * the panels of content beside a pane, docked or over it (a thread's side panels, Board's inspector, a chat's About).
+ * Board's channel tree is a way round the pane, not content: docked, its rows (a listbox like a picker's) hand the wheel
+ * on; as the narrow board's drawer over the stream it is contained.
+ */
 export const CONTAINED = [
   ".dlo",
   '.akp-file[data-placement="compare"]',
@@ -52,7 +65,7 @@ export const CONTAINED = [
   '[role="dialog"]',
   '[role="alertdialog"]',
   '[role="menu"]',
-  '[role="listbox"]',
+  '[role="listbox"]:not(.ab-lb)',
   "dialog",
   "[popover]",
   ".upop",
@@ -60,6 +73,14 @@ export const CONTAINED = [
   ".pkst",
   ".lns-bd",
   ".lnp-bd",
+  ".lnp",
+  ".lnp-scrim",
+  ".dlp",
+  ".te-ol-scrim",
+  ".pdfe-scrim",
+  ".ab-insp",
+  ".s10m.compact .ab-tree",
+  ".s10k .ccx",
   ".dp",
   ".vhv-scrim",
   "[data-scroll-contain]",
@@ -126,6 +147,8 @@ export interface Env<E extends Box = Box> {
   feedIn?(el: E): E | null | undefined;
   /** Whether it reads the wheel itself (`OWN_WHEEL`). */
   ownWheel?(el: E): boolean;
+  /** Whether this browser moves nothing for a diagonal wheel over a box that fits what is in it (Chrome). */
+  stallsOnFit?: boolean;
 }
 
 /**
@@ -200,11 +223,11 @@ export function decide<E extends Box>(e: WheelLike, env: Env<E>): Decision<E> {
     }
     // Nothing in it to scroll down, and its overscroll kept in: the browser would stop the wheel at it.
     if ((scrolls(s.overflowY) || s.overflowY === "hidden") && (s.overscrollBehaviorY === "contain" || s.overscrollBehaviorY === "none")) pass = true;
-    // A down wheel with sideways noise would latch onto a box that scrolls sideways. One that fits, too: Chrome moves
-    // nothing for such a wheel over a table or code exactly as wide as its box (seen in Chrome 160, test/
-    // scroll-dead-zones-browser.test.mjs; why is not known). A page's own body that fits is left to the browser, which
-    // scrolls past it.
-    if (e.deltaX !== 0 && scrolls(s.overflowX) && (!env.isFeed(n) || n.scrollWidth > n.clientWidth + 1)) pass = true;
+    // A down wheel with sideways noise would latch onto a box that scrolls sideways. In Chrome one that fits, too: it
+    // moves nothing for such a wheel over a table or code exactly as wide as its box (seen in 160, test/
+    // scroll-dead-zones-browser.test.mjs; why is not known). WebKit scrolls the pane there itself (WebKitGTK 2.50 to 2.54
+    // measured), and is left to. So is Chrome over a page's own body that fits, which it scrolls past.
+    if (e.deltaX !== 0 && scrolls(s.overflowX) && (n.scrollWidth > n.clientWidth + 1 || (env.stallsOnFit && !env.isFeed(n)))) pass = true;
   }
   return { kind: "feed", feed, pass: pass && e.cancelable, dy };
 }
@@ -233,12 +256,6 @@ function swept(feed: Element, at: number): void {
   );
 }
 
-/** Moves the pane by `dy` at once (a wheel's own step, no easing of its own to fight the next one). */
-function scrollFeed(feed: Element, dy: number): void {
-  if (typeof (feed as HTMLElement).scrollBy === "function") (feed as HTMLElement).scrollBy({ top: dy, behavior: "instant" });
-  else feed.scrollTop += dy;
-}
-
 /** Tells the pane of a wheel that was not over it, as a wheel of its own marked handed on (a thread reads from it which
  *  way the reader goes). */
 function tell(feed: Element, dy: number): void {
@@ -250,10 +267,10 @@ function tell(feed: Element, dy: number): void {
 }
 
 /** The one scroller of a pane: the only one of `FEEDS` in it with something to scroll, or its own child among several.
- *  One in an overlay drawn inside the pane is the overlay's. */
+ *  One in an overlay drawn inside the pane is the overlay's; an inert one (under a panel open over it) holds still. */
 function feedIn(host: Element, view: Window): Element | null {
   const all = [...host.querySelectorAll(FEEDS)].filter((f) => {
-    if (f.clientHeight === 0 || f.scrollHeight <= f.clientHeight + 1 || !scrolls(view.getComputedStyle(f).overflowY)) return false;
+    if (f.clientHeight === 0 || f.scrollHeight <= f.clientHeight + 1 || !scrolls(view.getComputedStyle(f).overflowY) || f.closest("[inert]")) return false;
     const over = f.closest(CONTAINED);
     return !over || over === host || !host.contains(over);
   });
@@ -262,8 +279,26 @@ function feedIn(host: Element, view: Window): Element | null {
   return own.length === 1 ? own[0]! : null;
 }
 
+/**
+ * `feedIn`, looked for once a gesture and not once a wheel: it goes through the whole pane, a long thread's turns too.
+ * Looked for again after `ACTIVE_MS`, at a press (`forget`), or as the one found is gone, inert or has nothing to scroll.
+ */
+function feedFinder(view: Window) {
+  let found: { host: Element; feed: Element | null; at: number } | null = null;
+  const good = (f: Element | null) => !f || (f.isConnected && f.clientHeight > 0 && f.scrollHeight > f.clientHeight + 1 && !f.closest("[inert]"));
+  return {
+    find(host: Element, now: number): Element | null {
+      if (!found || found.host !== host || now - found.at >= ACTIVE_MS || !good(found.feed)) found = { host, feed: feedIn(host, view), at: now };
+      return found.feed;
+    },
+    forget(): void {
+      found = null;
+    },
+  };
+}
+
 /** The page's own reading of it: computed style, the selectors above, what was pressed or focused. */
-function pageEnv(doc: Document, engagedEl: () => Element | null, now: number): Env<Element> {
+function pageEnv(doc: Document, engagedEl: () => Element | null, now: number, find: (host: Element, now: number) => Element | null, stallsOnFit: boolean): Env<Element> {
   const view = doc.defaultView ?? window;
   return {
     style: (el) => view.getComputedStyle(el),
@@ -277,8 +312,9 @@ function pageEnv(doc: Document, engagedEl: () => Element | null, now: number): E
     },
     activeAt: (feed) => lastWheel.get(feed) ?? -Infinity,
     now,
-    feedIn: (el) => (el.matches(HOSTS) ? feedIn(el, view) : undefined),
+    feedIn: (el) => (el.matches(HOSTS) ? find(el, now) : undefined),
     ownWheel: (el) => el.matches(OWN_WHEEL),
+    stallsOnFit,
   };
 }
 
@@ -299,7 +335,9 @@ export function forwardWheel(frame: Element, deltaY: number, deltaMode: number):
   swept(feed, performance.now());
   // Told to the pane as a wheel of its own, then moved.
   tell(feed, dy);
-  scrollFeed(feed, dy);
+  // The frame says how far, never from what: at once, and where a swipe glides, only for a run no mouse's notches make.
+  if (motion) motion.take(feed, dy, "step", performance.now(), 5);
+  else moveBy(feed, dy);
   return true;
 }
 
@@ -373,11 +411,13 @@ export function wheelStep<E extends Box & { isConnected?: boolean }>(latch: Latc
 }
 
 let stopAll: (() => void) | null = null;
+/** What moves the panes, while the page is listened to. */
+let motion: PaneMotion | null = null;
 
 /**
  * Listens on the page (once; again only after the returned call): every wheel is decided before anything in the page
  * hears it (capture on the document), and a wheel handed on is taken from the browser (`preventDefault`) and moved here.
- * Press and focus are only read. Touch is never listened to.
+ * Press and focus are only read; a press, a key or a finger put down ends a move under way.
  */
 export function startScrollPassThrough(doc: Document = document): () => void {
   if (stopAll) return stopAll;
@@ -385,31 +425,47 @@ export function startScrollPassThrough(doc: Document = document): () => void {
   let pressed: Element | null = null;
   // What the gesture under way is latched to (`wheelStep`); a press starts afresh.
   const latch: Latch<Element> = { kind: null, feed: null };
+  const view = doc.defaultView ?? window;
+  const ua = view.navigator?.userAgent ?? "";
+  const gtk = isWebKitGtk(ua);
+  const stallsOnFit = /Chrom(e|ium)\//.test(ua);
+  const moves = paneMotion({ now: () => performance.now(), raf: (fn) => view.requestAnimationFrame(fn), caf: (id) => view.cancelAnimationFrame(id), glides: gtk, less: () => lessMotion(view), held: pageHeld });
+  motion = moves;
+  const finder = feedFinder(view);
+  const still = () => moves.stop();
   const press = (e: Event) => {
     pressed = e.target instanceof Element ? e.target : null;
     latch.kind = null;
     latch.feed = null;
+    finder.forget();
+    still();
   };
   const wheel = (e: WheelEvent) => {
-    if (!e.isTrusted || pageHeld()) return;
+    if (!e.isTrusted) return;
+    if (pageHeld()) return still();
     const now = performance.now();
-    const step = wheelStep<Element>(latch, e.cancelable, () => decide<Element>(e, pageEnv(doc, () => pressed, now)));
+    const step = wheelStep<Element>(latch, e.cancelable, () => decide<Element>(e, pageEnv(doc, () => pressed, now, finder.find, stallsOnFit)));
     // The pane moves (the browser's own scroll, or handed on): a sweep under way, and a press in a box is let go.
     if (step.letGoPress) pressed = null;
     if (step.sweep) swept(step.sweep, now);
-    if (!step.take) return;
+    // The browser's own, or nothing's: what was under way here is over.
+    if (!step.take) return still();
     e.preventDefault();
     passed.add(e);
     if (step.take.beside) tell(step.take.feed, step.take.dy);
-    scrollFeed(step.take.feed, step.take.dy);
+    moves.take(step.take.feed, step.take.dy, wheelKind(e, gtk), e.timeStamp);
   };
   const opts = { capture: true, passive: false } as const;
   const quiet = { capture: true, passive: true } as const;
   doc.addEventListener("wheel", wheel, opts);
   doc.addEventListener("pointerdown", press, quiet);
+  for (const t of ["keydown", "touchstart"]) doc.addEventListener(t, still, quiet);
   const stop = () => {
     doc.removeEventListener("wheel", wheel, opts);
     doc.removeEventListener("pointerdown", press, quiet);
+    for (const t of ["keydown", "touchstart"]) doc.removeEventListener(t, still, quiet);
+    still();
+    if (motion === moves) motion = null;
     if (stopAll === stop) stopAll = null;
   };
   stopAll = stop;

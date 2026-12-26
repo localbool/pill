@@ -25,7 +25,7 @@ export const GUIDE = { name: "setup guide", step: "harnesses", pane: ".ofl", col
 export const GUIDE_HUB = JSON.stringify({ PILL_HUB_FEATURES: "none,capsules,onboarding_flow" });
 
 export const HELPERS = `(() => {
-  const FEEDS = '.msgs, .main, .u-body, .ofl-pane, .ofl-main';
+  const FEEDS = '.msgs, .main, .u-body, .ofl-pane, .ofl-main, .ab-logw, .trx';
   const d = (window.__dz = {});
   const live = (e) => e.clientHeight > 0 && e.scrollHeight > e.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(e).overflowY);
   d.pane = (q) => [...document.querySelectorAll(q)].find((e) => e.getBoundingClientRect().height > 100);
@@ -59,6 +59,11 @@ export const HELPERS = `(() => {
   // How much wider than its box what is in it really is, parts of a pixel and all (scrollWidth is whole pixels).
   d.part = (n) => { const r = document.createRange(); r.selectNodeContents(n); const c = getComputedStyle(n); return Math.round((r.getBoundingClientRect().width - (n.getBoundingClientRect().width - parseFloat(c.borderLeftWidth) - parseFloat(c.borderRightWidth) - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight))) * 1000) / 1000; };
   d.boxes = (x, y) => { const out = []; for (let n = document.elementFromPoint(x, y); n && n !== d.p && !d.all.includes(n); n = n.parentElement) { const c = getComputedStyle(n); if (/auto|scroll|hidden/.test(c.overflowX + c.overflowY)) out.push({ at: d.name(n), over: c.overflowX + '/' + c.overflowY + ' ' + c.overscrollBehaviorY, room: [n.scrollWidth - n.clientWidth, n.scrollHeight - n.clientHeight], part: d.part(n), now: [Math.round(n.scrollLeft), Math.round(n.scrollTop)] }); } return out; };
+  // A point on what \`q\` finds on screen, half way down it or at its top edge: its middle, or nearer a side where something
+  // else is over that. Where a wheel over it is sent; null where it is on top at none of them.
+  d.at = (q, edge) => { const e = [...document.querySelectorAll(q)].find((n) => n.getClientRects().length); if (!e) return null; const r = e.getBoundingClientRect(), y = Math.round(edge ? r.top + 12 : r.top + r.height / 2); for (const part of [0.5, 0.1, 0.9]) { const x = Math.round(r.left + r.width * part), on = document.elementFromPoint(x, y); if (on && (e === on || e.contains(on))) return { x, y }; } return null; };
+  // Where the scroller is on each frame, from now until it has been still for ten.
+  d.film = () => { const f = (d.frames = []); let same = 0, n = 0; d.filmed = new Promise((done) => (function look() { const y = d.all[0].scrollTop; same = f.length && f.at(-1) === y ? same + 1 : 0; f.push(y); if ((same >= 10 && f[0] !== y) || ++n > 90) return done(f); requestAnimationFrame(look); })()); return true; };
   // At rest: nothing in the pane growing any more (the setup guide's rows come in after it is drawn).
   d.grown = () => new Promise((done) => { const end = performance.now() + 15000; let last = '', since = performance.now(); (function look() { const now = d.all.map((e) => e.scrollHeight).join(); if (now !== last) (last = now), (since = performance.now()); if (performance.now() - since > 1500 || performance.now() > end) return done(true); requestAnimationFrame(look); })(); });
   return true;
@@ -69,7 +74,7 @@ export const HELPERS = `(() => {
  * (scrollPassThrough.ts ACTIVE_MS). A thread just opened holds its end, and lets go of it only for the reader's own
  * scroll up, so one is made; the setup guide grows as it loads. Where it stands then, or null: it never held.
  */
-async function place(io, up) {
+export async function place(io, up) {
   for (let i = 0; i < 12; i++) {
     await io.run("__dz.middle()");
     await new Promise((r) => setTimeout(r, 380));
