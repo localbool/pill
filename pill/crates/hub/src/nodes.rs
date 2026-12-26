@@ -7598,7 +7598,14 @@ mod silent_cut_tests {
         assert_eq!(waits.lock().unwrap().last(), Some(&None), "it waits no more");
         listening.abort();
         let _ = listening.await;
-        assert!(std::net::TcpListener::bind(at).is_ok(), "the port is let go with the task");
+        // Let go with the task. With the other tests beside it the port is
+        // sometimes in use a moment more; a listener left behind would have
+        // it for good.
+        let within = tokio::time::Instant::now() + Duration::from_secs(5);
+        while let Err(err) = std::net::TcpListener::bind(at) {
+            assert!(tokio::time::Instant::now() < within, "the port is not let go with the task: {err}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         world.end().await;
     }
 
