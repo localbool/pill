@@ -64,7 +64,7 @@ html[data-mode="paper"] .dlv-redline{--rl-0:#1F5FBF;--rl-1:#7A3DB8;--rl-2:#0B6E6
   .dlv-office-doc .dlv-para>.dlv-rl-changebar::before{inset-inline-start:3px}
 }
 /* The words a comment is being written on. */
-::highlight(dlv-doccomment-target){background-color:rgba(17,85,204,0.22)}
+:where(.dlv-office-doc *)::highlight(dlv-doccomment-target){background-color:rgba(17,85,204,0.22)}
 
 /* ------------------------------------------------------------------------------------------------ its tools */
 
