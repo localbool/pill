@@ -36,7 +36,7 @@ import { LRow, LRows } from "../DetailParts";
 import { Apart } from "./parts";
 import { browserAppOf, browserIdOf, copyPairLink, dropPairLink, hostProof, hostProofOffered, hubHereKnown, hubHereWaitMs, hubIsHere, install, integrationRows, noteTested, pairPoll, pairStep, profileUpdate, profilesOf } from "./api";
 import { count, profileMachine, said as saidList } from "./catalog";
-import { Wait, clock } from "./SetupFields";
+import { SettingUp, Wait, clock } from "./SetupFields";
 import { DIA, answeredOther, storeNamed, unsureWhich } from "./browserPick";
 import { freeName } from "./SetupSheet";
 import type { Setup } from "./SetupSheet";
@@ -375,7 +375,7 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
       if ("reason" in p) return void x.to("failed", p.reason);
       pid = p.id;
       x.say(`Adding ${tool} to ${x.hostName()}`);
-      const a = await install(e.id, x.host());
+      const a = await x.whileInstalling(tool, () => install(e.id, x.host()));
       if (!x.live(gen)) return;
       if (!a.ok) return void x.to("failed", x.words(a.reason, `${tool} could not be added to ${x.hostName()}.`));
       toolAdded = !hadConn && a.output.installed !== false;
@@ -641,19 +641,21 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
       </LRows>
     );
   };
-  /** What is the member's to do now (in the text colour), and what Pill waits for. */
+  /** Nothing is the member's to do until the tool is on the machine: only then are the steps said (`now`). */
+  const adding = () => !added() && !again;
+  /** The machine's name alone: a machine's heartbeat, which lists them all again, draws nothing again under the rows. */
+  const machine = createMemo(() => x.hostName());
+  /** What is the member's to do now (in the text colour), and what Pill waits for, once the tool is there. */
   const now = () => {
-    const words = { browser: name(), machine: x.hostName() };
+    if (adding()) return null;
+    const words = { browser: name(), machine: machine() };
     if (test() === "ok" || test() === "bad") return null;
     if (test() === "run") return <Wait label="Testing">{`Testing ${name()}.`}</Wait>;
     if (!seen() && !until() && !over()) {
       return (
         <>
           <p class="um-int-say um-int-now">{`${fillWords(ep.enable_instructions, words)}${opened() || maybe() ? " Already added? Copy the link." : ""}`}</p>
-          <Show when={!added()}>
-            <Wait>{`Adding ${tool} to ${x.hostName()}.`}</Wait>
-          </Show>
-          <Show when={added() && opened()}>
+          <Show when={opened()}>
             <Wait>{`Waiting for ${name()}. Checked every ${count(Math.round(pollMs / 1000), "second")}.`.replace("every 1 second", "every second")}</Wait>
           </Show>
         </>
@@ -705,6 +707,12 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
           <Note fault>{rowWhy()}</Note>
         </Show>
         {rowsPart()}
+        {/* Apart from `now`, which is drawn again as what it reads changes: a slow install keeps its one panel, its time and the member's place. */}
+        <Show when={adding()}>
+          <SettingUp x={x} name={tool} own>
+            <Wait>{`Adding ${tool} to ${x.hostName()}.`}</Wait>
+          </SettingUp>
+        </Show>
         {now()}
       </Show>
     </Show>

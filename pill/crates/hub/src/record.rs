@@ -103,16 +103,18 @@ pub const FEW_FILES_READERS: usize = 2;
 /// waits by key) and `record.rows` of one item by its `id` (the caller, the
 /// item, and by key what it names and at most `reads::BEHIND_BY_KEY_MOST`
 /// items waiting behind it; the few lines' reach where a message reported
-/// it) or of one job by its `id` that names no routine (the caller, the job,
-/// at most `reads::NAMED_BY_KEY_MOST` threads told of it and the few others
-/// it names by key; the places' reach), each seen through the caller's sight of only the threads
-/// it names (`reads::sight_among_bounded`: never every thread, contact or
-/// line). Never an unbounded scan (events since
-/// revision zero, every row of a large kind such as every wiki's pages or
-/// every contact, a search, a project's pulse): those stay on the shared
-/// queue, so nothing here is queued behind a long read that holds every
-/// shared reader. One that waits or runs 50 ms or more is said
-/// ([`slow_fast_read`]).
+/// it) or of one job by its `id` that names no routine, or that the caller
+/// may not read (the caller, the job, at most `reads::NAMED_BY_KEY_MOST`
+/// threads told of it and the few others it names by key; the places' reach
+/// where it names a place), each seen through the caller's sight of only the
+/// threads it names (`reads::sight_among_bounded`: never every thread, contact
+/// or line; where one of them is removed, its `held_among` reads the small
+/// `r_routine` table whole, for the routines that name it in passing). Never
+/// an unbounded scan (events since revision zero, every row of a large kind
+/// such as every wiki's pages or every contact, a search, a project's
+/// pulse): those stay on the shared queue, so nothing here is queued behind
+/// a long read that holds every shared reader. One that waits or runs 50 ms
+/// or more is said ([`slow_fast_read`]).
 pub const FAST_READERS: usize = 4;
 
 /// How many point look-up readers to open: [`FAST_READERS`], or one where
@@ -2149,8 +2151,24 @@ fn apply_batch(
 /// roles. Returns the owner. Done before the hub starts, with nothing else
 /// holding the record open.
 pub fn init(path: &Path, workspace: &str, owner: &str, clock: &dyn Clock) -> Result<MemberId, RecordError> {
+    init_with_timezone(path, workspace, owner, pill_proto::rows::UTC, clock)
+}
+
+/// [`init`] on a time zone of its own: a name the time zone database knows,
+/// or `auto` (this machine's), as `pill-hub init` makes one. A zone it does
+/// not know is refused before the record's file is made.
+pub fn init_with_timezone(path: &Path, workspace: &str, owner: &str, timezone: &str, clock: &dyn Clock) -> Result<MemberId, RecordError> {
+    check_timezone(timezone)?;
     let mut store = SqliteStore::open(path).map_err(|err| RecordError::Open(format!("{}: {err}", path.display())))?;
-    store.init(workspace, owner, clock.now()).map_err(|err| RecordError::Store(err.to_string()))
+    store.init_with_timezone(workspace, owner, timezone, clock.now()).map_err(|err| RecordError::Store(err.to_string()))
+}
+
+/// Refuses a time zone no workspace can be on.
+pub fn check_timezone(timezone: &str) -> Result<(), RecordError> {
+    if pill_record::timezone_known(timezone) {
+        return Ok(());
+    }
+    Err(RecordError::Store(format!("`{timezone}` is not a time zone the time zone database knows; use a name such as `Europe/Paris`, or `auto` for this machine's")))
 }
 
 /// Whether the record at `path` holds a workspace yet: only a look

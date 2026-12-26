@@ -24,6 +24,10 @@ use crate::{feed, hub, reduce, schema};
 /// The notes on one page, by the page their body names.
 pub(crate) const NOTES_OF_PAGE: &str = "json_extract(body, '$.page') = ?";
 
+/// A thread's own Allow once grants, by their `thread` index
+/// ([`SqliteStore::integration_grants_of`]).
+pub(crate) const INTEGRATION_GRANTS_OF: &str = "thread = ?";
+
 /// The open items one thread claims, by the `claim_thread` index.
 pub(crate) const OPEN_ITEMS_CLAIMED_BY: &str = "claim_thread = ? AND state = 'open'";
 
@@ -1393,6 +1397,23 @@ impl SqliteStore {
         owner: &str,
         now: Millis,
     ) -> Result<MemberId, StoreError> {
+        self.init_with_timezone(workspace, owner, UTC, now)
+    }
+
+    /// [`SqliteStore::init`] on a time zone of its own: a name the time zone
+    /// database knows, or `auto` (the hub's machine's). `init` alone starts
+    /// on UTC, the same on every machine.
+    pub fn init_with_timezone(
+        &mut self,
+        workspace: &str,
+        owner: &str,
+        timezone: &str,
+        now: Millis,
+    ) -> Result<MemberId, StoreError> {
+        if !crate::zone::known(timezone) {
+            return Err(StoreError::Other(format!("`{timezone}` is not a time zone the time zone database knows")));
+        }
+        let timezone = if pill_proto::settings::is_auto_timezone(timezone) { pill_proto::settings::AUTO_TIMEZONE } else { timezone.trim() };
         if self.rev.0 != 0 {
             return Err(StoreError::Other(
                 "the store already holds a workspace".into(),
@@ -1427,7 +1448,7 @@ impl SqliteStore {
                 name: workspace.to_owned(),
                 assistant_name: pill_proto::settings::DEFAULT_ASSISTANT_NAME.to_owned(),
                 assistant_picture: None,
-                timezone: UTC.to_owned(),
+                timezone: timezone.to_owned(),
                 rules_budget: None,
                 asks_first: AsksFirst::Nothing,
                 roles_asks_first_settled: true,
@@ -1788,6 +1809,14 @@ impl SqliteStore {
     /// `hand_on_stuck`, ...).
     pub fn open_items_claimed_by(&self, thread: &ThreadId) -> Result<Vec<Item>, StoreError> {
         Ok(ctx::list::<Item>(&self.conn, OPEN_ITEMS_CLAIMED_BY, &[Sql::Text(thread.to_string())])?)
+    }
+
+    /// The Allow once grants given to `thread`, of any integration, lapsed
+    /// or not (`IntegrationThreadGrant::holds_for` says which hold), read
+    /// through the grants' `thread` index: no other thread's are read. What
+    /// a thread may use is resolved from its own alone, as every turn starts.
+    pub fn integration_grants_of(&self, thread: &ThreadId) -> Result<Vec<IntegrationThreadGrant>, StoreError> {
+        Ok(ctx::list::<IntegrationThreadGrant>(&self.conn, INTEGRATION_GRANTS_OF, &[Sql::Text(thread.to_string())])?)
     }
 
     /// The items `thread` claims that are still owed (open, or put off
@@ -9190,5 +9219,60 @@ mod claim_thread_tests {
             let steps: Vec<String> = stmt.query_map(["x"], |row| row.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
             assert!(steps[0].starts_with(&format!("SEARCH {table}")), "{sql}: {steps:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod timezones {
+    use pill_proto::command::*;
+    use pill_proto::*;
+
+    use super::{RecordStore, SqliteStore};
+
+    const NOW: Millis = 1_800_000_000_000;
+
+    #[test]
+    fn a_store_starts_on_utc_unless_told_a_zone() {
+        let on = |timezone: Option<&str>| {
+            let mut store = SqliteStore::in_memory().unwrap();
+            match timezone {
+                None => store.init("A workspace", "The owner", NOW),
+                Some(zone) => store.init_with_timezone("A workspace", "The owner", zone, NOW),
+            }
+            .map(|_| store.all::<Workspace>().unwrap().remove(0).timezone)
+        };
+        assert_eq!(on(None).unwrap(), "UTC");
+        for auto in ["auto", "AUTO", ""] {
+            assert_eq!(on(Some(auto)).unwrap(), "auto", "`{auto}`");
+        }
+        assert_eq!(on(Some("Asia/Dubai")).unwrap(), "Asia/Dubai");
+        assert!(on(Some("Mars/Olympus")).unwrap_err().to_string().contains("Mars/Olympus"));
+    }
+
+    /// A routine only proposed (a state no command leaves one in today) has
+    /// no next run, and a new time zone gives it none.
+    #[test]
+    fn a_new_time_zone_leaves_a_proposed_routine_be() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", NOW).unwrap() };
+        let create = RoutineCreate {
+            id: None,
+            scope: Scope::Workspace,
+            name: "Morning".into(),
+            note: String::new(),
+            reads: None,
+            when: RoutineWhen::At { at: AtTimes { times: vec![9 * 60], days: Vec::new() } },
+            does: RoutineDoes::turn("Sum up."),
+            settings: RoutineSettings::default(),
+            gate: None,
+        };
+        store.apply(&Envelope::new("made".to_owned(), member.clone(), Command::RoutineCreate(create)), NOW).unwrap();
+        store.conn.execute("UPDATE r_routine SET body = json_set(body, '$.state', 'proposed', '$.next_at', NULL)", []).unwrap();
+        let before = store.all::<Routine>().unwrap();
+        assert_eq!((before[0].state, before[0].next_at), (RoutineState::Proposed, None));
+        let set = Command::WorkspaceSetTimezone(SetTimezone { timezone: "Asia/Dubai".into() });
+        let applied = store.apply(&Envelope::new("zone".to_owned(), member, set), NOW).unwrap();
+        assert_eq!(applied.events.iter().map(|e| e.kind).collect::<Vec<_>>(), vec![EventKind::WorkspaceTimezoneSet]);
+        assert_eq!(store.all::<Routine>().unwrap(), before);
     }
 }
