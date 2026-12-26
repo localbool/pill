@@ -2353,6 +2353,7 @@ mod tests {
             let folders = std::fs::read_dir(folder(&self.data())).into_iter().flatten().flatten().filter(|e| e.path().is_dir());
             folders.flat_map(|e| std::fs::read_dir(e.path()).unwrap().flatten()).filter(|f| f.path().extension().is_some_and(|x| x == "part")).count()
         }
+        #[cfg(unix)]
         fn version(&self) -> String {
             std::fs::read_to_string(self.app().join("Contents/version")).unwrap()
         }
@@ -2364,6 +2365,7 @@ mod tests {
     }
 
     /// Every state told, in order.
+    #[cfg(unix)]
     fn heard(service: &UpdaterService) -> Arc<Mutex<Vec<UpdaterState>>> {
         let all: Arc<Mutex<Vec<UpdaterState>>> = Arc::default();
         let to = all.clone();

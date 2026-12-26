@@ -1857,6 +1857,7 @@ mod tests {
 
     #[cfg(unix)]
     use pill_proto::integrations_exec::IntegrationOp;
+    #[cfg(unix)]
     use pill_proto::wire::NodeFrame;
 
     #[cfg(unix)]
