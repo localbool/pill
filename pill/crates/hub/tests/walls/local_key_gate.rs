@@ -196,6 +196,8 @@ async fn once_a_device_is_paired_the_local_key_alone_is_not_enough() {
         let said = refused["error"].as_str().unwrap_or_default();
         assert!(said.contains(PAIRED) && said.contains(&format!("reset-devices --data \"{}\"", hub.data.display())), "`{name}`: {refused}");
         assert_eq!(refused["rejected"]["why"], "not_allowed", "{refused}");
+        // The one with a way open here says it.
+        assert_eq!(said.contains("device.pair_link"), *name == "device.pair", "`{name}`: {refused}");
     }
     let paired = hub.cli(&["device", "By hand"]);
     assert!(paired["ok"] == false && paired["error"].as_str().unwrap().contains(PAIRED), "{paired}");

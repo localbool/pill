@@ -94,6 +94,19 @@ pub(crate) struct TailscaleFound {
     pub url: Option<String>,
     /// Tailscale runs and serves nothing to the hub: the line that makes it.
     pub setup: Option<String>,
+    /// Its program is here and did not answer (it hung, or failed): the
+    /// rest is no more than a start goes on with, and says nothing of how
+    /// Tailscale is.
+    pub unanswered: bool,
+}
+
+/// What came of asking the Tailscale program at one path.
+enum Asked {
+    Said(Vec<u8>),
+    /// No program is there, or none this user may run.
+    NotThere,
+    /// It is there, and hung or failed.
+    NoAnswer,
 }
 
 /// What the hub found of the local network.
@@ -234,6 +247,8 @@ impl Places {
 
     /// Looks again at how screens reach the hub while it runs (a
     /// `tailscale serve` set up since it started), and tells the record.
+    /// Refused, with nothing changed, where Tailscale does not answer: an
+    /// address that works is never dropped because its program was slow.
     pub async fn refresh(&self, clients: Option<SocketAddr>) -> Result<(), Rejected> {
         self.look(clients, None).await
     }
@@ -244,6 +259,9 @@ impl Places {
     async fn look(&self, clients: Option<SocketAddr>, host: Option<HubHost>) -> Result<(), Rejected> {
         let _one = self.finding.lock().await;
         let tailscale = self.tailscale(clients.map(|address| address.port())).await;
+        if tailscale.unanswered && host.is_none() {
+            return Err(Rejected::Conflict { reason: "Tailscale on this machine did not answer, so how screens reach the hub is kept as it was: check that Tailscale is running, and try again".into() });
+        }
         let local = clients.map(|address| format!("http://127.0.0.1:{}", address.port())).unwrap_or_default();
         let lan = self.lan(clients);
         let identity = self.relay_identity.as_ref();
@@ -287,31 +305,42 @@ impl Places {
     async fn tailscale(&self, port: Option<u16>) -> TailscaleFound {
         match self.config.tailscale_url.as_deref().map(str::trim) {
             Some("off") | Some("") => return TailscaleFound::default(),
-            Some(url) => return TailscaleFound { url: Some(url.trim_end_matches('/').to_owned()), setup: None },
+            Some(url) => return TailscaleFound { url: Some(url.trim_end_matches('/').to_owned()), ..Default::default() },
             None => {}
         }
         let ask = |program: &'static str, args: &'static [&'static str]| async move {
             let run = tokio::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true).output();
             match tokio::time::timeout(Duration::from_secs(3), run).await {
-                Ok(Ok(out)) if out.status.success() => Some(out.stdout),
-                _ => None,
+                Ok(Ok(out)) if out.status.success() => Asked::Said(out.stdout),
+                Ok(Err(err)) if matches!(err.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied) => Asked::NotThere,
+                _ => Asked::NoAnswer,
             }
         };
         let programs = ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale"];
+        let mut unanswered = false;
         for program in programs {
-            let Some(status) = ask(program, &["status", "--json"]).await else { continue };
+            let status = match ask(program, &["status", "--json"]).await {
+                Asked::Said(status) => status,
+                Asked::NotThere => continue,
+                // Another of them may be the one that is set up.
+                Asked::NoAnswer => {
+                    unanswered = true;
+                    continue;
+                }
+            };
             if tailnet_url(&status).is_none() {
                 // Installed, and not running.
                 return TailscaleFound::default();
             }
             let Some(port) = port else { return TailscaleFound::default() };
-            let served = ask(program, &["serve", "status", "--json"]).await.and_then(|serve| served_url(&serve, port));
-            return match served {
-                Some(url) => TailscaleFound { url: Some(url), setup: None },
-                None => TailscaleFound { url: None, setup: Some(pill_proto::places::tailscale_setup(port)) },
+            let (served, unanswered) = match ask(program, &["serve", "status", "--json"]).await {
+                Asked::Said(serve) => (served_url(&serve, port), false),
+                Asked::NotThere | Asked::NoAnswer => (None, true),
             };
+            let setup = served.is_none().then(|| pill_proto::places::tailscale_setup(port));
+            return TailscaleFound { url: served, setup, unanswered };
         }
-        TailscaleFound::default()
+        TailscaleFound { unanswered, ..Default::default() }
     }
 
     /// The reviewer pairing link, said to the record at start: on a hub in

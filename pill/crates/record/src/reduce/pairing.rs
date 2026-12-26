@@ -518,6 +518,6 @@ pub(crate) fn device_revoke(ctx: &mut Ctx, a: &OnDevice) -> R<Output> {
     }
     row.revoked = true;
     ctx.put(&mut row)?;
-    ctx.emit(EventKind::DeviceRevoked, ctx::row_ref(&row), json!({}));
+    ctx.emit_shown(EventKind::DeviceRevoked, ctx::row_ref(&row), json!({}));
     Ok(Output::Done)
 }

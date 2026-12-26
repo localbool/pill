@@ -1064,6 +1064,17 @@ impl Ctx<'_> {
         });
     }
 
+    /// [`Ctx::emit`], for a change that lets a screen in or moves how screens
+    /// reach the hub: one sent with the hub's local key alone while a device
+    /// is paired says so (`local_key`), so the history tells what was done
+    /// at the hub's machine from what a signed-in device did.
+    pub fn emit_shown(&mut self, kind: EventKind, row: RowRef, mut detail: Value) {
+        if self.local_key {
+            detail["local_key"] = serde_json::json!(true);
+        }
+        self.emit(kind, row, detail);
+    }
+
     pub fn id<T: TypedId>(&mut self) -> T {
         self.ids.id(self.now)
     }

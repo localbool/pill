@@ -158,6 +158,16 @@ fn paired_refused(data: &Path) -> String {
     format!("a device is already paired with this hub, so this is done in Pill on a signed-in device, not from this machine's command line. If every paired device is lost, stop the hub and run `pill-hub reset-devices --data \"{}\"`", data.display())
 }
 
+/// [`paired_refused`], for `name`: a device's token put in by hand has a way
+/// that is open here, a pairing link.
+fn refused_for(name: &str, data: &Path) -> String {
+    let why = paired_refused(data);
+    match name {
+        "device.pair" => format!("{why}. To pair another device from here, make it a link: `pill-hub cmd device.pair_link '{{}}' --data \"{}\"`", data.display()),
+        _ => why,
+    }
+}
+
 /// Whether `command`, from a member shown by the local key alone, is one
 /// that asks for a paired device while an owner has one: it would let its
 /// sender in with nobody shown a screen waiting, let another machine's
@@ -1215,7 +1225,7 @@ impl Socket {
             .await
             .map_err(|err| Rejected::Failed { error: err.to_string() })?;
         if refused {
-            return Err(Rejected::not_allowed(paired_refused(&self.data)));
+            return Err(Rejected::not_allowed(refused_for(name, &self.data)));
         }
         Ok(())
     }

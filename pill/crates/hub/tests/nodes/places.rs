@@ -349,6 +349,63 @@ async fn a_pairing_link_goes_over_the_tailnet_and_pairs_one_screen_once() {
     assert!(refusal(&off).contains("relay is off"), "{off}");
 }
 
+/// A stand-in `tailscale` in `dir`, signed out and serving nothing: its
+/// folder, and a PATH with it first. It says what `status.json` and
+/// `serve.json` there hold, once it has run the shell lines in `broken`, if
+/// any, as `$1` is asked.
+#[cfg(unix)]
+fn stand_in_tailscale(dir: &std::path::Path) -> (std::path::PathBuf, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("status.json"), json!({ "BackendState": "NeedsLogin" }).to_string()).unwrap();
+    std::fs::write(bin.join("serve.json"), "{}").unwrap();
+    let program = bin.join("tailscale");
+    let script = format!("#!/bin/sh\n[ ! -f '{0}/broken' ] || . '{0}/broken'\ncase \"$1\" in\n  status) cat '{0}/status.json' ;;\n  serve) cat '{0}/serve.json' ;;\nesac\n", bin.display());
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    (bin, path)
+}
+
+/// A Tailscale that hangs or fails says nothing of how it is: the refresh is
+/// refused, and the address that worked is kept, with the links made over
+/// it. One that answers that it is not running is believed.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tailscale_that_does_not_answer_never_drops_the_address_that_worked() {
+    let scratch = Scratch::new("places-refresh-silent");
+    let (bin, path) = stand_in_tailscale(&scratch.dir);
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_LOCAL_NODE", "off"), ("PATH", &path)]);
+    let mut client = hub.client();
+    let address = client.get("status", json!({}))["clients_address"].as_str().unwrap().to_owned();
+    let proxy = format!("http://{address}");
+    std::fs::write(bin.join("status.json"), json!({ "BackendState": "Running", "Self": { "DNSName": "studio.tail1234.ts.net." } }).to_string()).unwrap();
+    std::fs::write(bin.join("serve.json"), json!({ "TCP": { "443": { "HTTPS": true } }, "Web": { "studio.tail1234.ts.net:443": { "Handlers": { "/": { "Proxy": proxy } } } } }).to_string()).unwrap();
+    let good = client.get("connection_refresh", json!({}))["connection"].clone();
+    assert_eq!(good["tailscale"]["found"], TAILNET, "{good}");
+    let revision = client.get("status", json!({}))["revision"].clone();
+
+    for broken in ["[ \"$1\" != status ] || exit 1", "[ \"$1\" != serve ] || exit 1", "[ \"$1\" != status ] || exec sleep 60", "[ \"$1\" != serve ] || exec sleep 60"] {
+        std::fs::write(bin.join("broken"), format!("{broken}\n")).unwrap();
+        let refused = client.try_get("connection_refresh", json!({})).expect_err(broken);
+        assert!(refused["error"].as_str().unwrap().contains("did not answer"), "{broken}: {refused}");
+        assert_eq!(workspace(&mut client)["connection"], good, "{broken}");
+        assert_eq!(client.get("status", json!({}))["revision"], revision, "{broken}: something was written");
+        let said = hub.cli(&["refresh-connection"]);
+        assert_eq!(said["ok"], false, "{broken}: {said}");
+    }
+    let link = client.done("device.pair_link", json!({ "via": "tailscale" }))["output"].clone();
+    assert!(link["url"].as_str().unwrap().starts_with(TAILNET), "{link}");
+
+    // Answering again; then it says it was stopped.
+    std::fs::remove_file(bin.join("broken")).unwrap();
+    assert_eq!(client.get("connection_refresh", json!({}))["connection"], good);
+    std::fs::write(bin.join("status.json"), json!({ "BackendState": "Stopped" }).to_string()).unwrap();
+    let stopped = client.get("connection_refresh", json!({}));
+    assert!(stopped["connection"]["tailscale"]["found"].is_null(), "{stopped}");
+}
+
 /// Tailscale set up while the hub runs is found when it is asked to look
 /// again, with no restart: by the socket's `connection_refresh` and by
 /// `pill-hub refresh-connection`. It is a member's to ask, and one that
@@ -356,19 +413,9 @@ async fn a_pairing_link_goes_over_the_tailnet_and_pairs_one_screen_once() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_tailnet_set_up_while_the_hub_runs_is_found_with_no_restart() {
-    use std::os::unix::fs::PermissionsExt;
     let scratch = Scratch::new("places-refresh");
-    // A stand-in `tailscale`, first on the hub's PATH, that says what these
-    // files hold.
-    let bin = scratch.dir.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
+    let (bin, path) = stand_in_tailscale(&scratch.dir);
     let says = |file: &str, what: &Value| std::fs::write(bin.join(file), what.to_string()).unwrap();
-    says("status.json", &json!({ "BackendState": "NeedsLogin" }));
-    says("serve.json", &json!({}));
-    let program = bin.join("tailscale");
-    std::fs::write(&program, format!("#!/bin/sh\ncase \"$1\" in\n  status) cat '{0}/status.json' ;;\n  serve) cat '{0}/serve.json' ;;\nesac\n", bin.display())).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
     let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_LOCAL_NODE", "off"), ("PATH", &path)]);
     let mut client = hub.client();
     let status = client.get("status", json!({}));

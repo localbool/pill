@@ -440,9 +440,10 @@ pub fn boot(data: &Path, programs: &Programs) -> Result<Running, String> {
 
 /// This computer's device token: the one kept (`device_token`), or a new
 /// one, for which the hub pairs this computer. The hub does that for the
-/// first device alone: once one is paired, the rest are let in by it. So
-/// none is made that could not be kept, nor while the store cannot say
-/// whether it holds one: unlocked, the next launch signs in by itself.
+/// first device alone: once one is paired, the rest are let in by a pairing
+/// link, approved on a paired device or in the hub's own terminal. So none
+/// is made that could not be kept, nor while the store cannot say whether it
+/// holds one: unlocked, the next launch signs in by itself.
 fn sign_in(data: &Path, programs: &Programs, env: &[(String, String)]) -> Result<Token, String> {
     let store = crate::device_token::native(data);
     sign_in_with(data, store.as_deref(), programs, env)

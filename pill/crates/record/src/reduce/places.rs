@@ -313,7 +313,7 @@ pub(crate) fn set_connection(ctx: &mut Ctx, a: &SetConnection) -> R<Output> {
         return skipped("it is that already");
     }
     ctx.put(&mut row)?;
-    ctx.emit(EventKind::ConnectionSet, ctx::row_ref(&row), json!({ "connection": row.connection }));
+    ctx.emit_shown(EventKind::ConnectionSet, ctx::row_ref(&row), json!({ "connection": row.connection }));
     Ok(Output::Done)
 }
 
@@ -462,7 +462,7 @@ fn make_enrollment_for(ctx: &mut Ctx, kind: EnrollKind, digest: &str, multi: boo
     prune(&mut row, ctx.now);
     row.enrollments.push(e.clone());
     ctx.put(&mut row)?;
-    ctx.emit(
+    ctx.emit_shown(
         EventKind::EnrollmentMade,
         ctx::row_ref(&row),
         json!({ "enrollment": e.id, "for": kind, "multi": multi, "expires_at": e.expires_at, "max_uses": max_uses, "agent_managed": e.agent_managed.as_ref().map(|m| json!({ "integration_id": m.integration_id, "label": m.label, "project": m.owner_project, "thread": m.owner_thread, "transport": m.transport })) }),
@@ -526,7 +526,7 @@ pub(crate) fn device_pair_link(ctx: &mut Ctx, a: &DevicePairLink) -> R<Output> {
         if let Some(e) = replaced.filter(|e| e.usable(now).is_ok() && !held) {
             e.revoked = true;
             ctx.put(&mut row)?;
-            ctx.emit(EventKind::EnrollmentRevoked, ctx::row_ref(&row), json!({ "enrollment": old, "why": "a new link took its place" }));
+            ctx.emit_shown(EventKind::EnrollmentRevoked, ctx::row_ref(&row), json!({ "enrollment": old, "why": "a new link took its place" }));
         }
     }
     let e = make_enrollment(ctx, EnrollKind::Device, &a.digest, false, JOIN_TOKEN_MS, None, Some(via))?;
@@ -1103,8 +1103,8 @@ pub(crate) fn approve_pairing(ctx: &mut Ctx, a: &OnPairing) -> R<Output> {
     ctx.put(&mut row)?;
     let about = super::pairing::About { os: &request.os, client: &request.client };
     let device = super::pairing::pair_device(ctx, id, &request.name, &request.public_key, member.clone(), about)?;
-    ctx.emit(EventKind::DeviceJoined, ctx::row_ref(&device), json!({ "name": device.name, "request": request.id }));
-    ctx.emit(EventKind::PairingApproved, ctx::row_ref(&row), json!({ "request": request.id, "device": device.id, "by": member }));
+    ctx.emit_shown(EventKind::DeviceJoined, ctx::row_ref(&device), json!({ "name": device.name, "request": request.id }));
+    ctx.emit_shown(EventKind::PairingApproved, ctx::row_ref(&row), json!({ "request": request.id, "device": device.id, "by": member }));
     Ok(super::created(&device))
 }
 
@@ -1144,7 +1144,7 @@ pub(crate) fn deny_pairing(ctx: &mut Ctx, a: &OnPairing) -> R<Output> {
     let Some((row, request)) = close_request(ctx, &a.request, PairingState::Denied, Some(member.clone()))? else {
         return skipped("it was answered already");
     };
-    ctx.emit(EventKind::PairingDenied, ctx::row_ref(&row), json!({ "request": request.id, "enrollment": request.enrollment, "by": member }));
+    ctx.emit_shown(EventKind::PairingDenied, ctx::row_ref(&row), json!({ "request": request.id, "enrollment": request.enrollment, "by": member }));
     Ok(Output::Done)
 }
 

@@ -941,6 +941,12 @@ reach the hub:
 - choosing how screens reach the hub: the relay on or off and its address, Tailscale, the local network, and an
   address of your own (`workspace.set_connection`).
 
+A changed address of your own is offered to the devices you have paired. A device that has not used it before asks
+its `/pill.json` which hub answers there, and that names a key any host can copy. So a program that sets one to a
+server of its own can take the token of a device that connects through it. It then acts as that device, and no new
+one shows in Settings. If the address was changed and not by you, clear it, then revoke the devices that were in
+use and pair them again.
+
 There is no PIN and no second device to confirm on. This is a deliberate trade: pairing from a terminal is
 easy, and **a program that runs as the hub's user can do it too.** It can make a link, open it itself,
 approve it, and then hold a paired device of its own. From that device it can do everything in the list above, and
@@ -950,9 +956,10 @@ getting in.
 
 What still protects you:
 
-- The device it pairs is listed with the others in Settings, and its pairing and any change to the connection
-  are in the workspace's history. Revoke a device you do not know from one you do. If it revoked yours first,
-  `pill-hub reset-devices` (below) signs every device out.
+- The device it pairs is listed with the others in Settings. The link, the approval, any change to the connection
+  and any device revoked are in the workspace's history (`pill-hub get events`), marked `"local_key": true` when
+  they were done with the local key while a device was paired. Nothing notifies you of them. Revoke a device you
+  do not know from one you do. If it revoked yours first, `pill-hub reset-devices` (below) signs every device out.
 - Where other people use the same machine, run the hub as a user of its own:
   `sudo bash install.sh --hub --service-user <name>`. Programs of other users cannot open the socket or read
   `local.key`. The hub's own node and the agents it runs are still the hub's user: to keep agents apart from it,
@@ -980,9 +987,11 @@ keeps the routine held. Undoing a change puts back whose words they were.
 The same goes for a message typed into your In-app chat with the local key, and for one of yours that it
 rewrites while it waits.
 
-Whichever way a message came, an agent never turns the relay on, changes the relay's or the hub's
-address, or revokes the last paired device on the strength of it. You are asked, and your assistant
-cannot answer that ask for you.
+Whichever way a message came, an agent's Pill tools never turn the relay on, change the relay's or the hub's
+address, or revoke the last paired device on the strength of it. You are asked, and your assistant
+cannot answer that ask for you. That holds for its Pill tools alone. An agent with a shell on the hub's
+machine, run as the hub's user, can use the local key as any program there can: see "What the terminal may
+do without a device" above.
 
 A hub with no paired device takes everything in the list, so a first launch and `install.sh --hub` pair the
 first one with no extra step.

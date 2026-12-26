@@ -1246,3 +1246,55 @@ fn what_an_event_that_never_comes_leaves_of_the_local_keys_wake_keeps_its_mark()
         assert!(!row(&w, &work).local_key);
     }
 }
+
+/// What the history says of a pairing, a turned-away screen, a changed
+/// connection and a device revoked: `local_key` where the hub's local key
+/// alone did it with a device paired, and nothing where a device did, or
+/// where none was paired yet.
+#[test]
+fn the_history_marks_what_the_local_key_paired_and_changed() {
+    let does = |w: &mut World, shown: &Shown, n: u8| -> Vec<Event> {
+        let mut told = Vec::new();
+        let link = as_him(w, shown, Command::DevicePairLink(DevicePairLink { via: Some(Via::Local), replaces: None, digest: digest(n) }));
+        let Output::Enrollment { enrollment, .. } = &link.output else { panic!("{:?}", link.output) };
+        let next = Command::DevicePairLink(DevicePairLink { via: Some(Via::Local), replaces: Some(enrollment.clone()), digest: digest(n + 1) });
+        told.extend(link.events.clone());
+        told.extend(as_him(w, shown, next).events);
+        let (kept, denied) = (screen_waits(w, n + 2), screen_waits(w, n + 3));
+        let paired = as_him(w, shown, command("device.approve_pairing", json!({ "request": kept })));
+        let device: DeviceId = made(&paired);
+        told.extend(paired.events);
+        told.extend(as_him(w, shown, command("device.deny_pairing", json!({ "request": denied }))).events);
+        told.extend(as_him(w, shown, command("workspace.set_connection", json!({ "custom": format!("https://hub-{n}.example.com") }))).events);
+        told.extend(as_him(w, shown, command("device.revoke", json!({ "device": device }))).events);
+        told
+    };
+    let kinds = [
+        EventKind::EnrollmentMade,
+        EventKind::EnrollmentRevoked,
+        EventKind::DeviceJoined,
+        EventKind::PairingApproved,
+        EventKind::PairingDenied,
+        EventKind::ConnectionSet,
+        EventKind::DeviceRevoked,
+    ];
+    let marks = |told: &[Event]| -> Vec<Option<serde_json::Value>> {
+        kinds.iter().flat_map(|kind| {
+            let of: Vec<_> = told.iter().filter(|event| event.kind == *kind).map(|event| event.detail.get("local_key").cloned()).collect();
+            assert!(!of.is_empty(), "no {kind:?} was told");
+            of
+        }).collect()
+    };
+    let (mut w, _, _, phone) = desk();
+    w.hub(Command::HubConnectionFound(ConnectionFound { local: "http://127.0.0.1:7420".into(), ..Default::default() })).unwrap();
+    let by_key = does(&mut w, &Shown::LocalKey, 0x10);
+    assert!(marks(&by_key).iter().all(|mark| *mark == Some(json!(true))), "{by_key:?}");
+    let by_phone = does(&mut w, &phone, 0x20);
+    assert!(marks(&by_phone).iter().all(Option::is_none), "{by_phone:?}");
+
+    // A first launch: no device yet that it could be told from.
+    let mut w = World::new();
+    let request = screen_waits(&mut w, 0x30);
+    let first = as_him(&mut w, &Shown::LocalKey, command("device.approve_pairing", json!({ "request": request })));
+    assert!(first.events.iter().all(|event| event.detail.get("local_key").is_none()), "{:?}", first.events);
+}
