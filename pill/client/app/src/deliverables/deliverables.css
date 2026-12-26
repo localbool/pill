@@ -320,6 +320,9 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
 
 /* True paper: white by default, even in dark chrome; Dim paper only darkens it, never inverts it. */
 .dlv-paper{background:var(--dlv-paper);color:var(--dlv-ink);color-scheme:light}
+/* A scrollbar on the paper is drawn in the paper's ink: the app's own (unified.css) is a tint of the mode's text, white
+   on white paper in Dark. */
+.dlv-paper{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--dlv-ink,#121311) 36%,transparent) transparent}
 .dlv-paper[data-paper=dim]{filter:brightness(.82)}
 
 /* Office: sheet */
@@ -332,11 +335,21 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
 /* The cell's contents read as a field on the panel, not as more panel. */
 .dlv-formula .dlv-input{border-radius:calc(var(--u-tap)/2);background:var(--dlv-well)}
 .dlv-grid-wrap{flex:1 1 0;min-height:0;overflow:auto}
-.dlv-grid{border-collapse:collapse;font:13px/18px var(--u-sans);table-layout:fixed}
-.dlv-grid th{position:sticky;top:0;z-index:1;min-width:40px;padding:2px 6px;background:#EFEFEA;color:#44463F;font-weight:500;border:1px solid #D6D6CF}
-.dlv-grid tbody th{left:0;top:auto;z-index:1}
-.dlv-grid .dlv-corner{left:0;z-index:2}
-.dlv-grid td{position:relative;min-width:72px;max-width:240px;height:24px;padding:1px 6px;border:1px solid #E4E4DE;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:cell}
+/* Every line is a cell's own: collapsed, the lines are the table's and stay behind as the heads stick (the heads lost
+   their edges, and the 1px left there showed the cells scrolled under them). Each cell and head draws the line after it
+   and the one below it, inside its own box, so the pitch is one line a cell, as collapsed; the heads' outer lines, the
+   table's own there, are drawn in the heads. Frozen panes (`freezeCss`, SpreadsheetEditor.tsx) stand on the same lines. */
+.dlv-grid{isolation:isolate;border-collapse:separate;border-spacing:0;font:13px/18px var(--u-sans);table-layout:fixed}
+/* What lies over what, inside the grid alone (`isolation`): the row heads, the column heads, the corner, over all a
+   scrolled cell draws (its own borders and a copy's dashes, 1; a finger's marker, 2; the fill handle, 3), under a
+   function's hint (sheet.css, 20). Frozen panes set their own, over these. */
+.dlv-grid th{position:sticky;top:0;z-index:5;min-width:40px;padding:2px 6px;background:#EFEFEA;color:#44463F;font-weight:500;border:solid var(--sheet-seam-head,#D6D6CF);border-width:0 1px 1px 0}
+.dlv-grid tbody th{left:0;top:auto;z-index:4}
+.dlv-grid .dlv-corner{left:0;z-index:6}
+.dlv-grid th::before{content:"";position:absolute;inset:0;border:0 solid var(--sheet-seam-head,#D6D6CF);pointer-events:none}
+.dlv-grid thead th::before{border-top-width:1px}
+.dlv-grid :is(tbody th,.dlv-corner)::before{border-left-width:1px}
+.dlv-grid td{position:relative;min-width:72px;max-width:240px;height:24px;padding:1px 6px;border:solid #E4E4DE;border-width:0 1px 1px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:cell}
 /* A cell's words stand at its bottom unless its format says otherwise: Excel's default, which the engine's own
    alignment says too (`alignItems: flex-end`, so a cell given only Align left came down to the bottom while its
    unformatted neighbours stayed in the middle: #46857 Minor 4), and what the Vertical align tool shows for both. The
@@ -392,12 +405,13 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
    the class once (0,2,0, over `.scr button` too): the same weight, so a selected draft takes the selected ring by source
    order. The base rule places a marker outside a sheet; a sheet's cell places its own below. */
 .dlv-marker.dlv-marker{position:absolute;top:2px;inset-inline-end:2px;min-width:18px;height:18px;padding:0 4px;border:0;border-radius:9px;background:#121311;color:#FFFFFF;font:600 11px/18px var(--u-sans);text-align:center}
-/* In a sheet's cell: centred on the row (24px, 36px under a finger, so an 18px or 28px badge keeps 1px or more inside a
-   noted cell's own 2px inset ring), 3px in from the end corner, and the cell keeps that corner for it (30px: room for a
+/* In a sheet's cell: centred on the row (24px, 36px under a finger, its last px the line it draws: half a px past the
+   middle of the cell's own box, so an 18px or 28px badge keeps 1px or more inside a noted cell's own 2px inset ring on
+   every side; a bordered cell's, sheets-parity.css), 3px in from the end corner, and the cell keeps that corner for it (30px: room for a
    three-digit number), so it never sits over the cell's words. */
 /* A sheet cell's marker keeps 3px a side round its count (#film2 :435): a 3-digit count clears the right-aligned words
    beside it in a fixed 76px column, LTR and RTL; a 1-digit one stays an 18px circle (its min-width). */
-.dlv-grid td>.dlv-marker.dlv-marker{top:calc(50% - 9px);inset-inline-end:3px;padding:0 3px}
+.dlv-grid td>.dlv-marker.dlv-marker{top:calc(50% - 8.5px);inset-inline-end:3px;padding:0 3px}
 .dlv-grid td.has-note{padding-inline-end:30px}
 /* A number stands right-aligned on its column's edge, noted or not: its marker rides the cell's left corner and the
    cell keeps that corner instead, so a noted 42000 lines up with the 25000 under it (Film 2 Layer 3 craft). Physical
@@ -968,7 +982,7 @@ html[data-u-at="phone"] .dlv-tray-foot .dlv-btn.is-primary{height:auto;min-heigh
      rest a list button's 18px with it (57). */
   :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note,.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note{padding-right:39px}
   :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)){padding-right:57px}
-  .dlv-grid td>.dlv-marker.dlv-marker{top:calc(50% - 14px);padding:0 4px}
+  .dlv-grid td>.dlv-marker.dlv-marker{top:calc(50% - 13.5px);padding:0 4px}
   /* A marker's badge stays 28px; a finger's press on it is 44 by 44 (#29450): its touch area reaches past the cell's
      edge, so a noted cell lets it out, and the cell's text clips in its own box (.dlv-cell-v) instead. */
   .dlv-para .dlv-marker,.dlv-slide-markers .dlv-marker{position:relative;inset:auto}
@@ -1001,11 +1015,6 @@ html[data-u-at="phone"] .dlv-tray-foot .dlv-btn.is-primary{height:auto;min-heigh
      (up to 6px of it in a 71px cell), the marker's on top; both faces stay their own (locked, #35138 Note 1). */
   .dlv-grid tbody th+td.is-num.has-note{padding-left:44px}
   :where([dir=rtl]) .dlv-grid tbody th+td.is-num.has-note{padding-left:39px}
-  /* Over the next cells, under the sheet's own sticky heads (a row scrolled under them never shows its marker over
-     them), and all of it inside the grid: the Notes sheet still lies over the whole grid. */
-  .dlv-grid-wrap{isolation:isolate}
-  .dlv-grid th,.dlv-grid tbody th{z-index:3}
-  .dlv-grid .dlv-corner{z-index:4}
   /* A finger's clear: the same cross, with more of the field's end to press. */
   .dlv-clear{inset-inline-end:2px;width:32px;height:32px}
   .dlv-clear>.ic{width:16px;height:16px;stroke-width:var(--ic-w,2)}

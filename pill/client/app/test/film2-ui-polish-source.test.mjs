@@ -59,11 +59,12 @@ test("2: a note marker outranks `.scr button`, white on #121311; a noted cell ke
   assert.match(noComments(css), /@media \(pointer:coarse\)\{[\s\S]*?\n {2}\.dlv-grid td\{height:36px\}/);
   // A number keeps its column's right edge: its marker rides the left corner, the cell keeps that corner instead.
   assert.equal(ruleOf(css, ".dlv-grid td.is-num>.dlv-marker.dlv-marker"), "inset-inline:auto;left:3px");
-  // In a cell, centred on the row, 3px in from its corner: a mouse's 18px badge and a finger's 28px. A mouse's keeps
+  // In a cell, centred on the row (its last px is the line it draws, so half a px past the middle of the cell's own box),
+  // 3px in from its corner: a mouse's 18px badge and a finger's 28px. A mouse's keeps
   // 3px a side round its number, so a three-digit one clears a right-aligned number in a 76px column (itm_…XKVR8K); a
   // finger's keeps 4px inside its 28px.
-  assert.equal(ruleOf(css, ".dlv-grid td>.dlv-marker.dlv-marker"), "top:calc(50% - 9px);inset-inline-end:3px;padding:0 3px");
-  assert.match(noComments(css), /@media \(pointer:coarse\)\{[\s\S]*?\.dlv-grid td>\.dlv-marker\.dlv-marker\{top:calc\(50% - 14px\);padding:0 4px\}/);
+  assert.equal(ruleOf(css, ".dlv-grid td>.dlv-marker.dlv-marker"), "top:calc(50% - 8.5px);inset-inline-end:3px;padding:0 3px");
+  assert.match(noComments(css), /@media \(pointer:coarse\)\{[\s\S]*?\.dlv-grid td>\.dlv-marker\.dlv-marker\{top:calc\(50% - 13\.5px\);padding:0 4px\}/);
   assert.equal(ruleOf(css, ".dlv-grid td.is-num.has-note"), "padding-inline-end:6px;padding-left:30px");
   assert.match(noComments(css), /@media \(pointer:coarse\)\{[\s\S]*?\n {2}\.dlv-grid td\.is-num\.has-note\{padding-left:39px\}/);
   // A noted number with a list rule keeps the list button's 24px at its end, as an unnoted one does (P2-1), and right
@@ -75,6 +76,34 @@ test("2: a note marker outranks `.scr button`, white on #121311; a noted cell ke
   assert.equal(ruleOf(css, ".dlv-grid td.is-num.has-note.has-list[dir=rtl]"), "padding-left:51px");
   // Never `:dir()` on marker/grid rules: the build lowers it to language lists that never match a `dir` attribute (job_01MA8DKFGAEGH9FRF8E8SE8F3S).
   assert.doesNotMatch(noComments(css), /\.dlv-(?:grid|marker)[^{]*:dir\(/);
+});
+
+test("2: a sheet's lines are its cells' own, its heads over all a scrolled cell draws; a ring stands inside a file's borders", () => {
+  const css = noComments(source("deliverables/deliverables.css")), parity = noComments(source("deliverables/office/sheets-parity.css"));
+  // Collapsed, the lines were the table's: they scrolled away from the sticky heads, and cells showed through the 1px left.
+  assert.match(ruleOf(css, ".dlv-grid") ?? "", /^isolation:isolate;border-collapse:separate;border-spacing:0;/);
+  assert.match(ruleOf(css, ".dlv-grid th") ?? "", /border:solid var\(--sheet-seam-head,#D6D6CF\);border-width:0 1px 1px 0$/);
+  assert.match(ruleOf(css, ".dlv-grid td") ?? "", /border:solid #E4E4DE;border-width:0 1px 1px 0;/);
+  assert.equal(ruleOf(css, ".dlv-grid thead th::before"), "border-top-width:1px");
+  assert.equal(ruleOf(css, ".dlv-grid :is(tbody th,.dlv-corner)::before"), "border-left-width:1px");
+  // Over a cell's own borders (1), a finger's marker (2) and the fill handle (3); under frozen panes' levels (from 4, their
+  // heads from 9, in heavier rules) and a function's hint (20).
+  const z = (sel) => Number(/z-index:(\d+)/.exec(ruleOf(css, sel) ?? "")?.[1]);
+  const handle = Number(/\.dlv-fill-handle\{[^}]*z-index:(\d+)/.exec(noComments(source("deliverables/office/css/sheet-po2b.css")))?.[1]);
+  assert.ok(handle < z(".dlv-grid tbody th") && z(".dlv-grid tbody th") < z(".dlv-grid th") && z(".dlv-grid th") < z(".dlv-grid .dlv-corner") && z(".dlv-grid .dlv-corner") < 9);
+  // The file's borders lie over a cell's own outline: its ring stands inside a medium one (2px). Whole px, as Chromium cuts
+  // -2.5px down to -2px; an open cell and a refused one keep their own frame.
+  assert.equal(ruleOf(parity, '.dlv-grid td[style*="--cb-"]:is([aria-selected=true],.is-noted):not(.is-editing,.is-invalid)'), "outline-offset:-3px");
+  // A mouse's alone: 16px in a bordered cell, and no white rim in a picked one, bordered or not (the base rule above keeps
+  // it for a finger's 28px and outside a sheet).
+  assert.match(parity, /@media not \(pointer:coarse\)\{\s*\.dlv-grid td\[style\*="--cb-"\]>\.dlv-marker\.dlv-marker\{top:calc\(50% - 7\.5px\);min-width:16px;height:16px;line-height:16px\}\s*\.dlv-grid td>\.dlv-marker\.is-selected\{box-shadow:none\}\s*\}/);
+  assert.equal([...parity.matchAll(/\.dlv-marker\.is-selected\{/g)].length, 1, "nowhere else");
+  // A medium edge at the right or the bottom is centred on the line, as one at the top or the left: 2px shared, not 3.
+  for (const [k, side] of [["r", "right"], ["b", "bottom"]]) assert.ok(parity.includes(`.dlv-office-sheet .dlv-grid td:is([style*="--cb-${k}:2px"],[style*="--cb-${k}: 2px"])::before{${side}:-2px}`), side);
+  // On white paper in either mode, never the mode's own text colour.
+  assert.match(css, /\n\.dlv-paper\{scrollbar-width:thin;scrollbar-color:color-mix\(in srgb,var\(--dlv-ink,#121311\) 36%,transparent\) transparent\}/);
+  // A cell's function hint lies inside the paper, on the app's own panel: the app's scrollbar, not the paper's.
+  assert.equal(ruleOf(parity, ".dlv-ss-hint"), "scrollbar-color:color-mix(in srgb,var(--u-text) 22%,transparent) transparent");
 });
 
 test("3: on the phone a toast with an action drops below the bar, as one that stays does", () => {

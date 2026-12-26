@@ -301,11 +301,21 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
           const text = [...(td.querySelector('.dlv-cell-v') ?? td).childNodes].find((n) => n.nodeType === 3 && n.textContent.trim());
           const words = () => { const r = document.createRange(); r.selectNodeContents(text); return R(r); };
           const ring = () => { const c = getComputedStyle(b); return { color: c.outlineColor, width: c.outlineWidth, offset: c.outlineOffset, style: c.outlineStyle, bg: c.backgroundColor, ink: c.color, shadow: c.boxShadow }; };
-          // How far the selected ring's outer edge stands inside the noted cell's own ring (\`td.is-noted\`: 2px drawn
-          // inward from the cell's box, so its inner edge is the box 2px in; an outline's outer edge is its box grown by
-          // width + offset), on the sent marker of the selected (noted) cell (Review 1 P2-3).
-          const clearance = () => { const c = getComputedStyle(b), grow = Math.max(0, parseFloat(c.outlineWidth) + parseFloat(c.outlineOffset)), r = R(b), cr = R(td);
-            return { top: r.top - grow - (cr.top + 2), bottom: cr.bottom - 2 - (r.bottom + grow), left: r.left - grow - (cr.left + 2), right: cr.right - 2 - (r.right + grow) }; };
+          // How far the selected ring's outer edge stands inside the noted cell's own ring (\`td.is-noted\`: an outline's
+          // inner edge is its offset in from the cell's box, its outer edge its width out from there), on the sent marker of
+          // the selected (noted) cell (Review 1 P2-3), read from the styles in force: a cell with the file's own borders
+          // draws its ring further in.
+          const clearance = () => { const c = getComputedStyle(b), grow = Math.max(0, parseFloat(c.outlineWidth) + parseFloat(c.outlineOffset)), r = R(b), cr = R(td), ring = -parseFloat(getComputedStyle(td).outlineOffset);
+            return { ring, top: r.top - grow - (cr.top + ring), bottom: cr.bottom - ring - (r.bottom + grow), left: r.left - grow - (cr.left + ring), right: cr.right - ring - (r.right + grow) }; };
+          // The same cell with the file's own borders (thin, then medium), as \`cellStyle\` writes them: noted, noted and
+          // picked, picked alone, open.
+          const ruled = (px) => {
+            const had = td.getAttribute('style'), cls = td.className, sel = td.getAttribute('aria-selected');
+            for (const s of ['t', 'r', 'b', 'l']) td.style.setProperty('--cb-' + s, px + 'px solid #000000');
+            const offset = (noted, picked, open) => { td.classList.toggle('is-noted', noted); td.classList.toggle('is-editing', open); td.setAttribute('aria-selected', String(picked)); const c = getComputedStyle(td); return c.outlineWidth + ' ' + c.outlineOffset; };
+            try { const out = { noted: offset(true, false, false), clear: clearance(), both: offset(true, true, false), bothClear: clearance(), picked: offset(false, true, false), open: offset(true, true, true) }; return out; }
+            finally { td.className = cls; td.setAttribute('aria-selected', sel); had === null ? td.removeAttribute('style') : td.setAttribute('style', had); }
+          };
           // A list rule on this noted number (Review 1 P2-1, M4): the cell's own class and a list button as the editor
           // draws it (sheet-po2b.css), taken out after; where the digits, the button and the marker stand.
           const listed = () => {
@@ -322,7 +332,7 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
           b.blur();
           try {
             const noted = td.classList.contains('is-noted');
-            td.classList.add('is-noted'); b.classList.add('is-selected'); const selected = { ...ring(), clear: clearance() };
+            td.classList.add('is-noted'); b.classList.add('is-selected'); const selected = { ...ring(), clear: clearance(), thin: ruled(1), medium: ruled(2) };
             if (!noted) td.classList.remove('is-noted');
             b.classList.add('is-draft'); const selectedDraft = ring();
             b.classList.remove('is-selected'); const draft = ring();
@@ -343,11 +353,20 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
           { color: "rgb(58, 109, 184)", width: "2px", offset: "-2px", bg: "rgb(255, 255, 255)" },
           `${m}: a selected draft: the selected ring on the draft's hollow face`,
         );
-        // A selected marker: the ring inside its badge, a white rim between it and the face, so its outer edge is the
+        // A selected marker: the ring inside its badge, a finger's with a white rim between it and the face, so its outer edge is the
         // badge's own and stands inside the cell's gridlines on every side (Layer 3 craft: 3px out, it reached them).
         assert.equal(states.selected.offset, "-2px", `${m}: ${J(states.selected)}`);
-        assert.match(states.selected.shadow, /rgb\(255, 255, 255\) 0px 0px 0px 3px inset/, `${m}: ${J(states.selected)}`);
-        for (const [side, v] of Object.entries(states.selected.clear)) assert.ok(v >= 1 - 0.01, `${m}: the selected ring ${v}px from the noted cell's own ring at its ${side}: ${J(states.selected)}`);
+        // The white rim is a finger's 28px badge's alone: in a mouse's 18px it ran into the digits (Design Master D1).
+        if (touch) assert.match(states.selected.shadow, /rgb\(255, 255, 255\) 0px 0px 0px 3px inset/, `${m}: ${J(states.selected)}`);
+        else assert.equal(states.selected.shadow, "none", `${m}: ${J(states.selected)}`);
+        const { ring: plainRing, ...plainClear } = states.selected.clear;
+        assert.equal(plainRing, 2, `${m}: a noted cell's own ring, read from its style: ${J(states.selected)}`);
+        for (const [side, v] of Object.entries(plainClear)) assert.ok(v >= 1 - 0.01, `${m}: the selected ring ${v}px from the noted cell's own ring at its ${side}: ${J(states.selected)}`);
+        // With the file's own borders the ring stands inside them (3px in), and the marker still 1px or more inside it.
+        for (const [weight, x] of [["thin", states.selected.thin], ["medium", states.selected.medium]]) {
+          assert.deepEqual([x.noted, x.both, x.picked, x.open], ["2px -3px", "2px -3px", "1px -3px", "2px -2px"], `${m}: ${weight} borders, noted, noted and picked, picked, open: ${J(x)}`);
+          for (const { ring, ...sides } of [x.clear, x.bothClear]) for (const [side, v] of Object.entries(sides)) assert.ok(ring === 3 && v >= 1 - 0.01, `${m}: ${weight} borders: the marker ${v}px from the ring at its ${side}: ${J(x)}`);
+        }
         // A noted number with a list rule: the list button's 24px kept at the end, the digits clear of the button and the
         // marker (P2-1); right to left the button rides the left and the marker steps in past it (M4).
         if (states.num) {

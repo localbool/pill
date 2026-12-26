@@ -1,0 +1,518 @@
+// A spreadsheet's grid as it is drawn, in Chromium and in WebKit (Safari's engine), read from real screenshots of the
+// app on a real hub (itm_01MAGGFCAS2CD8W81GS95VKJB1, itm_01MAGNSMXJ8AE0S5ZNSQAWXFN4, itm_01MARZY8E424PRS6WJM9ZA6KB3):
+//
+//   heads    scrolled down, across and both ways, nothing under the sticky heads ever shows over them or beside them (no
+//            strip of cells above A, B, C, none at the far left of 1, 2, 3, no file border or fill handle over a head),
+//            and each keeps its own lines on every side; with panes frozen too.
+//   rings    a cell with the file's own borders, thin or medium, shows its ring inside them on all four sides: picked,
+//            noted, in a range; an open one keeps its frame; a note's marker stands 1px or more inside the ring, with
+//            borders or without; a range is tinted on a filled cell as on a plain one.
+//   edges    the first row's and first column's own borders are in sight beside the heads.
+//   thumb    the paper's scrollbar is drawn in the paper's ink in Dark and in Light, white paper and Dim.
+//
+// Desktop 1440x900 (at 1x and 2x, and at 125%), iPad 834x1194 (a finger, 2x) and phone 390x844 (a finger, 3x).
+//
+//   PLAYWRIGHT_DIR=<folder with node_modules/playwright> node --test test/sheet-grid-seams.test.mjs
+//     PILL_SHOTS=<folder>    a picture of each state, Dark and Light, and of the heads' corner close up
+//     GRID_DIST=<folder>     another build of the app than dist/
+//     GRID_ENGINES, GRID_VIEWS   some of chromium,webkit and desktop,desktop1x,tablet,phone
+//
+// Needs a built app and the hub and stand-in node in pill/target/release, and Playwright's browsers (as
+// test/webkit-qa/boat.sh installs them); skipped without PLAYWRIGHT_DIR.
+
+import { after, before, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { cmd, hubRead, registerKept, seedDeliverables } from "./deliverables-seed.mjs";
+import { apart, pngPixels } from "./docs-paper-selection-probe.mjs";
+import { zipEntries, zipOf } from "./zip.mjs";
+
+const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const J = JSON.stringify;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const PW_DIR = process.env.PLAYWRIGHT_DIR;
+const SHOTS = process.env.PILL_SHOTS ? resolve(process.env.PILL_SHOTS) : null;
+if (SHOTS) mkdirSync(SHOTS, { recursive: true });
+const among = (env, all) => all.filter((x) => !process.env[env] || process.env[env].split(",").includes(x.id ?? x));
+
+const IPAD_UA = "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+const IPHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+const VIEWS = among("GRID_VIEWS", [
+  { id: "desktop", width: 1440, height: 900, coarse: false, dsf: 2 },
+  { id: "desktop1x", width: 1440, height: 900, coarse: false, dsf: 1 },
+  { id: "tablet", width: 834, height: 1194, coarse: true, dsf: 2, ua: IPAD_UA },
+  { id: "phone", width: 390, height: 844, coarse: true, dsf: 3, ua: IPHONE_UA },
+]);
+const ENGINES = among("GRID_ENGINES", ["chromium", "webkit"]);
+
+const SEAM = [0xd6, 0xd6, 0xcf]; // a head's lines
+const ACCENT = [0x3a, 0x6d, 0xb8]; // a picked cell's ring
+const INK = [0x12, 0x13, 0x11]; // a noted cell's ring
+const RULED = "44546A"; // the workbook's own borders: neither ring's colour
+const RULE = [0x44, 0x54, 0x6a];
+const FILL = "E3F1E4";
+
+// ------------------------------------------------------------------------------------------------------ the workbooks
+
+const REGIONS = ["Gulf", "Levant", "Maghreb", "Europe", "Egypt", "Jordan", "Iraq", "Yemen"];
+/** 60 rows by 16 columns of figures under a header, dressed by `ops`, written by the app's own engine. */
+async function book(name, style) {
+  const office = join(APP, "src/deliverables/office/wasm");
+  const glue = await import(pathToFileURL(join(office, "pill_office_wasm.js")).href);
+  glue.initSync({ module: readFileSync(join(office, "pill_office_wasm_bg.wasm")) });
+  const sheet = { name };
+  const ops = [{ op: "xlsx_rename_sheet", sheet: { index: 0 }, new_name: name }];
+  for (let r = 0; r < 60; r++)
+    for (let c = 0; c < 16; c++) {
+      const v = r === 0 ? (c === 0 ? "Region" : `Week ${c}`) : c === 0 ? REGIONS[r % REGIONS.length] : 8000 + ((r * 37 + c * 101) % 900);
+      ops.push({ op: "xlsx_set_cell_value", sheet, cell: `${String.fromCharCode(65 + c)}${r + 1}`, value: typeof v === "number" ? { type: "number", value: v } : { type: "text", value: v } });
+    }
+  ops.push(...style(sheet));
+  let bytes = glue.create_blank("xlsx");
+  for (let i = 0; i < ops.length; i += 1000) bytes = glue.apply_operations(bytes, J(ops.slice(i, i + 1000)));
+  return Buffer.from(bytes);
+}
+const look = (sheet, range, style) => ({ op: "xlsx_set_cell_style", sheet, range, style });
+/** Thin borders round every cell, a filled header, a block of medium ones (D6:F8) and a filled block (F10:H13). */
+const bordered = (sheet) => [
+  look(sheet, "A1:P60", { border: { style: "thin", color: RULED } }),
+  look(sheet, "A1:P1", { bold: true, fill_color: "E8EEF7" }),
+  look(sheet, "D6:F8", { border: { style: "medium", color: RULED } }),
+  look(sheet, "F10:H13", { fill_color: FILL }),
+  // A word among the medium-bordered figures: its marker rides the other corner.
+  { op: "xlsx_set_cell_value", sheet, cell: "F8", value: { type: "text", value: "Review" } },
+];
+/** The same workbook with a filter over its table, so its column heads carry filter buttons. */
+const filtered = (bytes) =>
+  zipOf(zipEntries(bytes).map((e) => (e.name === "xl/worksheets/sheet1.xml" ? { name: e.name, data: Buffer.from(e.data.toString("utf8").replace("<pageMargins", '<autoFilter ref="A1:P60"/><pageMargins'), "utf8") } : e)));
+
+// ------------------------------------------------------------------------------------------------------------ the demo
+
+const live = { dir: "", demo: null, base: "", files: {}, project: "", pw: null };
+const signal = (sig) => {
+  try {
+    process.kill(-live.demo.pid, sig);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+async function startDemo() {
+  live.dir = mkdtempSync(join(tmpdir(), "pill-grid-seams-"));
+  const args = [join(APP, "demo/run.mjs"), "--port", "0", "--dir", live.dir, "--threads", "0", "--realistic", ...(process.env.GRID_DIST ? ["--dist", resolve(process.env.GRID_DIST)] : [])];
+  // A group of its own, with the hub and the node it starts: all of it goes at the end.
+  live.demo = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"], detached: true });
+  let log = "";
+  live.demo.stderr.on("data", (d) => (log += d));
+  live.base = await new Promise((res, rej) => {
+    const late = setTimeout(() => rej(new Error(`the demo did not start in 300s: ${log.slice(-2000)}`)), 300_000);
+    live.demo.stdout.on("data", (d) => {
+      log += d;
+      const at = /app: (http:\/\/127\.0\.0\.1:\d+)/.exec(log)?.[1];
+      if (at) clearTimeout(late), res(at);
+    });
+    live.demo.on("exit", (c) => (clearTimeout(late), rej(new Error(`the demo stopped (${c}): ${log.slice(-2000)}`))));
+  });
+  const hub = join(live.dir, "hub");
+  const { project, thread } = seedDeliverables(hub, { plain: true });
+  live.project = project;
+  const mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  const keep = (id, name, bytes, notes = []) => {
+    const deliverable = registerKept(hub, { project, thread, name, mime, bytes });
+    live.files[id] = deliverable;
+    const d = hubRead(hub, "deliverables.get", { deliverable });
+    const revision = d.head?.id ?? d.deliverable?.head_revision;
+    for (const range of notes) cmd(hub, "deliverable.note_add", { deliverable, revision, selector: { kind: "cells", sheet_name: "Regions", range }, body: `Check ${range} against the October actuals.`, send: true }, thread);
+  };
+  // Notes on a figure and a word without borders; on a thin-bordered figure and word, and a medium-bordered figure and word.
+  keep("plain", "Weekly figures.xlsx", await book("Regions", () => []), ["C4", "A5"]);
+  keep("bordered", "Weekly regions.xlsx", filtered(await book("Regions", bordered)), ["C4", "A5", "E7", "F8"]);
+  keep("frozen", "Weekly regions, frozen.xlsx", await book("Regions", (s) => [...bordered(s), { op: "xlsx_set_freeze_panes", sheet: s, rows: 1, cols: 1 }]));
+}
+
+async function stopDemo() {
+  if (live.demo?.pid) {
+    signal("SIGTERM");
+    for (let i = 0; i < 50 && signal(0); i++) await sleep(100);
+    signal("SIGKILL");
+  }
+  if (live.dir) rmSync(live.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}
+
+// ------------------------------------------------------------------------------------------------------------ the page
+
+const SEC = "section.dlv:not([data-placement=inline])";
+const WRAP = `document.querySelector(${J(`${SEC} .dlv-grid-wrap`)})`;
+const TD = (rc) => `${WRAP}.querySelector('td[data-cell="${rc}"]')`;
+const STILL = `(async () => { let last = '', same = 0; for (let n = 0; n < 240 && same < 3; n++) { await new Promise(requestAnimationFrame); const now = document.getElementsByTagName('*').length + ''; same = now === last ? same + 1 : 0; last = now; } return true; })()`;
+
+async function openPage(browser, view, scheme) {
+  const ctx = await browser.newContext({ viewport: { width: view.width, height: view.height }, deviceScaleFactor: view.dsf, hasTouch: view.coarse, isMobile: view.coarse, ...(view.ua ? { userAgent: view.ua } : {}), colorScheme: scheme });
+  // The app's own handle for tests (`__pill`), there only when asked for before it starts.
+  await ctx.addInitScript("globalThis.__PILL_TEST__ = true");
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e?.message ?? e).slice(0, 300)));
+  const run = (expr) => page.evaluate(expr);
+  const until = async (expr, ms = 30_000) => {
+    for (const end = Date.now() + ms; ; await sleep(80)) {
+      const v = await page.evaluate(expr).catch(() => null);
+      if (v) return v;
+      if (Date.now() > end) throw new Error(`not in time: ${expr.slice(0, 200)}`);
+    }
+  };
+  const p = { ctx, page, run, until, errors, view };
+  p.open = async (id) => {
+    await page.goto(`${live.base}/?mode=${scheme === "light" ? "paper" : "ink"}`, { timeout: 120_000 });
+    await until(`typeof __pill !== 'undefined' && !!document.querySelector('.app.r27')`, 60_000);
+    await run(`(__pill.go({ project: ${J(live.project)}, screen: { kind: "deliverable", id: ${J(live.files[id])} } }), true)`);
+    await until(`!!document.querySelector(${J(`${SEC} .dlv-grid tr[data-r="3"]>td`)})`, 90_000);
+    await until(`(() => { const b = document.querySelector(${J(`${SEC} .dlv-formula input.dlv-input`)}); return !!b && !b.readOnly; })()`, 45_000);
+    if (id === "frozen") await until(`[...${WRAP}.querySelectorAll('style')].some((s) => s.textContent.includes('position:sticky;top:'))`);
+    await run(STILL);
+    await sleep(500);
+  };
+  return p;
+}
+
+const settle = (p) => p.run(`new Promise((d) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(d, 40))))`);
+const scrollTo = async (p, x, y) => {
+  await p.run(`(${WRAP}.scrollTo({ left: ${x}, top: ${y}, behavior: 'instant' }), true)`);
+  await settle(p);
+};
+/** The scroller's own box and where its heads end; with panes frozen, where those do. */
+const FRAME = `(() => {
+  const w = ${WRAP}, r = w.getBoundingClientRect(), b = (e) => e.getBoundingClientRect();
+  const c = b(w.querySelector('.dlv-corner')), x = r.left + w.clientLeft, y = r.top + w.clientTop;
+  const pane = [...w.querySelectorAll('style')].some((s) => s.textContent.includes('position:sticky;top:')) ? b(w.querySelector('td[data-cell="0:0"]')) : null;
+  return { x, y, right: Math.min(x + w.clientWidth, innerWidth), bottom: Math.min(y + w.clientHeight, innerHeight), headRight: c.right, headBottom: c.bottom, paneRight: pane?.right ?? c.right, paneBottom: pane?.bottom ?? c.bottom };
+})()`;
+/** The scroller's picture, read by the page's own px; its first pixel is the scroller's own first one. */
+async function picture(p, f) {
+  const clip = { x: Math.floor(f.x + 0.01), y: Math.floor(f.y + 0.01) };
+  Object.assign(clip, { width: Math.floor(f.right) - clip.x, height: Math.floor(f.bottom) - clip.y });
+  const img = pngPixels(await p.page.screenshot({ clip }));
+  const k = img.w / clip.width;
+  return { ...img, k, px: (x, y) => [Math.round((x - clip.x) * k), Math.round((y - clip.y) * k)] };
+}
+const hex = (c) => c.map((v) => v.toString(16).padStart(2, "0")).join("");
+
+/**
+ * The heads (and the frozen panes) with the grid scrolled under them, held to themselves at another scroll: down, their
+ * whole width; across, their whole height. A cell, a border or a handle that shows over or beside them is a difference.
+ */
+async function headsHold(p, at, moves = {}) {
+  // A scrollbar drawn over the page (a finger's) crosses the heads' ends as it moves: out of these pictures, never a
+  // mouse's, which has room of its own.
+  await p.run(`(() => { const w = ${WRAP}; if (w.offsetWidth === w.clientWidth) w.style.scrollbarWidth = 'none'; return true; })()`);
+  await scrollTo(p, 3, 3);
+  const f = await p.run(FRAME);
+  const still = await picture(p, f);
+  const bad = [];
+  // Up to the line the last pane's cells end on, which is the next cells' to draw.
+  const [right, bottom] = still.px(f.paneRight - (f.paneRight > f.headRight ? 1.5 : 0), f.paneBottom - (f.paneBottom > f.headBottom ? 1.5 : 0));
+  for (const [way, by] of [["down", moves.down ?? [7, 12.5, 24, 37, 53.5, 100.5, 311]], ["across", moves.across ?? [7, 13, 40.5, 72, 73, 74, 190]]])
+    for (const n of by) {
+      await scrollTo(p, way === "down" ? 3 : n, way === "down" ? n : 3);
+      const now = await picture(p, f);
+      let off = 0, first = null;
+      const [w, h] = way === "down" ? [still.w, bottom] : [right, still.h];
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (apart(now.rgb(x, y), still.rgb(x, y)) > 12 && ++off === 1) first = `${x},${y} ${hex(still.rgb(x, y))}>${hex(now.rgb(x, y))}`;
+      if (off) bad.push(`${way} ${n}: ${off}px, first ${first}`);
+    }
+  await p.run(`(${WRAP}.style.removeProperty('scrollbar-width'), true)`);
+  assert.deepEqual(bad, [], `${at}: something shows over the heads as the grid scrolls (picture px)`);
+}
+
+/** Scrolled both ways, each head has its line on every side: the scroller's very first pixel, and where the cells begin. */
+async function headLines(p, at) {
+  await scrollTo(p, 31, 47);
+  const f = await p.run(FRAME);
+  const img = await picture(p, f);
+  const spots = await p.run(`(() => { const w = ${WRAP}, b = (e) => e.getBoundingClientRect(), c = b(w.querySelector('.dlv-corner'));
+    const cols = [...w.querySelectorAll('thead th[data-col]')].map(b).filter((r) => r.left > c.right + 2 && r.right < ${f.right} - 2), rows = [...w.querySelectorAll('tbody th')].map(b).filter((r) => r.top > c.bottom + 2 && r.bottom < ${f.bottom} - 2);
+    return { x: [(c.left + c.right) / 2, ...cols.slice(0, 3).map((r) => r.left + 3)], y: [(c.top + c.bottom) / 2, ...rows.slice(0, 3).map((r) => r.top + 3)] }; })()`);
+  assert.ok(spots.x.length >= 2 && spots.y.length >= 3, `${at}: heads in view: ${J(spots)}`);
+  const is = (x, y) => apart(img.rgb(x, y), SEAM) <= 6;
+  const [headX, headY] = img.px(f.headRight, f.headBottom);
+  // Whole px at the scroller's edge (a zoomed line is cut down to whole device pixels, never up).
+  const whole = Math.abs(f.x - Math.round(f.x)) < 0.02 && Math.abs(f.y - Math.round(f.y)) < 0.02;
+  const strip = (n, of) => Array.from({ length: n }, (_, i) => hex(of(i))).join(" ");
+  const bad = [];
+  for (const x of spots.x) {
+    const [i] = img.px(x, f.y);
+    if (whole && !is(i, 0)) bad.push(`top at x ${x}: ${strip(4, (j) => img.rgb(i, j))}`);
+    if (!is(i, headY - 1) && !is(i, headY - 2)) bad.push(`bottom at x ${x}: ${strip(6, (j) => img.rgb(i, headY - 4 + j))}`);
+  }
+  for (const y of spots.y) {
+    const [, j] = img.px(f.x, y);
+    if (whole && !is(0, j)) bad.push(`left at y ${y}: ${strip(4, (i) => img.rgb(i, j))}`);
+    if (!is(headX - 1, j) && !is(headX - 2, j)) bad.push(`right at y ${y}: ${strip(6, (i) => img.rgb(headX - 4 + i, j))}`);
+  }
+  assert.deepEqual(bad, [], `${at}: each head's own lines (#d6d6cf)`);
+}
+
+const cellBox = (p, rc) => p.run(`(() => { const e = ${TD(rc)}, b = e.getBoundingClientRect(), c = getComputedStyle(e); return { x: b.left, y: b.top, right: b.right, bottom: b.bottom, w: b.width, h: b.height, offset: parseFloat(c.outlineOffset), width: parseFloat(c.outlineWidth), colour: c.outlineColor, bg: c.backgroundColor, borders: (e.getAttribute('style') ?? '').includes('--cb-') }; })()`);
+async function press(p, rc, shift = false) {
+  await p.run(`(${TD(rc)}.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' }), true)`);
+  await settle(p);
+  const b = await cellBox(p, rc);
+  if (shift) await p.page.keyboard.down("Shift");
+  await p.page.mouse.click(b.x + b.w * 0.55, b.y + b.h / 2);
+  if (shift) await p.page.keyboard.up("Shift");
+  await p.until(`${TD(rc)}.getAttribute('aria-selected') === 'true'`, 8000);
+  await p.page.mouse.move(2, 2);
+  await settle(p);
+}
+/** Device pixels of `ink` met in the first 4px in from each side of a cell, half way along it. */
+async function ringSides(p, rc, ink) {
+  const b = await cellBox(p, rc);
+  const clip = { x: Math.floor(b.x) - 4, y: Math.floor(b.y) - 4, width: Math.ceil(b.w) + 8, height: Math.ceil(b.h) + 8 };
+  const img = pngPixels(await p.page.screenshot({ clip }));
+  const k = img.w / clip.width;
+  const [l, t, r, d] = [b.x - clip.x, b.y - clip.y, b.right - clip.x, b.bottom - clip.y].map((v) => Math.round(v * k));
+  const [cx, cy, deep] = [Math.round((l + r) / 2), Math.round((t + d) / 2), Math.round(4 * k)];
+  const n = (of) => Array.from({ length: deep }, (_, i) => of(i)).filter((c) => apart(c, ink) <= 16).length;
+  return { k, left: n((i) => img.rgb(l + i, cy)), right: n((i) => img.rgb(r - 1 - i, cy)), top: n((i) => img.rgb(cx, t + i)), bottom: n((i) => img.rgb(cx, d - 1 - i)) };
+}
+/** The whole of a ring `px` wide in sight on every side: a picked cell's 1px, a noted one's 2px. */
+const allSides = (s, px, at) => {
+  for (const side of ["left", "right", "top", "bottom"]) assert.ok(s[side] >= s.k * px * 0.99, `${at}: the ring's ${side}, all ${px}px of it in sight: ${J(s)}`);
+};
+/** How wide (page px) the file's border is drawn on each side of a cell, both cells' halves of it, half way along. */
+async function borderWidths(p, rc) {
+  const b = await cellBox(p, rc);
+  const clip = { x: Math.floor(b.x) - 4, y: Math.floor(b.y) - 4, width: Math.ceil(b.w) + 8, height: Math.ceil(b.h) + 8 };
+  const img = pngPixels(await p.page.screenshot({ clip }));
+  const k = img.w / clip.width;
+  const [l, t, r, d] = [b.x - clip.x, b.y - clip.y, b.right - clip.x, b.bottom - clip.y].map((v) => Math.round(v * k));
+  const [cx, cy, deep] = [Math.round((l + r) / 2), Math.round((t + d) / 2), Math.round(4 * k)];
+  const n = (of) => Array.from({ length: 2 * deep }, (_, i) => of(i - deep)).filter((c) => apart(c, RULE) <= 16).length / k;
+  return { left: n((i) => img.rgb(l + i, cy)), right: n((i) => img.rgb(r + i, cy)), top: n((i) => img.rgb(cx, t + i)), bottom: n((i) => img.rgb(cx, d + i)) };
+}
+/** The colour of a cell's ground, in from its top left corner, clear of its ring and of a figure's digits. */
+async function ground(p, rc) {
+  const b = await cellBox(p, rc);
+  return pngPixels(await p.page.screenshot({ clip: { x: Math.round(b.x) + 5, y: Math.round(b.y) + 4, width: 2, height: 2 } })).rgb(1, 1);
+}
+/** A colour's luminance, and the contrast of two (WCAG). */
+const lum = (c) => c.map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+const shot = async (p, name) => {
+  if (SHOTS) await p.page.screenshot({ path: join(SHOTS, `${name}.png`) });
+};
+/** The heads' corner alone, to be looked at pixel by pixel. */
+const closeUp = async (p, name) => {
+  if (!SHOTS) return;
+  const f = await p.run(FRAME);
+  await p.page.screenshot({ path: join(SHOTS, `${name}-corner.png`), clip: { x: Math.floor(f.x), y: Math.floor(f.y), width: 120, height: 72 } });
+};
+
+// ------------------------------------------------------------------------------------------------------------ the tests
+
+describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is not set" }, () => {
+  const browsers = {};
+  before(async () => {
+    live.pw = createRequire(join(resolve(PW_DIR), "package.json"))("playwright");
+    await startDemo();
+    // The scrollbars drawn, as a mouse's are: Playwright hides them.
+    for (const e of ENGINES) browsers[e] = await live.pw[e].launch(e === "chromium" ? { ignoreDefaultArgs: ["--hide-scrollbars"] } : {});
+    // Once, that a sheet opens at all: else every test under would wait a minute to say the same.
+    const p = await openPage(browsers[ENGINES[0]], VIEWS[0], "dark");
+    await p.open("plain").catch((e) => { throw new Error(`the sheet did not open: ${e.message}; page errors ${J(p.errors.slice(0, 3))}`); });
+    await p.ctx.close();
+  }, { timeout: 600_000 });
+  after(async () => {
+    for (const b of Object.values(browsers)) await b.close().catch(() => {});
+    await stopDemo();
+  });
+  const on = (name, fn, views = VIEWS, scheme = "dark") => {
+    for (const engine of ENGINES)
+      for (const view of views)
+        test(`${engine} ${view.id}: ${name}`, { timeout: 420_000 }, async () => {
+          const p = await openPage(browsers[engine], view, scheme);
+          try {
+            await fn(p, `${engine} ${view.id}`, engine, view);
+            assert.deepEqual(p.errors, [], "no page error");
+          } finally {
+            await p.ctx.close();
+          }
+        });
+  };
+
+  on("the heads hold as a plain sheet scrolls under them, at 100% and 125%", async (p, at) => {
+    await p.open("plain");
+    for (const zoom of p.view.coarse ? [100] : [100, 125]) {
+      if (zoom !== 100) await p.run(`(${WRAP}.querySelector('table.dlv-grid').style.zoom = '${zoom / 100}', true)`);
+      await settle(p);
+      await headsHold(p, `${at} ${zoom}%`);
+      await headLines(p, `${at} ${zoom}%`);
+    }
+  });
+
+  on("no border, marker or fill handle over the heads of a bordered sheet; its first row's and column's own borders in sight", async (p, at) => {
+    await p.open("bordered");
+    // The row's and the column's pitch, and a finger's filtered heads: 44px whole for the button over their line.
+    const sizes = await p.run(`(() => { const w = ${WRAP}, h = (s) => w.querySelector(s).getBoundingClientRect().height; return { row: h('tbody tr[data-r="3"]'), head: h('thead tr'), button: h('.dlv-filter-btn'), filters: w.querySelectorAll('.dlv-filter-btn').length }; })()`);
+    assert.equal(sizes.filters, 16, J(sizes));
+    assert.ok(Math.abs(sizes.row - (p.view.coarse ? 36 : 24)) < 0.1, `${at}: one line a row: ${J(sizes)}`);
+    if (p.view.coarse) assert.ok(sizes.button >= 44 - 0.01, `${at}: a finger's filter button is 44 whole: ${J(sizes)}`);
+    // A2 (its left edge) and B1 (its top one), unscrolled.
+    await scrollTo(p, 0, 0);
+    for (const [rc, side] of [["1:0", "left"], ["0:1", "top"]]) {
+      const s = await ringSides(p, rc, RULE);
+      assert.ok(s[side] >= s.k * 0.99, `${at}: ${rc}'s own ${side} border beside the head: ${J(s)}`);
+    }
+    // C6 picked: its fill handle carried across the edge of the heads, both ways.
+    await press(p, "5:2");
+    await scrollTo(p, 0, 0);
+    const [b, f] = [await cellBox(p, "5:2"), await p.run(FRAME)];
+    const near = (d) => [-6, -3, -1, 0, 2, 5].map((n) => Math.round(d) + n).filter((n) => n > 3);
+    await headsHold(p, at, { down: [...near(b.bottom - f.headBottom), 7, 12.5, 37, 190.5], across: [...near(b.right - f.headRight), 7, 40.5, 73] });
+    await headLines(p, at);
+  });
+
+  on("frozen panes hold, and keep their heads' lines", async (p, at) => {
+    await p.open("frozen");
+    await headsHold(p, at);
+    await headLines(p, at);
+  });
+
+  on("a bordered cell's ring stands inside its borders: picked, open, noted and in a range", async (p, at) => {
+    await p.open("bordered");
+    // E7 among its medium-bordered neighbours: one 2px line shared with each, never 3px.
+    await p.run(`(${TD("6:4")}.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }), true)`);
+    await settle(p);
+    const shared = await borderWidths(p, "6:4");
+    for (const [side, v] of Object.entries(shared)) assert.ok(Math.abs(v - 2) < 0.02, `${at}: E7's medium ${side} border is ${v}px: ${J(shared)}`);
+    for (const rc of ["4:2", "6:4"]) {
+      await press(p, rc);
+      const b = await cellBox(p, rc);
+      assert.deepEqual([b.borders, b.offset, b.width], [true, -3, 1], `${at} ${rc} picked: ${J(b)}`);
+      allSides(await ringSides(p, rc, ACCENT), 1, `${at} ${rc} picked`);
+    }
+    await p.page.keyboard.press("F2");
+    await p.until(`!!${TD("6:4")}.querySelector('input.dlv-cell-input')`, 8000);
+    const open = await cellBox(p, "6:4");
+    assert.deepEqual([open.offset, open.width], [-2, 2], `${at}: an open cell keeps its own frame: ${J(open)}`);
+    await p.page.keyboard.press("Escape");
+    await p.until(`!${TD("6:4")}.querySelector('input.dlv-cell-input')`, 8000);
+
+    // C5:G12: thin, medium and filled cells. Each has its ring and its tint, a filled one's over its fill.
+    const range = [];
+    for (let r = 4; r <= 11; r++) for (let c = 2; c <= (p.view.width < 600 ? 4 : 6); c++) range.push(`${r}:${c}`);
+    await press(p, "14:1");
+    await p.run(`(${WRAP}.scrollTo(0, 0), true)`);
+    const look = p.view.width < 600 ? ["4:2", "6:4", "9:3"] : ["4:2", "6:4", "10:5", "11:6"];
+    const rest = {};
+    for (const rc of look) rest[rc] = await ground(p, rc);
+    await press(p, range[0]);
+    await press(p, range.at(-1), true);
+    assert.equal(await p.run(`${J(range)}.every((rc) => ${WRAP}.querySelector('td[data-cell="' + rc + '"]').getAttribute('aria-selected') === 'true')`), true, `${at}: the range picked`);
+    for (const rc of look) {
+      allSides(await ringSides(p, rc, ACCENT), 1, `${at} ${rc} in a range`);
+      const now = await ground(p, rc);
+      assert.ok(apart(now, rest[rc]) >= 16, `${at} ${rc}: tinted in a range: ${hex(rest[rc])} > ${hex(now)}`);
+    }
+  });
+
+  on("a note's marker stands 1px or more inside its cell's ring, with borders and without", async (p, at) => {
+    for (const [file, cells] of [["plain", ["3:2", "4:0"]], ["bordered", ["3:2", "4:0", "6:4", "7:5"]]]) {
+      await p.open(file);
+      for (const rc of cells) {
+        await p.until(`!!${TD(rc)}.querySelector('.dlv-marker')`, 20_000);
+        await p.run(`(${TD(rc)}.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' }), ${TD(rc)}.querySelector('.dlv-marker').click(), true)`);
+        await p.until(`${TD(rc)}.classList.contains('is-noted')`, 8000);
+        await p.run(STILL);
+        await sleep(400);
+        const b = await cellBox(p, rc);
+        const m = await p.run(`(() => { const r = ${TD(rc)}.querySelector('.dlv-marker').getBoundingClientRect(); return { x: r.left, y: r.top, right: r.right, bottom: r.bottom, w: r.width, h: r.height }; })()`);
+        // An outline's inner edge is its offset in from the cell's box.
+        const clear = { left: m.x - b.x + b.offset, right: b.right - m.right + b.offset, top: m.y - b.y + b.offset, bottom: b.bottom - m.bottom + b.offset };
+        console.log(`  ${at} ${file} ${rc} ring ${b.width}px at ${b.offset}px, marker ${m.w}x${m.h}, clear ${J(clear)}`);
+        assert.deepEqual([b.borders, b.offset, b.width], [file === "bordered", file === "bordered" ? -3 : -2, 2], `${at} ${file} ${rc}: ${J(b)}`);
+        for (const [side, v] of Object.entries(clear)) assert.ok(v >= 1 - 0.01, `${at} ${file} ${rc}: the marker ${v}px from the ring at its ${side}: ${J({ b, m })}`);
+        assert.equal(m.w, m.h, `${at} ${file} ${rc}: a one-digit marker is a circle`);
+        // A narrow screen's Notes sheet may lie over the cell: its picture is read only where the cell itself is on top.
+        const seen = await p.run(`(() => { const e = ${TD(rc)}, b = e.getBoundingClientRect(); return [[b.left + 2, b.top + b.height / 2], [b.right - 2, b.top + b.height / 2], [b.left + b.width / 2, b.bottom - 2]].every(([x, y]) => e.contains(document.elementFromPoint(x, y))); })()`);
+        if (seen) allSides(await ringSides(p, rc, INK), 2, `${at} ${file} ${rc} noted`);
+        else assert.ok(p.view.coarse, `${at} ${file} ${rc}: in sight beside Notes`);
+      }
+    }
+  });
+
+  for (const scheme of ["dark", "light"])
+    on(`the paper's scrollbar is drawn in its ink, white and Dim paper (${scheme})`, async (p, at) => {
+      await p.open("plain");
+      for (const paper of ["white", "dim"]) {
+        await p.run(`(${WRAP}.dataset.paper = ${J(paper)}, true)`);
+        await settle(p);
+        const got = await p.run(`(() => { const c = getComputedStyle(${WRAP}); const s = document.createElement('i'); s.style.color = 'color-mix(in srgb,#121311 36%,transparent)'; ${WRAP}.append(s); const want = getComputedStyle(s).color; s.remove();
+          return { colour: c.scrollbarColor ?? null, width: c.scrollbarWidth ?? null, want, supports: CSS.supports('scrollbar-color', 'red blue'), bar: ${WRAP}.offsetWidth - ${WRAP}.clientWidth }; })()`);
+        console.log(`  ${at} ${scheme} ${paper} scrollbar ${J(got)}`);
+        if (got.supports) assert.ok(got.colour.startsWith(got.want), `${at} ${scheme}: the paper's ink, never the mode's: ${J(got)}`);
+        if (!got.bar) continue; // drawn over the page (a finger's, WebKit's): nothing at rest to read
+        const b = await p.run(`(() => { const r = ${WRAP}.getBoundingClientRect(); return { x: r.right - ${got.bar}, y: r.top + 2, width: ${got.bar}, height: ${WRAP}.clientHeight - 4 }; })()`);
+        const img = pngPixels(await p.page.screenshot({ clip: b }));
+        const column = Array.from({ length: img.h }, (_, y) => lum(img.rgb(Math.floor(img.w / 2), y)));
+        const contrast = (Math.max(...column) + 0.05) / (Math.min(...column) + 0.05);
+        console.log(`  ${at} ${scheme} ${paper} thumb ${contrast.toFixed(2)}:1`);
+        assert.ok(contrast >= 2, `${at} ${scheme} ${paper}: the thumb stands off its track, ${contrast.toFixed(2)}:1`);
+      }
+    }, VIEWS.filter((v) => v.id !== "desktop1x"), scheme);
+
+  on("a cell's function hint keeps the app's own scrollbar inside the paper, in Dark", async (p, at) => {
+    await p.open("plain");
+    await press(p, "3:3");
+    await p.page.keyboard.press("F2");
+    const input = `${TD("3:3")}.querySelector('input.dlv-cell-input')`;
+    await p.until(`!!${input}`, 8000);
+    await p.run(`(${input}.select(), true)`);
+    await p.page.keyboard.type("=S");
+    const hint = `document.querySelector(${J(`${SEC} .dlv-paper .dlv-ss-hint`)})`;
+    await p.until(`!!${hint}`, 8000);
+    // In less room than its list takes, as on a short sheet.
+    const got = await p.run(`(() => { const h = ${hint}; h.style.maxBlockSize = '40px'; const c = getComputedStyle(h), s = document.createElement('i'); s.style.color = 'color-mix(in srgb,var(--u-text) 22%,transparent)'; h.append(s); const want = getComputedStyle(s).color; s.remove();
+      const rgba = (v) => { const g = new OffscreenCanvas(1, 1).getContext('2d'); g.fillStyle = c.backgroundColor; g.fillRect(0, 0, 1, 1); if (v) { g.fillStyle = v; g.fillRect(0, 0, 1, 1); } return [...g.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+      return { colour: c.scrollbarColor, want, panel: rgba(), thumb: rgba(want), scrolls: h.scrollHeight > h.clientHeight }; })()`);
+    const contrast = ratio(got.thumb, got.panel);
+    console.log(`  ${at} hint ${contrast.toFixed(2)}:1 ${J(got)}`);
+    assert.ok(got.scrolls && got.colour.startsWith(got.want), `${at}: the app's own thumb: ${J(got)}`);
+    assert.ok(contrast >= 1.8, `${at}: it stands off the panel, ${contrast.toFixed(2)}:1`);
+  });
+
+  // The pictures (PILL_SHOTS), Dark and Light.
+  for (const scheme of SHOTS ? ["dark", "light"] : [])
+    on(`pictures (${scheme})`, async (p, _at, engine, view) => {
+      const name = (what) => `${engine}-${view.id}-${scheme}-${what}`;
+      for (const id of ["plain", "frozen", "bordered"]) {
+        await p.open(id);
+        for (const [way, x, y] of [["down", 0, 47], ["across", 31, 0], ["both", 31, 47]]) {
+          await scrollTo(p, x, y);
+          await closeUp(p, name(`${id}-${way}`));
+          if (way === "both") await shot(p, name(`${id}-scrolled`));
+        }
+      }
+      await scrollTo(p, 0, 0);
+      await press(p, "6:4");
+      await shot(p, name("bordered-picked"));
+      await press(p, "4:2");
+      await press(p, view.width < 600 ? "11:4" : "11:6", true);
+      await shot(p, name("bordered-range"));
+      // A figure's note and a word's, among medium borders; each cell and its neighbours close up.
+      for (const [rc, what] of [["6:4", "noted"], ["7:5", "noted-word"]]) {
+        await p.run(`(${TD(rc)}.querySelector('.dlv-marker').click(), true)`);
+        await p.until(`${TD(rc)}.classList.contains('is-noted')`, 8000);
+        await sleep(1500);
+        await shot(p, name(`bordered-${what}`));
+        const b = await cellBox(p, rc);
+        await p.page.screenshot({ path: join(SHOTS, `${name(`bordered-${what}`)}-cell.png`), clip: { x: Math.round(b.x) - 12, y: Math.round(b.y) - 12, width: Math.round(b.w) + 24, height: Math.round(b.h) + 24 } });
+      }
+    }, VIEWS, scheme);
+});
