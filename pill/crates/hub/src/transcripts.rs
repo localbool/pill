@@ -304,6 +304,15 @@ pub struct KeptResume {
     pub last_crash_at: u64,
     #[serde(default)]
     pub total_crashes: u8,
+    /// How many times in a row it was run again off a rotated-out lease of
+    /// its node's with nothing written between them, and how many times in
+    /// all (`crate::runner`'s `rotated_step`): counted apart from `count`, so
+    /// a rotation never gives a provider's faults their runs again back, nor
+    /// uses them up.
+    #[serde(default)]
+    pub rotations: u8,
+    #[serde(default)]
+    pub total_rotations: u8,
 }
 
 /// A turn to take up again (HC-R2 C6): the record's turn (`turn`), a piece
@@ -11484,6 +11493,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Whether a run wrote anything of its own is not known where its pieces
+    /// cannot be read: said so, for the guard on runs again off rotated-out
+    /// leases, which never takes that for progress; every other reader takes
+    /// it to have written, so nothing is run twice.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_whose_pieces_cannot_be_read_is_not_known_to_have_written() {
+        use crate::runner::{harness_output_read, turn_has_harness_output};
+        let dir = scratch("unread-output");
+        let mut ids = IdGen::new();
+        let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
+        let (store, _out, _marks) = store(&dir, &node);
+        let failed = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("no".into()), how: None, grant: None, prompt_persisted: false };
+        hand(&store, &node, vec![mark(&thread, 1, started()), text(&thread, 2, 1, false, "working"), mark(&thread, 3, failed)]).await;
+        store.flush().await;
+        assert_eq!(harness_output_read(&store, &thread, 1, 3, Some("no")), Some(true));
+        assert_eq!(harness_output_read(&store, &thread, 0, 3, Some("no")), Some(false), "no start known");
+        assert_eq!(harness_output_read(&store, &thread, 4, 3, Some("no")), None, "the next turn has begun");
+        let conn = Connection::open(dir.join("transcripts.db")).unwrap();
+        conn.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        conn.execute_batch("ALTER TABLE piece RENAME TO piece_away").unwrap();
+        assert!(store.read(&thread, 0, 3, false).is_err(), "unreadable");
+        assert_eq!(harness_output_read(&store, &thread, 1, 3, Some("no")), None);
+        assert!(turn_has_harness_output(&store, &thread, 1, 3, Some("no")));
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn told_on_disk(dir: &Path) -> Vec<(String, i64, i64)> {
         let conn = Connection::open(dir.join("transcripts.db")).unwrap();
         let mut stmt = conn.prepare("SELECT thread, ended_seq, told_seq FROM thread ORDER BY thread").unwrap();
@@ -11541,7 +11577,7 @@ mod tests {
         assert_eq!((view.ended_seq, view.outcome, view.ended_how), (3, Some(TurnOutcome::Interrupted), Some(TurnEnd::Cut)));
         assert_eq!((view.user_stopped_turn.clone(), view.pending_recovery.clone()), (None, None));
         let pending = PendingRecovery { turn: "turn-1".into(), seq: 1, at: 42, why: "its node could not be reached".into(), held: true, text: Some("Continue where you left off.".into()), ..Default::default() };
-        let kept = KeptResume { count: 0, seq: 3, crash_count: 2, progress_seq: 2, last_crash_at: 41, total_crashes: 5 };
+        let kept = KeptResume { count: 0, seq: 3, crash_count: 2, progress_seq: 2, last_crash_at: 41, total_crashes: 5, rotations: 1, total_rotations: 4 };
         store.set_durable(&thread, Meta::UserStopped(Some("turn-0".into()))).await;
         store.set_durable(&thread, Meta::PendingRecovery(Some(Box::new(pending.clone())))).await;
         store.set_durable(&thread, Meta::Resumed(Some(kept))).await;

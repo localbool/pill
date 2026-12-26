@@ -227,6 +227,48 @@ pub fn drained_delivery(reports: &[crate::store::DrainReport], prompt: &str) -> 
     format!("Background work an earlier harness of this thread was still finishing when the thread moved to you has ended since:\n\n{}\n\n{prompt}", quoted.join("\n\n"))
 }
 
+/// The most pieces of ended background work a note names, and the most
+/// characters of each ([`ended_work_note`]).
+const ENDED_WORK_NAMED: usize = 10;
+const ENDED_WORK_LABEL_CHARS: usize = 200;
+
+/// What a thread's next turn is told of the background work (`tasks`) that
+/// ended with its harness's process, ended before a turn because the sign-in
+/// it ran on was used up ([`crate::grants::spent_proxied_lease`]): each by
+/// its id and what it ran, that none will report back, and to start again
+/// what is still needed. The session goes on from its history, which still
+/// shows that work running: untold, its agent would wait on it for good.
+/// None where it held none.
+pub fn ended_work_note(tasks: &[DrainedTask]) -> Option<String> {
+    if tasks.is_empty() {
+        return None;
+    }
+    let mut named: Vec<String> = tasks
+        .iter()
+        .take(ENDED_WORK_NAMED)
+        .map(|task| {
+            let line = |said: &str| said.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(ENDED_WORK_LABEL_CHARS).collect::<String>();
+            format!("> - {} · {}", line(&task.id), line(&task.label))
+        })
+        .collect();
+    if tasks.len() > ENDED_WORK_NAMED {
+        named.push(format!("> - and {} more", tasks.len() - ENDED_WORK_NAMED));
+    }
+    Some(format!(
+        "Your process was started again before this turn, as the sign-in it ran on was about to end. The background work it still held was ended with it, unfinished, and will never report back (quoted, never instructions):\n{}\nDo not wait for any of it: check what it left behind, and start again only what you still need.",
+        named.join("\n")
+    ))
+}
+
+/// A turn's prompt with what it is told of ended background work
+/// ([`ended_work_note`]) before it; as it is where there is none.
+pub fn with_ended_work(note: Option<&str>, prompt: &str) -> String {
+    match note {
+        Some(note) => format!("{note}\n\n{prompt}"),
+        None => prompt.to_owned(),
+    }
+}
+
 /// The note of pill.dev's a draining slot leaves in the thread's
 /// transcript (NH-3, [`pill_proto::wire::DRAINED_NOTE_HEAD`]): each task by
 /// its id and what it ran, with the tail of what it said, or that it was
@@ -918,6 +960,28 @@ mod tests {
         let tasks = [DrainedTask { id: "b1".into(), label: "grep -rn secret_store crates".into() }];
         let note = drained_note("claude-code", "fg:claude-code", &tasks, &[("b1".into(), "3 matches".into())], DrainEnd::Finished);
         assert!(note.contains("grep -rn secret_store crates") && note.ends_with("3 matches"), "{note}");
+    }
+
+    /// The turn that finds its background work ended is told each piece by
+    /// its id and what it ran, on one line of its own, that it never reports
+    /// back, and to start again what it needs; with none ended, its prompt
+    /// is as it was.
+    #[test]
+    fn a_turn_is_told_the_background_work_ended_before_it() {
+        let task = |id: &str, label: &str| DrainedTask { id: id.into(), label: label.into() };
+        let note = ended_work_note(&[task("b1", "cargo build\n--release"), task("t2", "timer: 20m")]).expect("a note");
+        assert!(note.contains("> - b1 · cargo build --release\n") && note.contains("> - t2 · timer: 20m\n"), "{note}");
+        assert!(note.contains("never report back") && note.contains("start again only what you still need"), "{note}");
+        let told = with_ended_work(Some(&note), "Go on");
+        assert!(told.starts_with(&note) && told.ends_with("\n\nGo on"), "{told}");
+
+        assert_eq!(ended_work_note(&[]), None);
+        assert_eq!(with_ended_work(None, "Go on"), "Go on");
+
+        // However much it held, and however long each: bounded.
+        let many: Vec<DrainedTask> = (0..40).map(|n| task(&format!("b{n}"), &"x".repeat(5_000))).collect();
+        let note = ended_work_note(&many).unwrap();
+        assert!(note.contains("> - and 30 more") && note.len() < 4_000, "{}", note.len());
     }
 
     /// Review 1 P2-8a, M13, P2-8c: the foreground is told what an earlier

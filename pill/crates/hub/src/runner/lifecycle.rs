@@ -43,22 +43,26 @@ const STALE_WHY: &str = "its node showed no running turn for it";
 /// that error and only it, wrote nothing of its own: its harness failed
 /// before it did any work, and never read its message.
 pub(crate) fn turn_has_harness_output(transcripts: &Transcripts, thread: &ThreadId, started: u64, ended: u64, error: Option<&str>) -> bool {
+    // Unread, it is taken to have written: nothing is run twice.
+    harness_output_read(transcripts, thread, started, ended, error).unwrap_or(true)
+}
+
+/// [`turn_has_harness_output`], or `None` where that is not known: the next
+/// turn has begun, or the pieces could not be read.
+pub(crate) fn harness_output_read(transcripts: &Transcripts, thread: &ThreadId, started: u64, ended: u64, error: Option<&str>) -> Option<bool> {
     if started == 0 {
-        return false;
+        return Some(false);
     }
     if started > ended {
-        return true;
+        return None;
     }
     // A turn longer than this has written something.
     const MOST: u64 = 4_000;
     if ended - started > MOST {
-        return true;
+        return Some(true);
     }
-    match transcripts.read(thread, started.saturating_sub(1), (ended - started + 1) as usize, false) {
-        Ok(pieces) => harness_wrote(&pieces, ended, error),
-        // Unread, it is taken to have written: nothing is run twice.
-        Err(_) => true,
-    }
+    let pieces = transcripts.read(thread, started.saturating_sub(1), (ended - started + 1) as usize, false).ok()?;
+    Some(harness_wrote(&pieces, ended, error))
 }
 
 /// How a harness's error says its agent ended the turn on a provider error
@@ -131,6 +135,9 @@ pub(super) fn harness_wrote(pieces: &[wire::EntryFrame], ended: u64, error: Opti
     match words {
         _ if other => true,
         None => false,
+        // Its words were only its node refusing a rotated-out lease, which
+        // the error may say in another envelope than it streamed.
+        Some(words) if error.is_some_and(crate::grant_broker::is_local_lease_rotated) && crate::grant_broker::only_lease_rotated(&words) => false,
         // Its words were only the provider error it ended the turn on.
         Some(words) => error.and_then(streamed_error).is_none_or(|said| words.trim() != said),
     }
@@ -1392,7 +1399,8 @@ impl Runner {
                     }
                     // Its runs again are spent: a coordinator that failed
                     // alike each time is told of now, before the turn fails.
-                    let spent = self.transcripts.view(&thread).and_then(|view| view.resumed).is_some_and(|kept| kept.count >= MAX_TRANSIENT_RESUMES);
+                    let rotated_out = ResumeKind::of(fault) == ResumeKind::LeaseRotated;
+                    let spent = self.transcripts.view(&thread).and_then(|view| view.resumed).is_some_and(|kept| (if rotated_out { kept.rotations } else { kept.count }) >= MAX_TRANSIENT_RESUMES);
                     if !stopped && spent {
                         if let Some(alarm) = self.dead_turns.resumes_spent(&thread, MAX_TRANSIENT_RESUMES) {
                             self.tell_dead_run(&thread, alarm).await;
@@ -2293,6 +2301,9 @@ impl Runner {
     /// restarted at any point neither loses it nor runs the same end
     /// again. False when it does not run again.
     ///
+    /// A lease rotated out under it ([`ResumeKind::LeaseRotated`]) has a
+    /// count of its own there ([`super::retry::rotated_step`]).
+    ///
     /// A sign-in refused through Pill's gateway while it was away
     /// ([`ResumeKind::GatewayAuth`]) shares the same count, and is said as
     /// that: the gateway is asked again about the thread's token, and even
@@ -2306,7 +2317,15 @@ impl Runner {
         if kept.is_some_and(|kept| kept.seq == seq) {
             return true;
         }
-        let count = kept.map_or(0, |kept| kept.count);
+        let most_runs = kind.most();
+        // A rotated-out lease is counted apart ([`super::retry::rotated_step`]).
+        let (count, next) = if kind == ResumeKind::LeaseRotated {
+            let wrote = self.ended_run_wrote_read(thread, seq, error).await;
+            (kept.map_or(0, |kept| kept.total_rotations), super::retry::rotated_step(kept, seq, wrote))
+        } else {
+            let count = kept.map_or(0, |kept| kept.count);
+            (count, (count < most_runs).then(|| transient_resume_kept(kept, count + 1, seq)))
+        };
         let said: String = error.chars().take(300).collect();
         // Pill's own relay to the hub's gateway away for a moment (a hub
         // disconnect or restart) is said as that, never blamed on the
@@ -2317,28 +2336,30 @@ impl Runner {
             ResumeKind::PoisonedHistory => "its session's history refused by the provider",
             ResumeKind::FileDecode => "a file or image its model's provider could not decode",
             ResumeKind::ContentBlocked => "a reply its model's content safety filters blocked",
+            ResumeKind::LeaseRotated => "its node's Antigravity lease moved to another account",
             ResumeKind::Provider => "a passing provider error",
         };
-        let most_runs = kind.most();
-        if count >= most_runs {
-            eprintln!("pill-hub: thread {thread} failed on {fault} again ({said}) after {count} runs again in a row; it fails");
+        let Some(next) = next else {
+            let runs = if kind == ResumeKind::LeaseRotated { "runs again" } else { "runs again in a row" };
+            eprintln!("pill-hub: thread {thread} failed on {fault} again ({said}) after {count} {runs}; it fails");
             return false;
-        }
+        };
         if !self.thread(thread).await.is_some_and(|row| row.state == ThreadState::Running && row.turn.is_some()) {
             return false;
         }
-        let attempt = count + 1;
+        let attempt = if kind == ResumeKind::LeaseRotated { next.rotations } else { next.count };
         // The claims it holds as it faulted, read before its turn is cut:
         // what its run again is checked against when it is due
         // ([`Runner::on_resume_due`]), however soon after they settle.
         let claims = self.open_claims_of(thread).await;
-        self.transcripts.set_durable(thread, Meta::Resumed(Some(transient_resume_kept(kept, attempt, seq)))).await;
+        self.transcripts.set_durable(thread, Meta::Resumed(Some(next))).await;
         let reason = match kind {
             ResumeKind::GatewayRelay => format!("Pill's gateway relay was briefly unavailable ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
             ResumeKind::GatewayAuth => format!("Pill's gateway auth was briefly unavailable ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
             ResumeKind::PoisonedHistory => format!("its model's provider refused this session's history ({said}); it runs again at once on a fresh process, and a second refusal in a row starts a fresh session with the conversation so far ({attempt} of {MAX_TRANSIENT_RESUMES})"),
             ResumeKind::FileDecode => format!("its model's provider could not decode a file or image it opened ({said}); it runs again on a fresh session without that file ({attempt} of {MAX_TRANSIENT_RESUMES})"),
             ResumeKind::ContentBlocked => format!("its model's content safety filters blocked the reply ({said}); it runs again once on a fresh process"),
+            ResumeKind::LeaseRotated => format!("its node's Antigravity lease moved to another account ({said}); it runs again at once on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
             ResumeKind::Provider => format!("its model's provider hit a passing error ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
         };
         // A handoff its turn carried settles first, so the turn run again is
@@ -2378,7 +2399,9 @@ impl Runner {
                 // first refusal, is what gets past it.
                 // A blocked reply is another sampling's to get past, not a
                 // wait's.
-                ResumeKind::PoisonedHistory | ResumeKind::FileDecode | ResumeKind::ContentBlocked => Duration::ZERO,
+                // A rotated-out lease too: the node holds the new one
+                // already, and a fresh process reads it.
+                ResumeKind::PoisonedHistory | ResumeKind::FileDecode | ResumeKind::ContentBlocked | ResumeKind::LeaseRotated => Duration::ZERO,
                 ResumeKind::Provider | ResumeKind::GatewayRelay => resume_wait(attempt, least, most, thread.as_str()),
             };
             if !wait.is_zero() {
@@ -2394,6 +2417,7 @@ impl Runner {
                 ResumeKind::PoisonedHistory => "had its session's history refused by the provider",
                 ResumeKind::FileDecode => "had a file or image refused by the provider",
                 ResumeKind::ContentBlocked => "had its reply blocked by the model's content safety filters",
+                ResumeKind::LeaseRotated => "ran on an Antigravity lease its node was moved off",
                 ResumeKind::Provider => "failed on a passing provider error",
             };
             let fresh = if kind == ResumeKind::FileDecode { "session" } else { "process" };
@@ -2469,8 +2493,8 @@ impl Runner {
     pub(super) fn restart_resumes(&self, thread: &ThreadId) {
         // Its crash counts too, in a row and in all (HC-R2), whatever the
         // count of passing faults.
-        if let Some(kept) = self.transcripts.view(thread).and_then(|view| view.resumed).filter(|kept| kept.count > 0 || kept.crash_count > 0 || kept.total_crashes > 0) {
-            self.transcripts.set(thread, Meta::Resumed(Some(KeptResume { count: 0, crash_count: 0, total_crashes: 0, ..kept })));
+        if let Some(kept) = self.transcripts.view(thread).and_then(|view| view.resumed).filter(|kept| kept.count > 0 || kept.crash_count > 0 || kept.total_crashes > 0 || kept.total_rotations > 0) {
+            self.transcripts.set(thread, Meta::Resumed(Some(KeptResume { count: 0, crash_count: 0, total_crashes: 0, rotations: 0, total_rotations: 0, ..kept })));
         }
     }
 

@@ -4269,10 +4269,11 @@ fn a_reboot_stagger_keeps_a_run_agains_epoch() {
 #[test]
 fn a_run_again_after_a_passing_fault_keeps_the_crash_counters() {
     use crate::transcripts::KeptResume;
-    let crashed = KeptResume { count: 1, seq: 4, crash_count: 2, progress_seq: 3, last_crash_at: 1_800_000_000_000, total_crashes: 3 };
+    let crashed = KeptResume { count: 1, seq: 4, crash_count: 2, progress_seq: 3, last_crash_at: 1_800_000_000_000, total_crashes: 3, rotations: 1, total_rotations: 2 };
     let kept = transient_resume_kept(Some(crashed), 2, 7);
     assert_eq!((kept.count, kept.seq), (2, 7), "the run again's count and end");
     assert_eq!((kept.crash_count, kept.progress_seq, kept.last_crash_at, kept.total_crashes), (2, 3, 1_800_000_000_000, 3), "the crash counters kept");
+    assert_eq!((kept.rotations, kept.total_rotations), (1, 2), "the rotations too");
     assert_eq!(transient_resume_kept(None, 1, 7), KeptResume { count: 1, seq: 7, ..KeptResume::default() }, "none before: a fresh count");
 }
 
@@ -5458,6 +5459,62 @@ fn a_lease_lapsed_on_the_node_runs_again_and_is_never_the_accounts_refusal() {
     assert!(signin_refused(REFUSED));
     assert!(!expired_lease_failure(TurnOutcome::Failed, None, Some(REFUSED)));
     assert!(!expired_lease_failure(TurnOutcome::Failed, None, None));
+}
+
+/// The node's own Cloud Code proxy refusing a rotated-out lease, in the
+/// headline, runs the turn again as that and nothing else: no limit, no
+/// sign-in refused, no account blamed, and its lease (the new one) is never
+/// invalidated for it. Beside or below a limit, a refused sign-in or a ban,
+/// those read as they always did.
+#[test]
+fn a_rotated_out_lease_runs_again_as_that_and_vetoes_none() {
+    const ROTATED: &str = "\u{26a0} request failed (code 502): Antigravity leased grant rotated on node.";
+    let streamed = format!("Antigravity ended the turn on a provider error: {ROTATED}");
+    let gone = format!("Antigravity ended the turn on a provider error: HTTP 410 UNAVAILABLE \u{2014} {ROTATED}\nError 410, Message: {ROTATED}, Status: UNAVAILABLE");
+    for error in [ROTATED, streamed.as_str(), gone.as_str(), ROTATED.to_uppercase().as_str()] {
+        assert_eq!(transient_resume_kind(error), Some(ResumeKind::LeaseRotated), "{error}");
+        assert_eq!(crate::grant_broker::outcome_of(error), None, "{error}");
+        assert!(!retryable(error) && !signin_refused(error), "{error}");
+        assert!(!expired_lease_failure(TurnOutcome::Failed, None, Some(error)), "the lease held now is good: {error}");
+    }
+    // Taken back, not rotated: a passing fault, as before.
+    assert_eq!(transient_resume_kind("\u{26a0} request failed (code 502): Antigravity leased grant revoked on node."), Some(ResumeKind::Provider));
+    // Quoted below another passing headline: that one's.
+    assert_eq!(transient_resume_kind(&format!("502 Bad Gateway\n{ROTATED}")), Some(ResumeKind::Provider));
+    for vetoed in [format!("429 RESOURCE_EXHAUSTED: You have exhausted your capacity on this model.\n{ROTATED}"), format!("HTTP 401 UNAUTHENTICATED \u{2014} invalid credentials\n{ROTATED}"), format!("403 PERMISSION_DENIED: TOS_VIOLATION\n{ROTATED}")] {
+        assert_eq!(transient_resume_kind(&vetoed), None, "{vetoed}");
+        assert!(crate::grant_broker::outcome_of(&vetoed).is_some(), "still the account's: {vetoed}");
+    }
+}
+
+/// The guard on runs again off rotated-out leases: at most so many in a row
+/// with nothing written, a run whose pieces could not be read counting as
+/// one that wrote nothing; at most so many in all, whatever was written; and
+/// never touching the counts of a provider's faults or of crashes.
+#[test]
+fn runs_again_off_rotated_out_leases_are_bounded_apart_from_other_faults() {
+    use crate::runner::retry::{rotated_step, MAX_ROTATED_RESUMES};
+    use crate::transcripts::KeptResume;
+    // Unread, or read and empty: the count goes on, and is spent.
+    for wrote in [None, Some(false)] {
+        let mut kept = None;
+        for n in 1..=MAX_TRANSIENT_RESUMES {
+            kept = rotated_step(kept, u64::from(n), wrote);
+            assert_eq!(kept.map(|kept| (kept.rotations, kept.seq)), Some((n, u64::from(n))), "{wrote:?}");
+        }
+        assert_eq!(rotated_step(kept, 9, wrote), None, "{wrote:?}: spent");
+        assert_eq!(rotated_step(kept, 9, Some(true)).map(|kept| kept.rotations), Some(1), "it wrote: a new rotation");
+    }
+    // However much each run wrote: bounded in all.
+    let mut kept = None;
+    for n in 1..=MAX_ROTATED_RESUMES {
+        kept = rotated_step(kept, u64::from(n), Some(true));
+        assert_eq!(kept.map(|kept| (kept.rotations, kept.total_rotations)), Some((1, n)));
+    }
+    assert_eq!(rotated_step(kept, 99, Some(true)), None, "spent in all");
+    // The others' counts stand.
+    let before = KeptResume { count: 2, seq: 4, crash_count: 1, progress_seq: 3, last_crash_at: 7, total_crashes: 2, ..Default::default() };
+    assert_eq!(rotated_step(Some(before), 8, Some(true)), Some(KeptResume { seq: 8, rotations: 1, total_rotations: 1, ..before }));
 }
 
 /// #44174 Review 1 P2-3: the lease leased for a node back to a restarted

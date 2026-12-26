@@ -1534,6 +1534,21 @@ async fn a_lease_wait_names_the_broker_and_is_gone_once_given_up_or_stopped() {
     assert!(row["lease_wait"].is_null(), "stopped: it waits no more: {row}");
 }
 
+/// A broker that itself did not answer is asked again within moments, not
+/// after the hub's whole interval: a turn is never minutes behind a broker
+/// that is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_broker_that_did_not_answer_is_asked_again_soon() {
+    let router = Router::start(vec![(502, json!({ "error": { "message": "upstream down" } })), leased("ag-1", "ya29.one")]).await;
+    let env = [("PILL_HUB_RETRY_MS", "600000"), ("PILL_HUB_RETRY_MOST_MS", "600000"), ("PILL_HUB_LIMIT_WATCH_MS", "600000")];
+    let Setup { _scratch, hub: _hub, mut client, mut node, .. } = setup("lease-broker-blip", &router, &env).await;
+    let thread = client.created("thread.create", json!({ "title": "A blip", "harness": "antigravity" }));
+    client.done("thread.send", json!({ "thread": thread, "text": "Lease me" }));
+    let turn = a_turn(&mut node, QUICK).await;
+    assert_eq!(token_of(&turn), ("pill-router:ag-1".to_owned(), "ya29.one".to_owned()));
+    assert_eq!(router.leases().len(), 2);
+}
+
 // --- #44174: a lease lapsed on the node, and a node back to a restarted
 // hub -------------------------------------------------------------------
 

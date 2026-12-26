@@ -113,6 +113,12 @@ const MAX_DRAINING_LEASES: usize = 8;
 /// of the account's terms, or a clock a little off) with its token already
 /// lapsed, and its `401` would read as the account refused.
 const DRAIN_MARGIN_MS: i64 = 15_000;
+/// The least a draining lease must have left for a process on it to be kept
+/// for one more turn ([`is_spent_digest`]): the time left the hub asks of a
+/// lease it hands a new turn (pill-hub's `grant_broker::REUSE_LEFT_MS`). A
+/// turn may wait that long on a job or a timer, and a drain is never
+/// renewed under it.
+const DRAIN_KEEPS_TURN_MS: i64 = 30 * 60_000;
 
 type Body = UnsyncBoxBody<Bytes, std::io::Error>;
 
@@ -433,6 +439,22 @@ pub(crate) fn accepts_digest(paths: &Paths, digest: &str) -> bool {
     let state = proxy.lease.lock().unwrap_or_else(PoisonError::into_inner);
     let now = proxy.now_ms();
     state.active.as_ref().is_some_and(|lease| lease.accepted_token_digests.contains(digest)) || state.draining_of(digest, now).is_some()
+}
+
+/// Whether a process started on the token whose digest is `digest` may take
+/// no further turn: no lease takes that token any more ([`accepts_digest`]),
+/// or only one rotated out does, with less than [`DRAIN_KEEPS_TURN_MS`] of
+/// its drain left, so a turn begun in it would most likely be refused `410`
+/// ROTATED before it ends. Both are read under one lock of the lease: a
+/// drain that lapses or is let go meanwhile is never missed between two
+/// looks. False for a token of the lease held now (the hub renews that one),
+/// and where the folder's proxy is not running.
+pub(crate) fn is_spent_digest(paths: &Paths, digest: &str) -> bool {
+    let Some(proxy) = proxy_of(paths) else { return false };
+    let state = proxy.lease.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = proxy.now_ms();
+    let active = state.active.as_ref().is_some_and(|lease| lease.accepted_token_digests.contains(digest));
+    !active && state.draining_of(digest, now).is_none_or(|entry| entry.expires_at_ms - DRAIN_MARGIN_MS - now < DRAIN_KEEPS_TURN_MS)
 }
 
 /// The hub's lease of `account` is `token` now, lapsing at `expires_at_ms`
@@ -1508,6 +1530,46 @@ mod tests {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(seen.try_recv().is_err());
+    }
+
+    /// `is_spent_digest`, in one look: a token no lease takes (its drain
+    /// lapsed, let go past the most kept, taken back, or never handed out) is
+    /// spent, as is one with too little of its drain left; one of the lease
+    /// held, even at its expiry, or of a longer drain is not. No proxy:
+    /// nothing is spent.
+    #[tokio::test]
+    async fn a_token_no_lease_takes_or_soon_will_not_is_spent() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let d = |token: &str| TurnGrant::token_digest_of(token);
+        assert!(!is_spent_digest(&scratch(), &d("ya29.none")));
+        let paths = scratch();
+        let start = 1_000_000;
+        let (clock, now_ms) = manual_clock(start);
+        let _guard = start_with_config(&paths, Config { now_ms, ..Config::default() }).await.unwrap();
+        let hour = 3_600_000;
+        publish(&paths, "pill-router:ag-a", "ya29.a1", start + hour, 1);
+        clock.store(start + hour, SeqCst);
+        assert!(!is_spent_digest(&paths, &d("ya29.a1")), "the lease held, at its expiry");
+        assert!(is_spent_digest(&paths, &d("ya29.never")));
+        clock.store(start, SeqCst);
+        publish(&paths, "pill-router:ag-b", "ya29.b1", start + 10 * hour, 2);
+        // The edge of what a turn is kept for, then the drain's own end.
+        let edge = start + hour - DRAIN_MARGIN_MS - DRAIN_KEEPS_TURN_MS;
+        clock.store(edge, SeqCst);
+        assert!(!is_spent_digest(&paths, &d("ya29.a1")));
+        for at in [edge + 1, start + hour - DRAIN_MARGIN_MS - 1, start + hour - DRAIN_MARGIN_MS, start + 2 * hour] {
+            clock.store(at, SeqCst);
+            assert!(is_spent_digest(&paths, &d("ya29.a1")), "{at}");
+        }
+        assert!(!is_spent_digest(&paths, &d("ya29.b1")));
+        // Let go past the most kept, though its token lasts for hours.
+        for n in 0..=MAX_DRAINING_LEASES {
+            publish(&paths, &format!("pill-router:ag-x{n}"), &format!("ya29.x{n}"), start + 10 * hour, 3 + n as u64);
+        }
+        assert!(!accepts_digest(&paths, &d("ya29.b1")) && is_spent_digest(&paths, &d("ya29.b1")), "let go");
+        // Taken back: every one of them.
+        revoke(&paths);
+        assert!(is_spent_digest(&paths, &d("ya29.x8")) && is_spent_digest(&paths, &d("ya29.x1")));
     }
 
     /// `accepts_digest` says what `authorize` would: a token of the lease

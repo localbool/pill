@@ -559,6 +559,30 @@ pub(crate) fn is_local_lease_expired(error: &str) -> bool {
     error.lines().next().unwrap_or_default().to_lowercase().contains(LOCAL_LEASE_EXPIRED)
 }
 
+/// The words of the node's Cloud Code proxy refusing a call on an account
+/// its lease was moved off, lowercase: `pill-node`'s
+/// `antigravity_ccpa_proxy::ROTATED`.
+const LOCAL_LEASE_ROTATED: &str = "antigravity leased grant rotated on node";
+
+/// Whether a failed turn's `error` is the node's own Cloud Code proxy
+/// refusing a process still on an account the node's lease was moved off
+/// (any case), said in its first line, the harness's own headline: the
+/// lease the node holds now is good, so a fresh process runs on it at once
+/// ([`crate::runner::ResumeKind::LeaseRotated`]).
+pub(crate) fn is_local_lease_rotated(error: &str) -> bool {
+    error.lines().next().unwrap_or_default().to_lowercase().contains(LOCAL_LEASE_ROTATED)
+}
+
+/// Whether `words` (what a harness streamed as its reply) are nothing but
+/// that refusal, said once or more: `pill-node`'s whole
+/// `antigravity_ccpa_proxy::ROTATED`, whatever envelope the turn's error
+/// wraps it in.
+pub(crate) fn only_lease_rotated(words: &str) -> bool {
+    let words = words.to_lowercase();
+    let whole = format!("\u{26a0} request failed (code 502): {LOCAL_LEASE_ROTATED}.");
+    words.contains(&whole) && words.replace(&whole, "").trim().is_empty()
+}
+
 /// Google's Terms of Service ban notice, as agy streams it as the reply of
 /// every turn on an account Google disabled, lowercase: `This service has
 /// been disabled in this account for violation of Terms of Service. Please
