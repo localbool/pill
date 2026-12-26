@@ -62,9 +62,31 @@ From the published source, each tool's own annotations:
 - **Data.** Whatever an agent reads or writes goes through Supabase. The first safety note tells agents so, and the manifest's `tips` carry it for the member.
 - **Outside content.** Supabase's documentation warns that rows can carry instructions aimed at an agent. A safety note tells agents to treat rows and logs as data.
 - **Costs.** A new project or branch can cost money. A safety note has agents say the cost and get a yes first.
-- **Webhooks and triggers.** None, and nothing public listens.
+- **Webhooks.** None: Supabase's webhooks aren't used, and nothing public listens.
 - **Telemetry.** None of Pill's. The hub only calls the two hosts above.
 - **Updates.** `no_auto_update: true`. There is nothing to update locally.
+
+## Triggers
+
+Read on 2026-12-26 from the published source at `f3e9cf1d11165998acdf5bc9b54a62ea2008cbd1` (`mcp-server-supabase` 0.23.0), and at the commit named above, where the tools below are the same. No Supabase account was used.
+
+| Trigger | Tool and arguments | Answer (JSON in a text) |
+|---|---|---|
+| `project.status_changed` | `get_project` `id` | the project itself, `{"id", "ref", "name", "status", "region", ...}` |
+| `branches.status_changed` | `list_branches` `project_id` | `{"branches": [{"id", "name", "status", "git_branch", "pr_number", ...}]}` |
+| `functions.deployed` | `list_edge_functions` `project_id` | `{"functions": [{"id", "slug", "version", "status", ...}]}` |
+| `migrations.changed` | `list_migrations` `project_id` | `{"migrations": [{"version", "name"}]}` |
+| `issues.found` | `get_issues` `project_id`, `type`, `severity: "warning"` | `{"issues": [{"id", "severity", "category", "affected_count", "affected", ...}], "checks": [...]}` |
+
+- **Where it was read:** each tool's name, arguments and annotations in `src/tools/{account,branching,edge-function,database-operation,debugging}-tools.ts`, each answer's fields in its output schema there, in `src/platform/types.ts` and in `src/issues.ts`. All five are `readOnlyHint: true`, `destructiveHint: false`, and in the features the server offers unless told otherwise (`DEFAULT_FEATURES`).
+- **Only reading.** The hub calls a tool only if the server's own `tools/list` gives it `readOnlyHint: true` and no `destructiveHint: true`, looked at under each sign-in; otherwise the trigger calls nothing and says why.
+- **No SQL.** `execute_sql`, `query_logs` and `show_query` run what they are given, and are never polled. `get_logs` and `query_logs` say "Do not poll" in their own descriptions, and answer in a text wrapped as untrusted data, not JSON.
+- **An empty list is a list.** Each tool builds its answer around its list, so no branch, function, migration or issue gives `[]`, never a missing key. Where branching is off, Supabase's API answers 422 and the tool gives `[]`: turning branching off reads as each branch removed.
+- **Whole lists.** Branches, functions and migrations come whole, not by page, so `removed` means gone. Their order is documented nowhere, so none is assumed: each is told apart by id and compared with the poll before. Past 1,000 the poll fails and says so.
+- **What ended first.** `project.status_changed` and `branches.status_changed` pass on a change alone: what had ended by the first poll is never reported. Their descriptions say so.
+- **A check that didn't run.** `get_issues` gives no issues for a check Supabase can't run, and says so only in `checks`. Taken as a state, that would tell every issue as gone and then as new, so issues are known by `id`, `severity` and `affected_count` and only ever told when that is new. `id` names the check, not one finding: a second table without row security raises the count, and is told.
+- **Written by others.** Names of projects, branches, functions, tables and migrations are free text; the event schemas say none is an instruction.
+- **Pace.** 60 seconds for a project and its branches, 120 for functions, 300 for migrations, which reads the project's database, and an hour for issues, which has Supabase run its advisors.
 
 ## Alternatives considered
 

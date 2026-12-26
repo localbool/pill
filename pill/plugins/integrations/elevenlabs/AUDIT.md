@@ -158,9 +158,27 @@ agent downloads them itself, outside the hub's own calls, so that host is not in
 
 - `hub_direct`: the hub calls the server itself; no program, no files, no Keychain on any machine.
 - `isolation: oauth_token_set`: each profile's tokens are its own, so two workspaces are two profiles.
-- **No triggers.** A remote MCP declares none, so the CLI entry's `conversations.new` poll is gone, and routines that
+- **No triggers yet** (see [Triggers](#triggers)). The CLI entry's `conversations.new` poll is gone, and routines that
   started on it no longer run. A tip says so.
 - No telemetry setting applies: nothing runs on a machine.
+
+## Triggers
+
+None yet (`pending-tools-list`). Read on 2026-12-26, with no signed-in `tools/list`:
+
+- **New conversations of a voice agent** are what the CLI entry polled. ElevenLabs's page on the agent tools
+  (https://elevenlabs.io/docs/eleven-agents/operate/hosted-mcp) says the server reviews an agent's conversations and names
+  no tool. A third party's list (https://mewcp.com/mcp/elevenlabs-mcp) names `agents_list_conversations`, with `agent_id`,
+  and shows no answer: where the list is, its order and what an empty one looks like are not known. The REST API's
+  answer is documented, but nothing says the tool gives the same.
+- **A Flow run that ends.** `creative_get_flow_run_status` is named at https://elevenlabs.io/docs/eleven-creative/mcp,
+  without its arguments or its answer.
+- **Annotations.** A trigger calls only a tool the server marks `readOnlyHint: true`, and no source shows ElevenLabs's.
+- **What generates is never polled:** every such call spends credits.
+
+To add them: sign in, read `tools/list` for both tools' arguments, `readOnlyHint` and any `outputSchema`, and one answer
+of each, with some conversations and with none. A run that ended before the first poll would never be reported, so its
+trigger must say to check once after subscribing.
 
 ## Moving from the CLI
 

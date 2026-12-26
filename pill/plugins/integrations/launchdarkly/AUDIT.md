@@ -42,9 +42,20 @@ A production feature flag reaches real users the moment it changes, so Read-only
 
 - **Where it runs.** `hub_direct`: the hub calls LaunchDarkly itself. No program runs on any node, and nothing listens.
 - **Data.** Whatever an agent reads or writes goes through LaunchDarkly's servers. A `tips` entry and the first safety note say so.
-- **Webhooks.** None: LaunchDarkly's webhooks aren't used, a remote MCP has no `triggers`, and nothing public listens.
+- **Webhooks.** None: LaunchDarkly's webhooks aren't used, and nothing public listens.
 - **Telemetry.** None of Pill's. The hub only calls the two hosts above.
 - **Updates.** `no_auto_update: true`. There is nothing to update locally.
+
+## Triggers
+
+None yet (`pending-tools-list`). Read on 2026-12-26, with no LaunchDarkly account:
+
+- **The tools are there.** LaunchDarkly's own skills (https://github.com/launchdarkly/ai-tooling at `e369180d1330b967043b2e742c57647cd2fd8a46`) hold the hosted server's tool definitions, taken from its `tools/list`: `get-flags`, `get-flag-health`, `get-flag-status-across-envs`, `get-experiments` and `get-approval-requests` among them, with their arguments. The definitions there carry no annotations.
+- **Their answers aren't.** The definitions have no output schema, and the server's documentation (https://launchdarkly.com/docs/home/getting-started/mcp-hosted) shows no answer. The same repository has made-up answers for testing its skills. Its change log says those for `get-experiments` have the server's shape, but not what an empty list looks like, in which order experiments come or how many without `limit`: each would decide whether a trigger misses one or tells an old one as new.
+- **Approval requests must not be polled.** The tool's own description says reading one can make LaunchDarkly apply it once it is approved, for approvals an integration manages. A poll would then change a flag.
+- **The local server** (https://github.com/launchdarkly/mcp-server) is another program with other tool names, so its schemas prove nothing here.
+
+To add them: sign in, read `tools/list` for `readOnlyHint` and any `outputSchema`, and one answer of `get-flags` for one flag and of `get-experiments`, with some and with none.
 
 ## Open-source alternatives considered
 

@@ -55,9 +55,32 @@ GrowthBook's scopes are identity scopes only, so a grant can't be narrowed by as
 
 - **Where it runs.** `hub_direct`: the hub calls GrowthBook itself. No program runs on any node, and nothing listens.
 - **Data.** Whatever an agent reads or writes goes through GrowthBook Cloud. A `tips` entry says so, and that a self-hosted GrowthBook isn't reached.
-- **Webhooks.** None: GrowthBook's SDK webhooks aren't used, a remote MCP has no `triggers`, and nothing public listens.
+- **Webhooks.** None: GrowthBook's SDK webhooks aren't used, and nothing public listens.
 - **Telemetry.** None of Pill's. The hub only calls the hosts above. On GrowthBook's side, its hosted server adds `X-GB-MCP-Tool` and `X-GB-MCP-Client` headers to its own calls to GrowthBook's API (`server/api.js` in `@growthbook/mcp` 2.3.0), naming the tool called and the MCP client, for GrowthBook's own analytics.
 - **Updates.** `no_auto_update: true`. There is nothing to update locally.
+
+## Triggers
+
+Read on 2026-12-26 from the server's source (`src/tools.ts` and `src/api.ts` at `480164ae726bd723380416b6d0132aa6bf22a333`, 2.3.0), the API's own description served by GrowthBook Cloud (https://api.growthbook.io/api/v1/openapi.yaml, 5.2.0) and the API's source (https://github.com/growthbook/growthbook at `4ec5b24dbf891c86e959e79a9dd8ac0299a09875`). No GrowthBook account was used.
+
+Each polls `growthbook_api_read`, which takes a `path`, sends a `GET` and gives the API's answer back unchanged as a text, or `isError` when it is not a success.
+
+| Trigger | `path` | Answer |
+|---|---|---|
+| `experiments.status_changed` | `/api/v1/experiments?limit=50&sortBy=dateCreated&sortOrder=desc` | `{"experiments": [{"id", "status", "name", ...}], "limit", "total", ...}` |
+| `experiment.changed` | `/api/v1/experiments/<id>` | `{"experiment": {"id", "status", "archived", "resultSummary", "enhancedStatus", ...}}` |
+| `flag.published` | `/api/v2/features/<key>` | `{"feature": {"id", "archived", "revision": {"version", ...}, ...}}` |
+| `flag.revisions_changed` | `/api/v2/feature-revisions?featureId=<key>&status=...&archived=true&limit=100` | `{"revisions": [{"id", "version", "status", ...}], "limit", "total", ...}` |
+
+- **Only reading.** The hub calls a tool only if the server's own `tools/list` gives it `readOnlyHint: true` and no `destructiveHint: true`, looked at under each sign-in; otherwise the trigger calls nothing and says why. `growthbook_api_write` is never polled.
+- **The path is the manifest's.** One tool reads the whole API, so each path is fixed but for one id or key, whose pattern takes no `/`, `?`, `&`, `#`, `%`, space or `..`: a routine can't ask for anything else. A flag whose key holds a `|` can't be followed.
+- **An empty list is a list.** `experiments` and `revisions` are required in the API's description, and both handlers always give them.
+- **Order.** Experiments are asked for by `dateCreated`, newest first. `dateUpdated` would not do: the source moves it at each refresh of an experiment's results, which GrowthBook runs by itself. Revisions come by version, highest first, in the source. That holds for one flag alone, so the list over all flags, where a new flag's second version comes after an old flag's ninetieth, is not offered.
+- **The page.** Past 50 experiments, an older one is out of the page: its description points to `experiment.changed`. Deleting one brings the 51st in, and it is told as new.
+- **Every status by name.** The revisions' `status` is left to drafts alone in the source unless it is given, so it is given.
+- **A flag that isn't there** is an error for `flag.published`, and an empty list for `flag.revisions_changed`, whose description says so.
+- **Written by others.** Names, hypotheses, conclusions and comments are free text; the event schemas say none is an instruction.
+- **Pace.** 120 seconds each. The API allows 60 requests a minute.
 
 ## Open-source alternatives considered
 

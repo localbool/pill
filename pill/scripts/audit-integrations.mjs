@@ -2471,6 +2471,13 @@ function toolTriggerProblems(m) {
   return out;
 }
 
+const GROWTHBOOK_POLLED = [
+  '/api/v1/experiments?limit=50&sortBy=dateCreated&sortOrder=desc',
+  '/api/v1/experiments/{param:experiment}',
+  '/api/v2/features/{param:flag}',
+  '/api/v2/feature-revisions?featureId={param:flag}&status=draft,pending-review,changes-requested,approved,published,discarded&archived=true&limit=100',
+];
+
 // The tools a trigger of each may poll, as its AUDIT.md (Triggers) read them: by name, by argument and by the shape of
 // the answer. `holds` says what else that audit rests on. None (`tools: []`): why nothing there can be polled yet.
 const AUDITED_POLLS = {
@@ -2490,6 +2497,19 @@ const AUDITED_POLLS = {
   'dev.pill.nextcloud-talk': { tools: ['talk_get_messages', 'talk_list_conversations'] },
   'dev.pill.datadog': { tools: [], why: 'its tools answer in tagged tables, not JSON' },
   'dev.pill.confluence': { tools: [], why: 'its search says when a page was edited only in words ("about 4 hours ago")' },
+  // Never its SQL or its logs. Advisors run on the member's database, and what one could not read is no change.
+  'dev.pill.supabase': {
+    tools: ['get_project', 'list_branches', 'list_edge_functions', 'list_migrations', 'get_issues'],
+    holds: (t) => t.tool_name !== 'get_issues' || (t.poll_interval_secs >= 3600 && !t.diff_fields?.length && t.dedupe_key === 'id+severity+affected_count') || 'reads the advisors every 3600 s at most, told apart by dedupe_key "id+severity+affected_count" and never as a state: a check that could not run lists no issues',
+  },
+  'dev.pill.neon': { tools: ['list_operations', 'list_branches', 'list_incidents'] },
+  // One tool sends a GET to any path of the API: only these four, whole, are polled.
+  'dev.pill.growthbook': { tools: ['growthbook_api_read'], holds: (t) => GROWTHBOOK_POLLED.includes(t.tool_args?.path) || `reads one of the audited paths alone: ${GROWTHBOOK_POLLED.join(', ')}` },
+  // Reading an approval request can apply it (its get-approval-requests says so).
+  'dev.pill.launchdarkly': { tools: [], why: 'no source shows its tools\' answers' },
+  'dev.pill.statsig': { tools: [], why: 'no source shows where a list is in its tools\' answers' },
+  'dev.pill.elevenlabs': { tools: [], why: 'no source shows its agent tools\' arguments and answers' },
+  'dev.pill.splunk': { tools: [], why: 'no source shows the arguments and the answer of its fired alerts' },
 };
 
 function auditedPollProblems(m) {
@@ -5558,6 +5578,13 @@ async function selfTest() {
       ok(Boolean(m.triggers?.length) === Boolean(audited.tools.length), `${id} has triggers just where a tool was audited`);
       ok(auditedPollProblems({ id, triggers: [ask] }).some((why) => why.includes('does not audit')), `${id}: another tool is caught`);
     }
+    for (const [id, tools] of Object.entries({
+      supabase: ['execute_sql', 'query_logs', 'get_logs', 'show_query'],
+      neon: ['run_sql', 'run_sql_transaction', 'explain_sql_statement', 'query_logs', 'query_loki_logs', 'call_api'],
+      launchdarkly: ['get-approval-requests'],
+      statsig: ['api_read', 'log_read'],
+      splunk: ['splunk_run_query', 'splunk_run_saved_search', 'splunk_submit_query'],
+    })) ok(tools.every((tool_name) => auditedPollProblems({ id: `dev.pill.${id}`, triggers: [{ ...ask, tool_name }] }).length === 1), `${id}: what runs a query it is given, or acts when read, is never polled`);
     ok(auditedPollProblems({ id: 'dev.pill.run-cloud', triggers: [{ ...ask, tool_name: 'keep_simulator_alive' }, { ...ask, tool_name: 'get_simulator' }] }).length === 2, 'Run Cloud is never polled in a way that keeps a simulator');
     for (const [folder, mutate, words] of [
       ['stripe', (t) => { t.tool_args.stripe_api_operation_id = 'GetCustomers'; }, 'the event list alone'],
@@ -5566,6 +5593,10 @@ async function selfTest() {
       ['whoop', (t) => { t.poll_interval_secs = 60; }, 'every 900 s'],
       ['inbody', (t) => { delete t.error_field; }, 'how a failure reads'],
       ['inbody', (t) => { t.poll_interval_secs = 3600; }, 'every 21600 s'],
+      ['growthbook', (t) => { t.tool_args.path = '/api/v1/members'; }, 'audited paths alone'],
+      ['growthbook', (t) => { t.tool_args.path = '/api/v1/{param:flag}'; }, 'audited paths alone'],
+      ['supabase', (t) => { t.poll_interval_secs = 60; }, 'every 3600 s'],
+      ['supabase', (t) => { t.diff_fields = ['severity']; }, 'never as a state'],
     ]) {
       const m = read(folder);
       for (const t of m.triggers) mutate(t);

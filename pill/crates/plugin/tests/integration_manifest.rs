@@ -8345,8 +8345,8 @@ fn zendesk_alone_names_its_scopes_in_the_token_request_and_never_reads_its_own_e
 
 /// Dropbox Sign runs as Pill's own REST helper on the member's API key: one
 /// fixed host, a Read-only level held by an allowlist of the subcommands
-/// that only read (the key itself reaches the whole account), and no
-/// webhook, trigger or long run.
+/// that only read (the key itself reaches the whole account), polls that
+/// run those alone, and no webhook or long run.
 #[test]
 fn dropbox_sign_reads_by_allowlist_sends_at_standard_and_reaches_one_host() {
     let sign = track4("dropbox-sign");
@@ -8365,8 +8365,12 @@ fn dropbox_sign_reads_by_allowlist_sends_at_standard_and_reaches_one_host() {
     assert_eq!((key.env.as_str(), key.required), ("DROPBOX_SIGN_API_KEY", true));
     assert_eq!(sign.auth.test_args, strings(&["check"]));
     assert_eq!(sign.permissions.network, strings(&["api.hellosign.com"]), "the API's host alone");
-    assert!(sign.triggers.is_empty(), "nothing polls, nothing listens");
     let (read_only, standard) = (integ::CapabilityTier::ReadOnly, integ::CapabilityTier::Standard);
+    assert_eq!(sign.triggers.iter().map(|t| t.command_args[0].as_str()).collect::<Vec<_>>(), ["request", "requests"], "each looks something up");
+    for trigger in &sign.triggers {
+        assert_eq!(trigger.kind, TriggerKind::Poll, "{}: nothing listens", trigger.id);
+        assert!(sign.runtime.tier_allows(read_only, &trigger.command_args), "{}: at Read-only", trigger.id);
+    }
     for call in [&["check"][..], &["account"], &["requests", "--page", "2"], &["request", "r1"], &["download", "r1", "--out", "a.pdf"], &["templates"], &["template", "t1"], &["template-download", "t1", "--out", "t.pdf"], &["team"]] {
         assert!(sign.runtime.tier_allows(read_only, &strings(call)), "{call:?} reads");
         assert!(sign.runtime.tier_allows(standard, &strings(call)), "{call:?} at Standard");
@@ -9338,7 +9342,7 @@ fn linear_sentry_and_supabase_sign_in_to_their_vendors_hosted_servers() {
         assert!(!runtime.capability_tiers.contains(&Admin), "{folder}");
         assert!(runtime.command.is_none() && m.binary_name.is_none(), "{folder}: no program");
         assert_eq!(m.upstream_repo.as_deref(), source, "{folder}: its server's source, where its vendor publishes it");
-        only_polls_tools(folder, m, folder != "supabase");
+        only_polls_tools(folder, m, true);
         assert!(m.provides.is_empty() && m.adapters.is_empty(), "{folder}: no CLI adapter left");
         assert_eq!(m.remote_mcp_url(None, &BTreeMap::new()).unwrap(), url, "{folder}");
         assert_eq!(m.permissions.network, strings(network), "{folder}: its server and its authorization server alone");
@@ -9432,7 +9436,7 @@ const PERSONAL: [&str; 11] = ["emails", "vdirsyncer", "wacli", "imessage", "slac
 
 /// A hosted server's triggers, there being any just where `some`: each polls
 /// one of its tools (`mcp_poll`) and runs no command, so none is a CLI's left
-/// over, a stream or a webhook (`mcp_triggers_w2b.rs` holds what each polls).
+/// over, a stream or a webhook (`mcp_triggers_w2b.rs` and `mcp_triggers_w3g5.rs` hold what each polls).
 fn only_polls_tools(folder: &str, manifest: &IntegrationManifest, some: bool) {
     assert_eq!(!manifest.triggers.is_empty(), some, "{folder}: triggers");
     for trigger in &manifest.triggers {
@@ -9468,7 +9472,7 @@ fn the_five_moved_to_hosted_servers_sign_in_with_oauth_and_run_nothing() {
         assert_eq!(raw_manifest(folder)["runtime"]["remote_mcp_url"], json!(url), "{folder}");
         assert_eq!(runtime.capability_tiers, vec![integ::CapabilityTier::ReadOnly, integ::CapabilityTier::Standard], "{folder}");
         assert!(manifest.binary_name.is_none() && runtime.command.is_none(), "{folder}: no program");
-        only_polls_tools(folder, manifest, matches!(folder, "stripe" | "todoist"));
+        only_polls_tools(folder, manifest, matches!(folder, "neon" | "stripe" | "todoist"));
         assert_eq!(manifest.auth.flow, Some(integ::AuthFlow::RemoteMcpOauth), "{folder}");
         assert!(manifest.secret_envs().is_empty() && manifest.auth.secrets.is_empty(), "{folder}: no key is asked for");
         assert!(manifest.permissions.network.iter().all(|host| !host.contains('*')), "{folder}: each host named whole");

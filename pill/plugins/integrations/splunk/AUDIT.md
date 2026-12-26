@@ -60,7 +60,17 @@ The engine also strips `_meta` from every tool and answer, and hides a tool the 
 - **Data stays on the member's Splunk.** Searches run on their own deployment with the token's role. Results come back to the agent that asked.
 - **Results are untrusted.** Log lines and events can carry text that looks like instructions. The safety notes tell agents never to follow them.
 - **Network.** Only the profile's own MCP server URL, held to public HTTPS as above. No other host is called.
-- **No program, no triggers, no listener.** A remote MCP runs nothing on a node and takes no `triggers` (schema rule). No webhook, no telemetry.
+- **No program, no listener.** A remote MCP runs nothing on a node. No webhook, no telemetry.
+
+## Triggers
+
+None yet (`pending-tools-list`). Read on 2026-12-26, with no Splunk account:
+
+- **The tool is there.** `splunk_list_fired_alerts` "lists active, unexpired fired alerts, with optional filtering by app and severity" (https://help.splunk.com/en/splunk-enterprise/mcp-server-for-splunk-platform/2.2/use-and-manage-mcp-server-tools/mcp-server-tools), one for each firing, the newest first (https://www.splunk.com/en_us/blog/artificial-intelligence/splunk-mcp-server-2-0.html), and is on the Read-only list above.
+- **Its arguments and answer aren't.** The reference gives neither the names of its filters nor a field of its answer, and the release notes say only that results are paged with a total, an offset and a page size. Splunk's REST API documents fired alerts, but nothing says the tool gives the same fields. Nothing says what tells one firing from another, or what an empty list looks like.
+- **Searches must not be polled.** `splunk_run_query`, `splunk_run_saved_search` and `splunk_submit_query` run the SPL they are given, cost the deployment and can set off alert actions. None is on the Read-only list, so the manifest's own rule refuses them.
+
+To add it: on a deployment with app version 2.0 or later, read `tools/list` for the arguments and any `outputSchema`, and one answer with fired alerts and one with none.
 
 ## Re-audit
 
