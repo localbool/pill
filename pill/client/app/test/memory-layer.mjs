@@ -16,8 +16,8 @@ export const CODEX = { harness: "Codex", installed: true, sessions: folder("~/.c
 export const OPENCODE = { harness: "opencode", installed: true, sessions: folder("~", 9) };
 export const machine = (harnesses = [CLAUDE, CODEX, OPENCODE], more = {}) => ({ node: NODE.studio, name: "Studio", connected: true, harnesses, ...more });
 
-const script = ({ machines, answers, fails }) => `(() => {
-  const M = (window.__mem = { machines: ${J(machines)}, sent: [], state: {}, refuse: [], hold: false, watchers: new Set() });
+const script = ({ machines, answers, fails, local, late }) => `(() => {
+  const M = (window.__mem = { machines: ${J(machines)}, sent: [], state: {}, refuse: [], throws: false, here: ${!late}, watchers: new Set() });
   let say, let_;
   const said = new Promise((r) => (say = r));
   /** The machines say what they have. */
@@ -30,7 +30,9 @@ const script = ({ machines, answers, fails }) => `(() => {
   M.tell = () => { for (const w of M.watchers) w(); return true; };
   /** How the source at each of these paths stands: { path: kind }. */
   M.set = (state) => (Object.assign(M.state, state), M.tell());
-  const merge = (kind, r) => (kind === "source" && r && M.state[r.path] ? { ...r, state: { kind: M.state[r.path], ...(M.state[r.path] === "failed" ? { reason: "x" } : {}) } } : r);
+  /** The workspace's row comes in: which machine is this computer. */
+  M.arrive = () => ((M.here = true), M.tell());
+  const merge = (kind, r) => kind === "workspace" && ${J(local)} ? (M.here && r ? { ...r, local_node: ${J(local)} } : null) : (kind === "source" && r && M.state[r.path] ? { ...r, state: { kind: M.state[r.path], ...(M.state[r.path] === "failed" ? { reason: "x" } : {}) } } : r);
   const wait = setInterval(() => {
     const p = window.__pill?.the?.();
     if (!p) return;
@@ -38,15 +40,17 @@ const script = ({ machines, answers, fails }) => `(() => {
     const row0 = p.row.bind(p), watch0 = p.watchRow.bind(p), send0 = p.send.bind(p), read0 = p.read.bind(p);
     p.row = (kind, key) => merge(kind, row0(kind, key));
     p.watchRow = (kind, key, fn) => {
-      if (kind !== "source") return watch0(kind, key, fn);
-      const w = () => fn(merge(kind, row0(kind, key) ?? null), false);
+      if (kind !== "source" && !(kind === "workspace" && ${J(local)})) return watch0(kind, key, fn);
+      const waits = () => kind === "workspace" && !M.here;
+      const w = () => fn(merge(kind, row0(kind, key) ?? null), waits());
       M.watchers.add(w);
-      const stop = watch0(kind, key, (r, pending) => fn(merge(kind, r), pending));
+      const stop = watch0(kind, key, (r, pending) => fn(merge(kind, r), pending || waits()));
       return () => (M.watchers.delete(w), stop());
     };
     p.read = (name, args) => (name === "memory.detect" ? said.then(() => { if (${fails}) throw new Error("no answer"); return { machines: M.machines, uploaded: 0, format: {} }; }) : read0(name, args));
     p.send = (name, args, opts) => {
       if (name !== "source.add" && name !== "source.rescan") return send0(name, args, opts);
+      if (M.throws) throw new Error("not sent");
       M.sent.push([name, args]);
       const answer = gate.then(() => (M.refuse.includes(args.path) ? { ok: false, reason: "no", rejected: { why: "invalid" } } : send0(name, args, opts).answer));
       return { id: "mem", answer };
@@ -55,8 +59,11 @@ const script = ({ machines, answers, fails }) => `(() => {
   }, 1);
 })()`;
 
-/** Every page loaded from now on finds these. `answers` false: the machines say so only at `__mem.answer()`. */
-export const sessionsIn = (app, { machines = [machine()], answers = true, fails = false } = {}) => app.send("Page.addScriptToEvaluateOnNewDocument", { source: script({ machines, answers, fails }) });
+/**
+ * Every page loaded from now on finds these. `answers` false: the machines say so only at `__mem.answer()`. `local`: the
+ * machine this computer is, said by the workspace's row, which with `late` comes in only at `__mem.arrive()`.
+ */
+export const sessionsIn = (app, { machines = [machine()], answers = true, fails = false, local = "", late = false } = {}) => app.send("Page.addScriptToEvaluateOnNewDocument", { source: script({ machines, answers, fails, local, late }) });
 /** The page loaded again, all of it in place before any screen that reads it is drawn: `hash` is gone to after. */
 export async function reload(app, { hash = "", query = "" } = {}) {
   await app.send("Page.navigate", { url: "about:blank" });

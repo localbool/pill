@@ -36,7 +36,7 @@ const at = (app, step) => app.until(`document.querySelector('.ofl-main')?.datase
 /** On the step, and past the moment in which a press is still taken for the last screen's. */
 const on = async (app) => (await at(app, "memory"), await wait(700));
 const bar = (app) => app.run(`[...document.querySelectorAll('.ofl-st > span:first-of-type')].map((e) => e.textContent.trim())`);
-const button = (name) => `[...document.querySelectorAll('.ofl button, .ofl-kv a')].find((b) => (b.getAttribute('aria-label') ?? b.textContent).trim() === ${J(name)})`;
+const button = (name) => `[...document.querySelectorAll('.ofl button, .ofl-kv a, .ofl-acts a')].find((b) => (b.getAttribute('aria-label') ?? b.textContent).trim() === ${J(name)})`;
 /** Pressed by the keyboard: the focus is on it, and the click has no pointer behind it. */
 const press = async (app, name) => {
   await app.until(`!!${button(name)}`, 10_000);
@@ -222,7 +222,14 @@ test("one row: its button is the main one; refused, the first words are back and
     await capsule(app, "Pill-E");
     await focused(app, "Import Claude Code");
     await wait(700);
-    await app.run(`(window.__mem.refuse = [], true)`);
+    // Not even sent: said as a refusal is, and never left on its way.
+    await app.run(`(window.__mem.refuse = [], window.__mem.throws = true)`);
+    await press(app, "Import Claude Code");
+    await wait(300);
+    await listed(app, [["Claude Code", "Couldn't import", ""]]);
+    await doing(app, ["Import", "Skip for now"]);
+    await wait(700);
+    await app.run(`(window.__mem.throws = false, true)`);
     await press(app, "Import Claude Code");
     await listed(app, [["Claude Code", "412 sessions", "Importing"]]);
     await doing(app, ["Continue"]);
@@ -235,9 +242,9 @@ test("one row: its button is the main one; refused, the first words are back and
 test("part of a row in Memory already, or one of its folders refused: the rest is offered again", async (t) => {
   const app = await open(t, { found: { machines: [machine([CLAUDE, CODEX])] } });
   try {
-    // Imported before from Settings, under the folder's whole path.
-    cmd(app.hub, "source.add", { node: NODE.studio, path: "/Users/sam/.codex/sessions", name: "Codex", format: { kind: "harness", harness: "codex" } });
-    await app.run(`window.__mem.set({ "/Users/sam/.codex/sessions": "ready" })`);
+    // Imported before, with a slash at the folder's end.
+    cmd(app.hub, "source.add", { node: NODE.studio, path: "~/.codex/sessions/", name: "Codex", format: { kind: "harness", harness: "codex" } });
+    await app.run(`window.__mem.set({ "~/.codex/sessions/": "ready" })`);
     await goTo(app, "memory");
     await on(app);
     await listed(app, [["Claude Code", "412 sessions", "Import"], ["Codex", "26 more sessions", "Import"]]);
@@ -318,6 +325,87 @@ test("the machines say what they have only after Connect was left: the step does
     await at(app, "ready");
     assert.deepEqual(await memoryAtReady(app), ["Memory", "9 sessions", "Import more"]);
     assert.equal((await bar(app)).length, 4, "and it stays");
+  } finally {
+    await app.close();
+  }
+});
+
+for (const [route, go] of [
+  ["Welcome, an agent, Ready", async (app) => {
+    await goTo(app, "welcome");
+    await at(app, "welcome");
+    await press(app, "Have an agent do it");
+    await at(app, "agent");
+    await press(app, "Continue");
+    await at(app, "ready");
+  }],
+  ["Name, then Phone in the bar", async (app) => {
+    await goTo(app, "assistant");
+    await at(app, "assistant");
+    await app.run(`([...document.querySelectorAll('.ofl-st')].find((a) => /Phone/.test(a.textContent)).click(), true)`);
+    await at(app, "devices");
+  }],
+])
+  test(`past the step by ${route}, before the machines have said: it does not come in under the person`, async (t) => {
+    const app = await open(t, { found: { answers: false } });
+    try {
+      await go(app);
+      await app.run("window.__mem.answer()");
+      await wait(600);
+      assert.deepEqual(await bar(app), ["Name", "Connect", "Phone"]);
+      assert.equal(await app.run(`/Memory/.test(document.querySelector('.ofl-kv')?.textContent ?? '')`), false);
+      // The next time at Ready it is offered, and asked for it is there.
+      await goTo(app, "devices");
+      await at(app, "devices");
+      await goTo(app, "ready");
+      await at(app, "ready");
+      assert.deepEqual(await memoryAtReady(app), ["Memory", "Not yet", "Import"]);
+      assert.deepEqual(await bar(app), ["Name", "Connect", "Phone"]);
+      await press(app, "Import past sessions");
+      await at(app, "memory");
+      assert.equal((await bar(app)).length, 4);
+    } finally {
+      await app.close();
+    }
+  });
+
+test("Connect's Skip for now pressed twice: this step stays, its own Skip a moment later goes on", async (t) => {
+  const app = await open(t);
+  try {
+    await goTo(app, "harnesses");
+    await at(app, "harnesses");
+    await app.until(`document.querySelectorAll('.ofl-st').length === 4`, 10_000);
+    const after = await app.run(`(async () => {
+      const frame = () => new Promise(requestAnimationFrame);
+      const skip = () => [...document.querySelectorAll('.ofl-acts button')].find((b) => b.textContent.trim() === 'Skip for now');
+      const since = performance.now();
+      skip().click();
+      while (!document.querySelector('.ofl-mem') || !skip()) await frame();
+      const took = performance.now() - since;
+      skip().click();
+      for (let i = 0; i < 10; i++) await frame();
+      return [document.querySelector('.ofl-main').dataset.step, took < 600];
+    })()`);
+    assert.deepEqual(after, ["memory", true]);
+    await wait(700);
+    await press(app, "Skip for now");
+    await at(app, "devices");
+    assert.deepEqual(await sent(app), []);
+  } finally {
+    await app.close();
+  }
+});
+
+test("which machine is this computer said last: the rows wait for it, and its own are first", async (t) => {
+  const machines = [machine([CODEX], { node: NODE.mini, name: "Attic" }), machine([CLAUDE])];
+  const app = await open(t, { found: { machines, local: NODE.studio, late: true }, hash: "#/onboarding/memory" });
+  try {
+    await app.until(`!!document.querySelector('.ofl-main')`, 10_000);
+    await wait(500);
+    assert.equal(await app.run(`!!document.querySelector('.ofl-mem')`), false);
+    await app.run("window.__mem.arrive()");
+    await at(app, "memory");
+    await listed(app, [["Claude Code", "Studio · 412 sessions", "Import"], ["Codex", "Attic · 138 sessions", "Import"]]);
   } finally {
     await app.close();
   }
@@ -542,7 +630,7 @@ const tabTo = async (app, name) => {
   }
   assert.fail(`Tab never came to ${name}`);
 };
-test("the keyboard on a button of the guide is seen: a step in tone, never a ring; in High Contrast its border turns", async (t) => {
+test("the keyboard on a button of the guide is seen: a step in tone, never a ring; in High Contrast the app's own ring, and nothing else", async (t) => {
   const app = await open(t, { hash: "#/onboarding/memory" });
   try {
     await on(app);
@@ -566,15 +654,31 @@ test("the keyboard on a button of the guide is seen: a step in tone, never a rin
     assert.ok(read[1] >= 4.5, `Continue, waiting, with the keyboard on it: ${read[1].toFixed(2)} on ${now[0]}`);
     await goTo(app, "memory");
     await on(app);
+    // On the narrowest phones the logo's ground, wider than its words, is still whole on the first screen.
+    for (const width of [379, 360]) {
+      await app.send("Emulation.setDeviceMetricsOverride", { width, height: 700, deviceScaleFactor: 1, mobile: false });
+      await goTo(app, "welcome");
+      await at(app, "welcome");
+      await wait(400);
+      const { now, was } = await tabTo(app, "Pill setup, back to the start");
+      assert.notEqual(now[0], was[0]);
+      const logo = await app.run(`(() => { const r = ${button("Pill setup, back to the start")}.getBoundingClientRect(); return [r.left, r.right]; })()`);
+      assert.ok(logo[0] >= 0 && logo[1] <= width, `${width}: ${J(logo)}`);
+    }
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await goTo(app, "memory");
+    await on(app);
     // by a pointer it is as it was
     await app.run(`(delete document.documentElement.dataset.kbd, ${button("Import Codex")}.focus(), true)`);
     const rest = await app.run(`getComputedStyle(${button("Import Claude Code")}).backgroundColor`);
     assert.equal(await app.run(`getComputedStyle(${button("Import Codex")}).backgroundColor`), rest);
     await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }, { name: "prefers-color-scheme", value: "dark" }] });
-    for (const name of ["Import Codex", "Import all", "Later"]) {
+    for (const name of ["Import Codex", "Import all", "Skip for now", "Later", "Pill setup, back to the start"]) {
       const { was, now } = await tabTo(app, name);
-      assert.notEqual(now[1], was[1], `${name}, in High Contrast`);
-      assert.match(now[1], /inset/);
+      assert.deepEqual([now[0], now[1], was[2], now[2]], [was[0], was[1], "none", "solid"], `${name}, in High Contrast`);
+      // the page's own ink, whole on the page: Highlight says a thing is chosen, not where the keyboard is
+      const ring = await app.run(`(() => { const e = document.activeElement, c = getComputedStyle(e), r = e.getBoundingClientRect(), out = parseFloat(c.outlineWidth) + parseFloat(c.outlineOffset); const probe = document.body.appendChild(document.createElement('i')); probe.style.cssText = 'forced-color-adjust:none;color:CanvasText'; const ink = getComputedStyle(probe).color; probe.remove(); return [c.outlineColor === ink, r.left - out >= 0 && r.top - out >= 0 && r.right + out <= innerWidth && r.bottom + out <= innerHeight]; })()`);
+      assert.deepEqual(ring, [true, true], name);
     }
   } finally {
     await app.close();

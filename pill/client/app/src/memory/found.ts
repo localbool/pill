@@ -100,12 +100,10 @@ export function foundRows(machines: readonly Rec[], harnessRows: readonly Rec[],
 
 // ------------------------------------------------------------ which of them are in Memory
 
-/** A home folder written whole, as macOS, Linux and Windows place one, and what is under it. */
-const HOME = /^(?:\/(?:Users|home|var\/home)\/[^/]+|\/root|[a-z]:\/Users\/[^/]+)(?=\/|$)/i;
-
 /**
- * A folder's path as it is compared: one slash between names, none at the end, a home folder as `~`, and on a Windows
- * drive any case. The page is never told where a machine's home is, so a whole path that looks like one is taken for it.
+ * A folder's path as it is compared: one slash between names, none at the end, and on a Windows drive any case. A home
+ * folder written whole is never taken for `~`: a machine says `~/` for all that is in its own, so a whole path it names
+ * is in someone else's, and whose home another one is in the page is not told.
  */
 export function plainPath(path: string): string {
   const windows = /^[a-z]:[\\/]/i.test(path.trim()) || /^~\\/.test(path.trim());
@@ -113,13 +111,12 @@ export function plainPath(path: string): string {
   if (windows) p = p.replace(/\\/g, "/");
   p = p.replace(/\/{2,}/g, "/").replace(/(?:\/\.)+(?=\/|$)/g, "");
   if (p.length > 1) p = p.replace(/\/$/, "");
-  p = p.replace(HOME, "~");
   return windows ? p.toLowerCase() : p;
 }
 
 /**
  * The source a folder is in Memory as, if it is: the same node and path, as the record keys one; else, with `extra`, one
- * of the same harness whose path is that folder written another way (whole for `~/`, a slash at its end).
+ * of the same harness whose path is that folder with its separators written another way (a slash at its end).
  */
 export function sourceOf(row: Pick<FoundRow, "node" | "harness">, path: string, sources: readonly Rec[], extra: boolean): Rec | undefined {
   const here = sources.filter((x) => s(x.node) === row.node);
@@ -128,10 +125,7 @@ export function sourceOf(row: Pick<FoundRow, "node" | "harness">, path: string, 
   const plain = plainPath(path);
   return here.find((x) => {
     const f = rec(x.format);
-    if (f.kind !== "harness" || squash(s(f.harness)) !== squash(row.harness)) return false;
-    const other = plainPath(s(x.path));
-    // a Windows machine's `~/` path does not say it is one
-    return other === plain || (/^[a-z]:[\\/]/i.test(s(x.path).trim()) && other === plain.toLowerCase());
+    return f.kind === "harness" && squash(s(f.harness)) === squash(row.harness) && plainPath(s(x.path)) === plain;
   });
 }
 

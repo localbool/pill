@@ -63,7 +63,7 @@ export function Memory(props: { s: Setup; /** On to the step after this one. */ 
             {does() === "on" ? "Continue" : does() === "all" ? "Import all" : "Import"}
           </button>
           <Show when={does() !== "on"}>
-            <button type="button" class="onb-btn q" onClick={() => props.onNext()}>
+            <button type="button" class="onb-btn q" onClick={() => !same() && props.onNext()}>
               Skip for now
             </button>
           </Show>

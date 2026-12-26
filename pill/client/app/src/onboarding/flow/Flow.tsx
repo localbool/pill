@@ -51,7 +51,10 @@ interface Extra {
   listed: () => boolean | undefined;
   /** Its tick in the bar. */
   done: () => boolean;
-  /** Known to belong only after it was passed by: its address, asked for then, still lists it. */
+  /**
+   * It may be known to belong only once it was passed by, from wherever before it: not listed then, but its address,
+   * asked for, still lists it. Without this it is passed by from Connect on alone.
+   */
   late?: boolean;
 }
 const isExtra = (id: string): id is ExtraId => (EXTRAS as readonly string[]).includes(id);
@@ -85,7 +88,7 @@ export function Flow(): JSX.Element {
       const [from, to] = [order(stood), order(at)];
       stood = at;
       setTold((was) => {
-        const is = now.map(([id, ask, listed]) => [id, ask || latched(was[id], listed, from >= order("harnesses") && from < order(id) && to > order(id))] as const);
+        const is = now.map(([id, ask, listed]) => [id, ask || latched(was[id], listed, from < order(id) && to > order(id) && (extras[id].late === true || from >= order("harnesses")))] as const);
         return is.some(([id, v]) => v !== was[id]) ? Object.fromEntries(is) : was;
       });
     },

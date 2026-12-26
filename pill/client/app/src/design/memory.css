@@ -4,6 +4,8 @@
 /* A source's folder is said whole, however long: it wraps where it must, and never runs past the row. */
 .mmy .us-row-v:has(>.mono){min-width:0;overflow:visible;white-space:normal;text-align:end}
 .mmy .us-row-v>.mono{overflow-wrap:anywhere;white-space:normal}
+/* Whose the sessions found are: on one line where it fits one */
+.mmy .mm-via{display:inline-block;max-width:100%;overflow-wrap:anywhere;vertical-align:top}
 
 /* Memory's search and upload pages are ledger sections (LSection): their parts stand under the head's hairline, flush
    with the column's start edge, with no card's fill or inset of their own. */

@@ -19,7 +19,7 @@ import { pillRouterSwitches, runsBare } from "./harnessAuth";
 import { lagWords } from "../shell/lag";
 import { plainWords } from "../shell/refusals";
 import { hasFeature } from "../features";
-import { inDesktop } from "../shell/link";
+import { hubIsThisComputer } from "../shell/link";
 import { addsOf, foundRows, harnessLabel, lineOf, rowNow, severalMachines, titleOf } from "../memory/found";
 import type { FoundRow as Found, RowNow } from "../memory/found";
 import { modelWords } from "../thread/modelWords";
@@ -679,7 +679,16 @@ function FoundRow(props: { r: Found; now: RowNow; many: boolean; extra: boolean;
     }
     toast(`${name()} imported`);
   };
-  const line = () => lineOf(props.r, { machine: true, more: props.now.had > 0 ? props.now.left : 0 }).join(", ");
+  const facts = () => lineOf(props.r, { machine: true, more: props.now.had > 0 ? props.now.left : 0 });
+  // Whose they are (`~/.claude-work`) goes to the next line whole, never broken at its hyphen; one longer than a line wraps.
+  const line = (): JSX.Element =>
+    props.r.via ? (
+      <bdi>
+        {facts().map((x, i, all) => [i ? " " : "", <span class={x === props.r.via ? "mm-via" : undefined}>{i < all.length - 1 ? `${x},` : x}</span>])}
+      </bdi>
+    ) : (
+      facts().join(", ")
+    );
   return (
     <>
       <Show
@@ -714,7 +723,7 @@ function MemoryPage(props: { go: GoTo }): JSX.Element {
   // The same rows as the setup guide's Memory step, with the folders besides each harness's own, where the hub offers it.
   const extra = () => hasFeature("onboarding_memory_import");
   const workspaces = useRows("workspace", () => ({ kind: "workspace" }));
-  const first = () => (inDesktop(location.origin, globalThis) ? str(workspaces()[0]?.local_node) : "");
+  const first = () => (hubIsThisComputer() ? str(workspaces()[0]?.local_node) : "");
   const all = createMemo(() => foundRows((d.detected()?.machines ?? []) as Row[], harnesses(), { extra: extra(), first: first() }));
   const found = createMemo(() => all().map((r) => ({ r, now: rowNow(r, sources(), extra()) })).filter((x) => x.now.state === "new"));
   const unseen = createMemo(() => (d.detected()?.machines ?? []).filter((m) => m.error && !(m.harnesses ?? []).length));

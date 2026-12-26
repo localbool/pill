@@ -297,32 +297,46 @@ export function memoryOf(f: MemoryFacts): MemorySetup {
     busy.add(r.key);
     setWhy(without(r.key));
     setPressed((was) => new Map([...was, [r.key, r.line]]));
-    await work();
-    busy.delete(r.key);
-    setPressed((was) => new Map([...was].filter(([k]) => k !== r.key)));
+    try {
+      await work();
+    } finally {
+      busy.delete(r.key);
+      setPressed((was) => new Map([...was].filter(([k]) => k !== r.key)));
+    }
+  };
+  /** What the hub answered; null where it was never reached, or the command could not be sent at all. */
+  const answer = async (name: string, args: Record<string, unknown>) => {
+    try {
+      return await f.send(name, args);
+    } catch {
+      return null;
+    }
   };
   const add = async (which: readonly MemoryRow[]) => {
     setSending((n) => n + 1);
-    await Promise.all(
-      which.map((r) =>
-        hold(r, async () => {
-          const sent = await Promise.all(
-            addsOf(r, r.now.missing, found()?.many ?? false).map(async (a) => {
-              const got = await f.send("source.add", a).catch(() => null);
-              // There already: another device was first.
-              return { key: folderKey(a.node, a.path), ok: got?.ok === true || got?.rejected?.why === "exists" };
-            }),
-          );
-          const ok = sent.filter((x) => x.ok).map((x) => x.key);
-          if (ok.length) {
-            setTook(true);
-            setTaken((was) => new Set([...was, ...ok.filter((k) => !stands(k))]));
-          }
-          if (ok.length < sent.length) setWhy((was) => new Set([...was, r.key]));
-        }),
-      ),
-    );
-    setSending((n) => n - 1);
+    try {
+      await Promise.all(
+        which.map((r) =>
+          hold(r, async () => {
+            const sent = await Promise.all(
+              addsOf(r, r.now.missing, found()?.many ?? false).map(async (a) => {
+                const got = await answer("source.add", a);
+                // There already: another device was first.
+                return { key: folderKey(a.node, a.path), ok: got?.ok === true || got?.rejected?.why === "exists" };
+              }),
+            );
+            const ok = sent.filter((x) => x.ok).map((x) => x.key);
+            if (ok.length) {
+              setTook(true);
+              setTaken((was) => new Set([...was, ...ok.filter((k) => !stands(k))]));
+            }
+            if (ok.length < sent.length) setWhy((was) => new Set([...was, r.key]));
+          }),
+        ),
+      );
+    } finally {
+      setSending((n) => n - 1);
+    }
   };
   return {
     offered: () => f.offered() === true,
@@ -339,7 +353,7 @@ export function memoryOf(f: MemoryFacts): MemorySetup {
           r.now.failed.map(async (path) => {
             const key = folderKey(r.node, path);
             const stood = stands(key);
-            const got = await f.send("source.rescan", { node: r.node, path }).catch(() => null);
+            const got = await answer("source.rescan", { node: r.node, path });
             if (!got?.ok) return;
             setAgain((was) => new Map([...was, [key, stood]]));
             setTimeout(() => setAgain((was) => new Map([...was].filter(([k, v]) => k !== key || v !== stood))), AGAIN_MS);
@@ -355,15 +369,16 @@ function useMemory(machines: Accessor<readonly Row[] | null>): MemorySetup {
   // Read with whether each has loaded: a list not in yet would say there is nothing here, and that is kept for the visit.
   const harnesses = useRowsLoaded("harness", () => ({ kind: "harness", order: [{ field: "name" }] }));
   const sources = useRowsLoaded("source", () => ({ kind: "source", order: [{ field: "name" }] }));
-  const workspaces = useRows("workspace", () => ({ kind: "workspace" }));
-  const here = inDesktop(location.origin, globalThis);
+  // (it says which machine is this computer, whose rows are first, and the order is kept too)
+  const workspaces = useRowsLoaded("workspace", () => ({ kind: "workspace" }));
+  const here = hubIsThisComputer();
   return memoryOf({
     offered: () => (status()?.features ? flowOn() && hasFeature("onboarding_memory_import") : undefined),
     machines,
     harnesses: harnesses.rows,
     sources: sources.rows,
-    whole: () => harnesses.loaded() && sources.loaded(),
-    first: () => (here ? str(workspaces()[0]?.local_node) : ""),
+    whole: () => harnesses.loaded() && sources.loaded() && (!here || workspaces.loaded()),
+    first: () => (here ? str(workspaces.rows()[0]?.local_node) : ""),
     send: (name, args) => send(name, args).answer as Promise<{ ok: boolean; rejected?: { why?: unknown } }>,
   });
 }

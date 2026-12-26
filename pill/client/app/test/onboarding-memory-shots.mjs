@@ -214,6 +214,16 @@ async function settings(name, d) {
   }
 }
 
+/** The keyboard brought by Tab onto a row's button, then onto the main one, each a picture. */
+async function byKeyboard(w, at, signoff) {
+  for (const [what, there] of [["row", "document.activeElement?.closest('.ofl-mem')"], ["main", "document.activeElement?.matches('.ofl-acts .onb-btn.pri')"]]) {
+    for (let i = 0; i < 20 && !(await w.app.run(`!!(${there})`)); i++) for (const type of ["rawKeyDown", "keyUp"]) await w.app.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+    if (!(await w.app.run(`!!(${there}) && document.activeElement.matches(':focus-visible') && !!document.documentElement.dataset.kbd`))) throw new Error(`Tab never came to the ${what} button`);
+    await wait(200);
+    await w.pass(200);
+    await w.shot(1, `keyboard-on-${what}`, at, signoff);
+  }
+}
 /** High Contrast on both grounds, right to left, and the keyboard on a button; then the small windows. */
 async function edges(name, d) {
   for (const ground of ["dark", "light"])
@@ -222,6 +232,7 @@ async function edges(name, d) {
       await w.machines({});
       await w.to("memory");
       await w.shot(1, "none-imported", at);
+      if (!d.finger) await byKeyboard(w, at, false);
       await w.main();
       await w.app.run("(__film.sampleRead(), true)");
       await w.pass(600);
@@ -242,13 +253,7 @@ async function edges(name, d) {
       await within(name, d, theme, `${name}-keyboard-${theme}`, {}, async (w) => {
         await w.machines({});
         await w.to("memory");
-        for (const [what, there] of [["row", "document.activeElement?.closest('.ofl-mem')"], ["main", "document.activeElement?.matches('.ofl-acts .onb-btn.pri')"]]) {
-          for (let i = 0; i < 20 && !(await w.app.run(`!!(${there})`)); i++) for (const type of ["rawKeyDown", "keyUp"]) await w.app.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
-          if (!(await w.app.run(`!!(${there}) && document.activeElement.matches(':focus-visible') && !!document.documentElement.dataset.kbd`))) throw new Error(`Tab never came to the ${what} button`);
-          await wait(200);
-          await w.pass(200);
-          await w.shot(1, `keyboard-on-${what}`, `${name}-${theme}`, true);
-        }
+        await byKeyboard(w, `${name}-${theme}`, true);
       });
   }
 }

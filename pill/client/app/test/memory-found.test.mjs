@@ -104,20 +104,37 @@ test("how a row stands: all of it, part of it, and by what its folders with sess
 test("a folder in Memory under another spelling is not offered again; another folder still is", () => {
   const [r] = rows([machine([{ ...CODEX, sessions_extra: [] }])]);
   const state = (path, more, extra = true) => F.rowNow(r, [source(path, more)], extra).state;
-  for (const path of ["~/.codex/sessions/", "~//.codex/./sessions", "/Users/sam/.codex/sessions", "/home/sam/.codex/sessions/", "/root/.codex/sessions", "C:\\Users\\Sam\\.codex\\sessions", "c:/Users/Sam/.Codex/Sessions"]) {
+  for (const path of ["~/.codex/sessions/", "~//.codex/./sessions", "~\\.codex\\sessions"]) {
     assert.equal(state(path), "read", path);
     assert.equal(state(path, {}, false), "new", `${path}: as it was, without the feature`);
   }
-  for (const path of ["~/.codex/sessions2", "~/.codex", "/opt/.codex/sessions", "/Users/.codex/sessions", "/Volumes/x/.codex/sessions", "~/.Codex/sessions"]) assert.equal(state(path), "new", path);
+  for (const path of ["~/.codex/sessions2", "~/.codex", "/opt/.codex/sessions", "/Users/sam/.codex/sessions", "/home/sam/.codex/sessions/", "/root/.codex/sessions", "C:\\Users\\Sam\\.codex\\sessions", "/Volumes/x/.codex/sessions", "~/.Codex/sessions"]) assert.equal(state(path), "new", path);
   // Read as another harness's, or in the open format, that folder is something else in Memory: only the same path is the same source.
-  assert.equal(state("/Users/sam/.codex/sessions", { format: { kind: "harness", harness: "pi" } }), "new");
+  assert.equal(state("~/.codex/sessions/", { format: { kind: "harness", harness: "pi" } }), "new");
   assert.equal(state("~/.codex/sessions/", { format: { kind: "open" } }), "new");
   assert.equal(state("~/.codex/sessions", { format: { kind: "open" } }), "read");
   // Read again under the name it is kept by.
-  assert.deepEqual(F.rowNow(r, [source("/Users/sam/.codex/sessions", { state: { kind: "failed" } })], true).failed, ["/Users/sam/.codex/sessions"]);
-  // The whole home, as OpenCode's is.
-  const [o] = rows([machine([OPENCODE])]);
-  assert.equal(F.rowNow(o, [source("/Users/sam", { format: { kind: "harness", harness: "opencode" } })], true).state, "read");
+  assert.deepEqual(F.rowNow(r, [source("~/.codex/sessions/", { state: { kind: "failed" } })], true).failed, ["~/.codex/sessions/"]);
+  // A Windows drive, in any case and with either slash.
+  const [w] = rows([machine([{ harness: "Codex", sessions: folder("D:\\Work\\.codex\\sessions", 5) }])]);
+  for (const path of ["d:/work/.codex/sessions", "D:\\Work\\.codex\\sessions\\"]) assert.equal(F.rowNow(w, [source(path)], true).state, "read", path);
+  assert.equal(F.rowNow(w, [source("C:/Work/.codex/sessions")], true).state, "new");
+});
+
+test("a folder in another account's home is never taken for this one's, nor for a third's", () => {
+  /** Which of these folders, each its own row, are said to be in Memory with only `had` there. */
+  const said = (paths, had) => {
+    const [first, ...others] = paths;
+    const list = rows([machine([{ harness: "Codex", sessions: folder(first, 5), sessions_extra: others.map((p) => folder(p, 3, { via: p })) }])]);
+    assert.equal(list.length, paths.length);
+    return list.filter((r) => F.rowNow(r, [source(had)], true).state !== "new").flatMap((r) => r.folders.map((f) => f.path));
+  };
+  const [own, dev] = ["~/.codex/sessions", "/home/dev/.codex/sessions"];
+  assert.deepEqual(said([own, dev], own), [own]);
+  assert.deepEqual(said([own, dev], dev), [dev]);
+  assert.deepEqual(said(["/home/a/.codex", "/home/b/.codex"], "/home/a/.codex"), ["/home/a/.codex"]);
+  assert.deepEqual(said([own], "/Users/other/.codex/sessions"), []);
+  for (const other of ["/root/.codex/sessions", "/var/home/other/.codex/sessions", "C:\\Users\\Other\\.codex\\sessions"]) assert.deepEqual(said([own], other), [], other);
 });
 
 test("the apps: only where they ran one of these, best known first, three named at the most", () => {

@@ -345,8 +345,8 @@ test("On your machines: each harness's own folder where the hub offers no more; 
       const devin = ["Devin", "Studio, 3 sessions"];
       await shows(offered ? [["Claude Code", "Studio, 412 sessions"], ["Codex", "Studio, 1,312 sessions"], ["Codex", "Studio, Orca, 38 sessions"], devin] : [["Codex", "Studio, 112 sessions"], ["Claude Code", "Studio, 412 sessions"], devin]);
       assert.match(await app.run(`document.querySelector('.mmy .mmdt').textContent`), /Not installed/);
-      // In Memory already, under its whole path: offered again only as it always was, without the feature.
-      source({ path: "/Users/sam/.claude/projects", name: "Claude Code" });
+      // In Memory already, with a slash at its end: offered again only as it always was, without the feature.
+      source({ path: "~/.claude/projects/", name: "Claude Code" });
       if (offered) await shows([["Codex", "Studio, 1,312 sessions"], ["Codex", "Studio, Orca, 38 sessions"], devin]);
       else {
         await app.until(`/Claude Code/.test(document.querySelector('.mmy section[data-sec-name="Imported"]').textContent)`, 10_000);
@@ -363,6 +363,36 @@ test("On your machines: each harness's own folder where the hub offers no more; 
       if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
       else process.env.PILL_DEMO_HUB_ENV = had;
     }
+  }
+});
+
+test("On your machines, on a phone: whose sessions they are is never broken at a hyphen, and one longer than its line wraps inside it", async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { CLAUDE, folder, machine, reload, sessionsIn } = await import("./memory-layer.mjs");
+  const { shipped } = await import("./deliverables-seed.mjs");
+  const LONG = "~/.claude-the-second-account-of-mine-at-work";
+  const had = process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "onboarding_memory_import" });
+  const app = await openApp({ bare: true, width: 390, height: 844, signal: t.signal });
+  try {
+    shipped(app.hub);
+    await app.run("(localStorage.setItem('pill.welcome-seen', '1'), true)");
+    await sessionsIn(app, { machines: [machine([{ ...CLAUDE, sessions_extra: ["~/.claude-work", LONG].map((via) => folder(`${via}/projects`, 57, { via })) }], { name: "MacBook Pro" })] });
+    await reload(app);
+    for (const width of [390, 360]) {
+      await app.send("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 2, mobile: true });
+      await openSettings(app, "memory");
+      await app.until(`document.querySelectorAll('.mmy .mmdt .mm-via').length === 2`, 15_000);
+      const seen = await app.run(`[...document.querySelectorAll('.mmy .mmdt .mm-via')].map((e) => { const line = e.closest('.us-row-s'); const [r, l] = [e, line].map((x) => x.getBoundingClientRect()); return { says: line.textContent, lines: Math.round(r.height / parseFloat(getComputedStyle(e).lineHeight)), inside: r.right <= l.right + .5 && e.scrollWidth <= e.clientWidth + 1 }; })`);
+      assert.deepEqual(seen[0], { says: "MacBook Pro, ~/.claude-work, 57 sessions", lines: 1, inside: true }, `at ${width}`);
+      assert.equal(seen[1].says, `MacBook Pro, ${LONG}, 57 sessions`);
+      assert.deepEqual([seen[1].lines > 1, seen[1].inside], [true, true], `at ${width}: ${J(seen[1])}`);
+      assert.ok(await app.run(`document.documentElement.scrollWidth <= innerWidth`), `at ${width}: nothing sideways`);
+    }
+  } finally {
+    await app.close();
+    if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = had;
   }
 });
 
