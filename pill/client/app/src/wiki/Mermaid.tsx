@@ -240,7 +240,7 @@ function palette(at: HTMLElement, dark: boolean) {
   // The diagram sits in its frame (`wiki.css`, `.wk-mmd`): its ground is the frame's surface, the panel, and a node is
   // filled one step up from it, the control. A frame inside a callout says its own two (`--wk-dia-*`).
   const surf = read("--wk-dia-surf, var(--u-panel, var(--panel))", dark ? "#1d1e1b" : "#e7e7e2");
-  const fill = read("--wk-dia-fill, var(--u-control, var(--control))", dark ? "#2a2b27" : "#f4f4f1");
+  const fill = read("--wk-dia-fill, var(--u-control, var(--control))", dark ? "#2a2b27" : "#deded9");
   const line = read("--line", dark ? "#3a3b37" : "#d9d8d2");
   probe.remove();
   return {

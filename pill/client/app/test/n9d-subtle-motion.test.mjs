@@ -197,9 +197,11 @@ test("the stylesheet: what it lies over keeps its own motion (a swiped row, the 
 test("a switch's knob never fades through its track's own grey: its ink turns at once, when the track is as far from the one as from the other", () => {
   const u = bare(src("design/unified.css"));
   const role = (r, from) => {
-    const v = new RegExp(`${r}:\\s*([^;]+);`).exec(u.slice(u.indexOf(from)))[1].trim();
+    const at = u.indexOf(from), said = new RegExp(`${r}:\\s*([^;]+);`);
+    // The mode's own block first (Light's control is Light's float), else the root's.
+    const v = (said.exec(u.slice(at, u.indexOf("}", at))) ?? said.exec(u.slice(u.indexOf(":root {"))))[1].trim();
     const named = /^var\((--[\w-]+)\)$/.exec(v);
-    return named ? role(named[1], ":root") : v;
+    return named ? role(named[1], from) : v;
   };
   const lum = (hex) => {
     const h = /^#([0-9a-f]{6})$/i.exec(hex);

@@ -187,7 +187,7 @@ textarea.vf-in.u-input {
   min-width: 0;
   padding: 20px 28px;
   border-radius: var(--u-r-window) var(--u-r-window) 0 0;
-  /* Off the panel and off the page in both modes: Light's control tone is the page's own. Its chips take the page's. */
+  /* Off the panel and off the page in both modes. Its chips take the page's tone. */
   background: color-mix(in srgb, var(--u-text) 8%, var(--u-panel));
   --u-step: var(--u-ground);
 }

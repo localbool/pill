@@ -1013,7 +1013,7 @@ html[data-u-at="phone"] .fx-where-sheet .fx-full {
      keycaps were the panel's own colour, and did not show. The phone's sheet is the ground and keeps the ground's. */
   --u-surf: var(--u-panel);
   --u-step: var(--u-control);
-  --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
+  --u-hover: color-mix(in srgb, var(--u-text) 4%, transparent);
   --step: var(--u-control);
 }
 /* Phone: full screen with the keyboard up; the panel ends where the keyboard starts (set from the visual viewport). */

@@ -66,7 +66,7 @@ test("the desktop palette is a panel: its controls take the panel's step, and it
   const desk = block(css, '.fx-goto[data-at="desk"]');
   assert.match(desk, /--u-surf: var\(--u-panel\);/);
   assert.match(desk, /--u-step: var\(--u-control\);/, "never the ground's control, the panel's own colour");
-  assert.match(desk, /--u-hover: color-mix\(in srgb, var\(--u-control\) 60%, transparent\);/);
+  assert.match(desk, /--u-hover: color-mix\(in srgb, var\(--u-text\) 4%, transparent\);/);
   assert.match(desk, /--step: var\(--u-control\);/, "the shared Select reads --step");
   assert.match(desk, /background: var\(--u-panel\);/);
   assert.match(desk, /border: 1px solid color-mix\(in srgb, var\(--u-text\) 12%, transparent\);/, "the search palette's edge");

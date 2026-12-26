@@ -621,7 +621,7 @@ test("P1-2: the toasts keep to Base 1: no colour of their own, no window width q
     assert.doesNotMatch(body, /#[0-9a-f]{3,8}\b|rgba?\(/i, sel.trim());
   }
   assert.match(rules(".u-toasts"), /--u-toast-bg: color-mix\(in srgb, var\(--u-ink-2\) 60%, var\(--u-ink-3\) 40%\);/);
-  assert.match(rules('html[data-mode="paper"] .u-toasts'), /--u-toast-bg: var\(--u-control\);/);
+  assert.match(rules('html[data-mode="paper"] .u-toasts'), /--u-toast-bg: var\(--u-ground\);/);
   assert.match(rules(".u-toasts"), /--u-toast-ok: var\(--u-text\);/);
   assert.doesNotMatch(css, /@media[^{]*\b(max|min)-width/);
 });

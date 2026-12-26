@@ -472,11 +472,12 @@ button.nip-file:hover {
 /* ── a secret lease's credential: one tone-stepped field, its label, Show and Unlock inside it (NI-W4) ──────────── */
 /* One step up from what it sits on, flat (no border, no ring, no shadow): the panel on an ask's page, a control's tone
    on a card. With the focus in it the whole container takes one more tone of the text's own colour (`--nip-on`) and its
-   label the text's: the field has no ring. On a card the step is wider, so in Light it passes the card's own tone. */
+   label the text's: the field has no ring. On a card the step is wider. What stands in it (its chip,
+   Show pointed at) is a see-through tone of the text's, so it reads on every fill the container takes. */
 .nip-cred {
   --u-surf: var(--u-panel);
-  --u-step: var(--u-control);
-  --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
+  --u-step: color-mix(in srgb, var(--u-text) 8%, transparent);
+  --u-hover: color-mix(in srgb, var(--u-text) 4%, transparent);
   --nip-on: 6%;
   display: grid;
   gap: 4px;
@@ -488,7 +489,6 @@ button.nip-file:hover {
 }
 .nip-inl .nip-cred {
   --u-surf: var(--u-control);
-  --u-step: var(--u-panel);
   --u-hover: var(--u-panel);
   --nip-on: 10%;
 }
@@ -505,6 +505,10 @@ button.nip-file:hover {
   gap: 4px 8px;
   min-width: 0;
   min-height: 24px;
+}
+/* Who checks it: a tag on a control, so its words are the text's own. */
+.nip-cred .nip-cred-via {
+  color: var(--u-text);
 }
 .nip-cred-k {
   color: var(--u-text-2);

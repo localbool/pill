@@ -135,7 +135,7 @@ html[data-mode="paper"],
 .pd[data-mode="paper"] {
   --u-ground: var(--u-paper);
   --u-panel: var(--u-paper-2);
-  --u-control: var(--u-paper);
+  --u-control: var(--u-float); /* a step past the panel, as Dark's: never the page's own colour, a hole in the panel */
   --u-control-g: var(--u-paper-2);
   --u-float: var(--u-paper-3);
   --u-float-step: var(--u-paper);
@@ -197,7 +197,8 @@ html[data-mode="paper"] .pd[data-mode="ink"] {
   }
 }
 
-/* 3. Context. A control takes --u-step; its hover is --u-hover; the surface under it is --u-surf. */
+/* 3. Context. A control takes --u-step; its hover is --u-hover; the surface under it is --u-surf. A row's hover on a panel
+   is the text's own tone, faint: a share of the control's is too small a step to see there. */
 :root,
 .u-on-ground {
   --u-surf: var(--u-ground);
@@ -207,7 +208,7 @@ html[data-mode="paper"] .pd[data-mode="ink"] {
 .u-on-panel {
   --u-surf: var(--u-panel);
   --u-step: var(--u-control);
-  --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
+  --u-hover: color-mix(in srgb, var(--u-text) 4%, transparent);
 }
 .u-on-float {
   --u-surf: var(--u-control);
@@ -2589,7 +2590,7 @@ html[data-u-at="phone"] .u-search:not(.fx-find, .mvt-find, .dlx-q) > .u-search-i
    apart, with Clear all under them. Every card is the same crisp 1px edge all round: no timer is drawn, no bar, no
    ring, no stripe; the time runs in the model alone (`kit/toastModel.ts`). `kit/Toast.tsx` sets each card's place. */
 .u-toasts {
-  /* Base 1 only: the Dark surface is a step between the panel and a control (#222320), Light's is the control. */
+  /* Base 1 only: the Dark surface is a step between the panel and a control (#222320), Light's is the page's own. */
   --u-toast-bg: color-mix(in srgb, var(--u-ink-2) 60%, var(--u-ink-3) 40%);
   --u-toast-edge: color-mix(in srgb, var(--u-text) 10%, transparent);
   --u-toast-well: color-mix(in srgb, var(--u-text) 7%, transparent);
@@ -2607,7 +2608,7 @@ html[data-u-at="phone"] .u-search:not(.fx-find, .mvt-find, .dlx-q) > .u-search-i
   --u-toast-bg-2: color-mix(in srgb, var(--u-ink) 45%, var(--u-ink-2) 55%);
 }
 html[data-mode="paper"] .u-toasts {
-  --u-toast-bg: var(--u-control);
+  --u-toast-bg: var(--u-ground);
   --u-toast-bg-1: color-mix(in srgb, var(--u-paper) 50%, var(--u-paper-2) 50%);
   --u-toast-bg-2: var(--u-paper-2);
   /* Paper on paper: a firmer edge and an ink shadow, so a card stands off the page. */
@@ -3631,7 +3632,7 @@ html[data-u-at="phone"] .u-confirm > .u-sheet-f {
   .u-perms > .u-perm-list {
     --u-surf: var(--u-panel);
     --u-step: var(--u-control);
-    --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
+    --u-hover: color-mix(in srgb, var(--u-text) 4%, transparent);
     grid-template-columns: var(--u-ic) minmax(0, 1fr) max-content;
     padding-inline: 16px;
     border-radius: var(--u-r-panel);
@@ -3708,7 +3709,7 @@ html[data-u-at="phone"] .u-confirm > .u-sheet-f {
      sheet does), or it is the panel's colour on the panel. */
   --u-surf: var(--u-panel);
   --u-step: var(--u-control);
-  --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
+  --u-hover: color-mix(in srgb, var(--u-text) 4%, transparent);
 }
 /* Its grab, as every sheet from the foot has it, over its first row. */
 .u-menu[data-presentation="sheet"]::before,

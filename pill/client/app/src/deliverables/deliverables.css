@@ -98,9 +98,6 @@ html[data-mode="paper"] .dlv-bottom{--dlv-track:color-mix(in srgb,var(--u-text) 
 .dlv-retry{display:inline-flex;align-items:center;justify-content:center;flex:none;min-height:28px;padding:0 14px;border:0;border-radius:var(--u-r-pill,999px);background-color:var(--u-control);color:var(--u-text);font:500 var(--u-t-ui,13px/18px var(--u-sans));white-space:nowrap;cursor:pointer;-webkit-tap-highlight-color:transparent}
 @media (hover:hover){.dlv-retry:hover:not(:disabled){background-color:color-mix(in srgb,var(--u-text) 8%,var(--u-control))}}
 .dlv-retry:focus-visible{background-color:color-mix(in srgb,var(--u-text) 8%,var(--u-control))}
-/* On Light's panel 8% is all but the panel's own tone. */
-html[data-mode="paper"] .dlv-retry:focus-visible{background-color:color-mix(in srgb,var(--u-text) 14%,var(--u-control))}
-@media (hover:hover){html[data-mode="paper"] .dlv-retry:hover:not(:disabled){background-color:color-mix(in srgb,var(--u-text) 14%,var(--u-control))}}
 .dlv-retry:disabled{opacity:.52;cursor:default}
 @media (pointer:coarse){.dlv-retry{min-height:44px;padding:0 18px}}
 /* On a narrow surface (a phone, a narrow side panel) a word at rest (Pinned, Delivered, Read-only, Proposed) is not
@@ -119,8 +116,8 @@ html[data-mode="paper"] .dlv-retry:focus-visible{background-color:color-mix(in s
 
 .dlv-btn,.dlv-tool,.dlv-icon-btn,.dlv-tab,.dlv-link,.dlv-film,.dlv-note-head,.dlv-marker,.dlv-chip-x,.dlv-chip,.dlv-tray-summary{font:inherit;color:inherit;cursor:pointer}
 /* At rest a control takes the step of what it sits on (--u-step: the ground's quiet pill, a panel's control); hovered,
-   a step up; pressed, a further step (--dlv-on), never ringed. Never the other way round: in Light --u-control is the ground
-   itself, and in Dark it is brighter than --u-step, so a resting pill on it read as the pressed one. */
+   a step up; pressed, a further step (--dlv-on), never ringed. Never the other way round: --u-control
+   is past the ground's --u-step, so a resting pill on it read as the pressed one. */
 .dlv-btn,.dlv-tool,.dlv-tab{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:var(--u-tap);padding:0 12px;border:0;border-radius:var(--u-r-pill);background-color:var(--u-step);white-space:nowrap}
 /* A control the surface draws on the page's body (a list's Reset, in a popover) is outside `.dlv` and its steps: there
    the kit's own hover stands in. */
@@ -219,10 +216,10 @@ html[data-mode="paper"] .dlv .seg.dlv-seg>:is(button,[data-slot=segmented-contro
 .dlv-find>.dlv-readout{margin-inline:6px 2px}
 .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find){--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-control))}
 /* A word at rest there (Replace, Entire cell) has a face, the panel's own step. A phone's Find in the top bar carries these
-   classes too, and stands on the ground: it keeps the ground's step, as --u-control is the ground itself in Light. */
+   classes too, and stands on the ground: it keeps the ground's step. */
 .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dlv-mfind){--u-step:var(--u-control)}
 html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find){--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground))}
-/* In Light a resting word is brighter than the panel, so its next steps go past the panel's tone, never onto it. */
+/* In Light a resting word is all but 9% of the text over the ground, so its next steps go past that. */
 html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dlv-mfind){--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 22%,var(--u-ground))}
 .dlv-find-input{width:min(280px,40cqi)}
 .dlv-input.dlv-find-input{padding-inline:14px;border-radius:var(--u-r-pill)}

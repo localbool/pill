@@ -51,8 +51,8 @@ img.pg.pgi{flex:none;width:16px;height:16px;object-fit:contain}
 }
 
 /* On the app's own panel surface (a composer's box) a control takes the panel's control colour, as the kit's
-   `.u-on-panel` gives it: on the ground's colour the chips would not show against the panel. Never on the ground: in
-   Paper the panel's control colour is the ground's own (a Roles row's chip once read as bare words there). */
+   `.u-on-panel` gives it: on the ground's colour the chips would not show against the panel. Never on the ground,
+   which has its own. */
 .comp .u-btn:is(.u-mp-chip, .u-mp-place) {
   --u-step: var(--u-control);
 }

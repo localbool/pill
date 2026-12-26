@@ -275,7 +275,7 @@
 .wk .wk-co{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:start;min-width:0;padding:12px 16px;border-radius:var(--u-r-panel);background:var(--u-panel);color:var(--u-text)}
 /* a callout is a panel: what rests on it takes the panel's step (as .u-on-panel says), so a chip, a code block, a
    picture, a diagram or a callout inside one still has its edge */
-.wk .wk-co{--u-surf:var(--u-panel);--u-step:var(--u-control);--u-hover:color-mix(in srgb,var(--u-control) 60%,transparent)}
+.wk .wk-co{--u-surf:var(--u-panel);--u-step:var(--u-control);--u-hover:color-mix(in srgb,var(--u-text) 4%,transparent)}
 .wk .wk-co .wk-md.pz-w [data-markdown=code-block],.wk .wk-co .wk-md .limg-b,.wk .wk-co .wk-mmd-x,.wk .wk-co .wk-md .limg-err{background:var(--u-step)}
 /* a picture's tile rests on the step: its buttons' hover is the surface under it, their hairline the one rule, so
    neither melts into the step (Dark or Light, a callout in a callout, or one on the page's own step) */
@@ -396,8 +396,8 @@
    @media (pointer:coarse) below (an iPad), and the callout's (0,7,1) over the phone's (0,6,1).
    On, or hovered by a mouse, Wrap and Copy stand on the control step: a page's code block is the panel, and the root's
    --u-step (--u-control-g) is the panel's own colour in Dark and Light, so a disc of it would not show (#46133). The
-   raised control's tone, --control, as a thread's code has: in Light --u-control is the page's own colour, a hole. Said
-   here, never by which sheet loads last (structured-content.css). */
+   raised control's tone, --control, as a thread's code has. Said here, never by which sheet loads last
+   (structured-content.css). */
 @media (hover:hover){
   .wk .wk-md.pz-w [data-markdown=code-header] :is(button.u-wrap,button.u-copy):hover{background-color:var(--control)}
   .wk .wk-co .wk-md.pz-w [data-markdown=code-header] :is(button.u-wrap,button.u-copy):hover{background-color:var(--u-surf)}

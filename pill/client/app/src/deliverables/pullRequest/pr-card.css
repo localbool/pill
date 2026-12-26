@@ -210,7 +210,7 @@ a.fpr-chip:focus-visible{background:color-mix(in srgb,var(--u-text) 8%,var(--at)
 .fpr-file>.fpr-file-b{position:absolute;grid-column:auto/3;inset-block:0;inset-inline-start:0;inline-size:max(var(--w),4px);border-radius:var(--u-r-hover);background:linear-gradient(var(--fpr-way,90deg),color-mix(in srgb,var(--fpr-go) 24%,var(--u-surf)) var(--add),color-mix(in srgb,var(--fpr-stop) 24%,var(--u-surf)) var(--add))}
 .fpr-file:is([dir=rtl] *){--fpr-way:270deg}
 .fpr-file.fpr-rest{display:flex}
-.fpr-fs{display:grid;place-items:center;width:18px;height:18px;border-radius:var(--u-r-pill);background:color-mix(in srgb,var(--fpr-fc,var(--u-text-2)) 20%,var(--at));color:var(--fpr-fi,color-mix(in srgb,var(--u-text-2) 62%,var(--u-text)));font:var(--u-t-code);font-size:11px;font-weight:600;line-height:18px}
+.fpr-fs{display:grid;place-items:center;width:18px;height:18px;border-radius:var(--u-r-pill);background:color-mix(in srgb,var(--fpr-fc,var(--u-text-2)) var(--fpr-ft,20%),var(--at));color:var(--fpr-fi,color-mix(in srgb,var(--u-text-2) 62%,var(--u-text)));font:var(--u-t-code);font-size:11px;font-weight:600;line-height:18px}
 .fpr-fs[data-status=added]{--fpr-fc:var(--fpr-go);--fpr-fi:var(--fpr-go-i)}
 .fpr-fs[data-status=removed]{--fpr-fc:var(--fpr-stop);--fpr-fi:var(--fpr-stop-i)}
 .fpr-fp{display:flex;justify-self:start;min-width:0;max-width:100%;font:var(--u-t-code);font-size:12px;white-space:pre}
@@ -314,6 +314,8 @@ a.fpr-chip:focus-visible{background:color-mix(in srgb,var(--u-text) 8%,var(--at)
    Request changes inside it. It grows with its words. Focus deepens the surface's tone. */
 .fpr-compose{display:grid;gap:8px;min-width:0;padding:12px;border-radius:var(--u-r-window);background:var(--u-step)}
 .fpr-compose:focus-within{background:color-mix(in srgb,var(--u-text) 8%,var(--u-step))}
+/* On a panel (an ask's card in a thread) half that step: at 8% its placeholder falls under 4.5:1. */
+.u-on-panel .fpr-compose:focus-within{background:color-mix(in srgb,var(--u-text) 4%,var(--u-step))}
 .fpr-ta{display:block;box-sizing:border-box;field-sizing:content;width:100%;min-height:72px;max-height:264px;margin:0;padding:4px;border:0;border-radius:0;outline:none;background:transparent;box-shadow:none;color:var(--u-text);font:var(--u-t-read);resize:none}
 @supports not (field-sizing:content){
   .fpr-ta{resize:vertical}
@@ -413,7 +415,7 @@ a.fpr-chip:focus-visible{background:color-mix(in srgb,var(--u-text) 8%,var(--at)
 /* A pull request's card in a thread, a Notice or Inbox is live (`dlc-live`): its own height, pressed where it is,
    never a crop that opens the file, nor one faded at its foot. One surface under its quiet head: no line between. */
 /* The card is a soft panel of its own, a tone step off the ground, its chips and pills a step off the panel. */
-.dlc[data-pr=true]{--u-surf:var(--u-panel);--u-step:var(--u-control);--u-hover:color-mix(in srgb,var(--u-control) 60%,transparent);border-radius:var(--u-r-panel);background:var(--u-panel)}
+.dlc[data-pr=true]{--u-surf:var(--u-panel);--u-step:var(--u-control);--u-hover:color-mix(in srgb,var(--u-text) 4%,transparent);border-radius:var(--u-r-panel);background:var(--u-panel)}
 .dlc[data-pr=true]>.dlc-head{padding-block:4px;padding-inline:16px 8px}
 .dlc[data-pr=true]>.dlc-head>.dlc-name{color:var(--u-text-2);font:var(--u-t-small);letter-spacing:.01em}
 .dlc[data-pr=true]>.dlc-crop.dlc-live{height:auto;margin:0;border:0;border-radius:0;cursor:auto}

@@ -80,8 +80,8 @@ html[data-u-at="phone"] .pm-sheet .u-sheet-b{padding-bottom:4px}
    its count on one baseline, as a paste's; then the snippets, a card each on the control step; New and Save draft at the
    foot, always in reach. Only the cards scroll. Two classes on what the sheet's own resets would win. */
 .snp-sheet.u-sheet-in{--snp-lit:color-mix(in srgb,var(--u-text) 6%,var(--u-control));width:min(560px,calc(100% - 32px))}
-/* Light's cards are its palest tone: one lit steps down past the panel, never onto the panel's own. */
-html[data-mode="paper"] .snp-sheet.u-sheet-in{--snp-lit:var(--u-paper-3)}
+/* Light's step a little less: a card's quiet words keep 4.5:1 on it. */
+html[data-mode="paper"] .snp-sheet.u-sheet-in{--snp-lit:color-mix(in srgb,var(--u-text) 5%,var(--u-control))}
 /* Enough of them to filter: a height of its own, so typing in the filter never moves the window. */
 .snp-sheet.u-sheet-in:has(.snp-search){height:min(600px,calc(var(--u-win-h,100%) - 64px))}
 html[data-u-at="phone"] .snp-sheet.u-sheet-in:has(.snp-search){height:min(640px,86dvh)}

@@ -64,7 +64,7 @@ html[data-u-at="phone"] .us-page .popts.sub {
   --u-surf: var(--u-panel);
   --u-control-g: var(--u-control);
   --u-step: var(--u-control);
-  --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
+  --u-hover: color-mix(in srgb, var(--u-text) 4%, transparent);
   --surf: var(--u-panel);
   --step: var(--u-control);
   --ctl: var(--u-control);
@@ -150,7 +150,7 @@ html[data-u-at="phone"] .pjp :is(.pjs2, .adv-b) > .pjr {
   --u-surf: var(--u-panel);
   --u-control-g: var(--u-control);
   --u-step: var(--u-control);
-  --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
+  --u-hover: color-mix(in srgb, var(--u-text) 4%, transparent);
   --surf: var(--u-panel);
   --step: var(--u-control);
   --ctl: var(--u-control);
@@ -173,7 +173,7 @@ html[data-u-at="phone"] .pjp :is(.pjs2, .adv-b) > .pjr:not(:has(+ .pjr)) {
 /* A phone-wide window with a mouse: a row that opens still answers the pointer, on its panel. */
 @media (hover: hover) {
   html[data-u-at="phone"] .pjp .pjs2 > button.pjr:not(:disabled):hover {
-    background: color-mix(in srgb, var(--u-control) 60%, var(--u-panel));
+    background: color-mix(in srgb, var(--u-text) 4%, var(--u-panel));
   }
 }
 

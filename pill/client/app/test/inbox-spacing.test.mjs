@@ -454,7 +454,7 @@ test("N2: the 640 to 899px row keeps its tracks and stands from its top; the 900
   // An answer's pill (and a notice's file) on the ground is the ground's control, lifted a step off the row's fill on a
   // picked, swept or hovered row (the project's letter tile with it).
   assert.ok(has(focus, ".bd .akr .akr-a1>.rt", "background:var(--u-control-g)"), "the pill at rest");
-  // Never --u-control, in Paper the page's own colour, which looked like a hole in the row.
+  // Never the page's own colour, which looked like a hole in the row.
   // The hover lift follows the row button's own hover (its step fill), never the row's: a pointer on Snooze, the tick,
   // More or Dismiss paints no fill, so a lifted Paper pill would sink into the ground there.
   const LIT = "color-mix(in srgb,var(--u-text) 6%,var(--u-control-g))";

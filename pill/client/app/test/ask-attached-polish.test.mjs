@@ -151,12 +151,12 @@ test("#24394 P2-2: a secret ask's own sticky bar docks as the page's bar does, n
   );
   assert.ok(!/\.um-secret-stick>\.um-secret-bar\{[^}]*margin-bottom/.test(secret.replace(/\.akv-b:last-child[^{]*\{[^}]*\}/g, "")), "never a bare end margin over a following box");
   assert.ok(secret.includes(".bd .phn .akv .um-secret-stick>.um-secret-bar{position:static;}"), "the phone's bar stays in flow");
-  // Light keeps Dark's steps, as the page's own bar does (ask-view.css): the tray a step past the panel, its field the control.
+  // Light keeps Dark's steps, as the page's own bar does (ask-view.css): the tray a step past the panel, its field the ground.
   assert.ok(
-    secret.includes(':is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akv .um-secret-wrap:not(.um-secret-inl)>.um-secret-bar{background:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--step:var(--u-control);--u-step:var(--u-control);}'),
+    secret.includes(':is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akv .um-secret-wrap:not(.um-secret-inl)>.um-secret-bar{background:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--step:var(--u-ground);--u-step:var(--u-ground);}'),
     "the Light tray stands off the ground",
   );
-  assert.ok(css("asks/ask-view.css").includes(':is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akv :is(.akb,.akn-foot){background:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--step:var(--u-control)}'), "the page's own bar, the same");
+  assert.ok(css("asks/ask-view.css").includes(':is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akv :is(.akb,.akn-foot){background:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--step:var(--u-ground)}'), "the page's own bar, the same");
 });
 
 test("#47112 Note-G: a picture and a recording or clip each ask again whether it plays once read again, never stuck on why", () => {

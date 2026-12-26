@@ -284,7 +284,7 @@ test("Home's entry is drawn in tokens alone, Ink and Paper alike: flat tone step
   assert.match(block, /@media \(hover: hover\) \{\s*\.ia-card:hover \{\s*background: color-mix\(in srgb, var\(--u-text\) 5%, var\(--u-panel\)\);/);
   assert.match(block, /\.ia-card:active \{\s*background: color-mix\(in srgb, var\(--u-text\) 8%, var\(--u-panel\)\);/);
   assert.match(block, /\.ia-card\[aria-current="true"\] \{\s*background: color-mix\(in srgb, var\(--u-text\) 9%, var\(--u-panel\)\);\s*\}/);
-  assert.doesNotMatch(block, /--u-control|--u-signal|orange|#[0-9a-f]{3,8}\b|gradient|drop-shadow/i, "tokens alone; never --u-control (the ground in Paper)");
+  assert.doesNotMatch(block, /--u-control|--u-signal|orange|#[0-9a-f]{3,8}\b|gradient|drop-shadow/i, "tokens alone; never --u-control");
   assert.doesNotMatch(block, /box-shadow|--u-rule|border: [^0]/, "the steps alone tell it from the ground, open or not: no hairline, ring or shadow");
   assert.match(block, /\.ia-card > \.ia-chev:is\(\[dir="rtl"\], \[dir="rtl"\] \*\) \{\s*transform: scaleX\(-1\);/);
   assert.doesNotMatch(block, /:dir\(|focus-visible|outline:/, "no :dir() (not matched in this app's tree); no focus outline (no-focus-outline.css)");

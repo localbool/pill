@@ -24,7 +24,7 @@
      colour. */
   --u-surf: var(--u-panel);
   --u-step: var(--u-control);
-  --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
+  --u-hover: color-mix(in srgb, var(--u-text) 4%, transparent);
 }
 html:is([data-u-kb], [data-u-kb-bar="native"]) .u-dock {
   display: none;

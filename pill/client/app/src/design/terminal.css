@@ -609,7 +609,7 @@
 .tm-body > .u-empty {
   align-self: start;
 }
-/* On the page's own ground, where Light's control tone is the ground itself: the ground's control tone. */
+/* On the page's own ground: the ground's control tone. */
 .tm-body > .u-empty .tm-pill {
   background: var(--u-control-g);
 }

@@ -63,7 +63,7 @@
   background: var(--u-control);
   color: var(--u-text);
 }
-/* In Paper the control is the ground's own colour: the tile takes the step, so it still reads as one. */
+/* In Paper the tile takes the step of what it stands on. */
 html[data-mode="paper"] .um-int-ic {
   background: var(--u-step);
 }

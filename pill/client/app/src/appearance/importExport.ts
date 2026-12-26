@@ -254,8 +254,8 @@ function readCode(v: Record<string, unknown>): ImportResult {
   const half: CustomThemePalette = {
     ground,
     panel,
-    // As the presets': Dark's control is its float; Light's its own paper.
-    control: shade === "dark" ? float : ground,
+    // As the presets': a control is the float's tone, a step past the panel.
+    control: float,
     text,
     text_muted: muted,
     float,

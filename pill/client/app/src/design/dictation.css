@@ -272,7 +272,7 @@ html[data-u-kb] .bd .app.r27:not(.phn)>.main.akv[data-citing] :is(.akb,.um-secre
 /* On that tray, which is the tone of what floats: the tone its comment field and Decline have there. Never off it, where
    Light's is the ground's own. Pressed, the tray's. */
 .slm-dock.slm-tray>.slb{background-color:var(--u-panel)}
-:is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .slm-dock.slm-tray>.slb{background-color:var(--u-control)}
+:is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .slm-dock.slm-tray>.slb{background-color:var(--u-ground)}
 .slm-dock.slm-tray>.slb .btn:is(:active,:focus-visible){background-color:var(--u-float)}
 /* The cite box is flat, as a quote's popover from the composer is (inline-composer.css `.icq-pop`): no outline, an
    overlay's shadow, on the control tone, so it stands off the cards (--panel) it opens over as well as the page. */

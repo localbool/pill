@@ -83,8 +83,8 @@
 .bd .akr>.ar.akr>:is(.l2,.akr-at){align-self:center}
 /* What stands on a lit row (its answer's pill, a notice's file, the letter of a project with no icon): a step of the
    words' colour over the row's own fill, as far off it as the pill at rest is off the list: in Ink a shade lighter than
-   the row, in Paper a shade darker. Never --u-control, which in Paper is the page's own colour: the pill looked like a
-   hole cut in the row. A picked row's fill and a swept one's (below) are the same step. */
+   the row, in Paper a shade darker. Never the page's own colour, a hole cut in the row. A picked row's fill and a
+   swept one's (below) are the same step. */
 .bd .akr:is(.cur,.swept)>.ar :is(.rt,.pic.ltr){background:color-mix(in srgb,var(--u-text) 6%,var(--u-control-g))}
 /* A row a sweep passes over: its answer's words quiet, as its tick is. */
 .bd .akr.pass>.ar .akr-a1>.rt{color:var(--u-text-2)}
@@ -414,7 +414,7 @@
 .bd .akv-parts>.akv-pt+.akv-pt{margin-top:0}
 .bd .akq{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;scroll-margin:12px 0}
 .bd .akq+.akq:not(.akq-card){margin-top:20px}
-.bd .akq-card{--step:var(--u-control);--surf:var(--u-panel);--u-surf:var(--u-panel);--u-step:var(--u-control);--u-control-g:var(--u-control);--u-hover:color-mix(in srgb,var(--u-control) 60%,transparent);padding:20px;border-radius:var(--u-r-window);background:var(--u-panel)}
+.bd .akq-card{--step:var(--u-control);--surf:var(--u-panel);--u-surf:var(--u-panel);--u-step:var(--u-control);--u-control-g:var(--u-control);--u-hover:color-mix(in srgb,var(--u-text) 4%,transparent);padding:20px;border-radius:var(--u-r-window);background:var(--u-panel)}
 .bd .phn .akq-card{padding:16px}
 /* A question answered in the bar alone (in words) holds nothing under its heading. */
 .bd .akq-card>.akq-b:empty{display:none}
@@ -551,7 +551,7 @@
   /* Folded, a trailing link (Answer in words) gives up its width before the row does: its words wrap
      onto two lines inside its 44px, so the icon and the buttons keep one line on a phone (Create project, Not now). */
   .bd .akb-row[data-fold]>.akb-acts>.lk{flex:1 1 0;min-width:min-content;max-width:max-content;white-space:normal;line-height:1.25;text-align:start}
-  :is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akb-acts>.akb-cm{background:var(--u-control)}
+  :is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akb-acts>.akb-cm{background:var(--u-ground)}
 }
 @media (pointer:coarse){
   .bd .akb-acts>.akb-cm{min-width:44px;min-height:44px}

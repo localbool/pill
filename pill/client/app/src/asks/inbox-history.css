@@ -599,7 +599,7 @@ html[data-u-at="phone"] .ih-sheet .u-sheet-f > .u-btn {
   line-height: var(--u-ic-s);
 }
 /* A letter's tile. Never a capsule's: it is drawn by its own background, which this painted over. --u-control-g, a step off
-   the page in both modes (--u-control is the page's own tone in Light, and the tile was not to be seen). */
+   the page in both modes. */
 .ih .ih-mark .mbi-pi > .pic.ltr {
   background: var(--u-control-g);
 }
