@@ -1475,6 +1475,12 @@ fn a_moved_hub_whose_start_fails_later_leaves_no_gateway_and_keeps_its_token() {
     assert!(!data.join("gateway.pid").exists(), "a gateway's process id was kept for a hub that does not start");
     assert!(data.join("move.json").exists(), "the move's token was spent by a start that failed");
 
+    // Nor is it spent on an address this machine does not have.
+    let missing = HubProcess::run_briefly(&data, &[("PILL_HUB_LOCAL_NODE", "off"), ("PILL_HUB_GATEWAY", "off"), ("PILL_HUB_NODES", "192.0.2.1:7421")], Duration::from_secs(30));
+    let (ok, said) = missing.expect("the hub stops at its start");
+    assert!(!ok && said.contains("192.0.2.1:7421"), "{said}");
+    assert!(data.join("move.json").exists(), "the move's token was spent where no node reaches the hub");
+
     // The port is free again: the same token moves the hub in.
     drop(taken);
     let mut moved = HubProcess::start_on(&there, data.clone(), &[("PILL_HUB_LOCAL_NODE", "off")]);
@@ -1484,6 +1490,49 @@ fn a_moved_hub_whose_start_fails_later_leaves_no_gateway_and_keeps_its_token() {
     assert_eq!(ws["hub_state"], "running", "{ws}");
     assert!(!data.join("move.json").exists());
     moved.stop();
+}
+
+/// The hub's nodes' address is a tailnet's, and Tailscale is signed out as
+/// the machine starts: the hub is up all the same, its screens and its own
+/// socket served, and says what nodes wait for.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_whose_nodes_address_is_missing_starts_and_says_so() {
+    let scratch = Scratch::new("places-nodes-missing");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_LOCAL_NODE", "off"), ("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_NODES", "192.0.2.1:7421")]);
+    let mut client = hub.client();
+    let status = client.get("status", json!({}));
+    assert_eq!(status["nodes_address"], "192.0.2.1:7421", "{status}");
+    assert!(status["nodes_waiting"].as_str().is_some_and(|why| why.starts_with("192.0.2.1:7421: ")), "{status}");
+    let clients = status["clients_address"].as_str().unwrap().to_owned();
+    tokio_tungstenite::connect_async(format!("ws://{clients}")).await.expect("screens are let in");
+    // A join line names the address machines will reach, not another.
+    let join = client.done("node.join_token", json!({}))["output"]["join"].as_str().unwrap().to_owned();
+    assert!(join.ends_with("--hub ws://192.0.2.1:7421"), "{join}");
+}
+
+/// And takes them once the address is this machine's, with no restart: the
+/// address put on the loopback for real, which only root may do.
+/// `cargo test -p pill-hub --test nodes -- --ignored places::nodes_join`
+#[cfg(target_os = "linux")]
+#[ignore = "gives this machine an address: run as root, on a machine to throw away"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nodes_join_once_the_missing_address_is_this_machines() {
+    let ip = |verb: &str| std::process::Command::new("ip").args(["addr", verb, "100.101.102.77/32", "dev", "lo"]).status().is_ok_and(|status| status.success());
+    let scratch = Scratch::new("places-nodes-back");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_LOCAL_NODE", "off"), ("PILL_HUB_NODES", "100.101.102.77:7421")]);
+    let mut client = hub.client();
+    assert!(client.get("status", json!({}))["nodes_waiting"].is_string());
+    let token = client.done("node.join_token", json!({}))["output"]["token"].as_str().unwrap().to_owned();
+    assert!(ip("add"), "root, and iproute2");
+    let within = std::time::Instant::now() + QUICK;
+    while !client.get("status", json!({}))["nodes_waiting"].is_null() {
+        assert!(std::time::Instant::now() < within, "it never noticed the address");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let joined = join("ws://100.101.102.77:7421", &token, "Studio", "Ubuntu 24.04").await;
+    ip("del");
+    joined.expect("a machine joins at it");
 }
 
 /// A thread's token never runs a plugin or stops a sandbox, a member's

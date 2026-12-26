@@ -325,6 +325,9 @@ pub struct Hub {
 /// The file the hub writes the address nodes dial to, for a hub started on
 /// any free port.
 pub const NODES_ADDRESS_FILE: &str = "nodes.addr";
+/// How often a hub whose nodes' address this machine does not have looks
+/// whether it has it now.
+const NODES_LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The file in the hub's folder that holds the address clients dial in on,
 /// where clients are let in.
@@ -1443,12 +1446,28 @@ impl Hub {
         // second fails the start there, after the token is spent. Port 0
         // takes any free port, so it is bound only then. A shadow takes no
         // node: tried, and let go.
+        //
+        // An address this machine does not have now stops nothing: a
+        // tailnet's, with Tailscale signed out or up later than the hub,
+        // would else keep every screen out with the nodes. The hub starts
+        // without it and takes nodes there once it is back (below). Only in
+        // the middle of a move does it still stop the start: the token is
+        // not spent on a hub its nodes cannot reach.
         let any_port = config.nodes.parse::<SocketAddr>().is_ok_and(|at| at.port() == 0);
+        let moving = config.address.is_some() || token.is_some();
+        let mut nodes_missing = false;
         let nodes_port = if any_port {
             None
         } else {
-            let held = nodes::HeldPort::hold(&config.nodes).await?;
-            (!shadow).then_some(held)
+            match nodes::HeldPort::hold(&config.nodes).await {
+                Ok(held) => (!shadow).then_some(held),
+                Err(why) if why.address_missing() && !moving && config.nodes.parse::<SocketAddr>().is_ok() => {
+                    eprintln!("pill-hub: nodes on other machines cannot reach this hub yet ({why}): it starts without them, and takes them once this machine has that address");
+                    nodes_missing = true;
+                    None
+                }
+                Err(why) => return Err(why.into()),
+            }
         };
 
         // Started at the address a move was under way to, or with the
@@ -2164,8 +2183,24 @@ impl Hub {
         // node start. Nothing awaited from here to healthy waits on anything
         // outside this process but the node's own start.
         stages.enter(phase::Phase::Binding { part: "nodes" });
+        let missing_at = config.nodes.parse::<SocketAddr>().ok().filter(|_| nodes_missing);
         let node_address = if shadow {
             SocketAddr::from(([127, 0, 0, 1], 0))
+        } else if let Some(at) = missing_at {
+            let (nodes, places, address) = (nodes.clone(), places.clone(), config.nodes.clone());
+            places.nodes_wait(Some(format!("{address}: this machine does not have the address")));
+            tasks.push(tokio::spawn(async move {
+                let hold = || nodes::HeldPort::hold(&address);
+                let waits = |why: Option<String>| {
+                    match &why {
+                        Some(why) => eprintln!("pill-hub: nodes wait for the hub's address: {why}"),
+                        None => eprintln!("pill-hub: nodes dial {address} now"),
+                    }
+                    places.nodes_wait(why);
+                };
+                nodes.listen_once_there(NODES_LOOK_AGAIN, hold, waits).await;
+            }));
+            at
         } else {
             let (node_address, listening) = match nodes_port {
                 Some(held) => nodes.listen_on(held)?,

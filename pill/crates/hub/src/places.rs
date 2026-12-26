@@ -50,6 +50,9 @@ pub struct Places {
     pub(crate) keys: Arc<Keys>,
     /// Where nodes are taken, once the hub listens.
     pub(crate) nodes_at: OnceLock<SocketAddr>,
+    /// Why nodes on other machines are not taken there yet: this machine
+    /// does not have the address now ([`Places::nodes_waiting`]).
+    nodes_waiting: std::sync::Mutex<Option<String>>,
     /// Held from a look at Tailscale until what it found is kept, so of two
     /// looks at once the older never lands last.
     finding: tokio::sync::Mutex<()>,
@@ -187,6 +190,7 @@ impl Places {
             record,
             keys,
             nodes_at: OnceLock::new(),
+            nodes_waiting: std::sync::Mutex::new(None),
             finding: tokio::sync::Mutex::new(()),
             turned_off,
             demoted,
@@ -379,6 +383,16 @@ impl Places {
             );
         }
         Ok(revoked)
+    }
+
+    /// Why no node on another machine is taken now, while the hub waits for
+    /// its address to be this machine's. None once they are.
+    pub fn nodes_waiting(&self) -> Option<String> {
+        self.nodes_waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    pub(crate) fn nodes_wait(&self, why: Option<String>) {
+        *self.nodes_waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = why;
     }
 
     /// Where a node on another machine dials: as configured, else the

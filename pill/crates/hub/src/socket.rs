@@ -941,6 +941,8 @@ impl Socket {
             "status" => ok(json!({
                 "revision": self.record.revision(),
                 "nodes_address": self.node_address.to_string(),
+                // Why no node is taken there yet: null once they are.
+                "nodes_waiting": self.way.places.nodes_waiting(),
                 "connected": self.outbox.nodes(),
                 "transcripts": self.transcripts.tally(),
                 "unread_frames": self.nodes.unread(),

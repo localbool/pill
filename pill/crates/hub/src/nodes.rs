@@ -1695,19 +1695,45 @@ pub struct HeldPort {
     socket: TcpSocket,
 }
 
+/// Why a port was not held, by the address as it was asked for.
+#[derive(Debug, thiserror::Error)]
+#[error("{address}: {err}")]
+pub struct NotHeld {
+    address: String,
+    err: std::io::Error,
+}
+
+impl NotHeld {
+    /// Whether all that is wrong is that this machine does not have the
+    /// address now (`EADDRNOTAVAIL`), as a tailnet's while Tailscale is
+    /// signed out or still starting: it may have it later. A port another
+    /// process listens on is not that.
+    pub fn address_missing(&self) -> bool {
+        self.err.kind() == std::io::ErrorKind::AddrNotAvailable
+    }
+}
+
+impl From<NotHeld> for String {
+    fn from(why: NotHeld) -> String {
+        why.to_string()
+    }
+}
+
 impl HeldPort {
     /// Binds the first of what `address` names that can be, as
-    /// `TcpListener::bind` does.
-    pub async fn hold(address: &str) -> Result<HeldPort, String> {
-        let named = |err: std::io::Error| format!("{address}: {err}");
-        let mut why = None;
+    /// `TcpListener::bind` does. Of several refusals, one that is not a
+    /// missing address is the one told.
+    pub async fn hold(address: &str) -> Result<HeldPort, NotHeld> {
+        let named = |err: std::io::Error| NotHeld { address: address.to_owned(), err };
+        let mut why: Option<NotHeld> = None;
         for at in tokio::net::lookup_host(address).await.map_err(named)? {
             match Self::bound(at) {
                 Ok(socket) => return Ok(HeldPort { address: address.to_owned(), socket }),
-                Err(err) => why = Some(err),
+                Err(err) if why.as_ref().is_none_or(NotHeld::address_missing) => why = Some(named(err)),
+                Err(_) => {}
             }
         }
-        Err(named(why.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "it names no address"))))
+        Err(why.unwrap_or_else(|| named(std::io::Error::new(std::io::ErrorKind::InvalidInput, "it names no address"))))
     }
 
     fn bound(at: SocketAddr) -> std::io::Result<TcpSocket> {
@@ -2122,11 +2148,18 @@ impl Nodes {
     /// As [`Nodes::listen`], at a port held for it: the same socket, so no
     /// dial is taken there until now, and none is refused after one was.
     pub fn listen_on(&self, held: HeldPort) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), String> {
+        let (bound, taking) = self.taking(held)?;
+        Ok((bound, tokio::spawn(taking)))
+    }
+
+    /// Listens at a held port: where, and what takes the dials for as long
+    /// as it is run.
+    fn taking(&self, held: HeldPort) -> Result<(SocketAddr, impl std::future::Future<Output = ()> + Send + 'static), String> {
         let HeldPort { address, socket } = held;
         let listener = socket.listen(LISTEN_BACKLOG).map_err(|err| format!("{address}: {err}"))?;
         let bound = listener.local_addr().map_err(|err| err.to_string())?;
         let inner = self.inner.clone();
-        let task = tokio::spawn(async move {
+        let taking = async move {
             loop {
                 let Ok((stream, peer)) = listener.accept().await else {
                     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -2144,8 +2177,37 @@ impl Nodes {
                     inner.serve(Box::new(stream), peer.ip().to_string()).await
                 });
             }
-        });
-        Ok((bound, task))
+        };
+        Ok((bound, taking))
+    }
+
+    /// Takes nodes at an address this machine does not have yet, once it
+    /// has it: `hold` is tried every `every` until it does. `waits` is told
+    /// why each time that changes, and none once nodes are taken. One task,
+    /// the wait and the listening alike: dropped, both end.
+    pub async fn listen_once_there<F, H>(&self, every: Duration, hold: H, waits: impl Fn(Option<String>))
+    where
+        F: std::future::Future<Output = Result<HeldPort, NotHeld>>,
+        H: Fn() -> F,
+    {
+        let mut said = None;
+        loop {
+            let why = match hold().await {
+                Ok(held) => match self.taking(held) {
+                    Ok((_, taking)) => {
+                        waits(None);
+                        return taking.await;
+                    }
+                    Err(why) => why,
+                },
+                Err(why) => why.to_string(),
+            };
+            if said.as_ref() != Some(&why) {
+                waits(Some(why.clone()));
+                said = Some(why);
+            }
+            tokio::time::sleep(every).await;
+        }
     }
 
     /// Listens on a local socket for this machine's own node. Only a
@@ -7490,8 +7552,53 @@ mod silent_cut_tests {
             dial().await.expect("listened on");
         }
         let why = HeldPort::hold(&at.to_string()).await.err().expect("listened on by another");
-        assert!(why.starts_with(&at.to_string()), "it names the port: {why}");
+        assert!(why.to_string().starts_with(&at.to_string()), "it names the port: {why}");
+        assert!(!why.address_missing(), "a port in use is no missing address: {why}");
         listening.abort();
+        world.end().await;
+    }
+
+    /// An address this machine does not have now, and has later (a tailnet's,
+    /// as Tailscale comes up after the hub): waited for, said while it is,
+    /// and nodes are then taken there with no restart. Ended, it lets the
+    /// port go.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nodes_are_taken_at_a_missing_address_once_it_is_there() {
+        // TEST-NET-1: no machine's own.
+        let missing = HeldPort::hold("192.0.2.1:7421").await.err().expect("no machine has it");
+        assert!(missing.address_missing() && missing.to_string().starts_with("192.0.2.1:7421: "), "{missing}");
+
+        let world = World::start("missing-address").await;
+        let at = {
+            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            free.local_addr().unwrap()
+        };
+        let there = Arc::new(AtomicBool::new(false));
+        let waits: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+        let listening = tokio::spawn({
+            let (nodes, there, waits) = (world.nodes.clone(), there.clone(), waits.clone());
+            async move {
+                let hold = || {
+                    let address = if there.load(Ordering::Acquire) { at.to_string() } else { "192.0.2.1:7421".to_owned() };
+                    async move { HeldPort::hold(&address).await }
+                };
+                nodes.listen_once_there(Duration::from_millis(20), hold, |why| waits.lock().unwrap().push(why)).await;
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let said = waits.lock().unwrap().clone();
+        assert!(matches!(&said[..], [Some(why)] if why.starts_with("192.0.2.1:7421: ")), "said once, however often it is tried: {said:?}");
+        assert!(tokio::net::TcpStream::connect(at).await.is_err());
+        there.store(true, Ordering::Release);
+        let within = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::net::TcpStream::connect(at).await.is_err() {
+            assert!(tokio::time::Instant::now() < within, "nodes are never taken");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(waits.lock().unwrap().last(), Some(&None), "it waits no more");
+        listening.abort();
+        let _ = listening.await;
+        assert!(std::net::TcpListener::bind(at).is_ok(), "the port is let go with the task");
         world.end().await;
     }
 
