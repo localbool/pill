@@ -1451,10 +1451,18 @@ impl Hub {
         // tailnet's, with Tailscale signed out or up later than the hub,
         // would else keep every screen out with the nodes. The hub starts
         // without it and takes nodes there once it is back (below). Only in
-        // the middle of a move does it still stop the start: the token is
-        // not spent on a hub its nodes cannot reach.
+        // the middle of a move does it still stop the start: the move is not
+        // finished on a hub its nodes cannot reach. A hub that only has an
+        // address of its own, or a token whose move is done, is in no move.
         let any_port = config.nodes.parse::<SocketAddr>().is_ok_and(|at| at.port() == 0);
-        let moving = config.address.is_some() || token.is_some();
+        let moving = {
+            let workspace = record
+                .read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY))
+                .await
+                .map_err(|err| err.to_string())?;
+            let (at, digest) = (config.address.as_deref().unwrap_or_default(), token.as_deref().map(keys::digest));
+            workspace.as_ref().is_some_and(|workspace| workspace.hub_move.is_some()) && pill_record::hub_move_refused(workspace.as_ref(), at, digest.as_deref(), clock.now()).is_none()
+        };
         let mut nodes_missing = false;
         let nodes_port = if any_port {
             None

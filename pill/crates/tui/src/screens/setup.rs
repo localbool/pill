@@ -5,7 +5,7 @@ use ratatui::style::Style;
 use super::mode::will_stop;
 use crate::app::{App, Done, Event, Job, Screen};
 use crate::keys::Key;
-use crate::setup::{check_clients, check_folder, check_https, check_name, check_user, Form, Said as Step, Step as At};
+use crate::setup::{check_clients, check_folder, check_https, check_name, check_user, Form, Said as Step, Step as At, RELAY};
 use crate::text::wrap;
 use crate::ui::{step, Canvas, Field, Mark, Row, Said, KEY, NAME, VALUE, VALUES};
 
@@ -37,10 +37,7 @@ const ONLY_LINES: [&str; 2] = ["Agents run on your other machines or in cloud sa
 
 impl Setup {
     pub fn new(app: &App) -> Setup {
-        let mut form = Form::of(&app.host, app.manager, &app.given);
-        if let Some(relay) = app.now().and_then(|now| now.relay_url.clone()) {
-            form.relay = relay;
-        }
+        let form = Form::of(&app.host, app.manager, &app.given);
         Setup { made: made(&form, app), advanced: app.given.hub_only, form, at: Item::SetUp, field: None }
     }
 
@@ -83,9 +80,15 @@ impl Setup {
             Item::Data => &mut self.form.data,
             Item::Clients => &mut self.form.clients,
             Item::User => &mut self.form.user,
-            Item::Relay => &mut self.form.relay,
             _ => return None,
         })
+    }
+
+    /// The relay as far as it is known: a hub that is stopped does not say
+    /// which it has.
+    fn relay(&self, app: &App) -> Option<String> {
+        let now = app.now().map(|now| now.relay_url.clone());
+        self.form.relay.clone().or(now.map(|url| url.unwrap_or_else(|| RELAY.into()))).or_else(|| (!self.made).then(|| RELAY.into()))
     }
 
     pub fn on(&mut self, app: &mut App, event: &Event) {
@@ -105,7 +108,12 @@ impl Setup {
                     match checked {
                         Err(why) => *wrong = Some(why),
                         Ok(()) => {
-                            if let Some(kept) = self.text(self.at) {
+                            if self.at == Item::Relay {
+                                // Left as it was, it is no word on it.
+                                if self.relay(app).as_ref() != Some(&text) {
+                                    self.form.relay = Some(text);
+                                }
+                            } else if let Some(kept) = self.text(self.at) {
                                 *kept = text;
                             }
                             self.field = None;
@@ -136,7 +144,10 @@ impl Setup {
                 Item::Advanced => self.toggle(app),
                 Item::Runs | Item::Background => self.change(),
                 at => {
-                    let text = self.text(at).cloned().unwrap_or_default();
+                    let text = match at {
+                        Item::Relay => self.relay(app).unwrap_or_else(|| "https://".into()),
+                        at => self.text(at).cloned().unwrap_or_default(),
+                    };
                     self.field = Some((Field::of(&text), None));
                 }
             },
@@ -174,13 +185,14 @@ impl Setup {
         choice(c, y, Item::Background, "Background", ["On", "Off"], !self.form.background);
         y = c.under(VALUE, y + 1, &wrap(self.background_line(app), VALUES)) + 1;
         if self.advanced {
+            let relay = self.relay(app).unwrap_or_else(|| "Kept as it is".into());
             let mut last = [
                 (Item::Workspace, "Workspace", &self.form.workspace),
                 (Item::Owner, "Owner", &self.form.owner),
                 (Item::Data, "Data folder", &self.form.data),
                 (Item::Clients, "Address", &self.form.clients),
                 (Item::User, "Run as", &self.form.user),
-                (Item::Relay, "Relay", &self.form.relay),
+                (Item::Relay, "Relay", &relay),
             ]
             .to_vec();
             let items = self.items(app);

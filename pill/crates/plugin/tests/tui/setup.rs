@@ -160,6 +160,38 @@ fn setup_from_nothing_to_a_paired_phone_and_a_joined_machine() {
         terminal.shows("The hub isn't running");
         assert!(unit(&scratch, "pill-hub.service").is_empty() && scratch.home().join(".local/share/pill-hub/record.db").exists());
         drop(terminal);
+
+        // A relay of the owner's own outlives the service, and a hub set up
+        // again while it is stopped.
+        let own = "https://relay.example.com";
+        let hub = |args: &[&str]| {
+            let out = scratch.command(bin.join("pill-hub"), args).env("PILL_HUB_DATA", scratch.home().join(".local/share/pill-hub")).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let relay = || hub(&["get", "rows", "{\"kind\":\"workspace\"}"]).contains(own);
+        let service = |word: &str| {
+            let out = scratch.command(bin.join("pill"), &["service", word]).output().unwrap();
+            assert!(out.status.success(), "{word}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        service("enable");
+        assert!(!relay());
+        hub(&["cmd", "workspace.set_connection", &format!("{{\"relay_url\":\"{own}\"}}")]);
+        assert!(relay());
+        service("disable");
+        service("enable");
+        assert!(relay(), "taking the service away and back cleared the relay");
+        service("stop");
+        let mut terminal = Terminal::open(scratch.command(bin.join("pill"), &["setup"]), &DARK, (80, 24));
+        terminal.shows("Set up atlas");
+        terminal.types("a");
+        terminal.shows("Relay           Kept as it is");
+        terminal.types(&"\x1b[B".repeat(10));
+        terminal.types("\r");
+        terminal.shows("How your devices reach this hub");
+        assert!(relay(), "Set up on a stopped hub cleared the relay");
+        terminal.types("q");
+        assert!(terminal.ends().success());
         drop(studio_services);
         drop(services);
     });

@@ -74,7 +74,7 @@ pub fn address(text: &str) -> Option<String> {
     let port_ok = port.is_empty() || port.strip_prefix(':').and_then(|p| p.parse::<u16>().ok()).is_some_and(|p| p > 0);
     // A number for a name is an address in another form (`2130706433` and
     // `0x7f000001` are this machine): only one written plainly is taken.
-    let number = host.rsplit('.').next().is_some_and(|last| last.bytes().all(|b| b.is_ascii_digit()) || last.starts_with("0x"));
+    let number = host.rsplit('.').next().is_some_and(|last| last.bytes().all(|b| b.is_ascii_digit()) || last.get(..2).is_some_and(|start| start.eq_ignore_ascii_case("0x")));
     if !at.starts_with('[') && number && host.parse::<std::net::Ipv4Addr>().is_err() && !loopback(host) {
         return None;
     }
@@ -162,9 +162,11 @@ pub fn join(host: &Host, join: &Join, called_off: &AtomicBool, said: &dyn Fn(Ste
     let service = NodeService { hub: join.hub.clone(), data: join.data.clone(), user: join.user.clone() };
     host.node_can_be(&service).map_err(other(Step::Service))?;
     host.make_data(&join.data, user.as_ref()).map_err(other(Step::Hub))?;
-    // One node at a time holds the folder.
-    let had = host.written(What::Node).is_some() && host.service(What::Node, 0).running;
-    if had {
+    // One node at a time holds the folder: also one that is between two
+    // starts now, and would take it in the middle of this.
+    let node = host.service(What::Node, 0);
+    let had = node.on;
+    if node.written.is_some() {
         host.act(What::Node, Act::Stop).map_err(other(Step::Hub))?;
     }
     let mut command = aside::command(user.as_ref(), &program);
@@ -328,6 +330,7 @@ mod tests {
             "pj_0123456789abcdef --hub ws://h:99999",
             "pj_0123456789abcdef --hub ws://2130706433:7421",
             "pj_0123456789abcdef --hub ws://0x7f000001:7421",
+            "pj_0123456789abcdef --hub ws://0X7F000001:7421",
             "pj_0123456789abcdef --hub ws://h:1/../x",
             "pj_0123456789abcdef --hub ws://user:pw@h:1",
             "pj_0123456789abcdef --hub ws://h\u{202e}:1",

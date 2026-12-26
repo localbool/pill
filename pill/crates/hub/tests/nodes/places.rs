@@ -1481,6 +1481,14 @@ fn a_moved_hub_whose_start_fails_later_leaves_no_gateway_and_keeps_its_token() {
     assert!(!ok && said.contains("192.0.2.1:7421"), "{said}");
     assert!(data.join("move.json").exists(), "the move's token was spent where no node reaches the hub");
 
+    // Nor by a hub that finishes a move by its address, with no token.
+    let mut hub = HubProcess::start(&scratch.dir.join("by-address"), &[("PILL_HUB_LOCAL_NODE", "off")]);
+    hub.client().done("workspace.move_hub", json!({ "to": "https://pill.example.com" }));
+    hub.stop();
+    let by_address = HubProcess::run_briefly(&hub.data, &[("PILL_HUB_LOCAL_NODE", "off"), ("PILL_HUB_GATEWAY", "off"), ("PILL_HUB_ADDRESS", "https://pill.example.com"), ("PILL_HUB_NODES", "192.0.2.1:7421")], Duration::from_secs(30));
+    let (ok, said) = by_address.expect("the hub stops at its start");
+    assert!(!ok && said.contains("192.0.2.1:7421"), "{said}");
+
     // The port is free again: the same token moves the hub in.
     drop(taken);
     let mut moved = HubProcess::start_on(&there, data.clone(), &[("PILL_HUB_LOCAL_NODE", "off")]);
@@ -1506,6 +1514,10 @@ async fn a_hub_whose_nodes_address_is_missing_starts_and_says_so() {
     assert!(status["nodes_waiting"].as_str().is_some_and(|why| why.starts_with("192.0.2.1:7421: ")), "{status}");
     let clients = status["clients_address"].as_str().unwrap().to_owned();
     tokio_tungstenite::connect_async(format!("ws://{clients}")).await.expect("screens are let in");
+    // An address of the hub's own is no move: it starts the same.
+    let own = Scratch::new("places-nodes-missing-own");
+    let there = HubProcess::start(&own.dir, &[("PILL_HUB_LOCAL_NODE", "off"), ("PILL_HUB_ADDRESS", "https://pill.example.com"), ("PILL_HUB_NODES", "192.0.2.1:7421")]);
+    assert!(there.client().get("status", json!({}))["nodes_waiting"].is_string());
     // A join line names the address machines will reach, not another.
     let join = client.done("node.join_token", json!({}))["output"]["join"].as_str().unwrap().to_owned();
     assert!(join.ends_with("--hub ws://192.0.2.1:7421"), "{join}");

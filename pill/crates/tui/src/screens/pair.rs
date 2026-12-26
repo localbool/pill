@@ -97,6 +97,9 @@ pub struct Pair {
     /// The last link asked for: only that one is shown.
     asked: u64,
     link: Option<Link>,
+    /// The one a new link is to replace: still good until the new one is
+    /// made, and to be ended if it never is.
+    old: Option<String>,
     code: Option<Code>,
     stage: Stage,
     link_only: bool,
@@ -110,7 +113,7 @@ const DAY_MS: i64 = 86_400_000;
 impl Pair {
     /// The screen, and a link asked for it.
     pub fn new(app: &mut App, via: Way, setup: bool) -> Pair {
-        Pair { via, setup, asked: app.ask_link(via, None), link: None, code: None, stage: Stage::Making, link_only: false, answering: None, copied: None, selected: 0 }
+        Pair { via, setup, asked: app.ask_link(via, None), link: None, old: None, code: None, stage: Stage::Making, link_only: false, answering: None, copied: None, selected: 0 }
     }
 
     /// Whether this is the link it waits for.
@@ -124,19 +127,20 @@ impl Pair {
         }
     }
 
-    /// The link shown, if no device waits on it and none was let in by it.
+    /// The link shown, or the one before it that still stands, if no device
+    /// waits on it and none was let in by it.
     pub fn unused(&self) -> Option<String> {
-        let link = self.link.as_ref()?;
-        let held = self.answering.as_ref().is_some_and(|a| a.device.enrollment == link.enrollment);
-        (!held).then(|| link.enrollment.clone())
+        let link = self.link.as_ref().map(|link| &link.enrollment).or(self.old.as_ref())?;
+        let held = self.answering.as_ref().is_some_and(|a| a.device.enrollment == *link);
+        (!held).then(|| link.clone())
     }
 
     fn new_link(&mut self, app: &mut App) {
-        let replaces = self.link.take().map(|link| link.enrollment);
+        self.old = self.link.take().map(|link| link.enrollment).or(self.old.take());
         self.code = None;
         self.link_only = false;
         self.stage = Stage::Making;
-        self.asked = app.ask_link(self.via, replaces);
+        self.asked = app.ask_link(self.via, self.old.clone());
     }
 
     fn spent(&mut self, enrollment: &str) {
@@ -144,6 +148,7 @@ impl Pair {
             self.link = None;
             self.code = None;
         }
+        self.old.take_if(|old| old == enrollment);
     }
 
     /// The device answered or gone: its word for a moment, then a link.
@@ -159,6 +164,7 @@ impl Pair {
             Event::Done(Done::Link { ask, made }) if *ask == self.asked => match made {
                 Ok(link) => {
                     self.code = Code::of(&link.url);
+                    self.old = None;
                     self.link = Some(link.clone());
                     self.stage = Stage::Showing;
                 }
@@ -174,9 +180,9 @@ impl Pair {
                 self.spent(&device.enrollment);
                 self.selected = 0;
                 if *approve {
-                    self.stage = Stage::Paired { name: device.name().to_owned(), about: device.about };
+                    self.stage = Stage::Paired { name: short(&device), about: device.about };
                 } else {
-                    self.gone(app, format!("Denied {}", device.name()));
+                    self.gone(app, format!("Denied {}", short(&device)));
                 }
             }
             Event::Done(Done::Copied(to)) => {
@@ -204,7 +210,7 @@ impl Pair {
                     let device = self.answering.take().map(|a| a.device).unwrap_or_default();
                     self.spent(&device.enrollment);
                     let timed_out = app.wall >= device.expires_at - 1000;
-                    self.gone(app, format!("{} {}", device.name(), if timed_out { "timed out" } else { "isn't waiting any more" }));
+                    self.gone(app, format!("{} {}", short(&device), if timed_out { "timed out" } else { "isn't waiting any more" }));
                 }
             }
         }
@@ -559,6 +565,12 @@ impl Pair {
             c.footer(&[("Enter", "Deny"), ("a", "Approve"), ("Esc", "Back")]);
         }
     }
+}
+
+/// A device's name with room beside it for how it went. It names itself, at
+/// any length.
+fn short(device: &Waiting) -> String {
+    fit(device.name(), 40)
 }
 
 /// What makes this machine's port another's, from where they came in.

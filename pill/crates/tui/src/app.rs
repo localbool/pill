@@ -142,13 +142,16 @@ pub struct App {
     /// The hub is looking at how it is reached: one look can take it half a
     /// minute, and a second would only wait behind it.
     pub refreshing: bool,
+    /// The hub is being told to take machines on the tailnet, which starts it
+    /// again: asked for once, whatever screen is on.
+    pub opening: bool,
     /// Set up for the first time in this run: quitting says how to be back.
     pub first_time: bool,
 }
 
 impl App {
     pub fn new(host: Host, given: crate::Given, manager: bool, watched: Watched, wall: i64) -> App {
-        App { host, given, manager, tick: 0, wall, watched, in_window: false, screen: Screen::None, jobs: Vec::new(), bell: false, quit: false, answered: Vec::new(), links: 0, refreshing: false, first_time: false }
+        App { host, given, manager, tick: 0, wall, watched, in_window: false, screen: Screen::None, jobs: Vec::new(), bell: false, quit: false, answered: Vec::new(), links: 0, refreshing: false, opening: false, first_time: false }
     }
 
     /// The hub as it is, while it answers.
@@ -275,6 +278,9 @@ impl App {
         }
         if let Event::Done(Done::Refreshed(_)) = &event {
             self.refreshing = false;
+        }
+        if let Event::Done(Done::Machines(_)) = &event {
+            self.opening = false;
         }
         if let Event::Done(Done::Link { ask, made: Ok(link) }) = &event {
             // Made for a screen that was left, or for a link before the last.

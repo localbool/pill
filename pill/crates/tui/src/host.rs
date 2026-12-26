@@ -126,6 +126,8 @@ pub struct Written {
 pub struct Service {
     pub written: Option<Written>,
     pub running: bool,
+    /// Meant to run: it does, or its manager is about to start it again.
+    pub on: bool,
     pub since_ms: Option<i64>,
     /// Kept running after its user logs out: none where there is no asking.
     pub lingers: Option<bool>,
@@ -430,12 +432,15 @@ impl Host {
         if self.mac {
             if let Some(ran) = run("launchctl", &["print", &self.job(what)], QUICK, |_| false).filter(|ran| ran.ok) {
                 service.running = ran.out.lines().any(|line| line.trim() == "state = running");
+                // Loaded, launchd keeps it going.
+                service.on = true;
             }
             return service;
         }
         if let Some(ran) = self.systemctl(&["show", Self::systemd_name(what), "-p", "ActiveState", "-p", "ActiveEnterTimestampMonotonic"], QUICK) {
             let field = |name: &str| ran.out.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('=')).unwrap_or_default().to_owned();
             service.running = field("ActiveState") == "active";
+            service.on = service.running || field("ActiveState") == "activating";
             let up = std::fs::read_to_string("/proc/uptime").ok().and_then(|text| text.split('.').next()?.parse::<i64>().ok());
             if let (true, Ok(at), Some(up)) = (service.running, field("ActiveEnterTimestampMonotonic").parse::<i64>(), up) {
                 service.since_ms = Some(now - (up * 1000 - at / 1000).max(0));
@@ -499,7 +504,7 @@ impl Host {
     pub fn write_hub(&self, hub: &HubService) -> Result<(), String> {
         self.hub_is_ours()?;
         let kept = self.kept(hub);
-        let values = self.hub_env(hub, &kept).into_iter().map(|(_, value)| value).chain(hub.user.clone()).chain(hub.nodes.clone());
+        let values = self.hub_env(hub, &kept).into_iter().flat_map(|(name, value)| [name, value]).chain(hub.user.clone()).chain(hub.nodes.clone());
         Self::one_line(values)?;
         let (unit, drop_in) = (self.unit(What::Hub), self.nodes_drop_in());
         let was = [std::fs::read(&unit).ok(), std::fs::read(&drop_in).ok()];
@@ -978,6 +983,25 @@ pub(crate) mod tests {
             assert_eq!(written.env.contains_key("PILL_HUB_NODES"), mac, "on Linux it is in the drop-in");
             assert!(!host.node_unit(&NodeService { hub: "ws://h:1".into(), data: "/d".into(), user: None }).contains("JOIN"));
         }
+    }
+
+    #[test]
+    fn no_name_or_value_kept_from_the_file_is_a_line_of_its_own() {
+        // A plist can write a line break in a name, and a unit would end
+        // the line there.
+        let root = scratch("kept-names");
+        let host = host(true, &root);
+        let hub = service(&root, false);
+        std::fs::create_dir_all(&host.units).unwrap();
+        for (name, value) in [("PILL_X&#10;ExecStart=/bin/sh", "1"), ("PILL_X", "1&#10;2")] {
+            let own = format!("<key>EnvironmentVariables</key>\n    <dict>\n    <key>{name}</key>\n    <string>{value}</string>");
+            let text = host.hub_unit(&hub, &[]).replacen("<key>EnvironmentVariables</key>\n    <dict>", &own, 1);
+            assert!(text.contains(&own), "{text}");
+            std::fs::write(host.unit(What::Hub), &text).unwrap();
+            assert!(host.write_hub(&hub).is_err());
+            assert_eq!(std::fs::read_to_string(host.unit(What::Hub)).unwrap(), text, "left as it was");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -60,6 +60,41 @@ fn listens(at: &Path) -> Arc<Mutex<Vec<Heard>>> {
     heard
 }
 
+/// The processes of `uid`'s that this test's programs are, and their words.
+fn theirs(uid: u32, scratch: &Scratch) -> Vec<(i32, String)> {
+    let folder = scratch.0.display().to_string();
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter(|process| std::fs::metadata(process.path()).is_ok_and(|meta| meta.uid() == uid))
+        .filter_map(|process| {
+            let line = String::from_utf8_lossy(&std::fs::read(process.path().join("cmdline")).ok()?).replace('\0', " ");
+            let ours = line.contains(&folder) || std::fs::read_link(process.path().join("exe")).is_ok_and(|exe| exe.starts_with(&scratch.0));
+            ours.then_some((process.file_name().to_str()?.parse().ok()?, line))
+        })
+        .collect()
+}
+
+/// Every one of them apart from root's `pill` in `terminal`: in no session
+/// of its, with no terminal, and with nothing of its environment.
+#[track_caller]
+fn apart(terminal: &Terminal, uid: u32, scratch: &Scratch) -> Vec<String> {
+    let all = theirs(uid, scratch);
+    for (pid, line) in &all {
+        // SAFETY: asks, and changes nothing.
+        let session = unsafe { libc::getsid(*pid) };
+        assert_ne!(session, terminal.pid(), "it shares root's session: {line}");
+        // Past the name, which may hold anything: state, ppid, pgrp,
+        // session, and the terminal it is under.
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        let under = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(4)).unwrap_or("0").to_owned();
+        assert_eq!(under, "0", "it has a terminal: {line}");
+        let environment = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+        assert!(!String::from_utf8_lossy(&environment).contains("ROOTS_OWN"), "it was given root's own: {line}");
+    }
+    all.into_iter().map(|(_, line)| line).collect()
+}
+
 fn rooted(scratch: &Scratch, program: &Path, args: &[&str]) -> Output {
     scratch.command(program, args).env("ROOTS_OWN", SECRET).env("LD_PRELOAD", "").stdin(Stdio::null()).output().unwrap()
 }
@@ -152,11 +187,7 @@ fn root_sets_a_hub_up_as_a_user_of_its_own_and_runs_it() {
     terminal.types("4");
     terminal.shows("Open the link in a browser on this machine.");
     terminal.shows("Waiting for a device");
-    for process in std::fs::read_dir("/proc").unwrap().flatten() {
-        let theirs = std::fs::metadata(process.path()).is_ok_and(|meta| meta.uid() == uid);
-        let environment = std::fs::read(process.path().join("environ")).unwrap_or_default();
-        assert!(!theirs || !String::from_utf8_lossy(&environment).contains("ROOTS_OWN"), "{:?} runs as {name} with root's own", process.path());
-    }
+    assert!(apart(&terminal, uid, &scratch).iter().any(|line| line.contains("hub-line")), "the line is held as them");
     terminal.types("q");
     assert!(terminal.ends().success());
     let said = |args: &[&str]| {
@@ -167,5 +198,38 @@ fn root_sets_a_hub_up_as_a_user_of_its_own_and_runs_it() {
     assert!(status.contains("Running") && status.contains("Hub only"), "{status}");
     let gone = said(&["service", "disable"]);
     assert!(gone.contains("removed") && !unit.exists() && data.join("record.db").exists(), "{gone}");
+
+    // With the service gone, the folder still says whose hub it is: root
+    // does not take it over, with the background off or on.
+    let mut pill = scratch.command(bin.join("pill"), &["setup", "--hub-only", "--data", &folder]);
+    pill.env("ROOTS_OWN", SECRET);
+    let mut terminal = Terminal::open(pill, &DARK, (80, 24));
+    terminal.shows(&format!("Run as          {name}"));
+    terminal.shows("Relay           Kept as it is");
+    terminal.types(&"\x1b[A".repeat(10));
+    terminal.types("\x1b[B\x1b[C");
+    terminal.shows("Runs until you close this window.");
+    terminal.types(&"\x1b[B".repeat(10));
+    terminal.types("\r");
+    terminal.until("Connection", |text| text.contains("How your devices reach this hub") || text.contains(" !  "));
+    terminal.shows("2 of 3");
+    let window = apart(&terminal, uid, &scratch);
+    for program in ["pill-watchdog", "pill-hub"] {
+        assert!(window.iter().any(|line| line.contains(program)), "{program} in {window:?}");
+    }
+    assert!(!unit.exists());
+    terminal.types("q");
+    assert!(terminal.ends().success());
+    let within = std::time::Instant::now() + Duration::from_secs(20);
+    while theirs(uid, &scratch).iter().any(|(_, line)| line.contains("pill-hub")) {
+        assert!(std::time::Instant::now() < within, "the hub outlived its window");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // There is no `pill-node` here to come up; the service is as it was.
+    let out = scratch.command(bin.join("pill"), &["service", "enable", "--data", &folder]).env("PILL_HUB_HEALTH_TIMEOUT", "5").output().unwrap();
+    let text = std::fs::read_to_string(unit).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+    assert!(text.contains(&format!("\nUser={name}\n")), "{text}");
+    said(&["service", "disable"]);
+    assert!(!unit.exists());
     drop(services);
 }

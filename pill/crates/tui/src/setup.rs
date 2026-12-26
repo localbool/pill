@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::aside;
 use crate::host::{is_here, user_named, Act, Host, HubService, User, What, Written, CLIENTS};
-use crate::hub::{health, Error, Health, Hub, Link, Way};
+use crate::hub::{health, Error, Health, Hub, Link, Now, Way};
 use crate::tailscale::{self, run_command, Tailscale};
 use crate::text::tilde;
 
@@ -24,7 +24,9 @@ pub struct Form {
     pub data: String,
     pub clients: String,
     pub user: String,
-    pub relay: String,
+    /// Where the relay is, once a person said so: none leaves the hub's own
+    /// as it is.
+    pub relay: Option<String>,
 }
 
 pub const RELAY: &str = "https://pill.link";
@@ -42,8 +44,20 @@ impl Form {
             owner: host.me.name.clone(),
             data: shown(&given.data.clone().or_else(|| said("PILL_HUB_DATA").map(PathBuf::from)).unwrap_or_else(|| host.hub_data())),
             clients: said("PILL_HUB_CLIENTS").unwrap_or_else(|| CLIENTS.into()),
-            user: written.as_ref().and_then(|w| w.user.clone()).unwrap_or_else(|| host.me.name.clone()),
-            relay: RELAY.into(),
+            user: Form::runs_as(host, written.as_ref(), given).unwrap_or_else(|| host.me.name.clone()),
+            relay: None,
+        }
+    }
+
+    /// Whom the hub's service runs as, or did: with the service removed, its
+    /// folder is still that user's, and root is not to take it over.
+    fn runs_as(host: &Host, written: Option<&Written>, given: &crate::Given) -> Option<String> {
+        match written {
+            Some(written) => written.user.clone(),
+            None => {
+                let data = given.data.clone().unwrap_or_else(|| host.hub_data());
+                aside::keeper(host.root(), &data, None).ok().flatten().map(|user| user.name)
+            }
         }
     }
 
@@ -253,12 +267,11 @@ pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), stops: &dyn Fn(Op
     }
     say(Said::Done(Step::Hub, "Running".into()));
     let hub = Hub { data: data.clone(), user: Ok(owner) };
-    // Said back to pill.link as well, where it was another.
-    let relay = form.relay.trim_end_matches('/');
-    let relay = if relay == RELAY { "" } else { relay };
-    let now = hub.now().ok().and_then(|now| now.relay_url).unwrap_or_default();
-    if relay != now.trim_end_matches('/') {
-        if let Err(why) = hub.set_connection(json!({ "relay_url": relay })) {
+    // Only one a person typed here: the hub's own is not known while it is
+    // stopped, and devices paired through it would be cut off from it.
+    if let Some(relay) = &form.relay {
+        let relay = relay.trim_end_matches('/');
+        if let Err(why) = hub.set_connection(json!({ "relay_url": if relay == RELAY { "" } else { relay } })) {
             return failed(Step::Hub, why.said());
         }
     }
@@ -395,6 +408,21 @@ pub enum Machines {
     Left,
 }
 
+/// Where the hub is to be told to take nodes, or what holds as it is. One
+/// that waits for an address takes no node there: with Tailscale signed in
+/// to another tailnet since, that address never comes back.
+fn nodes_wanted(now: &Now, today: impl Fn() -> Option<String>) -> Result<String, Machines> {
+    if now.takes_machines() && !now.nodes_waiting {
+        return Err(Machines::Join);
+    }
+    match today() {
+        // Back a moment ago: the hub is about to see it.
+        Some(at) if now.nodes.as_deref() == Some(at.as_str()) => Err(Machines::Join),
+        Some(at) => Ok(at),
+        None => Err(Machines::Left),
+    }
+}
+
 /// Has the hub take nodes at this machine's tailnet address, when it takes
 /// them on this machine alone, its service is ours to write and no one set
 /// it another way.
@@ -404,10 +432,11 @@ pub fn open_to_machines(host: &Host, hub: &Hub) -> Machines {
         return Machines::Left;
     }
     let Ok(now) = hub.now() else { return Machines::Left };
-    if now.takes_machines() {
-        return Machines::Join;
-    }
-    let Some(nodes) = tailscale::address().filter(|ip| is_here(*ip)).and_then(Host::nodes_at) else { return Machines::Left };
+    let today = || tailscale::address().filter(|ip| is_here(*ip)).and_then(Host::nodes_at);
+    let nodes = match nodes_wanted(&now, today) {
+        Ok(nodes) => nodes,
+        Err(as_it_is) => return as_it_is,
+    };
     let was = current(&written, host);
     let new = HubService { nodes: Some(nodes), ..was.clone() };
     // A restart ends what runs here: never for this alone.
@@ -504,6 +533,17 @@ mod tests {
         assert_eq!(probe("0.0.0.0:7420"), "127.0.0.1:7420");
         assert_eq!(probe("[::]:7420"), "[::1]:7420");
         assert_eq!(probe("192.168.1.2:7420"), "192.168.1.2:7420");
+    }
+
+    #[test]
+    fn a_hub_that_waits_for_another_tailnets_address_is_given_todays() {
+        let at = |nodes: &str, waiting: bool| Now { nodes: Some(nodes.into()), nodes_waiting: waiting, ..Now::default() };
+        let today = || Some("100.101.102.103:7421".to_owned());
+        assert_eq!(nodes_wanted(&at("127.0.0.1:41000", false), today), Ok("100.101.102.103:7421".into()));
+        assert_eq!(nodes_wanted(&at("100.99.1.1:7421", false), today), Err(Machines::Join));
+        assert_eq!(nodes_wanted(&at("100.99.1.1:7421", true), today), Ok("100.101.102.103:7421".into()));
+        assert_eq!(nodes_wanted(&at("100.101.102.103:7421", true), today), Err(Machines::Join), "it is back");
+        assert_eq!(nodes_wanted(&at("100.99.1.1:7421", true), || None), Err(Machines::Left));
     }
 
     #[test]

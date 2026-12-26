@@ -60,12 +60,19 @@ impl User {
     /// `program`, run as this user with an environment of its own. Root's
     /// is not theirs to see (a secret in it) or to be run under (an
     /// `LD_PRELOAD`): only how text is written is kept of it. Root's other
-    /// groups go as well: std drops them where the user is changed.
+    /// groups go as well: std drops them where the user is changed. And
+    /// root's terminal: in a session of its own it cannot open it, to read
+    /// root's keys or to type for them.
     pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = Command::new(program);
         command.uid(self.uid).gid(self.gid).current_dir("/").env_clear();
         command.envs(std::env::vars_os().filter(|(name, _)| name.to_str().is_some_and(|name| ["LANG", "LANGUAGE", "TZ"].contains(&name) || name.starts_with("LC_"))));
         command.env("PATH", PATH).env("HOME", &self.home).env("USER", &self.name).env("LOGNAME", &self.name);
+        // SAFETY: one call that may be made between fork and exec, and that
+        // touches no memory.
+        unsafe {
+            command.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+        }
         command
     }
 
@@ -250,13 +257,16 @@ pub fn keeper(root: bool, data: &Path, configured: Option<&str>) -> Result<Optio
     if !root {
         return Ok(None);
     }
-    let Ok(meta) = std::fs::symlink_metadata(data) else { return Ok(None) };
-    if meta.is_symlink() {
+    let meta = std::fs::symlink_metadata(data).ok();
+    if meta.as_ref().is_some_and(std::fs::Metadata::is_symlink) {
         return Err(format!("{} is a link. Name the folder itself with --data", data.display()));
     }
+    // Whether or not the folder is there now: it may be back by the time it
+    // is opened.
     if let Some(name) = configured.filter(|name| *name != "root") {
         return crate::host::user_named(name).map(Some).ok_or_else(|| format!("There's no user {name} here"));
     }
+    let Some(meta) = meta else { return Ok(None) };
     match meta.uid() {
         0 => Ok(None),
         uid => crate::host::user_of(uid).map(Some).ok_or_else(|| format!("{} belongs to no user here", data.display())),
@@ -335,6 +345,12 @@ mod tests {
         assert_eq!(keeper(true, &dir, Some(&mine.name)).unwrap().map(|user| user.uid), Some(mine.uid).filter(|uid| *uid != 0));
         assert_eq!(keeper(true, &dir, None).unwrap().map(|user| user.uid), Some(mine.uid).filter(|uid| *uid != 0));
         assert!(keeper(true, &dir, Some("no-such-user-here")).is_err());
+        // With no folder there, it is still the service's user who opens it.
+        let gone = dir.join("gone");
+        if mine.uid != 0 {
+            assert_eq!(keeper(true, &gone, Some(&mine.name)).unwrap().map(|user| user.uid), Some(mine.uid));
+        }
+        assert_eq!(keeper(true, &gone, None), Ok(None));
         assert_eq!(keeper(false, &dir, Some("no-such-user-here")), Ok(None), "anyone else is themselves");
     }
 }

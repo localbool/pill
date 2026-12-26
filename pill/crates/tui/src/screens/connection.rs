@@ -246,7 +246,9 @@ impl Connection {
             Key::Down | Key::Char('j') => self.select(step(self.selected, 4, true)),
             Key::Char(c @ '1'..='4') => {
                 self.select(*c as usize - '1' as usize);
-                self.enter(app);
+                if !self.waits(app) {
+                    self.enter(app);
+                }
             }
             Key::Enter if self.waits(app) => {}
             Key::Enter => self.enter(app),
@@ -314,7 +316,10 @@ impl Connection {
             self.going = Some(match self.machines {
                 Some(_) => Going::Way(Way::Tailscale),
                 None => {
-                    app.jobs.push(Job::Machines);
+                    if !app.opening {
+                        app.opening = true;
+                        app.jobs.push(Job::Machines);
+                    }
                     Going::Machines
                 }
             });

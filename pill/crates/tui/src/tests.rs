@@ -31,7 +31,7 @@ fn given(asked: Asked) -> Given {
 
 fn written(env: &[(&str, &str)]) -> Service {
     let env: BTreeMap<String, String> = env.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect();
-    Service { written: Some(Written { env, user: None, plain: true }), running: true, since_ms: Some(WALL - 12 * DAY - 5), lingers: Some(true) }
+    Service { written: Some(Written { env, user: None, plain: true }), running: true, on: true, since_ms: Some(WALL - 12 * DAY - 5), lingers: Some(true) }
 }
 
 fn request(id: &str, link: &str, name: &str, left: i64) -> serde_json::Value {
@@ -731,6 +731,119 @@ fn setting_up_a_hub_with_agents_at_work_is_asked_first() {
     app.says("Any agents running here will stop.");
     app.press("y");
     assert!(matches!(app.asked()[..], [Job::SetUp { sure: true, .. }]));
+}
+
+#[test]
+fn a_relay_is_said_only_when_a_person_typed_one() {
+    let relay = |app: &mut App| {
+        let [Job::SetUp { form, .. }] = &app.asked()[..] else { panic!("nothing was set up") };
+        form.relay.clone()
+    };
+    // A hub that runs says its own, and it is left alone.
+    let mut custom = hub("off", &[]);
+    custom.relay_url = Some("https://relay.example.com".into());
+    let mut app = app(Asked::Setup, Ok(custom));
+    app.press("a");
+    app.says("Relay           https://relay.example.com");
+    app.press("↓↓↓↓↓↓↓↓\n");
+    assert_eq!(relay(&mut app), None);
+    // So it is when its row was opened and closed again.
+    app.go_setup();
+    app.press("a↓↓↓↓↓↓↓↓↑\n\n↓\n");
+    assert_eq!(relay(&mut app), None);
+    // One typed is said, pill.link too.
+    app.go_setup();
+    app.press("a↓↓↓↓↓↓↓↓↑\n");
+    app.on(Event::Key(Key::CtrlU));
+    app.press("https://pill.link\n↓\n");
+    assert_eq!(relay(&mut app).as_deref(), Some("https://pill.link"));
+}
+
+#[test]
+fn a_hub_that_is_stopped_is_not_said_to_use_pill_link() {
+    let root = std::env::temp_dir().join(format!("pill-tui-stopped-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("record.db"), "").unwrap();
+    let mut app = app(Asked::Setup, down());
+    app.given.data = Some(root.clone());
+    app.go_setup();
+    app.press("a");
+    app.says("Relay           Kept as it is");
+    app.press("↓↓↓↓↓↓↓↓↑\n");
+    app.says("Relay           https://▏");
+    app.press("\x1b↓\n");
+    assert!(matches!(&app.asked()[..], [Job::SetUp { form, .. }] if form.relay.is_none()));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn letting_machines_in_is_asked_for_once_however_often_the_key_is_pressed() {
+    let mut app = app(Asked::Home, Ok(tailnet()));
+    app.go_connection(false, Some(Way::Tailscale));
+    app.asked();
+    app.press("22\n2");
+    assert_eq!(app.asked(), [Job::Machines]);
+    // Nor on leaving and coming back while it is under way.
+    app.press("1");
+    app.asked();
+    app.press("2");
+    assert!(!app.asked().contains(&Job::Machines));
+    app.press("\x1b\x1b");
+    app.go_connection(false, Some(Way::Tailscale));
+    app.asked();
+    app.press("2");
+    assert!(!app.asked().contains(&Job::Machines));
+    app.says("Restarting");
+    app.done(Done::Machines(Machines::Join));
+    app.after(1);
+    assert!(matches!(app.screen, Screen::Pair(_)));
+}
+
+#[test]
+fn a_link_stands_until_the_new_one_is_made_and_is_ended_if_it_never_is() {
+    let mut app = pairing(&[]);
+    app.press("r");
+    app.asked();
+    assert_eq!(app.unused_link().as_deref(), Some("enr_1"), "it still opens");
+    app.made(Err("The hub isn't running".into()));
+    app.says("Couldn't make a link");
+    assert_eq!(app.unused_link().as_deref(), Some("enr_1"));
+    // Tried again, it is still the one replaced.
+    app.press("r");
+    assert_eq!(app.asked(), [asks(3, Way::Relay, Some("enr_1"))]);
+    app.made(Err("no".into()));
+    app.press("\x1b");
+    assert_eq!(app.asked(), [Job::Revoke("enr_1".into())]);
+    // Made, the hub has ended the old one itself.
+    let mut app = pairing(&[]);
+    app.press("r");
+    app.asked();
+    app.made(a_link("enr_2", Way::Relay));
+    assert_eq!(app.unused_link().as_deref(), Some("enr_2"));
+}
+
+#[test]
+fn how_it_went_is_seen_whatever_the_device_calls_itself() {
+    let long = "Sam's very ".repeat(8);
+    let waiting = [request("prq_1", "enr_1", long.trim(), 1_000)];
+    let cut = |app: &App, words: &str| {
+        let row = app.text(80, 24).lines().nth(2).unwrap().trim().to_owned();
+        assert!(row.contains("Sam's very Sam's") && row.contains(words) && row.contains('…'), "{row}");
+    };
+    let mut denied = pairing(&waiting);
+    denied.after(600);
+    denied.press("d");
+    denied.done(Done::Answered { request: "prq_1".into(), approve: false, result: Ok(()) });
+    cut(&denied, "Denied ");
+    let mut gone = pairing(&waiting);
+    gone.after(1_100);
+    gone.sees(hub("connected", &[]));
+    cut(&gone, "… timed out");
+    let mut paired = pairing(&waiting);
+    paired.after(600);
+    paired.press("a");
+    paired.done(Done::Answered { request: "prq_1".into(), approve: true, result: Ok(()) });
+    cut(&paired, "… paired");
 }
 
 #[test]

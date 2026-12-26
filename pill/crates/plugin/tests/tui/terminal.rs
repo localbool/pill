@@ -81,6 +81,11 @@ impl Terminal {
         Terminal { look: look.clone(), size, master, cells, raw, child }
     }
 
+    /// The program's process, which is its session too.
+    pub fn pid(&self) -> i32 {
+        self.child.id() as i32
+    }
+
     pub fn types(&mut self, keys: &str) {
         self.master.write_all(keys.as_bytes()).expect("typed");
     }
