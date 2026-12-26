@@ -330,6 +330,25 @@ const LOOK = (sel, { fits, touch }) => `(() => {
   if (${!!touch}) for (const b of e.querySelectorAll(${J(touch || "x")})) if (b.getBoundingClientRect().height < 43.5) bad.push('under 44px: ' + b.textContent.trim() + ' ' + b.getBoundingClientRect().height);
   return bad;
 })()`;
+/**
+ * Waits for a window to arrive: every animation and transition of its own ended, then where it is and how clear it is
+ * unchanged for a quarter second. Standing still is not enough: WebKit on a slow machine holds a sheet on its way in's
+ * first frame, a whole screen down, for longer than that. Answers what still ran after 10 s, which is a fault.
+ */
+const ARRIVED = (sel) => `(async () => {
+  const el = () => document.querySelector(${J(sel)});
+  const runs = () => (el()?.getAnimations() ?? []).filter((a) => a.pending || a.playState === 'running');
+  const at = () => { const e = el(); if (!e) return ''; const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height, getComputedStyle(e).opacity].join(); };
+  const end = performance.now() + 10000;
+  let was = at(), since = performance.now();
+  while (performance.now() < end) {
+    await new Promise((r) => setTimeout(r, 25));
+    const now = at();
+    if (now !== was || runs().length) (was = now), (since = performance.now());
+    else if (performance.now() - since >= 250) return [];
+  }
+  return ['never came to rest: ' + (runs().map((a) => (a.animationName ?? a.transitionProperty) + ' ' + a.playState + (a.pending ? ' (pending)' : '') + ' at ' + a.currentTime).join(', ') || was)];
+})()`;
 const SCRIM = (sel) => `(() => { const c = getComputedStyle(document.querySelector(${J(sel)})), x = document.createElement('canvas').getContext('2d'); x.fillStyle = c.backgroundColor; x.fillRect(0, 0, 1, 1); return x.getImageData(0, 0, 1, 1).data[3] / 255; })()`;
 
 /**
@@ -471,7 +490,7 @@ for (const [engine, off] of engines(live)) {
               }
               await w.open(p);
               await box.waitFor({ state: "visible", timeout: 20_000 });
-              await p.waitForTimeout(450);
+              bad.push(...(await p.evaluate(ARRIVED(w.sel))).map((x) => `${name}: ${x}`));
               bad.push(...(await p.evaluate(LOOK(w.sel, { fits: w.fits, touch: v.finger ? w.touch : "" }))).map((x) => `${name}: ${x}`));
               if (w.also) bad.push(...(await p.evaluate(w.also)).map((x) => `${name}: ${x}`));
               if (w.scrim) {
