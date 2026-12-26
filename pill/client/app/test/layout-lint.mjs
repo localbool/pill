@@ -32,11 +32,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DSF_FLAGS, HOVER_FLAGS, PHONE_MAX, WAKE_ROOM, asSent, cdpError, evalInSession, openApp } from "./browser.mjs";
 import { FOUR, LAYER } from "./resets.mjs";
 import { LAYER as ACCOUNT_LAYER, signedOpenCode } from "./account-layer.mjs";
-import { cmd as hubCmd, hubRead } from "./deliverables-seed.mjs";
+import { cmd as hubCmd, hubRead, shipped } from "./deliverables-seed.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
 import { liveNode, missing as noLiveNode, withHubEnv } from "./integrations-live-node.mjs";
 import { keptAway, liveSandbox, withSandboxHub } from "./live-sandbox.mjs";
 import { reload as onMac, setRow as setMacRow, standIn as standInMac } from "./mac-layer.mjs";
+import { CLAUDE, CODEX, NODE as FOUND_ON, OPENCODE, folder, machine, reload as withSessions, sessionsIn } from "./memory-layer.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -306,7 +307,7 @@ export function planUuxWrite(base, result, { grow = false, missingModes = [], pa
 }
 
 /** The flags that walk one area alone, of a demo of its own (main). */
-const ONE_AREA = ["--wave-b-only", "--terminal-only", "--permissions-only", "--mobile-ota-only"];
+const ONE_AREA = ["--wave-b-only", "--terminal-only", "--permissions-only", "--past-sessions-only", "--mobile-ota-only"];
 
 /** The UUX debt said, per rule, every run: its entries and views by width, and how many findings they took. */
 export function uuxSummary(debt, seen) {
@@ -1715,7 +1716,9 @@ async function backToInbox(app) {
 
 /** Where a mid-dot may part two facts of a row's metadata (design-system-and-ux §1, dec_01MAKQ0SYQGXTGWN81XQRSBY6R): what
  *  tells a place to start a terminal from another (its pill, its line in the grouped menu), and a phone's row of a
- *  provider's sandboxes. Named one by one, so one anywhere else, or one that parts nothing, is still a finding. */
+ *  provider's sandboxes. Named one by one, so one anywhere else, or one that parts nothing, is still a finding.
+ *  A past sessions' row in the setup guide has them too (wiki design/onboarding-memory-import), drawn after each fact
+ *  as text of its own, so COPY_FLOOR takes `.ofl-fact` by itself; Settings' same rows never have one. */
 const DOTTED_FACTS = ".tm-start-q, .u-menu-gp .u-menu-s, .sbxl .us-rows .us-row-s, .sbxl .us-rows .us-row-v";
 const COPY_FLOOR = String.raw`(() => {
   const root = document.querySelector('.bd') ?? document.body;
@@ -1724,6 +1727,7 @@ const COPY_FLOOR = String.raw`(() => {
   for (let t = walk.nextNode(); t; t = walk.nextNode()) {
     const el = t.parentElement;
     if (!el || el.closest('svg, script, style, .sr, [aria-hidden=true], .md, .msgs, pre, code, textarea, .lic-text, .lic-quote')) continue;
+    if (el.closest('.ofl-fact') && t.textContent === ' \u00b7') continue;
     const s = el.closest('${DOTTED_FACTS}') ? t.textContent.replace(/(?<=\S) \u00b7 (?=[^\s\u00b7])/g, ' ') : t.textContent;
     // Appearance (the owner's scope, ask_01MAPVMH1QFZPNV7KHCJPX104B): Default is a choice's own name there (Density, Reading
     // width, the accent), and the list of areas says its mode and theme as one value (Dark, a mid-dot, Nord).
@@ -1911,7 +1915,7 @@ export const UUX_EXPR = String.raw`(() => {
     // bar's. Only within the bar's own box (a tool taller than its bar, or out past its side, is measured), and never
     // through a popup declared in the bar; a bar inside a popup (a sheet's own header) is still a bar.
     // The phone's Assistant has a bar of its own (.amh): its model is the Inbox's scope pill, 44px tall and painted 36.
-    const bar = el.closest('.u-bar, .ab-bar, .asx.aphn .amh');
+    const bar = el.closest('.u-bar, .ab-bar, .asx.aphn .amh, .ofl-bar');
     const pop = bar && el.closest(POPUP);
     const br = bar && !(pop && bar.contains(pop)) && bar.getBoundingClientRect();
     const barred = !!br && r.top >= br.top - 1 && r.bottom <= br.bottom + 1 && r.left >= br.left - 1 && r.right <= br.right + 1;
@@ -4609,6 +4613,61 @@ async function permissionsWalk(findings) {
 }
 
 /**
+ * The rebuilt setup guide's Memory step (src/onboarding/flow/Memory.tsx), its past sessions stood in (memory-layer.mjs)
+ * as a demo's machine looks for none: every kind of row on two machines, then one importing, one read, one that could
+ * not be and one not taken; and the same rows in Settings, Memory. With a mouse at 1440 and made narrow (760, 601), and
+ * with a finger at an iPad's 834 and a phone's 390.
+ */
+async function pastSessionsWalk(findings) {
+  const J = JSON.stringify;
+  const app = guarded(await withHubEnv({ PILL_HUB_FEATURES: "onboarding_flow,onboarding_memory_import" }, () => openApp({ hover: true, bare: true })), 10_000);
+  TOUCHED = false;
+  let n = 0;
+  const NAME = "Setup guide, Memory";
+  const work = { ...CLAUDE, sessions_extra: [folder("~/.claude-work/projects", 57, { via: "~/.claude-work" })] };
+  const orca = { ...CODEX, sessions_extra: [...CODEX.sessions_extra, folder("~/.config/orca/codex-runtime-home/home/sessions", 38, { via: "Orca" })] };
+  try {
+    await stillCapsules(app);
+    shipped(app.hub);
+    await sessionsIn(app, { machines: [machine([work, orca, OPENCODE], { apps: ["T3 Code", "Orca", "Conductor", "Paradev"] }), machine([CLAUDE], { node: FOUND_ON.mini, name: "Attic" })] });
+    for (const mode of modes) {
+      MODE = mode;
+      clearModeShots(mode, "10e-past-");
+      for (const [w, h, tag] of [[1440, 900, "1440"], [760, 900, "760"], [601, 600, "601"], [834, 1194, "834"], [390, 844, "390"]]) {
+        await setViewport(app, w, h);
+        const vp = vpOf(w, h);
+        const view = async (name, ready, shot, want) => {
+          if (!(await app.until(ready, 15_000).then(() => true, () => false))) return void missingView(findings, `${name} [${vp} ${MODE}]`, `never drew: ${await app.run("location.hash")}`, shotsDir && `10e-past-${tag}-${shot}`);
+          await sleep(500);
+          n++;
+          await auditView(app, name, vp, findings, shotsDir && `10e-past-${tag}-${shot}`, want);
+        };
+        const HERE = { hash: /^#\/onboarding\/memory$/, el: ".ofl-mem" };
+        await app.run("localStorage.removeItem('pill.onboarding')");
+        await withSessions(app, { query: mode === "paper" ? "?mode=paper" : "?mode=ink", hash: "#/onboarding/memory" });
+        await view(NAME, "document.querySelectorAll('.ofl-mem .onb-btn').length === 6", "none", HERE);
+        await app.run(`(window.__pill.go({ project: null, screen: { kind: "settings-page", area: "memory" } }), true)`);
+        await view("Settings > Memory, on your machines", "document.querySelectorAll('.mmy .mmdt li .us-row').length === 6", "settings", { hash: /^#\/settings\/memory$/, el: ".mmy .mmdt" });
+        await app.run(`(window.__mem.refuse = ["~"], location.hash = "#/onboarding/memory", true)`);
+        await app.until("document.querySelectorAll('.ofl-mem .onb-btn').length === 6", 15_000).catch(() => {});
+        await sleep(700);
+        await app.run(`(document.querySelector('.ofl-acts .onb-btn.pri').click(), true)`);
+        await app.until("window.__mem.sent.length === 7", 10_000).catch(() => {});
+        await app.run(`window.__mem.set({ "~/.claude/projects": "failed", "~/.codex/sessions": "ready", "~/.codex/archived_sessions": "ready", "~/.claude-work/projects": "offline" })`);
+        await view(`${NAME}, under way`, "document.querySelectorAll('.ofl-mem .onb-fault').length === 3 && document.querySelectorAll('.ofl-mem .ok').length === 2", "states", HERE);
+        // As it was, for the next width.
+        await app.run(`(async () => { const p = window.__pill.the(); for (const [, a] of window.__mem.sent) await p.send("source.remove", { node: a.node, path: a.path }).answer.catch(() => {}); return true; })()`);
+      }
+    }
+  } catch (e) {
+    findings.push({ view: NAME, rule: "missing-view", detail: `the walk stopped: ${String(e?.message ?? e).slice(0, 300)}` });
+  } finally {
+    await app.close();
+  }
+  return n;
+}
+
+/**
  * The Terminal (`#/terminal`), on a demo of its own whose hub offers it (`feat:terminal`), a real `pill-node` beside the
  * stand-ins with a real shell to draw, a thread's cloud sandbox it can open one in and one whose link is away: their
  * provider's page in Settings, none open, a shell and its output, Find, Split, one that ended, a finger's sheet
@@ -4771,6 +4830,11 @@ async function main() {
   if (args.includes("--permissions-only")) {
     const findings = [];
     return report(findings, await permissionsWalk(findings), { partial: true });
+  }
+  // --past-sessions-only: the setup guide's Memory step, and its rows in Settings, alone (pastSessionsWalk).
+  if (args.includes("--past-sessions-only")) {
+    const findings = [];
+    return report(findings, await pastSessionsWalk(findings), { partial: true });
   }
   // --terminal-only: the Terminal's walk alone (terminalWalk).
   if (args.includes("--terminal-only")) {
@@ -5599,6 +5663,7 @@ async function main() {
   // The Terminal, on a demo of its own whose hub offers it.
   if (!externalUrl) checked += await terminalWalk(findings);
   if (!externalUrl) checked += await permissionsWalk(findings);
+  if (!externalUrl) checked += await pastSessionsWalk(findings);
   report(findings, checked);
 }
 

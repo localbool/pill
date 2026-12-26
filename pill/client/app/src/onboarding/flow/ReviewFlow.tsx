@@ -14,7 +14,8 @@ import { forgetVisit } from "../host";
 import { resetProgress, setProgress } from "../live";
 import { film } from "../../craft/clock";
 import { openOnboarding } from "../parts";
-import { ALL_MAC, clearSamples, sampleAllow, sampleMac, sampleRelay, sampleSignIn, sampledMac } from "./sample";
+import { ALL_MAC, clearSamples, sampleAllow, sampleImport, sampleMac, sampleMemory, sampleRead, sampleRelay, sampleSignIn, sampledMac } from "./sample";
+import type { SampleMemory } from "./sample";
 import { flowOn, setFlow } from "./on";
 import { standPairing } from "../../home/usePairing";
 import type { PairStage } from "../../home/usePairing";
@@ -43,6 +44,8 @@ const on = (step: OnboardingStep): number => {
   return 1300;
 };
 const SERVER = { relay: "https://pairing-relay.eu-central-1.harbour-studio.example:8443", hub: "k7wq2mxd4tzrn8vbaf3cjy6h5ps9legu" };
+/** How long the sample's slow machine takes to say what it has. */
+const SLOW_MS = 8_000;
 export const PHONE = { id: "sample", name: "Maya's iPhone", os: "iOS 27" };
 export const reviewed = {
   signIn: () => later(on("harnesses"), () => sampleSignIn("claude-code")),
@@ -62,6 +65,16 @@ export const reviewed = {
     later(on("permissions"), () => next && sampleAllow([next]));
   },
   allowAll: () => later(on("permissions"), () => sampleAllow(ALL_MAC)),
+  importNext: () => later(on("memory"), () => sampleImport(false)),
+  importAll: () => later(on("memory"), () => sampleImport(true)),
+  read: () => later(on("memory"), () => sampleRead()),
+  /** Another first run, on machines that have this: the rows, and whether the step is in the guide, are told once a visit. */
+  memory: (to: Partial<SampleMemory>, step: OnboardingStep = "memory") => {
+    sampleMemory(to, true);
+    on(step);
+    setRun((n) => n + 1);
+    if (to.answered === false) later(SLOW_MS, () => sampleMemory({ answered: true }));
+  },
   /** Another first run: whether the step is in the guide is told once a visit. */
   notMac: () => {
     sampleMac({ mac: !sampledMac().mac });
@@ -115,10 +128,23 @@ export function ReviewFlow(): JSX.Element {
           <Act name="Allow the next one" on={reviewed.allowNext} />
           <Act name="Allow all" on={reviewed.allowAll} />
           <hr />
+          <Act name="Import the next one" on={reviewed.importNext} />
+          <Act name="Import all" on={reviewed.importAll} />
+          <Act name="Read" on={reviewed.read} />
+          <Act name="Every kind of row" on={() => reviewed.memory({ set: "every" })} />
+          <Act name="Two machines" on={() => reviewed.memory({ set: "two" })} />
+          <Act name="One row" on={() => reviewed.memory({ set: "one" })} />
+          <Act name="Not taken" on={() => reviewed.memory({ refuses: true })} />
+          <Act name="Couldn't be read" on={() => reviewed.memory({ unread: true })} />
+          <Act name="No wrappers" on={() => reviewed.memory({ wrappers: false })} />
+          <Act name="No sessions" on={() => reviewed.memory({ set: "none" }, "harnesses")} />
+          <Act name="Slow machine" on={() => reviewed.memory({ answered: false }, "harnesses")} />
+          <hr />
           <Act name="Welcome" on={() => void on("welcome")} />
           <Act name="Connect to another device" on={() => void on("join")} />
           <Act name="Name" on={() => void on("assistant")} />
           <Act name="Connect" on={() => void on("harnesses")} />
+          <Act name="Memory" on={() => void on("memory")} />
           <Act name="Permissions" on={() => void on("permissions")} />
           <Act name="Phone" on={() => void on("devices")} />
           <Act name="Hand it to your agent" on={() => void on("agent")} />

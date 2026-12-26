@@ -185,6 +185,13 @@ if (process.argv[1]?.endsWith("onboarding-flow-shots.mjs")) {
         await wait(200);
         await pass(1800);
         await picture(`3-connected-${at}`);
+        // past sessions; every state of them: onboarding-memory-shots.mjs
+        await to("memory");
+        await picture(`3-memory-${at}`);
+        await app.run(`document.querySelector('.ofl-acts .onb-btn.pri').click()`);
+        await app.until(`document.querySelectorAll('.ofl-mem .ok:not([data-wait])').length === 3`, 10_000).catch((e) => console.error(String(e)));
+        await pass(1800);
+        await picture(`3-memory-imported-${at}`);
         await to("devices");
         await picture(`4-phone-${at}`);
         await app.run(`document.querySelector('.ofl-acts .onb-btn.pri')?.click()`);

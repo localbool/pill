@@ -4,7 +4,7 @@
 import { createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { Row } from "@pill/sync";
-import { send, status, the, useHealth, useRow, useRows } from "../sync";
+import { send, status, the, useHealth, useRow, useRows, useRowsLoaded } from "../sync";
 import { useModel } from "../model";
 import { ASSISTANT_NAME, harnessName, str } from "../ui";
 import { plainWords } from "../shell/refusals";
@@ -26,6 +26,8 @@ import { hubIsThisComputer } from "../shell/link";
 import { flowOn } from "./flow/on";
 import { lastSaid, listed, macRows, onMac } from "./flow/mac";
 import type { MacRow } from "./flow/mac";
+import { addsOf, appsLine, appsOf, folderKey, foundRows, lineOf, rowNow, severalMachines } from "../memory/found";
+import type { FoundRow, RowNow } from "../memory/found";
 import { PROGRESS, freshProgress, readProgress } from "./state";
 import type { Done, Progress } from "./state";
 import { setCarried } from "./name";
@@ -115,6 +117,40 @@ export interface Setup {
   machine: Accessor<string>;
   /** What Pill may do on this Mac. */
   mac: MacSetup;
+  /** The past sessions on the machines, to import. */
+  memory: MemorySetup;
+}
+
+/** A row of the Memory step as it stands now. */
+export interface MemoryRow extends FoundRow {
+  now: RowNow;
+  /** Pressed, and the hub has not answered yet. */
+  pressed: boolean;
+  /** What it says under its name, fact by fact. */
+  line: string[];
+}
+/** The Memory step's side of setup: the sessions found on the machines, and what a press on them does. */
+export interface MemorySetup {
+  /** The hub offers it. */
+  offered: Accessor<boolean>;
+  /** Whether there is anything to import, imported already or not; undefined until that is known. */
+  listed: Accessor<boolean | undefined>;
+  /** The rows and their order as first found; how each stands, as it is now. */
+  rows: Accessor<MemoryRow[]>;
+  /** The rows are from more than one machine. */
+  several: Accessor<boolean>;
+  /** The line for the apps whose sessions these are; "" for none. */
+  apps: Accessor<string>;
+  /** How many of their sessions Memory has, by the counts on screen: told once for all that is pressed together. */
+  taken: Accessor<number>;
+  /** The hub took something on this visit. */
+  took: Accessor<boolean>;
+  /** Imports these rows: every folder of each that Memory has not. */
+  add: (rows: readonly MemoryRow[]) => Promise<void>;
+  /** Reads again what could not be read. */
+  again: (row: MemoryRow) => Promise<void>;
+  /** Why a row's press did not go through, until the next one; "" for none. */
+  whyFor: (row: MemoryRow) => string;
 }
 
 /** The Permissions step's side of setup: this Mac's rows, and what a press on one does. */
@@ -198,6 +234,138 @@ function useMac(): MacSetup {
     // Each look starts a process on the Mac: none while this app's notifications are all that is left.
     watch: (on) => void (look = useFresh({ on, node: () => localNode() ?? "", said: () => !!row()?.computer_use && rows().some((r) => r.id !== "notifications" && r.state !== "on"), also: readPush })),
   };
+}
+
+/** What the Memory step is made from: the workspace's own rows, or a review's samples of them (flow/sample.ts). */
+export interface MemoryFacts {
+  offered: Accessor<boolean | undefined>;
+  /** What `memory.detect` said; null until it has answered. */
+  machines: Accessor<readonly Row[] | null>;
+  harnesses: Accessor<readonly Row[]>;
+  sources: Accessor<readonly Row[]>;
+  /** This device's copy is the workspace's: a harness or a source not in it is not there. */
+  whole: Accessor<boolean>;
+  /** The computer in front of the person; "" where that is none of them. */
+  first: Accessor<string>;
+  send: (name: string, args: Record<string, unknown>) => Promise<{ ok: boolean; rejected?: { why?: unknown } }>;
+}
+/** How long a folder asked to be read again may say nothing before its row says again that it could not be. */
+const AGAIN_MS = 10_000;
+
+export function memoryOf(f: MemoryFacts): MemorySetup {
+  // Fixed once there is anything: what is added on a machine later waits for the next visit.
+  type Found = { rows: FoundRow[]; apps: string; many: boolean; several: boolean };
+  const found = createMemo((was: Found | null | undefined): Found | null => {
+    if (was?.rows.length) return was;
+    const machines = f.machines();
+    if (!f.offered() || !machines || !f.whole()) return null;
+    const up = machines.filter((m) => m.connected !== false);
+    const rows = foundRows(up, f.harnesses(), { extra: true, first: f.first() }).filter((r) => r.known && !r.usageOnly);
+    return { rows, apps: appsLine(appsOf(up, rows)), many: severalMachines(machines), several: new Set(rows.map((r) => r.node)).size > 1 };
+  });
+  // Pressed and not answered yet, by row: what each said as it was pressed.
+  const [pressed, setPressed] = createSignal<ReadonlyMap<string, string[]>>(new Map(), { ownedWrite: true });
+  const [why, setWhy] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
+  // Taken by the hub, until its source is in this device's copy.
+  const [taken, setTaken] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
+  const [took, setTook] = createSignal(false, { ownedWrite: true });
+  const [sending, setSending] = createSignal(0, { ownedWrite: true });
+  // Asked to be read again: the source as it stood then, until it says anything new.
+  const [again, setAgain] = createSignal<ReadonlyMap<string, string>>(new Map(), { ownedWrite: true });
+  const stands = (key: string): string => {
+    const x = f.sources().find((r) => folderKey(str(r.node), str(r.path)) === key);
+    return x ? JSON.stringify([x.state, x.last_read, x.rev]) : "";
+  };
+  createEffect(f.sources, (now) => {
+    const in_ = new Set(now.map((r) => folderKey(str(r.node), str(r.path))));
+    setTaken((was) => ([...was].some((k) => in_.has(k)) ? new Set([...was].filter((k) => !in_.has(k))) : was));
+  });
+  const rows = createMemo(() =>
+    (found()?.rows ?? []).map((r): MemoryRow => {
+      const now = rowNow(r, f.sources(), true, taken());
+      const held = pressed().get(r.key);
+      const waits = now.failed.length > 0 && now.failed.every((p) => again().get(folderKey(r.node, p)) === stands(folderKey(r.node, p)));
+      return { ...r, now, pressed: !!held || waits, line: held ?? lineOf(r, { machine: found()!.several, more: now.state === "new" && now.had > 0 ? now.left : 0 }) };
+    }),
+  );
+  const sum = createMemo((was: number | undefined): number => (sending() > 0 ? (was ?? 0) : rows().reduce((n, r) => n + r.now.had, 0)));
+  const busy = new Set<string>();
+  const without = (key: string) => (was: ReadonlySet<string>) => new Set([...was].filter((k) => k !== key));
+  /** One row's press: held until every answer it asked for is in. */
+  const hold = async (r: MemoryRow, work: () => Promise<void>) => {
+    if (busy.has(r.key)) return;
+    busy.add(r.key);
+    setWhy(without(r.key));
+    setPressed((was) => new Map([...was, [r.key, r.line]]));
+    await work();
+    busy.delete(r.key);
+    setPressed((was) => new Map([...was].filter(([k]) => k !== r.key)));
+  };
+  const add = async (which: readonly MemoryRow[]) => {
+    setSending((n) => n + 1);
+    await Promise.all(
+      which.map((r) =>
+        hold(r, async () => {
+          const sent = await Promise.all(
+            addsOf(r, r.now.missing, found()?.many ?? false).map(async (a) => {
+              const got = await f.send("source.add", a).catch(() => null);
+              // There already: another device was first.
+              return { key: folderKey(a.node, a.path), ok: got?.ok === true || got?.rejected?.why === "exists" };
+            }),
+          );
+          const ok = sent.filter((x) => x.ok).map((x) => x.key);
+          if (ok.length) {
+            setTook(true);
+            setTaken((was) => new Set([...was, ...ok.filter((k) => !stands(k))]));
+          }
+          if (ok.length < sent.length) setWhy((was) => new Set([...was, r.key]));
+        }),
+      ),
+    );
+    setSending((n) => n - 1);
+  };
+  return {
+    offered: () => f.offered() === true,
+    listed: () => (f.offered() === false ? false : found() ? found()!.rows.length > 0 : undefined),
+    rows,
+    several: () => found()?.several ?? false,
+    apps: () => found()?.apps ?? "",
+    taken: sum,
+    took,
+    add,
+    again: (r) =>
+      hold(r, async () => {
+        await Promise.all(
+          r.now.failed.map(async (path) => {
+            const key = folderKey(r.node, path);
+            const stood = stands(key);
+            const got = await f.send("source.rescan", { node: r.node, path }).catch(() => null);
+            if (!got?.ok) return;
+            setAgain((was) => new Map([...was, [key, stood]]));
+            setTimeout(() => setAgain((was) => new Map([...was].filter(([k, v]) => k !== key || v !== stood))), AGAIN_MS);
+          }),
+        );
+      }),
+    whyFor: (r) => (why().has(r.key) ? "Couldn't import" : ""),
+  };
+}
+
+/** The past sessions on the workspace's machines, live. */
+function useMemory(machines: Accessor<readonly Row[] | null>): MemorySetup {
+  // Read with whether each has loaded: a list not in yet would say there is nothing here, and that is kept for the visit.
+  const harnesses = useRowsLoaded("harness", () => ({ kind: "harness", order: [{ field: "name" }] }));
+  const sources = useRowsLoaded("source", () => ({ kind: "source", order: [{ field: "name" }] }));
+  const workspaces = useRows("workspace", () => ({ kind: "workspace" }));
+  const here = inDesktop(location.origin, globalThis);
+  return memoryOf({
+    offered: () => (status()?.features ? flowOn() && hasFeature("onboarding_memory_import") : undefined),
+    machines,
+    harnesses: harnesses.rows,
+    sources: sources.rows,
+    whole: () => harnesses.loaded() && sources.loaded(),
+    first: () => (here ? str(workspaces()[0]?.local_node) : ""),
+    send: (name, args) => send(name, args).answer as Promise<{ ok: boolean; rejected?: { why?: unknown } }>,
+  });
 }
 
 /** What setup reads, live: every row it shows is the workspace's own. */
@@ -303,6 +471,7 @@ export function useSetup(): Setup {
   };
   const machine = () => str((hub()?.machine as Row | undefined)?.name);
   const mac = useMac();
+  const memory = useMemory(() => (detected() ? machines() : null));
   return {
     name,
     picture,
@@ -333,5 +502,6 @@ export function useSetup(): Setup {
     cli,
     machine,
     mac,
+    memory,
   };
 }

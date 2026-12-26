@@ -2,8 +2,8 @@
 // screen, needs of the guide. What the guide shows is `data.ts`, its rules `state.ts`. Pure.
 
 /** The setup guide's screens, as the address names them (`#/onboarding/<step>`). Welcome is `#/onboarding`. */
-export type OnboardingStep = "welcome" | "how" | "join" | "assistant" | "harnesses" | "permissions" | "devices" | "agent" | "ready";
-export const ONBOARDING_STEPS: readonly OnboardingStep[] = ["welcome", "how", "join", "assistant", "harnesses", "permissions", "devices", "agent", "ready"];
+export type OnboardingStep = "welcome" | "how" | "join" | "assistant" | "harnesses" | "memory" | "permissions" | "devices" | "agent" | "ready";
+export const ONBOARDING_STEPS: readonly OnboardingStep[] = ["welcome", "how", "join", "assistant", "harnesses", "memory", "permissions", "devices", "agent", "ready"];
 
 /** The tour's ideas (`BEATS` in data.ts), each with an address of its own. */
 export const BEAT_COUNT = 5;

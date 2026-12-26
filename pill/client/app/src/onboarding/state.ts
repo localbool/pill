@@ -62,8 +62,8 @@ export function navStepOf(step: OnboardingStep, done: Done): NavStep {
   // The rebuilt guide's own screen too: connecting to another device is no step of setting this one up.
   if (step === "welcome" || step === "how" || step === "join") return "how";
   if (step === "agent") return firstOpen(done);
-  // The rebuilt guide's own step: opened here, its Devices.
-  if (step === "permissions") return "devices";
+  // The rebuilt guide's own steps: opened here, its Devices.
+  if (step === "memory" || step === "permissions") return "devices";
   return step;
 }
 export const navIndex = (s: NavStep): number => STEPS.findIndex((x) => x.id === s);

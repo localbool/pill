@@ -31,7 +31,8 @@ const NOTHING = { mac: true, app: true, macos: "27.2", on: [], asked: [], presse
 async function desk(size, opts = {}) {
   const s = await studio(size.name, { size, ...opts });
   const { app, pass } = s;
-  const sample = (to) => app.run(`(__film.sampleMac(${J(to)}), true)`);
+  // (no past sessions: the Memory step has pictures of its own, onboarding-memory-shots.mjs)
+  const sample = (to) => app.run(`(__film.sampleMemory({ set: 'none' }), __film.sampleMac(${J(to)}), true)`);
   const to = async (step) => {
     await app.run(`(__film.openOnboarding(${J(step)}), true)`);
     await wait(250);
@@ -155,7 +156,7 @@ async function notMac(size, theme, finger) {
     await d.load(theme);
     await d.pass(1200);
     // another first run, on a machine that is none: what is in the guide is told once a run
-    await d.app.run("(__film.onboarding.notMac(), true)");
+    await d.app.run("(__film.onboarding.notMac(), __film.sampleMemory({ set: 'none' }), true)");
     await wait(300);
     await d.pass(1200);
     for (const [step, name] of [["harnesses", "connect"], ["devices", "phone"], ["ready", "ready"]]) {

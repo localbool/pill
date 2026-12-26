@@ -18,7 +18,10 @@ import { Picker } from "../thread/Picker";
 import { pillRouterSwitches, runsBare } from "./harnessAuth";
 import { lagWords } from "../shell/lag";
 import { plainWords } from "../shell/refusals";
-import { harnessName } from "../usage/price";
+import { hasFeature } from "../features";
+import { inDesktop } from "../shell/link";
+import { addsOf, foundRows, harnessLabel, lineOf, rowNow, severalMachines, titleOf } from "../memory/found";
+import type { FoundRow as Found, RowNow } from "../memory/found";
 import { modelWords } from "../thread/modelWords";
 import { WHENS, WHEN_LABEL, askedOf, day, hitsOf, whenArgs } from "./memoryWords";
 import type { Asked, Hit, When } from "./memoryWords";
@@ -35,16 +38,6 @@ type Folder = { folder?: string; exists?: boolean; count?: number; bytes?: numbe
 type Harness = { harness?: string; installed?: boolean; sessions?: Folder | null; usage_only?: boolean; error?: string | null };
 type Machine = { node?: string; name?: string; connected?: boolean; harnesses?: Harness[]; error?: string | null };
 type Detected = { machines?: Machine[]; uploaded?: number; format?: FormatInfo };
-
-// Gemini CLI is retired; its names stay so memories it made still read as its.
-const NAMES: Record<string, string> = { pi: "Pi", "pi-coding-agent": "Pi", gemini: "Gemini CLI", "gemini-cli": "Gemini CLI" };
-/** A harness as a person names it. */
-export function harnessLabel(h: string): string {
-  const k = h.trim().toLowerCase();
-  if (NAMES[k]) return NAMES[k];
-  const n = harnessName(k);
-  return n === k ? h.charAt(0).toUpperCase() + h.slice(1) : n;
-}
 
 const count = (n: number, one: string) => `${n.toLocaleString("en-GB")} ${n === 1 ? one : `${one}s`}`;
 const REACH = /no answer from the hub|not reached|unreachable|timed? ?out|network|offline|not connected|closed/i;
@@ -673,36 +666,32 @@ function MemoryModelRow(): JSX.Element {
   );
 }
 
-/** One folder found on a machine and not imported: the harness over the machine and its sessions, then Import. */
-function FoundRow(props: { m: Machine; h: Harness; many: boolean; go: GoTo }): JSX.Element {
-  const harnesses = useRows("harness", () => ({ kind: "harness" }));
-  const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
-  // A machine names a harness its own way ("Claude Code"); the record by its id (`claude-code`): sent as the record's.
-  const record = () => harnesses().find((r) => squash(str(r.name)) === squash(str(props.h.harness)));
-  const name = () => harnessLabel(str(props.h.harness));
-  const { why, busy, act } = useAct("Not imported", (r) => (REACH.test(r) ? "Couldn't reach your hub. Try again." : /not a harness the record knows/.test(r) ? "Add this harness in Harnesses first." : /exists|already/.test(r) ? "Already imported." : ""));
+/** Sessions found on a machine and not all imported: the harness over the machine and its sessions, then Import. */
+function FoundRow(props: { r: Found; now: RowNow; many: boolean; extra: boolean; go: GoTo }): JSX.Element {
+  const name = () => titleOf(props.r);
+  const { why, busy, act, rejected, setWhy } = useAct("Not imported", (r) => (REACH.test(r) ? "Couldn't reach your hub. Try again." : /not a harness the record knows/.test(r) ? "Add this harness in Harnesses first." : /exists|already/.test(r) ? "Already imported." : ""));
   const add = async () => {
-    const ok = await act("source.add", {
-      node: str(props.m.node),
-      path: str(props.h.sessions?.folder),
-      name: props.many ? `${name()} on ${str(props.m.name)}` : name(),
-      format: { kind: "harness", harness: str(record()?.name) || str(props.h.harness) },
-    });
-    if (ok) toast(`${name()} imported`);
+    for (const a of addsOf(props.r, props.now.missing, props.many)) {
+      if (await act("source.add", a)) continue;
+      // One of several there already (another device was first): the rest go on.
+      if (!props.extra || rejected() !== "exists") return;
+      setWhy("");
+    }
+    toast(`${name()} imported`);
   };
-  const line = () => `${str(props.m.name)}, ${props.h.usage_only ? "usage only" : count(Number(props.h.sessions?.count ?? 0), "session")}`;
+  const line = () => lineOf(props.r, { machine: true, more: props.now.had > 0 ? props.now.left : 0 }).join(", ");
   return (
     <>
       <Show
-        when={record()}
-        fallback={<LRow lead={<Pg harness={str(props.h.harness)} />} name={name()} line={line()} value="Not installed" onOpen={() => props.go("models")} label={`${name()}: not installed. Open Models`} />}
+        when={props.r.known}
+        fallback={<LRow lead={<Pg harness={props.r.said} />} name={name()} line={line()} value="Not installed" onOpen={() => props.go("models")} label={`${name()}: not installed. Open Models`} />}
       >
         <LRow
-          lead={<Pg harness={str(props.h.harness)} />}
-          name={name()}
+          lead={<Pg harness={props.r.said} />}
+          name={props.r.name}
           line={line()}
           end={
-            <button type="button" class="u-btn pri" disabled={busy()} aria-label={`Import ${name()} from ${str(props.m.name)}`} onClick={() => void add()}>
+            <button type="button" class="u-btn pri" disabled={busy()} aria-label={`Import ${name()} from ${props.r.machine}`} onClick={() => void add()}>
               Import
             </button>
           }
@@ -721,18 +710,16 @@ function FoundRow(props: { m: Machine; h: Harness; many: boolean; go: GoTo }): J
 function MemoryPage(props: { go: GoTo }): JSX.Element {
   const d = useDetect();
   const sources = useRows("source", () => ({ kind: "source", order: [{ field: "name" }] }));
-  const imported = (node: string, path: string) => sources().some((s) => s.node === node && s.path === path);
-  const found = createMemo(() =>
-    (d.detected()?.machines ?? []).flatMap((m) =>
-      (m.harnesses ?? [])
-        .filter((h) => h.sessions?.exists && Number(h.sessions.count ?? 0) > 0 && str(h.sessions.folder) && !imported(str(m.node), str(h.sessions!.folder)))
-        .map((h) => ({ m, h, key: `${str(m.node)}:${str(h.sessions!.folder)}` })),
-    ),
-  );
+  const harnesses = useRows("harness", () => ({ kind: "harness" }));
+  // The same rows as the setup guide's Memory step, with the folders besides each harness's own, where the hub offers it.
+  const extra = () => hasFeature("onboarding_memory_import");
+  const workspaces = useRows("workspace", () => ({ kind: "workspace" }));
+  const first = () => (inDesktop(location.origin, globalThis) ? str(workspaces()[0]?.local_node) : "");
+  const all = createMemo(() => foundRows((d.detected()?.machines ?? []) as Row[], harnesses(), { extra: extra(), first: first() }));
+  const found = createMemo(() => all().map((r) => ({ r, now: rowNow(r, sources(), extra()) })).filter((x) => x.now.state === "new"));
   const unseen = createMemo(() => (d.detected()?.machines ?? []).filter((m) => m.error && !(m.harnesses ?? []).length));
-  const many = createMemo(() => new Set((d.detected()?.machines ?? []).map((m) => str(m.node))).size > 1);
+  const many = createMemo(() => severalMachines((d.detected()?.machines ?? []) as Row[]));
   const listed = () => found().length > 0 || unseen().length > 0;
-  const anyFound = () => (d.detected()?.machines ?? []).some((m) => (m.harnesses ?? []).some((h) => h.sessions?.exists && Number(h.sessions.count ?? 0) > 0));
   const uploaded = () => Number(d.detected()?.uploaded ?? 0);
   createEffect(sources, (list) => {
     setSourceNames(Object.fromEntries(list.map((s) => [sourceKey(s), str(s.name) || str(s.path)])));
@@ -755,11 +742,11 @@ function MemoryPage(props: { go: GoTo }): JSX.Element {
         </span>
         <Show
           when={listed()}
-          fallback={<Show when={!d.looking()}><LEmpty text={d.why() || (anyFound() ? "Nothing new found" : "No past sessions found")} /></Show>}
+          fallback={<Show when={!d.looking()}><LEmpty text={d.why() || (all().length ? "Nothing new found" : "No past sessions found")} /></Show>}
         >
           <LRows label="Past sessions found">
-            <For each={found()} keyed={(f) => f.key}>
-              {(f) => <FoundRow m={f().m} h={f().h} many={many()} go={props.go} />}
+            <For each={found()} keyed={(f) => f.r.key}>
+              {(f) => <FoundRow r={f().r} now={f().now} many={many()} extra={extra()} go={props.go} />}
             </For>
             <For each={unseen()}>{(m) => <LRow name={str(m.name)} value={m.connected === false ? "Offline" : "Not checked"} onOpen={() => props.go("places", [str(m.node)])} />}</For>
           </LRows>

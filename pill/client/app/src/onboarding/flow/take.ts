@@ -11,11 +11,12 @@ import type { Finish } from "../../craft/finishes";
 import { RING } from "../../craft/ring";
 import { LOGO } from "../../craft/launch";
 import { Spring, less, springy } from "../../craft/clock";
+import { sessionsWord } from "../../memory/count";
 import { axis, clamp, mix, mul, smooth } from "../../craft/math";
 import type { Q } from "../../craft/math";
 
 /** The scenes, by the step each is of. */
-export type Act = "meet" | "join" | "name" | "power" | "mac" | "phone" | "agent" | "ready";
+export type Act = "meet" | "join" | "name" | "power" | "memory" | "mac" | "phone" | "agent" | "ready";
 /** How far connecting to another device has come: not yet (or it failed), asking it, it decides, it is there. */
 export type Link = "off" | "near" | "held" | "on";
 /** The page as it is laid out now: its size, and the room the capsules have on it. */
@@ -42,6 +43,8 @@ export interface Facts {
   /** Connecting to another device: how far it is, and this one's name as the other shows it. */
   link: Link;
   device: string;
+  /** How many past sessions were imported: its strength, printed on it at that step. */
+  sessions: number;
 }
 interface Pose {
   x: number;
@@ -170,7 +173,7 @@ export class Take {
   /** The same one, on another device. */
   readonly twin = new Body(LOGO);
   floor: Floor = { w: 1, h: 1, room: { x: 0, y: 0, w: 1, h: 1 }, wide: true };
-  facts: Facts = { name: "", ready: false, paired: false, inviting: false, agent: 0, allowed: -1, link: "off", device: "" };
+  facts: Facts = { name: "", ready: false, paired: false, inviting: false, agent: 0, allowed: -1, sessions: 0, link: "off", device: "" };
   /** What all of them know. */
   told = "";
   /** Something was asked of it: whoever draws it is told. */
@@ -240,6 +243,13 @@ export class Take {
     const cy = room.y + room.h * (wide ? 0.5 : 0.45);
     return { x: cx + a * c + d * s, y: cy - a * s + d * c, len, tilt: LEAN };
   }
+  /** The words Pill's own has in a scene: what all were told, this device's name as it connects, its strength once there is one, else its own name. */
+  private own(): string {
+    if (this.act === "meet") return this.told;
+    if (this.act === "join") return this.facts.device;
+    const n = this.facts.sessions;
+    return this.act === "memory" && n > 0 ? sessionsWord(n) : this.facts.name;
+  }
   /** Where Pill's own is in a scene. */
   private place(act: Act): Pose {
     const { room, wide } = this.floor;
@@ -253,7 +263,11 @@ export class Take {
       const len = fit(wide ? 0.66 : 0.62, wide ? 0.8 : 1.4, 540);
       return { x: cx - len * 0.04, y: cy, len, tilt: wide ? 0.42 : 0.16, gap };
     }
-    // The cap on, whatever was skipped: nothing is broken without these. Between how the last holds it and the next.
+    // The cap on, whatever was skipped: nothing is broken without these. Each step lays it down a little more.
+    if (act === "memory") {
+      const len = fit(wide ? 0.66 : 0.62, wide ? 0.8 : 1.4, 540);
+      return { x: cx - len * 0.02, y: cy, len, tilt: wide ? 0.36 : 0.15, gap: 0 };
+    }
     if (act === "mac") return { x: cx, y: cy, len: fit(wide ? 0.66 : 0.62, wide ? 0.8 : 1.4, 540), tilt: wide ? 0.3 : 0.14, gap: 0 };
     // Connecting stands where the phone's screen does: ours alone in the middle, or moved over with a place beside it.
     if (act === "phone" || act === "join") {
@@ -287,10 +301,6 @@ export class Take {
   /** What the second one says: the same name, or, connecting, what the other device has. */
   private get second(): string {
     return this.act === "join" || this.parted ? OTHER : this.facts.name;
-  }
-  /** What ours says away from the first screen. */
-  private get first(): string {
-    return this.act === "join" ? this.facts.device : this.facts.name;
   }
   /** The place made for the second one. */
   seat(): Pose {
@@ -330,7 +340,7 @@ export class Take {
       if (!now && this.back && this.waiting.has(b) && this.off(b)) return b.to(this.field(i, true), true);
       this.bring(b, this.field(i, this.act !== "meet"), now);
     });
-    if (now && this.act !== "meet") this.pill.print(this.first);
+    if (now && this.act !== "meet") this.pill.print(this.own());
   }
   /** Not on the page anywhere, nor within `spare` of it. */
   private off(b: Body, spare = 0): boolean {
@@ -400,14 +410,13 @@ export class Take {
       // out along their own length, the outer rows first
       const rows = this.floor.wide ? WIDE : TALL;
       this.others.forEach((b, i) => this.send(b, (2 - Math.abs(rows[i]![0])) * 0.05, () => this.field(i, true)));
-      this.pill.say(this.first);
     } else if (act === "meet") {
       this.others.forEach((b, i) => {
         b.print(this.told);
         this.send(b, 0.1 + Math.abs((this.floor.wide ? WIDE : TALL)[i]![0]) * 0.06, () => this.field(i, false));
       });
-      this.pill.say(this.told);
-    } else if (act === "join" || was === "join") this.pill.say(this.first);
+    }
+    this.pill.say(this.own());
     this.pill.to(this.place(act));
     // connecting, it waits off the page; anywhere but there and the first screen it is not seen till it is wanted
     this.twin.to(this.beside(), act === "join" || (was !== "join" && this.twin.fade.to === 0));
@@ -430,7 +439,8 @@ export class Take {
     this.facts = facts;
     if (this.act === "join") {
       if (facts.device !== was.device) this.pill.print(facts.device);
-    } else if (this.act !== "meet" && facts.name !== was.name) {
+      // (while its strength is on it, a new name waits for the next screen)
+    } else if (this.act !== "meet" && facts.name !== was.name && this.own() === facts.name) {
       if (turn) this.pill.say(facts.name);
       else {
         this.pill.print(facts.name);
@@ -457,6 +467,11 @@ export class Take {
     }
     // one turn, however many came at once; what was on already when this was first known is none
     if (this.act === "mac" && was.allowed >= 0 && facts.allowed > was.allowed) this.pill.turn();
+    // it comes round with the new sum on it: one turn, however many rows came at once
+    if (this.act === "memory" && facts.sessions !== was.sessions) {
+      this.pill.say(this.own());
+      if (facts.sessions > was.sessions) this.pill.give.v -= 2;
+    }
     this.bring(this.pill, this.place(this.act));
     this.twin.to(this.beside());
     if (less()) this.settle(true);

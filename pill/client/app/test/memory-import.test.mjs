@@ -319,6 +319,53 @@ test("Memory: a found harness folder imported with a tap, files checked before u
   }
 });
 
+test("On your machines: each harness's own folder where the hub offers no more; with it, the setup guide's own rows, none offered twice", async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { CLAUDE, CODEX, NODE, folder, machine, reload, sessionsIn } = await import("./memory-layer.mjs");
+  const { shipped } = await import("./deliverables-seed.mjs");
+  const orca = { ...CODEX, sessions_extra: [folder("~/.codex/archived_sessions", 1200, { label: "archive" }), folder("~/.config/orca/x/sessions", 38, { via: "Orca" })] };
+  const had = process.env.PILL_DEMO_HUB_ENV;
+  for (const offered of [false, true]) {
+    process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: offered ? "onboarding_memory_import" : "none" });
+    const app = await openApp({ bare: true, signal: t.signal });
+    try {
+      step(offered ? "offered" : "not offered");
+      shipped(app.hub);
+      // nothing here can run: the guide would open by itself over Settings
+      await app.run("(localStorage.setItem('pill.welcome-seen', '1'), true)");
+      await sessionsIn(app, { machines: [machine([orca, CLAUDE, { harness: "Devin", sessions: folder("~/.devin", 3) }])] });
+      await reload(app);
+      const source = (args) => JSON.parse(execFileSync(HUB, ["cmd", "source.add", J({ node: NODE.studio, format: { kind: "harness", harness: "claude-code" }, ...args }), "--data", app.hub]).toString());
+      await openSettings(app, "memory");
+      const list = () => app.run(`[...document.querySelectorAll('.mmy .mmdt li .us-row')].map((r) => [r.querySelector('.us-row-n').textContent.trim(), r.querySelector('.us-row-s')?.textContent.trim() ?? '', (r.querySelector('.us-row-v') ?? r.querySelector('button'))?.textContent.trim() ?? ''])`);
+      const shows = async (want) => {
+        await app.until(`document.querySelectorAll('.mmy .mmdt li .us-row').length === ${want.length}`, 15_000).catch(() => {});
+        assert.deepEqual((await list()).map(([n, l]) => [n, l]), want);
+      };
+      const devin = ["Devin", "Studio, 3 sessions"];
+      await shows(offered ? [["Claude Code", "Studio, 412 sessions"], ["Codex", "Studio, 1,312 sessions"], ["Codex", "Studio, Orca, 38 sessions"], devin] : [["Codex", "Studio, 112 sessions"], ["Claude Code", "Studio, 412 sessions"], devin]);
+      assert.match(await app.run(`document.querySelector('.mmy .mmdt').textContent`), /Not installed/);
+      // In Memory already, under its whole path: offered again only as it always was, without the feature.
+      source({ path: "/Users/sam/.claude/projects", name: "Claude Code" });
+      if (offered) await shows([["Codex", "Studio, 1,312 sessions"], ["Codex", "Studio, Orca, 38 sessions"], devin]);
+      else {
+        await app.until(`/Claude Code/.test(document.querySelector('.mmy section[data-sec-name="Imported"]').textContent)`, 10_000);
+        await shows([["Codex", "Studio, 112 sessions"], ["Claude Code", "Studio, 412 sessions"], devin]);
+      }
+      await app.run(`(document.querySelector('.mmy .mmdt button[aria-label="Import Codex from Studio"]').click(), true)`);
+      const paths = offered ? ["~/.codex/sessions", "~/.codex/archived_sessions"] : ["~/.codex/sessions"];
+      await app.until(`window.__mem.sent.length === ${paths.length} && !document.querySelector('.mmy .mmdt button[aria-label="Import Codex from Studio"]')`, 10_000);
+      assert.deepEqual(await app.run("window.__mem.sent.map(([, a]) => [a.path, a.name])"), [["~/.codex/sessions", "Codex"], ["~/.codex/archived_sessions", "Codex archive"]].slice(0, paths.length));
+      assert.doesNotMatch(await app.run(`document.querySelector('.mmy').textContent`), /·/);
+      if (offered) assert.equal(await app.run(`!!document.querySelector('.mmy .mmdt button[aria-label="Import Codex (Orca) from Studio"]')`), true);
+    } finally {
+      await app.close();
+      if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+      else process.env.PILL_DEMO_HUB_ENV = had;
+    }
+  }
+});
+
 test("Memory's search with Dates: From and To a pair, a finger's 44 tall, on one row on an iPad, one edge on a phone, the pickers in the page's scheme", async (t) => {
   const { openApp } = await import("./browser.mjs");
   const app = await openApp({ signal: t.signal });

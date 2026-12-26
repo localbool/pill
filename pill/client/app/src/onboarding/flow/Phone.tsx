@@ -2,7 +2,7 @@
 // fifteen minutes, and Approve or Deny for a device that opened it. The other ways are folded under it. Once one is in,
 // a second capsule with the same name on it stands beside the first.
 
-import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
+import { For, Show, createMemo, createSignal, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible";
@@ -18,10 +18,7 @@ import type { Setup } from "../live";
 import { DeviceIcon, PairRequests, RelayRow, useVia } from "../DevicesStep";
 import { PAIR_MOVE } from "../state";
 import { I, openOnboarding } from "../parts";
-import { Pane } from "./parts";
-
-/** A press this soon after the button came to say something else was meant for what it said before. */
-const SAME_PRESS_MS = 600;
+import { Pane, useSamePress } from "./parts";
 
 export function Phone(props: { s: Setup }): JSX.Element {
   const s = props.s;
@@ -48,13 +45,10 @@ export function Phone(props: { s: Setup }): JSX.Element {
   };
   // One button for the whole step, whatever it says: the hand and the keyboard stay on it as it changes.
   const waits = createMemo(() => !paired() && !w.canPair());
-  let turned = -Infinity;
-  createEffect(waits, (now, was) => {
-    if (was && !now) turned = performance.now();
-  });
+  const same = useSamePress(waits);
   const press = () => {
     if (waits()) return doMove();
-    if (performance.now() - turned >= SAME_PRESS_MS) on();
+    if (!same()) on();
   };
   return (
     <Pane
