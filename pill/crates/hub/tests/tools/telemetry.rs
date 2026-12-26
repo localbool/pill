@@ -106,7 +106,8 @@ const CATALOG_FILES: &[&str] = &[
 /// it, so a new one needs no entry here: a test file directly in
 /// `crates/<crate>/tests/` or in its `integrations` group's folder there,
 /// named `integration*.rs`, or directly in `client/app/test/` named
-/// `integrations-*.test.mjs`. The rule is by name alone: it also takes integration tests that name no catalog entry (the
+/// `integrations-*.test.mjs`; and the plugin crate's `mcp_triggers_*.rs`,
+/// which check many entries' triggers at once. The rule is by name alone: it also takes integration tests that name no catalog entry (the
 /// record's and the hub's proxy and trigger tests, held to the same list),
 /// and not the plugin crate's `<name>_integration.rs` tests, which are
 /// scanned in full. These, not so named, are catalog tests too. Every other
@@ -121,6 +122,7 @@ fn is_catalog_test(rel: &Path) -> bool {
     }
     let parts: Vec<&str> = rel.iter().filter_map(|p| p.to_str()).collect();
     match parts.as_slice() {
+        ["crates", "plugin", "tests", name] if name.starts_with("mcp_triggers_") => name.ends_with(".rs"),
         ["crates", _, "tests", name] | ["crates", _, "tests", "integrations", name] => name.starts_with("integration") && name.ends_with(".rs"),
         ["client", "app", "test", name] => name.starts_with("integrations-") && name.ends_with(".test.mjs"),
         _ => false,
@@ -366,7 +368,11 @@ fn a_catalog_literal_hides_nothing_else() {
     assert!(is_catalog_test(Path::new("crates/hub/tests/integrations/integrations_suggest.rs")));
     assert!(is_catalog_test(Path::new("client/app/test/integrations-wave-b-detail.test.mjs")));
     assert!(is_catalog_test(Path::new("crates/plugin/tests/builtin_blocked_flags.rs")));
+    assert!(is_catalog_test(Path::new("crates/plugin/tests/mcp_triggers_w3c.rs")));
     assert!(!is_catalog_test(Path::new("crates/hub/src/integrations.rs")), "only tests");
+    for other in ["crates/hub/src/mcp_triggers.rs", "crates/plugin/src/mcp_triggers_w3c.rs", "crates/hub/tests/mcp_triggers_w3c.rs", "crates/plugin/tests/nested/mcp_triggers_w3c.rs", "crates/plugin/tests/mcp_triggers.rs"] {
+        assert!(!is_catalog_test(Path::new(other)), "only the plugin crate's own mcp_triggers_*.rs tests: {other}");
+    }
     assert!(!is_catalog_test(Path::new("client/app/src/integrations-wave-b.test.mjs")), "only the app's test folder");
     assert!(!is_catalog_test(Path::new("crates/hub/tests/nested/integration.rs")));
     assert!(!is_catalog_test(Path::new("crates/plugin/tests/aws_integration.rs")), "named for its entry, not the catalog");
