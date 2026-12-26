@@ -100,6 +100,8 @@ import "./design/craft.css";
 import "./design/polish.css";
 // The composer's one shape: after every sheet that lays its rows out.
 import "./design/composer-next.css";
+// The boards' rules again for what stands in a `<details>`, where an older WebKit applies no scoped rule.
+import "./design/details-scope.css";
 // The icon system's line, tones and places (assets/brand/icon-system): after every sheet that sizes an icon.
 import "./design/icon-system.css";
 // The app's small motion (Wave N9d, kit/motion.ts): after every sheet whose controls it moves.

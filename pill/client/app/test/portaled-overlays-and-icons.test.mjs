@@ -1,0 +1,375 @@
+// The windows, menus and disclosures an older WebKit drew wrong (itm_01MARV31BBHVB8N2B45T2DFQ6A), in Chrome and in WebKit.
+// Two defects of WebKit's, both in Safari 26 and WebKitGTK 2.50 to 2.52 (the Linux app), neither in the WebKit Playwright
+// ships, so each is stood in for in a way any engine can show:
+//
+//   - a rule in an `@scope` reaches nothing slotted into a shadow tree, as a `<details>` slots its summary and its body
+//     (webkit.org/b/308330): a chevron was 300x150 and black. Here every built `@scope (.bd)` is ended at `details > *`,
+//     which leaves the same elements out, and every `<details>` (details-fixtures.mjs) must be drawn as with the scopes
+//     whole (design/details-scope.css);
+//   - a positioned grid as tall as its content takes its rows as stretching over its `max-height` first: the question
+//     before an update stood 876px tall, not 226. Here each overlay that is a grid is made taller than its content, and
+//     nothing in it may move (app.css, `[popover]`).
+//
+// Then the windows themselves, opened in the app on the demo hub: drawn where they are written, inside `.bd > .scr.pd`
+// (ui-sdk lifts them into the top layer and portals nothing while the browser has `showPopover`), with the app's colors,
+// type and icons, Dark and Light, on a desktop (in a palette too), an iPad and a phone.
+//
+//   CHROME=… PLAYWRIGHT_DIR=<folder with node_modules/playwright and its WebKit> node --test test/portaled-overlays-and-icons.test.mjs
+//
+// Without PLAYWRIGHT_DIR the WebKit half is skipped, and says so. `OVERLAY_SHOTS=<folder>` keeps a picture of each window.
+
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DETAILS } from "./details-fixtures.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const J = JSON.stringify;
+const DIST = resolve(here, "../dist/assets");
+const HUB = resolve(here, "../../../target/release/pill-hub");
+const skip = (!process.env.CHROME && "CHROME is not set") || (!existsSync(DIST) && "no build");
+const shots = process.env.OVERLAY_SHOTS ? resolve(process.env.OVERLAY_SHOTS) : null;
+
+const VIEWS = [
+  { name: "desktop", width: 1440, height: 900, finger: false, phone: false },
+  { name: "tablet", width: 834, height: 1194, finger: true, phone: false },
+  { name: "phone", width: 390, height: 844, finger: true, phone: true },
+];
+
+async function launch(engine) {
+  if (engine === "webkit") return createRequire(join(resolve(process.env.PLAYWRIGHT_DIR), "package.json"))("playwright").webkit.launch();
+  const { chromeExecutable } = await import("./playwright-launch.mjs");
+  const { chromium } = await import("playwright-core");
+  return chromium.launch({ args: ["--no-sandbox"], executablePath: chromeExecutable() });
+}
+const context = (browser, v) => browser.newContext({ viewport: { width: v.width, height: v.height }, deviceScaleFactor: 2, hasTouch: v.finger, isMobile: v.finger });
+
+// ------------------------------------------------------------------------------------------------- the built sheets
+
+/** The built stylesheets, the page's own first and each screen's after it, as the app loads them. */
+const built = () => {
+  const names = readdirSync(DIST).filter((n) => n.endsWith(".css"));
+  return [...names.filter((n) => n.startsWith("index-")), ...names.filter((n) => !n.startsWith("index-"))].map((n) => readFileSync(join(DIST, n), "utf8")).join("\n");
+};
+/** The same with no scope reaching into a `<details>`, as the older WebKit has it. */
+const cut = (css) => css.replace(/@scope\s*\(\.bd\)\s*to\s*\(/g, "@scope (.bd) to (details>*,").replace(/@scope\s*\(\.bd\)\s*\{/g, "@scope (.bd) to (details>*){");
+/** The same without details-scope.css: every rule that names a `details` inside a `:where()`. */
+const bare = (css) => css.replace(/[^{};]*(?::where\((?:\.bd|\.s10g|\.me)?[^{}()]*\bdetails\b)[^{}]*\{[^{}]*\}/g, "");
+
+const page = (css, body, mode, phone) =>
+  `<!doctype html><html data-mode="${mode}" data-u-at="${phone ? "phone" : "desk"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>${css}</style><style>*,*::before,*::after{transition:none!important;animation:none!important}</style></head><body><div id="root"><div class="bd"><div class="scr pd app r27${phone ? " phn" : ""}" data-mode="${mode}">${body}</div></div></div></body></html>`;
+
+/** Every element of every `<details>`: its name, and all that is computed for it and its `::before` and `::after`. */
+const READ = `(() => [...document.querySelectorAll('[data-i]')].map((w) => [...w.querySelectorAll('details, details *')].map((e) => {
+  const o = {};
+  for (const part of ['', '::before', '::after']) {
+    const c = getComputedStyle(e, part || null);
+    if (part && (c.content === 'none' || c.content === 'normal')) continue;
+    for (const p of c) if (!p.startsWith('--')) o[part + p] = c.getPropertyValue(p);
+  }
+  return [e.tagName.toLowerCase() + (e.getAttribute('class') ? '.' + e.getAttribute('class').trim().split(/\\s+/).join('.') : ''), o];
+})))()`;
+const differ = (a, b) => {
+  const out = [];
+  a.forEach((els, i) =>
+    els.forEach(([name, was], k) => {
+      const now = b[i][k][1];
+      const props = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((p) => was[p] !== now[p]);
+      if (props.length) out.push(`${DETAILS[i][0]}: ${name}: ${props.slice(0, 6).map((p) => `${p} ${was[p]} -> ${now[p]}`).join("; ")}`);
+    }),
+  );
+  return out;
+};
+
+/** The classes every floating part is given, read from its own source: a new one is held to the same. */
+function overlayClasses() {
+  const out = new Set(["u-menu u-on-float", "u-menu u-menu-sheet u-on-float", "u-sheet u-sheet-in u-kit u-on-panel", "cxm"]);
+  const src = resolve(here, "../src");
+  for (const f of readdirSync(src, { recursive: true }).filter((n) => String(n).endsWith(".tsx"))) {
+    const text = readFileSync(join(src, String(f)), "utf8");
+    for (const m of text.matchAll(/<(?:Popover|Menu|MenuSub|Dialog|AlertDialog|Combobox|HoverCard|TriggerMenu)Content\b/g)) {
+      const at = text.slice(m.index, m.index + 700);
+      const c = /\bclass=("[^"]*"|\{)/.exec(at);
+      if (!c) continue;
+      if (c[1] !== "{") {
+        out.add(c[1].slice(1, -1));
+        continue;
+      }
+      let depth = 0;
+      let end = c.index + 6;
+      do depth += at[end] === "{" ? 1 : at[end] === "}" ? -1 : 0;
+      while (depth > 0 && ++end < at.length);
+      for (const s of at.slice(c.index, end).matchAll(/"([a-z][\w -]*)"/g)) out.add(s[1]);
+    }
+  }
+  return [...out].filter((c) => !/^(phone|mobile|side|true|false)$/.test(c)).sort();
+}
+/** The boxes with a height of their own, whose middle row is meant to fill it: the model picker. */
+const OWN_HEIGHT = /(^| )u-mp( |$)/;
+/** Each overlay that is a grid, made 300px taller than its content: how far any of its three rows moved or grew. */
+const STRETCH = (classes) => `(() => {
+  const out = [];
+  let seen = 0;
+  for (const c of ${J(classes)}) {
+    const e = document.createElement('div');
+    e.className = c;
+    e.setAttribute('popover', 'manual');
+    e.innerHTML = '<div style="min-height:20px">a</div><div style="min-height:20px">b</div><div style="min-height:20px">c</div>';
+    document.querySelector('.scr').append(e);
+    e.showPopover();
+    if (getComputedStyle(e).display === 'grid') {
+      seen++;
+      const rows = () => [...e.children].map((k) => { const r = k.getBoundingClientRect(), b = e.getBoundingClientRect(); return [r.top - b.top, r.height]; });
+      const was = rows(), h = e.offsetHeight;
+      e.style.setProperty('max-height', 'none', 'important');
+      e.style.setProperty('height', h + 300 + 'px', 'important');
+      const now = rows();
+      const off = Math.max(...was.flat().map((v, i) => Math.abs(v - now.flat()[i])));
+      if (off > 1) out.push(c + ': ' + Math.round(off) + 'px');
+    }
+    e.remove();
+  }
+  return { seen, out };
+})()`;
+
+const engines = (extra) => ["chrome", "webkit"].map((engine) => [engine, skip || extra || (engine === "webkit" && !process.env.PLAYWRIGHT_DIR && "PLAYWRIGHT_DIR is not set: WebKit is not measured")]);
+
+for (const [engine, off] of engines()) {
+  test(`${engine}: every <details> is drawn the same where no scoped rule reaches into it`, { skip: off, timeout: 300_000 }, async () => {
+    const browser = await launch(engine);
+    try {
+      const css = built();
+      assert.ok(cut(css) !== css, "the build has the boards' scopes");
+      const without = bare(css);
+      assert.ok(without.length < css.length - 2000, "details-scope.css is found in the build");
+      const body = DETAILS.map(([, html], i) => `<div data-i="${i}" style="display:contents">${html}</div>`).join("");
+      const bad = [];
+      for (const v of VIEWS)
+        for (const mode of v.name === "desktop" ? ["ink", "paper"] : ["ink"]) {
+          const ctx = await context(browser, v);
+          const read = async (sheet) => {
+            const p = await ctx.newPage();
+            await p.setContent(page(sheet, body, mode, v.phone));
+            const got = await p.evaluate(READ);
+            const chev = await p.evaluate(`(() => { const e = document.querySelector('.onb details.psx > summary > svg.ic.s'), r = e.getBoundingClientRect(), c = getComputedStyle(e); return { w: r.width, h: r.height, fill: c.fill, stroke: c.stroke }; })()`);
+            await p.close();
+            return { got, chev };
+          };
+          const at = `${engine} ${v.name} ${mode}`;
+          const whole = await read(css);
+          const lost = await read(cut(css));
+          // The stand-in shows the defect: without the sheet, much of what is in a `<details>` changes.
+          if (v.name === "desktop" && mode === "ink") assert.ok(differ(whole.got, (await read(cut(without))).got).length > 40, "without details-scope.css the scopes' loss is seen");
+          bad.push(...differ(whole.got, lost.got).map((x) => `${at}: ${x}`));
+          // And where scopes work the sheet draws nothing of its own.
+          bad.push(...differ((await read(without)).got, whole.got).map((x) => `${at}, scopes whole: ${x}`));
+          for (const [as, c] of [["whole", whole.chev], ["cut", lost.chev]])
+            if (Math.abs(c.w - c.h) > 0.5 || c.w < 12 || c.w > 18 || c.fill !== "none" || c.stroke === "none") bad.push(`${at}, scopes ${as}: the sign-in's chevron ${J(c)}`);
+          await ctx.close();
+        }
+      assert.deepEqual(bad, []);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test(`${engine}: no floating grid spreads its rows over a height that is not its content's`, { skip: off, timeout: 120_000 }, async () => {
+    const browser = await launch(engine);
+    try {
+      const classes = overlayClasses().filter((c) => !OWN_HEIGHT.test(c));
+      assert.ok(classes.length > 50 && classes.includes("pcf"), `the overlays are found: ${classes.length}`);
+      for (const v of VIEWS) {
+        const ctx = await context(browser, v);
+        const p = await ctx.newPage();
+        await p.setContent(page(built(), "", "ink", v.phone));
+        const got = await p.evaluate(STRETCH(classes));
+        assert.ok(got.seen >= 5, `grids among them: ${got.seen}`);
+        assert.deepEqual(got.out, [], `${engine} ${v.name}: these grow with the box (a row of 1fr, or rows that stretch)`);
+        await ctx.close();
+      }
+    } finally {
+      await browser.close();
+    }
+  });
+}
+
+// ------------------------------------------------------------------------------------------------- in the app
+
+const live = !existsSync(HUB) && "no pill-hub build";
+let app = null;
+const at = {};
+const stop = new AbortController();
+const begin = async () => {
+  if (app) return;
+  const { cmd, openApp, rows } = await import("./browser.mjs");
+  app = await openApp({ signal: stop.signal });
+  at.project = app.world.projects[0];
+  cmd(app.hub, "thread.create", { project: at.project, title: "Pick the venue", harness: "claude-code" });
+  const thread = rows(app.hub, "thread").find((t) => t.title === "Pick the venue").id;
+  cmd(app.hub, "ask.raise", { thread, title: "Which day do we ship?", context: "The venue closes on Friday.", parts: [{ id: "day", kind: "choice", question: "Which day?", options: [{ id: "fri", label: "Friday", consequence: "Before the weekend." }, { id: "mon", label: "Monday", consequence: "A quieter start." }], recommended: "fri" }] });
+  at.ask = rows(app.hub, "ask").find((a) => a.title === "Which day do we ship?").id;
+  if (shots) mkdirSync(shots, { recursive: true });
+};
+after(async () => {
+  await app?.close();
+  stop.abort();
+});
+
+/** A window as it is drawn, and what is wrong with it. `fits`: it is as tall as its content, so nothing is left under it. */
+const LOOK = (sel, { fits, touch }) => `(() => {
+  const e = document.querySelector(${J(sel)}), c = getComputedStyle(e), r = e.getBoundingClientRect(), bad = [];
+  const rgb = (s) => { const x = document.createElement('canvas').getContext('2d', { willReadFrequently: true }); x.fillStyle = s; x.fillRect(0, 0, 1, 1); return [...x.getImageData(0, 0, 1, 1).data]; };
+  const lum = (s) => { const [a, b, d] = rgb(s).slice(0, 3).map((v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * a + 0.7152 * b + 0.0722 * d; };
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+  if (!e.closest('.bd > .scr.pd')) bad.push('drawn outside the app\\'s frame');
+  if (rgb(c.backgroundColor)[3] !== 255) bad.push('see-through: ' + c.backgroundColor);
+  if (ratio(c.color, c.backgroundColor) < 4.5) bad.push('its words do not read: ' + c.color + ' on ' + c.backgroundColor);
+  if (!/^"?Instrument Sans/.test(c.fontFamily)) bad.push('type: ' + c.fontFamily);
+  for (const v of ['--panel', '--control', '--text', '--button', '--t-ui']) if (!c.getPropertyValue(v)) bad.push('no ' + v);
+  if (c.boxSizing !== 'border-box' && !e.matches('.srp, .pal')) bad.push('box: ' + c.boxSizing);
+  if (r.left < -0.5 || r.right > innerWidth + 0.5 || r.top < -0.5 || r.bottom > innerHeight + 0.5) bad.push('past the window: ' + [r.left, r.top, r.right, r.bottom]);
+  for (const s of e.querySelectorAll('svg:has(> use)')) {
+    if (!s.getClientRects().length) continue;
+    const q = s.getBoundingClientRect(), k = getComputedStyle(s);
+    if (q.width > 24.5 || q.height > 24.5 || (k.stroke === 'none' && k.fill === 'rgb(0, 0, 0)')) bad.push('icon ' + s.getAttribute('class') + ': ' + [q.width, q.height, k.fill, k.stroke]);
+  }
+  if (${!!fits}) {
+    const kids = [...e.children].filter((k) => k.getClientRects().length && !/absolute|fixed/.test(getComputedStyle(k).position));
+    const left = r.bottom - parseFloat(c.paddingBottom) - parseFloat(c.borderBottomWidth) - Math.max(...kids.map((k) => k.getBoundingClientRect().bottom + parseFloat(getComputedStyle(k).marginBottom)));
+    if (Math.abs(left) > 1.5 && e.scrollHeight <= e.clientHeight) bad.push('room left under its content: ' + left);
+    if (c.display === 'grid' && c.alignContent !== 'start') bad.push('its rows stretch: ' + c.alignContent);
+  }
+  if (${!!touch}) for (const b of e.querySelectorAll(${J(touch || "x")})) if (b.getBoundingClientRect().height < 43.5) bad.push('under 44px: ' + b.textContent.trim() + ' ' + b.getBoundingClientRect().height);
+  return bad;
+})()`;
+const SCRIM = (sel) => `(() => { const c = getComputedStyle(document.querySelector(${J(sel)})), x = document.createElement('canvas').getContext('2d'); x.fillStyle = c.backgroundColor; x.fillRect(0, 0, 1, 1); return x.getImageData(0, 0, 1, 1).data[3] / 255; })()`;
+
+/** The windows, each opened as a person opens it: `sel` the window, `scrim` what is behind it, `touch` what a finger presses in it. */
+const WINDOWS = [
+  {
+    name: "update confirm",
+    sel: ".pcf",
+    scrim: ".pdk",
+    fits: true,
+    touch: ".btn",
+    open: async (p) => {
+      await p.evaluate(`(__pill.fleet.fixture({ state: "available", scope: "nodes" }), (location.hash = "#/settings/updates"), true)`);
+      await p.locator(".us-page section.upv button", { hasText: /^Update$/ }).first().click();
+    },
+    also: `(() => { const e = document.querySelector('.pcf'), kids = [...e.children].map((k) => k.getBoundingClientRect()); const gaps = kids.slice(1).map((r, i) => r.top - kids[i].bottom); return Math.max(...gaps) <= 24 && e.getBoundingClientRect().width <= 440 && !!e.querySelector('.us-stops, .us-none') ? [] : ['its parts stand apart: ' + gaps]; })()`,
+  },
+  {
+    name: "sign-in sheet",
+    sel: ".u-sheet-in",
+    scrim: ".u-scrim",
+    touch: ".u-sheet-f > .u-btn",
+    open: async (p) => {
+      await p.evaluate(`(__pill.go({ project: null, screen: { kind: "settings-page", area: "integrations", path: ["github"] } }), true)`);
+      await p.waitForSelector(".us-page");
+      await p.evaluate(`(__pill.integrations.openSetup({ integration: "github" }), true)`);
+      await p.waitForSelector(".u-sheet-in .u-sheet-f");
+    },
+  },
+  {
+    name: "dismiss an ask",
+    sel: ".akd",
+    scrim: ".akd-veil",
+    fits: true,
+    touch: ".akd-b > .btn",
+    open: async (p) => {
+      await p.evaluate(`(location.hash = ${J(`#/p/${at.project}/needs/${at.ask}`)}, true)`);
+      await p.waitForSelector(`.main.akv[data-ask="${at.ask}"] .akd-more`, { timeout: 20_000 });
+      await p.evaluate(`(__pillDismiss.openDismiss({ ask: ${J(at.ask)}, asker: "Hive", blocking: false, settled: false, from: document.querySelector('.main.akv[data-ask="${at.ask}"] .akd-more') }), true)`);
+    },
+  },
+  {
+    name: "new channel",
+    sel: ".ab-dlg",
+    scrim: ".ab-veil",
+    fits: true,
+    touch: ".ab-btn",
+    only: (v) => !v.phone,
+    open: async (p) => {
+      await p.evaluate(`(__pill.go({ project: ${J(at.project)}, screen: { kind: "board" } }), true)`);
+      const add = p.locator('[aria-label="New channel"]:visible').first();
+      if (!(await add.isVisible().catch(() => false))) await p.locator('.ab-ib[aria-label="Channels"]').click({ timeout: 10_000 }).catch(() => {});
+      await add.click();
+    },
+  },
+  {
+    name: "search",
+    sel: ".srw .pal, .srw .srp",
+    open: async (p) => {
+      await p.evaluate(`(location.hash = "#/", true)`);
+      await p.locator('button[aria-label^="Search"]:visible').first().click();
+    },
+  },
+  {
+    name: "start in",
+    sel: ".ntp-pop, .ntp-sheet",
+    fits: true,
+    open: async (p) => {
+      await p.evaluate(`(__pill.go({ project: ${J(at.project)}, screen: { kind: "new" } }), true)`);
+      await p.locator(".ntp-pill:visible").first().click();
+    },
+  },
+];
+
+for (const [engine, off] of engines(live)) {
+  test(`${engine}: the app's windows, on every surface, in Dark and Light, and in a palette`, { skip: off, timeout: 900_000 }, async () => {
+    await begin();
+    const browser = await launch(engine);
+    const bad = [];
+    try {
+      console.log(`${engine} ${browser.version()}`);
+      for (const v of VIEWS)
+        for (const look of v.name === "desktop" ? ["ink", "paper", "nord"] : ["ink", "paper"]) {
+          const mode = look === "paper" ? "paper" : "ink";
+          const ctx = await context(browser, v);
+          await ctx.addInitScript("globalThis.__PILL_TEST__ = true;");
+          const p = await ctx.newPage();
+          const load = async () => {
+            await p.goto("about:blank");
+            await p.goto(`http://127.0.0.1:${app.port}/?mode=${mode}`);
+            await p.waitForFunction(`typeof __pill !== "undefined" && !!document.querySelector(".col, .main") && !document.querySelector(".app[inert]")`, null, { timeout: 40_000 });
+            // The palette on the page alone: the demo's member keeps none.
+            if (look !== "nord") return;
+            await p.evaluate(`(__pillAppearance.connectAppearance({ offered: () => true, prefs: () => ({ theme: "nord" }), save: async () => {} }), true)`);
+            await p.waitForFunction(`document.documentElement.dataset.uTheme === "nord"`, null, { timeout: 10_000 });
+          };
+          await load();
+          for (const w of WINDOWS) {
+            if (w.only && !w.only(v)) continue;
+            const name = `${engine} ${v.name} ${look}: ${w.name}`;
+            const file = `${engine}-${v.name}-${look}-${w.name.replaceAll(" ", "-")}.png`;
+            const box = p.locator(w.sel).first();
+            try {
+              await w.open(p);
+              await box.waitFor({ state: "visible", timeout: 20_000 });
+              await p.waitForTimeout(450);
+              bad.push(...(await p.evaluate(LOOK(w.sel, { fits: w.fits, touch: v.finger ? w.touch : "" }))).map((x) => `${name}: ${x}`));
+              if (w.also) bad.push(...(await p.evaluate(w.also)).map((x) => `${name}: ${x}`));
+              if (w.scrim) {
+                const a = await p.evaluate(SCRIM(w.scrim));
+                if (a < 0.2 || a > 0.8) bad.push(`${name}: its scrim is ${a}`);
+              }
+              if (shots) await p.screenshot({ path: join(shots, file) });
+            } catch (e) {
+              bad.push(`${name}: did not open: ${String(e.message).slice(0, 300)}`);
+              if (shots) await p.screenshot({ path: join(shots, `FAIL-${file}`) }).catch(() => {});
+            }
+            // Closed for the next one; a page it stays open on is loaded again.
+            await p.keyboard.press("Escape");
+            await box.waitFor({ state: "hidden", timeout: 3_000 }).catch(load);
+          }
+          await ctx.close();
+        }
+      assert.deepEqual(bad, []);
+    } finally {
+      await browser.close();
+    }
+  });
+}

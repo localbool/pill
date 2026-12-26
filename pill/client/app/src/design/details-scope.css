@@ -1,0 +1,87 @@
+/* What the boards give the parts inside a `<details>`, said again outside their scope.
+
+   The boards' rules sit in `@scope (.bd)`. WebKit from Safari 26 until Safari 27, and WebKitGTK until 2.54 (the Linux app
+   on a machine not yet updated), applies no scoped rule to an element slotted into a shadow tree nor to anything in it, and
+   a `<details>` slots its summary and its body into one of its own: https://bugs.webkit.org/show_bug.cgi?id=308330. A
+   chevron there was 300x150 and black, a button and a field the system's own.
+
+   Each rule here has the weight and the words of the scoped one it stands in for, which wins over it (a scope beats a tie)
+   wherever scopes work: this file draws nothing there. A part newly put in a `<details>` that leans on a board's rule needs
+   its line here; test/portaled-overlays-and-icons.test.mjs draws every `<details>` with and without the scopes and names
+   what differs. Goes once Safari 27 and WebKitGTK 2.54 are the oldest the app runs on. */
+
+/* ---------- the resets ---------- */
+:where(.bd details) *,
+:where(.bd details) *::before,
+:where(.bd details) *::after{box-sizing:border-box}
+/* (The parts named: their own sheets come later, or weigh as much, and would win the tie the scope won.) */
+.scr.pd :where(details:not(.th *)) *,
+.scr.pd :where(details) :is(.pfn-p,.kl,.r5p-day){font-variant-numeric:tabular-nums}
+.scr :where(.s10g details) *{font-variant-numeric:tabular-nums!important}
+:where(.bd details) button{font:inherit;letter-spacing:inherit;color:inherit;cursor:pointer}
+:where(.bd details) :where(h1,h2,h3,h4,input,select,textarea,output,legend){font:inherit;letter-spacing:inherit}
+:where(.bd details) :where(h1,h2,h3,h4,p,ul,ol,dl,dd,figure,pre,blockquote,fieldset,legend){margin:0;padding:0}
+:where(.bd details) :where(ul,ol){list-style:none}
+:where(.bd details) :where(b){font-weight:600}
+
+/* ---------- words ---------- */
+:where(.bd details) .sr{position:absolute;inset-inline-start:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+:where(.bd details) .num{font-variant-numeric:tabular-nums}
+:where(.bd details) .one{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+:where(.bd details) .q{color:var(--text-2)}
+:where(.bd .s10g details) .cd,
+:where(.bd .th details:not(.ask *)) code{font:var(--t-code)}
+.scr.pd :where(.me details) p{font:var(--t-read);text-wrap:pretty}
+:where(.bd details:not(.s10g *)) .kv{display:grid;gap:4px;margin:0}
+:where(.bd details:not(.s10g *)) .kv>div{display:grid;grid-template-columns:56px minmax(0,1fr);column-gap:8px}
+:where(.bd details:not(.s10g *)) .kv>div>dt{color:var(--text-2)}
+:where(.bd details:not(.s10g *)) .kv>div>dd{margin:0;text-wrap:pretty}
+
+/* ---------- icons ---------- */
+:where(.bd details) .ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
+:where(.bd details) .ic.s{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
+:where(.bd .s10g details) .ic.s{width:16px;height:16px;stroke-width:var(--ic-w,2)}
+
+/* ---------- buttons ---------- */
+:where(.bd details) .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;height:32px;padding:0 12px;border:0;border-radius:999px;background:var(--step);color:var(--text);font:var(--t-ui);white-space:nowrap}
+.scr :where(details) .btn.pri{background:var(--button);color:var(--on-button)}
+:where(.bd details) .btn:hover{opacity:.84}
+:where(.bd details) .ib{display:grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2)}
+:where(.bd details) .ib:hover{background:var(--step);color:var(--text)}
+:where(.bd details) :is(.btn,.ib):active{transform:translateY(1px)}
+:where(.bd details) .lk{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0;border:0;background:none;font:var(--t-ui);white-space:nowrap}
+.scr :where(details) .lk{color:var(--text-2)}
+.scr :where(details) .lk:hover{color:var(--text)}
+
+/* The help mark beside a field's name. */
+.scr :where(details:not(.s10g *)) .inf{position:relative;z-index:1;display:inline-grid;place-items:center;flex:none;width:32px;height:32px;margin-block:-9px;margin-inline:-3px -9px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);cursor:help}
+:where(.bd .s10g details) .inf{display:inline-grid;place-items:center;flex:none;width:32px;height:32px;margin:-9px -9px -9px -3px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);cursor:help}
+.scr :where(details:not(.s10g *)) .inf:hover{color:var(--text)}
+:where(.bd details) .inf .ic{width:14px;height:14px}
+
+/* ---------- fields ---------- */
+:where(.bd details) .seg{display:inline-flex;flex:none;max-width:100%;padding:2px 4px;border-radius:999px;background:var(--step)}
+:where(.bd details) .fld{display:flex;align-items:center;gap:8px;min-width:0;height:32px;padding:0 12px;border-radius:999px;background:var(--step);cursor:text}
+:where(.bd .s10g details) .fld{background:var(--ctl,var(--step));color:var(--text-2);white-space:nowrap}
+:where(.bd details) .fld input{flex:1;min-width:0;width:100%;height:100%;padding:0;border:0;outline:0;background:transparent;color:var(--text);-webkit-appearance:none;appearance:none}
+:where(.bd details) .fld input::placeholder{color:var(--text-2);opacity:1}
+:where(.bd .s10g details) .kl{display:flex;align-items:center;min-height:32px;white-space:nowrap}
+.scr :where(.s10g details) .kl{color:var(--text-2)}
+:where(.bd details) .sel{position:relative;display:inline-flex;max-width:100%}
+
+/* ---------- a phone ---------- */
+.phn :where(details) :is(.ib,.btn,.lk){min-height:44px}
+.phn :where(details) .btn{min-width:64px}
+.phn :where(.s10g details) .btn{height:44px}
+.phn :where(details) .ib{width:44px}
+.phn :where(details) .fld{height:44px}
+.phn :where(.s10g details) .inf{width:44px;height:44px;margin:-15px -15px -15px -9px}
+.phn :where(.s10g details) .fld{position:relative}
+.phn :where(.s10g details) .fld::before{content:"";position:absolute;inset:min(0px,calc(50% - 22px)) 0;border-radius:inherit}
+
+/* ---------- on the page's body ---------- */
+/* An icon, and the words only a screen reader is told (the composer's menu says its count there), where no scope reaches
+   at all. An icon has no weight here, so any rule of its own wins. */
+:where(.ic){width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
+:where(.ic.s){width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
+.sr[data-announcer]{position:absolute;inset-inline-start:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
