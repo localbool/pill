@@ -1,0 +1,28 @@
+[package]
+name = "pill-tui"
+description = "The terminal screens behind `pill`: setup, connection, pairing, joining a hub, the dashboard and the service."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+# Pure Rust alone, for the static musl and universal macOS builds. Windows
+# has none of these screens: there the crate is empty.
+[target.'cfg(unix)'.dependencies]
+serde_json.workspace = true
+# Cells, and their diff onto the terminal. Keys are read here (`keys`), never
+# by crossterm: a terminal's late answer to a question must not be typed in.
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+unicode-width = "0.2"
+# The modules of a pairing link's code, and none of its image writers.
+qrcode = { version = "0.15", default-features = false }
+# Raw mode, signals, users and the local time.
+libc = "0.2"
+
+[dev-dependencies]
+pill-workspace-hack = { path = "../workspace-hack" }
+# Reads the code back off the screen it was drawn on.
+rqrr = { version = "0.11", default-features = false }

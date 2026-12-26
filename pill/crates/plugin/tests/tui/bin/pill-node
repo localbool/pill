@@ -1,0 +1,4 @@
+#!/bin/sh
+# This machine's node, as the hub starts it: it only lives as long as the hub
+# does. The test speaks for it.
+exec cat >/dev/null

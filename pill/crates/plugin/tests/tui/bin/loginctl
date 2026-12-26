@@ -1,0 +1,5 @@
+#!/bin/sh
+case "$*" in
+  *enable-linger*) mkdir -p "$HOME/.systemd" && : >"$HOME/.systemd/lingers" ;;
+  *) if [ -f "$HOME/.systemd/lingers" ]; then echo yes; else echo no; fi ;;
+esac

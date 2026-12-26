@@ -32,6 +32,11 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
 
 - **Your own machines.** Your hub, its gateway and your nodes talk to each other on the addresses
   you give them.
+- **An address you type in `pill`.** When you give the hub an https address of your own in the
+  terminal (`pill`, Connection, Your address), `pill` asks `<that address>/healthz` once, before it is
+  kept, to say whether your hub answers there. It asks nothing else there, follows no redirect and
+  sends nothing about you or the hub. `tailscale serve` is run only when you press the key that
+  names it.
 - **Software updates (`releases.pill.dev`).** The hub checks for a new pill.dev release when it
   starts, about every six hours after on the `stable` track (other release tracks may check more
   often), when you switch release tracks, and when you or one of your agents asks it to check now

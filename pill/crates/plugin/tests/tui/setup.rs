@@ -1,0 +1,209 @@
+//! Setting a machine up from nothing, with the real hub and watchdog run by
+//! a stand-in for systemd. `cargo test` builds neither, nor `pill-node`, so
+//! these are asked for by name, as a user who is not root:
+//!
+//! - `pill-hub` and `pill-watchdog` built beside `pill`;
+//! - `PILL_TEST_NODE`: a `pill-node`, for a node beside the hub and a join;
+//! - `100.101.102.103` on this machine and named `atlas.tail1a2b3.ts.net`,
+//!   for machines to join over a tailnet there is not.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use super::rig::{on_hub_stacks, Device, Scratch, PILL};
+use super::terminal::{Terminal, DARK};
+
+/// Where Pill is installed for the test: the programs, copied beside each
+/// other.
+fn install(scratch: &Scratch, node: Option<&Path>) -> PathBuf {
+    let bin = scratch.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let built = Path::new(PILL).parent().unwrap();
+    for program in ["pill", "pill-hub", "pill-watchdog"] {
+        std::fs::copy(built.join(program), bin.join(program)).unwrap_or_else(|err| panic!("{program} is not built: {err}"));
+    }
+    if let Some(node) = node {
+        std::fs::copy(node, bin.join("pill-node")).unwrap();
+    }
+    // The hub looks for Tailscale on the PATH its unit gives it, which
+    // starts here.
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tui/bin/tailscale"), bin.join("tailscale")).unwrap();
+    bin
+}
+
+/// Stops what the stand-in for systemd still runs, however the test ends.
+struct Services<'a>(&'a Scratch);
+
+impl Drop for Services<'_> {
+    fn drop(&mut self) {
+        for unit in ["pill-node.service", "pill-hub.service"] {
+            let _ = self.0.command(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tui/bin/systemctl"), &["stop", unit]).status();
+        }
+    }
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+fn unit(scratch: &Scratch, name: &str) -> String {
+    std::fs::read_to_string(scratch.home().join(".config/systemd/user").join(name)).unwrap_or_default()
+}
+
+#[test]
+#[ignore = "needs pill-hub, pill-watchdog and pill-node built or given (this file's own words)"]
+fn setup_from_nothing_to_a_paired_phone_and_a_joined_machine() {
+    // SAFETY: takes nothing and cannot fail.
+    assert_ne!(unsafe { libc::geteuid() }, 0, "root's units are the whole machine's: run this as a user");
+    let node = PathBuf::from(std::env::var_os("PILL_TEST_NODE").expect("PILL_TEST_NODE names a pill-node"));
+    on_hub_stacks(move || async move {
+        let scratch = Scratch::new("setup");
+        let bin = install(&scratch, Some(&node));
+        let services = Services(&scratch);
+        let port = free_port();
+        let mut terminal = Terminal::open(scratch.command(bin.join("pill"), &[]), &DARK, (100, 32));
+        terminal.shows("Set up atlas");
+        // The port alone is changed: another hub may be on the usual one.
+        terminal.types("a");
+        terminal.shows("Address");
+        terminal.types("\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\r\x15");
+        terminal.types(&format!("127.0.0.1:{port}\r"));
+        terminal.shows(&format!("Address         127.0.0.1:{port}"));
+        terminal.types("\x1b[B\x1b[B\r");
+        terminal.until("Connection", |text| text.contains("How your devices reach this hub") || text.contains(" !  "));
+        let text = terminal.shows("How your devices reach this hub");
+        assert!(text.contains("2 of 3") && text.contains("Recommended"), "{text}");
+        assert!(scratch.home().join(".systemd/lingers").exists(), "it keeps running after a logout, unasked");
+        assert!(unit(&scratch, "pill-hub.service").contains(&format!("PILL_HUB_CLIENTS=127.0.0.1:{port}")));
+
+        // Tailscale: the command shown is run, and the hub sees it with no
+        // restart of its own; then it is restarted once, for machines.
+        terminal.types("\x1b[B");
+        terminal.shows(&format!("tailscale serve --bg http://127.0.0.1:{port}"));
+        terminal.types("\r");
+        terminal.shows("✓ Ready");
+        terminal.types("\r");
+        terminal.shows("Waiting for a device");
+        let nodes = unit(&scratch, "pill-hub.service.d/pill-nodes.conf");
+        assert!(nodes.contains("Environment=\"PILL_HUB_NODES=100.101.102.103:7421\""), "{nodes}");
+        assert!(!unit(&scratch, "pill-hub.service").contains("PILL_HUB_NODES"));
+        let link = terminal.code().expect("a code that reads");
+        let mut phone = Device::opens(&format!("127.0.0.1:{port}"), &link, "iPhone", "iOS 26", "Safari").await.unwrap();
+        terminal.shows("iPhone wants to sign in as");
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        terminal.types("a");
+        phone.let_in().await.expect("the first device is let in");
+        terminal.shows("iPhone paired");
+        terminal.types("\r");
+        let home = terminal.shows("Machines");
+        assert!(home.contains("Mode            Hub + Node") && home.contains("Tailscale · Ready") && home.contains("Running ·"), "{home}");
+        terminal.types("q");
+        assert!(terminal.ends().success());
+        let left = terminal.text();
+        assert!(left.contains("pill pair            Pair a device"), "how to be back is said on the way out:\n{left}");
+
+        // Another machine joins with the app's line, over the "tailnet".
+        let made = scratch.command(bin.join("pill-hub"), &["cmd", "node.join_token", "{}"]).env("PILL_HUB_DATA", scratch.home().join(".local/share/pill-hub")).output().unwrap();
+        let made: serde_json::Value = serde_json::from_slice(&made.stdout).unwrap();
+        let output = &made["result"]["output"];
+        let join = output["join"].as_str().unwrap_or_else(|| panic!("no join line: {made}")).to_owned();
+        let token = output["token"].as_str().unwrap().to_owned();
+        assert!(join.ends_with("--hub ws://atlas.tail1a2b3.ts.net:7421"), "{join}");
+        let studio = Scratch::new("studio");
+        let studio_bin = install(&studio, Some(&node));
+        let studio_services = Services(&studio);
+        let mut terminal = Terminal::open(studio.command(studio_bin.join("pill"), &["join"]), &DARK, (80, 24));
+        terminal.shows("Paste the join command");
+        terminal.types(&format!("\x1b[200~{join}\x1b[201~"));
+        let filled = terminal.shows("ws://atlas.tail1a2b3.ts.net:7421");
+        assert!(filled.contains("pj_••••••••••••"), "{filled}");
+        terminal.types("\r");
+        let joined = terminal.until("joined", |text| text.contains("Done") || text.contains(" !  "));
+        assert!(joined.contains("✓  Hub             atlas") && joined.contains("✓  Service         systemd") && joined.contains("Connected"), "{joined}");
+        terminal.types("\r");
+        terminal.shows("Join another hub");
+        terminal.types("q");
+        assert!(terminal.ends().success());
+        let written = unit(&studio, "pill-node.service");
+        assert!(written.contains("PILL_HUB=ws://atlas.tail1a2b3.ts.net:7421") && !written.contains(&token) && !written.contains("pj_"), "{written}");
+        assert!(!terminal.raw().windows(token.len()).any(|w| w == token.as_bytes()), "the token was drawn");
+
+        // The same command on a third machine: spent, and no service of it.
+        let third = Scratch::new("third");
+        let third_bin = install(&third, Some(&node));
+        let mut terminal = Terminal::open(third.command(third_bin.join("pill"), &["join"]), &DARK, (80, 24));
+        terminal.shows("Paste the join command");
+        terminal.types(&format!("\x1b[200~{join}\x1b[201~"));
+        terminal.shows("pj_•");
+        terminal.types("\r");
+        let text = terminal.until("why not", |text| text.contains(" !  "));
+        assert!(text.contains("This command was used or has expired") && text.contains("Paste a new one"), "{text}");
+        assert!(unit(&third, "pill-node.service").is_empty());
+        drop(terminal);
+
+        // Hub only and back, from the terminal; the devices stay.
+        let mut terminal = Terminal::open(scratch.command(bin.join("pill"), &[]), &DARK, (80, 24));
+        terminal.shows("Machines");
+        terminal.types("m");
+        terminal.shows("Switch to Hub only");
+        terminal.types("\r");
+        terminal.shows("Mode            Hub only");
+        assert!(unit(&scratch, "pill-hub.service").contains("PILL_HUB_LOCAL_NODE=off"));
+        assert!(unit(&scratch, "pill-hub.service.d/pill-nodes.conf").contains("100.101.102.103"), "machines still join");
+        terminal.shows("iPhone");
+        terminal.types("s");
+        terminal.shows("Remove service");
+        terminal.types("u");
+        terminal.shows("Your data stays in ~/.local/share/pill-hub.");
+        terminal.types("y");
+        terminal.shows("The hub isn't running");
+        assert!(unit(&scratch, "pill-hub.service").is_empty() && scratch.home().join(".local/share/pill-hub/record.db").exists());
+        drop(terminal);
+        drop(studio_services);
+        drop(services);
+    });
+}
+
+#[test]
+#[ignore = "needs pill-hub and pill-watchdog built (this file's own words)"]
+fn setup_with_no_systemd_runs_the_hub_until_the_window_closes() {
+    // SAFETY: takes nothing and cannot fail.
+    assert_ne!(unsafe { libc::geteuid() }, 0, "run this as a user");
+    let scratch = Scratch::new("window");
+    let bin = install(&scratch, None);
+    let port = free_port();
+    // Only this machine's own programs: no stand-in for systemd.
+    let mut pill = scratch.command(bin.join("pill"), &["setup", "--hub-only"]);
+    pill.env("PATH", format!("{}:/usr/bin:/bin", bin.display())).env("PILL_HUB_CLIENTS", "");
+    if pill_has_systemd() {
+        return;
+    }
+    // Something else holds the port first: said, and put right in place.
+    let held = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let mut terminal = Terminal::open(pill, &DARK, (80, 24));
+    let text = terminal.shows("systemd isn't running here. Runs until you close this");
+    assert!(text.contains("Agents run on your other machines or in cloud sandboxes,"), "{text}");
+    terminal.types("aa");
+    std::thread::sleep(Duration::from_millis(200));
+    terminal.types("\x1b[B\x1b[B\x1b[B\x1b[B\r\x15");
+    terminal.types(&format!("127.0.0.1:{port}\r\x1b[B\x1b[B\r"));
+    terminal.shows(&format!("Port {port} is already in use"));
+    drop(held);
+    terminal.types("r");
+    terminal.shows("How your devices reach this hub");
+    let up = || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+    assert!(up());
+    terminal.types("q");
+    assert!(terminal.ends().success());
+    let within = Instant::now() + Duration::from_secs(20);
+    while up() {
+        assert!(Instant::now() < within, "the hub outlived its window");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A machine whose own systemd would be found.
+fn pill_has_systemd() -> bool {
+    std::process::Command::new("systemctl").args(["--user", "show-environment"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success())
+}

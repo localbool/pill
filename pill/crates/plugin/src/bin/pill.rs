@@ -1,6 +1,10 @@
-//! `pill`: what a person or an agent writing a plugin runs.
+//! `pill`: this machine's hub at a terminal, and what a person or an agent
+//! writing a plugin runs.
 //!
 //! ```text
+//! pill                              the dashboard, or setup where there is no
+//!                                   hub yet; without a terminal, the usage
+//! pill setup | pair | join | status | service   (`crates/tui`; not on Windows)
 //! pill plugin test <path> [--setting name=value]... [--secret name=value]...
 //!                         [--allow host]... [--built-in] [--json]
 //! pill plugin check <path>         the manifest alone
@@ -24,7 +28,7 @@ use pill_plugin::conformance::{self, Options};
 use pill_plugin::manifest::Package;
 use serde_json::{json, Value};
 
-const USAGE: &str = "usage: pill plugin test <path> [--setting name=value]... [--secret name=value]... [--allow host]... [--built-in] [--json]\n       pill plugin check <path>\n       pill usage [--range 24h|7d|30d|90d|all] [--tz <IANA>] [--group-by model|provider|harness|role|project|thread|outcome] [--json]\n       pill usage rebuild\n       pill board <verb> ...\n       pill --version";
+const USAGE: &str = "usage: pill [setup|pair|join|status|service] [--help]\n       pill plugin test <path> [--setting name=value]... [--secret name=value]... [--allow host]... [--built-in] [--json]\n       pill plugin check <path>\n       pill usage [--range 24h|7d|30d|90d|all] [--tz <IANA>] [--group-by model|provider|harness|role|project|thread|outcome] [--json]\n       pill usage rebuild\n       pill board <verb> ...\n       pill --version";
 
 fn pair(text: &str) -> Result<(String, String), String> {
     text.split_once('=').map(|(name, value)| (name.to_owned(), value.to_owned())).ok_or_else(|| format!("{text:?} is not name=value"))
@@ -44,9 +48,18 @@ fn board(args: &[String]) -> ExitCode {
     }
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Before a runtime starts its threads: the screens have their own.
+    #[cfg(unix)]
+    if pill_tui::takes(&args) {
+        return pill_tui::run(&args, env!("PILL_STAMPED_VERSION"));
+    }
+    commands(args)
+}
+
+#[tokio::main]
+async fn commands(args: Vec<String>) -> ExitCode {
     if matches!(args.first().map(String::as_str), Some("--version" | "-V")) {
         println!("{}", version_line());
         return ExitCode::SUCCESS;
