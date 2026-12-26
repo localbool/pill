@@ -147,7 +147,7 @@ async fn a_machine_joins_with_a_token_once_and_a_multi_machine_token_until_it_is
     let join_line = out["join"].as_str().unwrap();
     assert!(join_line.starts_with(&format!("printf '%s' '{token}' | pill-node join --join-stdin --hub ws://studio.tail1234.ts.net:")), "{join_line}");
     let install = out["install"].as_str().unwrap();
-    assert!(install.contains("pill.dev/install.sh") && install.contains("| bash") && !install.contains("--verify") && !install.contains("| sh"), "{made}");
+    assert!(install.contains("pill.dev/install.sh") && install.ends_with("| bash -s -- --cli-only") && !install.contains("--verify") && !install.contains("| sh"), "{made}");
     let lasts = out["expires_at"].as_i64().unwrap() - now_ms();
     assert!((14 * 60_000..=15 * 60_000).contains(&lasts), "{lasts}");
     // The record keeps the digest, never the token.
@@ -2000,12 +2000,12 @@ fn a_hub_the_watchdog_runs_still_hands_out_the_install_command() {
 
     let joining = client.done("node.join_token", json!({}))["output"].clone();
     let install = joining["install"].as_str().expect("the install command");
-    assert!(install.contains("pill.dev/install.sh") && install.contains("| bash") && !install.contains("--verify") && !install.contains("| sh"), "{joining}");
+    assert!(install.contains("pill.dev/install.sh") && install.ends_with("| bash -s -- --cli-only") && !install.contains("--verify") && !install.contains("| sh"), "{joining}");
     assert!(!install.contains(folder), "{joining}");
 
     let moving = client.done("workspace.move_hub", json!({ "dest": { "kind": "new", "mode": "standalone" } }))["output"].clone();
     let install = moving["install"].as_str().expect("the install command");
-    assert!(install.contains("pill.dev/install.sh") && install.contains("| bash") && !install.contains("--verify") && !install.contains("| sh"), "{moving}");
+    assert!(install.contains("pill.dev/install.sh") && install.ends_with("| bash -s -- --cli-only") && !install.contains("--verify") && !install.contains("| sh"), "{moving}");
     assert!(!install.contains(folder), "{moving}");
 }
 

@@ -1018,12 +1018,19 @@ STUB
   : >"$hlog"
   exits "install.sh --hub (Linux): run again, every device revoked" 0 hub_run "$h" --hub
   grep -qF '\"revoked\":false' "$hs/st/devices" && grep -qF 'https://hub.test/pair#one-time' "$tmp/out" && ok "  ... prints a link" || bad "  ... $(cat "$hs/st/devices" "$tmp/out")"
-  for c in '{"ok":false,"error":"busy"}' '{"ok":true,"result":[],"has_more":true}' ''; do
+  # Cut short, or of another shape: never taken for a hub with none.
+  for c in '{"ok":false,"error":"busy"}' '{"ok":true,"result":[],"has_more":true}' '' \
+    '{"has_more":false,"ok":true,"result":[{"id":"d1","name":"hello' '{"has_more":false,"ok":true,"result":[{"id":"d1","revoked":true},{"id":"d2","name":"cut' \
+    '{"ok":true,"result":[{"id":"d1"}]}' '{"ok":true,"result":[]' '{"has_more":false,"ok":true,"result":[]' '{"ok":true,"result":[{"row":{"id":"d1","revoked":"true"}}]}'; do
     printf '%s\n' "$c" >"$hs/st/devices"
     : >"$hlog"
     exits "install.sh --hub (Linux): its devices not told ($c)" 0 hub_run "$h" --hub
     ! logged "device.pair_link" && ! grep -qF 'one-time' "$tmp/out" && grep -qF 'cmd device.pair_link' "$tmp/out" && ok "  ... no link made; how to make one said" || bad "  ... $(cat "$tmp/out" "$hlog")"
   done
+  # v1.0.0 gives every row at once and says no has_more: whole, and none.
+  echo '{"ok":true,"result":[]}' >"$hs/st/devices"
+  exits "install.sh --hub (Linux): v1.0.0's answer, no device" 0 hub_run "$h" --hub
+  grep -qF 'https://hub.test/pair#one-time' "$tmp/out" && ok "  ... prints a link" || bad "  ... $(cat "$tmp/out")"
   # Paired between the two: the hub's own refusal says it still.
   echo '{"ok":true,"result":[],"has_more":false}' >"$hs/st/devices"
   : >"$hs/st/paired"
@@ -1919,6 +1926,26 @@ if [ "$e2e" = 1 ] && [ "$(id -u)" != 0 ]; then
   ! grep -q 'updates:' "$tmp/out" && logged "systemctl reload pill-hub.service" && ok "  ... no such line; reloaded" || bad "  ... $(cat "$tmp/out")"
 fi
 
+# pill-node join run by something that does not end with it (runuser, sudo):
+# the node itself is ended, by force when it will not, never left holding
+# the data folder beside the service.
+sed -n '/^node_[a-z0-9_]*() {/,/^}/p' "$inst" >"$tmp/node_fns.sh"
+if command -v ps >/dev/null 2>&1; then
+  mkdir -p "$tmp/kin"
+  printf '#!/bin/sh\n%s\necho "$$" >"%s/kin/pid"\nwhile :; do sleep 1; done\n' "trap '' TERM" "$tmp" >"$tmp/kin/pill-node"
+  chmod 755 "$tmp/kin/pill-node"
+  printf '#!/bin/sh\n"%s/kin/pill-node" &\nwait\n' "$tmp" >"$tmp/kin/as-user"
+  chmod 755 "$tmp/kin/as-user"
+  check "install.sh: a pill-node that outlives what ran it" hub_fn ". '$tmp/node_fns.sh'; '$tmp/kin/as-user' & join_pid=\$!; until [ -s '$tmp/kin/pid' ]; do sleep 1; done; node_join_end 2"
+  ! kill -0 "$(cat "$tmp/kin/pid")" 2>/dev/null && ok "  ... is ended all the same" || { bad "  ... still runs"; kill -9 "$(cat "$tmp/kin/pid")"; }
+else
+  echo "skip install.sh: a pill-node that outlives what ran it (no ps)"
+fi
+mkdir -p "$tmp/order.d"
+for c in a B c.off _; do : >"$tmp/order.d/$c.conf"; done
+check "install.sh: drop-ins in systemd's order, whatever the locale" env LC_ALL=en_US.UTF-8 "$bash_bin" "$tmp/hub_fn.sh" "$tmp/hub_fns.sh" "hub_sd_files_in '$tmp/order.d'"
+[ "$(sed 's|.*/||' "$tmp/out" | tr '\n' ' ')" = "B.conf _.conf a.conf c.off.conf " ] && ok "  ... by their bytes" || bad "  ... $(cat "$tmp/out")"
+
 # --------------- install.sh: what to install, the desktop app and the node
 # The whole script again, on a release that has desktop installers and a pill
 # with setup and join of its own, signed by the same key made here. Asked at
@@ -1960,7 +1987,7 @@ env >"$hs/st/joined_env"
 [ ! -e "$hs/st/join_ends" ] || { echo "pill-node: the disk is full"; exit 1; }
 if [ -e "$hs/st/join_refused" ]; then echo "WARN hub: closed: the join token was refused: used already"
 elif [ -e "$hs/st/join_deaf" ]; then printf '2026-12-26T06:30:53.0Z  INFO pill_node::link: hub: not connected error=no \033[31manswer\n'
-else : >"\$PILL_NODE_DATA/node.sqlite3"; echo "INFO pill_node::link: hub: connected hub=ws://hub.test:7801"; fi
+else data="\${PILL_NODE_DATA:-\$HOME/.pill/node}"; mkdir -p "\$data" && : >"\$data/node.sqlite3"; echo "INFO pill_node::link: hub: connected hub=ws://hub.test:7801"; fi
 echo \$\$ >"$hs/st/join_pid"
 exec sleep 60
 NODE
@@ -1997,7 +2024,15 @@ on="$hs/st/active"
 case "\$*" in *pill-node.service*) on="$hs/st/node_active" ;; esac
 case "\$1" in
   show-environment) [ ! -e "$hs/st/sd_down" ] ;;
-  is-active | cat) [ -e "\$on" ] ;;
+  # st/node_crashes: started again and again, its process gone each time.
+  is-active)
+    [ -e "\$on" ] || exit 3
+    if [ -e "$hs/st/node_crashes" ]; then w=activating rc=3; else w=active rc=0; fi
+    [ "\$2" = --quiet ] || echo "\$w"
+    exit "\$rc" ;;
+  show) if [ -e "\$on" ]; then echo "MainPID=\$(cat "$hs/st/node_flaps" 2>/dev/null || echo 4242)"; else echo MainPID=0; fi
+    [ ! -e "$hs/st/node_flaps" ] || echo "\$((\$(cat "$hs/st/node_flaps") + 1))" >"$hs/st/node_flaps" ;;
+  cat) [ -e "\$on" ] ;;
   restart | reload | start) [ -e "$hs/st/node_dies" ] || : >"\$on" ;;
   enable) case "\$*" in *--now*) : >"\$on" ;; esac ;;
   disable | stop) rm -f "\$on" ;;
@@ -2009,7 +2044,11 @@ echo "launchctl \$*" >>"$hlog"
 on="$hs/st/loaded"
 case "\$*" in *dev.pill.node*) on="$hs/st/node_loaded" ;; esac
 case "\$1" in
-  print | kill) [ -e "\$on" ] ;;
+  kill) [ -e "\$on" ] ;;
+  print)
+    [ -e "\$on" ] || exit 113
+    if [ -e "$hs/st/node_crashes" ]; then printf 'x = {\n\tstate = spawn scheduled\n\truns = 9\n\tlast exit code = 1\n}\n'
+    else printf 'x = {\n\tstate = running\n\tpid = 4242\n}\n'; fi ;;
   bootstrap) : >"\$on" ;;
   bootout) rm -f "\$on" ;;
 esac
@@ -2032,7 +2071,9 @@ case "\$1" in
 esac
 STUB
   printf '#!/bin/sh\necho "open $*" >>"%s"\n' "$hlog" >"$un/stubs/open"
-  printf '#!/bin/sh\ncat "%s/st/ps" 2>/dev/null\nexit 0\n' "$hs" >"$un/stubs/ps"
+  printf '#!/bin/sh\ncase "$*" in *ppid*) exec "%s" "$@" ;; esac\ncat "%s/st/ps" 2>/dev/null\nexit 0\n' "$(type -P ps || echo true)" "$hs" >"$un/stubs/ps"
+  # A second is waited in fifths: what is waited for here takes none.
+  printf '#!/bin/sh\n[ "$1" != 1 ] || set -- 0.2\nexec "%s" "$@"\n' "$(type -P sleep)" >"$un/stubs/sleep"
   printf '#!/bin/sh\necho "sudo $*" >>"%s"\nif [ "$1" = -n ]; then [ ! -e "%s/st/sudo_asks" ] || exit 1; shift; fi\nexec "$@"\n' "$hlog" "$hs" >"$un/stubs/sudo"
   chmod 755 "$un/stubs/"*
   # Only the tools it needs, so that what package manager is found is said
@@ -2045,7 +2086,8 @@ STUB
     rm -rf "$un/pm"; mkdir -p "$un/pm"
     for c in "$@"; do
       case "$c" in
-        dpkg-query | rpm) printf '#!/bin/sh\nif [ "$1" = -W ] || [ "$1" = -q ]; then [ -e "%s/st/pkg_now" ] && cat "%s/st/pkg_now"; exit; fi\necho "%s $*" >>"%s"\n' "$hs" "$hs" "$c" "$hlog" ;;
+        dpkg-query) printf '#!/bin/sh\n[ -e "%s/st/pkg_now" ] || exit 1\necho "$(cat "%s/st/pkg_state" 2>/dev/null || echo installed) $(cat "%s/st/pkg_now")"\n' "$hs" "$hs" "$hs" ;;
+        rpm) printf '#!/bin/sh\nif [ "$1" = -W ] || [ "$1" = -q ]; then [ -e "%s/st/pkg_now" ] && cat "%s/st/pkg_now"; exit; fi\necho "%s $*" >>"%s"\n' "$hs" "$hs" "$c" "$hlog" ;;
         *) printf '#!/bin/sh\necho "%s $*" >>"%s"\nif [ "$1" = update ]; then rm -f "%s/st/pkg_stale"; exit 0; fi\n[ ! -e "%s/st/pkg_stale" ] || exit 100\nfor f in "$@"; do :; done\n[ -f "$f" ] && cp "$f" "%s/st/installed" 2>/dev/null\n[ ! -e "%s/st/pkg_fails" ]\n' "$c" "$hlog" "$hs" "$hs" "$hs" "$hs" ;;
       esac >"$un/pm/$c"
       chmod 755 "$un/pm/$c"
@@ -2081,18 +2123,20 @@ STUB
   refused "--service-user with --cli-only" "--service-user goes with --hub or --node" --cli-only --service-user nobody
   refused "two places for the token" "the join token comes from one place" --node --join-stdin --join-file /x
   refused "--node with no address" "--node needs the hub's address" --node
-  for c in http://h:1 https://h h:1 ws:// "ws://a b" 'ws://h"x' "ws://h:1x" 'ws://h/%s\'; do refused "--hub-url $c" "--hub-url must be a ws:// or wss:// address" --node "--hub-url=$c"; done
+  for c in http://h:1 https://h h:1 ws:// "ws://a b" 'ws://h"x' "ws://h:1x" 'ws://h/%s\' ws://user@h:1 ws://h:0 ws://h:99999 ws://1.2.3.999:1 "ws://[::1::]:1" "ws://h/$(printf 'a\033[31m')" "$(printf 'ws://h\033:1')"; do refused "--hub-url $(printf '%s' "$c" | tr -d '\033')" "--hub-url must be a ws:// or wss:// address" --node "--hub-url=$c"; done
   refused "--node with no token" "--node needs the join token the hub gave" --node --hub-url ws://hub.test:7801
   refused "--join-file that is not there" "is not a file that can be read" --node --hub-url ws://hub.test:7801 --join-file "$tmp/no-token"
   printf 'pj_test\n' >"$tmp/token"; chmod 644 "$tmp/token"
   refused "--join-file others can read" "chmod 600 it first" --node --hub-url ws://hub.test:7801 --join-file "$tmp/token"
   chmod 600 "$tmp/token"
+  ln -s "$tmp/token" "$tmp/token-link"
+  refused "--join-file a link" "is a symbolic link" --node --hub-url ws://hub.test:7801 --join-file "$tmp/token-link"
   printf 'pj_a b\n' >"$tmp/token2"; chmod 600 "$tmp/token2"
   refused "a token of two words" "must be one word" --node --hub-url ws://hub.test:7801 --join-file "$tmp/token2"
   refused "a relative --node-data" "the node's data folder must be an absolute path" --node --hub-url ws://h:1 --node-data rel --join-file "$tmp/token"
   exits "install.sh: --join-stdin with nothing there (as under curl | bash)" 1 un_env "$tmp/opts-home" "$bash_bin" -s -- --node --hub-url ws://hub.test:7801 --join-stdin <"$hs/install.sh"
   grep -qF 'no join token on standard input' "$tmp/err" && ok "  ... says so, naming --join-file" || bad "  ... $(cat "$tmp/err")"
-  for c in wss://hub.example.com ws://127.0.0.1:7801 "ws://[::1]:7801" wss://hub.example.com/nodes; do
+  for c in wss://hub.example.com ws://my_hub:65535 ws://127.0.0.1:7801 "ws://[::1]:7801" wss://hub.example.com/nodes; do
     exits "install.sh: --hub-url $c passes the checks (then the download fails)" 1 hub_opts --node --hub-url "$c" --join-file "$tmp/token"
     grep -q 'could not download' "$tmp/err" && ok "  ... taken" || bad "  ... $(cat "$tmp/err")"
   done
@@ -2268,6 +2312,46 @@ PY
 "
     [ -f "$tmp/uni-old3/.config/systemd/user/pill-node.service" ] && [ "$(cat "$hs/st/joined_with")" = pj_typed ] && ok "  ... joined, and the node's service set up" || bad "  ... $(cat "$un/tty" "$hlog")"
     ! grep -qF pj_typed "$un/tty" && ok "  ... the token typed is not shown" || bad "  ... it is shown"
+    # The app's Add machine gives two lines to paste: this script's, then
+    # the join. Into a shell at a terminal, as they are pasted: the bare line
+    # hubs before --cli-only give, whose menu gets the second as its answer,
+    # and the line they give now.
+    paste_in() { # <home> <install.sh's options> <the second line> [<then wait for> <type>]...
+      local home="$1" one="cat '$hs/install.sh' | '$bash_bin'$2" two="$3"
+      shift 3
+      mkdir -p "$home"
+      un_env "$home" PS1='READY> ' PATH="$home/.local/bin:$un/pm:$un/stubs:$hs/stubs:$un/bin" "$py" -I "$un/pty.py" "$un/tty" "READY> " "$one
+$two
+" "$@" "READY> " "exit 0
+" -- "$bash_bin" --norc --noprofile --noediting -i
+    }
+    joins="printf '%s' 'pj_paste-1' | pill-node join --join-stdin --hub ws://hub.test:7801"
+    fresh Linux
+    h="$tmp/uni-paste"
+    exits "install.sh: Add machine's two lines pasted, the bare line of a hub before --cli-only" 0 paste_in "$h" "" "$joins"
+    [ "$(cat "$hs/st/joined_with")" = pj_paste-1 ] && grep -qxF 'Environment="PILL_HUB=ws://hub.test:7801"' "$h/.config/systemd/user/pill-node.service" && [ -e "$hs/st/node_active" ] && ok "  ... joins that hub, as a service" || bad "  ... $(cat "$un/tty" "$hlog")"
+    [ ! -e "$h/.config/systemd/user/pill-hub.service" ] && ! logged pill-hub && ! grep -qF 'Type 1, 2 or 3' "$un/tty" && ! logged from-installer && ok "  ... no hub of its own, the menu not at a loss" || bad "  ... $(cat "$un/tty" "$hlog")"
+    ! grep -rqF pj_paste-1 "$h" && ok "  ... the token kept nowhere" || bad "  ... it is in $(grep -rlF pj_paste-1 "$h")"
+    fresh Linux
+    h="$tmp/uni-paste2"
+    exits "install.sh: Add machine's two lines pasted, with --cli-only" 0 paste_in "$h" " -s -- --cli-only" "$joins" "hub: connected" "$(printf '\003')"
+    ! grep -qF "$q" "$un/tty" && [ "$(cat "$hs/st/joined_with")" = pj_paste-1 ] && [ -f "$h/.pill/node/node.sqlite3" ] && un_programs "$h" && [ ! -e "$h/.config" ] && ok "  ... asks nothing, and the second line joins" || bad "  ... $(cat "$un/tty" "$hlog")"
+    fresh Linux
+    h="$tmp/uni-paste3"
+    exits "install.sh: Move the hub's lines pasted, the bare line first" 0 paste_in "$h" "" "pill-hub move-in ~/pill-hub-move-1 --token hm_x --standalone"
+    un_programs "$h" && [ ! -e "$h/.config" ] && ! logged pill-hub && grep -qF 'paste it again' "$un/tty" && ok "  ... the programs alone, and to paste it again" || bad "  ... $(cat "$un/tty" "$hlog")"
+    # Read as text and held to its shape: anything more is no answer.
+    for c in "$joins; touch $tmp/ran" "$joins && true" "printf '%s' 'pj_x' | pill-node join --join-stdin --hub http://h:1" "printf '%s' '\$(touch $tmp/ran)' | pill-node join --join-stdin --hub ws://h:1"; do
+      fresh Linux
+      exits "install.sh at a terminal: $c" 130 un_tty "$tmp/uni-ttyj" "$q" "$c
+" "$q" "$(printf '\003')"
+      grep -qF 'Type 1, 2 or 3' "$un/tty" && [ ! -e "$tmp/ran" ] && un_none "$tmp/uni-ttyj" && ok "  ... not taken, not run" || bad "  ... $(cat "$un/tty")"
+    done
+    fresh Linux; : >"$hs/st/old_pill"
+    exits "install.sh at a terminal: 3, then the join command" 0 un_tty "$tmp/uni-old4" "$q" "3
+" "or the join command" "$joins
+"
+    [ "$(cat "$hs/st/joined_with")" = pj_paste-1 ] && [ -e "$hs/st/node_active" ] && ok "  ... joins with it" || bad "  ... $(cat "$un/tty" "$hlog")"
     # The desktop app from the menu, on a Mac: opened when asked.
     if [ ! -w /Applications ]; then
       fresh Darwin
@@ -2317,17 +2401,30 @@ PY
   exits "install.sh --desktop: sudo would ask for a password" 1 un_run "$tmp/uni-deb-s" --desktop
   ! logged "apt-get" && cmp -s "$want_deb.deb" "$tmp/uni-deb-s/.local/share/pill/downloads/$(basename "$want_deb").deb" && grep -qF "sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y $tmp/uni-deb-s/.local/share/pill/downloads/" "$tmp/err" \
     && ok "  ... the checked package kept, and the command that installs it" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  echo mine >"$tmp/mine"
+  ln -sf "$tmp/mine" "$tmp/uni-deb-s/.local/share/pill/downloads/$(basename "$want_deb").deb"
+  exits "install.sh --desktop: kept again, a link in its place" 1 un_run "$tmp/uni-deb-s" --desktop
+  [ "$(cat "$tmp/mine")" = mine ] && [ ! -L "$tmp/uni-deb-s/.local/share/pill/downloads/$(basename "$want_deb").deb" ] && [ "$(ls -A "$tmp/uni-deb-s/.local/share/pill/downloads")" = "$(basename "$want_deb").deb" ] && ok "  ... not written through" || bad "  ... $(cat "$tmp/mine"; ls -lA "$tmp/uni-deb-s/.local/share/pill/downloads")"
+  fresh Linux
+  mkdir -p "$tmp/uni-rel/rel-tmp"
+  rel_tmp() { (cd "$tmp/uni-rel" && un_env "$tmp/uni-rel" TMPDIR=rel-tmp "$bash_bin" "$hs/install.sh" --desktop </dev/null); }
+  exits "install.sh --desktop, a relative TMPDIR" 0 rel_tmp
+  grep -Eq '^apt-get install -y /.*/rel-tmp/.*\.deb$' "$hlog" && [ -z "$(ls -A "$tmp/uni-rel/rel-tmp")" ] && ok "  ... the package named by its whole path" || bad "  ... $(cat "$hlog")"
   fresh Linux; echo 10.0.0 >"$hs/st/pkg_now"
   exits "install.sh --desktop: older than the one installed" 1 un_run "$tmp/uni-deb-o" --desktop
   grep -qF '9.9.9 is older than Pill 10.0.0' "$tmp/err" && [ ! -s "$hs/st/installed" ] && ok "  ... refused" || bad "  ... $(cat "$tmp/err")"
+  echo config-files >"$hs/st/pkg_state"
+  exits "install.sh --desktop: a newer one removed since, its settings left (dpkg's config-files)" 0 un_run "$tmp/uni-deb-r" --desktop
+  rm "$hs/st/pkg_state"
   exits "install.sh --desktop --allow-downgrade" 0 un_run "$tmp/uni-deb-o" --desktop --allow-downgrade
   logged "apt-get install -y --allow-downgrades" && ok "  ... taken" || bad "  ... $(cat "$hlog")"
   fresh Linux; un_pm rpm dnf dpkg
   exits "install.sh --desktop (Fedora, dpkg there as well)" 0 un_run "$tmp/uni-rpm" --desktop
   cmp -s "$hs/st/installed" "$want_deb.rpm" && logged "dnf install -y " && ok "  ... the .rpm, by dnf" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  grep -v '^ *#' "$inst" >"$tmp/inst.code"
   fresh Linux; un_pm rpm zypper
   exits "install.sh --desktop (openSUSE)" 0 un_run "$tmp/uni-zyp" --desktop
-  cmp -s "$hs/st/installed" "$want_deb.rpm" && logged "zypper --non-interactive --no-gpg-checks install " && ok "  ... the .rpm, by zypper" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  cmp -s "$hs/st/installed" "$want_deb.rpm" && logged "zypper --non-interactive install --allow-unsigned-rpm " && ! grep -q -- '--no-gpg-checks' "$hlog" "$tmp/inst.code" && ok "  ... the .rpm, by zypper, that file alone let by unsigned" || bad "  ... $(cat "$tmp/err" "$hlog")"
   fresh Linux; un_pm
   h="$tmp/uni app%1"
   exits "install.sh --desktop (no package manager it knows)" 0 un_run "$h" --desktop
@@ -2435,6 +2532,23 @@ PY
   is_mode "$off" && ok "  ... the hub alone" || bad "  ... $(cat "$unit")"
   exits "  ... then --hub --with-node, PILL_HUB_ONLY=1 set" 0 un_env "$h" PILL_HUB_ONLY=1 "$bash_bin" "$hs/install.sh" --hub --with-node
   is_mode "$beside" && ok "  ... the option says it" || bad "  ... $(cat "$unit")"
+  # Where it takes other machines: no option of its own, so written back.
+  exits "install.sh --hub-only, no PILL_HUB_NODES" 0 un_run "$h" --hub-only
+  grep -qF 'nodes:   other machines cannot join yet: set PILL_HUB_NODES' "$tmp/out" && ok "  ... says what other machines need to join" || bad "  ... $(cat "$tmp/out")"
+  { sed '/PILL_HUB_CLIENTS/a\
+Environment="PILL_HUB_NODES=100.64.0.1:7421"\
+Environment="PILL_HUB_NODES_URL=ws://atlas.example.ts.net:7421"' "$unit"; } >"$tmp/nodes" && cp "$tmp/nodes" "$unit"
+  cp "$unit" "$hs/unit.before"
+  : >"$hlog"
+  exits "install.sh --hub, a unit with PILL_HUB_NODES and _URL" 0 un_run "$h" --hub
+  cmp -s "$unit" "$hs/unit.before" && logged "reload pill-hub.service" && ! grep -qF 'nodes:' "$tmp/out" && ok "  ... both kept, the hub only reloaded" || bad "  ... $(diff "$hs/unit.before" "$unit"; cat "$tmp/out")"
+  sed 's/^Environment="PILL_HUB_NODES=.*/Environment="PILL_HUB_NODES=100.64.0.1:7421" "X=1"/' "$hs/unit.before" >"$unit"
+  cp "$unit" "$hs/unit.odd"
+  exits "install.sh --hub, a unit whose PILL_HUB_NODES is not plain" 1 un_run "$h" --hub
+  grep -qF 'could not read PILL_HUB_NODES plainly' "$tmp/err" && cmp -s "$unit" "$hs/unit.odd" && ok "  ... refused, never dropped in silence" || bad "  ... $(cat "$tmp/err")"
+  cp "$hs/unit.before" "$unit"
+  exits "install.sh --hub --with-node, PILL_HUB_NODES set" 0 un_run "$h" --hub --with-node
+  is_mode "$beside" && grep -qxF 'Environment="PILL_HUB_NODES=100.64.0.1:7421"' "$unit" && ok "  ... kept whatever else changes" || bad "  ... $(cat "$unit")"
   # Drop-ins that say it: the last one is what systemd applies.
   mkdir -p "$unit.d"
   drop="$unit.d/20-node.conf"
@@ -2478,6 +2592,9 @@ PY
     mac_off && logged "launchctl kill SIGHUP gui/1000/dev.pill.hub" && ok "  ... stays the hub alone, reloaded" || bad "  ... $(cat "$tmp/err" "$plist")"
     exits "  ... then --hub --with-node" 0 un_run "$h" --hub --with-node
     ! mac_off && grep -qF 'PillNode.app/Contents/MacOS/pill-node</string>' "$plist" && ok "  ... PillNode.app's node beside it" || bad "  ... $(cat "$tmp/err" "$plist")"
+    awk '/<key>PILL_HUB_CLIENTS</ { print "    <key>PILL_HUB_NODES</key>\n    <string>100.64.0.1:7421</string>" } { print }' "$plist" >"$tmp/nodes" && cp "$tmp/nodes" "$plist"
+    exits "  ... then a bare --hub, PILL_HUB_NODES in its plist" 0 un_run "$h" --hub
+    grep -A 1 '<key>PILL_HUB_NODES</key>' "$plist" | grep -qxF '    <string>100.64.0.1:7421</string>' && ok "  ... kept" || bad "  ... $(cat "$tmp/err" "$plist")"
   fi
 
   # ----- this machine as a node (--node)
@@ -2518,6 +2635,23 @@ PY
   exits "install.sh --node, running, a token the hub refuses" 1 node_new
   grep -qF 'the hub refused the join token' "$tmp/err" && [ -e "$hs/st/node_active" ] && cmp -s "$unit" "$hs/node.before" && join_gone && ok "  ... said, the node running again as before" || bad "  ... $(cat "$tmp/err" "$hlog")"
   rm "$hs/st/join_refused"
+  # Interrupted while it joins: the service it stopped is started again.
+  : >"$hs/st/join_deaf"
+  if command -v python3 >/dev/null 2>&1; then
+    rm -f "$hs/st/join_pid"
+    exits "install.sh --node, running, Ctrl-C as it joins again" 130 un_env "$h" PILL_NODE_JOIN_TIMEOUT=30 "$py" -I "$un/pty.py" "$un/tty" "joining ws://" "$(printf '\003')" -- "$bash_bin" "$hs/install.sh" --node --hub-url ws://hub.test:7801 --join-file "$tmp/token"
+    [ -e "$hs/st/node_active" ] && join_gone && grep -qF 'the node runs again as it was set up before' "$un/tty" && cmp -s "$unit" "$hs/node.before" && ok "  ... the node runs again as before, and it is said" || bad "  ... $(cat "$un/tty" "$hlog")"
+  fi
+  for c in TERM HUP; do
+    rm -f "$hs/st/join_pid"
+    un_env "$h" PILL_NODE_JOIN_TIMEOUT=30 "$bash_bin" -c 'echo "$$" >"$0"; exec "$BASH" "$@"' "$hs/st/pid" "$hs/install.sh" --node --hub-url ws://hub.test:7801 --join-file "$tmp/token" </dev/null >"$tmp/out" 2>"$tmp/err" &
+    b=$!
+    for _ in $(seq 100); do [ ! -e "$hs/st/join_pid" ] || break; sleep 0.2; done
+    kill -"$c" "$(cat "$hs/st/pid")"
+    wait "$b"
+    [ -e "$hs/st/node_active" ] && join_gone && grep -qF 'the node runs again as it was set up before' "$tmp/err" && ok "install.sh --node, running, SIG$c as it joins again: the node runs again as before" || bad "install.sh --node, SIG$c: $(cat "$tmp/err" "$hlog")"
+  done
+  rm "$hs/st/join_deaf"
   : >"$hlog"
   hub_base= exits "install.sh --uninstall-node" 0 un_env "$h" PILL_BASE_URL=file:///nonexistent "$bash_bin" "$hs/install.sh" --uninstall-node
   [ ! -e "$unit" ] && logged "systemctl --user disable --now pill-node.service" && logged "systemctl --user daemon-reload" && ok "  ... disabled and removed, with nothing downloaded" || bad "  ... $(cat "$tmp/err" "$hlog")"
@@ -2542,6 +2676,12 @@ PY
   h="$tmp/uni-node-dies"
   exits "install.sh --node: a service that does not stay up" 1 node_new
   grep -qF 'the node did not stay up: see journalctl --user -u pill-node.service' "$tmp/err" && ok "  ... said, with its log" || bad "  ... $(cat "$tmp/err")"
+  for c in "node_crashes|keeps failing" "node_flaps|is another process each time"; do
+    fresh Linux; echo 1 >"$hs/st/${c%%|*}"
+    h="$tmp/uni-node-${c%%|*}"
+    exits "install.sh --node: a service that ${c#*|}" 1 node_new
+    grep -qF 'the node did not stay up' "$tmp/err" && ! grep -qF 'runs as a service' "$tmp/out" && ok "  ... said" || bad "  ... $(cat "$tmp/out" "$tmp/err")"
+  done
   # The token on standard input, the script a file.
   fresh Linux
   h="$tmp/uni-node-stdin"
@@ -2560,6 +2700,33 @@ PY
     exits "install.sh ${c%% *}, a unit with a key of its own" 1 un_run "$h" $c
     grep -qF 'was not set up by this installer' "$tmp/err" && cmp -s "$unit" "$hs/node.foreign" && ok "  ... left alone" || bad "  ... $(cat "$tmp/err")"
   done
+  # Its key said some other way: the options it would ask for do not make it
+  # this installer's to write over.
+  own_unit() { printf '[Service]\nExecStart="/x/pill-node" run\nEnvironment="PILL_HUB=ws://h:1"\nEnvironment="PILL_NODE_DATA=/x/data"\n'; }
+  for c in 'EnvironmentFile=/x/env' ' EnvironmentFile = -/x/env' 'LoadCredential=key:/x/key' 'Environment=PILL_ENGINE_PORT=1' 'ExecStartPre=/x/setup'; do
+    { own_unit; printf '%s\n' "$c"; } >"$unit"
+    cp "$unit" "$hs/node.foreign"
+    : >"$hlog"
+    exits "install.sh --node --node-data, a unit with $c" 1 un_run "$h" --node --hub-url ws://h:1 --node-data "$h/data" --join-file "$tmp/token"
+    grep -qF 'was not set up by this installer' "$tmp/err" && cmp -s "$unit" "$hs/node.foreign" && [ ! -s "$hlog" ] && ok "  ... left alone" || bad "  ... $(cat "$tmp/err")"
+  done
+  printf '[Service]\nExecStart=/x/start-my-node\n' >"$unit"
+  exits "install.sh --uninstall-node, a unit that runs something else" 1 un_run "$h" --uninstall-node
+  [ -e "$unit" ] && ok "  ... left alone" || bad "  ... removed"
+  rm "$unit"
+  # Its drop-ins not to be read: asked of before anything else, unit or not.
+  mkdir -p "$unit.d"
+  printf '[Service]\nEnvironment=PILL_HUB=ws://other:1\n' >"$unit.d/o.conf"
+  exits "install.sh --node, a drop-in cat cannot read" 1 un_env "$h" PATH="$fc:$un/pm:$un/stubs:$hs/stubs:$un/bin" "$bash_bin" "$hs/install.sh" --node --hub-url ws://h:1 --join-file "$tmp/token"
+  grep -qF "could not read the drop-ins in $unit.d" "$tmp/err" && ok "  ... refused" || bad "  ... $(cat "$tmp/err")"
+  if [ "$(id -u)" != 0 ]; then
+    for c in 000 444; do
+      chmod "$c" "$unit.d"
+      exits "install.sh --node, a drop-ins folder of mode $c" 1 un_run "$h" --node --hub-url ws://h:1 --join-file "$tmp/token"
+      grep -qF "could not read the drop-ins in $unit.d" "$tmp/err" && [ ! -e "$unit" ] && ok "  ... refused, not passed over" || bad "  ... $(cat "$tmp/err")"
+      chmod 755 "$unit.d"
+    done
+  fi
   # macOS: a LaunchAgent, PillNode.app's program.
   fresh Darwin
   h="$tmp/uni-node-mac"
@@ -2572,6 +2739,15 @@ PY
   : >"$hlog"
   exits "install.sh --node (macOS): run again" 0 un_run "$h" --node
   ! logged bootout && ! logged "pill-node join" && ok "  ... left running" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  : >"$hs/st/node_crashes"
+  exits "install.sh --node (macOS): run again, the job loaded and failing" 1 un_run "$h" --node
+  grep -qF 'the node did not stay up' "$tmp/err" && ! grep -qF 'already running' "$tmp/out" && ok "  ... not said to run" || bad "  ... $(cat "$tmp/out" "$tmp/err")"
+  rm "$hs/st/node_crashes"
+  cp "$plist" "$hs/node.plist"
+  sed 's|<string>run</string>|<string>run</string><string>--x</string>|' "$hs/node.plist" >"$plist"
+  exits "install.sh --node (macOS): a plist changed since" 1 un_run "$h" --node
+  grep -qF 'was not set up by this installer' "$tmp/err" && ok "  ... left alone" || bad "  ... $(cat "$tmp/err")"
+  cp "$hs/node.plist" "$plist"
   exits "install.sh --uninstall-node (macOS)" 0 un_run "$h" --uninstall-node
   [ ! -e "$plist" ] && logged "launchctl bootout gui/1000/dev.pill.node" && [ -f "$h/.pill/node/node.sqlite3" ] && ok "  ... booted out and removed, its data kept" || bad "  ... $(cat "$tmp/err" "$hlog")"
   ! logged dev.pill.hub && ok "  ... the hub's job never touched" || bad "  ... $(cat "$hlog")"

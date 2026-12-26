@@ -64,8 +64,9 @@ What to install:
                            or .AppImage that fits on Linux
   --hub                    the programs, then a hub as a service: systemd on
                            Linux, launchd on macOS (PILL_INSTALL_HUB=1)
-  --hub-only               as --hub, with no node on this machine: agents run
-                           on the machines you connect (PILL_HUB_ONLY=1)
+  --hub-only               as --hub, with no node on this machine. Another
+                           machine can join it only once PILL_HUB_NODES names
+                           an address that machine reaches (PILL_HUB_ONLY=1)
   --node                   the programs, then this machine as a node of a hub
                            elsewhere, as a service
   --cli-only               the programs alone: pill, pill-hub, pill-node
@@ -361,7 +362,10 @@ hub_check() {
       esac
     fi
   fi
-  if [ "$hub" = 1 ]; then hub_mode_check; fi
+  if [ "$hub" = 1 ]; then
+    hub_mode_check
+    hub_nodes_check
+  fi
   if [ -z "$hub_data" ] && [ "$unread" = 0 ]; then
     if [ "$hub_uid" = 0 ] && [ "$hub_os" = macos ]; then hub_data="/Library/Application Support/Pill/hub"
     elif [ "$hub_uid" = 0 ]; then hub_data=/var/lib/pill-hub
@@ -424,7 +428,7 @@ hub_mode_check() {
   local f t v rc over="" over_in="" over_said=""
   hub_mode="${hub_mode:-}"
   if [ "$hub_os" = linux ]; then
-    for f in "$hub_unit.d"/*.conf; do
+    while IFS= read -r f; do
       [ -f "$f" ] || continue
       rc=0
       v="$(hub_sd_said PILL_HUB_LOCAL_NODE <"$f")" || rc=$?
@@ -433,7 +437,7 @@ hub_mode_check() {
         1) ;;
         *) die "the drop-in $f sets or unsets PILL_HUB_LOCAL_NODE in a way that cannot be read plainly, and applies over the unit --hub writes: take that out of it, then pass --hub-only or --with-node instead" ;;
       esac
-    done
+    done <<<"$(hub_sd_files_in "$hub_unit.d")"
   fi
   if [ -z "$hub_mode" ]; then
     hub_mode="${over:-node}"
@@ -458,6 +462,39 @@ hub_mode_check() {
     if [ "$hub_mode" = only ]; then t="--hub-only"; else t="--with-node"; fi
     die "the drop-in $over_in sets PILL_HUB_LOCAL_NODE=$over_said, which would override $t: take that line out of $over_in (or remove the file), then run this again"
   fi
+}
+
+# Where the hub takes nodes on other machines (PILL_HUB_NODES), and the
+# address they dial (PILL_HUB_NODES_URL), as its unit or plist says them: no
+# option sets them, so --hub writes back what is there, or the next upgrade
+# would cut every such node off. A drop-in's own stay in it. hub_nodes_on is
+# 1 when either is set, whoever says it.
+hub_nodes_check() {
+  local k v rc unsure=""
+  hub_nodes="" hub_nodes_url="" hub_nodes_on=0
+  if [ "$hub_os" = linux ] && [ -d "$hub_unit.d" ]; then
+    rc=0
+    hub_sd_dropins 2>/dev/null | hub_sd_said PILL_HUB_NODES >/dev/null || rc=$?
+    [ "$rc" = 1 ] || hub_nodes_on=1
+  fi
+  [ -f "$hub_unit" ] || return 0
+  for k in PILL_HUB_NODES PILL_HUB_NODES_URL; do
+    rc=0
+    if [ "$hub_os" = linux ]; then v="$(hub_sd_said "$k" 2>/dev/null <"$hub_unit")" || rc=$?
+    else v="$(hub_said "$k")" || rc=$?; fi
+    if [ "$rc" = 1 ]; then continue; fi
+    if [ "$rc" != 0 ]; then
+      # Said, but not plainly: never dropped in silence. A file the unit
+      # reads may say it too, which cannot be known.
+      if [ "$hub_os" = linux ] && ! grep -q "$k=" "$hub_unit" 2>/dev/null; then
+        unsure=1
+        continue
+      fi
+      die "could not read $k plainly from $hub_unit, set up before, and writing it anew would cut off the nodes on other machines: write it there as one plain line of its own, then run this again"
+    fi
+    if [ "$k" = PILL_HUB_NODES ]; then hub_nodes="$v" hub_nodes_on=1; else hub_nodes_url="$v"; fi
+  done
+  [ -z "$unsure" ] || warn "$hub_unit may have set PILL_HUB_NODES somewhere it cannot be read from: if it did, set it again for nodes on other machines"
 }
 
 # What the service already set up says of $1 (PILL_HUB_DATA,
@@ -520,11 +557,23 @@ hub_sd_dropins() {
   if [ -d "$hub_unit.d" ]; then
     [ -r "$hub_unit.d" ] && [ -x "$hub_unit.d" ] || return 1
   fi
-  for f in "$hub_unit.d"/*.conf; do
+  while IFS= read -r f; do
     [ -f "$f" ] || continue
     echo
     cat "$f" || return 1
-  done
+  done <<<"$(hub_sd_files_in "$hub_unit.d")"
+}
+
+# The drop-ins in the folder $1, a path a line, as systemd orders them: by
+# their bytes, whatever this locale's order is. In a subshell, for the
+# locale to end with it.
+hub_sd_files_in() {
+  (
+    LC_ALL=C
+    for f in "$1"/*.conf; do
+      if [ -f "$f" ]; then printf '%s\n' "$f"; fi
+    done
+  )
 }
 
 # The value a unit (on stdin) gives $1, printed (exit 0) when one line
@@ -696,6 +745,8 @@ hub_env() {
   local node="" # the node's program, here
   echo "PILL_HUB_DATA=$hub_data"
   echo "PILL_HUB_CLIENTS=$clients"
+  if [ -n "${hub_nodes:-}" ]; then echo "PILL_HUB_NODES=$hub_nodes"; fi
+  if [ -n "${hub_nodes_url:-}" ]; then echo "PILL_HUB_NODES_URL=$hub_nodes_url"; fi
   if [ -d "$share/app" ]; then echo "PILL_HUB_APP=$share/app"; fi
   if [ -d "$share/plugins" ]; then echo "PILL_HUB_PLUGINS=$share/plugins"; fi
   if [ -d "$share/harnesses" ]; then echo "PILL_HUB_HARNESSES=$share/harnesses"; fi
@@ -1028,18 +1079,114 @@ hub_status() {
   else echo "systemctl --user status pill-hub.service"; fi
 }
 
+# What the hub's list of devices (stdin, as `pill-hub get rows` prints it)
+# says: exits 0 when one is paired, 1 when none is, 2 when it cannot be told.
+# None is only ever said by a whole answer, one JSON object read to its last
+# byte: "ok" true, "has_more" false (a hub from before it answered by the
+# page says none, and gives every row), and "revoked" true in every row. One
+# cut short, of another shape or longer than any likely list is not told.
+hub_devices_said() {
+  od -An -v -tu1 | LC_ALL=C awk '
+    { for (i = 1; i <= NF; i++) if (n <= 1048576) b[++n] = $i + 0 }
+    END { exit said() }
+
+    function said() {
+      if (n == 0 || n > 1048576) return 2
+      p = 1; rows = -1
+      space()
+      if (b[p] != 123 || !object("answer", 1)) return 2
+      space()
+      if (p != n + 1 || ok != "true" || rows < 0) return 2
+      if (paired) return 0
+      if (odd || (more != "" && more != "false")) return 2
+      return 1
+    }
+
+    function space() { while (p <= n && (b[p] == 32 || b[p] == 9 || b[p] == 10 || b[p] == 13)) p++ }
+
+    # Any value at p, its kind left in kind.
+    function value(where, depth,   c) {
+      if (depth > 64) return 0
+      space()
+      if (p > n) return 0
+      c = b[p]
+      if (c == 34) { if (!string()) return 0; kind = "string"; return 1 }
+      if (c == 123) { if (!object(where, depth)) return 0; kind = "object"; return 1 }
+      if (c == 91) { if (!list(where, depth)) return 0; kind = "list"; return 1 }
+      kind = ""
+      while (p <= n && ((b[p] >= 97 && b[p] <= 122) || (b[p] >= 48 && b[p] <= 57) || b[p] == 43 || b[p] == 45 || b[p] == 46 || b[p] == 69)) {
+        if (length(kind) > 32) return 0
+        kind = kind sprintf("%c", b[p++])
+      }
+      return kind == "true" || kind == "false" || kind == "null" || kind ~ /^-?(0|[1-9][0-9]*)([.][0-9]+)?([eE][-+]?[0-9]+)?$/
+    }
+
+    # The members of the answer, of a device and of the row in it are looked
+    # at; of anything deeper, none is.
+    function object(where, depth,   name, into) {
+      p++; space()
+      if (b[p] == 125) { p++; return 1 }
+      while (1) {
+        space()
+        if (!string()) return 0
+        name = str
+        space()
+        if (b[p++] != 58) return 0
+        space()
+        into = ""
+        if (where == "answer" && name == "result") { if (rows >= 0 || b[p] != 91) return 0; into = "devices" }
+        if (where == "device" && name == "row") into = "row"
+        if (!value(into, depth + 1)) return 0
+        if (where == "answer" && name == "ok") { if (ok != "") return 0; ok = kind }
+        if (where == "answer" && name == "has_more") { if (more != "") return 0; more = kind }
+        if ((where == "device" || where == "row") && name == "revoked") { if (revoked != "") return 0; revoked = kind }
+        space()
+        if (b[p] == 44) { p++; continue }
+        return b[p++] == 125
+      }
+    }
+
+    function list(where, depth) {
+      if (where == "devices") rows = 0
+      p++; space()
+      if (b[p] == 93) { p++; return 1 }
+      while (1) {
+        revoked = where == "devices" ? "" : revoked
+        if (!value(where == "devices" ? "device" : "", depth + 1)) return 0
+        if (where == "devices") {
+          rows++
+          if (kind != "object" || (revoked != "true" && revoked != "false")) odd = 1
+          else if (revoked == "false") paired = 1
+        }
+        space()
+        if (b[p] == 44) { p++; continue }
+        return b[p++] == 93
+      }
+    }
+
+    # Read as it is written, an escape left as one: no name looked for has any.
+    function string(   c) {
+      str = ""
+      if (p > n || b[p++] != 34) return 0
+      while (p <= n) {
+        c = b[p++]
+        if (c == 34) return 1
+        if (c < 32) return 0
+        if (c == 92) { if (p > n || b[p] < 32) return 0; p++; str = str "?" }
+        else if (length(str) < 64) str = str (c < 127 ? sprintf("%c", c) : "?")
+      }
+      return 0
+    }'
+}
+
 # Has the hub a device paired (0), none (1), or could it not be told (2)?
 # Asked before a pairing link is: a hub may make one whoever is paired, and
 # an upgrade must not leave a link that lets a device in where its output is
-# kept (cloud-init, CI). Each device says "revoked"; one named to look as if
-# it did has its quotes escaped, and is not taken for it.
+# kept (cloud-init, CI).
 hub_paired() {
   local said
   said="$(hub_as env "PILL_HUB_DATA=$hub_data" "$install_dir/pill-hub" get rows '{"kind":"device","limit":5000}' 2>/dev/null)" || return 2
-  if printf '%s\n' "$said" | grep -Eq '"revoked": *false'; then return 0; fi
-  printf '%s\n' "$said" | grep -Eq '"ok": *true' || return 2
-  if printf '%s\n' "$said" | grep -Eq '"has_more": *true'; then return 2; fi
-  return 1
+  printf '%s\n' "$said" | hub_devices_said
 }
 
 hub_provision() {
@@ -1048,7 +1195,10 @@ hub_provision() {
   if [ "$hub_os" = linux ]; then hub_systemd; else hub_launchd; fi
   hub_wait_healthy
   echo "pill hub $version is running at http://$clients/"
-  if [ "${hub_mode:-}" = only ]; then echo "  mode:    hub only, no node on this machine (--hub --with-node adds one)"; fi
+  if [ "${hub_mode:-}" = only ]; then
+    echo "  mode:    hub only, no node on this machine (--hub --with-node adds one)"
+    if [ "${hub_nodes_on:-0}" = 0 ]; then echo "  nodes:   other machines cannot join yet: set PILL_HUB_NODES to an <address>:<port> of this one that they reach"; fi
+  fi
   echo "  data:    $hub_data (back it up: record.db, and master.key when the hub keeps its key there)"
   echo "  status:  $(hub_status)"
   hub_paired || paired=$?
@@ -1137,15 +1287,43 @@ node_where() {
   if [ "$hub_os" = linux ]; then node_unit="$(dirname "$hub_unit")/pill-node.service"; else node_unit="$(dirname "$hub_unit")/dev.pill.node.plist"; fi
 }
 
-# Was the node's service set up some other way, with its key or its id in
-# it? Written over or removed, that node would be lost.
+# Was the node's service set up some other way than --node writes it? It is
+# written over or removed only when it was: another may hold the node's key,
+# or say where it is, and that node would be lost. --node's own runs
+# pill-node run and nothing else, sets no PILL_ variable but its two, and
+# has systemd read nothing from a file for it.
 node_foreign() {
-  local t=""
-  if [ "$hub_os" = linux ]; then t="$(node_as_svc hub_sd_files 2>/dev/null)" || :
-  elif command -v plutil >/dev/null 2>&1; then t="$(plutil -convert xml1 -o - "$node_unit" 2>/dev/null)" || :; fi
-  [ -n "$t" ] || t="$(cat "$node_unit" 2>/dev/null)" || :
-  case "$t" in *PILL_NODE_KEY* | *PILL_NODE_ID* | *PILL_NODE_JOIN*) return 0 ;; esac
-  return 1
+  local t all vars
+  if [ "$hub_os" = linux ]; then
+    t="$(cat "$node_unit" 2>/dev/null)" || die "could not read $node_unit, set up before: make it readable, then run this again"
+    all="$(node_as_svc hub_sd_files 2>/dev/null)" || all="$t"
+    if printf '%s\n' "$t" | grep -Eq '^[[:space:]]*(EnvironmentFile|PassEnvironment|LoadCredential|LoadCredentialEncrypted|SetCredential|SetCredentialEncrypted|ImportCredential)[[:space:]]*='; then return 0; fi
+    [ "$(printf '%s\n' "$t" | grep -Ec '^[[:space:]]*Exec[A-Za-z]*[[:space:]]*=')" = 1 ] && printf '%s\n' "$t" | grep -Eq '^ExecStart=".*/pill-node" run$' || return 0
+    vars="$(printf '%s\n' "$t" | grep -Eo 'PILL_[A-Z0-9_]+=')" || vars=""
+  else
+    if command -v plutil >/dev/null 2>&1; then t="$(plutil -convert xml1 -o - "$node_unit" 2>/dev/null)" || t=""; else t="$(cat "$node_unit" 2>/dev/null)" || t=""; fi
+    all="$t"
+    case "$t" in *"<key>Program</key>"*) return 0 ;; esac
+    case "$(printf '%s\n' "$t" | tr -d ' \t\n')" in *"<key>ProgramArguments</key><array><string>"*"/pill-node</string><string>run</string></array>"*) ;; *) return 0 ;; esac
+    vars="$(printf '%s\n' "$t" | grep -Eo '<key>PILL_[A-Z0-9_]+</key>' | sed -e 's/^<key>//' -e 's/<.*/=/')" || vars=""
+  fi
+  case "$all" in *PILL_NODE_KEY* | *PILL_NODE_ID* | *PILL_NODE_JOIN*) return 0 ;; esac
+  # What is left once its own two are taken out.
+  [ -n "$(printf '%s\n' "$vars" | sed -e '/^PILL_HUB=$/d' -e '/^PILL_NODE_DATA=$/d')" ]
+}
+
+# Is $1 a hub's address for nodes: ws:// or wss://, a host name, IPv4 address
+# or [IPv6], a port 1 to 65535 if any, and a path if any? With no user in
+# it, and nothing a unit or a terminal would read otherwise.
+node_hub_ok() {
+  local host port="" re='^wss?://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:([0-9]{1,5}))?(/[^[:space:][:cntrl:]"\<>]*)?$' re_name='^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$'
+  [[ "$1" =~ $re ]] || return 1
+  host="${BASH_REMATCH[1]}" port="${BASH_REMATCH[3]}"
+  if [ -n "$port" ]; then [ "$((10#$port))" -ge 1 ] && [ "$((10#$port))" -le 65535 ] || return 1; fi
+  case "$host" in
+    "["* | *[!0-9.]*) if [ "${host#"["}" != "$host" ]; then hub_host "$host"; else [[ "$host" =~ $re_name ]]; fi ;;
+    *) hub_ipv4 "$host" ;;
+  esac
 }
 
 # Checks --node's options (and --uninstall-node's), before anything is
@@ -1153,23 +1331,25 @@ node_foreign() {
 # As with the hub, what the service set up before says stands unless given
 # again, is asked for when it is not said plainly, and no drop-in may undo it.
 node_check() {
-  local f k v rc want="" re_hub='^wss?://[^][:space:]"\\<>[/:]+(:[0-9]+)?(/[^[:space:]"\\<>]*)?$' re_hub6='^wss?://\[[0-9A-Fa-f:.]+\](:[0-9]+)?(/[^[:space:]"\\<>]*)?$' re_user='^[A-Za-z_][A-Za-z0-9_.-]*$'
+  local f k v rc want="" dropins="" re_user='^[A-Za-z_][A-Za-z0-9_.-]*$'
   node_where
   node_had=0
   if [ -f "$node_unit" ]; then
     node_had=1
-    if node_foreign; then die "$node_unit holds this node's own key, id or join token: it was not set up by this installer, which leaves it alone"; fi
+    if node_foreign; then die "$node_unit was not set up by this installer, or was changed since (it may hold the node's own key, id or join token, or say where they are): it is left alone. Keep what it holds and remove it yourself to set the node up from here"; fi
   fi
-  if [ "$node" = 1 ] && [ "$hub_os" = linux ]; then
-    for f in "$node_unit.d"/*.conf; do
+  if [ "$node" = 1 ] && [ "$hub_os" = linux ] && [ -d "$node_unit.d" ]; then
+    node_as_svc hub_sd_dropins >/dev/null 2>&1 \
+      || die "could not read the drop-ins in $node_unit.d, which apply over the unit --node writes: make them readable, or remove the ones done with"
+    dropins="$(hub_sd_files_in "$node_unit.d")"
+    while IFS= read -r f; do
       [ -f "$f" ] || continue
-      [ -r "$f" ] || die "could not read the drop-in $f, which applies over the unit --node writes: make it readable, or remove it"
       for k in PILL_HUB PILL_NODE_DATA; do
         rc=0
         hub_sd_said "$k" <"$f" >/dev/null || rc=$?
         [ "$rc" = 1 ] || die "the drop-in $f sets (or may set) $k, which would override the unit --node writes: take that out of it, then pass --hub-url or --node-data instead"
       done
-    done
+    done <<<"$dropins"
   fi
   if [ "$node_had" = 1 ]; then
     if [ -z "$node_hub" ]; then
@@ -1197,13 +1377,13 @@ node_check() {
     else node_data="$HOME/.pill/node"; fi
   fi
   [ "$node" = 1 ] || return 0
-  if [ "$hub_os" = linux ]; then
-    for f in "$node_unit.d"/*.conf; do
+  if [ -n "$dropins" ]; then
+    while IFS= read -r f; do
       [ -f "$f" ] || continue
       rc=0
       v="$(hub_sd_said User <"$f")" || rc=$?
       [ "$rc" = 1 ] || { [ "$rc" = 0 ] && [ "$v" = "$service_user" ]; } || die "the drop-in $f sets the user the node runs as, which would override the unit --node writes: take that out of it, then pass --service-user instead"
-    done
+    done <<<"$dropins"
   fi
   hub_one_line "the install folder" "$install_dir"
   hub_one_line "--hub-url" "$node_hub"
@@ -1213,7 +1393,7 @@ node_check() {
   case "$node_data" in /*) ;; *) die "the node's data folder must be an absolute path, not $node_data" ;; esac
   case "/$node_data/" in */../* | */./*) die "the node's data folder must not hold . or .. ($node_data)" ;; esac
   [ -n "$node_hub" ] || die "--node needs the hub's address for nodes: --hub-url <ws://host:port or wss://...>, with a join token (--join-file or --join-stdin)"
-  [[ "$node_hub" =~ $re_hub || "$node_hub" =~ $re_hub6 ]] || die "--hub-url must be a ws:// or wss:// address, not $node_hub"
+  node_hub_ok "$node_hub" || die "--hub-url must be a ws:// or wss:// address (a host, a port 1 to 65535 and a path, with no user in it), not $(printf '%s' "$node_hub" | LC_ALL=C tr -d '\000-\037\177')"
   if [ -n "$service_user" ]; then
     [[ "$service_user" =~ $re_user ]] || die "--service-user $service_user is not a user name"
     [ "$hub_uid" = 0 ] || die "--service-user needs root: a user's own service runs as that user"
@@ -1243,6 +1423,7 @@ node_read_token() {
       [ -n "$node_token" ] || die "no join token on standard input (with curl | bash it is this script: use --join-file)"
       ;;
     *)
+      [ ! -L "$join_from" ] || die "--join-file $join_from is a symbolic link: pass the file itself"
       [ -f "$join_from" ] && [ -r "$join_from" ] || die "--join-file $join_from is not a file that can be read"
       mode="$(stat -c '%a' "$join_from" 2>/dev/null || stat -f '%Lp' "$join_from" 2>/dev/null)" || mode=""
       [[ "$mode" =~ ^[0-7]+$ ]] && [ "$((8#$mode & 8#077))" = 0 ] || die "--join-file $join_from can be read by others: chmod 600 it first"
@@ -1286,8 +1467,39 @@ node_launchd_plist() {
   hub_plist dev.pill.node "$node_data/logs/pill-node" node_env "<dict><key>SuccessfulExit</key><false/></dict>" "$(node_program)" run
 }
 
-node_running() {
-  if [ "$hub_os" = linux ]; then hub_sc is-active --quiet pill-node.service; else launchctl print "$hub_domain/dev.pill.node" >/dev/null 2>&1; fi
+# Is the service there for its manager to run: running, or waiting to be
+# started again after it failed?
+node_up() {
+  if [ "$hub_os" = macos ]; then launchctl print "$hub_domain/dev.pill.node" >/dev/null 2>&1; return; fi
+  case "$(hub_sc is-active pill-node.service 2>/dev/null)" in active | activating | reloading) ;; *) return 1 ;; esac
+}
+
+# The process it runs as now, printed; fails when there is none. launchctl
+# print and systemctl answer as well for one that keeps failing.
+node_pid() {
+  local pid
+  if [ "$hub_os" = macos ]; then pid="$(launchctl print "$hub_domain/dev.pill.node" 2>/dev/null | sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\)$/\1/p' | head -n 1)" || pid=""
+  else
+    hub_sc is-active --quiet pill-node.service || return 1
+    pid="$(hub_sc show -p MainPID pill-node.service 2>/dev/null | sed -n 's/^MainPID=\([0-9][0-9]*\)$/\1/p')" || pid=""
+  fi
+  [ "${pid:-0}" != 0 ] && echo "$pid"
+}
+
+# Does it stay up once started: one process, the same for 4 s, within 20 s?
+node_stays() {
+  local pid was="" same=0 n=0
+  while [ "$n" -lt 20 ]; do
+    pid="$(node_pid)" || pid=""
+    if [ -n "$pid" ] && [ "$pid" = "$was" ]; then same=$((same + 1)); else same=0; fi
+    [ "$same" -lt 4 ] || return 0
+    # One that ended and was started again has failed already.
+    if [ -n "$was" ] && [ "$pid" != "$was" ]; then return 1; fi
+    was="$pid"
+    n=$((n + 1))
+    sleep 1
+  done
+  return 1
 }
 
 node_logs() {
@@ -1304,7 +1516,7 @@ node_start() {
     hub_sc enable pill-node.service >/dev/null 2>&1 || die "could not enable pill-node.service"
     hub_sc restart pill-node.service || die "could not start pill-node.service: see $(node_logs)"
   else
-    if node_running; then launchctl bootout "$hub_domain/dev.pill.node" >/dev/null 2>&1 || true; fi
+    if node_up; then launchctl bootout "$hub_domain/dev.pill.node" >/dev/null 2>&1 || true; fi
     launchctl enable "$hub_domain/dev.pill.node" >/dev/null 2>&1 || true
     node_as_svc hub_bootstrap "$node_unit"
     launchctl kickstart "$hub_domain/dev.pill.node" >/dev/null 2>&1 || true
@@ -1322,7 +1534,7 @@ node_last() {
 # standard input, from the shell itself: in no process's arguments or
 # environment, and in no file. Fails with why in node_why.
 node_join() {
-  local until_at log="$tmp/join.log" n=0 as=""
+  local until_at log="$tmp/join.log" as=""
   node_why=""
   if [ -n "$service_user" ]; then
     if command -v runuser >/dev/null 2>&1; then as="runuser -u $service_user --"
@@ -1347,15 +1559,60 @@ node_join() {
     if [ "$(date +%s)" -ge "$until_at" ]; then node_why="$node_hub did not let this machine in within ${node_wait}s: $(node_last "$log")"; break; fi
     sleep 1
   done
-  kill "$join_pid" 2>/dev/null || true
-  while kill -0 "$join_pid" 2>/dev/null; do
+  if ! node_join_end 30; then node_why="the pill-node that joined would not end, and still holds $node_data: end it, then run this again${node_why:+ ($node_why)}"; fi
+  [ -z "$node_why" ]
+}
+
+# The processes under $1, a pid a line, that run pill-node: runuser and sudo
+# run it as a child of theirs, which outlives them when they are killed.
+node_kin() {
+  ps -ax -o pid= -o ppid= -o command= 2>/dev/null | awk -v top="$1" '
+    { pid[NR] = $1; up[$1] = $2; if (index($0, "pill-node")) runs[$1] = 1 }
+    END {
+      for (i = 1; i <= NR; i++) {
+        at = pid[i]
+        for (n = 0; n < 64 && at in up && at != top; n++) at = up[at]
+        if (at == top && pid[i] != top && pid[i] in runs) print pid[i]
+      }
+    }' || :
+}
+
+# Ends pill-node join and every pill-node under it, by force after $1 s;
+# fails when one is still there. One node at a time holds the data folder,
+# so the service is never started beside it.
+node_join_end() {
+  local kin pid left n=0
+  [ -n "$join_pid" ] || return 0
+  kin="$(node_kin "$join_pid")"
+  # $kin is pids alone, here and below.
+  # shellcheck disable=SC2086
+  kill "$join_pid" $kin 2>/dev/null || true
+  while :; do
+    left=""
+    for pid in $join_pid $kin; do
+      if kill -0 "$pid" 2>/dev/null; then left="$left $pid"; fi
+    done
+    [ -n "$left" ] || break
     n=$((n + 1))
-    if [ "$n" -gt 30 ]; then kill -9 "$join_pid" 2>/dev/null || true; fi
+    if [ "$n" -gt "$(($1 + 10))" ]; then break; fi
+    # $left is pids alone.
+    # shellcheck disable=SC2086
+    if [ "$n" -gt "$1" ]; then kill -9 $left 2>/dev/null || true; fi
     sleep 1
   done
-  wait "$join_pid" 2>/dev/null || true
+  if [ -z "$left" ]; then wait "$join_pid" 2>/dev/null || true; fi
   join_pid=""
-  [ -z "$node_why" ]
+  [ -z "$left" ]
+}
+
+# Starts again the service this stopped to join, if it has not been since:
+# the join failed, or this was interrupted (cleanup). In a subshell, so that
+# a start that fails is said and ends nothing else.
+node_back() {
+  [ "${node_stopped:-0}" = 1 ] || return 0
+  node_stopped=0
+  if (node_start); then warn "the node runs again as it was set up before"
+  else warn "the node was stopped, and could not be started again: see $(node_logs)"; fi
 }
 
 node_provision() {
@@ -1372,28 +1629,30 @@ node_provision() {
     exit 1
   fi
   [ -x "$(node_program)" ] || die "release $version has no pill-node for this system"
-  if node_running; then was=1; fi
+  if node_up; then was=1; fi
   node_as_svc hub_make_data
   if [ -n "$node_token" ]; then
     # One node at a time holds the folder.
     if [ "$was" = 1 ]; then
+      node_stopped=1
       if [ "$hub_os" = linux ]; then hub_sc stop pill-node.service || die "could not stop pill-node.service"
       else launchctl bootout "$hub_domain/dev.pill.node" >/dev/null 2>&1 || true; fi
     fi
     echo "pill node: joining $node_hub"
     if ! node_join; then
-      if [ "$was" = 1 ]; then node_start; warn "the node runs again as it was set up before"; fi
+      node_back
       die "$node_why"
     fi
     node_token=""
   fi
   if [ "$hub_os" = linux ]; then hub_put "$node_unit" node_systemd_unit; else hub_put "$node_unit" node_launchd_plist; fi
-  if [ "$hub_changed" = 0 ] && [ "$node_program_was" = "$(sha256 "$(node_program)")" ] && node_running; then
+  if [ "$hub_changed" = 0 ] && [ "$node_program_was" = "$(sha256 "$(node_program)")" ] && node_pid >/dev/null; then
     echo "pill node: already running $version"
   else
+    node_stopped="$was"
     node_start
-    sleep 1
-    node_running || die "the node did not stay up: see $(node_logs)"
+    node_stopped=0
+    node_stays || die "the node did not stay up: see $(node_logs)"
     if [ "$was" = 1 ]; then echo "pill node: restarted on $version"; else echo "pill node: started"; fi
   fi
   echo "pill node $version runs as a service, for the hub at $node_hub"
@@ -1415,7 +1674,7 @@ node_uninstall() {
       rm -f "$node_unit" || die "could not remove $node_unit"
     fi
   else
-    if command -v launchctl >/dev/null 2>&1 && node_running; then
+    if command -v launchctl >/dev/null 2>&1 && node_up; then
       found=1
       launchctl bootout "$hub_domain/dev.pill.node" >/dev/null 2>&1 || true
     fi
@@ -1481,19 +1740,31 @@ older() {
 command -v curl >/dev/null 2>&1 || die "curl is needed"
 
 tmp="$(mktemp -d)"
+# A relative TMPDIR: apt and dnf would take what is in it for a package's name.
+case "$tmp" in /*) ;; *) tmp="$PWD/$tmp" ;; esac
 mounted="" # the disk image mounted, while it is
 join_pid="" # pill-node join, while it runs
+node_stopped=0 # 1 while the node's service is stopped for that
 unmount() {
   [ -n "$mounted" ] || return 0
   hdiutil detach "$mounted" -quiet >/dev/null 2>&1 || hdiutil detach "$mounted" -force -quiet >/dev/null 2>&1 || true
   mounted=""
 }
 cleanup() {
-  [ -z "$join_pid" ] || kill "$join_pid" 2>/dev/null || true
+  # Seen through: a second Ctrl-C would leave the node stopped.
+  trap '' INT TERM HUP
+  node_join_end 5 || warn "a pill-node this started to join still runs, and holds $node_data"
+  node_back
   unmount
   rm -rf "$tmp"
 }
 trap cleanup EXIT
+interrupts() {
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+interrupts
 
 # Did the YubiKey that made the release signature have its PIN given? The
 # release keys are YubiKeys made with -O verify-required, but ssh-keygen -Y
@@ -1944,7 +2215,7 @@ desktop_find() {
         desktop_now="$(hub_os=macos hub_unit="$desktop_at/Contents/Info.plist"; hub_said CFBundleShortVersionString)" || desktop_now=""
       fi
       ;;
-    deb) desktop_at=/usr/bin/pill-desktop; desktop_now="$(dpkg-query -W -f '${Version}' pill 2>/dev/null)" || desktop_now="" ;;
+    deb) desktop_at=/usr/bin/pill-desktop; desktop_now="$(dpkg-query -W -f '${db:Status-Status} ${Version}' pill 2>/dev/null | sed -n 's/^installed //p')" || desktop_now="" ;;
     rpm) desktop_at=/usr/bin/pill-desktop; desktop_now="$(rpm -q --qf '%{VERSION}' pill 2>/dev/null)" || desktop_now="" ;;
     AppImage)
       desktop_at="$install_dir/Pill.AppImage"
@@ -2010,8 +2281,10 @@ desktop_package() {
     else cmd=(dpkg -i); fi
   elif command -v dnf >/dev/null 2>&1; then cmd=(dnf install -y); if [ "$desktop_back" = 1 ]; then cmd=(dnf downgrade -y); fi
   elif command -v zypper >/dev/null 2>&1; then
-    # Its signature is the manifest's, checked above; rpm's own it has none of.
-    cmd=(zypper --non-interactive --no-gpg-checks install)
+    # Its signature is the manifest's, checked above; rpm's own it has none
+    # of. This lets that one file by, as it is named here, and nothing it
+    # brings with it or any repository (--no-gpg-checks would).
+    cmd=(zypper --non-interactive install --allow-unsigned-rpm)
     if [ "$desktop_back" = 1 ]; then cmd+=(--oldpackage); fi
   elif command -v yum >/dev/null 2>&1; then cmd=(yum install -y); if [ "$desktop_back" = 1 ]; then cmd=(yum downgrade -y); fi
   else cmd=(rpm -U); if [ "$desktop_back" = 1 ]; then cmd+=(--oldpackage); fi; fi
@@ -2021,7 +2294,9 @@ desktop_package() {
     elif command -v sudo >/dev/null 2>&1 && sudo -n true </dev/null >/dev/null 2>&1; then as="sudo -n"
     else
       kept="$pill_home/downloads"
-      mkdir -p "$kept" && cp "$1" "$kept/" || die "could not keep $(basename "$1") in $kept"
+      # Never through a link there: put in place by its name.
+      mkdir -p "$kept" && rm -f "$kept/.new.$$" "$kept/$(basename "$1")" && cp "$1" "$kept/.new.$$" && mv -f "$kept/.new.$$" "$kept/$(basename "$1")" \
+        || die "could not keep $(basename "$1") in $kept"
       warn "installing $(basename "$1") needs root, and sudo would ask for a password. It is checked, and kept. Install it with:"
       printf '  sudo %s %q\n' "${cmd[*]}" "$kept/$(basename "$1")" >&2
       exit 1
@@ -2109,7 +2384,7 @@ choice() { printf '  %s%s%s  %-18s%s%s%s\n' "$bold" "$1" "$off" "$2" "$dim" "$3"
 # updated as its own option would; else the desktop app where there is a
 # desktop, and the hub on a server or over SSH. The numbers never move.
 choose() {
-  local pick best="" app hub_row="Always on, used from your other devices" node_row="Adds this machine to a hub you already run" had="" hub_had=0 node_had_unit=0
+  local pick said best="" app hub_row="Always on, used from your other devices" node_row="Adds this machine to a hub you already run" had="" hub_had=0 node_had_unit=0
   app="Pill in its own window on this computer"
   if [ "$os" = macos ]; then app="Pill in its own window on this Mac"; fi
   if [ -x "$install_dir/pill" ]; then had="$("$install_dir/pill" --version 2>/dev/null | sed -n 's/^pill \([^ ]*\).*/\1/p' | head -n 1)" || had=""; fi
@@ -2134,11 +2409,14 @@ choose() {
   trap 'printf "\n  Nothing was installed.\n" >/dev/tty; exit 130' INT
   while :; do
     printf '  Choose 1, 2 or 3 [%s] ' "$best" >/dev/tty
-    if ! IFS= read -r pick </dev/tty; then
+    if ! IFS= read -r said </dev/tty; then
       printf '\n  Nothing was installed.\n' >/dev/tty
       exit 130
     fi
-    pick="${pick//[[:space:]]/}"
+    if join_line "$said"; then mode=node; node=1; break; fi
+    # The other commands the app gives to paste after this script's line.
+    case "$said" in "pill-hub move-in "* | "pill-hub run"*) mode=cli; break ;; esac
+    pick="${said//[[:space:]]/}"
     case "${pick:-$best}" in
       1) mode=desktop; break ;;
       2) mode=headless; break ;;
@@ -2146,10 +2424,24 @@ choose() {
     esac
     echo "  Type 1, 2 or 3" >/dev/tty
   done
-  trap - INT
+  interrupts
   echo >/dev/tty
   if [ "$mode" = headless ] && [ "$hub_had" = 1 ]; then mode=hub; hub=1; hub_check; fi
-  if [ "$mode" = join ] && [ "$node_had_unit" = 1 ]; then mode=node; node=1; node_check; fi
+  if [ "$mode" = join ] && [ "$node_had_unit" = 1 ]; then mode=node; node=1; fi
+  if [ "$mode" = node ]; then node_check; fi
+  if [ "$mode" = cli ]; then echo "  Installing the programs that command needs: paste it again once they are in place." >/dev/tty; fi
+}
+
+# Is $1 the command the app gives under Add machine, which its hub from
+# before --cli-only gives after this script's own bare line, so that the
+# menu gets it as an answer? Then the hub's address and token in it, into
+# node_hub and node_token. Read as text and held to its one shape, never run.
+join_line() {
+  local re="^[[:space:]]*printf '%s' '(p[jm]_[A-Za-z0-9_-]+)' [|] pill-node join --join-stdin --hub ([^[:space:]]+)[[:space:]]*\$"
+  [[ "$1" =~ $re ]] || return 1
+  node_hub_ok "${BASH_REMATCH[2]}" || return 1
+  [[ "$1" =~ $re ]] || return 1
+  node_token="${BASH_REMATCH[1]}" node_hub="${BASH_REMATCH[2]}"
 }
 
 # Hands the terminal to the installed pill, `pill setup` or `pill join`, in
@@ -2157,21 +2449,25 @@ choose() {
 # one that does answers --help with exit 0.
 hand_off() {
   "$install_dir/pill" "$1" --help </dev/null >/dev/null 2>&1 || return 1
-  # exec runs no EXIT trap.
+  # exec runs no EXIT trap, and hands on what is ignored.
   cleanup
-  trap - EXIT
+  trap - EXIT INT TERM HUP
   exec "$install_dir/pill" "$1" --from-installer </dev/tty
 }
 
 # Joining from here, for a release with no `pill join`: the hub's address and
-# token asked for, then as --node.
+# token asked for (or the app's whole join command), then as --node.
 join_here() {
-  printf '  Hub address (ws:// or wss://): ' >/dev/tty
-  IFS= read -r node_hub </dev/tty || node_hub=""
-  node_hub="${node_hub//[[:space:]]/}"
-  printf '  Join token (not shown): ' >/dev/tty
-  IFS= read -r -s node_token </dev/tty || node_token=""
-  printf '\n\n' >/dev/tty
+  local said
+  printf '  Hub address (ws:// or wss://), or the join command: ' >/dev/tty
+  IFS= read -r said </dev/tty || said=""
+  if join_line "$said"; then echo >/dev/tty
+  else
+    node_hub="${said//[[:space:]]/}"
+    printf '  Join token (not shown): ' >/dev/tty
+    IFS= read -r -s node_token </dev/tty || node_token=""
+    printf '\n\n' >/dev/tty
+  fi
   [ -n "$node_hub" ] && [ -n "$node_token" ] || die "joining needs the hub's address and a join token (in Pill, add a machine to get both): the programs are installed, so run this again when you have them"
   node=1
   node_check

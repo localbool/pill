@@ -464,7 +464,7 @@ asks nothing:
 | --- | --- |
 | `--desktop` | The desktop app: `Pill.app` on macOS; the `.deb`, `.rpm` or `.AppImage` that fits on Linux |
 | `--hub` | The programs, then a hub and a node beside it, as a service |
-| `--hub-only` | The same with no node on this machine: agents run on the machines you connect |
+| `--hub-only` | The same with no node on this machine. Other machines can join it once it has an address they can reach: [Add a machine](#add-a-machine) |
 | `--node` | The programs, then this machine as a node of a hub elsewhere, as a service |
 | `--cli-only` | The programs alone: the `pill` CLI, the hub, the node and the rest |
 
@@ -508,14 +508,14 @@ It joins first, then runs as a service that holds no token: the node's key stays
 - **Options:** `--data <dir>` sets where the data goes and `--clients <host:port>` sets where the hub
   listens (`127.0.0.1:7420` by default). `--help` lists the rest.
 - **Upgrading:** run the same line again. The hub keeps its data folder, address and user, and whether
-  it has a node beside it (`--hub-only` or `--with-node` changes that), and
-  reloads onto the new programs. Once it runs, Settings → Updates also updates the hub and every
+  it has a node beside it (`--hub-only` or `--with-node` changes that), and where it takes other
+  machines (`PILL_HUB_NODES`, `PILL_HUB_NODES_URL`), and reloads onto the new programs. Once it runs, Settings → Updates also updates the hub and every
   machine you connected from the app, and can do it by itself (**Auto-update**: off by default,
   non-interrupting updates only, or all).
 - **Removing:** `--uninstall-hub` never deletes the data folder, and on Linux it leaves
   `pill-hub.service.d/` drop-ins in place.
 
-Every `--hub` run rewrites the whole unit or plist, so edits made in the file itself don't
+Every `--hub` run rewrites the whole unit or plist, so other edits made in the file itself don't
 survive. On Linux, put your changes in a drop-in instead (`systemctl edit pill-hub.service`, with
 `--user` for a user's own hub); launchd has no drop-ins. Change the data folder and address only
 with `--data` and `--clients`, never in a drop-in: a later `--hub` refuses a drop-in that sets
@@ -583,15 +583,17 @@ In a second terminal with the same `PILL_HUB_DATA`, ask for a pairing link and o
 ./pill/target/release/pill-hub cmd device.pair_link '{}'
 ```
 
-Each link pairs one screen, once. The command line pairs the first device only: after that, make
-links in Pill under Settings, Devices. If you lose every paired device, stop the hub and run
-`pill-hub reset-devices`, which signs them all out and lets you start from a new link. To reach the
+Each link pairs one screen, once. The hub's own terminal can pair another at any time: run this
+again, or `pill pair`, which also shows the link as a code to scan and lets you approve the screen that
+opens it (`pill` alone opens the same from its home screen). Or make links in Pill under Settings,
+Devices. If you lose every paired device, pair a new one this way and revoke the lost ones from it, or
+stop the hub and run `pill-hub reset-devices`, which signs them all out. To reach the
 hub from a phone or an iPad, use Tailscale, an address of your own, or a pill.link relay.
 
 ### Add a machine
 
-Restart the hub with `PILL_HUB_NODES=<address>:<port>` on an address the other machine can reach,
-then:
+Restart the hub with `PILL_HUB_NODES=<address>:<port>` on an address the other machine can reach (for a
+hub set up with `--hub` on Linux, `Environment=PILL_HUB_NODES=<address>:<port>` in a drop-in), then:
 
 ```bash
 ./pill/target/release/pill-hub cmd node.join_token '{}'
