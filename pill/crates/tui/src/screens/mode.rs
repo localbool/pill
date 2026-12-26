@@ -8,12 +8,13 @@ use crate::ui::{Canvas, Mark, Row, Said, KEY, NAME};
 
 pub struct Mode {
     selected: usize,
-    agents: Option<usize>,
+    /// How many agents run here: not told yet, or not to be told.
+    agents: Option<Option<usize>>,
     switching: bool,
     failed: Option<String>,
 }
 
-const MODES: [(&str, &str); 2] = [("Hub + Node", "The node runs agents on this machine."), ("Hub only", "Agents run on your other machines or in cloud sandboxes.")];
+const MODES: [(&str, &str); 2] = [("Hub + Node", "The node runs agents on this machine."), ("Hub only", "Agents run on other machines or in cloud sandboxes.")];
 
 impl Mode {
     pub fn new(app: &mut App) -> Mode {
@@ -53,7 +54,7 @@ impl Mode {
     pub fn draw(&self, app: &App, c: &mut Canvas) {
         c.header("Mode", "");
         for (at, (name, value)) in MODES.iter().enumerate() {
-            c.row(2 + at as u16, &Row { mark: Mark::Key(["1", "2"][at]), name, value, selected: at == self.selected, ..Row::default() });
+            c.row(2 + at as u16, &Row { mark: Mark::Key(["1", "2"][at]), name, value, about: true, selected: at == self.selected, ..Row::default() });
         }
         let only = app.hub_only();
         let switches = (self.selected == 1) != only;
@@ -62,18 +63,27 @@ impl Mode {
             c.put(NAME, 5, "Restarting the hub", Style::new());
         } else if let Some(why) = &self.failed {
             c.mark(KEY, 5, Mark::Fault);
-            c.put(NAME, 5, why, Style::new());
+            c.why(NAME, 5, why);
         } else if switches && !only {
-            match self.agents {
-                Some(1) => drop(c.put(NAME, 5, "1 agent running here will stop.", Style::new())),
-                Some(n) if n > 1 => drop(c.put(NAME, 5, &format!("{n} agents running here will stop."), Style::new())),
-                _ => {}
+            if let Some(stops) = self.agents.and_then(will_stop) {
+                c.put(NAME, 5, &stops, Style::new());
             }
         }
         if switches {
-            c.footer(&[("Enter", if self.selected == 1 { "Switch to Hub only" } else { "Switch to Hub + Node" }), ("Esc", "Back")]);
+            c.footer(&[("Enter", if self.selected == 1 { "Switch to Hub only" } else { "Switch to Hub + Node" }), ("↑↓", "Move"), ("Esc", "Back")]);
         } else {
-            c.footer(&[("Enter", "Keep"), ("Esc", "Back")]);
+            c.footer(&[("Enter", "Keep"), ("↑↓", "Move"), ("Esc", "Back")]);
         }
+    }
+}
+
+/// What a hub started again costs the agents on its machine: nothing where
+/// none run. One that can't be asked may have some, and is not passed over.
+pub fn will_stop(agents: Option<usize>) -> Option<String> {
+    match agents {
+        Some(0) => None,
+        Some(1) => Some("1 agent running here will stop.".into()),
+        Some(n) => Some(format!("{n} agents running here will stop.")),
+        None => Some("Any agents running here will stop.".into()),
     }
 }

@@ -3,7 +3,7 @@
 use ratatui::style::Style;
 
 use crate::app::{App, Copied, Done, Event, Job};
-use crate::hub::{Error, Relay, Way};
+use crate::hub::{Error, Now, Relay, Way};
 use crate::keys::Key;
 use crate::setup::{check_https, Answers, Machines};
 use crate::tailscale::{serve_command, Tailscale};
@@ -13,7 +13,12 @@ use crate::ui::{step, Canvas, Field, Mark, Row, Said, NAME, VALUE};
 const HELD_MS: u64 = 600;
 /// How often Tailscale is looked at while its row is selected.
 const LOOK_MS: u64 = 3000;
-const NO_ANSWER: &str = "No answer from Tailscale. Trying again.";
+/// How long ago an `Enter` may have been for it still to be meant.
+const EARLY_MS: u64 = 3000;
+/// Under a Tailscale that answers here, and not the hub.
+const AGAIN: &str = "Trying again.";
+/// Under one that answers neither, where the hub has its address already.
+const KEPT: &str = "May not open until Tailscale answers.";
 const NODES: &str = "Machines can join after the hub's next restart.";
 
 /// What `Enter` set going, and is waited for.
@@ -31,6 +36,9 @@ pub struct Connection {
     setup: bool,
     selected: usize,
     going: Option<Going>,
+    /// `Enter` pressed before the hub was first heard from, as it can be
+    /// just after it was set up: done once it is.
+    early: Option<u64>,
     failed: Option<(Way, String)>,
     /// When the way asked for was ready.
     ready_at: Option<u64>,
@@ -38,10 +46,11 @@ pub struct Connection {
     looked_at: Option<u64>,
     looking: bool,
     refreshed_at: Option<u64>,
-    /// The hub is looking: one look can take it half a minute.
-    refreshing: bool,
     /// Why the hub's last look came to nothing.
     unseen: Option<Error>,
+    /// What Tailscale said here when the hub last looked and answered: where
+    /// the two still differ after that, the hub knows best.
+    settled: Option<Tailscale>,
     machines: Option<Machines>,
     field: Option<Field>,
     /// Under the field: why not, and an address no one answered at that can
@@ -55,7 +64,7 @@ pub struct Connection {
 impl Connection {
     pub fn new(setup: bool, at: Option<Way>) -> Connection {
         let selected = Way::ALL.iter().position(|way| Some(*way) == at).unwrap_or(0);
-        Connection { setup, selected, going: None, failed: None, ready_at: None, tailscale: None, looked_at: None, looking: false, refreshed_at: None, refreshing: false, unseen: None, machines: None, field: None, wrong: None, anyway: None, turning_off: None, copied: None }
+        Connection { setup, selected, going: None, early: None, failed: None, ready_at: None, tailscale: None, looked_at: None, looking: false, refreshed_at: None, unseen: None, settled: None, machines: None, field: None, wrong: None, anyway: None, turning_off: None, copied: None }
     }
 
     pub fn typing(&self) -> bool {
@@ -64,6 +73,25 @@ impl Connection {
 
     fn way(&self) -> Way {
         Way::ALL[self.selected]
+    }
+
+    /// Whether Tailscale says other here than the hub has it.
+    fn differs(&self, now: &Now) -> bool {
+        match (&self.tailscale, &now.tailscale) {
+            (None | Some(Tailscale::NotAnswering), _) | (Some(Tailscale::Failed(_)), None) => false,
+            (Some(Tailscale::Serving(url)), Some(had)) => url != had && self.settled != self.tailscale,
+            // Not seen by the hub yet: until it is.
+            (Some(Tailscale::Serving(_)), None) => true,
+            (Some(_), Some(_)) => self.settled != self.tailscale,
+            (Some(_), None) => false,
+        }
+    }
+
+    /// The address the hub is shared at, while that still stands: not once
+    /// Tailscale here says it is signed out, say.
+    fn shared<'a>(&self, now: &'a Now) -> Option<&'a String> {
+        let gone = !matches!(self.tailscale, None | Some(Tailscale::Serving(_) | Tailscale::NotAnswering));
+        now.tailscale.as_ref().filter(|_| !gone || self.settled == self.tailscale)
     }
 
     /// Looks at Tailscale now.
@@ -94,9 +122,11 @@ impl Connection {
                 self.tailscale = Some(state.clone());
             }
             Done::Refreshed(looked) => {
-                self.refreshing = false;
                 self.refreshed_at = Some(app.tick);
                 self.unseen = looked.clone().err();
+                if looked.is_ok() {
+                    self.settled = self.tailscale.clone();
+                }
             }
             Done::Turned(Err(why)) => {
                 if let Some(Going::Way(way)) = self.going.take() {
@@ -150,10 +180,16 @@ impl Connection {
         if self.way() == Way::Tailscale && self.going.is_none() && due(self.looked_at) {
             self.look(app);
         }
+        if let Some(at) = self.early.filter(|_| app.now().is_some()) {
+            self.early = None;
+            if tick.saturating_sub(at) <= EARLY_MS {
+                self.enter(app);
+            }
+        }
         let Some(now) = app.now() else { return };
-        // Shared since the hub last looked: it is asked to look again.
-        if matches!(self.tailscale, Some(Tailscale::Serving(_))) && now.tailscale.is_none() && !self.refreshing && due(self.refreshed_at) {
-            self.refreshing = true;
+        // Shared since the hub last looked, or no more: it is asked again.
+        if self.differs(now) && !app.refreshing && due(self.refreshed_at) {
+            app.refreshing = true;
             self.refreshed_at = Some(app.tick);
             app.jobs.push(Job::Refresh);
             return;
@@ -212,19 +248,27 @@ impl Connection {
                 self.select(*c as usize - '1' as usize);
                 self.enter(app);
             }
+            Key::Enter if self.waits(app) => {}
             Key::Enter => self.enter(app),
             Key::Char('x') if !self.setup && self.way() != Way::Local && app.now().is_some_and(|now| now.on(self.way())) => self.turning_off = Some(false),
             Key::Esc if self.going.is_some() => self.going = None,
-            Key::Esc if self.setup => app.screen = crate::app::Screen::Setup(super::setup::Setup::new(app)),
+            Key::Esc if self.setup => app.go_setup(),
             Key::Esc => app.go_home(),
             _ => {}
         }
+    }
+
+    /// Whether `Enter` has been pressed and its end is waited for. Not with
+    /// the relay in use elsewhere: that wants it pressed again.
+    fn waits(&self, app: &App) -> bool {
+        self.going.is_some() && !(self.way() == Way::Relay && app.now().is_some_and(|now| now.relay == Relay::Replaced))
     }
 
     fn select(&mut self, to: usize) {
         if to != self.selected {
             self.selected = to;
             self.going = None;
+            self.early = None;
             self.failed = None;
             self.ready_at = None;
         }
@@ -236,7 +280,10 @@ impl Connection {
     }
 
     fn enter(&mut self, app: &mut App) {
-        let Some(now) = app.now() else { return };
+        let Some(now) = app.now() else {
+            self.early = Some(app.tick);
+            return;
+        };
         self.failed = None;
         let way = self.way();
         match way {
@@ -260,7 +307,7 @@ impl Connection {
     fn enter_tailscale(&mut self, app: &mut App) {
         let Some(now) = app.now() else { return };
         let port = now.port().unwrap_or(7420);
-        if now.tailscale.is_some() {
+        if self.shared(now).is_some() {
             if !now.tailscale_on {
                 app.jobs.push(Job::Turn { way: Way::Tailscale, on: true, again: false });
             }
@@ -320,13 +367,19 @@ impl Connection {
             c.footer(&[("Enter", if on_yes { "Turn off" } else { "Cancel" }), ("Esc", "Back")]);
             return;
         }
-        c.put(NAME, 2, "How your devices reach this hub", Style::new());
+        c.quiet(NAME, 2, "How your devices reach this hub");
         let mut y = 4;
         for (at, way) in Way::ALL.into_iter().enumerate() {
             let selected = at == self.selected;
             let (value, said, under) = self.row(app, way, selected);
             let field = self.field.as_ref().filter(|_| way == Way::Custom);
-            c.row(y, &Row { mark: Mark::Key(["1", "2", "3", "4"][at]), name: way.name(), value: &value, said: said.filter(|_| field.is_none()), selected, own_value: field.is_some(), ..Row::default() });
+            // What a way is, said quietly; where the hub is, plainly.
+            let is_address = match way {
+                Way::Tailscale => app.now().is_some_and(|now| self.shared(now).is_some()),
+                Way::Custom => app.now().is_some_and(|now| now.custom.is_some()),
+                Way::Relay | Way::Local => false,
+            };
+            c.row(y, &Row { mark: Mark::Key(["1", "2", "3", "4"][at]), name: way.name(), value: &value, said: said.filter(|_| field.is_none()), selected, about: !is_address, own_value: field.is_some(), ..Row::default() });
             if let Some(field) = field {
                 c.field(VALUE, y, field);
             }
@@ -395,15 +448,18 @@ impl Connection {
     }
 
     fn tailscale_row(&self, app: &App, now: &crate::hub::Now, under: &mut Vec<String>) -> (String, Option<Said>) {
-        if let Some(url) = &now.tailscale {
+        if let Some(url) = self.shared(now) {
             let host = url.trim_start_matches("https://").to_owned();
             // The address is kept: only whether it works now is not known.
             if self.tailscale == Some(Tailscale::NotAnswering) && self.going.is_none() {
-                under.push(NO_ANSWER.into());
+                under.push(KEPT.into());
                 return (host, Some(Said::Fault("Not answering".into())));
             }
             let said = match self.going {
-                Some(Going::Machines) => Said::Busy("Restarting".into()),
+                Some(Going::Machines) => {
+                    under.push("So other machines can join over Tailscale.".into());
+                    Said::Busy("Restarting".into())
+                }
                 _ if !now.tailscale_on => Said::Plain("Off".into()),
                 _ if self.setup => Said::Ok("Ready".into()),
                 _ => Said::Plain("On".into()),
@@ -435,18 +491,15 @@ impl Connection {
             Tailscale::Serving(_) => match &self.unseen {
                 None => Said::Busy("Checking".into()),
                 Some(Error::Tailscale) => {
-                    under.push(NO_ANSWER.into());
+                    under.push(AGAIN.into());
                     Said::Fault("Not answering".into())
                 }
                 Some(why) => {
-                    under.push(why.said());
+                    under.push(sentence(&why.said()));
                     Said::Fault("Not ready".into())
                 }
             },
-            Tailscale::NotAnswering => {
-                under.push(NO_ANSWER.into());
-                Said::Fault("Not answering".into())
-            }
+            Tailscale::NotAnswering => Said::Fault("Not answering".into()),
             Tailscale::Failed(why) => {
                 under.push(why.clone());
                 Said::Fault("Not shared".into())
@@ -462,7 +515,11 @@ impl Connection {
         }
         let now = app.now().cloned().unwrap_or_default();
         let way = self.way();
-        let on = now.on(way);
+        let shared = self.shared(&now).is_some();
+        let on = now.on(way) && (way != Way::Tailscale || shared);
+        if self.waits(app) {
+            return c.footer(&[("↑↓", "Move"), ("Esc", "Stop waiting")]);
+        }
         let copied = self.copied.is_some();
         let enter = match way {
             Way::Relay if !self.setup && on => "Pair with pill.link",
@@ -471,7 +528,7 @@ impl Connection {
             Way::Custom => "Pair with your address",
             Way::Local => "Pair on this machine",
             Way::Tailscale if on => "Pair with Tailscale",
-            Way::Tailscale if now.tailscale.is_some() => "Use Tailscale",
+            Way::Tailscale if shared => "Use Tailscale",
             Way::Tailscale => match &self.tailscale {
                 Some(Tailscale::NotSharing | Tailscale::Failed(_)) => "Share on your tailnet",
                 Some(Tailscale::NoHttps(_)) => if copied { "Copied" } else { "Copy link" },
@@ -503,7 +560,9 @@ fn next_step(state: &Tailscale, port: u16, mac: bool) -> Option<(String, bool)> 
         Tailscale::NotSharing => (serve_command(port), false),
         Tailscale::NeedsRoot => (format!("sudo {}", serve_command(port)), true),
         Tailscale::NoHttps(url) => (url.clone(), true),
-        Tailscale::Serving(_) | Tailscale::Failed(_) | Tailscale::NotAnswering => return None,
+        Tailscale::NotAnswering if mac => ("Open the Tailscale app".into(), false),
+        Tailscale::NotAnswering => ("sudo systemctl start tailscaled".into(), true),
+        Tailscale::Serving(_) | Tailscale::Failed(_) => return None,
     })
 }
 

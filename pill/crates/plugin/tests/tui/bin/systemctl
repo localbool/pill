@@ -1,8 +1,10 @@
 #!/bin/sh
-# Stands in for a user's systemd in a test: it runs the unit it is given, with
-# the unit's own environment and its drop-ins', and nothing else of ours.
+# Stands in for systemd in a test, a user's or root's: it runs the unit it is
+# given, as the unit's own user, with the unit's own environment and its
+# drop-ins', and nothing else of ours.
 state="$HOME/.systemd"
 units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+[ "$(id -u)" != 0 ] || units=/etc/systemd/system
 mkdir -p "$state"
 while :; do
   case "$1" in
@@ -29,18 +31,27 @@ stop() {
 start() {
   running && return 0
   [ -f "$units/$unit" ] || { echo "Failed to start $unit: Unit $unit not found." >&2; exit 5; }
-  program=""
+  # A unit with these words in it does not start.
+  if [ -s "$state/refuse" ] && grep -qF -- "$(cat "$state/refuse")" "$units/$unit"; then
+    echo "Refused" >&2
+    exit 1
+  fi
+  program="" user=""
   set --
   for file in "$units/$unit" "$units/$unit.d"/*.conf; do
     [ -f "$file" ] || continue
     while IFS= read -r line; do
       case "$line" in
         Environment=\"*\") line="${line#Environment=\"}"; set -- "$@" "${line%\"}" ;;
+        User=*) user="${line#User=}" ;;
         ExecStart=*) program="${line#ExecStart=}" ;;
       esac
     done <"$file"
   done
-  eval "set -- env -i HOME=\"\$HOME\" \"\$@\" $program"
+  home="$HOME"
+  [ -z "$user" ] || home="$(getent passwd "$user" | cut -d: -f6)"
+  eval "set -- env -i HOME=\"\$home\" \"\$@\" $program"
+  [ -z "$user" ] || set -- setpriv --reuid "$user" --regid "$(id -g "$user")" --init-groups "$@"
   setsid "$@" >>"$state/$unit.log" 2>&1 </dev/null &
   echo "$!" >"$state/$unit.pid"
 }

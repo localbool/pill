@@ -4,9 +4,11 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use crate::aside;
 use crate::host::{Act, Host, NodeService, What};
 use crate::text::clean;
 
@@ -70,7 +72,13 @@ pub fn address(text: &str) -> Option<String> {
         }
     };
     let port_ok = port.is_empty() || port.strip_prefix(':').and_then(|p| p.parse::<u16>().ok()).is_some_and(|p| p > 0);
-    let path_ok = path.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/'));
+    // A number for a name is an address in another form (`2130706433` and
+    // `0x7f000001` are this machine): only one written plainly is taken.
+    let number = host.rsplit('.').next().is_some_and(|last| last.bytes().all(|b| b.is_ascii_digit()) || last.starts_with("0x"));
+    if !at.starts_with('[') && number && host.parse::<std::net::Ipv4Addr>().is_err() && !loopback(host) {
+        return None;
+    }
+    let path_ok = !path.split('/').any(|part| part == "..") && path.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/'));
     (!host.is_empty() && port_ok && path_ok && text.len() <= 512).then(|| text.to_owned())
 }
 
@@ -134,10 +142,12 @@ pub enum Failed {
 const WITHIN: Duration = Duration::from_secs(60);
 const CONNECTED: &str = "hub: connected";
 
-/// Joins, then has the service keep it. The hub lets the machine in first,
+/// Joins, then has the service keep it. Until the hub has let the machine in
+/// it can be `called_off`; past that the token is spent, and it goes on to
+/// the end. Either way a node that ran before is left running. The hub lets the machine in first,
 /// on the token: its key is then in its own folder, so the service's file
 /// never holds a token. With no service the node goes on in this window.
-pub fn join(host: &Host, join: &Join, said: &dyn Fn(Step), window: &dyn Fn(Child)) -> Result<(), (Step, Failed)> {
+pub fn join(host: &Host, join: &Join, called_off: &AtomicBool, said: &dyn Fn(Step), window: &dyn Fn(Child)) -> Result<(), (Step, Failed)> {
     let other = |step: Step| move |why: String| (step, Failed::Other(why));
     let program = host.node_program();
     if !program.is_file() {
@@ -147,27 +157,29 @@ pub fn join(host: &Host, join: &Join, said: &dyn Fn(Step), window: &dyn Fn(Child
         Some(name) => Some(crate::host::user_named(name).ok_or((Step::Hub, Failed::Other(format!("There's no user {name} here"))))?),
         None => None,
     };
-    host.node_is_ours().map_err(other(Step::Service))?;
+    // All that could stand in the service's way is known before the token is
+    // spent, and before a node that runs is stopped for it.
+    let service = NodeService { hub: join.hub.clone(), data: join.data.clone(), user: join.user.clone() };
+    host.node_can_be(&service).map_err(other(Step::Service))?;
     host.make_data(&join.data, user.as_ref()).map_err(other(Step::Hub))?;
     // One node at a time holds the folder.
-    let had = host.written(What::Node).is_some();
+    let had = host.written(What::Node).is_some() && host.service(What::Node, 0).running;
     if had {
         host.act(What::Node, Act::Stop).map_err(other(Step::Hub))?;
     }
-    let mut command = Command::new(&program);
+    let mut command = aside::command(user.as_ref(), &program);
     command.args(["join", "--join-stdin", "--hub", &join.hub]).env("PILL_NODE_DATA", &join.data).env("RUST_LOG", "info").env("NO_COLOR", "1");
-    if let Some(user) = &user {
-        user.runs(&mut command);
-    }
-    let back = |failed: Failed| {
-        if had {
-            let _ = host.act(What::Node, Act::Start);
-        }
-        Err((Step::Hub, failed))
+    // As it was before, where it ran: whatever went wrong, it runs again.
+    let back = |step: Step, failed: Failed| {
+        let down = had.then(|| host.act(What::Node, Act::Start)).and_then(Result::err);
+        Err((step, match (failed, down) {
+            (Failed::Other(why), Some(also)) => Failed::Other(format!("{why}. The node is stopped: {also}")),
+            (failed, _) => failed,
+        }))
     };
-    let child = match let_in(command, &join.token, WITHIN) {
+    let child = match let_in(command, &join.token, WITHIN, called_off) {
         Ok(child) => child,
-        Err(failed) => return back(failed),
+        Err(failed) => return back(Step::Hub, failed),
     };
     said(Step::Hub);
     if !join.background {
@@ -176,8 +188,9 @@ pub fn join(host: &Host, join: &Join, said: &dyn Fn(Step), window: &dyn Fn(Child
         return Ok(());
     }
     end(child);
-    host.write_node(&NodeService { hub: join.hub.clone(), data: join.data.clone(), user: join.user.clone() }).map_err(other(Step::Service))?;
-    host.act(What::Node, Act::Restart).map_err(other(Step::Service))?;
+    if let Err(why) = host.write_node(&service).and_then(|()| host.act(What::Node, Act::Restart)) {
+        return back(Step::Service, Failed::Other(why));
+    }
     said(Step::Service);
     // Up, and still up once it has had time to fall over.
     let until = Instant::now() + Duration::from_secs(20);
@@ -196,7 +209,7 @@ pub fn join(host: &Host, join: &Join, said: &dyn Fn(Step), window: &dyn Fn(Child
 
 /// Runs `command` with `token` on its input until it says the hub let it
 /// in. What it writes is read for as long as it runs.
-fn let_in(mut command: Command, token: &str, within: Duration) -> Result<Child, Failed> {
+fn let_in(mut command: Command, token: &str, within: Duration, called_off: &AtomicBool) -> Result<Child, Failed> {
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|err| Failed::Other(err.to_string()))?;
     let wrote = child.stdin.take().map(|mut input| input.write_all(format!("{token}\n").as_bytes()));
     let (say, heard) = mpsc::channel::<String>();
@@ -219,7 +232,11 @@ fn let_in(mut command: Command, token: &str, within: Duration) -> Result<Child, 
         failed = Failed::Other("pill-node didn't take the token".into());
     }
     loop {
-        match heard.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        if called_off.load(Ordering::Acquire) {
+            failed = Failed::Other("Stopped".into());
+            break;
+        }
+        match heard.recv_timeout(until.saturating_duration_since(Instant::now()).min(Duration::from_millis(100))) {
             Ok(line) if line.contains(CONNECTED) => return Ok(child),
             Ok(line) => {
                 if refused(&line) {
@@ -229,6 +246,7 @@ fn let_in(mut command: Command, token: &str, within: Duration) -> Result<Child, 
                 // The hub's own words may be in it, and never the token.
                 last = clean(&line.replace(token, "…"));
             }
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < until => {}
             Err(mpsc::RecvTimeoutError::Timeout) => break,
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 if !last.is_empty() {
@@ -308,6 +326,9 @@ mod tests {
             "pj_0123456789abcdef --hub ws://h:1/&&rm",
             "pj_0123456789abcdef --hub ws://-oProxyCommand=x:1",
             "pj_0123456789abcdef --hub ws://h:99999",
+            "pj_0123456789abcdef --hub ws://2130706433:7421",
+            "pj_0123456789abcdef --hub ws://0x7f000001:7421",
+            "pj_0123456789abcdef --hub ws://h:1/../x",
             "pj_0123456789abcdef --hub ws://user:pw@h:1",
             "pj_0123456789abcdef --hub ws://h\u{202e}:1",
             "pj_0123456789abcdef --hub \"ws://h:1\\\nExecStart=/bin/sh\"",
@@ -334,6 +355,8 @@ mod tests {
     #[test]
     fn a_token_goes_in_on_the_input_and_what_comes_of_it_is_read() {
         let quick = Duration::from_secs(20);
+        let no = AtomicBool::new(false);
+        let let_in = |command, token: &str, within| let_in(command, token, within, &no);
         let child = let_in(sh("read t; [ \"$t\" = pj_x ] && echo 'INFO hub: connected hub=ws://h' >&2; exec sleep 30"), "pj_x", quick).unwrap();
         end(child);
         let used = let_in(sh("read t; echo 'hub: not connected error=this token was used already: it works on one machine'; sleep 30"), "pj_x", quick);
@@ -341,6 +364,25 @@ mod tests {
         let gone = let_in(sh("read t; echo \"Error: no home for $t\" >&2; exit 1"), "pj_x", quick);
         assert_eq!(gone.err(), Some(Failed::Other("no home for …".into())), "the token is never said back");
         assert_eq!(let_in(sh("read t; exec sleep 30"), "pj_x", Duration::from_millis(200)).err(), Some(Failed::NoAnswer));
+    }
+
+    #[test]
+    fn a_join_called_off_ends_at_once_and_leaves_nothing_running() {
+        let called_off = std::sync::Arc::new(AtomicBool::new(false));
+        std::thread::spawn({
+            let called_off = called_off.clone();
+            move || {
+                std::thread::sleep(Duration::from_millis(300));
+                called_off.store(true, Ordering::Release);
+            }
+        });
+        let began = Instant::now();
+        let mark = format!("pill-tui-called-off-{}", std::process::id());
+        let stopped = let_in(sh(&format!("read t; : {mark}; while :; do sleep 0.1; done")), "pj_x", Duration::from_secs(30), &called_off);
+        assert_eq!(stopped.err(), Some(Failed::Other("Stopped".into())));
+        assert!(began.elapsed() < Duration::from_secs(10));
+        let left = Command::new("pgrep").args(["-f", &mark]).output();
+        assert!(left.map_or(true, |out| out.stdout.is_empty()), "it was left running");
     }
 
     #[test]

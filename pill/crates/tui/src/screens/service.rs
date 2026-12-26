@@ -155,10 +155,10 @@ impl View {
             Item::Start => self.act(app, Act::Start),
             Item::Background => {
                 app.first_time = false;
-                app.go(match self.what {
-                    What::Hub => Screen::Setup(super::setup::Setup::new(app)),
-                    What::Node => Screen::Join(super::join::Form::new(app)),
-                });
+                match self.what {
+                    What::Hub => app.go_setup(),
+                    What::Node => app.go(Screen::Join(super::join::Form::new(app))),
+                }
             }
         }
     }
@@ -227,8 +227,7 @@ impl View {
         }
         if let Some(why) = &self.failed {
             c.mark(KEY, y + 1, Mark::Fault);
-            c.put(NAME, y + 1, why, Style::new());
-            y += 2;
+            y = c.why(NAME, y + 1, why);
         }
         y += 1;
         for (at, item) in self.items(app).iter().enumerate() {

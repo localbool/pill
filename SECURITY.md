@@ -34,9 +34,17 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   you give them.
 - **An address you type in `pill`.** When you give the hub an https address of your own in the
   terminal (`pill`, Connection, Your address), `pill` asks `<that address>/healthz` once, before it is
-  kept, to say whether your hub answers there. It asks nothing else there, follows no redirect and
-  sends nothing about you or the hub. `tailscale serve` is run only when you press the key that
-  names it.
+  kept, to say whether your hub answers there. It asks nothing else there, follows no redirect, and
+  says only that it is `pill` (its user agent). `tailscale serve` is run only when you press the key
+  that names it.
+- **Machines on your tailnet, once you pair through Tailscale.** The first time you use Tailscale in
+  `pill`, it also has the hub take nodes at this machine's own tailnet address, port 7421, so other
+  machines can join: `PILL_HUB_NODES` in the hub's service (a drop-in, `pill-nodes.conf`, on Linux; the
+  plist on macOS), and one restart of the hub. It is that one address, never every address of the
+  machine, and only where nodes were taken on this machine alone before. A node still has to hold a
+  join token or its own key. While the machine lacks that address (Tailscale signed out, or not up yet
+  after a restart) the hub runs without this listener, says so in `pill status`, and opens it once the
+  address is there. To take it back, remove the setting and restart the hub.
 - **Software updates (`releases.pill.dev`).** The hub checks for a new pill.dev release when it
   starts, about every six hours after on the `stable` track (other release tracks may check more
   often), when you switch release tracks, and when you or one of your agents asks it to check now
@@ -968,7 +976,9 @@ What still protects you:
 - Where other people use the same machine, run the hub as a user of its own:
   `sudo bash install.sh --hub --service-user <name>`. Programs of other users cannot open the socket or read
   `local.key`. The hub's own node and the agents it runs are still the hub's user: to keep agents apart from it,
-  run them on another machine, or on a node with a user of its own.
+  run them on another machine, or on a node with a user of its own. `sudo pill` on such a hub opens nothing in
+  that user's folder as root: what it reads or writes there is done by a process of that user's, which is given
+  none of root's environment.
 - Integration readers and connection checks are kept from Pill's folders and sockets.
 
 The hub weighs the job, routine, channel and last-device checks as it makes the change itself, so a device

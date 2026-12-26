@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Pictures of every screen of `pill`, dark and light, at 100x32 and 80x24, from
-# the real program on a real hub (crates/plugin/tests/tui/shots.rs), and each
-# pairing code read back off its picture.
+# Pictures of every screen of `pill`, dark and light, at 100x32 and 80x24 (two
+# of them at 80x24 alone), from the real program on a real hub
+# (crates/plugin/tests/tui/shots.rs), and each pairing code read back off its
+# picture.
 #
 #   pill/scripts/tui-screenshots.sh <folder> [install.sh with the chooser]
 #
@@ -10,7 +11,7 @@
 # _BOLD and _FALLBACK, or found by fc-match. With zbarimg, or zxing-cpp for
 # python3, the codes are read by those as well.
 set -euo pipefail
-[ "$#" -ge 1 ] || { sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 2; }
+[ "$#" -ge 1 ] || { sed -n '2,14s/^# \{0,1\}//p' "$0"; exit 2; }
 mkdir -p "$1"
 out="$(cd "$1" && pwd)"
 [ -z "${2:-}" ] || export PILL_SCREENSHOT_INSTALLER="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
@@ -24,10 +25,12 @@ font() { # <variable> <what fc-match is asked> <what its file is to be called>
 font PILL_SCREENSHOT_FONT "JetBrains Mono:style=Regular" JetBrainsMono
 font PILL_SCREENSHOT_BOLD "JetBrains Mono:style=Bold" JetBrainsMono
 font PILL_SCREENSHOT_FALLBACK "DejaVu Sans" DejaVuSans
+# The hub that is set up for them; `cargo test` builds neither.
+cargo build --locked -p pill-hub -p pill-watchdog --bins
 PILL_SCREENSHOTS="$out" cargo test --locked -p pill-plugin --test tui -- --ignored shots_
 
-count="$(find "$out" -maxdepth 1 -name '0[1-6]-*.png' | wc -l | tr -d ' ')"
-[ "$count" = 24 ] || { echo "tui-screenshots: $count pictures, not 24" >&2; exit 1; }
+count="$(find "$out" -maxdepth 1 -name '0[1-8]-*.png' | wc -l | tr -d ' ')"
+[ "$count" = 28 ] || { echo "tui-screenshots: $count pictures, not 28" >&2; exit 1; }
 if command -v zbarimg >/dev/null 2>&1; then
   for picture in "$out"/04-pair-*.png "$out"/polish/pair-*x24.png; do
     [ "$(zbarimg -q --raw "$picture")" = "$(cat "${picture%.png}.txt")" ] || { echo "tui-screenshots: zbar does not read $picture" >&2; exit 1; }

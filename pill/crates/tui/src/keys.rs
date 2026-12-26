@@ -27,17 +27,31 @@ pub enum Key {
 
 /// The most a paste holds: a join command is a few hundred bytes.
 const PASTE_MOST: usize = 64 * 1024;
+const PASTE: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
+const CTRL_C: u8 = 0x03;
+/// The longest answer to what a colour is (`11;rgba:ffff/ffff/ffff/ffff`).
+const COLOUR_MOST: usize = 64;
 
 /// Bytes read and not yet a whole key.
 #[derive(Default)]
 pub struct Reader {
     held: Vec<u8>,
+    /// In a paste too long to be anything of ours: let go of as it comes,
+    /// to its very end. What is left of it is never typed in as keys.
+    letting_go: bool,
+    /// How much of the paste begun was looked through for its end.
+    sought: usize,
 }
 
 impl Reader {
     /// The keys `bytes` finish.
     pub fn take(&mut self, bytes: &[u8]) -> Vec<Key> {
+        // Ctrl-C by itself is pressed, not pasted: always the way out.
+        if bytes == [CTRL_C] {
+            *self = Reader::default();
+            return vec![Key::CtrlC];
+        }
         self.held.extend_from_slice(bytes);
         self.read(false)
     }
@@ -54,6 +68,35 @@ impl Reader {
 
     fn read(&mut self, settled: bool) -> Vec<Key> {
         let mut keys = Vec::new();
+        if self.letting_go {
+            match self.held.windows(PASTE_END.len()).position(|w| w == PASTE_END) {
+                Some(end) => {
+                    self.held.drain(..end + PASTE_END.len());
+                    self.letting_go = false;
+                }
+                None => {
+                    // Its end may be cut in two.
+                    let kept = self.held.len().saturating_sub(PASTE_END.len() - 1);
+                    self.held.drain(..kept);
+                    return keys;
+                }
+            }
+        }
+        if self.held.starts_with(PASTE) {
+            // Only what came since is looked through, or one that comes a
+            // few bytes at a time would be read from its start each time.
+            let from = self.sought.saturating_sub(PASTE_END.len() - 1).max(PASTE.len());
+            let ends = self.held[from..].windows(PASTE_END.len()).any(|w| w == PASTE_END);
+            self.sought = if ends { 0 } else { self.held.len() };
+            if !ends {
+                if self.held.len() > PASTE.len() + PASTE_MOST {
+                    self.sought = 0;
+                    self.letting_go = true;
+                    return self.read(settled);
+                }
+                return keys;
+            }
+        }
         let mut at = 0;
         while at < self.held.len() {
             match one(&self.held[at..], settled) {
@@ -79,24 +122,14 @@ fn one(bytes: &[u8], settled: bool) -> Option<(Option<Key>, usize)> {
             None => None,
             Some(b'[') => csi(bytes),
             Some(b'O') => match bytes.get(2) {
+                // Alt-O, and then something else.
+                Some(b) if *b < 0x20 => Some((None, 2)),
                 Some(b) => Some((arrow(*b), 3)),
                 None => settled.then_some((None, 2)),
             },
-            // A string the terminal says: an answer, however late.
-            Some(b']' | b'P' | b'_' | b'^' | b'X') => {
-                let end = (2..bytes.len()).find_map(|i| match bytes[i] {
-                    0x07 => Some(i + 1),
-                    0x1b if bytes.get(i + 1) == Some(&b'\\') => Some(i + 2),
-                    _ => None,
-                });
-                match end {
-                    Some(end) => Some((None, end)),
-                    // Held until it ends: what follows is still the answer.
-                    None if bytes.len() < 4096 => None,
-                    None => Some((None, bytes.len())),
-                }
-            }
-            Some(0x1b) => key(Key::Esc, 1),
+            Some(b']') => Some((None, colour(bytes)?)),
+            // Esc, and then a key of its own.
+            Some(b) if *b < 0x20 => key(Key::Esc, 1),
             // Alt and a key is no key of ours.
             Some(_) => Some((None, 2)),
         },
@@ -123,6 +156,29 @@ fn one(bytes: &[u8], settled: bool) -> Option<(Option<Key>, usize)> {
     }
 }
 
+/// Where a string after `ESC ]` ends. Only an answer to what a colour is
+/// (`OSC 10`, `OSC 11`) is waited for, however late it comes: anything else
+/// is Alt and `]`, and what is typed after it is typed. `None`: more of an
+/// answer may follow.
+fn colour(bytes: &[u8]) -> Option<usize> {
+    for (at, b) in bytes.iter().enumerate().skip(2) {
+        match (at, b) {
+            (2, b'1') | (3, b'0' | b'1') | (4, b';') => {}
+            (0..=4, _) => return Some(2),
+            (_, 0x07) => return Some(at + 1),
+            (_, 0x1b) => match bytes.get(at + 1) {
+                Some(b'\\') => return Some(at + 2),
+                // Another key: the answer was cut short.
+                Some(_) => return Some(at),
+                None => return None,
+            },
+            (_, b) if b.is_ascii_graphic() && at < COLOUR_MOST => {}
+            _ => return Some(at),
+        }
+    }
+    None
+}
+
 fn arrow(end: u8) -> Option<Key> {
     Some(match end {
         b'A' => Key::Up,
@@ -142,6 +198,10 @@ fn csi(bytes: &[u8]) -> Option<(Option<Key>, usize)> {
     let Some(end) = (2..bytes.len()).find(|&i| !(0x20..=0x3f).contains(&bytes[i])) else {
         return (bytes.len() > 256).then_some((None, bytes.len()));
     };
+    // No letter ends it: it was Alt and `[`, and this is a key of its own.
+    if !(0x40..=0x7e).contains(&bytes[end]) {
+        return Some((None, end));
+    }
     let used = end + 1;
     let said = &bytes[2..end];
     if bytes[end] != b'~' {
@@ -155,11 +215,12 @@ fn csi(bytes: &[u8]) -> Option<(Option<Key>, usize)> {
         b"3" => Key::Delete,
         b"200" => {
             let body = &bytes[used..];
-            let Some(len) = body.windows(PASTE_END.len()).position(|w| w == PASTE_END) else {
-                // Too much to be anything of ours: dropped as it comes.
-                return (body.len() > PASTE_MOST).then_some((None, bytes.len()));
-            };
-            let text = String::from_utf8_lossy(&body[..len.min(PASTE_MOST)]).into_owned();
+            let len = body.windows(PASTE_END.len()).position(|w| w == PASTE_END)?;
+            // As much too long whether its end came with it or not.
+            if len > PASTE_MOST {
+                return Some((None, used + len + PASTE_END.len()));
+            }
+            let text = String::from_utf8_lossy(&body[..len]).into_owned();
             return Some((Some(Key::Paste(text)), used + len + PASTE_END.len()));
         }
         _ => return Some((None, used)),
@@ -197,6 +258,55 @@ mod tests {
         assert_eq!(reader.take(b"\x1b[200~abc"), []);
         assert_eq!(reader.settle(), [], "it is still coming");
         assert_eq!(reader.take(b"d\x1b[201~"), [Key::Paste("abcd".into())]);
+    }
+
+    #[test]
+    fn a_paste_too_long_presses_no_key_to_its_very_end() {
+        // `u` `y` would remove the service, and `a` let a device in.
+        let evil = format!("\x1b[200~{}\ruy a d\r\x1b[201~q", "x".repeat(70_000));
+        assert_eq!(all(evil.as_bytes()), [Key::Char('q')]);
+        for piece in [1, 5, 4096, 65_536, 65_550] {
+            let mut reader = Reader::default();
+            let mut keys = Vec::new();
+            for bytes in evil.as_bytes().chunks(piece) {
+                keys.extend(reader.take(bytes));
+                // A lone `ESC` and then nothing is the key.
+                if piece > 1 {
+                    keys.extend(reader.settle());
+                }
+            }
+            assert_eq!(keys, [Key::Char('q')], "in pieces of {piece}");
+        }
+        // One that never ends holds no one: Ctrl-C is always heard.
+        for begun in [evil.as_bytes()[..69_000].to_vec(), b"\x1b[200~short".to_vec()] {
+            let mut reader = Reader::default();
+            assert_eq!(reader.take(&begun), []);
+            assert_eq!(reader.take(b"\x03"), [Key::CtrlC]);
+            assert_eq!(reader.take(b"q"), [Key::Char('q')]);
+        }
+    }
+
+    #[test]
+    fn alt_and_a_bracket_never_locks_the_keyboard() {
+        for alt in ["\x1b]", "\x1bP", "\x1b_", "\x1b^", "\x1bX", "\x1b[", "\x1bO"] {
+            let mut reader = Reader::default();
+            let mut keys = reader.take(alt.as_bytes());
+            keys.extend(reader.settle());
+            assert_eq!(keys, [], "{alt:?}");
+            assert_eq!(reader.take(b"\x03"), [Key::CtrlC], "after {alt:?}");
+            // And in one piece with what follows it.
+            assert_eq!(all(format!("{alt}\x03").as_bytes()).last(), Some(&Key::CtrlC), "with {alt:?}");
+        }
+        for alt in ["\x1b]", "\x1bP", "\x1b_"] {
+            let mut reader = Reader::default();
+            reader.take(alt.as_bytes());
+            reader.settle();
+            assert_eq!(reader.take(b"q"), [Key::Char('q')], "after {alt:?}");
+        }
+        // An answer cut short by a key is over.
+        assert_eq!(all(b"\x1b]11;rgb:da\x1b[Aq"), [Key::Up, Key::Char('q')]);
+        assert_eq!(all(b"\x1b]11;rgb:da\rq"), [Key::Enter, Key::Char('q')]);
+        assert_eq!(all(format!("\x1b]11;{}q\r", "f".repeat(200)).as_bytes()).last(), Some(&Key::Enter));
     }
 
     #[test]

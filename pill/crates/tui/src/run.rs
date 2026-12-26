@@ -20,6 +20,44 @@ use crate::{join, now_ms, setup, tailscale, Given};
 /// Programs that end with this window.
 type Window = Arc<Mutex<Vec<Child>>>;
 
+/// The work under way that is seen through before `pill` ends.
+#[derive(Default)]
+struct Busy {
+    count: Mutex<usize>,
+    done: Condvar,
+    /// The person has left: a join not yet let in is called off.
+    leaving: AtomicBool,
+}
+
+/// One piece of it, for as long as it is held: let go of as its thread ends,
+/// however it ends.
+struct Piece(Arc<Busy>);
+
+impl Busy {
+    fn begin(self: &Arc<Self>) -> Piece {
+        *self.count.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        Piece(self.clone())
+    }
+
+    fn idle(&self) -> bool {
+        *self.count.lock().unwrap_or_else(|e| e.into_inner()) == 0
+    }
+
+    /// Waits for all of it. Each piece has a time of its own, so this ends.
+    fn wait(&self) {
+        self.leaving.store(true, Ordering::Release);
+        let count = self.count.lock().unwrap_or_else(|e| e.into_inner());
+        drop(self.done.wait_while(count, |count| *count > 0).unwrap_or_else(|e| e.into_inner()));
+    }
+}
+
+impl Drop for Piece {
+    fn drop(&mut self) {
+        *self.0.count.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        self.0.done.notify_all();
+    }
+}
+
 /// This machine and its hub, looked at now.
 pub fn look(host: &Host, given: &Given) -> Watched {
     look_after(host, given, None)
@@ -135,6 +173,7 @@ struct Worker {
     host: Host,
     given: Given,
     window: Window,
+    busy: Arc<Busy>,
     to: Sender<Event>,
 }
 
@@ -149,9 +188,20 @@ impl Worker {
         let keep = |child: Child| self.window.lock().unwrap_or_else(|e| e.into_inner()).push(child);
         let port = || self.hub().status().ok().and_then(|status| status["clients_address"].as_str()?.rsplit_once(':')?.1.parse().ok()).unwrap_or(7420);
         match job {
-            Job::SetUp(form) => setup::provision(&self.host, &form, &|said| done(Done::SetUp(said)), &keep),
+            Job::SetUp { form, sure } => {
+                let stops = |agents| {
+                    if !sure {
+                        done(Done::SetUp(setup::Said::Stops(agents)));
+                    }
+                    sure
+                };
+                setup::provision(&self.host, &form, &|said| done(Done::SetUp(said)), &stops, &keep);
+            }
             Job::Linger => done(Done::Lingers(self.host.lingers() == Some(true))),
-            Job::Link { via, replaces } => done(Done::Link(self.hub().pair_link(via, replaces.as_deref()).map_err(|why| why.said()))),
+            Job::Link { via, replaces, ask } => {
+                let made = setup::pair_link(&self.hub(), via, replaces.as_deref()).map_err(|why| why.said());
+                done(Done::Link { ask, made });
+            }
             Job::Revoke(enrollment) => drop(self.hub().revoke(&enrollment)),
             Job::Answer { request, approve } => {
                 let result = self.hub().answer(&request, approve).map_err(|why| why.said());
@@ -187,12 +237,12 @@ impl Worker {
             Job::Machines => done(Done::Machines(setup::open_to_machines(&self.host, &self.hub()))),
             Job::Agents => {
                 let hub = self.hub();
-                let here = hub.now().ok().and_then(|now| now.local_node);
-                done(Done::Agents(hub.agents_here(here.as_deref()).unwrap_or(0)));
+                let here = hub.now().and_then(|now| hub.agents_here(now.local_node.as_deref()));
+                done(Done::Agents(here.ok()));
             }
             Job::Mode { only } => done(Done::Mode(setup::set_mode(&self.host, &self.hub(), only))),
             Job::Act(what, act) => {
-                let result = if (what, act) == (What::Hub, crate::host::Act::Start) { setup::start(&self.host) } else { self.host.act(what, act) };
+                let result = setup::act(&self.host, what, act);
                 done(Done::Acted(what, act, result));
             }
             Job::Log(what) => {
@@ -204,7 +254,7 @@ impl Worker {
                 done(Done::Log(self.host.log(what, &data, 500)));
             }
             Job::Join(join) => {
-                let result = join::join(&self.host, &join, &|step| done(Done::JoinStep(step)), &keep);
+                let result = join::join(&self.host, &join, &self.busy.leaving, &|step| done(Done::JoinStep(step)), &keep);
                 done(Done::Joined(result));
             }
             // Put on the clipboard by the loop, which has the terminal.
@@ -230,7 +280,7 @@ fn copy_here(text: &str) -> bool {
     programs.iter().any(|(program, args)| {
         let Ok(mut child) = Command::new(program).args(*args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
         let wrote = child.stdin.take().is_some_and(|mut input| input.write_all(text.as_bytes()).is_ok());
-        wrote && child.wait().is_ok_and(|status| status.success())
+        wrote && tailscale::ended(&mut child, Instant::now() + Duration::from_secs(2))
     })
 }
 
@@ -253,6 +303,7 @@ pub fn run(host: Host, given: Given) -> Result<Vec<String>, String> {
     })?;
     let (to, events) = mpsc::channel::<Event>();
     let window: Window = Window::default();
+    let busy = Arc::new(Busy::default());
     let watch = Arc::new(Watch::default());
     let mut app = App::new(host.clone(), given.clone(), manager, watched, now_ms());
     app.begin();
@@ -265,14 +316,25 @@ pub fn run(host: Host, given: Given) -> Result<Vec<String>, String> {
         let to = to.clone();
         move || type_in(&early, &to)
     });
-    let ended = show(&mut app, &mut screen, &theme, &events, &to, &watch, &window);
+    let ended = show(&mut app, &mut screen, &theme, &events, &to, &watch, &window, &busy);
     watch.gone.store(true, Ordering::Release);
-    if let Some(enrollment) = app.unused_link() {
-        let _ = hub_of(&app.given, &host, &app.watched.hub_service).revoke(&enrollment);
-    }
     drop(screen);
+    // Nothing is left half done: a node stopped to join again, a hub between
+    // two modes. A second Ctrl-C does not cut it short.
+    if !busy.idle() {
+        crate::say("Finishing");
+    }
+    busy.wait();
+    let hub = hub_of(&app.given, &host, &app.watched.hub_service);
+    let late = events.try_iter().filter_map(|event| match event {
+        Event::Done(Done::Link { made: Ok(link), .. }) => Some(link.enrollment),
+        _ => None,
+    });
+    for enrollment in app.unused_link().into_iter().chain(late).collect::<Vec<_>>() {
+        let _ = hub.revoke(&enrollment);
+    }
     for child in window.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
-        println!("Stopping");
+        crate::say("Stopping");
         join::end(child);
     }
     ended.map_err(|err| err.to_string())?;
@@ -306,7 +368,8 @@ fn type_in(early: &[u8], to: &Sender<Event>) {
     }
 }
 
-fn show(app: &mut App, screen: &mut Screen, theme: &Theme, events: &Receiver<Event>, to: &Sender<Event>, watch: &Arc<Watch>, window: &Window) -> std::io::Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn show(app: &mut App, screen: &mut Screen, theme: &Theme, events: &Receiver<Event>, to: &Sender<Event>, watch: &Arc<Watch>, window: &Window, busy: &Arc<Busy>) -> std::io::Result<()> {
     let began = Instant::now();
     let clock = |app: &mut App| {
         app.tick = began.elapsed().as_millis() as u64;
@@ -314,6 +377,9 @@ fn show(app: &mut App, screen: &mut Screen, theme: &Theme, events: &Receiver<Eve
     };
     loop {
         screen.draw(|buf| app.draw(buf, theme))?;
+        // Written, and so in sight, however long the terminal took over it.
+        clock(app);
+        app.drawn();
         // Woken by a key or by news, and ten times a second for the clock.
         let first = events.recv_timeout(Duration::from_millis(100));
         clock(app);
@@ -340,10 +406,12 @@ fn show(app: &mut App, screen: &mut Screen, theme: &Theme, events: &Receiver<Eve
                 let _ = to.send(Event::Done(Done::Copied(copied)));
                 continue;
             }
-            let worker = Worker { host: app.host.clone(), given: app.given.clone(), window: window.clone(), to: to.clone() };
+            let worker = Worker { host: app.host.clone(), given: app.given.clone(), window: window.clone(), busy: busy.clone(), to: to.clone() };
             let watch = watch.clone();
+            let piece = job.is_seen_through().then(|| busy.begin());
             std::thread::spawn(move || {
                 worker.run(job);
+                drop(piece);
                 // What it did is looked at at once.
                 watch.poke(Poke::Work);
             });

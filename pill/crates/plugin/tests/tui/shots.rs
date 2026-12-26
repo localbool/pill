@@ -8,9 +8,11 @@
 //! - `PILL_SCREENSHOT_INSTALLER`: an `install.sh` that has the chooser, when
 //!   this tree's own does not.
 //!
-//! The pairing screens show a real pill.link link, so the hub, made for this
-//! and gone after, connects to pill.link. Its links are ended as each screen
-//! is left.
+//! Connection and pairing are pictured as setting up for the first time
+//! shows them: by the hub it just set up, so `pill-hub` and `pill-watchdog`
+//! are to be built beside `pill`. The pairing screens show a real pill.link
+//! link, so that hub, gone after, connects to pill.link. Its links are ended
+//! as each screen is left.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -19,6 +21,7 @@ use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use serde_json::json;
 
 use super::rig::{on_hub_stacks, Device, Rig, Scratch};
+use super::setup::{free_port, install, Services};
 use super::terminal::{rgb, Look, Rgb, Terminal, DARK, LIGHT};
 
 /// A cell is 10 by 20, drawn at twice that.
@@ -172,7 +175,7 @@ fn shots_installer() {
     let scratch = Scratch::new("sh-installer");
     let chooser = scratch.0.join("chooser.sh");
     let functions = ["tty_looks", "choice", "choose"].map(function).join("\n");
-    std::fs::write(&chooser, format!("set -euo pipefail\nwaited() {{ :; }}\ndesktop_pick() {{ return 1; }}\nnode_where() {{ :; }}\nversion=1.0.3 os=linux install_dir=/nowhere hub_unit=/nowhere/u node_unit=/nowhere/n mode=\n{functions}\ntty_looks\nchoose\n")).unwrap();
+    std::fs::write(&chooser, format!("set -euo pipefail\nwaited() {{ :; }}\ndesktop_pick() {{ return 1; }}\nnode_where() {{ :; }}\nversion={version} os=linux install_dir=/nowhere hub_unit=/nowhere/u node_unit=/nowhere/n mode=\n{functions}\ntty_looks\nchoose\n", version = env!("CARGO_PKG_VERSION"))).unwrap();
     for (look, size) in matrix() {
         let mut command = scratch.command("bash", &[chooser.to_str().unwrap()]);
         command.env("SSH_CONNECTION", "198.51.100.7 50000 203.0.113.10 22");
@@ -207,25 +210,154 @@ fn shots_setup() {
     camera.take(&terminal, "polish/setup-failed-dark-80x24");
 }
 
+/// A machine whose hub `pill setup` set up, under the stand-in for systemd.
+struct Fresh {
+    scratch: Scratch,
+    bin: PathBuf,
+    /// Its own: another hub may be on the usual one.
+    port: u16,
+}
+
+impl Drop for Fresh {
+    fn drop(&mut self) {
+        drop(Services(&self.scratch));
+    }
+}
+
+impl Fresh {
+    fn new(name: &str) -> Fresh {
+        let scratch = Scratch::new(name);
+        let bin = install(&scratch, None);
+        let fresh = Fresh { scratch, bin, port: free_port() };
+        // Its owner as the other pictures have them; the rest is set up.
+        let made = fresh.hub(&["init", "--workspace=My hive", "--owner=Sam"]).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        let mut terminal = Terminal::open(fresh.pill(), &DARK, (80, 24));
+        terminal.shows("Address");
+        let address = format!("127.0.0.1:{}", fresh.port);
+        terminal.types("\x1b[A\x1b[A\r\x15");
+        terminal.types(&format!("{address}\r"));
+        terminal.shows(&format!("Address         {address}"));
+        terminal.types("\x1b[B\x1b[B\r");
+        terminal.shows("How your devices reach this hub");
+        terminal.types("q");
+        terminal.ends();
+        fresh
+    }
+
+    fn hub(&self, args: &[&str]) -> std::process::Command {
+        let data = self.scratch.home().join(".local/share/pill-hub");
+        std::fs::create_dir_all(&data).unwrap();
+        let mut command = self.scratch.command(self.bin.join("pill-hub"), args);
+        command.env("PILL_HUB_DATA", data);
+        command
+    }
+
+    fn command(&self, name: &str, args: serde_json::Value) -> serde_json::Value {
+        let out = self.hub(&["cmd", name, &args.to_string()]).output().unwrap();
+        let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{name}: {}", String::from_utf8_lossy(&out.stderr)));
+        assert_ne!(answer["result"]["output"], json!(null), "{name}: {answer}");
+        answer["result"]["output"].clone()
+    }
+
+    fn pill(&self) -> std::process::Command {
+        self.scratch.command(self.bin.join("pill"), &["setup", "--hub-only"])
+    }
+
+    /// `pill setup` as far as Connection. The hub there already is left as
+    /// it is, so each picture is of the same one.
+    fn connection(&self, look: &Look, size: (u16, u16)) -> Terminal {
+        let mut terminal = Terminal::open(self.pill(), look, size);
+        terminal.shows("1 of 3");
+        terminal.types("\r");
+        terminal.until("Connection", |text| text.contains("How your devices reach this hub") || text.contains(" !  "));
+        terminal.shows("2 of 3");
+        terminal
+    }
+}
+
 #[test]
 #[ignore = "takes pictures: scripts/tui-screenshots.sh"]
 fn shots_connection() {
+    let camera = Camera::from_env();
+    let fresh = Fresh::new("sh-conn");
+    // A relay that is there and never answers: connecting, for as long as
+    // the picture takes.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    fresh.command("workspace.set_connection", json!({ "relay_url": format!("https://{}", silent.local_addr().unwrap()) }));
+    for (look, size) in matrix() {
+        fresh.command("workspace.set_connection", json!({ "relay": false }));
+        let mut terminal = fresh.connection(&look, size);
+        terminal.shows("Not sharing yet");
+        terminal.types("\r");
+        terminal.shows("Connecting");
+        let text = terminal.shows("Esc Stop waiting");
+        assert!(text.contains("2 of 3"), "{text}");
+        camera.take(&terminal, &name(3, "connection", &look, size));
+        terminal.types("q");
+        terminal.ends();
+    }
+    // Tailscale is here, and what runs it is not up.
+    std::fs::write(fresh.scratch.home().join(".tailscale-away"), "").unwrap();
+    fresh.command("workspace.set_connection", json!({ "relay": false }));
+    for look in [DARK, LIGHT] {
+        let mut terminal = fresh.connection(&look, (80, 24));
+        terminal.types("\x1b[B");
+        terminal.shows("sudo systemctl start tailscaled");
+        camera.take(&terminal, &name(8, "tailscale-not-answering", &look, (80, 24)));
+        terminal.types("q");
+        terminal.ends();
+    }
+}
+
+#[test]
+#[ignore = "takes pictures: scripts/tui-screenshots.sh"]
+fn shots_pair_and_approve() {
     on_hub_stacks(|| async {
         let camera = Camera::from_env();
-        let rig = Rig::start("sh-conn", |_| {}).await;
-        // A relay that is there and never answers: connecting, for as long
-        // as the picture takes.
-        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        rig.command("workspace.set_connection", json!({ "relay_url": format!("https://{}", silent.local_addr().unwrap()) })).await;
-        for (look, size) in matrix() {
-            rig.command("workspace.set_connection", json!({ "relay": false })).await;
-            let mut terminal = Terminal::open(rig.pill(&["pair"]), &look, size);
-            terminal.shows("Not sharing yet");
+        let fresh = Fresh::new("sh-pair");
+        let feed = format!("127.0.0.1:{}", fresh.port);
+        assert_eq!(LONG_NAME.chars().count(), 40);
+        for (look, size) in matrix().chain(EXTRAS.map(|look| (look, (80, 24)))) {
+            let extra = ![DARK.name, LIGHT.name].contains(&look.name);
+            let mut terminal = fresh.connection(&look, size);
             terminal.types("\r");
-            terminal.shows("Connecting");
-            camera.take(&terminal, &name(3, "connection", &look, size));
+            let text = terminal.shows("Waiting for a device");
+            assert!(text.contains("3 of 3"), "{text}");
+            terminal.until("the link's code", |_| terminal.code().is_some());
+            let link = terminal.code().unwrap();
+            assert!(link.starts_with("https://pill.link/pair/") && link.len() == 143, "{link}");
+            let picture = camera.take(&terminal, &if extra { format!("polish/pair-{}-80x24", look.name) } else { name(4, "pair", &look, size) });
+            for shrink in [1, 2] {
+                assert_eq!(read_code(&picture, shrink).as_deref(), Some(link.as_str()), "{} at 1/{shrink}", picture.display());
+            }
+            // Beside the picture, what its code has to say, for other readers.
+            std::fs::write(picture.with_extension("txt"), &link).unwrap();
+            if !extra {
+                let _first = Device::opens(&feed, &link, LONG_NAME, "iOS 26", "Safari").await.unwrap();
+                terminal.shows(&format!("{LONG_NAME} wants to sign in as Sam"));
+                let other = fresh.command("device.pair_link", json!({ "via": "local" }))["url"].as_str().unwrap().to_owned();
+                let _second = Device::opens(&feed, &other, "iPad", "iPadOS 26", "Safari").await.unwrap();
+                terminal.shows("Waiting         1 more");
+                camera.take(&terminal, &name(5, "approve", &look, size));
+                // The next begins with no one waiting.
+                for denied in [LONG_NAME, "iPad"] {
+                    terminal.shows(&format!("{denied} wants to sign in as Sam"));
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                    terminal.types("d");
+                }
+                terminal.shows("Denied iPad");
+            }
             terminal.types("q");
+            terminal.ends();
         }
+        // One row short: the code gives way to the link.
+        let mut terminal = fresh.connection(&DARK, (80, 23));
+        terminal.types("\r");
+        terminal.shows("Needs 80 x 24. This window is 80 x 23.");
+        camera.take(&terminal, "polish/pair-dark-80x23");
+        terminal.types("q");
+        terminal.ends();
     });
 }
 
@@ -243,78 +375,36 @@ async fn relay_on(rig: &Rig) {
 
 #[test]
 #[ignore = "takes pictures: scripts/tui-screenshots.sh"]
-fn shots_pair_and_approve() {
-    on_hub_stacks(|| async {
-        let camera = Camera::from_env();
-        let rig = Rig::start("sh-pair", Rig::local_node).await;
-        relay_on(&rig).await;
-        let feed = rig.feed().await;
-        assert_eq!(LONG_NAME.chars().count(), 40);
-        for (look, size) in matrix().chain(EXTRAS.map(|look| (look, (80, 24)))) {
-            let extra = ![DARK.name, LIGHT.name].contains(&look.name);
-            let mut terminal = Terminal::open(rig.pill(&["pair"]), &look, size);
-            terminal.shows("Waiting for a device");
-            terminal.until("the link's code", |_| terminal.code().is_some());
-            let link = terminal.code().unwrap();
-            assert!(link.starts_with("https://pill.link/pair/") && link.len() == 143, "{link}");
-            let picture = camera.take(&terminal, &if extra { format!("polish/pair-{}-80x24", look.name) } else { name(4, "pair", &look, size) });
-            for shrink in [1, 2] {
-                assert_eq!(read_code(&picture, shrink).as_deref(), Some(link.as_str()), "{} at 1/{shrink}", picture.display());
-            }
-            // Beside the picture, what its code has to say, for other readers.
-            std::fs::write(picture.with_extension("txt"), &link).unwrap();
-            if !extra {
-                let _first = Device::opens(&feed, &link, LONG_NAME, "iOS 26", "Safari").await.unwrap();
-                terminal.shows("wants to sign in as Sam");
-                let other = rig.command("device.pair_link", json!({ "via": "local" })).await["url"].as_str().unwrap().to_owned();
-                let _second = Device::opens(&feed, &other, "iPad", "iPadOS 26", "Safari").await.unwrap();
-                terminal.shows("1 more waiting");
-                camera.take(&terminal, &name(5, "approve", &look, size));
-            }
-            terminal.types("q");
-            terminal.ends();
-            // The next begins with no one waiting.
-            for _ in 0..100 {
-                let waiting = rig.ask(json!({ "do": "read", "name": "device.pairing_requests", "args": {} })).await;
-                if waiting["waiting"] == json!([]) {
-                    break;
-                }
-                for request in waiting["waiting"].as_array().unwrap() {
-                    rig.command("device.deny_pairing", json!({ "request": request["id"] })).await;
-                }
-            }
-        }
-        // One row short: the code gives way to the link.
-        let mut terminal = Terminal::open(rig.pill(&["pair"]), &DARK, (80, 23));
-        terminal.shows("Needs 80 x 24. This window is 80 x 23.");
-        camera.take(&terminal, "polish/pair-dark-80x23");
-        terminal.types("q");
-        terminal.ends();
-    });
-}
-
-#[test]
-#[ignore = "takes pictures: scripts/tui-screenshots.sh"]
 fn shots_home() {
     on_hub_stacks(|| async {
         const DAY: i64 = 86_400_000;
         let camera = Camera::from_env();
         let rig = Rig::start_at("sh-home", -(3 * DAY + 60_000), Rig::local_node).await;
         let mut paired = Vec::new();
-        for (ago, name, os, client) in [(3 * DAY + 5_000, "Pixel 9", "Android 16", "Chrome"), (130_000, "MacBook Pro", "macOS 26", "Chrome"), (0, "iPhone", "iOS 26", "Safari")] {
+        for (ago, name, os, client) in [(3 * DAY + 5_000, "Sam's MacBook Air", "macOS 26", "Safari"), (130_000, "Sam's MacBook Pro", "macOS 26", "Chrome"), (0, "iPhone", "iOS 26", "Safari")] {
             rig.clock.by(-ago);
             paired.push(rig.device(name, os, client).await);
         }
         relay_on(&rig).await;
         let _machines = rig.machines().await;
         let feed = rig.feed().await;
+        for look in [DARK, LIGHT] {
+            let mut terminal = Terminal::open(rig.pill(&[]), &look, (80, 24));
+            let text = terminal.shows("Machines        2");
+            for words in [concat!("v", env!("CARGO_PKG_VERSION")), "Sam's M…ook Pro", "Sam's M…ook Air", "Paired", "Just now"] {
+                assert!(text.contains(words), "no {words:?} in\n{text}");
+            }
+            camera.take(&terminal, &name(7, "home-idle", &look, (80, 24)));
+            terminal.types("q");
+            terminal.ends();
+        }
         for (look, size) in matrix().chain(EXTRAS.map(|look| (look, (80, 24)))) {
             let extra = ![DARK.name, LIGHT.name].contains(&look.name);
             let link = rig.command("device.pair_link", json!({ "via": "local" })).await["url"].as_str().unwrap().to_owned();
             let waiting = Device::opens(&feed, &link, "iPad", "iPadOS 26", "Safari").await.unwrap();
             let mut terminal = Terminal::open(rig.pill(&[]), &look, size);
             let text = terminal.shows("iPad wants to sign in as Sam");
-            for words in ["Paired just now", "Paired 2 min ago", "Paired 3 days ago", "Devices         3", "Machines        2", "pill.link · Connected", "Hub + Node", "studio", "This machine"] {
+            for words in ["3 days ago", "Sam's M…ook Pro", "Sam's M…ook Air", "Devices         3", "Machines        2", "pill.link · Connected", "Hub + Node", "studio", "This machine"] {
                 assert!(text.contains(words), "no {words:?} in\n{text}");
             }
             camera.take(&terminal, &if extra { format!("polish/home-{}-80x24", look.name) } else { name(6, "home", &look, size) });

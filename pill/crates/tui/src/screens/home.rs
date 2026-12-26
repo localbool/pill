@@ -6,7 +6,7 @@ use super::pair::Answering;
 use crate::app::{App, Done, Event, Job, Screen};
 use crate::host::{Act, What};
 use crate::keys::Key;
-use crate::text::{ago, lasted};
+use crate::text::{ago, fit_middle, lasted};
 use crate::ui::{step, Canvas, Mark, Row, Said, KEY, NAME, STATE};
 
 #[derive(Default)]
@@ -67,6 +67,12 @@ pub fn service_value(app: &App, what: What) -> String {
 }
 
 impl Home {
+    pub fn drawn(&mut self, tick: u64) {
+        if let Some(answering) = &mut self.answering {
+            answering.drawn(tick);
+        }
+    }
+
     pub fn on(&mut self, app: &mut App, event: &Event) {
         match event {
             Event::Tick => {
@@ -80,7 +86,7 @@ impl Home {
                 }
                 if let (None, Some(first)) = (&self.answering, waiting.into_iter().next()) {
                     app.bell = true;
-                    self.answering = Some(Answering::new(first, app.tick));
+                    self.answering = Some(Answering::new(first));
                 }
                 if app.now().is_some() {
                     self.starting = false;
@@ -141,7 +147,7 @@ impl Home {
                 app.go(Screen::Service(log));
             }
             Item::Join => app.go(Screen::Join(super::join::Form::new(app))),
-            Item::SetUp => app.go(Screen::Setup(super::setup::Setup::new(app))),
+            Item::SetUp => app.go_setup(),
             Item::Start if self.starting => {}
             Item::Start if app.watched.hub_service.written.is_some() => {
                 self.starting = true;
@@ -149,16 +155,18 @@ impl Home {
                 app.jobs.push(Job::Act(What::Hub, Act::Start));
             }
             // Never had a service: how it should run is asked again.
-            Item::Start => app.go(Screen::Setup(super::setup::Setup::new(app))),
+            Item::Start => app.go_setup(),
         }
     }
 
     pub fn draw(&self, app: &App, c: &mut Canvas) {
-        c.header(&app.host.name, &format!("v{}", app.given.version));
+        // The hub's, which an update may have moved on from this program's.
+        let version = app.now().map(|now| now.version.as_str()).filter(|version| !version.is_empty()).unwrap_or(app.given.version);
+        c.header(&app.host.name, &format!("v{version}"));
         let mut y = 2;
         if let Some(answering) = &self.answering {
-            c.put_within(NAME, y, &answering.wants(app), STATE - 1, Style::new());
-            c.put(STATE, y, &answering.left(app), Style::new());
+            answering.draw_wants(app, c, y);
+            c.quiet(STATE, y + 1, &format!("Expires {}", answering.left(app)));
             y = c.under(NAME, y + 1, &[&answering.device.about]);
             if let Some(only) = &answering.device.only {
                 c.put(NAME, y, &format!("Only {only} can approve"), Style::new());
@@ -182,7 +190,7 @@ impl Home {
             c.put(NAME, y, said, Style::new());
             y += 1;
             if let Some(why) = &self.failed {
-                y = c.under(NAME, y, &[why]);
+                y = c.why(NAME, y, why);
             }
             y += 1;
         }
@@ -220,26 +228,28 @@ pub fn hub_name(address: &str) -> String {
     if host.parse::<std::net::IpAddr>().is_ok() { host.to_owned() } else { host.split('.').next().unwrap_or(host).to_owned() }
 }
 
+/// How long a name in a list may be: two that differ at the end stay two.
+const NAMES: usize = 15;
+
 /// The devices and the machines, in the rows left above the footer.
 fn draw_lists(app: &App, now: &crate::hub::Now, c: &mut Canvas, y: u16) {
     let room = c.h().saturating_sub(y + 2);
     let (devices, machines) = (now.devices.len() as u16, now.machines.len() as u16);
-    // Two blank rows before each list, one when that is what it takes.
-    let gap = [2, 1].into_iter().find(|gap| gap * 2 + 2 + devices + machines <= room);
-    let gap2 = if gap == Some(1) && 3 + 2 + devices + machines <= room { 2 } else { gap.unwrap_or(1) };
-    let gap = gap.unwrap_or(1);
-    let rows = room.saturating_sub(gap + gap2 + 2);
+    // Two blank rows before each list where they fit, else one, and always
+    // the same before both.
+    let gap = if 4 + 2 + devices + machines <= room { 2 } else { 1 };
+    let rows = room.saturating_sub(gap * 2 + 2);
     let for_machines = machines.min((rows / 2).max(rows.saturating_sub(devices)));
     let for_devices = rows - for_machines;
-    let mut y = y + gap2;
-    c.row(y, &Row { name: "Devices", value: &devices.to_string(), ..Row::default() });
+    let mut y = y + gap;
+    c.row(y, &Row { name: "Devices", value: &devices.to_string(), said: (devices > 0).then(|| Said::Quiet("Paired".into())), heading: true, ..Row::default() });
     y += 1;
     y = draw_list(c, y, for_devices, now.devices.len(), |c, y, at| {
         let device = &now.devices[at];
-        c.row(y, &Row { name: &device.name, value: &device.about, said: Some(Said::Plain(device.when(app.wall))), ..Row::default() });
+        c.row(y, &Row { name: &fit_middle(&device.name, NAMES), value: &device.about, about: true, said: Some(Said::Plain(device.paired(app.wall))), ..Row::default() });
     });
     y += gap;
-    c.row(y, &Row { name: "Machines", value: &machines.to_string(), ..Row::default() });
+    c.row(y, &Row { name: "Machines", value: &machines.to_string(), heading: true, ..Row::default() });
     draw_list(c, y + 1, for_machines, now.machines.len(), |c, y, at| {
         let machine = &now.machines[at];
         let about = if machine.here { format!("{} · This machine", machine.os).trim_start_matches(" · ").to_owned() } else { machine.os.clone() };
@@ -248,7 +258,7 @@ fn draw_lists(app: &App, now: &crate::hub::Now, c: &mut Canvas, y: u16) {
             (None, true) => "Online".into(),
             (None, false) => machine.last_seen.map_or_else(|| "Offline".into(), |seen| ago(Some(seen), app.wall)),
         };
-        c.row(y, &Row { name: &machine.name, value: &about, said: Some(Said::Plain(said)), ..Row::default() });
+        c.row(y, &Row { name: &fit_middle(&machine.name, NAMES), value: &about, about: true, said: Some(Said::Plain(said)), ..Row::default() });
     });
 }
 

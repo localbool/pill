@@ -20,6 +20,7 @@
 #![cfg(unix)]
 
 mod app;
+mod aside;
 mod host;
 mod hub;
 mod join;
@@ -37,6 +38,20 @@ mod ui;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod given {
+    use super::*;
+
+    #[test]
+    fn a_data_folder_that_would_write_lines_of_its_own_is_refused() {
+        let args = |data: &str| ["status".to_owned(), "--data".into(), data.into()];
+        for bad in ["/srv/pill\nExecStart=/bin/sh", "/srv/pill\r", "/srv/\u{1b}[2J"] {
+            assert!(read(&args(bad), "1").unwrap_err().contains("one line"), "{bad:?}");
+        }
+        assert_eq!(read(&args("/srv/my pill"), "1").unwrap().data, Some("/srv/my pill".into()));
+    }
+}
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -71,6 +86,13 @@ pub(crate) struct Given {
 
 pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64)
+}
+
+/// Prints a line. Where no one is there to read it (a terminal closed) it
+/// is lost, and what comes after is still done: `println!` would end here.
+pub(crate) fn say(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stdout(), "{line}");
 }
 
 const SETUP: &str = "Sets this machine up as a hub, or changes how it is set up.
@@ -114,16 +136,15 @@ With no word, at a terminal, its screen.";
 pub fn takes(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
         None => term::is_terminal(0) && term::is_terminal(1),
-        Some("setup" | "pair" | "join" | "status" | "service" | hub::HUB_LINE) => true,
-        Some(_) => false,
+        Some("setup" | "pair" | "join" | "status" | "service") => true,
+        Some(word) => aside::takes(word),
     }
 }
 
 /// Runs what [`takes`] said yes to. `version` is the build's.
 pub fn run(args: &[String], version: &'static str) -> ExitCode {
-    if args.first().map(String::as_str) == Some(hub::HUB_LINE) {
-        let done = args.get(1).ok_or_else(|| std::io::Error::other("no socket")).and_then(|socket| hub::relay_line(socket.as_ref()));
-        return if done.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    if args.first().is_some_and(|word| aside::takes(word)) {
+        return aside::run(args);
     }
     // Answered before anything is looked at, with or without a terminal:
     // install.sh asks this to know a release has these screens.
@@ -135,7 +156,7 @@ pub fn run(args: &[String], version: &'static str) -> ExitCode {
         _ => SERVICE,
     };
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        println!("{help}");
+        say(help);
         return ExitCode::SUCCESS;
     }
     let given = match read(args, version) {
@@ -200,6 +221,10 @@ fn read(args: &[String], version: &'static str) -> Result<Given, String> {
         let here = std::env::current_dir().map_err(|err| err.to_string())?;
         given.data = given.data.map(|data| here.join(data));
     }
+    // It goes in a service's file, a line of which it must not end.
+    if given.data.as_ref().is_some_and(|data| data.to_str().is_none_or(|data| data.chars().any(char::is_control))) {
+        return Err("the data folder is one line of text, with no control characters".into());
+    }
     Ok(given)
 }
 
@@ -230,7 +255,7 @@ fn answer(given: Given) -> Result<ExitCode, String> {
         _ => {}
     }
     for line in run::run(host, given)? {
-        println!("{line}");
+        say(&line);
     }
     Ok(ExitCode::SUCCESS)
 }

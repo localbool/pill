@@ -82,7 +82,10 @@ async fn commands(args: Vec<String>) -> ExitCode {
 
 async fn run(args: &[String]) -> Result<bool, String> {
     let (Some("plugin"), Some(what)) = (args.first().map(String::as_str), args.get(1).map(String::as_str)) else {
-        return Err("nothing to do".into());
+        // With a terminal, `pill` alone never comes here (`pill_tui::takes`).
+        // Windows has no screens for it to say so of.
+        let alone = cfg!(unix) && args.is_empty();
+        return Err(if alone { "No terminal here. Try pill status" } else { "nothing to do" }.into());
     };
     let mut path = None;
     let mut options = Options::default();

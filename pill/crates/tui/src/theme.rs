@@ -119,9 +119,18 @@ impl Theme {
     /// The selected row's band and a text field: the background, an eighth
     /// of the way to the text. None where the background is not known.
     pub fn step(&self) -> Style {
+        self.toned(0.12, 2)
+    }
+
+    /// One tone further: what is chosen or typed in on the band.
+    pub fn step2(&self) -> Style {
+        self.toned(0.28, 4)
+    }
+
+    fn toned(&self, how: f64, least: i16) -> Style {
         let Some(back) = self.background else { return Style::new() };
         let text = self.text.unwrap_or(if self.ground == Ground::Dark { (255, 255, 255) } else { (0, 0, 0) });
-        let mix = |b: u8, t: u8| (f64::from(b) + (f64::from(t) - f64::from(b)) * 0.12).round() as u8;
+        let mix = |b: u8, t: u8| (f64::from(b) + (f64::from(t) - f64::from(b)) * how).round() as u8;
         let mixed = (mix(back.0, text.0), mix(back.1, text.1), mix(back.2, text.2));
         match self.depth {
             Depth::True => Style::new().bg(Color::Rgb(mixed.0, mixed.1, mixed.2)),
@@ -129,16 +138,16 @@ impl Theme {
                 let grey = |c: Rgb| ((level(c) - 8.0) / 10.0).round().clamp(0.0, 23.0) as i16;
                 let (own, wanted) = (grey(back), grey(mixed));
                 // Two steps away at least, or it cannot be told from it.
-                let at = if self.ground == Ground::Dark { wanted.max(own + 2) } else { wanted.min(own - 2) };
+                let at = if self.ground == Ground::Dark { wanted.max(own + least) } else { wanted.min(own - least) };
                 Style::new().bg(Color::Indexed(232 + at.clamp(0, 23) as u8))
             }
             _ => Style::new(),
         }
     }
 
-    /// The chosen side of a choice: `step`, or reversed where there is none.
+    /// The chosen side of a choice: `step2`, or reversed where there is none.
     pub fn chosen(&self) -> Style {
-        let step = self.step();
+        let step = self.step2();
         if step.bg.is_some() { step.add_modifier(Modifier::BOLD) } else { self.primary() }
     }
 

@@ -1,7 +1,6 @@
 //! The terminal itself: taken over whole, and always given back.
 
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -100,11 +99,7 @@ impl Screen {
             leave();
             before(info);
         }));
-        for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGTSTP] {
-            let handler = on_signal as extern "C" fn(libc::c_int);
-            // SAFETY: the handler only stores to an atomic.
-            unsafe { libc::signal(signal, handler as *const () as libc::sighandler_t) };
-        }
+        hears_signals();
         TAKEN.store(true, Ordering::Release);
         terminal::enable_raw_mode()
     }
@@ -217,25 +212,59 @@ fn sgr(colour: Color, base: u8) -> String {
     format!(";{}", base + at)
 }
 
-/// A line typed with nothing shown: a join command holds a token.
-pub fn unseen_line() -> io::Result<String> {
-    let fd = io::stdin().as_raw_fd();
-    let mut line = String::new();
+/// Hears `SIGINT` and the rest from now on, for what must be put right
+/// before this ends ([`stopped`]).
+pub fn hears_signals() {
+    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGTSTP] {
+        let handler = on_signal as extern "C" fn(libc::c_int);
+        // SAFETY: the handler only stores to an atomic.
+        unsafe { libc::signal(signal, handler as *const () as libc::sighandler_t) };
+    }
+}
+
+/// A line typed, none when it ended or was stopped first. `unseen`: with
+/// nothing shown, for what holds a token; however it ends, what is typed is
+/// shown again after it.
+pub fn line(unseen: bool) -> io::Result<Option<String>> {
+    hears_signals();
     // SAFETY: termios is plain data, and each call is given a valid one.
-    unsafe {
+    let was = unsafe {
         let mut was: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(fd, &mut was) != 0 {
+        if libc::tcgetattr(0, &mut was) != 0 {
             return Err(io::Error::last_os_error());
         }
+        was
+    };
+    if unseen {
         let mut quiet = was;
         quiet.c_lflag &= !libc::ECHO;
-        libc::tcsetattr(fd, libc::TCSANOW, &quiet);
-        let read = io::stdin().read_line(&mut line);
-        libc::tcsetattr(fd, libc::TCSANOW, &was);
-        println!();
-        read?;
+        // SAFETY: as above.
+        if unsafe { libc::tcsetattr(0, libc::TCSANOW, &quiet) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
     }
-    Ok(line)
+    let mut typed = Vec::new();
+    let ended = loop {
+        if stopped() {
+            break false;
+        }
+        match read(Duration::from_millis(200)) {
+            Read::Some(bytes) => {
+                typed.extend(bytes);
+                if typed.contains(&b'\n') {
+                    break true;
+                }
+            }
+            Read::Nothing => {}
+            Read::Closed => break false,
+        }
+    };
+    if unseen {
+        // SAFETY: as above.
+        unsafe { libc::tcsetattr(0, libc::TCSANOW, &was) };
+        crate::say("");
+    }
+    Ok(ended.then(|| String::from_utf8_lossy(&typed).trim().to_owned()))
 }
 
 pub fn base64(bytes: &[u8]) -> String {

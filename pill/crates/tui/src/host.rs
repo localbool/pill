@@ -7,14 +7,14 @@
 
 use std::collections::BTreeMap;
 use std::ffi::CString;
-use std::io::{Read, Seek, Write};
+use std::io::Write;
 use std::net::Ipv4Addr;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use crate::aside;
 use crate::tailscale::{is_tailnet, run, run_command, Ran};
 use crate::text::clean;
 
@@ -22,6 +22,10 @@ use crate::text::clean;
 pub const NODES_PORT: u16 = 7421;
 pub const CLIENTS: &str = "127.0.0.1:7420";
 const QUICK: Duration = Duration::from_secs(10);
+/// A tailnet address the hub takes nodes at is there once Tailscale is up:
+/// asked for in this order, and waited for by the hub all the same.
+const HUB_AFTER: &str = "network-online.target tailscaled.service";
+const AFTER: &str = "network-online.target";
 /// A stop drains the hub first, and systemd waits for it.
 const STOPPING: Duration = Duration::from_secs(120);
 
@@ -31,13 +35,6 @@ pub struct User {
     pub uid: u32,
     pub gid: u32,
     pub home: PathBuf,
-}
-
-impl User {
-    /// Has `command` run as this user, with a home of its own.
-    pub fn runs(&self, command: &mut Command) {
-        command.uid(self.uid).gid(self.gid).current_dir("/").env("HOME", &self.home).env("USER", &self.name).env("LOGNAME", &self.name);
-    }
 }
 
 fn user(find: impl Fn(*mut libc::passwd, *mut libc::c_char, usize, *mut *mut libc::passwd) -> libc::c_int) -> Option<User> {
@@ -241,7 +238,7 @@ impl Host {
     }
 
     fn systemd(&self, says: &Says) -> String {
-        let mut out = format!("[Unit]\nDescription={}\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\n", says.description);
+        let mut out = format!("[Unit]\nDescription={}\nAfter={}\nWants=network-online.target\n\n[Service]\nType=simple\n", says.description, says.after);
         if let Some(user) = says.user {
             out += &format!("User={user}\n");
         }
@@ -291,6 +288,7 @@ impl Host {
     pub fn hub_unit(&self, hub: &HubService, kept: &[(String, String)]) -> String {
         self.unit_of(&Says {
             description: "Pill Hub",
+            after: HUB_AFTER,
             label: "dev.pill.hub",
             program: self.bin.join("pill-watchdog"),
             args: &["--", "pill-hub", "run"],
@@ -308,6 +306,7 @@ impl Host {
     pub fn node_unit(&self, node: &NodeService) -> String {
         self.unit_of(&Says {
             description: "Pill Node",
+            after: AFTER,
             label: "dev.pill.node",
             program: self.node_program(),
             args: &["run"],
@@ -339,7 +338,7 @@ impl Host {
 
     /// What a person put in the hub's file that nothing here writes (where
     /// it takes nodes, say): written back with it, as the installer does.
-    fn kept(&self, ours: &HubService) -> Vec<(String, String)> {
+    pub fn kept(&self, ours: &HubService) -> Vec<(String, String)> {
         const OURS: [&str; 8] = ["PILL_HUB_DATA", "PILL_HUB_CLIENTS", "PILL_HUB_APP", "PILL_HUB_PLUGINS", "PILL_HUB_HARNESSES", "PILL_HUB_LOCAL_NODE", "PILL_HUB_GATEWAY", "PATH"];
         let written = self.text(What::Hub).map(|text| self.reads(&text)).unwrap_or_default();
         let nodes_ours = self.mac && (ours.nodes.is_some() || self.nodes_ours(&written).is_some());
@@ -360,7 +359,9 @@ impl Host {
             let value = std::mem::replace(&mut was_variable, variable && self.mac) && line.starts_with("<string>");
             let runs = [format!("/{program}</string>"), format!("/{program}\" -- pill-hub run"), format!("/{program}\" run")];
             let ours = (line.starts_with("<string>/") || line.starts_with("ExecStart=\"/")) && runs.iter().any(|end| line.ends_with(end.as_str()));
-            line.is_empty() || variable || value || ours || would.contains(&line)
+            // A unit from before the hub started after Tailscale.
+            let before = line == "After=network-online.target";
+            line.is_empty() || variable || value || ours || before || would.contains(&line)
         })
     }
 
@@ -448,15 +449,24 @@ impl Host {
 
     // -------------------------------------------------------- what is changed
 
+    /// Whether every value that goes in a service's file is one line: a
+    /// line break in one would be a line of the file's own.
+    fn one_line(values: impl IntoIterator<Item = impl AsRef<str>>) -> Result<(), String> {
+        match values.into_iter().find(|value| value.as_ref().chars().any(char::is_control)) {
+            Some(value) => Err(format!("{} holds a line break", clean(value.as_ref()))),
+            None => Ok(()),
+        }
+    }
+
     /// Puts `text` in place of `path` whole, or leaves it as it was.
-    fn put(&self, path: &Path, text: &str) -> Result<(), String> {
+    fn put(&self, path: &Path, text: impl AsRef<[u8]>) -> Result<(), String> {
         let folder = path.parent().unwrap_or(Path::new("/"));
-        let failed = |err: std::io::Error| format!("Can't write {}: {err}", path.display());
+        let failed = |err: std::io::Error| format!("Can't write {}: {err}", self.shown(path));
         std::fs::create_dir_all(folder).map_err(failed)?;
         let new = folder.join(format!(".{}.new.{}", path.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
         let _ = std::fs::remove_file(&new);
         let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&new).and_then(|mut file| {
-            file.write_all(text.as_bytes())?;
+            file.write_all(text.as_ref())?;
             file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
             file.sync_all()
         });
@@ -466,33 +476,55 @@ impl Host {
         })
     }
 
+    /// A path as a person is told it.
+    fn shown(&self, path: &Path) -> String {
+        clean(&crate::text::tilde(&path.display().to_string(), &self.home.display().to_string()))
+    }
+
+    /// Whether the hub's service, if there is one, may be written over or
+    /// taken away: not one changed by hand.
+    pub fn hub_is_ours(&self) -> Result<(), String> {
+        let Some(written) = self.written(What::Hub) else { return Ok(()) };
+        let was = crate::setup::current(&written, self);
+        let would = self.hub_unit(&was, &self.kept(&was));
+        if written.plain && self.text(What::Hub).is_some_and(|text| self.untouched(&text, &would, "pill-watchdog")) {
+            return Ok(());
+        }
+        Err(format!("{} was changed by hand. Change it there", self.shown(&self.unit(What::Hub))))
+    }
+
     /// Writes a hub's service. It is held to what the file and its drop-ins
     /// then say together: a drop-in that says otherwise would win, so what
     /// was there is put back and the drop-in named.
     pub fn write_hub(&self, hub: &HubService) -> Result<(), String> {
-        let unit = self.unit(What::Hub);
-        let was = std::fs::read(&unit).ok();
+        self.hub_is_ours()?;
         let kept = self.kept(hub);
-        if let Some(written) = self.written(What::Hub) {
-            let would = self.hub_unit(&crate::setup::current(&written, self), &kept);
-            if !written.plain || !self.text(What::Hub).is_some_and(|text| self.untouched(&text, &would, "pill-watchdog")) {
-                return Err(format!("{} was changed by hand. Change it there", unit.display()));
+        let values = self.hub_env(hub, &kept).into_iter().map(|(_, value)| value).chain(hub.user.clone()).chain(hub.nodes.clone());
+        Self::one_line(values)?;
+        let (unit, drop_in) = (self.unit(What::Hub), self.nodes_drop_in());
+        let was = [std::fs::read(&unit).ok(), std::fs::read(&drop_in).ok()];
+        let write = || {
+            self.put(&unit, self.hub_unit(hub, &kept))?;
+            let now = self.written(What::Hub).unwrap_or_default();
+            if self.hub_env(hub, &[]).iter().any(|(name, value)| now.env.get(name) != Some(value)) || now.user != hub.user || !now.plain {
+                return Err(format!("A file in {}.d sets this another way. Remove it first", self.shown(&unit)));
             }
-        }
-        self.put(&unit, &self.hub_unit(hub, &kept))?;
-        let now = self.written(What::Hub).unwrap_or_default();
-        let wrong = self.hub_env(hub, &[]).iter().any(|(name, value)| now.env.get(name) != Some(value)) || now.user != hub.user || !now.plain;
-        if wrong {
-            match was {
-                Some(was) => self.put(&unit, &String::from_utf8_lossy(&was))?,
-                None => std::fs::remove_file(&unit).map_err(|err| err.to_string())?,
+            if self.mac { Ok(()) } else { self.write_nodes(hub.nodes.as_deref()) }
+        };
+        write().inspect_err(|_| {
+            self.put_back(&unit, was[0].as_deref());
+            if !self.mac {
+                self.put_back(&drop_in, was[1].as_deref());
             }
-            return Err(format!("A file in {}.d sets this another way. Remove it first", unit.display()));
-        }
-        if !self.mac {
-            self.write_nodes(hub.nodes.as_deref())?;
-        }
-        Ok(())
+        })
+    }
+
+    /// Puts a file back as it was, or takes it away where there was none.
+    fn put_back(&self, path: &Path, was: Option<&[u8]>) {
+        let _ = match was {
+            Some(was) => self.put(path, was),
+            None => std::fs::remove_file(path).map_err(|err| err.to_string()),
+        };
     }
 
     /// Where the hub takes nodes, kept beside its unit. One a person set in
@@ -502,7 +534,7 @@ impl Host {
         match nodes {
             Some(nodes) => self.put(
                 &drop_in,
-                &format!("# Written by pill: where machines on your tailnet join this hub.\n[Service]\nEnvironment=\"PILL_HUB_NODES={}\"\n", quoted(nodes)),
+                format!("# Written by pill: where machines on your tailnet join this hub.\n[Service]\nEnvironment=\"PILL_HUB_NODES={}\"\n", quoted(nodes)),
             ),
             None => match std::fs::remove_file(&drop_in) {
                 Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.to_string()),
@@ -512,12 +544,33 @@ impl Host {
     }
 
     pub fn write_node(&self, node: &NodeService) -> Result<(), String> {
+        self.node_can_be(node)?;
         let unit = self.unit(What::Node);
+        let was = std::fs::read(&unit).ok();
+        let write = || {
+            self.put(&unit, self.node_unit(node))?;
+            let now = self.written(What::Node).unwrap_or_default();
+            let wrong = self.node_env(node).iter().any(|(name, value)| now.env.get(name) != Some(value)) || now.user != node.user;
+            if wrong { Err(self.node_overruled()) } else { Ok(()) }
+        };
+        write().inspect_err(|_| self.put_back(&unit, was.as_deref()))
+    }
+
+    fn node_overruled(&self) -> String {
+        format!("A file in {}.d sets this another way. Remove it first", self.shown(&self.unit(What::Node)))
+    }
+
+    /// Whether a node's service could be written as `node`: asked before a
+    /// token is spent on it, and before the one there is stopped.
+    pub fn node_can_be(&self, node: &NodeService) -> Result<(), String> {
         self.node_is_ours()?;
-        self.put(&unit, &self.node_unit(node))?;
-        let now = self.written(What::Node).unwrap_or_default();
-        if self.node_env(node).iter().any(|(name, value)| now.env.get(name) != Some(value)) || now.user != node.user {
-            return Err(format!("A file in {}.d sets this another way. Remove it first", unit.display()));
+        Self::one_line(self.node_env(node).into_iter().map(|(_, value)| value).chain(node.user.clone()))?;
+        for drop_in in self.drop_ins(What::Node) {
+            let over = std::fs::read_to_string(drop_in).map(|text| read_unit(&text)).unwrap_or_default();
+            let says_other = self.node_env(node).iter().any(|(name, value)| over.env.get(name).is_some_and(|said| said != value));
+            if !over.plain || says_other || over.user.is_some_and(|user| Some(user) != node.user) {
+                return Err(self.node_overruled());
+            }
         }
         Ok(())
     }
@@ -543,7 +596,7 @@ impl Host {
             let said = std::fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
             said.map_or(true, |said| ["PILL_NODE_KEY", "PILL_NODE_ID", "PILL_NODE_JOIN"].iter().any(|name| said.contains(name)))
         });
-        if ours && !secret { Ok(()) } else { Err(format!("{} holds a node set up another way", unit.display())) }
+        if ours && !secret { Ok(()) } else { Err(format!("{} holds a node set up another way", self.shown(&unit))) }
     }
 
     /// Starts, stops, restarts or removes a service, and waits for it.
@@ -645,38 +698,31 @@ impl Host {
 
     /// Makes a data folder only its owner can read. For root and a service
     /// user, never through a link, nor under a folder anyone else could swap
-    /// it in: the user is then given it, and nothing in it is written as
-    /// root again.
+    /// it in: the user is then given it, and nothing in it is opened as root
+    /// again (`aside`).
     pub fn make_data(&self, data: &Path, owner: Option<&User>) -> Result<(), String> {
-        let shown = crate::text::tilde(&data.display().to_string(), &self.home.display().to_string());
+        let shown = self.shown(data);
         let failed = || format!("Can't write to {shown}");
-        if owner.is_some() && std::fs::symlink_metadata(data).is_ok_and(|meta| meta.is_symlink()) {
-            return Err(format!("{shown} is a link. Choose a folder"));
-        }
-        if !data.is_dir() {
+        let there = match std::fs::symlink_metadata(data) {
+            Ok(meta) if owner.is_some() && meta.is_symlink() => return Err(format!("{shown} is a link. Choose a folder")),
+            Ok(_) => true,
+            Err(_) => false,
+        };
+        if !there {
             let parent = data.parent().ok_or_else(failed)?;
             if owner.is_some() {
                 self.safe_to_make_in(parent)?;
             }
-            std::fs::create_dir_all(parent).map_err(|_| failed())?;
+            // Whatever this one's umask, no one else may write in them.
+            std::fs::DirBuilder::new().recursive(true).mode(0o755).create(parent).map_err(|_| failed())?;
             std::fs::DirBuilder::new().mode(0o700).create(data).map_err(|_| failed())?;
             if let Some(owner) = owner {
-                std::os::unix::fs::lchown(data, Some(owner.uid), Some(owner.gid)).map_err(|_| failed())?;
+                // By the folder itself, held open, and not by its name.
+                let held = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(data).map_err(|_| failed())?;
+                std::os::unix::fs::fchown(&held, Some(owner.uid), Some(owner.gid)).map_err(|_| failed())?;
             }
         }
-        let logs = data.join("logs");
-        let mut test = Command::new("mkdir");
-        test.arg("-p").arg(if self.mac { &logs } else { data });
-        if let Some(owner) = owner {
-            owner.runs(&mut test);
-        }
-        let made = run_command(&mut test, QUICK, |_| false).is_some_and(|ran| ran.ok);
-        let mut test = Command::new("test");
-        test.arg("-w").arg(if self.mac { &logs } else { data });
-        if let Some(owner) = owner {
-            owner.runs(&mut test);
-        }
-        if made && run_command(&mut test, QUICK, |_| false).is_some_and(|ran| ran.ok) { Ok(()) } else { Err(failed()) }
+        if aside::folder_ready(owner, data, self.mac) { Ok(()) } else { Err(failed()) }
     }
 
     /// Every folder from `parent` up is root's own and no one else's to
@@ -697,11 +743,15 @@ impl Host {
 
     /// The last `lines` a service wrote, clean enough to draw.
     pub fn log(&self, what: What, data: &Path, lines: usize) -> Vec<String> {
-        let window = data.join("logs/pill-hub.window.log");
-        let text = if what == What::Hub && self.written(What::Hub).is_none() {
-            tail(&window)
+        let written = self.written(what);
+        let in_folder = |name: &str| {
+            let keeper = aside::keeper(self.root(), data, written.as_ref().and_then(|w| w.user.as_deref()));
+            keeper.map(|user| aside::log_of(user.as_ref(), &data.join("logs").join(name))).unwrap_or_default()
+        };
+        let text = if what == What::Hub && written.is_none() {
+            in_folder(aside::WINDOW_LOG)
         } else if self.mac {
-            tail(&data.join(if what == What::Hub { "logs/pill-hub.err.log" } else { "logs/pill-node.err.log" }))
+            in_folder(if what == What::Hub { "pill-hub.err.log" } else { "pill-node.err.log" })
         } else {
             let count = lines.to_string();
             let mut args = vec!["--no-pager", "-o", "cat", "-n", &count, "-u", Self::systemd_name(what)];
@@ -734,6 +784,7 @@ impl Host {
 /// What a service file says.
 struct Says<'a> {
     description: &'a str,
+    after: &'a str,
     label: &'a str,
     program: PathBuf,
     args: &'a [&'a str],
@@ -754,18 +805,8 @@ fn runs(program: &Path) -> bool {
     std::fs::metadata(program).is_ok_and(|meta| meta.is_file() && meta.mode() & 0o111 != 0)
 }
 
-/// The end of a log file, at most 256 KiB of it.
-fn tail(path: &Path) -> String {
-    const MOST: u64 = 256 * 1024;
-    let Ok(mut file) = std::fs::File::open(path) else { return String::new() };
-    let long = file.metadata().map_or(0, |meta| meta.len());
-    let _ = file.seek(std::io::SeekFrom::Start(long.saturating_sub(MOST)));
-    let mut bytes = Vec::new();
-    let _ = file.take(MOST).read_to_end(&mut bytes);
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
-/// Inside a unit's double quotes: no specifier or escape is left in it.
+/// Inside a unit's double quotes: no specifier or escape is left in it. A
+/// line break has none, and is refused before ([`Host::one_line`]).
 fn quoted(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%")
 }
@@ -860,6 +901,10 @@ pub(crate) mod tests {
     #[test]
     fn a_unit_and_a_plist_are_the_installers_own() {
         let installer = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/install.sh")).unwrap();
+        // One from before the hub waited for Tailscale differs in that line.
+        let (before, now) = ("\"Description=Pill Hub\" \"After=network-online.target\"", "\"Description=Pill Hub\" \"After=network-online.target tailscaled.service\"");
+        let installer = installer.replace(before, now);
+        assert!(installer.contains(now), "the hub's unit is not written as it was");
         let function = |name: &str| {
             let start = installer.find(&format!("\n{name}() {{"))? + 1;
             let body = &installer[start..];

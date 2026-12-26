@@ -194,11 +194,14 @@ pub fn run_command(command: &mut Command, within: Duration, enough: impl Fn(&str
     }
     drop(say);
     let until = Instant::now() + within;
+    // What it says past this is let go of: no program's words fill memory.
+    const MOST: usize = 4 << 20;
     let (mut out, mut all) = (Vec::new(), Vec::new());
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     loop {
         let left = until.saturating_duration_since(Instant::now());
         match heard.recv_timeout(left) {
+            Ok((_, piece)) if all.len() + piece.len() > MOST => {}
             Ok((output, piece)) => {
                 if output {
                     out.extend_from_slice(&piece);
@@ -218,7 +221,8 @@ pub fn run_command(command: &mut Command, within: Duration, enough: impl Fn(&str
     Some(Ran { ok: false, out: text(&out), all: text(&all) })
 }
 
-fn ended(child: &mut Child, until: Instant) -> bool {
+/// Waits for a program to end until then, and ends it if it has not.
+pub fn ended(child: &mut Child, until: Instant) -> bool {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),

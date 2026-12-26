@@ -4,19 +4,21 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::aside;
 use crate::host::User;
 use crate::text::clean;
 
-/// The word `hub-line` runs [`relay_line`] under.
-pub const HUB_LINE: &str = "hub-line";
 const QUICK: Duration = Duration::from_secs(10);
 /// The hub itself gives up on Tailscale after 30 s, and says so.
 const REFRESH: Duration = Duration::from_secs(40);
+/// How the hub begins to refuse when Tailscale did not answer it, in both
+/// places it does (`Places::look`, and the socket's own time limit).
+const TAILSCALE_SILENT: &str = "Tailscale on this machine did not answer";
 /// The longest answer read: a page of rows is far under it.
 const ANSWER_MOST: u64 = 64 << 20;
 
@@ -53,33 +55,27 @@ pub struct Hub {
     pub data: PathBuf,
     /// Whose hub it is, when that is not who runs this: root's `pill` and a
     /// hub that runs as a user of its own. The hub hears no one else, not
-    /// even root, so the line is held by a process of that user's.
-    pub user: Option<User>,
+    /// even root, and root opens nothing in that user's folder: the line is
+    /// held by a process of theirs, which says who asks (`aside`). Or why
+    /// its folder is not to be gone near at all.
+    pub user: Result<Option<User>, String>,
 }
 
 impl Hub {
-    fn line(&self) -> Result<UnixStream, Error> {
-        let socket = self.data.join("hub.sock");
-        let down = |err: std::io::Error| Error::Down(err.to_string());
-        let Some(user) = &self.user else { return UnixStream::connect(&socket).map_err(down) };
-        let (ours, theirs) = UnixStream::pair().map_err(down)?;
-        let stdin = std::os::fd::OwnedFd::from(theirs.try_clone().map_err(down)?);
-        let mut command = std::process::Command::new(std::env::current_exe().map_err(down)?);
-        command.arg(HUB_LINE).arg(&socket).stdin(stdin).stdout(std::os::fd::OwnedFd::from(theirs)).stderr(std::process::Stdio::null());
-        user.runs(&mut command);
-        let mut child = command.spawn().map_err(down)?;
-        // It ends with the line; someone has to hear that it did.
-        std::thread::spawn(move || child.wait());
-        Ok(ours)
-    }
-
-    fn caller(&self) -> Result<Value, Error> {
-        let read = |name: &str| std::fs::read_to_string(self.data.join(name)).map(|text| text.trim().to_owned()).map_err(|err| Error::Down(err.to_string()));
-        Ok(json!({ "kind": "member", "member": read("owner")?, "key": read("local.key")? }))
-    }
-
     fn talk(&self) -> Result<Talk, Error> {
-        Ok(Talk { caller: self.caller()?, line: self.line()? })
+        let down = |err: std::io::Error| Error::Down(err.to_string());
+        let user = self.user.as_ref().map_err(|why| Error::Refused(why.clone()))?;
+        let Some(user) = user else {
+            let caller = aside::caller(&self.data).map_err(down)?;
+            let me = caller["member"].as_str().unwrap_or_default().to_owned();
+            return Ok(Talk { line: UnixStream::connect(self.data.join("hub.sock")).map_err(down)?, caller: Some(caller), me });
+        };
+        let line = aside::line_as(user, &self.data).map_err(down)?;
+        let said = read_answer(&line, Instant::now() + QUICK)?;
+        match said["member"].as_str() {
+            Some(me) => Ok(Talk { me: me.to_owned(), line, caller: None }),
+            None => Err(Error::Down(clean(said["down"].as_str().unwrap_or("the hub is not there")))),
+        }
     }
 
     /// One question and its answer's `result`.
@@ -147,19 +143,22 @@ impl Hub {
         let status = talk.ask(json!({ "do": "status" }), QUICK).and_then(|answer| result_of(&answer))?;
         let workspace = talk.rows("workspace")?.into_iter().next().unwrap_or_default();
         let members = talk.rows("member")?;
-        let me = talk.caller["member"].as_str().unwrap_or_default().to_owned();
+        let me = talk.me.clone();
         let named = |id: &str| members.iter().find(|m| m["id"] == id).and_then(|m| m["name"].as_str()).map(clean).unwrap_or_default();
-        Ok(Now::of(&status, &workspace, &talk.rows("device")?, &talk.rows("node")?, &me, &named))
+        let mut now = Now::of(&status, &workspace, &talk.rows("device")?, &talk.rows("node")?, &me, &named);
+        let health = now.clients.as_deref().and_then(|at| health(&crate::setup::probe(at)));
+        now.version = health.map(|health| release_of(&health.version)).unwrap_or_default();
+        Ok(now)
     }
 
     /// Says when anything the screens show may have changed, until the line
     /// ends. Polling goes on beside it, so a hub that will not is no worse.
     pub fn follow(&self, changed: impl Fn() -> bool) -> Result<(), Error> {
-        let mut request = json!({ "do": "follow", "rev": self.status()?["revision"], "collections": ["core"] });
-        request["as"] = self.caller()?;
-        let mut line = self.line()?;
-        line.write_all(format!("{request}\n").as_bytes()).map_err(|err| Error::Down(err.to_string()))?;
-        let mut lines = BufReader::new(line);
+        let rev = self.status()?["revision"].clone();
+        let mut talk = self.talk()?;
+        talk.say(json!({ "do": "follow", "rev": rev, "collections": ["core"] }))?;
+        let _ = talk.line.set_read_timeout(None);
+        let mut lines = BufReader::new(talk.line);
         loop {
             let mut said = Vec::new();
             match (&mut lines).take(ANSWER_MOST).read_until(b'\n', &mut said) {
@@ -173,16 +172,25 @@ impl Hub {
 /// A line to the hub, which takes one question after another.
 struct Talk {
     line: UnixStream,
-    caller: Value,
+    /// Who asks, put on each question. None where the other end puts it.
+    caller: Option<Value>,
+    /// The member it speaks as.
+    me: String,
 }
 
 impl Talk {
+    fn say(&mut self, mut request: Value) -> Result<(), Error> {
+        if let Some(caller) = &self.caller {
+            request["as"] = caller.clone();
+        }
+        self.line.write_all(format!("{request}\n").as_bytes()).map_err(|err| Error::Down(err.to_string()))
+    }
+
     /// The whole answer, done or refused.
-    fn ask(&mut self, mut request: Value, within: Duration) -> Result<Value, Error> {
-        request["as"] = self.caller.clone();
+    fn ask(&mut self, request: Value, within: Duration) -> Result<Value, Error> {
         let until = Instant::now() + within;
         let _ = self.line.set_write_timeout(Some(within));
-        self.line.write_all(format!("{request}\n").as_bytes()).map_err(|err| Error::Down(err.to_string()))?;
+        self.say(request)?;
         read_answer(&self.line, until)
     }
 
@@ -238,34 +246,12 @@ fn result_of(answer: &Value) -> Result<Value, Error> {
     if why.contains("is not something this socket does") || why.contains("already paired with this hub") {
         return Err(Error::Older);
     }
-    if why.starts_with("Tailscale on this machine did not answer") {
+    if why.starts_with(TAILSCALE_SILENT) {
         return Err(Error::Tailscale);
     }
     let why = clean(why);
     let mut letters = why.chars();
     Err(Error::Refused(letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or_default()))
-}
-
-/// `pill hub-line <socket>`: this process's input and output, joined to a
-/// hub's socket. Run as the hub's user for a `pill` run by root.
-pub fn relay_line(socket: &Path) -> std::io::Result<()> {
-    let hub = UnixStream::connect(socket)?;
-    let mut to_hub = hub.try_clone()?;
-    std::thread::spawn(move || {
-        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut to_hub);
-        let _ = to_hub.shutdown(std::net::Shutdown::Write);
-    });
-    let mut from_hub = hub;
-    let mut out = std::io::stdout().lock();
-    let mut piece = [0u8; 16 * 1024];
-    loop {
-        let n = from_hub.read(&mut piece)?;
-        if n == 0 {
-            return Ok(());
-        }
-        out.write_all(&piece[..n])?;
-        out.flush()?;
-    }
 }
 
 /// A way screens reach the hub.
@@ -373,19 +359,18 @@ impl Waiting {
 pub struct Device {
     pub name: String,
     pub about: String,
-    /// Said by no hub yet: its rows have the field, and nothing sets it.
-    pub last_seen: Option<i64>,
+    /// When it was let in. No hub says when one was last here: its rows
+    /// have a `last_seen`, and nothing sets it.
     pub paired_at: Option<i64>,
 }
 
 impl Device {
-    /// When it was last here, or else when it was let in.
-    pub fn when(&self, now: i64) -> String {
-        match (self.last_seen, self.paired_at) {
-            (Some(seen), _) => crate::text::ago(Some(seen), now),
-            (None, Some(at)) if now - at < 60_000 => "Paired just now".into(),
-            (None, Some(at)) => format!("Paired {}", crate::text::ago(Some(at), now)),
-            (None, None) => String::new(),
+    /// When it was let in, under the list's `Paired`.
+    pub fn paired(&self, now: i64) -> String {
+        match self.paired_at {
+            Some(at) if now - at < 60_000 => "Just now".into(),
+            Some(at) => crate::text::ago(Some(at), now),
+            None => String::new(),
         }
     }
 }
@@ -408,7 +393,11 @@ pub struct Now {
     pub owner: String,
     pub up_ms: i64,
     pub clients: Option<String>,
+    /// The hub's own version, which need not be this program's.
+    pub version: String,
     pub nodes: Option<String>,
+    /// Nodes on other machines are not taken yet: the address is missing.
+    pub nodes_waiting: bool,
     pub local: String,
     pub relay_on: bool,
     pub relay_url: Option<String>,
@@ -434,8 +423,8 @@ impl Now {
         let connected: Vec<&str> = status["connected"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         let local_node = text(&workspace["local_node"]);
         let live = |row: &&Value| row["revoked"] != true;
-        let mut paired: Vec<Device> = devices.iter().filter(live).map(|d| Device { name: words(&d["name"]), about: about(d), last_seen: d["last_seen"].as_i64(), paired_at: d["id"].as_str().and_then(made_at) }).collect();
-        paired.sort_by_key(|d| std::cmp::Reverse(d.last_seen.or(d.paired_at)));
+        let mut paired: Vec<Device> = devices.iter().filter(live).map(|d| Device { name: words(&d["name"]), about: about(d), paired_at: d["id"].as_str().and_then(made_at) }).collect();
+        paired.sort_by_key(|d| std::cmp::Reverse(d.paired_at));
         let mut machines: Vec<Machine> = nodes
             .iter()
             .filter(live)
@@ -480,7 +469,9 @@ impl Now {
             owner: named(me),
             up_ms: status["up_ms"].as_i64().unwrap_or(0),
             clients: text(&status["clients_address"]),
+            version: String::new(),
             nodes: text(&status["nodes_address"]),
+            nodes_waiting: status["nodes_waiting"].is_string(),
             local: words(&connection["local"]),
             relay_on: connection["relay"]["on"] == true,
             relay_url: text(&connection["relay"]["url"]),
@@ -554,6 +545,16 @@ impl Now {
     }
 }
 
+/// The release a built version names: no commit after it (`1.0.3-<sha>`,
+/// `1.0.4-redpill.1+<sha>`), as the installer reads it.
+fn release_of(built: &str) -> String {
+    let version = built.split('+').next().unwrap_or_default();
+    match version.rsplit_once('-') {
+        Some((release, sha)) if sha.len() >= 12 && sha.bytes().all(|b| b.is_ascii_hexdigit()) => release.to_owned(),
+        _ => version.to_owned(),
+    }
+}
+
 /// What `/healthz` on this machine says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Health {
@@ -621,7 +622,7 @@ pub(crate) mod tests {
                 })
                 .collect()
         });
-        (Hub { data, user: None }, heard)
+        (Hub { data, user: Ok(None) }, heard)
     }
 
     #[test]
@@ -655,15 +656,20 @@ pub(crate) mod tests {
         assert!(matches!(hub.status(), Err(Error::Refused(_))));
         assert!(matches!(hub.status(), Err(Error::Down(_))));
         assert!(matches!(hub.status(), Err(Error::Down(_))));
-        assert!(matches!(Hub { data: "/nowhere".into(), user: None }.status(), Err(Error::Down(_))));
+        assert!(matches!(Hub { data: "/nowhere".into(), user: Ok(None) }.status(), Err(Error::Down(_))));
     }
 
     #[test]
     fn tailscale_not_answering_the_hub_is_no_fault_of_the_hubs() {
         // As `Places::look` and the socket's own time limit say it.
-        let kept = "Tailscale on this machine did not answer, so how screens reach the hub is kept as it was: check that Tailscale is running, and try again";
+        // The hub's own source, in both places it says it: worded otherwise
+        // there, this fails, and not `pill` in someone's hands.
+        for (file, source) in [("places.rs", include_str!("../../hub/src/places.rs")), ("socket.rs", include_str!("../../hub/src/socket.rs"))] {
+            assert_eq!(source.matches(&format!("\"{TAILSCALE_SILENT}")).count(), 1, "{file}");
+        }
+        let kept = format!("{TAILSCALE_SILENT}, so how screens reach the hub is kept as it was");
         let refused = json!({ "ok": false, "error": kept, "rejected": { "why": "conflict", "reason": kept } });
-        let late = json!({ "ok": false, "error": "Tailscale on this machine did not answer within 30 seconds: try again" });
+        let late = json!({ "ok": false, "error": format!("{TAILSCALE_SILENT} within 30 seconds: try again") });
         let (hub, _) = stand_in("tailscale", vec![format!("{refused}\n"), format!("{late}\n")]);
         assert_eq!((hub.refresh(), hub.refresh()), (Err(Error::Tailscale), Err(Error::Tailscale)));
     }
@@ -677,7 +683,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_file(data.join("hub.sock"));
         let _held = UnixListener::bind(data.join("hub.sock")).unwrap();
         let began = Instant::now();
-        assert_eq!(Hub { data, user: None }.ask(json!({ "do": "status" }), Duration::from_millis(100)), Err(Error::Slow));
+        assert_eq!(Hub { data, user: Ok(None) }.ask(json!({ "do": "status" }), Duration::from_millis(100)), Err(Error::Slow));
         assert!(began.elapsed() < Duration::from_secs(5));
     }
 
@@ -721,7 +727,7 @@ pub(crate) mod tests {
 
     #[test]
     fn devices_and_machines_leave_out_what_was_removed() {
-        let devices = [json!({ "name": "Old", "last_seen": 1 }), json!({ "name": "Gone", "revoked": true }), json!({ "name": "New", "os": "iOS 26", "last_seen": 5 }), json!({ "name": "Never" })];
+        let devices = [json!({ "id": "dev_01ARYZ6S41TSV4RRFFQ69G5FAV", "name": "Old" }), json!({ "name": "Gone", "revoked": true }), json!({ "id": "dev_01BRYZ6S41TSV4RRFFQ69G5FAV", "name": "New", "os": "iOS 26" }), json!({ "name": "Never" })];
         let nodes = [json!({ "id": "nod_2", "name": "studio", "state": "running" }), json!({ "id": "nod_1", "name": "atlas", "state": "running" }), json!({ "id": "nod_3", "name": "box", "sandbox": {} }), json!({ "id": "nod_4", "name": "x", "revoked": true })];
         let now = now(json!({ "connected": ["nod_1"] }), json!({ "local_node": "nod_1" }), &devices, &nodes);
         assert_eq!(now.devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["New", "Old", "Never"]);
@@ -732,6 +738,13 @@ pub(crate) mod tests {
     fn when_a_device_was_let_in_is_in_its_id() {
         assert_eq!(made_at("dev_01ARYZ6S41TSV4RRFFQ69G5FAV"), Some(1_469_918_176_385));
         assert_eq!((made_at("dev_1"), made_at("dev_01ARYZ6S4!TSV4RRFFQ69G5FAV")), (None, None));
+    }
+
+    #[test]
+    fn a_built_version_is_said_as_its_release() {
+        for (built, release) in [("1.0.3-1a2b3c4d5e6f", "1.0.3"), ("1.0.4-redpill.1+1a2b3c4d5e6f", "1.0.4-redpill.1"), ("1.0.3", "1.0.3"), ("1.0.3-rc.1", "1.0.3-rc.1")] {
+            assert_eq!(release_of(built), release);
+        }
     }
 
     #[test]

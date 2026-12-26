@@ -1,6 +1,8 @@
 //! Set up, where `Enter` is enough, and setting up.
 
+use ratatui::style::Style;
 
+use super::mode::will_stop;
 use crate::app::{App, Done, Event, Job, Screen};
 use crate::keys::Key;
 use crate::setup::{check_clients, check_folder, check_https, check_name, check_user, Form, Said as Step, Step as At};
@@ -39,14 +41,12 @@ impl Setup {
         if let Some(relay) = app.now().and_then(|now| now.relay_url.clone()) {
             form.relay = relay;
         }
-        let made = form.folder(&app.host).join("record.db").exists();
-        Setup { advanced: app.given.hub_only, form, at: Item::SetUp, field: None, made }
+        Setup { made: made(&form, app), advanced: app.given.hub_only, form, at: Item::SetUp, field: None }
     }
 
     /// As it was, after setting up stopped part way.
     fn again(form: Form, app: &App) -> Setup {
-        let made = form.folder(&app.host).join("record.db").exists();
-        Setup { form, advanced: true, at: Item::Runs, field: None, made }
+        Setup { made: made(&form, app), form, advanced: true, at: Item::Runs, field: None }
     }
 
     pub fn typing(&self) -> bool {
@@ -109,7 +109,7 @@ impl Setup {
                                 *kept = text;
                             }
                             self.field = None;
-                            self.made = self.form.folder(&app.host).join("record.db").exists();
+                            self.made = made(&self.form, app);
                         }
                     }
                 }
@@ -131,8 +131,7 @@ impl Setup {
             Key::Enter => match self.at {
                 Item::SetUp => {
                     app.first_time = !app.has_hub();
-                    app.jobs.push(Job::SetUp(self.form.clone()));
-                    app.go(Screen::SettingUp(SettingUp::new(self.form.clone(), app)));
+                    begin(app, self.form.clone(), false);
                 }
                 Item::Advanced => self.toggle(app),
                 Item::Runs | Item::Background => self.change(),
@@ -220,14 +219,27 @@ impl Setup {
 
     fn background_line(&self, app: &App) -> &'static str {
         match (self.form.background, app.manager) {
-            (_, false) if app.host.mac => "launchd isn't running here. Runs until you close this window.",
-            (_, false) => "systemd isn't running here. Runs until you close this window.",
+            (_, false) if app.host.mac => "No launchd here. Runs until you close this window.",
+            (_, false) => "No systemd here. Runs until you close this window.",
             (false, _) => "Runs until you close this window.",
             _ if app.host.root() => "Starts with the machine.",
             _ if app.host.mac => "Starts when you log in.",
-            _ => "Starts with the machine. Keeps running after you log out.",
+            _ => "Starts with the machine. Stays on after you log out.",
         }
     }
+}
+
+/// Whether there is a workspace where `form` says. Looked at by its name
+/// alone, and never opened.
+fn made(form: &Form, app: &App) -> bool {
+    std::fs::symlink_metadata(form.folder(&app.host).join("record.db")).is_ok()
+}
+
+/// Starts setting up. `sure`: agents at work here may be stopped by it.
+fn begin(app: &mut App, form: Form, sure: bool) {
+    app.jobs.push(Job::SetUp { form: form.clone(), sure });
+    let setting_up = SettingUp::new(form, app);
+    app.go(Screen::SettingUp(setting_up));
 }
 
 struct Stage {
@@ -240,6 +252,8 @@ pub struct SettingUp {
     form: Form,
     stages: Vec<Stage>,
     failed: Option<Vec<String>>,
+    /// It stops what runs here, which is asked first, `Cancel` chosen.
+    stops: Option<String>,
     /// Waiting for an administrator, or for a word that it is not wanted.
     admin: bool,
     looked: u64,
@@ -257,7 +271,7 @@ impl SettingUp {
             all.push(At::AfterLogout);
         }
         let stages = all.into_iter().map(|at| Stage { at, mark: Mark::None, value: String::new() }).collect();
-        SettingUp { form, stages, failed: None, admin: false, looked: 0, copied: None, selected: 0 }
+        SettingUp { form, stages, failed: None, stops: None, admin: false, looked: 0, copied: None, selected: 0 }
     }
 
     fn set(&mut self, at: At, mark: Mark, value: String) {
@@ -285,6 +299,10 @@ impl SettingUp {
                     self.admin = true;
                     self.selected = 0;
                 }
+                Step::Stops(agents) => {
+                    self.stops = will_stop(*agents);
+                    self.selected = 0;
+                }
                 Step::Finished => app.go_connection(true, None),
             },
             Event::Done(Done::Lingers(true)) => self.set(At::AfterLogout, Mark::Ok, "Keeps running".into()),
@@ -305,6 +323,20 @@ impl SettingUp {
     }
 
     fn key(&mut self, app: &mut App, key: &Key) {
+        if self.stops.is_some() {
+            match key {
+                Key::Up | Key::Char('k') => self.selected = 0,
+                Key::Down | Key::Char('j') => self.selected = 1,
+                Key::Char('y') => begin(app, self.form.clone(), true),
+                Key::Enter if self.selected == 1 => begin(app, self.form.clone(), true),
+                Key::Enter | Key::Esc => {
+                    let setup = Setup::again(self.form.clone(), app);
+                    app.go(Screen::Setup(setup));
+                }
+                _ => {}
+            }
+            return;
+        }
         let count = if self.failed.is_some() { 3 } else if self.admin { 2 } else { return };
         let act = match key {
             Key::Up | Key::Char('k') => return self.selected = step(self.selected, count, false),
@@ -318,15 +350,18 @@ impl SettingUp {
         };
         match (count, act) {
             (3, 0) => {
-                app.jobs.push(Job::SetUp(self.form.clone()));
-                app.go(Screen::SettingUp(SettingUp::new(self.form.clone(), app)));
+                // Asked again only where nothing was stopped yet.
+                begin(app, self.form.clone(), false);
             }
             (3, 1) => {
                 app.given.data = Some(self.form.folder(&app.host));
                 let log = super::service::View::log(app);
                 app.go(Screen::Service(log));
             }
-            (3, _) => app.go(Screen::Setup(Setup::again(self.form.clone(), app))),
+            (3, _) => {
+                let setup = Setup::again(self.form.clone(), app);
+                app.go(Screen::Setup(setup));
+            }
             (_, 0) => app.go_connection(true, None),
             _ => app.jobs.push(Job::Copy(linger(app))),
         }
@@ -334,6 +369,13 @@ impl SettingUp {
 
     pub fn draw(&self, app: &App, c: &mut Canvas) {
         c.header(&format!("Setting up {}", app.host.name), "1 of 3");
+        if let Some(stops) = &self.stops {
+            let yes = self.selected == 1;
+            c.put(NAME, 2, stops, Style::new());
+            c.row(4, &Row { name: "Cancel", selected: !yes, ..Row::default() });
+            c.row(5, &Row { mark: Mark::Key("y"), name: "Set up", selected: yes, ..Row::default() });
+            return c.footer(&[("Enter", if yes { "Set up" } else { "Cancel" }), ("↑↓", "Move"), ("Esc", "Back")]);
+        }
         let mut y = 2;
         for stage in &self.stages {
             // The step that failed is the last one worth a row.
@@ -344,8 +386,9 @@ impl SettingUp {
                 At::Node => "Node",
                 At::AfterLogout => "After logout",
             };
-            c.row(y, &Row { mark: stage.mark, name, value: &stage.value, ..Row::default() });
-            y += 1;
+            let fault = stage.mark == Mark::Fault;
+            c.row(y, &Row { mark: stage.mark, name, value: &stage.value, own_value: fault, ..Row::default() });
+            y = if fault { c.why(VALUE, y, &stage.value) } else { y + 1 };
             if stage.mark == Mark::Fault && self.failed.is_some() {
                 break;
             }

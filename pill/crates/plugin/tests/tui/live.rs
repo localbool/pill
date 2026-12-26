@@ -150,7 +150,7 @@ fn install_sh_and_scripts_find_pill_as_they_expect_it() {
     // With no terminal nothing waits, and no link or token is made that a
     // log would keep.
     let (code, out, err) = without_a_terminal(&scratch, &[]);
-    assert!(code == Some(2) && out.is_empty() && err.contains("nothing to do") && err.contains("usage: pill"), "{out}{err}");
+    assert!(code == Some(2) && out.is_empty() && err.contains("No terminal here. Try pill status") && err.contains("usage: pill"), "{out}{err}");
     for args in [["pair", "--plain"], ["setup", "--from-installer"], ["join", "--from-installer"]] {
         let (code, out, err) = without_a_terminal(&scratch, &args);
         assert!(code == Some(1) && out.is_empty() && err.contains("needs a terminal"), "{args:?}: {out}{err}");
@@ -162,4 +162,69 @@ fn install_sh_and_scripts_find_pill_as_they_expect_it() {
     // What was there before is as it was.
     let out = Command::new(PILL).args(["plugin", "check", "/no/such/package"]).stdin(Stdio::null()).output().unwrap();
     assert_eq!(out.status.code(), Some(2));
+}
+
+/// A `pill-node` that is let in at once, or, with `~/slow` there, never told.
+const NODE: &str = r#"#!/bin/sh
+case "$1" in
+  --version) echo "pill-node 0" ;;
+  join)
+    read -r _
+    echo "$$" >"$HOME/joining"
+    [ -f "$HOME/slow" ] || echo "hub: connected"
+    exec sleep 1000 ;;
+  *) echo "hub: connected"; exec sleep 1000 ;;
+esac
+"#;
+
+#[test]
+fn leaving_in_the_middle_of_a_join_puts_the_node_that_ran_back() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: takes nothing and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        // Root's services are the whole machine's.
+        return;
+    }
+    let scratch = Scratch::new("leave");
+    let bin = scratch.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy(PILL, bin.join("pill")).unwrap();
+    std::fs::write(bin.join("pill-node"), NODE).unwrap();
+    std::fs::set_permissions(bin.join("pill-node"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let services = super::setup::Services(&scratch);
+    let pid = |file: &str| std::fs::read_to_string(scratch.home().join(file)).ok().and_then(|pid| pid.trim().parse::<i32>().ok());
+    // SAFETY: asks whether there is such a process, and nothing more.
+    let runs = |pid: Option<i32>| pid.is_some_and(|pid| unsafe { libc::kill(pid, 0) } == 0);
+    let node = ".systemd/pill-node.service.pid";
+    let join = |keys: &str| {
+        let mut terminal = Terminal::open(scratch.command(bin.join("pill"), &["join"]), &DARK, (80, 24));
+        terminal.shows("Paste the join command");
+        terminal.types("\x1b[200~pill-node join pj_0123456789abcdef --hub ws://atlas.tail1a2b3.ts.net:7421\x1b[201~");
+        terminal.shows("pj_•");
+        terminal.types(keys);
+        terminal
+    };
+    let mut terminal = join("\r");
+    terminal.shows("Done");
+    terminal.types("q");
+    assert!(terminal.ends().success());
+    let first = pid(node);
+    assert!(runs(first), "the service runs it");
+
+    std::fs::write(scratch.home().join("slow"), "").unwrap();
+    std::fs::remove_file(scratch.home().join("joining")).unwrap();
+    let mut terminal = join("\r");
+    for _ in 0..200 {
+        if pid("joining").is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let joining = pid("joining");
+    assert!(runs(joining) && !runs(first), "one node at a time holds the folder");
+    terminal.types("\x03");
+    assert!(terminal.ends().success());
+    assert!(!runs(joining), "nothing of the join is left");
+    assert!(runs(pid(node)) && pid(node) != first, "the node that ran runs again");
+    drop(services);
 }

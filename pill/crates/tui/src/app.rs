@@ -23,9 +23,12 @@ pub const GUARD_MS: u64 = 500;
 /// Work to be done off the screen's thread.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Job {
-    SetUp(Form),
+    /// `sure`: agents at work here may be stopped by it.
+    SetUp { form: Form, sure: bool },
     Linger,
-    Link { via: Way, replaces: Option<String> },
+    /// `ask`: which of the links asked for it is, told with the link, so one
+    /// that comes when no screen waits for it any more is known and ended.
+    Link { via: Way, replaces: Option<String>, ask: u64 },
     Revoke(String),
     Answer { request: String, approve: bool },
     /// Turns a way on or off; `again` turns one that is on off first.
@@ -46,6 +49,14 @@ pub enum Job {
     Copy(String),
 }
 
+impl Job {
+    /// Whether it is seen through before `pill` ends: work that would leave
+    /// a service stopped, a change half made or a link behind.
+    pub fn is_seen_through(&self) -> bool {
+        !matches!(self, Job::Log(_) | Job::Tailscale | Job::AskAddress(_) | Job::Refresh | Job::Agents | Job::Linger | Job::Copy(_) | Job::Serve)
+    }
+}
+
 /// Where a copy went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Copied {
@@ -59,7 +70,7 @@ pub enum Copied {
 pub enum Done {
     SetUp(setup::Said),
     Lingers(bool),
-    Link(Result<Link, String>),
+    Link { ask: u64, made: Result<Link, String> },
     Answered { request: String, approve: bool, result: Result<(), String> },
     Turned(Result<(), String>),
     Custom(Result<(), String>),
@@ -67,7 +78,8 @@ pub enum Done {
     Tailscale(Tailscale),
     Refreshed(Result<(), Error>),
     Machines(Machines),
-    Agents(usize),
+    /// How many agents run on the hub's machine; none, if it can't be told.
+    Agents(Option<usize>),
     Mode(Result<(), String>),
     Acted(What, Act, Result<(), String>),
     Log(Vec<String>),
@@ -125,13 +137,18 @@ pub struct App {
     pub quit: bool,
     /// Requests answered here, which a look begun before that still lists.
     answered: Vec<String>,
+    /// How many links were asked for.
+    pub links: u64,
+    /// The hub is looking at how it is reached: one look can take it half a
+    /// minute, and a second would only wait behind it.
+    pub refreshing: bool,
     /// Set up for the first time in this run: quitting says how to be back.
     pub first_time: bool,
 }
 
 impl App {
     pub fn new(host: Host, given: crate::Given, manager: bool, watched: Watched, wall: i64) -> App {
-        App { host, given, manager, tick: 0, wall, watched, in_window: false, screen: Screen::None, jobs: Vec::new(), bell: false, quit: false, answered: Vec::new(), first_time: false }
+        App { host, given, manager, tick: 0, wall, watched, in_window: false, screen: Screen::None, jobs: Vec::new(), bell: false, quit: false, answered: Vec::new(), links: 0, refreshing: false, first_time: false }
     }
 
     /// The hub as it is, while it answers.
@@ -146,7 +163,7 @@ impl App {
 
     /// Whether there is a hub here: its service, or a workspace.
     pub fn has_hub(&self) -> bool {
-        self.now().is_some() || self.watched.hub_service.written.is_some() || self.data().join("record.db").exists()
+        self.now().is_some() || self.watched.hub_service.written.is_some() || std::fs::symlink_metadata(self.data().join("record.db")).is_ok()
     }
 
     pub fn has_node(&self) -> bool {
@@ -173,7 +190,33 @@ impl App {
 
     /// Home, or Set up where there is nothing to be home to.
     pub fn go_home(&mut self) {
-        self.screen = if self.has_hub() || self.has_node() || self.in_window { Screen::Home(home::Home::default()) } else { Screen::Setup(setting::Setup::new(self)) };
+        if self.has_hub() || self.has_node() || self.in_window {
+            self.screen = Screen::Home(home::Home::default());
+        } else {
+            self.go_setup();
+        }
+    }
+
+    pub fn go_setup(&mut self) {
+        self.screen = Screen::Setup(setting::Setup::new(self));
+    }
+
+    /// Asks for a pairing link: which one it is.
+    pub fn ask_link(&mut self, via: Way, replaces: Option<String>) -> u64 {
+        self.links += 1;
+        self.jobs.push(Job::Link { via, replaces, ask: self.links });
+        self.links
+    }
+
+    /// The screen as it is was shown just now: a key that answers what is on
+    /// it counts from here, and not from when it was heard of.
+    pub fn drawn(&mut self) {
+        let tick = self.tick;
+        match &mut self.screen {
+            Screen::Pair(pair) => pair.drawn(tick),
+            Screen::Home(home) => home.drawn(tick),
+            _ => {}
+        }
     }
 
     /// Pairs a device through `via` (or the way in use): Connection first
@@ -187,8 +230,8 @@ impl App {
         });
         match ready {
             Some(way) => {
-                self.jobs.push(Job::Link { via: way, replaces: None });
-                self.screen = Screen::Pair(pair::Pair::new(way, setup));
+                let pair = pair::Pair::new(self, way, setup);
+                self.screen = Screen::Pair(pair);
             }
             None => self.go_connection(setup, via),
         }
@@ -204,7 +247,7 @@ impl App {
     pub fn begin(&mut self) {
         use crate::Asked;
         match self.given.asked {
-            Asked::Setup => self.screen = Screen::Setup(setting::Setup::new(self)),
+            Asked::Setup => self.go_setup(),
             Asked::Join => self.screen = Screen::Join(joining::Form::new(self)),
             Asked::Pair if self.now().is_some() => self.go_pair(self.given.via, false),
             Asked::Service if self.has_hub() || self.has_node() => self.screen = Screen::Service(service::View::new(self)),
@@ -229,6 +272,16 @@ impl App {
         if quits {
             self.quit = true;
             return;
+        }
+        if let Event::Done(Done::Refreshed(_)) = &event {
+            self.refreshing = false;
+        }
+        if let Event::Done(Done::Link { ask, made: Ok(link) }) = &event {
+            // Made for a screen that was left, or for a link before the last.
+            if !matches!(&self.screen, Screen::Pair(pair) if pair.waits_for(*ask)) {
+                self.jobs.push(Job::Revoke(link.enrollment.clone()));
+                return;
+            }
         }
         if let Event::Done(Done::Answered { request, result: Ok(()), .. }) = &event {
             self.answered.push(request.clone());
@@ -318,10 +371,8 @@ pub fn data_of(given: &crate::Given, host: &Host, service: &Service) -> PathBuf 
 
 /// The hub here, spoken to as whoever it runs as.
 pub fn hub_of(given: &crate::Given, host: &Host, service: &Service) -> Hub {
-    use std::os::unix::fs::MetadataExt;
     let data = data_of(given, host, service);
-    // The folder's own owner: right for a service set up any way at all.
-    let owner = std::fs::metadata(&data).ok().map(|meta| meta.uid());
-    let user = owner.filter(|uid| host.root() && *uid != 0).and_then(crate::host::user_of);
+    let configured = service.written.as_ref().and_then(|written| written.user.as_deref());
+    let user = crate::aside::keeper(host.root(), &data, configured);
     Hub { data, user }
 }

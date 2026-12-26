@@ -38,6 +38,13 @@ fn request(id: &str, link: &str, name: &str, left: i64) -> serde_json::Value {
     json!({ "id": id, "enrollment": link, "name": name, "os": "iOS 26", "client": "Safari", "asked_at": WALL - 1, "expires_at": WALL + left, "state": "waiting" })
 }
 
+/// A device's id, which says when it was made.
+fn made(at: i64) -> String {
+    const LETTERS: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let time: String = (0..10).rev().map(|place| char::from(LETTERS[(at >> (place * 5)) as usize & 31])).collect();
+    format!("dev_{time}TSV4RRFFQ69G5FAV")
+}
+
 /// A hub as the design's Home has it, with whatever waits.
 fn hub(relay: &str, waiting: &[serde_json::Value]) -> Now {
     let workspace = json!({
@@ -48,9 +55,9 @@ fn hub(relay: &str, waiting: &[serde_json::Value]) -> Now {
         "pairing_requests": waiting,
     });
     let devices = [
-        json!({ "name": "iPhone", "os": "iOS 26", "client": "Safari", "last_seen": WALL - 5_000 }),
-        json!({ "name": "MacBook Pro", "os": "macOS 26", "client": "Chrome", "last_seen": WALL - 130_000 }),
-        json!({ "name": "Pixel 9", "os": "Android 16", "client": "Chrome", "last_seen": WALL - 3 * DAY - 5 }),
+        json!({ "name": "iPhone", "os": "iOS 26", "client": "Safari", "id": made(WALL - 5_000) }),
+        json!({ "name": "MacBook Pro", "os": "macOS 26", "client": "Chrome", "id": made(WALL - 130_000) }),
+        json!({ "name": "Pixel 9", "os": "Android 16", "client": "Chrome", "id": made(WALL - 3 * DAY - 5) }),
     ];
     let nodes = [json!({ "id": "nod_1", "name": "atlas", "os": "Linux", "state": "running" }), json!({ "id": "nod_2", "name": "studio", "os": "macOS 26", "state": "running" })];
     let status = json!({ "relay": { "state": relay }, "clients_address": "127.0.0.1:7420", "nodes_address": "127.0.0.1:41000", "connected": ["nod_1", "nod_2"], "up_ms": 12 * DAY + 5 });
@@ -93,12 +100,22 @@ impl App {
         let mut watched = self.watched.clone();
         watched.hub = Ok(hub);
         self.on(Event::Watched(Box::new(watched)));
+        self.drawn();
     }
 
+    /// Time goes by with the screen drawn, as it is after each event.
     fn after(&mut self, ms: u64) {
+        self.drawn();
         self.tick += ms;
         self.wall += ms as i64;
         self.on(Event::Tick);
+        self.drawn();
+    }
+
+    /// The link asked for last comes, or doesn't.
+    fn made(&mut self, made: Result<Link, String>) {
+        let ask = self.links;
+        self.done(Done::Link { ask, made });
     }
 
     fn asked(&mut self) -> Vec<Job> {
@@ -142,15 +159,20 @@ impl App {
     }
 }
 
-fn a_link(enrollment: &str, via: Way) -> Done {
-    Done::Link(Ok(Link { enrollment: enrollment.into(), url: LINK.into(), via, expires_at: WALL + 15 * 60_000 }))
+fn a_link(enrollment: &str, via: Way) -> Result<Link, String> {
+    Ok(Link { enrollment: enrollment.into(), url: LINK.into(), via, expires_at: WALL + 15 * 60_000 })
+}
+
+/// A link asked for, the `ask`th since the start.
+fn asks(ask: u64, via: Way, replaces: Option<&str>) -> Job {
+    Job::Link { via, replaces: replaces.map(Into::into), ask }
 }
 
 /// At the pairing screen with a link shown.
 fn pairing(waiting: &[serde_json::Value]) -> App {
     let mut app = app(Asked::Pair, Ok(hub("connected", waiting)));
-    assert_eq!(app.asked(), [Job::Link { via: Way::Relay, replaces: None }]);
-    app.done(a_link("enr_1", Way::Relay));
+    assert_eq!(app.asked(), [asks(1, Way::Relay, None)]);
+    app.made(a_link("enr_1", Way::Relay));
     app.after(0);
     app
 }
@@ -167,7 +189,7 @@ fn set_up_is_one_enter_with_hub_only_under_advanced() {
                       The node runs agents on this machine.
 
       Background      On
-                      Starts with the machine. Keeps running after you log out.
+                      Starts with the machine. Stays on after you log out.
 
  ›    Set up
    a  Advanced
@@ -185,7 +207,7 @@ fn set_up_is_one_enter_with_hub_only_under_advanced() {
                       not on this one. You can add the node later.
 
       Background      On
-                      Starts with the machine. Keeps running after you log out.
+                      Starts with the machine. Stays on after you log out.
 
       Workspace       My hive
       Owner           sam
@@ -205,7 +227,7 @@ fn set_up_is_one_enter_with_hub_only_under_advanced() {
     app.press("\x1b");
     app.says("Address         127.0.0.1:7420");
     app.press("↓↓\n");
-    let [Job::SetUp(form)] = &app.asked()[..] else { panic!("nothing was set up") };
+    let [Job::SetUp { form, sure: false }] = &app.asked()[..] else { panic!("nothing was set up") };
     assert!(form.only && form.background && form.clients == "127.0.0.1:7420");
 }
 
@@ -214,13 +236,13 @@ fn with_no_systemd_it_says_so_whole_and_cannot_be_turned_on() {
     let mut app = app(Asked::Home, down());
     app.manager = false;
     app.begin();
-    app.says("      Background      Off\n                      systemd isn't running here. Runs until you close this\n                      window.\n");
+    app.says("      Background      Off\n                      No systemd here. Runs until you close this window.\n");
     app.press("↑→\n");
     app.asked();
     app.press("\n");
     app.go(Screen::Join(crate::screens::join::Form::new(&app)));
     app.on(Event::Key(Key::Paste(JOIN.into())));
-    app.says("      Background      Off\n                      systemd isn't running here. Runs until you close this\n                      window.\n");
+    app.says("      Background      Off\n                      No systemd here. Runs until you close this window.\n");
 }
 
 #[test]
@@ -251,9 +273,15 @@ fn setting_up_says_each_step_and_a_failure_what_to_do() {
       Enter Try again   ↑↓ Move   q Quit
 ",
     );
+    // Why is told whole, and with it what to do.
     app.asked();
     app.press("r");
-    assert!(matches!(app.asked()[..], [Job::SetUp(_)]));
+    assert!(matches!(app.asked()[..], [Job::SetUp { .. }]));
+    set(&mut app, Said::Failed { step: Step::Service, why: "~/.config/systemd/user/pill-hub.service was changed by hand. Change it there".into(), log: Vec::new() });
+    app.says("   !  Service         ~/.config/systemd/user/pill-hub.service was changed by\n                      hand. Change it there\n\n › r  Try again");
+    app.asked();
+    app.press("r");
+    assert!(matches!(app.asked()[..], [Job::SetUp { .. }]));
     set(&mut app, Said::NeedsAdmin);
     app.says("   !  After logout    Needs an administrator\n                      sudo loginctl enable-linger sam\n\n ›    Continue\n   c  Copy command");
     app.after(2500);
@@ -294,8 +322,27 @@ fn a_code_is_shown_only_once_the_way_it_goes_is_up() {
     app.says("✓ Connected");
     assert!(app.asked().is_empty());
     app.after(600);
-    assert_eq!(app.asked(), [Job::Link { via: Way::Relay, replaces: None }]);
+    assert_eq!(app.asked(), [asks(1, Way::Relay, None)]);
     assert!(app.text(100, 32).contains("3 of 3"));
+}
+
+#[test]
+fn enter_just_before_the_new_hub_is_heard_from_is_not_lost() {
+    let mut app = app(Asked::Home, down());
+    app.go_connection(true, None);
+    app.asked();
+    app.press("\n");
+    assert!(app.asked().is_empty());
+    app.sees(hub("off", &[]));
+    assert_eq!(app.asked(), [Job::Turn { way: Way::Relay, on: true, again: false }]);
+    // Long after, it is no longer meant.
+    app.watched.hub = down();
+    app.go_connection(true, None);
+    app.press("\n");
+    app.after(3_001);
+    app.asked();
+    app.sees(hub("off", &[]));
+    assert!(app.asked().is_empty());
 }
 
 #[test]
@@ -308,6 +355,7 @@ fn each_state_of_tailscale_has_one_next_step() {
         (Tailscale::SignedOut, "Signed out", "sudo tailscale up", Job::Copy("sudo tailscale up".into())),
         (Tailscale::NeedsRoot, "Not sharing yet", "sudo tailscale serve --bg http://127.0.0.1:7420", Job::Copy("sudo tailscale serve --bg http://127.0.0.1:7420".into())),
         (Tailscale::NoHttps("https://login.tailscale.com/f/serve?node=nExample".into()), "HTTPS is off", "https://login.tailscale.com/f/serve?node=nExample", Job::Copy("https://login.tailscale.com/f/serve?node=nExample".into())),
+        (Tailscale::NotAnswering, "! Not answering", "sudo systemctl start tailscaled", Job::Copy("sudo systemctl start tailscaled".into())),
         (Tailscale::NotSharing, "Not sharing yet", "tailscale serve --bg http://127.0.0.1:7420", Job::Serve),
     ] {
         app.done(Done::Tailscale(state));
@@ -329,10 +377,11 @@ fn each_state_of_tailscale_has_one_next_step() {
     app.asked();
     app.press("\n");
     assert_eq!(app.asked(), [Job::Machines]);
-    app.says("Restarting");
+    app.says("⠋ Restarting\n                      So other machines can join over Tailscale.\n");
+    app.says("      ↑↓ Move   Esc Stop waiting");
     app.done(Done::Machines(Machines::Join));
     app.after(1);
-    assert_eq!(app.asked(), [Job::Link { via: Way::Tailscale, replaces: None }]);
+    assert_eq!(app.asked(), [asks(1, Way::Tailscale, None)]);
 }
 
 #[test]
@@ -340,40 +389,89 @@ fn a_tailscale_that_does_not_answer_is_never_said_to_be_the_hub() {
     let mut app = app(Asked::Home, Ok(hub("off", &[])));
     app.go_connection(true, Some(Way::Tailscale));
     app.asked();
-    let not_answering = " › 2  Tailscale       Your tailnet                    ! Not answering\n                      No answer from Tailscale. Trying again.\n";
+    // It answers no one here: what starts it, copied.
     app.done(Done::Tailscale(Tailscale::NotAnswering));
-    app.says(not_answering);
-    app.press("\n");
-    assert!(app.asked().is_empty(), "no command would help");
+    app.says(" › 2  Tailscale       Your tailnet                    ! Not answering\n                      sudo systemctl start tailscaled\n");
+    app.says("      Enter Copy command   ↑↓ Move   Esc Back");
     app.after(3_000);
     assert_eq!(app.asked(), [Job::Tailscale], "looked at again");
+    app.host.mac = true;
+    app.says("! Not answering\n                      Open the Tailscale app\n");
+    app.says("\n      ↑↓ Move   Esc Back");
+    app.press("\n");
+    assert!(app.asked().is_empty(), "nothing to copy");
+    app.host.mac = false;
 
     // It answers here, and not the hub: one look at a time, however long.
-    app.done(Done::Tailscale(Tailscale::Serving("https://atlas.tail1a2b3.ts.net".into())));
+    app.done(Done::Tailscale(Tailscale::Serving(TAILNET.into())));
     app.after(1);
     assert_eq!(app.asked(), [Job::Refresh]);
     app.says("Checking");
     app.after(20_000);
     assert!(!app.asked().contains(&Job::Refresh));
+    // Leaving and coming back starts no other.
+    app.press("\x1b");
+    app.go_connection(true, Some(Way::Tailscale));
+    app.done(Done::Tailscale(Tailscale::Serving(TAILNET.into())));
+    app.after(1);
+    assert!(!app.asked().contains(&Job::Refresh));
     app.done(Done::Refreshed(Err(Error::Tailscale)));
-    app.says(not_answering);
+    app.says(" › 2  Tailscale       Your tailnet                    ! Not answering\n                      Trying again.\n");
+    app.says("\n      ↑↓ Move   Esc Back");
     assert!(!app.text(80, 24).contains("hub isn't"), "nor is the hub blamed");
     app.after(3_000);
     assert!(app.asked().contains(&Job::Refresh));
     app.done(Done::Refreshed(Err(Error::Older)));
-    app.says("! Not ready\n                      This hub is an older version. Update it first\n");
+    app.says("! Not ready\n                      This hub is an older version. Update it first.\n");
     app.done(Done::Refreshed(Ok(())));
 
     // An address the hub had is kept, and can still be paired through.
-    let mut ready = hub("off", &[]);
-    ready.tailscale = Some("https://atlas.tail1a2b3.ts.net".into());
-    ready.tailscale_on = true;
-    app.sees(ready);
+    app.sees(tailnet());
     app.done(Done::Tailscale(Tailscale::NotAnswering));
-    app.says(" › 2  Tailscale       atlas.tail1a2b3.ts.net          ! Not answering\n                      No answer from Tailscale. Trying again.\n");
+    app.says(" › 2  Tailscale       atlas.tail1a2b3.ts.net          ! Not answering\n                      May not open until Tailscale answers.\n");
+    app.says("      Enter Pair with Tailscale   ↑↓ Move   Esc Back");
     app.asked();
     app.press("\n");
     assert_eq!(app.asked(), [Job::Machines]);
+}
+
+const TAILNET: &str = "https://atlas.tail1a2b3.ts.net";
+
+/// A hub with an address on the tailnet from when it last looked.
+fn tailnet() -> Now {
+    let mut hub = hub("off", &[]);
+    hub.tailscale = Some(TAILNET.into());
+    hub.tailscale_on = true;
+    hub
+}
+
+#[test]
+fn an_address_from_before_tailscale_was_signed_out_is_not_ready() {
+    let mut app = app(Asked::Home, Ok(tailnet()));
+    app.go_connection(true, Some(Way::Tailscale));
+    app.asked();
+    app.done(Done::Tailscale(Tailscale::SignedOut));
+    app.says(" › 2  Tailscale       Your tailnet                    Signed out\n                      sudo tailscale up\n");
+    app.after(1);
+    assert_eq!(app.asked(), [Job::Refresh], "the hub is told to look again");
+    app.press("\n");
+    assert_eq!(app.asked(), [Job::Copy("sudo tailscale up".into())], "and no code is made for it");
+    // The hub took the address back.
+    app.done(Done::Refreshed(Ok(())));
+    app.sees(hub("off", &[]));
+    app.says("Signed out");
+    app.after(1);
+    assert!(app.asked().is_empty());
+
+    // Another name than the hub knows: it is asked again, once.
+    app.sees(tailnet());
+    app.done(Done::Tailscale(Tailscale::Serving("https://atlas-1.tail1a2b3.ts.net".into())));
+    app.after(3_000);
+    assert!(app.asked().contains(&Job::Refresh));
+    app.done(Done::Refreshed(Ok(())));
+    app.sees(tailnet());
+    app.after(3_000);
+    assert!(!app.asked().contains(&Job::Refresh), "the hub knows best");
 }
 
 #[test]
@@ -424,7 +522,7 @@ fn the_code_and_the_link_fit_both_sizes_and_give_way_when_they_do_not() {
     assert_eq!(beside.link, Some((28, LINK.into())), "whole, for the terminal to wrap");
     let wide = app.text(100, 32);
     assert!(wide.lines().nth(3).unwrap().ends_with("    Scan, or open the link on the new device."), "{wide}");
-    assert!(wide.ends_with("      c Copy link   l Link only   r New link   v Change connection   Esc Back"), "{wide}");
+    assert!(wide.ends_with("      c Copy link   r New link   v Change connection   Esc Back"), "{wide}");
 
     let (buf, beside) = app.cells(80, 24);
     assert_eq!((read_code(&buf, white).as_deref(), beside.link), (Some(LINK), None));
@@ -432,7 +530,7 @@ fn the_code_and_the_link_fit_both_sizes_and_give_way_when_they_do_not() {
     assert_eq!(rail[0], "▀  Pair a device");
     assert_eq!((rail[2].as_str(), rail[3].as_str(), rail[5].as_str()), ("Scan, or open the link on", "the new device.", "Connection  pill.link"));
     assert!(rail[8].ends_with("Waiting for a device"));
-    assert_eq!(rail[19..], ["c    Copy link", "l    Link only", "r    New link", "v    Change connection", "Esc  Back"]);
+    assert_eq!(rail[19..], ["c    Copy link", "l    Show link", "r    New link", "v    Change connection", "Esc  Back"]);
 
     let small = app.text(80, 23);
     assert!(small.contains("QR code         Needs 80 x 24. This window is 80 x 23."), "{small}");
@@ -467,7 +565,7 @@ fn a_waiting_device_takes_the_screen_and_no_key_answers_it_at_once() {
    d  Deny
 
       Connection      pill.link
-      Expires         2:41
+      Expires         in 2:41
 
       Enter Approve   d Deny   Esc Back
 ",
@@ -495,11 +593,13 @@ fn a_waiting_device_takes_the_screen_and_no_key_answers_it_at_once() {
 
  ›    Done
    p  Pair another
+
+      Enter Done   ↑↓ Move   q Quit
 ",
     );
     assert_eq!(app.unused_link(), None, "its link is spent, not revoked");
     app.press("p");
-    assert_eq!(app.asked(), [Job::Link { via: Way::Relay, replaces: None }]);
+    assert_eq!(app.asked(), [asks(2, Way::Relay, None)]);
 }
 
 #[test]
@@ -511,7 +611,7 @@ fn the_device_being_answered_never_changes_and_the_next_waits_its_own_half_secon
     early["asked_at"] = json!(WALL - 500);
     app.sees(hub("connected", &[early.clone(), request("prq_1", "enr_1", "iPhone", 100_000)]));
     app.says("iPhone wants to sign in as Sam");
-    app.says("1 more waiting");
+    app.says("      Waiting         1 more");
     app.press("d");
     assert_eq!(app.asked(), [Job::Answer { request: "prq_1".into(), approve: false }]);
     app.done(Done::Answered { request: "prq_1".into(), approve: false, result: Ok(()) });
@@ -547,6 +647,103 @@ fn what_a_device_calls_itself_cannot_draw_over_its_approval() {
 }
 
 #[test]
+fn a_long_name_is_cut_and_never_who_it_asks_to_be() {
+    let long = format!("Sam's {} Pro", "very ".repeat(14)).chars().take(80).collect::<String>();
+    let waiting = [request("prq_1", "enr_1", &long, 161_000)];
+    let mut home = app(Asked::Home, Ok(hub("connected", &waiting)));
+    home.after(0);
+    for app in [pairing(&waiting), home] {
+        let text = app.text(80, 24);
+        let row = text.lines().nth(2).unwrap();
+        assert!(row.starts_with("      Sam's very very") && row.ends_with("… wants to sign in as Sam"), "{text}");
+        let name = row.trim_start().strip_suffix(" wants to sign in as Sam").unwrap();
+        assert_eq!(name.chars().count(), 40);
+        app.says("Approve");
+        // The account's own name, at any length, leaves room for both.
+        let mut app = app;
+        app.watched.hub.as_mut().unwrap().owner = "Samantha ".repeat(9).trim_end().into();
+        let text = app.text(80, 24);
+        assert!(text.lines().nth(2).unwrap().starts_with("      Sam's v… wants to sign in as Samantha Samantha "), "{text}");
+        assert!(text.lines().all(|row| row.chars().count() <= 80), "{text}");
+    }
+}
+
+#[test]
+fn the_half_second_starts_when_a_device_is_drawn_and_not_when_it_is_heard_of() {
+    let mut app = pairing(&[]);
+    let mut watched = app.watched.clone();
+    watched.hub = Ok(hub("connected", &[request("prq_1", "enr_1", "iPhone", 100_000)]));
+    app.on(Event::Watched(Box::new(watched)));
+    // The terminal stands still meanwhile.
+    app.tick += 10_000;
+    app.press("\na");
+    assert!(app.asked().is_empty());
+    app.drawn();
+    app.tick += 499;
+    app.press("\na");
+    assert!(app.asked().is_empty());
+    app.tick += 1;
+    app.press("a");
+    assert_eq!(app.asked(), [Job::Answer { request: "prq_1".into(), approve: true }]);
+}
+
+#[test]
+fn a_link_that_comes_once_its_screen_is_left_is_ended() {
+    let mut app = app(Asked::Pair, Ok(hub("connected", &[])));
+    assert_eq!(app.asked(), [asks(1, Way::Relay, None)]);
+    app.press("\x1b");
+    assert!(app.asked().is_empty());
+    app.made(a_link("enr_1", Way::Relay));
+    assert_eq!(app.asked(), [Job::Revoke("enr_1".into())]);
+    // Nor is one asked for before taken for the one asked for since.
+    app.press("p");
+    app.asked();
+    app.done(Done::Link { ask: 1, made: a_link("enr_1", Way::Relay) });
+    assert_eq!(app.asked(), [Job::Revoke("enr_1".into())]);
+    app.says("Making a link");
+    app.made(a_link("enr_2", Way::Relay));
+    app.says("Waiting for a device");
+}
+
+#[test]
+fn setting_up_a_hub_with_agents_at_work_is_asked_first() {
+    let mut app = app(Asked::Setup, Ok(hub("connected", &[])));
+    app.press("\n");
+    assert!(matches!(app.asked()[..], [Job::SetUp { sure: false, .. }]));
+    app.done(Done::SetUp(Said::Stops(Some(2))));
+    app.shows(
+        "
+   ▀  pill.dev        Setting up atlas                                  1 of 3
+
+      2 agents running here will stop.
+
+ ›    Cancel
+   y  Set up
+
+      Enter Cancel   ↑↓ Move   Esc Back
+",
+    );
+    app.press("\n");
+    assert!(app.asked().is_empty() && matches!(app.screen, Screen::Setup(_)));
+    app.press("↓↓↓↓↓↓↓↓\n");
+    app.asked();
+    app.done(Done::SetUp(Said::Stops(None)));
+    app.says("Any agents running here will stop.");
+    app.press("y");
+    assert!(matches!(app.asked()[..], [Job::SetUp { sure: true, .. }]));
+}
+
+#[test]
+fn two_names_alike_at_their_start_are_told_apart() {
+    let mut hub = hub("connected", &[]);
+    hub.devices[0].name = "Sam's MacBook Pro".into();
+    hub.devices[1].name = "Sam's MacBook Air".into();
+    let app = app(Asked::Home, Ok(hub));
+    app.says("\n      Sam's M…ook Pro ");
+    app.says("\n      Sam's M…ook Air ");
+}
+
+#[test]
 fn someone_elses_link_has_no_keys_and_a_refusal_keeps_them() {
     let mut app = pairing(&[request("prq_1", "enr_3", "Pad", 100_000)]);
     app.after(600);
@@ -571,7 +768,7 @@ fn a_device_not_answered_times_out_and_a_new_link_is_made() {
     app.sees(hub("connected", &[]));
     app.says("iPhone timed out");
     app.after(3_000);
-    assert_eq!(app.asked(), [Job::Link { via: Way::Relay, replaces: None }]);
+    assert_eq!(app.asked(), [asks(2, Way::Relay, None)]);
 }
 
 #[test]
@@ -582,7 +779,7 @@ fn a_link_ends_by_the_clock_and_is_never_made_again_by_itself() {
     app.says("› r  New link");
     assert!(app.asked().is_empty() && app.unused_link().is_none());
     app.press("r");
-    app.done(Done::Link(Err("The hub isn't running".into())));
+    app.made(Err("The hub isn't running".into()));
     app.says("!  Couldn't make a link");
 }
 
@@ -590,8 +787,8 @@ fn a_link_ends_by_the_clock_and_is_never_made_again_by_itself() {
 fn leaving_ends_a_link_no_one_used_and_a_new_one_takes_its_place() {
     let mut app = pairing(&[]);
     app.press("r");
-    assert_eq!(app.asked(), [Job::Link { via: Way::Relay, replaces: Some("enr_1".into()) }]);
-    app.done(a_link("enr_9", Way::Relay));
+    assert_eq!(app.asked(), [asks(2, Way::Relay, Some("enr_1"))]);
+    app.made(a_link("enr_9", Way::Relay));
     assert_eq!(app.unused_link().as_deref(), Some("enr_9"), "and on quitting");
     app.press("\x1b");
     assert_eq!(app.asked(), [Job::Revoke("enr_9".into())]);
@@ -622,7 +819,7 @@ fn a_copy_says_copied_only_when_something_said_so() {
 fn this_machine_has_no_code_and_says_how_to_come_in() {
     let mut app = app(Asked::Home, Ok(hub("off", &[])));
     app.go_pair(Some(Way::Local), true);
-    app.done(Done::Link(Ok(Link { enrollment: "enr_1".into(), url: "http://127.0.0.1:7420/#k=hpk_3f9a1c7be2d4085f61aa&t=pd_4f9c1e7ab25d8036f1c47e92ab0d5836ce71".into(), via: Way::Local, expires_at: WALL + 1 })));
+    app.made(Ok(Link { enrollment: "enr_1".into(), url: "http://127.0.0.1:7420/#k=hpk_3f9a1c7be2d4085f61aa&t=pd_4f9c1e7ab25d8036f1c47e92ab0d5836ce71".into(), via: Way::Local, expires_at: WALL + 1 }));
     let text = app.text(80, 24);
     assert!(!text.contains('▄'), "{text}");
     app.says("      From another computer, run this there first\n      ssh -N -L 7420:127.0.0.1:7420 sam@203.0.113.10\n");
@@ -649,8 +846,8 @@ fn home_shows_each_action_with_its_value() {
    j  Join a hub
 
 
-      Devices         3
-      iPhone          iOS 26 · Safari                 Now
+      Devices         3                               Paired
+      iPhone          iOS 26 · Safari                 Just now
       MacBook Pro     macOS 26 · Chrome               2 min ago
       Pixel 9         Android 16 · Chrome             3 days ago
 
@@ -669,8 +866,8 @@ fn home_shows_each_action_with_its_value() {
     assert!(
         text.contains(
             "
-      iPhone wants to sign in as Sam                  2:41
-      iOS 26 · Safari
+      iPhone wants to sign in as Sam
+      iOS 26 · Safari                                 Expires in 2:41
    a  Approve
    d  Deny
 
@@ -691,13 +888,8 @@ fn home_shows_each_action_with_its_value() {
 
 #[test]
 fn a_device_the_hub_has_not_seen_since_says_when_it_was_let_in() {
-    let mut hub = hub("connected", &[]);
-    for (at, ago) in [5_000, 130_000, 3 * DAY + 5].into_iter().enumerate() {
-        hub.devices[at].last_seen = None;
-        hub.devices[at].paired_at = Some(WALL - ago);
-    }
-    let app = app(Asked::Home, Ok(hub));
-    for said in ["Safari                 Paired just now", "Chrome               Paired 2 min ago", "Chrome             Paired 3 days ago"] {
+    let app = app(Asked::Home, Ok(hub("connected", &[])));
+    for said in ["Devices         3                               Paired\n", "Safari                 Just now\n", "Chrome               2 min ago\n", "Chrome             3 days ago\n"] {
         app.says(said);
     }
 }
@@ -705,7 +897,7 @@ fn a_device_the_hub_has_not_seen_since_says_when_it_was_let_in() {
 #[test]
 fn long_lists_keep_what_fits_and_say_how_many_more() {
     let mut many = hub("connected", &[]);
-    many.devices = (0..30).map(|n| crate::hub::Device { name: format!("Device {n}"), about: "x".into(), last_seen: Some(WALL), paired_at: None }).collect();
+    many.devices = (0..30).map(|n| crate::hub::Device { name: format!("Device {n}"), about: "x".into(), paired_at: Some(WALL) }).collect();
     let app = app(Asked::Home, Ok(many));
     let text = app.text(80, 24);
     assert!(text.contains("Devices         30") && text.contains(" more\n") && text.contains("studio"), "{text}");
@@ -744,9 +936,12 @@ fn switching_to_hub_only_says_what_stops() {
     let mut app = app(Asked::Home, Ok(hub("connected", &[])));
     app.press("m");
     assert_eq!(app.asked(), [Job::Agents]);
-    app.done(Done::Agents(2));
-    app.says("   1  Hub + Node      The node runs agents on this machine.\n › 2  Hub only        Agents run on your other machines or in cloud sandboxes.\n\n      2 agents running here will stop.");
-    app.says("      Enter Switch to Hub only   Esc Back");
+    app.done(Done::Agents(Some(2)));
+    app.says("   1  Hub + Node      The node runs agents on this machine.\n › 2  Hub only        Agents run on other machines or in cloud sandboxes.\n\n      2 agents running here will stop.");
+    app.says("      Enter Switch to Hub only   ↑↓ Move   Esc Back");
+    // Not to be told is not none.
+    app.done(Done::Agents(None));
+    app.says("      Any agents running here will stop.");
     app.press("\n\n");
     assert_eq!(app.asked(), [Job::Mode { only: true }], "once");
 }
@@ -784,7 +979,7 @@ fn one_paste_fills_the_join_and_the_token_is_never_shown() {
       Token           pj_••••••••••••
       Name            studio
       Background      On
-                      Starts with the machine. Keeps running after you log out.
+                      Starts with the machine. Stays on after you log out.
 
  ›    Join
    a  Advanced

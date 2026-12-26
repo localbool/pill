@@ -13,7 +13,7 @@ pub const NAME: u16 = 6;
 pub const VALUE: u16 = 22;
 pub const STATE: u16 = 54;
 /// How wide a line under a value may be at 80 columns.
-pub const VALUES: usize = 57;
+pub const VALUES: usize = 56;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPINNER_ASCII: [&str; 4] = ["-", "\\", "|", "/"];
@@ -50,6 +50,10 @@ pub struct Row<'a> {
     pub primary: bool,
     /// Its value is a choice or a field, drawn on its own.
     pub own_value: bool,
+    /// Its value says what the row is, not how it stands: quiet.
+    pub about: bool,
+    /// A list's heading.
+    pub heading: bool,
 }
 
 /// What is put on the terminal beside the cells.
@@ -77,6 +81,11 @@ impl Canvas<'_> {
         self.buf.area.height
     }
 
+    /// The right edge of what is set in columns, at every size.
+    fn frame(&self) -> u16 {
+        self.w().min(80).saturating_sub(2)
+    }
+
     fn edge(&self) -> u16 {
         self.w().saturating_sub(2)
     }
@@ -102,7 +111,7 @@ impl Canvas<'_> {
     }
 
     pub fn right(&mut self, y: u16, text: &str, style: Style) {
-        let x = self.edge().saturating_sub(width(text) as u16);
+        let x = self.frame().saturating_sub(width(text) as u16);
         self.put(x, y, text, style);
     }
 
@@ -117,7 +126,7 @@ impl Canvas<'_> {
         let (strong, text2) = (self.theme.strong(), self.theme.text2());
         self.capsule(KEY, 0);
         self.put(NAME, 0, "pill.dev", strong);
-        self.put_within(VALUE, 0, title, self.edge().saturating_sub(width(right) as u16 + 2), strong);
+        self.put_within(VALUE, 0, title, self.frame().saturating_sub(width(right) as u16 + 2), strong);
         self.right(0, right, text2);
     }
 
@@ -153,15 +162,13 @@ impl Canvas<'_> {
             return;
         }
         if row.selected {
-            // A value that is a field or a choice has its own tone.
-            let end = if row.own_value { VALUE - 1 } else { self.w().min(80).saturating_sub(2) };
-            self.band(SELECT, end, y);
+            self.band(SELECT, self.frame(), y);
             self.put(SELECT, y, "›", self.theme.strong());
         }
         self.mark(KEY, y, row.mark);
-        let bold = if row.selected { self.theme.strong() } else { Style::new() };
+        let bold = if row.selected || row.primary || row.heading { self.theme.strong() } else { Style::new() };
         if row.selected && row.primary {
-            let style = self.theme.primary().add_modifier(Modifier::BOLD);
+            let style = self.theme.primary().bg(ratatui::style::Color::Reset).add_modifier(Modifier::BOLD);
             self.put(NAME - 1, y, &format!(" {} ", row.name), style);
         } else {
             let limit = if row.value.is_empty() && !row.own_value { if row.said.is_some() { STATE - 1 } else { self.edge() } } else { VALUE - 1 };
@@ -169,10 +176,21 @@ impl Canvas<'_> {
         }
         if !row.own_value {
             let limit = if row.said.is_some() { STATE - 1 } else { self.edge() };
-            self.put_within(VALUE, y, row.value, limit, Style::new());
+            let style = if (row.about || row.heading) && !row.selected { self.theme.text2() } else { Style::new() };
+            self.put_within(VALUE, y, row.value, limit, style);
         }
         if let Some(said) = &row.said {
-            self.said(STATE, y, said);
+            // On the band the words are plain: the quiet and the red are not
+            // read well there. The sign keeps its colour.
+            match said {
+                Said::Quiet(text) if row.selected => drop(self.put(STATE, y, text, Style::new())),
+                Said::Fault(text) if row.selected => {
+                    self.mark(STATE, y, Mark::Fault);
+                    let strong = self.theme.strong();
+                    self.put(STATE + 2, y, text, strong);
+                }
+                said => drop(self.said(STATE, y, said)),
+            }
         }
     }
 
@@ -211,7 +229,7 @@ impl Canvas<'_> {
     pub fn choice(&mut self, y: u16, sides: &[&str], chosen: usize) {
         let mut x = VALUE;
         for (at, side) in sides.iter().enumerate() {
-            let style = if at == chosen { self.theme.chosen() } else { self.theme.text2() };
+            let style = if at == chosen { self.theme.chosen() } else { Style::new() };
             // Its word stays where the unselected row's value is.
             x = self.put(x - 1, y, &format!(" {side} "), style) + 3;
         }
@@ -220,7 +238,12 @@ impl Canvas<'_> {
     /// A field being typed in, its end always in sight.
     pub fn field(&mut self, x: u16, y: u16, field: &Field) {
         let end = self.w().min(80).saturating_sub(2);
-        self.band(x, end, y);
+        let tone = self.theme.step2();
+        for at in x..end.min(self.w()) {
+            if let Some(cell) = self.buf.cell_mut((at, y)) {
+                cell.set_style(tone);
+            }
+        }
         let room = usize::from(end.saturating_sub(x + 1));
         let before: String = field.text[..field.at].to_owned();
         let mut from = 0;
@@ -234,6 +257,16 @@ impl Canvas<'_> {
         if !after.is_empty() {
             self.put_within(next + 1, y, after, end, Style::new());
         }
+    }
+
+    /// Why something failed, whole, over as many rows as it takes; the row
+    /// after them.
+    pub fn why(&mut self, x: u16, mut y: u16, why: &str) -> u16 {
+        for line in crate::text::wrap(why, usize::from(self.frame().saturating_sub(x))) {
+            self.put(x, y, &line, Style::new());
+            y += 1;
+        }
+        y
     }
 
     /// Lines under a value, in the quiet tone; the row after them.

@@ -16,7 +16,7 @@ use super::terminal::{Terminal, DARK};
 
 /// Where Pill is installed for the test: the programs, copied beside each
 /// other.
-fn install(scratch: &Scratch, node: Option<&Path>) -> PathBuf {
+pub fn install(scratch: &Scratch, node: Option<&Path>) -> PathBuf {
     let bin = scratch.0.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let built = Path::new(PILL).parent().unwrap();
@@ -33,7 +33,7 @@ fn install(scratch: &Scratch, node: Option<&Path>) -> PathBuf {
 }
 
 /// Stops what the stand-in for systemd still runs, however the test ends.
-struct Services<'a>(&'a Scratch);
+pub struct Services<'a>(pub &'a Scratch);
 
 impl Drop for Services<'_> {
     fn drop(&mut self) {
@@ -43,7 +43,7 @@ impl Drop for Services<'_> {
     }
 }
 
-fn free_port() -> u16 {
+pub fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
@@ -182,7 +182,7 @@ fn setup_with_no_systemd_runs_the_hub_until_the_window_closes() {
     // Something else holds the port first: said, and put right in place.
     let held = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
     let mut terminal = Terminal::open(pill, &DARK, (80, 24));
-    let text = terminal.shows("systemd isn't running here. Runs until you close this");
+    let text = terminal.shows("No systemd here. Runs until you close this window.");
     assert!(text.contains("Agents run on your other machines or in cloud sandboxes,"), "{text}");
     terminal.types("aa");
     std::thread::sleep(Duration::from_millis(200));
@@ -201,6 +201,103 @@ fn setup_with_no_systemd_runs_the_hub_until_the_window_closes() {
         assert!(Instant::now() < within, "the hub outlived its window");
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+#[test]
+#[ignore = "needs pill-hub and pill-watchdog built (this file's own words)"]
+fn setup_again_leaves_a_hub_that_runs_alone_and_undoes_what_fails() {
+    // SAFETY: takes nothing and cannot fail.
+    assert_ne!(unsafe { libc::geteuid() }, 0, "root's units are the whole machine's: run this as a user");
+    let scratch = Scratch::new("again");
+    let bin = install(&scratch, None);
+    let services = Services(&scratch);
+    let (port, other) = (free_port(), free_port());
+    let state = scratch.home().join(".systemd");
+    let pid = || std::fs::read_to_string(state.join("pill-hub.service.pid")).unwrap_or_default();
+    let up = |port: u16| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+    let open = || {
+        let mut pill = scratch.command(bin.join("pill"), &["setup", "--hub-only"]);
+        pill.env("PILL_HUB_HEALTH_TIMEOUT", "20");
+        let terminal = Terminal::open(pill, &DARK, (100, 32));
+        terminal.shows("Set up atlas");
+        terminal
+    };
+    let at = |port: u16| {
+        let mut terminal = open();
+        terminal.types("\x1b[A\x1b[A\r\x15");
+        terminal.types(&format!("127.0.0.1:{port}\r"));
+        terminal.shows(&format!("Address         127.0.0.1:{port}"));
+        terminal.types("\x1b[B\x1b[B\r");
+        terminal
+    };
+    let leave = |mut terminal: Terminal| {
+        terminal.types("q");
+        assert!(terminal.ends().success());
+    };
+    let terminal = at(port);
+    terminal.shows("How your devices reach this hub");
+    leave(terminal);
+    let first = pid();
+    assert!(up(port) && !first.is_empty());
+
+    // Nothing changed: it is not started again.
+    let mut terminal = open();
+    terminal.types("\r");
+    terminal.shows("How your devices reach this hub");
+    leave(terminal);
+    assert_eq!(pid(), first, "started again for nothing");
+
+    // A change it does not come up with is undone, and said to be only then.
+    std::fs::write(state.join("refuse"), format!("127.0.0.1:{other}")).unwrap();
+    let terminal = at(other);
+    terminal.shows("Refused. It runs as before");
+    assert!(up(port) && !up(other));
+    leave(terminal);
+    let written = unit(&scratch, "pill-hub.service");
+    assert!(written.contains(&format!("PILL_HUB_CLIENTS=127.0.0.1:{port}")) && !written.contains(&other.to_string()), "{written}");
+    std::fs::write(state.join("refuse"), "ExecStart").unwrap();
+    let terminal = at(other);
+    terminal.shows("Refused. The hub is down: Refused");
+    assert!(!up(port));
+    leave(terminal);
+    std::fs::remove_file(state.join("refuse")).unwrap();
+    let started = scratch.command(bin.join("pill"), &["service", "start"]).output().unwrap();
+    assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
+    // By its own word: the watchdog has the port before the hub is up.
+    let until = Instant::now() + Duration::from_secs(30);
+    while !scratch.command(bin.join("pill"), &["status"]).output().is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("Running,")) {
+        assert!(Instant::now() < until, "it was started");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // Background off: never over a file a person changed.
+    let off = || {
+        let mut terminal = open();
+        terminal.types(&"\x1b[A".repeat(10));
+        terminal.types("\x1b[B\x1b[C");
+        terminal.shows("Runs until you close this window.");
+        terminal.types(&"\x1b[B".repeat(10));
+        terminal.types("\r");
+        terminal
+    };
+    let file = scratch.home().join(".config/systemd/user/pill-hub.service");
+    let own = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, own.replace("[Service]\n", "[Service]\nNice=5\n")).unwrap();
+    let runs = pid();
+    let terminal = off();
+    terminal.shows("hand. Change it there");
+    assert!(up(port) && pid() == runs && file.exists());
+    leave(terminal);
+    // A variable of the person's own goes with it.
+    std::fs::write(&file, own.replace("[Service]\n", "[Service]\nEnvironment=\"HTTPS_PROXY=http://proxy.lan:3128\"\n")).unwrap();
+    let terminal = off();
+    terminal.shows("How your devices reach this hub");
+    assert!(up(port) && !file.exists());
+    let hub = std::fs::read_dir("/proc").unwrap().flatten().find(|process| std::fs::read_link(process.path().join("exe")).is_ok_and(|exe| exe == bin.join("pill-hub")) && std::fs::read(process.path().join("cmdline")).is_ok_and(|line| line.ends_with(b"\0run\0")));
+    let environment = std::fs::read(hub.expect("it runs in this window").path().join("environ")).unwrap();
+    assert!(String::from_utf8_lossy(&environment).contains("HTTPS_PROXY=http://proxy.lan:3128"));
+    leave(terminal);
+    drop(services);
 }
 
 /// A machine whose own systemd would be found.

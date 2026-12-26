@@ -294,11 +294,11 @@ impl Form {
             c.choice(y + 1, &sides, off);
         }
         let line = match (self.background, app.manager) {
-            (_, false) if !app.host.mac => "systemd isn't running here. Runs until you close this window.",
+            (_, false) if !app.host.mac => "No systemd here. Runs until you close this window.",
             (false, _) | (_, false) => "Runs until you close this window.",
             _ if app.host.mac && !app.host.root() => "Starts when you log in.",
             _ if app.host.root() => "Starts with the machine.",
-            _ => "Starts with the machine. Keeps running after you log out.",
+            _ => "Starts with the machine. Stays on after you log out.",
         };
         c.under(VALUE, y + 2, &wrap(line, VALUES))
     }
@@ -371,8 +371,8 @@ impl Joining {
             // Joined, and still so as far as its service says.
             let lost = self.background && app.watched.node_service.running && !app.watched.node_connected && app.has_node();
             let said = (*step == Step::Node && done).then(|| if lost { Said::Busy("Reconnecting".into()) } else { Said::Plain("Connected".into()) });
-            c.row(y, &Row { mark, name, value, said, ..Row::default() });
-            y += 1;
+            c.row(y, &Row { mark, name, value, said, own_value: failed.is_some(), ..Row::default() });
+            y = if failed.is_some() { c.why(VALUE, y, value) } else { y + 1 };
         }
         if let Some((_, _, token)) = &self.failed {
             let name = if *token { "Paste a new one" } else { "Try again" };

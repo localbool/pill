@@ -118,6 +118,23 @@ pub fn fit(text: &str, columns: usize) -> String {
     out
 }
 
+/// `text` cut in its middle: two names that differ at the end stay two.
+pub fn fit_middle(text: &str, columns: usize) -> String {
+    if text.width() <= columns || columns < 5 {
+        return fit(text, columns);
+    }
+    let tail = (columns - 1) / 2;
+    let mut end = String::new();
+    for c in text.chars().rev() {
+        if end.width() + c.width().unwrap_or(0) > tail {
+            break;
+        }
+        end.insert(0, c);
+    }
+    let head = fit(text, columns - end.width());
+    format!("{head}{end}")
+}
+
 /// `text` broken at spaces into lines of at most `columns`.
 pub fn wrap(text: &str, columns: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
@@ -158,20 +175,6 @@ pub fn countdown(ms: i64) -> String {
     // The last second shows as 0:01, not 0:00.
     let seconds = (ms.max(0) + 999) / 1000;
     format!("{}:{:02}", seconds / 60, seconds % 60)
-}
-
-/// The time of day here: `14:32`.
-pub fn clock(at_ms: i64) -> String {
-    let at = (at_ms / 1000) as libc::time_t;
-    // SAFETY: both pointers are to values of ours that outlive the call.
-    let local = unsafe {
-        let mut local: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&at, &mut local).is_null() {
-            return String::new();
-        }
-        local
-    };
-    format!("{:02}:{:02}", local.tm_hour, local.tm_min)
 }
 
 /// `path` with the home folder as `~`.

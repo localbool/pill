@@ -3,14 +3,15 @@
 
 use std::net::{TcpListener, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::host::{is_here, user_named, Act, Host, HubService, What, Written, CLIENTS};
-use crate::hub::{health, Health, Hub};
-use crate::tailscale::{self, run_command};
+use crate::aside;
+use crate::host::{is_here, user_named, Act, Host, HubService, User, What, Written, CLIENTS};
+use crate::hub::{health, Error, Health, Hub, Link, Way};
+use crate::tailscale::{self, run_command, Tailscale};
 use crate::text::tilde;
 
 /// The answers to Set up.
@@ -60,10 +61,14 @@ impl Form {
 }
 
 pub fn check_name(text: &str) -> Result<(), &'static str> {
-    if text.trim().is_empty() { Err("Give it a name") } else { Ok(()) }
+    if text.trim().is_empty() || text.chars().any(char::is_control) { Err("Give it a name") } else { Ok(()) }
 }
 
 pub fn check_folder(text: &str) -> Result<(), &'static str> {
+    // It goes in a service's file, where a line break is a line of its own.
+    if text.chars().any(char::is_control) {
+        return Err("Use one line, with no control characters");
+    }
     let whole = text.starts_with('/') || text == "~" || text.starts_with("~/");
     let climbs = text.split('/').any(|part| part == ".." || part == ".");
     if whole && !climbs { Ok(()) } else { Err("Use a whole path, like /srv/pill") }
@@ -107,6 +112,9 @@ pub enum Said {
     Failed { step: Step, why: String, log: Vec<String> },
     /// Only an administrator can have it run on after a logout.
     NeedsAdmin,
+    /// Nothing is done: so many agents at work here would be stopped, or an
+    /// unknown number.
+    Stops(Option<usize>),
     Finished,
 }
 
@@ -124,17 +132,38 @@ fn patience() -> Duration {
     Duration::from_secs(std::env::var("PILL_HUB_HEALTH_TIMEOUT").ok().and_then(|s| s.parse().ok()).unwrap_or(30))
 }
 
+/// Why the hub did not come up as `clients` says, out of what it wrote.
+fn why_not(host: &Host, form: &Form) -> String {
+    let log = host.log(What::Hub, &form.folder(host), 60).join("\n").to_ascii_lowercase();
+    if log.contains("address already in use") {
+        port_taken(&form.clients)
+    } else if log.contains("permission denied") || log.contains("read-only file system") {
+        format!("Can't write to {}", form.data)
+    } else if host.service(What::Hub, 0).running || !form.background {
+        format!("No answer after {} seconds", patience().as_secs())
+    } else {
+        "Didn't start".into()
+    }
+}
+
 /// Sets the hub up as `form` says, saying each step. `window` is given a hub
-/// that runs in this window alone.
-pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), window: &dyn Fn(Child)) {
+/// that runs in this window alone. A hub that ran before and does not come
+/// up changed is put back as it was. `stops` is asked before one with agents
+/// at work is stopped at all.
+pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), stops: &dyn Fn(Option<usize>) -> bool, window: &dyn Fn(Child)) {
     let failed = |step: Step, why: String| {
         let log = host.log(What::Hub, &form.folder(host), 8);
-        let log = if step == Step::Workspace { Vec::new() } else { log };
+        // Only what a hub wrote of its own start says more.
+        let log = if matches!(step, Step::Workspace | Step::Service) { Vec::new() } else { log };
         say(Said::Failed { step, why, log });
     };
     let data = form.folder(host);
     let user = form.service_user(host);
-    let owner = user.as_deref().and_then(user_named);
+    let owner = match user.as_deref().map(|name| user_named(name).ok_or_else(|| format!("There's no user {name} here"))) {
+        None => None,
+        Some(Ok(owner)) => Some(owner),
+        Some(Err(why)) => return failed(Step::Workspace, why),
+    };
 
     say(Said::Began(Step::Workspace));
     for program in ["pill-hub", "pill-watchdog"] {
@@ -142,16 +171,16 @@ pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), window: &dyn Fn(C
             return failed(Step::Workspace, format!("{program} isn't beside pill in {}", host.bin.display()));
         }
     }
+    if let Err(why) = check_folder(&data.display().to_string()) {
+        return failed(Step::Workspace, why.into());
+    }
     if let Err(why) = host.make_data(&data, owner.as_ref()) {
         return failed(Step::Workspace, why);
     }
-    let made = data.join("record.db").exists();
+    let made = std::fs::symlink_metadata(data.join("record.db")).is_ok();
     if !made {
-        let mut init = Command::new(host.bin.join("pill-hub"));
+        let mut init = aside::command(owner.as_ref(), &host.bin.join("pill-hub"));
         init.arg("init").arg(format!("--workspace={}", form.workspace)).arg(format!("--owner={}", form.owner)).env("PILL_HUB_DATA", &data);
-        if let Some(owner) = &owner {
-            owner.runs(&mut init);
-        }
         match run_command(&mut init, Duration::from_secs(60), |_| false) {
             Some(ran) if ran.ok => {}
             ran => return failed(Step::Workspace, ran.map(|ran| crate::text::clean(&ran.all)).filter(|why| !why.is_empty()).unwrap_or_else(|| "The workspace wasn't made".into())),
@@ -160,54 +189,75 @@ pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), window: &dyn Fn(C
     say(Said::Done(Step::Workspace, if made { "Kept as it is".into() } else { form.workspace.clone() }));
 
     say(Said::Began(Step::Service));
-    let was = host.written(What::Hub);
+    let written = host.written(What::Hub);
+    let was = written.as_ref().map(|written| current(written, host));
+    // Asked first of all: nothing is stopped, or written over, that a person
+    // changed by hand.
+    if let Err(why) = host.hub_is_ours() {
+        return failed(Step::Service, why);
+    }
     let address = probe(&form.clients);
     // What answers there may be this very hub, about to be started again.
-    let ours = was.as_ref().is_some_and(|w| w.env.get("PILL_HUB_CLIENTS").is_some_and(|at| probe(at) == address)) && host.service(What::Hub, crate::now_ms()).running;
+    let runs = host.service(What::Hub, crate::now_ms()).running;
+    let ours = runs && was.as_ref().is_some_and(|was| probe(&was.clients) == address);
     if !ours && taken(&address) {
         say(Said::Done(Step::Service, if form.background { host.manager_name().into() } else { "This window".into() }));
         return failed(Step::Hub, port_taken(&form.clients));
     }
-    if !form.background && was.is_some() {
-        if let Err(why) = host.act(What::Hub, Act::Remove) {
-            return failed(Step::Service, why);
+    let service = HubService { data: data.clone(), clients: form.clients.clone(), only: form.only, user, nodes: written.as_ref().and_then(|w| nodes_today(host, w)) };
+    let same = form.background && ours && was.as_ref() == Some(&service) && health(&address).is_some_and(|health| health.healthy);
+    if let Some(was) = was.as_ref().filter(|_| runs && !same) {
+        let hub = Hub { user: aside::keeper(host.root(), &was.data, was.user.as_deref()), data: was.data.clone() };
+        let agents = hub.now().and_then(|now| hub.agents_here(now.local_node.as_deref())).ok();
+        if agents != Some(0) && !stops(agents) {
+            return;
         }
     }
-    let service = HubService { data: data.clone(), clients: form.clients.clone(), only: form.only, user, nodes: was.as_ref().and_then(|w| host.nodes_ours(w)).and_then(Host::nodes_at) };
+    // Back as it was, and whether it is, said after why.
+    let undo = |why: String| match &was {
+        Some(was) => put_back(host, was, &why),
+        None => why,
+    };
     if form.background {
-        if let Err(why) = host.write_hub(&service) {
-            return failed(Step::Service, why);
+        if !same {
+            if let Err(why) = host.write_hub(&service) {
+                return failed(Step::Service, why);
+            }
         }
         say(Said::Done(Step::Service, host.manager_name().into()));
         say(Said::Began(Step::Hub));
-        if let Err(why) = host.act(What::Hub, Act::Restart) {
-            return failed(Step::Hub, why);
+        // As it was already, and well: nothing is gained by stopping it.
+        if !same {
+            if let Err(why) = host.act(What::Hub, Act::Restart) {
+                return failed(Step::Hub, undo(why));
+            }
         }
     } else {
-        match in_window(host, &service, owner.as_ref()) {
+        let kept = host.kept(&service);
+        if was.is_some() {
+            if let Err(why) = host.act(What::Hub, Act::Remove) {
+                return failed(Step::Service, why);
+            }
+        }
+        match in_window(host, &service, &kept, owner.as_ref()) {
             Ok(child) => window(child),
-            Err(why) => return failed(Step::Service, why),
+            Err(why) => return failed(Step::Service, undo(why)),
         }
         say(Said::Done(Step::Service, "This window".into()));
         say(Said::Began(Step::Hub));
     }
     if wait_healthy(&address, |_| true).is_none() {
-        let log = host.log(What::Hub, &data, 60).join("\n").to_ascii_lowercase();
-        let why = if log.contains("address already in use") {
-            port_taken(&form.clients)
-        } else if log.contains("permission denied") || log.contains("read-only file system") {
-            format!("Can't write to {}", form.data)
-        } else if host.service(What::Hub, 0).running || !form.background {
-            format!("No answer after {} seconds", patience().as_secs())
-        } else {
-            "Didn't start".into()
-        };
-        return failed(Step::Hub, why);
+        let why = why_not(host, form);
+        // Its own window's hub is the window's to end.
+        return failed(Step::Hub, if form.background { undo(why) } else { why });
     }
     say(Said::Done(Step::Hub, "Running".into()));
-    let hub = Hub { data: data.clone(), user: owner };
+    let hub = Hub { data: data.clone(), user: Ok(owner) };
+    // Said back to pill.link as well, where it was another.
     let relay = form.relay.trim_end_matches('/');
-    if relay != RELAY && !relay.is_empty() {
+    let relay = if relay == RELAY { "" } else { relay };
+    let now = hub.now().ok().and_then(|now| now.relay_url).unwrap_or_default();
+    if relay != now.trim_end_matches('/') {
         if let Err(why) = hub.set_connection(json!({ "relay_url": relay })) {
             return failed(Step::Hub, why.said());
         }
@@ -241,19 +291,11 @@ fn taken(address: &str) -> bool {
 }
 
 /// The hub as a child of this window's, which ends with it.
-fn in_window(host: &Host, service: &HubService, owner: Option<&crate::host::User>) -> Result<Child, String> {
-    let log = service.data.join("logs");
-    let _ = std::fs::create_dir_all(&log);
-    let log = std::fs::File::create(log.join("pill-hub.window.log")).map_err(|err| err.to_string())?;
-    let mut command = Command::new(host.bin.join("pill-watchdog"));
-    command
-        .args(["--parent-pid", &std::process::id().to_string(), "--", "pill-hub", "run"])
-        .envs(host.hub_env(service, &[]))
-        .stdin(Stdio::null())
-        .stdout(log.try_clone().map_err(|err| err.to_string())?)
-        .stderr(log);
-    if let Some(owner) = owner {
-        owner.runs(&mut command);
+fn in_window(host: &Host, service: &HubService, kept: &[(String, String)], owner: Option<&User>) -> Result<Child, String> {
+    let mut command = aside::in_window(owner, &service.data, &host.bin.join("pill-watchdog")).map_err(|err| err.to_string())?;
+    command.args(["--parent-pid", &std::process::id().to_string(), "--", "pill-hub", "run"]).envs(host.hub_env(service, kept));
+    if let Some(nodes) = &service.nodes {
+        command.env("PILL_HUB_NODES", nodes);
     }
     command.spawn().map_err(|err| format!("pill-watchdog didn't start: {err}"))
 }
@@ -283,16 +325,38 @@ pub fn current(written: &Written, host: &Host) -> HubService {
     }
 }
 
+/// Puts the hub back as `was`, and says so after `why`: that it runs only
+/// when it does.
+fn put_back(host: &Host, was: &HubService, why: &str) -> String {
+    let back = host.write_hub(was).and_then(|()| host.act(What::Hub, Act::Restart)).and_then(|()| wait_healthy(&probe(&was.clients), |_| true).map(drop).ok_or_else(|| "It didn't answer".to_owned()));
+    let why = why.trim_end_matches('.');
+    match back {
+        Ok(()) => format!("{why}. It runs as before"),
+        Err(also) => format!("{why}. The hub is down: {also}"),
+    }
+}
+
 /// Writes the service changed and starts the hub again on it. One that does
 /// not come up is put back as it was: a change never costs the hub.
 fn change(host: &Host, was: &HubService, new: &HubService) -> Result<(), String> {
+    // Refused, it has changed nothing.
     host.write_hub(new)?;
-    host.act(What::Hub, Act::Restart).and_then(|()| wait_healthy(&probe(&new.clients), |_| true).map(drop).ok_or_else(|| "The hub didn't start that way".to_owned())).map_err(|why| {
-        let _ = host.write_hub(was);
-        let _ = host.act(What::Hub, Act::Restart);
-        wait_healthy(&probe(&was.clients), |_| true);
-        format!("{why}. It runs as before")
-    })
+    host.act(What::Hub, Act::Restart)
+        .and_then(|()| wait_healthy(&probe(&new.clients), |_| true).map(drop).ok_or_else(|| "The hub didn't start that way".to_owned()))
+        .map_err(|why| put_back(host, was, &why))
+}
+
+/// Where the hub is to take nodes now: at this machine's tailnet address of
+/// today, if that is where `pill` had it take them. One it was signed in
+/// with before is not this machine's any more. With Tailscale away it is
+/// left as it is: the hub waits for the address, and runs meanwhile.
+fn nodes_today(host: &Host, written: &Written) -> Option<String> {
+    let ours = host.nodes_ours(written)?;
+    if is_here(ours) {
+        return Host::nodes_at(ours);
+    }
+    let today = tailscale::address().filter(|ip| is_here(*ip));
+    Host::nodes_at(today.unwrap_or(ours))
 }
 
 /// Hub + Node, or Hub only.
@@ -305,7 +369,7 @@ pub fn set_mode(host: &Host, hub: &Hub, only: bool) -> Result<(), String> {
     let done = match &written {
         Some(written) => {
             let was = current(written, host);
-            change(host, &was, &HubService { only, ..was.clone() })
+            change(host, &was, &HubService { only, nodes: nodes_today(host, written), ..was.clone() })
         }
         // No service of ours to say it to: the hub's own switch alone.
         None => Ok(()),
@@ -353,20 +417,41 @@ pub fn open_to_machines(host: &Host, hub: &Hub) -> Machines {
     if change(host, &was, &new).is_ok() { Machines::Join } else { Machines::Left }
 }
 
-/// Starts the hub's service. One told to take nodes at a tailnet address
-/// this machine does not have now (Tailscale off, or signed in as another)
-/// could not start at all: it is given today's, or none.
-pub fn start(host: &Host) -> Result<(), String> {
-    if let Some(written) = host.written(What::Hub).filter(|w| w.plain) {
-        if host.nodes_ours(&written).is_some_and(|ip| !is_here(ip)) {
-            let nodes = tailscale::address().filter(|ip| is_here(*ip)).and_then(Host::nodes_at);
-            host.write_hub(&HubService { nodes, ..current(&written, host) })?;
-            // Its watchdog runs, trying the address that is gone again and
-            // again: to start that would change nothing.
-            return host.act(What::Hub, Act::Restart);
+/// Starts, stops or removes a service. A hub started or started again is
+/// first told today's tailnet address, where it takes nodes at one.
+pub fn act(host: &Host, what: What, act: Act) -> Result<(), String> {
+    if what == What::Hub && matches!(act, Act::Start | Act::Restart) {
+        if let Some(written) = host.written(What::Hub).filter(|w| w.plain) {
+            let was = current(&written, host);
+            let nodes = nodes_today(host, &written);
+            // One changed by hand is started as it is.
+            if nodes != was.nodes && host.write_hub(&HubService { nodes, ..was }).is_ok() {
+                return host.act(What::Hub, Act::Restart);
+            }
         }
     }
-    host.act(What::Hub, Act::Start)
+    host.act(what, act)
+}
+
+/// Makes a pairing link. One over the tailnet only once the hub has looked
+/// at Tailscale again: the address it keeps may be from before it was
+/// signed out, and a code for it would open nothing. Not asked where
+/// Tailscale does not answer: then the address may well be good.
+pub fn pair_link(hub: &Hub, via: Way, replaces: Option<&str>) -> Result<Link, Error> {
+    if via == Way::Tailscale {
+        let port = hub.now()?.port().unwrap_or(7420);
+        if tailscale::look(port) != Tailscale::NotAnswering {
+            match hub.refresh() {
+                Ok(_) if hub.now()?.on(Way::Tailscale) => {}
+                Ok(_) => return Err(Error::Refused("Tailscale isn't sharing this hub now".into())),
+                // What the hub has stands: Tailscale is silent, or the hub
+                // is from before it could look again.
+                Err(Error::Tailscale | Error::Older) => {}
+                Err(why) => return Err(why),
+            }
+        }
+    }
+    hub.pair_link(via, replaces)
 }
 
 /// What answers at an address a person typed. One request, to it alone and
@@ -407,6 +492,10 @@ mod tests {
             assert!(check_https(bad).is_err(), "{bad}");
         }
         assert_eq!(check_https("https://pill.example.com:8443/x"), Ok(()));
+        for bad in ["/srv/pill\nExecStart=/bin/sh", "/srv\r/pill", "/srv/\u{1b}[2J"] {
+            assert!(check_folder(bad).is_err(), "{bad:?}");
+        }
+        assert!(check_name("My\nhive").is_err());
         assert!(check_folder("~/x").is_ok() && check_folder("/srv/../etc").is_err() && check_folder("x").is_err());
     }
 
