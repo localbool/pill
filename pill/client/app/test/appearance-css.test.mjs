@@ -96,6 +96,13 @@ test("in a Library tile an archive's names keep the drawing's size, and a kind s
   assert.deepEqual(type(".dlx-show"), ["font:500 var(--u-fs-11,11px)/var(--u-ls-16,16px) var(--u-sans)"]);
 });
 
+test("a Library tile's specimen layer is placed in its tile alone: .sp is also a spacer in Settings and an Outcome's split", () => {
+  const said = [];
+  postcss.parse(built.get("deliverables/library/showcase.css")).walkRules((r) => void said.push(...r.selectors.filter((s) => /\.sp(?![\w-])/.test(s))));
+  assert.ok(said.length, "the layer is still placed");
+  assert.deepEqual(said.filter((s) => !/^\.dlx-show[\s>]/.test(s)), []);
+});
+
 test("the scale's tokens are said once on the root, and again with round() where there is one", () => {
   const css = built.get("appearance/appearance.css");
   assert.doesNotMatch(css, /@pill-type-scale/);

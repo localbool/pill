@@ -8,7 +8,7 @@
 .dlx-show img{display:block;border:0;-webkit-user-drag:none}
 @keyframes sp-in{from{opacity:0}}
 @media (prefers-reduced-motion:no-preference){.dlx-show>[data-fresh]{animation:sp-in var(--u-move) var(--u-ease)}}
-.sp{position:absolute;inset:0}
+.dlx-show>.sp{position:absolute;inset:0}
 
 /* ---- Words: a sheet of paper, its title and its first lines, more sheets under it the longer it is. */
 .sp-prose{--_sheet:var(--u-control);--_ink:var(--u-text);--_ink-2:var(--u-text-2);--_top:clamp(14px,8cqi,22px);position:absolute;inset:var(--_top) clamp(14px,9.5cqi,28px) 0;color:var(--_ink)}
