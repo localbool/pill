@@ -834,10 +834,17 @@ test("a pane read another height each time (the range it calls for going back an
   // 800 tall, then 2800, then 800 again, read by read: no range ever holds.
   let reads = 0;
   Object.defineProperty(el, "clientHeight", { configurable: true, get: () => (reads++ % 2 ? 2800 : 800) });
+  // The scroll above was a fling: the list looks once more as it cools (160ms after its last look, on the real clock),
+  // so each wait goes on well past that. The first lets that look come; in the second nothing may ask for another.
+  const outwait = async () => {
+    await settle(60);
+    await new Promise((r) => setTimeout(r, 400));
+    await settle(60);
+  };
   l.v.scrolled();
-  await settle(60);
+  await outwait();
   const after = reads;
-  await settle(60);
+  await outwait();
   assert.equal(reads, after, `looks stopped on their own (${reads} reads)`);
   l.dispose();
 });
