@@ -104,6 +104,8 @@ import "./design/composer-next.css";
 import "./design/details-scope.css";
 // The icon system's line, tones and places (assets/brand/icon-system): after every sheet that sizes an icon.
 import "./design/icon-system.css";
+// Home, an overview, the Inbox and Settings start under a toast that stays: after every sheet that lays those pages out.
+import "./design/toast-clear.css";
 // The app's small motion (Wave N9d, kit/motion.ts): after every sheet whose controls it moves.
 import "./design/motion.css";
 // Last: no focus outlines anywhere (it wins by `!important`, so later component sheets cannot bring one back).
