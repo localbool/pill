@@ -28,9 +28,9 @@ export const FOOT_PX = 48;
  * moment after it is read (`paging.ts`), and the next page is never asked for before them (`hubExhaustion`'s 400ms).
  */
 export const PAGE_SETTLE_MS = 450;
-/** How far (px) a finger or a wheel moves the transcript before it counts as scrolled by hand: a tap that rolls is none. */
+/** How far (px) a hand moves the transcript before it counts as scrolled by it: a tap that rolls is none. */
 export const HAND_SCROLL_PX = 8;
-/** How long (ms) after a touch's or a wheel's last move the transcript's own move is still that hand's. */
+/** How long (ms) after a hand's last move (a finger's, a wheel's, a key's) the transcript's own move is still that hand's. */
 export const HAND_SCROLL_MS = 400;
 
 /**
@@ -41,8 +41,12 @@ export const HAND_SCROLL_MS = 400;
 export type HandScroll = {
   /** Nothing under way: the transcript stands at `at`. */
   clear(at: number): void;
-  /** A `touchmove` or a `wheel`. True once it has moved the transcript. */
+  /** A `touchmove`, a `wheel` or a key that scrolls (`scrollKey`). True once it has moved the transcript. */
   hand(at: number): boolean;
+  /** The mouse pressed on the scrollbar: whatever moves the transcript until it is let go is its, however long it rests. */
+  hold(at: number): void;
+  /** Let go of. True once it has moved the transcript; its last move may still come, as any hand's. */
+  letGo(at: number): boolean;
   /** A `scroll`. True once a hand still on it, or just off it, has moved the transcript. */
   scrolled(at: number): boolean;
 };
@@ -52,11 +56,14 @@ export function handScroll(now: () => number = Date.now): HandScroll {
   // Where the hand found it, while its move may still come (`until`).
   let from: number | null = null;
   let until = 0;
+  // Where the mouse took hold of the scrollbar, while it holds it.
+  let held: number | null = null;
   return {
     clear(at) {
       last = at;
       from = null;
       until = 0;
+      held = null;
     },
     hand(at) {
       if (Math.abs(at - last) > HAND_SCROLL_PX) return true;
@@ -65,8 +72,19 @@ export function handScroll(now: () => number = Date.now): HandScroll {
       until = t + HAND_SCROLL_MS;
       return false;
     },
+    hold(at) {
+      held = at;
+    },
+    letGo(at) {
+      if (held === null) return false;
+      from = held;
+      until = now() + HAND_SCROLL_MS;
+      held = null;
+      return Math.abs(at - from) > HAND_SCROLL_PX;
+    },
     scrolled(at) {
       last = at;
+      if (held !== null) return Math.abs(at - held) > HAND_SCROLL_PX;
       if (from === null || now() > until || Math.abs(at - from) <= HAND_SCROLL_PX) return false;
       from = null;
       return true;
@@ -229,6 +247,19 @@ export function restoreAnchor(trx: HTMLElement, a: Anchor, write: (top: number) 
 
 /** Whether a key moves the transcript up: the member reading back by hand. */
 export const upKey = (key: string) => key === "PageUp" || key === "ArrowUp" || key === "Home";
+
+/**
+ * Whether a key pressed in the transcript scrolls it. Typed in a field, only PageUp and PageDown do: the others are its
+ * caret's, or a letter of its own. Space on a button or a link presses it.
+ */
+export function scrollKey(e: Pick<KeyboardEvent, "key" | "defaultPrevented" | "target">): boolean {
+  if (e.defaultPrevented) return false;
+  if (e.key === "PageUp" || e.key === "PageDown") return true;
+  const on = e.target as HTMLElement | null;
+  if (on?.isContentEditable || on?.closest?.("input,textarea,select")) return false;
+  if (e.key === " ") return !on?.closest?.("button,a[href],summary,[role=button]");
+  return e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "Home" || e.key === "End";
+}
 
 /** Whether another load may go now: one older to read, none under way, the line open, near the top, under the cap. */
 export function mayLoad(o: { can: boolean; scrollTop: number; bursts: number }): boolean {

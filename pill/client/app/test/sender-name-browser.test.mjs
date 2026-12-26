@@ -8,6 +8,8 @@
 // the field stays in the channel chat's sight as they come up, whose keeper would hold its foot (chatScroll.ts).
 // And what goes on while a name is being typed: a message comes in (the chat still follows once it is closed, and the
 // Assistant's shows it), older ones land above it or join its run, they are named elsewhere, a finger rolls on Save.
+// And the chat scrolled meanwhile by its scrollbar or by the keys, which a key typed in the field is not. And the
+// Assistant's chat read again: only the thread that moved, once more where a read failed, or as the line comes back.
 // Needs a headless Chrome and a built hub.
 
 import { test } from "node:test";
@@ -15,7 +17,7 @@ import assert from "node:assert/strict";
 import { openAppWithRoom as openApp } from "./browser.mjs";
 import { cmd, rows } from "./deliverables-seed.mjs";
 import { SENDER_IDS, saidLater, saidMany, saidOne, seedSenders } from "./group-senders-seed.mjs";
-import { CHATS, FRAMES, REFUSAL, WATCH, frame, headers, holdNext, hover, inRun, key, keyboardDown, keyboardUp, press, refuseNext, tap, type } from "./sender-name-kit.mjs";
+import { CHATS, FRAMES, READS, REFUSAL, WATCH, frame, headers, holdNext, hover, inRun, key, keyboardDown, keyboardUp, press, refuseNext, tap, type } from "./sender-name-kit.mjs";
 
 const J = JSON.stringify;
 const step = (what) => console.log(`step: ${what}`);
@@ -754,6 +756,268 @@ test("approved: the chat shows what comes in while a name is being typed, and ea
     assert.equal(nameOf(app, gym, SOMEONE_A), "Nadia");
     await comes("Live four");
     assert.doesNotMatch(await app.run(words), SENDER_IDS);
+  } finally {
+    await app.close();
+  }
+});
+
+/** The group's channel chat, a name typed in it and scrolled one way or another meanwhile: what the two tests below share. */
+async function scrolledWhileTyped(app) {
+  const chat = CHATS.channel;
+  const gym = await seedSenders(app);
+  await saidLater(app, gym);
+  await chat.open(app, gym, REST.length);
+  const TRX = `document.querySelector('.s10k .trx')`;
+  const FOOT = `(() => { const t = ${TRX}; return Math.round(t.scrollHeight - t.scrollTop - t.clientHeight); })()`;
+  let last = (await app.run(headers(chat))).at(-1).key;
+  let field = inRun(chat, last, "input.sn-in");
+  let n = 0;
+  const FIELD = `document.querySelector('.s10k .trx input.sn-in')`;
+  /**
+   * A name opened at the foot, then a message longer than the screen: how much the chat grew by. `anew`: that of
+   * someone who writes just before, so the field is at the foot too (typed in, it is brought into sight from there).
+   */
+  const open = async (anew = true) => {
+    if (anew) {
+      await saidOne(app, gym, SOMEONE_B, `Me again, ${n}`);
+      await app.until(`!!(${keyWith(chat, `Me again, ${n}`)})`, 15_000);
+      last = await app.run(keyWith(chat, `Me again, ${n}`));
+      field = inRun(chat, last, "input.sn-in");
+    }
+    await app.run(`(${TRX}.scrollTop = ${TRX}.scrollHeight, true)`);
+    await sleep(200);
+    assert.ok((await app.run(FOOT)) <= 2, "at its foot");
+    const h = await app.run(`${TRX}.scrollHeight`);
+    await app.run(`(document.querySelector(${J(inRun(chat, last, ".sn-b"))}).click(), true)`);
+    await app.until(focusIn(field), 5_000);
+    const end = `The end of it, ${++n}`;
+    await saidOne(app, gym, "7123456703", `${"Bring a towel, a lock for the locker and shoes that have not been outside. ".repeat(60)}${end}`);
+    await app.until(`${TRX}.textContent.includes(${J(end)})`, 15_000);
+    await sleep(300);
+    return (await app.run(`${TRX}.scrollHeight`)) - h;
+  };
+  /** Brought this far off the foot by the page itself, as the shell brings a field into sight. */
+  const bring = async (off) => {
+    await app.run(`(() => { const t = ${TRX}; t.scrollTop = t.scrollHeight - t.clientHeight - ${off}; return true; })()`);
+    // Past the time a move may still be a hand's.
+    await sleep(600);
+  };
+  const close = async () => {
+    await app.run(`(document.querySelector(${J(inRun(chat, last, ".sn-x"))}).click(), true)`);
+    await app.until(`!document.querySelector('.sn-e')`, 5_000);
+    await sleep(400);
+    return app.run(FOOT);
+  };
+  /** Where a hand left it, still near enough for the foot to take it back, and where it is once the name is closed. */
+  const stays = async (how, grew, was) => {
+    await sleep(500);
+    const off = await app.run(FOOT);
+    assert.ok(Math.abs(off - was) > 8, `${how}: it scrolled: ${J({ was, off })}`);
+    assert.ok(off > 60 && off <= 96 + grew, `${how}: as near as what came in: ${J({ off, grew })}`);
+    const kept = await close();
+    assert.ok(Math.abs(kept - off) <= 40, `${how}: where it was scrolled to: ${J({ off, kept })}`);
+  };
+  return { TRX, FOOT, FIELD, open, bring, close, stays };
+}
+
+test("channel: scrolled by the keys while a name is being typed, and a long message came in: closed, the chat stays there; keys typed in the field, or a move nobody's hand made, and it goes back to its foot", async (t) => {
+  const app = await openApp({ width: 1440, height: 700, hover: true, signal: t.signal });
+  try {
+    const { TRX, FOOT, FIELD, open, bring, close, stays } = await scrolledWhileTyped(app);
+    const onChat = `(${TRX}.focus({ preventScroll: true }), true)`;
+    const inField = `(${FIELD}.focus({ preventScroll: true }), true)`;
+
+    step("Home, in a chat that all but fits its screen");
+    const tall = async (height) => {
+      await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height, deviceScaleFactor: 0, mobile: false });
+      await sleep(400);
+      return app.run(`(() => { const t = ${TRX}; return t.scrollHeight - t.clientHeight; })()`);
+    };
+    const spare = await tall(450);
+    assert.ok(spare > 60, `more than fits: ${spare}px`);
+    const left = await tall(450 + spare - 60);
+    assert.ok(left > 8 && left <= 96, `all but fits: ${left}px`);
+    let grew = await open(false);
+    let was = await app.run(FOOT);
+    await app.run(onChat);
+    await key(app, "Home");
+    await stays("Home", grew, was);
+    assert.equal(await app.run(`${TRX}.scrollTop`), 0);
+    await tall(700);
+
+    for (const [name, where, from] of [["PageUp", inField, 200], ["PageDown", inField, 1_000], ["ArrowUp", onChat, 300], ["ArrowDown", onChat, 300], ["PageUp", onChat, 200], ["Space", onChat, 1_000]]) {
+      step(`${name}, ${where === inField ? "from the field" : "on the chat"}`);
+      grew = await open();
+      await bring(from);
+      was = await app.run(FOOT);
+      await app.run(where);
+      await key(app, name);
+      await stays(name, grew, was);
+    }
+
+    step("typed in the field: Space, Home, End and the arrows are its own, and the page's own move is no hand's");
+    grew = await open();
+    await bring(300);
+    await app.run(inField);
+    const went = [["", await app.run(FOOT)]];
+    for (const k of ["Space", "Home", "End", "ArrowUp", "ArrowDown"]) {
+      await key(app, k);
+      // The page's own move right after each: none of them is taken for the hand behind it.
+      await app.run(`(${TRX}.scrollTop -= 20, true)`);
+      await sleep(100);
+      went.push([k, await app.run(FOOT)]);
+    }
+    assert.equal(await app.run(`${FIELD}.value`), " ");
+    const back = await close();
+    assert.ok(back <= 2, `back at its foot: ${J({ grew, went, back })}`);
+
+    step("a key at the chat's end that moves nothing is no scroll");
+    await open();
+    await bring(0);
+    await app.run(onChat);
+    await key(app, "PageDown");
+    await sleep(600);
+    await bring(300);
+    assert.equal(Math.max(2, await close()), 2, "back at its foot");
+  } finally {
+    await app.close();
+  }
+});
+
+test("channel: dragged by its scrollbar while a name is being typed, and a long message came in: closed, the chat stays there; only pressed, and it goes back to its foot", async (t) => {
+  const app = await openApp({ width: 1440, height: 700, hover: true, signal: t.signal });
+  try {
+    const { TRX, FOOT, open, bring, close, stays } = await scrolledWhileTyped(app);
+    /** The scrollbar's thumb: its middle, and how far the chat goes for each px of it. */
+    const thumb = () => app.run(`(() => { const t = ${TRX}; const r = t.getBoundingClientRect(); const h = Math.max(20, r.height * t.clientHeight / t.scrollHeight); const top = r.top + (r.height - h) * t.scrollTop / (t.scrollHeight - t.clientHeight); return { bar: t.offsetWidth - t.clientWidth, x: r.right - 4, y: top + h / 2, per: (t.scrollHeight - t.clientHeight) / (r.height - h) }; })()`);
+    const mouse = (type, at, buttons) => app.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: type === "mouseMoved" && !buttons ? "none" : "left", buttons, ...(type === "mouseMoved" ? {} : { clickCount: 1 }) });
+    for (const how of ["dragged after a rest", "dragged and let go of at once"]) {
+      step(`the scrollbar ${how}`);
+      const grew = await open();
+      await bring(300);
+      const was = await app.run(FOOT);
+      const at = await thumb();
+      assert.ok(at.bar > 0, `a scrollbar to take hold of: ${J(at)}`);
+      await app.run(`(() => { window.__mouse = []; for (const k of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'mousemove', 'scroll']) addEventListener(k, (e) => __mouse.push(k + (e.target === ${TRX} ? '' : '?')), true); return true; })()`);
+      await mouse("mouseMoved", at, 0);
+      await mouse("mousePressed", at, 1);
+      if (how === "dragged after a rest") await sleep(700);
+      const to = { x: at.x, y: at.y - 200 / at.per };
+      await mouse("mouseMoved", { x: at.x, y: (at.y + to.y) / 2 }, 1);
+      await mouse("mouseMoved", to, 1);
+      await mouse("mouseReleased", to, 0);
+      await stays(`${how} ${J([at, await app.run(`__mouse.join()`)])}`, grew, was);
+      await hover(app, null);
+    }
+
+    step("a press on the scrollbar that moves nothing, let go of: a later move is nobody's");
+    await open();
+    await bring(300);
+    const at = await thumb();
+    await mouse("mousePressed", at, 1);
+    await mouse("mouseReleased", at, 0);
+    await hover(app, null);
+    await sleep(600);
+    await bring(400);
+    assert.equal(Math.max(2, await close()), 2, "back at its foot");
+  } finally {
+    await app.close();
+  }
+});
+
+test("approved: what comes in is read of its thread alone; a read that fails is asked again, or as the line comes back; a message gone from the hub goes; what is being typed stays through it all", async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  const chat = CHATS.approved;
+  try {
+    const gym = await seedSenders(app);
+    await saidMany(app, gym, LONG);
+    await app.run(READS);
+    await chat.open(app, gym, 50);
+    await app.until(said(chat, "Newest 190"), 15_000);
+    const thread = rows(app.hub, "thread").find((x) => x.origin?.kind === "channel" && x.origin.contact === gym).id;
+    const EVERY = { limit: 50 };
+    const ALONE = { limit: 50, before: { [thread]: Number.MAX_SAFE_INTEGER } };
+    const reads = async () => (await app.run(`__reads.splice(0)`)).map(({ limit, before }) => ({ limit, ...(before ? { before } : {}) }));
+    assert.deepEqual((await reads())[0], { limit: 200 }, "as it opens, whole");
+    const typing = { open: 1, value: "Nadia", caret: [2, 2], focus: true };
+    const still = async (what) => {
+      const { open, value, caret, focus } = await app.run(TYPING(chat));
+      assert.deepEqual({ open, value, caret, focus }, typing, what);
+      assert.equal(await app.run(said(chat, "Second 1")), true, `${what}: the earlier ones stay`);
+    };
+    await app.run(`([...document.querySelectorAll('.asx .amore')].find((b) => b.textContent.trim() === 'Earlier messages').click(), true)`);
+    await app.until(said(chat, "Second 1"), 15_000);
+    const mine = await app.run(keyWith(chat, "Second, and mine"));
+    await press(app, inRun(chat, mine, ".sn-b"));
+    await app.until(focusIn(inRun(chat, mine, "input.sn-in")), 5_000);
+    await type(app, "Nadia");
+    await app.run(caretAt(2));
+    await sleep(600);
+    await reads();
+
+    step("one comes in: that thread alone is read, and little of it");
+    await saidOne(app, gym, "7123456703", "Live one");
+    await app.until(said(chat, "Live one"), 15_000);
+    await sleep(600);
+    const alone = await reads();
+    assert.ok(alone.length >= 1 && alone.every((r) => J(r) === J(ALONE)), J(alone));
+    await still("a live read");
+
+    step("two reads fail: asked again, of every thread, until one comes through");
+    await app.run(`(window.__fail = 2, true)`);
+    await saidOne(app, gym, "7123456703", "Live two");
+    await app.until(`__fail === 0`, 15_000);
+    await app.until(said(chat, "Live two"), 15_000);
+    await still("tried again");
+    assert.deepEqual((await reads()).at(-1), EVERY);
+
+    step("the line down: nothing is asked again until it is back");
+    await app.run(`(window.__fail = Infinity, __line(false), true)`);
+    await saidOne(app, gym, "7123456703", "Live three");
+    await app.until(`__reads.length > 0`, 15_000);
+    await sleep(1_500);
+    await reads();
+    await sleep(3_000);
+    assert.deepEqual(await reads(), [], "no try while it is down");
+    assert.equal(await app.run(said(chat, "Live three")), false);
+    await still("down");
+    await app.run(`(window.__fail = 0, __line(true), true)`);
+    await app.until(said(chat, "Live three"), 5_000);
+    assert.deepEqual((await reads())[0], EVERY);
+    await still("back");
+
+    step("a message the hub no longer has goes with the next one in; the older ones stay");
+    await app.run(`(window.__gone = "Live two", true)`);
+    await saidOne(app, gym, "7123456703", "Live four");
+    await app.until(said(chat, "Live four"), 15_000);
+    assert.deepEqual([await app.run(said(chat, "Live two")), await app.run(said(chat, "Live three")), await app.run(said(chat, "Newest 1"))], [false, true, true]);
+    await still("one gone");
+    await sleep(600);
+    await reads();
+
+    step("more came in than a live read holds before one came through: read back to all of it, none left behind Earlier messages");
+    await app.run(`(window.__fail = Infinity, __line(false), true)`);
+    await saidOne(app, gym, "7123456703", "Live far back");
+    await saidMany(app, gym, Array.from({ length: 120 }, (_, i) => ["7123456701", `Burst ${i + 1}`]));
+    await app.until(`__reads.length > 0`, 15_000);
+    await sleep(1_500);
+    assert.equal(await app.run(said(chat, "Live far back")), false);
+    await reads();
+    await app.run(`(window.__fail = 0, __line(true), true)`);
+    await app.until(said(chat, "Burst 120"), 10_000);
+    await app.until(said(chat, "Live far back"), 5_000);
+    assert.deepEqual([await app.run(said(chat, "Burst 1")), await app.run(said(chat, "Live four"))], [true, true]);
+    assert.deepEqual((await reads()).slice(0, 2), [EVERY, { ...ALONE, limit: 200 }]);
+    await still("read back");
+
+    step("the first read of a chat fails, with nothing on screen: it opens by itself");
+    await key(app, "Escape");
+    await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
+    await app.until(`document.querySelectorAll(${J(chat.run)}).length === 0`, 10_000);
+    await app.run(`(window.__fail = 1, true)`);
+    await chat.open(app, gym, 50);
+    assert.equal(await app.run(`__fail`), 0);
+    assert.deepEqual((await reads()).slice(0, 2), [{ limit: 200 }, { limit: 200 }]);
   } finally {
     await app.close();
   }
