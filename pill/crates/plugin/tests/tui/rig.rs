@@ -83,10 +83,17 @@ pub struct Rig {
 
 impl Rig {
     pub async fn start(name: &str, set: impl FnOnce(&mut Config)) -> Rig {
+        Rig::start_at(name, 0, set).await
+    }
+
+    /// A hub whose clock is `moved` from the machine's as it starts. Its ids
+    /// only ever go up, so what is to be old is made first.
+    pub async fn start_at(name: &str, moved: i64, set: impl FnOnce(&mut Config)) -> Rig {
         let scratch = Scratch::new(name);
         let data = scratch.0.join("hub");
         std::fs::create_dir_all(&data).unwrap();
         let clock = Arc::new(Moved::default());
+        clock.by(moved);
         let mut config = Config::at(&data);
         config.clients = Some("127.0.0.1:0".into());
         config.local_node_name = "atlas".into();

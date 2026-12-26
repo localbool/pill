@@ -104,10 +104,10 @@ impl Camera {
         let font = if own.glyph_id(letter).0 == 0 { &self.fonts[2] } else { own };
         assert_ne!(font.glyph_id(letter).0, 0, "no font here has {letter:?}: PILL_SCREENSHOT_FALLBACK names another");
         // As wide as a cell, whichever font it is.
-        let unit = font.as_scaled(PxScale::from(100.0));
-        let scale = PxScale::from(100.0 * CELL.0 as f32 / unit.h_advance(font.glyph_id('M')));
-        let scaled = font.as_scaled(scale);
-        let baseline = (CELL.1 as f32 - scaled.height()) / 2.0 + scaled.ascent();
+        let advance = |font: &FontVec, letter: char| font.as_scaled(PxScale::from(100.0)).h_advance(font.glyph_id(letter));
+        let line = own.as_scaled(PxScale::from(100.0 * CELL.0 as f32 / advance(own, 'M')));
+        let baseline = (CELL.1 as f32 - line.height()) / 2.0 + line.ascent();
+        let scale = PxScale::from(100.0 * CELL.0 as f32 / advance(font, letter));
         let glyph = font.glyph_id(letter).with_scale_and_position(scale, ab_glyph::point(0.0, baseline.round()));
         if let Some(outline) = font.outline_glyph(glyph) {
             let bounds = outline.px_bounds();
@@ -229,13 +229,12 @@ fn shots_connection() {
     });
 }
 
-/// A hub with pill.link on and connected.
-async fn with_relay(name: &str) -> Rig {
-    let rig = Rig::start(name, Rig::local_node).await;
+/// Turns pill.link on and waits until it is connected.
+async fn relay_on(rig: &Rig) {
     rig.command("workspace.set_connection", json!({ "relay": true })).await;
     for _ in 0..300 {
         if rig.ask(json!({ "do": "status" })).await["relay"]["state"] == "connected" {
-            return rig;
+            return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -247,7 +246,8 @@ async fn with_relay(name: &str) -> Rig {
 fn shots_pair_and_approve() {
     on_hub_stacks(|| async {
         let camera = Camera::from_env();
-        let rig = with_relay("sh-pair").await;
+        let rig = Rig::start("sh-pair", Rig::local_node).await;
+        relay_on(&rig).await;
         let feed = rig.feed().await;
         assert_eq!(LONG_NAME.chars().count(), 40);
         for (look, size) in matrix().chain(EXTRAS.map(|look| (look, (80, 24)))) {
@@ -299,12 +299,13 @@ fn shots_home() {
     on_hub_stacks(|| async {
         const DAY: i64 = 86_400_000;
         let camera = Camera::from_env();
-        let rig = with_relay("sh-home").await;
+        let rig = Rig::start_at("sh-home", -(3 * DAY + 60_000), Rig::local_node).await;
         let mut paired = Vec::new();
         for (ago, name, os, client) in [(3 * DAY + 5_000, "Pixel 9", "Android 16", "Chrome"), (130_000, "MacBook Pro", "macOS 26", "Chrome"), (0, "iPhone", "iOS 26", "Safari")] {
             rig.clock.by(-ago);
             paired.push(rig.device(name, os, client).await);
         }
+        relay_on(&rig).await;
         let _machines = rig.machines().await;
         let feed = rig.feed().await;
         for (look, size) in matrix().chain(EXTRAS.map(|look| (look, (80, 24)))) {
@@ -313,7 +314,7 @@ fn shots_home() {
             let waiting = Device::opens(&feed, &link, "iPad", "iPadOS 26", "Safari").await.unwrap();
             let mut terminal = Terminal::open(rig.pill(&[]), &look, size);
             let text = terminal.shows("iPad wants to sign in as Sam");
-            for words in ["Devices         3", "Machines        2", "pill.link · Connected", "Hub + Node", "studio", "This machine"] {
+            for words in ["Paired just now", "Paired 2 min ago", "Paired 3 days ago", "Devices         3", "Machines        2", "pill.link · Connected", "Hub + Node", "studio", "This machine"] {
                 assert!(text.contains(words), "no {words:?} in\n{text}");
             }
             camera.take(&terminal, &if extra { format!("polish/home-{}-80x24", look.name) } else { name(6, "home", &look, size) });
