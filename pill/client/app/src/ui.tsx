@@ -14,7 +14,7 @@ import { clock, dur, fullTime, isoDuration, isoTime, known, spanTitle } from "./
  */
 export function Ic(props: { i: string; class?: string }): JSX.Element {
   return (
-    <svg class={`${props.class ?? "ic"}${props.i.startsWith("h-") ? " ic-hm" : ""}`} data-turns={turns(props.i)} width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <svg class={`${props.class ?? "ic"}${props.i.startsWith("h-") ? " ic-hm" : ""}`} width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-turns={turns(props.i)} aria-hidden="true">
       <use href={`#${props.i}`} />
     </svg>
   );
