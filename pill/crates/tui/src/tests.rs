@@ -336,6 +336,47 @@ fn each_state_of_tailscale_has_one_next_step() {
 }
 
 #[test]
+fn a_tailscale_that_does_not_answer_is_never_said_to_be_the_hub() {
+    let mut app = app(Asked::Home, Ok(hub("off", &[])));
+    app.go_connection(true, Some(Way::Tailscale));
+    app.asked();
+    let not_answering = " › 2  Tailscale       Your tailnet                    ! Not answering\n                      No answer from Tailscale. Trying again.\n";
+    app.done(Done::Tailscale(Tailscale::NotAnswering));
+    app.says(not_answering);
+    app.press("\n");
+    assert!(app.asked().is_empty(), "no command would help");
+    app.after(3_000);
+    assert_eq!(app.asked(), [Job::Tailscale], "looked at again");
+
+    // It answers here, and not the hub: one look at a time, however long.
+    app.done(Done::Tailscale(Tailscale::Serving("https://atlas.tail1a2b3.ts.net".into())));
+    app.after(1);
+    assert_eq!(app.asked(), [Job::Refresh]);
+    app.says("Checking");
+    app.after(20_000);
+    assert!(!app.asked().contains(&Job::Refresh));
+    app.done(Done::Refreshed(Err(Error::Tailscale)));
+    app.says(not_answering);
+    assert!(!app.text(80, 24).contains("hub isn't"), "nor is the hub blamed");
+    app.after(3_000);
+    assert!(app.asked().contains(&Job::Refresh));
+    app.done(Done::Refreshed(Err(Error::Older)));
+    app.says("! Not ready\n                      This hub is an older version. Update it first\n");
+    app.done(Done::Refreshed(Ok(())));
+
+    // An address the hub had is kept, and can still be paired through.
+    let mut ready = hub("off", &[]);
+    ready.tailscale = Some("https://atlas.tail1a2b3.ts.net".into());
+    ready.tailscale_on = true;
+    app.sees(ready);
+    app.done(Done::Tailscale(Tailscale::NotAnswering));
+    app.says(" › 2  Tailscale       atlas.tail1a2b3.ts.net          ! Not answering\n                      No answer from Tailscale. Trying again.\n");
+    app.asked();
+    app.press("\n");
+    assert_eq!(app.asked(), [Job::Machines]);
+}
+
+#[test]
 fn an_address_of_ones_own_is_asked_before_it_is_kept() {
     let mut app = app(Asked::Home, Ok(hub("off", &[])));
     app.go_connection(false, Some(Way::Custom));

@@ -183,7 +183,7 @@ impl Worker {
                 }
                 done(Done::Tailscale(state));
             }
-            Job::Refresh => done(Done::Refreshed(self.hub().refresh().map(drop).map_err(|why| why.said()))),
+            Job::Refresh => done(Done::Refreshed(self.hub().refresh().map(drop))),
             Job::Machines => done(Done::Machines(setup::open_to_machines(&self.host, &self.hub()))),
             Job::Agents => {
                 let hub = self.hub();

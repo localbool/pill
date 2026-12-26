@@ -65,7 +65,7 @@ pub enum Done {
     Custom(Result<(), String>),
     Address { url: String, answers: Answers },
     Tailscale(Tailscale),
-    Refreshed(Result<(), String>),
+    Refreshed(Result<(), Error>),
     Machines(Machines),
     Agents(usize),
     Mode(Result<(), String>),

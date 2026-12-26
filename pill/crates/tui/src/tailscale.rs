@@ -24,6 +24,8 @@ pub enum Tailscale {
     Serving(String),
     /// It would not share, in its own words.
     Failed(String),
+    /// It is here, and hung or failed when asked: nothing is known of it.
+    NotAnswering,
 }
 
 /// Where the hub looks for it too (`Places::tailscale`).
@@ -35,28 +37,48 @@ pub fn serve_command(port: u16) -> String {
     format!("tailscale serve --bg http://127.0.0.1:{port}")
 }
 
-fn program() -> Option<(&'static str, Value)> {
-    PROGRAMS.into_iter().find_map(|program| {
-        let out = run(program, &["status", "--json"], QUICK, |_| false)?.out;
-        // Signed out, it says so in the JSON and exits as it likes.
-        Some((program, serde_json::from_str(&out).unwrap_or(Value::Null)))
-    })
+/// The first of `programs` that answers, and its status. Else why not: none
+/// is here, or one is and did not say.
+fn program<'a>(programs: &[&'a str], within: Duration) -> Result<(&'a str, Value), Tailscale> {
+    let mut none = Tailscale::NotInstalled;
+    for program in programs {
+        let Some(ran) = run(program, &["status", "--json"], within, |_| false) else { continue };
+        // Signed out, it says so in the JSON and exits as it likes. With no
+        // JSON it never got as far, which is not the same as signed out.
+        match serde_json::from_str::<Value>(&ran.out) {
+            Ok(status) if status["BackendState"].is_string() => return Ok((program, status)),
+            _ => none = Tailscale::NotAnswering,
+        }
+    }
+    Err(none)
 }
 
 pub fn look(port: u16) -> Tailscale {
-    let Some((program, status)) = program() else { return Tailscale::NotInstalled };
-    match state(&status) {
-        Some(other) => other,
-        None => match run(program, &["serve", "status", "--json"], QUICK, |_| false).and_then(|ran| served(&ran.out, port)) {
-            Some(url) => Tailscale::Serving(url),
-            None => Tailscale::NotSharing,
-        },
+    look_with(&PROGRAMS, QUICK, port)
+}
+
+fn look_with(programs: &[&str], within: Duration, port: u16) -> Tailscale {
+    let (program, status) = match program(programs, within) {
+        Ok(found) => found,
+        Err(why) => return why,
+    };
+    if let Some(other) = state(&status) {
+        return other;
+    }
+    match run(program, &["serve", "status", "--json"], within, |_| false) {
+        Some(ran) if ran.ok => served(&ran.out, port).map_or(Tailscale::NotSharing, Tailscale::Serving),
+        // It says who may ask, so it answers.
+        Some(ran) if denied(&ran.all) => Tailscale::NotSharing,
+        _ => Tailscale::NotAnswering,
     }
 }
 
 /// Shares the hub on the tailnet, which only a person asks for.
 pub fn serve(port: u16) -> Tailscale {
-    let Some((program, status)) = program() else { return Tailscale::NotInstalled };
+    let (program, status) = match program(&PROGRAMS, QUICK) {
+        Ok(found) => found,
+        Err(why) => return why,
+    };
     if let Some(other) = state(&status) {
         return other;
     }
@@ -73,7 +95,7 @@ pub fn serve(port: u16) -> Tailscale {
 /// This machine's own address on the tailnet, which `ip -4` gives: never
 /// anything but one of Tailscale's own.
 pub fn address() -> Option<std::net::Ipv4Addr> {
-    let (program, _) = program()?;
+    let (program, _) = program(&PROGRAMS, QUICK).ok()?;
     let ran = run(program, &["ip", "-4"], QUICK, |_| false)?;
     ran.out.lines().next().filter(|_| ran.ok)?.trim().parse().ok().filter(is_tailnet)
 }
@@ -122,12 +144,16 @@ fn turn_on(said: &str) -> Option<String> {
     (said.len() > at + url.len()).then_some(url)
 }
 
+fn denied(said: &str) -> bool {
+    let lower = said.to_ascii_lowercase();
+    ["access denied", "sudo", "operator", "permission denied"].iter().any(|why| lower.contains(why))
+}
+
 fn refused(said: &str) -> Tailscale {
     if let Some(url) = turn_on(said) {
         return Tailscale::NoHttps(url);
     }
-    let lower = said.to_ascii_lowercase();
-    if lower.contains("access denied") || lower.contains("sudo") || lower.contains("operator") || lower.contains("permission denied") {
+    if denied(said) {
         return Tailscale::NeedsRoot;
     }
     let why = said.lines().map(crate::text::clean).find(|line| !line.is_empty());
@@ -215,7 +241,6 @@ mod tests {
     fn signed_out_off_and_ready_are_three_things() {
         assert_eq!(state(&json!({ "BackendState": "NeedsLogin" })), Some(Tailscale::SignedOut));
         assert_eq!(state(&json!({ "BackendState": "Stopped" })), Some(Tailscale::Off));
-        assert_eq!(state(&Value::Null), Some(Tailscale::SignedOut));
         assert_eq!(state(&json!({ "BackendState": "Running", "Self": { "DNSName": "atlas.tail1a2b3.ts.net." } })), None);
     }
 
@@ -236,6 +261,31 @@ mod tests {
         assert_eq!(turn_on("visit https://login.tailscale.com/f/serve?no"), None, "still being printed");
         assert_eq!(refused("sending serve config: Access denied: serve config denied\n\nUse 'sudo tailscale serve'"), Tailscale::NeedsRoot);
         assert_eq!(refused("\u{1b}[31mport taken\n"), Tailscale::Failed("port taken".into()));
+    }
+
+    /// One that hangs or fails is never taken for signed out, whose next
+    /// step would be the wrong one.
+    #[test]
+    fn a_tailscale_that_does_not_answer_is_told_from_one_signed_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pill-tui-tailscale-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ready = r#"[ "$1" = status ] && echo '{"BackendState":"Running","Self":{"DNSName":"atlas.ts.net."}}' && exit 0"#;
+        let within = Duration::from_millis(1500);
+        for (name, script, wanted) in [
+            ("hangs", "exec sleep 30".to_owned(), Tailscale::NotAnswering),
+            ("fails", "echo 'failed to connect to local tailscaled; is it running?' >&2; exit 1".into(), Tailscale::NotAnswering),
+            ("out", "echo '{\"BackendState\":\"NeedsLogin\"}'; exit 1".into(), Tailscale::SignedOut),
+            ("serve-hangs", format!("{ready}\nexec sleep 30"), Tailscale::NotAnswering),
+            ("serve-denied", format!("{ready}\necho 'Access denied: use sudo' >&2; exit 1"), Tailscale::NotSharing),
+            ("ready", format!("{ready}\necho '{{}}'"), Tailscale::NotSharing),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(look_with(&["/no/such/tailscale", path.to_str().unwrap()], within, 7420), wanted, "{name}");
+        }
+        assert_eq!(look_with(&["/no/such/tailscale"], within, 7420), Tailscale::NotInstalled);
     }
 
     #[test]

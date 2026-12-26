@@ -30,6 +30,9 @@ pub enum Error {
     Older,
     /// It took longer than it should.
     Slow,
+    /// The hub is well: Tailscale on its machine did not answer it, and how
+    /// screens reach the hub is as it was.
+    Tailscale,
 }
 
 impl Error {
@@ -40,6 +43,7 @@ impl Error {
             Error::Refused(why) => why.clone(),
             Error::Older => "This hub is an older version. Update it first".into(),
             Error::Slow => "The hub didn't answer".into(),
+            Error::Tailscale => "No answer from Tailscale".into(),
         }
     }
 }
@@ -233,6 +237,9 @@ fn result_of(answer: &Value) -> Result<Value, Error> {
     // What a hub from before these screens says to them.
     if why.contains("is not something this socket does") || why.contains("already paired with this hub") {
         return Err(Error::Older);
+    }
+    if why.starts_with("Tailscale on this machine did not answer") {
+        return Err(Error::Tailscale);
     }
     let why = clean(why);
     let mut letters = why.chars();
@@ -649,6 +656,16 @@ pub(crate) mod tests {
         assert!(matches!(hub.status(), Err(Error::Down(_))));
         assert!(matches!(hub.status(), Err(Error::Down(_))));
         assert!(matches!(Hub { data: "/nowhere".into(), user: None }.status(), Err(Error::Down(_))));
+    }
+
+    #[test]
+    fn tailscale_not_answering_the_hub_is_no_fault_of_the_hubs() {
+        // As `Places::look` and the socket's own time limit say it.
+        let kept = "Tailscale on this machine did not answer, so how screens reach the hub is kept as it was: check that Tailscale is running, and try again";
+        let refused = json!({ "ok": false, "error": kept, "rejected": { "why": "conflict", "reason": kept } });
+        let late = json!({ "ok": false, "error": "Tailscale on this machine did not answer within 30 seconds: try again" });
+        let (hub, _) = stand_in("tailscale", vec![format!("{refused}\n"), format!("{late}\n")]);
+        assert_eq!((hub.refresh(), hub.refresh()), (Err(Error::Tailscale), Err(Error::Tailscale)));
     }
 
     #[test]

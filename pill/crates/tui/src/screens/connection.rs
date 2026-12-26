@@ -3,7 +3,7 @@
 use ratatui::style::Style;
 
 use crate::app::{App, Copied, Done, Event, Job};
-use crate::hub::{Relay, Way};
+use crate::hub::{Error, Relay, Way};
 use crate::keys::Key;
 use crate::setup::{check_https, Answers, Machines};
 use crate::tailscale::{serve_command, Tailscale};
@@ -13,6 +13,7 @@ use crate::ui::{step, Canvas, Field, Mark, Row, Said, NAME, VALUE};
 const HELD_MS: u64 = 600;
 /// How often Tailscale is looked at while its row is selected.
 const LOOK_MS: u64 = 3000;
+const NO_ANSWER: &str = "No answer from Tailscale. Trying again.";
 const NODES: &str = "Machines can join after the hub's next restart.";
 
 /// What `Enter` set going, and is waited for.
@@ -37,6 +38,10 @@ pub struct Connection {
     looked_at: Option<u64>,
     looking: bool,
     refreshed_at: Option<u64>,
+    /// The hub is looking: one look can take it half a minute.
+    refreshing: bool,
+    /// Why the hub's last look came to nothing.
+    unseen: Option<Error>,
     machines: Option<Machines>,
     field: Option<Field>,
     /// Under the field: why not, and an address no one answered at that can
@@ -50,7 +55,7 @@ pub struct Connection {
 impl Connection {
     pub fn new(setup: bool, at: Option<Way>) -> Connection {
         let selected = Way::ALL.iter().position(|way| Some(*way) == at).unwrap_or(0);
-        Connection { setup, selected, going: None, failed: None, ready_at: None, tailscale: None, looked_at: None, looking: false, refreshed_at: None, machines: None, field: None, wrong: None, anyway: None, turning_off: None, copied: None }
+        Connection { setup, selected, going: None, failed: None, ready_at: None, tailscale: None, looked_at: None, looking: false, refreshed_at: None, refreshing: false, unseen: None, machines: None, field: None, wrong: None, anyway: None, turning_off: None, copied: None }
     }
 
     pub fn typing(&self) -> bool {
@@ -87,6 +92,11 @@ impl Connection {
                     self.going = None;
                 }
                 self.tailscale = Some(state.clone());
+            }
+            Done::Refreshed(looked) => {
+                self.refreshing = false;
+                self.refreshed_at = Some(app.tick);
+                self.unseen = looked.clone().err();
             }
             Done::Turned(Err(why)) => {
                 if let Some(Going::Way(way)) = self.going.take() {
@@ -142,7 +152,8 @@ impl Connection {
         }
         let Some(now) = app.now() else { return };
         // Shared since the hub last looked: it is asked to look again.
-        if matches!(self.tailscale, Some(Tailscale::Serving(_))) && now.tailscale.is_none() && due(self.refreshed_at) {
+        if matches!(self.tailscale, Some(Tailscale::Serving(_))) && now.tailscale.is_none() && !self.refreshing && due(self.refreshed_at) {
+            self.refreshing = true;
             self.refreshed_at = Some(app.tick);
             app.jobs.push(Job::Refresh);
             return;
@@ -386,6 +397,11 @@ impl Connection {
     fn tailscale_row(&self, app: &App, now: &crate::hub::Now, under: &mut Vec<String>) -> (String, Option<Said>) {
         if let Some(url) = &now.tailscale {
             let host = url.trim_start_matches("https://").to_owned();
+            // The address is kept: only whether it works now is not known.
+            if self.tailscale == Some(Tailscale::NotAnswering) && self.going.is_none() {
+                under.push(NO_ANSWER.into());
+                return (host, Some(Said::Fault("Not answering".into())));
+            }
             let said = match self.going {
                 Some(Going::Machines) => Said::Busy("Restarting".into()),
                 _ if !now.tailscale_on => Said::Plain("Off".into()),
@@ -414,8 +430,23 @@ impl Connection {
             Tailscale::Off => Said::Quiet("Off".into()),
             Tailscale::NotSharing | Tailscale::NeedsRoot => Said::Quiet("Not sharing yet".into()),
             Tailscale::NoHttps(_) => Said::Quiet("HTTPS is off".into()),
-            // The hub is being asked to see it.
-            Tailscale::Serving(_) => Said::Busy("Checking".into()),
+            // The hub is asked to see it, and could not: Tailscale's doing,
+            // or the hub's own words.
+            Tailscale::Serving(_) => match &self.unseen {
+                None => Said::Busy("Checking".into()),
+                Some(Error::Tailscale) => {
+                    under.push(NO_ANSWER.into());
+                    Said::Fault("Not answering".into())
+                }
+                Some(why) => {
+                    under.push(why.said());
+                    Said::Fault("Not ready".into())
+                }
+            },
+            Tailscale::NotAnswering => {
+                under.push(NO_ANSWER.into());
+                Said::Fault("Not answering".into())
+            }
             Tailscale::Failed(why) => {
                 under.push(why.clone());
                 Said::Fault("Not shared".into())
@@ -472,7 +503,7 @@ fn next_step(state: &Tailscale, port: u16, mac: bool) -> Option<(String, bool)> 
         Tailscale::NotSharing => (serve_command(port), false),
         Tailscale::NeedsRoot => (format!("sudo {}", serve_command(port)), true),
         Tailscale::NoHttps(url) => (url.clone(), true),
-        Tailscale::Serving(_) | Tailscale::Failed(_) => return None,
+        Tailscale::Serving(_) | Tailscale::Failed(_) | Tailscale::NotAnswering => return None,
     })
 }
 
