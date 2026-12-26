@@ -146,11 +146,20 @@ test("bounded: so many texts, so many characters, the one shown longest ago let 
   assert.ok(chars <= KEEP_CHARS && texts > 5 && texts < 40, `${texts} texts, ${chars} characters`);
 });
 
-test("a reply's code blocks: every one measured before any is marked", () => {
+test("a reply's code blocks: each pass over them only reads the page or only writes to it", () => {
+  // A read after a write lays the page out again: in one pass, once a block. (Counted as they run, over many blocks, in
+  // thread-reading-units.test.mjs.)
+  const READS = "scrollHeight|clientHeight|offsetHeight|getComputedStyle|getBoundingClientRect";
+  const WRITES = "(?:toggle|set|remove)Attribute|style\\.\\w+ = |\\.append\\(|\\.remove\\(\\)|textContent = ";
+  const passesOf = (body) =>
+    body
+      .split(/\bfor \(|\.(?:forEach|map)\(/)
+      .map((pass) => [...new Set([...pass.matchAll(new RegExp(`(${READS})|${WRITES}`, "g"))].map((m) => (m[1] ? "read" : "write")))].join("+"))
+      .filter(Boolean);
   const src = readFileSync(new URL("../src/md/Words.tsx", import.meta.url), "utf8");
   const body = src.slice(src.indexOf("export function foldCode"), src.indexOf("// The code highlighter, once"));
-  const reads = [...body.matchAll(/scrollHeight|clientHeight|getComputedStyle/g)].map((m) => m.index);
-  const writes = [...body.matchAll(/toggleAttribute|\.append\(|\.remove\(\)/g)].map((m) => m.index);
-  assert.ok(reads.length >= 3 && writes.length >= 3);
-  assert.ok(Math.max(...reads) < Math.min(...writes), "a read after a write lays the page out again, once a block");
+  assert.deepEqual(passesOf(body), ["read", "write", "write", "read", "write"]);
+  // Taking a mark off and holding a height are writes too.
+  assert.deepEqual(passesOf('for (const b of blocks) { b.removeAttribute("data-whole"); b.scrollHeight; }'), ["write+read"]);
+  assert.deepEqual(passesOf("for (const b of blocks) { b.style.minHeight = `${b.offsetHeight}px`; }"), ["write+read"]);
 });

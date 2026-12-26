@@ -33,6 +33,7 @@ import { lessMotion } from "../appearance/motion";
 import { activePalette, activePaletteKey, onPalette } from "../appearance/active";
 import { keptFormatter, resetWordsCache, wordsCacheState } from "./wordsCache";
 import { prefsInForce } from "../appearance/store";
+import { heldEnd } from "../thread/heldEnd";
 
 type Renderer = ReturnType<typeof createDomRenderer>;
 /** The renderer that draws on the page, and the formatter it draws from (`keptFormatter` stands before it). */
@@ -270,7 +271,7 @@ export const langOf = (block: HTMLElement): string => {
  * by its place among the words' blocks, so a repaint keeps it; until one is pressed, as the member has every block,
  * `all`) and the kit's Copy, named "Copy code".
  */
-function CodeControls(props: { block: HTMLElement; wraps: Map<number, boolean>; at: number; all: () => boolean; say?: (words: string) => void }): JSX.Element {
+function CodeControls(props: { block: HTMLElement; wraps: Map<number, boolean>; at: number; all: () => boolean; say?: (words: string) => void; refold?: () => void }): JSX.Element {
   const [own, setOwn] = createSignal(props.wraps.get(props.at));
   const on = () => own() ?? props.all();
   const toggle = () => {
@@ -279,6 +280,8 @@ function CodeControls(props: { block: HTMLElement; wraps: Map<number, boolean>; 
     props.wraps.set(props.at, next);
     props.block.toggleAttribute("data-wrap", next);
     codeStop(props.block.querySelector<HTMLElement>(":scope > pre"), next);
+    // Wrapped, its lines stand taller (or shorter again): cut or whole is read anew before the press is drawn.
+    props.refold?.();
   };
   return (
     <>
@@ -295,11 +298,12 @@ function CodeControls(props: { block: HTMLElement; wraps: Map<number, boolean>; 
  * Wrap is a toggle, kept per block (`wraps`, by the block's place; one never pressed is as `all` says, the member's choice
  * in Settings) and said again on every paint as `data-wrap`. The
  * block's `pre` scrolls sideways inside its frame, a tab stop named "Code, <language>" (none while wrapped: `codeStop`); a bare fence (the renderer's
- * "text") is named, and headed, "Code". `say`: where Copy says "Copied" (`CopyButton`). Run after every paint: a block the renderer drew again is given its controls
+ * "text") is named, and headed, "Code". `say`: where Copy says "Copied" (`CopyButton`). `refold`: told after each press
+ * of Wrap, as the block's height changed (`foldCode`). Run after every paint: a block the renderer drew again is given its controls
  * again, and one it dropped lets them go (`mounted`). They are drawn under `owner`, the words' own: a paint runs in an
  * effect's callback, where a root of nobody's halts Solid's development runtime.
  */
-export function markCode(root: HTMLElement, mounted: Map<HTMLElement, () => void>, owner: Owner | null, wraps: Map<number, boolean>, say?: (words: string) => void, all: () => boolean = () => false): void {
+export function markCode(root: HTMLElement, mounted: Map<HTMLElement, () => void>, owner: Owner | null, wraps: Map<number, boolean>, say?: (words: string) => void, all: () => boolean = () => false, refold?: () => void): void {
   for (const [host, stop] of mounted) {
     if (root.contains(host) && host.querySelector(":scope > .u-copy") && host.querySelector(":scope > .u-wrap")) continue;
     stop();
@@ -329,41 +333,127 @@ export function markCode(root: HTMLElement, mounted: Map<HTMLElement, () => void
     // Under the words' owner, as a picture drawn in place is (`inlineImages`): the buttons live as long as the header
     // part they sit in.
     const n = at;
-    const stop = runWithOwner(owner, () => render(() => <CodeControls block={block} wraps={wraps} at={n} all={all} say={say} />, host))!;
+    const stop = runWithOwner(owner, () => render(() => <CodeControls block={block} wraps={wraps} at={n} all={all} say={say} refold={refold} />, host))!;
     mounted.set(host, stop);
   }
 }
 
+/** A fenced block, as the renderer draws it. */
+const CODE_BLOCK = '[data-markdown="code-block"]';
+
 /** A block hiding fewer lines than this is shown whole: a button to reveal four lines is worth less than the lines. */
 const HIDDEN_LEAST = 8;
+/** Within this of its end a pane no follow holds is at it (as `thread/follow.ts` `NEAR_END`): nobody reads back up in it. */
+const AT_END = 8;
+
+/**
+ * How far down each code block (by its place) a reader who scrolled up from the thread's end has on screen, in pixels
+ * from the top of its lines. Read just before a reply's last words are drawn, while its blocks are still whole. Empty
+ * for a thread that follows the reply on: asked of its follow (`heldEnd`), as on a slow page the end can be a piece or
+ * two below the screen, not caught up with yet. A reader at the end with a press held on the thread is not followed, so
+ * what is under the pointer is read too.
+ */
+export function readBlocks(root: HTMLElement): Map<number, number> {
+  const on = new Map<number, number>();
+  const pane = root.closest<HTMLElement>(".msgs");
+  if (!pane || (heldEnd(pane) ?? pane.scrollHeight - pane.scrollTop - pane.clientHeight <= AT_END)) return on;
+  const view = pane.getBoundingClientRect();
+  [...root.querySelectorAll<HTMLElement>(CODE_BLOCK)].forEach((block, n) => {
+    const at = block.querySelector<HTMLElement>(":scope > pre")?.getBoundingClientRect();
+    if (at && at.top < view.bottom && at.bottom > view.top) on.set(n, Math.min(at.bottom, view.bottom) - at.top);
+  });
+  return on;
+}
+
+/** How a code block is drawn: whole, cut, or as the stylesheet has it. */
+const FOLDS = ["data-whole", "data-cut"] as const;
+
+/** How each code block is drawn, by its place: read before the renderer draws again, for `putFolds`. */
+export const foldsOf = (root: HTMLElement): (string | undefined)[] =>
+  [...root.querySelectorAll<HTMLElement>(CODE_BLOCK)].map((block) => FOLDS.find((f) => block.hasAttribute(f)));
+
+/** Each code block the renderer left neither cut nor whole drawn as it was (`foldsOf`), until it is next measured. */
+export function putFolds(root: HTMLElement, was: readonly (string | undefined)[]): void {
+  if (!was.some(Boolean)) return;
+  [...root.querySelectorAll<HTMLElement>(CODE_BLOCK)].forEach((block, n) => {
+    const fold = was[n];
+    if (fold && !FOLDS.some((f) => block.hasAttribute(f))) block.setAttribute(fold, "");
+  });
+}
+
+/** A code block as `foldCode` reads it: its place, whether it is shown whole, how tall it is held, the lines it hides. */
+interface Folding {
+  n: number;
+  block: HTMLElement;
+  pre: HTMLElement;
+  open: boolean;
+  held: number;
+  hidden: number;
+}
 
 /**
  * A long code block says how long it is: cut at its height with "Show all 41 lines" under it, in place of a scroller
  * inside the thread's own that ended on what looked like the last line and caught the wheel on its way past. `whole`: the
- * blocks shown whole, by their place, so a repaint keeps them. Measured once laid out, never on a paint: every block read
- * first, then every one marked, so a reply of many blocks is laid out once for them all.
+ * blocks shown whole, by their place, so a repaint keeps them. Measured once laid out, never on a paint; measured again
+ * as Wrap is pressed and as the pane is resized (`Words`), so a wrapped block never turns back into a scroller.
+ *
+ * In passes over all the blocks, each only reading the page or only writing to it, so a reply of many blocks is laid out
+ * once for them all (twice where some were cut or whole before), never once a block.
+ *
+ * `live`: the words are still arriving. How long a block will be is not known yet, so it is drawn whole as it grows and
+ * is cut (or not) once, when the words are all in: never snapped to the cut height as its eighth line over comes. A
+ * block not laid out (its pane hidden) is left as it is until it is shown.
+ *
+ * `reading`: what a reader scrolled up has on screen as the words come to their end (`readBlocks`). A block whose lines
+ * past the cut are among it stays whole, with Show less: the lines being read are never taken away.
  */
-export function foldCode(root: HTMLElement, whole: Set<number>): void {
-  const blocks: Array<{ block: HTMLElement; pre: HTMLElement; open: boolean }> = [];
-  root.querySelectorAll<HTMLElement>('[data-markdown="code-block"]').forEach((block, n) => {
+export function foldCode(root: HTMLElement, whole: Set<number>, live = false, reading?: ReadonlyMap<number, number>): void {
+  const growing: HTMLElement[] = [];
+  const blocks: Folding[] = [];
+  // Read: which blocks are to be measured, and how tall each whole one stands.
+  let at = -1;
+  for (const block of root.querySelectorAll<HTMLElement>(CODE_BLOCK)) {
+    const n = ++at;
     const pre = block.querySelector<HTMLElement>(":scope > pre");
-    if (!pre) return;
+    if (!pre) continue;
     const open = whole.has(n);
-    // Read as it is when cut: one shown whole before is let go of first.
-    if (!open && block.hasAttribute("data-whole")) block.removeAttribute("data-whole");
-    blocks.push({ block, pre, open });
-  });
-  const read = blocks.map(({ pre, open }) => (open ? 0 : Math.round((pre.scrollHeight - pre.clientHeight) / (parseFloat(getComputedStyle(pre).lineHeight) || 18))));
-  blocks.forEach(({ block, pre, open }, i) => {
-    const hidden = read[i]!;
+    if (live && !open && !block.hasAttribute("data-cut")) {
+      if (!block.hasAttribute("data-whole")) growing.push(block);
+      continue;
+    }
+    if (!open && !pre.clientHeight) continue;
+    blocks.push({ n, block, pre, open, held: !open && block.hasAttribute("data-whole") ? block.offsetHeight : 0, hidden: 0 });
+  }
+  // Write: measured neither cut nor whole, as a cut block draws no padding under its lines, so one on the edge read as
+  // cut would come out whole, and the next time cut again. A whole one is held as tall as it is meanwhile: shorter for
+  // the reading, it would clamp the scroll of a thread at its end.
+  for (const block of growing) block.setAttribute("data-whole", "");
+  for (const { block, open, held } of blocks) {
+    if (open) continue;
+    if (held) block.style.minHeight = `${held}px`;
+    block.removeAttribute("data-whole");
+    block.removeAttribute("data-cut");
+  }
+  // Read: the lines each hides, and whether the reader is among them.
+  for (const b of blocks) {
+    if (b.open) continue;
+    const view = b.pre.clientHeight;
+    b.hidden = Math.round((b.pre.scrollHeight - view) / (parseFloat(getComputedStyle(b.pre).lineHeight) || 18));
+    if (b.hidden < HIDDEN_LEAST || (reading?.get(b.n) ?? 0) <= view) continue;
+    whole.add(b.n);
+    b.open = true;
+  }
+  // Write: each drawn cut or whole, with its button, and let go of.
+  for (const { block, pre, open, held, hidden } of blocks) {
     const long = open || hidden >= HIDDEN_LEAST;
     // A few lines over: shown whole, with nothing to press.
     block.toggleAttribute("data-whole", open || (hidden > 0 && !long));
     block.toggleAttribute("data-cut", long && !open);
+    if (held) block.style.minHeight = "";
     let more = block.querySelector<HTMLButtonElement>(":scope > .pz-more");
     if (!long) {
       more?.remove();
-      return;
+      continue;
     }
     if (!more) {
       more = document.createElement("button");
@@ -371,7 +461,7 @@ export function foldCode(root: HTMLElement, whole: Set<number>): void {
       more.className = "pz-more";
       // Its block's place as it is now, read on the press: a block added or taken away above it since moves its place.
       more.addEventListener("click", () => {
-        const now = [...root.querySelectorAll<HTMLElement>('[data-markdown="code-block"]')].indexOf(block);
+        const now = [...root.querySelectorAll<HTMLElement>(CODE_BLOCK)].indexOf(block);
         if (now < 0) return;
         if (whole.has(now)) whole.delete(now);
         else whole.add(now);
@@ -383,7 +473,7 @@ export function foldCode(root: HTMLElement, whole: Set<number>): void {
     const says = open ? "Show less" : `Show all ${lines()} lines`;
     if (more.textContent !== says) more.textContent = says;
     more.setAttribute("aria-expanded", open ? "true" : "false");
-  });
+  }
 }
 
 // The code highlighter, once: every renderer made before it is ready is
@@ -464,14 +554,20 @@ export function Words(props: {
   const owner = getOwner();
   let pictures: ReturnType<typeof inlineImages> | undefined;
   // A table's box and its table, watched: as the pane narrows or widens, or the table grows inside a box already at
-  // the pane's width (a font arriving, a picture in a cell), whether it scrolls (and so takes the focus) changes. A box
-  // or table a new paint replaced is let go.
+  // the pane's width (a font arriving, a picture in a cell), whether it scrolls (and so takes the focus) changes. A
+  // reply's code blocks too: a wrapped one is as tall as its pane is narrow, so whether it is cut changes (`fold`). A
+  // box, table or block a new paint replaced is let go.
   let sizes: ResizeObserver | undefined;
   const watched = new Set<Element>();
-  const watchTables = () => {
+  const watchSizes = () => {
     if (!root || typeof ResizeObserver !== "function") return;
-    sizes ??= new ResizeObserver(() => !gone && root && focusTables(root));
-    const now = new Set<Element>();
+    sizes ??= new ResizeObserver((entries) => {
+      if (gone || !root) return;
+      const blocks = entries.filter((e) => e.target.matches(CODE_BLOCK));
+      if (blocks.length < entries.length) focusTables(root);
+      if (!props.live && blocks.some((e) => foldedAt.get(e.target) !== sizeOf(e.target))) refold();
+    });
+    const now = new Set<Element>(folds() ? root.querySelectorAll(CODE_BLOCK) : []);
     for (const box of root.querySelectorAll(".pz-tw")) {
       now.add(box);
       const table = box.querySelector(":scope > table, :scope > [data-markdown=table]");
@@ -537,12 +633,38 @@ export function Words(props: {
   const wraps = new Map<number, boolean>();
   const whole = new Set<number>();
   const wrapAll = createMemo(() => prefsInForce().code_wrap === true);
+  // A thread's reply only (`inReply`): its long code is cut with Show all.
+  const folds = () => !props.wiki && inReply(root);
+  // Each code block's size as last folded: a resize the fold itself made is not measured again.
+  const foldedAt = new WeakMap<Element, string>();
+  const sizeOf = (el: Element) => `${(el as HTMLElement).offsetWidth}x${(el as HTMLElement).offsetHeight}`;
+  // What a reader scrolled up had on screen as the last words came (`readBlocks`), for the fold that follows them.
+  let arriving = false;
+  let reading: Map<number, number> | undefined;
+  const fold = () => {
+    if (gone || !root || !folds()) return;
+    foldCode(root, whole, !!props.live, reading);
+    // Still arriving, nothing was measured and nothing is on a resize: folded once the words are all in.
+    if (props.live) return;
+    reading = undefined;
+    for (const block of root.querySelectorAll(CODE_BLOCK)) foldedAt.set(block, sizeOf(block));
+  };
+  // Folded again in the next frame, once however many blocks changed size: never inside the resize watch, whose own
+  // change of a block's height would be told as a loop.
+  let refolding = 0;
+  const refold = () => {
+    refolding ||= requestAnimationFrame(() => {
+      refolding = 0;
+      fold();
+    });
+  };
   const code = () => {
     // A wiki page's Copy says "Copied" itself; elsewhere (a thread's column, which holds no live region) the announcer does.
-    if (!gone && root) markCode(root, copies, owner, wraps, props.wiki ? undefined : announce, wrapAll);
+    if (!gone && root) markCode(root, copies, owner, wraps, props.wiki ? undefined : announce, wrapAll, fold);
   };
-  // The member's choice changed: every block they did not set by hand follows where it stands.
-  createEffect(wrapAll, () => code(), { defer: true });
+  // The member's choice changed: every block they did not set by hand follows where it stands, and is folded again (one
+  // cut before and after stands as tall either way, so no resize tells of it).
+  createEffect(wrapAll, () => (code(), refold()), { defer: true });
   onSettled(() => () => {
     gone = true;
     for (const stop of copies.values()) stop();
@@ -552,6 +674,8 @@ export function Words(props: {
     sizes?.disconnect();
     sizes = undefined;
     watched.clear();
+    if (refolding) cancelAnimationFrame(refolding);
+    refolding = 0;
     pictures?.dispose();
     pictures = undefined;
     if (!r) return;
@@ -620,12 +744,10 @@ export function Words(props: {
     if (gone || !root) return;
     code();
     // A thread's reply only (`inReply`), read once it is on the page.
-    if (!props.wiki && inReply(root)) {
-      markFigures(root);
-      foldCode(root, whole);
-    }
+    if (!props.wiki && inReply(root)) markFigures(root);
+    fold();
     focusTables(root);
-    watchTables();
+    watchSizes();
     props.onPaint?.(root);
   };
   onSettled(() => () => {
@@ -642,10 +764,25 @@ export function Words(props: {
     const text = hashRefLinks(props.text);
     const streaming = !!props.live;
     if (hasCode(text)) highlighter();
+    // Once, as the reply ends, and before its last words are drawn: the thread is still where the reader has it.
+    if (arriving && !streaming && folds()) reading = readBlocks(root);
+    arriving = streaming;
+    const folded = !streaming && folds() ? foldsOf(root) : [];
+    // The renderer takes each block's fold off and then, in the same call, the focus from a `pre` or a button in it:
+    // Chrome lays the page out there and then, which with the block at its cut height would throw a thread at its end up
+    // to the block's top. So a block it leaves unmarked is drawn whole until its fold is back (thread-reading.css): said
+    // on the words' root, which it leaves alone, and with no layout read.
+    if (streaming ? folds() : folded.includes("data-whole")) root.setAttribute("data-drawing", "");
     r.update(text, streaming, streaming, streaming && !lessMotion() ? FADE : false, "block");
     if (streaming) caretIn(root);
     linkFiles(root, props.thread);
     code();
+    // The renderer takes off what it did not write, so each block is said whole (or cut) again at once: left for the
+    // frame, whatever read the layout first would find the reply that much shorter and clamp the thread's scroll. The
+    // last write too: a reply all in is measured once laid out (`layout`), its blocks drawn as they were until then.
+    if (streaming) fold();
+    else putFolds(root, folded);
+    root.removeAttribute("data-drawing");
     // Chips first: the cells are then sized by the titles they show.
     marks();
     markCells(root);
