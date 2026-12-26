@@ -11,11 +11,13 @@
 # programs (the Isolated VM's helpers and libkrun in lib/ among them) in the
 # install folder; install.sh --hub and --uninstall-hub end to end (a release
 # signed here, stand-in systemctl and launchctl), its options and the hub's
-# unit and plist as rendered; install.sh's check of a signature made in a
-# browser (WebAuthn), and check-install-keys.sh; the steps of release.yml,
-# mirror.yml and deploy-app-pages.yml that decide what is released and
-# mirrored. Linux's postinst.sh
-# and postrm.sh are checked for syntax. Runs under macOS's /bin/bash 3.2 too.
+# unit and plist as rendered; what it asks at a terminal, the desktop
+# app (.dmg, .deb, .rpm and AppImage, each held to the signed manifest),
+# --hub-only, and --node and --uninstall-node, end to end as well;
+# install.sh's check of a signature made in a browser (WebAuthn), and
+# check-install-keys.sh; the steps of release.yml, mirror.yml and
+# deploy-app-pages.yml that decide what is released and mirrored. Linux's
+# postinst.sh and postrm.sh are checked for syntax. Runs under macOS's /bin/bash 3.2 too.
 #
 #   bash pill/scripts/tests/installers.sh
 set -uo pipefail
@@ -773,7 +775,7 @@ fi
 # Refused before anything is downloaded or written: the options alone, each
 # for its own reason (never a download that failed after it slipped by).
 hub_opts() { # <args...>: the real install.sh, against no mirror at all
-  env -u PILL_INSTALL_HUB -u PILL_HUB_DATA -u PILL_HUB_CLIENTS -u PILL_HUB_USER -u PILL_WORKSPACE -u PILL_OWNER -u XDG_CONFIG_HOME -u XDG_DATA_HOME \
+  env -u PILL_HUB_ONLY -u PILL_NODE_DATA -u PILL_NONINTERACTIVE -u PILL_INSTALL_HUB -u PILL_HUB_DATA -u PILL_HUB_CLIENTS -u PILL_HUB_USER -u PILL_WORKSPACE -u PILL_OWNER -u XDG_CONFIG_HOME -u XDG_DATA_HOME \
     HOME="$tmp/opts-home" PILL_BASE_URL=file:///nonexistent "$bash_bin" "$inst" "$@"
 }
 refused() { # <name> <what stderr says> <args...>
@@ -945,7 +947,7 @@ STUB
   hub_run() { # <home> <args...>: the test copy of install.sh, the stand-ins first on PATH
     local home="$1"
     shift
-    env -u BASH_ENV -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u PILL_INSTALL_DIR -u PILL_HOME -u PILL_HUB_DATA -u PILL_HUB_CLIENTS -u PILL_INSTALL_HUB \
+    env -u PILL_HUB_ONLY -u PILL_NODE_DATA -u PILL_NONINTERACTIVE -u BASH_ENV -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u PILL_INSTALL_DIR -u PILL_HOME -u PILL_HUB_DATA -u PILL_HUB_CLIENTS -u PILL_INSTALL_HUB \
       -u PILL_WORKSPACE -u PILL_OWNER -u PILL_HUB_USER -u PILL_VERSION -u PILL_SHA256 -u PILL_ALLOW_DOWNGRADE \
       HOME="$home" USER=tester PATH="$hs/stubs:$PATH" PILL_BASE_URL="${hub_base:-file://$hs/rel}" PILL_HUB_HEALTH_TIMEOUT="${hub_wait:-5}" \
       "$bash_bin" "$hs/install.sh" "$@"
@@ -1887,6 +1889,664 @@ if [ "$e2e" = 1 ] && [ "$(id -u)" != 0 ]; then
   chmod 755 "$pb"
   check "install.sh: ... a folder svc may write" p22
   ! grep -q 'updates:' "$tmp/out" && logged "systemctl reload pill-hub.service" && ok "  ... no such line; reloaded" || bad "  ... $(cat "$tmp/out")"
+fi
+
+# --------------- install.sh: what to install, the desktop app and the node
+# The whole script again, on a release that has desktop installers and a pill
+# with setup and join of its own, signed by the same key made here. Asked at
+# a real terminal (a pty python3 makes, the script piped in as curl | bash
+# does), and told by options and run with none.
+un="$tmp/uni"
+if [ "$e2e" = 1 ]; then
+  mkdir -p "$un/stubs" "$un/bin" "$un/rel/channels" "$un/rel/v9.9.9" "$un/build"
+  arts=""
+  un_art() { # <file> <os> <arch> <kind>: a line of the manifest's artifacts
+    arts="$arts    {\"os\":\"$2\",\"arch\":\"$3\",\"kind\":\"$4\",\"name\":\"$(basename "$1")\",\"sha256\":\"$(hub_sha "$1")\",\"size\":$(wc -c <"$1" | tr -d ' ')},
+"
+  }
+  for sys in linux-x86_64 linux-aarch64 macos-universal; do
+    top="pill-v9.9.9-$sys"
+    d="$un/build/$top"
+    mkdir -p "$d"
+    cp -Rp "$hs/build/$top/." "$d/"
+    # st/old_pill: a release from before pill setup and pill join.
+    cat >"$d/pill" <<PILL
+#!/bin/sh
+case "\$1" in
+  --version) echo "pill 9.9.9" ;;
+  setup | join)
+    [ ! -e "$hs/st/old_pill" ] || { echo "nothing to do" >&2; exit 2; }
+    [ "\$2" != --help ] || exit 0
+    echo "pill \$* tty=\$([ -t 0 ] && echo yes || echo no)" >>"$hlog" ;;
+  *) exit 2 ;;
+esac
+PILL
+    # As pill-node says it: st/join_refused, st/join_ends, st/join_deaf.
+    cat >"$d/pill-node" <<NODE
+#!/bin/sh
+echo "pill-node \$* PILL_NODE_DATA=\$PILL_NODE_DATA" >>"$hlog"
+[ "\$1" = join ] || exit 0
+IFS= read -r token
+echo "\$token" >"$hs/st/joined_with"
+env >"$hs/st/joined_env"
+[ ! -e "$hs/st/join_ends" ] || { echo "pill-node: the disk is full"; exit 1; }
+if [ -e "$hs/st/join_refused" ]; then echo "WARN hub: closed: the join token was refused: used already"
+elif [ -e "$hs/st/join_deaf" ]; then printf '2026-12-26T06:30:53.0Z  INFO pill_node::link: hub: not connected error=no \033[31manswer\n'
+else : >"\$PILL_NODE_DATA/node.sqlite3"; echo "INFO pill_node::link: hub: connected hub=ws://hub.test:7801"; fi
+echo \$\$ >"$hs/st/join_pid"
+exec sleep 60
+NODE
+    chmod 755 "$d/pill" "$d/pill-node"
+    [ ! -d "$d/PillNode.app" ] || cp "$d/pill-node" "$d/PillNode.app/Contents/MacOS/pill-node"
+    (cd "$un/build" && tar -czf "$un/rel/v9.9.9/$top.tar.gz" "$top")
+    un_art "$un/rel/v9.9.9/$top.tar.gz" "${sys%%-*}" "${sys#*-}" cli
+  done
+  for f in macos-universal.dmg linux-x86_64.deb linux-aarch64.deb linux-x86_64.rpm linux-aarch64.rpm; do printf 'installer %s\n' "$f" >"$un/rel/v9.9.9/Pill-v9.9.9-$f"; done
+  for a in x86_64 aarch64; do
+    cat >"$un/rel/v9.9.9/Pill-v9.9.9-linux-$a.AppImage" <<AI
+#!/bin/sh
+[ "\$1" = --appimage-extract ] || { : >"$hs/st/opened"; exit 0; }
+mkdir -p squashfs-root/usr/share/icons/hicolor/128x128/apps && printf png >squashfs-root/usr/share/icons/hicolor/128x128/apps/pill-desktop.png
+AI
+  done
+  for f in "$un/rel/v9.9.9/"Pill-*; do
+    b="${f##*/Pill-v9.9.9-}"; b="${b%.*}"
+    un_art "$f" "${b%%-*}" "${b#*-}" installer
+  done
+  un_sign() { # <artifacts' lines>: the channel's manifest, signed
+    printf '{\n  "channel": "stable",\n  "version": "9.9.9",\n  "manifest_seq": 7,\n  "expires_at": 4102444800,\n  "artifacts": [\n%s    {}\n  ],\n  "end": 0\n}\n' "$1" >"$un/rel/channels/stable.json"
+    rm -f "$un/rel/channels/stable.json.sig"
+    ssh-keygen -q -Y sign -f "$hs/key" -n pill-release "$un/rel/channels/stable.json" >/dev/null 2>&1
+  }
+  un_sign "$arts"
+
+  # systemctl and launchctl that hold the hub's service and the node's apart.
+  cat >"$un/stubs/systemctl" <<STUB
+#!/bin/sh
+echo "systemctl \$*" >>"$hlog"
+[ "\$1" = --user ] && shift
+on="$hs/st/active"
+case "\$*" in *pill-node.service*) on="$hs/st/node_active" ;; esac
+case "\$1" in
+  show-environment) [ ! -e "$hs/st/sd_down" ] ;;
+  is-active | cat) [ -e "\$on" ] ;;
+  restart | reload | start) [ -e "$hs/st/node_dies" ] || : >"\$on" ;;
+  enable) case "\$*" in *--now*) : >"\$on" ;; esac ;;
+  disable | stop) rm -f "\$on" ;;
+esac
+STUB
+  cat >"$un/stubs/launchctl" <<STUB
+#!/bin/sh
+echo "launchctl \$*" >>"$hlog"
+on="$hs/st/loaded"
+case "\$*" in *dev.pill.node*) on="$hs/st/node_loaded" ;; esac
+case "\$1" in
+  print | kill) [ -e "\$on" ] ;;
+  bootstrap) : >"\$on" ;;
+  bootout) rm -f "\$on" ;;
+esac
+STUB
+  # The disk image: mounted, it holds a Pill.app (unless st/dmg_empty).
+  mkdir -p "$un/dmg/Pill.app/Contents/MacOS"
+  printf '<?xml version="1.0"?>\n<plist version="1.0">\n<dict>\n  <key>CFBundleShortVersionString</key>\n  <string>9.9.9</string>\n</dict>\n</plist>\n' >"$un/dmg/Pill.app/Contents/Info.plist"
+  printf '#!/bin/sh\n' >"$un/dmg/Pill.app/Contents/MacOS/Pill"
+  chmod 755 "$un/dmg/Pill.app/Contents/MacOS/Pill"
+  cat >"$un/stubs/hdiutil" <<STUB
+#!/bin/sh
+echo "hdiutil \$*" >>"$hlog"
+case "\$1" in
+  attach)
+    [ ! -e "$hs/st/dmg_bad" ] || exit 1
+    while [ "\$1" != -mountpoint ]; do shift; done
+    echo "\$2" >"$hs/st/mounted"
+    [ -e "$hs/st/dmg_empty" ] || cp -Rp "$un/dmg/." "\$2/" ;;
+  detach) rm -rf "\$2/Pill.app"; rm -f "$hs/st/mounted" ;;
+esac
+STUB
+  printf '#!/bin/sh\necho "open $*" >>"%s"\n' "$hlog" >"$un/stubs/open"
+  printf '#!/bin/sh\ncat "%s/st/ps" 2>/dev/null\nexit 0\n' "$hs" >"$un/stubs/ps"
+  printf '#!/bin/sh\necho "sudo $*" >>"%s"\nif [ "$1" = -n ]; then [ ! -e "%s/st/sudo_asks" ] || exit 1; shift; fi\nexec "$@"\n' "$hlog" "$hs" >"$un/stubs/sudo"
+  chmod 755 "$un/stubs/"*
+  # Only the tools it needs, so that what package manager is found is said
+  # here (un_pm), never by the machine the test runs on.
+  for c in bash sh env cat sed grep awk cut tr head tail mktemp rm mkdir mv cp chmod ln ls date sleep wc dirname basename tar gzip ssh-keygen ssh sha256sum shasum perl stat find cmp od openssl readlink sort touch fold tty true; do
+    p="$(type -P "$c")" && ln -sf "$p" "$un/bin/$c"
+  done
+  un_pm() { # <programs...>: the package managers there are; each logs its call
+    local c
+    rm -rf "$un/pm"; mkdir -p "$un/pm"
+    for c in "$@"; do
+      case "$c" in
+        dpkg-query | rpm) printf '#!/bin/sh\nif [ "$1" = -W ] || [ "$1" = -q ]; then [ -e "%s/st/pkg_now" ] && cat "%s/st/pkg_now"; exit; fi\necho "%s $*" >>"%s"\n' "$hs" "$hs" "$c" "$hlog" ;;
+        *) printf '#!/bin/sh\necho "%s $*" >>"%s"\nif [ "$1" = update ]; then rm -f "%s/st/pkg_stale"; exit 0; fi\n[ ! -e "%s/st/pkg_stale" ] || exit 100\nfor f in "$@"; do :; done\n[ -f "$f" ] && cp "$f" "%s/st/installed" 2>/dev/null\n[ ! -e "%s/st/pkg_fails" ]\n' "$c" "$hlog" "$hs" "$hs" "$hs" "$hs" ;;
+      esac >"$un/pm/$c"
+      chmod 755 "$un/pm/$c"
+    done
+  }
+  un_env() { # <home> <command...>: a machine with those tools alone
+    local home="$1"
+    shift
+    env -i HOME="$home" USER=tester TERM=dumb LC_ALL=C TMPDIR="$tmp" PATH="$un/pm:$un/stubs:$hs/stubs:$un/bin" PILL_BASE_URL="file://$un/rel" PILL_HUB_HEALTH_TIMEOUT=5 \
+      PILL_NODE_JOIN_TIMEOUT="${join_wait:-10}" "$@"
+  }
+  un_run() { # <home> <args...>: with no terminal to ask on
+    local home="$1"
+    shift
+    mkdir -p "$home"
+    un_env "$home" "$bash_bin" "$hs/install.sh" "$@" </dev/null
+  }
+  un_programs() { [ -x "$1/.local/bin/pill" ] && [ -x "$1/.local/bin/pill-node" ]; }
+  un_none() { [ ! -e "$1/.local" ] && [ ! -e "$1/.config" ] && [ ! -e "$1/Library" ] && [ ! -e "$1/Applications" ] && [ ! -e "$1/.pill" ]; }
+  un_pm
+
+  # Options that do not go together, or with what is not there.
+  fresh Linux
+  refused "--desktop with --hub" "--desktop and --hub do not go together" --desktop --hub
+  refused "--node with --cli-only" "--node and --cli-only do not go together" --node --cli-only
+  refused "--node with --uninstall-node" "--node and --uninstall-node do not go together" --node --uninstall-node
+  refused "--hub-only with --with-node" "--hub-only and --with-node do not go together" --hub-only --with-node
+  refused "--with-node with --hub-only" "--with-node and --hub-only do not go together" --hub --with-node --hub-only
+  refused "--with-node without --hub" "--with-node goes with --hub" --with-node
+  refused "--data with --node" "--data goes with --hub" --node --data /x
+  refused "--hub-url without --node" "--hub-url goes with --node" --hub --hub-url ws://h:1
+  refused "--join-stdin with --uninstall-node" "--join-stdin goes with --node" --uninstall-node --join-stdin
+  refused "--service-user with --cli-only" "--service-user goes with --hub or --node" --cli-only --service-user nobody
+  refused "two places for the token" "the join token comes from one place" --node --join-stdin --join-file /x
+  refused "--node with no address" "--node needs the hub's address" --node
+  for c in http://h:1 https://h h:1 ws:// "ws://a b" 'ws://h"x' "ws://h:1x" 'ws://h/%s\'; do refused "--hub-url $c" "--hub-url must be a ws:// or wss:// address" --node "--hub-url=$c"; done
+  refused "--node with no token" "--node needs the join token the hub gave" --node --hub-url ws://hub.test:7801
+  refused "--join-file that is not there" "is not a file that can be read" --node --hub-url ws://hub.test:7801 --join-file "$tmp/no-token"
+  printf 'pj_test\n' >"$tmp/token"; chmod 644 "$tmp/token"
+  refused "--join-file others can read" "chmod 600 it first" --node --hub-url ws://hub.test:7801 --join-file "$tmp/token"
+  chmod 600 "$tmp/token"
+  printf 'pj_a b\n' >"$tmp/token2"; chmod 600 "$tmp/token2"
+  refused "a token of two words" "must be one word" --node --hub-url ws://hub.test:7801 --join-file "$tmp/token2"
+  refused "a relative --node-data" "the node's data folder must be an absolute path" --node --hub-url ws://h:1 --node-data rel --join-file "$tmp/token"
+  exits "install.sh: --join-stdin with nothing there (as under curl | bash)" 1 un_env "$tmp/opts-home" "$bash_bin" -s -- --node --hub-url ws://hub.test:7801 --join-stdin <"$hs/install.sh"
+  grep -qF 'no join token on standard input' "$tmp/err" && ok "  ... says so, naming --join-file" || bad "  ... $(cat "$tmp/err")"
+  for c in wss://hub.example.com ws://127.0.0.1:7801 "ws://[::1]:7801" wss://hub.example.com/nodes; do
+    exits "install.sh: --hub-url $c passes the checks (then the download fails)" 1 hub_opts --node --hub-url "$c" --join-file "$tmp/token"
+    grep -q 'could not download' "$tmp/err" && ok "  ... taken" || bad "  ... $(cat "$tmp/err")"
+  done
+
+  # No terminal and no option, or told not to ask: the programs alone.
+  fresh Linux
+  h="$tmp/uni-bare"
+  exits "install.sh, no terminal, no option" 0 un_run "$h"
+  un_programs "$h" && [ ! -e "$h/.config" ] && [ ! -s "$hlog" ] && ok "  ... the programs alone, nothing run" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  for c in --cli-only --non-interactive; do
+    rm -rf "$h"
+    exits "install.sh $c" 0 un_run "$h" "$c"
+    un_programs "$h" && [ ! -e "$h/.config" ] && [ ! -s "$hlog" ] && ok "  ... the programs alone" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  done
+  rm -rf "$h"
+  exits "install.sh --cli-only, PILL_INSTALL_HUB=1 and PILL_HUB_ONLY=1 set" 0 un_env "$h" PILL_INSTALL_HUB=1 PILL_HUB_ONLY=1 "$bash_bin" "$hs/install.sh" --cli-only
+  un_programs "$h" && [ ! -e "$h/.config" ] && ok "  ... the option says it" || bad "  ... $(cat "$tmp/err")"
+
+  # ----- at a terminal
+  cat >"$un/pty.py" <<'PY'
+# <out> [<wait for> <then type>]... -- <command...>: the command on a new
+# terminal that is its controlling one. Exits as it does; 124 when it has
+# not ended in 40 s (it waited for a key it was not given).
+import os, pty, select, signal, sys, time
+out, rest = sys.argv[1], sys.argv[2:]
+cut = rest.index("--")
+steps, cmd = [rest[i:i + 2] for i in range(0, cut, 2)], rest[cut + 1:]
+pid, fd = pty.fork()
+if pid == 0:
+    # As a login shell starts it: a run in the background (CI) has Ctrl-C
+    # ignored, which bash can then never trap.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    os.execvp(cmd[0], cmd)
+said, seen, end = b"", 0, time.time() + 40
+while True:
+    if steps and steps[0][0].encode() in said[seen:]:
+        seen = len(said)
+        os.write(fd, steps.pop(0)[1].encode())
+    if time.time() > end:
+        os.kill(pid, 9)
+        break
+    if not select.select([fd], [], [], 0.2)[0]:
+        continue
+    try:
+        got = os.read(fd, 4096)
+    except OSError:
+        break
+    if not got:
+        break
+    said += got
+open(out, "wb").write(said.replace(b"\r\n", b"\n"))
+status = os.waitpid(pid, 0)[1]
+sys.exit(124 if time.time() > end else os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128)
+PY
+  if command -v python3 >/dev/null 2>&1; then
+    py="$(command -v python3)"
+    un_tty() { # <home> [<wait for> <type>]... [-- <args>...]: piped into bash, at a terminal
+      local home="$1" steps=()
+      shift
+      mkdir -p "$home"
+      while [ "$#" -gt 0 ] && [ "$1" != -- ]; do steps+=("$1"); shift; done
+      [ "$#" = 0 ] || shift
+      un_env "$home" ${tty_env[@]+"${tty_env[@]}"} "$py" -I "$un/pty.py" "$un/tty" ${steps[@]+"${steps[@]}"} -- "$bash_bin" -c 'cat "$0" | "$BASH" -s -- "$@"' "$hs/install.sh" "$@"
+    }
+    q="Choose 1, 2 or 3 ["
+    fresh Linux
+    h="$tmp/uni-tty"
+    tty_env=()
+    exits "install.sh at a terminal: 2, Run Headless" 0 un_tty "$h" "$q" "2
+"
+    grep -qF 'pill.dev  v9.9.9, Signature verified' "$un/tty" && grep -qF '  1  Desktop app       Pill in its own window' "$un/tty" && grep -qF '  2  Headless server   Always on' "$un/tty" && grep -qF '  3  Join a hub        Adds this machine' "$un/tty" && ok "  ... offered the three, and the version checked" || bad "  ... $(cat "$un/tty")"
+    un_programs "$h" && grep -qxF 'pill setup --from-installer tty=yes' "$hlog" && ok "  ... the programs, then pill setup --from-installer on the terminal" || bad "  ... $(cat "$un/tty" "$hlog")"
+    ! ls -d "$tmp"/tmp.* >/dev/null 2>&1 && ok "  ... its work folder removed before it hands over" || bad "  ... left: $(ls -d "$tmp"/tmp.*)"
+    fresh Linux
+    exits "install.sh at a terminal: 3, Join an Existing Hub" 0 un_tty "$tmp/uni-tty3" "$q" "3
+"
+    un_programs "$tmp/uni-tty3" && grep -qxF 'pill join --from-installer tty=yes' "$hlog" && ok "  ... pill join --from-installer on the terminal" || bad "  ... $(cat "$un/tty" "$hlog")"
+    fresh Linux
+    for c in "$(printf '\003')|Ctrl-C" "$(printf '\004')|the end of input (Ctrl-D)"; do
+      fresh Linux
+      exits "install.sh at a terminal: ${c#*|}" 130 un_tty "$tmp/uni-ttyq" "$q" "${c%%|*}"
+      grep -qF 'Nothing was installed.' "$un/tty" && un_none "$tmp/uni-ttyq" && [ ! -s "$hlog" ] && ! ls -d "$tmp"/tmp.* >/dev/null 2>&1 && ok "  ... nothing installed, nothing left" || bad "  ... $(cat "$un/tty")"
+    done
+    exits "install.sh at a terminal: 9, then 3" 0 un_tty "$tmp/uni-tty9" "$q" "9
+" "$q" "3
+"
+    grep -qF 'Type 1, 2 or 3' "$un/tty" && grep -qF 'pill join --from-installer' "$hlog" && ok "  ... asks again" || bad "  ... $(cat "$un/tty")"
+    # Colour and the mark, where the terminal has them and nobody said no.
+    tty_env=(TERM=xterm LC_ALL=C.UTF-8)
+    exits "install.sh at a terminal with colour and UTF-8" 0 un_tty "$tmp/uni-ttyc" "$q" "3
+"
+    grep -qF "$(printf '\033[38;5;202;48;5;253m\342\226\200')" "$un/tty" && grep -qF "$(printf '\342\234\223')  Verified" "$un/tty" && grep -qF "Downloading Pill 9.9.9 $(printf '\302\267 1 MB\033[0m\r\033[K')" "$un/tty" && ok "  ... the mark, a tick, and what is waited for taken back" || bad "  ... $(cat "$un/tty")"
+    tty_env=(TERM=xterm LC_ALL=C.UTF-8 NO_COLOR=1)
+    exits "install.sh at a terminal with NO_COLOR" 0 un_tty "$tmp/uni-ttyc" "$q" "3
+"
+    ! grep -q "$(printf '\033')" "$un/tty" && ok "  ... no escape at all" || bad "  ... $(cat "$un/tty")"
+    dot="$(printf '\302\267')" tick="$(printf '\342\234\223')"
+    printf '%s\n' "  Checking the release" "pill.dev  v9.9.9 $dot Signature verified" "" \
+      "  1  Desktop app       Pill in its own window on this computer" \
+      "  2  Headless server   Always on, used from your other devices" \
+      "  3  Join a hub        Adds this machine to a hub you already run" "" \
+      "  Choose 1, 2 or 3 [2] 3" "" "  Downloading Pill 9.9.9 $dot 1 MB" \
+      "  $tick  Downloaded        Pill 9.9.9 $dot 1 MB" "  $tick  Verified          Signature and checksum" >"$un/want"
+    head -n 12 "$un/tty" | cmp -s - "$un/want" && ok "  ... the menu, word for word as designed" || bad "  ... $(diff "$un/want" "$un/tty")"
+    # What is set up here already is the default, and is updated.
+    tty_env=(DISPLAY=:0)
+    fresh Linux
+    un_run "$tmp/uni-ttyu" --hub-only >/dev/null 2>&1
+    : >"$hlog"
+    exits "install.sh at a terminal: a hub set up here before" 0 un_tty "$tmp/uni-ttyu" "$q" "
+"
+    grep -qF '2  Headless server   Installed, v9.9.9' "$un/tty" && grep -qF "$q"2 "$un/tty" && logged "reload pill-hub.service" && ! logged from-installer && grep -qxF 'Environment="PILL_HUB_LOCAL_NODE=off"' "$tmp/uni-ttyu/.config/systemd/user/pill-hub.service" \
+      && ok "  ... said, the default, and updated as --hub does, still the hub alone" || bad "  ... $(cat "$un/tty" "$hlog")"
+    fresh Linux
+    un_run "$tmp/uni-ttyn3" --node --hub-url ws://hub.test:7801 --join-file "$tmp/token" >/dev/null 2>&1
+    : >"$hlog"
+    exits "install.sh at a terminal: a node set up here before" 0 un_tty "$tmp/uni-ttyn3" "$q" "
+"
+    grep -qF '3  Join a hub        Installed, v9.9.9' "$un/tty" && grep -qF 'already running 9.9.9' "$un/tty" && ! logged from-installer && ok "  ... said, the default, and updated as --node does" || bad "  ... $(cat "$un/tty" "$hlog")"
+    un_run "$tmp/uni-ttya" --desktop >/dev/null 2>&1
+    tty_env=()
+    exits "install.sh at a terminal: the desktop app here before, no display" 0 un_tty "$tmp/uni-ttya" "$q" "
+"
+    ! grep -qF 'Open Pill now?' "$un/tty" && ok "  ... not asked to open it, there being no display" || bad "  ... $(cat "$un/tty")"
+    grep -qF '1  Desktop app       Installed, v9.9.9' "$un/tty" && grep -qF 'Installed         '"$tmp/uni-ttya/.local/bin/Pill.AppImage" "$un/tty" && ok "  ... said, the default, and installed again" || bad "  ... $(cat "$un/tty")"
+    # The default: the hub with no desktop or over SSH, else the app.
+    for c in "2||a server" "1|DISPLAY=:0|a Linux desktop" "2|DISPLAY=:0 SSH_CONNECTION=x|a Linux desktop over SSH"; do
+      b="${c#*|}"
+      # shellcheck disable=SC2206 # words of its own
+      tty_env=(${b%%|*})
+      exits "install.sh at a terminal: the default on ${b#*|}" 130 un_tty "$tmp/uni-ttyd" "$q" "$(printf '\003')"
+      grep -qF "$q${c%%|*}]" "$un/tty" && ok "  ... is ${c%%|*}" || bad "  ... $(cat "$un/tty")"
+    done
+    tty_env=()
+    fresh Darwin
+    exits "install.sh at a terminal: the default on a Mac" 130 un_tty "$tmp/uni-ttyd" "$q" "$(printf '\003')"
+    grep -qF "${q}1]" "$un/tty" && ok "  ... is 1" || bad "  ... $(cat "$un/tty")"
+    # Never asked, a terminal there or not: told what, or told not to.
+    fresh Linux
+    for c in --cli-only --non-interactive; do
+      rm -rf "$tmp/uni-ttyn"
+      exits "install.sh at a terminal with $c" 0 un_tty "$tmp/uni-ttyn" -- "$c"
+      ! grep -qF "$q" "$un/tty" && un_programs "$tmp/uni-ttyn" && [ ! -s "$hlog" ] && ok "  ... asks nothing" || bad "  ... $(cat "$un/tty" "$hlog")"
+    done
+    rm -rf "$tmp/uni-ttyn"
+    tty_env=(PILL_NONINTERACTIVE=1)
+    exits "install.sh at a terminal with PILL_NONINTERACTIVE=1" 0 un_tty "$tmp/uni-ttyn"
+    ! grep -qF "$q" "$un/tty" && un_programs "$tmp/uni-ttyn" && ok "  ... asks nothing" || bad "  ... $(cat "$un/tty")"
+    tty_env=()
+    rm -rf "$tmp/uni-ttyn"
+    mkdir -p "$tmp/uni-ttyn"
+    exits "install.sh at a terminal, what it says captured (CI, an agent)" 0 un_env "$tmp/uni-ttyn" "$py" -I "$un/pty.py" "$un/tty" -- "$bash_bin" -c '"$BASH" "$0" >"$1" 2>&1' "$hs/install.sh" "$un/captured"
+    grep -qF 'pill 9.9.9 installed in' "$un/captured" && ! grep -qF "$q" "$un/tty" && ok "  ... asks nothing, the programs alone" || bad "  ... $(cat "$un/tty" "$un/captured")"
+    for c in --hub --hub-only --uninstall-hub --uninstall-node; do
+      exits "install.sh at a terminal with $c" 0 un_tty "$tmp/uni-ttyn" -- "$c"
+      ! grep -qF "$q" "$un/tty" && ! grep -qF 'from-installer' "$hlog" && ok "  ... asks nothing" || bad "  ... $(cat "$un/tty" "$hlog")"
+    done
+    # A manifest that does not verify is never asked about.
+    cp "$un/rel/channels/stable.json" "$un/good.json"
+    sed 's/"manifest_seq": 7/"manifest_seq": 8/' "$un/good.json" >"$un/rel/channels/stable.json"
+    exits "install.sh at a terminal: a manifest that does not verify" 1 un_tty "$tmp/uni-ttyt"
+    grep -q 'does not verify' "$un/tty" && ! grep -qF "$q" "$un/tty" && un_none "$tmp/uni-ttyt" && ok "  ... refused before anything is asked" || bad "  ... $(cat "$un/tty")"
+    cp "$un/good.json" "$un/rel/channels/stable.json"
+    # A release from before pill setup and pill join: done from here.
+    fresh Linux; : >"$hs/st/old_pill"
+    exits "install.sh at a terminal: 2, a release with no pill setup" 0 un_tty "$tmp/uni-old" "$q" "2
+"
+    [ -f "$tmp/uni-old/.config/systemd/user/pill-hub.service" ] && grep -qF 'https://hub.test/pair#one-time' "$un/tty" && ok "  ... the hub's service set up as --hub does" || bad "  ... $(cat "$un/tty" "$hlog")"
+    fresh Linux; : >"$hs/st/old_pill"
+    exits "install.sh at a terminal: 3, a release with no pill join" 0 un_tty "$tmp/uni-old3" "$q" "3
+" "Hub address" "ws://hub.test:7801
+" "Join token" "pj_typed
+"
+    [ -f "$tmp/uni-old3/.config/systemd/user/pill-node.service" ] && [ "$(cat "$hs/st/joined_with")" = pj_typed ] && ok "  ... joined, and the node's service set up" || bad "  ... $(cat "$un/tty" "$hlog")"
+    ! grep -qF pj_typed "$un/tty" && ok "  ... the token typed is not shown" || bad "  ... it is shown"
+    # The desktop app from the menu, on a Mac: opened when asked.
+    if [ ! -w /Applications ]; then
+      fresh Darwin
+      exits "install.sh at a terminal: 1, Desktop App on a Mac" 0 un_tty "$tmp/uni-mac1" "$q" "
+" "Open Pill now?" "
+"
+      [ -x "$tmp/uni-mac1/Applications/Pill.app/Contents/MacOS/Pill" ] && logged "open $tmp/uni-mac1/Applications/Pill.app" && ok "  ... installed, and opened" || bad "  ... $(cat "$un/tty" "$hlog")"
+      exits "install.sh at a terminal: 1, and not opened" 0 un_tty "$tmp/uni-mac2" "$q" "1
+" "Open Pill now?" "n
+"
+      ! logged "open $tmp/uni-mac2" && ok "  ... left closed" || bad "  ... $(cat "$hlog")"
+    fi
+    fresh Linux; un_pm
+    tty_env=(DISPLAY=:0 LC_ALL=C.UTF-8)
+    exits "install.sh at a terminal: 1, the AppImage, on a desktop" 0 un_tty "$tmp/uni-ttyo" "$q" "
+" "Open Pill now? [Y/n] " "
+"
+    for _ in 1 2 3 4 5; do [ ! -e "$hs/st/opened" ] || break; sleep 1; done
+    [ -e "$hs/st/opened" ] && grep -qF "  $(printf '\342\234\223')  Installed         $tmp/uni-ttyo/.local/bin/Pill.AppImage" "$un/tty" && ok "  ... installed, and opened when asked" || bad "  ... $(cat "$un/tty")"
+    tty_env=()
+    fresh Linux; un_pm dpkg dpkg-query apt apt-get; : >"$hs/st/sudo_asks"
+    exits "install.sh at a terminal: 1, Desktop App on Debian" 0 un_tty "$tmp/uni-deb1" "$q" "1
+"
+    grep -q '^sudo apt install -y ' "$hlog" && grep -q '^  sudo apt install -y /.*\.deb$' "$un/tty" && grep -qF '  Installed         /usr/bin/pill-desktop' "$un/tty" && ok "  ... with sudo, which may ask for a password there, its command shown first" || bad "  ... $(cat "$un/tty" "$hlog")"
+    un_pm
+  else
+    echo "skip install.sh at a terminal (no python3)"
+  fi
+
+  # ----- the desktop app on Linux
+  # No case inside $( ): bash 3.2 ends it at the first ).
+  case "$(uname -m)" in aarch64 | arm64) want_deb=aarch64 ;; *) want_deb=x86_64 ;; esac
+  want_deb="$un/rel/v9.9.9/Pill-v9.9.9-linux-$want_deb"
+  [ -s "$want_deb.deb" ] && [ -s "$want_deb.rpm" ] && [ -s "$want_deb.AppImage" ] && ok "install.sh --desktop: this machine's installers are in the release" || bad "install.sh --desktop: no $want_deb.*"
+  fresh Linux; un_pm dpkg dpkg-query apt-get
+  h="$tmp/uni-deb"
+  exits "install.sh --desktop (Debian)" 0 un_run "$h" --desktop
+  cmp -s "$hs/st/installed" "$want_deb.deb" && grep -q '^sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y ' "$hlog" && ok "  ... the .deb, by apt-get, with sudo that never asks" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  [ ! -e "$h/.local/bin" ] && [ -s "$h/.local/share/pill/manifest_seq" ] && ok "  ... none of the programs; the manifest's sequence kept" || bad "  ... $(cd "$h" && find . | head)"
+  : >"$hlog"; : >"$hs/st/pkg_fails"
+  exits "install.sh --desktop: apt-get fails" 1 un_run "$tmp/uni-deb-f" --desktop
+  grep -qF 'could not install Pill-v9.9.9-linux-' "$tmp/err" && [ ! -e "$tmp/uni-deb-f/.local/share/pill/manifest_seq" ] && ok "  ... said, nothing taken as installed" || bad "  ... $(cat "$tmp/err")"
+  fresh Linux; : >"$hs/st/pkg_stale"
+  exits "install.sh --desktop: package lists never updated" 0 un_run "$tmp/uni-deb-u" --desktop
+  [ "$(grep -c '^apt-get ' "$hlog")" = 3 ] && logged "apt-get update" && cmp -s "$hs/st/installed" "$want_deb.deb" && ok "  ... updated once, then installed" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  fresh Linux; : >"$hs/st/sudo_asks"
+  exits "install.sh --desktop: sudo would ask for a password" 1 un_run "$tmp/uni-deb-s" --desktop
+  ! logged "apt-get" && cmp -s "$want_deb.deb" "$tmp/uni-deb-s/.local/share/pill/downloads/$(basename "$want_deb").deb" && grep -qF "sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y $tmp/uni-deb-s/.local/share/pill/downloads/" "$tmp/err" \
+    && ok "  ... the checked package kept, and the command that installs it" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  fresh Linux; echo 10.0.0 >"$hs/st/pkg_now"
+  exits "install.sh --desktop: older than the one installed" 1 un_run "$tmp/uni-deb-o" --desktop
+  grep -qF '9.9.9 is older than Pill 10.0.0' "$tmp/err" && [ ! -s "$hs/st/installed" ] && ok "  ... refused" || bad "  ... $(cat "$tmp/err")"
+  exits "install.sh --desktop --allow-downgrade" 0 un_run "$tmp/uni-deb-o" --desktop --allow-downgrade
+  logged "apt-get install -y --allow-downgrades" && ok "  ... taken" || bad "  ... $(cat "$hlog")"
+  fresh Linux; un_pm rpm dnf dpkg
+  exits "install.sh --desktop (Fedora, dpkg there as well)" 0 un_run "$tmp/uni-rpm" --desktop
+  cmp -s "$hs/st/installed" "$want_deb.rpm" && logged "dnf install -y " && ok "  ... the .rpm, by dnf" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  fresh Linux; un_pm rpm zypper
+  exits "install.sh --desktop (openSUSE)" 0 un_run "$tmp/uni-zyp" --desktop
+  cmp -s "$hs/st/installed" "$want_deb.rpm" && logged "zypper --non-interactive --no-gpg-checks install " && ok "  ... the .rpm, by zypper" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  fresh Linux; un_pm
+  h="$tmp/uni app%1"
+  exits "install.sh --desktop (no package manager it knows)" 0 un_run "$h" --desktop
+  entry="$h/.local/share/applications/dev.pill.app.desktop"
+  cmp -s "$h/.local/bin/Pill.AppImage" "$want_deb.AppImage" && [ -x "$h/.local/bin/Pill.AppImage" ] && [ ! -s "$hlog" ] && ok "  ... the AppImage, in ~/.local/bin, with no sudo" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  grep -qxF "Exec=\"$tmp/uni app%%1/.local/bin/Pill.AppImage\"" "$entry" && grep -qxF 'X-AppImage-Version=9.9.9' "$entry" && grep -qxF "Icon=$h/.local/share/icons/dev.pill.app.png" "$entry" && [ -f "$h/.local/share/icons/dev.pill.app.png" ] \
+    && ok "  ... and an entry in the menu, quoted, with its icon" || bad "  ... $(cat "$entry")"
+  exits "install.sh --desktop (AppImage): run again" 0 un_run "$h" --desktop
+  [ "$(ls -A "$h/.local/bin")" = Pill.AppImage ] && [ "$(ls -A "$h/.local/share/applications")" = dev.pill.app.desktop ] && ok "  ... nothing left beside it" || bad "  ... $(ls -A "$h/.local/bin" "$h/.local/share/applications")"
+  sed 's/^X-AppImage-Version=.*/X-AppImage-Version=10.0.0/' "$entry" >"$tmp/entry" && cp "$tmp/entry" "$entry"
+  exits "install.sh --desktop (AppImage): older than the one there" 1 un_run "$h" --desktop
+  grep -qF 'is older than Pill 10.0.0' "$tmp/err" && ok "  ... refused" || bad "  ... $(cat "$tmp/err")"
+  un_pm dpkg dpkg-query apt-get
+  un_sign "$(printf '%s' "$arts" | grep -v '\.deb"')
+"
+  exits "install.sh --desktop (Debian), a release with no .deb" 0 un_run "$tmp/uni-nodeb" --desktop
+  [ -x "$tmp/uni-nodeb/.local/bin/Pill.AppImage" ] && ok "  ... the AppImage instead" || bad "  ... $(cat "$tmp/err")"
+  un_sign "$(printf '%s' "$arts" | grep -v '"kind":"installer"')
+"
+  exits "install.sh --desktop, a release with no desktop app" 1 un_run "$tmp/uni-noapp" --desktop
+  grep -qF 'release 9.9.9 has no desktop app for linux' "$tmp/err" && un_none "$tmp/uni-noapp" && ok "  ... said, nothing written" || bad "  ... $(cat "$tmp/err")"
+  un_sign "$arts"
+
+  # Each installer held to the signed manifest: one byte changed, one more,
+  # none there, another PILL_SHA256.
+  tampered() { # <name> <file> <os> <programs there>
+    local f="$un/rel/v9.9.9/$2" was="$tmp/was" h="$tmp/uni-bad"
+    fresh "$3"
+    # shellcheck disable=SC2086 # program names
+    un_pm $4
+    [ -s "$f" ] && cp "$f" "$was" || { bad "install.sh --desktop: $1: no $f to change"; return; }
+    rm -rf "$h"
+    { LC_ALL=C tr 'n' 'm' <"$was"; } >"$f"
+    ! cmp -s "$f" "$was" || bad "install.sh --desktop: $1 was not changed"
+    exits "install.sh --desktop: $1 changed" 1 un_run "$h" --desktop
+    grep -qF "$2 does not match the manifest's SHA-256" "$tmp/err" && un_none "$h" && [ ! -s "$hlog" ] && ok "  ... refused, never opened, nothing written" || bad "  ... $(cat "$tmp/err" "$hlog")"
+    { cat "$was"; echo x; } >"$f"
+    exits "install.sh --desktop: $1 longer" 1 un_run "$h" --desktop
+    grep -qF "$2 is not the size the manifest says" "$tmp/err" && un_none "$h" && [ ! -s "$hlog" ] && ok "  ... refused, never opened, nothing written" || bad "  ... $(cat "$tmp/err" "$hlog")"
+    rm "$f"
+    exits "install.sh --desktop: $1 missing" 1 un_run "$h" --desktop
+    grep -qF "could not download $2" "$tmp/err" && un_none "$h" && ok "  ... said" || bad "  ... $(cat "$tmp/err")"
+    cp "$was" "$f"
+    mkdir -p "$h"
+    exits "install.sh --desktop: $1, another PILL_SHA256" 1 un_env "$h" PILL_SHA256="$sha" "$bash_bin" "$hs/install.sh" --desktop
+    grep -qF "$2 does not match PILL_SHA256" "$tmp/err" && un_none "$h" && ok "  ... refused" || bad "  ... $(cat "$tmp/err")"
+  }
+  b="$(basename "$want_deb")"
+  tampered "the .deb" "$b.deb" Linux "dpkg dpkg-query apt-get"
+  tampered "the .rpm" "$b.rpm" Linux "rpm dnf"
+  tampered "the AppImage" "$b.AppImage" Linux ""
+  tampered "the .dmg" Pill-v9.9.9-macos-universal.dmg Darwin ""
+  un_pm
+
+  # ----- the desktop app on a Mac: in ~/Applications here, /Applications
+  # being no folder this user may write.
+  if [ ! -w /Applications ]; then
+    fresh Darwin
+    h="$tmp/uni-mac"
+    at="$h/Applications/Pill.app"
+    exits "install.sh --desktop (macOS)" 0 un_run "$h" --desktop
+    same_tree "$un/dmg/Pill.app" "$at" && [ "$(ls -A "$h/Applications")" = Pill.app ] && ok "  ... Pill.app whole in ~/Applications, nothing beside it" || bad "  ... $(cat "$tmp/err"; ls -A "$h/Applications")"
+    grep -q '^hdiutil attach -nobrowse -readonly -quiet ' "$hlog" && [ ! -e "$hs/st/mounted" ] && ok "  ... mounted read-only out of sight, and unmounted" || bad "  ... $(cat "$hlog")"
+    ! logged "open " && grep -qF "open $at" "$tmp/out" && ok "  ... not opened, how to said" || bad "  ... $(cat "$tmp/out" "$hlog")"
+    printf old >"$at/Contents/old"
+    exits "install.sh --desktop (macOS): run again" 0 un_run "$h" --desktop
+    [ ! -e "$at/Contents/old" ] && same_tree "$un/dmg/Pill.app" "$at" && ok "  ... replaced whole" || bad "  ... $(cat "$tmp/err")"
+    printf '/sbin/launchd\n%s/Contents/MacOS/Pill --x\n' "$at" >"$hs/st/ps"
+    : >"$hlog"
+    exits "install.sh --desktop (macOS): Pill is running" 1 un_run "$h" --desktop
+    grep -qF "Pill is running from $at: quit it" "$tmp/err" && [ ! -s "$hlog" ] && ok "  ... refused before the download" || bad "  ... $(cat "$tmp/err")"
+    rm "$hs/st/ps"
+    sed 's/9\.9\.9/10.0.0/' "$un/dmg/Pill.app/Contents/Info.plist" >"$at/Contents/Info.plist"
+    if ! command -v plutil >/dev/null 2>&1; then
+      exits "install.sh --desktop (macOS): older than the one there" 1 un_run "$h" --desktop
+      grep -qF 'is older than Pill 10.0.0' "$tmp/err" && ok "  ... refused" || bad "  ... $(cat "$tmp/err")"
+    fi
+    for c in "dmg_bad|could not mount" "dmg_empty|holds no Pill.app"; do
+      : >"$hs/st/${c%%|*}"
+      exits "install.sh --desktop (macOS): an image that ${c#*|}" 1 un_run "$tmp/uni-mac-bad" --desktop
+      grep -qF "${c#*|}" "$tmp/err" && [ ! -e "$hs/st/mounted" ] && [ ! -e "$tmp/uni-mac-bad/Applications/Pill.app" ] && ok "  ... refused, nothing left mounted" || bad "  ... $(cat "$tmp/err")"
+      rm "$hs/st/${c%%|*}"
+    done
+  else
+    echo "skip install.sh --desktop (macOS): /Applications can be written here, and is left alone"
+  fi
+
+  # ----- the hub alone (--hub-only)
+  fresh Linux
+  h="$tmp/uni-only"
+  unit="$h/.config/systemd/user/pill-hub.service"
+  off='Environment="PILL_HUB_LOCAL_NODE=off"'
+  beside="Environment=\"PILL_HUB_LOCAL_NODE=$h/.local/bin/pill-node\""
+  is_mode() { [ "$(grep -c PILL_HUB_LOCAL_NODE "$unit")" = 1 ] && grep -qxF "$1" "$unit"; }
+  exits "install.sh --hub-only (Linux)" 0 un_run "$h" --hub-only
+  is_mode "$off" && grep -qF 'mode:    hub only' "$tmp/out" && ok "  ... PILL_HUB_LOCAL_NODE=off in the unit, and said" || bad "  ... $(cat "$tmp/err" "$unit")"
+  : >"$hlog"
+  exits "  ... then a bare --hub" 0 un_run "$h" --hub
+  is_mode "$off" && logged "reload pill-hub.service" && ok "  ... stays the hub alone, only reloaded" || bad "  ... $(cat "$unit" "$hlog")"
+  exits "  ... then --hub --with-node" 0 un_run "$h" --hub --with-node
+  is_mode "$beside" && logged "restart pill-hub.service" && ok "  ... a node beside it, restarted" || bad "  ... $(cat "$unit" "$hlog")"
+  exits "  ... then a bare --hub" 0 un_run "$h" --hub
+  is_mode "$beside" && ok "  ... keeps the node" || bad "  ... $(cat "$unit")"
+  exits "  ... then PILL_HUB_ONLY=1 alone" 0 un_env "$h" PILL_HUB_ONLY=1 "$bash_bin" "$hs/install.sh"
+  is_mode "$off" && ok "  ... the hub alone" || bad "  ... $(cat "$unit")"
+  exits "  ... then --hub --with-node, PILL_HUB_ONLY=1 set" 0 un_env "$h" PILL_HUB_ONLY=1 "$bash_bin" "$hs/install.sh" --hub --with-node
+  is_mode "$beside" && ok "  ... the option says it" || bad "  ... $(cat "$unit")"
+  # Drop-ins that say it: the last one is what systemd applies.
+  mkdir -p "$unit.d"
+  drop="$unit.d/20-node.conf"
+  printf '[Service]\nEnvironment=PILL_HUB_LOCAL_NODE=off\n' >"$drop"
+  cp "$unit" "$hs/unit.before"
+  : >"$hlog"
+  exits "install.sh --hub --with-node, a drop-in saying off" 1 un_run "$h" --hub --with-node
+  grep -qF "the drop-in $drop sets PILL_HUB_LOCAL_NODE=off, which would override --with-node: take that line out of $drop" "$tmp/err" && [ "$(wc -l <"$tmp/err" | tr -d ' ')" = 1 ] && cmp -s "$unit" "$hs/unit.before" && [ ! -s "$hlog" ] \
+    && ok "  ... refused by its path, nothing touched" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  exits "  ... a bare --hub" 0 un_run "$h" --hub
+  is_mode "$off" && ok "  ... stays what the drop-in made it, the hub alone" || bad "  ... $(cat "$tmp/err" "$unit")"
+  exits "  ... --hub-only" 0 un_run "$h" --hub-only
+  is_mode "$off" && ok "  ... agrees with it" || bad "  ... $(cat "$tmp/err")"
+  printf '[Service]\nEnvironment="PILL_HUB_LOCAL_NODE=/opt/pill-node"\n' >"$unit.d/30-later.conf"
+  exits "install.sh --hub-only, a later drop-in naming a node" 1 un_run "$h" --hub-only
+  grep -qF "the drop-in $unit.d/30-later.conf sets PILL_HUB_LOCAL_NODE=/opt/pill-node, which would override --hub-only" "$tmp/err" && ok "  ... refused, naming that one" || bad "  ... $(cat "$tmp/err")"
+  rm "$unit.d/30-later.conf"
+  for c in 'UnsetEnvironment=PILL_HUB_LOCAL_NODE' 'Environment="PILL_HUB_LOCAL_NODE=off" "X=1"'; do
+    printf '[Service]\n%s\n' "$c" >"$drop"
+    exits "install.sh --hub, a drop-in with $c" 1 un_run "$h" --hub
+    grep -qF "the drop-in $drop sets or unsets PILL_HUB_LOCAL_NODE" "$tmp/err" && [ "$(wc -l <"$tmp/err" | tr -d ' ')" = 1 ] && ok "  ... refused by its path" || bad "  ... $(cat "$tmp/err")"
+  done
+  rm -rf "$unit.d"
+  # A unit that says it twice is not guessed at.
+  { sed '/PILL_HUB_LOCAL_NODE/d' "$unit"; printf '[Service]\n%s\n%s\n' "$off" "$beside"; } >"$tmp/twice" && cp "$tmp/twice" "$unit"
+  exits "install.sh --hub, a unit that says it twice" 1 un_run "$h" --hub
+  grep -qF 'pass --hub-only (no node on this machine) or --with-node' "$tmp/err" && ok "  ... refused, asking which" || bad "  ... $(cat "$tmp/err")"
+  exits "  ... with --hub-only" 0 un_run "$h" --hub-only
+  is_mode "$off" && ok "  ... taken" || bad "  ... $(cat "$unit")"
+  : >"$hs/st/sd_down"
+  exits "install.sh --hub-only, no systemd" 1 un_run "$tmp/uni-only-nosd" --hub-only
+  grep -qF 'PILL_HUB_LOCAL_NODE=off ' "$tmp/err" && ok "  ... the command to run by hand says it too" || bad "  ... $(cat "$tmp/err")"
+  fresh Darwin
+  h="$tmp/uni-only-mac"
+  plist="$h/Library/LaunchAgents/dev.pill.hub.plist"
+  mac_off() { grep -A 1 '<key>PILL_HUB_LOCAL_NODE</key>' "$plist" | grep -qxF '    <string>off</string>'; }
+  exits "install.sh --hub-only (macOS)" 0 un_run "$h" --hub-only
+  mac_off && ok "  ... PILL_HUB_LOCAL_NODE off in the plist" || bad "  ... $(cat "$tmp/err" "$plist")"
+  if ! command -v plutil >/dev/null 2>&1 || [ "$("$(command -v uname)" -s)" = Darwin ]; then
+    exits "  ... then a bare --hub" 0 un_run "$h" --hub
+    mac_off && logged "launchctl kill SIGHUP gui/1000/dev.pill.hub" && ok "  ... stays the hub alone, reloaded" || bad "  ... $(cat "$tmp/err" "$plist")"
+    exits "  ... then --hub --with-node" 0 un_run "$h" --hub --with-node
+    ! mac_off && grep -qF 'PillNode.app/Contents/MacOS/pill-node</string>' "$plist" && ok "  ... PillNode.app's node beside it" || bad "  ... $(cat "$tmp/err" "$plist")"
+  fi
+
+  # ----- this machine as a node (--node)
+  fresh Linux
+  h="$tmp/uni-node"
+  unit="$h/.config/systemd/user/pill-node.service"
+  data="$h/.pill/node"
+  node_new() { un_run "$h" --node --hub-url ws://hub.test:7801 --join-file "$tmp/token"; }
+  no_token() { ! grep -rqF pj_test "$h" "$hlog" "$tmp/out" "$tmp/err" 2>/dev/null; }
+  join_gone() { [ ! -e "$hs/st/join_pid" ] || ! kill -0 "$(cat "$hs/st/join_pid")" 2>/dev/null; }
+  exits "install.sh --node (Linux)" 0 node_new
+  [ "$(cat "$hs/st/joined_with")" = pj_test ] && logged "pill-node join --join-stdin --hub ws://hub.test:7801 PILL_NODE_DATA=$data" && ok "  ... joins the hub, the token on standard input" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  no_token && ! grep -qF pj_test "$hs/st/joined_env" && ok "  ... which is in no argument, variable, file or message" || bad "  ... the token is left somewhere"
+  join_gone && ok "  ... that pill-node ended, for the service to take over" || bad "  ... it still runs"
+  grep -qxF "ExecStart=\"$h/.local/bin/pill-node\" run" "$unit" && grep -qxF 'Environment="PILL_HUB=ws://hub.test:7801"' "$unit" && grep -qxF "Environment=\"PILL_NODE_DATA=$data\"" "$unit" && grep -qxF Restart=on-failure "$unit" && ok "  ... its unit: pill-node run, the hub, its data" || bad "  ... $(cat "$unit")"
+  sed -n '/pill-node join/,$p' "$hlog" | grep -qF 'systemctl --user restart pill-node.service' && logged "systemctl --user enable pill-node.service" && ok "  ... enabled and started once joined" || bad "  ... $(cat "$hlog")"
+  [ "$(ls -ld "$data" | cut -c1-10)" = drwx------ ] && ! logged pill-hub && [ ! -e "$h/.config/systemd/user/pill-hub.service" ] && ok "  ... its data folder 0700, and no hub" || bad "  ... $(ls -ld "$data"; cat "$hlog")"
+  grep -qF 'loginctl enable-linger tester' "$tmp/out" && ok "  ... and the linger note" || bad "  ... $(cat "$tmp/out")"
+  cp "$unit" "$hs/node.before"
+  : >"$hlog"
+  exits "install.sh --node: run again, nothing changed" 0 un_run "$h" --node
+  cmp -s "$unit" "$hs/node.before" && ! logged restart && ! logged "pill-node join" && ok "  ... no token asked for, the running node left alone" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  printf '#!/bin/sh\n# older\n' >"$h/.local/bin/pill-node"
+  : >"$hlog"
+  exits "install.sh --node: an upgrade" 0 un_run "$h" --node
+  cmp -s "$unit" "$hs/node.before" && logged "restart pill-node.service" && ok "  ... restarted on the new program, set up as it was" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  mkdir -p "$unit.d"
+  for c in 'Environment=PILL_HUB=ws://other:1|PILL_HUB' 'Environment="PILL_NODE_DATA=/x"|PILL_NODE_DATA' 'EnvironmentFile=/etc/x|PILL_HUB' 'User=other|the user the node runs as'; do
+    printf '[Service]\n%s\n' "${c%|*}" >"$unit.d/o.conf"
+    : >"$hlog"
+    exits "install.sh --node, a drop-in with ${c%|*}" 1 un_run "$h" --node
+    grep -qF "the drop-in $unit.d/o.conf sets" "$tmp/err" && grep -qF "${c#*|}, which would override" "$tmp/err" && [ ! -s "$hlog" ] && cmp -s "$unit" "$hs/node.before" && ok "  ... refused by its path, nothing touched" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  done
+  printf '[Service]\nEnvironment=PILL_THREAD_SCOPES=0\n' >"$unit.d/o.conf"
+  exits "install.sh --node, a drop-in setting something else" 0 un_run "$h" --node
+  # Joined again where it runs: stopped for it, and back when it fails.
+  : >"$hlog"; : >"$hs/st/join_refused"
+  exits "install.sh --node, running, a token the hub refuses" 1 node_new
+  grep -qF 'the hub refused the join token' "$tmp/err" && [ -e "$hs/st/node_active" ] && cmp -s "$unit" "$hs/node.before" && join_gone && ok "  ... said, the node running again as before" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  rm "$hs/st/join_refused"
+  : >"$hlog"
+  hub_base= exits "install.sh --uninstall-node" 0 un_env "$h" PILL_BASE_URL=file:///nonexistent "$bash_bin" "$hs/install.sh" --uninstall-node
+  [ ! -e "$unit" ] && logged "systemctl --user disable --now pill-node.service" && logged "systemctl --user daemon-reload" && ok "  ... disabled and removed, with nothing downloaded" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  [ -f "$data/node.sqlite3" ] && grep -qF "its data is kept in $data" "$tmp/out" && grep -qF "its drop-ins in $unit.d are left in place" "$tmp/out" && ok "  ... its data and drop-ins kept, and said" || bad "  ... $(cat "$tmp/out")"
+  rm -rf "$unit.d"
+  exits "install.sh --uninstall-node with none set up" 0 un_run "$h" --uninstall-node
+  grep -qF 'no node service was set up here' "$tmp/out" && ok "  ... says so" || bad "  ... $(cat "$tmp/out")"
+  exits "install.sh --node after it, with no token" 0 un_run "$h" --node --hub-url ws://hub.test:7801
+  ! logged "pill-node join" && [ -f "$unit" ] && ok "  ... runs again with the key it kept" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  # A join that does not work leaves no service.
+  for c in "join_refused|the hub refused the join token" "join_ends|pill-node ended before the hub let it in: pill-node: the disk is full" "join_deaf|did not let this machine in within 2s: hub: not connected error=no [31manswer"; do
+    fresh Linux; : >"$hs/st/${c%%|*}"
+    h="$tmp/uni-node-${c%%|*}"
+    join_wait=2 exits "install.sh --node: ${c#*|}" 1 node_new
+    grep -qF "${c#*|}" "$tmp/err" && [ ! -e "$h/.config" ] && ! logged enable && join_gone && no_token && ok "  ... said, no service left, nothing still running" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  done
+  fresh Linux; : >"$hs/st/sd_down"
+  h="$tmp/uni-node-nosd"
+  exits "install.sh --node, no systemd" 1 node_new
+  grep -qF 'the join token was not used' "$tmp/err" && grep -qF 'join --join-file' "$tmp/err" && [ ! -e "$hs/st/joined_with" ] && no_token && ok "  ... the token not spent, how to run it by hand said" || bad "  ... $(cat "$tmp/err")"
+  fresh Linux; : >"$hs/st/node_dies"
+  h="$tmp/uni-node-dies"
+  exits "install.sh --node: a service that does not stay up" 1 node_new
+  grep -qF 'the node did not stay up: see journalctl --user -u pill-node.service' "$tmp/err" && ok "  ... said, with its log" || bad "  ... $(cat "$tmp/err")"
+  # The token on standard input, the script a file.
+  fresh Linux
+  h="$tmp/uni-node-stdin"
+  mkdir -p "$h"
+  printf 'pj_test' >"$tmp/token3"
+  exits "install.sh --node --join-stdin --node-data" 0 un_env "$h" "$bash_bin" "$hs/install.sh" --node --hub-url wss://hub.test/nodes --join-stdin --node-data "$h/my node" <"$tmp/token3"
+  [ "$(cat "$hs/st/joined_with")" = pj_test ] && grep -qxF "Environment=\"PILL_NODE_DATA=$h/my node\"" "$h/.config/systemd/user/pill-node.service" && ok "  ... joined, its data where it was told" || bad "  ... $(cat "$tmp/err")"
+  # One set up another way, its key in it: never written over or removed.
+  h="$tmp/uni-node-foreign"
+  unit="$h/.config/systemd/user/pill-node.service"
+  mkdir -p "$(dirname "$unit")"
+  printf '[Service]\nExecStart=/x/pill-node\nEnvironment=PILL_NODE_KEY_FILE=/x/key\n' >"$unit"
+  cp "$unit" "$hs/node.foreign"
+  for c in "--node --hub-url ws://h:1 --join-file $tmp/token" --uninstall-node; do
+    # shellcheck disable=SC2086 # options
+    exits "install.sh ${c%% *}, a unit with a key of its own" 1 un_run "$h" $c
+    grep -qF 'was not set up by this installer' "$tmp/err" && cmp -s "$unit" "$hs/node.foreign" && ok "  ... left alone" || bad "  ... $(cat "$tmp/err")"
+  done
+  # macOS: a LaunchAgent, PillNode.app's program.
+  fresh Darwin
+  h="$tmp/uni-node-mac"
+  plist="$h/Library/LaunchAgents/dev.pill.node.plist"
+  exits "install.sh --node (macOS)" 0 node_new
+  grep -qF "<string>$h/.local/share/pill/PillNode.app/Contents/MacOS/pill-node</string>" "$plist" && grep -qF '<key>SuccessfulExit</key><false/>' "$plist" && [ -d "$h/.pill/node/logs" ] && no_token && ok "  ... PillNode.app's node, kept alive after a failure, its logs/ made" || bad "  ... $(cat "$tmp/err" "$plist")"
+  logged "launchctl bootstrap gui/1000 $plist" && logged "launchctl kickstart gui/1000/dev.pill.node" && ok "  ... bootstrapped into gui/1000" || bad "  ... $(cat "$hlog")"
+  if command -v plutil >/dev/null 2>&1; then check "  ... plutil -lint" plutil -lint "$plist"
+  elif command -v python3 >/dev/null 2>&1; then check "  ... well-formed XML" python3 -I -c 'import plistlib, sys; assert plistlib.load(open(sys.argv[1], "rb"))["KeepAlive"] == {"SuccessfulExit": False}' "$plist"; fi
+  : >"$hlog"
+  exits "install.sh --node (macOS): run again" 0 un_run "$h" --node
+  ! logged bootout && ! logged "pill-node join" && ok "  ... left running" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  exits "install.sh --uninstall-node (macOS)" 0 un_run "$h" --uninstall-node
+  [ ! -e "$plist" ] && logged "launchctl bootout gui/1000/dev.pill.node" && [ -f "$h/.pill/node/node.sqlite3" ] && ok "  ... booted out and removed, its data kept" || bad "  ... $(cat "$tmp/err" "$hlog")"
+  ! logged dev.pill.hub && ok "  ... the hub's job never touched" || bad "  ... $(cat "$hlog")"
 fi
 
 # A real pill-hub (PILL_HUB_BIN, e.g. pill/target/debug/pill-hub): its own

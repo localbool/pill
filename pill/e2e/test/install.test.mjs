@@ -14,7 +14,7 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CASES, INSTALL_PS1, INSTALL_SH, checkBakedKeys, findPwsh, locatePillBin, locateReleaseBin, realPillCase, runCheckKeysScript, truncatedInstallRunsNothing } from "../lib/install.mjs";
+import { CASES, INSTALL_PS1, INSTALL_SH, SH_CASES, checkBakedKeys, findPwsh, locatePillBin, locateReleaseBin, realPillCase, runCheckKeysScript, truncatedInstallRunsNothing } from "../lib/install.mjs";
 
 const releaseBin = locateReleaseBin();
 const noRelease = !releaseBin && "no pill-release: cargo build --release -p pill-release, or set PILL_RELEASE_BIN";
@@ -66,6 +66,17 @@ for (const [name, run] of Object.entries(CASES)) {
   });
 }
 
+for (const [name, run] of Object.entries(SH_CASES)) {
+  test(`install.sh: ${name}`, { skip: noRelease }, () => {
+    const dir = work();
+    try {
+      run(dir, releaseBin);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
 for (const [name, run] of Object.entries(CASES)) {
   test(`install.ps1: ${name}`, { skip: noPwsh }, () => {
     const dir = work();
@@ -108,6 +119,8 @@ test("install.sh and install.ps1 have no way to swap the trust anchor", () => {
     assert.doesNotMatch(text, /PILL_(ALLOWED_SIGNERS|KEYS|ROOT|SIGNERS|TRUST)/, `${file} reads a key override`);
     assert.doesNotMatch(text, /--insecure|-k\s|SkipCertificateCheck/, `${file} turns TLS checks off`);
     assert.doesNotMatch(text, /base64\s+-d|FromBase64String|eval\s/, `${file} hides code`);
+    // What install.sh says at a UTF-8 terminal has one (wiki
+    // design/headless-tui/setup), as its bytes; the source stays ASCII.
     assert.doesNotMatch(text, /·/, `${file} has a mid-dot`);
   }
   assert.match(readFileSync(INSTALL_SH, "utf8"), /^set -euo pipefail$/m);
