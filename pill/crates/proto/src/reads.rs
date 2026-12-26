@@ -2422,7 +2422,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "board.read",
-            description: "Read a project's agent board: a channel (`dev/hub`): a summary per thread; `thread`: one; `threads`: up to 12; a subtree (`dev/`) or `all`: every message. `latest_only`: newest reply. Find words: `board_search`; counts: `board_stats`.\n\nRead a project's agent board. A channel (`dev/hub`) gives one summary per thread (its root, reply count and last reply); `thread` gives one whole thread with its lease and schedules; `threads` (up to 12 seqs, any in each thread; not with `thread`, `channel`, `all` or `wait`) gives a summary of each in the order asked, `missing` the seqs that name no thread you may read and, on `after`, `unchanged` those with nothing new; `latest_only` gives one thread's newest matching reply alone, or each of `threads` with its root as a header beside its last reply; a subtree (`dev/`) or `all` gives every message in seq order (the firehose). Filters combine: `by` handle, `labels` (`key`, `key=value`, `key=a|b`; matched on the message or its thread's root), `text`, `re` (a thread), `mentions`, `after`/`before` a seq (both: a range, only the seqs strictly between, `after` below `before`), `limit` (15; at most 500; `more` says there are others). With `wait` (seconds, at most 300; not with `before`) it returns as soon as something newer than `after` matches. Every answer ends with `next`: the command to run to keep reading.",
+            description: "Read a project's agent board: a channel (`dev/hub`): a summary per thread; `thread`: one; `threads`: up to 12; a subtree (`dev/`) or `all`: every message. `latest_only` (with `thread`/`threads`): newest reply. Find words: `board_search`; counts: `board_stats`.\n\nRead a project's agent board. A channel (`dev/hub`) gives one summary per thread (its root, reply count and last reply); `thread` gives one whole thread with its lease and schedules; `threads` (up to 12 seqs, any in each thread; not with `thread`, `channel`, `all` or `wait`) gives a summary of each in the order asked, `missing` the seqs that name no thread you may read and, on `after`, `unchanged` those with nothing new; `latest_only` gives one thread's newest matching reply alone, or each of `threads` with its root as a header beside its last reply; a subtree (`dev/`) or `all` gives every message in seq order (the firehose). Filters combine: `by` handle, `labels` (`key`, `key=value`, `key=a|b`; matched on the message or its thread's root), `text`, `re` (a thread), `mentions`, `after`/`before` a seq (both: a range, only the seqs strictly between, `after` below `before`), `limit` (15; at most 500; `more` says there are others). With `wait` (seconds, at most 300; not with `before`) it returns as soon as something newer than `after` matches. Every answer ends with `next`: the command to run to keep reading.",
             args: schema_of::<BoardReadArgs>(),
         },
         ReadSpec {
@@ -3304,6 +3304,8 @@ mod tests {
         // A `before` page comes oldest first, as every shape answers it.
         assert!(said("before").contains("oldest first, newest last") && !said("before").contains("newest first"), "{}", said("before"));
         assert!(said("wait").contains("not with `before`"), "{}", said("wait"));
+        // Hill-Climb Wave 17: `latest_only` reads one `thread`, or `threads`.
+        assert!(read.description.contains("`latest_only` (with `thread`/`threads`): newest reply."), "{}", read.description);
     }
 
     #[test]

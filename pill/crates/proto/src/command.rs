@@ -3735,8 +3735,8 @@ pub struct ThreadCreate {
     /// characters on one line. Checked as `thread.register` checks it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub short_desc: Option<String>,
-    /// With `short_desc`: files or leaf folders it changes (at most 12, 120
-    /// chars each).
+    /// With `short_desc`: files or folders 4+ levels deep (max 12, 120
+    /// chars).
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub focus_paths: Vec<String>,
     /// Where it runs: `sandbox:<id>`, `vm:<node>` or `node:<node>`. Default:
@@ -3816,7 +3816,7 @@ pub struct ThreadRegister {
     /// the answer says so.
     #[schemars(length(max = 180))]
     pub short_desc: String,
-    /// Files or leaf folders it changes (≤12, ≤120 characters each). Left
+    /// Files or folders 4+ levels deep (≤12, ≤120 characters each). Left
     /// out, kept; `[]` clears (read-only work); a list replaces.
     ///
     /// A file (`src/main.rs`, `Cargo.toml`) or a relative folder at least 4
@@ -10468,6 +10468,12 @@ mod tests {
         let said = spec.args["properties"]["focus_paths"]["description"].as_str().unwrap_or_default();
         let first = said.split("\n\n").next().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(first.contains("Left out, kept; `[]` clears (read-only work); a list replaces."), "{first}");
+        // Hill-Climb Wave 17: how deep a folder is, said as
+        // `thread_create` says it.
+        assert!(first.starts_with("Files or folders 4+ levels deep ("), "{first}");
+        let create = registry().into_iter().find(|spec| spec.name == "thread.create").expect("thread.create");
+        let said = create.args["properties"]["focus_paths"]["description"].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(said, "With `short_desc`: files or folders 4+ levels deep (max 12, 120 chars).");
         // Its first paragraph is all a model is shown, at most 160
         // characters of it (the hub's `FIELD_DESCRIPTION_CHARS`).
         assert!(first.chars().count() <= 160, "{} characters: {first}", first.chars().count());

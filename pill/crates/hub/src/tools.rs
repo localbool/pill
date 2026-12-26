@@ -5158,12 +5158,15 @@ impl ArgsWrong {
 /// its schema in view), the tool's whole input schema last, on a line of
 /// its own. A refusal said as JSON (a deliverable tool's `{"code": …}`) is
 /// left whole, so it still reads as JSON: the schema line alone follows it.
-pub fn argument_hint(why: &str, tool: &ToolSpec, wrong: ArgsWrong, unseen: bool) -> String {
+/// A field missing is told, before the call line, what may stand in its
+/// place ([`missing_hint`]), read from what was `sent`.
+pub fn argument_hint(why: &str, tool: &ToolSpec, wrong: ArgsWrong, unseen: bool, sent: &Value) -> String {
     let mut said = why.to_owned();
     if wrong == ArgsWrong::None {
         return said;
     }
     if wrong == ArgsWrong::Shape && serde_json::from_str::<Value>(why).is_err() {
+        said.push_str(&missing_hint(why, tool, sent));
         said.push('\n');
         said.push_str(&expected_line(tool));
     }
@@ -5188,6 +5191,51 @@ fn collection_of_a_tool(tool: &str, arguments: &Value, wrong: ArgsWrong, among: 
     let asked = arguments.get("collection")?.as_str()?;
     let (_, reads) = COLLECTIONS_OF_A_TOOL.iter().find(|(collection, _)| *collection == asked)?;
     among.iter().any(|spec| spec.name == *reads).then(|| format!("the arguments of `record_rows`: `{asked}` is no `record_rows` collection: read it with `{reads}`"))
+}
+
+/// What a call refused for a missing field is told of it, a line each: the
+/// keys it sent at its top that the tool's schema does not name (their names
+/// alone, never a value; what each may have meant is not guessed), and the
+/// words the field takes where the schema holds it to some, as it does what
+/// tells a union's kinds apart ([`crate::tool_args::kinds_at`]: `parts[0]:
+/// missing field `kind``). Those words only where what was sent there lacks
+/// the field: serde loses its place inside a tagged union, so a `kind`
+/// missing from `parts[0].of` is said of `parts[0]`, which has its own.
+/// Nothing for any other error, or one that says more than the field.
+fn missing_hint(why: &str, tool: &ToolSpec, sent: &Value) -> String {
+    let Some((at, field)) = why.lines().next().and_then(missing_field) else { return String::new() };
+    let mut said = String::new();
+    let named = tool.input.get("properties").and_then(Value::as_object);
+    if let (Some(sent), Some(named)) = (sent.as_object(), named) {
+        // A command's idempotency key is read off any call, and few
+        // schemas say it.
+        let unknown: Vec<&str> = sent.keys().map(String::as_str).filter(|key| !named.contains_key(*key) && *key != IDEMPOTENCY_KEY).collect();
+        if !unknown.is_empty() {
+            said.push_str(&format!("\nNot in its schema: {}", pill_proto::tool_run::keys_listed(unknown)));
+        }
+    }
+    if crate::tool_args::sent_at(sent, &at).and_then(Value::as_object).is_some_and(|there| !there.contains_key(field)) {
+        let kinds = crate::tool_args::kinds_at(&tool.input, &at, field);
+        if !kinds.is_empty() {
+            said.push_str(&format!("\n`{field}` is one of: {}", kinds.join(", ")));
+        }
+    }
+    said
+}
+
+/// The field a refusal's first line ends by saying is missing, and where in
+/// the arguments (`parts[0].blocks[1]`, empty at their top): each step the
+/// words before it name (`parts[0]: spec: missing field `kind``), back to the
+/// first that is no path (the tool's or the command's name).
+fn missing_field(line: &str) -> Option<(String, &str)> {
+    let (before, field) = line.strip_suffix('`')?.rsplit_once("missing field `")?;
+    if field.is_empty() || field.contains('`') {
+        return None;
+    }
+    let is_path = |step: &&str| !step.is_empty() && step.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '[' | ']'));
+    let mut steps: Vec<&str> = before.trim_end().trim_end_matches(':').rsplit(": ").take_while(is_path).collect();
+    steps.reverse();
+    Some((steps.join("."), field))
 }
 
 /// One hit of a `tool_find` answer at `level`: a tool of the caller's core
@@ -5576,6 +5624,12 @@ const LOOKUP_VERBS_NOT_ROWS: &[(&str, &[&str])] = &[("node", &["read", "open"])]
 /// The names a model reaches for to read a project's check-in ledger.
 const CHECK_IN_LEDGER_NAMES: &[&str] = &["project_get_check_in_ledger", "get_check_in_ledger", "project_check_in_ledger"];
 
+/// The names a model reaches for to read what was said in a thread, matched
+/// whole ([`lookup_hint`]): its messages are Memory's to read
+/// (`recall_read`), never its row's. Any other name of a thread's
+/// (`thread_get`, `thread_list`) reads its rows ([`LOOKUP_NOUNS`]).
+const THREAD_TRANSCRIPT_NAMES: &[&str] = &["thread_read", "thread_messages", "thread_transcript", "thread_history", "thread_tail"];
+
 /// The names a model reaches for to read how a job it started is doing,
 /// matched whole (never by the `job_` noun, whose nearest names by letters
 /// are tools that change things: `job_start`, `job_stop`), and the one tool
@@ -5666,6 +5720,17 @@ fn lookup_hint(name: &str, among: &[ToolSpec], caller: &AssistantCaller) -> Opti
     if CHECK_IN_LEDGER_NAMES.contains(&name.as_str()) && has("project_check_in_state") {
         let write = if has("project_set_check_in_ledger") { " (`project_set_check_in_ledger` writes it)" } else { "" };
         return Some(format!("read the check-in ledger with `project_check_in_state`{write}"));
+    }
+    // What was said in a thread, before its nouns: a thread's row holds none
+    // of it.
+    if THREAD_TRANSCRIPT_NAMES.contains(&name.as_str()) {
+        let row = format!("`record_rows` with `collection: \"threads\"` and `id: \"{}...\"`", ThreadId::PREFIX);
+        return match (has("recall_read"), has("record_rows")) {
+            (true, true) => Some(format!("read a thread's messages with `recall_read` (`thread`, and optional `limit`, `from_seq`, `to_seq`), its metadata with {row}")),
+            (true, false) => Some("read a thread's messages with `recall_read` (`thread`, and optional `limit`, `from_seq`, `to_seq`)".to_owned()),
+            (false, true) => Some(format!("use {row}, for its metadata only (no messages)")),
+            (false, false) => None,
+        };
     }
     if !has("record_rows") {
         return None;
@@ -7954,7 +8019,7 @@ impl Tools {
         };
         let why = collection_of_a_tool(&frame.tool, &frame.arguments, wrong, &held).unwrap_or(why);
         match held.iter().find(|tool| tool.name == frame.tool) {
-            Some(tool) => (content, Some(argument_hint(&why, tool, wrong, unseen))),
+            Some(tool) => (content, Some(argument_hint(&why, tool, wrong, unseen, &frame.arguments))),
             None => (content, Some(why)),
         }
     }
@@ -14335,12 +14400,12 @@ mod tests {
         let history = all.iter().find(|tool| tool.name == "wiki_history").unwrap();
         let shape = "the arguments of `wiki_history`: missing field `slug`";
         assert_eq!(ArgsWrong::of_text(shape), ArgsWrong::Shape);
-        let seen = argument_hint(shape, history, ArgsWrong::Shape, false);
+        let seen = argument_hint(shape, history, ArgsWrong::Shape, false, &json!({}));
         let (why, line) = seen.split_once('\n').unwrap();
         assert_eq!(why, shape);
         assert!(line.starts_with("Expected: wiki_history(") && line.contains("slug") && line.len() <= EXPECTED_MOST, "{line}");
         assert!(!seen.contains("The input schema of"), "{seen}");
-        let unseen = argument_hint(shape, history, ArgsWrong::Shape, true);
+        let unseen = argument_hint(shape, history, ArgsWrong::Shape, true, &json!({}));
         assert!(unseen.contains("\nExpected: wiki_history("), "{unseen}");
         let (_, told) = unseen.split_once("\nThe input schema of").unwrap();
         let schema: Value = serde_json::from_str(told.split_once(": ").unwrap().1).unwrap();
@@ -14348,13 +14413,13 @@ mod tests {
         // A refusal of what was asked: no line; its schema still, unseen.
         let chosen = "only a member or the hub may choose an id for a new row";
         assert_eq!(ArgsWrong::of_text(chosen), ArgsWrong::Refused);
-        assert_eq!(argument_hint(chosen, history, ArgsWrong::Refused, false), chosen);
-        let refused = argument_hint(chosen, history, ArgsWrong::Refused, true);
+        assert_eq!(argument_hint(chosen, history, ArgsWrong::Refused, false, &json!({ "page": 1 })), chosen);
+        let refused = argument_hint(chosen, history, ArgsWrong::Refused, true, &json!({}));
         assert!(!refused.contains("Expected:") && refused.starts_with(&format!("{chosen}\nThe input schema of `wiki_history`: {{")), "{refused}");
-        assert_eq!(argument_hint(shape, history, ArgsWrong::None, true), shape);
+        assert_eq!(argument_hint(shape, history, ArgsWrong::None, true, &json!({})), shape);
         let refusal = r#"{"code":"invalid_arguments","message":"`patches` names at least one edit"}"#;
-        assert_eq!(argument_hint(refusal, history, ArgsWrong::Shape, false), refusal);
-        assert!(serde_json::from_str::<Value>(argument_hint(refusal, history, ArgsWrong::Shape, true).split("\nThe input schema of").next().unwrap()).is_ok());
+        assert_eq!(argument_hint(refusal, history, ArgsWrong::Shape, false, &json!({ "page": 1 })), refusal);
+        assert!(serde_json::from_str::<Value>(argument_hint(refusal, history, ArgsWrong::Shape, true, &json!({})).split("\nThe input schema of").next().unwrap()).is_ok());
         assert_eq!((ArgsWrong::shape_if(true), ArgsWrong::shape_if(false)), (ArgsWrong::Shape, ArgsWrong::None));
         for tool in &all {
             assert!(expected_line(tool).len() <= EXPECTED_MOST, "`{}`: {}", tool.name, expected_line(tool));
@@ -14368,6 +14433,85 @@ mod tests {
         let line = expected_line(&wide);
         assert!(line.len() <= EXPECTED_MOST && line.len() > EXPECTED_MOST - 8 && line.ends_with('…'), "{} B: {line}", line.len());
         assert!(line.chars().filter(|c| *c == '日').count() > 80, "{line}");
+    }
+
+    /// Hill-Climb Wave 16B: a call refused for a missing field is told the
+    /// keys it sent that the tool's schema does not name (sorted, capped,
+    /// their names alone) and, where the field tells a union's kinds apart,
+    /// those kinds; before the call line, and nothing is read as anything
+    /// else. Any other refusal is told as before.
+    #[test]
+    fn wave_16b_a_missing_field_is_told_the_unknown_keys_and_the_kinds() {
+        let all = all_registered();
+        let tool = |name: &str| all.iter().find(|tool| tool.name == name).unwrap_or_else(|| panic!("`{name}`"));
+        let told = |name: &str, why: &str, sent: Value| argument_hint(why, tool(name), ArgsWrong::Shape, false, &sent);
+        // Run #18: `board_label` sent a message's number as `message`.
+        let why = "`board.label`: missing field `seq`";
+        let said = told("board_label", why, json!({ "message": 41_207, "set": { "status": "ready" } }));
+        assert!(said.starts_with(&format!("{why}\nNot in its schema: `message`\nExpected: board_label(")), "{said}");
+        assert!(!said.contains("41207") && !said.contains("ready"), "no value is said: {said}");
+        // Run #20: `thread_ask_peer` sent its words as `question`.
+        let said = told("thread_ask_peer", "`thread.ask_peer`: missing field `text`", json!({ "thread": "thr_x", "question": "Which port?" }));
+        assert!(said.contains("missing field `text`\nNot in its schema: `question`\nExpected: thread_ask_peer("), "{said}");
+        assert!(!said.contains("Which port"), "{said}");
+        // Another case of a field is not the field.
+        let said = told("thread_send", "`thread.send`: missing field `thread`", json!({ "Recipient": "a", "Message": "b" }));
+        assert!(said.contains("\nNot in its schema: `Message`, `Recipient`\n"), "{said}");
+        // Capped, and a key that is no plain name made one.
+        let many: serde_json::Map<String, Value> = (0..9).map(|n| (format!("k{n}`\n{}", "x".repeat(60)), json!("a secret"))).collect();
+        let said = told("board_label", why, Value::Object(many));
+        let line = said.lines().nth(1).unwrap();
+        assert!(line.starts_with("Not in its schema: `k0??xx") && line.ends_with(" +3 more") && line.len() < 260, "{line}");
+        assert!(!said.contains("a secret"), "{said}");
+        // Nothing unknown sent, an idempotency key alone, or no object: the
+        // call line alone.
+        for sent in [json!({}), json!({ "set": {} }), json!({ "idempotency_key": "k" }), Value::Null, json!("text")] {
+            assert_eq!(told("board_label", why, sent.clone()), format!("{why}\n{}", expected_line(tool("board_label"))), "{sent}");
+        }
+        // A union's kinds, where the refusal says it, and none where the
+        // schema leaves them out or the field takes any words.
+        for (at, kind) in [("parts[0]", "`choice`"), ("attachments[2]", "`picture`")] {
+            let sent = json!({ "title": "T", "parts": [{ "question": "When?" }], "attachments": [{ "kind": "link", "at": "a" }, { "kind": "link", "at": "b" }, { "at": "c.png" }] });
+            let said = told("ask_raise", &format!("`ask.raise`: {at}: missing field `kind`"), sent);
+            let line = said.lines().find(|line| line.starts_with("`kind` is one of: ")).unwrap_or_else(|| panic!("{at}: {said}"));
+            assert!(line.contains(kind) && line.len() < 400, "{at}: {line}");
+            assert!(!said.contains("Not in its schema"), "{said}");
+        }
+        for why in ["`ask.raise`: missing field `title`", "`ask.raise`: parts[0].blocks[1]: missing field `kind`"] {
+            assert_eq!(told("ask_raise", why, json!({ "parts": [{ "kind": "text", "blocks": [{ "kind": "quote" }, {}] }] })), format!("{why}\n{}", expected_line(tool("ask_raise"))));
+        }
+        // As the hub itself refuses each: a `kind` missing from an object
+        // inside a union is said of the union, which has its own, so its
+        // kinds are not the missing one's and none are told; missing from
+        // the union itself, they are. Not sent there as an object (JSON
+        // text, a list too short): none.
+        let refused = |name: &str, command: &str, sent: Value| {
+            let why = format!("`{command}`: {}", crate::tool_args::command(command, sent.clone()).expect_err("refused"));
+            assert!(why.ends_with("missing field `kind`"), "{why}");
+            let said = told(name, &why, sent);
+            assert!(said.starts_with(&format!("{why}\n")) && said.contains(&format!("\nExpected: {name}(")), "{said}");
+            said
+        };
+        let rule = "rul_01M9EP1RB5S2JDN5RBGCR35HKM";
+        let nested = refused("ask_raise", "ask.raise", json!({ "title": "Change a rule?", "parts": [{ "kind": "change", "of": { "rule": rule }, "before": "a", "after": "b" }] }));
+        assert!(!nested.contains("is one of"), "{nested}");
+        let does = |does: Value| json!({ "scope": { "kind": "project", "project": "prj_01M9EP1RB5S2JDN5RBGCR35HKM" }, "name": "Daily", "when": { "kind": "manual" }, "does": does });
+        let nested = refused("routine_propose", "routine.propose", does(json!({ "kind": "turn", "text": "Look.", "to": { "thread": "thr_01M9EP1RB5S2JDN5RBGCR35HKM" } })));
+        assert!(!nested.contains("is one of"), "{nested}");
+        let own = refused("ask_raise", "ask.raise", json!({ "title": "When?", "parts": [{ "question": "When?" }] }));
+        assert!(own.contains("\n`kind` is one of: ") && own.contains("`choice`"), "{own}");
+        for sent in [json!({ "parts": "[{\"question\": \"When?\"}]" }), json!({ "parts": [] }), Value::Null] {
+            assert!(!told("ask_raise", "`ask.raise`: parts[0]: missing field `kind`", sent.clone()).contains("is one of"), "{sent}");
+        }
+        // Wrong some other way, or a refusal that says its own way out: as
+        // before.
+        for why in ["the arguments of `board_label`: seq: invalid type: string", "the arguments of `files_grep`: missing field `query`; `pattern` is no argument of `files_grep`"] {
+            assert_eq!(told("board_label", why, json!({ "message": 1 })), format!("{why}\n{}", expected_line(tool("board_label"))), "{why}");
+        }
+        assert_eq!(missing_field("`ask.raise`: parts[0]: spec: missing field `kind`"), Some(("parts[0].spec".to_owned(), "kind")));
+        assert_eq!(missing_field("missing field `kind`"), Some((String::new(), "kind")));
+        assert_eq!(missing_field("the arguments of `x`: missing field `a`"), Some((String::new(), "a")));
+        assert_eq!(missing_field("`a` is missing"), None);
     }
 
     /// PB-4B M5: what `tool_find` says of how many it answers is what it
@@ -14559,7 +14703,6 @@ mod tests {
                 ("items_list", "items", None),
                 ("item_show", "items", Some("itm_")),
                 ("thread_get", "threads", Some("thr_")),
-                ("thread_read", "threads", Some("thr_")),
                 ("ask_read", "asks", Some("ask_")),
                 ("Outcome.Get", "outcomes", Some("out_")),
                 ("roles-list", "roles", None),
@@ -14739,6 +14882,42 @@ mod tests {
             let without: Vec<ToolSpec> = held.iter().filter(|spec| spec.name != "job_output").cloned().collect();
             for asked in JOB_STATUS_NAMES {
                 assert_eq!(lookup_hint(asked, &without, &caller), None, "{asked}");
+            }
+        }
+    }
+
+    /// Hill-Climb Wave 16B: a name reaching for what was said in a thread is
+    /// pointed at `recall_read`, by arguments its schema has, and at
+    /// `record_rows` for the thread's metadata; with no `recall_read` held,
+    /// at `record_rows` for its metadata only. A thread's other names read
+    /// its rows as before.
+    #[test]
+    fn wave_16b_a_threads_messages_are_read_with_recall_read() {
+        for caller in [AssistantCaller::Hive, WORKER, AssistantCaller::Work, AssistantCaller::Owner] {
+            let held = held_to(every(), &caller);
+            let less = |gone: &[&str]| -> Vec<ToolSpec> { held.iter().filter(|tool| !gone.contains(&tool.name.as_str())).cloned().collect() };
+            let recall = held.iter().find(|tool| tool.name == "recall_read").unwrap_or_else(|| panic!("{caller:?} holds recall_read"));
+            for asked in THREAD_TRANSCRIPT_NAMES.iter().copied().chain(["Thread.Tail", "thread-read"]) {
+                let said = lookup_hint(asked, &held, &caller).unwrap_or_else(|| panic!("{asked}"));
+                assert!(said.starts_with("read a thread's messages with `recall_read` (") && said.contains("metadata with `record_rows` with `collection: \"threads\"` and `id: \"thr_...\"`"), "{asked}: {said}");
+                // Every argument it names is one of the tool's own.
+                let (args, _) = said.split_once("`recall_read` (").unwrap().1.split_once(')').unwrap();
+                let args: Vec<&str> = args.split('`').skip(1).step_by(2).collect();
+                assert_eq!(args, ["thread", "limit", "from_seq", "to_seq"]);
+                for arg in args {
+                    assert!(recall.input["properties"].get(arg).is_some(), "`{arg}` is no argument of `recall_read`: {}", recall.input);
+                }
+                let refused = not_one_of(asked, &held, &caller);
+                assert!(refused.matches("`recall_read`").count() == 1 && refused.matches("`record_rows`").count() == 1, "{refused}");
+                let said = lookup_hint(asked, &less(&["recall_read"]), &caller).unwrap();
+                assert!(said.contains("`record_rows`") && said.contains("metadata only") && !said.contains("recall_read"), "{asked}: {said}");
+                let said = lookup_hint(asked, &less(&["record_rows"]), &caller).unwrap();
+                assert!(said.contains("`recall_read`") && !said.contains("record_rows"), "{asked}: {said}");
+                assert_eq!(lookup_hint(asked, &less(&["recall_read", "record_rows"]), &caller), None, "{asked}");
+            }
+            for asked in ["thread_get", "thread_list", "threads_list", "thread_show"] {
+                let said = lookup_hint(asked, &held, &caller).unwrap_or_else(|| panic!("{asked}"));
+                assert!(said.starts_with("use `record_rows` with `collection: \"threads\"`") && !said.contains("recall_read"), "{asked}: {said}");
             }
         }
     }

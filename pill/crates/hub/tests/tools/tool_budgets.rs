@@ -616,7 +616,9 @@ mod budget {
         ("account_add", 2304), // 2262
         // Contact Wikis S1a (2026-12-14, boat.dev): `contact`, a contact's
         // wiki instead of a project's (its id's pattern alone, no words).
-        ("wiki_write", 2176), // 2113
+        // Hill-Climb 16B+17 (2026-12-26): `expected_version` said once and
+        // shorter. Was 2176 (2121).
+        ("wiki_write", 2112), // 2111
         ("node_vm_configure", 2176), // 2174
         ("git_account_add", 2112), // 2088
         ("place_update", 2112), // 2112

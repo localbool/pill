@@ -280,6 +280,31 @@ async fn a_tiered_worker_finds_runs_and_calls_its_other_tools_as_a_direct_call_w
     let missing = call(&mut w, "shape-unlisted", &tid, "item_file", json!({})).await.unwrap_err();
     let (said, schema) = missing.rsplit_once("\nThe input schema of `item_file`: ").unwrap_or_else(|| panic!("{missing}"));
     assert!(said.contains("\nExpected: item_file(") && serde_json::from_str::<Value>(schema).is_ok(), "{missing}");
+    // Hill-Climb Wave 16B: a field missing beside a key the tool does not
+    // have names both, and nothing is done: a board message's number sent as
+    // `message`, and a peer's question sent as `question`.
+    let peer = worker_thread(&mut w, "The peer").await;
+    for (at, tool, arguments, wants, sent) in [
+        ("label-message", "board_label", json!({ "message": 1, "set": { "status": "ready" } }), "seq", "message"),
+        ("ask-question", "thread_ask_peer", json!({ "thread": peer, "question": "Which port is it on?" }), "text", "question"),
+    ] {
+        let refused = call(&mut w, at, &tid, tool, arguments).await.unwrap_err();
+        assert!(refused.lines().next().is_some_and(|first| first.ends_with(&format!("missing field `{wants}`"))), "{refused}");
+        assert!(refused.contains(&format!("\nNot in its schema: `{sent}`\nExpected: {tool}(")), "{refused}");
+        assert!(!refused.contains("Which port"), "{refused}");
+        let cause = format!("tool:{tid}:{at}");
+        assert!(!w.member.events().iter().any(|event| event["cause"]["id"] == cause.as_str()), "{tool}: a call refused does nothing");
+    }
+    // A part with no `kind`: the kinds there are.
+    let refused = call(&mut w, "part-kind", &tid, "ask_raise", json!({ "title": "Which port?", "parts": [{ "question": "Which?" }] })).await.unwrap_err();
+    let kinds = refused.lines().find(|line| line.starts_with("`kind` is one of: ")).unwrap_or_else(|| panic!("{refused}"));
+    assert!(kinds.contains("`choice`") && kinds.contains("`text`"), "{refused}");
+    // A part with its own, and none on what it changes: said of the part, so
+    // the part's kinds are not told as the missing one's.
+    let nested = json!({ "title": "Change a rule?", "parts": [{ "kind": "change", "of": { "rule": "rul_01JD0000000000000000000001" }, "before": "a", "after": "b" }] });
+    let refused = call(&mut w, "nested-kind", &tid, "ask_raise", nested).await.unwrap_err();
+    assert!(refused.lines().next().is_some_and(|first| first.ends_with("parts[0]: missing field `kind`")), "{refused}");
+    assert!(!refused.contains("is one of") && refused.contains("\nExpected: ask_raise("), "{refused}");
     // (b) Read whole and refused for what it asked (an id a thread may not
     // choose): no line. `job_start`'s id alone is let go of, said so, and
     // the job run (Hill-Climb Wave 5C).

@@ -649,7 +649,13 @@ pub fn task_paths_ok_of(given: &[String], threads: &[&str]) -> Result<Vec<String
             return Err(format!("a task names the folders it needs, never a whole machine, home or system folder: `{path}` is too broad"));
         }
         if path_is_secret(path) && !threads.iter().any(|thread| own_thread_workspace_path(path, thread)) {
-            return Err(format!("a task never reads a folder that holds keys, logins or Pill's own state: `{path}`"));
+            // Another thread's own folder is what one reaches for to take up
+            // its work: told how that is handed on. By the path's shape
+            // alone, so it says nothing of what is there; and with no tool
+            // named, as a contact's conversation is refused here too and
+            // holds none of them. A path of keys or logins is told nothing.
+            let hint = if thread_workspace_of(path).is_some() { "; a thread's work is handed on another way: a published branch, a page or a board post" } else { "" };
+            return Err(format!("a task never reads a folder that holds keys, logins or Pill's own state: `{path}`{hint}"));
         }
         if !out.iter().any(|had| had == path) {
             out.push(path.to_owned());
@@ -2273,6 +2279,23 @@ mod tests {
         // is not Pill's own state, which is the home folder's alone.
         assert!(task_paths_ok(&["~/work/film/.pill".into(), "/srv/footage/.pill/attachment.txt".into(), "/Users/ana/work/.pill".into()]).is_ok());
         assert!(!path_is_secret("/Users/ana/work/.pill/attachment.txt") && path_is_secret("/Users/ana/.pill/node/key"));
+    }
+
+    /// Hill-Climb Wave 17: another thread's own folder, refused as ever, says
+    /// how a thread's work is handed on instead, by the path's shape alone;
+    /// keys, logins and the rest of Pill's state are told only no.
+    #[test]
+    fn another_threads_folder_refused_says_how_work_is_handed_on() {
+        const OTHER: &str = "thr_01M9EP1RB5S2JDN5RBGCR35HKM";
+        const OWN: &str = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let refused = |path: &str| task_paths_ok_of(&[path.to_owned()], &[OWN]).unwrap_err();
+        for path in [format!("~/.pill/node/threads/{OTHER}"), format!("/Users/ana/.pill/node/threads/{OTHER}/out/report.md"), format!("/root/.pill/hub/local-node/data/threads/{OTHER}/a")] {
+            assert_eq!(refused(&path), format!("a task never reads a folder that holds keys, logins or Pill's own state: `{path}`; a thread's work is handed on another way: a published branch, a page or a board post"));
+        }
+        for path in ["~/.ssh".to_owned(), "~/.pill/node/key".to_owned(), "~/.aws/credentials".to_owned(), "~/.pill/node/threads".to_owned(), format!("~/.pill/node/threads/{OTHER}/.ssh/id_rsa")] {
+            assert_eq!(refused(&path), format!("a task never reads a folder that holds keys, logins or Pill's own state: `{path}`"));
+        }
+        assert!(task_paths_ok_of(&[format!("~/.pill/node/threads/{OWN}/a")], &[OWN]).is_ok());
     }
 
     /// Review 2 `#5707` R3(c): what runs on its own at login, at boot or on

@@ -634,7 +634,11 @@ pub(crate) fn write(ctx: &mut Ctx, a: &WikiWrite) -> R<Output> {
                 _ => return no(conflict(&page)),
             }
             let Some(change) = change else {
-                return invalid("say what this write changes: `change_summary`");
+                // A `summary` sent is never read as what the write changes.
+                return invalid(match given {
+                    Some(_) => "say what this write changes: `change_summary` is required too (`summary` is the page's index line)",
+                    None => "say what this write changes: `change_summary`",
+                });
             };
             // What the write would make, checked before anyone is asked: a
             // bad title is refused at once, and a write that changes
