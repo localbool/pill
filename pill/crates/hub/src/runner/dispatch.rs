@@ -1816,7 +1816,7 @@ impl Runner {
             attachments.extend(steer.channel.attachments);
         }
         self.mark_steered(thread, &format!("{AGAIN}{seq}"), steered, senders);
-        let message = QueuedMessage { id: format!("{AGAIN}{seq}"), text, by: Actor::Hub, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false) };
+        let message = QueuedMessage { id: format!("{AGAIN}{seq}"), text, by: Actor::Hub, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false) };
         self.again.insert(thread.clone(), message);
         let reason = reason.filter(|why| !why.trim().is_empty()).unwrap_or_else(|| "its harness or its node went down under it".into());
         let reason_kept = reason.clone();
@@ -2062,14 +2062,16 @@ impl Runner {
                     // its harness's watch resumes it once an account is
                     // leased again. Every account failing on anything else
                     // (turned away, a refused token) is no limit: it fails
-                    // with what the broker said, and is not watched.
+                    // with what the broker said, and is not watched. Nor is
+                    // one its accounts do not offer the model of: it fails
+                    // saying so.
                     let limit = err.message().contains(crate::grants::EVERY_ACCOUNT_FAILED).then(|| self.grants.turn_limit(thread.as_str())).flatten();
                     let why = match &limit {
                         Some(limit) => {
                             eprintln!("pill-hub: thread {thread} has no Antigravity account left to lease ({err}); every one it could lease is at a usage limit");
                             every_account_limited(&limit.reason)
                         }
-                        None => err.to_string(),
+                        None => self.lease_refused_why(&thread, err.to_string()),
                     };
                     self.fail_turn(&thread, &message, &why).await;
                     if let Some(limit) = limit {
@@ -2077,6 +2079,22 @@ impl Runner {
                     }
                 }
             }
+        }
+    }
+
+    /// Why `thread`'s turn fails on a lease refused for good (`why`, as the
+    /// refusal says it): where every account it could lease failed it, none
+    /// at a limit, and one does not offer its model, that; else as it is.
+    pub(super) fn lease_refused_why(&self, thread: &ThreadId, why: String) -> String {
+        if !why.contains(crate::grants::EVERY_ACCOUNT_FAILED) || self.grants.turn_limit(thread.as_str()).is_some() {
+            return why;
+        }
+        match self.grants.turn_unadvertised(thread.as_str()) {
+            Some(reason) => {
+                eprintln!("pill-hub: thread {thread} has no Antigravity account left to lease that offers its model ({why})");
+                every_account_unadvertised(&reason)
+            }
+            None => why,
         }
     }
 
@@ -3637,6 +3655,9 @@ impl Runner {
                     (true, Some(links)) if row.folder.as_deref().is_none_or(|f| f.trim().is_empty()) => links.workspace_at(thread, &node),
                     _ => None,
                 },
+                // In its node's Isolated VM: held there to the turn's end,
+                // whatever its target becomes meanwhile.
+                in_vm: isolated.is_some(),
             });
             let at = if in_sandbox {
                 match &sandbox_provider {
@@ -3644,7 +3665,7 @@ impl Runner {
                     None => "sandbox".to_owned(),
                 }
             } else {
-                node.to_string()
+                begun_at(&node, isolated.is_some())
             };
             // A member's turn, or one a person waits on: its start goes ahead
             // of the hub's other writes, as its message did, since nothing
@@ -4496,6 +4517,7 @@ impl Runner {
                     if handoff.is_some() {
                         self.handoff_refused.insert(thread.clone());
                     }
+                    let why = self.lease_refused_why(thread, why);
                     self.fail_turn(thread, &message.id, &why).await;
                     return None;
                 }
@@ -4677,7 +4699,7 @@ impl Runner {
                 // thread's jobs: the transcript's.
                 let (text, attachment_notes) = notes_for(words, notes, speaks.attachment_notes);
                 let files = message_files(&message.attachments);
-                let (via_from, sender_name) = turn_sender(message.via_from.as_ref(), message.via_from_name.as_deref());
+                let (via_from, sender_name) = turn_sender(message.via_from.as_ref(), message.via_from_name.as_deref(), message.via_unproven);
                 TurnMessage { id: message.id.clone(), from: self.sender_for(speaks.system_message, thread, &message), text, attachment_notes, files, attachments, mentions: crate::mentions::for_node(&tags_sent, speaks.project_mentions), context, staged, via: entry_via(&message.by, message.via.as_deref()), in_app: in_app(&message.by, message.via.as_deref()), via_from, sender_name, attached: message.attached }
             },
             opening,
@@ -4744,6 +4766,10 @@ impl Runner {
         // to say again, if it comes (Review 2 P2-9).
         self.drain_cap_refused.remove(thread);
         self.host_sent.insert(thread.clone(), (message.id.clone(), host.clone()));
+        match start.isolated.is_some() {
+            true => self.sent_to_vm.insert(thread.clone(), node.clone()),
+            false => self.sent_to_vm.remove(thread),
+        };
         // What the frame tells of a rotation is on disk before the frame
         // goes: a hub that restarts, or lets go of what it handed, says it
         // again for that very frame (P2-1).
@@ -5041,7 +5067,7 @@ impl Runner {
     /// shows it nowhere, as before.
     pub(super) fn say_stopped_message(&self, thread: &ThreadId, queued: &QueuedMessage) {
         let system = self.transcripts.view(thread).and_then(|view| view.runner()).is_some_and(|node| self.outbox.speaks(&node).system_message);
-        let (via_from, sender_name) = turn_sender(queued.via_from.as_ref(), queued.via_from_name.as_deref());
+        let (via_from, sender_name) = turn_sender(queued.via_from.as_ref(), queued.via_from_name.as_deref(), queued.via_unproven);
         // Its files are drawn as chips beside its words, as a turn's are.
         let entry = pill_proto::transcript::EntryBody::Message {
             from: from_of(&queued.by, thread, &queued.text, system),
@@ -5119,12 +5145,16 @@ impl Runner {
     /// itself yet (`turn_unsaid`): work the turn before left in its sandbox
     /// (`Thread::holds_work`) keeps that one there until the next is placed,
     /// and the thread was moved to the machine since. Told that machine, so
-    /// its turn is never taken to run in the sandbox it left.
+    /// its turn is never taken to run in the sandbox it left. And save one
+    /// not placed itself yet that began in that machine's Isolated VM, where
+    /// the hub last sent it a turn (`sent_to_vm`): told so, or a thread set
+    /// to run on the machine meanwhile would be taken to run outside the VM.
     pub(super) async fn note_begun_on_link(&self, thread: &ThreadId) -> Result<(), String> {
         let Some(link) = self.transcripts.view(thread).and_then(|view| view.runner()) else { return Ok(()) };
         let on_sandbox = self.outbox.is_sandbox_link(&link);
         let Some(row) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running) else { return Ok(()) };
-        if !on_sandbox && !(row.turn_unsaid && row.turn_in_sandbox) {
+        let in_vm = self.sent_to_vm.get(thread) == Some(&link);
+        if !on_sandbox && !(row.turn_unsaid && (row.turn_in_sandbox || in_vm)) {
             return Ok(());
         }
         let Some(turn) = row.turn.clone() else { return Ok(()) };
@@ -5133,7 +5163,7 @@ impl Runner {
             false => (None, None),
         };
         let at = match &provider {
-            _ if !on_sandbox => link.to_string(),
+            _ if !on_sandbox => begun_at(&link, in_vm),
             Some(provider) => format!("sandbox:{provider}"),
             None => "sandbox".to_owned(),
         };
@@ -5148,6 +5178,7 @@ impl Runner {
             message: None,
             sandbox_provider: provider,
             sandbox_workspace,
+            in_vm,
         });
         // Keyed as the dispatch's own for the same turn and place: told
         // there already, it is answered as it was.
@@ -6186,6 +6217,7 @@ impl Runner {
         self.pending_lost_drains.remove(thread);
         self.drain_cap_refused.remove(thread);
         self.host_sent.remove(thread);
+        self.sent_to_vm.remove(thread);
         self.remade.retain(|(of, _)| of != thread);
         self.grants.forget_thread(thread.as_str());
         // A standalone compaction of it is stopped; nothing more is looked
@@ -6253,8 +6285,33 @@ impl Runner {
     }
 
     /// How a folder of past sessions stands, as its node says: into the
-    /// record's row of it.
-    pub(super) async fn on_source_state(&mut self, node: NodeId, frame: wire::SourceStateFrame) {
+    /// record's row of it, when that changes it. A word older than the last
+    /// one taken is passed over ([`SourceMark`]), and so is one of a
+    /// connection (`conn`) that is not the node's present one: the folder is
+    /// offline by then, or stands as the newer connection says.
+    pub(super) async fn on_source_state(&mut self, node: NodeId, conn: u64, frame: wire::SourceStateFrame) {
+        if self.up_on.get(&node) != Some(&conn) {
+            return;
+        }
+        let marked = (node.clone(), frame.source.clone());
+        let key = format!("{node}:{}", frame.source);
+        // A read that failed is not a row that is gone: the write below says
+        // which.
+        let row = match self.record.read_fast(move |store| store.find::<SessionSource>(&key)).await {
+            Ok(None) => {
+                self.source_marks.remove(&marked);
+                self.forget_source(&node, &frame.source, format!("unknown:{}", frame.at)).await;
+                return;
+            }
+            Ok(Some(row)) => Some(row),
+            Err(_) => None,
+        };
+        let mark = SourceMark::of(&frame);
+        let last = self.source_marks.get(&marked);
+        if last.is_some_and(|last| mark.before(last)) {
+            return;
+        }
+        let mark = mark.taken_after(last);
         let state = match frame.state {
             wire::SourceState::Indexing => SourceState::Indexing,
             wire::SourceState::Ready => SourceState::Ready,
@@ -6263,6 +6320,24 @@ impl Runner {
         };
         let sessions = frame.found.max(frame.sessions);
         let (ingested, unreadable) = self.ingested(&node, &frame.source).await;
+        let stands = |row: &SessionSource| {
+            row.state == state && (row.sessions, row.indexed, row.ingested, row.unreadable, row.unreadable_folders) == (sessions, frame.sessions, ingested, unreadable, frame.unreadable)
+        };
+        if row.as_ref().is_some_and(stands) {
+            self.source_marks.insert(marked, mark);
+            return;
+        }
+        // The state and the row's revision are in the id: one word is
+        // written once, two said in one millisecond are two, and one said
+        // again after the node was away is taken again.
+        let tag = match frame.state {
+            wire::SourceState::Indexing => "indexing",
+            wire::SourceState::Ready => "ready",
+            wire::SourceState::Offline => "offline",
+            wire::SourceState::Failed => "failed",
+        };
+        let rev = row.map_or_else(|| format!("unread-{}", self.clock.now()), |row| row.rev.to_string());
+        let id = format!("source-read:{node}:{}:{}:{}:{tag}:{rev}", frame.source, frame.version, frame.at);
         let read = Command::HubSourceRead(SourceRead {
             node: node.clone(),
             path: frame.source.clone(),
@@ -6273,9 +6348,15 @@ impl Runner {
             unreadable: Some(unreadable),
             unreadable_folders: Some(frame.unreadable),
         });
-        let id = format!("source-read:{node}:{}:{}:{}", frame.source, frame.version, frame.at);
-        if let Err(Rejected::NotFound { .. }) = self.record.hub(id, read).await {
-            self.forget_source(&node, &frame.source, format!("unknown:{}", frame.at)).await;
+        match self.record.hub(id, read).await {
+            Ok(_) => {
+                self.source_marks.insert(marked, mark);
+            }
+            Err(Rejected::NotFound { .. }) => {
+                self.source_marks.remove(&marked);
+                self.forget_source(&node, &frame.source, format!("unknown:{}", frame.at)).await;
+            }
+            Err(_) => {}
         }
     }
 
@@ -7024,6 +7105,36 @@ impl Runner {
         let _ = self.record.hub(id, command).await;
     }
 
+    /// No more cloud sandboxes may be awake, and the thread's running turn
+    /// needs its own: the turn, which nothing took yet, goes back to wait in
+    /// the queue for room, the same turn, its role's room free meanwhile.
+    /// One its sandbox was handed or began, or a watch's probe, fails for
+    /// now as any its sandbox is not ready for.
+    /// `limits`: each one found full, for the line it waits in.
+    pub(super) async fn on_sandbox_full(&mut self, thread: ThreadId, provider: Option<pill_proto::SandboxProviderId>, limits: Vec<Option<pill_proto::SandboxProviderId>>, why: String) {
+        let Some(since) = self.waiting.get(&thread).copied() else { return };
+        let view = self.transcripts.view(&thread).unwrap_or_default();
+        let row = self.thread(&thread).await.filter(|row| row.state == ThreadState::Running);
+        let handed = view.turn_open || row.as_ref().and_then(|row| row.queued.first()).is_some_and(|first| sent_parts(&view.sent).1 == first.id);
+        let turn = row.and_then(|row| row.turn).filter(|_| !handed && self.limit_watch.anchor_of(&thread).is_none());
+        if let (Some(turn), Some(links)) = (turn, self.sandbox_links.clone()) {
+            let id = format!("sandbox-wait:{thread}:{turn}:{since}");
+            let command = Command::HubTurnSandboxWait(pill_proto::command::TurnSandboxWait { thread: thread.clone(), turn, provider });
+            if self.record.hub(id, command).await.is_ok_and(|applied| matches!(applied.output, Output::Queued { .. })) {
+                self.no_longer_waits(&thread);
+                self.sandbox_said.remove(&thread);
+                // Prepared anew once let in, with what heads its queue then.
+                self.prepared_takes.remove(&thread);
+                links.waits_for_room(limits);
+                return;
+            }
+        }
+        // Short of room, never a start that failed: it is tried again as any
+        // that waited is.
+        self.wait_why.insert(thread.clone(), WaitWhy { why, start_failed: false });
+        Box::pin(self.on_no_node(thread, since)).await;
+    }
+
     pub(super) async fn on_no_node(&mut self, thread: ThreadId, since: Millis) {
         if self.waiting.get(&thread) != Some(&since) {
             return;
@@ -7378,6 +7489,13 @@ pub(super) fn handed_for(handed: Option<&str>, running: Option<&str>) -> bool {
         (Some(handed), Some(running)) => handed == running,
         _ => true,
     }
+}
+
+/// Where on a machine a turn is said to run, in the id `hub.turn_started` is
+/// told by: its Isolated VM apart from the machine itself, so the same turn
+/// placed again in the other is judged anew.
+fn begun_at(node: &NodeId, in_vm: bool) -> String {
+    if in_vm { format!("{node}:vm") } else { node.to_string() }
 }
 
 /// The words of `hub.turn_started`'s refusal of where a turn was placed

@@ -426,6 +426,7 @@ fn a_contacts_conversation_stays_the_members() {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     );
@@ -653,6 +654,7 @@ fn contact_conversation(w: &mut World) -> ThreadId {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     );
@@ -701,7 +703,7 @@ fn peers_ask(w: &mut World, thread: &ThreadId) -> AskId {
 }
 
 fn withdraw(ask: &AskId) -> Command {
-    Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: String::new() })
+    Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() })
 }
 
 /// Review 2 P2-B (`#6891`): a project's Hive whose role only reads (the

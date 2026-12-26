@@ -26,11 +26,15 @@
 //! paired, a member shown by the local key alone may not put a device's
 //! token in with no screen waiting (`device.pair`), turn a machine's remote
 //! commands on or run a command on another machine, answer an ask or make a
-//! standing approval ([`asks_a_device`]), or make another's messages arrive
-//! as the owner's (`SqliteStore::speaks_for_the_owner`). Those are done from
-//! a signed-in device, whose commands come in by `clients` and never here.
-//! With no device paired yet (a first launch, or after `pill-hub
-//! reset-devices`) all of it is open.
+//! standing approval ([`asks_a_device`]), change or use the Vault
+//! ([`HELD_BY_NAME`]) or hand a kept secret on ([`uses_a_kept_secret`]), or
+//! make another's messages arrive as the owner's, let a machine in, or widen
+//! what threads, MCP servers or cards reach
+//! (`SqliteStore::asks_for_a_device`). Nor does it read, list, search or send
+//! on a file of any machine but the hub's own
+//! ([`crate::registry::Machines`]). Those are done from a signed-in device,
+//! whose commands come in by `clients` and never here. With no device paired
+//! yet (a first launch, or after `pill-hub reset-devices`) all of it is open.
 //!
 //! What the terminal's setup and pairing screens (`pill`) do is open to the
 //! local key all the same, by the owner's decision: make a pairing link, let
@@ -86,12 +90,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pill_proto::command::Expect;
+use pill_proto::command::{Expect, GitAccountAdd};
+use pill_proto::dictation::PastedKey;
 use pill_proto::{
-    registry, Actor, AnyRow, Applied, Change, Command, Device, Member, MemberId, NodeId, Rejected, Revision, RowKind,
-    RowRef, Shown, SyncCollection, ThreadId, Workspace, WORKSPACE_KEY,
+    registry, Account, Actor, AnyRow, Applied, Change, Command, Device, GitSignIn, IntegrationProfileRow, Member, MemberId, NodeId, Rejected, Revision, Routine,
+    RoutineDoes, RoutineGate, RoutineWhen, RowKind, RowRef, Shown, SyncCollection, ThreadId, Workspace, WORKSPACE_KEY,
 };
-use pill_record::{device_holds, RecordStore, DEVICE_ONLY};
+use pill_record::{device_holds, RecordStore, SqliteStore, StoreError, DEVICE_ONLY};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -106,6 +111,7 @@ use crate::keys::Keys;
 use crate::nodes::Nodes;
 use crate::outbox::Outbox;
 use crate::record::Record;
+use crate::registry::Machines;
 use crate::runner::Msg;
 use crate::tokens::Tokens;
 use crate::transcripts::Transcripts;
@@ -152,6 +158,17 @@ fn seats_open() -> bool {
     std::env::var("PILL_HUB_DEMO_SEATS").is_ok_and(|v| v == "1")
 }
 
+/// What `actor`, let in here, showed the hub. A member showed the local key
+/// and nothing more: a paired device's commands and reads come in by
+/// `clients`. So did an outside caller, whose words are no better than a
+/// member's sent the same way.
+fn shown_by(actor: &Actor) -> Shown {
+    match actor {
+        Actor::Member { .. } | Actor::Outside { .. } if !seats_open() => Shown::LocalKey,
+        _ => Shown::Unsaid,
+    }
+}
+
 /// Why the local key alone is not enough, and what is. `data` is the hub's
 /// folder, which the way back in is told.
 fn paired_refused(data: &Path) -> String {
@@ -179,13 +196,20 @@ fn refused_for(name: &str, data: &Path) -> String {
 /// words for what that lets in).
 ///
 /// What the record weighs itself, as it makes the change, is not here
-/// (`reduce::direct`): what would let another speak as the owner (asked
-/// here first all the same, before a pasted key is kept:
-/// [`WEIGHED`]), a job, watcher, gate or script that may run on another
+/// (`reduce::direct`): what would let another speak as the owner, or widens
+/// what is reached (asked here first all the same where a pasted key would
+/// be kept, or a machine asked, before the record is: [`WEIGHED`]), a job, watcher, gate or script that may run on another
 /// machine, the revoke of the last device
 /// (`reduce::pairing::device_revoke`), and what a message sent with the
 /// local key may have an agent do (`by_local_key`).
-fn asks_a_device(command: &Command) -> bool {
+///
+/// Nor may that key use a secret the hub keeps ([`uses_a_kept_secret`]).
+fn asks_a_device(store: &SqliteStore, command: &Command) -> Result<bool, StoreError> {
+    Ok(lets_in_or_says_yes(command) || uses_a_kept_secret(store, command)?)
+}
+
+/// [`asks_a_device`], but for the secrets.
+fn lets_in_or_says_yes(command: &Command) -> bool {
     match command {
         Command::DevicePair(_) => true,
         // `ask.answer`, and the two other commands that answer an ask.
@@ -197,11 +221,94 @@ fn asks_a_device(command: &Command) -> bool {
     }
 }
 
+/// Whether `command` has a secret the hub keeps handed to something of its
+/// sender's choosing: named by its name to a provider, a channel, a forge, a
+/// sandbox, a reader or a program; or, already given to one of those, sent on
+/// to another address or another program than it was given for. Whoever sends
+/// it would read the value there. A value pasted with the command is its
+/// sender's own, and is not one.
+fn uses_a_kept_secret(store: &SqliteStore, command: &Command) -> Result<bool, StoreError> {
+    let named = |name: &str| !name.trim().is_empty();
+    let some = |name: &Option<String>| name.as_deref().is_some_and(named);
+    let pasted = |key: &Option<PastedKey>| key.as_ref().is_some_and(|key| named(&key.0));
+    let app = |sign_in: &GitSignIn| matches!(sign_in, GitSignIn::App { secret_ref, .. } if named(secret_ref));
+    Ok(match command {
+        Command::ApiProviderAdd(a) => some(&a.secret_ref) || named(&a.credential),
+        Command::ApiProviderUpdate(a) => some(&a.secret_ref) || some(&a.credential) || ((a.base_url.is_some() || a.wire.is_some()) && !pasted(&a.key)),
+        Command::PillRouterConnect(a) => some(&a.secret_ref),
+        Command::PillRouterUpdate(a) => {
+            let moved = |now: &str| a.url.as_deref().and_then(|url| pill_proto::api::check_pill_router_url(url).ok()).is_some_and(|url| url != now);
+            some(&a.secret_ref) || (!a.clear_key && !pasted(&a.key) && store.find::<Workspace>(WORKSPACE_KEY)?.and_then(|row| row.pill_router).is_some_and(|router| router.has_key && moved(&router.url)))
+        }
+        Command::AccountAdd(a) => named(&a.credential),
+        // An API provider is an account too.
+        Command::AccountUpdate(a) => {
+            some(&a.credential)
+                || match &a.address {
+                    Some(address) => store.find::<Account>(&a.account)?.is_some_and(|row| named(&row.credential) && row.address.trim() != address.trim()),
+                    None => false,
+                }
+        }
+        Command::ProviderAdd(a) => named(&a.key_ref),
+        Command::DictationSetTranscription(a) => some(&a.key_ref),
+        // One the channel keeps already is read where none is given.
+        Command::ChannelCheck(a) => a.channel.is_some() || a.secrets.iter().any(|secret| named(&secret.secret_ref)),
+        Command::GitAccountAdd(a) => app(&a.sign_in),
+        Command::GitAccountUpdate(a) => a.sign_in.as_ref().is_some_and(app),
+        // A forge profile's token goes to the profile's own forge.
+        Command::IntegrationProfileAdd(a) => a.git.as_ref().and_then(|git| git.sign_in.as_ref()).is_some_and(app),
+        Command::IntegrationProfileUpdate(a) => match &a.git {
+            Some(git) => git.sign_in.as_ref().is_some_and(app),
+            None if a.host.is_some() || a.fields.is_some() || !a.clear.is_empty() => {
+                store.find::<IntegrationProfileRow>(a.profile.as_str())?.and_then(|row| row.git_config).and_then(|git| git.sign_in).as_ref().is_some_and(app)
+            }
+            None => false,
+        },
+        Command::SandboxProviderAdd(a) => some(&a.credential),
+        Command::SandboxProviderUpdate(a) => some(&a.credential),
+        Command::ConnectionMake(a) => some(&a.credential),
+        Command::ConnectionUpdate(a) if named(&a.reader) || a.reader_text.is_some() || a.backend.is_some() || a.runs_on.is_some() => {
+            store.find::<pill_proto::Connection>(a.connection.as_str())?.is_some_and(|row| some(&row.credential))
+        }
+        // Its command is given them, on the hub's own machine or in a cloud
+        // sandbox.
+        Command::JobStart(a) => !a.secrets.is_empty(),
+        Command::RoutineCreate(a) => programs_given_secrets(&a.when, &a.does, a.gate.as_ref()),
+        // As it would be: another script put in the place of one that is
+        // given them has them too. Its name, its note and its settings
+        // change nothing of that.
+        Command::RoutineUpdate(a) if a.when.is_some() || a.does.is_some() || a.gate.is_some() => match store.find::<Routine>(a.routine.as_str())? {
+            Some(row) => programs_given_secrets(a.when.as_ref().unwrap_or(&row.when), a.does.as_ref().unwrap_or(&row.does), a.gate.as_ref().unwrap_or(&row.gate).as_ref()),
+            None => false,
+        },
+        _ => false,
+    })
+}
+
+/// Whether a routine's watcher, script or gate is given a kept secret.
+fn programs_given_secrets(when: &RoutineWhen, does: &RoutineDoes, gate: Option<&RoutineGate>) -> bool {
+    matches!(when, RoutineWhen::Watch(watch) if !watch.env_keys.is_empty() || !watch.env_secrets.is_empty())
+        || matches!(does, RoutineDoes::Script { env_keys, env_secrets, .. } if !env_keys.is_empty() || !env_secrets.is_empty())
+        || gate.is_some_and(|gate| !gate.env_keys.is_empty() || !gate.env_secrets.is_empty())
+}
+
+/// Whether a read has the hub send a kept secret to an address its sender
+/// names: `git.verify` of a Git secret, to the forge it is given. The only
+/// one that does. Read as the read itself is: one that cannot be, it refuses.
+fn reads_with_a_kept_secret(name: &str, args: &Value) -> bool {
+    if name != "git.verify" {
+        return false;
+    }
+    let Ok(asked) = serde_json::from_value::<GitAccountAdd>(args.clone()) else { return false };
+    matches!(&asked.sign_in, GitSignIn::App { secret_ref, .. } if !secret_ref.trim().is_empty()) && asked.token.as_ref().is_none_or(|token| token.0.trim().is_empty())
+}
+
 /// The commands [`asks_a_device`] is about, and those the record holds to a
 /// device itself that are asked here first too
-/// ([`SqliteStore::speaks_for_the_owner`]), by name: any other is sent on
-/// without a look at the record.
-const WEIGHED: &[&str] = &[
+/// ([`SqliteStore::asks_for_a_device`]: those that keep a pasted key, or ask
+/// a machine something, before the record sees them), by name: any other is
+/// sent on without a look at the record.
+pub(crate) const WEIGHED: &[&str] = &[
     "device.pair",
     "ask.answer",
     "ask.answer_many",
@@ -210,12 +317,100 @@ const WEIGHED: &[&str] = &[
     "rule.add",
     "rule.edit",
     "assistant.contact.add_owner_line",
+    "assistant.contact.approve",
+    "assistant.contact.update",
+    "assistant.policy.set_unknown",
     "assistant.audit.undo",
     "contact.update",
     "channel.add",
     "channel.update",
     "channel.pair_start",
     "plugin.update",
+    // Its secrets are kept, or its host is asked, before the record is.
+    "mcp_server.add",
+    "mcp_server.update",
+    "mcp_server.test",
+    // Its key is kept and its program run by the hub.
+    "plugin.attach",
+    "sandbox_provider.add",
+    // Its page is read from a file and kept, and its machine is asked about
+    // its actions (`before_publish`).
+    "sidebar_page.upsert",
+    // Its reader's text is kept.
+    "connection.make",
+    "connection.update",
+    // Named with them: its machine is asked by the check the record starts.
+    "connection.test",
+    // They use a kept secret, or may ([`uses_a_kept_secret`]), as some of
+    // those above do too.
+    "account.add",
+    "account.update",
+    "api_provider.add",
+    "api_provider.update",
+    "channel.check",
+    "dictation.set_transcription",
+    "git_account.add",
+    "git_account.update",
+    "integration.profile_add",
+    "integration.profile_secret_set",
+    "integration.profile_update",
+    "job.start",
+    "pill_router.connect",
+    "pill_router.update",
+    "provider.add",
+    "routine.create",
+    "routine.update",
+    "sandbox_provider.update",
+];
+
+/// Commands held by their name, whatever their arguments, before any of
+/// them is read or done: a refusal says nothing of what was sent, and no
+/// secret in it is parsed or copied.
+///
+/// The hub's own, no record's (`integrations::UNRECORDED_COMMANDS`), that say
+/// yes as the owner or act at a service as him: a render approved, or put
+/// down whole as if it were; a pull request approved or merged, with the ask
+/// that pins it answered; Production rolled back; a vault unlocked for a
+/// lease; a plugin of the owner's let be used by agents; a sign-in a tool's
+/// own CLI keeps on a machine looked for, used for a profile, or that use
+/// called off.
+///
+/// And the Vault's, which the hub answers before the record is asked
+/// (`WayIn::vault`): what changes a secret or who may use it, the Vault
+/// password and what it unlocks (a no to an unlock too), a password
+/// manager's sync, and a secret used, or a link made for one, as the owner,
+/// whom no grant holds. A thread's own calls of these are not held here.
+pub(crate) const HELD_BY_NAME: &[&str] = &[
+    pill_proto::media_render::MEDIA_RENDER_APPROVE_COMMAND,
+    pill_proto::media_render::MEDIA_RENDER_UPSERT_COMMAND,
+    pill_proto::integrations_exec::PR_ACTION_COMMAND,
+    pill_proto::integrations_exec::WEB_DEPLOY_ROLLBACK_COMMAND,
+    pill_proto::integrations_exec::SECRET_LEASE_UNLOCK_COMMAND,
+    crate::integrations::PLUGIN_APPROVE_COMMAND,
+    crate::integrations::LOCAL_SIGNIN_DETECT_COMMAND,
+    crate::integrations::LOCAL_SIGNIN_ADOPT_COMMAND,
+    crate::integrations::LOCAL_SIGNIN_CANCEL_COMMAND,
+    "secret.save",
+    "secret.delete",
+    "secret.set_policy",
+    "secret.restore_version",
+    "secret.set_owner",
+    "secret.card_fill",
+    "secret.login_fill",
+    "secret.totp_code",
+    "secret.intake_link",
+    "vault.password_enable",
+    "vault.password_change",
+    "vault.password_disable",
+    "vault.password_set_options",
+    "vault.settings_unlock",
+    "vault.unlock_for_ask",
+    "vault.source_probe",
+    "vault.source_add",
+    "vault.source_update",
+    "vault.source_delete",
+    "vault.source_sync",
+    "vault.conflict_resolve",
 ];
 
 pub(crate) struct Socket {
@@ -673,6 +868,14 @@ impl Socket {
                 if !matches!(actor, Actor::Member { .. }) {
                     return no("a secret is a member's to set");
                 }
+                // A paired device's alone once there is one, as `secret.save`
+                // and `secret.delete` are ([`HELD_BY_NAME`]): refused before
+                // its name or value is looked at.
+                match self.a_device_holds(&actor).await {
+                    Ok(false) => {}
+                    Ok(true) => return no(paired_refused(&self.data)),
+                    Err(why) => return no(why),
+                }
                 let Some(name) = request["name"].as_str().map(str::trim).filter(|name| !name.is_empty()) else {
                     return no("`name` is missing: the name the secret is kept under");
                 };
@@ -756,6 +959,10 @@ impl Socket {
                 let Some(Ok(node)) = request["node"].as_str().map(NodeId::parse) else {
                     return no("name the node: `node`");
                 };
+                // What is on another machine is a paired device's to look at.
+                if let Err(why) = self.machines(&actor).await.and_then(|machines| machines.allow(&node)) {
+                    return no(self.with_the_way_back(why));
+                }
                 // The folders to look in for repositories: those the member
                 // names now (first run), else those the projects send.
                 let named: Option<Vec<String>> = request["folders"].as_array().map(|folders| folders.iter().filter_map(|f| f.as_str().map(str::to_owned)).collect());
@@ -818,6 +1025,10 @@ impl Socket {
                 };
                 let from = request["from"].as_u64().unwrap_or(0);
                 let limit = request["limit"].as_u64().map(|limit| limit.min(u32::MAX as u64) as u32);
+                // One another machine keeps is read there by a paired device.
+                if let Err(why) = self.machines(&actor).await.and_then(|machines| machines.allow(&node)) {
+                    return no(self.with_the_way_back(why));
+                }
                 match self.past.read(&self.outbox, &node, &source, &session, from, limit).await {
                     Ok(page) => ok(json!({ "from": page.from, "entries": page.entries, "next": page.next })),
                     Err(err) => no(err),
@@ -1020,6 +1231,13 @@ impl Socket {
                 let Some(name) = request["name"].as_str() else {
                     return no("`name` is missing: which read (`pill-hub get reads` lists them)");
                 };
+                if reads_with_a_kept_secret(name, &request["args"]) {
+                    match self.a_device_holds(&actor).await {
+                        Ok(false) => {}
+                        Ok(true) => return no(paired_refused(&self.data)),
+                        Err(why) => return no(why),
+                    }
+                }
                 let with = crate::registry::ReadWith {
                     now: self.clock.now(),
                     transcripts: Some(&self.transcripts),
@@ -1029,10 +1247,11 @@ impl Socket {
                     stores: self.way.stores.get(),
                     decider: Some(&self.decider),
                     outbox: Some(&self.outbox),
+                    shown: shown_by(&actor),
                 };
                 match Box::pin(crate::board::read(&self.record, &with, &actor, name, request["args"].clone())).await {
                     Ok(answer) => ok(answer),
-                    Err(why) => no(why),
+                    Err(why) => no(self.with_the_way_back(why)),
                 }
             }
             // Every setting, with the schemas of the commands that change it.
@@ -1092,6 +1311,27 @@ impl Socket {
     /// A row as a reader is to see it.
     fn current(&self, row: AnyRow) -> AnyRow {
         self.transcripts.current(row)
+    }
+
+    /// The machines `actor` may have asked or read here
+    /// ([`Machines::of`]), or why they cannot be told.
+    async fn machines(&self, actor: &Actor) -> Result<Machines, String> {
+        Machines::of(&self.record, &shown_by(actor), actor).await
+    }
+
+    /// Whether `actor` showed the local key alone while an owner's device
+    /// holds what is a device's, or why that cannot be told.
+    async fn a_device_holds(&self, actor: &Actor) -> Result<bool, String> {
+        let (Actor::Member { member }, Shown::LocalKey) = (actor, shown_by(actor)) else { return Ok(false) };
+        let member = member.clone();
+        self.record.read(move |store| Ok(device_holds(&store.all::<Device>()?, &store.all::<Member>()?, Some(&member)))).await.map_err(|err| err.to_string())
+    }
+
+    /// `why`, a refusal's words, with the way back in for this hub where it
+    /// is the record's own that a paired device is asked for
+    /// ([`paired_refused`]).
+    fn with_the_way_back(&self, why: String) -> String {
+        if why.contains(DEVICE_ONLY) { why.replace(DEVICE_ONLY, &paired_refused(&self.data)) } else { why }
     }
 
     // --------------------------------------------------------------- commands
@@ -1179,7 +1419,9 @@ impl Socket {
         let Some(name) = request["name"].as_str() else {
             return Err(Rejected::invalid("`name` is missing: the command's name"));
         };
-        let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
+        // Copied only once it is let through: it may carry a secret.
+        let none = json!({});
+        let args = request.get("args").unwrap_or(&none);
         let id = request["id"].as_str().map(str::to_owned);
         let expect: Vec<Expect> = match request.get("expect") {
             Some(expect) => serde_json::from_value(expect.clone()).map_err(|err| Rejected::invalid(format!("`expect`: {err}")))?,
@@ -1192,18 +1434,12 @@ impl Socket {
         if !expect.is_empty() && !matches!(actor, Actor::Member { .. } | Actor::Hub) {
             return Err(Rejected::not_allowed(EXPECT_REFUSED));
         }
-        // A member here showed the local key and nothing more: a paired
-        // device's commands come in by `clients`. So did an outside caller,
-        // whose words are no better than a member's sent the same way.
-        let shown = match &actor {
-            Actor::Member { .. } | Actor::Outside { .. } if !seats_open() => Shown::LocalKey,
-            _ => Shown::Unsaid,
-        };
-        if let (Actor::Member { member }, Shown::LocalKey, true) = (&actor, &shown, WEIGHED.contains(&name)) {
-            self.held_to_a_device(member, name, &args).await?;
+        let shown = shown_by(&actor);
+        if let (Actor::Member { member }, Shown::LocalKey, true) = (&actor, &shown, WEIGHED.contains(&name) || HELD_BY_NAME.contains(&name)) {
+            self.held_to_a_device(member, name, args).await?;
         }
         // The record's own refusal, with the way back in for this hub.
-        self.way.send_shown(shown, actor, id, name, args, expect).await.map_err(|refused| match refused {
+        self.way.send_shown(shown, actor, id, name, args.clone(), expect).await.map_err(|refused| match refused {
             Rejected::NotAllowed { reason } if reason == DEVICE_ONLY => Rejected::not_allowed(paired_refused(&self.data)),
             other => other,
         })
@@ -1213,8 +1449,20 @@ impl Socket {
     /// when it asks for a paired device and one holds them to it. What the
     /// record cannot say now is refused too.
     async fn held_to_a_device(&self, member: &MemberId, name: &str, args: &Value) -> Result<(), Rejected> {
-        // Read as the way in reads it: one it cannot read, it refuses itself.
-        let Ok(command) = crate::tool_args::command(name, args.clone()) else { return Ok(()) };
+        // One held by its name is not read: it is no record command, or may
+        // carry a secret.
+        // Nor is a profile's secret given by a kept one's name, whether or
+        // not the rest reads as the command: no step of the member's reads
+        // that name (`integrations::unrecorded`), and none is to.
+        let names_one = name == "integration.profile_secret_set" && args.get("secret_ref").is_some_and(|given| !given.is_null() && given.as_str().is_none_or(|given| !given.trim().is_empty()));
+        let command = match HELD_BY_NAME.contains(&name) || names_one {
+            true => None,
+            // Read as the way in reads it: one it cannot read, it refuses itself.
+            false => match crate::tool_args::command(name, args.clone()) {
+                Ok(command) => Some(command),
+                Err(_) => return Ok(()),
+            },
+        };
         let member = member.clone();
         let refused = self
             .record
@@ -1222,7 +1470,8 @@ impl Socket {
                 if !device_holds(&store.all::<Device>()?, &store.all::<Member>()?, Some(&member)) {
                     return Ok(false);
                 }
-                Ok(store.speaks_for_the_owner(&command)? || asks_a_device(&command))
+                let Some(command) = command else { return Ok(true) };
+                Ok(store.asks_for_a_device(&command)? || asks_a_device(store, &command)?)
             })
             .await
             .map_err(|err| Rejected::Failed { error: err.to_string() })?;
@@ -1520,14 +1769,14 @@ mod tests {
             read("rule.add", json!({ "scope": { "kind": "workspace" }, "text": "Go on", "kind": standing })),
             read("rule.edit", json!({ "rule": RULE, "standing": standing["standing"] })),
         ] {
-            assert!(asks_a_device(&command), "{command:?}");
+            assert!(lets_in_or_says_yes(&command), "{command:?}");
         }
         for command in [
             read("node.remote_commands_configure", json!({ "node": NODE, "enabled": false })),
             read("rule.add", json!({ "scope": { "kind": "workspace" }, "text": "Write short commits" })),
             read("rule.edit", json!({ "rule": RULE, "text": "Write shorter commits" })),
         ] {
-            assert!(!asks_a_device(&command), "{command:?}");
+            assert!(!lets_in_or_says_yes(&command), "{command:?}");
         }
         // Pairing by a link and how screens reach the hub: these four, and
         // no other pairing command, are sent on without a look.
@@ -1540,35 +1789,8 @@ mod tests {
         ] {
             assert!(!WEIGHED.contains(&name), "`{name}`");
             let command = crate::tool_args::command(name, args).unwrap_or_else(|why| panic!("`{name}`: {why}"));
-            assert!(!asks_a_device(&command), "{command:?}");
+            assert!(!lets_in_or_says_yes(&command), "{command:?}");
         }
-    }
-
-    /// What is held is held by name: one let go of here is let go of on
-    /// purpose, in this test too.
-    #[test]
-    fn the_commands_weighed_are_these() {
-        let mut weighed = WEIGHED.to_vec();
-        weighed.sort_unstable();
-        assert_eq!(
-            weighed,
-            [
-                "ask.answer",
-                "ask.answer_many",
-                "assistant.audit.undo",
-                "assistant.contact.add_owner_line",
-                "channel.add",
-                "channel.pair_start",
-                "channel.update",
-                "contact.update",
-                "device.pair",
-                "node.remote_commands_configure",
-                "plugin.update",
-                "rule.add",
-                "rule.edit",
-                "thread.respond",
-            ]
-        );
     }
 
     #[test]

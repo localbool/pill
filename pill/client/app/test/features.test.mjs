@@ -31,15 +31,18 @@ test("the ids are the hub's own, one for one and in its order", () => {
   assert.equal(F.FEATURE_PREFIX, /pub const FEATURE_PREFIX: &str = "([^"]+)";/.exec(FEATURES_RS)?.[1]);
 });
 
-test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app, media renders, folder access, the whole Deliverables list, secret leases, the pull request card, the composer's superpowers and the rebuilt setup guide are on every hub; pill.link cards, the Views' switcher, data age, preview and shapes, password manager sync, the Vault password, outward drafts, a machine's disk cleanup, a Settings search handed to an agent, a picture's Compare slider, the stepper through a thread's files and live subscriptions to integrations are lived with on Redpill; every other part is unfinished", () => {
+test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, SMS from my number (a security fix's switch), sign-in with a pasted code, Telegram's sign-in in the app, media renders, folder access, the whole Deliverables list, secret leases, the pull request card, the composer's superpowers and the rebuilt setup guide are on every hub; an answer changed from its row in the Inbox, limits on cloud sandboxes, pill.link cards, the Views' switcher, data age, preview and shapes, password manager sync, the Vault password, the hosting CLIs' browser sign-in, outward drafts, a machine's disk cleanup, Settings' Advanced parts, a Settings search handed to an agent, a picture's Compare slider, the stepper through a thread's files, live subscriptions to integrations, Routines' new parts, what a dismissal's note carries, the update controls and the redesigned Roles are lived with on Redpill; every other part is unfinished", () => {
   const table = hubTable();
   assert.deepEqual(table.filter((f) => f.stage !== "Hidden"), [
     { id: "inbox_history", stage: "Stable" },
+    { id: "inbox_row_chooser", stage: "Redpill" },
     { id: "background_compaction", stage: "Stable" },
     { id: "view_data_contracts", stage: "Stable" },
     { id: "capsules", stage: "Stable" },
     { id: "sent_folder_machines", stage: "Stable" },
     { id: "macos_native_permissions", stage: "Stable" },
+    { id: "sandbox_capacity_limits", stage: "Redpill" },
+    { id: "owner_sms_policy", stage: "Stable" },
     { id: "folder_access_policy", stage: "Stable" },
     { id: "deliverables_full_list", stage: "Stable" },
     { id: "pill_link_cards", stage: "Redpill" },
@@ -48,17 +51,25 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "vault_lease", stage: "Stable" },
     { id: "vault_password", stage: "Redpill" },
     { id: "disk_retention_ui", stage: "Redpill" },
+    { id: "token_efficiency_settings_ui", stage: "Redpill" },
     { id: "git_forges_pr_card", stage: "Stable" },
     { id: "integration_code_sign_in", stage: "Stable" },
+    { id: "integration_dev_clis_native_login", stage: "Redpill" },
     { id: "telegram_in_app_login", stage: "Stable" },
     { id: "media_renders", stage: "Stable" },
     { id: "outward_email_cal_drafts", stage: "Redpill" },
     { id: "integration_subscriptions", stage: "Redpill" },
     { id: "composer_superpowers", stage: "Stable" },
+    { id: "routines_ux_v2", stage: "Redpill" },
+    { id: "composer_ux_v2", stage: "Redpill" },
     { id: "onboarding_flow", stage: "Stable" },
+    { id: "local_signin_adopt", stage: "Redpill" },
     { id: "settings_search_ask_agent", stage: "Redpill" },
     { id: "deliverable_image_compare_slider", stage: "Redpill" },
     { id: "deliverable_thread_stepper", stage: "Redpill" },
+    { id: "ask_dismiss_attachments", stage: "Redpill" },
+    { id: "update_controls_v2", stage: "Redpill" },
+    { id: "roles_ux_v2", stage: "Redpill" },
   ]);
   // What a hub of each track says of cards, and how the app reads it.
   assert.equal(F.hasFeatureIn({ features: [...WIRE, ...saidAt("Stable", "Redpill")] }, "pill_link_cards"), true, "a Redpill hub");
@@ -85,6 +96,27 @@ test("hasFeature reads the line's status as it is now", () => {
   globalThis.__features.status = { features: WIRE };
   assert.equal(F.hasFeature("inbox_history"), false, "moved to a hub that does not say it");
   globalThis.__features.status = null;
+});
+
+test("The composer's citations, a finger's button for them and its expanded draft each wait for the hub's word; the rest of it does not", () => {
+  const src = source("thread/Composer.tsx");
+  assert.match(src, /const uxV2 = createMemo\(\(\) => hasFeature\("composer_ux_v2"\)\);/);
+  assert.equal((src.match(/composer_ux_v2"/g) ?? []).length, 1, "asked in one place");
+  // Threads, outcomes and tasks: nothing is read, listed or taken without it.
+  // And only for the @ list: a `/` list reads none of it.
+  assert.match(src, /const citing = createMemo\(\(\) => \(text\(\), uxV2\(\) && listing\(\) && menu\.getMatch\(\)\?\.trigger === "@" && !editing\(\)\)\);/);
+  assert.match(src, /usePicksLoaded\(\(\) => \(citing\(\) \? \{ kind: "item"[^\n]* : null\), \["title", "project", "state"\]\);/);
+  for (const kind of ["thread", "outcome"]) assert.match(src, new RegExp(`useRowsLoaded\\("${kind}", \\(\\) => \\(citing\\(\\) \\? \\{ kind: "${kind}"[^\n]* : null\\)\\);`), kind);
+  assert.match(src, /usePage\("items", \(\) => \(citing\(\) \? \{\} : null\)\);/);
+  assert.equal((src.match(/citeGroupsOf\(/g) ?? []).length, 1);
+  assert.match(src, /if \(!citeReady\(\)\) return \(citeShown = \[\]\);\s*const groups = citeGroupsOf\([\s\S]{0,700}?const held = heldOrder\(was \?\? \[\], groups\);/);
+  assert.match(src, /<Show when=\{uxV2\(\) && touchOnly\(\) && !editing\(\)\}>\s*<button type="button" class="ib comp-at"/);
+  // The expanded draft: its two states are read through the word, so a welcome that takes it back closes the box.
+  assert.match(src, /const tall = \(\) => uxV2\(\) && longDraft\(\);\s*const expanded = \(\) => uxV2\(\) && opened\(\);/);
+  // Measured only with it, and never while the box is opened.
+  assert.match(src, /if \(!el \|\| !uxV2\(\) \|\| opened\(\) \|\| !text\(\)\) return;/);
+  assert.equal((src.match(/\b(?:longDraft|opened)\(\)/g) ?? []).length, 3, "never read past it");
+  assert.equal((src.match(/(?<!-)\buxV2\b/g) ?? []).length, 9, "its own line and eight readers");
 });
 
 test("Inbox History's address is the Inbox until a welcome says otherwise, and what reads it follows each welcome", () => {
@@ -143,6 +175,19 @@ test("an outward draft's card, and Answer in words with it, follow the hub's wor
   assert.match(view, /trail=\{outwardDraftsOffered\(\) \? inWords\(p\) : undefined\}/);
   assert.match(view, /<Show\s*when=\{outwardDraftsOffered\(\)\}\s*fallback=\{\s*<div class="ask akv-ctl">\s*<div class="pt">\s*<PartControls [^\n]* always=\{false\} words beforeSend=\{ownSend\} ensureActive=\{\(value\) => ensureActive\(str\(p\(\)\.id\), value\)\} \/>/);
   assert.equal((view.match(/outwardDraftsOffered\(\)/g) ?? []).length, 2, "asked in those two places");
+});
+
+test("an answer changed from an Inbox row, by its menu or a digit, waits for the hub's word in the one place both ask", () => {
+  const bare = (file) => source(file).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+  assert.match(bare("asks/RowChooser.tsx"), /export const choicesNow = \(ask: Row\): RowChoices \| null => \(hasFeature\("inbox_row_chooser"\) \? rowChoices\(ask, answerOf\(ask\)\) : null\);/);
+  for (const file of ["asks/NeedsYou.tsx", "asks/MobileInbox.tsx"]) {
+    const code = bare(file);
+    assert.match(code, /const choices = createMemo\(\(\) => \(settled\(\) \? null : choicesNow\(a\(\)\)\)\);/, file);
+    assert.equal((code.match(/<RowChooser /g) ?? []).length, 1, `${file}: drawn in one place`);
+    assert.match(code, /<Show when=\{choices\(\)\}>\s*\{\(c\) => \(\s*<span class="(?:akr|mbi)-chw"[ >]/, `${file}: behind those choices`);
+    assert.doesNotMatch(code, /\browChoices\(/, `${file} never reads the answers past the gate`);
+  }
+  assert.match(bare("asks/NeedsYou.tsx"), /const c = a \? choicesNow\(a\) : null;\s*const o = c\?\.options\[Number\(k\) - 1\];\s*if \(!a \|\| !c \|\| !o \|\| answering\(\)\.has\(picked\)\) return;/, "1 to 9");
 });
 
 test("Background auto-compact waits for the hub's word; Code mode does not", () => {
@@ -206,7 +251,8 @@ test("sign-in with a pasted code waits for both the hub's words, and Settings as
 
   const api = source("settings/integrations/api.ts");
   assert.match(api, /const takesCodes = createMemo\(\(\) => hubTakesSignInCodes\(\)\);/);
-  assert.match(api, /entries: catalogOf\(BUNDLED_MANIFESTS, m, login, codes\)/);
+  assert.match(api, /entries: catalogOf\(BUNDLED_MANIFESTS, m, login, codes, clis\)/);
+  assert.match(api, /const devClis = createMemo\(\(\) => hasFeature\("integration_dev_clis_native_login"\)\);/);
   assert.match(api, /return codes \? ways : ways\.flatMap\(\(m\) => withoutCodeWays\(m\) \?\? \[\]\);/, "the catalog leaves out what has no other way in");
   const kinds = source("settings/integrations/SetupKinds.tsx");
   assert.match(kinds, /if \(!hubTakesSignInCodes\(\) \|\| !f\.check\(\)\) return;/, "and the sheet still sends nothing");
@@ -338,4 +384,47 @@ test("A Settings search handed to an agent waits for the hub's word, on the side
   assert.equal((page.match(/onClick=\{askAgent\}|onOpen=\{askAgent\}/g) ?? []).length, 2, "drawn in two places");
   assert.match(page, /<Show when=\{hasFeature\("settings_search_ask_agent"\)\}>\s*<LRows class="us-find-ask">\s*<LRow name=\{askWords\(\)\}/);
   assert.match(page, /<Show when=\{hasFeature\("settings_search_ask_agent"\)\}>\s*<button type="button" class="us-side-row us-side-ask" onClick=\{askAgent\}>/);
+});
+
+test("Routines: All projects, Duplicate, the one-shot Test run, the next runs and a form's kept changes each wait for the hub's word; the rest of the redesign does not", () => {
+  const bare = (file) => source(file).replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");
+  const runs = bare("runs/Runs.tsx");
+  const acts = bare("runs/RoutineActs.tsx");
+  // All projects: with no other project's routine to show, the list is given no choice and Home's alone.
+  assert.match(runs, /const others = createMemo\(\(\) => \(hasFeature\("routines_ux_v2"\) && project\(\) == null \? /);
+  assert.match(runs, /const listed = \(\) => \(others\(\)\.length && everywhere\(\) \? /);
+  assert.match(runs, /everywhere=\{others\(\)\.length \? everywhere\(\) : null\}/);
+  assert.match(bare("runs/RoutineList.tsx"), /const scopes = \(\) => props\.everywhere !== null;/);
+  // Duplicate: its row and its press ask one rule, which leaves out what the form cannot hold.
+  assert.match(acts, /export const copies = \(r: Row\): boolean => hasFeature\("routines_ux_v2"\) && changeable\(r\) && formHolds\(r\);/);
+  assert.match(acts, /copies\(r\) \? \[\{ value: "duplicate"/);
+  assert.match(acts, /v === "duplicate"\) copies\(r\) && host\.duplicate\(r\)/);
+  assert.equal((acts.match(/host\.duplicate\(/g) ?? []).length, 1);
+  // Test run: its row, its press and its sheet ask one rule, which leaves out one a running program sets off.
+  assert.match(acts, /export const testsOnce = \(r: Row\): boolean => hasFeature\("routines_ux_v2"\) && changeable\(r\) && !watched\(r\);/);
+  assert.match(acts, /return r\.state === "on" && \(k === "watch" \|\| k === "integration_trigger"\);/);
+  assert.match(acts, /testsOnce\(r\) \? \[\{ value: "test", label: "Test run"/);
+  assert.match(acts, /v === "test" && testsOnce\(r\)/);
+  assert.match(acts, /const testing = createMemo\(\(\) => props\.asking\?\.what === "test" && testsOnce\(r\(\)\)\);/);
+  assert.match(acts, /<TestSheet open=\{testing\(\)\}/);
+  assert.equal((acts.match(/testRun\(/g) ?? []).length, 1);
+  // The next runs and the daily limit, drawn and worked out in one place.
+  assert.equal((runs.match(/<Preview /g) ?? []).length, 1);
+  assert.match(runs, /<Show when=\{hasFeature\("routines_ux_v2"\)\}>\s*<Preview /);
+  // A form's changes: read back, asked about and kept.
+  assert.match(runs, /const keeps = \(\) => hasFeature\("routines_ux_v2"\);/);
+  assert.equal((runs.match(/keptForms\.(?:get|set)\(/g) ?? []).length, 2);
+  assert.match(runs, /untrack\(keeps\) \? keptForms\.get\(key\) : undefined/);
+  assert.match(runs, /if \(untrack\(keeps\) && untrack\(dirty\)\) keptForms\.set\(/);
+  assert.match(runs, /const leave = \(\) => \(keeps\(\) && dirty\(\) \? setLeaving\(true\) : finish\(\)\);/);
+  // Another hub's forms and list are never this one's, a form still open as the app moves on included.
+  assert.match(runs, /onHubSwitch\(\(\) => \{\s*keptFor\+\+;\s*keptForms\.clear\(\);\s*setEverywhere\(false\);\s*\}\);/);
+  // Nor are they there again on the same hub, once it has stopped offering them.
+  assert.match(runs, /\(\) => !!status\(\)\?\.features && !hasFeature\("routines_ux_v2"\),\s*\(gone\) => \{\s*if \(!gone\) return;\s*keptForms\.clear\(\);\s*setEverywhere\(false\);\s*\}/);
+  assert.match(runs, /const hub = keptFor;/);
+  assert.match(runs, /if \(hub !== keptFor\) return;\s*if \(untrack\(keeps\)/);
+  // Nothing else on these screens asks: the list, a routine's page and its runs are every hub's.
+  assert.equal((runs.match(/hasFeature\(/g) ?? []).length, 4);
+  assert.equal((acts.match(/hasFeature\(/g) ?? []).length, 2);
+  for (const file of ["RoutineList.tsx", "RunLedger.tsx", "RoutineParts.tsx", "SchedulePicker.tsx", "standing.ts", "schedule.ts", "target.ts", "testRun.ts"]) assert.doesNotMatch(source(`runs/${file}`), /hasFeature|routines_ux_v2/, file);
 });

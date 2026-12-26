@@ -338,7 +338,7 @@ fn a_create_says_what_the_card_is_once() {
 #[test]
 fn the_approval_ask_offers_its_choices_and_states_the_share() {
     let caller = Caller { thread: thread(), project: None, owners_assistant: true, blanket: false, member_turn: false, said_at: None, owner: None, contact: false };
-    let terms = Terms { target: "new", title: "Q3 report", kind: "accounting", expires_in_days: None, no_expiry: false, password_by: Some(store::PasswordBy::Agent), replaces_yours: false, og: CardOgMode::Rich, already_public: false };
+    let terms = Terms { target: "new", title: "Q3 report", kind: "accounting", expires_in_days: None, no_expiry: false, password_by: Some(store::PasswordBy::Agent), replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false };
     let ask = approval_ask(&caller, &terms, Some(7 * 86_400_000), 0);
     let ids: Vec<&str> = ask["parts"][0]["options"].as_array().unwrap().iter().map(|o| o["id"].as_str().unwrap()).collect();
     assert_eq!(ids, [ALLOW_ONCE, ALWAYS, IN_APP_ONLY, DECLINE]);
@@ -346,16 +346,18 @@ fn the_approval_ask_offers_its_choices_and_states_the_share() {
     assert!(context.contains("Q3 report") && context.contains("7 days") && context.contains("password: on") && context.contains("preview: hidden"), "{context}");
     let raise: pill_proto::command::AskRaise = serde_json::from_value(ask).unwrap();
     // Taking the member's own password off, or putting another in its place, is said.
-    let over = |by| approval_ask(&caller, &Terms { target: "crd_x", title: "Q3 report", kind: "accounting", expires_in_days: None, no_expiry: false, password_by: by, replaces_yours: true, og: CardOgMode::Rich, already_public: false }, None, 0)["context"].as_str().unwrap().to_owned();
+    let over = |by| approval_ask(&caller, &Terms { target: "crd_x", title: "Q3 report", kind: "accounting", expires_in_days: None, no_expiry: false, password_by: by, replaces_yours: true, og: CardOgMode::Rich, already_public: false, keeps_expiry: false }, None, 0)["context"].as_str().unwrap().to_owned();
     assert!(over(None).contains("off, the one you set is taken off") && over(Some(store::PasswordBy::Agent)).contains("on, in place of the one you set"));
     assert_eq!(raise.parts[0].id.as_deref(), Some(APPROVAL_PART));
     // A link that is out already: said, and what each no leaves of it.
     let live = approval_ask(&caller, &Terms { target: "crd_x", already_public: true, ..terms }, None, 0);
     assert_eq!(live["title"], "Change the public link of \"Q3 report\"?");
     assert!(live["context"].as_str().unwrap().contains("already public") && !live["context"].as_str().unwrap().contains("as a public pill.link"), "{live}");
+    // The app keeps room for a live link's rows by this question (`cardApproval.ts`, `readsLive`).
+    assert_eq!(live["parts"][0]["question"], "Change this card's public link?");
     let says = |ask: &Value, id: &str| ask["parts"][0]["options"].as_array().unwrap().iter().find(|o| o["id"] == id).unwrap()["consequence"].as_str().unwrap().to_owned();
     assert!(says(&live, DECLINE).contains("stays public") && says(&live, DECLINE).contains("takes the link down") && says(&live, IN_APP_ONLY).contains("taken down"), "{live}");
-    let terms = Terms { target: "new", title: "Q3 report", kind: "accounting", expires_in_days: None, no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false };
+    let terms = Terms { target: "new", title: "Q3 report", kind: "accounting", expires_in_days: None, no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false };
     let new = approval_ask(&caller, &terms, None, 0);
     assert_eq!((says(&new, DECLINE).as_str(), new["title"].as_str()), ("Nothing is made.", Some("Share \"Q3 report\" as a public link?")));
     // A Home work thread (no project, not the owner's Assistant) is never
@@ -620,7 +622,7 @@ async fn a_public_card_wakes_its_thread_only_with_an_action_it_declares() {
         assert_eq!(refused.status, 404, "{}", text(&refused));
         assert!(text(&refused).contains("takes no actions"));
     }
-    assert!(app::action(&cards, &quiet, json!({ "action": "vote" }), NOW, None).unwrap_err().contains("no actions"), "nor from the app's frame");
+    assert!(app::action(&cards, &quiet, json!({ "action": "vote" }), NOW, None).await.unwrap_err().contains("no actions"), "nor from the app's frame");
     // Declared: that name, and no other.
     let c = with_page(&cards, 2, interactive_page(AGENT_PAGE), "index", AGENT_PAGE).await;
     for bad in [&br#"{"action":"pay"}"#[..], br#"{"choice":"yes"}"#, br#"{"action":["vote"]}"#, br#"{"action":{"vote":1}}"#] {
@@ -632,7 +634,7 @@ async fn a_public_card_wakes_its_thread_only_with_an_action_it_declares() {
     // Kept in Pill, where only the member presses, a card need declare none.
     let mut inside = quiet.clone();
     inside.visibility = CardVisibility::InAppOnly;
-    app::action(&cards, &inside, json!({ "choice": "yes" }), NOW, None).unwrap();
+    app::action(&cards, &inside, json!({ "choice": "yes" }), NOW, None).await.unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -933,18 +935,75 @@ fn a_relay_serves_cards_on_its_own_origin_only_when_plainly_said() {
     }
 }
 
+/// Under twelve hours a link's end is said in hours, never as "0 days"; one
+/// past it is said to have ended.
+#[test]
+fn a_link_with_hours_left_says_so() {
+    const HOUR: i64 = 3_600_000;
+    let words = |left: i64| expiry_words(Some(NOW + left), NOW);
+    for (left, said) in [
+        (30 * 24 * HOUR, "expires in 30 days"),
+        (24 * HOUR, "expires in 1 day"),
+        (12 * HOUR, "expires in 1 day"),
+        (12 * HOUR - 1, "expires in 11 hours"),
+        (2 * HOUR, "expires in 2 hours"),
+        (2 * HOUR - 1, "expires in 1 hour"),
+        (HOUR, "expires in 1 hour"),
+        (HOUR - 1, "expires in under 1 hour"),
+        (1, "expires in under 1 hour"),
+        (0, "has expired"),
+        (-1, "has expired"),
+        (-72 * HOUR, "has expired"),
+    ] {
+        assert_eq!(words(left), said, "{left}");
+    }
+    assert_eq!(expiry_words(None, NOW), "never expires");
+}
+
+/// The app is told whether the link is out, and the time left on an end it
+/// keeps, as the card stands: whatever stood as the ask was raised.
+#[test]
+fn an_asks_terms_are_told_as_its_card_stands() {
+    let asked = |already_public, keeps_expiry| store::AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public, keeps_expiry };
+    let mut c = card(1, stat("Weight"));
+    c.visibility = CardVisibility::PublicLink;
+    c.expires_at = Some(NOW + 5 * 3_600_000);
+    let at = |asked: store::AskedTerms, card: Option<&Card>, now| {
+        let said = terms_now(asked, card, now);
+        (said["already_public"].clone(), said["expires_in_days"].clone(), said.get("expires_in_hours").cloned())
+    };
+    assert_eq!(at(asked(false, false), None, NOW), (json!(false), json!(7), None), "a card still to be made");
+    assert_eq!(at(asked(true, true), None, NOW), (json!(true), json!(7), None), "kept before its card was: as it was asked");
+    // Out since it was asked; and asked as out, not out any more.
+    assert_eq!(at(asked(false, false), Some(&c), NOW), (json!(true), json!(7), None), "another end asked for is the one asked");
+    let mut kept = c.clone();
+    kept.visibility = CardVisibility::InAppOnly;
+    assert_eq!(at(asked(true, false), Some(&kept), NOW).0, json!(false));
+    let mut revoked = c.clone();
+    revoked.revoked_at = Some(NOW);
+    assert_eq!(at(asked(true, false), Some(&revoked), NOW).0, json!(false));
+    // An end it keeps runs on.
+    assert_eq!(at(asked(true, true), Some(&c), NOW), (json!(true), json!(0), Some(json!(5))));
+    assert_eq!(at(asked(true, true), Some(&c), NOW + 5 * 3_600_000 - 1), (json!(true), json!(0), Some(json!(0))));
+    for past in [0, 1, 3 * 86_400_000] {
+        assert_eq!(at(asked(true, true), Some(&c), NOW + 5 * 3_600_000 + past), (json!(false), json!(0), Some(json!(-1))), "ended {past}ms ago: nobody opens it, and no days below 0");
+    }
+    c.expires_at = None;
+    assert_eq!(at(asked(true, true), Some(&c), NOW), (json!(true), Value::Null, None), "it never ends now");
+}
+
 #[test]
 fn an_approval_is_bound_to_its_terms() {
-    let base = Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false };
-    let same = Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false };
+    let base = Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false };
+    let same = Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false };
     assert_eq!(base.digest(), same.digest());
     for other in [
         Terms { title: "Q4", ..same },
-        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(30), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false },
-        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: true, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false },
-        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: Some(store::PasswordBy::Agent), replaces_yours: false, og: CardOgMode::Rich, already_public: false },
-        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: true, og: CardOgMode::Rich, already_public: false },
-        Terms { target: "crd_x", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Minimal, already_public: false },
+        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(30), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false },
+        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: true, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false },
+        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: Some(store::PasswordBy::Agent), replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false },
+        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: true, og: CardOgMode::Rich, already_public: false, keeps_expiry: false },
+        Terms { target: "crd_x", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Minimal, already_public: false, keeps_expiry: false },
     ] {
         assert_ne!(base.digest(), other.digest());
     }
@@ -1384,12 +1443,12 @@ async fn an_action_from_the_chat_is_held_to_its_schema_and_reaches_its_thread() 
     let mut actions = cards.take_actions().unwrap();
     let c = card(1, interactive());
     cards.store.put(&c, Some(&[])).unwrap();
-    app::action(&cards, &c, json!({ "action": "vote", "choice": "yes" }), NOW, None).unwrap();
+    app::action(&cards, &c, json!({ "action": "vote", "choice": "yes" }), NOW, None).await.unwrap();
     assert_eq!(actions.try_recv().unwrap().payload, json!({ "action": "vote", "choice": "yes" }));
-    assert!(app::action(&cards, &c, json!({ "action": "vote", "choice": 1 }), NOW, None).is_err());
-    assert!(app::action(&cards, &c, json!([1]), NOW, None).is_err());
+    assert!(app::action(&cards, &c, json!({ "action": "vote", "choice": 1 }), NOW, None).await.is_err());
+    assert!(app::action(&cards, &c, json!([1]), NOW, None).await.is_err());
     let s = card(2, stat("Weight"));
-    assert!(app::action(&cards, &s, json!({}), NOW, None).unwrap_err().contains("no actions"));
+    assert!(app::action(&cards, &s, json!({}), NOW, None).await.unwrap_err().contains("no actions"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1404,21 +1463,83 @@ async fn an_action_from_the_chat_is_held_to_the_pages_own_limits() {
     cards.store.put(&loose, Some(&[])).unwrap();
     let words = |n: usize| (0..n).map(|i| (format!("k{i}"), json!("x".repeat(1000)))).collect::<serde_json::Map<_, _>>();
     let big = serde_json::Value::Object(words(http::ACTION_BODY_MOST / 1000 + 1));
-    assert!(app::action(&cards, &loose, big, NOW, None).unwrap_err().contains("at most 8 KiB"));
+    assert!(app::action(&cards, &loose, big, NOW, None).await.unwrap_err().contains("at most 8 KiB"));
     let long = json!({ "action": "vote", "choice": "x".repeat(http::ACTION_STRING_MOST + 1) });
-    assert!(app::action(&cards, &loose, long, NOW, None).unwrap_err().contains("a string in an action"));
+    assert!(app::action(&cards, &loose, long, NOW, None).await.unwrap_err().contains("a string in an action"));
     let mut deep = json!(1);
     for _ in 0..=http::ACTION_DEPTH_MOST {
         deep = json!([deep]);
     }
-    assert!(app::action(&cards, &loose, json!({ "n": deep }), NOW, None).unwrap_err().contains("nests"));
-    assert!(app::action(&cards, &loose, json!("yes"), NOW, None).unwrap_err().contains("JSON object"));
-    // A minute's worth, then refused; the page's own press counts in the same minute.
-    for _ in 0..http::ACTIONS_PER_MINUTE - 1 {
-        app::action(&cards, &loose, json!({ "action": "vote", "choice": "yes" }), NOW, None).unwrap();
+    assert!(app::action(&cards, &loose, json!({ "n": deep }), NOW, None).await.unwrap_err().contains("nests"));
+    assert!(app::action(&cards, &loose, json!("yes"), NOW, None).await.unwrap_err().contains("JSON object"));
+    // A minute's worth, then refused; the four refused above and the page's
+    // own press count in the same minute.
+    for _ in 0..http::ACTIONS_PER_MINUTE - 5 {
+        app::action(&cards, &loose, json!({ "action": "vote", "choice": "yes" }), NOW, None).await.unwrap();
     }
     assert_eq!(cards.serve(post(&loose.token, "/action", "application/json", br#"{"action":"vote","choice":"yes"}"#)).await.status, 202);
-    assert!(app::action(&cards, &loose, json!({ "action": "vote", "choice": "yes" }), NOW, None).unwrap_err().contains("try again in a minute"));
+    assert!(app::action(&cards, &loose, json!({ "action": "vote", "choice": "yes" }), NOW, None).await.unwrap_err().contains("try again in a minute"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// As on the page, every attempt from the chat takes the card's rate first,
+/// one that does not fit too, and a card past it checks nothing. A card of
+/// another kind, or a revoked one, says so and takes none.
+#[tokio::test]
+async fn an_action_from_the_chat_past_the_rate_is_refused_before_it_is_checked() {
+    let (cards, _, dir) = open();
+    let mut actions = cards.take_actions().unwrap();
+    let c = card(1, interactive());
+    let mut revoked = c.clone();
+    revoked.revoked_at = Some(NOW);
+    for _ in 0..http::ACTIONS_PER_MINUTE {
+        assert_eq!(app::action(&cards, &revoked, json!({ "action": "vote", "choice": "yes" }), NOW, None).await.unwrap_err(), "this card was revoked");
+    }
+    for _ in 0..http::ACTIONS_PER_MINUTE {
+        let refused = app::action(&cards, &c, json!({ "action": "vote", "choice": 1 }), NOW, None).await.unwrap_err();
+        assert!(refused.contains("/choice"), "held to its schema, and the revoked one's took none of its rate: {refused}");
+    }
+    // Whatever is wrong with the next, or nothing: its rate is all it hears of.
+    let held = cards.io.clone().acquire_many_owned(IO_AT_ONCE as u32).await.unwrap();
+    for next in [json!({ "action": "vote", "choice": 1 }), json!({ "action": "pay" }), json!([1]), json!("x".repeat(http::ACTION_BODY_MOST)), json!({ "action": "vote", "choice": "yes" })] {
+        let refused = tokio::time::timeout(std::time::Duration::from_secs(20), app::action(&cards, &c, next, NOW, None)).await.expect("no check is waited for");
+        assert!(refused.unwrap_err().contains("try again in a minute"));
+    }
+    drop(held);
+    assert!(actions.try_recv().is_err(), "nothing woke a thread");
+    app::action(&cards, &c, json!({ "action": "vote", "choice": "yes" }), NOW + 61_000, None).await.unwrap();
+    assert_eq!(actions.try_recv().unwrap().payload, json!({ "action": "vote", "choice": "yes" }));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The schema check of an action from the chat is card I/O's to run, off the
+/// runtime: with every slot of it taken it waits, good or bad, and the
+/// runtime goes on.
+#[tokio::test]
+async fn an_action_from_the_chat_is_checked_off_the_runtime() {
+    let (cards, _, dir) = open();
+    let mut actions = cards.take_actions().unwrap();
+    let c = card(1, interactive());
+    let held = cards.io.clone().acquire_many_owned(IO_AT_ONCE as u32).await.unwrap();
+    let (good, bad) = {
+        let mut good = std::pin::pin!(app::action(&cards, &c, json!({ "action": "vote", "choice": "yes" }), NOW, None));
+        let mut bad = std::pin::pin!(app::action(&cards, &c, json!({ "action": "vote", "choice": 1 }), NOW, None));
+        for _ in 0..3 {
+            tokio::select! {
+                biased;
+                done = &mut good => panic!("checked on the runtime: {done:?}"),
+                done = &mut bad => panic!("checked on the runtime: {done:?}"),
+                () = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
+            }
+        }
+        assert!(actions.try_recv().is_err(), "not handed on before it is checked");
+        drop(held);
+        tokio::join!(good, bad)
+    };
+    good.unwrap();
+    assert!(bad.unwrap_err().contains("/choice"));
+    assert_eq!(actions.try_recv().unwrap().payload, json!({ "action": "vote", "choice": "yes" }));
+    assert!(actions.try_recv().is_err(), "the bad one woke nothing");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1704,11 +1825,11 @@ async fn an_action_goes_to_the_thread_the_card_is_drawn_in() {
     let discussion = ThreadId::parse("thr_01JD0000000000000000000009").unwrap();
     let to = app::drawn_in(Some((&discussion, Some(&project(1)))), &c).unwrap();
     assert_eq!(to.as_ref(), Some(&discussion));
-    app::action(&cards, &c, json!({ "action": "vote", "choice": "yes" }), NOW, to).unwrap();
+    app::action(&cards, &c, json!({ "action": "vote", "choice": "yes" }), NOW, to).await.unwrap();
     assert_eq!(actions.try_recv().unwrap().thread, discussion, "the discussion it is drawn in hears it");
     assert!(app::drawn_in(Some((&discussion, Some(&project(2)))), &c).unwrap_err().contains("no card of this thread"), "never another project's");
     assert!(app::drawn_in(Some((&other_thread(), None)), &c).is_err(), "nor a thread of no project");
-    app::action(&cards, &c, json!({ "action": "vote", "choice": "yes" }), NOW, app::drawn_in(None, &c).unwrap()).unwrap();
+    app::action(&cards, &c, json!({ "action": "vote", "choice": "yes" }), NOW, app::drawn_in(None, &c).unwrap()).await.unwrap();
     assert_eq!(actions.try_recv().unwrap().thread, thread(), "drawn nowhere: its own thread");
     let _ = std::fs::remove_dir_all(dir);
 }

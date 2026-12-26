@@ -440,7 +440,7 @@ fn takes_head(w: &mut World, thread: &ThreadId) -> TurnId {
     let now = row(w, thread);
     let turn = now.turn.clone().expect("a turn runs");
     let message = now.queued.first().map(|m| m.id.clone());
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     turn
 }
 
@@ -608,6 +608,7 @@ fn a_contacts_conversation_is_not_asked() {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     );

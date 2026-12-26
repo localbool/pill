@@ -30,6 +30,7 @@ use tokio::sync::oneshot;
 use crate::keys::Keys;
 use crate::outbox::{Outbox, Speaks};
 use crate::record::Record;
+use crate::registry::Machines;
 
 /// The harnesses whose own account a member signs in on his machines from
 /// the app ([`Files::harness_sign_in`]): those that keep a sign-in of their
@@ -293,6 +294,9 @@ pub struct Files {
     /// programs
     /// ([`pill_proto::integrations_exec::INTEGRATION_EXEC_HELPERS_FEATURE`]).
     integration_exec_helpers: Mutex<HashMap<NodeId, bool>>,
+    /// Which nodes said they have Pill's own `pill-printenv` beside them
+    /// ([`pill_proto::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE`]).
+    integration_secret_env_helper: Mutex<HashMap<NodeId, bool>>,
     /// Which nodes said they let a call from elsewhere reach the address
     /// ranges its manifest names
     /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE`]).
@@ -363,9 +367,24 @@ pub struct Files {
     /// Which nodes said they run an owner's sign-in at a terminal
     /// ([`pill_proto::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_FEATURE`]).
     integration_owner_step_terminal: Mutex<HashMap<NodeId, bool>>,
+    /// The nodes that said, at their last welcome, that they answer such a
+    /// sign-in that waits for a key
+    /// ([`pill_proto::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE`]).
+    integration_owner_step_terminal_enter: Mutex<HashMap<NodeId, bool>>,
+    /// The nodes that said, at their last welcome, that they run an OAuth
+    /// device sign-in themselves
+    /// ([`pill_proto::integrations_exec::INTEGRATION_OAUTH_DEVICE_FEATURE`]).
+    integration_oauth_device: Mutex<HashMap<NodeId, bool>>,
     /// Which nodes said they write a run's own secret config file
     /// ([`pill_proto::integrations_exec::INTEGRATION_SECRET_CONFIG_FILE_FEATURE`]).
     integration_secret_config_file: Mutex<HashMap<NodeId, bool>>,
+    /// Which nodes said they point `HOME` at the profile's own folder where
+    /// a run asks for it
+    /// ([`pill_proto::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE`]).
+    integration_isolate_home: Mutex<HashMap<NodeId, bool>>,
+    /// Which nodes run on a system that gives every profile a `HOME` of its
+    /// own whatever they said ([`Files::note_system`]).
+    integration_own_home: Mutex<HashMap<NodeId, bool>>,
     /// Which nodes said they sign a profile in to AWS IAM Identity Center
     /// themselves
     /// ([`pill_proto::integrations_exec::INTEGRATION_AWS_SSO_FEATURE`]).
@@ -387,6 +406,9 @@ pub struct Files {
     /// signed in there
     /// ([`pill_proto::integrations_exec::INTEGRATION_LOCAL_SECRET_IMPORT_FEATURE`]).
     integration_local_secret_import: Mutex<HashMap<NodeId, bool>>,
+    /// Whether each node looks for and adopts a sign-in already on it
+    /// ([`pill_proto::integrations_exec::INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE`]).
+    integration_local_signin_adopt: Mutex<HashMap<NodeId, bool>>,
     /// Which nodes said they open a vault for one secret lease and give a
     /// run a leased value
     /// ([`pill_proto::integrations_exec::INTEGRATION_VAULT_LEASE_FEATURE`]).
@@ -509,6 +531,7 @@ impl Files {
             integration_exec: Mutex::new(HashMap::new()),
             integration_calls_held: Mutex::new(HashMap::new()),
             integration_exec_helpers: Mutex::new(HashMap::new()),
+            integration_secret_env_helper: Mutex::new(HashMap::new()),
             integration_egress_cidrs: Mutex::new(HashMap::new()),
             integration_egress_ports: Mutex::new(HashMap::new()),
             integration_confinement_tier: Mutex::new(HashMap::new()),
@@ -528,13 +551,18 @@ impl Files {
             integration_exec_output_file: Mutex::new(HashMap::new()),
             sandbox_file_write: Mutex::new(HashMap::new()),
             integration_owner_step_terminal: Mutex::new(HashMap::new()),
+            integration_owner_step_terminal_enter: Mutex::new(HashMap::new()),
+            integration_oauth_device: Mutex::new(HashMap::new()),
             integration_secret_config_file: Mutex::new(HashMap::new()),
+            integration_isolate_home: Mutex::new(HashMap::new()),
+            integration_own_home: Mutex::new(HashMap::new()),
             integration_aws_sso: Mutex::new(HashMap::new()),
             integration_telegram_auth: Mutex::new(HashMap::new()),
             integration_telegram_default_app: Mutex::new(HashMap::new()),
             integration_appdrop: Mutex::new(HashMap::new()),
             integration_git_token: Mutex::new(HashMap::new()),
             integration_local_secret_import: Mutex::new(HashMap::new()),
+            integration_local_signin_adopt: Mutex::new(HashMap::new()),
             integration_vault_lease: Mutex::new(HashMap::new()),
             integration_local_permission: Mutex::new(HashMap::new()),
             scopes: Mutex::new(VecDeque::new()),
@@ -905,6 +933,15 @@ impl Files {
         &self.terminals
     }
 
+    /// The system a node's hello said it runs on (`Ubuntu 24.04`), noted
+    /// before its features: one that gives every profile a `HOME` of its own
+    /// anyway need not say that it can
+    /// ([`Files::isolates_integration_home`]).
+    pub fn note_system(&self, node: &NodeId, os: &str) {
+        let own = pill_proto::integrations_exec::home_is_the_profiles(os);
+        self.integration_own_home.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), own);
+    }
+
     /// What a node said it can do, at its welcome: whether it answers the
     /// volumes, Quick Go-To and recent files, and whether it shows a path in
     /// its desktop's file manager. A node in a cloud sandbox (`sandbox`: its
@@ -949,6 +986,10 @@ impl Files {
         let confines = held.egress || held.container;
         let helpers = confines && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EXEC_HELPERS_FEATURE);
         self.integration_exec_helpers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), helpers);
+        // Whatever it confines: a call from its own machine reads the same
+        // seed files.
+        let secret_env_helper = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE);
+        self.integration_secret_env_helper.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), secret_env_helper);
         // Beside egress confinement alone: Windows without its setup reaches
         // no address.
         let cidrs = held.egress && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE);
@@ -1004,8 +1045,14 @@ impl Files {
         self.sandbox_file_write.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), sandbox_saves);
         let owner_step_terminal = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_FEATURE);
         self.integration_owner_step_terminal.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), owner_step_terminal);
+        let terminal_enter = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE);
+        self.integration_owner_step_terminal_enter.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), terminal_enter);
+        let oauth_device = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_OAUTH_DEVICE_FEATURE);
+        self.integration_oauth_device.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), oauth_device);
         let secret_config_file = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_SECRET_CONFIG_FILE_FEATURE);
         self.integration_secret_config_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), secret_config_file);
+        let isolate_home = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE);
+        self.integration_isolate_home.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), isolate_home);
         let aws_sso = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_AWS_SSO_FEATURE);
         self.integration_aws_sso.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), aws_sso);
         let telegram_auth = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_TELEGRAM_AUTH_FEATURE);
@@ -1018,6 +1065,9 @@ impl Files {
         self.integration_git_token.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), git_token);
         let local_secret_import = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_LOCAL_SECRET_IMPORT_FEATURE);
         self.integration_local_secret_import.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), local_secret_import);
+        // Never a cloud sandbox's link: a person is signed in on no such machine.
+        let local_signin = !sandbox && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE);
+        self.integration_local_signin_adopt.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), local_signin);
         let vault_lease = !sandbox && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_VAULT_LEASE_FEATURE);
         self.integration_vault_lease.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), vault_lease);
         // Never a cloud sandbox's link: a permission is a Mac's own.
@@ -1076,6 +1126,7 @@ impl Files {
         drop_from(&self.integration_exec, node);
         drop_from(&self.integration_calls_held, node);
         drop_from(&self.integration_exec_helpers, node);
+        drop_from(&self.integration_secret_env_helper, node);
         drop_from(&self.integration_egress_cidrs, node);
         drop_from(&self.integration_egress_ports, node);
         drop_from(&self.integration_confinement_tier, node);
@@ -1095,13 +1146,18 @@ impl Files {
         drop_from(&self.integration_exec_output_file, node);
         drop_from(&self.sandbox_file_write, node);
         drop_from(&self.integration_owner_step_terminal, node);
+        drop_from(&self.integration_owner_step_terminal_enter, node);
+        drop_from(&self.integration_oauth_device, node);
         drop_from(&self.integration_secret_config_file, node);
+        drop_from(&self.integration_isolate_home, node);
+        drop_from(&self.integration_own_home, node);
         drop_from(&self.integration_aws_sso, node);
         drop_from(&self.integration_telegram_auth, node);
         drop_from(&self.integration_telegram_default_app, node);
         drop_from(&self.integration_appdrop, node);
         drop_from(&self.integration_git_token, node);
         drop_from(&self.integration_local_secret_import, node);
+        drop_from(&self.integration_local_signin_adopt, node);
         drop_from(&self.integration_vault_lease, node);
         drop_from(&self.integration_local_permission, node);
         self.roots_named.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(at, _), _| at != node);
@@ -1145,6 +1201,7 @@ impl Files {
             || has(&self.integration_exec, node)
             || has(&self.integration_calls_held, node)
             || has(&self.integration_exec_helpers, node)
+            || has(&self.integration_secret_env_helper, node)
             || has(&self.integration_egress_cidrs, node)
             || has(&self.integration_egress_ports, node)
             || has(&self.integration_confinement_tier, node)
@@ -1160,12 +1217,16 @@ impl Files {
             || has(&self.integration_exec_output_file, node)
             || has(&self.sandbox_file_write, node)
             || has(&self.integration_owner_step_terminal, node)
+            || has(&self.integration_owner_step_terminal_enter, node)
+            || has(&self.integration_oauth_device, node)
             || has(&self.integration_mcp_probe, node)
             || has(&self.integration_mcp_json_probe, node)
             || has(&self.integration_custom_plugins, node)
             || has(&self.integration_retention_purge, node)
             || has(&self.integration_runtime_v3, node)
             || has(&self.integration_secret_config_file, node)
+            || has(&self.integration_isolate_home, node)
+            || has(&self.integration_own_home, node)
             || has(&self.agent_reads, node)
             || has(&self.agent_writes, node)
             || has(&self.folder_policy, node)
@@ -1176,6 +1237,7 @@ impl Files {
             || has(&self.integration_appdrop, node)
             || has(&self.integration_git_token, node)
             || has(&self.integration_local_secret_import, node)
+            || has(&self.integration_local_signin_adopt, node)
             || has(&self.integration_vault_lease, node)
             || has(&self.integration_local_permission, node)
             || self.roots_named.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keys().any(|(at, _)| at == node)
@@ -1764,6 +1826,41 @@ impl Files {
         }
     }
 
+    /// [`Files::node_resolved`], refused where that is none of `machines`.
+    async fn node_resolved_among(&self, record: &Record, actor: &Actor, machines: &Machines, named: Option<&str>, place: Option<&Place>) -> Result<NodeId, String> {
+        self.named_among(machines, named, place)?;
+        let node = self.node_resolved(record, actor, named, place).await?;
+        machines.allow(&node)?;
+        Ok(node)
+    }
+
+    /// [`Files::named_among`], for a read that something else may refuse
+    /// before its machine is found.
+    pub(crate) async fn names_one_of(&self, record: &Record, actor: &Actor, machines: &Machines, named: Option<&str>, place: Option<&pill_proto::PlaceId>) -> Result<(), String> {
+        if *machines == Machines::Any {
+            return Ok(());
+        }
+        self.named_among(machines, named, find_place(record, actor, place).await?.as_ref())
+    }
+
+    /// Refuses the machine a read names (by its id or its name, else by a
+    /// place) where it is none of `machines`, before it is said whether it is
+    /// away. What it names by nothing, or by a name no machine has, is
+    /// weighed once it is found.
+    fn named_among(&self, machines: &Machines, named: Option<&str>, place: Option<&Place>) -> Result<(), String> {
+        machines.allow_some()?;
+        if *machines == Machines::Any {
+            return Ok(());
+        }
+        let paired = |by: &str| self.keys.nodes().into_iter().find(|node| !node.revoked && (node.id.as_str() == by || node.name == by)).map(|node| node.id);
+        let node = match (named.map(str::trim).filter(|named| !named.is_empty()), place) {
+            (Some(named), _) => paired(named),
+            (None, Some(place)) => place.node.clone().or_else(|| paired(&place.name)),
+            (None, None) => None,
+        };
+        node.map_or(Ok(()), |node| machines.allow(&node))
+    }
+
     /// The machine a place reads on: the node it names, else the paired one
     /// named like it, connected; never another. A server away that is not
     /// `actor`'s to know of is none named like it ([`Files::unsaid`]).
@@ -1861,14 +1958,21 @@ impl Files {
     /// a node's 1 MiB a piece, so a pill.link block of [`RELAY_BLOCK`] comes
     /// in one round trip. Any other caller gets the piece as ever.
     pub async fn read(&self, record: &Record, wanted: Wanted) -> Result<Read, String> {
-        let mut read = self.read_any(record, wanted).await;
+        self.read_on_any_of(record, wanted, &Machines::Any).await
+    }
+
+    /// [`Files::read`], on one of `machines` alone: where it would go to
+    /// any other, or be looked for on several, it is refused with nothing
+    /// asked of them. A file the hub keeps is its own.
+    pub(crate) async fn read_on_any_of(&self, record: &Record, wanted: Wanted, machines: &Machines) -> Result<Read, String> {
+        let mut read = self.read_any(record, wanted, machines).await;
         if let Ok(Read::Piece(piece)) = &mut read {
             offer_piece_bytes(piece);
         }
         read
     }
 
-    async fn read_any(&self, record: &Record, wanted: Wanted) -> Result<Read, String> {
+    async fn read_any(&self, record: &Record, wanted: Wanted, machines: &Machines) -> Result<Read, String> {
         if let Wanted::File { thread: Some(thread), path, offset, length, .. } = &wanted {
             if let Some(read) = self.kept_piece(thread, path, *offset, *length).await {
                 return read;
@@ -1926,7 +2030,7 @@ impl Files {
             Wanted::File { thread: Some(thread), path, offset, length, .. } if crate::reply_media::is_picture_name(path) => Some((thread.clone(), path.clone(), *offset, *length, [looked.folder.clone(), looked.works.clone()].into_iter().flatten().collect::<Vec<String>>())),
             _ => None,
         };
-        let read = self.read_looked(record, wanted, named, thread, looked).await;
+        let read = self.read_looked(record, wanted, named, thread, looked, machines).await;
         // A read that failed may have gone by a stale look-up (the thread
         // moved, its place changed): the next one looks again.
         let failed = match &read {
@@ -2020,8 +2124,14 @@ impl Files {
 
     /// The rest of [`Files::read`], once the thread, place and project it
     /// names are looked up: routed to a machine, and read there.
-    async fn read_looked(&self, record: &Record, wanted: Wanted, named: Option<NodeId>, thread: Option<ThreadId>, looked: Looked) -> Result<Read, String> {
+    async fn read_looked(&self, record: &Record, wanted: Wanted, named: Option<NodeId>, thread: Option<ThreadId>, looked: Looked, machines: &Machines) -> Result<Read, String> {
         let Looked { thread_node, place, project, folder, works } = looked;
+        // The machine named, or the thread's or the place's own: refused
+        // before it is said whether it is away.
+        machines.allow_some()?;
+        if let Some(node) = named.as_ref().or(thread_node.as_ref()).or(place.as_ref().and_then(|place| place.node.as_ref())) {
+            machines.allow(node)?;
+        }
         let for_thread = matches!(&wanted, Wanted::File { thread: Some(_), .. });
         // A thread in a cloud sandbox (its own, or a helper over its
         // parent's link), with no machine of its own: its file is read on
@@ -2073,6 +2183,12 @@ impl Files {
                 }
             }
         };
+        match (&route, machines) {
+            (_, Machines::Any) => {}
+            (Route::One(node), _) => machines.allow(node)?,
+            // Looked for on several: never on the hub's own alone.
+            (Route::AskAll(_) | Route::PlaceThenAll(..), Machines::HubsOwn(_)) => return Err(pill_record::DEVICE_ONLY.into()),
+        }
         // The folders a restricted read is held to: only a machine from
         // before `unrestricted` reads inside them (`files_v2` is newer), so
         // they are worked out (every project, thread and item looked
@@ -2227,13 +2343,15 @@ impl Files {
     /// ask. A contact's conversation reads nothing here: the owner's
     /// machines are never theirs to look at.
     pub async fn agent_read(&self, record: &Record, way: Option<&crate::way_in::WayIn>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
-        self.agent_read_with(record, way, actor, name, args, None).await
+        self.agent_read_with(record, way, actor, &Machines::Any, name, args, None).await
     }
 
-    /// [`Files::agent_read`], for a caller that reads one file in several
-    /// (`files_save_from_node`): `once` holds what the member said yes to,
-    /// so he is asked for the file whole, never for each piece.
-    pub(crate) async fn agent_read_with(&self, record: &Record, way: Option<&crate::way_in::WayIn>, actor: &Actor, name: &str, args: Value, once: Option<&mut Option<HostGrant>>) -> Result<Value, String> {
+    /// [`Files::agent_read`], on one of `machines` alone (or of the hub's
+    /// kept files). `once`, for a caller that reads one file in several
+    /// (`files_save_from_node`), holds what the member said yes to, so he is
+    /// asked for the file whole, never for each piece.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn agent_read_with(&self, record: &Record, way: Option<&crate::way_in::WayIn>, actor: &Actor, machines: &Machines, name: &str, args: Value, once: Option<&mut Option<HostGrant>>) -> Result<Value, String> {
         let args = if args.is_null() { json!({}) } else { args };
         let shape = |err: serde_json::Error| format!("the arguments of `{name}`: {err}");
         // Who reads: never a contact's conversation, nor a caller that is
@@ -2249,14 +2367,14 @@ impl Files {
             return Err(VM_READS_NO_MACHINE.into());
         }
         if matches!(name, "files.volumes" | "files.find" | "files.recent") {
-            return self.node_files(record, actor, name, args).await;
+            return self.node_files(record, actor, machines, name, args).await;
         }
         if name == "files.grep" {
-            return Box::pin(self.grep(record, actor, args)).await;
+            return Box::pin(self.grep(record, actor, machines, args)).await;
         }
         if name == "files.reveal" {
             let asked: NodeRevealArgs = serde_json::from_value(args).map_err(shape)?;
-            return self.reveal(record, actor, asked).await;
+            return self.reveal(record, actor, machines, asked).await;
         }
         let (node, place, path, order) = match name {
             "files.list_on_node" => {
@@ -2330,7 +2448,7 @@ impl Files {
             Actor::Thread { thread } => Some(Box::pin(self.piece_walls(record, thread, &path, matches!(order, Order::List { .. }))).await?),
             _ => None,
         };
-        let node = self.node_resolved(record, actor, node.as_deref(), found.as_ref()).await?;
+        let node = self.node_resolved_among(record, actor, machines, node.as_deref(), found.as_ref()).await?;
         self.managed_read_ok(record, actor, &node).await?;
         // Outside the folders it is allowed there: refused before the member
         // is asked anything of it, and looked at again once he answered.
@@ -2682,12 +2800,13 @@ impl Files {
     /// has and `actor` sees ([`find_place`]), checked before anything else.
     /// Asked of the member first, where the caller's approvals say so (`op`,
     /// of `paths`).
-    async fn node_of(&self, record: &Record, actor: &Actor, named: Option<&str>, place: Option<&pill_proto::PlaceId>, op: HostOp, paths: &[&str]) -> Result<NodeId, String> {
+    #[allow(clippy::too_many_arguments)]
+    async fn node_of(&self, record: &Record, actor: &Actor, machines: &Machines, named: Option<&str>, place: Option<&pill_proto::PlaceId>, op: HostOp, paths: &[&str]) -> Result<NodeId, String> {
         let found = find_place(record, actor, place).await?;
         if self.names_hub(named) {
             return Err("the hub's own machine has no volumes or index here: name a connected machine".into());
         }
-        let node = self.node_resolved(record, actor, named, found.as_ref()).await?;
+        let node = self.node_resolved_among(record, actor, machines, named, found.as_ref()).await?;
         self.managed_read_ok(record, actor, &node).await?;
         self.confirm_host_file_access(record, actor, op, &node, paths).await?;
         Ok(node)
@@ -2804,7 +2923,7 @@ impl Files {
     /// node from before agent reads is never asked: it would search with
     /// no walls (it is told to update). Waited on for [`GREP_WAIT`] at most,
     /// then stopped, what it found given.
-    async fn grep(&self, record: &Record, actor: &Actor, args: Value) -> Result<Value, String> {
+    async fn grep(&self, record: &Record, actor: &Actor, machines: &Machines, args: Value) -> Result<Value, String> {
         let asked: pill_proto::NodeGrepArgs = crate::tool_args::from_args(args).map_err(|err| format!("the arguments of `files.grep`: {err}"))?;
         if asked.query.is_empty() || asked.query.chars().count() > pill_proto::GREP_QUERY_CHARS_MOST || asked.query.chars().any(|c| c == '\n' || c == '\r' || c == '\0') {
             return Err(format!("a query is one line of 1 to {} characters", pill_proto::GREP_QUERY_CHARS_MOST));
@@ -2825,7 +2944,7 @@ impl Files {
             }
             _ => None,
         };
-        let node = self.node_resolved(record, actor, asked.node.as_deref(), found.as_ref()).await?;
+        let node = self.node_resolved_among(record, actor, machines, asked.node.as_deref(), found.as_ref()).await?;
         self.managed_read_ok(record, actor, &node).await?;
         // Under fine-grained folder access: only in the folders the thread
         // is allowed there, before the member is asked anything of another,
@@ -2943,13 +3062,13 @@ impl Files {
     /// `files.volumes`, `files.find` and `files.recent`: asked of the node,
     /// and what it says of threads' own folders held to what the caller
     /// may see ([`crate::reads::Sight`]) before it is answered.
-    async fn node_files(&self, record: &Record, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    async fn node_files(&self, record: &Record, actor: &Actor, machines: &Machines, name: &str, args: Value) -> Result<Value, String> {
         let shape = |err: serde_json::Error| format!("the arguments of `{name}`: {err}");
         let id = self.order_id("files");
         match name {
             "files.volumes" => {
                 let asked: NodeVolumesArgs = crate::tool_args::from_args(args).map_err(shape)?;
-                let node = self.node_of(record, actor, asked.node.as_deref(), asked.place.as_ref(), HostOp::Volumes, &[]).await?;
+                let node = self.node_of(record, actor, machines, asked.node.as_deref(), asked.place.as_ref(), HostOp::Volumes, &[]).await?;
                 self.takes_files_v2(&node)?;
                 match self.ask(&node, id.clone(), HubFrame::ListVolumes(ListVolumes { id, fresh: asked.fresh })).await? {
                     NodeFrame::VolumesPage(page) => match page.error {
@@ -2976,7 +3095,7 @@ impl Files {
                         return Err(pill_proto::node_files::host_never_read(never));
                     }
                 }
-                let node = self.node_of(record, actor, asked.node.as_deref(), asked.place.as_ref(), HostOp::Find, &[&query]).await?;
+                let node = self.node_of(record, actor, machines, asked.node.as_deref(), asked.place.as_ref(), HostOp::Find, &[&query]).await?;
                 self.takes_files_v2(&node)?;
                 // A warm or fresh find, or a node due them: the project
                 // folders, and what the caller sees, read whole. A key typed:
@@ -3029,7 +3148,7 @@ impl Files {
             }
             "files.recent" => {
                 let asked: NodeRecentArgs = crate::tool_args::from_args(args).map_err(shape)?;
-                let node = self.node_of(record, actor, asked.node.as_deref(), asked.place.as_ref(), HostOp::Recent, &[]).await?;
+                let node = self.node_of(record, actor, machines, asked.node.as_deref(), asked.place.as_ref(), HostOp::Recent, &[]).await?;
                 self.takes_files_v2(&node)?;
                 let scope = self.scope(record, actor).await?;
                 let groups = asked.limit.unwrap_or(pill_proto::RECENT_THREADS).clamp(1, pill_proto::RECENT_THREADS_MOST) as usize;
@@ -3095,7 +3214,7 @@ impl Files {
     /// only of a thread it sees, at a place it sees ([`place_seen_in`]).
     /// Refused at once for a machine that does not show paths
     /// ([`Files::takes_reveal`]) or is offline.
-    async fn reveal(&self, record: &Record, actor: &Actor, asked: NodeRevealArgs) -> Result<Value, String> {
+    async fn reveal(&self, record: &Record, actor: &Actor, machines: &Machines, asked: NodeRevealArgs) -> Result<Value, String> {
         // Held to who may show files here as well as to the tool list: a
         // thread only when its tools hold `files_reveal` (the owner's and
         // Home's), whichever way it calls.
@@ -3148,7 +3267,12 @@ impl Files {
             })
             .await
             .map_err(|err| err.to_string())?;
-        let node = match asked.node.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        let named = asked.node.as_deref().map(str::trim).filter(|n| !n.is_empty());
+        match (named, &thread_node) {
+            (None, Some(node)) => machines.allow(node)?,
+            _ => self.named_among(machines, named, place.as_ref())?,
+        }
+        let node = match named {
             Some(named) => self.node_named_for(record, actor, Some(named), None).await?,
             // Never a file looked for on several (`for_thread` false): one
             // machine, or why not, in a reveal's words.
@@ -3166,6 +3290,7 @@ impl Files {
                 }
             },
         };
+        machines.allow(&node)?;
         self.managed_read_ok(record, actor, &node).await?;
         self.takes_reveal(&node)?;
         // A key or a login is never shown for an agent either.
@@ -3439,8 +3564,9 @@ impl Files {
     /// `files.read_from_node` reads. A thread's every piece is held to its
     /// walls again before its machine is asked ([`Files::allowed_now`]).
     /// The first byte is read here, so the file is known to be there and its
-    /// size known: the reader and the size.
-    pub(crate) async fn agent_pieces(self: &Arc<Self>, record: &Record, actor: &Actor, path: &str, node: Option<&str>, place: Option<&pill_proto::PlaceId>) -> Result<(AgentPieces, u64), String> {
+    /// size known: the reader and the size. On one of `machines` alone: its
+    /// every piece is read on the machine found here.
+    pub(crate) async fn agent_pieces(self: &Arc<Self>, record: &Record, actor: &Actor, machines: &Machines, path: &str, node: Option<&str>, place: Option<&pill_proto::PlaceId>) -> Result<(AgentPieces, u64), String> {
         // Never for a thread in an Isolated VM, a machine named or not.
         if crate::file_write::actor_in_vm(record, actor).await? {
             return Err(VM_READS_NO_MACHINE.into());
@@ -3461,7 +3587,7 @@ impl Files {
                     Actor::Thread { thread } => Some(Box::pin(self.piece_walls(record, thread, &path, false)).await?),
                     _ => None,
                 };
-                let node = self.node_resolved(record, actor, named, found.as_ref()).await?;
+                let node = self.node_resolved_among(record, actor, machines, named, found.as_ref()).await?;
                 self.managed_read_ok(record, actor, &node).await?;
                 // As [`Files::agent_read`]: before the member is asked, and
                 // again for each piece.
@@ -3474,6 +3600,7 @@ impl Files {
             }
             _ => return Err("only the member, the hub or a thread reads files on a node".into()),
         };
+        machines.allow(&node)?;
         let name = path.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or("file").to_owned();
         let mut pieces = AgentPieces { files: self.clone(), record: record.clone(), actor: actor.clone(), node, path, within, thread: on_thread, walls: tokio::sync::Mutex::new(walls), name, expected_size: None };
         let (_, size) = pieces.read(0, 1).await?;
@@ -3784,6 +3911,14 @@ impl Files {
         self.integration_exec_helpers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
+    /// Whether `node` said, at its last welcome, that it has Pill's own
+    /// `pill-printenv` beside it
+    /// ([`pill_proto::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE`]).
+    /// Not known is no: it is sent the system's `printenv` in its place.
+    pub fn has_integration_secret_env_helper(&self, node: &NodeId) -> bool {
+        self.integration_secret_env_helper.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
     /// Whether `node` said, at its last welcome, that it lets a call from
     /// elsewhere reach the address ranges its manifest names
     /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE`]),
@@ -3916,11 +4051,35 @@ impl Files {
         self.integration_owner_step_terminal.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
+    /// Whether `node` said, at its last welcome, that it answers an owner's
+    /// sign-in at a terminal that waits for a key
+    /// ([`pill_proto::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE`]).
+    pub fn answers_owner_step_terminal(&self, node: &NodeId) -> bool {
+        self.integration_owner_step_terminal_enter.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
+    /// Whether `node` said, at its last welcome, that it runs an OAuth
+    /// device sign-in itself
+    /// ([`pill_proto::integrations_exec::INTEGRATION_OAUTH_DEVICE_FEATURE`]).
+    pub fn signs_in_oauth_device(&self, node: &NodeId) -> bool {
+        self.integration_oauth_device.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
     /// Whether `node` said, at its last welcome, that it writes a run's own
     /// secret config file
     /// ([`pill_proto::integrations_exec::INTEGRATION_SECRET_CONFIG_FILE_FEATURE`]).
     pub fn writes_integration_secret_config_file(&self, node: &NodeId) -> bool {
         self.integration_secret_config_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
+    /// Whether a run on `node` has a `HOME` of the profile's own: it said, at
+    /// its last welcome, that it points `HOME` there where a run asks for it
+    /// ([`pill_proto::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE`]),
+    /// or its system does so for every run ([`Files::note_system`]): an older
+    /// Linux machine runs one as it always has.
+    pub fn isolates_integration_home(&self, node: &NodeId) -> bool {
+        let yes = |map: &Mutex<HashMap<NodeId, bool>>| map.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false);
+        yes(&self.integration_isolate_home) || yes(&self.integration_own_home)
     }
 
     /// Whether `node` said, at its last welcome, that it signs a profile in
@@ -3965,6 +4124,13 @@ impl Files {
         self.integration_local_secret_import.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
+    /// Whether `node` said, at its last welcome, that it looks for a
+    /// sign-in already on that machine and adopts one
+    /// ([`pill_proto::integrations_exec::INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE`]).
+    pub fn adopts_local_signins(&self, node: &NodeId) -> bool {
+        self.integration_local_signin_adopt.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
     /// Whether `node` said it opens a vault for one secret lease and gives a
     /// run a leased value. Not known is no: nothing leased is sent to it.
     pub fn opens_vault_leases(&self, node: &NodeId) -> bool {
@@ -4002,9 +4168,14 @@ impl Files {
     /// machine away, gone or silent ([`IntegrationCallError::Transport`],
     /// nothing the call itself did), or anything else (a machine from
     /// before, a refusal, an unexpected answer).
-    pub(crate) async fn integration_checked(&self, node: &NodeId, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
+    pub(crate) async fn integration_checked(&self, node: &NodeId, mut op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
         if !self.outbox.connected(node) {
             return Err(IntegrationCallError::Transport(away(&self.name_of(node))));
+        }
+        // A node without Pill's own secret helper could not read an order
+        // that names it: it is sent the system's, as before there was one.
+        if !self.has_integration_secret_env_helper(node) {
+            op.lower_secret_env_helper();
         }
         if let Err(why) = self.integration_gates(node, &op) {
             // Gone while its gates were read: its absence, not a machine from before.
@@ -4088,9 +4259,18 @@ impl Files {
         // An older node would run a sign-in that opens its window only at a
         // terminal on pipes, where it fails at once.
         owner_step_terminal_gate(op, self.runs_owner_step_at_a_terminal(node), &self.name_of(node))?;
+        // An older node would leave the sign-in waiting for a key until its
+        // time ran out.
+        owner_step_terminal_enter_gate(op, self.answers_owner_step_terminal(node), &self.name_of(node))?;
+        // An older node would drop the ask and run the program with no
+        // words of its own, or say it signed out with the token still kept.
+        oauth_device_gate(op, self.signs_in_oauth_device(node), &self.name_of(node))?;
         // An older node would drop the secret config file without a word,
         // and the tool would read its owner's own config in its place.
         secret_config_file_gate(op, self.writes_integration_secret_config_file(node), &self.name_of(node))?;
+        // An older node would drop the ask without a word, and on macOS the
+        // tool would read and write its owner's own home.
+        isolate_home_gate(op, self.isolates_integration_home(node), &self.name_of(node))?;
         // An older node would run the CLI's own `aws sso login`, whose cache
         // is the person's `~/.aws`, and hand the program no credentials.
         aws_sso_gate(op, self.signs_in_aws_sso(node), &self.name_of(node))?;
@@ -4108,6 +4288,7 @@ impl Files {
         // An older node would refuse the order as one it cannot read: said
         // plainly, with the way that works there.
         local_secret_import_gate(op, self.imports_local_secrets(node))?;
+        local_signin_gate(op, self.adopts_local_signins(node), &self.name_of(node))?;
         // An older node would not know a vault order, and would drop a
         // leased value without a word: never sent one (fails closed).
         if op.needs_vault_lease_feature() && !self.opens_vault_leases(node) {
@@ -6807,7 +6988,7 @@ mod waiting_tests {
             assert!(files.member_route(None, None, Some(&named), true, &[]).is_err() && files.member_route(None, None, None, true, &[]).is_err(), "nor asked for the member's file");
             for thread in [&w.ours, &w.other, &w.home] {
                 assert_eq!(files.managed_read_ok(&w.record, thread, node).await, Err("no machine is paired as that".to_owned()), "refused to a thread");
-                assert_eq!(files.node_of(&w.record, thread, Some(node.as_str()), None, super::HostOp::Volumes, &[]).await, Err("no machine is paired as that".to_owned()));
+                assert_eq!(files.node_of(&w.record, thread, &crate::registry::Machines::Any, Some(node.as_str()), None, super::HostOp::Volumes, &[]).await, Err("no machine is paired as that".to_owned()));
             }
             assert_eq!(files.managed_read_ok(&w.record, &Actor::Hub, node).await, Ok(()), "the hub's own is never held");
         }
@@ -6848,14 +7029,14 @@ mod waiting_tests {
             if let Some(managed) = mark.clone() {
                 w.files.note_agent_managed(&w.node, managed);
             }
-            let refused = w.files.reveal(&w.record, &w.home, asked()).await;
+            let refused = w.files.reveal(&w.record, &w.home, &crate::registry::Machines::Any, asked()).await;
             assert_eq!(refused, Err("no machine is paired as that".to_owned()), "{mark:?}");
         }
         assert!(w.sent.try_recv().is_err(), "nothing went to it");
 
         for (mark, actor) in [(None, &w.home), (server, &pill_proto::Actor::Hub)] {
             w.files.note_agent_managed(&w.node, mark);
-            let asked = w.files.reveal(&w.record, actor, asked());
+            let asked = w.files.reveal(&w.record, actor, &crate::registry::Machines::Any, asked());
             let answer = async {
                 let HubFrame::RevealFile(reveal) = next_order(&mut w.sent).await else { panic!("not a reveal") };
                 w.files.answered(&w.node, NodeFrame::FileRevealed(FileRevealed { id: reveal.id, path: Some("/srv/a.txt".into()), error: None }));
@@ -7052,6 +7233,71 @@ mod waiting_tests {
                 assert!(matches!(got, Ok(IntegrationResult::Refused { .. })), "{said:?}: {got:?}");
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A seed file that names Pill's own secret helper goes as it is to a
+    /// machine that says it has one, whatever that can confine, and with the
+    /// system's `printenv` in its place to one from before it, whose helper
+    /// programs are still asked of it.
+    #[tokio::test]
+    async fn a_secret_helper_goes_by_name_only_to_a_machine_that_has_it() {
+        use pill_proto::integrations_exec::{
+            IntegrationAnswer, IntegrationOp, IntegrationResult, IntegrationRunSpec, SeedFile, SeedPart, INTEGRATION_EGRESS_CONFINEMENT_FEATURE as EGRESS, INTEGRATION_EXEC_FEATURE as EXEC,
+            INTEGRATION_EXEC_HELPERS_FEATURE as HELPERS, INTEGRATION_PROFILES_V2_FEATURE as PROFILES, INTEGRATION_SANDBOX_FEATURE as SANDBOX, INTEGRATION_SECRET_ENV_HELPER_FEATURE as SECRET,
+        };
+        use pill_proto::wire::NodeFrame;
+        let dir = std::env::temp_dir().join(format!("pill-files-secret-helper-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), Kek::random().unwrap()).unwrap();
+        let node: NodeId = pill_proto::IdGen::new().id(1);
+        let outbox = Outbox::default();
+        let files = Files::new(outbox.clone(), Arc::new(keys));
+        let (line, mut sent) = outbox.line();
+        files.note_agent_managed(&node, None);
+        outbox.put(&node, 1, line);
+        let named = |part: SeedPart, helper: &str, proxied: bool| IntegrationRunSpec {
+            integration_id: "emails".into(),
+            profile: "work".into(),
+            program: "himalaya".into(),
+            proxied,
+            exec_helpers: vec![helper.into()],
+            seed_files: vec![SeedFile { path: "config/c.toml".into(), parts: vec![SeedPart::Text("[\"".into()), part, SeedPart::Text("\"]".into())], overwrite: true, ..SeedFile::default() }],
+            ..IntegrationRunSpec::default()
+        };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 5_000, max_output_bytes: 64, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        assert!(!files.has_integration_secret_env_helper(&node), "not known is no");
+        let confines = [EXEC, PROFILES, SANDBOX, EGRESS, HELPERS];
+        for (said, proxied, has) in [
+            (confines.to_vec(), true, false),
+            (confines.iter().copied().chain([SECRET]).collect(), true, true),
+            // One that confines nothing runs its own machine's calls alone,
+            // and has the helper all the same.
+            (vec![EXEC, PROFILES, SECRET], false, true),
+            (vec![EXEC, PROFILES], false, false),
+        ] {
+            files.note_features(&node, &said.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>(), false);
+            assert_eq!(files.has_integration_secret_env_helper(&node), has, "{said:?}");
+            let asked = files.integration(&node, exec(named(SeedPart::SecretEnvHelper, "pill-printenv", proxied)), Duration::from_secs(5));
+            let answer = async {
+                let HubFrame::Integration(order) = next_order(&mut sent).await else { panic!("not an integration order") };
+                files.answered(&node, NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result: IntegrationResult::Refused { reason: "heard".into() } }));
+                order.op
+            };
+            let (got, op) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(asked, answer) }).await.expect("answered");
+            assert!(matches!(got, Ok(IntegrationResult::Refused { .. })), "{said:?}: {got:?}");
+            let wanted = if has { named(SeedPart::SecretEnvHelper, "pill-printenv", proxied) } else { named(SeedPart::Text("printenv".into()), "printenv", proxied) };
+            assert_eq!(op, exec(wanted), "{said:?}");
+        }
+        // Its helper programs are asked of a machine from before both.
+        files.note_features(&node, &[EXEC, PROFILES, SANDBOX, EGRESS].map(str::to_owned), false);
+        let why = files.integration(&node, exec(named(SeedPart::SecretEnvHelper, "pill-printenv", true)), Duration::from_secs(5)).await.expect_err("never sent");
+        assert!(why.contains("from before integrations' helper programs"), "{why}");
+        assert!(sent.try_recv().is_err(), "nothing went to the machine");
+        files.note_features(&node, &[SECRET.to_owned()], false);
+        files.forget_node(&node);
+        assert!(!files.has_integration_secret_env_helper(&node) && !files.holds(&node), "let go with the node");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -7862,9 +8108,9 @@ mod waiting_tests {
         let record = crate::record::Record::stopped();
         let place: pill_proto::PlaceId = pill_proto::IdGen::new().id(2);
 
-        assert_eq!(files.node_of(&record, &pill_proto::Actor::Hub, Some("studio"), None, super::HostOp::Volumes, &[]).await.as_ref(), Ok(&node));
-        assert_eq!(files.node_of(&record, &pill_proto::Actor::Hub, None, None, super::HostOp::Volumes, &[]).await.as_ref(), Ok(&node), "the one connected");
-        assert!(files.node_of(&record, &pill_proto::Actor::Hub, Some("studio"), Some(&place), super::HostOp::Volumes, &[]).await.is_err(), "a place named is looked up");
+        assert_eq!(files.node_of(&record, &pill_proto::Actor::Hub, &crate::registry::Machines::Any, Some("studio"), None, super::HostOp::Volumes, &[]).await.as_ref(), Ok(&node));
+        assert_eq!(files.node_of(&record, &pill_proto::Actor::Hub, &crate::registry::Machines::Any, None, None, super::HostOp::Volumes, &[]).await.as_ref(), Ok(&node), "the one connected");
+        assert!(files.node_of(&record, &pill_proto::Actor::Hub, &crate::registry::Machines::Any, Some("studio"), Some(&place), super::HostOp::Volumes, &[]).await.is_err(), "a place named is looked up");
 
         let asked = files.agent_read(&record, None, &pill_proto::Actor::Hub, "files.read_from_node", serde_json::json!({ "node": "studio", "path": "/srv/a.txt" }));
         let answer = async {
@@ -8358,6 +8604,19 @@ fn owner_step_input_refusal(machine: &str) -> String {
     format!("{machine} runs a Pill from before sign-ins finished with a code: update Pill on that machine, then try again")
 }
 
+/// Whether a node that gives a profile a `HOME` of its own (`isolate_home`:
+/// [`Files::isolates_integration_home`]) or not may be sent
+/// `op`, or, for one from before, that it must be updated
+/// ([`pill_proto::integrations_exec::IntegrationOp::needs_isolate_home_feature`]).
+pub fn isolate_home_gate(op: &pill_proto::integrations_exec::IntegrationOp, isolate_home: bool, machine: &str) -> Result<(), String> {
+    // Plain words, as [`owner_step_terminal_gate`] says why: a browser
+    // sign-in's sheet shows them.
+    if op.needs_isolate_home_feature() && !isolate_home {
+        return Err(format!("{machine} needs a newer Pill for this integration: update Pill on that machine, then try again"));
+    }
+    Ok(())
+}
+
 /// Whether a node that said `integration_owner_step_terminal` (or not) may
 /// be sent `op`, or, for one from before (or one that cannot open a
 /// terminal), that it must be updated
@@ -8368,6 +8627,28 @@ pub fn owner_step_terminal_gate(op: &pill_proto::integrations_exec::IntegrationO
     // closed before you signed in", the very words this is here to replace.
     if op.needs_owner_step_terminal_feature() && !terminal {
         return Err(format!("{machine} runs a Pill from before sign-ins that open their own window: update Pill on that machine, then try again"));
+    }
+    Ok(())
+}
+
+/// Whether a node that said `integration_owner_step_terminal_enter` (or
+/// not) may be sent `op`, or, for one from before, that it must be updated
+/// ([`pill_proto::integrations_exec::IntegrationOp::needs_owner_step_terminal_enter_feature`]):
+/// in plain words, as [`owner_step_terminal_gate`] says why.
+pub fn owner_step_terminal_enter_gate(op: &pill_proto::integrations_exec::IntegrationOp, answers: bool, machine: &str) -> Result<(), String> {
+    if op.needs_owner_step_terminal_enter_feature() && !answers {
+        return Err(format!("{machine} runs a Pill from before this browser sign-in: update Pill on that machine, then try again"));
+    }
+    Ok(())
+}
+
+/// Whether a node that said `integration_oauth_device` (or not) may be sent
+/// `op`, or, for one from before, that it must be updated
+/// ([`pill_proto::integrations_exec::IntegrationOp::needs_oauth_device_feature`]):
+/// its sign-in and its sign-out alike.
+pub fn oauth_device_gate(op: &pill_proto::integrations_exec::IntegrationOp, oauth_device: bool, machine: &str) -> Result<(), String> {
+    if op.needs_oauth_device_feature() && !oauth_device {
+        return Err(format!("{machine} runs a Pill from before this browser sign-in: update Pill on that machine, then try again"));
     }
     Ok(())
 }
@@ -8423,6 +8704,16 @@ pub fn local_secret_import_gate(op: &pill_proto::integrations_exec::IntegrationO
     Ok(())
 }
 
+/// Whether a node that said `integration_local_signin_adopt` (or not) may
+/// be sent `op`, or, for one from before, that it must be updated
+/// ([`pill_proto::integrations_exec::IntegrationOp::needs_local_signin_adopt_feature`]).
+pub fn local_signin_gate(op: &pill_proto::integrations_exec::IntegrationOp, adopts: bool, machine: &str) -> Result<(), String> {
+    if op.needs_local_signin_adopt_feature() && !adopts {
+        return Err(format!("{machine} runs a pill.dev from before it could use a sign-in already there: update pill.dev on that machine, or sign in the usual way"));
+    }
+    Ok(())
+}
+
 /// Whether a node that said `integration_local_permission_native` (or not)
 /// may be sent `op`, or, for one from before, that it must be updated
 /// ([`pill_proto::integrations_exec::IntegrationOp::needs_local_permission_native_feature`]).
@@ -8446,7 +8737,23 @@ pub fn appdrop_reach_gate(op: &pill_proto::integrations_exec::IntegrationOp, onl
 
 #[cfg(test)]
 mod integration_gate_tests {
-    use super::{appdrop_gate, appdrop_reach_gate, egress_ports_gate, integration_gate, local_permission_gate, local_secret_import_gate, owner_step_terminal_gate, runtime_v3_gate, secret_config_file_gate, LOCAL_SECRET_IMPORT_UPDATE};
+    use super::{appdrop_gate, appdrop_reach_gate, egress_ports_gate, integration_gate, isolate_home_gate, local_permission_gate, local_secret_import_gate, owner_step_terminal_gate, runtime_v3_gate, secret_config_file_gate, LOCAL_SECRET_IMPORT_UPDATE};
+
+    /// A sign-in already on a machine: looked for, used and canceled only on
+    /// a node that said it can; one from before is told to update.
+    #[test]
+    fn a_local_signin_order_goes_only_to_a_node_that_said_it_takes_one() {
+        use pill_proto::integrations_exec::{IntegrationOp, IntegrationRunSpec, LocalSigninSource};
+        let source = LocalSigninSource::GithubLocalConfig;
+        let detect = IntegrationOp::LocalSigninDetect { integration_id: "github".into(), source };
+        let adopt = IntegrationOp::ProfileLocalSigninAdopt { run: IntegrationRunSpec::default(), source, timeout_ms: 1, expect_json: Default::default(), attempt: String::new() };
+        let cancel = IntegrationOp::ProfileLocalSigninCancel { integration_id: "github".into(), profile: "work".into(), attempt: "press-0001".into() };
+        for op in [&detect, &adopt, &cancel] {
+            assert!(super::local_signin_gate(op, true, "Studio").is_ok());
+            assert!(super::local_signin_gate(op, false, "Studio").unwrap_err().starts_with("Studio runs a pill.dev from before"));
+        }
+        assert!(super::local_signin_gate(&IntegrationOp::PluginCheck { file: "/x".into() }, false, "Studio").is_ok());
+    }
 
     /// Flighty's one-click sign-in: the order goes only to a node that said
     /// it reads an app's sign-in; one from before is told, in the sheet's
@@ -8666,6 +8973,94 @@ mod integration_gate_tests {
         }
         let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
         assert!(secret_config_file_gate(&bare, false, "Studio").is_ok(), "a run with no file needs nothing new");
+    }
+
+    /// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: a run whose `HOME` is the profile's
+    /// own (Contabo's `cntb`), an agent's call, a probe or an owner's step
+    /// alike, goes only to a node that says `integration_isolate_home`; one
+    /// that writes secret config files and no more is told to update, never
+    /// sent one to run in its owner's own home.
+    #[test]
+    fn an_isolate_home_run_is_never_sent_to_an_older_node() {
+        use pill_proto::integrations_exec::OwnerStep;
+        let plain = IntegrationRunSpec { integration_id: "contabo".into(), profile: "default".into(), program: "cntb".into(), ..IntegrationRunSpec::default() };
+        let homed = IntegrationRunSpec { isolate_home: true, ..plain.clone() };
+        for op in [
+            IntegrationOp::Exec { run: homed.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() },
+            IntegrationOp::Probe { run: homed.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: Default::default() },
+            IntegrationOp::OwnerStep { run: homed.clone(), step: OwnerStep::Login, timeout_ms: 1, code: None },
+            IntegrationOp::OwnerStepStart { session_id: "ostep_01".into(), run: homed, step: OwnerStep::Login, timeout_ms: 1, stdin_pipe: false },
+        ] {
+            let why = isolate_home_gate(&op, false, "Studio").unwrap_err();
+            assert_eq!(why, "Studio needs a newer Pill for this integration: update Pill on that machine, then try again");
+            assert!(secret_config_file_gate(&op, false, "Studio").is_ok() && runtime_v3_gate(&op, false, "Studio").is_ok(), "no other gate says it");
+            assert!(isolate_home_gate(&op, true, "Studio").is_ok());
+        }
+        let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        assert!(isolate_home_gate(&bare, false, "Studio").is_ok(), "a run that asks for none needs nothing new");
+    }
+
+    /// `itm_01MAH8HM8XH85AXPADP0ZCZAZW`: a sign-in that waits for a key at
+    /// its terminal (Heroku's), and an OAuth device sign-in or sign-out
+    /// (PlanetScale's), each go only to a node that says it knows them; one
+    /// from before is told to update in words the sheet shows as they are.
+    /// Neither gate speaks for the other, nor for a run that asks neither.
+    #[test]
+    fn a_browser_sign_in_an_older_node_does_not_know_is_never_sent_to_it() {
+        use super::{oauth_device_gate, owner_step_terminal_enter_gate};
+        use pill_proto::integrations_exec::{OauthDeviceRun, OwnerStep};
+        let plain = IntegrationRunSpec { integration_id: "example".into(), profile: "default".into(), program: "ex".into(), ..IntegrationRunSpec::default() };
+        let waits = IntegrationRunSpec { terminal: true, terminal_enter_on: Some("Press any key".into()), ..plain.clone() };
+        let device = IntegrationRunSpec { oauth_device: Some(OauthDeviceRun::default()), ..plain.clone() };
+        let live = |run: &IntegrationRunSpec| IntegrationOp::OwnerStepStart { session_id: "ostep_01".into(), run: run.clone(), step: OwnerStep::Login, timeout_ms: 1, stdin_pipe: false };
+        let out = |run: &IntegrationRunSpec| IntegrationOp::OwnerStep { run: run.clone(), step: OwnerStep::Logout, timeout_ms: 1, code: None };
+        let says = "Studio runs a Pill from before this browser sign-in: update Pill on that machine, then try again";
+        assert_eq!(owner_step_terminal_enter_gate(&live(&waits), false, "Studio").unwrap_err(), says);
+        assert!(owner_step_terminal_enter_gate(&live(&waits), true, "Studio").is_ok() && oauth_device_gate(&live(&waits), false, "Studio").is_ok());
+        for op in [live(&device), out(&device)] {
+            assert_eq!(oauth_device_gate(&op, false, "Studio").unwrap_err(), says);
+            assert!(oauth_device_gate(&op, true, "Studio").is_ok() && owner_step_terminal_enter_gate(&op, false, "Studio").is_ok());
+        }
+        let exec = IntegrationOp::Exec { run: plain.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        for op in [live(&plain), out(&plain), exec, IntegrationOp::OwnerStepPoll { session_id: "ostep_01".into(), after_seq: 0, wait_ms: 0 }] {
+            assert!(owner_step_terminal_enter_gate(&op, false, "Studio").is_ok() && oauth_device_gate(&op, false, "Studio").is_ok(), "{op:?}");
+        }
+    }
+
+    /// Step 2's P2-2 (`itm_01MAH8HM8XH85AXPADP0ZCZAZW`): a run with a `HOME`
+    /// of the profile's own (Railway, Netlify, Heroku) goes on to an older
+    /// Linux machine, which gives every run one; an older Mac, or a machine
+    /// that says nothing of its system, is told to update, and one updated
+    /// runs it. Nothing of it is kept once the machine is gone.
+    #[test]
+    fn a_home_of_its_own_is_asked_only_of_a_machine_that_would_not_give_one() {
+        use super::Files;
+        use crate::keys::{Kek, Keys};
+        use pill_proto::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE;
+        use pill_proto::NodeId;
+        let dir = std::env::temp_dir().join(format!("pill-files-own-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), Kek::random().unwrap()).unwrap();
+        let files = Files::new(crate::outbox::Outbox::default(), std::sync::Arc::new(keys));
+        let run = IntegrationRunSpec { integration_id: "railway".into(), profile: "default".into(), program: "railway".into(), isolate_home: true, ..IntegrationRunSpec::default() };
+        let op = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let node = |n: usize| -> NodeId { format!("nod_01ARZ3NDEKTSV4RRFFQ69G5FA{n}").parse().unwrap() };
+        let sent = |node: &NodeId| isolate_home_gate(&op, files.isolates_integration_home(node), "Studio");
+        for (n, os, says, runs) in [(0, "Ubuntu 24.04", false, true), (1, "Debian GNU/Linux 13", false, true), (2, "macOS 27.1", false, false), (3, "", false, false), (4, "macOS 27.1", true, true), (5, "Ubuntu 24.04", true, true)] {
+            let node = node(n);
+            files.note_system(&node, os);
+            files.note_features(&node, &if says { vec![INTEGRATION_ISOLATE_HOME_FEATURE.to_owned()] } else { vec![] }, false);
+            assert_eq!(sent(&node).is_ok(), runs, "{os:?}, says {says}: {:?}", sent(&node));
+            if !runs {
+                assert!(sent(&node).unwrap_err().contains("update Pill on that machine"), "{os:?}");
+            }
+        }
+        // Its last word holds, and goes with it.
+        files.note_system(&node(0), "macOS 27.1");
+        files.forget_node(&node(1));
+        assert!(sent(&node(0)).is_err() && sent(&node(1)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Review 1 (r3) M2 (`itm_01MA013QCQVFS5SADB1YNHRCF4`): a sign-in that
@@ -9584,7 +9979,7 @@ mod download_pieces_tests {
         let project = w.made("p", json!({ "name": "project.create", "args": { "name": "Builds" } })).await;
         let thread: ThreadId = w.made("t", json!({ "name": "thread.create", "args": { "project": project, "title": "Ship" } })).await.parse().unwrap();
         for actor in [Actor::Thread { thread }, w.me.clone()] {
-            let why = w.files.agent_pieces(&w.record, &actor, "/uploads/app.zip", Some("hub"), None).await.err().expect("refused");
+            let why = w.files.agent_pieces(&w.record, &actor, &crate::registry::Machines::Any, "/uploads/app.zip", Some("hub"), None).await.err().expect("refused");
             assert!(why.contains("`attachment`"), "{why}");
         }
         assert!(w.sent.iter_mut().all(|sent| sent.try_recv().is_err()), "no machine was asked");
@@ -9603,7 +9998,7 @@ mod download_pieces_tests {
         let actor = Actor::Thread { thread: thread.clone() };
         let files = w.files.clone();
         let sent = &mut w.sent[2];
-        let (made, read) = within(async { tokio::join!(files.agent_pieces(&w.record, &actor, "build/app.zip", None, None), answer(&files, &link, sent, 10, "a")) }).await;
+        let (made, read) = within(async { tokio::join!(files.agent_pieces(&w.record, &actor, &crate::registry::Machines::Any, "build/app.zip", None, None), answer(&files, &link, sent, 10, "a")) }).await;
         let (pieces, size): (AgentPieces, u64) = made.expect("found");
         assert_eq!(size, 10);
         assert_eq!(pieces.name, "app.zip");
@@ -9636,7 +10031,7 @@ mod download_pieces_tests {
         let actor = Actor::Thread { thread: reader.clone() };
         let files = w.files.clone();
         let sent = &mut w.sent[0];
-        let (made, read) = within(async { tokio::join!(files.agent_pieces(&w.record, &actor, &path, Some("studio"), None), answer(&files, &studio, sent, 10, "a")) }).await;
+        let (made, read) = within(async { tokio::join!(files.agent_pieces(&w.record, &actor, &crate::registry::Machines::Any, &path, Some("studio"), None), answer(&files, &studio, sent, 10, "a")) }).await;
         let (pieces, _) = made.expect("seen: read");
         assert_eq!(read.path, path);
         let mut allowed = read.allowed_threads.clone().unwrap_or_default();

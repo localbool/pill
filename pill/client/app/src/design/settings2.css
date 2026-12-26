@@ -151,7 +151,7 @@
   min-width: 0;
 }
 .us-col > * + .us-sec {
-  margin-top: 32px;
+  margin-top: var(--u-gap-sec, 32px);
 }
 .us-col > .us-lead + .us-sec {
   margin-top: 20px;
@@ -160,10 +160,10 @@
    project's Integrations and Places) keeps the column's rhythm too, never butting the one above it. */
 .us-col > * + .sec,
 .pjc > * + .sec {
-  margin-top: 32px;
+  margin-top: var(--u-gap-sec, 32px);
 }
 html[data-u-at="phone"] :is(.us-col, .pjc) > * + .sec {
-  margin-top: 28px;
+  margin-top: var(--u-gap-sec, 28px);
 }
 .us-sec-h {
   display: flex;
@@ -389,6 +389,7 @@ html:not([data-u-at="phone"]) .us-rows:not(.us-checks) .us-row > .us-row-e > .ic
   width: 14px;
   height: 14px;
   margin-inline: -1px 11px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 html:not([data-u-at="phone"]) .us-rows:not(.us-checks) .us-row > .us-row-e > .ic > use {
   translate: none;
@@ -402,6 +403,7 @@ html:not([data-u-at="phone"]) .us-row.us-press > .us-row-go {
 html:not([data-u-at="phone"]) .us-row.us-press > .us-row-go > .ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 html:not([data-u-at="phone"]) .us-row.us-press > .us-row-go > .ic > use {
   translate: calc(var(--u-tap) / 2 - 18px);
@@ -415,6 +417,7 @@ html[data-u-at="phone"] .us-row.us-press > .us-row-go {
 html[data-u-at="phone"] .us-row.us-press > .us-row-go > .ic {
   width: 16px;
   height: 16px;
+  stroke-width: var(--ic-w, 2);
 }
 html[data-u-at="phone"] .us-row.us-press > .us-row-go > .ic > use {
   translate: calc(var(--u-tap) / 2 - 4px);
@@ -463,6 +466,7 @@ html[data-u-at="phone"] .us-row.us-press > .us-row-go:is([dir=rtl],[dir=rtl] *) 
 .us-row-nb > .inf.us-help > .ic {
   width: 16px;
   height: 16px;
+  stroke-width: var(--ic-w, 2);
 }
 .us-row-nb > .inf.us-help:focus-visible {
   outline: 2px solid var(--u-text);
@@ -502,6 +506,7 @@ html[data-u-at="phone"] .us-row.us-press > .us-row-go:is([dir=rtl],[dir=rtl] *) 
 .us-step > .u-ib > .u-ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 /* The number as wide as what it holds (waves/active #26945): "60" taut between its presses, five digits (a job count
    of 10000, "1,500") never clipped. Where a box cannot size to its content (iOS 17-26.1, Firefox before 152) it is
@@ -593,8 +598,8 @@ html[data-u-at="phone"] .us-row.us-press > .us-row-go:is([dir=rtl],[dir=rtl] *) 
       max-width: 7ch;
     }
   }
-  /* iOS zooms into a field under 16px, so the box keeps app.css's 16px. At rest its digits are drawn in the
-     interface's 13px over it (as a choice's `.sel-v`, #19458); typed into, the box's own digits and caret show. */
+  /* At rest its digits are drawn over it (as a choice's `.sel-v`, #19458), centred between the buttons; typed into, the
+     box's own digits and caret show, in the same type. */
   .us-step > .us-step-n:not(:focus) {
     -webkit-text-fill-color: transparent;
   }
@@ -635,7 +640,7 @@ html[data-u-at="phone"] .us-step > .u-ib {
 html[data-u-at="phone"] .us-step > .u-ib:is(:hover, :active):not(:disabled) {
   background-clip: content-box;
 }
-/* The phone keeps the kit's 16px for a field typed into (iOS zooms on less): only the box is the count's. */
+/* The phone keeps the kit's type for a field typed into: only the box is the count's. */
 html[data-u-at="phone"] .us-step > .us-step-n {
   box-sizing: border-box;
   width: calc(5ch + 4px);
@@ -878,6 +883,7 @@ html[data-u-at="phone"] {
   .us-row-nb > .inf.us-help > .ic {
     width: 18px;
     height: 18px;
+    stroke-width: var(--ic-w, 2);
   }
   .u-sheet-b .us-row {
     min-height: var(--u-row);
@@ -1140,13 +1146,6 @@ html[data-u-at="phone"] {
   color: var(--u-text-2);
   cursor: default;
 }
-/* Forced colours drop the shadow: the system's disabled ink draws the hairline instead (as inline-rename.css's). */
-@media (forced-colors: active) {
-  .us-page .ppg .ppn:is([aria-disabled="true"], [data-disabled], :disabled) {
-    outline: 1px solid GrayText;
-    outline-offset: -1px;
-  }
-}
 .us-page .ppg .ppi {
   display: inline-grid;
   place-items: center;
@@ -1337,10 +1336,10 @@ html[data-u-at="phone"] .us-page .vt-sec[data-sec-action="head"]>.us-row.us-add{
 
 /* ── Field proportions (waves/active #26945): the buttons' 36-in-44 for the fields beside them. Under a finger a
    Settings page's one-line fields (a kit field, `.u-input`; an older pill, `.fld`: a search, a place's max, a name)
-   were 44px slabs round 16px words, heavier than every button and choice on the page. Each now paints a 36px pill
+   were 44px slabs, heavier than every button and choice on the page. Each now paints a 36px pill
    inside the same 44px box that takes the tap, as a button does: a clear 4px border above and below, the fill kept
-   off it; the field inside an older pill is the whole 44 still. Its typed words stay 16px (app.css: iOS zooms on
-   less); its placeholder reads in the interface's 13px. A text area, LCount's number and a kit field drawn inside a
+   off it; the field inside an older pill is the whole 44 still. Its words and its placeholder read in the interface's
+   13px. A text area, LCount's number and a kit field drawn inside a
    pill of its own (Assistant's Fresh after, `.lnnum`: the pill is the target) keep their own, and so do New project's
    name (one height with its icon, its placeholder the title's: new-project.css) and a code field's placeholder (the
    code face, `.fld.cd`). ───────── */
@@ -1409,6 +1408,7 @@ html[data-u-at="phone"] :is(.u-sheet-f,.pcf .pcfb)>:is(.u-btn,.btn){box-sizing:b
 .us-rows .us-row > .us-row-e > .nst .nst-b > .u-ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 .us-rows .us-row > .us-row-e > .nst .nst-b[data-disabled] {
   opacity: var(--u-dim);

@@ -458,7 +458,7 @@ fn triggers_policy_says_what_triggers_does() {
         let refused = with(policy.clone(), reason.clone(), triggers).expect_err(words);
         assert!(refused.contains(words), "{policy} {reason}: {refused}");
     }
-    for id in ["wacli", "imessage", "zoho-cliq", "github", "uber", "emails", "forgejo", "apple-calendar", "apple-reminders", "cloudflare", "vercel", "railway", "firebase", "planetscale", "circleci", "replicate", "comfyui", "elevenlabs", "bigcapital", "quickbooks", "stripe-link", "zendesk"].into_iter().chain(CLOUD_CALLS.iter().map(|call| call.0)) {
+    for id in ["wacli", "imessage", "zoho-cliq", "github", "uber", "emails", "forgejo", "apple-calendar", "apple-reminders", "cloudflare", "vercel", "railway", "firebase", "planetscale", "circleci", "replicate", "comfyui", "bigcapital", "quickbooks", "stripe-link", "zendesk", "gitlab", "resend"].into_iter().chain(CLOUD_CALLS.iter().map(|call| call.0)) {
         assert_eq!(bundled(id)["triggers_policy"], "enabled", "{id}");
     }
     // Neither can be read from the machine that keeps it: each AUDIT.md says why.
@@ -494,6 +494,8 @@ const CALLS: &[Call] = &[
     ("github", "pr.changed", 20, &[("repo", "octo-org/app.js"), ("pr", "42")], &["pr", "view", "42", "--repo", "octo-org/app.js", "--json", "number,title,url,state,isDraft,headRefOid,mergeStateStatus,reviewDecision,statusCheckRollup,updatedAt"]),
     ("github", "runs.status_changed", 30, &[("repo", "octo-org/app.js"), ("workflow", "ci.yml")], &["run", "list", "--repo", "octo-org/app.js", "--workflow", "ci.yml", "--limit", "50", "--json", "databaseId,number,attempt,status,conclusion,workflowName,displayTitle,headBranch,headSha,event,createdAt,url"]),
     ("github", "releases.new", 300, &[("repo", "octo-org/app.js")], &["release", "list", "--repo", "octo-org/app.js", "--exclude-drafts", "--limit", "100", "--json", "tagName,name,publishedAt,isPrerelease,isLatest"]),
+    ("gitlab", "pipelines.status_changed", 30, &[("project", "group/sub.group/app.js"), ("branch", "feat/x")], &["ci", "list", "-R", "group/sub.group/app.js", "--ref", "feat/x", "--per-page", "50", "--output", "json"]),
+    ("gitlab", "mr.changed", 30, &[("project", "group/app"), ("mr", "42")], &["mr", "view", "42", "-R", "group/app", "--output", "json", "--jq", MR_FIELDS]),
     ("vercel", "deploys.failed", 60, &[("project", "web-app")], &["list", "web-app", "--json", "--status", "ERROR", "--limit", "100"]),
     ("vercel", "deploys.status_changed", 30, &[], &["list", "--json", "--limit", "50"]),
     ("railway", "deploys.status_changed", 60, &[("project", "My Shop"), ("environment", "production"), ("service", "web")], &["deployment", "list", "--project", "My Shop", "--environment", "production", "--service", "web", "--limit", "50", "--json"]),
@@ -503,7 +505,6 @@ const CALLS: &[Call] = &[
     ("replicate", "prediction.status_changed", 10, &[("prediction", "gm3qorzdhgbfurvjtvhg6dckhu")], &["prediction", "show", "gm3qorzdhgbfurvjtvhg6dckhu", "--json"]),
     ("replicate", "predictions.status_changed", 30, &[], &["prediction", "list", "--json"]),
     ("comfyui", "jobs.status_changed", 10, &[], &["jobs", "ls", "--limit", "100"]),
-    ("elevenlabs", "conversations.new", 120, &[("agent", "agent_3701k3tt")], &["agents", "conversations", "list", "--agent-id", "agent_3701k3tt", "--exclude-statuses", "initiated", "--exclude-statuses", "in-progress", "--exclude-statuses", "processing", "--page-size", "100", "--format", "json"]),
     ("bigcapital", "invoices.changed", 600, &[], &["invoices", "list", "--page-size", "50"]),
     ("quickbooks", "invoices.changed", 600, &[], &["invoices", "list", "--order-by", "MetaData.LastUpdatedTime DESC", "--limit", "100"]),
     ("stripe-link", "spend_request.status_changed", 10, &[("request", "lsrq_1A2b3C")], &["spend-request", "retrieve", "lsrq_1A2b3C", "--filter-output", "id,status,merchant_name,amount,currency,expires_at,updated_at", "--format", "json"]),
@@ -512,12 +513,12 @@ const CALLS: &[Call] = &[
     ("zendesk", "ticket.commented", 30, &[("ticket", "12345")], &["comments", "list", "12345", "--sort-order", "desc", "--limit", "100", "--fields", "id,author_id,author.name,public,body,via.channel,created_at", "-o", "json"]),
 ];
 
+/// What GitLab's `mr.changed` prints of a merge request: never its
+/// description, which `mr view` prints as written and as a page.
+const MR_FIELDS: &str = "{iid,title,web_url,state,draft,author:(.author|{username}),source_branch,target_branch,sha,detailed_merge_status,has_conflicts,pipeline_status:.head_pipeline.status,updated_at}";
+
 /// What Zendesk's two ticket lists print of a ticket: never its text.
 const TICKET_FIELDS: &str = "id,subject,status,priority,type,requester_id,assignee_id,group_id,organization_id,tags,via.channel,created_at,updated_at";
-
-/// Those that name no Read-only commands: a Read-only sign-in is held by the
-/// vendor's own token, and these are the lists they read by.
-const NO_READ_ONLY_LIST: &[(&str, &[&str])] = &[("planetscale", &["deploy-request", "list"]), ("railway", &["deployment", "list"])];
 
 #[test]
 fn the_connected_clis_triggers_run_read_only_words_of_their_own() {
@@ -526,12 +527,11 @@ fn the_connected_clis_triggers_run_read_only_words_of_their_own() {
         let raw = bundled(folder);
         let of = checked(raw.clone()).unwrap_or_else(|why| panic!("{folder}: {why}"));
         let trigger = of.triggers.iter().find(|t| t.id == *id).unwrap_or_else(|| panic!("{folder} {id}"));
-        assert_eq!((trigger.kind, trigger.poll_interval_secs, trigger.subscription_only), (TriggerKind::Poll, Some(*every), false), "{folder} {id}");
+        // A spend request settles, and a routine would read it on around the clock.
+        assert_eq!((trigger.kind, trigger.poll_interval_secs, trigger.subscription_only), (TriggerKind::Poll, Some(*every), *folder == "stripe-link"), "{folder} {id}");
         assert!(trigger.dedupe_key.is_some(), "{folder} {id}: its items are told apart");
         assert_eq!(of.trigger_args(trigger, &params(given), None).unwrap_or_else(|why| panic!("{folder}: {why}")), words(argv), "{folder} {id}");
-        let reads = NO_READ_ONLY_LIST.iter().find(|(of, _)| of == folder).map(|(_, words)| json!([words]));
-        assert!(reads.is_none() || raw["runtime"]["tier_subcommands"].is_null(), "{folder} names its Read-only commands now: hold it to them");
-        let listed = reads.unwrap_or_else(|| raw["runtime"]["tier_subcommands"]["read_only"].clone());
+        let listed = raw["runtime"]["tier_subcommands"]["read_only"].clone();
         let allowed = listed.as_array().unwrap_or_else(|| panic!("{folder} says what Read-only may run"));
         assert!(allowed.iter().any(|sub| sub.as_array().unwrap().iter().zip(argv.iter()).all(|(want, have)| want == have) && sub.as_array().unwrap().len() <= argv.len()), "{folder} {id}: Read-only may run it");
         for word in *argv {
@@ -564,6 +564,11 @@ fn a_connected_clis_parameter_is_never_a_flag_a_path_or_another_query() {
         ("github", "runs.status_changed", "workflow", &["-x", "../x", " ci", "a\nb", ""]),
         ("apple-calendar", "events.changed", "calendar", &["-x", "~/x", "../x", " Work", "a\nb", ""]),
         ("apple-reminders", "reminders.changed", "list", &["-d", "/x", "Work ", "a\tb", ""]),
+        // glab calls the host an address names, not the profile's own.
+        ("gitlab", "pipelines.status_changed", "project", &["app", "https://evil.example/a/b", "git@evil.example:a/b", "evil.example:8443/a/b", "../app", "group/..", "group//app", "group/app/", "-g/app", "group/app --web", ""]),
+        ("gitlab", "pipelines.status_changed", "branch", &["-x", "../x", "a b", "$X", ""]),
+        ("gitlab", "mr.changed", "project", &["app", "https://evil.example/a/b", "git@evil.example:a/b", ""]),
+        ("gitlab", "mr.changed", "mr", &["fix", "042", "-1", "!42", "https://gitlab.com/g/p/-/merge_requests/1", ""]),
         // A dot reads as a deployment's address, which lists that one alone.
         ("vercel", "deploys.failed", "project", &["-t", "--all", "web.vercel.app", "a/b", "a b", "../x", ""]),
         ("railway", "deploys.status_changed", "project", &["-p", "/x", "~/x", " shop", "a\nb", ""]),
@@ -574,7 +579,6 @@ fn a_connected_clis_parameter_is_never_a_flag_a_path_or_another_query() {
         ("circleci", "runs.status_changed", "project", &["repo", "gh/repo", "gh/o/r/x", "gh/../r", "-c/o/r", "https://x/y", ""]),
         ("circleci", "runs.status_changed", "branch", &["-c", "../x", "a b", "$X", ""]),
         ("replicate", "prediction.status_changed", "prediction", &["--web", "a/b", "A1", "a b", ""]),
-        ("elevenlabs", "conversations.new", "agent", &["--api-key", "a/b", "@file", "a b", ""]),
         ("stripe-link", "spend_request.status_changed", "request", &["--include", "csmrpd_1", "lsrq_1/../x", "lsrq_1?include=card", "lsrq_1 --include", ""]),
         ("zendesk", "ticket.commented", "ticket", &["-1", "042", "12/x", "12?x=1", "all", ""]),
     ] {
@@ -648,6 +652,27 @@ fn a_spend_requests_events_never_carry_a_card_or_a_payment_token() {
     assert!(!trigger.command_args.iter().any(|word| word.starts_with("--include")));
     let schema = trigger.event_schema.as_ref().unwrap()["properties"]["snapshot"]["properties"].as_object().unwrap().clone();
     assert_eq!(schema.keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(), printed.into_iter().collect(), "its schema says the same");
+    // It settles, so only what ends by itself waits on it.
+    assert!(link.routine_trigger(&trigger.id, None, false).unwrap_err().contains("only for a live subscription"));
+    assert!(link.plan_subscription_trigger(&trigger.id, &params(&[("request", "lsrq_1A2b3C")]), Some(&filter("current.status"))).is_ok());
+}
+
+/// Resend's list is read whole each time, told apart by id, and says where
+/// each email stands; a routine may read it, and narrow either trigger.
+#[test]
+fn resends_triggers_say_where_an_email_stands_and_who_wrote() {
+    use pill_plugin::integration::CapabilityTier;
+    let resend = checked(bundled("resend")).unwrap();
+    let [received, sent] = resend.triggers.as_slice() else { panic!("two triggers") };
+    assert_eq!((received.id.as_str(), received.kind), ("emails.received", TriggerKind::Stream));
+    for field in ["from", "to", "subject"] {
+        assert!(resend.trigger_args(received, &params(&[]), Some(&filter(field))).is_ok(), "{field}");
+    }
+    assert_eq!((sent.id.as_str(), sent.kind, sent.poll_interval_secs), ("emails.status_changed", TriggerKind::Poll, Some(120)));
+    assert_eq!((sent.items_path.as_deref(), sent.dedupe_key.as_deref(), sent.diff_fields.as_slice()), (Some("data"), Some("id"), words(&["last_event"]).as_slice()));
+    let argv = resend.trigger_args(resend.routine_trigger(&sent.id, None, true).unwrap(), &params(&[]), Some(&filter("current.last_event"))).unwrap();
+    assert_eq!(argv, words(&["emails", "list", "--limit", "100", "--json"]));
+    assert!(resend.runtime.tier_allows(CapabilityTier::ReadOnly, &argv));
 }
 
 /// `balance` is what an invoice was for and does not move when it is paid:
@@ -686,7 +711,8 @@ fn the_cloud_clis_triggers_run_read_only_words_of_their_own() {
         assert_eq!((trigger.kind, trigger.poll_interval_secs), (TriggerKind::Poll, Some(*every)), "{folder} {id}");
         assert!(trigger.dedupe_key.is_some(), "{folder} {id}: its items are told apart");
         assert_eq!(of.trigger_args(trigger, &params(given), None).unwrap_or_else(|why| panic!("{folder}: {why}")), words(argv), "{folder} {id}");
-        // Azure's and Heroku's lists name these; the others keep no list.
+        // Azure's, Fly.io's and Heroku's lists name these; the others keep
+        // no list.
         assert!(of.runtime.tier_allows(CapabilityTier::ReadOnly, &words(argv)), "{folder} {id}: Read-only may run it");
         // It runs confined to the hosts its manifest names, so it names some.
         assert!(of.permissions.files.is_empty() && !of.permissions.network.is_empty(), "{folder}: confined, with its vendor's hosts to reach");
@@ -766,6 +792,7 @@ fn a_cli_whose_triggers_wait_says_so_in_its_audit_alone() {
         ("argocd", "name the fields it passes on"),
         ("vultr", "name the fields it passes on"),
         ("huggingface", "name the fields it passes on"),
+        ("apple-notes", "prints no JSON"),
     ] {
         let raw = bundled(folder);
         for key in ["triggers", "triggers_policy", "triggers_none_reason"] {

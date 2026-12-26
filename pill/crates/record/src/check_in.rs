@@ -58,6 +58,12 @@ const STUCK_MOST: usize = 10;
 const RECOVERY_MOST: usize = 15;
 /// The most asks of each kind, and due things, it names.
 const ASKS_MOST: usize = 10;
+/// How old an open ask to the member is, and how long since anything
+/// refreshed it, before a check-in is told to confirm it is not stale
+/// ([`asks_to_refresh`]).
+pub const ASK_REFRESH_AGE_MS: Millis = 12 * 60 * 60 * 1000;
+/// The label of the digest's line of asks to refresh.
+pub const ASKS_TO_REFRESH_LABEL: &str = "Asks to refresh (12h+ old: confirm not stale, else ask_withdraw or ask_update)";
 /// The label of the digest's line of items an agent left on a member
 /// with no ask: held for a member, an item sits in On you and tells them
 /// nothing.
@@ -270,6 +276,12 @@ pub struct StalledClaim {
     /// Messages waiting in its thread's queue. 0 for an ungoverned claim.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub queued_count: usize,
+    /// The open ask its thread is blocked on (`hub::open_blocking_asks`): it
+    /// takes no turn, and the hub keeps its lease, until that is answered.
+    /// Only one the digest sees ([`AskSight::sees`]); one it does not is as
+    /// if it were not there. None for an ungoverned claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_by: Option<AskId>,
     /// With messages waiting, how long ago its thread's last turn was
     /// interrupted (its cloud sandbox did not wake for now, say, and the
     /// hub tries again): not `failed`, since it is still being tried, but
@@ -307,6 +319,7 @@ impl StalledClaim {
             failed_ms: None,
             failure_reason: None,
             queued_count: 0,
+            blocked_by: None,
             interrupted_ms: None,
             interrupted_reason: None,
             sweep_eligible: false,
@@ -661,6 +674,13 @@ pub struct CheckInDigest {
     pub asks_for_hive_count: usize,
     pub member_asks: Vec<OpenAsk>,
     pub member_asks_count: usize,
+    /// Of the asks to the member, those due a refresh
+    /// ([`asks_to_refresh`]), longest unrefreshed first (at most
+    /// [`ASKS_MOST`]): left out while there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub asks_to_refresh: Vec<OpenAsk>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub asks_to_refresh_count: usize,
     /// Open items an agent left on a member with no open ask to the owner
     /// about them, none answered since they last changed, and no hold in
     /// the ledger (at most [`ASKS_MOST`]): left out while there are none.
@@ -1346,6 +1366,19 @@ impl<'a> AskSight<'a> {
 
 // -------------------------------------------------------- stalled claims
 
+/// The first open ask blocking `thread` that the digest sees whole
+/// ([`AskSight::sees`]: the asker, each merged draft's thread, every item
+/// it names and the caller's own sight). One it does not see (across a
+/// sealed wall, say) is never named, nor hinted at: none, as with no ask.
+fn seen_blocking_ask(ctx: &Ctx, thread: &ThreadId, seen: &mut AskSight<'_>) -> R<Option<AskId>> {
+    for ask in hub::open_blocking_asks(ctx, thread)? {
+        if seen.sees(ctx, &ask)? {
+            return Ok(Some(ask.id));
+        }
+    }
+    Ok(None)
+}
+
 fn stalled(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>) -> R<Vec<StalledClaim>> {
     let mut out = Vec::new();
     for item in ctx.list::<Item>("project = ? AND state = 'open' AND claim_thread IS NOT NULL", &[Sql::Text(project.to_string())])? {
@@ -1373,6 +1406,7 @@ fn stalled(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen:
                 failed_ms: None,
                 failure_reason: None,
                 queued_count: 0,
+                blocked_by: None,
                 interrupted_ms: None,
                 interrupted_reason: None,
                 sweep_eligible: false,
@@ -1408,6 +1442,7 @@ fn stalled(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen:
             failed_ms: failed.map(|turn| ctx.now.saturating_sub(turn.at).max(0)),
             failure_reason: failed.and_then(|turn| turn.reason.as_deref()).map(|r| cut(r, WORDS_CHARS)).filter(|r| !r.is_empty()),
             queued_count,
+            blocked_by: seen_blocking_ask(ctx, &thread.id, seen)?,
             interrupted_ms: interrupted.map(|turn| ctx.now.saturating_sub(turn.at).max(0)),
             interrupted_reason: interrupted.and_then(|turn| turn.reason.as_deref()).map(|r| cut(r, WORDS_CHARS)).filter(|r| !r.is_empty()),
             title: cut(&item.title, TITLE_CHARS),
@@ -1617,27 +1652,123 @@ pub(crate) fn claimed_at(ctx: &Ctx, claim: &Claim) -> R<Option<Millis>> {
 
 // ------------------------------------------------------------ asks & due
 
-/// The project's open asks the digest sees: those raised to Hive, those
-/// to the member, and every item the latter are about
-/// (`setting::ask_items`: the ask's own, a merged draft's, a draft's
-/// `then`). An ask it does not see is as if it were not there.
-fn open_asks(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>) -> R<(Vec<OpenAsk>, Vec<OpenAsk>, HashSet<ItemId>)> {
+/// Every open ask filed under the project, oldest first, seen or not.
+fn project_open_asks(ctx: &Ctx, project: &ProjectId) -> R<Vec<Ask>> {
     let mut asks = ctx.list::<Ask>("state = 'open' AND json_extract(body, '$.project') = ?", &[Sql::Text(project.to_string())])?;
     asks.sort_by(|a, b| a.raised.at.cmp(&b.raised.at).then_with(|| a.id.cmp(&b.id)));
+    Ok(asks)
+}
+
+/// An open ask as the digest says it.
+fn open_ask(ctx: &Ctx, ask: &Ask) -> OpenAsk {
+    OpenAsk { title: cut(&ask.title, TITLE_CHARS), age_ms: ctx.now.saturating_sub(ask.raised.at).max(0), ask: ask.id.clone() }
+}
+
+/// The project's open asks (`asks`, [`project_open_asks`]) the digest sees:
+/// those raised to Hive, those to the member, and every item the latter are
+/// about (`setting::ask_items`: the ask's own, a merged draft's, a draft's
+/// `then`). An ask it does not see is as if it were not there.
+fn open_asks(ctx: &Ctx, asks: &[Ask], seen: &mut AskSight<'_>) -> R<(Vec<OpenAsk>, Vec<OpenAsk>, HashSet<ItemId>)> {
     let (mut hive, mut member, mut asked) = (Vec::new(), Vec::new(), HashSet::new());
     for ask in asks {
-        if !seen.sees(ctx, &ask)? {
+        if !seen.sees(ctx, ask)? {
             continue;
         }
-        let open = OpenAsk { title: cut(&ask.title, TITLE_CHARS), age_ms: ctx.now.saturating_sub(ask.raised.at).max(0), ask: ask.id.clone() };
         if ask.for_hive.is_some() {
-            hive.push(open);
+            hive.push(open_ask(ctx, ask));
         } else {
-            asked.extend(setting::ask_items(&ask).cloned());
-            member.push(open);
+            asked.extend(setting::ask_items(ask).cloned());
+            member.push(open_ask(ctx, ask));
         }
     }
     Ok((hive, member, asked))
+}
+
+/// Whether an ask waits on the member under `project` now: open, not
+/// Hive's (`for_hive`) and not held. What `Project::check_in_ask_refreshed_at`
+/// keeps a time for.
+pub(crate) fn awaits_member(ask: &Ask, project: &ProjectId) -> bool {
+    ask.state == AskState::Open && ask.project.as_ref() == Some(project) && ask.for_hive.is_none() && ask.held.is_none()
+}
+
+/// The project's open asks to the member due a refresh, the longest
+/// unrefreshed first: raised [`ASK_REFRESH_AGE_MS`] ago or more, and as long
+/// since the last of it being raised, reaching the member (`surfaced_at`),
+/// answered in part, changed (`ask.update`) or named to refresh by a check-in
+/// (`Project::check_in_ask_refreshed_at`). What a periodic check-in whose
+/// turn failed named (`PendingPeriodic::asks_to_refresh`) counts as not
+/// named: Hive never took it in. Only asks a thread raised (never the
+/// member's own, a harness's request or the hub's for a payment provider,
+/// which are not Hive's to change), from a thread of the project still
+/// there, so its Hive may withdraw it, and that the digest sees (`seen`).
+/// One the record raised for a thread's command is named too: Hive may not
+/// change it, but may withdraw it. `asks` is
+/// [`project_open_asks`]; the sight is read last, for those due alone.
+fn asks_to_refresh(ctx: &Ctx, project: &Project, asks: &[Ask], seen: &mut AskSight<'_>) -> R<Vec<OpenAsk>> {
+    let old = |at: Millis| ctx.now.saturating_sub(at) >= ASK_REFRESH_AGE_MS;
+    let failed = if asks.iter().any(|ask| old(ask.raised.at)) { hub::retried_of(ctx, project)? } else { None };
+    let mut due = Vec::new();
+    for ask in asks {
+        if !old(ask.raised.at) || !awaits_member(ask, &project.id) || ask.from == AskFrom::Harness || !matches!(ask.raised.by, Actor::Thread { .. }) {
+            continue;
+        }
+        let named = project.check_in_ask_refreshed_at.get(&ask.id).filter(|_| !failed.as_ref().is_some_and(|pending| pending.asks_to_refresh.contains(&ask.id)));
+        let answered = ask.parts.iter().filter_map(|part| part.answer.as_ref().map(|answer| answer.at));
+        let fresh = ask.updates.iter().map(|u| u.at).chain(answered).chain(ask.surfaced_at).chain(named.copied()).fold(ask.raised.at, Millis::max);
+        if !old(fresh) {
+            continue;
+        }
+        let Some(raiser) = &ask.thread else { continue };
+        if ctx.get::<Thread>(raiser.as_str())?.is_none_or(|thread| thread.project.as_ref() != Some(&project.id)) || !seen.sees(ctx, ask)? {
+            continue;
+        }
+        due.push((fresh, ask));
+    }
+    // `asks` go oldest raised first, then by id: a stable sort keeps that.
+    due.sort_by_key(|(fresh, _)| *fresh);
+    Ok(due.into_iter().map(|(_, ask)| open_ask(ctx, ask)).collect())
+}
+
+/// Whether the project's own work sees an ask due a refresh
+/// ([`asks_to_refresh`]), unless `carried` says a check-in under way has it.
+/// A project with no open ask reads nothing more.
+pub(crate) fn ask_refresh_due(ctx: &Ctx, project: &Project, carried: impl FnOnce() -> R<bool>) -> R<bool> {
+    let asks = project_open_asks(ctx, &project.id)?;
+    if asks.is_empty() || carried()? {
+        return Ok(false);
+    }
+    Ok(!asks_to_refresh(ctx, project, &asks, &mut AskSight::new(&project.id, None))?.is_empty())
+}
+
+/// The digest's line of asks to refresh: `named` of `count`.
+fn refresh_line(named: &[OpenAsk], count: usize) -> Line {
+    // The last one named is kept while another line can give one up: a
+    // check-in woken for them always names some, so it is never woken for
+    // the same ones again at once.
+    Line::of(ASKS_TO_REFRESH_LABEL, ask_entries(named), count).with_floor(1)
+}
+
+/// What a check-in was told of the asks to refresh.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Refreshed {
+    /// Those it was named.
+    pub asks: Vec<AskId>,
+    /// Others were due that it had no room for.
+    pub left: bool,
+}
+
+/// The asks to refresh a check-in is told when its digest could not be
+/// counted, and those the line names: none due, no line.
+pub(crate) fn refresh_alone(ctx: &Ctx, project: &Project) -> R<(Option<String>, Refreshed)> {
+    let due = asks_to_refresh(ctx, project, &project_open_asks(ctx, &project.id)?, &mut AskSight::new(&project.id, None))?;
+    let named = &due[..due.len().min(ASKS_MOST)];
+    let line = (!named.is_empty()).then(|| refresh_line(named, due.len()).render().trim_start().to_owned());
+    Ok((line, Refreshed { asks: named.iter().map(|ask| ask.ask.clone()).collect(), left: due.len() > named.len() }))
+}
+
+/// Open asks as a line's entries.
+fn ask_entries(asks: &[OpenAsk]) -> Vec<String> {
+    asks.iter().map(|a| format!("`{}` {} old: {}", a.ask, span(a.age_ms), a.title)).collect()
 }
 
 /// Whether a count is zero: said in the digest's state only when not.
@@ -2802,7 +2933,9 @@ fn digest_inner(
     }
     ledger.holds = held;
     laps.end("ledger");
-    let (asks_for_hive, member_asks, asked_items) = open_asks(ctx, id, &mut seen)?;
+    let open = project_open_asks(ctx, id)?;
+    let (asks_for_hive, member_asks, asked_items) = open_asks(ctx, &open, &mut seen)?;
+    let asks_to_refresh = asks_to_refresh(ctx, project, &open, &mut seen)?;
     let unasked_on_member = unasked_on_member(ctx, id, &ledger, &asked_items, &mut seen, &mut behind_seen)?;
     laps.end("asks");
     let mut stalled = stalled(ctx, id, &mut seen, &mut behind_seen)?;
@@ -2941,6 +3074,8 @@ fn digest_inner(
         asks_for_hive: asks_for_hive.into_iter().take(ASKS_MOST).collect(),
         member_asks_count: member_asks.len(),
         member_asks: member_asks.into_iter().take(ASKS_MOST).collect(),
+        asks_to_refresh_count: asks_to_refresh.len(),
+        asks_to_refresh: asks_to_refresh.into_iter().take(ASKS_MOST).collect(),
         unasked_on_member_count: unasked_on_member.len(),
         unasked_on_member: unasked_on_member.into_iter().take(ASKS_MOST).collect(),
         due_count: due.len(),
@@ -3458,13 +3593,7 @@ impl CheckInDigest {
     /// [`AT_WORK_MOST`], those already `carried` first, so newer ones never
     /// push out one no check-in has said settled.
     pub(crate) fn carried_after(&self, text: &str, carried: &[ThreadId]) -> Vec<ThreadId> {
-        // The line as it is with its first `n` entries left: `fit_lines` takes
-        // them off its end.
-        let says = |n: &usize| {
-            let line = Line::of(MEMBER_DISCUSSIONS_LABEL, self.member_discussions[..*n].to_vec(), self.member_discussions_count).render();
-            text.lines().any(|told| told == line)
-        };
-        let said = (1..=self.member_discussions.len()).rev().find(says).unwrap_or(0);
+        let said = entries_said(text, self.member_discussions.len(), |n| Line::of(MEMBER_DISCUSSIONS_LABEL, self.member_discussions[..n].to_vec(), self.member_discussions_count));
         let mut kept: Vec<ThreadId> = Vec::new();
         for id in self.discussions_at_work.iter().chain(self.discussion_ids.iter().skip(said)) {
             if !kept.contains(id) {
@@ -3475,6 +3604,25 @@ impl CheckInDigest {
         kept.truncate(AT_WORK_MOST);
         kept
     }
+
+    /// The asks to refresh `text`, this digest as told, names: those it had
+    /// no room for were never put to Hive, so stay due.
+    pub(crate) fn refreshed_in(&self, text: &str) -> Refreshed {
+        let said = entries_said(text, self.asks_to_refresh.len(), |n| refresh_line(&self.asks_to_refresh[..n], self.asks_to_refresh_count));
+        Refreshed { asks: self.asks_to_refresh[..said].iter().map(|ask| ask.ask.clone()).collect(), left: self.asks_to_refresh_count > said }
+    }
+}
+
+/// How many of a line's `most` entries `text` says, `line` being it with its
+/// first `n` left: [`fit_lines`] takes them off its end.
+fn entries_said(text: &str, most: usize, line: impl Fn(usize) -> Line) -> usize {
+    (1..=most)
+        .rev()
+        .find(|n| {
+            let line = line(*n).render();
+            text.lines().any(|told| told == line)
+        })
+        .unwrap_or(0)
 }
 
 /// What a check-in carrying a Horizon check is told, `elapsed` since the
@@ -3513,8 +3661,12 @@ fn stalled_through(s: &StalledClaim, digest: &CheckInDigest) -> String {
 /// else (a nudge, a stalled check-in, a lapsed lease) says so: within it
 /// (healthy), or past it. The nudge timer while nudges are on, else the
 /// idle timer a claim is stalled past. Nothing for one interrupted with
-/// messages waiting, which says that instead and is not healthy.
+/// messages waiting, which says that instead and is not healthy, nor for
+/// one blocked on an ask, which says that: no timer runs on it.
 fn against_timer(s: &StalledClaim, digest: &CheckInDigest) -> String {
+    if s.blocked_by.is_some() {
+        return String::new();
+    }
     if s.queued_count > 0 && s.interrupted_ms.is_some() {
         return String::new();
     }
@@ -3528,6 +3680,12 @@ fn against_timer(s: &StalledClaim, digest: &CheckInDigest) -> String {
         (false, false) => format!(", past {timer} nudge timer"),
         (false, true) => format!(", past {timer} idle timer"),
     }
+}
+
+/// The ask a claim's thread is blocked on ([`StalledClaim::blocked_by`]):
+/// resuming or nudging it does nothing until that is answered.
+fn blocked_on(s: &StalledClaim) -> String {
+    s.blocked_by.as_ref().map_or_else(String::new, |ask| format!(", blocked on `{ask}`"))
 }
 
 /// What the hub's sweep does to a governed claim next: `[hub reclaims
@@ -3627,7 +3785,9 @@ pub(crate) struct Friction<'a> {
 /// check-ins one of them stayed stalled through. One is acted on when it
 /// failed, was nudged, stayed stalled through a check-in, ran out its
 /// lease, or sat idle `nudge_after_ms` or more (or since it was claimed):
-/// a claim idle a while within its timer is healthy, no friction.
+/// a claim idle a while within its timer is healthy, no friction, and so is
+/// one waiting on an ask (`StalledClaim::blocked_by`), failed or lapsed
+/// aside.
 pub(crate) fn stalled_governed(stalled: &[StalledClaim], nudge_after_ms: Millis) -> (usize, u32) {
     let governed = stalled.iter().filter(|s| !s.ungoverned && actionable(s, nudge_after_ms));
     (governed.clone().count(), governed.map(|s| s.idle_check_ins).max().unwrap_or(0))
@@ -3636,6 +3796,9 @@ pub(crate) fn stalled_governed(stalled: &[StalledClaim], nudge_after_ms: Millis)
 /// Whether a governed claim is past its healthy idle time
 /// ([`stalled_governed`]).
 fn actionable(s: &StalledClaim, nudge_after_ms: Millis) -> bool {
+    if s.blocked_by.is_some() && !s.failed && s.lease_left_ms > 0 {
+        return false;
+    }
     s.failed || s.nudged || s.idle_check_ins > 0 || s.lease_left_ms <= 0 || s.idle_ms.is_none_or(|ms| ms >= nudge_after_ms)
 }
 
@@ -3991,12 +4154,13 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
             .filter(|s| s.failed)
             .map(|s| {
                 format!(
-                    "{} `{}` ({}, {}, lease {}) [FAILED {} ago{}]",
+                    "{} `{}` ({}, {}, lease {}{}) [FAILED {} ago{}]",
                     s.title,
                     s.item,
                     s.role.as_deref().unwrap_or("no role"),
                     s.thread.as_ref().map_or_else(|| "no thread".to_owned(), |t| format!("`{t}`")),
                     if s.lease_left_ms > 0 { format!("{} left", span(s.lease_left_ms)) } else { "lapsed".to_owned() },
+                    blocked_on(s),
                     s.failed_ms.map_or_else(|| "?".to_owned(), span),
                     s.failure_reason.as_deref().map_or_else(String::new, |r| format!(": {r}"))
                 )
@@ -4051,8 +4215,9 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
                         (String::new(), format!(" [{n} queued, interrupted {} ago{why}]", span(ms)))
                     }
                 };
+                let blocked = blocked_on(s);
                 format!(
-                    "{} `{}` ({}, `{}`, idle {}, lease {}{queued}{}{}{}){interrupted}{}",
+                    "{} `{}` ({}, `{}`, idle {}, lease {}{queued}{blocked}{}{}{}){interrupted}{}",
                     s.title,
                     s.item,
                     s.role.as_deref().unwrap_or("no role"),
@@ -4068,12 +4233,15 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
             .collect();
         lines.push(Line::of("Stalled or warm claims, oldest idle first", stalled, digest.stalled_count - digest.failed_count));
     }
-    let asks = |list: &[OpenAsk]| list.iter().map(|a| format!("`{}` {} old: {}", a.ask, span(a.age_ms), a.title)).collect::<Vec<_>>();
     if digest.asks_for_hive_count > 0 {
-        lines.push(Line::of("Asks for Hive (first)", asks(&digest.asks_for_hive), digest.asks_for_hive_count));
+        lines.push(Line::of("Asks for Hive (first)", ask_entries(&digest.asks_for_hive), digest.asks_for_hive_count));
     }
     if digest.member_asks_count > 0 {
-        lines.push(Line::of("Asks for the owner", asks(&digest.member_asks), digest.member_asks_count));
+        lines.push(Line::of("Asks for the owner", ask_entries(&digest.member_asks), digest.member_asks_count));
+    }
+    // Said only when one is due a refresh: 0 B otherwise.
+    if digest.asks_to_refresh_count > 0 {
+        lines.push(refresh_line(&digest.asks_to_refresh, digest.asks_to_refresh_count));
     }
     // Said only when there is one: a clean digest is not a byte longer.
     if digest.unasked_on_member_count > 0 {
@@ -4442,8 +4610,9 @@ pub(crate) fn cut(text: &str, most: usize) -> String {
 /// items no longer ready to place, expired holds, asks no longer open),
 /// each remaining hold has one check-in fewer (2, then 1, then expired:
 /// shown once more as such, then gone), and the project remembers this
-/// revision and time for the next one's delta. Answers the revision and
-/// time the last one opened at, and whether it carries a Horizon check
+/// revision and time for the next one's delta. When each ask was last
+/// named to refresh is kept only while it waits on the member. Answers the
+/// revision and time the last one opened at, and whether it carries a Horizon check
 /// ([`horizon_due_since`]: stamped `last_horizon_check_at` then, as the
 /// first periodic check-in seeds it).
 pub(crate) fn open_periodic(ctx: &mut Ctx, project: &ProjectId) -> R<OpenedPeriodic> {
@@ -4531,7 +4700,20 @@ pub(crate) fn opened_row(ctx: &Ctx, mut row: Project, count_down: bool, horizon:
         kept.extend(row.check_in_at_work.iter().filter(|id| !pending.at_work.contains(id)).cloned());
         kept.truncate(AT_WORK_MOST);
         row.check_in_at_work = kept;
+        // Nor were the asks it named to refresh refreshed: each stays due
+        // until a check-in names it again, and holds back no wake.
+        for ask in &pending.asks_to_refresh {
+            row.check_in_ask_refreshed_at.remove(ask);
+            row.check_in_ask_refresh_at = None;
+        }
     }
+    let mut refreshed = BTreeMap::new();
+    for (id, at) in std::mem::take(&mut row.check_in_ask_refreshed_at) {
+        if ctx.get::<Ask>(id.as_str())?.is_some_and(|ask| awaits_member(&ask, project)) {
+            refreshed.insert(id, at);
+        }
+    }
+    row.check_in_ask_refreshed_at = refreshed;
     row.last_check_in_rev = Some(ctx.rev);
     row.last_check_in_at = Some(ctx.now);
     let pruned = row.check_in_ledger != before;
@@ -5437,6 +5619,7 @@ mod tests {
             failed_ms: None,
             failure_reason: None,
             queued_count: 0,
+            blocked_by: None,
             interrupted_ms: None,
             interrupted_reason: None,
             sweep_eligible: true,
@@ -5538,6 +5721,7 @@ mod tests {
             failed_ms: None,
             failure_reason: None,
             queued_count: 0,
+            blocked_by: None,
             interrupted_ms: None,
             interrupted_reason: None,
             sweep_eligible: true,
@@ -5556,6 +5740,11 @@ mod tests {
         acted[4].lease_left_ms = 0;
         acted[5].failed = true;
         assert_eq!(stalled_governed(&acted, TIMER), (6, 2));
+        // Waiting on an ask, one that still has its lease is no friction,
+        // however idle, nudged or long stalled; failed or lapsed, it is.
+        let blocked: Vec<StalledClaim> = acted.iter().cloned().map(|s| StalledClaim { blocked_by: Some("ask_01JD0000000000000000000001".parse().unwrap()), ..s }).collect();
+        assert_eq!(stalled_governed(&blocked[..4], TIMER), (0, 0));
+        assert_eq!(stalled_governed(&blocked, TIMER), (2, 0), "the lapsed and the failed one");
         let mut all = healthy;
         all.extend(acted[..5].iter().cloned());
         let digest = CheckInDigest { stalled_count: 8, stalled: all, nudge_after_ms: TIMER, ..Default::default() };
@@ -5695,6 +5884,7 @@ mod tests {
             failed_ms: None,
             failure_reason: None,
             queued_count: 0,
+            blocked_by: None,
             interrupted_ms: None,
             interrupted_reason: None,
             sweep_eligible: true,
@@ -5735,6 +5925,16 @@ mod tests {
         let queued = said(StalledClaim { queued_count: 2, ..claim(20 * 60 * 1000, false, 0) }, false);
         assert_eq!(queued, below.replace(" left, within", " left, 2 queued, within"));
         assert!(!serde_json::to_string(&claim(1, false, 0)).unwrap().contains("queued"), "0 B when none");
+        // Blocked on an ask: which, after what waits; none: 0 B.
+        let ask: pill_proto::AskId = "ask_01JD0000000000000000000001".parse().unwrap();
+        let blocked = said(StalledClaim { queued_count: 2, blocked_by: Some(ask.clone()), ..claim(20 * 60 * 1000, false, 0) }, false);
+        assert_eq!(blocked, below.replace(" left, within 4h00m timer (healthy)", &format!(" left, 2 queued, blocked on `{ask}`")));
+        // Past the timer too: none runs on it, so none is said.
+        for nudges_off in [false, true] {
+            let long = said(StalledClaim { blocked_by: Some(ask.clone()), sweep_eligible: false, ..claim(RECLAIM, false, 0) }, nudges_off);
+            assert!(long.ends_with(&format!(" left, blocked on `{ask}`)")) && !long.contains("timer"), "{long}");
+        }
+        assert!(!serde_json::to_string(&claim(1, false, 0)).unwrap().contains("blocked_by"), "0 B when none");
         // Interrupted with messages waiting: said so with why, before what
         // is due, never healthy; no reason known, none said.
         let cut_off = StalledClaim { queued_count: 1, interrupted_ms: Some(87_000), interrupted_reason: Some("no answer".into()), ..claim(RECLAIM, true, 2) };
@@ -6175,6 +6375,43 @@ mod member_discussion_tests {
         assert_eq!((&kept[..3], &kept[3..]), (carried, &fresh[..super::AT_WORK_MOST - 3]));
     }
 
+    /// A check-in whose digest could not be counted still names what is due
+    /// a refresh, as the digest does: they may be all that woke it.
+    #[test]
+    fn asks_to_refresh_are_named_without_a_digest() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let owner = store.init("A workspace", "The owner", 1).unwrap();
+        let member = Actor::Member { member: owner };
+        let mut sent = 0;
+        let mut apply = |store: &mut SqliteStore, by: &Actor, name: &str, args: serde_json::Value| {
+            sent += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            store.apply(&Envelope::new(format!("c{sent}"), by.clone(), command), 1).unwrap().output
+        };
+        let row = |output: Output| match output {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let project = row(apply(&mut store, &member, "project.create", json!({ "name": "Office" })));
+        let thread = row(apply(&mut store, &member, "thread.create", json!({ "project": project, "title": "Hive" })));
+        let mut part = PartKind::Approve.example();
+        part["id"] = "p1".into();
+        let asker = Actor::Thread { thread: thread.parse().unwrap() };
+        apply(&mut store, &asker, "ask.raise", json!({ "thread": thread, "title": "May we print?", "parts": [part], "context": "A thread asks so its work can go on: this ask is a test fixture." }));
+        store
+            .in_test_ctx(member, |ctx| {
+                let row: Project = ctx.need(&project)?;
+                assert_eq!(super::refresh_alone(ctx, &row)?, (None, super::Refreshed::default()), "not due yet");
+                ctx.now = 1 + super::ASK_REFRESH_AGE_MS;
+                let (line, named) = super::refresh_alone(ctx, &row)?;
+                let line = line.expect("due");
+                assert!(named.asks.len() == 1 && !named.left, "{named:?}");
+                assert_eq!(line, format!("{}: `{}` 12h00m old: May we print?", super::ASKS_TO_REFRESH_LABEL, named.asks[0]));
+                Ok(())
+            })
+            .unwrap();
+    }
+
     /// A retry carries what the failed check-in was to name, first, and what
     /// that one kept, together no more than a check-in carries.
     #[test]
@@ -6194,7 +6431,7 @@ mod member_discussion_tests {
                 let opened = |ctx: &crate::ctx::Ctx, kept: &[ThreadId], failed: &[ThreadId], count_down: bool| -> crate::ctx::R<Vec<ThreadId>> {
                     let mut row: Project = ctx.need(&project)?;
                     row.check_in_at_work = kept.to_vec();
-                    row.periodic_pending = Some(PendingPeriodic { thread: ids[2 * most].clone(), since: None, since_at: None, failed: true, horizon_due: false, horizon_since: None, at_work: failed.to_vec() });
+                    row.periodic_pending = Some(PendingPeriodic { thread: ids[2 * most].clone(), since: None, since_at: None, failed: true, horizon_due: false, horizon_since: None, at_work: failed.to_vec(), asks_to_refresh: Vec::new() });
                     super::opened_row(ctx, row, count_down, true).map(|(row, _, _)| row.check_in_at_work)
                 };
                 assert_eq!(opened(ctx, &ids[1..3], &ids[..2], false)?, &ids[..3], "each once");

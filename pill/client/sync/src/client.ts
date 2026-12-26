@@ -11,7 +11,7 @@
 import { DICTATION_PCM_RATE } from "./dictation.js";
 import { RELAY_DIAL_MOST, relayLineUrl, relaySocket } from "./relay.js";
 import type { HubConnection, RelayPairLink, RelayTarget, TunnelOptions } from "./relay.js";
-import { HEALTH_KEY } from "./frames.js";
+import { HEALTH_KEY, MIN_VERSION, VERSION } from "./frames.js";
 import type { ChangesGot, ChannelSentGot, Expect, HarnessSignInAction, HarnessUpdatesAction, PageAuthBundle, PageAuthScope, PageAuthStatus, Json, NodeHarnessSignIn, NodeHarnessUpdate, Provider, Row, UsageChange, UsageTickFrame, WeekDay, CuaPipFrame, IntegrationPipFrameEvent, IntegrationSessionLiveUrlEvent, NotifyFrame, NotifyDismissFrame, RegisterPushFrame } from "./frames.js";
 import type { TerminalEventFrame, TerminalEventKind, TerminalNodeNote, TerminalSessionInfo } from "./frames.js";
 import { rowId, ulid } from "./ids.js";
@@ -1225,7 +1225,9 @@ export class Pill {
    * The events of the terminals this client watches, as they come: never kept. On `lagged` a listener resets its
    * screen at once (the terminal's output is sent again from the start of its node's window a little after, the wait
    * growing while it keeps lagging); output that was still on its way from before is not passed on. Besides the hub's
-   * events, this client says `resubscribed` (watched again on its own) and `gone` (it can't be: watched no longer).
+   * events, this client says `resubscribing` as it asks to watch one again on its own (output from then until it is
+   * watched is what was missed, not what is said now), `resubscribed` once it is, and `gone` (it can't be: watched no
+   * longer).
    * An event of a kind this client does not know is `unknown`.
    */
   onTerminalEvent(fn: (event: TerminalEvent) => void): () => void {
@@ -1264,6 +1266,8 @@ export class Pill {
   /** How long to wait before a lagged (or failed) terminal is asked for again: doubling, with jitter, up to 5 s, and from the start once it was well for a while. */
   private nextRetry(watched: TerminalWatched): number {
     if (watched.healthyAt > 0 && Date.now() - watched.healthyAt > TERMINAL_LAG_CALM_MS) watched.retryMs = TERMINAL_LAG_RETRY_FIRST_MS;
+    // Well no longer, until it is subscribed again: left as it was, every later wait would start from the first.
+    watched.healthyAt = 0;
     const wait = Math.min(TERMINAL_LAG_RETRY_MOST_MS, watched.retryMs * (0.75 + Math.random() * 0.5));
     watched.retryMs = Math.min(TERMINAL_LAG_RETRY_MOST_MS, watched.retryMs * 2);
     return Math.round(wait);
@@ -1276,6 +1280,8 @@ export class Pill {
     const again = () => {
       delete watched.timer;
       if (this.terminalsWatched.get(terminalKey(watched.node, watched.terminalId)) !== watched) return;
+      // Ahead of the ask: what it lacks comes before the answer.
+      this.tellTerminal(watched, { kind: "resubscribing" });
       this.subscribeWatched(watched, watched.resetting ? undefined : watched.lastSeq, true).catch(() => {});
     };
     if (after > 0) {
@@ -1946,6 +1952,11 @@ export interface PairAbout {
    * says after counts, an approval already on its way least of all.
    */
   signal?: AbortSignal;
+  /**
+   * An approval that had come as the pairing was given up: the hub made this device, and nobody is it. Told so it can be
+   * signed out there ({@link signOutDevice}), never to be used.
+   */
+  onDropped?: (paired: PairedDevice) => void;
 }
 
 /**
@@ -2009,7 +2020,10 @@ export function pair(url: string, token: string, name: string, hubKey?: string, 
       if (done) return;
       void decode(event.data as ArrayBuffer).then(
         ({ frame }) => {
-          if (done) return;
+          if (done) {
+            if (signal?.aborted && frame.t === "paired") about.onDropped?.({ device: frame.device, member: frame.member, token: frame.token, hub_key: frame.hub_key });
+            return;
+          }
           if (frame.t === "paired") end(() => resolve({ device: frame.device, member: frame.member, token: frame.token, hub_key: frame.hub_key }));
           else if (frame.t === "bye") end(() => reject(new PairError(frame.reason || "not paired", true)));
           else if (frame.t === "pair_waiting") {
@@ -2048,17 +2062,65 @@ export async function pairRelay(link: RelayPairLink, name: string, within = RELA
   return { ...paired, connection: { mode: "relay", relayUrl: link.relayUrl, hubId: link.hubId, hubKey: link.hubKey } };
 }
 
+/**
+ * Signs a device out with its own token, on a line of its own to the hub's feed at `url`: for one this screen was given
+ * and never became. True once the hub said so; false when it did not in `within`. Never throws, and nothing is kept.
+ * `socketClass` as `pair`'s.
+ */
+export function signOutDevice(url: string, device: { device: string; token: string }, within = 5_000, socketClass?: typeof WebSocket): Promise<boolean> {
+  return new Promise((resolve) => {
+    let socket: WebSocket | null = null;
+    const end = (ok: boolean) => {
+      clearTimeout(timer);
+      if (socket) socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
+      resolve(ok);
+      try {
+        socket?.close();
+      } catch {
+        // closed already
+      }
+    };
+    const timer = setTimeout(() => end(false), within);
+    try {
+      socket = new (socketClass ?? WebSocket)(url);
+    } catch {
+      return end(false);
+    }
+    socket.binaryType = "arraybuffer";
+    const id = ulid();
+    socket.onopen = () => {
+      socket!.send(encode({ t: "hello", token: device.token, parts: true, version: VERSION, min_version: MIN_VERSION, max_version: VERSION, features: [] }));
+      socket!.send(encode({ t: "cmd", id, name: "device.revoke", args: { device: device.device } }));
+    };
+    socket.onmessage = (event) => {
+      void decode(event.data as ArrayBuffer).then(
+        ({ frame }) => {
+          if (frame.t === "done" && frame.id === id) end(true);
+          else if (frame.t === "refused" && frame.id === id) end(false);
+          // Not paired any more: it is signed out, by this or another.
+          else if (frame.t === "bye") end(frame.why === "token");
+        },
+        () => end(false),
+      );
+    };
+    socket.onerror = () => end(false);
+    // A little later: what the hub said just before it closed may still be being read.
+    socket.onclose = () => void setTimeout(() => end(false), 50);
+  });
+}
+
 /** Where a sign-in ask points: the View (`page`) and the scope, each only when given. */
 function pageAuthAt(opts: { page?: string; scope?: PageAuthScope }): { page?: string; scope?: PageAuthScope } {
   return { ...(opts.page ? { page: opts.page } : {}), ...(opts.scope ? { scope: opts.scope } : {}) };
 }
 
 /**
- * What this client itself says of a terminal it watches: watched again on its own after the line, its node or a lag
+ * What this client itself says of a terminal it watches: asked for again on its own after the line, its node or a lag
+ * (`resubscribing`: output until the next word of it was said before), watched again
  * (`resubscribed`, with how it stands), or not any more because it can't be (`gone`: closed, not the owner's, its node
  * too old; input still waiting for it is refused).
  */
-export type TerminalLocalEvent = { kind: "resubscribed"; session: TerminalSessionInfo } | { kind: "gone"; reason: string };
+export type TerminalLocalEvent = { kind: "resubscribing" } | { kind: "resubscribed"; session: TerminalSessionInfo } | { kind: "gone"; reason: string };
 
 /** One event of a terminal this client watches (`terminal_event`, or this client's own), as `onTerminalEvent` is told it. */
 export type TerminalEvent = { node: string; terminal_id: string; event: TerminalEventKind | TerminalLocalEvent };

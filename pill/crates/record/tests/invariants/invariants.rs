@@ -2252,6 +2252,10 @@ impl Lab {
             Op::Withdraw { ask } => plain(
                 member,
                 Command::AskWithdraw(AskWithdraw {
+                    note_files: Vec::new(),
+                    note_stored: Vec::new(),
+                    note_refs: Vec::new(),
+                    kept_files: Vec::new(),
                     retention_sources: Default::default(),
                     ask: pick(&self.asks, ask)?,
                     note: "No longer needed.".into(),
@@ -2391,6 +2395,7 @@ impl Lab {
                     },
                     sandbox_provider: None,
                     sandbox_workspace: None,
+                    in_vm: false,
                 }),
             ),
             Op::EndTurn { thread } => plain(
@@ -6649,7 +6654,7 @@ fn a_turn_its_node_began_out_of_reach_is_not_let_in() {
     let audit = w.project("CBP audit");
     put_in(&mut w, &audit, Some(&cbp)).unwrap();
     let work = started(&mut w, Some(&audit), "Review the ledger", None);
-    let began = w.hub(Command::HubTurnBegun(TurnBegun { thread: work.clone(), person_waiting: false, node: None, sandbox_provider: None, sandbox_workspace: None })).expect("asked").output;
+    let began = w.hub(Command::HubTurnBegun(TurnBegun { thread: work.clone(), person_waiting: false, node: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).expect("asked").output;
     match began {
         Output::Queued { waits_for, .. } => assert!(matches!(waits_for, Capacity::Reach { needs: ReachNeeds::Place, .. }), "{waits_for:?}"),
         other => panic!("a turn begun out of reach gave {other:?}"),
@@ -6679,7 +6684,7 @@ fn a_sealed_turn_begun_on_a_node_out_of_its_reach_is_not_let_in_at_another_nodes
     put_in(&mut w, &audit, Some(&cbp)).unwrap();
     let work = started(&mut w, Some(&audit), "Review the ledger", None);
 
-    let begun = |w: &mut World, node: &NodeId| w.hub(Command::HubTurnBegun(TurnBegun { thread: work.clone(), person_waiting: false, node: Some(node.clone()), sandbox_provider: None, sandbox_workspace: None })).expect("asked");
+    let begun = |w: &mut World, node: &NodeId| w.hub(Command::HubTurnBegun(TurnBegun { thread: work.clone(), person_waiting: false, node: Some(node.clone()), sandbox_provider: None, sandbox_workspace: None, in_vm: false })).expect("asked");
     let on_studio = begun(&mut w, &studio);
     assert!(!matches!(on_studio.output, Output::Started), "the studio reaches it nowhere: {:?}", on_studio.output);
     assert!(events_of(&on_studio.events, EventKind::TurnStarted).is_empty());
@@ -7453,6 +7458,7 @@ mod one_contact_per_handle {
                             name: Some("Someone".into()),
                             contact,
                             confirm_preapproval: confirm,
+                            messages: Vec::new(),
                             change_access: change,
                         }),
                     )
@@ -7469,7 +7475,7 @@ mod one_contact_per_handle {
                     let c = self.contact(contact)?;
                     let at = Address { channel: self::line(line), address: handle(line, who, 0).address, kind: None };
                     let (add, remove) = if matches!(step, Step::Add { .. }) { (vec![at], Vec::new()) } else { (Vec::new(), vec![at]) };
-                    (member, Command::AssistantContactUpdate(ContactAssistantUpdate { contact: c.id, name: None, runs_at: None, agent: None, add_addresses: add, remove_addresses: remove, member_names: Vec::new() }))
+                    (member, Command::AssistantContactUpdate(ContactAssistantUpdate { contact: c.id, name: None, runs_at: None, agent: None, add_addresses: add, remove_addresses: remove, sms: None, member_names: Vec::new() }))
                 }
                 Step::OwnerLine { line, who, add } => {
                     let (line, handle) = (self::line(line), handle(line, who, 0).address);

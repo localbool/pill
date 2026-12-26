@@ -4,7 +4,9 @@
 // input, a keyboard-only or highlighted item), named one by one so a state outline stays; no sheet draws a focus ring as
 // a box-shadow, but in Windows' High Contrast the Turn Scrubber's, the Deliverables and files drawer's filter pills' and
 // that drawer's search field's; a Page's frame (kit.css), the desktop's startup page, diffs' shadow root and the Android
-// WebView draw none either. The same rules in the page, focused for real, are no-focus-outline.test.mjs.
+// WebView draw none either. The one exception is Windows' High Contrast (owner, ask_01MAMN0HWXV0DAPARJQZ78S5Q1), where
+// the keyboard's place is shown: every such rule is inside `@media (forced-colors: active)`, for `:focus-visible` alone.
+// The same rules in the page, focused for real, are no-focus-outline.test.mjs and high-contrast-forced-colors.test.mjs.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -103,6 +105,12 @@ const FOCUS = /:focus|data-kbd|\[data-highlighted\]|data-modality=keyboard/;
 /** Whether a ring is on the focused element itself (its subject is :focus / :focus-visible, or their ::before / ::after). */
 const onFocused = (sel) => /:focus(-visible)?(?![-\w])/.test(outsideBrackets(subject(sel))) && !/::(?!before|after)/.test(subject(sel));
 
+/** Whether a declaration is High Contrast's alone. */
+const inHC = (d) => d.ats.some((a) => /^@media \(forced-colors: active\)/.test(a));
+
+/** The composers' boxes, named three times for its weight. */
+const BOX = Array(3).fill(":is(.comp,.iac-field)").join("");
+
 const SHEETS = files(SRC, ".css").map((f) => [relative(SRC, f), readFileSync(f, "utf8")]);
 
 test("no-focus-outline.css loads last and takes the focused element's ring off, with `!important`, and the tap flash", () => {
@@ -200,7 +208,7 @@ test("guards the override relies on: no other `!important` focus ring, no @layer
       if (!focused.length) continue;
       // A ring on the focused element is taken off by the global rule at (0,1,0) only while it is not `!important`
       // too: `.x:focus-visible{outline:2px … !important}` at (0,2,0) would win.
-      if (/^outline(-width|-style)?$/.test(d.prop) && !zero(d.value) && /!important/i.test(d.value)) important.push(`${sheet}: ${focused[0]} { ${d.prop}: ${d.value} }`);
+      if (/^outline(-width|-style)?$/.test(d.prop) && !zero(d.value) && /!important/i.test(d.value) && !(sheet === "sidebar-pages/kit.css" && inHC(d))) important.push(`${sheet}: ${focused[0]} { ${d.prop}: ${d.value} }`);
       // A ring drawn as a shadow is no outline, so nothing takes it off: none, but the autofill's repaint (a fill) and
       // the Turn Scrubber's and the drawer's filter pills' and search field's in High Contrast (`highContrastRing`).
       if (d.prop === "box-shadow" && !zero(d.value) && !(sheet === "design/forms.css" && focused.every((s) => /autofill/.test(s))) && !highContrastRing(sheet, d)) shadows.push(`${sheet}: ${focused[0]} { box-shadow: ${d.value} }`);
@@ -230,6 +238,46 @@ test("state outlines stay: none is named in no-focus-outline.css, and the ones o
     assert.ok(own, `deliverables.css draws ${sel}`);
     assert.equal(kept[`${sel}:is(:focus,:focus-visible)`], own, `${sel} keeps its outline focused`);
   }
+  // A slide's text box is only ever drawn with the focus in it: its frame is that cell's, kept the same way.
+  const deck = /\.dlv-od-edit\{[^}]*?(outline:[^;}]+)/.exec(noComments(source("deliverables/office/css/deck.css")))?.[1];
+  assert.ok(deck, "deck.css draws the text box's frame");
+  assert.equal(kept[".dlv-od-edit:is(:focus,:focus-visible)"], deck, "and it stays while it is typed in");
+});
+
+test("High Contrast alone shows the keyboard's place: `:focus-visible` only, in the system's colours, never on what only holds the focus", () => {
+  // The state outlines put back while focused, High Contrast or not: a state's, not the keyboard's.
+  const STATE = /^\.(dlv-grid|dlv-marker|dlv-od-edit|dla-md-body|pgr-vs)\b/;
+  for (const sheet of [OFF, "sidebar-pages/kit.css"]) {
+    const all = declarations(source(sheet)).filter((d) => /^outline/.test(d.prop) && d.sels.some((s) => FOCUS.test(s) && !STATE.test(s)));
+    const drawn = all.filter((d) => d.prop !== "outline-offset" && !zero(d.value));
+    assert.deepEqual(drawn.filter((d) => !inHC(d)).map((d) => `${d.sels[0]} { ${d.prop}: ${d.value} }`), [], `${sheet}: no ring outside High Contrast`);
+    // A View's field has no ring: its border and this line inside it are its 2px of the selection's colour (the kit draws no shadow).
+    // So has a message box, whose line drawn as a shadow would opt all in it out of the forced colours.
+    const line = drawn.filter((d) => inHC(d) && /^[12]px solid Highlight !important$/.test(d.value));
+    assert.deepEqual(line.flatMap((d) => d.sels), sheet === OFF ? [`${BOX}:has(:is(textarea,input:not([type="file"]),.rte):focus-visible)`] : [":is(.u-input, .u-select):focus-visible"], sheet);
+    const rings = drawn.filter((d) => inHC(d) && !line.includes(d));
+    assert.ok(rings.length >= 2, `${sheet}: its rings are read (${rings.length})`);
+    for (const d of rings) {
+      assert.match(d.value, d.prop === "outline-color" ? /^HighlightText !important$/ : /^2px solid (?:CanvasText|HighlightText) !important$/, `${sheet}: ${d.sels[0]}`);
+      for (const s of d.sels) {
+        // A press by a mouse or a finger is `:focus` alone: never a ring for it.
+        assert.match(s, /:focus-visible/, `${sheet}: ${s}`);
+        assert.doesNotMatch(s, /:focus(?!-visible)/, `${sheet}: ${s}`);
+        // A sheet, a dialog, a menu, a list or a panel that takes the focus itself.
+        assert.doesNotMatch(s, /dialog|"menu"|listbox|tabindex|\.u-sheet(?![\w-])|\.u-sheet-in|\.u-menu(?![\w-])|\.u-mp(?![\w-])|\.upop|^\*?:focus-visible/, `${sheet}: ${s}`);
+      }
+    }
+    // Every declaration there is a keyboard's: a focus that shows, or the item a list's keyboard is on.
+    for (const d of declarations(source(sheet)).filter((x) => inHC(x) && x.sels.some((s) => FOCUS.test(s) && !STATE.test(s)))) for (const s of d.sels) assert.match(s, /:focus-visible|data-kbd|data-modality="keyboard"|\.u-mp-kb|^\.ainp\.atime:focus-within$|^(?:\.ntp-o\.on|\.sp-opt\[aria-selected="true"\]|\.fx-g-hit\[aria-selected="true"\]|\.mnp \.mni\[data-highlighted\])$/, `${sheet}: ${s}`);
+  }
+  // A message box has a field's edge at rest too, heavier than each rule that takes a composer's ring off.
+  const box = declarations(source(OFF)).filter((d) => inHC(d) && d.sels.join() === BOX);
+  assert.deepEqual(box.map((d) => [d.prop, d.value]), [["outline", "1px solid ButtonBorder !important"], ["outline-offset", "-1px !important"]]);
+  // A field shows it by its own line, 2px of the selection's colour inside its fill: nothing moves, and no ring.
+  const lines = declarations(source(OFF)).filter((d) => inHC(d) && d.prop === "box-shadow" && !zero(d.value));
+  assert.deepEqual([...new Set(lines.map((d) => d.value))], ["inset 0 0 0 2px Highlight !important"]);
+  const has = lines.flatMap((d) => d.sels);
+  for (const s of [":is(.aki-in,.ainp,.onb-in):focus-visible", ".sel.pd-sel>select:focus-visible", ".us-step:has(>.us-step-n:focus-visible)", ".lnnum:has(>.u-input:focus-visible)", ".um-secret-box:has(.um-secret-in:focus-visible)", ".nst.nst:has(input:focus-visible)", ".u-search:has(>.u-search-in:focus-visible)"]) assert.ok(has.includes(s), s);
 });
 
 test("the inline rename's field is a tone-stepped capsule with no line round it, never an outline; the title's hover ground is that capsule", () => {
@@ -237,7 +285,7 @@ test("the inline rename's field is a tone-stepped capsule with no line round it,
   assert.doesNotMatch(css, /outline/, "no outline in inline-rename.css");
   assert.doesNotMatch(css, /box-shadow/, "nor a ring drawn as a shadow");
   assert.match(css, /li\.trw>\.row-rn\{[^}]*border:0;border-radius:var\(--row-r\);background:var\(--control\)/);
-  assert.match(css, /#th-title>\.th-title-in\{--rn:8px;[^}]*height:32px;margin-block:-3px;margin-inline:calc\(var\(--rn\) \* -1\) 0;padding:3px var\(--rn\);border:0;border-radius:var\(--u-r-pill,999px\);background:var\(--control\)/, "its room round the words taken back by its margin, nothing moved");
+  assert.match(css, /#th-title>\.th-title-in\{--rn:8px;[^}]*height:32px;margin-block:-3px;margin-inline:calc\(var\(--rn\) \* -1\);padding:3px var\(--rn\);border:0;border-radius:var\(--u-r-pill,999px\);background:var\(--control\)/, "its room round the words taken back by its margin, nothing moved");
   assert.match(css, /\.th-title-btn:hover::before\{[^}]*inset:-3px -8px;[^}]*background:var\(--control-g\)/);
   // Forced colors draw every ground in one colour: there it is marked by a border inside the same box, 1.5px of padding given back.
   assert.match(css, /@media \(forced-colors: active\)\{\s*\.bd \.app \.col li\.trw>\.row-rn\{border:1\.5px solid CanvasText;padding-inline:calc\(var\(--rn\) - 1\.5px\)\}\s*\.bd \.thh #th-title>\.th-title-in\{border:1\.5px solid CanvasText;padding:1\.5px calc\(var\(--rn\) - 1\.5px\)\}\s*\}/);
@@ -251,7 +299,7 @@ test("the inline rename's field is a tone-stepped capsule with no line round it,
   assert.ok(own.length > 0, "split-pane.css says the second pane's title rules");
   assert.doesNotMatch(own, /outline/, "no outline on the second pane's title");
   assert.doesNotMatch(own, /box-shadow/, "nor a ring drawn as a shadow");
-  assert.match(split, /#th-title-split>\.th-title-in\{--rn:8px;[^}]*height:32px;margin-block:-3px;margin-inline:calc\(var\(--rn\) \* -1\) 0;padding:3px var\(--rn\);border:0;border-radius:var\(--u-r-pill,999px\);background:var\(--control\)/, "the second pane's field is the same capsule");
+  assert.match(split, /#th-title-split>\.th-title-in\{--rn:8px;[^}]*height:32px;margin-block:-3px;margin-inline:calc\(var\(--rn\) \* -1\);padding:3px var\(--rn\);border:0;border-radius:var\(--u-r-pill,999px\);background:var\(--control\)/, "the second pane's field is the same capsule");
   assert.match(split, /#th-title-split>\.th-title-btn:hover::before\{[^}]*inset:-3px -8px;[^}]*border-radius:var\(--u-r-window,16px\);[^}]*background:var\(--control-g\)/);
   assert.doesNotMatch(split, /#th-title-split>\.th-title-btn\{[^}]*border-radius/, "its button draws no corner");
   assert.match(split, /@media \(forced-colors: active\)\{\s*\.bd \.thh #th-title-split>\.th-title-in\{border:1\.5px solid CanvasText;padding:1\.5px calc\(var\(--rn\) - 1\.5px\)\}\s*\}/);
@@ -261,7 +309,7 @@ test("the inline rename's field is a tone-stepped capsule with no line round it,
 test("a Page's frame (kit.css) draws no focus ring; a field shows its focus by its line", () => {
   const kit = noComments(source("sidebar-pages/kit.css"));
   assert.match(kit, /:focus, :focus-visible, :focus::before, :focus::after, :focus-visible::before, :focus-visible::after \{ outline: none !important; \}/);
-  const rings = outlines(kit).flatMap((r) => r.sels.filter((s) => FOCUS.test(s)).map((s) => `${s} { outline: ${r.value} }`));
+  const rings = outlines(kit).filter((r) => !inHC(r)).flatMap((r) => r.sels.filter((s) => FOCUS.test(s)).map((s) => `${s} { outline: ${r.value} }`));
   assert.deepEqual(rings, [], "no ring under a focus selector in kit.css");
   assert.match(kit, /\.u-input:focus-visible, \.u-select:focus-visible \{ border-color: var\(--u-text-2\); \}/, "the field's line, never transparent");
   assert.match(kit, /-webkit-tap-highlight-color: transparent/);

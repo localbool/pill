@@ -287,7 +287,7 @@ test("Pre-approve sheet: one rail, the sheet scrolls its body, groups by a rule,
   assert.match(ACSS, /\.apd \[data-f=line\] \.aseg>\[data-l\]>\.asegl\{grid-area:1\/1\}/);
   assert.match(ACSS, /\n\.apd \[data-f=line\] \[data-slot=segmented-control\]\.aseg\{flex-wrap:wrap\}\n\.apd \[data-f=line\] \.aseg>:is\(button,\[data-slot=segmented-control-item\]\)\{flex:1 1 auto\}\n/, "channels wrap and fill their rows, never cut");
   assert.match(ACSS, /\nhtml\[data-u-at="phone"\] \.apd \[data-f=line\] \.aseg>:is\(button,\[data-slot=segmented-control-item\]\)\{flex:1 1 auto\}\n/, "over the phone's equal parts");
-  // Under a finger (16px fields) the handle and Name stack, so the example is never cut at an iPad's width.
+  // Under a finger the handle and Name stack, so the example is never cut at an iPad's width.
   assert.match(ACSS, /@media \(pointer:coarse\)\{(?:\n {2}[^\n]*)*\n {2}\.apd \.apf>\.atwo\{grid-template-columns:minmax\(0,1fr\)\}(?:\n {2}[^\n]*)*\n\}/);
   // On a desktop a part shrinks to the row, so a name longer than the sheet ends in an ellipsis too.
   assert.match(ACSS, /\n\.apd \.aseg>:is\(button,\[data-slot=segmented-control-item\]\)\{[^}]*min-width:0[;}]/, "a desktop part shrinks to the row");
@@ -438,7 +438,7 @@ test("Assistant 3: a group's People, named only where the hub takes member_names
   const member = fn(APPROVED, "function MemberName(");
   assert.match(member, /props\.known \? "Rename" : "Name"/);
   // One G44 check, the chat's (P2-5), and no People section that promises names the hub cannot give (P2-6).
-  assert.match(APPROVED, /import \{ isGroup, listedMembers, memberNamesOf, namesMembers, sendersOf \} from "\.\.\/chat\/parts";/);
+  assert.match(APPROVED, /import \{ isGroup, listedMembers, memberNamesOf, namesMembers, namesSender, sendersOf \} from "\.\.\/chat\/parts";/);
   assert.doesNotMatch(APPROVED, /const namesMembers =/);
   assert.doesNotMatch(APPROVED, /once they write/);
   assert.match(people, /<Show when=\{members\(\)\.length > 0\}>/, "left out with no one to list");
@@ -464,7 +464,7 @@ test("Assistant 3: lists and pages name a group as one, never by a member's numb
 
 test("P4b follow-up: on a phone, Paper's incoming bubble steps off the ground, and what stands on a card or a bubble steps off it", () => {
   // The phone's page is the ground itself (no panel under it), Paper's --bub-in elsewhere.
-  assert.match(ACSS, /^\.scr\[data-mode=paper\] \.asx\{--bub-in:var\(--pd-paper\)\}$/m, "on the desktop's panel");
+  assert.match(ACSS, /^\.scr\[data-mode=paper\] \.asx\{--bub-in:var\(--ground\)\}$/m, "on the desktop's panel");
   assert.match(ACSS, /^\.scr\[data-mode=paper\] \.asx\.aphn\{--bub-in:var\(--control\)\}$/m, "on the phone's ground, a step past the outgoing bubble's --step");
   assert.match(ACSS, /^\.scr\[data-mode=paper\] \.asx\.aphn \.abub\.aatt :is\(\.btn,\.aph\)\{background-color:var\(--surf\)\}$/m, "Show photo and the picture on that bubble");
   // --surf is the panel on the desktop and the ground on the phone: the button steps off its card on both.

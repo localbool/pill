@@ -3355,6 +3355,17 @@ impl WayIn {
         if crate::sign_in_tools::ours(&envelope.command) {
             built_on_heap(|| crate::sign_in_tools::check(self, &envelope.actor, &envelope.command)).await?;
         }
+        // A card's approval link goes in the words of a new message alone;
+        // and one pasted in the In-app chat, whose agent would read it, is
+        // taken out, as one heard on a line is.
+        if let Some(why) = crate::cards::approve_link::refused_first(&envelope.command) {
+            return Err(Rejected::invalid(why));
+        }
+        if let Command::ChannelInAppSend(send) = &mut envelope.command {
+            if let std::borrow::Cow::Owned(clean) = crate::cards::approve_link::without_links(&send.text) {
+                send.text = clean;
+            }
+        }
         // A workspace routine's run writes on no channel: refused here,
         // before anything of it (an attachment above all) is kept, as the
         // record would refuse it.
@@ -3389,6 +3400,9 @@ impl WayIn {
         self.keep_page(&mut envelope.command)?;
         // So is a reader's text.
         self.keep_reader(&mut envelope.command)?;
+        // A View from a thread on a turn that goes back to the hub's local
+        // key: refused before its file is read or any machine is asked.
+        Box::pin(self.publish_held(&envelope)).await?;
         // A View published from a file in the thread's folder (`path`):
         // read as it is into `html` first, so it is linted, checked against
         // `expected_sha256` and staged exactly as inline `html` would be.
@@ -3533,8 +3547,12 @@ impl WayIn {
                         let thread = thread.clone();
                         if !pill_proto::hard_floor_always_asked(&envelope.command) && self.thread_direct_auth(&thread, &envelope.command).await.is_some() {
                             direct_applied = true;
+                            // Said to the record, which weighs the word
+                            // again: it may have come or gone since.
+                            envelope.shown = Shown::HubActed;
                             places_before(&self.places, &mut envelope.command).await?
                         } else {
+                            envelope.shown = Shown::HubHeldOff;
                             None
                         }
                     }
@@ -3628,6 +3646,11 @@ impl WayIn {
             command = again.command.clone();
             applied = self.record.apply(again).await;
         }
+        // Acted on first on the member's direct word, then refused: what the
+        // hub did stands with no line of it in the record, so it is said here.
+        if let (true, Err(why)) = (direct_applied, &applied) {
+            eprintln!("pill-hub: `{}` from a thread was taken up at the member's direct word, and the hub may have done its part, then the record refused it: {why}", command.name());
+        }
         drop(answering);
         // A pull request just tied is read from its forge before this
         // answers: the caller's next call stands on its head branch.
@@ -3720,7 +3743,7 @@ impl WayIn {
                 }
             }
         }
-        // Auto-update changed (by the member, or his yes to a thread's ask,
+        // Auto-update, its schedule or the downloads ahead of it changed (by the member, or his yes to a thread's ask,
         // sent again as him: `hub_finishes`): an update already offered is
         // looked at now, not at the next tick.
         if let (Command::WorkspaceSetAutoUpdate(_), Ok(done)) = (&command, &applied) {
@@ -3748,12 +3771,12 @@ impl WayIn {
             let unasked_attach = matches!(command, Command::AgentNodeAttach(_)) && matches!(done.output, pill_proto::Output::Enrollment { .. });
             let raised = matches!(done.output, pill_proto::Output::Raised { .. });
             // Acted on first on the member's direct word, then asked of him
-            // after all (his turn ended meanwhile, his access went, or the
-            // record weighed it otherwise): what the hub did is never passed
-            // off as waiting for his yes.
+            // after all: the record refuses that itself (`Shown::HubActed`),
+            // so this is a tripwire. What the hub did is never passed off as
+            // waiting for his yes, nor asked of him twice.
             if direct_applied && raised && !done.replayed {
                 eprintln!("pill-hub: `{}` from a thread was acted on at the member's direct word, then asked of him: {:?}", command.name(), done.output);
-                return Err(Rejected::Conflict { reason: format!("`{}` from a thread was acted on at the member's direct word, but the record then asked him: his word no longer holds for it, so ask him again", command.name()) });
+                return Err(Rejected::Conflict { reason: format!("`{}` from a thread was acted on at the member's direct word, but the record then asked him all the same: his word no longer holds for it. That ask is open, so raise no other", command.name()) });
             }
             // A sandbox provider's job ceilings as they are already: the
             // record skips them (`places::linux_sizing_is_so`), with nothing
@@ -4785,6 +4808,22 @@ impl WayIn {
         Ok(())
     }
 
+    /// Refuses a View published by a thread on a turn that goes back to the
+    /// hub's local key ([`pill_proto::Thread::local_key`]), in the record's
+    /// own words. The record refuses it too, as it weighs the change
+    /// (`reduce::direct`): here it is before the page's file is read on the
+    /// thread's machine, its bundle tried, or its actions' machines asked. A
+    /// member's own is refused at the socket (`socket::WEIGHED`).
+    async fn publish_held(&self, envelope: &Envelope) -> Result<(), Rejected> {
+        let (Command::SidebarPageUpsert(_), Actor::Thread { thread }) = (&envelope.command, &envelope.actor) else { return Ok(()) };
+        let id = thread.clone();
+        let marked = self.record.read(move |store| Ok(store.find::<pill_proto::Thread>(id.as_str())?.is_some_and(|row| row.local_key))).await.map_err(failed)?;
+        if marked {
+            return Err(Rejected::not_allowed(pill_record::LOCAL_KEY_REFUSED));
+        }
+        Ok(())
+    }
+
     /// `sidebar_page.upsert` with `path`: the View's `index.html` read from
     /// the publishing thread's own machine, as `wiki.asset_upload` reads a
     /// file ([`crate::files::Files::thread_file`]: its folders alone, a
@@ -5303,7 +5342,7 @@ impl WayIn {
     /// or the sender may not send (a thread of work sends the owner's
     /// files alone), is refused, the same way either way.
     async fn fill_stored(&self, actor: &Actor, command: &mut Command) -> Result<(), Rejected> {
-        if matches!(command, Command::AskAnswer(_) | Command::AskAnswerMany(_) | Command::ThreadRespond(_)) {
+        if matches!(command, Command::AskAnswer(_) | Command::AskAnswerMany(_) | Command::ThreadRespond(_) | Command::AskWithdraw(_)) {
             return self.fill_answer_files(actor, command).await;
         }
         if let Command::ChannelInAppSend(send) = command {
@@ -5458,6 +5497,9 @@ impl WayIn {
     /// asks answered before (by an earlier command), which the asker is
     /// handed when this one finishes the ask; one the hub no longer keeps
     /// is left out.
+    ///
+    /// A dismissal's note (`ask.withdraw`) is held to all the same, but
+    /// carries its own files alone: it finishes no answer.
     async fn fill_answer_files(&self, actor: &Actor, command: &mut Command) -> Result<(), Rejected> {
         use std::collections::{HashMap, HashSet};
         // Only a member, or the owner's own assistant thread acting for him,
@@ -5470,6 +5512,7 @@ impl WayIn {
         // held below to what it may use for that ask's thread.
         let by_ask: Vec<(pill_proto::AskId, Vec<pill_proto::AttachmentId>)> = match (actor, &*command) {
             (Actor::Thread { .. }, Command::AskAnswer(a)) => vec![(a.ask.clone(), answer_files(&a.value, &a.note_files))],
+            (Actor::Thread { .. }, Command::AskWithdraw(a)) => vec![(a.ask.clone(), noted_files(&a.note_files))],
             (Actor::Thread { .. }, Command::AskAnswerMany(a)) => a.answers.iter().map(|one| (one.ask.clone(), answer_files(&one.value, &one.note_files))).collect(),
             _ => Vec::new(),
         };
@@ -5506,6 +5549,10 @@ impl WayIn {
                 (values, notes, &mut a.kept_files)
             }
             Command::ThreadRespond(a) => (Vec::new(), Vec::new(), &mut a.kept_files),
+            Command::AskWithdraw(a) => {
+                let pill_proto::command::AskWithdraw { note_files, note_stored, kept_files, .. } = a;
+                (Vec::new(), vec![(&*note_files, note_stored)], kept_files)
+            }
             _ => return Ok(()),
         };
         values.iter_mut().for_each(|value| value.clear_stored());
@@ -5925,13 +5972,19 @@ impl WayIn {
             // their ids.
             let on_a_line = !in_app && crate::cards::card_among(&files).is_some() && self.cards_enabled();
             let (cards, files) = if on_a_line { crate::cards::channel::split_cards(&files) } else { (Vec::new(), files) };
-            let sent = if in_app {
+            // Words that say a card's approval link go to the owner's own
+            // chat on an external line, or nowhere (`approve_link`).
+            let approves = messages.iter().any(|text| crate::cards::approve_link::said_in(text));
+            let sent = if approves {
+                let to_contact = in_app || contact.is_some() || !matches!(command, Command::ChannelSend(_));
+                built_on_heap(|| self.deliver_approve_link(id, channel, to, to_contact, style, messages, reply_to.clone(), choices, &mut previews)).await
+            } else if in_app {
                 built_on_heap(|| self.deliver_in_app(id, actor, channel, messages, &files, &mut previews)).await
             } else if !cards.is_empty() {
                 let send = CardsSend { id, actor, channel, to, contact: contact.as_ref(), style, voice: voice.clone(), messages, files: &files, cards: &cards, reply_to: reply_to.clone(), choices };
                 built_on_heap(|| self.deliver_with_cards(send, &mut previews)).await
             } else if files.is_empty() {
-                built_on_heap(|| self.deliver(id, channel, to, style, voice.clone(), messages, reply_to.clone(), choices, &mut previews)).await
+                built_on_heap(|| self.deliver(id, channel, to, style, voice.clone(), messages, reply_to.clone(), choices, Vec::new(), &mut previews)).await
             } else {
                 built_on_heap(|| self.deliver_with_files(id, actor, channel, to, contact.is_some(), style, voice.clone(), messages, &files, reply_to.clone(), choices, &mut previews)).await
             };
@@ -6991,8 +7044,10 @@ impl WayIn {
     /// `texting`), in the voice given where the plugin lists voices. Sends
     /// to one address on one channel go one at a time. What each message
     /// it goes out as says is put in `previews`, in the order of their ids.
+    /// `at_the_wire`: words only the recipient reads, put in as each message
+    /// is handed to the plugin ([`pill_plugin::host::Reply::at_the_wire`]).
     #[allow(clippy::too_many_arguments)]
-    async fn deliver(&self, id: &str, channel: &str, to: &pill_proto::ChannelAddress, style: &pill_proto::ChannelStyle, voice: Option<String>, messages: &[String], reply_to: Option<String>, choices: &[String], previews: &mut Vec<String>) -> Result<Vec<String>, Unsent> {
+    async fn deliver(&self, id: &str, channel: &str, to: &pill_proto::ChannelAddress, style: &pill_proto::ChannelStyle, voice: Option<String>, messages: &[String], reply_to: Option<String>, choices: &[String], at_the_wire: Vec<(String, String)>, previews: &mut Vec<String>) -> Result<Vec<String>, Unsent> {
         let none = |why: String| Unsent { sent: 0, unsent: messages.to_vec(), why, uncertain: false, ..Unsent::default() };
         let Some(host) = self.channels.get() else { return Err(none("this hub runs no channels".into())) };
         let kind = serde_json::from_value(json!(to.kind)).map_err(|_| none(format!("{} is not a kind of address a plugin uses", to.kind)))?;
@@ -7016,6 +7071,7 @@ impl WayIn {
             conversation: crate::channels::conversation_to(to),
             key: Some(id.to_owned()),
             buttons: crate::channels::buttons_of(choices),
+            at_the_wire,
             ..pill_plugin::host::Reply::new(target, messages, &style)
         };
         *previews = crate::channels::sent_previews(host, channel, &style, messages, &[]);
@@ -7033,6 +7089,32 @@ impl WayIn {
         }
         drop(recipients);
         sent.map_err(|failed| Unsent { sent: failed.sent.len(), unsent: failed.unsent, why: failed.error.message, uncertain: failed.uncertain, sent_ids: failed.sent })
+    }
+
+    /// A send whose words say a card's approval link (PC-2 N3d): to the
+    /// owner's own chat alone, its links made now and put in as each message
+    /// is handed to the plugin; refused, with none made, to anyone else
+    /// ([`crate::cards::approve_link::links_for`]). What is recorded of it,
+    /// however it goes, says the placeholder.
+    #[allow(clippy::too_many_arguments)]
+    async fn deliver_approve_link(&self, id: &str, channel: &str, to: &pill_proto::ChannelAddress, to_contact: bool, style: &pill_proto::ChannelStyle, messages: &[String], reply_to: Option<String>, choices: &[String], previews: &mut Vec<String>) -> Result<Vec<String>, Unsent> {
+        use crate::cards::approve_link::{links_for, without_links};
+        let none = |why: String| Unsent { sent: 0, unsent: messages.to_vec(), why, uncertain: false, ..Unsent::default() };
+        let manifest = self.channels.get().and_then(|host| host.manifest(channel));
+        let shaped = manifest.as_ref().map(|manifest| crate::channels::previews_of(manifest, &crate::channels::style_of(style), messages, &[])).unwrap_or_default();
+        let links = links_for(self, channel, to, to_contact, manifest.as_ref(), &shaped, messages).await.map_err(none)?;
+        let sent = Box::pin(self.deliver(id, channel, to, style, None, messages, reply_to, choices, links.wire.clone(), previews)).await;
+        match sent {
+            // The links in what surely did not go are let go with it: the
+            // messages past those that went, and past one that may have.
+            Err(mut failed) => {
+                failed.why = without_links(&failed.why).into_owned();
+                let gone = (failed.sent + usize::from(failed.uncertain)).min(shaped.len());
+                links.drop_but(self, &shaped[..gone]);
+                Err(failed)
+            }
+            sent => sent,
+        }
     }
 
     /// A send on a line that names cards (PC-4): each the sender's own,
@@ -7079,7 +7161,7 @@ impl WayIn {
         if !words.is_empty() || !files.is_empty() {
             let mut went = Vec::new();
             ids = if files.is_empty() {
-                Box::pin(self.deliver(id, channel, to, style, voice.clone(), &words, reply_to.clone(), choices, &mut went)).await?
+                Box::pin(self.deliver(id, channel, to, style, voice.clone(), &words, reply_to.clone(), choices, Vec::new(), &mut went)).await?
             } else {
                 Box::pin(self.deliver_with_files(id, actor, channel, to, contact.is_some(), style, voice.clone(), &words, files, reply_to.clone(), choices, &mut went)).await?
             };
@@ -7114,7 +7196,7 @@ impl WayIn {
                         eprintln!("pill-hub: channel {channel}: card {} went as its link: {}", card.id, refused.message);
                         let mut went = Vec::new();
                         let link = [card.url.clone()];
-                        match Box::pin(self.deliver(&format!("{id}:card-link:{n}"), channel, to, style, voice.clone(), &link, None, &[], &mut went)).await {
+                        match Box::pin(self.deliver(&format!("{id}:card-link:{n}"), channel, to, style, voice.clone(), &link, None, &[], Vec::new(), &mut went)).await {
                             Ok(got) => {
                                 ids.extend(got);
                                 said.extend(went);
@@ -10013,6 +10095,8 @@ fn carried_by(command: &Command) -> Vec<(Carried, Vec<pill_proto::AttachmentId>)
         }
         Command::AskAnswer(a) => answered(&a.ask, &a.value, &a.note_stored).into_iter().collect(),
         Command::AskAnswerMany(a) => a.answers.iter().filter_map(|one| answered(&one.ask, &one.value, &one.note_stored)).collect(),
+        // A dismissal's note's files, to the thread that asked.
+        Command::AskWithdraw(a) if !a.note_stored.is_empty() => vec![(Carried::Ask(a.ask.clone()), a.note_stored.iter().map(|file| file.id.clone()).collect())],
         // A note's or a reply's files, into the deliverable's project: the
         // threads of work there read them when they are told of it.
         Command::DeliverableNoteAdd(a) if !a.stored.is_empty() => vec![(Carried::Deliverable(a.deliverable.clone()), a.stored.iter().map(|file| file.id.clone()).collect())],
@@ -10417,11 +10501,24 @@ fn answer_files(value: &pill_proto::AnswerValue, note_files: &[pill_proto::Attac
         pill_proto::AnswerValue::Files { files, .. } if files.len() <= pill_proto::ask::FILE_PART_MOST => files,
         _ => &[],
     };
-    let noted: &[pill_proto::AttachmentId] = if note_files.len() <= pill_proto::ask::FILE_PART_MOST { note_files } else { &[] };
     let mut ids: Vec<pill_proto::AttachmentId> = Vec::new();
-    for id in uploaded.iter().chain(noted) {
+    for id in uploaded.iter().chain(&noted_files(note_files)) {
         if !ids.contains(id) {
             ids.push(id.clone());
+        }
+    }
+    ids
+}
+
+/// The files a note names, each once: a note naming more than it takes is
+/// the record's to refuse, and named none here.
+fn noted_files(note_files: &[pill_proto::AttachmentId]) -> Vec<pill_proto::AttachmentId> {
+    let mut ids: Vec<pill_proto::AttachmentId> = Vec::new();
+    if note_files.len() <= pill_proto::ask::FILE_PART_MOST {
+        for id in note_files {
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
         }
     }
     ids
@@ -12022,7 +12119,7 @@ mod tests {
         use pill_proto::fleet::{AutoUpdate, SetAutoUpdate, SetReleaseChannel};
         assert!(super::spent_when_refused(&pill_proto::Command::WorkspaceSetReleaseChannel(SetReleaseChannel { release_channel: "stable".into() })));
         for auto_update in [AutoUpdate::Off, AutoUpdate::NonInterrupting, AutoUpdate::All] {
-            assert!(super::spent_when_refused(&pill_proto::Command::WorkspaceSetAutoUpdate(SetAutoUpdate { auto_update })), "{auto_update:?}");
+            assert!(super::spent_when_refused(&pill_proto::Command::WorkspaceSetAutoUpdate(SetAutoUpdate::mode(auto_update))), "{auto_update:?}");
         }
     }
 
@@ -12057,6 +12154,8 @@ mod tests {
                 credential: None,
                 key: None,
                 use_for_heavy_jobs: heavy,
+                max_sandboxes: None,
+                max_threads: None,
                 max_jobs: None,
                 overflow: None,
                 overflow_wait_s: None,
@@ -13656,7 +13755,7 @@ mod staged_sweeps {
         };
         let applied = |events: Vec<pill_proto::Event>| Applied { revision: pill_proto::Revision(1), events, output: pill_proto::Output::Done, replayed: false };
         let (named, other) = ("ask_01ARZ3NDEKTSV4RRFFQ69G5FA1", "ask_01ARZ3NDEKTSV4RRFFQ69G5FA2");
-        let withdraw = Command::AskWithdraw(pill_proto::command::AskWithdraw { retention_sources: Default::default(), ask: named.parse().unwrap(), note: String::new() });
+        let withdraw = Command::AskWithdraw(pill_proto::command::AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: named.parse().unwrap(), note: String::new() });
         let archive = Command::ThreadArchive(pill_proto::command::OnThread { thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap() });
         assert!(!withdrew_another_ask(&withdraw, &applied(vec![event(pill_proto::EventKind::AskWithdrawn, named)])), "the ask it names");
         assert!(withdrew_another_ask(&withdraw, &applied(vec![event(pill_proto::EventKind::AskWithdrawn, named), event(pill_proto::EventKind::AskWithdrawn, other)])));

@@ -161,8 +161,8 @@ test("Thread.tsx wires the rows it draws through threadRows, and keeps the row i
   const rows = source("thread/threadRows.ts");
   // `started` (the discussion lines) reads the roles watched before it; the tray after the turns.
   assert.ok(thread.indexOf("const children = useChildRoles(") < thread.indexOf("const started = createMemo("));
-  assert.ok(thread.indexOf("const started = createMemo(") < thread.indexOf("const turns = createMemo("));
-  assert.ok(thread.indexOf("const turns = createMemo(") < thread.indexOf("useTrayRows({"));
+  assert.ok(thread.indexOf("const started = createMemo(") < thread.indexOf("const turns = createMemo<Turn[]>("));
+  assert.ok(thread.indexOf("const turns = createMemo<Turn[]>(") < thread.indexOf("useTrayRows({"));
   assert.ok(thread.indexOf("const waitingByAction = createMemo(") < thread.indexOf("useTrayRows({"), "every accessor handed over is made before it");
   // No bare peek at a thread or role the tray draws is left in the pane.
   assert.doesNotMatch(thread, /peerTitle\(the\(\)\.row\("thread"/);
@@ -497,6 +497,8 @@ test("no view reads a bare the().row for a thread or a role it draws; the ones l
     "asks/DismissAsk.tsx": 1,
     "asks/noticeDismiss.ts": 1,
     "asks/NoticeCommentBox.tsx": 1,
+    // A thread picked or dropped on an ask's comment, read at that press (`addRefTo`); the asking thread is watched.
+    "asks/NoteAttach.tsx": 1,
     // The fallback behind a watched row (`row ?? …`), or a press's check of the copy (`heldThread`).
     "files/threadFile.ts": 3,
     // And the second pane's project for an address it makes (`routeProject`), read only as a press, Back or an

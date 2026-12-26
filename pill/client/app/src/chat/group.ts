@@ -46,8 +46,18 @@ export function sameHandle(a: string, b: string): boolean {
 export function senderKey(from: ChannelAddress | null | undefined): string {
   const at = s(from?.address).trim();
   if (!at) return "";
-  return phone(at) ?? asciiLower(at);
+  const key = phone(at) ?? asciiLower(at);
+  return unproven(from) ? `${UNPROVEN_SENDER_KIND}:${key}` : key;
 }
+
+/**
+ * The kind of a sender's address where the message came by SMS and nothing proves they sent it
+ * (`UNPROVEN_SENDER_KIND`): anyone can send one in someone's name, so it is never You or a contact.
+ */
+export const UNPROVEN_SENDER_KIND = "unproven_sms";
+const unproven = (from: ChannelAddress | null | undefined): boolean => from?.kind === UNPROVEN_SENDER_KIND;
+/** What follows the name over such a message, in the hub's own words (`GroupSender::unproven`). */
+const UNPROVEN_MARK = "(SMS, unverified)";
 
 /** Whether a contact is a group: reached at a group's id, and only there (`Contact::is_group`). */
 export function isGroup(contact: Bag | null | undefined): boolean {
@@ -122,9 +132,10 @@ export function membersOfRow(contact: Bag | null | undefined): GroupMember[] {
 
 /**
  * Where a group sender's name came from: the owner's own name for them in the group, the owner, a known contact, the
- * name they gave the line themselves (never vouched for: anyone can call themselves anything), or their address.
+ * name they gave the line themselves (never vouched for: anyone can call themselves anything), or their address. `sms`:
+ * whatever the number is known by, by an SMS that nothing proves (`GroupSender::unproven`).
  */
-export type SenderSource = "member_name" | "owner" | "contact" | "provider" | "address";
+export type SenderSource = "member_name" | "owner" | "contact" | "provider" | "address" | "sms";
 
 /** Who wrote in a group, as told apart (`GroupSender`), and where that name came from. */
 export interface GroupSender {
@@ -161,6 +172,7 @@ export function resolveSender(group: Bag | null | undefined, contacts: readonly 
         : said
           ? [said, "provider"]
           : [from.address, "address"];
+  if (unproven(from)) return { display_name: `${isOwner ? from.address : display} ${UNPROVEN_MARK}`, is_owner: false, contact_id: null, contact_name: null, source: "sms" };
   const contact = isOwner ? owner : known;
   return { display_name: display, is_owner: isOwner, contact_id: contact ? s(contact.id) : null, contact_name: contact ? s(contact.name) : null, source };
 }
@@ -202,6 +214,13 @@ export interface SenderLabel {
   handle: string;
   is_owner: boolean;
   source: SenderSource;
+  /** Nothing names them and their address is a provider's own id: the header can only say Someone. */
+  nameless: boolean;
+  /**
+   * Who a name given to them is saved for (`memberNameArgs`): the group's row's own way of writing them, else as they
+   * wrote. Only ever sent: its address may be a provider's own id, so it is never shown, on hover or to a screen reader.
+   */
+  target: GroupMember;
 }
 
 /**
@@ -209,22 +228,30 @@ export interface SenderLabel {
  * gave the line (so no one is taken for You or a known contact by calling themselves so). None for a message that
  * does not say who sent it. A provider's own id for them (Telegram's numeric `user_id`, WhatsApp's `user:…`) is never
  * in it: nothing else naming them, they are Someone, as the group's People has them (`memberShown`). Only `key` keeps
- * it, to tell two of them apart.
+ * it, to tell two of them apart, and `target`, to name them.
  */
 export function senderLabel(group: Bag | null | undefined, contacts: readonly Bag[], line: Bag | null | undefined, channel: string, sender: MessageSender): SenderLabel | null {
   const from = sender.via_from;
   if (!from || !senderKey(from)) return null;
   const who = resolveSender(group, contacts, line, channel, from, sender.sender_name);
   // The kind they wrote from, else the one the group's row keeps them by.
-  const kind = from.kind || membersOfRow(group).find((m) => m.channel === channel && sameHandle(m.address, from.address))?.kind;
+  const member = membersOfRow(group).find((m) => m.channel === channel && sameHandle(m.address, from.address));
+  const kind = from.kind || member?.kind;
   const opaque = opaqueAddress({ kind, address: from.address });
   const said = who.display_name || from.address;
   // A line that gives the id itself as their name names no one.
   const nameless = opaque && sameHandle(said, from.address);
   const name = nameless ? SOMEONE : said;
   const source = nameless ? "address" : who.source;
-  return { key: senderKey(from), name, shown: source === "provider" ? `~${name}` : name, handle: opaque ? "" : from.address, is_owner: who.is_owner, source };
+  const target: GroupMember = { channel, address: member?.address ?? from.address, ...(kind ? { kind } : {}) };
+  return { key: senderKey(from), name, shown: source === "provider" ? `~${name}` : name, handle: opaque ? "" : from.address, is_owner: who.is_owner, source, nameless, target };
 }
+
+/**
+ * What a header shows, in two: the name, cut where it is too long for its line, and the mark on an SMS nothing proves,
+ * which never is. The sender may choose the name, and a long one would push the mark out of sight.
+ */
+export const senderParts = (l: SenderLabel): [name: string, mark: string] => (l.source === "sms" ? [l.shown.slice(0, -UNPROVEN_MARK.length).trimEnd(), UNPROVEN_MARK] : [l.shown, ""]);
 
 /** What a screen reader hears after a name they gave themselves: unverified, and their handle where it may be shown. */
 export const senderAside = (l: SenderLabel): string => (l.source !== "provider" ? "" : l.handle ? ` (unverified, ${l.handle})` : " (unverified)");

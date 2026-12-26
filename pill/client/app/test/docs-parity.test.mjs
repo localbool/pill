@@ -518,9 +518,10 @@ test("the toolbar: Docs' order, every tool through the same path as its key, ali
   assert.match(kit, /ro\.observe\(el, \{ box: "border-box" \}\);\s*watched\.add\(el\);/);
   const surface = readFileSync(resolve(OFFICE, "../deliverables.css"), "utf8");
   assert.match(surface, /\.dlv \[data-strip\]:is\(\[dir=rtl\],\[dir=rtl\] \*\)\{-webkit-mask-image:linear-gradient\(to left,/);
-  // No Unicode glyph stands in for an icon: the two the sprite lacks are drawn.
+  // No Unicode glyph stands in for an icon, and none is drawn here: each is the sprite's.
   assert.doesNotMatch(src, /T̸|≡|•/);
-  assert.match(src, /function Glyph\(props: \{ name: "bullets" \| "clear" \| "menus" \}\)/);
+  assert.match(tools, /<Ic i="i-bullets" \/>/);
+  assert.match(tools, /<Ic i="i-clear-fmt" \/>/);
 });
 
 test("shortcuts: the input-method guard first; heard first and kept, so the sidebar and a toast never take them; no repeats", () => {
@@ -859,6 +860,9 @@ test("1E in the view: every tool through the session as one step; the table tool
   assert.match(src, /onClick=\{\(\) => void pressCell\(b\.block_index, r, c\)\}/);
   assert.match(src, /const text = \(\) => editableCellText\(liveTable\(block\), row, col\);/);
   assert.match(src, /await behind\.catch\(\(\) => undefined\);\s*\}\s*if \(cellPressed === press && !cellNow && !editNow\) startCellEdit\(block, row, col, text\(\)\);/);
+  // A press in the cell already open keeps its box and what is typed there, never opens it again on its own words.
+  assert.match(src, /async function pressCell\(block: number, row: number, col: number\): Promise<void> \{\s*if \(cellNow && cellNow\.block === block && cellNow\.row === row && cellNow\.col === col\) return;/);
+  assert.match(src, /if \(on\(\) && !\(e\.target as Element\)\.closest\("\.dlv-office-cell-edit"\)\) e\.preventDefault\(\);/);
   assert.match(src, /const before = editableCellText\(/);
   assert.doesNotMatch(src, /expected_hash/, "the editor never sends a hash precondition");
   // The table tools outlive the cell's box (a press blurs it) and go when a paragraph is picked.
@@ -868,8 +872,8 @@ test("1E in the view: every tool through the session as one step; the table tool
   // Readback: the paragraph drawn with its own spacing and indent, a rule as a rule.
   assert.match(src, /style=\{paragraphCss\(engine\(\), ownFormat\(b\)\)\}/);
   assert.match(src, /"is-rule": isRule\(b, engine\(\)\)/);
-  // The 1E glyphs are drawn, never a Unicode stand-in; the original three glyphs' signature is untouched.
-  assert.match(src, /function Glyph1E\(props: \{ d: string \}\)/);
+  // The 1E tools' icons are the sprite's, never drawn here nor a Unicode stand-in.
+  for (const i of ["i-indent-more", "i-indent-less", "i-spacing", "i-highlight", "i-rule", "i-row-above", "i-row-below", "i-row-del", "i-col-left", "i-col-right", "i-col-del", "i-bullets", "i-clear-fmt", "i-menu"]) assert.ok(src.includes(`"${i}"`), i);
   // No prose in the chrome: the new words are labels.
   for (const w of ["font", "highlight", "lineSpacing", "indentMore", "indentLess", "insertTable", "rule", "rowAbove", "rowBelow", "rowDelete", "colLeft", "colRight", "colDelete"]) {
     const m = new RegExp(`\\b${w}: "([^"]+)"`).exec(src);

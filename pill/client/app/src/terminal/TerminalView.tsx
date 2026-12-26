@@ -11,7 +11,7 @@
 //   rows changed and it can be drawn at all.
 // - How it stands, as one pill of tokens at its top end (never sentences), the most telling alone: Update needed (its
 //   node too old), Catching up (lagged, until watched again), Reconnecting (its machine away), Watch only (remote
-//   commands off on its machine: watched and closable, never typed into). Ended, Exited 0 with Restart and Close stand
+//   commands off on its machine: watched and closable, never typed into). Ended, Exited 0 (Closed, where closed elsewhere) with Restart and Close stand
 //   at its foot, its output kept to read and copy.
 // - Beside another in Split, the one without the keyboard stands on a quieter ground (`theme.ts` `termGround`).
 
@@ -25,22 +25,27 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { SearchAddon } from "@xterm/addon-search";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import "@xterm/xterm/css/xterm.css";
-import type { TerminalEvent, TerminalSessionInfo } from "@pill/sync";
+import type { TerminalSessionInfo } from "@pill/sync";
 import { the } from "../sync";
 import { Ic } from "../ui";
 import { takeCopies } from "./clipboard";
 import { muteHostQueries, stripHostReplies, typedOnly } from "./hostReplies";
 import { ViewerInput, arrowKey, binaryBytes, fromBase64, inputPieces, sizeToSend, textBytes, withModifiers } from "./input";
-import { Watch, paneAfter, paneOf } from "./pane";
+import { Watch, exitOf, paneAfter, paneOf } from "./pane";
 import type { Pane } from "./pane";
 import { NODE_TOO_OLD, REMOTE_OFF, isGone, reasonOf, wordOf } from "./reasons";
 import { Replay } from "./replay";
 import { patchSession, putSession } from "./sessions";
-import { FONT_BASE_PX, TERM_FONT, termColors, termGround } from "./theme";
+import { findColors, termColors, termFont, termGround, termPx } from "./theme";
 import { terminals } from "./live";
+import type { HeldEvent } from "./registry";
+import { paletteKey, terminalPalette } from "../appearance/active";
+import { prefsInForce } from "../appearance/store";
 
 /** How long a pane's size is still before it is fitted and sent. */
 export const RESIZE_MS = 100;
+/** How long a pane put back waits for what its terminal missed before it is fitted without it. */
+const MISSED_MS = 1000;
 
 /** A whole reset (`ESC c`), in the line with the output: what was written before it is drawn first, then gone. */
 const RESET = Uint8Array.of(0x1b, 0x63);
@@ -167,15 +172,26 @@ export function TerminalView(props: {
     fitTimer = setTimeout(() => ((fitTimer = undefined), fitNow()), RESIZE_MS);
   };
 
+  // Fitted once the typeface has loaded: measured before, its cells would be the fallback's.
+  const takeFont = () => {
+    const family = termFont();
+    void document.fonts?.load?.(`${termPx(100)}px ${family.split(",")[0]}`).then(() => {
+      if (!term || termFont() !== family) return;
+      // Measured again: xterm.js passes over an option set to what it already is, so it is set away and back.
+      term.options.fontFamily = "monospace";
+      term.options.fontFamily = family;
+      fitNow();
+    }, () => undefined);
+  };
+
   // Find marks the match it is on with the selection, which xterm.js paints over the match's own colour; the keyboard is
   // in the find bar then, so it is the unfocused selection's colour that shows. Blue while finding, or it reads as any
   // other match.
   let finding = false;
-  const findBlue = () => (props.mode === "ink" ? "#7FAEDB" : "#2B5986");
   const colors = (): ITheme => {
-    const t = termColors(props.mode, !props.active);
+    const t = termColors(props.mode, !props.active, terminalPalette());
     // Ended, nothing is typed into it: no cursor waits there.
-    return { ...t, ...(finding ? { selectionInactiveBackground: findBlue() } : {}), ...(pane().exited ? { cursor: t.background } : {}) };
+    return { ...t, ...(finding ? { selectionInactiveBackground: findColors(props.mode, terminalPalette()).active } : {}), ...(pane().exited ? { cursor: t.background } : {}) };
   };
   const markFinding = (on: boolean) => {
     if (finding === on || !term) return;
@@ -188,14 +204,15 @@ export function TerminalView(props: {
     find(q, opts, back) {
       if (!search) return;
       markFinding(!!q);
+      const marks = findColors(props.mode, terminalPalette());
       const o = {
         caseSensitive: opts.caseSensitive,
         regex: opts.regex,
         decorations: {
-          matchBackground: props.mode === "ink" ? "#3A3C36" : "#D6D6D0",
-          activeMatchBackground: findBlue(),
-          matchOverviewRuler: "#9FA197",
-          activeMatchColorOverviewRuler: "#7FAEDB",
+          matchBackground: marks.match,
+          activeMatchBackground: marks.active,
+          matchOverviewRuler: marks.lane,
+          activeMatchColorOverviewRuler: marks.activeLane,
         },
       };
       if (!q) return search.clearDecorations();
@@ -222,8 +239,8 @@ export function TerminalView(props: {
     if (!host) return;
     const t = new Terminal({
       allowProposedApi: true,
-      fontFamily: TERM_FONT,
-      fontSize: Math.round((FONT_BASE_PX * untrack(() => props.fontPct)) / 100),
+      fontFamily: termFont(),
+      fontSize: termPx(untrack(() => props.fontPct)),
       lineHeight: 1.2,
       letterSpacing: 0,
       cursorBlink: true,
@@ -323,9 +340,17 @@ export function TerminalView(props: {
         missed = true;
       }
     };
+    // Being watched again after the line or its machine was away: what comes was said meanwhile, not now.
+    let resuming = false;
     /** Output from before is all given: once it is drawn, what comes is said now, and the pane may be fitted. */
     const endReplay = () => replay.end((drawn) => write("", drawn), () => ((mayFit = true), fitNow()));
-    const heard = (k: TerminalEvent["event"]) => {
+    const heard = (k: HeldEvent) => {
+      if (k.kind === "over") {
+        // Ended and let go of: all it said is given, and no `resubscribed` follows.
+        resuming = false;
+        if (now.catching) stand({ ...now, catching: false });
+        return endReplay();
+      }
       stand(paneAfter(now, k));
       if (k.kind === "data") write(fromBase64(k.data_b64));
       else if (k.kind === "exit") patchSession(node, id, { exited: true, busy: false, exit_code: k.exit_code });
@@ -337,7 +362,11 @@ export function TerminalView(props: {
         // drawn yet would be drawn over it.
         replay.begin();
         write(RESET);
+      } else if (k.kind === "resubscribing") {
+        resuming = true;
+        replay.begin();
       } else if (k.kind === "resubscribed") {
+        resuming = false;
         watch.on = true;
         putSession(k.session);
         endReplay();
@@ -349,6 +378,10 @@ export function TerminalView(props: {
       } else if (k.kind === "gone") watch.over(k.reason);
     };
     const hold = terminals().hold(node, id, heard);
+    resuming ||= hold.resuming;
+    // Put back while what it missed is still to come: that is waited for, as any output from before is, but not for as
+    // long as its machine may be away. Fitted then as a pane that stayed is; it is drawn as from before all the same.
+    const late = hold.resuming || hold.catchingUp || hold.waiting ? setTimeout(() => !mayFit && write("", () => ((mayFit = true), fitNow())), MISSED_MS) : undefined;
     if (hold.catchingUp || hold.waiting) stand({ ...now, catching: hold.catchingUp, offline: hold.waiting });
     const caughtUp = t.onWriteParsed(() => {
       if (!missed) return;
@@ -356,7 +389,7 @@ export function TerminalView(props: {
       replay.begin();
       write(RESET);
       hold.again();
-      if (!now.catching) endReplay();
+      if (!now.catching && !resuming) endReplay();
     });
     hold.ready.then(
       (info) => {
@@ -368,9 +401,9 @@ export function TerminalView(props: {
           sent = { cols: info.cols, rows: info.rows };
           putSession(info);
         }
-        if (info.exited && !now.exited) stand({ ...now, exited: { code: info.exit_code ?? 0 } });
-        // Lagging, its window is still to come: `resubscribed` ends it.
-        if (!now.catching) endReplay();
+        if (info.exited && !now.exited) stand({ ...now, exited: { code: info.exit_code ?? null } });
+        // Lagging or being watched again, more of it is still to come: `resubscribed` ends it.
+        if (!now.catching && !resuming) endReplay();
       },
       (err: unknown) => {
         if (!term) return;
@@ -385,14 +418,7 @@ export function TerminalView(props: {
 
     const ro = new ResizeObserver(() => fitSoon());
     ro.observe(host);
-    // Fitted once the brand's mono has loaded: measured before, its cells would be the fallback's.
-    void document.fonts?.load?.(`${FONT_BASE_PX}px "JetBrains Mono"`).then(() => {
-      if (!term) return;
-      // Measured again: xterm.js passes over an option set to what it already is, so it is set away and back.
-      t.options.fontFamily = "monospace";
-      t.options.fontFamily = TERM_FONT;
-      fitNow();
-    });
+    takeFont();
     fitNow();
     props.onApi?.(api, true);
     // The tests' window on what it shows, whichever renderer drew it (`__PILL_TEST__` alone): its lines, and the ANSI
@@ -465,6 +491,7 @@ export function TerminalView(props: {
       host?.removeEventListener("touchmove", onTouchMove);
       host?.removeEventListener("touchend", onTouchEnd);
       if (fitTimer !== undefined) clearTimeout(fitTimer);
+      if (late !== undefined) clearTimeout(late);
       ro.disconnect();
       hold.release();
       typed.dispose();
@@ -482,7 +509,7 @@ export function TerminalView(props: {
 
   // The page's mode, the pane the keyboard is in, whether it ended, and the member's type size, as they change.
   createEffect(
-    () => `${props.mode} ${props.active} ${!!pane().exited}`,
+    () => `${props.mode} ${props.active} ${!!pane().exited} ${terminalPalette().id} ${paletteKey()}`,
     () => {
       if (term) term.options.theme = untrack(colors);
     },
@@ -501,9 +528,15 @@ export function TerminalView(props: {
     () => props.fontPct,
     (pct) => {
       if (!term) return;
-      term.options.fontSize = Math.round((FONT_BASE_PX * pct) / 100);
+      term.options.fontSize = termPx(pct);
       fitSoon();
     },
+  );
+  // Another typeface for code: its cells may be another width (the system's own is).
+  createEffect(
+    () => prefsInForce().code_font,
+    () => takeFont(),
+    { defer: true },
   );
   createEffect(
     () => props.active,
@@ -512,15 +545,15 @@ export function TerminalView(props: {
     },
   );
 
-  const exitWords = () => {
+  const exit = () => {
     const x = pane().exited;
-    if (!x) return "";
-    return x.signal ? `Signal ${x.signal}` : `Exited ${x.code}`;
+    return x ? exitOf(x) : null;
   };
-  const clean = () => pane().exited?.code === 0 && !pane().exited?.signal;
   /** How it stands now, the one thing that matters most: its token, a quieter one beside it, and what to do. */
   const stands = (): { icon: string; tone?: "fault" | "busy"; word: string; more?: string; act?: { word: string; run?: () => void } } | null => {
     const p = pane();
+    // Ended, its foot says how; its machine, or its place there, going away since changes nothing of it.
+    if (p.exited) return null;
     if (p.gone !== null) return { icon: "i-fault", tone: "fault", word: wordOf(p.gone, "Unavailable"), ...(p.gone.includes(NODE_TOO_OLD) ? { act: { word: "Updates", run: props.onUpdates } } : {}) };
     if (p.catching) return { icon: "i-loop", tone: "busy", word: "Catching up" };
     if (p.offline) return { icon: "i-pulse", tone: "busy", word: "Reconnecting" };
@@ -530,7 +563,7 @@ export function TerminalView(props: {
   return (
     <div
       class="tm-view"
-      style={{ "--tm-ground": termGround(props.mode, !props.active) }}
+      style={{ "--tm-ground": termGround(props.mode, !props.active, terminalPalette()) }}
       data-active={props.active ? "" : undefined}
       data-node={node}
       data-terminal={id}
@@ -556,9 +589,9 @@ export function TerminalView(props: {
       </Show>
       <Show when={pane().exited}>
         <div class="tm-exit">
-          <span class="tm-exit-w" role="status" data-tone={clean() ? undefined : "fault"}>
-            <Ic i={clean() ? "i-check" : "i-fault"} class="u-ic" />
-            <span class="num">{exitWords()}</span>
+          <span class="tm-exit-w" role="status" data-tone={exit()?.clean ? undefined : "fault"}>
+            <Ic i={exit()?.icon ?? "i-term"} class="u-ic" />
+            <span class="num">{exit()?.word}</span>
           </span>
           <button type="button" class="tm-pill" data-pri="" onClick={() => props.onRestart?.()}>
             Restart

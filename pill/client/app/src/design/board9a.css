@@ -70,8 +70,8 @@ body{margin:0}
 .md input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
 .md span{display:grid;place-items:center;min-height:36px;padding:0 14px;border-radius:999px;opacity:.7;font:500 13px/1.25 var(--font-sans,system-ui,sans-serif);white-space:nowrap}
 .md label:hover span{opacity:1}
-.md input:checked+span{background:var(--muted,rgba(128,128,128,.2));opacity:1}
-.md input:focus-visible+span{outline:2px solid var(--primary,currentColor);outline-offset:-2px}
+:where(.md) input[type]:checked+span{background:var(--muted,rgba(128,128,128,.2));opacity:1}
+:where(.md) input[type]:focus-visible+span{outline:2px solid var(--primary,currentColor);outline-offset:-2px}
 
 /* ---------- the box around each screen ---------- */
 .box{display:grid;gap:16px;background:var(--muted,rgba(128,128,128,.16));padding:16px;border-radius:var(--radius,12px);min-width:0}
@@ -88,8 +88,8 @@ body{margin:0}
 /* icons: one stroke weight on screen, whichever size they are drawn at. board9c carries the same rules with its later
    fixes and loads after this board (main.tsx), so where both reach 9c's win; these are the only ones where 9c's scope
    stops (a thread, Home's threads) */
-.ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-.ic.s{width:14px;height:14px;stroke-width:2}
+.ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
+.ic.s{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 /* quiet meta is --t-ui in --text-2. A state is its words and nothing before them: a lesser warning in --text,
    one that needs attention in --text at 600 (--t-name) */
 .q{color:var(--text-2)}
@@ -603,8 +603,8 @@ a.wmk{text-decoration:none;color:inherit}
 .seg input{position:absolute;inset:-6px 0;width:100%;height:calc(100% + 12px);margin:0;opacity:0;cursor:pointer}
 .seg span{display:grid;place-items:center;height:20px;padding:0 8px;border-radius:999px;font:var(--t-ui);color:var(--text-2);white-space:nowrap}
 .seg label:hover span{color:var(--text)}
-.seg input:checked+span{background:var(--surf);color:var(--text);font:var(--t-name)}
-.seg input:focus-visible+span{outline:2px solid var(--text);outline-offset:2px}
+:where(.seg) input[type]:checked+span{background:var(--surf);color:var(--text);font:var(--t-name)}
+:where(.seg) input[type]:focus-visible+span{outline:2px solid var(--text);outline-offset:2px}
 .phn .seg input{inset:-12px 0;height:calc(100% + 24px)}
 /* @end */
 /* @part hb: a helper, a subagent Hive started. Board 9a's (round 25), its inner names made its own */

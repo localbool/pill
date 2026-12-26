@@ -372,8 +372,9 @@ function fixtureChannel({ id, name, kind, webhook, token = `demo-${channelSlug(n
   mkdirSync(to, { recursive: true });
   copyFileSync(join(from, "icon.svg"), join(to, "icon.svg"));
   const main = readFileSync(join(from, "main.mjs"), "utf8");
-  // What comes in on a phone channel is from a phone number, as the contacts' addresses on it are.
-  writeFileSync(join(to, "main.mjs"), kind === "phone" ? main.replace('from: { kind: "username"', 'from: { kind: "phone"') : main);
+  // What comes in on a phone channel is from a phone number, as the contacts' addresses on it are, and by SMS where the
+  // post says so (`transport: "basic"`).
+  writeFileSync(join(to, "main.mjs"), kind === "phone" ? main.replace('from: { kind: "username"', 'from: { kind: "phone"').replace('transport: "rich"', 'transport: posted.transport ?? "rich"') : main);
   const m = JSON.parse(readFileSync(join(from, "pill-plugin.json"), "utf8"));
   m.id = id;
   m.name = name;
@@ -549,7 +550,9 @@ function startNode() {
   // Its stderr as the hub's: a file, never a pipe a seed's `execFileSync` would leave full ([`stderrFile`]).
   nodeLog?.close();
   const log = (nodeLog = stderrFile("node.log", "[node]"));
-  const child = spawn(NODE, ["--hub", addr("nodes.addr"), "--node", paired.node, "--key", paired.key, "--carries", JSON.stringify(CARRIES), "--changes", work, "--microvm", JSON.stringify(MICROVM)], { stdio: ["pipe", "pipe", log.fd] });
+  // `--studio-os`: the system it says it runs ("macOS 26.1" for a Mac's states: Dia under Your Browser); else none.
+  const os = arg("studio-os", "");
+  const child = spawn(NODE, ["--hub", addr("nodes.addr"), "--node", paired.node, "--key", paired.key, "--carries", JSON.stringify(CARRIES), "--changes", work, "--microvm", JSON.stringify(MICROVM), ...(os ? ["--os", os] : [])], { stdio: ["pipe", "pipe", log.fd] });
   child.stdin.on("error", () => {});
   node = child;
   createInterface({ input: child.stdout }).on("line", (line) => {
@@ -600,6 +603,17 @@ const ask = (op, args = {}) =>
   });
 await ready;
 console.log("node: Studio server is up");
+
+// `--also-node "<name>|<os>"`: one more machine, connected, saying that system ("Linux box|Linux"), for a test that
+// moves Runs on between two kinds of machine. Paired once; stdin stays an open pipe, so it stays until the demo stops.
+if (arg("also-node", "")) {
+  const [alsoName, alsoOs] = arg("also-node", "").split("|");
+  const also = pairOnce("also-node.json", alsoName || "Second machine");
+  const second = spawn(NODE, ["--hub", addr("nodes.addr"), "--node", also.node, "--key", also.key, "--carries", JSON.stringify({ harnesses: [{ name: "claude-code", installed: true, version: "1" }] }), ...(alsoOs ? ["--os", alsoOs] : []), "--microvm", JSON.stringify(NO_KVM)], { stdio: ["pipe", "ignore", "ignore"] });
+  second.on("exit", (code, signal) => !stopping && console.error(`node: ${alsoName} stopped (${signal ?? code})`));
+  process.on("exit", () => second.kill("SIGTERM"));
+  console.log(`node: ${alsoName} is up`);
+}
 
 // The home server, a second node: paired once (home-node.json, 0600), it dials in and goes away on start
 // so the health mark and Places explicitly show one offline place ("Offline since ...") without duplicate rows.
@@ -1335,6 +1349,16 @@ const server = createServer(async (req, res) => {
     }
     return;
   }
+  // The hub out of the screens' reach and back (`POST /__demo/hub-away {"away"}`): their lines cut and every dial refused
+  // while the app's own files are still served, as a start with no network draws the app from what the device keeps.
+  if (path === "/__demo/hub-away" && req.method === "POST") {
+    let body = "";
+    for await (const part of req) body += part;
+    away = JSON.parse(body || "{}").away === true;
+    if (away) for (const line of [...lines]) line.socket.destroy();
+    res.writeHead(200, { "content-type": "application/json" });
+    return res.end(JSON.stringify({ ok: true, away }));
+  }
   // The new hub's health, as the watchdog answers it while it swaps.
   if (path === "/healthz") {
     res.writeHead(swapping ? 503 : 200, { "content-type": "application/json", "cache-control": "no-store" });
@@ -1474,6 +1498,8 @@ const server = createServer(async (req, res) => {
 /** The screens' lines through here, so an update can say goodbye on each (`/__demo/update`). */
 const lines = new Set();
 let swapping = false;
+/** The hub is out of the screens' reach (`/__demo/hub-away`). */
+let away = false;
 /**
  * The hub's goodbye on a line, as the hub writes one: its own line to the hub cut first, so nothing of the hub's is
  * mid-frame, then a binary frame (the frames' version, no flags, the JSON) and a close, unmasked as a server's are.
@@ -1495,7 +1521,7 @@ function sayBye(line, why, reason, to) {
 }
 server.on("upgrade", (req, socket, head) => {
   if (!req.url?.startsWith("/feed")) return socket.destroy();
-  if (swapping) return socket.destroy();
+  if (swapping || away) return socket.destroy();
   const [host, port] = CLIENTS.split(":");
   const up = connect(Number(port), host, () => {
     const lines = [`GET / HTTP/1.1`];

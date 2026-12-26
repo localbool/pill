@@ -193,6 +193,13 @@ test("M4, M5, M6: a disabled link does nothing, a sheet finds its opener in Safa
   assert.match(read("kit/model-picker.css"), /--sheet-backdrop: var\(--u-scrim\);/);
 });
 
+test("a starred model's star is whole: its body takes the ink by --ic-body, which a fill on the svg never reaches", () => {
+  const p = read("kit/model-picker.css");
+  assert.match(p, /\.u-mp-star\[aria-pressed="true"\] \.u-ic \{\s*--ic-body: currentColor;\s*\}/);
+  assert.match(p, /\.u-mp-view\[aria-checked="true"\] \.u-mp-st \{\s*--ic-body: currentColor;\s*\}/);
+  assert.match(read("design/sprite.svg"), /<symbol id="i-star"[^>]*><path style="fill:var\(--ic-body,none\)"/);
+});
+
 test("M7: a finger on the desktop frame presses 44px on the toast's action, Clear search and a menu's item", () => {
   assert.match(rules(".u-menu-i"), /min-height: var\(--u-tap\);/);
   // The toast's buttons keep their size; a finger gets an invisible 44px around each (owner's amendment, #12974).
@@ -204,7 +211,9 @@ test("K15, K18, K20: a menu choice's second line, what floats closes on an addre
   const menu = read("kit/Menu.tsx");
   assert.match(menu, /<small class="u-menu-s">\{it\(\)\.sub\}<\/small>/);
   // Rows by position: items computed again keep each row (the focused one is never destroyed under the keyboard).
-  assert.match(menu, /<For each=\{props\.items\} keyed=\{false\}>/);
+  assert.match(menu, /<For each=\{props\.items \?\? \[\]\} keyed=\{false\}>/);
+  assert.match(menu, /<For each=\{props\.groups \?\? \[\]\} keyed=\{false\}>/);
+  assert.match(menu, /<For each=\{g\(\)\.items\} keyed=\{false\}>/);
   assert.match(rules(".u-menu-s"), /font: var\(--u-t-small\);/);
   for (const file of ["kit/Sheet.tsx", "kit/Menu.tsx", "kit/ModelPicker.tsx"]) assert.match(read(file), /onAddressChange\(/, `${file} closes on an address change`);
   const frame = read("kit/frame.ts");

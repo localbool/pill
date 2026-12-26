@@ -51,10 +51,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use pill_proto::cards::{Card, CardStatus, CardVisibility};
 use pill_proto::{AskId, CardId, Millis, ProjectId, ThreadId};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
 
 use crate::clock::{Clock, SystemClock};
@@ -106,15 +107,13 @@ pub struct AskedTerms {
     /// out as it is, and only keeping the card in Pill takes it down.
     #[serde(default)]
     pub already_public: bool,
+    /// The link keeps the end its card has: the days asked are only what
+    /// was left of it then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeps_expiry: bool,
 }
 
-/// Who set a link's password.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PasswordBy {
-    Member,
-    Agent,
-}
+pub use pill_proto::cards::PasswordBy;
 
 /// A password the member set while approving a link (`cards.approve`), as
 /// kept beside the approval until it is spent.
@@ -290,6 +289,25 @@ fn let_go_expired(conn: &Connection, writing: &CardId, mut total: u64, most: u64
     Ok(total)
 }
 
+/// How long a connection waits for another's write.
+const OPEN_WAIT: Duration = Duration::from_secs(15);
+/// How long [`write_ahead`] leaves between two tries.
+const WRITE_AHEAD_AGAIN: Duration = Duration::from_millis(5);
+
+/// Puts the store in WAL mode. A new file is changed to it by a read turned
+/// into a write, which SQLite refuses at once when another opening the file
+/// is doing the same, whatever the busy timeout: so it is tried again here,
+/// for [`OPEN_WAIT`]. One already in WAL mode is only read.
+fn write_ahead(conn: &Connection) -> rusqlite::Result<()> {
+    let until = Instant::now() + OPEN_WAIT;
+    loop {
+        match conn.execute_batch("PRAGMA journal_mode = WAL") {
+            Err(err) if err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) && Instant::now() < until => std::thread::sleep(WRITE_AHEAD_AGAIN),
+            done => return done,
+        }
+    }
+}
+
 /// The columns an older `card_approval` was made without.
 fn approval_columns_missing(conn: &Connection) -> rusqlite::Result<Vec<&'static str>> {
     let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('card_approval')")?;
@@ -328,10 +346,16 @@ impl Store {
         let blobs = dir.join("blobs");
         std::fs::create_dir_all(&blobs).map_err(|err| format!("{}: {err}", blobs.display()))?;
         let mut conn = Connection::open(dir.join("cards.db")).map_err(sql)?;
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA busy_timeout = 5000;
-             CREATE TABLE IF NOT EXISTS card (
+        conn.busy_timeout(OPEN_WAIT).map_err(sql)?;
+        write_ahead(&conn).map_err(sql)?;
+        // All of it in one write, waited for once. With each table and index
+        // made in a write of its own, several opening one store on a slow
+        // disk waited on each other's for longer than the 5 s they had.
+        // Taken as a write from the start: a read turned into one can be
+        // refused at once when another writes, whatever the timeout.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS card (
                  id TEXT PRIMARY KEY,
                  token TEXT NOT NULL UNIQUE,
                  project TEXT,
@@ -380,15 +404,11 @@ impl Store {
         )
         .map_err(sql)?;
         // Approvals kept before the member could set a password with one, or
-        // before they named the card they asked about. Looked at again under
-        // the write lock: another opening the same store may add them first.
-        if !approval_columns_missing(&conn).map_err(sql)?.is_empty() {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
-            for column in approval_columns_missing(&tx).map_err(sql)? {
-                tx.execute_batch(&format!("ALTER TABLE card_approval ADD COLUMN {column}")).map_err(sql)?;
-            }
-            tx.commit().map_err(sql)?;
+        // before they named the card they asked about.
+        for column in approval_columns_missing(&tx).map_err(sql)? {
+            tx.execute_batch(&format!("ALTER TABLE card_approval ADD COLUMN {column}")).map_err(sql)?;
         }
+        tx.commit().map_err(sql)?;
         Ok(Store { conn: Mutex::new(conn), blobs, clock, blobs_most: AtomicU64::new(BLOBS_MOST_DEFAULT) })
     }
 
@@ -1201,6 +1221,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The store under `dir` opened by `many` at the same moment: each opens.
+    fn open_at_once(dir: &Path, many: usize) {
+        let start = Arc::new(std::sync::Barrier::new(many));
+        let opening: Vec<_> = (0..many)
+            .map(|_| {
+                let (dir, start) = (dir.to_owned(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    Store::open(&dir).map(|_| ())
+                })
+            })
+            .collect();
+        for one in opening {
+            one.join().unwrap().unwrap();
+        }
+    }
+
+    /// A store no one has opened yet, opened by several at once: each opens,
+    /// though all but one find it being put in WAL mode, which SQLite does
+    /// not wait for. Many rounds: one alone often passes by luck.
+    #[test]
+    fn a_new_store_opened_by_several_at_once_opens_for_each() {
+        for _ in 0..20 {
+            let dir = dir("new-at-once");
+            open_at_once(&dir, 8);
+            let store = Store::open(&dir).unwrap();
+            assert_eq!(store.conn().query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0)).unwrap(), "wal");
+            assert!(approval_columns_missing(&store.conn()).unwrap().is_empty());
+            drop(store);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     /// A store from before an approval named its card, opened by several at
     /// once: each opens, the columns added once, its approvals as they were.
     #[test]
@@ -1213,25 +1266,13 @@ mod tests {
         let thread = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
         old.execute("INSERT INTO card_approval VALUES (?1, ?2, 'digest', NULL, 5, 'h', 'c', NULL)", params![ask(1).as_str(), thread.as_str()]).unwrap();
         drop(old);
-        let start = Arc::new(std::sync::Barrier::new(8));
-        let opening: Vec<_> = (0..8)
-            .map(|_| {
-                let (dir, start) = (dir.clone(), start.clone());
-                std::thread::spawn(move || {
-                    start.wait();
-                    Store::open(&dir).map(|_| ())
-                })
-            })
-            .collect();
-        for one in opening {
-            one.join().unwrap().unwrap();
-        }
+        open_at_once(&dir, 8);
         let store = Store::open(&dir).unwrap();
         assert!(approval_columns_missing(&store.conn()).unwrap().is_empty());
         assert_eq!(store.approval(&ask(1)).unwrap().unwrap().password, Some(ApprovedPassword { hash: "h".into(), command: "c".into() }));
         assert_eq!((store.asks_about(&ask(1)).unwrap(), store.asked_about_cards().unwrap()), (None, Vec::new()), "it names no card");
         // One kept since does, till it is spent.
-        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: false };
+        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: false, keeps_expiry: false };
         let c = card(1, None, 5);
         store.record_approval(&ask(2), &thread, "digest", &asked, Some(&c.id), None, 6).unwrap();
         assert_eq!((store.asks_about(&ask(2)).unwrap(), store.asked_about_cards().unwrap()), (Some(c.id.clone()), vec![ask(2)]));
@@ -1253,7 +1294,7 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         let ask = |n: u8| AskId::parse(&format!("ask_01JD00000000000000000000{n:02}")).unwrap();
         let thread = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
-        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: false };
+        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: false, keeps_expiry: false };
         let (out, other) = (card(1, None, 10), card(2, None, 10));
         for (n, about) in [(1, &out), (2, &out), (3, &other)] {
             store.put(about, Some(&[])).unwrap();
@@ -1308,7 +1349,7 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         let ask = AskId::parse("ask_01JD0000000000000000000001").unwrap();
         let thread = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
-        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: Some(PasswordBy::Agent), replaces_yours: false, preview_hidden: true, already_public: false };
+        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: Some(PasswordBy::Agent), replaces_yours: false, preview_hidden: true, already_public: false, keeps_expiry: false };
         store.record_approval(&ask, &thread, "digest", &asked, None, Some("one"), 5).unwrap();
         let kept = store.approval(&ask).unwrap().unwrap();
         assert_eq!((kept.asked, kept.content.as_deref()), (Some(asked), Some("one")));
@@ -1328,7 +1369,7 @@ mod tests {
         // Those a link opened over: the thread's own for these terms that
         // hold no password, spent with the card, one spent already no fault.
         let more: Vec<AskId> = (2..=4).map(|n| AskId::parse(&format!("ask_01JD000000000000000000000{n}")).unwrap()).collect();
-        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: false };
+        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: false, keeps_expiry: false };
         for (ask, terms, at) in [(&more[0], "digest", 7), (&more[1], "digest", 6), (&more[2], "other", 5)] {
             store.record_approval(ask, &thread, terms, &asked, None, Some(if at == 7 { "two" } else { "one" }), at).unwrap();
         }

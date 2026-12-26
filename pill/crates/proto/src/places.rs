@@ -739,6 +739,23 @@ impl SandboxResources {
         self.sizes.iter().find(|s| s.name == name)
     }
 
+    /// The size a job asking for `name` gets: the one named so, else its
+    /// standard one under the other name it goes by. `medium` is `default`
+    /// where a provider names no `medium`, and `default` the size its
+    /// default numbers are where it names no `default`. For a job's `size`
+    /// alone: a ceiling and an `image` are read by exact name ([`Self::size`]).
+    pub fn resolve_job_size(&self, name: &str) -> Option<&SandboxSizeSpec> {
+        if let Some(tier) = self.size(name) {
+            return Some(tier);
+        }
+        match name {
+            "medium" => self.size("default"),
+            // No default numbers said: none, never its smallest.
+            "default" => self.sizes.iter().find(|s| Some(s.vcpu) == self.default_vcpu && Some(s.ram_gb) == self.default_ram_gb),
+            _ => None,
+        }
+    }
+
     pub fn size_names(&self) -> Vec<&str> {
         self.sizes.iter().map(|s| s.name.as_str()).collect()
     }
@@ -1005,10 +1022,20 @@ impl SandboxProvider {
         }
     }
 
+    /// Whether its `create` takes a number of vCPUs, and one of GiB of RAM:
+    /// where it says a most for it, or an integrated provider known to
+    /// ([`integrated_takes_numbers`]). Else it is sized by name alone.
+    fn takes_numbers(&self, res: &SandboxResources) -> (bool, bool) {
+        let known = self.kind == SandboxKind::Integrated && integrated_takes_numbers(&self.plugin);
+        (known || res.max_vcpu.is_some(), known || res.max_ram_gb.is_some())
+    }
+
     /// What one heavy job asks of it, checked against what it has and the
     /// member's ceiling before anything is made: the size it names (or an
     /// `image` that names one of its sizes), its vCPUs and RAM, its GPU.
-    /// What `create` is then given beyond the base, or why not.
+    /// What `create` is then given beyond the base, or why not. Numbers
+    /// asked of a provider sized by name alone are given as its smallest
+    /// size that holds them, never one past the ceiling.
     pub fn check_job_request(&self, asked: &crate::sandbox_jobs::JobSandbox) -> Result<JobShape, String> {
         let name = name_in_rule(&self.name);
         if asked.macos() {
@@ -1033,7 +1060,7 @@ impl SandboxProvider {
         }
         let (mut vcpu, mut ram) = (None, None);
         if let Some(size) = named {
-            let Some(tier) = res.size(size) else {
+            let Some(tier) = res.resolve_job_size(size) else {
                 return Err(if res.sizes.is_empty() { format!("{name} names no sizes: leave out `size`") } else { format!("{name} has no size `{size}`: one of {}", res.size_names().join(", ")) });
             };
             (vcpu, ram) = (Some(tier.vcpu), Some(tier.ram_gb));
@@ -1041,6 +1068,9 @@ impl SandboxProvider {
             // plugin's default.
             shape.size = Some(tier.name.clone());
         }
+        // Numbers it does not take are given as one of its sizes, below.
+        let (takes_vcpu, takes_ram) = self.takes_numbers(&res);
+        let by_name = |s: &JobShape| (s.vcpu.is_some() && !takes_vcpu) || (s.ram_gb.is_some() && !takes_ram);
         if let Some(v) = asked.vcpu {
             if res.max_vcpu.is_some_and(|most| v > most) {
                 return Err(format!("{name} gives a sandbox at most {} vCPUs", res.max_vcpu.unwrap_or_default()));
@@ -1053,15 +1083,30 @@ impl SandboxProvider {
             }
             (ram, shape.ram_gb) = (Some(r), Some(r));
         }
+        if by_name(&shape) && res.sizes.is_empty() {
+            return Err(format!("{name} takes no `vcpu`/`ram_gb` for a sandbox"));
+        }
         let (most_vcpu, most_ram) = (self.effective_max_vcpu(), self.effective_max_ram_gb());
         // A number asked of a provider that says no default and whose
         // member set no ceiling: refused until one is (never open).
         if (asked.vcpu.is_some() && most_vcpu.is_none()) || (asked.ram_gb.is_some() && most_ram.is_none()) {
             return Err(format!("{name} says no default size: set its Max vCPU and Max RAM in Settings → Places, or propose them with `sandbox_provider_update`"));
         }
-        let over = vcpu.zip(most_vcpu).is_some_and(|(v, m)| v > m) || ram.zip(most_ram).is_some_and(|(r, m)| r > m);
-        if over {
-            return Err(format!("{name}'s max job size is {}: ask for less, raise it in Settings → Places, or propose a larger one with `sandbox_provider_update`", self.max_job_words()));
+        let within = |v: Option<u32>, r: Option<u32>| v.zip(most_vcpu).is_none_or(|(v, m)| v <= m) && r.zip(most_ram).is_none_or(|(r, m)| r <= m);
+        let past_ceiling = || format!("{name}'s max job size is {}: ask for less, raise it in Settings → Places, or propose a larger one with `sandbox_provider_update`", self.max_job_words());
+        if !within(vcpu, ram) {
+            return Err(past_ceiling());
+        }
+        if by_name(&shape) {
+            let holds = |t: &&SandboxSizeSpec| asked.vcpu.is_none_or(|v| t.vcpu >= v) && asked.ram_gb.is_none_or(|r| t.ram_gb >= r);
+            let Some(tier) = res.sizes.iter().filter(holds).min_by_key(|t| (t.vcpu, t.ram_gb)) else {
+                return Err(format!("{name} has no size matching that request: one of {}", res.size_names().join(", ")));
+            };
+            // Within the ceiling as asked, past it as rounded up: refused.
+            if !within(Some(tier.vcpu), Some(tier.ram_gb)) {
+                return Err(past_ceiling());
+            }
+            shape = JobShape { size: Some(tier.name.clone()), ..JobShape::default() };
         }
         // Asked for nothing and its default is past a smaller ceiling the
         // member set: made at that size, never past it.
@@ -1089,6 +1134,12 @@ impl SandboxProvider {
             if (shape.vcpu.is_some() || shape.ram_gb.is_some()) && shape.size.take().is_some() {
                 shape.vcpu = shape.vcpu.or(base.0);
                 shape.ram_gb = shape.ram_gb.or(base.1);
+            }
+            // Numbers it does not take: its largest size within the
+            // ceiling instead, or none is small enough.
+            if by_name(&shape) {
+                let fits = res.sizes.iter().filter(|t| within(Some(t.vcpu), Some(t.ram_gb))).max_by_key(|t| (t.vcpu, t.ram_gb));
+                shape = JobShape { size: Some(fits.ok_or_else(past_ceiling)?.name.clone()), ..JobShape::default() };
             }
         }
         if let Some(gpu) = asked.gpu.as_deref().map(str::trim) {
@@ -1211,11 +1262,12 @@ pub const OVERFLOW_WAIT_MOST_S: u32 = 3_600;
 /// once (31 days of 64 sandboxes), kept from before the job caps rose.
 pub const MINUTE_BUDGET_MOST: u32 = 31 * 24 * 60 * 64;
 
-/// How many sandbox jobs run at once: a number, or no limit at all.
+/// How many sandbox jobs (or threads' sandboxes, or both together) run at
+/// once: a number, or no limit at all.
 ///
 /// On the wire it is either the number (`8`) or the word `"unlimited"`. As
 /// a command's field (`sandbox_provider.update`'s `max_jobs`,
-/// `sandbox_provider.reorder`'s `jobs_at_once`) `0` asks for the default
+/// `sandbox_provider.reorder`'s `jobs_at_once`, and the like) `0` asks for the default
 /// again; a kept limit is never `0`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum JobCap {
@@ -1248,6 +1300,20 @@ impl JobCap {
             JobCap::Count(n) => Some(n),
             JobCap::Unlimited => None,
         }
+    }
+
+    /// A kept limit as it is held to: a number within 1 to
+    /// [`SANDBOX_JOBS_MOST`], or unlimited.
+    pub fn bounded(self) -> JobCap {
+        match self {
+            JobCap::Count(n) => JobCap::Count(n.clamp(1, SANDBOX_JOBS_MOST)),
+            JobCap::Unlimited => JobCap::Unlimited,
+        }
+    }
+
+    /// The tighter of two limits.
+    pub fn least(self, other: JobCap) -> JobCap {
+        if other.as_usize() < self.as_usize() { other } else { self }
     }
 
     /// How a line or a refusal says it: `8`, or `unlimited`.
@@ -1303,7 +1369,7 @@ impl JsonSchema for JobCap {
     }
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({
-            "description": "Jobs at once: a whole number (0 for the default), or \"unlimited\" for no limit of Pill's.",
+            "description": "1-10000, or \"unlimited\" (no limit of Pill's); 0: the default.",
             "oneOf": [
                 { "type": "integer", "minimum": 0, "maximum": SANDBOX_JOBS_MOST },
                 { "type": "string", "enum": ["unlimited"] }
@@ -1339,9 +1405,18 @@ impl OverflowPolicy {
 /// out is the default ([`ProviderJobLimits::max_jobs`] and the others).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProviderJobLimits {
-    /// Its jobs at once; None: [`PROVIDER_JOBS_DEFAULT`].
+    /// Its sandboxes at once, jobs' and threads' together; None: no
+    /// combined limit ([`ProviderJobLimits::max_sandboxes`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_sandboxes: Option<JobCap>,
+    /// Its jobs at once; None: `max_sandboxes` where set, else
+    /// [`PROVIDER_JOBS_DEFAULT`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_jobs: Option<JobCap>,
+    /// Its threads' sandboxes awake at once; None: `max_sandboxes` where
+    /// set, else unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_threads: Option<JobCap>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overflow: Option<OverflowPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1359,14 +1434,24 @@ impl ProviderJobLimits {
         *self == ProviderJobLimits::default()
     }
 
+    /// How many of its sandboxes run at once, jobs' and threads' together:
+    /// its own (held to its bounds), else no combined limit.
+    pub fn max_sandboxes(&self) -> JobCap {
+        self.max_sandboxes.map_or(JobCap::Unlimited, JobCap::bounded)
+    }
+
     /// How many of its jobs run at once: its own (a number held to 1 to
-    /// [`SANDBOX_JOBS_MOST`], or unlimited), else the default.
+    /// [`SANDBOX_JOBS_MOST`], or unlimited), else its sandboxes' where the
+    /// member set that, else the default; never past its sandboxes'.
     pub fn max_jobs(&self) -> JobCap {
-        match self.max_jobs {
-            Some(JobCap::Unlimited) => JobCap::Unlimited,
-            Some(JobCap::Count(n)) => JobCap::Count(n.clamp(1, SANDBOX_JOBS_MOST)),
-            None => JobCap::Count(PROVIDER_JOBS_DEFAULT),
-        }
+        self.max_jobs.or(self.max_sandboxes).map_or(JobCap::Count(PROVIDER_JOBS_DEFAULT), JobCap::bounded).least(self.max_sandboxes())
+    }
+
+    /// How many of its threads' sandboxes are awake at once: its own, else
+    /// its sandboxes' where the member set that, else unlimited; never past
+    /// its sandboxes'.
+    pub fn max_threads(&self) -> JobCap {
+        self.max_threads.or(self.max_sandboxes).map_or(JobCap::Unlimited, JobCap::bounded).least(self.max_sandboxes())
     }
 
     pub fn overflow(&self) -> OverflowPolicy {
@@ -1378,12 +1463,22 @@ impl ProviderJobLimits {
     }
 }
 
-/// How many sandbox jobs run at once and where they may overflow: the
-/// workspace's ceiling across every provider, and each provider's own.
+/// How many sandbox jobs and threads' sandboxes run at once and where jobs
+/// may overflow: the workspace's ceilings across every provider, and each
+/// provider's own.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SandboxJobLimits {
+    /// The most sandboxes at once across every provider, jobs' and threads'
+    /// together. None: no combined limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandboxes_at_once: Option<JobCap>,
+    /// The most threads' sandboxes awake at once across every provider.
+    /// None: `sandboxes_at_once` where set, else unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threads_at_once: Option<JobCap>,
     /// The most sandbox jobs at once across every provider (a number, or
-    /// unlimited). None: the hub's (`PILL_HUB_SANDBOX_JOBS`, else the
+    /// unlimited). None: `sandboxes_at_once` where set, else the hub's
+    /// (`PILL_HUB_SANDBOX_JOBS`, else the
     /// heavy-job providers' together, at least [`WORKSPACE_JOBS_DEFAULT`]
     /// and at most [`SANDBOX_JOBS_MOST`]; unlimited while one of them is).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1395,7 +1490,26 @@ pub struct SandboxJobLimits {
 
 impl SandboxJobLimits {
     pub fn is_empty(&self) -> bool {
-        self.at_once.is_none() && self.providers.is_empty()
+        self.at_once.is_none() && self.sandboxes_at_once.is_none() && self.threads_at_once.is_none() && self.providers.is_empty()
+    }
+
+    /// The most sandboxes at once across every provider, jobs' and threads'
+    /// together: unlimited unless the member set it.
+    pub fn sandboxes_at_once(&self) -> JobCap {
+        self.sandboxes_at_once.map_or(JobCap::Unlimited, JobCap::bounded)
+    }
+
+    /// The most jobs at once across every provider, `hub_default` where the
+    /// member set neither it nor the sandboxes'; never past the sandboxes'.
+    pub fn jobs_at_once(&self, hub_default: JobCap) -> JobCap {
+        self.at_once.or(self.sandboxes_at_once).map_or(hub_default, JobCap::bounded).least(self.sandboxes_at_once())
+    }
+
+    /// The most threads' sandboxes awake at once across every provider: its
+    /// own, else the sandboxes' where set, else unlimited; never past the
+    /// sandboxes'.
+    pub fn threads_at_once(&self) -> JobCap {
+        self.threads_at_once.or(self.sandboxes_at_once).map_or(JobCap::Unlimited, JobCap::bounded).least(self.sandboxes_at_once())
     }
 
     /// A provider's limits: its own, or the defaults.
@@ -1914,6 +2028,13 @@ pub fn integrated_sets_ttl(id: &str) -> bool {
     matches!(id, "boat.dev" | "e2b.dev" | "boxd.sh" | "modal.com" | "blaxel.ai")
 }
 
+/// Whether an integrated provider's `create` takes numbers (`--vcpu`,
+/// `--ram-gb`), as its plugin's `describe` says: boat.dev, boxd, sprites.dev
+/// and Blaxel are sized by name alone.
+pub fn integrated_takes_numbers(id: &str) -> bool {
+    matches!(id, "instabox.sh" | "daytona.io" | "e2b.dev" | "modal.com" | "morph.so")
+}
+
 /// An integrated provider's sizes and GPUs as its plugin says them
 /// (`describe.resources`): what stands in until its plugin says its own.
 pub fn integrated_resources(id: &str) -> SandboxResources {
@@ -2115,7 +2236,7 @@ mod tests {
         let boat = SandboxProviderId::parse("sbx_01JD0000000000000000000000").unwrap();
         assert_eq!(kept.of(&boat).max_jobs(), JobCap::Count(64));
         // Unlimited both ways, as it is kept and read back.
-        let unlimited = SandboxJobLimits { at_once: Some(JobCap::Unlimited), providers: [(boat.clone(), ProviderJobLimits { max_jobs: Some(JobCap::Unlimited), ..Default::default() })].into() };
+        let unlimited = SandboxJobLimits { at_once: Some(JobCap::Unlimited), providers: [(boat.clone(), ProviderJobLimits { max_jobs: Some(JobCap::Unlimited), ..Default::default() })].into(), ..Default::default() };
         let wire = serde_json::to_value(&unlimited).unwrap();
         assert_eq!(wire, serde_json::json!({ "at_once": "unlimited", "providers": { "sbx_01JD0000000000000000000000": { "max_jobs": "unlimited" } } }));
         assert_eq!(serde_json::from_value::<SandboxJobLimits>(wire).unwrap(), unlimited);
@@ -2126,6 +2247,42 @@ mod tests {
         assert_eq!(ProviderJobLimits { max_jobs: Some(JobCap::Count(500)), ..Default::default() }.max_jobs(), JobCap::Count(500), "no 64 ceiling");
         assert_eq!(ProviderJobLimits { max_jobs: Some(JobCap::Count(20_000)), ..Default::default() }.max_jobs(), JobCap::Count(SANDBOX_JOBS_MOST));
         assert_eq!(MINUTE_BUDGET_MOST, 31 * 24 * 60 * 64, "budgets keep their bound");
+    }
+
+    /// What is left out follows the sandboxes' limit where the member set
+    /// one, else is as it was before there was one; and a finite sandboxes'
+    /// limit bounds both.
+    #[test]
+    fn caps_left_out_follow_the_sandboxes_limit_and_are_bounded_by_it() {
+        let limits = |sandboxes: Option<JobCap>, jobs: Option<JobCap>, threads: Option<JobCap>| ProviderJobLimits { max_sandboxes: sandboxes, max_jobs: jobs, max_threads: threads, ..Default::default() };
+        let n = JobCap::Count;
+        let any = JobCap::Unlimited;
+        for (set, jobs, threads) in [
+            (limits(None, None, None), n(PROVIDER_JOBS_DEFAULT), any),
+            (limits(None, Some(n(60)), None), n(60), any),
+            (limits(None, None, Some(n(4))), n(PROVIDER_JOBS_DEFAULT), n(4)),
+            (limits(Some(n(50)), None, None), n(50), n(50)),
+            (limits(Some(any), None, None), any, any),
+            (limits(Some(any), Some(n(3)), Some(n(4))), n(3), n(4)),
+            (limits(Some(n(5)), Some(n(20)), Some(any)), n(5), n(5)),
+            (limits(Some(n(50)), Some(n(20)), Some(n(40))), n(20), n(40)),
+        ] {
+            assert_eq!((set.max_jobs(), set.max_threads()), (jobs, threads), "{set:?}");
+        }
+        let all = |sandboxes: Option<JobCap>, jobs: Option<JobCap>, threads: Option<JobCap>| SandboxJobLimits { sandboxes_at_once: sandboxes, at_once: jobs, threads_at_once: threads, ..Default::default() };
+        for (set, jobs, threads) in [
+            (all(None, None, None), n(16), any),
+            (all(Some(n(100)), None, None), n(100), n(100)),
+            (all(Some(any), None, None), any, any),
+            (all(Some(n(10)), Some(n(30)), Some(any)), n(10), n(10)),
+            (all(None, Some(n(30)), Some(n(7))), n(30), n(7)),
+        ] {
+            assert_eq!((set.jobs_at_once(n(16)), set.threads_at_once()), (jobs, threads), "{set:?}");
+            assert_eq!(set.is_empty(), set == SandboxJobLimits::default());
+        }
+        // Nothing new is said of a workspace that sets none of it.
+        assert_eq!(serde_json::to_value(limits(None, Some(n(4)), None)).unwrap(), serde_json::json!({ "max_jobs": 4 }));
+        assert_eq!(serde_json::to_value(limits(Some(n(9)), None, Some(any))).unwrap(), serde_json::json!({ "max_sandboxes": 9, "max_threads": "unlimited" }));
     }
 
     fn token(multi: bool, max: Option<u32>) -> Enrollment {
@@ -2396,6 +2553,141 @@ mod tests {
         assert_eq!(modal.check_job_request(&eight).unwrap().vcpu, Some(8));
         // Daytona's unsized sandbox is 1c/1G; its ceiling its `default` size.
         assert_eq!(integrated("daytona.io", true).max_job_words(), "default · 2c/4G");
+    }
+
+    /// A built-in provider with this Max job size.
+    fn sized(id: &str, max_size: &str) -> SandboxProvider {
+        let mut p = integrated(id, true);
+        p.sizing.max_size = Some(max_size.into());
+        p
+    }
+
+    /// A custom plugin with these resources.
+    fn custom(resources: SandboxResources) -> SandboxProvider {
+        SandboxProvider { kind: SandboxKind::Custom, plugin: "/opt/lab".into(), resources, ..provider("Lab", true) }
+    }
+
+    fn numbers(vcpu: Option<u32>, ram_gb: Option<u32>) -> crate::sandbox_jobs::JobSandbox {
+        crate::sandbox_jobs::JobSandbox { vcpu, ram_gb, ..Default::default() }
+    }
+
+    /// Given a size by name and nothing else.
+    fn as_size(name: &str) -> Result<JobShape, String> {
+        Ok(JobShape { size: Some(name.into()), ..JobShape::default() })
+    }
+
+    #[test]
+    fn a_medium_job_is_the_default_size_where_a_provider_names_no_medium() {
+        for boat in [integrated("boat.dev", true), sized("boat.dev", "xlarge")] {
+            assert_eq!(boat.check_job_request(&job(Some("medium"), None)), as_size("default"));
+            assert_eq!(boat.check_job_request(&job(Some(" medium "), None)), as_size("default"));
+            let on_image = crate::sandbox_jobs::JobSandbox { image: Some("pill-rust".into()), ..job(Some("medium"), None) };
+            assert_eq!(boat.check_job_request(&on_image), as_size("default"));
+        }
+        for id in INTEGRATED_IDS.into_iter().filter(|id| *id != "boxd.sh") {
+            assert_eq!(integrated(id, true).check_job_request(&job(Some("medium"), None)), as_size("default"), "{id}");
+        }
+        // boxd names its own `medium` (4c/16G), past its `default` (2c/8G):
+        // held to the ceiling as itself, never made smaller.
+        assert!(integrated("boxd.sh", true).check_job_request(&job(Some("medium"), None)).unwrap_err().contains("max job size is default · 2c/8G"));
+        assert_eq!(sized("boxd.sh", "medium").check_job_request(&job(Some("medium"), None)), as_size("medium"));
+        // The size it stands for is held to the ceiling.
+        assert!(sized("boat.dev", "small").check_job_request(&job(Some("medium"), None)).unwrap_err().contains("max job size is small · 2c/4G"));
+        // An image is a size by its exact name alone.
+        let image = crate::sandbox_jobs::JobSandbox { image: Some("medium".into()), ..Default::default() };
+        assert_eq!(integrated("boat.dev", true).check_job_request(&image), Ok(JobShape::default()));
+    }
+
+    #[test]
+    fn a_default_job_is_the_size_a_providers_default_numbers_are() {
+        let sizes = |list: &[(&str, u32, u32)]| list.iter().map(|(n, c, r)| SandboxSizeSpec::new(n, *c, *r)).collect::<Vec<_>>();
+        let heavy = custom(SandboxResources { sizes: sizes(&[("small", 2, 4), ("medium", 4, 8), ("large", 8, 16), ("xlarge", 16, 32)]), default_vcpu: Some(4), default_ram_gb: Some(8), ..Default::default() });
+        for asked in ["default", "medium"] {
+            assert_eq!(heavy.check_job_request(&job(Some(asked), None)), as_size("medium"), "{asked}");
+        }
+        // No such size and no default said: neither name is guessed at.
+        let lab = custom(SandboxResources { sizes: sizes(&[("big", 8, 16), ("tiny", 1, 2)]), ..Default::default() });
+        for asked in ["default", "medium"] {
+            assert_eq!(lab.check_job_request(&job(Some(asked), None)).unwrap_err(), format!("Lab has no size `{asked}`: one of big, tiny"));
+        }
+        // The exact lookup, which ceilings are read by, knows no other name.
+        assert!(integrated_resources("boat.dev").size("medium").is_none() && heavy.resources.size("default").is_none());
+    }
+
+    #[test]
+    fn numbers_are_the_smallest_size_that_holds_them_where_only_sizes_are_taken() {
+        let boat = sized("boat.dev", "xlarge");
+        for (vcpu, ram_gb, size) in [(Some(12), Some(24), "xlarge"), (Some(2), Some(4), "small"), (Some(1), None, "small"), (None, Some(24), "xlarge"), (Some(2), Some(16), "large")] {
+            assert_eq!(boat.check_job_request(&numbers(vcpu, ram_gb)), as_size(size), "{vcpu:?} {ram_gb:?}");
+        }
+        let on_image = crate::sandbox_jobs::JobSandbox { image: Some("pill-rust".into()), ..numbers(Some(12), Some(24)) };
+        assert_eq!(boat.check_job_request(&on_image), as_size("xlarge"));
+        // The ceiling holds what is asked, and the size it is rounded up to.
+        let standard = integrated("boat.dev", true);
+        for over in [numbers(Some(12), Some(24)), numbers(Some(6), None)] {
+            assert!(standard.check_job_request(&over).unwrap_err().contains("max job size is default · 4c/8G"), "{over:?}");
+        }
+        assert_eq!(standard.check_job_request(&numbers(Some(3), Some(6))), as_size("default"));
+        let mut six = sized("boat.dev", "large");
+        six.sizing.max_vcpu = Some(6);
+        assert!(six.check_job_request(&numbers(Some(5), None)).unwrap_err().contains("max job size is large · 6c/16G"));
+        // Two sizes of the same vCPUs: the one with less RAM, if it holds it.
+        let sprites = sized("sprites.dev", "xlarge");
+        assert_eq!(sprites.check_job_request(&numbers(Some(8), None)), as_size("large"));
+        assert_eq!(sprites.check_job_request(&numbers(Some(8), Some(24))), as_size("xlarge"));
+        assert!(sized("boxd.sh", "medium").check_job_request(&numbers(Some(8), None)).unwrap_err().contains("max job size is medium · 4c/16G"));
+        // Within a ceiling set by number, past every size it has.
+        let mut wide = integrated("boat.dev", true);
+        (wide.sizing.max_vcpu, wide.sizing.max_ram_gb) = (Some(64), Some(128));
+        assert_eq!(wide.check_job_request(&numbers(Some(32), None)).unwrap_err(), "boat.dev has no size matching that request: one of small, default, large, xlarge");
+        // No sizes and no numbers either: refused before anything is made.
+        let mut bare = custom(SandboxResources::default());
+        bare.sizing.max_vcpu = Some(8);
+        assert_eq!(bare.check_job_request(&numbers(Some(4), None)).unwrap_err(), "Lab takes no `vcpu`/`ram_gb` for a sandbox");
+        // One that takes vCPUs alone: RAM is asked by size.
+        let mut half = custom(SandboxResources { max_vcpu: Some(16), ..integrated_resources("boat.dev") });
+        half.sizing.max_size = Some("xlarge".into());
+        assert_eq!(half.check_job_request(&numbers(Some(3), None)), Ok(JobShape { vcpu: Some(3), ..JobShape::default() }));
+        assert_eq!(half.check_job_request(&numbers(Some(3), Some(12))), as_size("large"));
+    }
+
+    #[test]
+    fn numbers_go_as_asked_where_they_are_taken() {
+        let as_asked = |vcpu: Option<u32>, ram_gb: Option<u32>| Ok(JobShape { vcpu, ram_gb, ..JobShape::default() });
+        for id in ["instabox.sh", "daytona.io", "e2b.dev", "modal.com", "morph.so"] {
+            let p = sized(id, "xlarge");
+            assert!(integrated_takes_numbers(id), "{id}");
+            assert_eq!(p.check_job_request(&numbers(Some(3), Some(5))), as_asked(Some(3), Some(5)), "{id}");
+            assert_eq!(p.check_job_request(&numbers(Some(3), None)), as_asked(Some(3), None), "{id}");
+        }
+        for id in ["boat.dev", "boxd.sh", "sprites.dev", "blaxel.ai"] {
+            assert!(!integrated_takes_numbers(id), "{id}");
+        }
+        let mut lab = custom(SandboxResources { max_vcpu: Some(32), max_ram_gb: Some(64), ..integrated_resources("boat.dev") });
+        lab.sizing.max_size = Some("xlarge".into());
+        assert_eq!(lab.check_job_request(&numbers(Some(12), Some(24))), as_asked(Some(12), Some(24)));
+        assert!(lab.check_job_request(&numbers(Some(33), None)).unwrap_err().contains("at most 32 vCPUs"));
+    }
+
+    /// An unsized job under a ceiling set by number, on a provider sized by
+    /// name alone: its largest size within it, never `--vcpu`.
+    #[test]
+    fn an_unsized_job_under_a_ceiling_is_a_size_where_only_sizes_are_taken() {
+        let capped = |max_size: Option<&str>, max_vcpu: Option<u32>, max_ram_gb: Option<u32>| {
+            let mut boat = integrated("boat.dev", true);
+            boat.sizing = SandboxJobSizing { max_size: max_size.map(str::to_owned), max_vcpu, max_ram_gb, ..Default::default() };
+            boat.check_job_request(&job(None, None))
+        };
+        assert_eq!(capped(None, Some(3), None), as_size("small"));
+        assert_eq!(capped(None, None, Some(6)), as_size("small"));
+        assert_eq!(capped(Some("xlarge"), Some(3), None), as_size("small"));
+        assert_eq!(capped(None, Some(4), Some(8)), Ok(JobShape::default()), "at its default: nothing is asked");
+        assert!(capped(None, Some(1), None).unwrap_err().contains("max job size is 1c/8G"));
+        // A size its Max job size made it, then a number under that.
+        assert!(capped(Some("small"), Some(1), None).unwrap_err().contains("max job size is small · 1c/4G"));
+        let mut bare = custom(SandboxResources { default_vcpu: Some(4), default_ram_gb: Some(8), ..Default::default() });
+        bare.sizing.max_vcpu = Some(2);
+        assert!(bare.check_job_request(&job(None, None)).unwrap_err().contains("max job size is 2c/8G"));
     }
 
     #[test]

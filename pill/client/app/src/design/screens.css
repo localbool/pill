@@ -22,8 +22,8 @@
 :where(.s10h) input:is(.md :where(input)){position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
 :where(.s10h) span:is(.md :where(span)){display:grid;place-items:center;min-height:36px;padding:0 14px;border-radius:999px;opacity:.7;font:500 13px/1 var(--pd-sans)}
 :where(.s10h) span:is(.md label:hover :where(span)){opacity:1}
-:where(.s10h) span:is(.md input:checked+:where(span)){background:var(--muted,rgba(128,128,128,.2));opacity:1}
-:where(.s10h) span:is(.md input:focus-visible+:where(span)){outline:2px solid var(--primary,currentColor);outline-offset:1px}
+:where(.s10h) span:is(:where(.md) input[type]:checked+:where(span)){background:var(--muted,rgba(128,128,128,.2));opacity:1}
+:where(.s10h) span:is(:where(.md) input[type]:focus-visible+:where(span)){outline:2px solid var(--primary,currentColor);outline-offset:1px}
 
 :where(.s10h) .box,.box:where(.s10h){background:var(--muted,rgba(128,128,128,.14));padding:16px;border-radius:var(--radius,12px);min-width:0}
 :where(.s10h) .scroll,.scroll:where(.s10h){overflow-x:auto;border-radius:12px;scrollbar-width:thin}
@@ -38,7 +38,7 @@
 :where(.scr) :where(.s10h) :where(h1,h2,h3,h4,small){font:inherit}
 :where(.scr) :where(.s10h) b{font-weight:600}
 :where(.s10h) .num,.num:where(.s10h){font-variant-numeric:tabular-nums}
-:where(.s10h) .ic,.ic:where(.s10h){width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+:where(.s10h) .ic,.ic:where(.s10h){width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 :where(.s10h) .ic.s,.ic.s:where(.s10h){width:16px;height:16px}
 :where(.s10h) .cv,.cv:where(.s10h){transition:transform .12s ease-out}
 :where(.s10h) [aria-expanded=true]>.cv,[aria-expanded=true]:where(.s10h)>.cv,[aria-expanded=true]>.cv:where(.s10h){transform:rotate(90deg)}
@@ -145,8 +145,8 @@
 :where(.s10h) input:is(.seg :where(input)){position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
 :where(.s10h) span:is(.seg :where(span)){display:grid;place-items:center;height:calc(var(--tap) - 6px);padding:0 12px;border-radius:999px;color:var(--text-2);white-space:nowrap}
 :where(.s10h) span:is(.seg label:hover :where(span)){color:var(--text)}
-:where(.s10h) span:is(.seg input:checked+:where(span)){background:var(--sub);color:var(--text)}
-:where(.s10h) span:is(.seg input:focus-visible+:where(span)){outline:2px solid var(--text);outline-offset:1px}
+:where(.s10h) span:is(:where(.seg) input[type]:checked+:where(span)){background:var(--sub);color:var(--text)}
+:where(.s10h) span:is(:where(.seg) input[type]:focus-visible+:where(span)){outline:2px solid var(--text);outline-offset:1px}
 :where(.s10h) .seg.full,.seg.full:where(.s10h){display:flex}
 :where(.s10h) label:is(.seg.full :where(label)){flex:1}
 :where(.s10h) .tags,.tags:where(.s10h){display:flex;flex-wrap:wrap;align-items:center;gap:4px}
@@ -177,7 +177,7 @@
 :where(.s10h) th:is(.tb thead :where(th)){color:var(--text-2)}
 :where(.s10h) .num:is(.tb :where(.num)),.tb .num:where(.s10h){padding-inline-end:0;text-align:end;color:var(--text)}
 :where(.s10h) .num:is(.tb thead :where(.num)),.tb thead .num:where(.s10h){color:var(--text-2)}
-:where(.s10h) :is(.tb tbody tr+tr>*),.tb tbody tr+tr>:where(.s10h){border-top:1px solid var(--line)}
+:where(.s10h) :is(.tb tbody tr:is(tr):where(:not(:first-child))>*),.tb tbody tr:is(tr):where(:not(:first-child))>:where(.s10h){border-top:1px solid var(--line)}
 :where(.s10h) .fld,.fld:where(.s10h){display:flex;align-items:center;gap:8px;min-width:0;height:var(--tap);padding:0 12px;border-radius:999px;background:var(--ctl);color:var(--text-2);white-space:nowrap;cursor:text}
 :where(.s10h) .fld:focus-within,.fld:focus-within:where(.s10h){outline:2px solid var(--text);outline-offset:2px}
 :where(.s10h) input:is(.fld :where(input)){flex:1;min-width:0;width:100%;height:100%;padding:0;border:0;outline:0;background:transparent;color:var(--text);caret-color:var(--text);font:var(--t-ui)}
@@ -683,8 +683,8 @@
 :where(.s10e) input:is(.md :where(input)){position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
 :where(.s10e) span:is(.md :where(span)){display:grid;place-items:center;min-height:36px;padding:0 14px;border-radius:999px;opacity:.7;font:500 13px/1.25 var(--pd-sans);white-space:nowrap}
 :where(.s10e) span:is(.md label:hover :where(span)){opacity:1}
-:where(.s10e) span:is(.md input:checked+:where(span)){background:var(--muted,rgba(128,128,128,.2));opacity:1}
-:where(.s10e) span:is(.md input:focus-visible+:where(span)){outline:2px solid var(--primary,currentColor);outline-offset:-2px}
+:where(.s10e) span:is(:where(.md) input[type]:checked+:where(span)){background:var(--muted,rgba(128,128,128,.2));opacity:1}
+:where(.s10e) span:is(:where(.md) input[type]:focus-visible+:where(span)){outline:2px solid var(--primary,currentColor);outline-offset:-2px}
 
 :where(.s10e) .box,.box:where(.s10e){background:var(--muted,rgba(128,128,128,.16));padding:16px;border-radius:var(--radius,12px);min-width:0}
 :where(.s10e) .scroll,.scroll:where(.s10e){overflow-x:auto;border-radius:12px;scrollbar-width:thin}
@@ -718,8 +718,8 @@
 :where(.scr) :where(.s10e) :where(ul,ol){list-style:none}
 :where(.s10e) .num,.num:where(.s10e){font-variant-numeric:tabular-nums}
 
-:where(.s10e) .ic,.ic:where(.s10e){width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-:where(.s10e) .ic.s,.ic.s:where(.s10e){width:14px;height:14px;stroke-width:2}
+:where(.s10e) .ic,.ic:where(.s10e){width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
+:where(.s10e) .ic.s,.ic.s:where(.s10e){width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 
 :where(.s10e) .q,.q:where(.s10e){font:var(--t-ui);color:var(--text-2)}
 :where(.s10e) .st,.st:where(.s10e){font:var(--t-ui);color:var(--text);white-space:nowrap}
@@ -746,7 +746,7 @@
 :where(.s10e) .one:is(.row :where(.one)),.row .one:where(.s10e){flex:1}
 
 :where(.s10e) .mk,.mk:where(.s10e){display:grid;place-items:center;flex:none;width:16px;height:16px}
-:where(.s10e) .ic:is(.mk :where(.ic)),.mk .ic:where(.s10e){width:16px;height:16px;stroke-width:1.9}
+:where(.s10e) .ic:is(.mk :where(.ic)),.mk .ic:where(.s10e){width:16px;height:16px;stroke-width:var(--ic-w,2)}
 :where(.s10e) .l1,.l1:where(.s10e),:where(.s10e) .l2,.l2:where(.s10e),:where(.s10e) .one,.one:where(.s10e){display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :where(.s10e) .l2,.l2:where(.s10e){font:var(--t-ui);color:var(--text-2)}
 :where(.s10e) b:is(.l2 :where(b)){color:var(--text)}
@@ -780,8 +780,8 @@
 :where(.s10e) input:is(.seg :where(input)){position:absolute;inset:-6px 0;width:100%;height:calc(100% + 12px);margin:0;opacity:0;cursor:pointer}
 :where(.s10e) span:is(.seg :where(span)){display:grid;place-items:center;height:20px;padding:0 8px;border-radius:999px;font:var(--t-ui);color:var(--text-2);white-space:nowrap}
 :where(.s10e) span:is(.seg label:hover :where(span)){color:var(--text)}
-:where(.s10e) span:is(.seg input:checked+:where(span)){background:var(--surf);color:var(--text);font:var(--t-name)}
-:where(.s10e) span:is(.seg input:focus-visible+:where(span)){outline:2px solid var(--text);outline-offset:2px}
+:where(.s10e) span:is(:where(.seg) input[type]:checked+:where(span)){background:var(--surf);color:var(--text);font:var(--t-name)}
+:where(.s10e) span:is(:where(.seg) input[type]:focus-visible+:where(span)){outline:2px solid var(--text);outline-offset:2px}
 
 :where(.s10e) .sh,.sh:where(.s10e){grid-area:sh;display:flex;align-items:center;gap:4px;padding:12px 0 8px 8px}
 
@@ -1271,7 +1271,7 @@
 .scr :where(.s10e) .inf:focus-visible,.scr .inf:focus-visible:where(.s10e){outline-offset:-7px}
 .scr.phn :where(.s10e) .inf:focus-visible,.scr.phn .inf:focus-visible:where(.s10e){outline-offset:-13px}
 :where(.s10e) .inf,.inf:where(.s10e){display:inline-grid;place-items:center;width:32px;height:32px;margin:-9px -9px -9px -3px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);cursor:help}
-:where(.s10e) .ic:is(.inf :where(.ic)),.inf .ic:where(.s10e){width:14px;height:14px}
+:where(.s10e) .ic:is(.inf :where(.ic)),.inf .ic:where(.s10e){width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .phn :where(.s10e) .inf,.phn .inf:where(.s10e){width:44px;height:44px;margin:-15px -15px -15px -9px}
 :where(.s10e) .fd:has(.inf),.fd:has(.inf):where(.s10e){position:relative}
 :where(.s10e) .tip,.tip:where(.s10e){display:none;position:absolute;z-index:3;top:calc(100% - 4px);left:0;width:max-content;max-width:min(280px,100%);padding:8px 12px;border-radius:12px;background:var(--control);color:var(--text);font:var(--t-ui);white-space:normal;box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade)}
@@ -1620,8 +1620,8 @@
 :where(.s10g) input:is(.md :where(input)){position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
 :where(.s10g) span:is(.md :where(span)){display:grid;place-items:center;min-height:36px;padding:0 14px;border-radius:999px;opacity:.7;font:500 13px/1 var(--pd-sans)}
 :where(.s10g) span:is(.md label:hover :where(span)){opacity:1}
-:where(.s10g) span:is(.md input:checked+:where(span)){background:var(--muted,rgba(128,128,128,.2));opacity:1}
-:where(.s10g) span:is(.md input:focus-visible+:where(span)){outline:2px solid var(--primary,currentColor);outline-offset:1px}
+:where(.s10g) span:is(:where(.md) input[type]:checked+:where(span)){background:var(--muted,rgba(128,128,128,.2));opacity:1}
+:where(.s10g) span:is(:where(.md) input[type]:focus-visible+:where(span)){outline:2px solid var(--primary,currentColor);outline-offset:1px}
 
 :where(.s10g) .st,.st:where(.s10g){display:grid;gap:8px;align-content:start;min-width:0;margin:0}
 
@@ -1637,7 +1637,7 @@
 :where(.scr) :where(.s10g) :where(ul,ol){list-style:none}
 :where(.scr) :where(.s10g) :where(h1,h2,h3,h4){font:inherit}
 :where(.s10g) .num,.num:where(.s10g){font-variant-numeric:tabular-nums}
-:where(.s10g) .ic,.ic:where(.s10g){width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+:where(.s10g) .ic,.ic:where(.s10g){width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 :where(.s10g) .ic.s,.ic.s:where(.s10g){width:16px;height:16px}
 :where(.s10g) .cv,.cv:where(.s10g){transition:transform .12s ease-out}
 .bd:not(.rdy) :where(.s10g) .cv,.bd:not(.rdy) .cv:where(.s10g){transition:none}
@@ -1722,8 +1722,8 @@
 :where(.s10g) input:is(.seg :where(input)){position:absolute;inset:-3px 0;width:100%;height:calc(100% + 6px);margin:0;opacity:0;cursor:pointer}
 :where(.s10g) span:is(.seg :where(span)){display:grid;place-items:center;height:38px;padding:0 12px;border-radius:999px;color:var(--text-2);white-space:nowrap}
 :where(.s10g) span:is(.seg label:hover :where(span)){color:var(--text)}
-:where(.s10g) span:is(.seg input:checked+:where(span)){background:var(--sub);color:var(--text)}
-:where(.s10g) span:is(.seg input:focus-visible+:where(span)){outline:2px solid var(--text);outline-offset:1px}
+:where(.s10g) span:is(:where(.seg) input[type]:checked+:where(span)){background:var(--sub);color:var(--text)}
+:where(.s10g) span:is(:where(.seg) input[type]:focus-visible+:where(span)){outline:2px solid var(--text);outline-offset:1px}
 :where(.s10g) .seg.full,.seg.full:where(.s10g){display:flex}
 :where(.s10g) label:is(.seg.full :where(label)){flex:1}
 :where(.s10g) .fld,.fld:where(.s10g){display:flex;align-items:center;gap:10px;min-width:0;height:44px;padding:0 12px;border-radius:999px;background:var(--ctl);color:var(--text-2);white-space:nowrap;cursor:text}
@@ -1841,7 +1841,7 @@
 :where(.s10g) .main.nar>*,.main.nar:where(.s10g)>*,.main.nar>:where(.s10g){width:100%;max-width:752px;justify-self:center}
 
 :where(.s10g) .inf,.inf:where(.s10g){display:inline-grid;place-items:center;flex:none;width:32px;height:32px;margin:-9px -9px -9px -3px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);cursor:help}
-:where(.s10g) .ic:is(.inf :where(.ic)),.inf .ic:where(.s10g){width:14px;height:14px}
+:where(.s10g) .ic:is(.inf :where(.ic)),.inf .ic:where(.s10g){width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .phn :where(.s10g) .inf,.phn .inf:where(.s10g){width:44px;height:44px;margin:-15px -15px -15px -9px}
 .scr :where(.s10g) .inf:focus-visible,.scr .inf:focus-visible:where(.s10g){outline-offset:-7px}
 .scr.phn :where(.s10g) .inf:focus-visible,.scr.phn .inf:focus-visible:where(.s10g),.phn :where(.s10g) .inf:focus-visible,.phn .inf:focus-visible:where(.s10g){outline-offset:-13px}

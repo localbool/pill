@@ -629,6 +629,9 @@ pub(crate) mod tests {
             sandbox_provider: None,
             turn_sandbox_provider: None,
             turn_sandbox_workspace: None,
+            turn_in_vm: false,
+            turn_off_machines: None,
+            turn_node: None,
             turn_routine: None,
             turn_routine_run: None,
             routine_runs: Default::default(),
@@ -1059,7 +1062,7 @@ pub(crate) mod tests {
         let withdrawn = w.thread(None, Vec::new());
         let ask = w.ask(Some(&withdrawn), true, "Publish the site?");
         assert!(w.held(&withdrawn));
-        w.by_member(pill_proto::Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: "No longer needed.".into() }));
+        w.by_member(pill_proto::Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: "No longer needed.".into() }));
         assert_eq!(w.store.find::<Ask>(ask.as_str()).unwrap().unwrap().state, pill_proto::AskState::Withdrawn);
         assert!(!w.held(&withdrawn), "withdrawn");
     }

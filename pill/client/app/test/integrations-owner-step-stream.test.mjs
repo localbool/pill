@@ -239,7 +239,8 @@ test("the sheet runs a device code's and a QR's login live, and ends it on the m
   // Each way a wait ends calls the live session off: a stage moved on ("Stop waiting", a code run out), the sheet
   // closed or taken down, another way in chosen.
   assert.match(SHEET, /const to = \(s: Stage, w = ""\) => \{\n    gen\+\+;\n[^]*?stopStream\(\);/);
-  assert.match(SHEET, /const callOff = \(\) => \{\n    cancelled = true;\n    gen\+\+;\n    stopStream\(\);/);
+  assert.match(SHEET, /const letGo = \(\) => \{\n    cancelled = true;\n    gen\+\+;\n    stopStream\(\);/);
+  assert.match(SHEET, /const callOff = \(\) => \{\n    letGo\(\);\n    req\.onCancel\?\.\(\);\n  \};/, "a close lets go, then says it was cancelled");
   assert.match(SHEET, /const choose = \(id: string\) => \{\n    if \(id === provider\(\)\) return;\n    gen\+\+;\n    stopStream\(\);/);
   // A hub or a machine from before: the one-shot step, as before.
   assert.match(SHEET, /if \(end\.legacy\) oneShot = true;/);
@@ -247,7 +248,7 @@ test("the sheet runs a device code's and a QR's login live, and ends it on the m
   // The code's time is the step's own where it said one, never past the session's end (Review 1 Minor 3).
   assert.match(KINDS, /const secs = \(\) => Math\.min\(found\(\)\.expiresIn \?\? DEVICE_CODE_SECS, DEVICE_CODE_SECS\);/);
   // Layer 2: Stop waiting stands in for Cancel while a live sign-in waits; the page is a link; "Expires in".
-  assert.match(SHEET, /\{parts\.replacesCancel\?\.\(\) \? null : <Btn onClick=\{close\}>Cancel<\/Btn>\}/);
+  assert.match(SHEET, /\{parts\.replacesCancel\?\.\(\) \? null : <Btn onClick=\{close\}>\{parts\.onlyCloses\?\.\(\) \|\| diaWell\(\) \? "Close" : "Cancel"\}<\/Btn>\}/);
   for (const k of ["DeviceKind", "QrKind"]) {
     const at = KINDS.indexOf(`function ${k}`);
     const body = KINDS.slice(at, KINDS.indexOf("\nfunction ", at + 10));
@@ -265,7 +266,7 @@ test("the sheet runs a device code's and a QR's login live, and ends it on the m
   assert.match(KINDS, /phone\(\) \? `Open this on another screen to scan with \$\{app\}` : `Scan with \$\{app\} on your phone`/);
   // Wave 2C: where the code goes on the phone is the manifest's own (`auth.scan_hint`), never one app's words here.
   assert.match(KINDS, /const where = \(x\.way\.scan_hint \?\? ""\)\.trim\(\);/);
-  assert.match(SHEET, /\{parts\.status\?\.\(\) \?\? null\}\n\s*\{parts\.replacesCancel\?\.\(\) \? null : <Btn onClick=\{close\}>Cancel<\/Btn>\}/, "the status leads the foot");
+  assert.match(SHEET, /\{parts\.status\?\.\(\) \?\? null\}\n\s*\{parts\.replacesCancel\?\.\(\) \? null : <Btn onClick=\{close\}>\{parts\.onlyCloses\?\.\(\) \|\| diaWell\(\) \? "Close" : "Cancel"\}<\/Btn>\}/, "the status leads the foot");
   // The title is read once: the sheet's own new profile never turns "Connect X" into "New X profile" mid-flow.
   assert.match(SHEET, /const hadProfiles = profiles\(\)\.length > 0;/);
   assert.match(SHEET, /more: !first && hadProfiles/);
@@ -277,14 +278,14 @@ test("a browser window's login runs live, and a first sign-in that fails takes b
   const at = KINDS.indexOf("function BrowserKind");
   const body = KINDS.slice(at, KINDS.indexOf("\nfunction ", at + 10));
   // The window may take minutes, more than a one-shot step waits; closing the sheet ends it on the machine.
-  assert.match(body, /step: "login", stream: true, fail: \(\) => closedIt/);
+  assert.match(body, /step: "login", stream: true, fail: failSays/);
   // Every way the step or the test fails after the profile was made goes through `fell`: never a profile left
   // reading "Connected" behind a failed sheet. Taken back before it says so, so trying again starts clean.
   const run = SHEET.slice(SHEET.indexOf("const run = async (f: Flow)"), SHEET.indexOf("const finish = async"));
-  assert.equal((run.match(/if \(!s\.ok\) return fell\(\(\) => no\(s\.reason\)\);/g) ?? []).length, 3, "the secrets handed over, a pasted code's second step, and the one-shot step");
+  assert.equal((run.match(/if \(!s\.ok\) return fell\(\(\) => no\(s\.reason\)\);/g) ?? []).length, 4, "the secrets handed over, a sign-in already on the machine, a pasted code's second step, and the one-shot step");
   assert.match(run, /if \(!t\.ok\) return fell\(\(\) => no\(t\.reason, testFailWords\(\{ step: f\.step, name: e\.name, fail: failSays\(\) \}\), f\.untested\?\.\(\)\)\);/, "the test");
   assert.match(run, /else if \(end\.state === "expired"\) return fell\(\(\) => to\("expired"\)\);/, "a live step that ran out");
-  assert.match(run, /else if \(end\.state !== "done"\) return fell\(\(\) => no\(end\.reason\)\);/, "a live step that failed");
+  assert.match(run, /else if \(end\.state !== "done"\) return fell\(\(\) => no\(bareExit\(end\.reason\) \? "" : end\.reason\)\);/, "a live step that failed");
   assert.doesNotMatch(run, /return void no\((s|t|end)\.reason\)/, "no failure of the step or the test leaves its rows");
   // A second sign-in keeps its profile; so does one whose secrets were handed over, on this try or an earlier one of
   // the sheet (their fields are emptied, M1: `madeRows.ts`, tested below). The failure is said at once, the take-back
@@ -296,14 +297,14 @@ test("a browser window's login runs live, and a first sign-in that fails takes b
   // Review 1 P2-1: every try first waits for each take-back begun before it ("Stop waiting", then the next try at
   // once), and a connection the sheet took back is never built on, even while the rows still list it.
   assert.match(run, /^const run = async \(f: Flow\): Promise<void> => \{\n\s*to\("working"\);\n\s*const my = gen;\n(\s*\/\/[^\n]*\n)*\s*await ours\.settled\(\);\n\s*if \(!live\(my\)\) return;\n/);
-  assert.ok(run.indexOf("await ours.settled();") < run.indexOf("await install()"), "before anything is built");
+  assert.ok(run.indexOf("await ours.settled();") < run.indexOf("await install(at)") && run.includes("await install(at)"), "before anything is built");
   assert.match(SHEET, /const k = conn\(\);\n\s*if \(k && !ours\.tookBack\(k\.id\)\) return \{ id: k\.id \};/);
   // The kind's take-back: a create still on its way lands first, then what was made goes, and it ends once every
-  // take-back before it has. Closing the sheet takes back what it made, as before (`callOff` → `undo`).
+  // take-back before it has. Closing the sheet takes back what it made, as before (`callOff` → `letGo` → `undo`).
   assert.match(SHEET, /const takeBack = \(\) => ours\.takeBack\(\);/);
-  const offAt = SHEET.indexOf("const callOff = () => {");
-  const callOff = SHEET.slice(offAt, SHEET.indexOf("const close = () => {", offAt));
-  assert.match(callOff, /else undo\(\);/);
+  const offAt = SHEET.indexOf("const letGo = () => {");
+  const letGo = SHEET.slice(offAt, SHEET.indexOf("const callOff = () => {", offAt));
+  assert.match(letGo, /else undo\(\);/);
 });
 
 // ------------------------------------------------------------------ the sheet's rows and their take-back (`madeRows.ts`)
@@ -477,7 +478,7 @@ test("Review 1 M2: a machine from before sign-ins at a terminal is said as the h
   const { plainWords } = await load("shell/refusals");
   // `owner_step_terminal_gate`'s words (crates/hub/src/files.rs), as the hub hands them back.
   const hub = "MacBook Pro runs a Pill from before sign-ins that open their own window: update Pill on that machine, then try again";
-  assert.equal(plainWords(hub, "The window was closed before you signed in."), hub);
+  assert.equal(plainWords(hub, "Uber's sign-in could not finish. Try again."), hub);
   assert.equal(api.fromBeforeStreaming(hub), false, "never mistaken for a hub from before live sign-ins (the one-shot step would be refused alike)");
   const RUST = readFileSync(resolve(SRC, "../../../crates/hub/src/files.rs"), "utf8");
   assert.ok(RUST.includes('"{machine} runs a Pill from before sign-ins that open their own window: update Pill on that machine, then try again"'), "the hub's words, as tested");
@@ -532,8 +533,9 @@ test("#45188: a check that fails after a device code was approved is never said 
   // DeviceKind's failure sentence, as the sheet reads it for GitHub.
   const at = KINDS.indexOf("function DeviceKind");
   const body = KINDS.slice(at, KINDS.indexOf("\nfunction ", at + 10));
-  assert.match(body, /fail: \(\) => `\$\{who\} turned the request down\.`/);
-  const refused = "GitHub turned the request down.";
+  assert.match(body, /const failSays = \(\) => \(link \? `\$\{who\} turned the request down\.` : "The sign-in was not approved\."\);/);
+  assert.equal((body.match(/fail: failSays/g) ?? []).length, 2, "the run's own, and the sheet's");
+  const refused = "The sign-in was not approved.";
   // The hub's reason for the post-login check (`gh auth status` / the API answering 401), as it came back.
   const t401 = 'its test failed: gh: Bad credentials (HTTP 401) {"message": "Bad credentials", "documentation_url": "https://docs.github.com/rest", "status": "401"}';
   assert.equal(plainWords(t401, ""), "", "filtered: never shown raw");
@@ -548,13 +550,10 @@ test("#45188: a check that fails after a device code was approved is never said 
   const run = SHEET.slice(SHEET.indexOf("const run = async (f: Flow)"), SHEET.indexOf("const finish = async"));
   assert.match(run, /const failSays = \(\) => f\.fail\?\.\(\) \?\? parts\.fail\?\.\(\) \?\? `\$\{e\.name\} did not connect\.`;/);
   assert.match(run, /const no = \(r: string, w = failSays\(\), more = ""\) => fail\(more \? [^\n]+ : words\(r, w\)\);/);
-  assert.match(run, /else if \(end\.state !== "done"\) return fell\(\(\) => no\(end\.reason\)\);/, "a live login that failed keeps the step's sentence");
-  // One that ended by itself and says only its exit code (`cf ended with exit code 1`): that sentence, never the code,
-  // whichever kind streams it; a reason that says more is still said.
-  assert.match(run, /else if \(end\.state === "failed" && end\.exitCode !== undefined\) return fell\(\(\) => no\(bareExit\(end\.reason\) \? "" : end\.reason\)\);/);
+  assert.match(run, /else if \(end\.state !== "done"\) return fell\(\(\) => no\(bareExit\(end\.reason\) \? "" : end\.reason\)\);/, "a live login that failed keeps the step's sentence, never its exit code");
   assert.equal(words("", refused), refused);
   // A new run's page is not opened yet, though it may come before its code.
-  assert.match(body, /setSeen\(0\);\s*(?:\/\/[^\n]*\s*)?setWent\(false\);\s*void x\.run\(/);
+  assert.match(body, /setSeen\(0\);\s*(?:\/\/[^\n]*\s*)?setWent\(false\);\s*paste\.clear\(\);\s*void x\.run\(/);
   assert.equal(words('error: {"message": "access_denied"}', refused), refused);
   // No step (a pasted key) or a machine's probe: the flow's own sentence, as before.
   assert.equal(testFailWords({ name: "Linear", fail: "Linear did not accept the key." }), "Linear did not accept the key.");
@@ -569,7 +568,7 @@ test("itm_01MA7KBN3MNKNZXSTJW38FBPSA: Stop waiting, a code run out, a failed pro
   const stoppable = KINDS.slice(KINDS.indexOf("function useStoppable"), KINDS.indexOf("/** The host of an address"));
   assert.match(stoppable, /label: "Stop waiting",\n\s*on: \(\) => \{\n\s*x\.to\("idle"\);\n\s*x\.fall\(\);/);
   // A device code that ran out on this screen's clock.
-  assert.match(KINDS, /x\.to\("expired", out\);\n(\s*\/\/[^\n]*\n)*\s*x\.fall\(\);/);
+  assert.match(KINDS, /x\.to\("expired", out\(\)\);\n(\s*\/\/[^\n]*\n)*\s*x\.fall\(\);/);
   // A program's own sign-in whose test did not pass.
   assert.match(KINDS, /checkFailedAfterSignIn\(x\.entry\.name\)\)\);\n(\s*\/\/[^\n]*\n)*\s*return takeBack\(\);/);
   // The frame's `fall`: a first sign-in's alone, through `madeRows.fall` (a profile handed its secrets stays).
@@ -612,9 +611,9 @@ test("a device-code sign-in that failed takes its spent code off the sheet and o
   assert.match(KINDS, /label: "Stop waiting",\s*on: \(\) => \{\s*x\.to\("idle"\);/, "Stop waiting moves the sheet to idle, where the spent code is cleared");
   assert.match(body, /<Show when=\{found\(\)\.code\}>/, "the code block is drawn only while a code is held");
   // Its primary action reads as a retry, never "Get a code" over a spent one.
-  assert.match(body, /: x\.stage\(\) === "failed"\s*\? \{ label: "Try again", on: open \}\s*: \{ label: link \? "Get a phrase" : "Get a code", on: open \}/);
+  assert.match(body, /: x\.stage\(\) === "failed"\s*\? \{ label: "Try again", on: open \}\s*: \{ label: link \? "Get a phrase" : page \? "Get sign-in link" : "Get a code", on: open \}/);
   // The first-run intro is not drawn over a failure.
-  assert.match(body, /!found\(\)\.code && x\.stage\(\) !== "failed" \? <p class="um-int-say">/);
+  assert.match(body, /<Show when=\{!ready\(\) && \(away\(\) \|\| \(link && x\.stage\(\) !== "failed"\)\)\}>\s*<p class="um-int-say">/);
   // A program's own sign-in through the hub (RemoteKind) says a failed check as the device-code sign-in does.
   const remote = KINDS.slice(KINDS.indexOf("export function RemoteKind"));
   assert.match(remote, /x\.words\(t\.reason, checkFailedAfterSignIn\(x\.entry\.name\)\)/);

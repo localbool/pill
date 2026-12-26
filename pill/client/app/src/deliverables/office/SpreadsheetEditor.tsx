@@ -33,6 +33,7 @@ import { typingIn } from "../../shell/typing";
 import { useDeliverableHost } from "../hostContext";
 import { Popover, PopoverClose, PopoverContent, PopoverTitle, PopoverTrigger, createPopoverController } from "@ui-sdk/solid/popover";
 import { Ic } from "../../ui";
+import { FieldClear } from "../adapters/shared";
 import type { DeliverableSurfaceNote } from "../adapterContract";
 import { commitChain, idleStage } from "./idleStage";
 import { IconTool, StripHome, ToolGroup, ToolSep, watchScrollEnds } from "../ChromeTools";
@@ -50,7 +51,7 @@ import type { OfficeEditorProps } from "./officeEditor";
 import { OFFICE_FONT_CHOICES } from "./officeFonts";
 import { addSheetOps, cellInputOps, cellStyleOps, hexColor, nextSheetName, renameSheetOps, sheetNameProblem } from "./officeOps";
 import type { CellStyle, OfficePatch } from "./officeTypes";
-import { GRID_COLS_MOST, cellIndex, cellInput, cellStyle, gridExtent, gridFit, isBold, sheetMarkers, sheetOutline, standsLeft, standsRight, styleText, type EngineCell, type EngineRow } from "./sheetModel";
+import { GRID_COLS_MOST, cellIndex, cellInput, cellStyle, gridExtent, gridFit, isBold, keptIn, sheetMarkers, sheetOutline, standsLeft, standsRight, styleText, type EngineCell, type EngineRow } from "./sheetModel";
 import {
   BORDER_PRESETS,
   SHEET_FONT_SIZES,
@@ -66,6 +67,7 @@ import {
   freezeOffsets,
   freezeOps,
   growToMerges,
+  mergeAt,
   mergeLayout,
   drawnMerges,
   freezeMergeRules,
@@ -267,7 +269,7 @@ const sameRowCells = (a: ReadonlyMap<number, EngineCell> | undefined, b: Readonl
 const sameData = <T,>(a: T, b: T) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 /** How a cell asked into view is scrolled when it is not: as `scrollIntoView` to its nearest edge, or as a focus does (a
- *  cell's, or a text field's: the inline editor's input). */
+ *  cell's, or a text field's: the inline editor's input, then moved clear of what sticks over the grid). */
 type RevealHow = "nearest" | "focus" | "field";
 type Edges = { top: number; right: number; bottom: number; left: number };
 /**
@@ -293,6 +295,18 @@ const scrollMargins = (el: Element, zoom: number): Edges => {
   return { top: px(s.scrollMarginTop), right: px(s.scrollMarginRight), bottom: px(s.scrollMarginBottom), left: px(s.scrollMarginLeft) };
 };
 
+/**
+ * How far a scroller moves for `box` to stand whole in `clear`, the part of it nothing sticks over: to its nearest edge
+ * on each axis, its start where it is the larger. Nothing where `clear` is empty (panes as large as the scroller).
+ */
+const moveInto = (box: Edges, clear: Edges): { x: number; y: number } => {
+  const along = (a: number, b: number, lo: number, hi: number) => {
+    const by = hi <= lo ? 0 : a < lo || b - a > hi - lo ? a - lo : b > hi ? b - hi : 0;
+    return Math.abs(by) < 0.5 ? 0 : by;
+  };
+  return { x: along(box.left, box.right, clear.left, clear.right), y: along(box.top, box.bottom, clear.top, clear.bottom) };
+};
+
 /** A cell read from the engine: what writes it back, its raw value, its kind (`number`, `string`, `date`, `empty`…). */
 type CellRead = { input: string; value: string; type: string };
 const EMPTY_CELL: CellRead = { input: "", value: "", type: "empty" };
@@ -306,41 +320,33 @@ function clientBox(el: Element | null | undefined): { left: number; top: number;
 }
 
 /**
- * The toolbar's glyphs the boards' sprite does not carry, drawn as it draws (a 24-unit box, a 1.6 stroke, round ends):
- * vertical alignment, wrapping, sorting, `∑`, the decimal steps and a menu's check.
+ * How far the grid's scroller moves for the cell an open editor (`el`) is in to show whole, clear of the column and row
+ * heads and the frozen panes, all of which stick over the scroller's own box, and inside the window. A cell that sticks
+ * itself is already where it shows on that axis: it never moves the grid.
  */
-const GLYPHS = {
-  vTop: "M5 4.5h14M12 20V9m-4 4 4-4 4 4",
-  vCenter: "M5 12h14M12 3.5V9m-3-3 3 3 3-3M12 20.5V15m-3 3 3-3 3 3",
-  vBottom: "M5 19.5h14M12 4v11m-4-4 4 4 4-4",
-  wrap: "M4 6h16M4 12h12.5a3.5 3.5 0 0 1 0 7H13m2-2-2 2 2 2M4 18h5",
-  sortAsc: "M4 11l2.5-6.5L9 11M5 8.6h3M4.5 13.5H9l-4.5 6H9M17 5v14m-3-3 3 3 3-3",
-  sortDesc: "M4.5 4.5H9l-4.5 6H9M4 20l2.5-6.5L9 20M5 17.6h3M17 5v14m-3-3 3 3 3-3",
-  sigma: "M17.5 5H7l5.5 7L7 19h10.5",
-  decLess: "M4.5 10.2a.9.9 0 1 0 0 1.8.9.9 0 1 0 0-1.8ZM9.5 4.5c-1.3 0-2 1.4-2 3.5s.7 3.5 2 3.5 2-1.4 2-3.5-.7-3.5-2-3.5ZM20 17.5h-9m3-3-3 3 3 3",
-  decMore: "M3.5 10.2a.9.9 0 1 0 0 1.8.9.9 0 1 0 0-1.8ZM8 4.5c-1.3 0-2 1.4-2 3.5s.7 3.5 2 3.5 2-1.4 2-3.5-.7-3.5-2-3.5ZM14 4.5c-1.3 0-2 1.4-2 3.5s.7 3.5 2 3.5 2-1.4 2-3.5-.7-3.5-2-3.5ZM6 17.5h13m-3-3 3 3-3 3",
-  check: "m5 12.5 4.5 4.5L19 7.5",
-  dot: "M12 10.6a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 1 0 0-2.8Z",
-  menus: "M4 6.5h16M4 12h16M4 17.5h16",
-  merge: "M4.5 5v14M19.5 5v14M8 12h8m-2.5-2.5L16 12l-2.5 2.5m-3-5L8 12l2.5 2.5",
-  borders: "M4.5 4.5h15v15h-15zM12 4.5v15M4.5 12h15",
-  fontLess: "M3.5 18 8 6l4.5 12M5.2 13.5h5.6M15 9.5h5.5",
-  fontMore: "M3.5 18 8 6l4.5 12M5.2 13.5h5.6M15 9.5h5.5M17.75 6.75v5.5",
-} as const;
-
-/** One of `GLYPHS`, styled as the sprite's icons are (`.ic` in a tool). */
-function SheetGlyph(props: { d: string }) {
-  return (
-    <svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
-      <path d={props.d} />
-    </svg>
-  );
+function editorOffset(el: HTMLElement, table: HTMLElement | null | undefined, frozen: { rows: number; cols: number }): { x: number; y: number } {
+  const port = clientBox(table?.parentElement);
+  const cell = el.closest<HTMLElement>("td[data-cell]");
+  if (!table || !port || !cell) return { x: 0, y: 0 };
+  const clear = { left: port.left, top: port.top, right: Math.min(port.right, window.innerWidth), bottom: Math.min(port.bottom, window.innerHeight) };
+  // Each head's own box, where it sticks now (a hidden row's is empty): the corner's covers both ways, a frozen row's
+  // head reaches further down, a frozen column's further across.
+  const heads = ["thead th.dlv-corner", ...Array.from({ length: frozen.rows }, (_, r) => `tbody tr[data-r="${r}"]>th`), ...Array.from({ length: frozen.cols }, (_, c) => `thead th[data-col="${c}"]`)];
+  for (const head of heads) {
+    const b = table.querySelector(head)?.getBoundingClientRect();
+    if (!b?.width || !b.height) continue;
+    clear.left = Math.max(clear.left, b.right);
+    clear.top = Math.max(clear.top, b.bottom);
+  }
+  const by = moveInto(cell.getBoundingClientRect(), clear);
+  const s = getComputedStyle(cell);
+  const sticks = s.position === "sticky";
+  return { x: sticks && s.left !== "auto" ? 0 : by.x, y: sticks && s.top !== "auto" ? 0 : by.y };
 }
-
 const VALIGNS = [
-  { id: "v-top", label: "Top", d: GLYPHS.vTop },
-  { id: "v-center", label: "Middle", d: GLYPHS.vCenter },
-  { id: "v-bottom", label: "Bottom", d: GLYPHS.vBottom },
+  { id: "v-top", label: "Top", icon: "i-v-top" },
+  { id: "v-center", label: "Middle", icon: "i-v-center" },
+  { id: "v-bottom", label: "Bottom", icon: "i-v-bottom" },
 ] as const;
 
 export default function SpreadsheetEditor(props: OfficeEditorProps) {
@@ -519,10 +525,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const name = untrack(sheets).find((s) => s.index === index)?.name;
     if (name) setActiveName(name);
     await c.call("xlsx.load", index);
+    const from = untrack(proj.opened);
     const block = await c.call("xlsx.block", index, 0, untrack(rowsMost) - 1);
     if (token !== latest.sheet || proj.client() !== c) return false;
     setRows(block.rows as unknown as EngineRow[]);
     rowsDrawn(index);
+    rowsLanded(from, block.complete);
     props.onOutlineChange?.(sheetOutline(untrack(sheets), index));
     return true;
   }
@@ -532,10 +540,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const c = proj.client();
     if (!c || index !== untrack(active)) return;
     const token = ++latest.sheet;
+    const from = untrack(proj.opened);
     const block = await c.call("xlsx.block", index, 0, untrack(rowsMost) - 1);
     if (token !== latest.sheet || proj.client() !== c) return;
     setRows(block.rows as unknown as EngineRow[]);
     rowsDrawn(index);
+    rowsLanded(from, block.complete);
   }
 
   /** Opens bytes in the engine and draws the sheet in view; false when a newer open overtook it. */
@@ -604,6 +614,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       void (async () => {
         if (!(await draw(view.bytes, turn))) return;
         if (!wantsProjection(view)) {
+          viewOpened(view.bytes, view.bytes);
           // An editable workbook with formulas: IronCalc starts now, so the first edit never waits for its module.
           if (!props.compact && untrack(props.api.canEdit)) bridge.warm(view);
           return;
@@ -611,6 +622,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
         // A view that will not be edited here (a card, Compare, an old revision) ends its worker once drawn.
         const fresh = await bridge.project(view, { release: props.compact || !untrack(props.api.canEdit) });
         if (fresh && turn === latest.view) await draw(fresh.bytes, turn);
+        if (turn === latest.view) viewOpened(view.bytes, fresh?.bytes ?? view.bytes);
       })().catch(fail);
     },
   );
@@ -626,6 +638,47 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   // ------------------------------------------------------------------------------------------------- the grid
 
   const cells = createMemo(() => cellIndex(rows()));
+  /**
+   * The cell being typed in, as it was drawn when its editor opened, and drawn so until it closes. A pause saves the
+   * words typed so far into the cell (`draftStage`): drawn with them, its column would grow and its words change sides
+   * under the keys. After Escape it is kept until what the cell held is drawn again (`letKeptGo`), so the words saved
+   * meanwhile never show.
+   */
+  const [kept, setKept] = createSignal<{ sheet: number; r: number; c: number; cell: EngineCell | undefined } | null>(null, { ownedWrite: true });
+  /** Escape's text is written back: the kept cell goes once the rows holding it are drawn. */
+  let keptDue = false;
+  /** The view last opened in the engine, and the bytes opened for it (with its formulas' results, where it has any). */
+  let openedView: { view: Uint8Array; bytes: Uint8Array } | null = null;
+  /** The bytes the rows drawn were read from, all of them in. */
+  let rowsFrom: Uint8Array | null = null;
+  function keepDrawn(r: number, c: number) {
+    keptDue = false;
+    const index = untrack(active);
+    const k = untrack(kept);
+    // Opened again before it was let go: what is drawn is what was kept.
+    if (k && k.sheet === index && k.r === r && k.c === c) return;
+    setKept({ sheet: index, r, c, cell: untrack(() => cellAt(r, c)) });
+  }
+  function letKeptGo() {
+    // The view opened is not its rows drawn: `loadSheet` gives way to a newer read of them, still on its way.
+    if (!keptDue || openedView?.view !== untrack(props.api.view).bytes || rowsFrom !== openedView.bytes) return;
+    keptDue = false;
+    setKept(null);
+  }
+  function viewOpened(view: Uint8Array, bytes: Uint8Array) {
+    openedView = { view, bytes };
+    letKeptGo();
+  }
+  function rowsLanded(from: Uint8Array | null, complete: boolean) {
+    rowsFrom = complete ? from : null;
+    letKeptGo();
+  }
+  /** A row's cells as they are drawn: as the engine gives them, but the kept one. */
+  const cellsOf = (r: number) => {
+    const row = cells().get(r);
+    const k = kept();
+    return k && k.r === r && k.sheet === active() ? keptIn(row, k.c, k.cell) : row;
+  };
   // Edge to edge (Iter 1.6): the grid draws at least as many default columns and rows as fill its scroller at the zoom
   // in force, so the paper meets the canvas's right and bottom edges; empty cells past the data are cells like any other.
   const [gridEl, setGridEl] = createSignal<HTMLTableElement | null>(null, { ownedWrite: true });
@@ -1034,6 +1087,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     }
     opening = null;
     stagedWhileOpen = false;
+    keepDrawn(r, c);
     cd.start(r, c, first);
     askAgain();
     drawDraft();
@@ -1045,7 +1099,9 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     endCellFx();
     const done = cd.close();
     drawDraft();
-    return done ? commitAt(done.r, done.c, done.text) : Promise.resolve(false);
+    if (!done) return Promise.resolve(false);
+    setKept(null);
+    return commitAt(done.r, done.c, done.text);
   }
 
   /**
@@ -1068,7 +1124,16 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     drawDraft();
     // The pause had saved newer words: the cell is written back to what it held when editing began (Step 4b P2-C). Only
     // when a pause did save while this editor was open: never a value read for another cell.
-    if (at?.restore !== undefined && stagedWhileOpen) void commitAt(at.r, at.c, at.restore);
+    if (at?.restore !== undefined && stagedWhileOpen) {
+      const mine = untrack(kept);
+      void commitAt(at.r, at.c, at.restore).then((ok) => {
+        // Opened again meanwhile, or another cell was: kept for that editor now.
+        if (cd.open || untrack(kept) !== mine) return;
+        if (!ok) return void setKept(null);
+        keptDue = true;
+        letKeptGo();
+      });
+    } else if (at) setKept(null);
     stagedWhileOpen = false;
     if (at) focusGridCell(at.r, at.c);
   }
@@ -1208,6 +1273,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
    * (preventScroll skips that as well), which nothing read from the frame knows of. There the input is scrolled to first:
    * WebKit's focus of a field scrolls nothing itself, and a frame later brings its caret alone to the nearest edge, the
    * cell around it cut off (itm_01MAQ1WWEEPY8ZV5KVTHJKA3C3). Chromium's focus makes that same scroll: it finds it made.
+   * Every way, the cell ends clear of the heads and the frozen panes, which stick over what the browser counts as in
+   * view (`clearOfPanes`, itm_01MAFZT0C8DFHAABD1X10AA3FV).
    */
   const focusEditor = (el: HTMLInputElement, r: number, c: number) => {
     if (fingers || asBefore(r, c)) {
@@ -1219,6 +1286,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     }
     const end = el.value.length;
     el.setSelectionRange(end, end);
+    if (fingers || asBefore(r, c)) clearOfPanes(el);
   };
   const canWatchReveal = () => typeof IntersectionObserver === "function";
   /** Where the grid's scroller and every element around it are scrolled to. */
@@ -1237,7 +1305,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
    * old call had scrolled at once, so the scroll that event tells of stands, and the batch is dropped (never read
    * against where it went). Scroll events are dispatched with the frame, so one may tell of a scroll begun just before
    * the request (a wheel's smooth scroll, a trackpad's momentum) that the old call would have overridden: that batch
-   * is dropped too, an accepted trade-off (the next key, or the cell's editor opening, reveals it). The scroll a reveal
+   * is dropped too, an accepted trade-off (the next key, or the cell's editor opening, reveals it: an editor's own batch
+   * is never dropped for a scroll made before the frame it is read from, `watchReveal`). The scroll a reveal
    * makes drops no batch; but one event tells of every scroll of its frame, so while one is due (`ownScroll`) it may be
    * someone else's as well: the batch is `unsure`, and where the scrollers stand decides (`scrolledSince`). Not one of a
    * scroller that scroll never reached (the grid's, drawn anew since): that is someone else's.
@@ -1303,7 +1372,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       const seen = (into: Map<Element, IntersectionObserverEntry>) => (entries: IntersectionObserverEntry[], io: IntersectionObserver) => {
         io.disconnect();
         revealIos.delete(io);
-        // Closed to more cells once read: one asked for after this is read from the next frame, in a batch of its own.
+        // Closed to more cells here too, where no resize observer closed it as its frame was read.
         if (revealing === batch) revealing = null;
         for (const e of entries) into.set(e.target, e);
         if (--batch.left === 0) settleReveal(batch);
@@ -1317,7 +1386,13 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
         const ro = new ResizeObserver(() => {
           ro.disconnect();
           revealIos.delete(ro);
+          // Closed to more cells from here, not once its answers are told (a task later): one asked for in between (F2
+          // right after a click and a scroll) is not in this frame, and is read from the next, in a batch of its own.
+          if (revealing === batch) revealing = null;
           batch.epoch = revealEpoch;
+          // An open editor is shown wherever the grid was scrolled to before this frame, as its focus always did: the
+          // events so far tell of scrolls that are in what it reads, and dropped for one it would be typed into unseen.
+          if (batch.items.some((i) => i.how === "field" && i.el.isConnected)) batch.scrolled = batch.unsure = false;
           batch.at = standOf(wrap);
         });
         revealIos.add(ro);
@@ -1339,11 +1414,16 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   function settleReveal(b: RevealBatch) {
     // The margins at the zoom drawn, floored at 100% (scrollMargins): too large below it, never too small.
     const z = Math.max(1, untrack(zoom) / 100);
-    const hidden = ({ el }: { el: HTMLElement }) => {
-      const now = drawnNow(el);
+    // In view to the browser in the frame read, which counts what lies under a head or a frozen pane as shown.
+    const inView = (el: HTMLElement) => {
       const port = b.port.get(el);
       const view = b.view.get(el);
-      return !!now && !(now === el && port && view && cellInView(port.boundingClientRect, port.rootBounds, scrollMargins(el, z), view.intersectionRatio));
+      return !!port && !!view && cellInView(port.boundingClientRect, port.rootBounds, scrollMargins(el, z), view.intersectionRatio);
+    };
+    // An editor's, in view to the browser, may yet lie under one: read here, the frame's layout still standing.
+    const hidden = ({ el, how }: { el: HTMLElement; how: RevealHow }) => {
+      const now = drawnNow(el);
+      return !!now && !(now === el && inView(el) && !(how === "field" && underPanes(now)));
     };
     const first = b.scrolled ? -1 : b.epoch !== revealEpoch ? 0 : b.items.findIndex(hidden);
     if (first < 0) {
@@ -1356,17 +1436,21 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       // What the first reveal moves, those asked for after it follow; all of them, once the grid scrolled for another.
       const due = b.items.slice(b.epoch !== revealEpoch ? 0 : first).flatMap(({ el, how }) => {
         const now = drawnNow(el);
-        return now ? [{ now, how }] : [];
+        return now ? [{ el, now, how }] : [];
       });
       if (due.length === 0) return;
       if (b.scrolled || scrolledSince(b)) {
         // Someone else's scroll stands. WebKit's to a focused field's caret, which it brings alone to the nearest edge about
-        // now, asked not to scroll or not, is undone for the whole field's: it leaves the field in part in view.
+        // now, asked not to scroll or not, is undone for the whole field's: it leaves the field in part in view. It makes
+        // none for a field read in view (one under a pane): that scroll is someone's.
         const field = due.find(({ how }) => how === "field");
-        if (!field || !showsIn(field.now, b.wrap)) return;
+        if (!field || inView(field.el) || !showsIn(field.now, b.wrap)) return;
         for (const [e, was] of b.at) e.scrollTo(was.left, was.top);
       }
-      for (const { now, how } of due) revealNow(now, how);
+      for (const { now, how } of due) {
+        revealNow(now, how);
+        if (how === "field") clearOfPanes(now);
+      }
     });
   }
   /** A scroll of the grid's own was just made: batches read before it are stale, and none is dropped for it. */
@@ -1377,6 +1461,18 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     if (ownScroll) return;
     ownScroll = true;
     requestAnimationFrame(() => requestAnimationFrame(() => (ownScroll = false)));
+  }
+  /** The least that moves the open editor's cell out from under the heads and the frozen panes; null when clear of them. */
+  function underPanes(el: HTMLElement) {
+    const by = editorOffset(el, grid, untrack(frozen));
+    return by.x || by.y ? by : null;
+  }
+  /** The open editor's cell moved out from under the heads and the frozen panes. */
+  function clearOfPanes(el: HTMLElement) {
+    const by = underPanes(el);
+    if (!by) return;
+    grid?.parentElement?.scrollBy({ left: by.x, top: by.y, behavior: "instant" });
+    markOwnScroll();
   }
   /** A focus's scroll: centered if wholly hidden, else to its nearest edge (Chromium's and WebKit's own call). False
    *  where that call is missing (Gecko): nothing scrolled. */
@@ -2822,19 +2918,32 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   });
   // Frozen panes (Iter 2C): the file's frozen rows stick under the column heads and its frozen columns right of the
   // row heads, each at the sizes drawn (measured, at the zoom in force), with a quiet rule where the panes meet.
-  const [freezeAt, setFreezeAt] = createSignal<{ tops: number[]; lefts: number[] }>({ tops: [], lefts: [] }, { ownedWrite: true });
+  const [freezeAt, setFreezeAt] = createSignal<{ tops: number[]; lefts: number[]; line: number; rule: number }>({ tops: [], lefts: [], line: 1, rule: 2 }, { ownedWrite: true });
   const measureFreeze = () => {
     const f = untrack(frozen);
     const t = grid;
     if (!t || (f.rows === 0 && f.cols === 0)) {
-      setFreezeAt({ tops: [], lefts: [] });
+      setFreezeAt({ tops: [], lefts: [], line: 1, rule: 2 });
       return;
     }
     const z = Math.max(0.25, untrack(zoom) / 100);
     const h = (el: Element | null | undefined) => (el ? el.getBoundingClientRect().height / z : 0);
     const w = (el: Element | null | undefined) => (el ? el.getBoundingClientRect().width / z : 0);
     const head = { w: w(t.querySelector("thead th.dlv-corner")), h: h(t.querySelector("thead tr")) };
-    setFreezeAt(freezeOffsets(f, head, (r) => h(t.querySelector(`tbody tr[data-r="${r}"]`)), (c) => w(t.querySelector(`thead th[data-col="${c}"]`))));
+    // A line's width as drawn: 1px at the zoom, cut down to whole device pixels (what a cell's box has past its padding).
+    const v = t.querySelector<HTMLElement>("tbody td>.dlv-cell-v");
+    const cell = v?.parentElement;
+    // The padding taken off as it is laid out, cut down to 1/64px at the zoom: at 90% its 6px are 5.390625, and taken as
+    // 5.4 the line came out 1/64px short, which put a file's own border a device pixel off the gridline it covers.
+    const pad = (px: number) => Math.floor(px * z * 64 + 1e-6) / 64;
+    const line = v && cell ? (cell.getBoundingClientRect().right - v.getBoundingClientRect().right - pad(parseFloat(getComputedStyle(cell).paddingRight))) / z : 1;
+    // The panes' rule, 2px at the zoom, in whole device pixels: a part of one is drawn on some cells and not on others.
+    const dot = z * (window.devicePixelRatio || 1);
+    setFreezeAt({
+      ...freezeOffsets(f, head, (r) => h(t.querySelector(`tbody tr[data-r="${r}"]`)), (c) => w(t.querySelector(`thead th[data-col="${c}"]`))),
+      line: line > 0.2 && line < 2 ? Math.round(line * 1e4) / 1e4 : 1,
+      rule: Math.max(1, Math.round(2 * dot)) / dot,
+    });
   };
   createEffect(
     () => [frozen(), sheetSizes(), zoom(), rows(), extent(), gridEl()] as const,
@@ -2850,28 +2959,234 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     },
   );
   const freezeCss = createMemo(() => {
-    const { tops, lefts } = freezeAt();
-    if (!tops.length && !lefts.length) return "";
+    const f = frozen();
+    if (f.rows === 0 && f.cols === 0) return "";
+    const { tops, lefts, line, rule: thick } = freezeAt();
     const at = `.dlv-grid[data-sizes="${sizeId}"]`;
-    // The corner stays over every head that sticks (Review 1 P2-6).
-    let out = `${at} thead th{z-index:5}${at} tbody th{z-index:4}${at} thead th.dlv-corner{z-index:8}`;
-    tops.forEach((y, r) => {
-      out += `${at} tr[data-r="${r}"]>td{position:sticky;top:${y}px;z-index:2}:where(${at} tr[data-r="${r}"]>td){background-color:var(--dlv-paper)}${at} tr[data-r="${r}"]>th{top:${y}px;z-index:6}`;
+    // Every line is a cell's own here: collapsed, the gridlines are the table's and stay behind as its cells stick (what
+    // scrolls under showed through the 1px left there). Apart, each cell and head draws the line after it and the one
+    // below it, inside its own box: they stick with it, and at any zoom are as wide as the rest of the grid's. The pitch
+    // is the collapsed grid's (one line a cell); the heads' outer lines, the table's own there, are drawn in the heads.
+    let out = `${at}{isolation:isolate;border-collapse:separate;border-spacing:0}${at} :is(th,td){border-width:0 1px 1px 0}`;
+    out += `${at} th::before{content:"";position:absolute;inset:0;border:0 solid var(--sheet-seam-head);pointer-events:none}${at} thead th::before{border-top-width:1px}${at} :is(tbody th,.dlv-corner)::before{border-left-width:1px}`;
+    // What lies over what, inside the table alone (`isolation`), over all a scrolled cell draws (its fill handle, 3): the
+    // frozen columns' cells, the frozen rows', a merge in the frozen columns that runs down out of the frozen rows (their
+    // cells scroll across under it), a title over it that runs across out of the frozen columns, the cells in both, the row heads, the column heads, the corner (Review 1 P2-6), then
+    // a function's hint (sheet.css, 20). Every cell in both is over every other cell, a merge of any height too.
+    const Z = { col: 4, row: 5, down: 6, title: 7, both: 8, rowHead: 9, frozenRowHead: 10, colHead: 11, frozenColHead: 12, corner: 13 };
+    out += `${at} thead th{z-index:${Z.colHead}}${at} tbody th{z-index:${Z.rowHead}}${at} thead th.dlv-corner{z-index:${Z.corner}}`;
+    // Each offset a hair over its size (sizes are whole 1/64px, and a browser cuts a length down to one): it lands on the
+    // very edge the row or column before it ends on, so both round to the same pixel and no gap opens between them.
+    const px = (y: number) => +(y + 0.002).toFixed(4);
+    tops.map(px).forEach((y, r) => {
+      out += `${at} tr[data-r="${r}"]>td{position:sticky;top:${y}px;z-index:${Z.row}}:where(${at} tr[data-r="${r}"]>td){background-color:var(--dlv-paper)}${at} tr[data-r="${r}"]>th{top:${y}px;z-index:${Z.frozenRowHead}}`;
     });
-    lefts.forEach((x, c) => {
-      out += `${at} :is(thead th[data-col="${c}"]){left:${x}px;z-index:7}${at} td[data-cell$=":${c}"]{position:sticky;left:${x}px;z-index:2}:where(${at} td[data-cell$=":${c}"]){background-color:var(--dlv-paper)}`;
-      tops.forEach((_, r) => (out += `${at} td[data-cell="${r}:${c}"]{z-index:3}`));
+    lefts.map(px).forEach((x, c) => {
+      out += `${at} :is(thead th[data-col="${c}"]){left:${x}px;z-index:${Z.frozenColHead}}${at} td[data-cell$=":${c}"]{position:sticky;left:${x}px;z-index:${Z.col}}:where(${at} td[data-cell$=":${c}"]){background-color:var(--dlv-paper)}`;
+      // Its rule names the row too: with the column alone the row's own (`tr[data-r]>td`) weighs more, and the column's
+      // scrolled cells, later in the page and level with it, were drawn over it.
+      tops.forEach((_, r) => (out += `${at} tr[data-r="${r}"]>td[data-cell="${r}:${c}"]{z-index:${Z.both}}`));
     });
-    if (tops.length) out += `${at} tr[data-r="${tops.length - 1}"]>*{box-shadow:inset 0 -2px 0 var(--sheet-freeze)}`;
-    if (lefts.length) out += `${at} :is(td[data-cell$=":${lefts.length - 1}"],thead th[data-col="${lefts.length - 1}"]){box-shadow:inset -2px 0 0 var(--sheet-freeze)}`;
-    if (tops.length && lefts.length) out += `${at} td[data-cell="${tops.length - 1}:${lefts.length - 1}"]{box-shadow:inset -2px -2px 0 var(--sheet-freeze)}`;
+    // The panes' last row and column, and the first past them, of those a filter leaves drawn.
+    const off = hidden();
+    const drawnFrom = (r: number) => {
+      while (off.has(r)) r++;
+      return r;
+    };
+    const drawnTo = (r: number) => {
+      while (r >= 0 && off.has(r)) r--;
+      return r;
+    };
+    const [firstRow, lastRow, nextRow] = [drawnFrom(0), drawnTo(tops.length - 1), drawnFrom(tops.length)];
+    const [lastCol, nextCol] = [lefts.length - 1, lefts.length];
+    // The file's own borders lie on those lines (sheets-parity.css draws them 1px past the cell, which a zoom leaves part
+    // of a pixel off the line: a gap, or two lines where neighbours both have one). On the first row's top or the first
+    // column's left they would lie under the heads: drawn inside the cell.
+    out += `${at} td[style*="--cb-"]::before{inset:${-px(line)}px}`;
+    out += `${at} td[data-cell^="${firstRow}:"]::before{top:0}${at} td[data-cell$=":0"]::before{left:0}`;
+    // Where the panes meet the rest, the line after them is the next cell's to draw while it stands there (its own border
+    // stays in sight at rest): a cell on that edge with no border of its own there leaves it clear (`bare`), and the next
+    // draws the gridline under it (`lead`, a shadow). The panes' own rule lies inside, a strip of the cell's ground (`rule`)
+    // that runs on under the cell's line and is cut off there: WebKit left it out at some zooms as a shadow inside the
+    // cell, and a pixel short of a taller cell's edge as a strip that ends on it. `--_x` and `--_lx` are a cell's for its
+    // column, `--_y` and `--_ly` for its row.
+    const [seam, none] = ["var(--sheet-seam)", "0 0 transparent"];
+    const rule = "linear-gradient(var(--sheet-freeze),var(--sheet-freeze))";
+    const deep = px(thick + line);
+    const lead = { x: `-2px 0 0 ${seam}`, y: `0 -2px 0 ${seam}` };
+    const ruled = `background-image:var(--_x,none),var(--_y,none),none;background-position:100% 0,0 100%,0 0;background-size:${deep}px 100%,100% ${deep}px,auto;background-repeat:no-repeat;background-origin:border-box;--_cut:padding-box,padding-box,border-box`;
+    const led = `box-shadow:var(--_ref,${none}),var(--_lx,${none}),var(--_ly,${none})`;
+    // The rule runs on over the line each of those cells ends on, which cut it at every row and column: a piece of it laid
+    // from the cell's own edge past that line, so both round to the same pixels, over the cell's lines and under all else
+    // (its words, an outline, the file's borders, which cross the rule whole). The cell on both sides carries both ways.
+    // Never where a Cut or Copy is marked, whose dashes are drawn there, nor over a formula's reference (`refCss`).
+    const onward = (cells: string, side: { right?: boolean; bottom?: boolean }) => {
+      const [past, wide] = [-px(line), px(thick)];
+      const piece =
+        side.right && side.bottom
+          ? `right:${past}px;bottom:${past}px;width:${deep}px;height:${deep}px;background:var(--_x,none) 0 0/${wide}px 100% no-repeat,var(--_y,none) 0 0/100% ${wide}px no-repeat`
+          : side.right
+            ? `right:0;bottom:${past}px;width:${wide}px;height:${deep}px;background:var(--_x,none)`
+            : `right:${past}px;bottom:0;width:${deep}px;height:${wide}px;background:var(--_y,none)`;
+      return `${cells}{overflow:visible}${cells}:not([data-clip])::after{content:"";position:absolute;z-index:-1;display:var(--_on,block);${piece};pointer-events:none}`;
+    };
+    // The ground of a cell with a clear side ends at its lines, so every line has its colour said: with Gridlines off the
+    // paper's, but under a fill (or the selection's tint), which runs on under its lines (the last rule).
+    const bare = (cell: string, side: { right?: boolean; bottom?: boolean }) =>
+      `${cell}{background-clip:padding-box}${Object.entries(side).map(([k, on]) => (on ? `${cell}:not([style*="--cb-${k[0]}"]){border-${k}-color:transparent}` : `${cell}{border-${k}-color:${seam}}`)).join("")}`;
+    out += `${at} td{border-color:${seam}}`;
+    // A cell that leads with a line of its own, on its top, its left or both, in that line's colour: one with a clear side
+    // (the two about the panes' corner; one before or above a merge's own border, below), as a shadow is drawn behind the
+    // clear line too, where it stood still while the rest scrolled, or lay over that border; and one past a merge that
+    // leaves its whole side clear. The lines are borders of a box laid as the file's own borders are, in the shadow's place.
+    const leading = new Map<string, { t?: string; l?: string }>();
+    const leadWith = (key: string, side: "t" | "l", ink = seam) => leading.set(key, { ...leading.get(key), [side]: ink });
+    const leads = (key: string, { t, l }: { t?: string; l?: string }) => {
+      const [r, c] = key.split(":").map(Number) as [number, number];
+      const cell = `${at} tr[data-r="${r}"]>td[data-cell="${key}"]`;
+      const inside = (side: "t" | "l", edge: string, underHead: boolean) => `${cell}${underHead ? "" : `:not([style*="--cb-${side}"])`}::before{${edge}:0}`;
+      return `${cell}{overflow:visible${t ? `;--_ly:${none}` : ""}${l ? `;--_lx:${none}` : ""}}${cell}::before{content:"";position:absolute;inset:${-px(line)}px;z-index:1;box-sizing:border-box;${t ? `border-top:var(--cb-t,1px solid ${t});` : ""}${l ? `border-left:var(--cb-l,1px solid ${l});` : ""}pointer-events:none}${t && r !== firstRow ? "" : inside("t", "top", r === firstRow)}${l && c !== 0 ? "" : inside("l", "left", c === 0)}`;
+    };
+    if (lastCol >= 0) {
+      out += `${at} :is(td[data-cell$=":${lastCol}"],thead th[data-col="${lastCol}"]){--_x:${rule};${ruled}}${bare(`${at} td[data-cell$=":${lastCol}"]`, { right: true })}`;
+      out += `${at} td[data-cell$=":${nextCol}"]{--_lx:${lead.x};${led}}`;
+      out += onward(`${at} :is(td[data-cell$=":${lastCol}"],thead th[data-col="${lastCol}"])`, { right: true });
+    }
+    if (lastRow >= 0) {
+      out += `${at} tr[data-r="${lastRow}"]>*{--_y:${rule};${ruled}}${bare(`${at} tr[data-r="${lastRow}"]>td`, { bottom: true })}`;
+      out += `${at} tr[data-r="${nextRow}"]>td{--_ly:${lead.y};${led}}`;
+      out += onward(`${at} tr[data-r="${lastRow}"]>*`, { bottom: true });
+    }
+    if (lastCol >= 0 && lastRow >= 0) {
+      out += onward(`${at} tr[data-r="${lastRow}"]>td[data-cell="${lastRow}:${lastCol}"]`, { right: true, bottom: true });
+      leadWith(`${nextRow}:${lastCol}`, "t");
+      leadWith(`${lastRow}:${nextCol}`, "l");
+    }
     // Merged ranges against the panes (Review 1 P2-3): one running past them scrolls with the rest on that axis (never a
     // tall or wide block stuck over the grid) and carries no rule; one wholly inside them sticks, its rule drawn on the
     // edge it shares with the panes' last row or column. One rule a merge, however many share a boundary (Iter 2C R3).
-    for (const [key, rule] of freezeMergeRules(liveMerges(), { rows: tops.length, cols: lefts.length })) {
-      const [r0] = key.split(":");
+    // Each lies where it still sticks: with the frozen rows, the frozen columns, both, or neither.
+    const merges = liveMerges().map((m) => ({ ...m, r1: Math.max(m.r0, drawnTo(m.r1)) }));
+    const styleAt = (r: number, c: number) => cellStyle(styles()[cellAt(r, c)?.[2] ?? -1]);
+    const whole = (r: number, c: number): Sel => mergeAt(merges, r, c) ?? { r0: r, c0: c, r1: r, c1: c };
+    // A merge in the frozen columns that scrolls up out of the frozen rows leaves its columns' own cells in its place: those
+    // are over the frozen rows' cells too then, or these scroll across it; and so are the cells of the column before one
+    // with a left border, whose line shows where the frozen cells there leave theirs clear for that border. A title in the
+    // rows above it, running out of the frozen columns, stays over both, and its rows' cells with it, which take its place
+    // as it scrolls. Where the title's own rows hold such a merge too, no order serves both: the title's columns are then
+    // left under the frozen rows.
+    const tall = merges.filter((m) => m.c1 <= lastCol && m.r0 <= lastRow && m.r1 > lastRow);
+    const wide = tall.length ? merges.filter((m) => m.c0 <= lastCol && m.c1 > lastCol && m.r1 <= lastRow) : [];
+    const clash = wide.filter((w) => tall.some((t) => t.r0 <= w.r1));
+    const raised = (a: number, b = a) => tall.some((t) => t.c0 - (styleAt(t.r0, t.c0)["--cb-l"] ? 1 : 0) <= b && t.c1 >= a) && !clash.some((w) => w.c0 <= b);
+    const titled = (a: number, b = a) => Array.from({ length: b - a + 1 }, (_, i) => a + i).every((r) => wide.some((w) => !clash.includes(w) && w.r0 <= r && w.r1 >= r));
+    if (tall.length) {
+      for (let c = 0; c <= lastCol; c++) if (raised(c)) out += `${at} td[data-cell$=":${c}"]{z-index:${Z.down}}`;
+      for (let r = 0; r <= lastRow; r++) if (titled(r)) out += `${at} tr[data-r="${r}"]>td{z-index:${Z.title}}`;
+    }
+    // The level a cell or a merge lies on (0: it scrolls both ways), and which of two is drawn over the other: the higher,
+    // or on one level the later in the page.
+    const level = (m: Sel) => (m.c1 <= lastCol ? (m.r1 <= lastRow ? Z.both : raised(m.c0, m.c1) ? Z.down : Z.col) : m.r1 <= lastRow ? (titled(m.r0, m.r1) ? Z.title : Z.row) : 0);
+    const over = (a: Sel, b: Sel) => level(a) > level(b) || (level(a) === level(b) && (a.r0 > b.r0 || (a.r0 === b.r0 && a.c0 > b.c0)));
+    // The cells (a merge by its first) that leave a line clear for a border of the cell after them. A merge does only where
+    // it would cover that border: its line is one, along every row or column it spans, the others' too (Review 3 P2-1).
+    const left = new Map<string, { n: Sel; right: boolean; bottom: boolean }>();
+    const clear = (r: number, c: number, side: "right" | "bottom", by?: Sel) => {
+      const n = whole(r, c);
+      if (by && (n.r0 !== n.r1 || n.c0 !== n.c1) && !over(n, by)) return;
+      const key = `${n.r0}:${n.c0}`;
+      left.set(key, { ...(left.get(key) ?? { n, right: false, bottom: false }), [side]: true });
+    };
+    for (const [key, loose] of freezeMergeRules(merges, { rows: lastRow + 1, cols: lefts.length })) {
+      const [r0, c0] = key.split(":").map(Number) as [number, number];
+      const m = merges.find((x) => x.r0 === r0 && x.c0 === c0);
+      if (!m) continue;
       const cell = `${at} tr[data-r="${r0}"]>td[data-cell="${key}"]`;
-      out += `${cell}{${rule.top && rule.left ? "position:relative;" : ""}${rule.top ? "top:auto;" : ""}${rule.left ? "left:auto;" : ""}box-shadow:${rule.shadow}}`;
+      const z = level(m);
+      const edge = { right: m.c1 === lastCol, bottom: m.r1 === lastRow };
+      const ends = loose.shadow !== "none";
+      out += `${cell}{${z ? "" : "position:relative;"}${loose.top ? "top:auto;" : ""}${loose.left ? "left:auto;" : ""}z-index:${z || "auto"};--_x:${ends && edge.right ? rule : "none"};--_y:${ends && edge.bottom ? rule : "none"};${ruled};--_lx:${lastCol >= 0 && c0 === nextCol && !edge.bottom ? lead.x : none};--_ly:${lastRow >= 0 && r0 === nextRow && !edge.right ? lead.y : none};${led}}`;
+      out += bare(cell, edge);
+      if (ends) out += onward(cell, edge);
+      if (lastRow >= 0 && r0 === nextRow && edge.right) leadWith(key, "t");
+      if (lastCol >= 0 && c0 === nextCol && edge.bottom) leadWith(key, "l");
+      // Its own left border lies on the line of the cells before it, which are over it where they stick and it scrolls, and
+      // in every row after its first (later in the page, level with it): they leave it in sight. Before one that starts
+      // in a frozen column those are frozen in each of its rows; before any other, in the frozen rows alone.
+      const own = styleAt(r0, c0);
+      if (own["--cb-l"] && c0 > 0) for (let r = r0; r <= Math.min(m.r1, c0 <= lastCol ? extent().rows - 1 : lastRow); r++) if (!off.has(r)) clear(r, c0 - 1, "right", m);
+      if (!loose.top && !loose.left) continue;
+      // One that scrolls lies under the frozen cells above it too.
+      const above = drawnTo(r0 - 1);
+      if (own["--cb-t"] && above >= 0) for (let c = c0; c <= Math.min(m.c1, extent().cols - 1); c++) clear(above, c, "bottom", m);
+    }
+    // Cells raised over the ones after them, or below them, leave those cells' own borders in sight too.
+    const yields = (r: number, c: number, side: "right" | "bottom", x: Sel) => {
+      const n = whole(r, c);
+      const [mine, its] = side === "right" ? (["--cb-r", "--cb-l"] as const) : (["--cb-b", "--cb-t"] as const);
+      if (over(n, x) && styleAt(x.r0, x.c0)[its] && !styleAt(n.r0, n.c0)[mine]) clear(r, c, side, x);
+    };
+    if (tall.length) {
+      for (let c = 0; c < lastCol; c++) if (raised(c) && !raised(c + 1)) for (let r = 0; r < extent().rows; r++) if (!off.has(r)) yields(r, c, "right", whole(r, c + 1));
+      for (let r = 0; r < lastRow; r++) if (titled(r) && !off.has(r)) for (let c = 0; c < extent().cols; c++) yields(r, c, "bottom", whole(drawnFrom(r + 1), c));
+      for (const m of tall) for (let c = m.c0; c <= m.c1; c++) yields(m.r1, c, "bottom", whole(drawnFrom(m.r1 + 1), c));
+    }
+    for (const [key, { n, right, bottom }] of left) {
+      const cell = `${at} tr[data-r="${n.r0}"]>td[data-cell="${key}"]`;
+      out += bare(cell, { ...(right && { right }), ...(bottom && { bottom }) });
+      if (right && lastRow >= 0 && n.r0 === nextRow) leadWith(key, "t");
+      if (bottom && lastCol >= 0 && n.c0 === nextCol) leadWith(key, "l");
+      // A merge's side is clear along all of it: the cells past the rest of it draw the line there (at the panes' edge they
+      // do already), under its fill with Gridlines off. Never one that would draw over a border another cell has there.
+      const own = styleAt(n.r0, n.c0);
+      const ink = (!gridlines() && own["background-color"]) || seam;
+      const free = (x: Sel, o: Sel, side: "--cb-r" | "--cb-b") => !styleAt(o.r0, o.c0)[side] || !over(x, o);
+      const span = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+      if (right && n.r1 > n.r0 && n.c1 !== lastCol && !own["--cb-r"])
+        for (const r of span(n.r0, n.r1)) {
+          const x = whole(r, n.c1 + 1);
+          if (!off.has(r) && !styleAt(x.r0, x.c0)["--cb-l"] && span(x.r0, x.r1).every((q) => off.has(q) || free(x, whole(q, n.c1), "--cb-r"))) leadWith(`${x.r0}:${x.c0}`, "l", ink);
+        }
+      if (bottom && n.c1 > n.c0 && n.r1 !== lastRow && !own["--cb-b"])
+        for (const c of span(n.c0, n.c1)) {
+          const x = whole(drawnFrom(n.r1 + 1), c);
+          if (!styleAt(x.r0, x.c0)["--cb-t"] && span(x.c0, x.c1).every((q) => free(x, whole(n.r1, q), "--cb-b"))) leadWith(`${x.r0}:${x.c0}`, "t", ink);
+        }
+    }
+    for (const [key, sides] of leading) out += leads(key, sides);
+    // One down the last frozen column scrolls up under the frozen cells above it, over the line the cells after those lead
+    // with: they draw that line themselves, or its own border would show there.
+    for (const m of tall)
+      if (m.c1 === lastCol)
+        for (let r = 0; r < m.r0; r++) {
+          const [n, x] = [whole(r, lastCol), whole(r, nextCol)];
+          if (!off.has(r) && n.c1 === lastCol && !styleAt(x.r0, x.c0)["--cb-l"]) out += `${at} tr[data-r="${n.r0}"]>td[data-cell="${n.r0}:${n.c0}"]:not([style*="--cb-r"]){border-right-color:${seam}}`;
+        }
+    out += `${at}.is-nogrid tr[data-r]>td[data-cell]:is([style*="background-color"],[aria-selected="true"]){border-color:transparent;background-clip:var(--_cut,border-box)}`;
+    if (gridlines()) return out;
+    // Gridlines off, that fill would run over a border the next cell alone has on a line left clear for it: past the panes'
+    // edge, or a merge's own (above). There the fill ends at the cell's lines, and the sides not left clear take its colour.
+    const starts = (r: number, c: number) => {
+      const m = mergeAt(merges, r, c);
+      return m ? { r: m.r0, c: m.c0 } : { r, c };
+    };
+    if (lastRow >= 0)
+      for (let c = 0; c < extent().cols; c++) {
+        const n = starts(nextRow, c);
+        if (n.r === nextRow && styleAt(n.r, n.c)["--cb-t"]) clear(lastRow, c, "bottom");
+      }
+    if (lastCol >= 0)
+      for (let r = 0; r < extent().rows; r++) {
+        const n = starts(r, nextCol);
+        if (!off.has(r) && n.c === nextCol && styleAt(n.r, n.c)["--cb-l"]) clear(r, lastCol, "right");
+      }
+    for (const { n: { r0: r, c0: c }, right, bottom } of left.values()) {
+      const own = styleAt(r, c);
+      const open = { right: right && !own["--cb-r"], bottom: bottom && !own["--cb-b"] };
+      if (!open.right && !open.bottom) continue;
+      const fill = own["background-color"];
+      const side = (k: "right" | "bottom") => (fill && !open[k] ? `border-${k}-color:${fill};` : "");
+      out += `${at}.is-nogrid tr[data-r="${r}"]>td[data-cell="${r}:${c}"][data-cell]{background-clip:padding-box;${side("right")}${side("bottom")}}`;
     }
     return out;
   });
@@ -2958,7 +3273,9 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
           if (list.length) edges.set(`${r}:${c}`, list);
         }
     }
-    return [...edges].map(([k, l]) => `${at} td[data-cell="${k}"]{box-shadow:${l.join(",")}}`).join("");
+    // With the line a cell past the panes leads with (`freezeCss`), whichever of the two rules weighs more; and without the
+    // piece that carries the panes' rule on (`--_on`), which would cut the outline's corner.
+    return [...edges].map(([k, l]) => `${at} td[data-cell="${k}"]{--_on:none;--_ref:${l.join(",")};box-shadow:var(--_ref),var(--_lx,0 0 transparent),var(--_ly,0 0 transparent)}`).join("");
   });
 
   /** A press on cell (r, c) while a formula is typed: its reference put in at the caret; false when it is no such press. */
@@ -3542,7 +3859,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                       <MenuRadioItem class="mi dlv-mi" value={it.id} disabled={!enabledOf(it.id)} closeOnSelect>
                         <span class="dlv-mi-ck" aria-hidden="true">
                           <MenuItemIndicator class="dlv-mi-ind">
-                            <SheetGlyph d={GLYPHS.dot} />
+                            <Ic i="i-dot" />
                           </MenuItemIndicator>
                         </span>
                         {menuWords(it)}
@@ -3557,7 +3874,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                       <MenuCheckboxItem class="mi dlv-mi" value={it.id} checked={checkedOf(it.id)} disabled={!enabledOf(it.id)} closeOnSelect>
                         <span class="dlv-mi-ck" aria-hidden="true">
                           <MenuItemIndicator class="dlv-mi-ind">
-                            <SheetGlyph d={GLYPHS.check} />
+                            <Ic i="i-check" />
                           </MenuItemIndicator>
                         </span>
                         {menuWords(it)}
@@ -3663,14 +3980,14 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
               menus={SHEET_MENUS}
               label="Menus"
               triggerClass="dlv-tool is-icon dlv-mb-compact"
-              glyph={<SheetGlyph d={GLYPHS.menus} />}
+              glyph={<Ic i="i-menu" />}
               contentClass="pop upop dlv-menu dlv-mb-pop dlv-mb-drill"
               rowClass="mi dlv-mi dlv-mi-sub"
               row={(m) => (
                 <>
                   <span class="dlv-mi-ck" aria-hidden="true" />
                   <span class="dlv-mi-t">{m.label}</span>
-                  <Ic i="i-chev" class="ic dlv-mi-chev" />
+                  <Ic i="i-chev" class="ic s dlv-mi-chev" />
                 </>
               )}
               backClass="mi dlv-mi dlv-mi-back"
@@ -3698,10 +4015,10 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 <span aria-hidden="true">%</span>
               </button>
               <button type="button" class="dlv-tool is-icon" aria-label="Decrease decimal places" title="Decrease decimal places" disabled={off() || !numericActive()} onClick={() => stepDecimalsBy(-1)}>
-                <SheetGlyph d={GLYPHS.decLess} />
+                <Ic i="i-dec-less" />
               </button>
               <button type="button" class="dlv-tool is-icon" aria-label="Increase decimal places" title="Increase decimal places" disabled={off() || !numericActive()} onClick={() => stepDecimalsBy(1)}>
-                <SheetGlyph d={GLYPHS.decMore} />
+                <Ic i="i-dec-more" />
               </button>
             </ToolGroup>
             {/* Number format stays at every width (Side Panel and phone too): the one word tool of the row. */}
@@ -3755,7 +4072,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                         <MenuRadioItem class="mi dlv-mi" value={f} closeOnSelect>
                           <span class="dlv-mi-ck" aria-hidden="true">
                             <MenuItemIndicator class="dlv-mi-ind">
-                              <SheetGlyph d={GLYPHS.check} />
+                              <Ic i="i-check" />
                             </MenuItemIndicator>
                           </span>
                           <span class="dlv-mi-t" style={{ "font-family": `"${f}", var(--u-sans)` }}>
@@ -3779,7 +4096,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                         <MenuRadioItem class="mi dlv-mi" value={String(pt)} closeOnSelect>
                           <span class="dlv-mi-ck" aria-hidden="true">
                             <MenuItemIndicator class="dlv-mi-ind">
-                              <SheetGlyph d={GLYPHS.check} />
+                              <Ic i="i-check" />
                             </MenuItemIndicator>
                           </span>
                           <span class="dlv-mi-t dlv-mi-num">{pt}</span>
@@ -3790,10 +4107,10 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 </MenuContent>
               </Menu>
               <button type="button" class="dlv-tool is-icon dlv-wide-only" aria-label="Decrease font size" title="Decrease font size" disabled={off()} onClick={() => setFontSize(stepSheetFont(selFont().sizePt, -1))}>
-                <SheetGlyph d={GLYPHS.fontLess} />
+                <Ic i="i-font-less" />
               </button>
               <button type="button" class="dlv-tool is-icon dlv-wide-only" aria-label="Increase font size" title="Increase font size" disabled={off()} onClick={() => setFontSize(stepSheetFont(selFont().sizePt, 1))}>
-                <SheetGlyph d={GLYPHS.fontMore} />
+                <Ic i="i-font-more" />
               </button>
             </ToolGroup>
             <ToolSep />
@@ -3853,7 +4170,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 }}
               >
                 <MenuTrigger class="dlv-tool is-icon dlv-tool-drop dlv-sheet-borders" aria-label="Borders" title="Borders" disabled={off()} data-on={Object.values(bordersOf(selCss())).some(Boolean) ? "" : undefined}>
-                  <SheetGlyph d={GLYPHS.borders} />
+                  <Ic i="i-border-all" />
                   <Ic i="i-down" class="ic dlv-drop-i" />
                 </MenuTrigger>
                 <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Borders">
@@ -3862,7 +4179,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                       {(b) => (
                         <MenuItem class="mi dlv-mi" value={`border-${b.id}`}>
                           <span class={["dlv-mi-ck dlv-mi-glyph", { "is-none": b.id === "none" }]} aria-hidden="true">
-                            <SheetGlyph d={b.d} />
+                            <Ic i={b.icon} />
                           </span>
                           <span class="dlv-mi-t">{b.label}</span>
                         </MenuItem>
@@ -3877,7 +4194,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                           <MenuRadioItem class="mi dlv-mi" value={w.id} closeOnSelect={false}>
                             <span class="dlv-mi-ck" aria-hidden="true">
                               <MenuItemIndicator class="dlv-mi-ind">
-                                <SheetGlyph d={GLYPHS.dot} />
+                                <Ic i="i-dot" />
                               </MenuItemIndicator>
                             </span>
                             <span class="dlv-mi-t">{w.label}</span>
@@ -3890,7 +4207,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 </MenuContent>
               </Menu>
               <Toggle class="dlv-tool is-icon dlv-sheet-merge" aria-label={mergedHere() ? "Unmerge cells" : "Merge cells"} title={mergedHere() ? "Unmerge cells" : "Merge cells"} disabled={!enabledOf("merge")} pressed={mergedHere()} onPressedChange={() => toggleMerge()}>
-                <SheetGlyph d={GLYPHS.merge} />
+                <Ic i="i-merge" />
               </Toggle>
             </ToolGroup>
             <ToolSep />
@@ -3904,7 +4221,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
               </For>
               <Menu onAction={(v: string) => runFromMenu(v)}>
                 <MenuTrigger class="dlv-tool is-icon dlv-tool-drop dlv-wide-only" aria-label="Vertical align" title="Vertical align" disabled={off()}>
-                  <SheetGlyph d={VALIGNS.find((v) => v.id === `v-${valign()}`)?.d ?? GLYPHS.vBottom} />
+                  <Ic i={VALIGNS.find((v) => v.id === `v-${valign()}`)?.icon ?? "i-v-bottom"} />
                   <Ic i="i-down" class="ic dlv-drop-i" />
                 </MenuTrigger>
                 <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Vertical align">
@@ -3912,7 +4229,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                     {(v) => (
                       <MenuItem class="mi dlv-mi" value={v.id} aria-current={valign() === v.id.slice(2) ? "true" : undefined}>
                         <span class="dlv-mi-ck dlv-mi-glyph" aria-hidden="true">
-                          <SheetGlyph d={v.d} />
+                          <Ic i={v.icon} />
                         </span>
                         <span class="dlv-mi-t">{v.label}</span>
                       </MenuItem>
@@ -3921,20 +4238,20 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 </MenuContent>
               </Menu>
               <Toggle class="dlv-tool is-icon dlv-wide-only" aria-label="Wrap text" title="Wrap text" disabled={off()} pressed={wrapped()} onPressedChange={(on: boolean) => format({ wrap_text: on }, "Wrapping")}>
-                <SheetGlyph d={GLYPHS.wrap} />
+                <Ic i="i-wrap" />
               </Toggle>
             </ToolGroup>
             <ToolSep />
             <ToolGroup label="Data" class="dlv-wide-only">
               <button type="button" class="dlv-tool is-icon" aria-label="Sort A to Z" title="Sort A → Z" disabled={off()} onClick={() => run("sort-asc")}>
-                <SheetGlyph d={GLYPHS.sortAsc} />
+                <Ic i="i-sort-asc" />
               </button>
               <button type="button" class="dlv-tool is-icon" aria-label="Sort Z to A" title="Sort Z → A" disabled={off()} onClick={() => run("sort-desc")}>
-                <SheetGlyph d={GLYPHS.sortDesc} />
+                <Ic i="i-sort-desc" />
               </button>
               <Menu onAction={(fn: string) => quickFunction(fn as QuickFunction)}>
                 <MenuTrigger class="dlv-tool is-icon dlv-tool-drop" aria-label="Functions" title="Functions" disabled={off()}>
-                  <SheetGlyph d={GLYPHS.sigma} />
+                  <Ic i="i-sigma" />
                   <Ic i="i-down" class="ic dlv-drop-i" />
                 </MenuTrigger>
                 <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Functions">
@@ -3993,6 +4310,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   }
                 }}
               />
+              <FieldClear />
               <Show when={found()}>
                 {(f) => (
                   <span class="dlv-tool-word dlv-readout" role="status" aria-live="polite">
@@ -4316,9 +4634,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                       </Show>
                       <Show when={filterable(c)}>
                         <PopoverTrigger controller={filterPop} payload={c} class={["dlv-filter-btn", { "is-active": filteredCol(c) }]} aria-label={`Filter column ${colName(c)}`} aria-pressed={filteredCol(c) ? "true" : "false"}>
-                          <svg viewBox="0 0 12 12" aria-hidden="true">
-                            <path d="M1.5 2.5h9L7 6.6v3.2l-2 1V6.6z" />
-                          </svg>
+                          <Ic i="i-filter" />
                         </PopoverTrigger>
                       </Show>
                     </th>
@@ -4357,7 +4673,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                     },
                     { equals: sameMarks },
                   );
-                  const rowCells = createMemo(() => cells().get(r), { equals: sameRowCells });
+                  const rowCells = createMemo(() => cellsOf(r), { equals: sameRowCells });
                   return (
                     <tr data-r={r}>
                       <th
@@ -4404,7 +4720,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                 aria-selected={inSel() ? "true" : "false"}
                                 aria-invalid={badHere() ? "true" : undefined}
                                 aria-haspopup={listHere() ? "menu" : undefined}
-                                class={{ "is-num": standsRight(cell(), cell() ? styles()[cell()![2]] : undefined), "has-note": here().length > 0, "is-noted": here().some((n) => n.id === props.selectedNoteId), "is-editing": editingHere(), "has-list": listHere(), "has-list-rule": here().length > 0 && notedLists().has(`${r}:${c}`) && !sheetSizes()?.cols.has(c), "is-left": here().length > 0 && standsLeft(cell(), cell() ? styles()[cell()![2]] : undefined), "has-fill": cornerHere(), "is-fill-preview": previewHere(), "dlv-ss-fill-preview": previewHere(), "is-invalid": badHere() }}
+                                class={{ "is-num": standsRight(cell(), cell() ? styles()[cell()![2]] : undefined), "has-note": here().length > 0, "is-noted": here().some((n) => n.id === props.selectedNoteId), "is-editing": editingHere(), "has-list": marks().l === c, "has-list-rule": here().length > 0 && notedLists().has(`${r}:${c}`) && !sheetSizes()?.cols.has(c), "is-left": here().length > 0 && standsLeft(cell(), cell() ? styles()[cell()![2]] : undefined), "has-fill": cornerHere(), "is-fill-preview": previewHere(), "dlv-ss-fill-preview": previewHere(), "is-invalid": badHere() }}
                                 data-clip={clipEdges(r, c)}
                                 style={styleText(cellStyle(cell() ? styles()[cell()![2]] : undefined))}
                                 onMouseDown={(e) => {
@@ -4412,7 +4728,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                   if (fillDrag) return;
                                   // A formula being typed takes the cell as a reference (Iter 3B) instead of committing.
                                   if (e.button === 0 && !editingHere() && pickRef(r, c, e)) return;
-                                  if (e.button !== 0 || editingHere()) return;
+                                  if (editingHere()) {
+                                    // A press on the cell round the editor keeps the caret in it, never commits it.
+                                    if (!(e.target as Element).closest(".dlv-cell-input,.dlv-ss-hint")) e.preventDefault();
+                                    return;
+                                  }
+                                  if (e.button !== 0) return;
                                   // No browser text selection across the cells (a Shift+click drew one), and none left from
                                   // before (Chromium would paste into it); the cell takes the focus itself, unscrolled, so
                                   // the grid's keys still work.
@@ -4441,16 +4762,14 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                 }}
                                 onDblClick={() => startInline(r, c)}
                               >
-                                <Show
-                                  when={editingHere()}
-                                  fallback={
-                                    <span class={alignOf(cell() ? styles()[cell()![2]] : undefined) ? "dlv-cell-v is-aligned" : "dlv-cell-v"} dir={cell() && cell()![3] !== 1 ? "auto" : undefined}>
-                                      {cell()?.[1] ?? ""}
-                                    </span>
-                                  }
-                                >
+                                {/* The words stay in the cell while it is edited, unseen (sheet.css): they hold its column's
+                                    width and its row's height, and say where the editor's line stands over them. */}
+                                <Show when={editingHere()}>
                                   <input
                                     class="dlv-cell-input"
+                                    size={1}
+                                    data-blank={cell()?.[1] ? undefined : ""}
+                                    dir={cell() && cell()![3] !== 1 ? "auto" : undefined}
                                     aria-label={`Edit ${a1Of(r, c)}`}
                                     value={draft()}
                                     ref={(el) => queueMicrotask(() => focusEditor(el, r, c))}
@@ -4495,14 +4814,15 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                     }}
                                   />
                                 </Show>
+                                <span class={alignOf(cell() ? styles()[cell()![2]] : undefined) ? "dlv-cell-v is-aligned" : "dlv-cell-v"} dir={cell() && cell()![3] !== 1 ? "auto" : undefined}>
+                                  {cell()?.[1] ?? ""}
+                                </span>
                                 <Show when={editingHere() && fxWhere() === "cell" && hints().length > 0}>{hintList()}</Show>
                                 <Show when={here().length > 0 && !editingHere()}>{markerButton(here())}</Show>
                                 <Show when={listHere()}>
                                   <Menu open={ruleOpen()} onOpenChange={(o: boolean) => setRuleOpen(o)} onAction={(v: string) => chooseFromList(Number(v))}>
                                     <MenuTrigger class="dlv-list-btn" tabindex={-1} aria-label={`Choose a value for ${a1Of(r, c)}`} aria-keyshortcuts="Alt+ArrowDown" onMouseDown={(e: MouseEvent) => e.stopPropagation()}>
-                                      <svg viewBox="0 0 12 12" aria-hidden="true">
-                                        <path d="M3 4.5 6 7.5 9 4.5" />
-                                      </svg>
+                                      <Ic i="i-down" />
                                     </MenuTrigger>
                                     <MenuContent class="pop upop dlv-menu dlv-list-menu" side="bottom" align="end" sideOffset={4} collisionPadding={8} aria-label={`Values for ${a1Of(r, c)}`}>
                                       <For each={(rule()?.values ?? []).map((v, i) => ({ v, i }))}>
@@ -4558,7 +4878,10 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                     </Show>
                   </PopoverTitle>
                   <Show when={d().values.length > FILTER_SEARCH_FROM}>
-                    <input class="dlv-input dlv-filter-search" type="search" autocorrect="off" spellcheck="false" aria-label="Search values" placeholder="Search" value={d().query} onInput={(e) => editFilter((x) => ({ ...x, query: e.currentTarget.value }))} />
+                    <span class="dlv-filter-q">
+                      <input class="dlv-input dlv-filter-search" type="search" autocorrect="off" spellcheck="false" aria-label="Search values" placeholder="Search" value={d().query} onInput={(e) => editFilter((x) => ({ ...x, query: e.currentTarget.value }))} />
+                      <FieldClear />
+                    </span>
                   </Show>
                   <div class="dlv-filter-bulk">
                     <button type="button" class="dlv-link" onClick={() => editFilter((x) => ({ ...x, keep: new Set(x.values) }))}>
@@ -4630,33 +4953,38 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                       </button>
                     }
                   >
-                    <input
-                      class="dlv-input dlv-tab-input"
-                      aria-label="Sheet name"
-                      value={renaming()?.text ?? s.name}
-                      maxlength={31}
-                      ref={(el) =>
-                        queueMicrotask(() => {
-                          el.focus();
-                          el.select();
-                        })
-                      }
-                      onInput={(e) => {
-                        const r = renaming();
-                        if (r) setRenaming({ ...r, text: e.currentTarget.value });
-                      }}
-                      onBlur={() => commitRename()}
-                      onKeyDown={(e) => {
-                        if (e.isComposing || e.keyCode === 229) return;
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          commitRename();
-                        } else if (e.key === "Escape") {
-                          e.preventDefault();
-                          setRenaming(null);
+                    <span class="dlv-tab dlv-tab-edit">
+                      <span class="dlv-tab-sizer" aria-hidden="true">
+                        {renaming()?.text ?? s.name}
+                      </span>
+                      <input
+                        class="dlv-tab-input"
+                        aria-label="Sheet name"
+                        value={renaming()?.text ?? s.name}
+                        maxlength={31}
+                        ref={(el) =>
+                          queueMicrotask(() => {
+                            el.focus();
+                            el.select();
+                          })
                         }
-                      }}
-                    />
+                        onInput={(e) => {
+                          const r = renaming();
+                          if (r) setRenaming({ ...r, text: e.currentTarget.value });
+                        }}
+                        onBlur={() => commitRename()}
+                        onKeyDown={(e) => {
+                          if (e.isComposing || e.keyCode === 229) return;
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            commitRename();
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            setRenaming(null);
+                          }
+                        }}
+                      />
+                    </span>
                   </Show>
                 )}
               </For>
@@ -4746,7 +5074,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                             <MenuItem class="mi dlv-mi" value={p.id} aria-current={p.id === lead() ? "true" : undefined}>
                               <span class="dlv-mi-ck" aria-hidden="true">
                                 <Show when={p.id === lead()}>
-                                  <SheetGlyph d={GLYPHS.check} />
+                                  <Ic i="i-check" />
                                 </Show>
                               </span>
                               <span class="dlv-mi-t">{p.name}</span>

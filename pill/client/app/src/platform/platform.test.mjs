@@ -444,7 +444,7 @@ test("payload booleans and fractions are not numbers the parser keeps", () => {
 
 test("push kinds: every category's the hub sends (`NotificationCategory::kind`), Agent activity among them, and dismiss", async () => {
   const types = await loadMany(["platform/types"]).then(([t]) => t);
-  assert.deepEqual([...types.PUSH_KINDS], ["inbox_notice", "inbox_ask_blocking", "inbox_ask_nonblocking", "thread_done", "discussion_done", "agent_activity", "task_done", "agent_ping", "in_app_assistant", "dismiss"]);
+  assert.deepEqual([...types.PUSH_KINDS], ["inbox_notice", "inbox_ask_blocking", "inbox_ask_nonblocking", "thread_done", "discussion_done", "agent_activity", "task_done", "agent_ping", "in_app_assistant", "update_available", "dismiss"]);
   // Held to the record's own list: `kind()` in `pill_proto::notifications`, its body alone (other `=> "…"` arms, a
   // sound's wire word, follow it in the file).
   const rust = readFileSync(resolve(HERE, "../../../../crates/proto/src/notifications.rs"), "utf8");
@@ -468,6 +468,7 @@ test("pill:// links are read strictly", () => {
     ["pill://thread/thr_1?project=prj_1", { kind: "thread", id: "thr_1", project: "prj_1" }],
     ["pill://discussion/thr_2", { kind: "discussion", id: "thr_2" }],
     ["pill://task/itm_1?outcome=out_1&project=prj_1", { kind: "task", id: "itm_1", project: "prj_1", outcome: "out_1" }],
+    ["pill://settings/updates", { kind: "updates" }],
     ["pill://share", { kind: "share" }],
   ];
   for (const [raw, want] of ok) assert.deepEqual(links.parseDeepLink(raw), want, raw);
@@ -512,7 +513,7 @@ test("widget links: the vectors read, open and build back as iOS and Android rea
   }
 });
 
-test("widget links: only the four notification kinds are ever notification links; unsafe ids are never built", () => {
+test("widget links: only what a notification may open is ever a notification link; unsafe ids are never built", () => {
   for (const raw of ["pill://inbox", "pill://home", "pill://project/prj_1", "pill://new", "pill://new?project=prj_1"]) {
     assert.ok(links.parseDeepLink(raw), raw);
     assert.equal(links.isNotificationLink(raw), false, raw);
@@ -2067,4 +2068,26 @@ test("N6 M9 + M10: a paused In-app chat says its files weren't added; only the r
   const mic = readFileSync(resolve(HERE, "../dictation/VoiceButton.tsx"), "utf8");
   assert.match(mic, /if \(props\.handoff === "in-app"\) return at\.screen\.kind === "in-app" \? \{ kind: "in-app" \} : null;/, "In-app only for the In-app chat's own mic");
   assert.match(mic, /if \(at\.screen\.kind === "new"\) return \{ kind: "new", project: at\.project \?\? null \};\n\s+return null;/, "anywhere else (the In-app screen included): none");
+});
+
+test("the system's edit menu: said and heard through the app, refused by one from before it, and left out elsewhere", async () => {
+  for (const kind of ["ios", "android"]) {
+    const { plugin, calls, listeners, removed } = mockPlugin({ setSelectionActions: { supported: true } });
+    const { selectionMenu } = native.createNativeBridge(kind, plugin);
+    assert.equal(await selectionMenu.setActions({ cite: true, vocab: false }), true);
+    assert.equal(await selectionMenu.setActions({ cite: "yes" }), true);
+    assert.deepEqual(calls, [["setSelectionActions", { cite: true, vocab: false }], ["setSelectionActions", { cite: false, vocab: false }]]);
+    const heard = [];
+    const stop = selectionMenu.onAction((a) => heard.push(a));
+    for (const d of [{ action: "cite" }, { action: "vocab" }, { action: "copy" }, {}, null]) listeners.get("selectionAction")(d);
+    assert.deepEqual(heard, ["cite", "vocab"]);
+    await null;
+    stop();
+    listeners.get("selectionAction")({ action: "cite" });
+    assert.equal(heard.length, 2);
+    assert.deepEqual(removed, ["selectionAction"]);
+  }
+  const unimplemented = Object.assign(new Error("not implemented on ios"), { code: "UNIMPLEMENTED" });
+  for (const answer of [unimplemented, {}, { supported: "true" }]) assert.equal(await native.createNativeBridge("ios", mockPlugin({ setSelectionActions: answer }).plugin).selectionMenu.setActions({ cite: true, vocab: true }), false);
+  for (const b of [native.createNativeBridge("ios", null), native.createNativeBridge("android", mockPlugin().plugin), web.createWebBridge({}), native.createDesktopBridge({}, web.createWebBridge({}))]) assert.equal(b.selectionMenu, undefined);
 });

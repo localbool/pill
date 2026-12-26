@@ -58,7 +58,11 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   hash, no instance ID, and no hardware or OS details. The desktop app sends its HTTP library's
   default `User-Agent` (`ureq/<version>`). When you update, or when auto-update (off by default in
   Settings → Updates) starts one, downloads fetch the signed file for each machine's platform
-  from the addresses in the manifest, and each file is checked against it. Set
+  from the addresses in the manifest, and each file is checked against it. With **Download updates
+  automatically** (off by default, in Settings → Updates → Advanced), the hub fetches those same
+  files, from the same addresses, as soon as it finds a release: its own, and one for each platform
+  of your connected machines the release would update. It checks each one, keeps it on its disk, and
+  installs nothing until you or auto-update starts the update. Set
   `PILL_RELEASE_URL` to use your own mirror for manifest and What's New checks (release files still
   use the URLs in the signed manifest; with a `file://` mirror, those that are `file://` too are read
   only from inside its folder), or `PILL_HUB_RELEASE_CHECK_MS` to set how often the hub
@@ -182,7 +186,16 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   cannot read it, to your hub, which keeps it in `keys.db`. A link lasts 15 minutes unless it asks
   for longer (60 at most), and its token is spent by the first submit the hub accepts. The same page
   can take your Vault password, to unlock one item or to set the password up (see
-  [The Vault password](#the-vault-password)). The relay's own `pill.link/secret/<hub>` address
+  [The Vault password](#the-vault-password)). It can also take your answer to an agent that asks to
+  share a card as a public link, with a password for that link if you set one: the hub keeps that
+  password's Argon2id hash alone, and the agent is never told it. Whoever holds such a link can answer
+  that one request as you, so no agent is ever given one: it gets a placeholder, and the hub makes the
+  link and puts it in the message only as it is handed to the channel plugin for your own one-to-one
+  chat. A message with a placeholder to a contact, a group or the In-app chat is refused. The record
+  and logs keep the placeholder, and a form link that comes back on a channel (an echo, a quote, or one
+  you paste) is removed before it is stored or an agent reads it. The channel's provider still carries
+  the link, and an agent you let read those messages some other way (your messages app, or your screen)
+  could read it there. The link stops working once the request is answered anywhere or withdrawn. The relay's own `pill.link/secret/<hub>` address
   redirects to the same form. With a relay of your own, links open that relay's `/secret/` page
   instead, or `PILL_LINK_SECRETS_URL` (an `https://` address) on the hub names a form host of your
   own; with the relay off, they open the hub's own `/secret` page.
@@ -260,6 +273,14 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   the company's ID alone. Intuit's own ID of a sign-in request (`intuit_tid`) is written to the
   hub's log. `PILL_QBO_BROKER_URL` names a broker of your own, and `PILL_QBO_CLIENT_ID` with
   `PILL_QBO_CLIENT_SECRET` an Intuit app of your own, called at Intuit directly with no broker.
+- **PlanetScale sign-ins.** Only for a PlanetScale integration profile that signs in through your
+  browser (never one that uses a service token), the node that hosts the profile signs in itself,
+  with the PlanetScale CLI's public client id and Pill's own user agent (`pill`). It calls
+  `auth.planetscale.com`: `/oauth/authorize_device` and `/oauth/token` when you sign in, and
+  `/oauth/revoke` when you sign out. The access token stays in that profile's private secrets file
+  on that node (readable by the node's user alone), and is never sent to the hub. Any integration
+  whose manifest gives a device sign-in of this kind calls only the addresses it names there, each
+  on a host its `permissions.network` lists.
 - **Live cloud browser previews (`live.browser-use.com`).** Only while a thread runs a Browser Use
   cloud browser, through the Browser Use Cloud integration or Agent Browser with Browser Use as its
   provider. The app frames that browser's live view from `https://live.browser-use.com`: watch-only
@@ -562,8 +583,17 @@ server runs its own commands on that server; one that names a machine, or runs f
 one, is asked. A helper it starts runs on that server too, whatever machine its role names, and is held
 the same.
 
+A script of a View that a thread in any of the three publishes runs on a machine only once the machine's
+owner approves it, remote commands on or not.
+
 A thread is held as strictly as the stricter of where it runs next and where it still lives, so one set
 to leave its server or sandbox is held as there until a turn of it runs elsewhere.
+
+A turn placed in an Isolated VM or a cloud sandbox is held as there to its end too, wherever its thread
+is set to run meanwhile. A View's action is a program on one of your machines: no thread in an Isolated
+VM, on an Agent-Managed server or in a cloud sandbox runs one or has one checked, nor does a helper
+working beside such a thread. Those are refused, not asked. You still can, and so can a thread on your
+machine itself.
 
 **4. The floor.** Always asked, wherever the thread runs and whatever you told it: standing
 approvals (added, changed or replaced), join tokens and pairing, moving the hub, a machine's remote
@@ -599,6 +629,21 @@ It holds Pill's file tools, the folders sandbox jobs take and the files delivera
 shell: a thread that runs on your machine itself reads what your user can there. A job that would take
 any other folder asks you, never your assistant. Its folder is checked again right before it is sent,
 so one still waiting when you narrow access stays on your machine, unless you let it out yourself.
+
+## Sign-ins already on your machine
+
+Opening the Connect sheet of AWS, GitHub, Cloudflare, Google Cloud, Vercel, Fly.io, Railway, Netlify,
+Heroku or PlanetScale has the machine you pick read the file that tool's own CLI keeps its sign-in in, to
+offer **Use existing sign-in**. For Tailscale it runs `tailscale status`, and for Dia it looks for the app.
+Nothing is copied or sent anywhere until you press it. Then that machine makes a copy for the integration,
+checks it with the service as any sign-in is checked, and keeps it only if it passes. Cancel while it is
+checked and nothing is kept: a profile you were signing in again stays as it was. The hub and your screen
+are told whether one was found and the account's name, never the secret, and no Keychain is read.
+
+Some tools' sign-ins renew themselves with a token that works once. Two programs that share one sign each
+other out, so Pill never offers or copies such a sign-in. That covers Cloudflare's and Vercel's usual
+sign-ins and the one `railway login` gives now: sign in to those the usual way, and your own CLI's stays
+yours alone.
 
 ## Looking for past sessions
 
@@ -695,13 +740,17 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   `/bin/sh` hands over to, only when the CLI's own `#!` line names `/bin/sh`, and the tool `xcrun`
   names for an Xcode shim in `/usr/bin` (`/usr/bin/python3`, `/usr/bin/git`; `xcrun` asked once per
   tool, given two seconds, and never for a program that is no shim). A manifest may name helper
-  programs as well (`runtime.exec_helpers`: AppDrop's `node`, Email's `printenv`), each a bare name that is never a
+  programs as well (`runtime.exec_helpers`: AppDrop's `node`, Email's `pill-printenv`), each a bare name that is never a
   shell, a launcher, a remote shell, a network client, version control, a package manager or the
   Keychain's tool, found on the machine's own `PATH` and held to the same rules; a helper that is a
   script whose `#!` line runs a shell or a launcher (`#!/bin/sh`, an asdf or pyenv
   `#!/usr/bin/env bash` shim) refuses the call, as does one that is the same file as `env` (every
   coreutils program in one file, as Ubuntu has since 25.10), and a helper never gets `/bin/sh`'s
-  shell. A
+  shell. Pill's own `pill-printenv`, which hands an integration's config the one variable it names,
+  is taken from beside `pill-node` alone, never the `PATH`, and read and run as that one file: its
+  folder (`~/.pill/bin`, `PillNode.app`) stays closed. It is the one helper let run from a temporary
+  folder, where `pill-node` itself runs from one (an AppImage's mount under `/tmp`), and never from a
+  folder the call writes. A
   chain of links to the program or a helper, through a folder the call may not read (`~/.hermes`,
   `/Volumes`), is looked up link by link, never read or listed. Beyond those, no shell, `ssh`,
   `curl`, `security` or other program from a shared `bin` folder, nor a file it wrote: `execve` of
@@ -908,9 +957,38 @@ with `agent_vault_writes` turned on in `PILL_HUB_FEATURES`.
   and its subagents', the list of what the agent left running in the background, and what waits in its
   `spool` for the hub. A question that mentions `secret_store` is hidden there too, also where the
   agent's CLI tells of it as a tool call, and what it says of the value is taken out of the questions
-  asked with it. So is an error of the CLI's that names `secret_store`, in Pill's own log as well. What
-  the agent says again in its own words is not, nor what a command that went well printed.
-  The agent's own CLI is another matter: Claude Code, Codex, OpenCode, Pi and the others each keep
+  asked with it. So is an error of the CLI's that names `secret_store`, where Pill keeps it, shows it
+  or logs why a run failed. The part of Pill that drives a CLI may log that CLI's own words before
+  that, as they came: a few of its warnings do, and more with debug logging on, which is off unless
+  you turn it on.
+- **What agents write to each other.** What a subagent is asked is an agent's own words and stays as
+  written, whatever it says of a secret, with these exceptions, in what Pill keeps and shows; the
+  subagent itself is told all of it.
+  - A prompt or message that names `secret_store` and writes the value out as an argument is hidden
+    whole: after its name and a `:` or `=` (`value: "..."`, `API_KEY=...`), after a flag
+    (`--value ...`), or in an element of its name. What stands there in a form Pill cannot read is
+    taken for a value, so a line of code that only looks like one (`token: Option<String>`) is hidden
+    too. A placeholder (`...`, `<key>`, `$KEY`) is not. Nor are plain words with no digit or sign in
+    them after a colon, which read as a sentence does: within one (`and password: hunterpass now`), as
+    a phrase alone on its line (`password: correct horse battery staple`), or as one on the line below
+    `value:`.
+  - The short title of a subagent, or of a background command, is hidden where it names
+    `secret_store` with any word such as `token` or `value`.
+  - A value found that way in the call that starts a subagent is also taken out of the rest of that
+    call and of what the subagent is told later in the same run, for up to 1,024 of the run's latest
+    calls. One under 6 characters is taken out of the call and its title alone. Where one call gives
+    more than Pill keeps track of (512 values, or 256 KB), or is written so that reading it would take
+    too long, its words and what that subagent is told later are hidden whole.
+  - Some CLIs tell Pill of a subagent by its title first and send its prompt after. A key in plain
+    words in that title is written down as it is, since nothing yet says it is one; it is taken out of
+    the title where the CLI says it again.
+
+  A key put in plain words (`Keep abc123 with secret_store`, or ``with name `acme` and value `abc123` ``)
+  is not found, nor one in a file an agent writes or a message it sends with another tool. Nor is what
+  an agent says again in its own words, or what a command that went well printed. When a thread moves
+  to another CLI, the note of what its background commands printed leaves out the output of any whose
+  command line gave `secret_store` a value, and any output that names `secret_store`.
+- **The agent's own CLI.** This is another matter: Claude Code, Codex, OpenCode, Pi and the others each keep
   session files of their own, the call and its value in them, which Pill does not change. They are
   readable by your user on that machine, for as long as that CLI keeps them.
 - **An older hub.** Put back in front of the same data, a hub from before this keeps Home's own keys
@@ -927,23 +1005,109 @@ these from a caller that shows the local key alone, and takes them only from a s
 - turning a machine's remote commands on (`node.remote_commands_configure`);
 - running a command on another machine, or reading or writing files there: `job.start` that names one,
   or for a thread that lives on one or is pinned to one, and a job in a cloud sandbox that takes its
-  folder from there or brings files back. The hub checks this again when the job's turn comes. This
-  covers jobs and routines only: listing and reading files with no job is not held to a device yet (see
-  "What this does not do" below);
+  folder from there or brings files back. The hub checks this again when the job's turn comes;
+- listing, searching, reading, streaming or linking files on another machine, or showing one there: every
+  `files.` read (`files.list_on_node`, `files.read_from_node`, `files.grep`, `files.find`, `files.volumes`,
+  `files.recent`, `files.reveal`, `files.stream_ticket`, `files.download_link`), a deliverable whose file is on
+  that machine, a thread's changed files there (`thread.changes`, `thread.rewind_preview`), and what is
+  installed, signed in or kept there (`node.detect_local_skills`, `git.verify`, and the socket's own `found`
+  and `session`). Such a read is answered only from the hub's own machine, or from the files the hub keeps
+  itself, uploads included. One that names no machine is refused if it would go to another, or be looked for
+  on several. If the hub runs no node of its own, only the files it keeps can be read. `git.detect` and
+  `memory.detect` tell of the hub's own machine alone;
+- looking on a machine, the hub's own included, for the sign-in a tool's own CLI keeps there
+  (`integration.local_signin_detect`), copying it into a profile, where an agent you give the profile to acts
+  with it (`integration.profile_local_signin_adopt`), or calling that off (`integration.profile_local_signin_cancel`).
+  A thread started on that machine can still read the same files itself, as below;
+- widening which folders threads read and write (`workspace.set_folder_access`, `node.set_folder_access`,
+  `project.set_folder_access`, `thread.allow_paths`), and sending a folder, a credential or a connection with a
+  project's work that it did not send before (`project.set_sent`). Sending less is not held;
+- letting another machine in, with a join token (`node.join_token`), by its key (`node.pair`) or as a server
+  an integration runs (`agent_node.attach`), or starting to move the hub (`workspace.move_hub`). Calling a move
+  off is not held;
+- publishing a View, or publishing a change to one (`sidebar_page.upsert`), whichever machine its actions run on
+  and even if it has none. A View's page runs in your app as you, so whatever it reads or runs, it does as you.
+  A refused publish reads no file, keeps nothing and asks no machine anything, and the same goes for one by a
+  thread working from a message the local key sent;
+- approving any action of a View (`sidebar_page.action_approve`), and running one on another machine or checking
+  that it could run there (`sidebar_page.action_run`, `sidebar_page.action_preflight`);
+- making, changing or checking a connection that runs anywhere but on the hub's own machine
+  (`connection.make`, `connection.update`, `connection.test`). "Any machine of a kind" is not the hub's own;
+- changing how harnesses run, which is every machine's: any setting of one (`harness.set`), one added
+  (`harness.add`), or the version installed (`harness.set_version`). All settings are held, not only the setup
+  script, environment, files, tools and home. One exception: a harness Pill ships that is still offered and not
+  added yet can be added as it is, at `latest`, with none of its settings changed. The setup prompt in the app
+  has an agent do that;
+- having the hub run a program: attaching a plugin (`plugin.attach`), checking one (`plugin.validate`), or
+  adding a sandbox provider that is a program of your own (`sandbox_provider.add`). It is not run even to be
+  checked, and a key pasted with it is never kept. A provider Pill comes with is not held;
+- reading past sessions on another machine into Memory (`source.add`, `source.rescan`);
+- letting a machine's desktop be driven, or driven from other machines, the hub's own included
+  (`node.cua_configure`). Turning either off is not held;
+- adding or changing an MCP server, or who gets it (`mcp_server.add`, `mcp_server.update`,
+  `mcp_server.set_access`, `node.set_mcp_servers`), and trying one on another machine (`mcp_server.test`). A
+  secret pasted with a refused change is never kept;
+- opening a card's public link: `card.set_public_links` turned on, and sharing a card or approving a share in
+  the app (`cards.share`, `cards.approve`). Turning public links off is not held;
+- leaving words where you would take them for your own: a `/` snippet (`snippet.save`) or a draft in one of
+  your composers (`composer_draft.put`);
 - making or changing a routine whose watcher, gate or script could run on another machine
   (`routine.create`, `routine.update`). It has to name the hub's own machine, because "any machine that
   serves its work" may be another one, now or later;
-- anything that could make someone else's messages arrive as yours: adding a handle of yours
+- anything that could make someone else's messages arrive as yours, or let an SMS in someone's name in as theirs: adding a handle of yours
   (`assistant.contact.add_owner_line`), changing your own contact (`contact.update`), adding a channel
   (`channel.add`; your In-app channel is exempt), changing a channel's addresses, plugin, sign-in or
   settings or turning your assistant on there (`channel.update`), pairing one (`channel.pair_start`),
-  updating the plugin a channel runs on (`plugin.update`), and undoing a past change to your contact or
-  to a channel (`assistant.audit.undo`);
+  updating the plugin a channel runs on (`plugin.update`), letting SMS in for your number (`assistant.policy.set_unknown`),
+  letting SMS in for a contact who does more than chat (`assistant.contact.update`), approving a held SMS in your or such a contact's name (`assistant.contact.approve`),
+  and undoing a past change to any of them (`assistant.audit.undo`);
 - leaving a note for a thread's next session (`thread.rotate` or `thread.compact` with a `handoff`),
   which that session would read as yours or its own;
-- answering an ask (`ask.answer`, `ask.answer_many`, `thread.respond`);
+- answering an ask (`ask.answer`, `ask.answer_many`, `thread.respond`), or giving a yes by another way: to a
+  thread that asked for an integration (`integration.resolve_access_request`; a no is not held), to a render that
+  waits for you or by writing one down as approved (`media_render.approve`, `media_render.upsert`), to a pull
+  request, approved or merged as you (`integration.pr_action`), to a vault opened for a secret an agent asked for
+  (`integration.secret_lease_unlock`), or to a plugin of your own that agents may then use
+  (`integration.plugin_approve`). So is rolling Production back (`integration.web_deploy_rollback`);
+- anything in the Vault that is yours alone. A refusal comes before what was sent is read, so it says nothing of
+  what the Vault holds:
+  - keeping, replacing or deleting a secret, putting an earlier version back, and saying whose it is or who may
+    use it (`secret.save`, `secret.delete`, `secret.restore_version`, `secret.set_owner`, `secret.set_policy`,
+    and the socket's own `secret`, which `pill-hub secret` uses. `pill-hub vault-import` sends `secret.save`);
+  - using one as you, whom no grant limits: filling a card or a login, reading a sign-in code, or making a link
+    to type a secret into (`secret.card_fill`, `secret.login_fill`, `secret.totp_code`, `secret.intake_link`). A
+    thread's own calls of these are not held here, even one the local key started. They follow what that thread
+    may reach, your policy for the item and your approvals. Two of them ask for no grant: the code of a sign-in
+    key you kept by hand and set no policy for, and a link for you to type a secret into;
+  - the Vault password, and what it unlocks (`vault.password_enable`, `vault.password_change`,
+    `vault.password_disable`, `vault.password_set_options`, `vault.settings_unlock`, `vault.unlock_for_ask`).
+    Knowing the password is not enough, and saying no to an unlock is held too;
+  - a password manager's sync (`vault.source_probe`, `vault.source_add`, `vault.source_update`,
+    `vault.source_delete`, `vault.source_sync`, `vault.conflict_resolve`);
+- handing a secret you keep to something else, where its value could be read. That is naming a kept one in any of
+  these, or sending one that is already in use to another address or program:
+  - a model provider or account: `api_provider.add`, `api_provider.update`, `account.add`, `account.update`,
+    `pill_router.connect`, `pill_router.update`, `provider.add` and `dictation.set_transcription`. A new address
+    for a key already kept is held too;
+  - a channel's check (`channel.check`), for a kept secret or a channel that has its own;
+  - a Git account or a forge profile: `git_account.add`, `git_account.update`, `integration.profile_add`,
+    `integration.profile_update` (another host for a profile that signs in with a token kept on the hub, too),
+    and checking a kept token with `git.verify`;
+  - an integration profile's secret (`integration.profile_secret_set` with a `secret_ref`);
+  - a cloud sandbox provider (`sandbox_provider.add`, `sandbox_provider.update`);
+  - a connection with a credential: making one, or changing what it runs or where (`connection.make`,
+    `connection.update`), on the hub's own machine too;
+  - a job given secrets, on the hub's own machine or in a cloud sandbox (`job.start`);
+  - a routine whose watcher, script or gate is given secrets: making one, or changing any of the three
+    (`routine.create`, `routine.update`);
 - making a standing approval, or changing what one covers (`rule.add`, `rule.edit`);
-- revoking the last paired device, which would open all of the above again.
+- revoking the last paired device (`device.revoke`), which would open all of the above again.
+
+Those kept to the hub's own machine are refused altogether when the hub runs no node there.
+
+This list is kept whole by a test: every command and read of Pill, and everything else the socket answers, is
+either on it or written down as open (`pill/crates/hub/src/local_key.rs`), and a new one fails the build until
+it is one or the other.
 
 **What the terminal may do without a device.** Four commands are taken from the local key even with a device
 paired, so that `pill`, on the hub's machine or over SSH, can always pair another screen and set how screens
@@ -963,8 +1127,9 @@ use and pair them again.
 There is no PIN and no second device to confirm on. This is a deliberate trade: pairing from a terminal is
 easy, and **a program that runs as the hub's user can do it too.** It can make a link, open it itself,
 approve it, and then hold a paired device of its own. From that device it can do everything in the list above, and
-from anywhere if it also turns the relay on. So while such a program can reach `local.key`, the list stops a
-command sent straight to the socket and what an agent is told with the local key, not a program set on
+from anywhere if it also turns the relay on. That includes the Vault, but for what a Vault password you set
+still asks for, and handing on the secrets you keep. So while such a program can reach `local.key`, the list
+stops a command sent straight to the socket and what an agent is told with the local key, not a program set on
 getting in.
 
 What still protects you:
@@ -978,11 +1143,55 @@ What still protects you:
   `local.key`. The hub's own node and the agents it runs are still the hub's user: to keep agents apart from it,
   run them on another machine, or on a node with a user of its own. `sudo pill` on such a hub opens nothing in
   that user's folder as root: what it reads or writes there is done by a process of that user's, which is given
-  none of root's environment.
+  none of root's environment and has no way to root's terminal.
 - Integration readers and connection checks are kept from Pill's folders and sockets.
 
-The hub weighs the job, routine, channel and last-device checks as it makes the change itself, so a device
-paired or a thread moved at the same moment is not missed, and two revokes at once cannot leave none.
+**What else is still open to the local key.** Open does not mean harmless. With a device paired, a program that has
+the local key can also do these, some of which reach another machine or something you keep:
+
+- start or message a thread, on any machine, whose agent then uses its own tools there: it runs commands and
+  reads files as any of your threads does. What that message may not do as you is below;
+- set up integrations, which runs an integration's CLI on the machine it is set up on:
+  - connect one, change it, and choose who gets it (`integration.connect`, `integration.set_access` and the
+    others that change a connection or a profile, including changing the host of a forge profile whose token
+    is kept on its machine rather than on the hub);
+  - install it, sign it in and check it (`integration.install`, `integration.profile_test`,
+    `integration.owner_step`, `integration.owner_step_start`, `integration.owner_step_poll`,
+    `integration.owner_step_input`, `integration.owner_step_cancel`, `integration.remote_mcp_oauth_start`,
+    `integration.remote_mcp_oauth_poll`, `integration.remote_mcp_oauth_finish`,
+    `integration.remote_mcp_oauth_cancel`, `integration.extension_pair`, `integration.open_privacy_pane`);
+  - set a profile's secrets to values it sends, or clear them (`integration.profile_secret_set`,
+    `integration.profile_secret_clear`, `integration.profile_secret_import`);
+  - read, add or remove a plugin of your own (`integration.plugin_check`, `integration.plugin_add`,
+    `integration.plugin_remove`). No agent can use one until you approve it;
+- change what an integration keeps for you, short of a yes: rename a wallet's card or make it the default
+  (`integration.wallet_update`), have a spend request, a pull request or a render looked at again or called off
+  (`integration.spend_check`, `integration.pr_refresh`, `media_render.cancel`), have you asked about a deploy
+  (`integration.web_deploy_promote_ask`), and end a vault's lease (`integration.secret_lease_lock`,
+  `integration.secret_lease_revoke`);
+- see which secrets are kept, by name, kind and earlier version, never a value (`secrets.list`, `secret.history`,
+  and the socket's `secrets`), see whether a Vault password is on (`vault.lock_status`), and lock Settings' Vault
+  again (`vault.settings_lock`);
+- start a harness's sign-in or update on a machine (`harness.sign_in`, `harness.update`), and roll out Pill's
+  own updates (`fleet.update_start`);
+- choose the skills a machine has (`node.set_skills`), write skills agents follow (`skill.create`,
+  `skill.update`), and install a channel's plugin (`plugin.install`);
+- search the past sessions the hub has indexed, whichever machine they came from (the socket's `sessions`
+  search and `recall.search`), and read every thread and its transcript, and the rest of the record;
+- point model traffic somewhere else, with a key it sends itself or none (`pill_router.connect`,
+  `pill_router.update`, `api_provider.add`, `api_provider.update`). It cannot send a key you keep there;
+- run or turn on a routine you already have, which is given the secrets you gave it (`routine.run_now`,
+  `routine.turn_on`), and have a thread do work that uses the secrets that thread may already use;
+- change how work is placed and checked: a project's gates (`project.set_gates`), how much agents ask first
+  (`workspace.set_asks_first`), roles, compartments and reach, where threads run, and rewinding a thread
+  with its files (`thread.rewind`).
+
+Closing these is tracked work, not a promise that they are safe.
+
+The hub weighs a change as it makes it (one to a device paired by hand, remote commands, asks or standing
+approvals, and one that would run a program, ask a machine or keep a pasted secret, just before too), so a device paired or a thread moved at the same moment is not missed, and two
+revokes at once cannot leave none. It weighs a read as the read begins. The Vault's commands, the commands
+that hand on a kept secret, and the hub's own that give a yes are weighed once, just before they are done.
 
 The local key can still send an agent a message, as you or as an outside caller (`--as-outside`), but that
 message does not count as yours. On a turn it starts or joins, and on later turns until you write there from a
@@ -990,9 +1199,10 @@ signed-in device or your own channel:
 
 - the thread applies no setting as you: each one is asked of you;
 - your assistant lets no device in, answers no ask, and undoes no change to your contact or a channel;
+- it saves no `/` snippet, and is refused everything above that the hub weighs as it makes a change;
 - what it sets going is held the same way, however much later it speaks: a message to another thread, a
-  routine, a timer, a job, a helper, a board change that wakes a thread, a board schedule, or a task and
-  the worker the hub starts on it.
+  routine, a timer, a job, a wait on someone else's job, a helper, a board change that wakes a thread, a board
+  schedule, or a task and the worker the hub starts on it.
 
 A routine the local key made or rewrote stays held until you give it other words, or another script, from a
 signed-in device. Moving it to another time, thread or model is not enough. If it has a gate or a watcher
@@ -1021,15 +1231,9 @@ past it.
 **What this does not do.** It is a check in the hub, not a wall around its user. A program that runs
 unconfined as the hub's user can still stop the hub, change its files, or use the local key for what
 is not listed here, such as starting work on a thread. An agent also reads what the local key sends it,
-so treat what is in such a thread as you would any text from outside.
-
-In particular, the local key can still list, search and read files on your connected machines through the hub
-with the `files.` reads, such as `files.list_on_node` and `files.read_from_node`. No device is asked for yet.
-
-It can also keep, delete and hand on secrets in the Vault, put an agent-made one's earlier version back, and
-change who may use one without asking (`secret.save`, `secret.delete`, `secret.set_owner`,
-`secret.restore_version`, `secret.set_policy`). No device is asked for there either. With a Vault password set,
-all five also need Settings unlocked with it, which the local key alone cannot do.
+so treat what is in such a thread as you would any text from outside. That agent still has the tools its
+thread has, reading files on your machines among them, and the local key can read the thread's transcript. To
+hold threads to the folders you name, set folder access to fine-grained.
 
 `PILL_HUB_DEMO_SEATS=1` in the hub's own environment turns the check off, along with letting the
 local key speak as any thread. It is for demos and tests. Nothing Pill ships sets it, the desktop app

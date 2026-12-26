@@ -183,6 +183,8 @@ export interface SheetProps {
   onAway?: () => void;
   /** Its name, where the title alone does not say it. */
   label?: string;
+  /** A step inside it: the way back to the one before, an arrow before the title and no part of the sheet's name. */
+  back?: { label: string; run: () => void };
   /** 720 wide on the desktop, not 480. */
   wide?: boolean;
   /** The buttons at its foot: the safe one first. */
@@ -230,6 +232,13 @@ export function Sheet(props: SheetProps): JSX.Element {
             <SheetGrab onDismiss={() => props.onClose()} canDismiss={() => props.canDrag?.() ?? true} />
           </Show>
           <div class="u-sheet-h">
+            <Show when={props.back}>
+              {(b) => (
+                <button type="button" class="u-ib u-sheet-bk" aria-label={b().label} title={b().label} onClick={() => b().run()}>
+                  <Ic i="i-back" class="u-ic" />
+                </button>
+              )}
+            </Show>
             <DialogTitle id={tid}>{props.title}</DialogTitle>
             <Show when={props.canClose?.() ?? true}>
               <DialogClose class="u-ib u-sheet-x" aria-label="Close" title="Close">
@@ -256,6 +265,8 @@ export interface ConfirmProps {
    * says it all: no paragraph is drawn and the confirm is described by none.
    */
   lead: string;
+  /** The id of what describes the confirm in the lead's place, where its facts stand as rows in `children`. */
+  describedBy?: string;
   /**
    * The action's word: "Remove routine". `""` where the action cannot be taken now (refused for good, its reason in
    * `why`): no action is drawn, only the safe button, which takes the focus.
@@ -300,7 +311,7 @@ export function Confirm(props: ConfirmProps): JSX.Element {
   return (
     <AlertDialog open={props.open} onOpenChange={(o: boolean) => !o && props.onCancel()} persistentElements={KEEP}>
       <AlertDialogBackdrop class="u-scrim" onClick={() => !props.busy && props.onCancel()} />
-      <AlertDialogContent class="u-sheet u-sheet-in u-kit u-on-panel u-confirm" initialFocus={() => safe ?? null} finalFocus="none" aria-labelledby={tid} aria-describedby={props.lead ? `${tid}-d` : undefined} ref={(el: HTMLElement) => (win = el)}>
+      <AlertDialogContent class="u-sheet u-sheet-in u-kit u-on-panel u-confirm" initialFocus={() => safe ?? null} finalFocus="none" aria-labelledby={tid} aria-describedby={props.lead ? `${tid}-d` : props.describedBy} ref={(el: HTMLElement) => (win = el)}>
         <Show when={isOpen()}>
           <Show when={phone()}>
             <SheetGrab onDismiss={() => props.onCancel()} canDismiss={() => !props.busy} />

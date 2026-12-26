@@ -12,7 +12,7 @@
 // Agent-to-agent communication, the contact's thread with its search, then
 // Block beside Remove. A blocked contact's Unblock sits with what blocking does.
 
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { Switch as Toggle } from "@ui-sdk/solid/switch";
@@ -31,9 +31,10 @@ import type { Style } from "../chat/chat";
 import { current, refocus, useAs } from "./Assistant";
 import { act, auditOf, readThread, useWikiDocs } from "./data";
 import type { AssistantData, ContactThread, ThreadMessage, ThreadPage } from "./data";
-import { HANDLE_FIELD, PUBLIC_CARDS_NAME, TIER_NAME, accessArg, capsOf, channelKind, clockOf, dayHeading, dayMonth, docsLine, handleRefusal, hiveMindOf, hiveMindWords, lineIcon, memberWikis, memberWikisLine, normalHandle, privacyNote, pressSaver, privateOf, publicCardsArgs, publicCardsNote, publicCardsOffered, publicCardsOn, removeWords, capsSaver, seedFineTune, tierOf, when, wikiModeOf, withEarlier } from "./logic";
+import { HANDLE_FIELD, PUBLIC_CARDS_NAME, TIER_NAME, accessArg, capsOf, channelKind, clockOf, contactThreadStamp, dayHeading, dayMonth, docsLine, handleRefusal, hiveMindOf, hiveMindWords, lineIcon, memberWikis, memberWikisLine, normalHandle, privacyNote, pressSaver, privateOf, publicCardsArgs, publicCardsNote, publicCardsOffered, publicCardsOn, removeWords, capsSaver, seedFineTune, tierOf, when, wikiModeOf, withEarlier, withLatest } from "./logic";
 import type { CapKey, CapValue, Caps, CapsSaver, Choice, Tier } from "./logic";
 import { AccessChoice, Badge, Changes, DoNow, GROUP_CHAT, NO_CHAT, NameInPlace, PEOPLE_HINT, Pic, Sel, WhereItRuns, groupLine, memberShown, nameShown, openChatName, say } from "./parts";
+import { hasFeature } from "../features";
 import { offline, useSelfOnly } from "./Lines";
 import { AssistantAvatar } from "./AssistantAvatar";
 import { FindBar, FindButton } from "../thread/search/FindBar";
@@ -41,9 +42,10 @@ import { useThreadSearch } from "../thread/search/useThreadSearch";
 import { matchesIn } from "../thread/search/model";
 import type { FindHit } from "../thread/search/model";
 import { shownAddress } from "../settings/channelPlugins";
-import { isGroup, listedMembers, memberNamesOf, namesMembers, sendersOf } from "../chat/parts";
+import { isGroup, listedMembers, memberNamesOf, namesMembers, namesSender, sendersOf } from "../chat/parts";
+import { SenderName, namedAt, senderNaming } from "../chat/SenderName";
 import type { Naming } from "../chat/parts";
-import { isGroup as hubGroup, memberNameArgs, membersOfRow, renameArgs, sameHandle, senderAside, senderHover, senderLabel } from "../chat/group";
+import { isGroup as hubGroup, memberNameArgs, membersOfRow, renameArgs, sameHandle, senderAside, senderHover, senderLabel, senderParts } from "../chat/group";
 
 const GROUPS: ReadonlyArray<readonly [Tier, string]> = [
   ["owner", "You"],
@@ -291,6 +293,15 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
     if (!out.ok) say(out.reason);
     return out.ok;
   };
+  /** Whether an SMS in their name is taken as theirs. Asked of someone with a number who does more than chat, on a hub that holds one. */
+  const smsIn = () => (props.c.access as Row | undefined)?.sms === true;
+  const takesSms = () => hasFeature("owner_sms_policy") && !group() && (smsIn() || ((tier() === "trusted" || tier() === "custom") && addresses(props.c).some((a) => str(a.kind) === "phone")));
+  const setSms = async (on: boolean) => {
+    const name = nameOf(props.c);
+    const out = await act("assistant.contact.update", { contact: id(), sms: on });
+    if (!out.ok) return void sayRefused(name, out.reason);
+    say(on ? `SMS from ${name}'s number let in` : `SMS from ${name}'s number now waits in Requests`, auditOf(out));
+  };
   const block = async () => {
     const out = await act("assistant.contact.block", { contact: id() });
     say(out.ok ? `Blocked ${nameOf(props.c)}` : out.reason, auditOf(out));
@@ -534,6 +545,23 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
                 </ul>
               </Show>
             </div>
+            <Show when={takesSms()}>
+              <div class="ads" data-sec="sms">
+                <div class="akv">
+                  <div>
+                    <span class="ak">
+                      SMS from their number
+                      <span class="aq" id={`asms-${id()}`}><bdi>Reaches your assistant as them. Anyone can send an SMS in their name.</bdi></span>
+                    </span>
+                    <span class="av">
+                      <Toggle class="u-switch" checked={smsIn()} disabled={offline()} aria-label="SMS from their number" aria-describedby={`asms-${id()}`} onCheckedChange={(on: boolean) => void setSms(on)}>
+                        <i />
+                      </Toggle>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </Show>
             <div class="ads" data-sec="place">
               <WhereItRuns name={`place-${id()}`} value={str((props.c.access as Row | undefined)?.runs_at) || null} groups={ctx.groups()} places={ctx.d.places()} nodes={ctx.d.nodes()} localNode={ctx.localNode()} loading={!ctx.d.workspace()} live onPick={moveTo} />
             </div>
@@ -1017,6 +1045,9 @@ function AddYourLine(): JSX.Element {
   );
 }
 
+/** How long (ms) after one of a contact's threads moves their chat is read again: what comes together is read once. */
+const LIVE_MS = 250;
+
 /**
  * A contact's chat, by day, each run of messages under who sent it; searched in place. Only what was said on a channel,
  * both ways: what the thread did to get there is the full thread's, a button away. On the owner's own line, his
@@ -1027,21 +1058,85 @@ function Thread(props: { contact: string; name: string; owner: boolean; line: st
   const [page, setPage] = createSignal<ThreadPage | null>(null, { ownedWrite: true });
   const [failed, setFailed] = createSignal("", { ownedWrite: true });
   const view = () => (props.agent ? props.src : "messages");
+  // Someone in a group named from the header over their messages: the group's name for them, as People saves it.
+  const naming = senderNaming(async (who, name) => {
+    const args = memberNameArgs(str(props.group?.id), who.target, name);
+    if (!args) return null;
+    const out = await act("assistant.contact.update", args);
+    if (!out.ok) return out.reason;
+    say("Name saved", auditOf(out));
+    return null;
+  }, say);
+  onCleanup(() => naming.close());
+  // Through a memo: the contact's row changes with every name given in it, its id never. The chat is read whole, and a
+  // name being typed let go, as another contact or view opens, never as this one's row changes.
+  const opened = createMemo(() => `${props.contact}:${view()}`);
+  // Read again as its threads move (`contactThreadStamp`): what came in is put in the page, everything else as it was, a
+  // name being typed and the earlier messages read in among it. One read at a time, the next `LIVE_MS` after a move: a
+  // thread at work moves about once a second, and a slow read is never dropped for the next one.
+  const moves = createMemo(() => contactThreadStamp(ctx.d.threads(), props.contact, view(), props.owner ? str(ctx.d.workspace()?.assistant_thread) || null : null));
+  // Which opening this is: an answer to an earlier one is dropped.
+  let opening = 0;
+  let openedAt: string | null = null;
+  let reading = false;
+  let moved = false;
+  let soon: ReturnType<typeof setTimeout> | undefined;
+  const readNow = () => {
+    const mine = opening;
+    reading = true;
+    moved = false;
+    void untrack(() => readThread(props.contact, view(), undefined, props.owner))
+      .then(
+        (p) => {
+          if (mine !== opening) return;
+          setFailed("");
+          setPage((cur) => (cur ? withLatest(cur, p) : p));
+        },
+        // Said only where there is nothing to show: what was read stays, and the next move reads again.
+        (e: unknown) => {
+          if (mine === opening) setFailed(e instanceof Error ? e.message : String(e));
+        },
+      )
+      .finally(() => {
+        if (mine !== opening) return;
+        reading = false;
+        if (moved) readSoon();
+      });
+  };
+  const readSoon = () => {
+    moved = true;
+    if (reading || soon !== undefined) return;
+    soon = setTimeout(() => {
+      soon = undefined;
+      readNow();
+    }, LIVE_MS);
+  };
+  const letGo = () => {
+    opening++;
+    clearTimeout(soon);
+    soon = undefined;
+  };
+  onCleanup(letGo);
   createEffect(
-    () => `${props.contact}:${view()}`,
-    () => {
+    () => ({ at: opened(), moves: moves() }),
+    ({ at }) => {
+      if (at === openedAt) return readSoon();
+      openedAt = at;
+      letGo();
+      naming.close();
       setPage(null);
       setFailed("");
-      readThread(props.contact, view(), undefined, props.owner)
-        .then((p) => setPage(p))
-        .catch((e: unknown) => setFailed(e instanceof Error ? e.message : String(e)));
+      readNow();
     },
   );
   const more = async () => {
     const p = page();
     if (!p?.messages.length || !p.cursors || Object.keys(p.cursors).length === 0) return;
-    const older = await readThread(props.contact, view(), p.cursors, props.owner).catch(() => null);
-    if (older && page() === p) setPage(withEarlier(p, older));
+    const mine = opening;
+    const asked = p.cursors;
+    const older = await readThread(props.contact, view(), asked, props.owner).catch(() => null);
+    // The page may have moved on meanwhile (a message came in): these go in it as it is now.
+    if (older && mine === opening) setPage((cur) => (cur ? withEarlier(cur, older, asked) : older));
   };
   const first = () => (props.group ? props.name : props.name.split(" ")[0]!.replace(/'s$/, ""));
   // In a group, who wrote it, told apart now from the group's people and every contact: naming someone shows on
@@ -1058,6 +1153,11 @@ function Thread(props: { contact: string; name: string; owner: boolean; line: st
     if (m.from === "their_agent") return `${first()}'s agent`;
     if (m.from === "you") return "You";
     return props.owner ? "You" : (sender(m)?.shown ?? first());
+  };
+  /** An SMS in a group that nothing proves: the name it came under, and its mark, drawn beside it (`senderParts`). */
+  const bySms = (m: ThreadMessage) => {
+    const w = m.name || props.owner ? null : sender(m);
+    return w?.source === "sms" ? senderParts(w) : null;
   };
   // Two of a group's people are two runs, even when they are called the same.
   const whoKey = (m: ThreadMessage) => `${label(m)}\u0001${sender(m)?.key ?? ""}`;
@@ -1076,6 +1176,32 @@ function Thread(props: { contact: string; name: string; owner: boolean; line: st
   });
   // A message's place: its number counts within its own thread (a send's, within the record's history), so both go in.
   const keyOf = (m: ThreadMessage) => `${m.thread ?? ""}:${m.seq}`;
+  // Each run's messages, by key, at its first one's place (null at every other): who sent them is said once, over it.
+  const runs = createMemo((): (string[] | null)[] => {
+    let run: string[] = [];
+    let last: { day: string; who: string } | null = null;
+    return shown().map((m) => {
+      const now = { day: dayHeading(m.at), who: whoKey(m) };
+      const goesOn = !!last && last.day === now.day && last.who === now.who;
+      last = now;
+      if (!goesOn) return (run = [keyOf(m)]);
+      run.push(keyOf(m));
+      return null;
+    });
+  });
+  /** Who a message is from, where they are named from the header over it. */
+  const nameable = (m: ThreadMessage) => (!m.name && namesSender(props.group, sender(m)) ? sender(m) : null);
+  // The field goes with its header, as in the channel's chat: whoever it names was named elsewhere (People, another
+  // device). Left open unseen, it would come back with an Undo. Never while its own save is under way.
+  createEffect(
+    () => {
+      const at = naming.at();
+      return at !== null && !naming.busy() && !!page() && !shown().some((m, i) => !!runs()[i] && namedAt(at, keyOf(m), runs()[i]!) && !!nameable(m));
+    },
+    (gone) => {
+      if (gone) naming.close();
+    },
+  );
   let list: HTMLOListElement | undefined;
   let box: HTMLDivElement | undefined;
   // Find (Wave F): every thread of the conversation asked of the hub as one, not only the messages read in; a match
@@ -1171,14 +1297,13 @@ function Thread(props: { contact: string; name: string; owner: boolean; line: st
                     const prev = () => (i > 0 ? shown()[i - 1] : undefined);
                     const day = () => dayHeading(m().at);
                     const newDay = () => !prev() || dayHeading(prev()!.at) !== day();
-                    const newWho = () => newDay() || whoKey(prev()!) !== whoKey(m());
                     return (
                       <>
                         <Show when={newDay()}>
                           <li class="aday">{day()}</li>
                         </Show>
                         <li class={{ atm: true, ame: mine(m()) }} data-seq={m().seq} data-key={keyOf(m())}>
-                          <Show when={newWho()}>
+                          <Show when={runs()[i]}>
                             <span class="atmh">
                               {/* The assistant's own picture before its name, where one is set: never on "Your agent". */}
                               <Show when={(m().from === "assistant" || m().from === "your_agent") && view() === "messages" && !m().name}>
@@ -1187,17 +1312,27 @@ function Thread(props: { contact: string; name: string; owner: boolean; line: st
                               {/* A name they gave the line themselves is marked `~` and says their handle (never a provider's own
                                   id); the owner's own is set apart. A screen reader hears it as the channel chat says it
                                   (`senderWords`): the name, unverified, the handle. */}
-                              <b class={{ own: !!sender(m())?.is_owner, prov: sender(m())?.source === "provider" }} title={senderHover(sender(m()))}>
-                                <Show when={!props.owner && sender(m())?.source === "provider" ? sender(m()) : null} fallback={label(m())}>
-                                  {(w) => (
-                                    <>
-                                      <span aria-hidden="true">~</span>
-                                      {w().name}
-                                      <span class="sr">{senderAside(w())}</span>
-                                    </>
-                                  )}
-                                </Show>
-                              </b>
+                              <Show
+                                when={nameable(m())}
+                                fallback={
+                                  <>
+                                    <b class={{ own: !!sender(m())?.is_owner, prov: sender(m())?.source === "provider", anon: !m().name && sender(m())?.source === "address", sms: sender(m())?.source === "sms" }} title={senderHover(sender(m()))}>
+                                      <Show when={!props.owner && sender(m())?.source === "provider" ? sender(m()) : null} fallback={bySms(m())?.[0] ?? label(m())}>
+                                        {(w) => (
+                                          <>
+                                            <span aria-hidden="true">~</span>
+                                            {w().name}
+                                            <span class="sr">{senderAside(w())}</span>
+                                          </>
+                                        )}
+                                      </Show>
+                                    </b>
+                                    <Show when={bySms(m())}>{(parts) => <span class="amark">{parts()[1]}</span>}</Show>
+                                  </>
+                                }
+                              >
+                                {(w) => <SenderName naming={naming} at={keyOf(m())} keys={runs()[i] ?? undefined} who={w()} />}
+                              </Show>
                               <time class="num"><bdi>{clockOf(m().at)}</bdi></time>
                             </span>
                           </Show>

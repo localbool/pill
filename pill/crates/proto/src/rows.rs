@@ -362,6 +362,14 @@ pub struct Workspace {
     /// Whether the hub rolls out a verified release on the track by itself.
     #[serde(default, skip_serializing_if = "crate::fleet::AutoUpdate::is_off")]
     pub auto_update: crate::fleet::AutoUpdate,
+    /// When in the day auto-update may start a rollout. A start of the
+    /// member's own is never held to it.
+    #[serde(default, skip_serializing_if = "crate::fleet::AutoUpdateSchedule::is_default")]
+    pub auto_update_schedule: crate::fleet::AutoUpdateSchedule,
+    /// The hub downloads and checks the release offered ahead of time,
+    /// installing nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_update_download: bool,
     /// What the threads' file tools reach on the workspace's machines,
     /// where neither the machine nor the project says
     /// (`workspace.set_folder_access`, [`effective_folder_access`]). Every
@@ -1206,6 +1214,12 @@ impl Contact {
         self.cards_public_links != Some(false)
     }
 
+    /// Whether an SMS in their name is taken as theirs
+    /// ([`crate::assistant::ContactAccess::sms`]).
+    pub fn lets_sms_in(&self) -> bool {
+        self.access.as_ref().is_some_and(|access| access.sms)
+    }
+
     /// Whether it is a group: reached at a group's id.
     pub fn is_group(&self) -> bool {
         !self.addresses.is_empty() && self.addresses.iter().all(|at| at.kind.as_deref() == Some("group_id"))
@@ -1703,7 +1717,8 @@ pub struct ProjectSettings {
     pub hive_heartbeat_mins: Option<u32>,
     /// Hive check-in skips a project that is inactive: no open work, and
     /// no routine run, discussion or newly ready outcome since the last
-    /// one. On unless turned off.
+    /// one. A daily Horizon check, or an open ask 12 hours unrefreshed,
+    /// still wakes it. On unless turned off.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub hive_check_in_skip_when_inactive: bool,
     /// Whether what the project's threads do is remembered across them.
@@ -2031,6 +2046,22 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(skip)]
     pub check_in_at_work: Vec<ThreadId>,
+    /// When a periodic check-in last named each open ask to refresh (over
+    /// 12 hours old: still true, or withdrawn or changed): none is named
+    /// again until 12 hours on. Only asks still open, the member's and not
+    /// held, pruned as each periodic check-in opens. Kept by the hub, never
+    /// told to a thread.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(skip)]
+    pub check_in_ask_refreshed_at: BTreeMap<AskId, Millis>,
+    /// When a periodic check-in last named every ask then due a refresh: a
+    /// quiet project is not woken for one due since until 12 hours on, so
+    /// asks raised apart wake it once. None while some due had no room to
+    /// be named: the next beat names them. A failed check-in's asks wake it
+    /// whatever this says. Kept by the hub, never told to a thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub check_in_ask_refresh_at: Option<Millis>,
     /// How the hub runs the project's check-ins and dispatch: lane WIP
     /// limits, the most it starts at once, the idle-claim nudge and
     /// reclaim, stale items and micro check-ins
@@ -2295,6 +2326,10 @@ pub struct PendingPeriodic {
     /// names those again too, as Hive never saw them settled.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub at_work: Vec<ThreadId>,
+    /// The asks it named to refresh ([`Project::check_in_ask_refreshed_at`]):
+    /// a retry names those again, as Hive never took them in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asks_to_refresh: Vec<AskId>,
 }
 
 /// What the hub's micro check-ins remember of a project.
@@ -2689,6 +2724,20 @@ pub enum Capacity {
     Resource {
         resource: ResourceId,
     },
+    /// Cloud sandboxes awake at once: a provider's limit (`provider`), or
+    /// the limit across them all (none). The hub's alone to wait on, so no
+    /// tool is offered it.
+    ///
+    /// Rollback: `Capacity` has no `#[serde(other)]` fallback, so a build
+    /// from before this variant cannot read a queue entry that waits on it
+    /// (its row fails to parse, and the queue's list with it). Rolling a hub
+    /// back past it needs those waits drained first: clear the limits, and
+    /// each is let in, or take them out of the queue.
+    #[schemars(skip)]
+    Sandbox {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<SandboxProviderId>,
+    },
     /// An account that serves only a member's own turns is the only one
     /// for the model, and this turn is not one of them.
     Account {
@@ -2730,6 +2779,8 @@ impl Capacity {
             Capacity::Role { role } => format!("role:{role}"),
             Capacity::Model { model } => format!("model:{model}"),
             Capacity::Resource { resource } => format!("resource:{resource}"),
+            Capacity::Sandbox { provider: Some(provider) } => format!("sandbox:{provider}"),
+            Capacity::Sandbox { provider: None } => "sandbox".to_owned(),
             Capacity::Account { account } => format!("account:{account}"),
             Capacity::Reach {
                 needs,
@@ -5753,6 +5804,11 @@ pub struct QueuedMessage {
     /// The name the line showed for who sent it, as the provider gave it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via_from_name: Option<String>,
+    /// It came in a group by SMS, where anyone can write in someone's name:
+    /// `via_from` is what it said, never proof of who sent it, so it is
+    /// never told or kept as the owner's or a contact's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub via_unproven: bool,
     /// The group it came in on there, by the provider's key: none for a
     /// 1:1 message. What is said back about it goes to the group, never
     /// to its sender alone.
@@ -6519,6 +6575,30 @@ pub struct Thread {
     /// into it unasked; it never widens a folder the thread was given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_sandbox_workspace: Option<String>,
+    /// The turn running now was placed in its node's Isolated VM: said by the
+    /// hub as that turn starts (`hub.turn_started`, `hub.turn_begun`), and
+    /// gone and kept exactly as `turn_in_sandbox` is. Fixed for the turn: a
+    /// target changed while it runs takes it out of no VM, so what holds a
+    /// thread in one holds this turn to its end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turn_in_vm: bool,
+    /// The turn the hub said it placed on no machine and at no place
+    /// (`hub.turn_started`, `hub.turn_begun`), by its id: it runs in a cloud
+    /// sandbox even where the thread's target, changed as it was placed,
+    /// allows none, so nothing else on the row says one (`turn_in_sandbox`
+    /// stays false). Read only against the turn it names, running or, while
+    /// `holds_work`, just over; never by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_off_machines: Option<TurnId>,
+    /// The node the hub said it placed the turn running now, or the last
+    /// one, on (`hub.turn_started` naming it). None for a turn it placed on
+    /// none, or has not said of yet, and for one its harness or its parent's
+    /// began by itself: such a turn runs wherever that harness does, whatever
+    /// `node` says from before. Unlike `helper_of_turn`, nothing its parent
+    /// asks for but a new task changes it. What says a helper runs on its
+    /// own node, never in the sandbox or Isolated VM of the thread it helps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_node: Option<NodeId>,
     /// The routine whose run the turn it runs now (or ran last) is: the
     /// message that turn took came from it, or a steer of it did
     /// ([`QueuedMessage::from_routine`]).
@@ -7124,14 +7204,6 @@ pub const LINEAGE_DEPTH_MOST: u8 = 4;
 /// again. Carried only on the same request (his message, its job's end,
 /// its helpers, a peer's answer, his answer to its ask), never by a
 /// routine, a timer, a watch, a contact or an unsolicited peer.
-/// The member's word a helper whose answer waits for the last of all
-/// carried up when it ended ([`Thread::helper_answers_pending_directed`]).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct HelperDirected {
-    pub helper: ThreadId,
-    pub directed_by: DirectAuth,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DirectAuth {
     pub member: MemberId,
@@ -7165,6 +7237,14 @@ impl DirectAuth {
     pub fn up(&self) -> Option<DirectAuth> {
         Some(DirectAuth { member: self.member.clone(), depth: self.depth.checked_sub(1)?, root_thread: self.root_thread.clone() })
     }
+}
+
+/// The member's word a helper whose answer waits for the last of all
+/// carried up when it ended ([`Thread::helper_answers_pending_directed`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HelperDirected {
+    pub helper: ThreadId,
+    pub directed_by: DirectAuth,
 }
 
 /// A question one thread asked another directly. Hive is not told.
@@ -7392,13 +7472,10 @@ pub enum RoutineWhen {
     Watch(crate::routine_script::RoutineWatch),
     // One of an integration's `triggers[]` (an outbound `stream` or a cursor
     // `poll`, never a webhook), run on the node that keeps its profile:
-    // each event sets the routine off as a watcher's line does. Left out of
-    // the tools' schema so every routine tool stays within its ceiling
-    // (`tool_budgets`: even a one-line hint would pass the routine tools'
-    // and `assistant_routine_upsert`'s few bytes of room). Its JSON shape,
-    // defaults and rules are documented in `docs/plugins/integration.md`
-    // ("Routines: the trigger and gate JSON shapes").
-    #[schemars(skip)]
+    // each event sets the routine off as a watcher's line does. In the
+    // routine tools' schemas; each field's default and rules are documented
+    // in `docs/plugins/integration.md` ("Routines: the trigger and gate JSON
+    // shapes").
     IntegrationTrigger(crate::routine_script::IntegrationTriggerWatch),
 }
 
@@ -9272,6 +9349,11 @@ pub struct Job {
     /// The provider a sandbox job runs on and why it went there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<crate::sandbox_jobs::JobPlacement>,
+    /// When a sandbox job not started yet was last said to run next
+    /// (`queue.run_next`), as [`QueueEntry::run_next`] says it of a queue
+    /// entry: the hub's scheduler, which has its line, serves it first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_next: Option<Millis>,
     /// The kept secrets the hub gives it as environment variables: each
     /// variable's name to the secret's name, never a value.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

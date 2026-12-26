@@ -42,7 +42,10 @@
 //!   word in the turn. A link that opens while an ask for the same share
 //!   waits withdraws that ask. *Keep in-app only* on an ask about a card
 //!   whose link is out takes the link down from the answer itself
-//!   ([`listen`]), never waiting for the agent to take the answer up.
+//!   ([`listen`]), never waiting for the agent to take the answer up. On a
+//!   channel, the agent sends the owner a one-use end-to-end encrypted form
+//!   that answers it (`secret_intake_link`, `mode: card_approve`), good
+//!   until the ask is answered anywhere or withdrawn ([`burn_links`]).
 //! - **Seven days** a public link lives unless told otherwise, and
 //!   `card_revoke` turns it off at once, with every unlock cookie.
 //! - **Actions** an interactive card posts (`POST /action`) reach its
@@ -58,6 +61,7 @@
 //! the answer goes back as a `CardHead` and its body in chunks.
 
 pub mod app;
+pub mod approve_link;
 pub mod channel;
 pub mod http;
 pub mod safe_text;
@@ -1484,6 +1488,9 @@ struct Terms<'a> {
     /// The card's link is out and live now. Shown to the member, never in
     /// the digest: the same terms, approved, are the same link.
     already_public: bool,
+    /// The link keeps the end it has: not put out by this, nor given
+    /// another. Its time left runs on while the ask waits.
+    keeps_expiry: bool,
 }
 
 impl Terms<'_> {
@@ -1526,14 +1533,71 @@ impl SameCard {
     }
 }
 
+/// The days a link has left, to the nearest one: none once it has ended.
+fn days_left(at: Millis, now: Millis) -> i64 {
+    ((at.saturating_sub(now) as f64 / 86_400_000.0).round() as i64).max(0)
+}
+
+/// The whole hours a link has left where its days would say none: under
+/// twelve hours, 0 in its last one, -1 once it has ended (from the very
+/// moment, as [`Card::status`] has it).
+fn hours_left(at: Millis, now: Millis) -> Option<i64> {
+    match at.saturating_sub(now) {
+        ..=0 => Some(-1),
+        left => (left < 43_200_000).then_some(left / 3_600_000),
+    }
+}
+
+/// When a link ends, in the ask's words.
+fn expiry_words(expires: Option<Millis>, now: Millis) -> String {
+    let Some(at) = expires else { return "never expires".into() };
+    match (hours_left(at, now), days_left(at, now)) {
+        (Some(..0), _) => "has expired".into(),
+        (Some(0), _) => "expires in under 1 hour".into(),
+        (Some(1), _) => "expires in 1 hour".into(),
+        (Some(h), _) => format!("expires in {h} hours"),
+        (None, 1) => "expires in 1 day".into(),
+        (None, d) => format!("expires in {d} days"),
+    }
+}
+
+/// The terms an approval ask asked about, as the app is told them now
+/// (`cards.approval`): what was asked, but whether the card's link is out,
+/// and the time left on an end the link keeps, as its card stands
+/// (`card`: the one the ask is about). With none, a card still to be made or
+/// an ask kept before its card was, as it was asked.
+fn terms_now(asked: store::AskedTerms, card: Option<&Card>, now: Millis) -> Value {
+    let (asked, hours) = as_it_stands(asked, card, now);
+    let mut said = json!(asked);
+    if let Some(hours) = hours {
+        said["expires_in_hours"] = json!(hours);
+    }
+    said
+}
+
+/// [`terms_now`], for the hub's own form: the terms, and the hours left
+/// where [`hours_left`] says them.
+fn as_it_stands(mut asked: store::AskedTerms, card: Option<&Card>, now: Millis) -> (store::AskedTerms, Option<i64>) {
+    if let Some(card) = card {
+        asked.already_public = link_is_out(card, now);
+    }
+    let ends = card.filter(|_| asked.keeps_expiry).map(|card| card.expires_at);
+    if let Some(at) = ends {
+        asked.expires_in_days = at.map(|at| days_left(at, now));
+    }
+    let hours = ends.flatten().and_then(|at| hours_left(at, now));
+    (asked, hours)
+}
+
+/// Whether anyone can open the card's link now. One past its expiry answers
+/// nobody: put out again, never "already" public.
+fn link_is_out(card: &Card, now: Millis) -> bool {
+    card.visibility == CardVisibility::PublicLink && card.status(now) == CardStatus::Active
+}
+
 /// The approval ask for a share.
 fn approval_ask(caller: &Caller, terms: &Terms<'_>, expires: Option<Millis>, now: Millis) -> Value {
-    let days = expires.map(|at| ((at - now) as f64 / 86_400_000.0).round() as i64);
-    let expiry = match days {
-        Some(1) => "expires in 1 day".to_owned(),
-        Some(d) => format!("expires in {d} days"),
-        None => "never expires".to_owned(),
-    };
+    let expiry = expiry_words(expires, now);
     let scope = if caller.project.is_some() { "in this project" } else { "from your Assistant" };
     let out = terms.already_public;
     let option = |id: &str, label: &str, consequence: &str| ChoiceOption { id: id.into(), label: label.into(), consequence: consequence.into(), blocks: Vec::new() };
@@ -1735,6 +1799,7 @@ async fn withdraw_waiting(way: &WayIn, cards: &Cards, caller: &Caller, digest: &
                 way.send(Actor::Thread { thread: caller.thread.clone() }, None, "ask.withdraw", withdraw, Vec::new())
                     .await
                     .map_err(|why| format!("{ask} for this same share could not be withdrawn ({why}): if it was just answered, call again with `approval: \"{ask}\"`"))?;
+                burn_links(way, &ask);
                 over.push(ask);
             }
             // Withdrawn as an earlier try opened, whose write then failed.
@@ -1774,6 +1839,7 @@ async fn withdraw_others(way: &WayIn, cards: &Cards, caller: &Caller, digest: &s
                 eprintln!("pill-hub: cards: {other}, for a share {ask} decided, was not withdrawn: {why}");
                 continue;
             }
+            burn_links(way, &other);
         } else if row.state != AskState::Withdrawn {
             continue;
         }
@@ -1861,11 +1927,12 @@ async fn gate(way: &WayIn, cards: &Cards, caller: &Caller, explicit: bool, blank
     let asked = store::AskedTerms {
         title: terms.title.to_owned(),
         kind: terms.kind.to_owned(),
-        expires_in_days: expires.map(|at| ((at - now) as f64 / 86_400_000.0).round() as i64),
+        expires_in_days: expires.map(|at| days_left(at, now)),
         password: terms.password_by,
         replaces_yours: terms.replaces_yours,
         preview_hidden: terms.og == CardOgMode::Minimal || terms.password_by.is_some(),
         already_public: terms.already_public,
+        keeps_expiry: terms.keeps_expiry,
     };
     let about = CardId::parse(terms.target).ok();
     cards.blocking(move |store| store.record_approval(&id, &thread, &digest, &asked, about.as_ref(), same_card.content.as_deref(), now)).await??;
@@ -1876,14 +1943,22 @@ async fn gate(way: &WayIn, cards: &Cards, caller: &Caller, explicit: bool, blank
 /// card's link what is no yes from the answer itself ([`kept_in_app`]),
 /// whether or not the agent that asked ever takes the answer up. Told by the
 /// record's writer, it hands only the ask's id on. First, those no hub heard
-/// (it stopped between the answer and the card).
+/// (it stopped between the answer and the card). Each of the two, and an ask
+/// withdrawn, spends every one-use form link that could answer it
+/// ([`burn_links`]).
 pub fn listen(way: &Arc<WayIn>) {
-    let (tx, mut rx) = mpsc::unbounded_channel::<AskId>();
+    // An ask, and whether its share's answer changed (else it was withdrawn).
+    let (tx, mut rx) = mpsc::unbounded_channel::<(AskId, bool)>();
     way.record.subscribe(move |events| {
-        // The share's own answer: another part of the ask says nothing of it.
-        for event in events.iter().filter(|event| matches!(event.kind, EventKind::AskPartAnswered | EventKind::AskTakenBack) && event.row.kind == RowKind::Ask && event.detail["part"] == json!(APPROVAL_PART)) {
+        for event in events.iter().filter(|event| event.row.kind == RowKind::Ask) {
+            let answer = match event.kind {
+                // The share's own answer: another part of the ask says nothing of it.
+                EventKind::AskPartAnswered | EventKind::AskTakenBack if event.detail["part"] == json!(APPROVAL_PART) => true,
+                EventKind::AskWithdrawn => false,
+                _ => continue,
+            };
             if let Ok(ask) = event.row.id.parse::<AskId>() {
-                let _ = tx.send(ask);
+                let _ = tx.send((ask, answer));
             }
         }
     });
@@ -1906,12 +1981,26 @@ pub fn listen(way: &Arc<WayIn>) {
                 eprintln!("pill-hub: cards: whether {ask} is over was not read: {why}");
             }
         }
-        while let Some(ask) = rx.recv().await {
+        while let Some((ask, answer)) = rx.recv().await {
             let Some(way) = weak.upgrade() else { return };
+            burn_links(&way, &ask);
+            if !answer {
+                continue;
+            }
             // Its own task: a card's lock may be held a while.
             tokio::spawn(async move { keep_in_app(&way, &ask).await });
         }
     });
+}
+
+/// Spends every one-use form link that could still answer `ask`'s share
+/// (`SecretIntakeMode::CardApprove`): it was answered, taken back or
+/// withdrawn. Never what holds one to a share that waits, which is read from
+/// the record as each form asks (`app::waiting`).
+pub(crate) fn burn_links(way: &WayIn, ask: &AskId) {
+    if let Err(why) = way.keys.burn_card_approve_links(ask) {
+        eprintln!("pill-hub: cards: the form links for {ask} were not let go: {why}");
+    }
 }
 
 async fn keep_in_app(way: &WayIn, ask: &AskId) {
@@ -1936,6 +2025,7 @@ async fn retire(way: &WayIn, ask: &AskId) -> Result<(), String> {
     if !is_over(row.as_ref(), cards.now()) {
         return Ok(());
     }
+    burn_links(way, ask);
     let ask = ask.clone();
     cards.blocking(move |store| store.retire_approval(&ask)).await?
 }
@@ -1969,6 +2059,7 @@ async fn withdraw_spent(way: &WayIn, cards: &Cards, card: &CardId, told: Option<
             eprintln!("pill-hub: cards: {ask} about a card kept in Pill was not withdrawn: {why}");
             continue;
         }
+        burn_links(way, &ask);
         if Some(&thread) != told {
             let text = format!("Your ask {ask} about {card}'s public link was withdrawn: the member wants that card in Pill alone, so its link is off. Nothing you asked for was done.");
             if let Err(why) = tell_thread(way, &thread, text).await {
@@ -2224,7 +2315,7 @@ fn asked_answer(ask: &AskId, tool: &str) -> String {
     json!({
         "status": "approval_needed",
         "ask": ask,
-        "next": format!("A public link needs the member's approval: an Inbox ask is raised. Once it is answered, call `{tool}` again with the same arguments and `approval: \"{ask}\"`. Nothing was changed yet."),
+        "next": format!("A public link needs the member's approval: an Inbox ask is raised. Once it is answered, call `{tool}` again with the same arguments and `approval: \"{ask}\"`. Nothing was changed yet. If you ask the owner on an external channel (iMessage, WhatsApp, Telegram), call `secret_intake_link` with `mode: \"card_approve\"` and `ask: \"{ask}\"`, and write the placeholder it answers with alone on its own line in the message (`channel_send`, `to: member`): Pill puts the one-use link in its place on the way to the owner's own chat, an end-to-end encrypted page where they approve it and may set its password. You are never given the link. Never ask for a password in chat."),
     })
     .to_string()
 }
@@ -2363,7 +2454,7 @@ async fn create(way: &WayIn, cards: &Cards, caller: &Caller, actor: &Actor, a: C
     let mut members_password = None;
     if visibility == CardVisibility::PublicLink {
         let kind = payload.subkind().unwrap_or(payload.kind());
-        let terms = Terms { target: "new", title: payload.title(), kind, expires_in_days: a.expires_in_days, no_expiry: a.no_expiry, password_by: a.password.as_ref().map(|_| PasswordBy::Agent), replaces_yours: false, og: og_mode, already_public: false };
+        let terms = Terms { target: "new", title: payload.title(), kind, expires_in_days: a.expires_in_days, no_expiry: a.no_expiry, password_by: a.password.as_ref().map(|_| PasswordBy::Agent), replaces_yours: false, og: og_mode, already_public: false, keeps_expiry: false };
         let (shown, html) = (payload.clone(), a.html.clone());
         let content = cards.blocking(move |_| content_digest(&shown, html.as_deref())).await??;
         // A link that never expires needs the member's own word or his
@@ -2629,9 +2720,8 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
         } else {
             None
         };
-        // One past its expiry answers nobody: put out again, never "already".
-        let already_public = card.visibility == CardVisibility::PublicLink && card.status(now) == CardStatus::Active;
-        let terms = Terms { target: &target, title: card.payload.title(), kind: &kind, expires_in_days: a.expires_in_days, no_expiry: a.no_expiry, password_by, replaces_yours, og: og_after, already_public };
+        let already_public = link_is_out(&card, now);
+        let terms = Terms { target: &target, title: card.payload.title(), kind: &kind, expires_in_days: a.expires_in_days, no_expiry: a.no_expiry, password_by, replaces_yours, og: og_after, already_public, keeps_expiry: !publishing && new_expiry.is_none() };
         let expires = new_expiry.unwrap_or(if publishing { expiry_of(None, false, CardVisibility::PublicLink, now)? } else { card.expires_at });
         // Loosening a link that is out, or dropping its expiry, needs the
         // member's word or answer; blanket approval covers a new link alone,

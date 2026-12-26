@@ -185,6 +185,7 @@ pub(crate) fn capacity_exists(ctx: &Ctx, of: &Capacity) -> R<()> {
         Capacity::Reach { .. } => invalid(
             "only the record waits on a reach; wait on a place or an account by its name",
         ),
+        Capacity::Sandbox { .. } => invalid("only the record waits for a cloud sandbox to have room"),
     }
 }
 
@@ -2095,9 +2096,10 @@ fn unclaimed_for(item: &Item, renewed: &ThreadId) -> String {
 /// holder alike: the lease refreshed, written and told, its epoch kept.
 /// `asked_until`: when the renewal asks the lease to end. `touch`: the
 /// claim is touched too (activity: idle from now, its nudge and stalled
-/// count cleared); the hub's own `item.renew` keepalive is not, leaving
+/// count cleared); the hub's own `item.renew` keepalive, and its renewal for
+/// a thread blocked on an ask (`hub::lapse_leases`), are not, leaving
 /// `active_at`, `nudged_at` and `idle_check_ins` as they were.
-fn renew_tail(ctx: &mut Ctx, mut item: Item, thread: &ThreadId, asked_until: Millis, touch: bool) -> R<()> {
+pub(crate) fn renew_tail(ctx: &mut Ctx, mut item: Item, thread: &ThreadId, asked_until: Millis, touch: bool) -> R<()> {
     let Some(claim) = &mut item.claim else {
         return conflict("the item is not claimed");
     };

@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pill_git_handoff::{
-    bundle_header, check_lease, is_protected_branch, is_protected_tag, named_branch, origin_branch, parse_ls_remote, rewritable_branch, sha256_file, unique_name, ApplyRequest, BaseCheck, BridgeFiles, BridgePlan, Deleted, ExportRequest, Git, PushOptions, Pushed, Remote, TagDeleted, BRIDGE_COMMITS_MOST,
-    DELETE_BATCH_MOST, UNSHALLOW_COMMITS_MOST, ZERO_OID,
+    bundle_header, check_lease, is_protected_branch, is_protected_tag, named_branch, origin_branch, parse_ls_remote, rewritable_branch, sha256_file, unique_name, ApplyRequest, BaseCheck, BridgeFiles, BridgePlan, BundleImport, Deleted, ExportRequest, Git, PushOptions, Pushed, Remote, TagDeleted, BRIDGE_COMMITS_MOST,
+    DELETE_BATCH_MOST, DROPPED_PIN_TTL, UNSHALLOW_COMMITS_MOST, ZERO_OID,
 };
 use pill_proto::wire::{GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BUNDLE_MOST};
 
@@ -107,6 +107,19 @@ fn fetch_into(git: &Git, tmp: &Dir, cache: &Path, bare: &Path, repo: &Path, info
 /// the bridge built for it, if any.
 #[allow(clippy::too_many_arguments)]
 fn fetch_within(git: &Git, tmp: &Dir, cache: &Path, bare: &Path, repo: &Path, info: &pill_proto::wire::GitExportInfo, bundle: &Path, most: usize) -> Result<(pill_git_handoff::Applied, Option<BridgePlan>), String> {
+    fetch_by(git, git, tmp, cache, bare, repo, info, bundle, most)
+}
+
+type Fetch = fn(&Git, &Dir, &Path, &Path, &Path, &pill_proto::wire::GitExportInfo, &Path, usize) -> Result<(pill_git_handoff::Applied, Option<BridgePlan>), String>;
+
+/// [`fetch_within`] as a node lands one: git kept to the receiver's folder.
+#[allow(clippy::too_many_arguments)]
+fn fetch_kept(git: &Git, tmp: &Dir, cache: &Path, bare: &Path, repo: &Path, info: &pill_proto::wire::GitExportInfo, bundle: &Path, most: usize) -> Result<(pill_git_handoff::Applied, Option<BridgePlan>), String> {
+    fetch_by(&git.clone().within(&repo.canonicalize().unwrap()), git, tmp, cache, bare, repo, info, bundle, most)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fetch_by(applies: &Git, git: &Git, tmp: &Dir, cache: &Path, bare: &Path, repo: &Path, info: &pill_proto::wire::GitExportInfo, bundle: &Path, most: usize) -> Result<(pill_git_handoff::Applied, Option<BridgePlan>), String> {
     let (needs, _) = bundle_header(bundle)?;
     let checked = git.check_prerequisites(repo, &info.base_commit, &needs)?;
     assert_eq!(checked.has_base, checked.missing_prerequisites.iter().all(|sha| *sha != info.base_commit), "the base is missing exactly when it is not held: {checked:?}");
@@ -119,7 +132,7 @@ fn fetch_within(git: &Git, tmp: &Dir, cache: &Path, bare: &Path, repo: &Path, in
     };
     let target = format!("refs/pill/handoffs/{}", info.branch);
     let bridge = plan.as_ref().map(|plan| BridgeFiles { pack: &pack, sha256: &plan.sha256, new_shallow_roots: &plan.new_shallow_roots, drop_shallow_roots: &plan.drop_shallow_roots });
-    let applied = git.apply(&ApplyRequest { folder: repo, branch: &info.branch, bundle, bundle_sha256: &info.bundle_sha256, bridge, target_ref: &target, expected_commit: &info.commit, checkout: false, reads_only: true })?;
+    let applied = applies.apply(&ApplyRequest { folder: repo, branch: &info.branch, bundle, bundle_sha256: &info.bundle_sha256, bridge, target_ref: &target, expected_commit: &info.commit, checkout: false, reads_only: true })?;
     Ok((applied, plan))
 }
 
@@ -1087,6 +1100,12 @@ fn hidden_parent_handoff(git: &Git, tmp: &Dir, bare: &Path, dev: &Path, then: im
 /// leaves the boundary exactly as it was.
 #[test]
 fn a_shallow_publishers_hidden_parents_are_cut_off_on_a_shallow_receiver_alone() {
+    for fetch in [fetch_within as Fetch, fetch_kept] {
+        a_shallow_publishers_hidden_parents_are_cut_off_on_a_shallow_receiver_alone_by(fetch);
+    }
+}
+
+fn a_shallow_publishers_hidden_parents_are_cut_off_on_a_shallow_receiver_alone_by(fetch_within: Fetch) {
     let tmp = Dir::new("hidden");
     let git = Git::default();
     let (bare, dev, b0) = origin(&tmp);
@@ -1111,6 +1130,7 @@ fn a_shallow_publishers_hidden_parents_are_cut_off_on_a_shallow_receiver_alone()
     let r = sandbox(&tmp, "r", &bare);
     let before = packs_of(&r);
     assert_eq!(git.hidden_parent_cuts(&r, &bundle, &info.commit).unwrap(), std::slice::from_ref(&s1));
+    assert_eq!(git.clone().within(&r.canonicalize().unwrap()).hidden_parent_cuts(&r, &bundle, &info.commit).unwrap(), std::slice::from_ref(&s1), "kept to its folder");
     assert_eq!(packs_of(&r), before, "looking into the bundle wrote nothing here");
     let (got, plan) = fetch_within(&git, &tmp, &cache, &bare, &r, &info, &bundle, BRIDGE_COMMITS_MOST).unwrap();
     assert!(!got.bridged && plan.is_none());
@@ -1175,6 +1195,12 @@ fn a_shallow_publishers_hidden_parents_are_cut_off_on_a_shallow_receiver_alone()
 /// once the handoff's ref has moved.
 #[test]
 fn a_hidden_parent_fetch_never_fetches_a_submodule() {
+    for fetch in [fetch_within as Fetch, fetch_kept] {
+        a_hidden_parent_fetch_never_fetches_a_submodule_by(fetch);
+    }
+}
+
+fn a_hidden_parent_fetch_never_fetches_a_submodule_by(fetch_within: Fetch) {
     let tmp = Dir::new("hidden-sub");
     let git = Git::default();
     let (bare, dev, _b0) = origin(&tmp);
@@ -1804,6 +1830,12 @@ fn a_drifted_base_under_two_roots_takes_the_one_that_fits_when_both_do_not() {
 /// pack is installed and C3 taken out of the boundary.
 #[test]
 fn refetching_an_earlier_handoff_deepens_a_root_left_beside_its_base() {
+    for fetch in [fetch_within as Fetch, fetch_kept] {
+        refetching_an_earlier_handoff_deepens_a_root_left_beside_its_base_by(fetch);
+    }
+}
+
+fn refetching_an_earlier_handoff_deepens_a_root_left_beside_its_base_by(fetch_within: Fetch) {
     let tmp = Dir::new("refetch");
     let git = Git::default();
     let d = diverged(&tmp);
@@ -1838,6 +1870,12 @@ fn refetching_an_earlier_handoff_deepens_a_root_left_beside_its_base() {
 /// history under: the root is taken out of the boundary once fetched.
 #[test]
 fn a_descendant_bundle_deepens_an_intermediate_shallow_root() {
+    for fetch in [fetch_within as Fetch, fetch_kept] {
+        a_descendant_bundle_deepens_an_intermediate_shallow_root_by(fetch);
+    }
+}
+
+fn a_descendant_bundle_deepens_an_intermediate_shallow_root_by(fetch_within: Fetch) {
     let tmp = Dir::new("descendant");
     let git = Git::default();
     let d = diverged(&tmp);
@@ -1863,6 +1901,12 @@ fn a_descendant_bundle_deepens_an_intermediate_shallow_root() {
 /// the boundary at once; C1 is never asked for.
 #[test]
 fn deepening_past_a_shallow_publishers_cut_makes_the_cut_the_new_root() {
+    for fetch in [fetch_within as Fetch, fetch_kept] {
+        deepening_past_a_shallow_publishers_cut_makes_the_cut_the_new_root_by(fetch);
+    }
+}
+
+fn deepening_past_a_shallow_publishers_cut_makes_the_cut_the_new_root_by(fetch_within: Fetch) {
     let tmp = Dir::new("deepen-hidden");
     let git = Git::default();
     let d = diverged(&tmp);
@@ -1973,6 +2017,12 @@ fn a_criss_cross_diverged_base_is_bridged_below_every_merge_base() {
 /// from C3 with its parent B0 a prerequisite held.
 #[test]
 fn deepening_drops_a_lower_shallow_root_met_on_the_way() {
+    for fetch in [fetch_within as Fetch, fetch_kept] {
+        deepening_drops_a_lower_shallow_root_met_on_the_way_by(fetch);
+    }
+}
+
+fn deepening_drops_a_lower_shallow_root_met_on_the_way_by(fetch_within: Fetch) {
     let tmp = Dir::new("deepen-levels");
     let git = Git::default();
     let d = diverged(&tmp);
@@ -4956,4 +5006,283 @@ fn a_default_branch_that_cannot_be_read_refuses_rather_than_skips_the_history_ch
         let why = git.check_shares_history_with_default(&broken, default, &b0).unwrap_err();
         assert!(why.contains("for-each-ref"), "{why}");
     }
+}
+
+// --------------------------------------- handoffs stacked on unpushed ones
+
+/// `branch`, checked out in `repo`, bundled past `base`.
+fn bundled(git: &Git, tmp: &Dir, repo: &Path, base: &str) -> (pill_proto::wire::GitExportInfo, PathBuf) {
+    let out = tmp.at(&unique_name("stacked-"));
+    let info = git.export(&ExportRequest { folder: repo, branch: None, commit: None, base: Some(base), max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &out }).unwrap();
+    assert_eq!(info.base_commit, base);
+    (info, out)
+}
+
+fn part<'a>(info: &'a pill_proto::wire::GitExportInfo, bundle: &'a Path) -> BundleImport<'a> {
+    BundleImport { bundle, branch: &info.branch, commit: &info.commit }
+}
+
+/// What the cache's folder holds, and its refs: neither changes in a join.
+fn beside(cache: &Path) -> (Vec<String>, String) {
+    let mut names: Vec<String> = std::fs::read_dir(cache.parent().unwrap()).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    (names, sh(cache, &["for-each-ref"]))
+}
+
+/// A bridge to a handoff built on one never pushed is cut from the cache
+/// with that one joined to it, for a shallow checkout and a full one; the
+/// cache is given nothing, the joined repository is private and gone after,
+/// and no git but its own runs in it.
+#[test]
+fn a_handoff_on_an_unpushed_one_is_bridged_from_a_joined_cache_left_as_it_was() {
+    let tmp = Dir::new("joined");
+    let git = Git::default();
+    let (bare, dev, b0) = origin(&tmp);
+    let a = sandbox(&tmp, "a", &bare);
+    sh(&a, &["checkout", "-q", "-b", "feat/x"]);
+    let mid = commit_file(&a, "lib.txt", "ONE\ntwo\nthree\n", "C1");
+    let c2 = commit_file(&a, "new.txt", "new\n", "C2");
+    let (first, first_bundle) = bundled(&git, &tmp, &a, &b0);
+    let c3 = commit_file(&a, "new.txt", "new\nmore\n", "C3");
+    let (second, second_bundle) = bundled(&git, &tmp, &a, &c2);
+    let b1 = commit_file(&dev, "other.txt", "b1\n", "B1");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let cache = tmp.at("hub/cache.git");
+    git.sync_cache(&cache, &local(&bare)).unwrap();
+    let before = beside(&cache);
+
+    for (name, repo) in [("shallow", sandbox(&tmp, "shallow", &bare)), ("full", full_clone(&tmp, "full", &bare))] {
+        let checked = git.check_prerequisites(&repo, &c2, std::slice::from_ref(&c2)).unwrap();
+        let pack = tmp.at(&unique_name("bridge-"));
+        assert!(git.build_bridge(&cache, &c2, &checked, BRIDGE_COMMITS_MOST, GIT_HANDOFF_BRIDGE_MOST, &pack).unwrap_err().contains("not on origin"));
+        let plan = {
+            let joined = git.join_bundles(&cache, &[part(&first, &first_bundle)]).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(joined.path()).unwrap().permissions().mode() & 0o777, 0o700);
+            }
+            assert!(joined.git().has_commit(joined.path(), &c2) && joined.git().is_on_origin(joined.path(), &b1).unwrap() && !joined.git().is_on_origin(joined.path(), &c2).unwrap());
+            assert!(!git.has_commit(joined.path(), &c2), "still refused by a git it is not the own repository of");
+            joined.git().build_bridge(joined.path(), &c2, &checked, BRIDGE_COMMITS_MOST, GIT_HANDOFF_BRIDGE_MOST, &pack).unwrap()
+        };
+        assert_eq!(beside(&cache), before, "{name}: nothing left beside the cache, nor a ref in it");
+        let bridge = BridgeFiles { pack: &pack, sha256: &plan.sha256, new_shallow_roots: &plan.new_shallow_roots, drop_shallow_roots: &plan.drop_shallow_roots };
+        git.apply(&ApplyRequest { folder: &repo, branch: "feat/x", bundle: &second_bundle, bundle_sha256: &second.bundle_sha256, bridge: Some(bridge), target_ref: "refs/pill/handoffs/feat/x", expected_commit: &c3, checkout: false, reads_only: true }).unwrap();
+        assert_eq!(sh(&repo, &["merge-base", "HEAD", "refs/pill/handoffs/feat/x"]), b0, "{name}");
+        assert_eq!(sh(&repo, &["diff", "--name-only", &format!("{c2}..{c3}")]), "new.txt", "{name}");
+        assert!(whole(&repo), "{name}");
+    }
+    // What each carries, over what it is built on.
+    assert_eq!(git.bundle_commits(&cache, &[], &part(&first, &first_bundle)).unwrap(), [mid, c2.clone()].into());
+    assert_eq!(git.bundle_commits(&cache, &[part(&first, &first_bundle)], &part(&second, &second_bundle)).unwrap(), [c3.clone()].into());
+    // Out of order, or without the one under it: refused.
+    assert!(git.join_bundles(&cache, &[part(&second, &second_bundle)]).is_err());
+    assert!(!git.has_commit(&cache, &c2) && !git.has_commit(&cache, &c3), "the cache never held either");
+    assert_eq!(beside(&cache), before);
+}
+
+/// A stack is taken in to push only while all of it stands on origin, or on
+/// itself: one whose lowest base origin dropped, or that says nothing of a
+/// commit the cache alone holds, is refused, the cache given none of it.
+#[test]
+fn a_stack_is_taken_in_whole_only_while_it_stands_on_origin() {
+    let tmp = Dir::new("stack-import");
+    let git = Git::default();
+    let (bare, dev, b0) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = tmp.at("hub/cache.git");
+    let taken = "refs/pill/handoffs/s";
+    let stale = commit_file(&dev, "stale.txt", "stale\n", "stale");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    git.sync_cache(&cache, &remote).unwrap();
+
+    sh(&dev, &["checkout", "-q", "-b", "feat/s"]);
+    let c1 = commit_file(&dev, "one.txt", "1\n", "C1");
+    let (first, first_bundle) = bundled(&git, &tmp, &dev, &stale);
+    let c2 = commit_file(&dev, "two.txt", "2\n", "C2");
+    let (second, second_bundle) = bundled(&git, &tmp, &dev, &c1);
+    let before = beside(&cache);
+    let chain = [part(&first, &first_bundle), part(&second, &second_bundle)];
+    assert!(git.import_bundle(&cache, &second_bundle, "feat/s", taken, &c2).unwrap_err().contains("not on origin"));
+    assert!(git.import_bundle_chain(&cache, &[], taken).is_err());
+
+    // Origin's main taken back: the lowest base is the cache's alone.
+    sh(&dev, &["push", "-q", "--force", "origin", &format!("{b0}:refs/heads/main")]);
+    git.sync_cache(&cache, &remote).unwrap();
+    let why = git.import_bundle_chain(&cache, &chain, taken).unwrap_err();
+    assert!(why.contains("not on origin") && why.contains(&stale[..12]), "{why}");
+    // The same, its header saying nothing of that base.
+    let bytes = std::fs::read(&first_bundle).unwrap();
+    let line = bytes.windows(41).position(|at| at == format!("-{stale}").as_bytes()).unwrap();
+    let end = line + bytes[line..].iter().position(|b| *b == b'\n').unwrap() + 1;
+    let unsaid = tmp.at("unsaid.bundle");
+    std::fs::write(&unsaid, [&bytes[..line], &bytes[end..]].concat()).unwrap();
+    let why = git.import_bundle_chain(&cache, &[part(&first, &unsaid), chain[1]], taken).unwrap_err();
+    assert!(why.contains(&stale[..12]) && why.contains("does not carry") && why.contains("not on origin"), "{why}");
+    assert!(!git.has_commit(&cache, &c1) && !git.has_commit(&cache, &c2), "the cache was given none of it");
+    assert_eq!(git.resolve(&cache, taken), None);
+
+    // On origin again: taken in whole, the last on its ref, and pushed.
+    sh(&dev, &["push", "-q", "origin", &format!("{stale}:refs/heads/main")]);
+    git.sync_cache(&cache, &remote).unwrap();
+    // Asked first whether it fits, of a repository that holds it all: told
+    // no, the cache is given none of it.
+    let mut asked = 0;
+    let why = git.import_bundle_chain_if(&cache, &chain, taken, |git, dir| {
+        asked += 1;
+        assert!(dir != cache && git.has_commit(dir, &c1) && git.has_commit(dir, &c2) && git.is_on_origin(dir, &stale).unwrap());
+        Err("no".into())
+    });
+    assert_eq!((why.unwrap_err().as_str(), asked), ("no", 1));
+    assert!(!git.has_commit(&cache, &c1) && !git.has_commit(&cache, &c2));
+    assert_eq!(beside(&cache), before);
+    git.import_bundle_chain(&cache, &chain, taken).unwrap();
+    assert_eq!(git.resolve(&cache, taken).as_deref(), Some(c2.as_str()));
+    git.delete_ref(&cache, taken).unwrap();
+    assert_eq!(beside(&cache), before);
+    assert!(git.push_fast_forward(&cache, &remote, &c2, "wip/s").unwrap().pushed);
+    assert_eq!(sh(&bare, &["rev-list", &format!("{stale}..wip/s")]), format!("{c2}\n{c1}"));
+
+    // Dropped from origin since, the lowest base still there: the lower
+    // handoff is not put back for the one on it, only when it is itself
+    // taken in. One that carries it all itself is no stack.
+    sh(&dev, &["push", "-q", "origin", "--delete", "wip/s"]);
+    git.sync_cache(&cache, &remote).unwrap();
+    assert!(git.is_on_origin(&cache, &stale).unwrap() && git.has_commit(&cache, &c1));
+    let why = git.import_bundle_chain(&cache, &chain, taken).unwrap_err();
+    assert!(why.contains("not on origin") && why.contains("dropped or rewritten there") && why.contains(&c1[..12]), "{why}");
+    assert_eq!(git.resolve(&cache, taken), None);
+    git.import_bundle(&cache, &first_bundle, "feat/s", taken, &c1).unwrap();
+    let (whole, whole_bundle) = bundled(&git, &tmp, &dev, &stale);
+    git.import_bundle_chain(&cache, &[chain[0], part(&whole, &whole_bundle)], taken).unwrap();
+}
+
+/// The commits a cache keeps for dropped by origin, each `refs/pill/dropped/`
+/// ref checked to be named for its own.
+fn pinned(cache: &Path) -> Vec<String> {
+    let refs = sh(cache, &["for-each-ref", "--format=%(refname) %(objectname)", "refs/pill/dropped/"]);
+    let mut out: Vec<String> = refs
+        .lines()
+        .map(|line| {
+            let (name, sha) = line.split_once(' ').unwrap();
+            assert!(name.ends_with(&format!("-{sha}")), "{line}");
+            sha.to_owned()
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// A commit origin dropped is kept in the hub's cache, however long ago the
+/// pack it is in was written and whatever git cleans up, for longer than a
+/// handoff is, and a stack that carries it refused; then it is let go of,
+/// and gone at git's next clean-up.
+#[test]
+fn what_origin_dropped_is_kept_in_the_cache_for_a_while_then_let_go() {
+    let tmp = Dir::new("kept");
+    let git = Git::default();
+    let (bare, dev, b0) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = tmp.at("hub/cache.git");
+    git.ensure_cache(&cache).unwrap();
+    // Each fetch a pack of its own, and git's clean-up waited for.
+    for (name, value) in [("fetch.unpackLimit", "1"), ("gc.autoDetach", "false"), ("maintenance.autoDetach", "false")] {
+        sh(&cache, &["config", name, value]);
+    }
+    sh(&dev, &["checkout", "-q", "-b", "leak"]);
+    let secret = commit_file(&dev, "secret.txt", "hunter2\n", "secret in");
+    let (first, first_bundle) = bundled(&git, &tmp, &dev, &b0);
+    sh(&dev, &["push", "-q", "origin", "leak"]);
+    commit_file(&dev, "work.txt", "work\n", "W");
+    let (second, second_bundle) = bundled(&git, &tmp, &dev, &secret);
+    let chain = [part(&first, &first_bundle), part(&second, &second_bundle)];
+    git.sync_cache(&cache, &remote).unwrap();
+    sh(&dev, &["checkout", "-q", "main"]);
+    for name in ["B1", "B2"] {
+        commit_file(&dev, "other.txt", name, name);
+        sh(&dev, &["push", "-q", "origin", "main"]);
+        git.sync_cache(&cache, &remote).unwrap();
+    }
+    assert_eq!(sh(&cache, &["for-each-ref", "refs/pill/"]), "", "nothing kept for branches that only moved on");
+
+    let packs = || std::fs::read_dir(cache.join("objects/pack")).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
+    let count = || packs().iter().filter(|path| path.extension().is_some_and(|ext| ext == "pack")).count();
+    assert_eq!(count(), 3);
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(60 * 24 * 60 * 60);
+    for path in packs() {
+        let mut open = std::fs::metadata(&path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        open.set_readonly(false);
+        std::fs::set_permissions(&path, open).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(long_ago).unwrap();
+    }
+    sh(&cache, &["config", "gc.autoPackLimit", "1"]);
+    sh(&dev, &["push", "-q", "origin", "--delete", "leak"]);
+    commit_file(&dev, "other.txt", "B3", "B3");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let dropped = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let ttl = DROPPED_PIN_TTL.as_secs();
+    let kept = |when: &str| {
+        sh(&cache, &["gc", "-q", "--prune=now"]);
+        assert_eq!(pinned(&cache), std::slice::from_ref(&secret), "{when}");
+        assert!(git.has_commit(&cache, &secret) && !git.is_on_origin(&cache, &secret).unwrap(), "{when}");
+        let why = git.import_bundle_chain(&cache, &chain, "refs/pill/handoffs/w").unwrap_err();
+        assert!(why.contains("dropped or rewritten there") && why.contains(&secret[..12]), "{when}: {why}");
+    };
+    git.sync_cache_at(&cache, &remote, dropped).unwrap();
+    assert_eq!(count(), 1, "cleaned up in that sync");
+    kept("just dropped");
+    git.sync_cache_at(&cache, &remote, dropped + ttl).unwrap();
+    kept("at the end of its time");
+    // Back on origin, it is origin's again; dropped again, kept from then.
+    sh(&dev, &["push", "-q", "origin", &format!("{secret}:refs/heads/leak")]);
+    git.sync_cache_at(&cache, &remote, dropped + ttl).unwrap();
+    assert!(pinned(&cache).is_empty() && git.is_on_origin(&cache, &secret).unwrap());
+    sh(&dev, &["push", "-q", "origin", "--delete", "leak"]);
+    git.sync_cache_at(&cache, &remote, dropped + ttl).unwrap();
+    git.sync_cache_at(&cache, &remote, dropped + 2 * ttl).unwrap();
+    kept("dropped again");
+
+    git.sync_cache_at(&cache, &remote, dropped + 2 * ttl + 1).unwrap();
+    assert!(pinned(&cache).is_empty(), "past its time");
+    sh(&cache, &["gc", "-q", "--prune=now"]);
+    assert!(!git.has_commit(&cache, &secret), "what was purged is not kept for good");
+}
+
+/// The cache keeps what origin dropped by whichever of its refs is the last
+/// to leave it: a branch deleted through the hub, or `git_fetch`'s own copy
+/// of a branch rewritten; and the next sync lets go of one still on origin.
+#[test]
+fn what_leaves_the_cache_outside_a_sync_is_kept_too() {
+    let tmp = Dir::new("kept-outside");
+    let git = Git::default();
+    let (bare, dev, _) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = tmp.at("hub/cache.git");
+    let branch = |name: &str| {
+        sh(&dev, &["checkout", "-q", "-B", name, "main"]);
+        let at = commit_file(&dev, &format!("{}.txt", name.replace('/', "-")), "1\n", name);
+        sh(&dev, &["push", "-q", "--force", "origin", name]);
+        at
+    };
+    let (one, two, merged) = (branch("wip/one"), branch("wip/two"), branch("wip/merged"));
+    sh(&dev, &["push", "-q", "origin", &format!("{merged}:refs/heads/main")]);
+    git.sync_cache(&cache, &remote).unwrap();
+    // On no branch the cache has synced: seen by `git_fetch` alone.
+    let seen = branch("wip/seen");
+    git.fetch_origin_ref(&cache, &remote, Some("wip/seen"), None).unwrap();
+    assert!(pinned(&cache).is_empty());
+
+    assert!(git.delete_branch(&cache, &remote, "wip/one", None, true).unwrap().deleted);
+    let gone = ["wip/two", "wip/merged"].map(|name| (name.to_owned(), None));
+    assert_eq!(git.delete_branches(&cache, &remote, &gone, true).unwrap().deleted.len(), 2);
+    sh(&dev, &["checkout", "-q", "wip/seen"]);
+    sh(&dev, &["commit", "-q", "--amend", "-m", "again"]);
+    sh(&dev, &["push", "-q", "--force", "origin", "wip/seen"]);
+    git.fetch_origin_ref(&cache, &remote, Some("wip/seen"), None).unwrap();
+    git.sync_cache(&cache, &remote).unwrap();
+    assert_eq!(pinned(&cache), sorted(vec![one.clone(), two.clone(), seen.clone()]), "and not `wip/merged`, which main has");
+    sh(&cache, &["gc", "-q", "--prune=now"]);
+    assert!([&one, &two, &seen].iter().all(|sha| git.has_commit(&cache, sha) && !git.is_on_origin(&cache, sha).unwrap()));
 }

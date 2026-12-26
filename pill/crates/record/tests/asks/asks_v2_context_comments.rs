@@ -194,7 +194,7 @@ fn an_ask_raised_before_context_was_needed_still_answers_withdraws_and_replays()
     w.ok(w.member(), answer(&first, "p1", AnswerValue::Yes, "Only for this order."));
     assert_eq!(w.ask(&first).state, AskState::Answered);
     assert_eq!(w.ask(&first).parts[0].answer.as_ref().unwrap().note, "Only for this order.");
-    w.ok(agent.clone(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: second.clone(), note: "No longer needed.".into() }));
+    w.ok(agent.clone(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: second.clone(), note: "No longer needed.".into() }));
     assert_eq!(w.ask(&second).state, AskState::Withdrawn);
     // And an ask with no brief reads from its JSON as it always did.
     let legacy: Ask = serde_json::from_value(serde_json::to_value(w.ask(&first)).unwrap()).unwrap();
@@ -398,8 +398,9 @@ fn merged_drafts_keep_each_ones_context_and_a_split_gives_it_back() {
     assert_eq!(w.ask(&first).brief.context, date, "the first draft alone again, with its own context");
 
     // A merge kept before contexts were reads with none, and is written as it was.
-    let raw: serde_json::Value = serde_json::to_value(MergedDraft { part: "p1".into(), thread: None, item: None, at: 1, context: String::new() }).unwrap();
-    assert!(raw.get("context").is_none(), "an empty context is not written");
+    let raw: serde_json::Value = serde_json::to_value(MergedDraft { part: "p1".into(), thread: None, item: None, at: 1, context: String::new(), by_thread: false }).unwrap();
+    assert!(raw.get("context").is_none() && raw.get("by_thread").is_none(), "an empty context is not written, nor who raised it when not kept");
     let read: MergedDraft = serde_json::from_value(serde_json::json!({ "part": "p1", "at": 1 })).unwrap();
     assert_eq!(read.context, "");
+    assert!(!read.by_thread);
 }

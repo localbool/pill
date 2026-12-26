@@ -14,6 +14,8 @@ import { useModel } from "../model";
 import { placesArea } from "./Places";
 import { integrationsArea, legacyItem } from "./Integrations";
 import { skillsArea } from "./Skills";
+import { appearanceArea } from "./appearance/Appearance";
+import { appearanceListed } from "../appearance/store";
 import { vaultArea } from "./VaultSection";
 import { DevicesArea, SignOutHere, devicesIndex, devicesSays, devicesTitle, devicesWaits } from "./Devices";
 import { LEGAL_LINKS } from "../home/legal";
@@ -24,6 +26,7 @@ import { updatesArea } from "./Updates";
 import { MemoryArea, memoryIndex, memorySays, memoryTitle, memoryUp, memoryWaits } from "./Memory";
 import { links, setLinks, readSettingsRecord } from "./Auth";
 import { ModelsArea, modelsIndex, modelsSays, modelsTitle, modelsUp, modelsWaits } from "./Harnesses";
+import { defaults, defaultsSettled, readDefaults } from "./workspaceDefaults";
 import { AUTO_ZONE, AUTO_ZONE_NAME, ZONES, hubZoneName, systemZone, zoneOptions, zoneShown } from "./zoneList";
 import { useDaysBeginIn } from "../usage/UsageSettings";
 import { VoiceArea, onOpenProviders, voiceIndex, voiceSays, voiceTitle } from "./Dictation";
@@ -42,12 +45,12 @@ import { toast } from "../kit/Toast";
 import { plainWords } from "../shell/refusals";
 import { openNewProject } from "../project/NewProject";
 import { Confirm } from "./Overlay";
-import { scrollWithin } from "../shell/scrollWithin";
+import { reveal } from "./reveal";
 import { SETTINGS_AREAS as ROUTE_AREAS, beforeFlow, canGoBackHistory, closeTo, discussBrief, go, goBack, hashOf, phone, place, replacePlace, settingsAt, settingsOfTab } from "../route";
 import { shownPreviousPlace, shownScreen } from "../shell/shownPlace";
 import { liveNames, placeLabel } from "../shell/backLabel";
 import { nameSettingsPages } from "../shell/settingsPageNames";
-import { wideBack, wideDetailBack } from "../shell/wideBack";
+import { rootBack, rootBackTo, wideBack, wideDetailBack } from "../shell/wideBack";
 import { closeDetail } from "./detail";
 import { signInLinkStays } from "./harnessAuth";
 import type { Place, Screen, SettingsArea as RouteArea } from "../route";
@@ -65,10 +68,15 @@ import { THEMES, setTheme, shownTheme } from "../theme";
 import { openOnboarding } from "../onboarding/parts";
 import type { Theme } from "../theme";
 import { tabOf } from "./tabs";
-import { generalDrawn, generalFinds, wordsFound } from "./find";
+import { generalDrawn, generalFinds, projectFinds, wordsFound } from "./find";
+import type { PageFind } from "./find";
+import { Advanced, openAdvanced, useSent } from "./Advanced";
+import { GENERAL_ADVANCED, IDLE_LEAD, IDLE_LEAD_DEFAULT, IDLE_LEAST, IDLE_LEAST_DEFAULT, IDLE_MODES, idleCompactOf, presetOptions } from "./advancedWords";
+import type { IdleCompact } from "./advancedWords";
 import { ResourcesSection, resourceNames } from "./Resources";
 import { resourceFinds } from "./resourceReach";
 import { offersSignOutHere } from "../shell/link";
+import { CONNECTED_FINDS, ConnectedTo, connectedToDrawn } from "./ConnectedTo";
 import { hasFeature } from "../features";
 import { usePageSections } from "./onPage";
 import { AssistantAvatar, AssistantPicturePlaceholder, useAssistantPicture, useAssistantPictureEdit } from "../assistant/AssistantAvatar";
@@ -159,29 +167,6 @@ export type { SystemTab } from "./tabs";
 export { findSettings } from "./find";
 export type { Found } from "./find";
 
-/**
- * Brings a line of the open settings into view and marks it a moment, once it is drawn. It first waits a beat, so
- * the tab a search opened has replaced the one it was on, then looks for up to three seconds while the tab loads.
- */
-function reveal(words: string, root: string, tries = 60, waited = false): void {
-  if (!waited) return void setTimeout(() => reveal(words, root, tries, true), 50);
-  const q = words.toLowerCase();
-  // Only a setting's own line that shows: never words a release's notes happen to share (Places, Updates), nor
-  // anything folded away or hidden.
-  const shownIn = (sel: string) => [...document.querySelectorAll<HTMLElement>(`${root} :is(${sel})`)].filter((e) => !e.closest(".pfn") && e.getClientRects().length > 0);
-  const el = shownIn("h1,h2,h3,b,label,legend,.ilb span,.rl-info b,button,dt,th,.tnm,.us-row-n,.u-row-n").find((e) => (e.textContent ?? "").trim().toLowerCase() === q) ??
-    shownIn("h2,h3,b,.ilb span,.tnm,.us-row-n,.u-row-n").find((e) => (e.textContent ?? "").toLowerCase().includes(q));
-  if (!el) {
-    if (tries > 0) setTimeout(() => reveal(words, root, tries - 1, true), 50);
-    return;
-  }
-  const line = (el.closest("li, tr, .fd, section") as HTMLElement | null) ?? el;
-  // Its own pane only: never the window's panel or the app's frame, which would slide the whole window.
-  scrollWithin(line, { block: "center" });
-  line.setAttribute("data-found", "");
-  setTimeout(() => line.removeAttribute("data-found"), 1600);
-}
-
 // ------------------------------------------------------------ System
 
 /**
@@ -220,37 +205,6 @@ export function AssistantModelPicker(props: { side?: "top" | "bottom" }): JSX.El
       }}
     />
   );
-}
-
-/** What a workspace falls back to where nothing is set (R4C `settings.defaults`). */
-interface SettingsDefaults {
-  timezone?: { auto: string; set: string; is_auto: boolean; system: string | null; in_use: string };
-}
-const [defaults, setDefaults] = createSignal<SettingsDefaults | null>(null, { ownedWrite: true });
-/**
- * Whether `settings.defaults` has had its answer on a line that is up: read, or refused by the hub itself (an older
- * hub that has no such read), never by a line still down. General waits on it so Time zone's line is drawn with it.
- */
-const [defaultsSettled, setDefaultsSettled] = createSignal(false, { ownedWrite: true });
-let defaultsAsked = 0;
-let defaultsShown = 0;
-/** Reads `settings.defaults` again; a late answer never replaces a newer one. An older hub leaves it unread. */
-function readDefaults(): void {
-  const n = ++defaultsAsked;
-  let p: ReturnType<typeof the>;
-  try {
-    p = the();
-  } catch {
-    return;
-  }
-  p.read<SettingsDefaults>("settings.defaults", {})
-    .then((got) => {
-      if (n > defaultsShown) (defaultsShown = n, setDefaults(() => got));
-      setDefaultsSettled(true);
-    })
-    .catch((e) => {
-      if (!lineDown(e)) setDefaultsSettled(true);
-    });
 }
 
 /** How long General waits on its first answers before it draws what it has anyway (a hub that is down, or slow). */
@@ -306,14 +260,18 @@ const pad2 = (n: number) => String(n).padStart(2, "0"); /* taste-skill-ignore: a
 // are this browser's own. "Sidebar" is the member's own: which sections it shows (R17), switches on their `ui_prefs`.
 
 /** Where a page of an area leads: an area and the path inside it (UNIFIED_SPEC 7.12, "The place"). `replace` writes
- *  over the page on screen (route.ts `go`): a page that is gone hands on to its area's own, never left behind for Back. */
-export type GoTo = (area: string, path?: string[], opts?: { replace?: boolean }) => void;
+ *  over the page on screen (route.ts `go`): a page that is gone hands on to its area's own, never left behind for Back.
+ *  `taken` runs as the move is made, never for one a page holds back (a change not saved). */
+export type GoTo = (area: string, path?: string[], opts?: { replace?: boolean; taken?: () => void }) => void;
 
-/** A write as a row answers it: `true` when the hub took it, else its refusal in plain words. */
-async function wrote(name: string, args: Record<string, unknown>, fallback = "Not saved"): Promise<Wrote> {
+/** A write as a row answers it: `true` when the hub took it (`held` is told the revision), else its refusal in plain words. */
+async function wrote(name: string, args: Record<string, unknown>, fallback = "Not saved", held?: (rev: number) => void): Promise<Wrote> {
   try {
     const a = await send(name, args).answer;
-    if (a.ok) return true;
+    if (a.ok) {
+      held?.(Number((a as { rev?: unknown }).rev ?? 0) || 0);
+      return true;
+    }
     if (a.rejected?.why === "expect") return "Changed elsewhere. Try again.";
     return plainWords(str((a as { reason?: unknown }).reason), fallback) || fallback;
   } catch {
@@ -757,6 +715,49 @@ function AssistantPictureRow(): JSX.Element {
   );
 }
 
+/**
+ * Workspace's Advanced part: "Auto-compact idle threads" and, while it is on, how long before the cache expires and the
+ * least context worth it. `workspace.set_idle_compact` takes the three together, so each change is built on the last
+ * one sent, and turning it off keeps the other two; one never set is left out, so it goes on following the hub's own.
+ */
+function WorkspaceAdvanced(): JSX.Element {
+  const m = useModel();
+  const idle = useSent<IdleCompact>(
+    () => idleCompactOf(m.workspace()?.idle_compact),
+    () => Number(m.workspace()?.rev ?? 0) || 0,
+  );
+  const set = async (change: Partial<IdleCompact>): Promise<Wrote> => {
+    const next = { ...idle.latest(), ...change };
+    const done = idle.put(next);
+    let rev: number | null = null;
+    const w = await wrote("workspace.set_idle_compact", { ...next }, undefined, (r) => (rev = r));
+    done(rev);
+    return w;
+  };
+  const lead = createMemo(() => idle.value().lead_ms ?? IDLE_LEAD_DEFAULT);
+  const least = createMemo(() => idle.value().min_tokens ?? IDLE_LEAST_DEFAULT);
+  const leads = createMemo(() => presetOptions(IDLE_LEAD, lead()));
+  const leasts = createMemo(() => presetOptions(IDLE_LEAST, least()));
+  return (
+    <Advanced id={GENERAL_ADVANCED} of="Workspace">
+      <LRows label="Advanced">
+        <LChoice
+          name="Auto-compact idle threads"
+          help="Shortens a thread's context just before its prompt cache expires, so picking it up again costs less."
+          value={idle.value().mode}
+          options={IDLE_MODES}
+          disabled={!m.workspace()}
+          onChange={(v) => set({ mode: v })}
+        />
+        <Show when={idle.value().mode !== "off"}>
+          <LChoice name="Time before cache expires" value={String(lead())} options={leads()} onChange={(v) => set({ lead_ms: Number(v) })} />
+          <LChoice name="Minimum context" value={String(least())} options={leasts()} onChange={(v) => set({ min_tokens: Number(v) })} />
+        </Show>
+      </LRows>
+    </Advanced>
+  );
+}
+
 /** The page "General": Workspace, Resources, Sidebar, then This device; Snooze intervals opens its list. */
 function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
   const m = useModel();
@@ -863,12 +864,19 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
               }
             />
           </LRows>
+          <Show when={hasFeature("token_efficiency_settings_ui") && drawn().autoCompactIdle}>
+            <WorkspaceAdvanced />
+          </Show>
         </LSection>
         <ResourcesSection />
         <SidebarSections />
         <LSection name="This device" note="Not synced">
           <LRows>
-            <LChoice seg name="Appearance" value={shownTheme()} options={THEMES.map(([value, name]) => ({ value, name }))} onChange={(v) => (setTheme(v as Theme), true)} />
+            <ConnectedTo />
+            {/* A hub that keeps the member's Appearance choices has an area for them, with the mode in it. */}
+            <Show when={!appearanceListed()}>
+              <LChoice seg name="Appearance" value={shownTheme()} options={THEMES.map(([value, name]) => ({ value, name }))} onChange={(v) => (setTheme(v as Theme), true)} />
+            </Show>
             <OpenOnRow />
             <LRow name="Snooze intervals" value={String(snoozePresets().length)} onOpen={() => props.go("general", ["snooze"])} detailKey="general:snooze" />
             <AppLockRow />
@@ -913,10 +921,10 @@ export function GeneralArea(props: { path: string[]; go: GoTo; settings: Row[] }
 }
 
 /** What General lists for the search of Settings: its rows, its pages and the words a member might type instead. */
-export function generalIndex(list: Row[] = []): Array<{ words: string; name: string; path: string[] }> {
+export function generalIndex(list: Row[] = []): PageFind[] {
   return [
     // "Disconnect & sign out this device" only where General draws it: never in the desktop app (`SignOutHere`).
-    ...generalFinds(list, { signOutHere: offersSignOutHere(isConnectOnly(), globalThis.location?.origin ?? "", globalThis), companion: companionOffered() }),
+    ...generalFinds(list, { signOutHere: offersSignOutHere(isConnectOnly(), globalThis.location?.origin ?? "", globalThis), companion: companionOffered(), connected: connectedToDrawn() ? CONNECTED_FINDS : null, advanced: hasFeature("token_efficiency_settings_ui"), appearance: !appearanceListed() }),
     // "Sidebar", by the switches' spoken names.
     ...SECTION_SWITCHES.map((k) => ({ name: k.spoken, words: k.words, path: [] })),
     ...snoozePresets().map((p) => ({ name: p.label, words: `snooze ${p.label}`, path: ["snooze", p.id] })),
@@ -942,6 +950,7 @@ export interface SettingsArea {
 }
 export const SETTINGS_AREAS: readonly SettingsArea[] = [
   { id: "general", name: "General", group: "Workspace" },
+  { id: "appearance", name: "Appearance", group: "Workspace" },
   { id: "notifications", name: "Notifications", group: "Workspace" },
   { id: "models", name: "Models", group: "Workspace" },
   { id: "skills", name: "Skills", group: "Workspace" },
@@ -954,15 +963,16 @@ export const SETTINGS_AREAS: readonly SettingsArea[] = [
   { id: "updates", name: "Updates", group: "System" },
 ];
 const AREA_NAME = new Map(SETTINGS_AREAS.map((a) => [a.id, a.name]));
-/** Each area's mark on the list, from the app's one sprite. */
+/** Each area's mark on the list, from the app's one sprite: a hallmark for what is Pill's own (the Vault), a line icon for the rest. */
 const AREA_ICON: Readonly<Record<string, string>> = {
   general: "i-gear",
+  appearance: "i-theme",
   notifications: "i-bell",
-  models: "i-layers",
-  skills: "i-book",
+  models: "i-models",
+  skills: "i-skills",
   integrations: "i-plug",
   memory: "i-memory",
-  vault: "i-key",
+  vault: "h-vault",
   voice: "i-mic",
   places: "i-server",
   devices: "i-laptop",
@@ -976,7 +986,10 @@ const AreaMark = (p: { area: string }): JSX.Element => <Ic i={AREA_ICON[p.area] 
 export interface AreaDef {
   Area: (props: { path: string[]; go: GoTo }) => JSX.Element;
   title: (path: string[]) => string;
-  index?: () => Array<{ words: string; name: string; path: string[] }>;
+  /** What Settings' search finds in it. `run`: a find that acts as its page opens, not one row of it. */
+  index?: () => PageFind[];
+  /** Whether the hub offers the area: not, the list and the search leave it out. Left out, it is always there. */
+  offered?: () => boolean;
   /** The phone's list: what the area says of itself ("6 machines"), or while `waits` what waits. */
   says?: () => string;
   /** How many things wait for the member there; the row then ends in the count (desktop) or the words in the fault colour (phone). */
@@ -985,9 +998,16 @@ export interface AreaDef {
   wide?: (path: string[]) => boolean;
   /** Where Back leads from a page inside the area; left out, one step up the path. */
   up?: (path: string[]) => string[];
+  /** Whether a path names something here. Left out, its title says: "Not found" when not. */
+  found?: (path: string[]) => boolean;
   /** What stands right after a page's title in its bar (a tier chip); left out, or nothing returned, none. */
   titleEnd?: (path: string[]) => JSX.Element | undefined;
+  /** The bar's tools on a page (the theme builder's Save); left out, or nothing returned, none. */
+  tools?: (path: string[], go: GoTo) => JSX.Element | undefined;
 }
+
+/** Whether an area is drawn on the list: made, and offered by this hub. */
+const shownArea = (d: AreaDef | undefined): boolean => !!d && (d.offered?.() ?? true);
 
 /** U5-A's own areas; the shell takes the rest from `areas`. */
 function ownAreas(settings: () => Row[]): Record<string, AreaDef> {
@@ -997,35 +1017,43 @@ function ownAreas(settings: () => Row[]): Record<string, AreaDef> {
   };
 }
 
-/** One thing a search of Settings found, and the page it is on. */
-export interface SettingsFind {
-  name: string;
-  path: string[];
-}
+/** One thing a search of Settings found, the page it is on and, inside an Advanced part, which one (`AdvancedFind`). */
+export type SettingsFind = Omit<PageFind, "words">;
+
+/** The group of what is found on the page of the project in view: under its name, apart from the projects found by theirs. */
+const IN_PROJECT = "project";
 
 /** What a find is drawn by, so a write behind it leaves its row (and the keyboard on it) where it is: a project by its id. */
 export const findKey = (area: string, f: SettingsFind): string => (area === "projects" ? f.path.join("/") : `${f.name}\n${f.path.join("/")}`);
 
 /**
  * The search of Settings over the areas, then the projects: what is found by its own name before what is found by a
- * word about it, in an area as over them; an area the words name first.
+ * word about it, in an area as over them; an area the words name first. `inView`: the project whose own settings are
+ * looked in too, and what they list.
  */
-export function settingsFinds(q: string, defs: Record<string, AreaDef>, projects: ReadonlyArray<{ id: string; name: string }> = []): Array<{ area: string; name: string; finds: SettingsFind[] }> {
+export function settingsFinds(q: string, defs: Record<string, AreaDef>, projects: ReadonlyArray<{ id: string; name: string }> = [], inView: { name: string; finds: PageFind[] } | null = null): Array<{ area: string; name: string; finds: SettingsFind[] }> {
+  const found = (list: readonly PageFind[]) => list.filter((e) => wordsFound(`${e.name} ${e.words}`, q)).map(({ words: _, ...e }): SettingsFind => e);
+  const nameFirst = (hits: SettingsFind[]) => {
+    const byName = hits.filter((h) => wordsFound(h.name, q));
+    return { byName, finds: [...byName, ...hits.filter((h) => !byName.includes(h))] };
+  };
   const groups: Array<{ area: string; name: string; finds: SettingsFind[]; rank: number }> = [];
   for (const a of SETTINGS_AREAS) {
-    if (!defs[a.id]) continue;
+    if (!shownArea(defs[a.id])) continue;
     const seen = new Set<string>();
     const own: SettingsFind[] = wordsFound(a.name, q) ? [{ name: a.name, path: [] }] : [];
-    const hits = [...own, ...(defs[a.id]?.index?.() ?? []).filter((e) => wordsFound(`${e.name} ${e.words}`, q)).map((e): SettingsFind => ({ name: e.name, path: e.path }))].filter((e) => {
+    const hits = [...own, ...found(defs[a.id]?.index?.() ?? [])].filter((e) => {
       const k = `${e.name}\n${e.path.join("/")}`;
       return !seen.has(k) && !!seen.add(k);
     });
     if (!hits.length) continue;
-    const byName = hits.filter((h) => wordsFound(h.name, q));
-    groups.push({ area: a.id, name: a.name, finds: [...byName, ...hits.filter((h) => !byName.includes(h))], rank: own.length ? 0 : byName.length ? 1 : 2 });
+    const { byName, finds } = nameFirst(hits);
+    groups.push({ area: a.id, name: a.name, finds, rank: own.length ? 0 : byName.length ? 1 : 2 });
   }
   const live = projects.filter((p) => wordsFound(p.name, q)).map((p): SettingsFind => ({ name: p.name, path: [p.id] }));
   if (live.length) groups.push({ area: "projects", name: "Projects", finds: live, rank: 1 });
+  const inProject = nameFirst(found(inView?.finds ?? []));
+  if (inView && inProject.finds.length) groups.push({ area: IN_PROJECT, name: inView.name, finds: inProject.finds, rank: inProject.byName.length ? 1 : 2 });
   return groups.sort((x, y) => x.rank - y.rank).map(({ rank: _, ...g }) => g);
 }
 
@@ -1095,7 +1123,13 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
   const own = ownAreas(() => props.settings ?? []);
   const defs = createMemo(() => ({ ...(props.areas ?? {}), ...own }));
   const live = () => m.projects().filter((p) => p.state !== "archived");
-  const finds = createMemo(() => (q().trim() ? settingsFinds(q().trim(), defs(), live().map((p) => ({ id: str(p.id), name: str(p.name) }))) : []));
+  // The project whose settings the search looks in too: the one on show, else the one Settings was opened from.
+  const inView = () => {
+    const id = props.at[0] === "projects" ? props.at[1] : leaveTarget().project;
+    const p = id ? live().find((x) => str(x.id) === id) : undefined;
+    return p ? { name: str(p.name), finds: projectFinds(props.settings ?? [], str(p.id), hasFeature("token_efficiency_settings_ui")) } : null;
+  };
+  const finds = createMemo(() => (q().trim() ? settingsFinds(q().trim(), defs(), live().map((p) => ({ id: str(p.id), name: str(p.name) })), inView()) : []));
   // An area with many finds draws the first few until its "{n} more" is pressed; a new search folds them again.
   const [whole, setWhole] = createSignal<readonly string[]>([]);
   const drawn = (g: { area: string; finds: SettingsFind[] }) => (whole().includes(g.area) || g.finds.length <= FINDS_SHOWN + 1 ? g.finds : g.finds.slice(0, FINDS_SHOWN));
@@ -1120,7 +1154,7 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
   };
   // Settings with no area named opens on General, so that is the row it stands on.
   const current = (area: string) => (props.at[0] ?? "general") === area && area !== "projects";
-  const open = (area: string, path: string[] = []) => (setQ(""), props.go(area, path));
+  const open = (area: string, path: string[] = [], taken?: () => void) => (setQ(""), props.go(area, path, taken && { taken }));
   // The sections of the page on show, under its row while the page is long (`onPage.ts`).
   const sections = usePageSections(() => props.at.join("/"));
   const OnPage = (p: { of: string }) => (
@@ -1137,10 +1171,13 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
     </Show>
   );
   // A find opens its page; a row on that page is brought into view and marked a moment, as shipped (Settings 3).
-  const openFind = (area: string, f: { name: string; path: string[] }) => {
-    open(area, f.path);
-    if (area === "projects") return;
-    if (f.name !== AREA_NAME.get(area)) reveal(f.name, ".us-page");
+  // One inside an Advanced part has that part opened first, and its control takes the keyboard.
+  const openFind = (group: string, f: SettingsFind) => {
+    const area = group === IN_PROJECT ? "projects" : group;
+    open(area, f.path, () => openAdvanced(f.adv ?? null));
+    if (f.run) return f.run();
+    if (area === "projects" && !f.adv) return;
+    if (f.name !== AREA_NAME.get(area)) reveal(f.name, area === "projects" ? ".pjp" : ".us-page", { or: f.or, focus: !!f.adv });
   };
   const search = (
     <KitSearch
@@ -1220,14 +1257,14 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
     <Show
       when={!phone()}
       fallback={
-        <Page title="Settings" layout="reading" class="us-page us-root">
+        <Page title="Settings" layout="reading" class="us-page us-root" root={!!rootBack()} back={rootBack()} backLabel={rootBackTo()}>
           {search}
           <Show when={!q().trim()} fallback={found()}>
             <For each={["Workspace", "System"] as const}>
               {(group) => (
                 <LSection name={group}>
                   <LRows>
-                    <For each={SETTINGS_AREAS.filter((a) => a.group === group && !!defs()[a.id])}>
+                    <For each={SETTINGS_AREAS.filter((a) => a.group === group && shownArea(defs()[a.id]))}>
                       {(a) => {
                         const waits = () => defs()[a.id]?.waits?.() ?? 0;
                         return <LRow name={a.name} lead={<AreaMark area={a.id} />} value={defs()[a.id]?.says?.() ?? ""} fault={waits() > 0} onOpen={() => open(a.id)} />;
@@ -1266,7 +1303,7 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
           <For each={["Workspace", "System"] as const}>
             {(group) => (
               <div class="us-side-g" role="group" aria-label={group}>
-                <For each={SETTINGS_AREAS.filter((a) => a.group === group && !!defs()[a.id])}>
+                <For each={SETTINGS_AREAS.filter((a) => a.group === group && shownArea(defs()[a.id]))}>
                   {(a) => {
                     const waits = () => defs()[a.id]?.waits?.() ?? 0;
                     return (<>
@@ -1460,11 +1497,12 @@ export function SettingsAt(props: { path: string[]; go: GoTo; leave: () => void;
               titleId="us-t"
               titleRef={(el) => (heading = el)}
               titleEnd={def()?.titleEnd?.(rest())}
+              tools={def()?.tools?.(rest(), props.go)}
               back={up() || phone() ? backTo : undefined}
               backLabel={backWhere()}
               deskBack={!!up() && (!props.routed || wideDetailBack())}
             >
-              <Show when={!!def() && title() !== "Not found"} fallback={<SettingsNotFound go={props.go} />}>
+              <Show when={def()?.found?.(rest()) ?? (!!def() && title() !== "Not found")} fallback={<SettingsNotFound go={props.go} />}>
                 <Errored fallback={<p class="us-none" role="alert">This page did not open.</p>}>
                   {(() => {
                     const Area = def()!.Area;
@@ -1547,9 +1585,9 @@ export function harnessItems(harnesses: Row[]): Array<{ name: string; label: str
 const routeArea = (area: string): RouteArea | undefined => ((ROUTE_AREAS as readonly string[]).includes(area) ? (area as RouteArea) : undefined);
 
 /** Opens a Settings address: `openSettings("general", ["snooze"])`; no area is `#/settings`. */
-export function openSettings(area = "", path: string[] = [], opts?: { replace?: boolean }): void {
+export function openSettings(area = "", path: string[] = [], opts?: { replace?: boolean; taken?: () => void }): void {
   const a = routeArea(area);
-  go(a ? settingsAt(a, ...path) : settingsAt(), opts?.replace ? { replace: true } : undefined);
+  go(a ? settingsAt(a, ...path) : settingsAt(), opts);
 }
 
 /**
@@ -1627,6 +1665,7 @@ export const settingsAreaSlots = (): Record<string, AreaDef> => (slots ??= {
   updates: updatesArea,
   skills: skillsArea,
   vault: vaultArea,
+  appearance: appearanceArea,
 });
 
 /** The areas' own titles, by area: what a Back to one of their pages says ("Back to Claude Code"), never its address's words. */

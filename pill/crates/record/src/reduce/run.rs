@@ -959,6 +959,9 @@ fn create_thread_minted(
         sandbox_provider: None,
         turn_sandbox_provider: None,
         turn_sandbox_workspace: None,
+        turn_in_vm: false,
+        turn_off_machines: None,
+        turn_node: None,
         turn_routine: spawned_mark.clone(),
         turn_routine_run: None,
         routine_runs: Default::default(),
@@ -1563,6 +1566,7 @@ pub(crate) fn thread_send_carrying(
         via_reply_to_text: None,
         via_parts: Vec::new(),
         from_routine,
+        via_unproven: false,
         via_from_name: None,
         job_ended: Vec::new(),
         execution_target,
@@ -3142,11 +3146,15 @@ pub(crate) fn parents_model<'a>(parent: &'a Thread, harness: &str) -> Option<&'a
 /// Those of a new thread's `paths` that are the member's own word
 /// ([`Thread::granted_paths`]): all a member names as he starts it; of a
 /// thread's, those its starter had so, and what lies in the starter's own
-/// folder in Pill's state, its own to share. Never the rest, which a
+/// folder in Pill's state, its own to share. Never what a member names by
+/// the hub's local key alone while a device is paired: `thread.allow_paths`
+/// is held from that key (`direct::held_to_a_device`), and this is no way
+/// round it. The thread still has them as its task's. Nor the rest, which a
 /// thread names for itself, nor what the hub starts a thread with (a task's
 /// paths, which a thread may have filed).
 fn granted_to_new(ctx: &Ctx, paths: &[String]) -> R<Vec<String>> {
     match &ctx.actor {
+        Actor::Member { .. } if ctx.local_key => Ok(Vec::new()),
         Actor::Member { .. } => Ok(paths.to_vec()),
         Actor::Thread { thread } => {
             let had = ctx.get::<Thread>(thread.as_str())?.map(|starter| starter.granted_paths).unwrap_or_default();
@@ -4059,6 +4067,10 @@ pub(crate) fn queued_sent(ctx: &mut Ctx, a: &QueuedOne) -> R<Output> {
 /// instead of sending it.
 pub const TURN_PLACEMENT_REFUSED: &str = "this turn may not run where the hub placed it";
 
+/// Why a turn is not started in a cloud sandbox its thread was moved off as
+/// the turn was being placed there.
+const MOVED_OFF_SANDBOX: &str = "the thread was set to run elsewhere as its turn was starting in a cloud sandbox: tried again, it runs there";
+
 /// How the id of a message folded back into a thread's queue starts.
 pub const FOLDED: &str = "folded-";
 
@@ -4120,6 +4132,7 @@ pub(crate) fn steer_folded(ctx: &mut Ctx, a: &SteerFolded) -> R<Output> {
         via_parts: Vec::new(),
         directed_by: if folded_mark.is_none() && !put_back_let_go { super::direct::of_message(&row, &a.by, local_key) } else { None },
         from_routine: folded_mark,
+        via_unproven: a.via_unproven,
         via_from_name: a.via_from_name.as_deref().map(|n| untrusted(n, GROUP_MEMBER_NAME_MOST)).filter(|n| !n.is_empty()),
         job_ended: Vec::new(),
         execution_target: None,
@@ -5463,12 +5476,14 @@ pub(crate) fn queue_run_next(ctx: &mut Ctx, a: &OnQueued) -> R<Output> {
     // scheduler's line once the record took this (`way_in`'s `beside`),
     // the latest said first, as a queue entry run next is.
     let Some(mut entry) = visible_queue_entry(ctx, &a.who)? else {
-        let Some(job) = job_waiting_outside_queue(ctx, &a.who)? else {
+        let Some(mut job) = job_waiting_outside_queue(ctx, &a.who)? else {
             return no_queue_entry(&a.who);
         };
         if job.sandbox.is_none() {
             return outside_queue_why(&job, "run ahead of anything");
         }
+        job.run_next = Some(ctx.now);
+        ctx.put(&mut job)?;
         ctx.emit(
             EventKind::QueueRunNext,
             ctx::row_ref(&job),
@@ -6221,6 +6236,7 @@ pub(crate) fn turn_begun(ctx: &mut Ctx, a: &TurnBegun) -> R<Output> {
         node: node.as_ref().map(|n| &n.id),
         sandbox_provider: a.sandbox_provider.as_ref(),
         sandbox_workspace: a.sandbox_workspace.as_deref(),
+        in_vm: a.in_vm,
     };
     want_turn_in(ctx, &wanted, false, None, Some(begun))
 }
@@ -6233,6 +6249,7 @@ struct Begun<'a> {
     node: Option<&'a NodeId>,
     sandbox_provider: Option<&'a SandboxProviderId>,
     sandbox_workspace: Option<&'a str>,
+    in_vm: bool,
 }
 
 /// Where a turn at no node and no place runs in a cloud sandbox of its own,
@@ -6375,17 +6392,32 @@ pub(crate) fn begun_refused(node: &str) -> String {
 /// one the hub says it began in, judged as `hub.turn_started` judges it
 /// ([`sandbox_placed`]) and written with the rest, so no reader ever finds
 /// it running nowhere. Refused there, nothing of the turn is written.
+///
+/// In its node's Isolated VM when the hub says it began in one, or when the
+/// work its harness holds there (`Thread::holds_work`, which alone keeps
+/// `turn_in_vm` past a turn) is on the node that began it: that same harness
+/// began it, wherever the thread was set to run since.
 fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub::Runs, begun: Begun<'_>) -> R<()> {
     row.state = ThreadState::Running;
     runs.write(row, ctx.now);
     row.running_since = Some(ctx.now);
     row.sandbox_status = None;
     row.lease_wait = None;
+    let works_there = row.turn_in_vm && begun.sandbox_provider.is_none() && (begun.node.is_none() || begun.node == row.node.as_ref());
+    row.turn_in_vm = begun.in_vm || works_there;
+    // Begun over a sandbox's link, which is no node the record knows, and the
+    // hub names its provider: it runs there whatever machine or place the row
+    // names, or is let in at (its thread was set to run on one since). One a
+    // paired node began is on that node, whatever sandbox is named with it.
+    row.turn_off_machines = begun.sandbox_provider.filter(|_| begun.node.is_none()).and(row.turn.clone());
     row.turn_in_sandbox = false;
     row.turn_sandbox_provider = None;
     row.turn_sandbox_workspace = None;
     row.turn_message = None;
     row.turn_unsaid = false;
+    // Its node began it, wherever on it its harness runs: the hub placed
+    // nothing.
+    row.turn_node = None;
     row.turn_reply_on = row.turn_binding(None);
     // Its harness session's clock starts at its first turn, as
     // `turn_started` starts it, which may never come for this one.
@@ -6653,12 +6685,17 @@ fn want_turn_in(ctx: &mut Ctx, a: &TurnWanted, resuming: bool, carried: Option<C
                 take_target(&mut row, moved);
                 ctx.emit(EventKind::ThreadHandedOff, ctx::row_ref(&row), detail);
             }
+            let origin = start_origin(&row, is_carried);
             on_turn_starting(ctx, &mut row, is_carried)?;
             row.state = ThreadState::Running;
             runs.write(&mut row, ctx.now);
             hub::take_place(ctx, &mut row, place);
             ctx.put(&mut row)?;
-            ctx.emit(EventKind::TurnStarted, ctx::row_ref(&row), started_detail(&row, &turn, &runs, false));
+            let mut detail = started_detail(&row, &turn, &runs, false);
+            if origin != json!({}) {
+                detail["origin"] = origin;
+            }
+            ctx.emit(EventKind::TurnStarted, ctx::row_ref(&row), detail);
             return Ok(Output::Started);
         }
         Start::Full(capacity) | Start::Held(capacity, _) => capacity,
@@ -7268,6 +7305,9 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
         sandbox_provider: None,
         turn_sandbox_provider: None,
         turn_sandbox_workspace: None,
+        turn_in_vm: false,
+        turn_off_machines: None,
+        turn_node: None,
         turn_routine: helper_mark.clone(),
         turn_routine_run: None,
         routine_runs: Default::default(),
@@ -8039,10 +8079,13 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     // parent whose turn carries none, a helper still running keeps none of
     // an earlier task's.
     let directed = super::direct::down(ctx, parent, &helper)?;
-    if helper.turn_reply_on != on || helper.helper_of_turn != of_turn || helper.directed_by != directed {
+    // Its parent's harness runs the task where it is, though a turn the hub
+    // placed runs still: from here the hub's word says nothing of where.
+    if helper.turn_reply_on != on || helper.helper_of_turn != of_turn || helper.directed_by != directed || helper.turn_node.is_some() {
         helper.turn_reply_on = on;
         helper.helper_of_turn = of_turn;
         helper.directed_by = directed;
+        helper.turn_node = None;
         ctx.put(&mut helper)?;
     }
     turn_wanted(
@@ -8784,6 +8827,125 @@ pub(crate) fn sandbox_status(ctx: &mut Ctx, a: &SandboxStatusSet) -> R<Output> {
     Ok(Output::Done)
 }
 
+/// What a turn starting now (`row`, not yet told so by
+/// [`on_turn_starting`]) is, for putting it back in the queue as it was
+/// should no cloud sandbox have room for it ([`turn_sandbox_wait`]):
+/// `carried`, the hub's carry-on of a cut turn; `cut`, the message that is a
+/// member's cut turn's carry-on ([`Thread::cut_for`]), used up as it starts.
+/// Empty for any other.
+pub(crate) fn start_origin(row: &Thread, carried: bool) -> serde_json::Value {
+    let mut origin = json!({});
+    if carried {
+        origin["carried"] = json!(true);
+    } else if let Some(cut) = row.cut_for.as_ref().and_then(|cut| cut.message.as_ref()).filter(|cut| row.queued.first().is_some_and(|m| &m.id == *cut)) {
+        origin["cut"] = json!(cut);
+    }
+    origin
+}
+
+/// Whether a person waits on the turn `row` runs, let in from the queue as
+/// `waited` says (`origin` on its `thread.turn_started`).
+fn person_waits_on_turn(row: &Thread, waited: &serde_json::Value) -> bool {
+    waited["person_waiting"] == json!(true) || matches!(row.turn_by, Some(Actor::Member { .. })) || person_waits(row)
+}
+
+/// How a thread's running turn would wait for a cloud sandbox to have room
+/// ([`turn_sandbox_wait`]): whether it was said to run next, and whether a
+/// person waits on it.
+pub(crate) fn sandbox_wait_standing(ctx: &Ctx, thread: &ThreadId) -> R<(bool, bool)> {
+    let Some(row) = ctx.get::<Thread>(thread.as_str())? else { return Ok((false, false)) };
+    let started = match &row.turn {
+        Some(turn) => newest_of_turn(ctx, &row, turn, EventKind::TurnStarted)?,
+        None => None,
+    };
+    let waited = started.map(|detail| detail["origin"]["waited"].clone()).unwrap_or_default();
+    Ok((waited["run_next"].is_i64(), person_waits_on_turn(&row, &waited)))
+}
+
+/// `hub.turn_sandbox_wait`: the running turn, which nothing took yet, waits
+/// in the queue for its cloud sandbox to have room
+/// ([`Capacity::Sandbox`]). It is the same turn, for the same one: it keeps
+/// its id, whose it is, and the place in the queue it was let in from
+/// (`origin` on its `thread.turn_started`). Its role's room is free, for
+/// what waits for it. Said again, or once something took the turn or it is
+/// over: skipped.
+pub(crate) fn turn_sandbox_wait(ctx: &mut Ctx, a: &TurnSandboxWait) -> R<Output> {
+    let mut row = match running_turn(ctx, &a.thread, &a.turn)? {
+        Ok(row) => row,
+        Err(skipped) => return Ok(skipped),
+    };
+    if !row.turn_unsaid {
+        return Ok(Output::Skipped { reason: "the turn was taken already".into() });
+    }
+    // It runs in a cloud sandbox now, so waits for no machine's room.
+    strand_over(ctx, &row.id)?;
+    let who = Runner::Thread { thread: row.id.clone() };
+    if ctx.get::<QueueEntry>(&who.key())?.is_some() {
+        return Ok(Output::Skipped { reason: "it is waiting already".into() });
+    }
+    let origin = newest_of_turn(ctx, &row, &a.turn, EventKind::TurnStarted)?.and_then(|mut detail| detail.get_mut("origin").map(serde_json::Value::take)).unwrap_or_default();
+    let carried = origin["carried"] == json!(true);
+    // The cut turn's carry-on it took is one again, so whatever comes to
+    // head the queue meanwhile is judged as it was before it started.
+    if let (Some(cut), Some(by), None) = (origin["cut"].as_str().filter(|cut| row.queued.iter().any(|m| m.id == *cut)), &row.turn_by, &row.cut_for) {
+        row.cut_for = Some(CutFor { by: by.clone(), granted_models: row.granted_models.clone(), message: Some(cut.to_owned()), directed_by: row.directed_by.clone() });
+    }
+    let waited = &origin["waited"];
+    let person_waiting = person_waits_on_turn(&row, waited);
+    let waits_for = Capacity::Sandbox { provider: a.provider.clone() };
+    let why = hub::no_room(ctx, &waits_for)?;
+    let (project, outcome_rank, priority) = standing_of(ctx, &who)?;
+    let mut entry = QueueEntry {
+        who: who.clone(),
+        waits_for: waits_for.clone(),
+        project,
+        outcome_rank,
+        priority,
+        entered_at: waited["entered_at"].as_i64().or(row.running_since).unwrap_or(ctx.now),
+        person_waiting,
+        run_next: waited["run_next"].as_i64(),
+        lease: None,
+        turn: Some(a.turn.clone()),
+        resuming: waited["resuming"] == json!(true),
+        why: Some(why.clone()),
+        held: None,
+        moved: false,
+        stranded: Vec::new(),
+        rev: Revision::ZERO,
+        created_rev: Revision::ZERO,
+    };
+    ctx.put(&mut entry)?;
+    // What only a running turn says (its sandbox being made ready, its
+    // lease's wait) goes as the row is written.
+    row.state = ThreadState::Queued;
+    hub::take_place(ctx, &mut row, None);
+    ctx.put(&mut row)?;
+    ctx.emit(EventKind::QueueEntered, ctx::row_ref(&entry), json!({ "who": who, "waits_for": waits_for }));
+    let mut detail = turn_started_detail(&row, json!({ "waits_for": waits_for, "turn": a.turn, "why": why }));
+    if carried {
+        detail["carried"] = json!(true);
+    }
+    ctx.emit(EventKind::ThreadQueued, ctx::row_ref(&row), detail);
+    // Its role has room for another.
+    ctx.room = true;
+    Ok(Output::Queued { who, waits_for, turn: Some(a.turn.clone()) })
+}
+
+/// `hub.sandbox_admit`: the hub kept room for the cloud sandbox a waiting
+/// thread needs, so it starts now; else what holds it is said, and the hub
+/// lets that room go.
+pub(crate) fn sandbox_admit(ctx: &mut Ctx, a: &OnThread) -> R<Output> {
+    let key = Runner::Thread { thread: a.thread.clone() }.key();
+    if !ctx.get::<QueueEntry>(&key)?.is_some_and(|entry| matches!(entry.waits_for, Capacity::Sandbox { .. })) {
+        return Ok(Output::Skipped { reason: "it waits for no cloud sandbox".into() });
+    }
+    hub::admit_sandbox(ctx, &a.thread)?;
+    Ok(match ctx.get::<QueueEntry>(&key)? {
+        None if ctx.get::<Thread>(a.thread.as_str())?.is_some_and(|row| row.state == ThreadState::Running) => Output::Started,
+        entry => Output::Skipped { reason: entry.and_then(|entry| entry.why).unwrap_or_else(|| "it no longer waits".into()) },
+    })
+}
+
 /// `hub.lease_wait`: the running turn waits for its harness's account to be
 /// leased, and why, or no longer does. Only the thread's running turn's;
 /// said again each time the hub asks again, skipped when it says that
@@ -8884,6 +9046,7 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     // Said now: what it takes is the message named, or, naming none, nothing
     // that waits in the queue.
     row.turn_unsaid = false;
+    row.turn_node = a.node.clone();
     // Handed on: no longer held for its harness's account lease.
     row.lease_wait = None;
     if let Some(message) = &a.message {
@@ -8935,6 +9098,15 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
         Ok(placed) => placed,
         Err(why) => return invalid(format!("{TURN_PLACEMENT_REFUSED}: {why}")),
     };
+    // Let in for its cloud sandbox and set to run elsewhere before the hub
+    // said it placed it there: a turn still to be sent (it names its
+    // message) is never started in a sandbox its thread runs in no more.
+    // One already running (its node began it, naming no message: a helper
+    // over its parent's link among them) is taken, and held as in a sandbox
+    // all the same (`containment::kept`).
+    if own_sandbox && a.message.is_some() && a.sandbox_provider.is_some() && placed.providers.is_empty() {
+        return invalid(format!("{TURN_PLACEMENT_REFUSED}: {MOVED_OFF_SANDBOX}"));
+    }
     // The machine it runs on (the node named, or the one it lives on)
     // reaches its work, at a place too: that place's reach was weighed when
     // it was let in, not the machine's, which may be another (one it lived
@@ -8952,6 +9124,13 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     // placed it changes nothing (each check a seal or a move makes of it
     // fails closed until then). Never from `hub.sandbox_status`.
     placed.write(&mut row);
+    // And in its node's Isolated VM, as the hub says it sent it: fixed for
+    // the turn as well, though its target names one no more.
+    row.turn_in_vm = a.in_vm;
+    // And on no machine at all, said so by the hub: in a cloud sandbox,
+    // though its target allows none any more. A provider named says so
+    // whatever machine or place the row still names.
+    row.turn_off_machines = (own_sandbox && (a.sandbox_provider.is_some() || (row.node.is_none() && row.place.is_none()))).then(|| a.turn.clone());
     // A version waiting for its first turn begins with this one: its own
     // pieces come after `after`, and the version that ran until now ends there.
     if let Some(after) = a.after {
@@ -10482,6 +10661,7 @@ pub(crate) fn thread_edit(ctx: &mut Ctx, a: &ThreadEdit) -> R<Output> {
         via_reply_to_text: None,
         via_parts: Vec::new(),
         from_routine: None,
+        via_unproven: false,
         via_from_name: None,
         job_ended: Vec::new(),
         execution_target: None,
@@ -10943,6 +11123,9 @@ pub(crate) fn thread_fork(ctx: &mut Ctx, a: &ThreadFork) -> R<Output> {
         sandbox_provider: None,
         turn_sandbox_provider: None,
         turn_sandbox_workspace: None,
+        turn_in_vm: false,
+        turn_off_machines: None,
+        turn_node: None,
         // A fork's harness session is its own, begun with its first turn.
         rotation: Default::default(),
         turn_routine: None,
@@ -11219,6 +11402,7 @@ pub(crate) fn thread_ask_peer(ctx: &mut Ctx, a: &ThreadAskPeer) -> R<Output> {
             via_reply_to_text: None,
             via_parts: Vec::new(),
             from_routine: mark,
+            via_unproven: false,
             via_from_name: None,
             job_ended: Vec::new(),
             execution_target: None,
@@ -11429,6 +11613,7 @@ fn back_to_asker(
             via_reply_to_text: None,
             via_parts: Vec::new(),
             from_routine: mark,
+            via_unproven: false,
             via_from_name: None,
             job_ended: Vec::new(),
             execution_target: None,

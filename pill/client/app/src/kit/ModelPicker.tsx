@@ -35,6 +35,7 @@ import { hapticTick } from "../platform/haptics";
 import { afterFonts } from "../md/codeStop";
 import { onAddressChange, phone } from "./frame";
 import { useLeaving } from "./leaving";
+import { openRows } from "./openRows";
 import {
   ADD_MODELS,
   DOCK_ROOM,
@@ -155,19 +156,16 @@ export function HarnessMark(props: { harness: string | null | undefined; icon?: 
   );
 }
 
-/**
- * The speed's mark: one bolt for Fast, two for Ultra Fast (the sprite's bolt, twice side by side), so the tier reads
- * where its word has no room.
- */
+/** The speed's mark: one bolt for Fast, two for Ultra Fast, so the tier reads where its word has no room.
+ *  The pair is no `<span>`: a narrow line hides the chip's word by that (picker-rows.css). */
 export function Bolts(props: { n: 1 | 2; class?: string }): JSX.Element {
-  const d = "M13 3.5 5.5 13.5H11l-1 7 7.5-10H12l1-7Z";
   return (
-    <svg class={[props.class ?? "u-ic", props.n === 2 ? "u-mp-2" : ""].filter(Boolean).join(" ")} viewBox={props.n === 2 ? "0 0 36 24" : "0 0 24 24"} aria-hidden="true">
-      <path d={d} />
-      <Show when={props.n === 2}>
-        <path d={d} transform="translate(12 0)" />
-      </Show>
-    </svg>
+    <Show when={props.n === 2} fallback={<Ic i="i-bolt" class={props.class ?? "u-ic"} />}>
+      <i class={props.class ? `u-mp-2 ${props.class}` : "u-mp-2"} aria-hidden="true">
+        <Ic i="i-bolt" class="u-ic" />
+        <Ic i="i-bolt" class="u-ic" />
+      </i>
+    </Show>
   );
 }
 
@@ -175,7 +173,7 @@ export function Bolts(props: { n: 1 | 2; class?: string }): JSX.Element {
 const markOf = (r: PickRow, iconOf: IconOf | undefined, small?: boolean): JSX.Element => <HarnessMark harness={r.harnessName ?? r.harness} icon={iconOf?.(r.harness)} small={small} />;
 
 export interface ModelPickerProps {
-  /** The catalogue: one entry a row. A function is read as the picker opens. */
+  /** The catalogue: one entry a row. A function is read as the picker opens, and watched while it is open with no rows. */
   rows: readonly PickRow[] | (() => readonly PickRow[]);
   value: Partial<PickValue> | null | undefined;
   /** Called once for every settled change, with a new value. A press on the row already chosen calls it with an equal one. */
@@ -242,8 +240,9 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
     const all = (typeof props.rows === "function" ? props.rows() : props.rows) ?? [];
     return sources() ? all : oneSource(all);
   };
-  // The catalogue as it was when the picker opened: the box is sized to it, and a row never moves under the pointer.
-  const [rows, setRows] = createSignal<readonly PickRow[]>([]);
+  // The catalogue as it was when the picker opened (or as it first came, opened before it): the box is sized to it, and
+  // a row never moves under the pointer.
+  const { rows, take } = openRows(open, rowsNow);
   const speeds = () => props.allowSpeed !== false;
   const value = createMemo(() => {
     const v = readValue(props.value);
@@ -289,6 +288,24 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
     if (room === null) box.style.removeProperty("--u-mp-dock");
     else box.style.setProperty("--u-mp-dock", room);
   };
+  // Its rows come after it opened: the room ui-sdk left it is the empty box's, on the side that one fitted, and held to
+  // it a low chip's box would stay squeezed below. Held to the window alone (as before it was ever placed) until ui-sdk
+  // has measured it whole and placed it, it takes the side and room it would have opened with. Only our own reading of
+  // the room is lifted (app.css `--u-pop-room`), never ui-sdk's `--available-height`: it does not write again a value
+  // it wrote before, so one taken away here could stay away. ui-sdk places it in the frame after its size changes, asked
+  // for by an observer older than this one: ours, asked for next, runs after it in that same frame. Until it settles the
+  // whole box may be drawn out of place for one or two frames: on the side the empty one had, then, where it fits whole
+  // on neither side, at its full height past the window's edge, till ui-sdk places it again held to its room.
+  const placeWhole = () => {
+    const el = box;
+    if (!el || phone() || typeof ResizeObserver === "undefined") return;
+    el.style.setProperty("--u-pop-room", "initial");
+    const seen = new ResizeObserver(() => {
+      seen.disconnect();
+      requestAnimationFrame(() => el.style.removeProperty("--u-pop-room"));
+    });
+    seen.observe(el);
+  };
   const shut = (o: boolean) => {
     const change = openChange(untrack(open), o);
     if (!change) return;
@@ -302,7 +319,7 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
       // flipping it above. The placement writes the room again as it places it.
       box?.style.removeProperty("--available-height");
       box?.style.removeProperty("--available-width");
-      setRows(untrack(rowsNow));
+      take();
     }
     setOpen(o);
     if (change === "close") props.onClose?.();
@@ -317,8 +334,10 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
   // rows it shows have come, and a sheet measures its box as it springs up.
   createEffect(
     () => (open() ? rows() : null),
-    (rs) => {
-      if (rs) size();
+    (rs, was) => {
+      if (!rs) return;
+      size();
+      if (was && !was.length && rs.length) placeWhole();
     },
   );
   // K18: it closes when the address changes under it.
@@ -343,7 +362,8 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
         <Show when={value().model && (markIdOf(chipHarness()) || chipIcon())}>
           <HarnessMark harness={chipHarness()} icon={chipIcon()} />
         </Show>
-        <span class="u-mp-chip-n">{face().name}</span>
+        {/* What it is called with no room for either a name or its mark (`data-short`, a composer's narrowest row). */}
+        <span class="u-mp-chip-n" data-short={value().model ? undefined : W.title}>{face().name}</span>
         <Show when={face().source}>
           <ChipSource name={face().source} />
         </Show>
@@ -453,7 +473,14 @@ export function PickPanel(props: PanelProps): JSX.Element {
   const [starred, setStarred] = createSignal(0);
   const isFav = (key: string) => (starred(), props.favs.has(key));
   const [q, setQ] = createSignal("");
-  const [view, setView] = createSignal(untrack(() => openingView(rows(), v(), isFav)));
+  // The view the strip chose; until it does, the one the rows open on, worked out again only as they come (opened
+  // before the catalogue, there are none yet).
+  const [picked, setView] = createSignal<string | null>(null);
+  const opening = createMemo(() => {
+    const rs = rows();
+    return untrack(() => openingView(rs, v(), isFav));
+  });
+  const view = () => picked() ?? opening();
   // The list is drawn again on a change of view, typing, a choice, a change of effort or of harness: a star turned off
   // in Favourites stays until then, so a slip can be put right.
   const [drawn, setDrawn] = createSignal(0);
@@ -462,7 +489,8 @@ export function PickPanel(props: PanelProps): JSX.Element {
     drawn();
     const text = q();
     const at = view();
-    return untrack(() => shownRows(rows(), at, text, isFav));
+    const rs = rows();
+    return untrack(() => shownRows(rs, at, text, isFav));
   });
   // While there is text the search looks across every harness: the box hears how many it found (none while empty).
   createEffect(
@@ -503,6 +531,14 @@ export function PickPanel(props: PanelProps): JSX.Element {
   const reveal = () => {
     if (!touched) place();
   };
+  // Opened before the catalogue came: its rows bring the chosen one into sight as they do. Opened with rows, the
+  // observer below does it, once the box is placed.
+  createEffect(
+    () => rows().length > 0,
+    (come, was) => {
+      if (come && was === false) reveal();
+    },
+  );
 
   const emit = (nv: PickValue) => {
     // A model, a harness's twin, an effort or a speed chosen clicks under the finger, as a picker's wheel does.

@@ -1252,7 +1252,15 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
         }
     }
     alone = alone || revokes_last_device(ctx, ask)?;
-    if mints || skills_mcp || setup || installs || members_own || alone {
+    // A pill.link card's share: its yes counts from the member alone, never
+    // through his assistant ([`members_own`]), which may send him the
+    // one-use form that takes it.
+    if ask.parts.iter().any(offers_card_share) {
+        text.push_str(&format!(
+            "\n  It is in the owner's Inbox, and was not sent to any channel. It approves a card's public link, so only the owner can answer it: it is not yours to answer (never `ask_answer`). To reach the owner on a channel, call `secret_intake_link` (`mode: \"card_approve\"`, `ask: \"{}\"`) and write the placeholder it answers with alone on its own line in a `channel_send` to them (`to: member`): the one-use link takes its place on the way, an encrypted page where they answer it and may set the card's password. You are never given the link. Never ask for a password in chat.",
+            ask.id
+        ));
+    } else if mints || skills_mcp || setup || installs || members_own || alone {
         let why = if mints {
             "It creates a one-time secret link or token"
         } else if skills_mcp {
@@ -1780,6 +1788,7 @@ fn merge_into(ctx: &mut Ctx, mut into: Ask, new: Ask) -> R<Output> {
     if into.merged.is_empty() {
         let (thread, item, at) = (into.thread.clone(), into.item.clone(), into.raised.at);
         let context = into.brief.context.clone();
+        let by_thread = matches!(into.raised.by, Actor::Thread { .. });
         into.merged = into
             .parts
             .iter()
@@ -1789,6 +1798,7 @@ fn merge_into(ctx: &mut Ctx, mut into: Ask, new: Ask) -> R<Output> {
                 item: item.clone(),
                 at,
                 context: context.clone(),
+                by_thread,
             })
             .collect();
     }
@@ -1805,6 +1815,7 @@ fn merge_into(ctx: &mut Ctx, mut into: Ask, new: Ask) -> R<Output> {
             item: new.item.clone(),
             at: ctx.now,
             context: new.brief.context.clone(),
+            by_thread: matches!(new.raised.by, Actor::Thread { .. }),
         });
         added.push(part.id.clone());
         into.parts.push(part);
@@ -2715,7 +2726,7 @@ fn role_edit(ctx: &Ctx, name: &Option<String>, model: &Option<RoleModel>, clear_
 pub(crate) fn split(ctx: &mut Ctx, a: &AskSplit) -> R<Output> {
     not_a_views(ctx, "ask.split")?;
     let mut ask: Ask = ctx.need(a.ask.as_str())?;
-    members_or_assistants(ctx, "ask.split", Some(&ask))?;
+    let member = members_or_assistants(ctx, "ask.split", Some(&ask))?;
     if ask.state != AskState::Open {
         return conflict("the ask is answered or withdrawn");
     }
@@ -2783,6 +2794,21 @@ pub(crate) fn split(ctx: &mut Ctx, a: &AskSplit) -> R<Output> {
         let context = if merged.context.trim().is_empty() { ask.brief.context.clone() } else { merged.context.clone() };
         part.id = "p1".into();
         let id: AskId = ctx.id();
+        // Raised now, but a thread's draft is still that thread's ask, not
+        // the splitter's, so its asker and its Hive may still change it
+        // (`update`) and a check-in names it to refresh
+        // (`check_in::asks_to_refresh`). By the thread it is for: one that
+        // raised it in that thread's name is no draft's thread, so the merge
+        // kept none (`merge_target`). Any other draft (the member's, a
+        // View's, one merged before this was kept) is the member's who split
+        // it, or whom the owner's assistant split it for: never the
+        // assistant thread's, which would make it an agent's to change. Who
+        // split it is said by the events' actor.
+        let by = match (merged.by_thread, &merged.thread) {
+            (true, Some(thread)) => Actor::Thread { thread: thread.clone() },
+            _ => Actor::Member { member: member.clone() },
+        };
+        let raised = Stamp { by, at: ctx.now };
         let mut own = Ask {
             // Where the ask's words came from, its drafts' are said to have
             // come from too: none is told apart.
@@ -2802,7 +2828,7 @@ pub(crate) fn split(ctx: &mut Ctx, a: &AskSplit) -> R<Output> {
             state: AskState::Open,
             parts: vec![part],
             together: false,
-            raised: ctx.stamp(),
+            raised,
             withdrawn: None,
             held: None,
             surfaced_at: None,
@@ -3904,6 +3930,16 @@ fn asks_card_share(ask: &Ask) -> bool {
     ask.parts.iter().any(card_share_part)
 }
 
+/// Whether a part is worded as the gate words a card's share, with its
+/// choices and no other: what the owner's assistant is told is about a
+/// card. Never what an answer is held to ([`card_share_part`], which takes
+/// in any choice of that name).
+fn offers_card_share(part: &Part) -> bool {
+    let PartSpec::Choice { options, .. } = &part.spec else { return false };
+    let has = |id: &str| options.iter().any(|option| option.id == id);
+    card_share_part(part) && has("allow_once") && has("in_app_only") && has("decline") && options.iter().all(|option| matches!(option.id.as_str(), "allow_once" | "always" | "in_app_only" | "decline"))
+}
+
 /// Why the owner's assistant thread is refused a yes or no to a thread's use
 /// of files on a machine of his.
 const HOST_FILE_MEMBERS_OWN: &str = "a thread's use of files on one of the owner's machines is the member's own to approve: the owner answers this himself, in the app";
@@ -4629,7 +4665,12 @@ fn kept_whole(value: &AnswerValue, noted: &[StoredFile], kept: &[AttachmentMeta]
         AnswerValue::Files { stored, .. } => stored.as_slice(),
         _ => &[],
     };
-    for file in uploaded.iter().chain(noted) {
+    kept_each(uploaded.iter().chain(noted), kept)
+}
+
+/// Each of `files` is one the hub gave its whole record of (`kept`).
+fn kept_each<'a>(files: impl IntoIterator<Item = &'a StoredFile>, kept: &[AttachmentMeta]) -> R<()> {
+    for file in files {
         if !kept.iter().any(|meta| StoredFile::from(meta) == *file) {
             return invalid(format!("no file `{}` is kept on the hub: upload it with `attachment.upload` and name the id it gives", file.id));
         }
@@ -4882,45 +4923,90 @@ pub(crate) fn withdraw(ctx: &mut Ctx, a: &AskWithdraw) -> R<Output> {
     }
     // Trimmed once: what is held, kept and told is the same note.
     let note = a.note.trim();
+    // What is attached to it, held to all an answer's is (`answer_part`).
+    // The actor is the caller itself here (the owner's assistant thread is
+    // never made the member), so each reference is one the sender reads.
+    let noted = hub::WithdrawnNoted {
+        files: a.note_files.clone(),
+        stored: noted_files(&a.note_files, &a.note_stored)?,
+        refs: noted_refs(ctx, ask.thread.as_ref(), ask.project.as_ref(), &a.note_refs)?,
+    };
+    kept_each(&noted.stored, &a.kept_files)?;
     // Withdrawn by its own command: a member's is a dismissal, said so on
     // screen; the record's own withdrawals (a thread settled or removed, a
     // rule, an edit) leave it unmarked. What waits on its answer is let go
     // with it, however quiet: each wake on `ask.answered:<ask>` cancelled,
     // each item's wait on it resolved `withdrawn`, and a thread that did not
     // ask it, whose wake was cancelled, told so; the threads that asked are
-    // never told there (`hub::withdraw_ask_as`), only by the note below.
-    hub::withdraw_ask_as(ctx, &mut ask, note, None, true)?;
+    // never told there (`hub::withdraw_ask_explicit`), only by the note below.
+    hub::withdraw_ask_explicit(ctx, &mut ask, note, noted)?;
     // A member's dismissal (or the owner's assistant's, for the owner) with
     // a note wakes each thread that asked, with the note: it is what to do
-    // instead. With no note it goes quietly. A thread's own cleanup (the
+    // instead. Files or references alone are a note. With none it goes
+    // quietly. A thread's own cleanup (the
     // asker, a starter, its Hive) and the hub's never wake a thread that
-    // asked. What `hub::withdraw_ask_as` lets go may still tell others: a
+    // asked. What `hub::withdraw_ask_explicit` lets go may still tell others: a
     // thread that did not ask, whose wake on the answer was cancelled, and
     // the project's Hive, of an item whose wait on it resolved or that
     // comes back from a park on it (as any resolved wait or fired park
     // tells it; that may be the asking check-in itself). Told after the ask
     // is withdrawn, so a blocking ask no longer holds it.
     // The note first: a quiet withdrawal reads nothing more.
-    if !note.is_empty()
+    let attached = ask.withdrawn.as_ref().is_some_and(|w| w.note_attached());
+    if (!note.is_empty() || attached)
         && (matches!(ctx.actor, Actor::Member { .. }) || owners_assistant_member(ctx, Some(&ask))?.is_some())
     {
-        let why = format!(
-            "The member dismissed your ask \u{201c}{}\u{201d} ({}) with a note:\n  {}\n  Dismissing is not an answer; do not treat it as approval. Act on the note above, or raise a new ask if you still need a decision.",
-            ask.title.trim(),
-            ask.id,
-            note.replace('\n', "\n  "),
-        );
         let mut threads: Vec<&ThreadId> = Vec::new();
         for thread in ask.thread.iter().chain(ask.merged.iter().filter_map(|m| m.thread.as_ref())) {
             if !threads.contains(&thread) {
                 threads.push(thread);
             }
         }
+        // The files whole, as the hub keeps them, in the order named.
+        let files: Vec<AttachmentMeta> = a.note_files.iter().filter_map(|id| a.kept_files.iter().find(|meta| meta.id == *id)).cloned().collect();
         for thread in threads {
-            hub::tell_ask_thread(ctx, thread, &[&why], &[], DISMISSED_CAME, false)?;
+            // The references were resolved for the thread that asked: a
+            // merged draft's thread is told only those it may see itself.
+            let mut refs = ask.withdrawn.as_ref().map(|w| w.note_refs.clone()).unwrap_or_default();
+            if ask.thread.as_ref() != Some(thread) {
+                refs.clear();
+                for r in &a.note_refs {
+                    match super::attach::resolve_noted(ctx, Some(thread), ask.project.as_ref(), r) {
+                        Ok(seen) => refs.push(seen),
+                        Err(crate::ctx::Stop::No(_)) => {}
+                        Err(stop) => return Err(stop),
+                    }
+                }
+            }
+            if note.is_empty() && files.is_empty() && refs.is_empty() {
+                continue;
+            }
+            hub::tell_ask_thread(ctx, thread, &[&dismissed_line(&ask, note, &a.note_files, &a.note_stored, &refs)], &files, DISMISSED_CAME, false)?;
         }
     }
     Ok(Output::Done)
+}
+
+/// What a thread that asked is told of a dismissal: the note, then what
+/// came attached to it, a line each as under an answer's note
+/// ([`attached_items`]). Attachments alone are what to act on. With words
+/// alone it is what the client draws ahead of it, word for word
+/// (`client/sync/src/predict.ts`); with more, its start is.
+fn dismissed_line(ask: &Ask, note: &str, files: &[AttachmentId], stored: &[StoredFile], refs: &[pill_proto::attach::Resolved]) -> String {
+    let (said, lead, act) = if note.is_empty() {
+        (":".to_owned(), "Attached:", "what is attached")
+    } else {
+        (format!(" a note:\n  {}", note.replace('\n', "\n  ")), "Attached to the note:", "the note above")
+    };
+    let mut line = format!("The member dismissed your ask \u{201c}{}\u{201d} ({}) with{said}", ask.title.trim(), ask.id);
+    for item in attached_items(files, stored, refs, true) {
+        line.push_str(&format!("\n  {lead} {item}"));
+    }
+    if !files.is_empty() {
+        line.push_str("\n  The files uploaded come with this message.");
+    }
+    line.push_str(&format!("\n  Dismissing is not an answer; do not treat it as approval. Act on {act}, or raise a new ask if you still need a decision."));
+    line
 }
 
 /// How a dismissal's note for a hidden worker archived since it asked is
@@ -6092,7 +6178,7 @@ pub(crate) fn reroute_unseen(ctx: &mut Ctx) -> R<()> {
 /// lets that thread name it, rather than refusing it as no ask (or the
 /// thread as gone).
 fn thread_sees_ask(ctx: &mut Ctx, thread: &ThreadId, ask: &AskId) -> R<bool> {
-    thread_may_name(ctx, thread, &Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: String::new() }))
+    thread_may_name(ctx, thread, &Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() }))
 }
 
 /// Whether `thread` sees `notice`: the record's guard (by
@@ -6324,8 +6410,21 @@ struct Told {
 /// Whether a member's answer to a part goes ahead with what it asked, and
 /// so carries his direct word to the asker's next turn: a yes, a choice,
 /// words where words were asked, a secret or files handed over. Never his
-/// No, nor words given instead of a yes or a no to leave, a spend, a
-/// sign-off, a draft or a change (read as no yes at all: fail closed).
+/// No, nor words given to any other part: they are never a yes
+/// (`PartSpec::takes`), and are the only no some parts take ("I don't have
+/// it yet" to an upload, "keep it private" to a key). Words of his own in
+/// place of the options offered carry none either: he took none of them,
+/// and nothing here tells "neither, leave it" from an option he wrote in.
+/// The asker is told the words all the same, and asks for what it then
+/// changes.
+///
+/// An option chosen carries it whichever it is, one that reads as a "don't"
+/// too: its label and consequence are words the asker wrote, so nothing here
+/// tells a refusal among them, and the pick is the member's own instruction
+/// as those words typed to the thread would be. The asker is told the option
+/// by name and is held to it. An ask that needs a no kept apart is one with
+/// a yes or a no (`approve`); a card's share, whose choices are the hub's
+/// own, is left out by [`hands_word`].
 pub(crate) fn carries_word(part: &Part, given: &PartAnswer) -> bool {
     // A command on another machine: the member's yes runs that one
     // command, never a word carried on to the asker's next turn, which
@@ -6333,23 +6432,33 @@ pub(crate) fn carries_word(part: &Part, given: &PartAnswer) -> bool {
     if remote_job_part(part) {
         return false;
     }
-    !matches!(
-        (&given.value, &part.spec),
-        (AnswerValue::No, _)
-            | (
-                AnswerValue::Text { .. },
-                PartSpec::Approve { .. }
-                    | PartSpec::Spend { .. }
-                    | PartSpec::SignOff { .. }
-                    | PartSpec::Draft { .. }
-                    | PartSpec::Change { .. }
-                    | PartSpec::ComputerUse { .. }
-                    | PartSpec::OutwardDraft { .. }
-                    | PartSpec::PreflightApproval { .. }
-                    | PartSpec::SecretLease { .. }
-                    | PartSpec::VaultUnlock { .. }
-            )
-    )
+    // Every answer and every part named, so a new one is weighed here
+    // before it carries anything.
+    match &given.value {
+        AnswerValue::No => false,
+        AnswerValue::Text { .. } => match &part.spec {
+            PartSpec::Text { .. } => true,
+            PartSpec::Choice { .. }
+            | PartSpec::Pick { .. }
+            | PartSpec::Draft { .. }
+            | PartSpec::Approve { .. }
+            | PartSpec::SignOff { .. }
+            | PartSpec::Spend { .. }
+            | PartSpec::Private { .. }
+            | PartSpec::Secret { .. }
+            | PartSpec::Change { .. }
+            | PartSpec::Connect { .. }
+            | PartSpec::Page { .. }
+            | PartSpec::File { .. }
+            | PartSpec::Model { .. }
+            | PartSpec::ComputerUse { .. }
+            | PartSpec::OutwardDraft { .. }
+            | PartSpec::PreflightApproval { .. }
+            | PartSpec::SecretLease { .. }
+            | PartSpec::VaultUnlock { .. } => false,
+        },
+        AnswerValue::Yes | AnswerValue::Always { .. } | AnswerValue::Chosen { .. } | AnswerValue::Given { .. } | AnswerValue::Files { .. } | AnswerValue::Model { .. } => true,
+    }
 }
 
 /// Whether a member's answer hands his direct word to the asker's next turn:
@@ -6730,13 +6839,18 @@ fn noted_lines(given: &PartAnswer, start: bool) -> Vec<String> {
 /// someone else wrote is told on one line (`attach::one_line`), so none
 /// reads as a line of the message of its own.
 pub(crate) fn noted_items(given: &PartAnswer, read: bool) -> Vec<String> {
+    attached_items(&given.note_files, &given.note_stored, &given.note_refs, read)
+}
+
+/// [`noted_items`], of any note's: an answer's, or a dismissal's.
+fn attached_items(files: &[AttachmentId], stored: &[StoredFile], refs: &[pill_proto::attach::Resolved], read: bool) -> Vec<String> {
     let one_line = outside_words;
     let mut items = Vec::new();
-    if !given.note_files.is_empty() {
-        let files = uploaded_line(&given.note_files, &given.note_stored);
+    if !files.is_empty() {
+        let files = uploaded_line(files, stored);
         items.push(files.strip_prefix("uploaded ").unwrap_or(&files).to_owned());
     }
-    for r in &given.note_refs {
+    for r in refs {
         let within = match (&r.project, &r.project_name) {
             (Some(id), Some(name)) if r.kind != "project" => format!(", in the project \u{201c}{}\u{201d} ({id})", one_line(name)),
             (Some(id), None) if r.kind != "project" => format!(", in the project {id}"),

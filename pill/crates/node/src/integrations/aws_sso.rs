@@ -224,7 +224,7 @@ fn error_code(status: u16, header: Option<&str>, body: &Value) -> String {
 }
 
 /// A code as it is said back: 1 to 64 of letters, digits and `_`.
-fn clean_code(code: &str) -> String {
+pub(super) fn clean_code(code: &str) -> String {
     let kept: String = code.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(64).collect();
     if kept.is_empty() {
         "error".into()
@@ -275,7 +275,7 @@ fn text(json: &Value, key: &str, what: &str) -> Result<String, Failure> {
     json.get(key).and_then(Value::as_str).filter(|value| !value.is_empty() && value.len() <= 16 * 1024 && !value.contains(['\0', '\n', '\r'])).map(str::to_owned).ok_or_else(|| Failure::Unreached(format!("{what} gave no {key}")))
 }
 
-fn number(json: &Value, key: &str) -> Option<i64> {
+pub(super) fn number(json: &Value, key: &str) -> Option<i64> {
     json.get(key).and_then(|value| value.as_i64().or_else(|| value.as_f64().map(|f| f as i64)))
 }
 
@@ -441,6 +441,9 @@ impl Runner {
         if wipes_of(self, &run.integration_id, &run.profile) != wipes {
             return refused(PROFILE_REMOVED);
         }
+        if let Err(why) = super::local_signin::close_open(self, &run.integration_id, &run.profile) {
+            return refused(&why);
+        }
         // Its secrets folder and file are checked before anything starts.
         let kept = match self.secrets_file(&run.integration_id, &run.profile).and_then(|file| read_secrets(&file)) {
             Ok(kept) => kept,
@@ -573,6 +576,9 @@ impl Runner {
         // is kept (a wipe counts under this same lock): nothing written, so
         // a wiped profile's file is never made again.
         still_wanted()?;
+        // Again, in the turn it is kept in: it may have waited minutes on its
+        // owner, and an adoption been left open since it started.
+        super::local_signin::close_open(self, &run.integration_id, &run.profile).map_err(failed)?;
         let mut kept = read_secrets(&file).map_err(failed)?;
         keep(&mut kept, &session, Some(&creds)).map_err(failed)?;
         self.write_secrets(&file, &kept).map_err(failed)?;
@@ -590,7 +596,10 @@ impl Runner {
         if let Err(why) = aws_sso_run_check(sso) {
             return refused(&why);
         }
-        let _turn = self.profile_lock(&run.integration_id, &run.profile).lock_owned().await;
+        let _turn = match self.sign_in_turn(&run.integration_id, &run.profile).await {
+            Ok(turn) => turn,
+            Err(why) => return refused(&why),
+        };
         let file = match self.secrets_file(&run.integration_id, &run.profile) {
             Ok(file) => file,
             Err(why) => return refused(&why),
@@ -623,7 +632,7 @@ fn not_registered(failure: &Failure) -> String {
 /// A live sign-in's session, ended as [`OwnerStepSessionState::Failed`]
 /// when its task stops without saying how (a panic): ending one that has
 /// ended already does nothing.
-struct Ending(Arc<NativeSession>);
+pub(super) struct Ending(pub(super) Arc<NativeSession>);
 
 impl Drop for Ending {
     fn drop(&mut self) {

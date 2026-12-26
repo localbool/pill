@@ -7,6 +7,8 @@ and real models working in a throwaway Pill workspace. Grading is programmatic. 
   that costs in tokens, context and prompt cache.
 - **WayBench** checks tool mastery and judgment: whether an agent finds and uses Pill's tools correctly, and whether it
   knows when to act, when to offer once, and when to stay quiet ([policy](way/POLICY.md), [criteria](way/CRITERIA.md)).
+  This is v1.1. Its scores don't compare with a 1.0.x report's: what changed is at `BENCH_VERSION` in
+  [`kit/report.mjs`](kit/report.mjs).
 - **[WikiBench](wiki/README.md)** checks Hive Wiki Review: whether a review keeps a messy project wiki true, organized,
   consolidated, pruned, safe, complete and stable, and what that costs.
 - **[CheckInBench](check-in/README.md)** checks Hive Check-In: whether a project's periodic check-in moves stalled,
@@ -15,7 +17,7 @@ and real models working in a throwaway Pill workspace. Grading is programmatic. 
 - **[AskBench](ask/README.md)** checks structured Inbox asks: whether an agent (a project's Hive, a worker, or the
   owner's assistant in Home) puts the member's decisions in one structured ask with options, consequences, a
   recommendation and a context that reads cold, keeps the thread reply a brief pointer instead of a loose-text option
-  menu, and asks nothing when the answer belongs inline, across 14 scenarios (A01–A14), and what that costs in tokens.
+  menu, and asks nothing when the answer belongs inline, across 15 scenarios (A01–A15), and what that costs in tokens.
 
 PillBench is MIT-licensed ([LICENSE](LICENSE)). Results are published in [results/LEADERBOARD.md](results/LEADERBOARD.md), WikiBench's in
 [results/wiki/LEADERBOARD.md](results/wiki/LEADERBOARD.md) and CheckInBench's in

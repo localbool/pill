@@ -2418,6 +2418,26 @@ pub struct AskWithdraw {
     /// Why, for whoever reads it.
     #[serde(default, deserialize_with = "null_as_default")]
     pub note: String,
+    /// The hub's whole record of each file attached to the note, handed to
+    /// the threads that asked. Filled by the hub, never by its caller
+    /// (whatever a caller sends is dropped); the ask keeps only what shows
+    /// each file ([`crate::StoredFile`]).
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub kept_files: Vec<crate::assistant::AttachmentMeta>,
+    /// Ids from `attachment.upload` attached to the note.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    pub note_files: Vec<AttachmentId>,
+    /// What the hub kept of each of `note_files`, in their order: filled
+    /// by the hub, never by its caller (whatever a caller sends is
+    /// dropped). The hub's whole record of each rides in `kept_files`.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub note_stored: Vec<crate::ask::StoredFile>,
+    /// Pill things the note points at.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    #[schemars(with = "Vec<crate::attach::RefSent>")]
+    pub note_refs: Vec<crate::attach::Reference>,
     // The hub's alone: the retention-bound integrations the writing
     // thread called this session (`RetentionSource`). Kept out of the
     // tools' schemas; the hub replaces whatever a thread sends.
@@ -4526,6 +4546,10 @@ pub struct SteerFolded {
     /// ([`crate::QueuedMessage::via_from_name`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via_from_name: Option<String>,
+    /// Whether nothing proves who sent them
+    /// ([`crate::QueuedMessage::via_unproven`]).
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
+    pub via_unproven: bool,
     /// The routine whose run they are, as the hub kept it from when they
     /// were steered or queued (invariant 9): the folded message keeps that
     /// mark ([`crate::QueuedMessage::from_routine`]) whoever is said to
@@ -4566,6 +4590,7 @@ impl SteerFolded {
             via_reply_to: None,
             via_reply_to_text: None,
             via_parts: Vec::new(),
+            via_unproven: false,
             via_from_name: None,
             from_routine: None,
             local_key: false,
@@ -5259,7 +5284,7 @@ pub struct JobStart {
     /// Wake the thread once when it ends. Default: true for a thread's job; false opts out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify_on_end: Option<bool>,
-    /// Run on another machine (its id or name) that allows remote commands. Not with `sandbox`.
+    /// Another machine's id or name (`places_list`) that allows remote commands. Not with `sandbox`.
     // A name too (`hub::tools::job_node_named` makes it the id before the
     // record reads it): the schema says a string, never the id's pattern,
     // so a harness that checks its input sends a name as given.
@@ -6502,10 +6527,15 @@ pub struct SandboxProviderUpdate {
     pub key: Option<crate::dictation::PastedKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_for_heavy_jobs: Option<bool>,
-    /// 1-10000 or `"unlimited"`; 0: default (8).
+    /// Jobs' and threads' sandboxes at once (default: no limit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_sandboxes: Option<crate::places::JobCap>,
+    /// Threads' sandboxes at once (default: `max_sandboxes`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_threads: Option<crate::places::JobCap>,
+    /// Jobs at once (default: `max_sandboxes`, else 8).
     ///
-    /// Its jobs at once. With no limit of Pill's, the provider says when it
-    /// is out of capacity.
+    /// Unlimited, the provider says when it is out of capacity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_jobs: Option<crate::places::JobCap>,
     // Said by its type (`OverflowPolicy`), once.
@@ -6565,13 +6595,22 @@ impl SandboxProviderUpdate {
 /// Puts the workspace's sandbox providers in a new order: every provider,
 /// once each. A heavy job with no provider named goes to the first that
 /// takes heavy jobs, and fails over to the next, in this order, when one
-/// cannot take it. With `jobs_at_once` alone, the order stays.
+/// cannot take it. With limits alone (any of the three), the order stays.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SandboxProviderReorder {
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<SandboxProviderId>,
-    /// Sandbox jobs at once across all providers: 1-10000, or `"unlimited"`;
-    /// 0: the hub's default (unlimited while a heavy-job provider is).
+    /// Sandboxes at once across all providers, jobs' and threads' together (default: no limit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandboxes_at_once: Option<crate::places::JobCap>,
+    /// Threads' sandboxes awake at once across all providers (default: `sandboxes_at_once`).
+    ///
+    /// With neither set, unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threads_at_once: Option<crate::places::JobCap>,
+    /// Sandbox jobs at once across all providers (default: `sandboxes_at_once`, else the hub's).
+    ///
+    /// The hub's is unlimited while a heavy-job provider is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jobs_at_once: Option<crate::places::JobCap>,
 }
@@ -6647,6 +6686,18 @@ pub struct SandboxStatusSet {
     pub turn: TurnId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<SandboxReadying>,
+}
+
+/// A running turn that nothing took yet waits in the queue instead, for
+/// cloud sandboxes to have room: no more of them may be awake now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TurnSandboxWait {
+    pub thread: ThreadId,
+    pub turn: TurnId,
+    /// The provider whose limit it waits on. None: the limit across them
+    /// all, or several of its providers' at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<SandboxProviderId>,
 }
 
 /// That a thread's running turn waits for its harness's account lease, and
@@ -7202,6 +7253,7 @@ impl Command {
             Command::AskAnswer(a) if a.value.hub_filled() || !a.kept_files.is_empty() || !a.note_stored.is_empty() => self.clone(),
             Command::AskAnswerMany(a) if a.answers.iter().any(|one| one.value.hub_filled() || !one.note_stored.is_empty()) || !a.kept_files.is_empty() => self.clone(),
             Command::ThreadRespond(a) if !a.kept_files.is_empty() => self.clone(),
+            Command::AskWithdraw(a) if !a.kept_files.is_empty() || !a.note_stored.is_empty() => self.clone(),
             // The files an ask names by their paths, as the hub kept them:
             // its own, kept afresh (another `att_`) each time it is tried.
             Command::AskRaise(a) if !a.kept_media.is_empty() => self.clone(),
@@ -7226,6 +7278,11 @@ impl Command {
             // The connections the move to on-by-default opens, as the hub
             // read them at that start: another start may read others.
             Command::HubIntegrationMigrateProxyDefault(a) if !a.turned_on.is_empty() => self.clone(),
+            // The plugin's hash, where it is and what it runs, as the hub
+            // read them when it was asked: its own, and others once the
+            // plugin changes. The hash a caller checked before an add stays.
+            Command::IntegrationPluginApprove(a) if a.manifest_sha256.is_some() || a.node.is_some() || a.file.is_some() || a.preview.is_some() => self.clone(),
+            Command::IntegrationPluginAdd(a) if a.canonical_file.is_some() || a.pinned_sha256.is_some() || a.preview.is_some() => self.clone(),
             _ => return Cow::Borrowed(self),
         };
         match &mut sent {
@@ -7267,6 +7324,10 @@ impl Command {
                 a.kept_files.clear();
             }
             Command::ThreadRespond(a) => a.kept_files.clear(),
+            Command::AskWithdraw(a) => {
+                a.note_stored.clear();
+                a.kept_files.clear();
+            }
             Command::AskRaise(a) => a.kept_media.clear(),
             Command::AskUpdate(a) => a.kept_media.clear(),
             Command::DeliverableNoteAdd(a) => a.stored.clear(),
@@ -7278,6 +7339,17 @@ impl Command {
             Command::ThreadCuaStop(a) => a.resolved_nodes.clear(),
             Command::McpServerTest(a) => a.result = None,
             Command::HubIntegrationMigrateProxyDefault(a) => a.turned_on.clear(),
+            Command::IntegrationPluginApprove(a) => {
+                a.manifest_sha256 = None;
+                a.node = None;
+                a.file = None;
+                a.preview = None;
+            }
+            Command::IntegrationPluginAdd(a) => {
+                a.canonical_file = None;
+                a.pinned_sha256 = None;
+                a.preview = None;
+            }
             _ => {}
         }
         Cow::Owned(sent)
@@ -7296,6 +7368,7 @@ impl Command {
                 | Command::HubTurnBegun(_)
                 | Command::HubTurnStarted(_)
                 | Command::HubTurnStranded(_)
+                | Command::HubSandboxAdmit(_)
                 | Command::HubHelperWanted(_)
                 | Command::HubLocalNode(_)
                 | Command::HubMoved(_)
@@ -7355,6 +7428,11 @@ pub struct TurnBegun {
     /// [`TurnStart::sandbox_workspace`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_workspace: Option<String>,
+    /// It began in its node's Isolated VM, as [`TurnStart::in_vm`]: the last
+    /// turn the hub sent there runs in one, and what its node begins by
+    /// itself runs beside it, whatever the thread's target became since.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
+    pub in_vm: bool,
 }
 
 /// Where a turn the record let in runs: the thread's row takes its node,
@@ -7395,6 +7473,12 @@ pub struct TurnStart {
     /// ([`crate::sandbox_workspace_ok`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_workspace: Option<String>,
+    /// The hub placed it in its node's Isolated VM: kept for the turn
+    /// ([`crate::Thread::turn_in_vm`]), so a target changed while it runs
+    /// never has it taken for one on the machine itself. Left out when
+    /// false, so a command asked before it existed is the same command still.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
+    pub in_vm: bool,
 }
 
 /// A turn ended, and how.
@@ -8054,7 +8138,7 @@ commands! {
     "item.rank" => ItemRank(ItemRank), Anyone, None, "Move an item within its outcome.";
     "item.park" => ItemPark(ItemPark), Anyone, None, "Put an item off until a time or an event. Give `until` (epoch ms), `event` or both, whichever comes first: at least one is required. Name an event by id: `ask.answered:<ask>`, `job.ended:<job>`, `item.closed:<item>`; bare names are refused. `item_resume` brings it back early. Parking again replaces its earlier park and any `wake_set` wake. To freeze several together: `hold_set`.";
     "item.resume" => ItemResume(OnItem), Anyone, None, "Bring a parked item (`item_park`) back to open now. To take off one wait: `wait_remove`.";
-    "item.close" => ItemClose(ItemClose), Anyone, None, "Close an item with its proof. The proof must be what the item closes on, for the right version.";
+    "item.close" => ItemClose(ItemClose), Anyone, None, "Close an item with its `proof`, an object of its `closes_on` kind (`{kind:\"manual\",note}`).";
     "item.reopen" => ItemReopen(ItemNote), Anyone, None, "Reopen a closed or dropped item as a new round.";
     "item.drop" => ItemDrop(ItemNote), Anyone, None, "Drop an item no longer owed, with a note why; its solo open asks are withdrawn and reopening does not restore them. Ask the owner first (`ask_raise`) to drop several, unless just confirmed.";
     "item.move" => ItemMove(ItemMove), Anyone, None, "Move an item to another outcome or another project.";
@@ -8089,7 +8173,7 @@ commands! {
     "ask.edit" => AskEdit(AskEdit), Anyone, None, "Rewrite a draft before it is answered, as one message or several in order: the yes sends exactly that. A folded message of a merged ask is cleared. The member, or the owner's own assistant thread. A proposal's fields (`patch` of kind `change`) are the member's alone to edit.";
     "ask.split" => AskSplit(AskSplit), Anyone, None, "Take a merged draft back out of a To send ask into its own ask; with no part named, every draft that can be. The first draft always stays, and so does one whose thread was removed: naming it is refused. The member, or the owner's own assistant thread.";
     "ask.escalate" => AskEscalate(AskEscalate), Anyone, None, "Pass an open ask raised to Hive on to the Inbox: a Hive thread of its project may; the member answers it then, not Hive. `to` names the member; `note` says why.";
-    "ask.withdraw" => AskWithdraw(AskWithdraw), Anyone, None, "Withdraw an open ask: its asker, a thread above it, its project's Hive, the owner's assistant, or a member. Not an answer; a blocking ask stops blocking. A member's or the owner's assistant's `note` wakes each asker; none, no wake.";
+    "ask.withdraw" => AskWithdraw(AskWithdraw), Anyone, None, "Withdraw an open ask: its asker, a thread above it, its project's Hive, the owner's assistant, or a member. Not an answer; a blocking ask stops blocking. A member's or the owner's assistant's `note` (words, files or references) wakes each asker; none, no wake.";
     "notice.post" => NoticePost(NoticePost), Anyone, None, "Tell a person something that needs no answer. Post one for a finished request, artifact or major milestone; its `deliverables` (documents, files, UI images) arrive with it, web pages go in `links`. A repeated key is dropped. Check active notices first (`record_rows` `notices`): name each replaced one in `supersedes`.";
     "notice.dismiss" => NoticeDismiss(NoticeDismiss), Anyone, None, "Dismiss a notice: marked past, it leaves the active notices. The member, or the owner's own assistant thread; a security notice, the member alone.";
     "notice.withdraw" => NoticeWithdraw(NoticeWithdraw), Anyone, None, "Withdraw an active notice gone stale, as feedback or newer work makes it: the thread that posted it, a thread that started that thread, the Hive of that thread's project, the owner's assistant thread, or a member may; never one the member or the hub posted, unless you are the owner's assistant (a security notice: the member alone). `note` says why.";
@@ -8147,7 +8231,7 @@ commands! {
 
     "thread.create" => ThreadCreate(ThreadCreate), Anyone, None, "Create a thread, in a project or outside any. A thread starts another only in its own role or one that may do no more (none named: its own); a project's Hive, in any project role. It may name the new thread's `model`, `harness` and `effort`; else the role's or the workspace default runs. `handoff` (handoff@1, <=6 KiB) or `handoff_post` (a board seq): told as data.\n\nCreate a thread, in a project or outside any. A thread in a project that leaves out `project` starts it in its own project; a project's role is for that project's threads only. The member picks no role: a thread he starts outside a project has none, and one he starts in a project is a discussion with Hive; naming a role, he is refused. A thread starts another only in its own role or in one that may do no more; a project's Hive starts its project's threads in any role. With no role named, a thread a thread starts is in its starter's role. A thread may choose the `model`, `harness` and `effort` of a thread it starts, checked as a member's choice is. In a harness that runs nothing without a model, one naming none gets its role's or the workspace default where that harness runs it, or is refused naming the models it runs.";
     "thread.send" => ThreadSend(ThreadText), Anyone, None, "Send a message to a thread; it waits in the thread's pending list until delivered. `mentions` may tag roles (of that project or the workspace), models (name, harness, effort) or projects (`{kind: project, project}`), which the turn's agent honors when it coordinates or delegates. A file `attachment_upload` kept, named in the words as `[[pill:att:<id>:<name>]]`, goes with it.\n\nSend a message to a thread. It waits in the thread's pending list until it is delivered. It may tag roles (in a project's thread: a role of that project or of the workspace), models (by name, with a harness and an effort) or projects it can see in `mentions`: the turn's agent is told to honor them when it coordinates or delegates the work. A file `attachment.upload` kept, named in the words as `[[pill:att:<id>:<name>]]`, goes with the message as `thread.send_attached` carries it. A member writing in an archived (settled) thread brings it back, as `thread.unarchive` does, and the message is queued in the same command (`thread.unarchived`, then an untitled thread's `thread.renamed`, then `thread.message_queued`); a thread of an archived project stays settled and the message is refused. Anyone else is refused while the thread is archived.";
-    "thread.send_attached" => ThreadSendAttached(crate::attach::SendAttached), Anyone, None, "Send a thread a message with extras: comments, record refs, view events, node `files` (`[{path}]`, no upload needed), and kept `attachments` (`att_...` via `attachment_upload`, not `picture_upload`'s `sha256:...`). Inline chips: `[[pill:ref:<kind>:<id>]]`, `[[pill:att:<id>:<name>]]`, `[[pill:file:<node>:<path>]]`. `steer`: into running turn.\n\nSend a thread one message with what it carries besides words: comments pinned to what an agent brought (lines of a diff, a region of a picture, a PDF page, a moment of a video, an element of a page, a failing check or review comment), references (a thread, discussion, project, outcome, item, ask, notice, page, routine, wiki page or board message), events an interactive view sent, files the hub keeps (`attachments`, ids `attachment.upload` gave) and files on nodes (`files`). The words may carry chips where they stand: `[[pill:ref:<kind>:<id>]]`, `[[pill:att:<id>:<name>]]`, `[[pill:file:<node or empty>:<path>]]`. Each reference is resolved to what the receiving thread may see, never across a sealed compartment. The thread reads the words with each chip as a link where it stood, a plain list of the rest, and the whole structure in a `pill-attached` block. With `steer`, into the running turn. Without `steer`, a member writing in an archived (settled) thread brings it back as `thread.send` does (`thread.unarchived`, then any auto-title's `thread.renamed`, then `thread.message_queued`, in one command); anyone else is refused while it is archived.";
+    "thread.send_attached" => ThreadSendAttached(crate::attach::SendAttached), Anyone, None, "Send a thread a message with extras: comments, record `refs` (`[{kind,id}]`, never files), view events, node `files` (`[{path}]`, no upload needed), and kept `attachments` (`att_...` via `attachment_upload`, not `picture_upload`'s `sha256:...`). Inline chips: `[[pill:ref:<kind>:<id>]]`, `[[pill:att:<id>:<name>]]`, `[[pill:file:<node>:<path>]]`. `steer`: into running turn.\n\nSend a thread one message with what it carries besides words: comments pinned to what an agent brought (lines of a diff, a region of a picture, a PDF page, a moment of a video, an element of a page, a failing check or review comment), references (a thread, discussion, project, outcome, item, ask, notice, page, routine, wiki page or board message), events an interactive view sent, files the hub keeps (`attachments`, ids `attachment.upload` gave) and files on nodes (`files`). The words may carry chips where they stand: `[[pill:ref:<kind>:<id>]]`, `[[pill:att:<id>:<name>]]`, `[[pill:file:<node or empty>:<path>]]`. Each reference is resolved to what the receiving thread may see, never across a sealed compartment. The thread reads the words with each chip as a link where it stood, a plain list of the rest, and the whole structure in a `pill-attached` block. With `steer`, into the running turn. Without `steer`, a member writing in an archived (settled) thread brings it back as `thread.send` does (`thread.unarchived`, then any auto-title's `thread.renamed`, then `thread.message_queued`, in one command); anyone else is refused while it is archived.";
     "thread.steer" => ThreadSteer(ThreadText), Anyone, None, "Send a message into the turn that is running, without stopping what it does. Refused when no turn runs: send it instead. Its `mentions`, and a kept file named in its words, are those of `thread.send`.";
     "thread.interrupt" => ThreadInterrupt(OnThread), Anyone, None, "Stop a thread's turn and everything it started; the thread stays warm. A turn only wanted or waiting for room is dropped at once.";
     "thread.respond" => ThreadRespond(ThreadRespond), Member, None, "Answer a request the thread's agent made: `request` is the ask's id; `response` is one answer when one part is open (an answer, or words), or the answers by part.";
@@ -8189,8 +8273,8 @@ commands! {
     "wake.set" => WakeSet(WakeSet), Anyone, None, "Wake an item or a thread at `due_at` or on `event`, whichever comes first; at least one is required. `job.ended:<job>`, `ask.answered:<ask>`, `item.closed:<item>` fire at once if already so; never poll by time.";
     "wake.cancel" => WakeCancel(OnWake), Anyone, None, "Cancel a wake.";
 
-    "routine.propose" => RoutinePropose(RoutineCreate), Anyone, None, "Propose a routine with sensible defaults: Hive for a project, Home for workspace (`change` ask; accepted, made on; declined, not re-offered). `when.kind:\"at\"`: `at:{times:[min],days:[...]}`. Polling: `gate`. Report updates where the member reads them.";
-    "routine.create" => RoutineCreate(RoutineCreate), Member, None, "Make a routine, on: `at:{times:[540],days:[\"mon\",...]}` (540=09:00). Agents: `routine_propose`.";
+    "routine.propose" => RoutinePropose(RoutineCreate), Anyone, None, "Propose a routine: Hive for a project, Home for workspace (`change` ask; accepted, made on; declined, not re-offered). `when`: `{kind:\"at\",at:{times:[540],days:[\"mon\"]}}` (540=09:00) or `{kind:\"every\",interval}` (ms). `does`: `{kind:\"turn\",text}`, optional `to` (`{kind:\"same_thread\"}`) and, outside a project only, `role` (`rol_...`). Polling: `gate`. Report updates where the member reads them.";
+    "routine.create" => RoutineCreate(RoutineCreate), Member, None, "Make a routine, on. `when`: `{kind:\"at\",at:{times:[540],days:[\"mon\"]}}` (540=09:00). `does`: `{kind:\"turn\",text}`, optional `to` (`{kind:\"same_thread\"}`) and, outside a project only, `role` (`rol_...`). Agents: `routine_propose`.";
     "routine.update" => RoutineUpdate(RoutineUpdate), Member, None, "Change a routine.";
     "routine.turn_on" => RoutineTurnOn(OnRoutine), Member, None, "Turn a routine on.";
     "routine.turn_off" => RoutineTurnOff(OnRoutine), Member, None, "Turn a routine off.";
@@ -8313,7 +8397,7 @@ commands! {
     "hub.sidebar_page_refresh" => HubSidebarPageRefresh(crate::sidebar_page::SidebarPageRefreshMark), Hub, None, "The hub marks a View dataset's refresh under way, waiting for its node, or called off.";
     "hub.sidebar_page_called" => HubSidebarPageCalled(crate::sidebar_page::SidebarPageCallNoted), Hub, None, "The hub notes a command a View sent through its bridge, as the member viewing it.";
     "deliverable.register" => DeliverableRegister(crate::deliverable::DeliverableRegister), Anyone, None, "Register a file as a deliverable (`name`, `media_type`, `source: { kind: \"node\", node: \"nod_...\", path }`; `nod_` id via `places_list`, not machine name); `source` alone fetches existing.";
-    "deliverable.commit_revision" => DeliverableCommitRevision(crate::deliverable::DeliverableCommitRevision), Anyone, None, "Add a revision after disk edits (text or bytes: `deliverable_commit`). `expect_head` commits; check lineage via `deliverables_revisions` before diff/pin.\n\nAdd a deliverable revision after disk edits. `expect_head` commits; check lineage via `deliverables_revisions` before diff/pin.";
+    "deliverable.commit_revision" => DeliverableCommitRevision(crate::deliverable::DeliverableCommitRevision), Anyone, None, "Add a revision after disk edits (text/bytes: `deliverable_commit`; show it: `deliverable_pin`). `expect_head` commits; lineage: `deliverables_revisions`.\n\nAdd a deliverable revision after disk edits. `expect_head` commits; check lineage via `deliverables_revisions` before diff/pin.";
     "deliverable.resolve_proposal" => DeliverableResolveProposal(crate::deliverable::DeliverableResolveProposal), Anyone, None, "Accept a proposed revision (committed: the head moves to it), reject it, or mark it superseded by a later committed revision that merged it.";
     "deliverable.note_add" => DeliverableNoteAdd(crate::deliverable::DeliverableNoteAdd), Anyone, None, "Add a note to a deliverable's revision (the head when left out), anchored by a selector (`{ kind: \"whole\" }` or `{ kind: \"text\", exact: \"...\" }`; also cells, slide, page, time, geometry, model, dom, code, record). A draft in your pending tray until sent, unless `send`.";
     "deliverable.note_update" => DeliverableNoteUpdate(crate::deliverable::DeliverableNoteUpdate), Anyone, None, "Change a deliverable note: its body (its author's), `status` open or resolved, its anchor carried onto a later revision (`remap`), or add a `reply`. Addressed: `reply` + `status: resolved`; to discuss: `reply` alone.";
@@ -8376,7 +8460,7 @@ commands! {
     "workspace.turn_off_hub" => WorkspaceTurnOffHub(NoArgs), Member, None, "Turn off the hub: no node takes work and the hub's process stops. It can only be started again on its machine.";
     "workspace.set_connection" => WorkspaceSetConnection(SetConnection), Member, None, "Set how screens reach the hub: Tailscale on or off, whether a pairing link prefers the tailnet, an address of the owner's own, and the pill.link relay on or off (`relay`), through pill.link or a relay of the owner's own (`relay_url`). Call directly; asks the owner unless he said so.";
     "workspace.set_release_channel" => WorkspaceSetReleaseChannel(crate::fleet::SetReleaseChannel), Member, None, "Set the release channel the whole fleet follows: the hub looks for releases on it, and a rollout updates every node to its version. `stable` (public releases) or `redpill` (internal dogfood builds). Call directly; asks the owner unless he said so.";
-    "workspace.set_auto_update" => WorkspaceSetAutoUpdate(crate::fleet::SetAutoUpdate), Member, None, "Set whether the hub rolls out verified releases on its release track by itself: `off` (default), `non_interrupting` (none that stop running threads) or `all`. Call directly; asks the owner unless he said so.";
+    "workspace.set_auto_update" => WorkspaceSetAutoUpdate(crate::fleet::SetAutoUpdate), Member, None, "Set automatic updates, a patch: which verified releases on its track the hub rolls out by itself (`off` by default, `non_interrupting`: none that stop running threads, `all`), when, and whether it downloads them ahead. Call directly; asks the owner unless he said so.";
     "workspace.set_folder_access" => WorkspaceSetFolderAccess(SetFolderAccess), Member, None, "Set what threads read and write on machines where neither the project nor the machine says: `all_folders` (default) or `fine_grained` (a project's folders and paths the member allowed; elsewhere folders are only listed).";
     "workspace.set_target" => WorkspaceSetTarget(SetTarget), Member, None, "Set where new runs start: a sandbox provider (`sandbox:<provider>`), a node's Isolated VM (`vm:<node>`) or a node directly (`node:<node>`), as `places.targets` lists them; or none, for wherever the places and the queue send them. A project or a thread that names its own target keeps it. Call directly; asks the owner unless he said so.";
     "fleet.update_start" => FleetUpdateStart(crate::fleet::FleetUpdateStart), Member, None, "Update the fleet to a release (the verified one found, or a `version`): every persistent node in waves (a canary, then 10%, 25%, the rest), then the hub with its own node unless `include_hub` is false. Each node checks the signature and SHA-256 and keeps its running work; more than 5% failing halts it. An away node updates when back; a sandbox's never. Follow it with `fleet_status`.\n\nUpdate the fleet to a release (the one the hub found and verified, or a `version`): every persistent node, in waves (a canary of one or two, then 10%, then 25%, then the rest), then the hub with the node on its machine as one unless `include_hub` is false. Each node checks the release's signature and SHA-256 itself and keeps its running work through the swap. More than 5% of the nodes tried failing or rolling back halts it. A node that is away is updated when it is back. Nodes a sandbox provider started are never updated in place. Read how it goes with `fleet_status`.";
@@ -8475,7 +8559,7 @@ commands! {
     "integration.profile_secret_set" => IntegrationProfileSecretSet(IntegrationProfileSecretSet), Member, None, "Keep one of a profile's secrets (`field`, its manifest name) on the profile's machine, from a secret the hub keeps (`secret_ref`); left out, the owner is asked for it. Never a secret's value.";
     "integration.profile_secret_clear" => IntegrationProfileSecretClear(IntegrationProfileSecretClear), Member, None, "Forget a profile's secrets on its machine: the `keys` named, or every one. Asked of the owner first.";
     "integration.plugin_add" => IntegrationPluginAdd(IntegrationPluginAdd), Member, None, "Add one of the owner's plugin files (`pill-plugin.json`) on one of his machines, in test: no agent uses it until it is approved. Check it first with `integration_plugin_check`. The owner's alone to answer.";
-    "integration.plugin_approve" => IntegrationPluginApprove(IntegrationPluginNamed), Member, None, "Approve one of the owner's plugins in test, by its id: connected on its machine, so access can be given. The owner's alone to answer.";
+    "integration.plugin_approve" => IntegrationPluginApprove(IntegrationPluginApprove), Member, None, "Approve one of the owner's plugins in test, by its id: connected on its machine, so access can be given. The owner's alone to answer.";
     "integration.plugin_remove" => IntegrationPluginRemove(IntegrationPluginNamed), Member, None, "Remove one of the owner's plugins, by its id, with its connection and every profile, access and grant of it; its file stays. The owner's alone to answer.";
     "integration.resolve_access_request" => IntegrationResolveAccessRequest(IntegrationResolveAccessRequest), Anyone, None, "Answer a thread's request for an integration (the member, or the owner's own assistant thread acting for him): `grant_to_project` gives its place the profile (or the whole integration) at the tier asked from now on, `allow_once` lets that thread alone use it for up to 24 hours and changes no place's access, `deny` tells it no.";
     "integration.session_stop" => IntegrationSessionStop(crate::integration_sessions::IntegrationSessionStop), Member, None, "Stop a running cloud simulator, cloud browser or open vault now, from its chip: the hub stops it at its provider; a vault is locked at once.";
@@ -8484,8 +8568,8 @@ commands! {
     "sandbox_provider.add" => SandboxProviderAdd(SandboxProviderAdd), Member, None, "Add a sandbox provider: an integrated one by its id with the name of its kept secret, or a CLI plugin on the Pill Sandbox Plugin API by its path, which must answer `describe` first. Only the fields it reports are shown.";
     // Its tool says the first paragraph alone, to stay within its 2 KB; a
     // call's label is read from the second (`hub::tools::label_in`).
-    "sandbox_provider.update" => SandboxProviderUpdate(SandboxProviderUpdate), Member, None, "Change a sandbox provider: its name, kept secret, whether every heavy job goes to it (`use_for_heavy_jobs`), its job limits (`max_jobs`, `overflow`, minute budgets) and its Linux max job size (`max_size`, `max_vcpu`, `max_ram_gb`: the owner alone approves it, in Inbox).\n\nChange a sandbox provider in place: its name, the kept secret it is given (a new key pasted in Settings replaces the old one, which the hub drops), whether every heavy job goes to it (`use_for_heavy_jobs`), its job limits (`max_jobs`, `overflow`, minute budgets), and the most one Linux heavy job may ask for (`max_size`, `max_vcpu`, `max_ram_gb`: always the owner's to approve, in Inbox). While one or more providers take heavy jobs, every thread is told each turn to run them there and never on its own machine.";
-    "sandbox_provider.reorder" => SandboxProviderReorder(SandboxProviderReorder), Member, None, "Put the sandbox providers in a new order: `providers` names every provider once, first to last, and `jobs_at_once` caps sandbox jobs across them. A heavy job with no provider named goes to the first one that takes heavy jobs, and when it cannot take the job (out of capacity, paused, unreachable) fails over to the next, in this order; never to the thread's own machine.";
+    "sandbox_provider.update" => SandboxProviderUpdate(SandboxProviderUpdate), Member, None, "Change a sandbox provider: its name, kept secret, whether heavy jobs go to it, its limits (`max_sandboxes`, `max_threads`, `max_jobs`, `overflow`, minute budgets) and its Linux max job size (`max_size`, `max_vcpu`, `max_ram_gb`: owner approves in Inbox).\n\nChange a sandbox provider in place: its name, the kept secret it is given (a new key pasted in Settings replaces the old one, which the hub drops), whether every heavy job goes to it (`use_for_heavy_jobs`), its limits (`max_sandboxes`, `max_threads`, `max_jobs`, `overflow`, minute budgets), and the most one Linux heavy job may ask for (`max_size`, `max_vcpu`, `max_ram_gb`: always the owner's to approve, in Inbox). While one or more providers take heavy jobs, every thread is told each turn to run them there and never on its own machine.";
+    "sandbox_provider.reorder" => SandboxProviderReorder(SandboxProviderReorder), Member, None, "Put the sandbox providers in a new order: `providers` names every provider once, first to last, and the `_at_once` limits hold across them. A heavy job with no provider named goes to the first one that takes heavy jobs, and when it cannot take the job (out of capacity, paused, unreachable) fails over to the next, in this order; never to the thread's own machine.";
     "sandbox_provider.remove" => SandboxProviderRemove(OnSandboxProvider), Member, None, "Remove a sandbox provider. Its sandboxes are left as they are, and the key the hub kept for it alone is dropped from the key store.";
     "sandbox.stop" => SandboxStop(SandboxStop), Member, None, "Stop a sandbox of a provider that offers it: its work is synced back first, or with `kill` it stops now and unsynced work is lost.";
     "sandbox.wake" => SandboxWake(SandboxWake), Member, None, "Wake a sleeping sandbox of a provider that can wake a stopped one: a thread's sandbox is reached again and ready for its next turn.";
@@ -8508,6 +8592,8 @@ commands! {
     "hub.sandbox_counted" => HubSandboxCounted(SandboxCounted), Hub, None, "How many sandboxes a provider has active, as the hub last read it.";
     "hub.sandbox_described" => HubSandboxDescribed(SandboxDescribed), Hub, None, "What a provider's plugin says of itself now (`describe`), as the hub last read it: the fields it reports and what its sandboxes can do. Skipped when they are those already; its setup page and plan are left as they are.";
     "hub.sandbox_status" => HubSandboxStatus(SandboxStatusSet), Hub, None, "A running turn's cloud sandbox is being made (`starting`) or woken (`waking`) before the turn reaches it, or no longer is (`status` left out). Skipped for a turn that is not the thread's running one.";
+    "hub.turn_sandbox_wait" => HubTurnSandboxWait(TurnSandboxWait), Hub, None, "A running turn that reached no cloud sandbox yet, as no more may be awake now: it waits in the queue for room, its place in it kept, and frees its role's room.";
+    "hub.sandbox_admit" => HubSandboxAdmit(OnThread), Hub, None, "Room was kept for the cloud sandbox a waiting thread needs: its turn starts now, unless something else holds it.";
     "hub.lease_wait" => HubLeaseWait(LeaseWaitSet), Hub, None, "A running turn waits for its harness's account to be leased (every account at its quota, the broker unreachable, or none free now), with when the hub asks again, or no longer does (`wait` left out). Skipped for a turn that is not the thread's running one, or when it says that already.";
     "hub.legacy_asks_first" => HubLegacyAsksFirst(NoArgs), Hub, None, "Said at each start: every role's own `asks_first` of `escalated` written before a role's setting was optional (always written then, and never a member's choice) is cleared, so the role follows System > Approvals. Done once per record; a role set to `escalated` after that keeps it.";
     "hub.legacy_joined_at" => HubLegacyJoinedAt(NoArgs), Hub, None, "Said at each start: every discussion an agent or the hub opened whose last turn a member's message took (`turn_by` a member) and that has no `joined_at`, a row from before `joined_at` was kept, is given it, as of when its last turn ended (else its last activity, else now), so a list that reads the row cut to what it draws (no `turn_by` at rest) lists it among the member's Discussions as the hub does. Done once per record (`Workspace::threads_joined_at_settled`, set on a new workspace); skipped after, or with no workspace yet.";
@@ -8557,9 +8643,9 @@ commands! {
     "hub.routine_gate_finished" => HubRoutineGateFinished(RoutineGateFinished), Hub, None, "A run's gate ended: triggered, the routine goes ahead with what the gate printed; skipped, the run ends `skipped`, wakes nobody and uses no wake; an error fails the run. One flagged `infra` (its node or the hub failed it) is kept `failed` but never counts toward failures in a row, its runs or its limits, and wakes nobody, unless already past its stage's cut.";
     "hub.routine_script_finished" => HubRoutineScriptFinished(RoutineScriptFinished), Hub, None, "A run's script ended: exit 0 ends it `ok`; anything else fails it, and wakes whom its `on_error` names, outside its quiet hours. One flagged `infra` (its node or the hub failed it) is kept `failed` but never counts toward failures in a row, its runs or its limits, and wakes nobody, unless already past its stage's cut.";
     "hub.routine_watch_state_changed" => HubRoutineWatchStateChanged(RoutineWatchStateChanged), Hub, None, "How a routine's watcher stands: starting, running, failed or stopped. Failures back off; five within five minutes of the first and it has crashed: the routine turns off and asks.";
-    "assistant.contact.approve" => AssistantContactApprove(crate::assistant::ContactApprove), Anyone, None, "Approve a waiting request (a new 1:1 sender or a group) as a contact on its line: Read only, Trusted, or Fine-tune with explicit capabilities, and where it runs (a Places target; left out, the safest isolated one). Its held messages go to its new conversation. One a name-only pre-approval may be needs `confirm_preapproval`. The owner, or his own assistant thread.\n\nApprove a waiting request (a new 1:1 sender or a group) as a contact on its line: Read only, Trusted, or Fine-tune with explicit capabilities, and where it runs (a target from Places; left out, the safest isolated one). Its held messages are released to its new conversation, which runs only where it runs. A request a name-only pre-approval may be is approved by it only with `confirm_preapproval`. The owner, or his own assistant thread.";
+    "assistant.contact.approve" => AssistantContactApprove(crate::assistant::ContactApprove), Anyone, None, "Approve a waiting request (a new 1:1 sender or a group) as a contact on its line: Read only, Trusted, or Fine-tune with explicit capabilities, and where it runs. Held messages go to its new conversation. The owner, or his own assistant thread (an SMS: the owner).\n\nApprove a waiting request (a new 1:1 sender or a group) as a contact on its line: Read only, Trusted, or Fine-tune with explicit capabilities, and where it runs (a target from Places; left out, the safest isolated one). Its held messages are released to its new conversation, which runs only where it runs. A request a name-only pre-approval may be is approved by it only with `confirm_preapproval`. The owner, or his own assistant thread; one that lets an SMS in as someone's who does more than chat, the owner alone.";
     "assistant.contact.set_tier" => AssistantContactSetTier(crate::assistant::ContactSetTier), Anyone, None, "Change a contact's access: Read only, Trusted (each a fixed preset), Fine-tune with explicit capabilities (auto-reply, public lookups, memory off/read/store/read and store, run tools, agent-to-agent), or Blocked. A preset with different capabilities is refused: there are no hidden overrides. The owner, or his own assistant thread.";
-    "assistant.contact.update" => AssistantContactUpdate(crate::assistant::ContactAssistantUpdate), Anyone, None, "Change a contact's name, where it runs (a target from Places), their linked agent (on the same contact: one contact per person), or their addresses on lines, or name a group's people (`member_names`). The owner, or his own assistant thread.";
+    "assistant.contact.update" => AssistantContactUpdate(crate::assistant::ContactAssistantUpdate), Anyone, None, "Change a contact's name, where it runs (a Places target), linked agent or addresses, name a group's people (`member_names`), or let in SMS in their name (`sms`; on: the owner alone). The owner, or his own assistant thread.";
     "assistant.contact.block" => AssistantContactBlock(crate::assistant::ContactBlock), Anyone, None, "Block a contact or a waiting request: what they send is dropped quietly, nothing answered or stored. The owner, or his own assistant thread.";
     "assistant.contact.add_owner_line" => AssistantContactAddOwnerLine(crate::assistant::OwnerLineAdd), Anyone, None, "Add one of the owner's own handles (You) on a line: what he sends from it reaches his assistant. He may be You on any number of lines. The owner alone.";
     "assistant.contact.remove_owner_line" => AssistantContactRemoveOwnerLine(crate::assistant::OwnerLineRemove), Anyone, None, "Remove one of the owner's own handles (You) on a line. The owner alone.";
@@ -8569,7 +8655,7 @@ commands! {
     "assistant.request.reply_once" => AssistantRequestReplyOnce(crate::assistant::RequestReplyOnce), Anyone, None, "Send one reply to a waiting sender without approving them: they stay waiting. The owner, or his own assistant thread.";
     "assistant.request.dismiss_match" => AssistantRequestDismissMatch(crate::assistant::RequestDismissMatch), Member, None, "Say a waiting sender is not the person a name-only pre-approval names (Not them): the match is no longer shown, and that pre-approval is never suggested for them again. It stays waiting for them.";
     "assistant.request.reveal" => AssistantRequestReveal(crate::assistant::RequestReveal), Member, None, "Show one held attachment from a waiting sender: the owner's explicit choice. Until then it is never fetched or shown; once chosen the hub fetches it through the line's plugin into quarantine.";
-    "assistant.policy.set_unknown" => AssistantPolicySetUnknown(crate::assistant::PolicySetUnknown), Anyone, None, "Set what happens to messages from unknown senders, 1:1 and groups alike: hold them and text the owner a fixed notice on their own line (with quiet hours and bundling; no agent is told), hold in Requests (with an optional daily digest), or ignore. Never answered either way. The owner, or their own assistant thread.";
+    "assistant.policy.set_unknown" => AssistantPolicySetUnknown(crate::assistant::PolicySetUnknown), Anyone, None, "Set what happens to messages from unknown senders, 1:1 and groups alike: hold them and text the owner a fixed notice (quiet hours, bundling; no agent is told), hold in Requests (optional daily digest), or ignore. Never answered. `owner_sms`: SMS from the owner's own number counts as theirs, else is held; left out, unchanged. The owner, or their assistant thread; `owner_sms` on: the owner alone.";
     "assistant.line.update" => AssistantLineUpdate(crate::assistant::LineUpdate), Anyone, None, "Change a line's own unknown-sender policy over the default, or pause it. A line a channel plugin runs waits as its plugin's manifest says (`channels_catalog`), so `debounce` is refused for it; `debounce` (none, 1.5s, 2s waiting while typing, 5s) is kept only for a line with no plugin. The owner, or his own assistant thread.";
     "assistant.routine.upsert" => AssistantRoutineUpsert(crate::assistant::RoutineUpsert), Anyone, None, "Make or change an Assistant routine owned by one person: You, or one approved contact (their agent included). Any other routine: `routine_propose`. It runs where its owner runs, with its owner's tier and memory. The owner, or his own assistant thread.";
     "assistant.routine.toggle" => AssistantRoutineToggle(crate::assistant::RoutineToggle), Anyone, None, "Turn an Assistant routine on or off. The owner, or his own assistant thread.";
@@ -8646,7 +8732,8 @@ pub struct Envelope {
 
 /// What a command's sender showed the hub to be let in ([`Envelope::shown`]).
 /// A member's commands say the same `Actor` however they came, and some
-/// ask for more than the hub's local key.
+/// ask for more than the hub's local key. Of a thread's command the hub acts
+/// on first, what the hub did with it at its door.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Shown {
     /// Nothing of note: the hub's own doing, a thread's, or a member's by a
@@ -8658,6 +8745,18 @@ pub enum Shown {
     LocalKey,
     /// The token of one of the member's paired devices.
     Device(DeviceId),
+    /// A thread's command the hub acts on first (`hub_acts_first`), acted
+    /// on already at its door, on the member's direct word: the record
+    /// applies it on that word or refuses it, and never asks him for what
+    /// is done. It names no member: what the hub does first
+    /// (`places::before`) is the same whoever's word it was, and the record
+    /// weighs whose holds now. Should that ever depend on the member, name
+    /// him here and have the record hold it to him.
+    HubActed,
+    /// One the hub held off from, the door seeing no word of the member's
+    /// to act on: the record asks him, and never applies it on a word that
+    /// came meanwhile, since the hub's part of it would be left undone.
+    HubHeldOff,
 }
 
 impl Envelope {
@@ -10666,6 +10765,27 @@ mod tests {
             .ends_with("Report updates where the member reads them."));
     }
 
+    /// The shapes the routine tools' descriptions spell out (all that
+    /// `tool_find` shows of them beside a schema bared of its words) are
+    /// the ones the record reads.
+    #[test]
+    fn the_shapes_the_routine_tools_spell_out_are_read() {
+        let specs: BTreeMap<&str, CommandSpec> = registry().into_iter().map(|s| (s.name, s)).collect();
+        for name in ["routine.propose", "routine.create"] {
+            for shape in [r#"{kind:"at",at:{times:[540],days:["mon"]}}"#, r#"{kind:"turn",text}"#, r#"{kind:"same_thread"}"#] {
+                assert!(specs[name].description.contains(shape), "{name} says {shape}");
+            }
+            // A project's routine runs as its Hive: any other role is refused.
+            assert!(specs[name].description.contains("outside a project only, `role`"), "{name}");
+        }
+        let at: RoutineWhen = serde_json::from_value(serde_json::json!({ "kind": "at", "at": { "times": [540], "days": ["mon"] } })).unwrap();
+        assert!(matches!(at, RoutineWhen::At { .. }));
+        let every: RoutineWhen = serde_json::from_value(serde_json::json!({ "kind": "every", "interval": 3_600_000 })).unwrap();
+        assert!(matches!(every, RoutineWhen::Every { .. }));
+        let does: RoutineDoes = serde_json::from_value(serde_json::json!({ "kind": "turn", "text": "Sum up", "to": { "kind": "same_thread" } })).unwrap();
+        assert!(matches!(does, RoutineDoes::Turn { role: None, to: crate::RoutineTarget::SameThread, .. }));
+    }
+
     #[test]
     fn a_command_reads_from_json_by_its_name() {
         let json = serde_json::json!({
@@ -10717,6 +10837,37 @@ mod tests {
         assert!(Command::read_with("no.such", serde_json::json!({}), &mut Plain).is_none());
         let wrong = Command::read_with("ask.raise", serde_json::json!({ "title": "t", "parts": [{ "question": "q" }] }), &mut Plain).expect("a command");
         assert!(wrong.expect_err("no kind").to_string().contains("missing field `kind`"));
+    }
+
+    /// What the hub fills in of a plugin added or approved is its own: taken
+    /// out as sent, so a call told again once the plugin changed is still
+    /// that call. The hash a caller checked before an add is the caller's.
+    #[test]
+    fn a_plugins_add_and_approval_are_as_sent_without_what_the_hub_read() {
+        use crate::{IntegrationPluginAdd, IntegrationPluginApprove, PluginAskPreview, PluginExecution};
+        let node: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
+        let preview = || Some(Box::new(PluginAskPreview { name: "Weather".into(), id: "acme.weather".into(), node: node.clone(), file: "/w/pill-plugin.json".into(), manifest_sha256: "sha256:00".into(), execution: PluginExecution::default() }));
+        let bare = IntegrationPluginApprove { plugin: "acme.weather".into(), ..Default::default() };
+        for filled in [
+            IntegrationPluginApprove { manifest_sha256: Some("sha256:00".into()), ..bare.clone() },
+            IntegrationPluginApprove { node: Some(node.clone()), ..bare.clone() },
+            IntegrationPluginApprove { file: Some("/w/pill-plugin.json".into()), ..bare.clone() },
+            IntegrationPluginApprove { preview: preview(), ..bare.clone() },
+        ] {
+            assert_eq!(*Command::IntegrationPluginApprove(filled).as_sent(), Command::IntegrationPluginApprove(bare.clone()));
+        }
+        assert!(matches!(Command::IntegrationPluginApprove(bare).as_sent(), std::borrow::Cow::Borrowed(_)));
+        for checked in [None, Some("sha256:11".to_owned())] {
+            let bare = IntegrationPluginAdd { file: "~/w/pill-plugin.json".into(), node: node.clone(), manifest_sha256: checked, from: None, written_by: None, canonical_file: None, pinned_sha256: None, preview: None };
+            for filled in [
+                IntegrationPluginAdd { canonical_file: Some("/w/pill-plugin.json".into()), ..bare.clone() },
+                IntegrationPluginAdd { pinned_sha256: Some("sha256:00".into()), ..bare.clone() },
+                IntegrationPluginAdd { preview: preview(), ..bare.clone() },
+            ] {
+                assert_eq!(*Command::IntegrationPluginAdd(filled).as_sent(), Command::IntegrationPluginAdd(bare.clone()));
+            }
+            assert!(matches!(Command::IntegrationPluginAdd(bare).as_sent(), std::borrow::Cow::Borrowed(_)));
+        }
     }
 
     /// The files the hub filled into an In-app message are its own: taken
@@ -11033,6 +11184,56 @@ mod tests {
         let plain = serde_json::to_value(Command::AskAnswer(AskAnswer { note_files: Vec::new(), note_refs: Vec::new(), ..read })).unwrap();
         for field in ["note_files", "note_stored", "note_refs"] {
             assert!(plain["args"].get(field).is_none(), "{plain}");
+        }
+    }
+
+    /// A dismissal's note carries files and references as an answer's does
+    /// (`ask.withdraw`): named by the caller, filled by the hub, never on a
+    /// schema, and taken out of what was sent. One of before reads as
+    /// before, and one with none is written as before.
+    #[test]
+    fn a_dismissals_attachments_are_named_by_the_caller_and_filled_by_the_hub() {
+        let id = crate::AttachmentId::from_ulid(ulid::Ulid::new());
+        let ask = AskId::from_ulid(ulid::Ulid::new());
+        let meta = crate::AttachmentMeta { pages: None, encrypted: false,
+            id: id.clone(),
+            sha256: "ab".repeat(32),
+            size: 10,
+            mime: "image/png".into(),
+            declared_mime: None,
+            name: "shot.png".into(),
+            class: crate::AttachmentClass::Image,
+            dims: None,
+            runs_at: None,
+            path: format!("attachments/{id}/shot.png"),
+            derivatives: Vec::new(),
+        };
+        let shown = crate::StoredFile::from(&meta);
+        let reference = crate::attach::Reference { kind: crate::attach::RefKind::Project, id: "prj_01JD0000000000000000000000".into() };
+        let one = |stored: Vec<crate::StoredFile>, kept: Vec<crate::AttachmentMeta>| Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), note_files: vec![id.clone()], note_stored: stored, note_refs: vec![reference.clone()], kept_files: kept, ask: ask.clone(), note: "Not now.".into() });
+        let sent = one(Vec::new(), Vec::new());
+        assert!(matches!(sent.as_sent(), std::borrow::Cow::Borrowed(_)));
+        assert_eq!(*one(vec![shown.clone()], vec![meta.clone()]).as_sent(), sent);
+        assert_eq!(*one(vec![shown], Vec::new()).as_sent(), sent);
+        assert_eq!(*one(Vec::new(), vec![meta]).as_sent(), sent);
+        let schema = serde_json::to_string(&schemars::schema_for!(AskWithdraw)).unwrap();
+        assert!(schema.contains("note_files") && schema.contains("note_refs"), "{schema}");
+        assert!(!schema.contains("note_stored") && !schema.contains("kept_files") && !schema.contains("sha256"), "{schema}");
+        let json = serde_json::to_value(&sent).unwrap();
+        assert_eq!(json["args"]["note_files"], serde_json::json!([id]));
+        assert_eq!(json["args"]["note_refs"], serde_json::json!([{ "kind": "project", "id": "prj_01JD0000000000000000000000" }]));
+        assert_eq!(serde_json::from_value::<Command>(json).unwrap(), sent);
+        for before in [
+            serde_json::json!({ "name": "ask.withdraw", "args": { "ask": ask, "note": "Not now." } }),
+            serde_json::json!({ "name": "ask.withdraw", "args": { "ask": ask, "note": "Not now.", "note_files": null, "note_refs": null, "note_stored": null, "kept_files": null } }),
+        ] {
+            let read = serde_json::from_value::<Command>(before).unwrap();
+            let Command::AskWithdraw(a) = &read else { unreachable!() };
+            assert!(a.note_files.is_empty() && a.note_refs.is_empty() && a.note_stored.is_empty() && a.kept_files.is_empty());
+            let plain = serde_json::to_value(&read).unwrap();
+            for field in ["note_files", "note_stored", "note_refs", "kept_files"] {
+                assert!(plain["args"].get(field).is_none(), "{plain}");
+            }
         }
     }
 

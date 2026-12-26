@@ -35,6 +35,7 @@ import { LAYER as ACCOUNT_LAYER, signedOpenCode } from "./account-layer.mjs";
 import { cmd as hubCmd, hubRead } from "./deliverables-seed.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
 import { liveNode, missing as noLiveNode, withHubEnv } from "./integrations-live-node.mjs";
+import { keptAway, liveSandbox, withSandboxHub } from "./live-sandbox.mjs";
 import { reload as onMac, setRow as setMacRow, standIn as standInMac } from "./mac-layer.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -814,7 +815,8 @@ const AUDIT_EXPR = `(() => {
           // beside it. An ask's or a notice's answer bar (\`.akb\`, \`.akn-foot\`, the secret bar \`.um-secret-bar\`) is one
           // only while docked sticky on its pane's foot, opaque over the questions that scroll under it; laid in the flow
           // (a phone's static bar) nothing passes under it, and two controls in it still meet. The rebuilt setup guide's
-          // foot (\`.ofl-acts\`) is the same: sticky on its page's foot, over the rows that scroll under it. The Desk's band while the
+          // foot (\`.ofl-acts\`) is the same: sticky on its page's foot, over the rows that scroll under it; and so is a Settings
+          // page's bar where it stays while the page scrolls (the theme builder's, which holds Save). The Desk's band while the
           // reader is scrolled away (\`.desk-band.over\`) is one only as laid over the thread's foot (absolute), opaque over
           // the turns that scroll under it; kept in its row (over an open Terminal, or at the end too) it is not.
           const FLOATING = ':popover-open, dialog[open], [role="dialog"], [role="alertdialog"], [data-slot=popover-content][data-open], [data-slot=menu-content][data-open], [data-slot=dialog-content][data-open], .u-toasts';
@@ -823,7 +825,7 @@ const AUDIT_EXPR = `(() => {
               if (e.matches(FLOATING)) return true;
               if (e.matches('.ab-insp')) return getComputedStyle(e).position === 'absolute';
               if (e.matches('.desk-band.over')) return getComputedStyle(e).position === 'absolute';
-              if (e.matches(':is(.akb, .akn-foot, .um-secret-bar, .ofl-acts)')) return getComputedStyle(e).position === 'sticky';
+              if (e.matches(':is(.akb, .akn-foot, .um-secret-bar, .ofl-acts, .us-page > .u-bar)')) return getComputedStyle(e).position === 'sticky';
               return false;
             } catch { return false; }
           };
@@ -1079,8 +1081,9 @@ const FLOORS_EXPR = (phone) => `(() => {
   for (const el of document.querySelectorAll('body *')) {
     // A spinner's orbiting mark (.run) moves, and so does a ring that turns forever (Updating the hub's): neither is
     // a resting status dot. (A turning ring's box only reads as a dot at some angles, so it was said now and then.)
-    // The kit's switch draws its knob as an element (.u-switch > i): the switch's own state.
-    if (el.matches('input, [role=switch] > *') || el instanceof SVGElement || el.closest('.sr, .run') || brand(el) || !shown(el)) continue;
+    // The kit's switch draws its knob as an element (.u-switch > i): the switch's own state. So does the one drawn as a
+    // picture, with no role of its own, in Appearance's preview.
+    if (el.matches('input, [role=switch] > *, .ap-pv .u-switch > *') || el instanceof SVGElement || el.closest('.sr, .run') || brand(el) || !shown(el)) continue;
     // The one dot allowed: More's on the phone's dock while Health is not well,
     // its words in More's name and in the sheet's Health row; none while well. Exactly this element, nowhere else.
     if (el.matches('.u-dock-b[data-tab=more] > .u-dock-dot')) continue;
@@ -1173,6 +1176,8 @@ const FLOORS_EXPR = (phone) => `(() => {
   };
   for (const el of document.querySelectorAll('body *')) {
     if (brand(el) || !vis(el)) continue;
+    // A theme's own colors, shown to choose or to edit it (Appearance): content, as a picture's are, never Pill's own.
+    if (el.closest('.ap-cap, .ap-acc-c, .ap-well-c, .ap-cust-f, .ap-pv')) continue;
     const s = getComputedStyle(el);
     const hasText = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
     const isSvg = el instanceof SVGElement;
@@ -1680,6 +1685,10 @@ async function backToInbox(app) {
   await sleep(200);
 }
 
+/** Where a mid-dot may part two facts of a row's metadata (design-system-and-ux §1, dec_01MAKQ0SYQGXTGWN81XQRSBY6R): what
+ *  tells a place to start a terminal from another (its pill, its line in the grouped menu), and a phone's row of a
+ *  provider's sandboxes. Named one by one, so one anywhere else, or one that parts nothing, is still a finding. */
+const DOTTED_FACTS = ".tm-start-q, .u-menu-gp .u-menu-s, .sbxl .us-rows .us-row-s, .sbxl .us-rows .us-row-v";
 const COPY_FLOOR = String.raw`(() => {
   const root = document.querySelector('.bd') ?? document.body;
   const seen = [];
@@ -1687,7 +1696,11 @@ const COPY_FLOOR = String.raw`(() => {
   for (let t = walk.nextNode(); t; t = walk.nextNode()) {
     const el = t.parentElement;
     if (!el || el.closest('svg, script, style, .sr, [aria-hidden=true], .md, .msgs, pre, code, textarea')) continue;
-    const s = t.textContent;
+    const s = el.closest('${DOTTED_FACTS}') ? t.textContent.replace(/(?<=\S) \u00b7 (?=[^\s\u00b7])/g, ' ') : t.textContent;
+    // Appearance (the owner's scope, ask_01MAPVMH1QFZPNV7KHCJPX104B): Default is a choice's own name there (Density, Reading
+    // width, the accent), and the list of areas says its mode and theme as one value (Dark, a mid-dot, Nord).
+    if (el.closest('.ap-page') && s.trim() === 'Default') continue;
+    if (el.matches('.us-root .us-row-v, .us-root .us-row-v *') && /^(Dark|Light|System) \u00b7 \S/.test(s.trim())) continue;
     for (const [re, what] of [[/\u00b7/, 'a mid-dot'], [/Held by/, 'Held by'], [/^\s*(Ink|Paper)\s*$/, 'Ink or Paper as a theme'], [/\bProgram\b/, 'Program for a harness'], [/^\s*\(?Default\)?\s*$|\(default\)/, 'a Default label']])
       if (re.test(s)) seen.push(what + ': ' + s.trim().slice(0, 80));
   }
@@ -1869,7 +1882,8 @@ export const UUX_EXPR = String.raw`(() => {
     // centred in its height, and the bar is full-bleed by design: across they keep the edge, up and down they are the
     // bar's. Only within the bar's own box (a tool taller than its bar, or out past its side, is measured), and never
     // through a popup declared in the bar; a bar inside a popup (a sheet's own header) is still a bar.
-    const bar = el.closest('.u-bar, .ab-bar');
+    // The phone's Assistant has a bar of its own (.amh): its model is the Inbox's scope pill, 44px tall and painted 36.
+    const bar = el.closest('.u-bar, .ab-bar, .asx.aphn .amh');
     const pop = bar && el.closest(POPUP);
     const br = bar && !(pop && bar.contains(pop)) && bar.getBoundingClientRect();
     const barred = !!br && r.top >= br.top - 1 && r.bottom <= br.bottom + 1 && r.left >= br.left - 1 && r.right <= br.right + 1;
@@ -2327,14 +2341,15 @@ async function wikiViews(app, project, vp, findings, shot) {
 }
 
 // Settings is a place (UNIFIED_SPEC 7.12): `#/settings/<area>/<path>`, its list of areas the sidebar's body on the
-// desktop and `#/settings` itself, a root screen, on the phone. Its eleven areas, in order: no setting of the record's list
+// desktop and `#/settings` itself, a root screen, on the phone. Its twelve areas, in order (Appearance only on a hub
+// that offers it): no setting of the record's list
 // leaks in as an area of its own (Usage, Harnesses, Dictation and the Assistant's channels moved into Models, Voice
 // and the Assistant; MCP servers into Integrations, and `#/settings/mcp` opens it).
-const AREAS = ["General", "Notifications", "Models", "Skills", "Integrations", "Memory", "Vault", "Voice", "Places", "Devices", "Updates"];
-const AREA_IDS = { General: "general", Notifications: "notifications", Models: "models", Skills: "skills", Integrations: "integrations", Memory: "memory", Vault: "vault", Voice: "voice", Places: "places", Devices: "devices", Updates: "updates" };
+const AREAS = ["General", "Appearance", "Notifications", "Models", "Skills", "Integrations", "Memory", "Vault", "Voice", "Places", "Devices", "Updates"];
+const AREA_IDS = { General: "general", Appearance: "appearance", Notifications: "notifications", Models: "models", Skills: "skills", Integrations: "integrations", Memory: "memory", Vault: "vault", Voice: "voice", Places: "places", Devices: "devices", Updates: "updates" };
 // The list's rows as drawn now: the desktop's sidebar body (when shown), else the phone's root sections.
 const AREA_ROWS = `[...document.querySelectorAll('.us-side .us-side-g[role=group] .us-side-row')].filter((e) => e.getClientRects().length).concat([...document.querySelectorAll('.us-root .us-sec:is([data-sec-name="Workspace"], [data-sec-name="System"]) button.us-row')])`;
-const AREA_NAME_OF = `((b) => (b.querySelector('.us-row-n') ?? b.querySelector(':scope > span:first-child') ?? b).textContent.trim())`;
+const AREA_NAME_OF = `((b) => (b.querySelector('.us-row-n') ?? b.querySelector(':scope > span') ?? b).textContent.trim())`;
 const AREA_NAMES = `${AREA_ROWS}.map(${AREA_NAME_OF})`;
 const usTitle = `document.querySelector('.us-page #us-t')?.textContent.trim()`;
 /** Opens a Settings address (`#/settings/<path>`) and waits for its page's name; false when it never drew. */
@@ -2369,11 +2384,30 @@ async function notificationsPages(app, vp, findings, shot) {
   return n;
 }
 
+// Appearance's theme builder, on a theme with a color that does not read (so the row's Fix, Fix all and Fix and save are
+// drawn), audited, its draft let go of and left by Back.
+async function themeBuilder(app, vp, findings, shot) {
+  const view = `Settings > Appearance > New theme [${vp} ${MODE}]`;
+  await app.run(`(location.hash = '#/settings/appearance/builder', true)`);
+  if (!(await app.until(`!!document.querySelector('.ap-build .ap-color[data-token="text_muted"] .ap-hex')`, 10_000).then(() => true, () => false))) {
+    findings.push({ view, rule: "missing-view", detail: "the theme builder did not open" });
+    return 0;
+  }
+  await app.run(`(() => { const i = document.querySelector('.ap-color[data-token="text_muted"] .ap-hex'); i.value = '#77756f'; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  if (!(await app.until(`!!document.querySelector('.ap-color .ap-fix')`, 5_000).then(() => true, () => false))) findings.push({ view, rule: "missing-view", detail: "a color that does not read offers no Fix" });
+  await sleep(400);
+  await auditView(app, "Settings > Appearance > New theme", vp, findings, shot, { hash: /^#\/settings\/appearance\/builder$/, el: ".us-page .ap-build" });
+  await app.run(`(localStorage.removeItem('pill.appearance.drafts'), true)`);
+  if (!(await settingsBack(app, "Appearance"))) await openSettings(app, "appearance", "Appearance");
+  await app.until(`${usTitle} === 'Appearance'`, 5_000).catch(() => {});
+  return 1;
+}
+
 // Each area's name whose text starts left of its row's padding, ends past its right edge, or is cut off.
 const NAV_CLIPS = `(() => {
   const out = [];
   for (const b of ${AREA_ROWS}) {
-    const t = b.querySelector('.us-row-n') ?? b.querySelector(':scope > span:first-child') ?? b;
+    const t = b.querySelector('.us-row-n') ?? b.querySelector(':scope > span') ?? b;
     const range = document.createRange();
     range.selectNodeContents(t);
     const r = range.getBoundingClientRect(), br = b.getBoundingClientRect();
@@ -2394,8 +2428,9 @@ async function systemParts(app, vp, findings, shot) {
   await sleep(300);
   const phone = Number(vp.split("x")[0]) <= PHONE_MAX;
   const names = await app.run(AREA_NAMES);
+  const appearance = await app.run(`window.__pill.the().status?.features?.includes("feat:appearance_customization") === true`);
   if (!names.length) findings.push({ view: `Settings [${vp} ${MODE}]`, rule: "missing-view", detail: "Settings did not open its list of areas" });
-  else if (JSON.stringify(names) !== JSON.stringify(AREAS)) findings.push({ view: `Settings [${vp} ${MODE}]`, rule: "fixed-tabs", detail: JSON.stringify(names) });
+  else if (JSON.stringify(names) !== JSON.stringify(AREAS.filter((a) => a !== "Appearance" || appearance))) findings.push({ view: `Settings [${vp} ${MODE}]`, rule: "fixed-tabs", detail: JSON.stringify(names) });
   // Every area's name whole: none clipped at its start or its end (a label once read "oles", "ccounts").
   for (const c of await app.run(NAV_CLIPS)) findings.push({ view: `Settings > list [${vp} ${MODE}]`, rule: "clipped-label", detail: c });
   if (phone && names.length) {
@@ -2426,6 +2461,8 @@ async function systemParts(app, vp, findings, shot) {
     await sleep(250);
     n++;
     await auditView(app, view, vp, findings, shot && `${shot}-${i}-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`, AT.settings(name, AREA_IDS[name] ?? ""));
+    // The theme builder, at this width.
+    if (name === "Appearance") n += await themeBuilder(app, vp, findings, shot && `${shot}-${i}-builder`);
     // Notifications' device and project pages, at this width.
     if (name === "Notifications") n += await notificationsPages(app, vp, findings, shot && `${shot}-${i}-notify`);
     // Each machine's Isolated VM and Where new runs start, at this width.
@@ -2781,9 +2818,12 @@ const SBX_NOTE = `(document.querySelector('.us-page section.us-sec[data-sec-name
 const SBX_FLOOR = `(() => {
   const r = document.querySelector('.us-page');
   if (!r) return { cut: [], leaks: [] };
+  // A phone's row of an Active list parts its facts with mid-dots (DOTTED_FACTS): those alone may.
+  const said = r.cloneNode(true);
+  for (const e of said.querySelectorAll('${DOTTED_FACTS}')) e.textContent = e.textContent.replaceAll(' \u00b7 ', ' ');
   return {
     cut: [...r.querySelectorAll('section.us-sec[data-sec-name="Jobs"] .us-sec-note, .us-rows .us-row-s')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent.trim().slice(0, 100)),
-    leaks: [r.textContent].filter((t) => /·|sbx_/.test(t)).map((t) => t.slice(0, 120)),
+    leaks: [said.textContent].filter((t) => /·|sbx_/.test(t)).map((t) => t.slice(0, 120)),
   };
 })()`;
 async function placesSandboxJobs(app, vp, findings, shot) {
@@ -2820,7 +2860,7 @@ async function placesSandboxJobs(app, vp, findings, shot) {
     let settingsSeen = false;
     for (let k = 0; k < count; k++) {
       if (k) await openSettings(app, "places/sandboxes", "Cloud sandboxes");
-      const name = await app.run(`(() => { const li = ${providers}[${k}]; const b = li?.querySelector('button.us-row, button'); b?.click(); return li?.querySelector('.us-row-n')?.textContent.trim() ?? null; })()`);
+      const name = await app.run(`(() => { const li = ${providers}[${k}]; const b = li?.querySelector('button.us-row'); b?.click(); return li?.querySelector('.us-row-n')?.textContent.trim() ?? null; })()`);
       if (!name || !(await app.until(`${usTitle} === ${JSON.stringify(name)} && /^\\d+ (?:of \\d+|running, unlimited)/.test(${SBX_NOTE})`, 10_000).then(() => true, () => false))) {
         findings.push({ view: `${view} > a provider [${vp} ${MODE}]`, rule: "missing-view", detail: `a provider's page did not open with its jobs line (${name})` });
         lines.push("");
@@ -3627,10 +3667,18 @@ async function agentDiscussionsPage(app, project, vp, findings, shot) {
  * place: on the row's start edge, or wide, its head's); the pal's capsule on the name's line, and wide, an inheriting place's words
  * never cut; the stepper on the figures' edge (but for medium's one line), and a place's why on its picker's, everywhere. A row is never stretched past what it holds, nothing scrolls sideways, no mid-dot is drawn, and under a finger the model
  * picker, the place picker, the at-once steps, Edit and More are a finger's targets. Then the Add manually sheet.
+ *
+ * On a hub that offers the redesigned Roles (`feat:roles_ux_v2`) the same is held of its own rows (`rx…` for `rl…`), but
+ * that in columns the stepper ends its column's line, on the figures' own, and narrower it starts the line, the figures
+ * after it; and then the first role's own page: every row's name on one start edge, every control on one end edge,
+ * nothing under a finger's size.
  */
 async function rolesPage(app, project, vp, findings, shot) {
   let n = 0;
   const view = `Roles [${vp} ${MODE}]`;
+  const redesigned = await app.run(`(window.__pill.the().status?.features ?? []).includes('feat:roles_ux_v2')`);
+  /** What is read in the page, by the classes of the Roles this hub draws. */
+  const mine = (js) => (redesigned ? js.replace(/\.rl(?=[cgsbham]\b)/g, ".rx").replace(/\.rl-(?!sh\b)/g, ".rx-") : js);
   await app.run(`window.__pill.go({ project: ${JSON.stringify(project)}, screen: { kind: "none" } })`);
   await sleep(200);
   // On a phone the sidebar is the drawer: the row is there once the project is open with no screen.
@@ -3641,7 +3689,7 @@ async function rolesPage(app, project, vp, findings, shot) {
   n++;
   const ROLES = { hash: inProject(project, "/roles$"), el: ".rlp" };
   await auditView(app, "Roles", vp, findings, shot, ROLES);
-  const page = await app.run(`(() => {
+  const page = await app.run(mine(`(() => {
     const sec = document.querySelector('.rlp>.rlp-sec');
     if (!sec) return null;
     const hd = sec.querySelector('.rl-hd'), wide = !!hd && getComputedStyle(hd).display !== 'none';
@@ -3665,17 +3713,26 @@ async function rolesPage(app, project, vp, findings, shot) {
       // Each control's outer box on its column's start edge, never pulled into the gutter (design-system-and-ux §2): the
       // model chip's, the place picker's, the figures' and the stepper's (on the figures' edge, its column's own).
       const edges = { Model: round(chip.getBoundingClientRect().left - anchor('Model')) };
-      if (!medium) edges.Capacity = round(ld.getBoundingClientRect().left - anchor('Capacity'));
-      if (!medium) edges.Stepper = round(step.getBoundingClientRect().left - ld.getBoundingClientRect().left);
+      // Redesigned and narrower than columns, capacity is one line from its start: the stepper, then the figures.
+      const line = ${redesigned} && !wide, count = ld.firstElementChild;
+      if (!medium) edges.Capacity = round((line ? step : ld).getBoundingClientRect().left - anchor('Capacity'));
+      if (!medium && !${redesigned}) edges.Stepper = round(step.getBoundingClientRect().left - ld.getBoundingClientRect().left);
+      // Redesigned, the stepper is on the figures' own line; in columns it ends it, and the meter runs under both.
+      if (!medium && ${redesigned}) {
+        const cap = c.querySelector(':scope>.rl-cap').getBoundingClientRect(), s = step.getBoundingClientRect(), f = count.getBoundingClientRect();
+        if (wide) edges['Stepper (end)'] = round(cap.right - s.right);
+        edges['Capacity (line)'] = round((f.top + f.bottom - s.top - s.bottom) / 2);
+      }
       // Medium: the first row's place and count edges, every row's; the stepper to the row's end, one line with the
       // figures; and who it is up to the actions (the 12 between them), no hole before Edit.
       if (medium) {
         const f = c.parentElement.querySelector(':scope>.rlc'), left = (e) => e.getBoundingClientRect().left, act = c.querySelector(':scope>.rla');
         edges['Runs on'] = round(left(sel) - left(f.querySelector('.rl-at select')));
-        edges.Capacity = round(left(ld) - left(f.querySelector('.rl-ld')));
-        edges['Stepper (end)'] = round(r.right - step.getBoundingClientRect().right);
+        edges.Capacity = round(line ? left(step) - left(f.querySelector('.rl-ao.nst')) : left(ld) - left(f.querySelector('.rl-ld')));
+        if (line) edges.Figures = round(left(count) - left(f.querySelector('.rl-ld').firstElementChild));
+        else edges['Stepper (end)'] = round(r.right - step.getBoundingClientRect().right);
         edges['Who it is (end)'] = round(left(act) - c.querySelector(':scope>.rlb').getBoundingClientRect().right - 12);
-        edges['Capacity (line)'] = round((ld.getBoundingClientRect().top + ld.getBoundingClientRect().bottom - step.getBoundingClientRect().top - step.getBoundingClientRect().bottom) / 2);
+        edges['Capacity (line)'] = round(((line ? count : ld).getBoundingClientRect().top + (line ? count : ld).getBoundingClientRect().bottom - step.getBoundingClientRect().top - step.getBoundingClientRect().bottom) / 2);
       }
       if (wide || wrapped) edges['Runs on'] = round(sel.getBoundingClientRect().left - anchor('Runs on'));
       if (stacked) {
@@ -3707,7 +3764,7 @@ async function rolesPage(app, project, vp, findings, shot) {
       };
     });
     return { wide, medium: !wide && sec.getBoundingClientRect().width > 600, stacked: !wide && sec.getBoundingClientRect().width <= 600, heads: Object.keys(heads), rows, mid: sec.parentElement.textContent.includes('\u00b7'), sideways: [document.documentElement, sec.parentElement, sec].some((e) => e.scrollWidth > e.clientWidth + 1) };
-  })()`);
+  })()`));
   if (!page) findings.push({ view, rule: "missing-view", detail: "no Roles ledger" });
   else {
     if (!page.rows.length) findings.push({ view, rule: "missing-view", detail: "no role row" });
@@ -3719,7 +3776,7 @@ async function rolesPage(app, project, vp, findings, shot) {
         findings.push({ view, rule: "missing-view", detail: `${r.name}: no ${r.missing.join(", ")}` });
         continue;
       }
-      for (const [col, d] of Object.entries(r.edges)) if (Math.abs(d) > 0.5) findings.push({ view, rule: "start-edge", detail: `${r.name}: the ${col} box is ${d}px from ${col === "Stepper" ? "the figures" : col === "Runs on (why)" ? "its picker" : page.medium && col === "Role" ? "the row's start" : page.medium && col !== "Model" ? "where a two-band row keeps it" : page.wide ? `the ${col} head` : page.stacked ? "the row's start" : "the name"}` });
+      for (const [col, d] of Object.entries(r.edges)) if (Math.abs(d) > 0.5) findings.push({ view, rule: "start-edge", detail: `${r.name}: the ${col} box is ${d}px from ${col === "Stepper" ? "the figures" : redesigned && !page.medium && col === "Stepper (end)" ? "its column's end" : redesigned && !page.medium && col === "Capacity (line)" ? "the stepper's line" : col === "Runs on (why)" ? "its picker" : page.medium && col === "Role" ? "the row's start" : page.medium && col !== "Model" ? "where a two-band row keeps it" : page.wide ? `the ${col} head` : page.stacked ? "the row's start" : "the name"}` });
       if (r.pal) findings.push({ view, rule: "layout", detail: `${r.name}: its pal is ${r.pal}` });
       if (Math.abs(r.low) > 1) findings.push({ view, rule: "layout", detail: `${r.name}: its pal is ${r.low}px off its name's line` });
       if (r.cut) findings.push({ view, rule: "clipped-label", detail: `${r.name}: Runs on cuts ${JSON.stringify(r.cut)} short` });
@@ -3752,6 +3809,32 @@ async function rolesPage(app, project, vp, findings, shot) {
   if (sheet && sheet.under > 0) findings.push({ view, rule: "clipped", detail: `the sheet's last row ends ${sheet.under}px under its actions, scrolled to its end` });
   if (sheet?.mid) findings.push({ view, rule: "mid-dot", detail: "a mid-dot in the Add a role sheet" });
   await app.run(`[...document.querySelectorAll('${SHEET} button')].find((b) => /^Cancel$/.test((b.textContent || '').trim()))?.click()`);
+  await sleep(250);
+  if (!redesigned) return n;
+  // A role's own page (`#/p/<project>/roles/<role>`), from its name in the ledger.
+  const into = await app.run(`(() => { const a = document.querySelector('.rlp .rx-go'); a?.click(); return !!a; })()`);
+  await sleep(400);
+  n++;
+  const one = "Roles > a role";
+  if (!into || !(await app.run(`!!document.querySelector('.rlp .rp')`))) findings.push({ view, rule: "missing-view", detail: "a role's name opened no page" });
+  else {
+    await auditView(app, one, vp, findings, shot && `${shot}-one`, { hash: inProject(project, "/roles/[^/]+$"), el: ".rlp .rp" });
+    const rows = await app.run(`(() => {
+      const main = document.querySelector('.rlp .rp-main').getBoundingClientRect(), round = (x) => Math.round(x * 10) / 10;
+      return [...document.querySelectorAll('.rlp .rp-main .rp-l')].map((l) => {
+        const name = l.querySelector('.rp-n, .u-toggle-n'), end = l.querySelector('.rp-v > *, .u-switch');
+        const press = [...l.querySelectorAll('button:not([role=switch]), select')].filter((e) => e.getClientRects().length).map((e) => Math.round(e.getBoundingClientRect().height));
+        return { name: name?.textContent.trim() ?? '?', start: round((name?.getBoundingClientRect().left ?? 0) - main.left), end: round(main.right - (end?.getBoundingClientRect().right ?? 0)), press };
+      });
+    })()`);
+    if (rows.length < 7) findings.push({ view, rule: "missing-view", detail: `a role's page has ${rows.length} rows` });
+    for (const r of rows) {
+      if (Math.abs(r.start) > 0.5) findings.push({ view, rule: "start-edge", detail: `a role's page: ${r.name} starts ${r.start}px in` });
+      if (Math.abs(r.end) > 0.5) findings.push({ view, rule: "end-edge", detail: `a role's page: ${r.name}'s control ends ${r.end}px short` });
+      if (POINTER === "finger") for (const h of r.press) if (h < TARGET_MIN) findings.push({ view, rule: "touch-target", detail: `a role's page: a control of ${r.name} is ${h}px tall` });
+    }
+  }
+  await app.run(`document.querySelector('.rlp .rp-mh .ib')?.click()`);
   await sleep(250);
   return n;
 }
@@ -3825,7 +3908,7 @@ async function viewsPages(app, project, vp, findings, shot) {
 }
 
 /**
- * A project's routines (U6-R2): one opened on its own page, its Change form and the New routine form, each a page of its
+ * A project's routines (U6-R2): one opened on its own page, its Edit form and the New routine form, each a page of its
  * own left by its Cancel. Each must be there; a routine that cannot be opened or changed is a missing view.
  */
 async function routineViews(app, project, vp, findings, shot) {
@@ -3844,12 +3927,12 @@ async function routineViews(app, project, vp, findings, shot) {
   n++;
   const RUNS = inProject(project, "/runs");
   await auditView(app, "Routines > open routine", vp, findings, shot && `${shot}-open`, { hash: RUNS, el: ".main .rt-pg" });
-  const edit = (await app.run(press(".main .rt-pg button", "Change"))) && (await app.until(`!!document.querySelector('.main .rt-formpg') && /^Change /.test(${title} ?? '')`, 10_000).then(() => true, () => false));
-  if (!edit) findings.push({ view: `Routines > Edit routine [${vp} ${MODE}]`, rule: "missing-view", detail: "the open routine has no Change" });
+  const edit = (await app.run(press(".main .rt-pg button", "Edit"))) && (await app.until(`!!document.querySelector('.main .rt-formpg') && /^Edit /.test(${title} ?? '')`, 10_000).then(() => true, () => false));
+  if (!edit) findings.push({ view: `Routines > Edit routine [${vp} ${MODE}]`, rule: "missing-view", detail: "the open routine has no Edit" });
   else {
     await sleep(250);
     n++;
-    await auditView(app, "Routines > Edit routine", vp, findings, shot && `${shot}-edit`, { hash: RUNS, el: ".main .rt-pane .u-bar-t", text: /^Change / });
+    await auditView(app, "Routines > Edit routine", vp, findings, shot && `${shot}-edit`, { hash: RUNS, el: ".main .rt-pane .u-bar-t", text: /^Edit / });
     await app.run(press(".main .rt-formpg button", "Cancel"));
     await sleep(200);
   }
@@ -4097,8 +4180,8 @@ async function waveBWalk(findings) {
         await area("your-browser");
         await app.until(PAGE, 10_000).catch(() => {});
         await sleep(250);
-        if (await press(".us-page", "Pair another browser")) await view(`${S} > Your Browser > Pair another browser sheet`, vp, SHEET, shot("sheet-extension"), INT("/your-browser", ".u-sheet"));
-        else findings.push({ view: `${S} > Your Browser > Pair another browser sheet [${vp} ${MODE}]`, rule: "missing-view", detail: "no Pair another browser" });
+        if (await press(".us-page", "Add browser")) await view(`${S} > Your Browser > Add browser sheet`, vp, SHEET, shot("sheet-extension"), INT("/your-browser", ".u-sheet"));
+        else findings.push({ view: `${S} > Your Browser > Add browser sheet [${vp} ${MODE}]`, rule: "missing-view", detail: "no Add browser" });
         await closeSheets();
         // Surface D: Inbox with the request, its page, and the thread's cards.
         if (request) {
@@ -4401,7 +4484,8 @@ async function permissionsWalk(findings) {
 
 /**
  * The Terminal (`#/terminal`), on a demo of its own whose hub offers it (`feat:terminal`), a real `pill-node` beside the
- * stand-ins with a real shell to draw: none open, a shell and its output, Find, Split, one that ended, a finger's sheet
+ * stand-ins with a real shell to draw, a thread's cloud sandbox it can open one in and one whose link is away: their
+ * provider's page in Settings, none open, a shell and its output, Find, Split, one that ended, a finger's sheet
  * of terminals, and what leads to it (Home's menu, a phone's More), at a desktop's 1440 (a
  * mouse), an iPad's 834 and a phone's 390 (a finger), in every mode.
  */
@@ -4409,12 +4493,21 @@ async function terminalWalk(findings) {
   const why = noLiveNode();
   if (why) return missingView(findings, "Terminal", `not walked: ${why}`, null);
   const J = JSON.stringify;
-  const app = guarded(await withHubEnv({ PILL_HUB_FEATURES: "terminal" }, () => openApp({ hover: true })), 10_000);
+  const ground = await withSandboxHub(() => openApp({ hover: true }));
+  const app = guarded(ground.app, 10_000);
   TOUCHED = false;
   let n = 0;
   let node = null;
+  let box = null;
   try {
     node = await liveNode(app);
+    // Titles as long as a real thread's, in a project: what a table's cell, a pill and a menu's row must hold.
+    const title = "Write release notes for the December update with every change grouped by area";
+    const project = app.world.projects?.[0] ?? null;
+    box = await liveSandbox(ground, { title, project });
+    // Its job ceilings set: unset, the page's Max vCPU and Max RAM say "Default", which is no part of this walk.
+    hubCmd(app.hub, "sandbox_provider.update", { provider: box.provider, max_vcpu: 4, max_ram_gb: 8 });
+    keptAway(app.hub, { provider: box.provider, title: "Fix the flaky sandbox wake test", project });
     hubCmd(app.hub, "node.remote_commands_configure", { node: node.id, enabled: true });
     const go = (screen) => app.run(`(window.__pill.go({ project: null, screen: ${J(screen)} }), true)`);
     const press = (scope, words) => app.run(`(() => { const b = [...document.querySelectorAll(${J(scope)})].find((b) => b.getClientRects().length && (b.textContent.trim() === ${J(words)} || b.getAttribute('aria-label') === ${J(words)})); b?.click(); return !!b; })()`);
@@ -4464,10 +4557,20 @@ async function terminalWalk(findings) {
           await key("Escape", "Escape", 27);
           await app.until(`!document.querySelector('${menu}')`, 5_000).catch(() => {});
         }
-        // None open: whatever an earlier width left is closed first.
+        // Its provider's page in Settings, both listed; then its own, whose Terminal row leads to one.
+        await app.run(`(location.hash = ${J(`#/settings/places/sandboxes/${box.provider}`)}, true)`);
+        const LIST = phone ? ".us-page .sbxl .us-rows" : ".us-page table.sbxa";
+        await view("Terminal > a sandbox provider", vp, `/Fix the flaky/.test(document.querySelector('${LIST}')?.innerText ?? '') && (document.querySelector('${LIST}').scrollIntoView({ block: 'center' }), true)`, shot("sandboxes"), { hash: /^#\/settings\/places\/sandboxes\/sbx_/, el: LIST, text: /Fix the flaky/ });
+        await app.run(`(location.hash = ${J(`#/settings/places/sandboxes/${box.provider}/${box.sandbox}`)}, true)`);
+        await view("Terminal > a sandbox", vp, "/Terminal\\s+Ready/.test(document.querySelector('.us-page')?.innerText ?? '')", shot("sandbox"), { hash: /^#\/settings\/places\/sandboxes\/sbx_[^/]+\/./, el: ".us-page .us-rows", text: /Terminal\s*Ready/ });
+        // None open: whatever an earlier width left is closed first, and the page loaded again, as one that ended on it
+        // stays there to read until it is closed on it.
         await app.run(`(async () => { const p = __pill.the(); const g = await p.terminalList(); for (const s of g.sessions) await p.terminalClose({ node: s.node, terminalId: s.id }).catch(() => null); return true; })()`);
+        await app.send("Page.reload", {});
+        await sleep(500);
+        await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col, .us-page, .u-dock')`, 30_000).catch(() => {});
         await go({ kind: "terminal" });
-        await view("Terminal", vp, `!!document.querySelector('.tm-host .u-empty .tm-pill')`, shot("none"), { hash: /^#\/terminal$/, el: ".tm-host .u-empty" });
+        await view("Terminal", vp, `!!document.querySelector('.tm-host .u-empty .tm-start[data-kind=sandbox]')`, shot("none"), { hash: /^#\/terminal$/, el: ".tm-host .u-empty" });
         await go({ kind: "terminal", node: node.id });
         await app.until(`${SHELL}.test(location.hash) && Object.keys(globalThis.__pillTerminals ?? {}).length > 0`, 20_000).catch(() => {});
         await line("printf '\\033[31mred\\033[0m \\033[32mgreen\\033[0m \\033[34mblue\\033[0m \\033[90mgrey\\033[0m\\n'; echo LINT_$((40+2))");
@@ -4495,6 +4598,11 @@ async function terminalWalk(findings) {
           await key("Escape", "Escape", 27);
         }
         if (w >= 1024) {
+          await press(".tm-new", "New terminal");
+          const picker = "[data-slot=menu-content]:popover-open";
+          await view("Terminal > New terminal", vp, `/Cloud sandbox/.test(document.querySelector('${picker}')?.innerText ?? '')`, shot("picker"), { hash: SHELL, el: picker, text: /Cloud sandbox/ });
+          await key("Escape", "Escape", 27);
+          await app.until(`!document.querySelector('${picker}')`, 5_000).catch(() => {});
           await press(".tm-tool", "Split");
           await view("Terminal > Split", vp, "document.querySelectorAll('.tm-panes[data-split] .tm-view').length === 2", shot("split"), { hash: SHELL, el: ".tm-panes[data-split]" });
           await press(".tm-tool", "Split");
@@ -4507,8 +4615,10 @@ async function terminalWalk(findings) {
   } catch (e) {
     findings.push({ view: "Terminal", rule: "missing-view", detail: `the walk stopped: ${String(e?.message ?? e).slice(0, 300)}` });
   } finally {
+    await box?.stop().catch(() => {});
     await node?.stop().catch(() => {});
     await app.close();
+    rmSync(ground.dir, { recursive: true, force: true });
   }
   return n;
 }
@@ -4519,9 +4629,10 @@ async function main() {
     const findings = [];
     return report(findings, await waveBWalk(findings), { partial: true });
   }
-  // The demo's hub is told to offer Inbox History, a project's folders by machine and folder access by name
-  // (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted by its address offers it or not, and is walked as it is.
-  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
+  // The demo's hub is told to offer Inbox History, a project's folders by machine, folder access, Routines' new parts,
+  // the redesigned Roles and Appearance by name (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted
+  // by its address offers it or not, and is walked as it is.
+  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy,routines_ux_v2,roles_ux_v2,appearance_customization", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
   // --permissions-only: the setup guide's Permissions step alone (permissionsWalk).
   if (args.includes("--permissions-only")) {
     const findings = [];

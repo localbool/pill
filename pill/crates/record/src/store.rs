@@ -1470,6 +1470,8 @@ impl SqliteStore {
                 update_available: None,
                 fleet: None,
                 auto_update: Default::default(),
+                auto_update_schedule: Default::default(),
+                auto_update_download: false,
                 folder_access: Default::default(),
             };
             ctx.put(&mut row)?;
@@ -2324,6 +2326,14 @@ impl SqliteStore {
         crate::reduce::retention::due(&self.conn, purge).map_err(Stop::into_rejected)
     }
 
+    /// Whether any row is tagged as holding a retention-bound integration's
+    /// data (`retention_provenance`), whichever and however old: with none,
+    /// no `hub.retention_purge` finds a row by its tag. A row keeps its tag
+    /// though the thread that wrote it is gone.
+    pub fn retention_tagged(&self) -> Result<bool, StoreError> {
+        Ok(crate::provenance::any(&self.conn)?)
+    }
+
     /// The blobs of the page versions `hub.retention_purge` with these
     /// arguments would take: read before it is applied, so the hub lets go
     /// of what it keeps of them once no page names them
@@ -2898,12 +2908,12 @@ impl SqliteStore {
         Ok(crate::reduce::assistant::owner_contact_on(&self.conn)?)
     }
 
-    /// Whether `command` could make what someone else sends arrive as the
-    /// owner's own word (`direct::speaks_for_him`): a paired device's to
-    /// do. The record holds it to one itself as the change is made; the
-    /// hub's socket asks first, before a pasted key is kept.
-    pub fn speaks_for_the_owner(&self, command: &Command) -> Result<bool, StoreError> {
-        Ok(reduce::direct::speaks_for_him(&self.conn, command)?)
+    /// Whether `command` is a paired device's to send, never the hub's local
+    /// key's alone while one is paired (`direct::for_a_device`). The record
+    /// holds it to one itself as the change is made; the hub's socket asks
+    /// first, before a pasted key is kept or a machine is asked anything.
+    pub fn asks_for_a_device(&self, command: &Command) -> Result<bool, StoreError> {
+        Ok(reduce::direct::for_a_device(&self.conn, command)?)
     }
 
     /// Whether a thread, as its row is given (which may be newer than, or
@@ -4574,6 +4584,25 @@ impl SqliteStore {
         self.reading(now, |ctx| crate::hub::placement_gate(ctx, thread))
     }
 
+    /// The threads waiting in the queue for a cloud sandbox to have room
+    /// that would start if it had, in the order the queue serves them
+    /// ([`crate::SandboxWaiter`]).
+    pub fn sandbox_waiters(&self, now: Millis) -> Result<Vec<crate::SandboxWaiter>, StoreError> {
+        self.reading(now, crate::hub::sandbox_waiters)
+    }
+
+    /// How a thread's running turn would wait there: whether it was said to
+    /// run next, and whether a person waits on it.
+    pub fn sandbox_wait_standing(&self, thread: &ThreadId, now: Millis) -> Result<(bool, bool), StoreError> {
+        self.reading(now, |ctx| crate::reduce::run::sandbox_wait_standing(ctx, thread))
+    }
+
+    /// Whether any thread waits in the queue for a cloud sandbox to have
+    /// room, whatever else is in its way.
+    pub fn sandbox_wait_any(&self) -> Result<bool, StoreError> {
+        Ok(self.all::<pill_proto::QueueEntry>()?.iter().any(|e| matches!(e.waits_for, pill_proto::Capacity::Sandbox { .. })))
+    }
+
     /// Why `helper`, which a harness on `node` starts itself, may not run
     /// there now, when `node` is a provider's pool sandbox: its work is
     /// sealed, or that provider is gone or no longer covers it. The hub
@@ -4641,7 +4670,21 @@ impl SqliteStore {
     /// Whether a publish by `actor` approves its own action on `node` as it
     /// is published: what a preflight at publish may reach.
     pub fn sidebar_page_publisher_owns(&self, actor: &Actor, node: &NodeId) -> Result<bool, StoreError> {
-        refusable(crate::sidebar_page::publisher_owns(&self.conn, actor, node))
+        self.reading(wall_clock(), |ctx| crate::sidebar_page::publisher_owns(ctx, actor, node))
+    }
+
+    /// How `thread` is kept off the bare machine now, if it is: in an
+    /// Isolated VM or on an Agent-Managed server, or in a cloud sandbox, by
+    /// where its running turn was placed, where it lives and where it runs
+    /// next, the strictest of them (`containment::kept`).
+    pub fn thread_kept(&self, thread: &Thread) -> Result<Option<reduce::containment::Kept>, StoreError> {
+        self.reading(wall_clock(), |ctx| reduce::containment::kept(ctx, thread))
+    }
+
+    /// [`SqliteStore::thread_kept`], and a helper that names no node of its
+    /// own at least as strictly as the threads it helps.
+    pub fn thread_kept_with_helped(&self, thread: &Thread) -> Result<Option<reduce::containment::Kept>, StoreError> {
+        self.reading(wall_clock(), |ctx| reduce::containment::kept_with_helped(ctx, thread))
     }
 
     /// Where a publish by `actor` lands, as `sidebar_page.upsert` places

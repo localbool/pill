@@ -56,7 +56,7 @@ use pill_proto::integrations_exec::{
     arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, normalized_blocked_flag, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, check_argv, env_name_ok, env_reserved, program_check, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec,
     IntegrationTierRules, DEFAULT_PROFILE, EXEC_OUTPUT_ASKED_MOST, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_DEFAULT, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_STDIN_MOST, EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, PAIR_STEP_MS,
     PROFILE_DIR, SHARED_DIR, TELEMETRY_BASELINE, baseline_equivalent, exec_helper_check, expect_json_check, http_probe_check, owner_step_code_check, owner_step_code_slot, SecretString, mcp_probe_tool_check, network_cidr_check, network_host_check, NETWORK_CIDRS_MOST, output_redaction_check, profile_file_check, profile_subdir_check, ArgBinding, HttpProbe, HttpProbeAlsoOk, HttpProbeHeader, HttpProbeMethod, InstallOrder, InstallStep, McpProbe, ReleaseAsset, SecretMap,
-    INSTALL_DIR, normalize_github_api_endpoint, is_interpreter, is_shell, pinned_len, pins_script, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_spec_check, SecretConfigFileSpec, AWS_SSO_CREDENTIAL_ENVS, AwsSsoRun, aws_sso_run_check,
+    INSTALL_DIR, normalize_github_api_endpoint, is_interpreter, is_shell, pinned_len, pins_script, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_spec_check, SecretConfigFileSpec, oauth_device_run_check, OauthDeviceRun, AWS_SSO_CREDENTIAL_ENVS, AwsSsoRun, aws_sso_run_check,
     TelegramAuthRun, TELEGRAM_API_HASH_ENV, TELEGRAM_API_ID_ENV, TELEGRAM_SESSION_STRING_ENV,
 };
 pub use pill_proto::integrations_exec::OwnerStep;
@@ -77,6 +77,7 @@ pub mod health;
 pub mod oauth_broker;
 pub mod oauth_pkce;
 pub mod media_render;
+pub mod local_signin;
 mod owner_step;
 pub mod reconcile;
 pub mod outward_email_cal;
@@ -174,6 +175,63 @@ pub const FOLDER: &str = "integrations";
 
 // ------------------------------------------------------------------ catalog
 
+/// A manifest as written, kept as its text alone and read when asked: the
+/// few fields read from here are read seldom, and every built-in's kept
+/// read was most of what the catalog held. A built-in's text is the
+/// program's own, never copied.
+#[derive(Clone, Debug)]
+pub struct RawManifest(std::borrow::Cow<'static, str>);
+
+impl RawManifest {
+    pub fn new(text: impl Into<std::borrow::Cow<'static, str>>) -> RawManifest {
+        RawManifest(text.into())
+    }
+
+    /// All of it; `null` where it does not read.
+    pub fn read(&self) -> Value {
+        serde_json::from_str(&self.0).unwrap_or(Value::Null)
+    }
+
+    /// One of its own fields, as [`RawManifest::read`] has it (the last of
+    /// two of one name), the rest passed over and never kept.
+    pub fn get(&self, key: &str) -> Option<Value> {
+        struct Field<'a>(&'a str);
+        impl<'de> serde::de::Visitor<'de> for Field<'_> {
+            type Value = Option<Value>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a manifest")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Option<Value>, A::Error> {
+                let mut found = None;
+                while let Some(name) = map.next_key::<String>()? {
+                    if name == self.0 {
+                        found = Some(map.next_value()?);
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(found)
+            }
+        }
+        serde::Deserializer::deserialize_map(&mut serde_json::Deserializer::from_str(&self.0), Field(key)).ok().flatten()
+    }
+
+    /// Writes it anew with `change` made.
+    pub fn edit(&mut self, change: impl FnOnce(&mut Value)) {
+        let mut raw = self.read();
+        change(&mut raw);
+        *self = raw.into();
+    }
+}
+
+impl From<Value> for RawManifest {
+    fn from(raw: Value) -> RawManifest {
+        RawManifest::new(raw.to_string())
+    }
+}
+
 /// One integration of the catalog.
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -182,7 +240,7 @@ pub struct Entry {
     pub manifest: IntegrationManifest,
     /// The manifest as written: what a newer schema adds (an
     /// `extension_pair` sign-in's steps) is read from here.
-    pub raw: Value,
+    pub raw: RawManifest,
     /// A custom plugin's package folder on the machine that keeps it (its
     /// `pill-plugin.json`'s folder, [`crate::custom_plugins::StoredCustomPlugin::entry`]):
     /// where an interpreter's pinned `./script` is, sent with every run of
@@ -313,7 +371,8 @@ impl Entry {
     /// One longer than [`LINK_PATTERN_MOST`] is refused, never dropped: a
     /// run whose link could not be scrubbed does not run at all.
     pub fn pair_link_regex(&self) -> Result<Option<String>, String> {
-        let Some(pattern) = pair_section(&self.raw).and_then(|said| said.get("pair_link_regex")).and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()) else {
+        let auth = self.raw.get("auth");
+        let Some(pattern) = auth.as_ref().and_then(pair_section).and_then(|said| said.get("pair_link_regex")).and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()) else {
             return Ok(None);
         };
         if pattern.len() > LINK_PATTERN_MOST {
@@ -326,7 +385,8 @@ impl Entry {
     /// as its manifest pins it (`auth.extension_pair.stores[]`): never an
     /// address a client sends (Ruling 39).
     pub fn store_url(&self, browser: &str) -> Option<String> {
-        let stores = pair_section(&self.raw)?.get("stores")?.as_array()?;
+        let auth = self.raw.get("auth")?;
+        let stores = pair_section(&auth)?.get("stores")?.as_array()?;
         let url = stores.iter().find(|store| store.get("browser").and_then(Value::as_str) == Some(browser))?.get("url")?.as_str()?;
         url.starts_with("https://").then(|| url.to_owned())
     }
@@ -356,7 +416,7 @@ impl Entry {
     /// [`IDENTITY_BOOST`] ([`Words::identity`]). Only its
     /// `agent_hints.exclude_terms` veto it ([`Words::veto`]): what its note
     /// says it is not for is told to agents, never matched. Each word is a
-    /// [`stem`]. Read once per catalog ([`Catalog::words`]), where its
+    /// [`stem`]. Read once per catalog, when first asked for ([`Catalog::words`]), where its
     /// identity is held to what no other integration also claims.
     pub fn words(&self) -> Words {
         let m = &self.manifest;
@@ -680,13 +740,8 @@ pub fn catalog_id(manifest_id: &str, folder: &str) -> String {
 /// (`client/app/src/settings/integrations/catalog.ts`), held 1:1 by
 /// `the_hidden_built_ins_are_the_clients`.
 pub const HIDDEN_BUILT_IN_INTEGRATIONS: &[&str] = &[
-    "flyctl",
-    "heroku",
     "microsoft-sentinel",
-    "netlify",
-    "planetscale",
     "quickbooks",
-    "railway",
     "vdirsyncer",
 ];
 
@@ -710,12 +765,41 @@ fn held_back(id: &str, reviewed: &str) -> bool {
     HIDDEN_BUILT_IN_INTEGRATIONS.contains(&id) && !reviewed.split(',').any(|said| said.trim().eq_ignore_ascii_case(id))
 }
 
+/// The product feature a hub offers [`STAGED_BUILT_IN_INTEGRATIONS`] by
+/// (`pill_proto::features`, [`WayIn::offers_feature`]).
+pub const DEV_CLIS_SIGN_IN: &str = "integration_dev_clis_native_login";
+
+/// The built-ins offered only where the hub says [`DEV_CLIS_SIGN_IN`], by
+/// catalog id, sorted: anywhere else held back as the
+/// [`HIDDEN_BUILT_IN_INTEGRATIONS`] are, one connected before still running.
+/// The app holds back the same ones on a hub that does not say it
+/// (`STAGED_CATALOG_IDS`, held 1:1 by `the_hidden_built_ins_are_the_clients`).
+pub const STAGED_BUILT_IN_INTEGRATIONS: &[&str] = &[
+    "flyctl",
+    "heroku",
+    "netlify",
+    "planetscale",
+    "railway",
+];
+
+/// Whether `id` names a built-in this hub offers no one: a hidden one
+/// ([`is_hidden_built_in`]), or a staged one
+/// ([`STAGED_BUILT_IN_INTEGRATIONS`]) where the hub does not offer it
+/// (`dev_clis`: it says [`DEV_CLIS_SIGN_IN`]). By either of its ids, in any
+/// case.
+pub fn is_withheld_built_in(id: &str, dev_clis: bool) -> bool {
+    let said = id.trim().to_ascii_lowercase();
+    let staged = STAGED_BUILT_IN_INTEGRATIONS.contains(&said.strip_prefix("dev.pill.").unwrap_or(&said));
+    (staged && !dev_clis) || is_hidden_built_in(id)
+}
+
 /// The integrations a hub knows, by their catalog id.
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
     entries: BTreeMap<String, Entry>,
-    /// Each entry's words, read once ([`Catalog::words`]).
-    words: BTreeMap<String, Words>,
+    /// Each entry's words, read once, when first asked for
+    /// ([`Catalog::all_words`]): only a search or a suggestion does.
+    words: OnceLock<BTreeMap<String, Words>>,
     /// The folders left out, with why.
     skipped: Vec<(String, String)>,
 }
@@ -735,24 +819,22 @@ impl Catalog {
             })
             .collect();
         found.sort();
-        Catalog::parse(found.iter().map(|(name, text)| (name.as_str(), text.as_str())))
+        Catalog::parse(found.into_iter().map(|(name, text)| (name, text.into())))
     }
 
     /// The built-in integrations this hub was built with
     /// (`plugins/integrations` at its commit, carried in the program by
     /// `build.rs`), read as [`Catalog::load`] reads them from a folder.
     pub fn load_embedded() -> Catalog {
-        Catalog::parse(embedded::EMBEDDED_INTEGRATIONS.iter().copied())
+        Catalog::parse(embedded::EMBEDDED_INTEGRATIONS.iter().map(|(name, text)| ((*name).to_owned(), (*text).into())))
     }
 
     /// A catalog of these `(folder, pill-plugin.json)` manifests, in folder
     /// order: one that does not read or pass its checks is left out, and said.
-    fn parse<'a>(found: impl IntoIterator<Item = (&'a str, &'a str)>) -> Catalog {
+    fn parse(found: impl IntoIterator<Item = (String, std::borrow::Cow<'static, str>)>) -> Catalog {
         let (mut entries, mut skipped) = (BTreeMap::new(), Vec::new());
         for (name, text) in found {
-            let name = name.to_owned();
-            let raw: Value = serde_json::from_str(text).unwrap_or(Value::Null);
-            let manifest = match IntegrationManifest::from_json(text) {
+            let manifest = match IntegrationManifest::from_json(&text) {
                 Ok(manifest) => manifest,
                 Err(why) => {
                     eprintln!("pill-hub: built-in integration {name}'s manifest does not read, left out: {why}");
@@ -768,7 +850,7 @@ impl Catalog {
                 continue;
             }
             let id = catalog_id(&manifest.id, &name);
-            entries.insert(id.clone(), Entry { id, manifest, raw, package_dir: None });
+            entries.insert(id.clone(), Entry { id, manifest, raw: RawManifest::new(text), package_dir: None });
         }
         Catalog::read(entries, skipped)
     }
@@ -789,11 +871,20 @@ impl Catalog {
         Catalog::read(entries.into_iter().map(|e| (e.id.clone(), e)).collect(), Vec::new())
     }
 
-    /// A catalog of these entries, each one's words read once: a one-word
+    /// A catalog of these entries, their words not read yet.
+    fn read(entries: BTreeMap<String, Entry>, skipped: Vec<(String, String)>) -> Catalog {
+        Catalog { entries, words: OnceLock::new(), skipped }
+    }
+
+    /// Every entry's words, by its id, each read once: a one-word
     /// identity (its id, name or program) another entry also names or tags
     /// ("emails" beside Resend's `email`, "datasets" beside Hugging Face's)
     /// names nothing.
-    fn read(entries: BTreeMap<String, Entry>, skipped: Vec<(String, String)>) -> Catalog {
+    fn all_words(&self) -> &BTreeMap<String, Words> {
+        self.words.get_or_init(|| Catalog::words_of(&self.entries))
+    }
+
+    fn words_of(entries: &BTreeMap<String, Entry>) -> BTreeMap<String, Words> {
         let mut words: BTreeMap<String, Words> = entries.iter().map(|(id, e)| (id.clone(), e.words())).collect();
         let shared: BTreeMap<String, Vec<Vec<String>>> = words
             .iter()
@@ -807,12 +898,12 @@ impl Catalog {
                 own.identity.retain(|known| !gone.contains(&known.words));
             }
         }
-        Catalog { entries, words, skipped }
+        words
     }
 
-    /// An entry's words, read once when the catalog was ([`Entry::words`]).
+    /// An entry's words ([`Entry::words`]), read once with every other's.
     pub fn words(&self, id: &str) -> Option<&Words> {
-        self.words.get(id.trim())
+        self.all_words().get(id.trim())
     }
 
     /// The folders left out, with why.
@@ -1424,8 +1515,11 @@ pub fn plan_profile_with_provider(entry: &Entry, row: Option<&IntegrationProfile
         }
         run.egress_ports = manifest.egress_ports(provider, fields);
         plan_aws_sso(entry, provider, fields, &mut run)?;
+        local_signin::plan_sealed_fields(entry, provider, &mut run);
     }
     let spec = manifest.profile_spec();
+    // `HOME` of the profile's own on macOS too (`profiles.isolate_home`).
+    run.isolate_home = spec.isolate_home;
     for (var, sub) in &spec.extra_dir_envs {
         if !env_name_ok(var) || env_reserved(var) || run.profile_env.contains_key(var) || run.secret_envs.contains(var) || run.env_defaults.contains_key(var) {
             return Err(format!("{name}'s manifest points {var} at a folder, which no integration may set"));
@@ -1612,14 +1706,6 @@ const SITE_CHECKS: &[SiteProbe] = &[
     SiteProbe::dav("custom", "caldav_url", "/", "username"),
 ];
 
-/// The ways in [`SITE_CHECKS`] proves that are one of several, as
-/// `(id, provider)`: what the health check's interval reads
-/// (`health::interval`, a site's check being a server's). The ways of an
-/// integration of one way (Resend) are left out of it until it reads
-/// [`SITE_CHECKS`] itself; Figma's and Zotero's are servers already. Kept
-/// to [`SITE_CHECKS`] by a test.
-const SITE_PROBES: &[(&str, &str)] = &[("wp-cli", "site"), ("vdirsyncer", "icloud"), ("vdirsyncer", "fastmail"), ("vdirsyncer", "nextcloud"), ("vdirsyncer", "custom")];
-
 /// The site's own check of a profile's sign-in ([`SITE_CHECKS`]), where its
 /// way in has one: the address its profile gives (or the service's own),
 /// held to a public `https://` one ([`http_probe_check`]), the profile's
@@ -1693,6 +1779,14 @@ pub fn plan_probe(entry: &Entry, row: Option<&IntegrationProfileRow>, timeout_ms
 pub fn plan_probe_with_provider(entry: &Entry, row: Option<&IntegrationProfileRow>, provider: Option<&str>, timeout_ms: u64) -> Result<IntegrationOp, String> {
     let slug = row.map_or(DEFAULT_PROFILE, |row| row.slug.as_str());
     let mut run = plan_profile_with_provider(entry, row, provider, plan_setup(entry, slug)?)?;
+    // A paired browser's profile is checked by its own browser's pairing
+    // ([`pair_checked`]): the helper's test says only that some browser
+    // answers it, whichever, and fails where none is open.
+    if row.is_some() {
+        if let Some(pair) = pair_spec_of(entry, run.clone()).filter(|pair| !pair.browsers_args.is_empty()) {
+            return Ok(IntegrationOp::ExtensionPairPoll { pair });
+        }
+    }
     let way = if !entry.manifest.auth.providers.is_empty() || provider.is_some() {
         Some(entry.manifest.way(provider).map_err(|why| format!("{}: {why}", entry.name()))?)
     } else {
@@ -1749,10 +1843,38 @@ pub fn mcp_probe(entry: &Entry, provider: Option<&str>) -> Result<Option<McpProb
     Ok(Some(McpProbe { tool }))
 }
 
+/// What the pairing checklist ([`plan_probe`]'s, for a paired browser) says
+/// of `row`'s own browser, as a check's answer; any other answer as it is.
+/// Its words are what [`health::classify_reason`] reads: a pairing gone, or
+/// never made, is a sign-in that ended; a browser closed, or a helper that
+/// does not answer, passes by itself. In a `background` check a closed
+/// browser says nothing: it is its owner's to close, never an incident.
+pub fn pair_checked(row: Option<&IntegrationProfileRow>, answered: IntegrationResult, background: bool) -> IntegrationResult {
+    let (Some(row), IntegrationResult::PairStatus(status)) = (row, &answered) else { return answered };
+    let said = |found: bool, reason: String| IntegrationResult::Probed { found, ok: false, reason: Some(reason) };
+    if !status.helper_installed {
+        return said(false, status.reason.clone().unwrap_or_else(|| "its helper is not installed on that machine".into()));
+    }
+    let name = &row.name;
+    let Some(id) = row.fields.get("browser_id").filter(|id| !id.is_empty()) else { return said(true, format!("{name} is not paired yet: pair it")) };
+    let listed = status.browsers.iter().find(|b| b.browser_id.as_ref() == Some(id));
+    if listed.is_some_and(|b| b.paired && b.online != Some(false)) {
+        return IntegrationResult::Probed { found: true, ok: true, reason: None };
+    }
+    if !status.daemon_running {
+        return said(true, status.reason.clone().unwrap_or_else(|| "the helper's local service is not running".into()));
+    }
+    if status.paired_ids.as_ref().is_some_and(|ids| !ids.contains(id)) {
+        return said(true, format!("{name} is no longer paired: pair it again"));
+    }
+    let closed = format!("{name} did not answer: it is closed, or its extension is off");
+    if background { IntegrationResult::Refused { reason: closed } } else { said(true, closed) }
+}
+
 /// The host's check of a profile's sign-in ([`plan_probe`]), for the owner
 /// alone, on the machine that keeps it.
 pub async fn probe(way: &WayIn, actor: &Actor, node: &NodeId, op: IntegrationOp) -> Result<IntegrationResult, String> {
-    if !matches!(op, IntegrationOp::Probe { .. }) {
+    if !matches!(op, IntegrationOp::Probe { .. } | IntegrationOp::ExtensionPairPoll { .. }) {
         return Err("only a probe is a profile's check".into());
     }
     let who = actor.clone();
@@ -1782,34 +1904,42 @@ fn isolated(name: &str) -> bool {
     ISOLATED_ENV.iter().any(|(var, _)| *var == name) || ISOLATED_HOME.0 == name
 }
 
+/// A way in as the manifest writes it: `auth`, or the named provider's.
+fn raw_way(entry: &Entry, provider: Option<&str>) -> Option<Value> {
+    let auth = entry.raw.get("auth")?;
+    match provider {
+        Some(id) => auth.get("providers")?.as_array()?.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(id)).cloned(),
+        None => Some(auth),
+    }
+}
+
 /// The words of one of the manifest's own setup commands
 /// ([`OwnerStep::key`]: `auth.login_args`, `test_args`, `logout_args`),
 /// under `auth` or the named provider's way in: none when it declares none.
 pub fn owner_step_args(entry: &Entry, provider: Option<&str>, step: OwnerStep) -> Option<Vec<String>> {
-    let auth = entry.raw.get("auth")?;
-    let way = match provider {
-        Some(id) => auth.get("providers")?.as_array()?.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(id))?,
-        None => auth,
-    };
-    let words: Vec<String> = way.get(step.key())?.as_array()?.iter().filter_map(|w| w.as_str().map(str::to_owned)).collect();
+    let words: Vec<String> = raw_way(entry, provider)?.get(step.key())?.as_array()?.iter().filter_map(|w| w.as_str().map(str::to_owned)).collect();
     (!words.is_empty()).then_some(words)
 }
 
 /// Whether one of the manifest's own setup commands runs at a terminal on
 /// its machine ([`IntegrationRunSpec::terminal`]): a `browser_session`
-/// way's sign-in alone, which opens a window on the owner's own screen and
-/// may open it only at a terminal (uber-cli's `uber login`). Its test and
-/// its sign-out never do.
+/// way's sign-in, which opens a window on the owner's own screen and may
+/// open it only at a terminal (uber-cli's `uber login`), and a
+/// `device_code` way's that says so (`login_terminal`: `heroku login`).
+/// Its test and its sign-out never do.
 fn owner_step_at_terminal(entry: &Entry, provider: Option<&str>, step: OwnerStep) -> bool {
-    if step != OwnerStep::Login {
-        return false;
-    }
-    let Some(auth) = entry.raw.get("auth") else { return false };
-    let way = match provider {
-        Some(id) => auth.get("providers").and_then(Value::as_array).and_then(|ways| ways.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(id))),
-        None => Some(auth),
-    };
-    way.and_then(|way| way.get("flow")).and_then(Value::as_str) == Some("browser_session")
+    step == OwnerStep::Login && raw_way(entry, provider).is_some_and(|way| way.get("flow").and_then(Value::as_str) == Some("browser_session") || way.get("login_terminal") == Some(&Value::Bool(true)))
+}
+
+/// The OAuth device sign-in the hosting machine runs itself for `step`
+/// ([`pill_plugin::integration::AuthWay::oauth_device`]): for the sign-in
+/// and the sign-out alone, checked here as the machine checks it again. Its
+/// test, and every agent's run, only reads the token kept.
+fn oauth_device_of(entry: &Entry, provider: Option<&str>, step: OwnerStep) -> Result<Option<OauthDeviceRun>, String> {
+    let Ok(way) = entry.manifest.way(provider) else { return Ok(None) };
+    let Some(planned) = way.oauth_device_run().filter(|_| matches!(step, OwnerStep::Login | OwnerStep::Logout)) else { return Ok(None) };
+    oauth_device_run_check(&planned, &manifest_hosts(&entry.manifest)).map_err(|why| format!("{}'s manifest: {why}", entry.name()))?;
+    Ok(Some(planned))
 }
 
 /// The way in an owner's sign-in runs under: a kept profile's own
@@ -1832,7 +1962,12 @@ const PASTED_CODE_NEEDS_A_NEWER_SCREEN: &str = "Update Pill on this device, then
 /// owner ([`owner_step_args`]): [`plan_setup`] with them as the vector,
 /// nothing of the profile's added. Never sent as it is: always through
 /// [`plan_owner_step`] or [`plan_owner_step_for`], which add the profile.
+/// An OAuth device sign-in or sign-out ([`oauth_device_of`]) has no words:
+/// its machine runs no program for it.
 fn owner_step_words(entry: &Entry, profile: &str, provider: Option<&str>, step: OwnerStep) -> Result<IntegrationRunSpec, String> {
+    if let Some(oauth) = oauth_device_of(entry, provider, step)? {
+        return Ok(IntegrationRunSpec { oauth_device: Some(oauth), ..plan_setup(entry, profile)? });
+    }
     // A Telegram sign-in or sign-out is the machine's own: no words of any
     // program's, so none to declare.
     let own = step != OwnerStep::Probe && entry.manifest.way(provider).is_ok_and(|way| way.telegram_auth.is_some());
@@ -1840,6 +1975,9 @@ fn owner_step_words(entry: &Entry, profile: &str, provider: Option<&str>, step: 
     check_argv(&words)?;
     let mut run = plan_setup(entry, profile)?.with_argv(words);
     run.terminal = owner_step_at_terminal(entry, provider, step);
+    if run.terminal {
+        run.terminal_enter_on = raw_way(entry, provider).and_then(|way| way.get("login_terminal_enter_on").and_then(Value::as_str).map(str::to_owned));
+    }
     Ok(run)
 }
 
@@ -1863,8 +2001,9 @@ pub fn plan_owner_step(entry: &Entry, profile: &str, provider: Option<&str>, ste
 /// profile naming none of several gives those every way requires, so an
 /// unchosen legacy profile is never refused for another way's secret; a way
 /// it names that the manifest does not know gives those any way requires
-/// (fail closed). A vault's session or an OAuth token is never one, nor is
-/// an optional secret.
+/// (fail closed). A vault's session is never one, nor is an optional
+/// secret; an OAuth token is where Pill itself signs the way in (the hub,
+/// or the hosting machine with a device code).
 fn required_secret_envs_for(manifest: &IntegrationManifest, provider: Option<&str>, secret_envs: &[String]) -> Vec<String> {
     type Names = std::collections::BTreeSet<String>;
     // A way the hub signs in itself (`oauth_pkce`, [`pill_plugin::integration::AuthWay::hub_pkce`])
@@ -1874,6 +2013,12 @@ fn required_secret_envs_for(manifest: &IntegrationManifest, provider: Option<&st
     let required = |way: &pill_plugin::integration::AuthWay<'_>| -> Names {
         if way.hub_pkce() {
             return way.oauth.into_iter().flat_map(|oauth| oauth.required_envs()).collect();
+        }
+        // One the machine signs in with a device code
+        // ([`pill_plugin::integration::AuthWay::oauth_device`]) requires the
+        // token it keeps there.
+        if way.oauth_device() {
+            return way.oauth.and_then(|oauth| oauth.token_env.clone()).into_iter().collect();
         }
         way.secrets.iter().filter(|s| s.required).map(|s| s.env.clone()).collect()
     };
@@ -1889,9 +2034,9 @@ fn required_secret_envs_for(manifest: &IntegrationManifest, provider: Option<&st
         // then (`auth.legacy_provider`): that way's secrets, as before.
         manifest.way(Some(legacy)).ok().map(|way| required(&way)).unwrap_or_default()
     } else {
-        // A profile naming no way predates the hub's own sign-ins (each
-        // names its way): only the other ways count.
-        let mut ways = manifest.auth.ways().into_iter().filter(|way| !way.hub_pkce()).map(|way| required(&way));
+        // A profile naming no way predates Pill's own sign-ins (each names
+        // its way): only the other ways count.
+        let mut ways = manifest.auth.ways().into_iter().filter(|way| !way.hub_pkce() && !way.oauth_device()).map(|way| required(&way));
         match ways.next() {
             None => Names::new(),
             Some(first) => ways.fold(first, |acc, way| acc.intersection(&way).cloned().collect()),
@@ -2764,7 +2909,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
             return Err(format!("{} `{}` takes no secret lease: it signs in as its profile alone", need.integration, need.op));
         }
         if !way.outbox.connected(&host) {
-            return Err(format!("{} is away: the approval is kept for when it is back", files.name_of(&host)));
+            return Err(format!("{} is away: nothing was run and no approval was used. Retry once it is back.", files.name_of(&host)));
         }
         files.integration_gates(&host, &op)?;
     }
@@ -2940,6 +3085,9 @@ fn kind(result: &IntegrationResult) -> &'static str {
         IntegrationResult::SecretsStatus { .. } => "a profile's kept secrets",
         IntegrationResult::SecretsSaved { .. } => "secrets kept",
         IntegrationResult::SecretImported { .. } => "a secret read on its machine",
+        IntegrationResult::LocalSigninDetected { .. } => "a sign-in looked for",
+        IntegrationResult::LocalSigninAdopted { .. } => "a sign-in on its machine used",
+        IntegrationResult::LocalSigninCancelled { .. } => "a sign-in on its machine canceled",
         IntegrationResult::SecretsCleared { .. } => "secrets forgotten",
         IntegrationResult::ProfileWiped { .. } => "a profile wiped",
         IntegrationResult::ThreadSessionsPurged { .. } => "threads' sessions purged",
@@ -3091,11 +3239,12 @@ async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Str
     let query = text_arg(args, "query").map(str::to_lowercase);
     let usable_only = args.get("usable_only").and_then(Value::as_bool).unwrap_or(false);
     // The built-ins and the owner's approved plugins: one in test, or held
-    // back ([`HIDDEN_BUILT_IN_INTEGRATIONS`]), is never listed.
+    // back ([`is_withheld_built_in`]), is never listed.
     let known = way.custom_plugins.for_agents();
     let all = &*known;
     let (code_sign_in, connected) = (way.offers_feature(CODE_SIGN_IN), connected_ids(way).await?);
-    let entries: Vec<Entry> = all.iter().filter(|e| !is_hidden_built_in(&e.id)).filter(|e| told_of(e, code_sign_in, &connected)).filter(|e| query.as_deref().is_none_or(|q| asked_for(all, e, q))).cloned().collect();
+    let dev_clis = way.offers_feature(DEV_CLIS_SIGN_IN);
+    let entries: Vec<Entry> = all.iter().filter(|e| !is_withheld_built_in(&e.id, dev_clis)).filter(|e| told_of(e, code_sign_in, &connected)).filter(|e| query.as_deref().is_none_or(|q| asked_for(all, e, q))).cloned().collect();
     let mut listed = described_for(way, thread, entries, usable_only).await?;
     let total = listed.len();
     // A few looked up by name are about to be used: how to use them well is
@@ -4015,7 +4164,7 @@ pub fn matches_query(words: &Words, query: &str) -> bool {
 /// is only a form of OpenSCAD's "printing"), then the one whose rarest name
 /// or tag the task says fewer integrations claim ("subtitles" is FFmpeg's
 /// alone, "video" many tools'), then by id. The task is read once, and each entry's words
-/// were read with the catalog.
+/// are read once per catalog.
 pub fn rank<'a>(catalog: &'a Catalog, task: &str) -> Vec<(usize, &'a Entry)> {
     rank_among(catalog, task, |_| true)
 }
@@ -4030,7 +4179,7 @@ pub fn rank_offered<'a>(catalog: &'a Catalog, task: &str) -> Vec<(usize, &'a Ent
 fn rank_among<'a>(catalog: &'a Catalog, task: &str, offered: impl Fn(&Entry) -> bool) -> Vec<(usize, &'a Entry)> {
     let asked = Asked::new(task);
     let claims = |words: &Words, w: &String| words.named.contains(w) || words.tagged.contains(w);
-    let claimed: BTreeMap<&String, usize> = asked.unique.iter().map(|w| (w, catalog.words.values().filter(|words| claims(words, w)).count())).collect();
+    let claimed: BTreeMap<&String, usize> = asked.unique.iter().map(|w| (w, catalog.all_words().values().filter(|words| claims(words, w)).count())).collect();
     let raw: std::collections::BTreeSet<&String> = asked.raw.iter().collect();
     let mut ranked: Vec<(Fit, bool, usize, usize, &Entry)> = catalog
         .iter()
@@ -4105,12 +4254,13 @@ async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, 
     // back, is never suggested.
     let known = way.custom_plugins.for_agents();
     let (code_sign_in, connected) = (way.offers_feature(CODE_SIGN_IN), connected_ids(way).await?);
+    let dev_clis = way.offers_feature(DEV_CLIS_SIGN_IN);
     let renders = way.offers_feature(media_render::FEATURE);
     let leases = way.offers_feature(vault_lease::FEATURE);
     // Where drafts are not offered, what is said of one says nothing of them.
     let drafts = way.offers_feature(outward_email_cal::OUTWARD_EMAIL_CAL_DRAFTS_FEATURE);
     let said = |entry: &Entry| if drafts { entry.clone() } else { outward_email_cal::before_drafts(entry).into_owned() };
-    let ranked: Vec<(usize, Entry)> = rank_among(&known, &task, |e| !is_hidden_built_in(&e.id) && told_of(e, code_sign_in, &connected)).into_iter().map(|(score, e)| (score, said(e))).collect();
+    let ranked: Vec<(usize, Entry)> = rank_among(&known, &task, |e| !is_withheld_built_in(&e.id, dev_clis) && told_of(e, code_sign_in, &connected)).into_iter().map(|(score, e)| (score, said(e))).collect();
     let (id, now) = (thread.clone(), way.clock.now());
     let tokens = crate::remote_mcp::RemoteMcpTokenStore::new(way.keys.clone());
     let suggested = way
@@ -4160,10 +4310,10 @@ static SUGGEST_ENTRY_NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 /// `integration`), else the best one suggested that is not connected, alone
 /// (a ranked list is the catalog's guess, not the agent's ask), else, where
 /// every one is connected, those, said connected. One held back
-/// ([`HIDDEN_BUILT_IN_INTEGRATIONS`]) is never shown, though the agent named
-/// it. Its reason is the agent's own words (`reason`, else `task`, else
+/// ([`is_withheld_built_in`]; `dev_clis` as there) is never shown, though the
+/// agent named it. Its reason is the agent's own words (`reason`, else `task`, else
 /// `summary`). None where there is nothing to offer.
-fn suggestion_entry(args: &Value, suggested: &[Value]) -> Option<pill_proto::transcript::EntryBody> {
+fn suggestion_entry(args: &Value, suggested: &[Value], dev_clis: bool) -> Option<pill_proto::transcript::EntryBody> {
     let id_of = |v: &Value| -> Option<String> {
         let id = match v {
             Value::String(id) => Some(id.as_str()),
@@ -4187,7 +4337,7 @@ fn suggestion_entry(args: &Value, suggested: &[Value]) -> Option<pill_proto::tra
     };
     let mut named = ids(args.get("integrations").or_else(|| args.get("integration")));
     if !named.is_empty() {
-        named.retain(|id| !is_hidden_built_in(id));
+        named.retain(|id| !is_withheld_built_in(id, dev_clis));
         // Only ones held back: no card, never another in their place.
         if named.is_empty() {
             return None;
@@ -4220,7 +4370,7 @@ fn suggestion_entry(args: &Value, suggested: &[Value]) -> Option<pill_proto::tra
 /// would not read the frame at all. Anywhere else the call's answer is all
 /// there is, as before.
 fn say_suggestion(way: &WayIn, thread: &ThreadId, args: &Value, suggested: &[Value]) {
-    let Some(entry) = suggestion_entry(args, suggested) else { return };
+    let Some(entry) = suggestion_entry(args, suggested, way.offers_feature(DEV_CLIS_SIGN_IN)) else { return };
     let Some(nodes) = way.places.nodes.get() else { return };
     let Some(runner) = way.transcripts.view(thread).and_then(|view| view.runner()) else { return };
     if !nodes.says(&runner, pill_proto::wire::INTEGRATION_SUGGEST_ENTRY_FEATURE) {
@@ -4408,7 +4558,7 @@ pub const PROXY_DEFAULT_NOTICE_KEY: &str = "integrations-proxy-default-v1";
 
 /// What a person calls an integration: its display name, else its name.
 fn display_name(entry: &Entry) -> String {
-    entry.raw.get("display_name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or_else(|| entry.name()).to_owned()
+    entry.raw.get("display_name").as_ref().and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or_else(|| entry.name()).to_owned()
 }
 
 /// The connections the move to on-by-default (`#26009`) opens to other
@@ -4420,7 +4570,7 @@ fn display_name(entry: &Entry) -> String {
 /// one (Dia, Flighty) always. One its owner turned off stays off, and one
 /// the catalog does not know is left out.
 pub fn proxy_default_turned_on(catalog: &Catalog, connections: &[IntegrationConnectionRow]) -> Vec<(String, pill_proto::IntegrationConnectionId)> {
-    let opted_in = |entry: &Entry| entry.raw.get("runtime").and_then(|runtime| runtime.get("proxy_allowed")).and_then(Value::as_bool) == Some(true);
+    let opted_in = |entry: &Entry| entry.raw.get("runtime").as_ref().and_then(|runtime| runtime.get("proxy_allowed")).and_then(Value::as_bool) == Some(true);
     let was_reachable = |entry: &Entry| match entry.manifest.runtime.mode {
         RuntimeMode::RemoteMcp => true,
         RuntimeMode::StdioMcp if entry.machine_local() || !mcp_confined(entry) => false,
@@ -4466,6 +4616,13 @@ pub enum ProxyDefaultMove {
 /// record marked done already sends nothing (Review 2 P2-A): a later start
 /// that would name other connections never meets its own command id.
 pub async fn migrate_proxy_default(record: &crate::record::Record, catalog: &Catalog) -> ProxyDefaultMove {
+    migrate_proxy_default_lazy(record, || catalog).await
+}
+
+/// [`migrate_proxy_default`], asking for the catalog only where a connection
+/// is kept that it may turn on: a start with none, or done before, never
+/// reads the built-ins' manifests for it.
+pub async fn migrate_proxy_default_lazy<C: std::ops::Deref<Target = Catalog>>(record: &crate::record::Record, catalog: impl FnOnce() -> C) -> ProxyDefaultMove {
     let read = record
         .read(|store| {
             let done = store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.is_none_or(|w| w.integrations_proxy_default_migrated);
@@ -4480,7 +4637,7 @@ pub async fn migrate_proxy_default(record: &crate::record::Record, catalog: &Cat
             return ProxyDefaultMove::Failed(err.to_string());
         }
     };
-    let turned = proxy_default_turned_on(catalog, &connections);
+    let turned = if connections.is_empty() { Vec::new() } else { proxy_default_turned_on(&catalog(), &connections) };
     let command = Command::HubIntegrationMigrateProxyDefault(pill_proto::IntegrationMigrateProxyDefault { turned_on: turned.iter().map(|(_, id)| id.clone()).collect() });
     match record.hub(MIGRATE_PROXY_DEFAULT_ID, command).await {
         Ok(applied) if applied.replayed || matches!(applied.output, pill_proto::Output::Skipped { .. }) => ProxyDefaultMove::AlreadyDone,
@@ -4578,6 +4735,13 @@ pub struct CatalogSync {
 /// to plan any more. The owner's own plugins are left to those checks. Run
 /// at every start; with nothing changed it sends nothing.
 pub async fn sync_catalog(record: &crate::record::Record, catalog: &Catalog, keys: &std::sync::Arc<crate::keys::Keys>) -> CatalogSync {
+    sync_catalog_lazy(record, || catalog, keys).await
+}
+
+/// [`sync_catalog`], asking for the catalog only where a connection or a
+/// profile is kept to hold to it: a start with neither never reads the
+/// built-ins' manifests for it.
+pub async fn sync_catalog_lazy<C: std::ops::Deref<Target = Catalog>>(record: &crate::record::Record, catalog: impl FnOnce() -> C, keys: &std::sync::Arc<crate::keys::Keys>) -> CatalogSync {
     let mut did = CatalogSync::default();
     let rows = || record.read(|store| Ok((store.all::<IntegrationConnectionRow>()?, store.all::<IntegrationProfileRow>()?)));
     let (connections, profiles) = match rows().await {
@@ -4587,6 +4751,11 @@ pub async fn sync_catalog(record: &crate::record::Record, catalog: &Catalog, key
             return did;
         }
     };
+    if connections.is_empty() && profiles.is_empty() {
+        return did;
+    }
+    let catalog = catalog();
+    let catalog: &Catalog = &catalog;
     let now = record.now();
     let entries = catalog_drift(catalog, &connections, &profiles);
     let mut moved: BTreeSet<String> = entries.iter().filter_map(|entry| connections.iter().find(|c| c.id == entry.connection && moved_to_hosted(c, entry))).map(|c| c.integration_id.clone()).collect();
@@ -4907,7 +5076,13 @@ pub fn grant_ok(offered: &[CapabilityTier], kept: &[CapabilityTier], requested: 
 /// code (`AuthWay::pastes_code`): that sign-in is in the profile's own
 /// folder and a key among its kept secrets, and the program would go on
 /// using whichever it prefers (gcloud the key file, Firebase the account),
-/// whatever the profile says.
+/// whatever the profile says. Nor to or from one its machine signs in
+/// itself with an OAuth device code (`AuthWay::oauth_device`): that token
+/// is among its kept secrets, and would be given beside the other way's.
+/// Nor between a program's own sign-in (`auth.login_args`) and a way that
+/// keeps secrets: a kept token goes on being handed to every run, and flyctl,
+/// Railway, Netlify, Heroku and GitLab's CLIs all prefer it to their own
+/// sign-in, so a profile that says `browser` would act as the token's account.
 pub fn provider_switch_ok(entry: &Entry, row: &IntegrationProfileRow, provider: Option<&str>) -> Result<(), String> {
     let from = entry.provider_of(Some(row));
     let to = provider.or(entry.manifest.auth.legacy_provider.as_deref());
@@ -4918,8 +5093,10 @@ pub fn provider_switch_ok(entry: &Entry, row: &IntegrationProfileRow, provider: 
     if sso(from) || sso(to) {
         return Err(format!("{}'s profile {} keeps the way it signs in: an IAM Identity Center profile and an access key profile are added apart", entry.name(), row.name));
     }
-    let pastes = |id: Option<&str>| entry.manifest.way(id).is_ok_and(|way| way.pastes_code());
-    if pastes(from) || pastes(to) {
+    let apart = |id: Option<&str>| entry.manifest.way(id).is_ok_and(|way| way.pastes_code() || way.oauth_device());
+    let own = |id: Option<&str>| entry.manifest.way(id).is_ok_and(|way| !way.login_args.is_empty() && way.secrets.is_empty());
+    let keyed = |id: Option<&str>| entry.manifest.way(id).is_ok_and(|way| !way.secrets.is_empty());
+    if apart(from) || apart(to) || (own(from) && keyed(to)) || (keyed(from) && own(to)) {
         return Err(format!("{}'s profile {} keeps the way it signs in: add another profile for the other way", entry.name(), row.name));
     }
     Ok(())
@@ -4988,7 +5165,7 @@ pub async fn check_member_command(way: &WayIn, command: &mut Command) -> Result<
     match command {
         Command::IntegrationConnect(connect) => {
             // A built-in held back until its sign-in is ready.
-            if is_hidden_built_in(&connect.integration_id) {
+            if is_withheld_built_in(&connect.integration_id, way.offers_feature(DEV_CLIS_SIGN_IN)) {
                 return Err(Rejected::invalid(format!("{} is temporarily disabled while its sign-in flow is being upgraded", connect.integration_id.trim())));
             }
             // One of the owner's plugins is connected once it is approved
@@ -5188,11 +5365,10 @@ pub fn pair_node(connection: Option<&IntegrationConnectionRow>, profile: Option<
     profile.and_then(|p| p.node_id.clone()).or_else(|| connection.and_then(|c| c.default_node_id.clone()))
 }
 
-/// Where a manifest says its `extension_pair` sign-in's steps: under
+/// Where a manifest's `auth` says its `extension_pair` sign-in's steps: under
 /// `auth.extension_pair`, or `auth` itself whose `flow` is
 /// `extension_pair` (Wave B0.7).
-fn pair_section(raw: &Value) -> Option<&Value> {
-    let auth = raw.get("auth")?;
+fn pair_section(auth: &Value) -> Option<&Value> {
     match auth.get("extension_pair") {
         Some(object @ Value::Object(_)) => Some(object),
         _ if auth.get("flow").and_then(Value::as_str) == Some("extension_pair") || auth.get("kind").and_then(Value::as_str) == Some("extension_pair") => Some(auth),
@@ -5205,7 +5381,8 @@ fn pair_section(raw: &Value) -> Option<&Value> {
 /// `extension_pair`; Wave B0.7), for `run`'s helper and profile. None: the
 /// integration has no such sign-in.
 pub fn pair_spec_of(entry: &Entry, run: IntegrationRunSpec) -> Option<ExtensionPairSpec> {
-    let said = pair_section(&entry.raw)?;
+    let auth = entry.raw.get("auth")?;
+    let said = pair_section(&auth)?;
     let words = |key: &str| -> Vec<String> { said.get(key).and_then(Value::as_array).map(|items| items.iter().filter_map(|w| w.as_str().map(str::to_owned)).collect()).unwrap_or_default() };
     Some(ExtensionPairSpec {
         run,
@@ -5216,6 +5393,7 @@ pub fn pair_spec_of(entry: &Entry, run: IntegrationRunSpec) -> Option<ExtensionP
         pair_ttl_secs: said.get("pair_ttl_secs").and_then(Value::as_u64),
         verify_args: words("verify_args"),
         browsers_args: words("browsers_args"),
+        devices_args: words("devices_args"),
         smoke_test_args: words("smoke_test_args"),
         smoke_cleanup_args: words("smoke_cleanup_args"),
         pair_replace_args: words("pair_replace_args"),
@@ -5273,9 +5451,22 @@ fn proof_given(proof: Option<&HostProof>) -> bool {
 /// screen without it is told to open Pill there (Ruling 44) before
 /// anything runs.
 pub async fn extension_pair_step(way: &WayIn, actor: &Actor, integration: &str, profile: Option<&str>, step: PairStep, host_proof: Option<HostProof>) -> Result<IntegrationResult, String> {
+    pair_step_on(way, actor, integration, profile, None, step, host_proof).await
+}
+
+/// [`extension_pair_step`], on `on` where one is named: only the checklist
+/// (`poll`, a read that changes nothing) of a new browser's setup (no
+/// profile named), so the owner's screen can say which browsers a machine
+/// has before anything is connected there. The machine must be one of the
+/// workspace's, and not revoked; every other step keeps to the machine its
+/// profile or connection names.
+async fn pair_step_on(way: &WayIn, actor: &Actor, integration: &str, profile: Option<&str>, on: Option<NodeId>, step: PairStep, host_proof: Option<HostProof>) -> Result<IntegrationResult, String> {
     let who = actor.clone();
     if !way.record.read(move |store| is_owner(store, &who)).await.map_err(|err| err.to_string())? {
         return Err("an extension's setup is the owner's alone".into());
+    }
+    if on.is_some() && (step != PairStep::Poll || profile.is_some()) {
+        return Err(format!("{INVALID_ARG}: a `node` is named only to read a new browser's checklist (`\"step\": \"poll\"`, no `profile`)"));
     }
     let integration = integration.trim().to_lowercase();
     let entry = way.custom_plugins.for_owner().get(&integration).ok_or_else(|| format!("no integration `{integration}` in the catalog"))?.clone();
@@ -5285,6 +5476,15 @@ pub async fn extension_pair_step(way: &WayIn, actor: &Actor, integration: &str, 
         .read(move |store| {
             let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == key);
             let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
+            // A machine named outright: one of the workspace's, never a
+            // revoked one, read as a new browser's setup there (no profile).
+            if let Some(on) = on {
+                return Ok(match store.find::<pill_proto::Node>(on.as_str())? {
+                    Some(n) if !n.revoked => Ok((Some(on), None, n.name, false)),
+                    Some(_) => Err("that machine was removed from the workspace".to_owned()),
+                    None => Err(format!("no machine `{on}` in the workspace")),
+                });
+            }
             let picked = match owners_profile(&profiles, named.as_deref(), &key) {
                 Ok(picked) => picked,
                 Err(why) => return Ok(Err(why)),
@@ -5372,8 +5572,9 @@ pub async fn extension_pair(way: &WayIn, actor: &Actor, node: &NodeId, step: Pai
         PairStep::OpenStore { browser } => IntegrationOp::ExtensionPairOpenStore { browser, url: store_url.ok_or("no store page for that browser")?, host_proof },
     };
     // A step runs a few of the helper's commands, each bounded on the node:
-    // a start up to five (two checks, its service, the link, the clipboard).
-    let steps = if matches!(op, IntegrationOp::ExtensionPairStart { .. }) { 5 } else { 4 };
+    // a start up to seven (the pairings kept, three checks, its service, the
+    // link, the clipboard).
+    let steps = if matches!(op, IntegrationOp::ExtensionPairStart { .. }) { 7 } else { 4 };
     let files = way.files().ok_or("the hub is still starting: retry")?;
     files.integration(node, op, Duration::from_millis(PAIR_STEP_MS * steps) + ANSWER_GRACE).await
 }
@@ -5409,6 +5610,14 @@ pub async fn pair_command(way: &WayIn, actor: &Actor, args: &Value) -> Result<pi
             pair_tested(way, &integration, named).await;
         }
     }
+    // One that failed because the browser's pairing is gone (revoked, or let
+    // go in the browser) signs its profile out, so it is offered to pair
+    // again; a browser that is only closed is left as it was.
+    if tested && matches!(result, IntegrationResult::PairTested { ok: false, .. }) {
+        if let Some(named) = text_arg(args, "profile") {
+            pair_lost(way, actor, &integration, named).await;
+        }
+    }
     let failed = |reason: Option<String>, said: &str| Err(Rejected::Failed { error: reason.unwrap_or_else(|| said.to_owned()) });
     let output = match result {
         IntegrationResult::PairStarted { pair_link: None, .. } => Output::Done,
@@ -5430,15 +5639,7 @@ pub async fn pair_command(way: &WayIn, actor: &Actor, args: &Value) -> Result<pi
 /// answered and never before (`itm_01MA7KBN3MNKNZXSTJW38FBPSA`). Best
 /// effort: the step's answer stands whatever this does.
 async fn pair_tested(way: &WayIn, integration: &str, named: &str) {
-    let (key, named) = (integration.trim().to_lowercase(), named.to_owned());
-    let row = way
-        .record
-        .read(move |store| {
-            let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
-            Ok(owners_profile(&profiles, Some(&named), &key).ok().flatten().cloned())
-        })
-        .await;
-    let Ok(Some(row)) = row else { return };
+    let Some((row, _)) = pair_row(way, integration, named).await else { return };
     let command = Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(row.id.clone(), pill_proto::ProfileAuthState::Ok, None));
     let id = way.command_id("integration-pair-tested", row.id.as_str());
     if let Err(err) = way.record.hub(id, command).await {
@@ -5446,17 +5647,56 @@ async fn pair_tested(way: &WayIn, integration: &str, named: &str) {
     }
 }
 
+/// The profile a step of an extension's setup named, and where it stood as
+/// it was read ([`Target::at`]).
+async fn pair_row(way: &WayIn, integration: &str, named: &str) -> Option<(IntegrationProfileRow, pill_proto::IntegrationCheckedAt)> {
+    let (key, named) = (integration.trim().to_lowercase(), named.to_owned());
+    way.record
+        .read(move |store| {
+            let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
+            let Some(row) = owners_profile(&profiles, Some(&named), &key).ok().flatten().cloned() else { return Ok(None) };
+            let at = health::checked_at(store, &row)?;
+            Ok(Some((row, at)))
+        })
+        .await
+        .ok()
+        .flatten()
+}
+
+/// After a live test that failed: the profile it named, bound to a browser
+/// whose pairing is gone, kept as signed out ([`pair_checked`]). Best
+/// effort, and nothing for a browser still paired, one being set up, or a
+/// profile moved since it was read here ([`checked`]).
+async fn pair_lost(way: &WayIn, actor: &Actor, integration: &str, named: &str) {
+    let Some((row, at)) = pair_row(way, integration, named).await.filter(|(row, _)| row.fields.contains_key("browser_id")) else { return };
+    let Some(node) = at.node.clone() else { return };
+    let Some(entry) = way.custom_plugins.for_owner().get(&integration.trim().to_lowercase()).cloned() else { return };
+    let Ok(status) = extension_pair_step(way, actor, integration, Some(row.id.as_str()), PairStep::Poll, None).await else { return };
+    let probed = pair_checked(Some(&row), status, false);
+    if matches!(health::classify(&entry, row.provider.as_deref(), &probed, false), health::Found::Broken { state: pill_proto::ProfileAuthState::Expired, .. }) {
+        checked(way, &Target { entry, row: Some(row), node, at: Some(at) }, &probed).await;
+    }
+}
+
 /// The member read `integration.extension_pair`: the checklist alone
 /// (`"step": "poll"`), as JSON, for the owner. A read changes nothing: every
 /// other step is the `integration.extension_pair` command
 /// ([`pair_command`]).
+///
+/// `node` (or `node_id`), with no `profile`: the checklist of a new
+/// browser's setup on that machine, read before anything is connected
+/// there, so the sheet can offer the browsers it has ([`pair_step_on`]).
 pub async fn client_extension_pair(way: &WayIn, actor: &Actor, args: &Value) -> Result<Value, String> {
     let integration = text_arg(args, "integration").ok_or("name the `integration`")?.to_owned();
     let step = text_arg(args, "step").unwrap_or("poll");
     if step != "poll" {
         return Err(format!("the `integration.extension_pair` read only reads the checklist (`\"step\": \"poll\"`): send `{step}` as the `{PAIR_COMMAND}` command"));
     }
-    let result = extension_pair_step(way, actor, &integration, text_arg(args, "profile"), PairStep::Poll, None).await?;
+    let on = match text_arg(args, "node").or_else(|| text_arg(args, "node_id")) {
+        Some(node) => Some(node.parse::<NodeId>().map_err(|_| format!("{INVALID_ARG}: `node` is not a machine's id"))?),
+        None => None,
+    };
+    let result = pair_step_on(way, actor, &integration, text_arg(args, "profile"), on, PairStep::Poll, None).await?;
     serde_json::to_value(&result).map_err(|err| err.to_string())
 }
 
@@ -5490,6 +5730,11 @@ pub const TEST_COMMAND: &str = "integration.profile_test";
 /// A profile's one secret read by its machine from an app signed in there
 /// (a built-in way's `local_secret_import`), never crossing the wire.
 pub const SECRET_IMPORT_COMMAND: &str = pill_proto::integrations_exec::PROFILE_SECRET_IMPORT_COMMAND;
+/// A sign-in a built-in's own CLI or app keeps on a machine, looked for;
+/// used for a profile; and that canceled ([`local_signin`]).
+pub const LOCAL_SIGNIN_DETECT_COMMAND: &str = pill_proto::integrations_exec::LOCAL_SIGNIN_DETECT_COMMAND;
+pub const LOCAL_SIGNIN_ADOPT_COMMAND: &str = pill_proto::integrations_exec::PROFILE_LOCAL_SIGNIN_ADOPT_COMMAND;
+pub const LOCAL_SIGNIN_CANCEL_COMMAND: &str = pill_proto::integrations_exec::PROFILE_LOCAL_SIGNIN_CANCEL_COMMAND;
 /// Opens one pane of Privacy & Security on a Mac of the owner's.
 pub const OPEN_PRIVACY_PANE_COMMAND: &str = pill_proto::integrations_exec::OPEN_PRIVACY_PANE_COMMAND;
 /// One of the manifest's own setup commands (`login`, `probe`).
@@ -5525,7 +5770,7 @@ pub const INSTALL_WAIT: Duration = Duration::from_secs(17 * 60);
 /// for Settings (its way in in full, never a secret's value: a manifest
 /// holds none), each secret's `key` its keystore name.
 pub fn catalog_entry(entry: &Entry) -> Value {
-    let raw = &entry.raw;
+    let raw = &entry.raw.read();
     let at = |key: &str| raw.get(key).cloned().unwrap_or(Value::Null);
     let runtime = raw.get("runtime").cloned().unwrap_or(Value::Null);
     let hints = raw.get("agent_hints").cloned().unwrap_or(Value::Null);
@@ -5625,19 +5870,20 @@ pub fn before_in_app_login(entry: &Entry) -> std::borrow::Cow<'_, Entry> {
     use std::borrow::Cow;
     let auth = &entry.manifest.auth;
     let Some(legacy) = auth.legacy_provider.as_deref().filter(|_| auth.providers.iter().any(|way| way.telegram_auth.is_some())) else { return Cow::Borrowed(entry) };
-    let mut before = entry.clone();
-    let way = entry.raw.pointer("/auth/providers").and_then(Value::as_array).and_then(|ways| ways.iter().find(|way| way["id"] == legacy));
+    let raw = entry.raw.read();
+    let way = raw.pointer("/auth/providers").and_then(Value::as_array).and_then(|ways| ways.iter().find(|way| way["id"] == legacy));
     let mut way = way.and_then(Value::as_object).cloned().unwrap_or_default();
     for of_a_choice in ["id", "name", "note"] {
         way.remove(of_a_choice);
     }
-    before.raw["auth"] = Value::Object(way);
-    before.raw["setup_note"] = json!("Create a Telegram app for its API ID and hash, then make a session string by signing in once. Installing needs git on this machine. Connect checks the session by reading your own profile.");
+    let mut now = raw.clone();
+    now["auth"] = Value::Object(way);
+    now["setup_note"] = json!("Create a Telegram app for its API ID and hash, then make a session string by signing in once. Installing needs git on this machine. Connect checks the session by reading your own profile.");
     // The one step that gives the pinned command, as the manifest has it: in
     // its `copy`, or in its words. Left out, never sent empty, where no step
     // does.
     let gives = |step: &&Value| ["copy", "text"].iter().any(|part| step[*part].as_str().is_some_and(|said| said.contains(TELEGRAM_SESSION_COMMAND)));
-    let makes = entry.raw["setup_steps"].as_array().into_iter().flatten().find(gives).cloned().map(|mut step| {
+    let makes = raw["setup_steps"].as_array().into_iter().flatten().find(gives).cloned().map(|mut step| {
         if let Some(rest) = step["text"].as_str().and_then(|text| text.strip_prefix("Then, on ")) {
             step["text"] = json!(format!("On {rest}"));
         }
@@ -5645,8 +5891,8 @@ pub fn before_in_app_login(entry: &Entry) -> std::borrow::Cow<'_, Entry> {
     });
     let first = json!({ "text": "Sign in at my.telegram.org, open API development tools and create an app. Copy its api_id and api_hash." });
     let last = json!({ "text": "Paste the API ID, the API hash and the session string it prints. Connect reads your own profile once to check them." });
-    before.raw["setup_steps"] = std::iter::once(first).chain(makes).chain([last]).collect();
-    Cow::Owned(before)
+    now["setup_steps"] = std::iter::once(first).chain(makes).chain([last]).collect();
+    Cow::Owned(Entry { raw: now.into(), ..entry.clone() })
 }
 
 /// The member read `integration.catalog` ([`CATALOG_READ`]): `entries`,
@@ -5676,8 +5922,9 @@ pub async fn client_catalog(way: &WayIn, actor: &Actor, args: &Value) -> Result<
     }
     // A thread draws nothing: it starts the sign-in with its own tools
     // (`integration_owner_step_start`), and learns its way's id here.
+    let dev_clis = way.offers_feature(DEV_CLIS_SIGN_IN);
     let in_app_login = way.offers_feature(IN_APP_LOGIN) && (matches!(actor, Actor::Thread { .. }) || draws(args, CATALOG_DRAWS_TELEGRAM_AUTH));
-    let entries: Vec<Value> = catalog().iter().filter(|e| !is_hidden_built_in(&e.id)).map(|entry| if in_app_login { catalog_entry(entry) } else { catalog_entry(&before_in_app_login(entry)) }).collect();
+    let entries: Vec<Value> = catalog().iter().filter(|e| !is_withheld_built_in(&e.id, dev_clis)).map(|entry| if in_app_login { catalog_entry(entry) } else { catalog_entry(&before_in_app_login(entry)) }).collect();
     // The owner reads every plugin kept, and where each file is; anyone else
     // the approved ones alone.
     let who = actor.clone();
@@ -5726,7 +5973,9 @@ async fn node_capabilities(way: &WayIn, actor: &Actor) -> Result<serde_json::Map
         // build from source holds none).
         let telegram_auth = files.is_some_and(|files| files.signs_in_telegram(&node.id));
         let telegram_app = files.is_some_and(|files| files.holds_telegram_app(&node.id));
-        capabilities.insert(node.id.to_string(), json!({ "sandboxes_integrations": sandboxes, "sandboxes_offline_integrations": sandboxes_offline, "egress_confinement": egress, "exec_helpers": exec_helpers, "egress_ports": egress_ports, "confinement_tier": tier, "profiles_v2": profiles_v2, "custom_plugins": custom_plugins, "telegram_auth": telegram_auth, "telegram_default_app": telegram_app, "os": node.os, "online": online }));
+        // Whether it looks for a sign-in already there: a sheet asks no other.
+        let local_signin = files.is_some_and(|files| files.adopts_local_signins(&node.id));
+        capabilities.insert(node.id.to_string(), json!({ "sandboxes_integrations": sandboxes, "sandboxes_offline_integrations": sandboxes_offline, "egress_confinement": egress, "exec_helpers": exec_helpers, "egress_ports": egress_ports, "confinement_tier": tier, "profiles_v2": profiles_v2, "custom_plugins": custom_plugins, "telegram_auth": telegram_auth, "telegram_default_app": telegram_app, "local_signin_adopt": local_signin, "os": node.os, "online": online }));
     }
     Ok(capabilities)
 }
@@ -5927,15 +6176,21 @@ fn links_into_bin(manifest: &IntegrationManifest) -> bool {
 /// ([`install_program`]), its `runtime.command`, a system binary's
 /// `package_spec`, and its `runtime.exec_helpers` (a call from elsewhere's
 /// helpers, found in `bin/` first and let into the run's sandbox), each a
-/// bare name, as [`bin_key`]s.
+/// bare name, as [`bin_key`]s. One that names Pill's own `pill-printenv` holds
+/// the system's `printenv` too: a machine from before Pill's own is sent that
+/// name in its place
+/// ([`pill_proto::integrations_exec::IntegrationRunSpec::lower_secret_env_helper`]),
+/// and finds it in `bin/` first.
 fn bin_names(manifest: &IntegrationManifest) -> BTreeSet<String> {
     use pill_plugin::installer::InstallStrategy;
+    use pill_proto::integrations_exec::{is_secret_env_helper_name, SYSTEM_SECRET_ENV_HELPER};
     let system = manifest.install.as_ref().filter(|install| install.strategy == InstallStrategy::SystemBinary).and_then(|install| install.package_spec.clone());
     install_program(manifest)
         .into_iter()
         .chain(manifest.runtime.command.clone())
         .chain(system)
         .chain(manifest.runtime.exec_helpers.iter().cloned())
+        .chain(manifest.runtime.exec_helpers.iter().any(|helper| is_secret_env_helper_name(helper)).then(|| SYSTEM_SECRET_ENV_HELPER.to_owned()))
         .filter(|name| program_check(name).is_ok())
         .map(|name| bin_key(&name))
         .collect()
@@ -6204,6 +6459,7 @@ async fn unrecorded_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -
     let done = match name {
         PAIR_COMMAND => pair_command(way, actor, args).await,
         INSTALL_COMMAND | SECRET_SET_COMMAND | SECRET_CLEAR_COMMAND | SECRET_IMPORT_COMMAND | TEST_COMMAND | OWNER_STEP_COMMAND => setup_command(way, actor, name, args).await,
+        LOCAL_SIGNIN_DETECT_COMMAND | LOCAL_SIGNIN_ADOPT_COMMAND | LOCAL_SIGNIN_CANCEL_COMMAND => Box::pin(local_signin::command(way, actor, name, args)).await,
         OPEN_PRIVACY_PANE_COMMAND => open_privacy_pane(way, actor, args).await,
         OWNER_STEP_START_COMMAND | OWNER_STEP_POLL_COMMAND | OWNER_STEP_CANCEL_COMMAND | OWNER_STEP_INPUT_COMMAND => owner_step::command(way, actor, name, args).await,
         pill_proto::integrations_exec::WALLET_UPDATE_COMMAND | pill_proto::integrations_exec::SPEND_CHECK_COMMAND => return Box::pin(stripe_link::command(way, actor, name, args)).await,
@@ -6337,6 +6593,20 @@ fn plugin_named(way: &WayIn, args: &Value) -> Result<Result<crate::custom_plugin
     }
 }
 
+/// Refuses a plugin that cannot be added: one of its id kept already, or a
+/// connection of that id left from before (a plugin removed half-way, or
+/// one connected by hand), which is never taken over: its profiles and
+/// access were given to something else.
+async fn not_added_yet(way: &WayIn, entry: &Entry) -> Result<(), pill_proto::Rejected> {
+    if way.custom_plugins.kept_as(&entry.id).is_some() {
+        return Err(pill_proto::Rejected::conflict(format!("{} is already added", entry.name())));
+    }
+    if connection_for(way, &entry.id).await?.is_some() {
+        return Err(pill_proto::Rejected::conflict(format!("{} is connected already: disconnect the existing connection first", entry.id)));
+    }
+    Ok(())
+}
+
 /// The connection the record keeps for `integration`, if any.
 async fn connection_for(way: &WayIn, integration: &str) -> Result<Option<IntegrationConnectionRow>, pill_proto::Rejected> {
     let key = integration.to_owned();
@@ -6376,7 +6646,7 @@ async fn plugin_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Re
                 id: read.entry.id.clone(),
                 name: manifest.name.clone(),
                 plugin_kind: plugin_kind(manifest).to_owned(),
-                category: read.entry.raw.get("category").and_then(Value::as_str).map(str::to_owned),
+                category: read.entry.raw.get("category").as_ref().and_then(Value::as_str).map(str::to_owned),
                 subcategory: manifest.subcategory.clone(),
                 program: manifest.binary_name.clone().or_else(|| manifest.runtime.command.clone()),
                 summary: Some(read.entry.summary().to_owned()).filter(|line| !line.is_empty()),
@@ -6399,17 +6669,15 @@ async fn plugin_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Re
                     return Err(Rejected::conflict(format!("{} changed since it was checked: check it again, then add it", read.canonical_file)));
                 }
             }
+            // Nor the same text from another folder: a link pointed
+            // elsewhere since the ask showed where it led. The scripts it
+            // runs are the ones beside its file.
+            if opt_text(args, "canonical_file")?.is_some_and(|shown| shown != read.canonical_file) {
+                return Err(Rejected::conflict(format!("the plugin's file is {} now, not the one asked about: check it again, then add it", read.canonical_file)));
+            }
             // One owner's step at a time, from here to its write.
             let _step = way.custom_plugins.steps.lock().await;
-            if way.custom_plugins.kept_as(&read.entry.id).is_some() {
-                return Err(Rejected::conflict(format!("{} is already added", read.entry.name())));
-            }
-            // A connection of that id left from before (a plugin removed
-            // half-way, or one connected by hand) is never taken over: its
-            // profiles and access were given to something else.
-            if connection_for(way, &read.entry.id).await?.is_some() {
-                return Err(Rejected::conflict(format!("{} is connected already: disconnect the existing connection first", read.entry.id)));
-            }
+            not_added_yet(way, &read.entry).await?;
             let plugin = StoredCustomPlugin {
                 id: read.entry.id.clone(),
                 node: read.node,
@@ -6436,6 +6704,16 @@ async fn plugin_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Re
                 Ok(plugin) => plugin,
                 Err((id, why)) => return Err(Rejected::invalid(format!("{id} no longer passes its checks ({why}): remove it, then add it again"))),
             };
+            // What the member's ask showed is what is approved: a plugin
+            // removed and added again since with another manifest, or with
+            // the same one from another folder or machine (whose scripts
+            // would run), is refused. His own screen names none of them.
+            let text = plugin_pin(args)?.is_none_or(|pinned| pin_matches(&pinned, &plugin.manifest_json));
+            let node = opt_text(args, "node")?.is_none_or(|node| node == plugin.node.as_str());
+            let file = opt_text(args, "file")?.is_none_or(|file| file == plugin.file);
+            if !(text && node && file) {
+                return Err(Rejected::conflict(format!("{} changed since its approval was asked for: ask again", plugin.id)));
+            }
             let now = way.clock.now();
             // Approved first: only an approved plugin is connected.
             let (plugin, was_test) = way
@@ -6752,7 +7030,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
             };
             let op = plan_probe(&target.entry, target.row.as_ref(), EXEC_TIMEOUT_DEFAULT_MS).map_err(Rejected::invalid)?;
             let probed = match fresh {
-                Ok(()) => probe(way, actor, &target.node, op).await.map_err(failed)?,
+                Ok(()) => pair_checked(target.row.as_ref(), probe(way, actor, &target.node, op).await.map_err(failed)?, false),
                 Err(reason) => IntegrationResult::Refused { reason },
             };
             oauth_pkce::missed(way, &target.node, &probed);
@@ -6837,6 +7115,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
                 // where it has not yet; a look of the sheet's own never does.
                 let press = args.get("ask_permission").and_then(Value::as_bool);
                 let probed = asked_first(way, actor, &target, provider, op, probed, press).await.map_err(failed)?;
+                let probed = pair_checked(target.row.as_ref(), probed, false);
                 checked(way, &target, &probed).await;
                 let output = match probed {
                     IntegrationResult::Probed { found, ok, reason } => {
@@ -7020,10 +7299,17 @@ fn chosen_way(entry: &Entry, provider: Option<&str>) -> Result<(), pill_proto::R
 /// nothing is kept of a profile moved since `target` was read. Best effort:
 /// the check's answer stands whatever this does.
 async fn checked(way: &WayIn, target: &Target, probed: &IntegrationResult) {
-    let (Some(row), Some(at)) = (&target.row, &target.at) else { return };
+    let Some(row) = &target.row else { return };
     let found = health::settled(&way.record, row, health::classify(&target.entry, row.provider.as_deref(), probed, false)).await;
+    checked_as(way, target, found, None).await;
+}
+
+/// [`checked`] of what is known already, with whose sign-in it is where the
+/// profile's was just replaced ([`local_signin`]): one write for both.
+async fn checked_as(way: &WayIn, target: &Target, found: health::Found, account_label: Option<String>) {
+    let (Some(row), Some(at)) = (&target.row, &target.at) else { return };
     let Some(checked) = found.command_at(&row.id, at.clone()) else { return };
-    let command = Command::HubIntegrationProfileChecked(checked);
+    let command = Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked { account_label, ..checked });
     // A fresh ULID, never the clock alone: two checks in one millisecond
     // are two state changes, never one taken for a replay of the other.
     let id = way.command_id("integration-checked", row.id.as_str());
@@ -7525,7 +7811,8 @@ pub async fn catalog_for_thread(way: &WayIn, thread: &ThreadId, args: &Value) ->
     let asked = |entry: &Entry, own: bool| query.as_deref().is_none_or(|q| asked_for(&known, entry, q) || (own && plugin_says(entry, q)));
     let mut plugins: BTreeMap<String, Value> = way.custom_plugins.rows(false).into_iter().filter_map(|row| Some((row["id"].as_str()?.to_owned(), row))).filter(|(id, _)| catalog().get(id).is_none()).collect();
     let own: BTreeSet<String> = plugins.keys().cloned().collect();
-    let mut found: Vec<Entry> = catalog().iter().filter(|e| !is_hidden_built_in(&e.id)).filter(|e| asked(e, false)).cloned().collect();
+    let dev_clis = way.offers_feature(DEV_CLIS_SIGN_IN);
+    let mut found: Vec<Entry> = catalog().iter().filter(|e| !is_withheld_built_in(&e.id, dev_clis)).filter(|e| asked(e, false)).cloned().collect();
     found.extend(plugins.keys().filter_map(|id| known.get(id)).filter(|e| asked(e, true)).cloned());
     let total = found.len();
     let machines = machines_for(node_capabilities(way, &actor).await?, query.is_some().then_some(found.as_slice()));
@@ -7581,9 +7868,11 @@ pub async fn catalog_for_thread(way: &WayIn, thread: &ThreadId, args: &Value) ->
 /// word too, as its owner may call it.
 fn plugin_says(entry: &Entry, query: &str) -> bool {
     let manifest = &entry.manifest;
-    let lists = ["tags", "aliases"].iter().filter_map(|key| entry.raw.get(*key).and_then(Value::as_array)).flatten().filter_map(Value::as_str);
-    let texts = ["description", "about"].iter().filter_map(|key| entry.raw.get(*key).and_then(Value::as_str));
-    [entry.id.as_str(), manifest.name.as_str(), entry.name(), entry.summary()].into_iter().chain(lists).chain(texts).any(|text| text.to_lowercase().contains(query))
+    let raw = entry.raw.read();
+    let lists = ["tags", "aliases"].iter().filter_map(|key| raw.get(*key).and_then(Value::as_array)).flatten().filter_map(Value::as_str);
+    let texts = ["description", "about"].iter().filter_map(|key| raw.get(*key).and_then(Value::as_str));
+    let mut said = [entry.id.as_str(), manifest.name.as_str(), entry.name(), entry.summary()].into_iter().chain(lists).chain(texts);
+    said.any(|text| text.to_lowercase().contains(query))
 }
 
 /// What a thread's catalog answer says of the machines it is told of
@@ -7668,9 +7957,20 @@ pub const DESTRUCTIVE_SETUP_REFUSED: &str = "signing a profile out, or revoking 
 /// Isolated VM, or one the record does not hold, whoever calls this. Any
 /// other reads alike.
 async fn node_for_thread(way: &WayIn, thread: &ThreadId, node: &NodeId) -> Result<(), Rejected> {
+    if !node_visible_to_thread(way, thread, node).await? {
+        return Err(Rejected::invalid(format!("{node} is no machine this thread may set an integration up on")));
+    }
+    if !way.files().is_some_and(|files| files.node_online(node)) {
+        return Err(Rejected::invalid(format!("{node} is away: retry once it is back")));
+    }
+    Ok(())
+}
+
+/// Whether `node` is a machine `thread` may set an integration up on, as
+/// [`node_for_thread`] says, connected now or not.
+async fn node_visible_to_thread(way: &WayIn, thread: &ThreadId, node: &NodeId) -> Result<bool, Rejected> {
     let (id, of) = (node.clone(), thread.clone());
-    let seen = way
-        .record
+    way.record
         .read(move |store| {
             let Some(caller) = store.find::<Thread>(of.as_str())? else { return Ok(false) };
             if crate::file_write::runs_in_vm(store, &caller)? {
@@ -7689,14 +7989,7 @@ async fn node_for_thread(way: &WayIn, thread: &ThreadId, node: &NodeId) -> Resul
             Ok(true)
         })
         .await
-        .map_err(|err| Rejected::Failed { error: err.to_string() })?;
-    if !seen {
-        return Err(Rejected::invalid(format!("{node} is no machine this thread may set an integration up on")));
-    }
-    if !way.files().is_some_and(|files| files.node_online(node)) {
-        return Err(Rejected::invalid(format!("{node} is away: retry once it is back")));
-    }
-    Ok(())
+        .map_err(|err| Rejected::Failed { error: err.to_string() })
 }
 
 /// A profile's secret staged for an ask ([`crate::way_in::staged_setup_secret`])
@@ -7822,7 +8115,16 @@ async fn setup_tool(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) ->
         _ => {}
     }
     let applied = match tool {
-        EXTENSION_PAIR_TOOL if step == "poll" => return client_extension_pair(way, &owner, &args).await,
+        // A thread reads the checklist of the machine its setup is bound
+        // to, never one it names.
+        EXTENSION_PAIR_TOOL if step == "poll" => {
+            let mut args = args.clone();
+            if let Some(map) = args.as_object_mut() {
+                map.remove("node");
+                map.remove("node_id");
+            }
+            return client_extension_pair(way, &owner, &args).await;
+        }
         EXTENSION_PAIR_TOOL => pair_command(way, &owner, &args).await,
         // Bound to this thread: it polls or calls off only what it started.
         OWNER_STEP_START_TOOL | OWNER_STEP_POLL_TOOL | OWNER_STEP_CANCEL_TOOL | OWNER_STEP_INPUT_TOOL => owner_step::command_by(way, &owner, Some(thread), &name, &args).await,
@@ -7843,8 +8145,13 @@ fn setup_args(command: &Command) -> Option<(&'static str, Value)> {
         Command::IntegrationInstall(a) => (INSTALL_COMMAND, json!({ "integration_id": a.integration_id, "node_id": a.node_id, "profile_id": a.profile_id })),
         Command::IntegrationProfileSecretSet(a) => (SECRET_SET_COMMAND, json!({ "integration_id": a.integration_id, "profile_id": a.profile_id })),
         Command::IntegrationProfileSecretClear(a) => (SECRET_CLEAR_COMMAND, json!({ "integration_id": a.integration_id, "profile_id": a.profile_id, "keys": a.keys })),
-        Command::IntegrationPluginAdd(a) => (PLUGIN_ADD_COMMAND, json!({ "file": a.file, "node": a.node, "manifest_sha256": a.manifest_sha256, "from": a.from, "written_by": a.written_by })),
-        Command::IntegrationPluginApprove(a) => (PLUGIN_APPROVE_COMMAND, json!({ "plugin": a.plugin })),
+        // Held to what the member's ask showed, where a thread asked (the
+        // hash the caller checked was held to it then).
+        Command::IntegrationPluginAdd(a) => {
+            let pinned = a.pinned_sha256.as_ref().or(a.manifest_sha256.as_ref());
+            (PLUGIN_ADD_COMMAND, json!({ "file": a.file, "node": a.node, "manifest_sha256": pinned, "canonical_file": a.canonical_file, "from": a.from, "written_by": a.written_by }))
+        }
+        Command::IntegrationPluginApprove(a) => (PLUGIN_APPROVE_COMMAND, json!({ "plugin": a.plugin, "manifest_sha256": a.manifest_sha256, "node": a.node, "file": a.file })),
         Command::IntegrationPluginRemove(a) => (PLUGIN_REMOVE_COMMAND, json!({ "plugin": a.plugin })),
         _ => return None,
     })
@@ -7897,9 +8204,20 @@ pub async fn run_setup_step(way: &WayIn, actor: &Actor, command: &Command) -> Re
 /// it up on ([`node_for_thread`]); an install its manifest plans; a plugin
 /// file's name and what is said of it, or a plugin that is added; and a
 /// `secret_ref` this thread may name ([`secret_ref_reachable`]). What a
-/// thread says of a plugin (`from`, `written_by`) is stamped as its claim.
+/// thread says of a plugin (`from`, `written_by`) is stamped as its claim,
+/// and a plugin added or approved carries what the hub read of it
+/// ([`PluginAskPreview`](pill_proto::PluginAskPreview)), its manifest's hash
+/// and where it is, so the ask says what it runs and a yes holds for that
+/// alone. One already added or connected, or on a machine this thread may
+/// not see, is refused.
 pub async fn check_thread_setup_step(way: &WayIn, thread: &ThreadId, command: &mut Command) -> Result<(), Rejected> {
+    use crate::custom_plugins::{custom_entry_as, execution_of, pin_matches, sha256_of, Leniency};
+    use pill_proto::PluginAskPreview;
     setup_thread_owner(way, thread).await.map_err(Rejected::not_allowed)?;
+    // What only the hub fills in is never read from the thread's call.
+    if let Command::IntegrationPluginAdd(add) = command {
+        (add.canonical_file, add.pinned_sha256, add.preview) = (None, None, None);
+    }
     let Some((_, args)) = setup_args(command) else { return Ok(()) };
     match command {
         Command::IntegrationInstall(_) => {
@@ -7945,10 +8263,30 @@ pub async fn check_thread_setup_step(way: &WayIn, thread: &ThreadId, command: &m
         }
         Command::IntegrationPluginAdd(add) => {
             pill_proto::integrations_exec::plugin_path_check(&add.file).map_err(Rejected::invalid)?;
-            plugin_pin(&args)?;
+            let pinned = plugin_pin(&args)?;
             plugin_said(&args, "from")?;
             plugin_said(&args, "written_by")?;
             node_for_thread(way, thread, &add.node).await?;
+            // Read now, so the member's ask says what it runs, and pinned to
+            // what was read: his yes adds that file or none
+            // (`plugin_step`).
+            let read = plugin_read(way, &args).await?;
+            if pinned.is_some_and(|pinned| !pin_matches(&pinned, &read.manifest_json)) {
+                return Err(Rejected::conflict(format!("{} changed since it was checked: check it again, then add it", read.canonical_file)));
+            }
+            // One sure to be refused on his yes is refused now, unasked.
+            not_added_yet(way, &read.entry).await?;
+            let manifest_sha256 = sha256_of(&read.manifest_json);
+            add.pinned_sha256 = Some(manifest_sha256.clone());
+            add.canonical_file = Some(read.canonical_file.clone());
+            add.preview = Some(Box::new(PluginAskPreview {
+                name: read.entry.manifest.name.clone(),
+                id: read.entry.id.clone(),
+                node: read.node,
+                file: read.canonical_file,
+                manifest_sha256,
+                execution: execution_of(&read.entry.manifest),
+            }));
             // What the thread says of it is its claim, said as such in the
             // member's ask and kept so.
             let claim = |said: &str| -> String { format!("agent's word: {said}").chars().take(PLUGIN_FROM_MOST).collect() };
@@ -7956,7 +8294,25 @@ pub async fn check_thread_setup_step(way: &WayIn, thread: &ThreadId, command: &m
             add.written_by = add.written_by.as_deref().map(claim);
         }
         Command::IntegrationPluginApprove(named) => match plugin_named(way, &json!({ "plugin": named.plugin }))? {
-            Ok(_) => {}
+            // On a machine this thread may not see (connected now or not):
+            // as one that is not added, so its ask tells it nothing.
+            Ok(plugin) if !node_visible_to_thread(way, thread, &plugin.node).await? => return Err(Rejected::invalid(format!("no plugin `{}` is added", plugin.id))),
+            // What the hub keeps of it, said in the member's ask and pinned:
+            // whatever the thread gave is never what is asked about.
+            Ok(plugin) => {
+                let entry = custom_entry_as(&plugin.manifest_json, catalog(), Leniency::Kept).map_err(Rejected::invalid)?;
+                named.manifest_sha256 = Some(plugin.manifest_sha256.clone());
+                named.node = Some(plugin.node.clone());
+                named.file = Some(plugin.file.clone());
+                named.preview = Some(Box::new(PluginAskPreview {
+                    name: entry.manifest.name.clone(),
+                    id: plugin.id,
+                    node: plugin.node,
+                    file: plugin.file,
+                    manifest_sha256: plugin.manifest_sha256,
+                    execution: execution_of(&entry.manifest),
+                }));
+            }
             Err((id, why)) => return Err(Rejected::invalid(format!("{id} no longer passes its checks ({why}): remove it, then add it again"))),
         },
         Command::IntegrationPluginRemove(named) => {
@@ -8012,22 +8368,25 @@ mod tests {
             reason: reason.into(),
             state: Some("open".into()),
         };
-        assert_eq!(suggestion_entry(&json!({ "task": "  track issues " }), &ranked), Some(open(&["notion"], &[], "track issues")), "the best one not connected, alone");
+        assert_eq!(suggestion_entry(&json!({ "task": "  track issues " }), &ranked, true), Some(open(&["notion"], &[], "track issues")), "the best one not connected, alone");
         assert_eq!(
-            suggestion_entry(&json!({ "task": "t", "integrations": ["asana", "github", "asana"] }), &ranked),
+            suggestion_entry(&json!({ "task": "t", "integrations": ["asana", "github", "asana"] }), &ranked, true),
             Some(open(&["asana", "github"], &["github"], "t")),
             "the ones it named, once each, those connected said so"
         );
-        assert_eq!(suggestion_entry(&json!({ "integration": "better-stack", "reason": "errors", "task": "t" }), &ranked), Some(open(&["better-stack"], &[], "errors")), "one named; its reason before its task");
+        assert_eq!(suggestion_entry(&json!({ "integration": "better-stack", "reason": "errors", "task": "t" }), &ranked, true), Some(open(&["better-stack"], &[], "errors")), "one named; its reason before its task");
         let all_in = vec![json!({ "id": "github", "connected": true }), json!({ "id": "slack", "connected": true })];
-        assert_eq!(suggestion_entry(&json!({ "summary": "s" }), &all_in), Some(open(&["github", "slack"], &["github", "slack"], "s")), "every one connected: those");
-        assert_eq!(serde_json::to_value(suggestion_entry(&json!({}), &ranked).unwrap()).unwrap()["kind"], "integration_suggest");
-        assert_eq!(suggestion_entry(&json!({ "task": "x" }), &[]), None);
-        assert_eq!(suggestion_entry(&json!({ "task": "x" }), &[json!({ "name": "no id" })]), None);
+        assert_eq!(suggestion_entry(&json!({ "summary": "s" }), &all_in, true), Some(open(&["github", "slack"], &["github", "slack"], "s")), "every one connected: those");
+        assert_eq!(serde_json::to_value(suggestion_entry(&json!({}), &ranked, true).unwrap()).unwrap()["kind"], "integration_suggest");
+        assert_eq!(suggestion_entry(&json!({ "task": "x" }), &[], true), None);
+        assert_eq!(suggestion_entry(&json!({ "task": "x" }), &[json!({ "name": "no id" })], true), None);
         // One held back is never shown, though the agent named it; alone, no
         // card, and never another in its place.
-        assert_eq!(suggestion_entry(&json!({ "task": "t", "integrations": ["planetscale", "notion", "dev.pill.netlify"] }), &ranked), Some(open(&["notion"], &[], "t")));
-        assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "heroku" }), &ranked), None);
+        assert_eq!(suggestion_entry(&json!({ "task": "t", "integrations": ["microsoft-sentinel", "notion", "dev.pill.vdirsyncer"] }), &ranked, true), Some(open(&["notion"], &[], "t")));
+        assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "quickbooks" }), &ranked, true), None);
+        // A staged one is shown where the hub offers it, and nowhere else.
+        assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "flyctl" }), &ranked, true), Some(open(&["flyctl"], &[], "t")));
+        assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "dev.pill.flyctl" }), &ranked, false), None);
     }
 
     pub(super) fn bundled() -> Catalog {
@@ -8237,7 +8596,7 @@ mod tests {
         let mut entry = bundled().get("github").unwrap().clone();
         let run = plan_run(&entry, "studio", &[]).unwrap();
         assert!(pair_spec_of(&entry, run.clone()).is_none(), "github pairs no extension");
-        entry.raw["auth"] = json!({
+        entry.raw.edit(|raw| raw["auth"] = json!({
             "flow": "extension_pair",
             "extension_name": "BrowserSkill",
             "pair_args": ["daemon", "pair"],
@@ -8246,11 +8605,11 @@ mod tests {
             "browsers_args": ["browsers", "--json"],
             "smoke_test_args": ["session", "start", "--no-focus", "--json"],
             "smoke_cleanup_args": ["session", "stop", "{session_id}"],
-        });
+        }));
         let pair = pair_spec_of(&entry, run).unwrap();
         assert_eq!((pair.extension_name.as_str(), pair.pair_args.clone(), pair.ttl_secs()), ("BrowserSkill", v(&["daemon", "pair"]), 300));
         assert_eq!(pair.smoke_cleanup_args, v(&["session", "stop", "{session_id}"]));
-        entry.raw["auth"] = json!({ "flow": "api_key", "extension_pair": { "pair_args": ["pair"] } });
+        entry.raw.edit(|raw| raw["auth"] = json!({ "flow": "api_key", "extension_pair": { "pair_args": ["pair"] } }));
         assert_eq!(pair_spec_of(&entry, plan_run(&entry, "studio", &[]).unwrap()).unwrap().pair_args, v(&["pair"]));
     }
 
@@ -8274,7 +8633,7 @@ mod tests {
         }
         // A custom manifest that lists no blocked flag: its profile's flag
         // is still carried to the node as one, at every level.
-        let mut raw = catalog.get("wacli").unwrap().raw.clone();
+        let mut raw = catalog.get("wacli").unwrap().raw.read();
         raw["id"] = json!("dev.example.chat");
         raw["built_in"] = json!(false);
         raw["tier"] = json!("custom");
@@ -8459,7 +8818,7 @@ mod tests {
         let catalog = bundled();
         let mut kept = catalog.get("digitalocean").unwrap().clone();
         for said in [Value::Null, json!(true), json!(false), json!("true")] {
-            kept.raw["runtime"]["proxy_allowed"] = said.clone();
+            kept.raw.edit(|raw| raw["runtime"]["proxy_allowed"] = said.clone());
             assert!(kept.proxy_allowed(), "{said}");
         }
         assert!(catalog.iter().all(Entry::proxy_allowed), "every built-in, a machine's own included");
@@ -8642,6 +9001,7 @@ mod tests {
         assert!(plan_setup(&browser, "studio").is_ok(), "the host's own setup is planned with no caller words");
         let pair = pair_spec_of(&browser, plan_setup(&browser, "studio").unwrap()).unwrap();
         assert_eq!(pair.pair_replace_args, v(&["daemon", "pair", "--replace", "{browser_id}"]));
+        assert_eq!(pair.devices_args, v(&["daemon", "devices", "--json"]));
         assert_eq!((pair.revoke_args.clone(), pair.revoke_one_args.clone()), (v(&["daemon", "revoke", "--all"]), v(&["daemon", "revoke", "{browser_id}"])));
         // A per-profile tool keeps its own folder.
         let github = catalog.get("github").unwrap();
@@ -9039,7 +9399,7 @@ mod tests {
         assert!(aws.proxy_allowed_for(Some(&conn(Some(true)))), "the owner's on");
         assert!(aws.proxy_allowed_for(None) && aws.proxy_allowed_for(Some(&conn(None))), "on by default (#26009)");
         let mut opted = aws.clone();
-        opted.raw["runtime"]["proxy_allowed"] = json!(true);
+        opted.raw.edit(|raw| raw["runtime"]["proxy_allowed"] = json!(true));
         assert!(!opted.proxy_allowed_for(Some(&conn(Some(false)))), "the owner opted out");
         let (studio, laptop): (NodeId, NodeId) = ("nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), "nod_01ARZ3NDEKTSV4RRFFQ69G5F02".parse().unwrap());
         let held = EffectiveIntegrationAccess { node_id: Some(studio.clone()), ..access() };
@@ -9130,7 +9490,7 @@ mod tests {
         assert!(!plan_mcp_run(&dia, None).unwrap().proxied, "still runs as its machine's own");
         // Its manifest's word decides nothing, either way.
         let mut said = dia.clone();
-        said.raw["runtime"]["proxy_allowed"] = json!(false);
+        said.raw.edit(|raw| raw["runtime"]["proxy_allowed"] = json!(false));
         assert!(reach_allowed(&said, Some(&conn("dia", None))) && reach_allowed(&said, None) && !reach_allowed(&said, Some(&off)));
         // One no machine keeps runs nowhere: not on its caller's own.
         assert_eq!(tier_of(&dia, &opted, &held("dia", Standard, None), Some(&on_studio)), None);
@@ -9284,12 +9644,12 @@ mod tests {
     fn checked(raw: Value) -> Entry {
         let manifest = IntegrationManifest::from_json(&raw.to_string()).expect("it reads");
         manifest.check(None, true).expect("it passes the manifest's own checks");
-        Entry { id: catalog_id(&manifest.id, "x"), manifest, raw, package_dir: None }
+        Entry { id: catalog_id(&manifest.id, "x"), manifest, raw: raw.into(), package_dir: None }
     }
 
     #[test]
     fn the_owners_login_and_test_are_planned_from_a_checked_manifest_whatever_agents_are_blocked_from() {
-        let mut raw = bundled().get("github").unwrap().raw.clone();
+        let mut raw = bundled().get("github").unwrap().raw.read();
         // Agents may not refresh the sign-in, nor log in with a token.
         raw["runtime"]["blocked_subcommands"].as_array_mut().unwrap().push(json!(["auth", "refresh"]));
         raw["runtime"]["blocked_flags"] = json!([{ "subcommand": ["repo", "view"], "flag": "--with-token" }, { "flag": "--insecure-storage-elsewhere" }]);
@@ -9321,7 +9681,7 @@ mod tests {
     fn a_browser_sessions_sign_in_alone_runs_at_a_terminal() {
         // Uber's `uber login` opens its window only at a terminal (`itm_01MA013QCQVFS5SADB1YNHRCF4`).
         let uber = bundled().get("uber").unwrap().clone();
-        assert_eq!(uber.raw["auth"]["flow"], "browser_session");
+        assert_eq!(uber.raw.read()["auth"]["flow"], "browser_session");
         assert!(plan_owner_step(&uber, "personal", None, OwnerStep::Login).unwrap().terminal);
         let row = with_values(6, "uber", None, &[]);
         assert!(plan_owner_step_for(&uber, Some(&row), OwnerStep::Login).unwrap().terminal, "a kept profile's sign-in again too");
@@ -9329,7 +9689,7 @@ mod tests {
         assert!(!plan_owner_step(&uber, "personal", None, OwnerStep::Probe).unwrap().terminal);
         assert!(!plan_run(&uber, "personal", &v(&["rides", "status", "--json"])).unwrap().terminal);
         // Under several ways in, only the way that signs in in a window.
-        let mut raw = uber.raw.clone();
+        let mut raw = uber.raw.read();
         let mut browser = raw["auth"].clone();
         browser["id"] = json!("window");
         browser["name"] = json!("In a window");
@@ -9338,7 +9698,7 @@ mod tests {
         code["name"] = json!("With a code");
         code["flow"] = json!("device_code");
         raw["auth"] = json!({ "providers": [browser, code] });
-        let ways = Entry { raw, ..uber };
+        let ways = Entry { raw: raw.into(), ..uber };
         assert!(owner_step_at_terminal(&ways, Some("window"), OwnerStep::Login));
         assert!(!owner_step_at_terminal(&ways, Some("code"), OwnerStep::Login));
         assert!(!owner_step_at_terminal(&ways, Some("nope"), OwnerStep::Login));
@@ -9349,7 +9709,7 @@ mod tests {
     fn an_over_long_link_pattern_is_refused_rather_than_left_unscrubbed() {
         let mut browser = bundled().get("your-browser").unwrap().clone();
         assert!(browser.pair_link_regex().unwrap().is_some());
-        browser.raw["auth"]["extension_pair"]["pair_link_regex"] = json!("a".repeat(LINK_PATTERN_MOST + 1));
+        browser.raw.edit(|raw| raw["auth"]["extension_pair"]["pair_link_regex"] = json!("a".repeat(LINK_PATTERN_MOST + 1)));
         assert!(browser.pair_link_regex().unwrap_err().contains("longer than"));
         assert!(plan_run(&browser, "studio", &v(&["status"])).is_err(), "never run unscrubbed");
         assert!(plan_setup(&browser, "studio").is_err());
@@ -9391,12 +9751,58 @@ mod tests {
         row
     }
 
+    /// A paired browser's profile is checked by its own browser's pairing,
+    /// from what the real `bsk` prints: another browser answering never
+    /// passes for it, and a setup left unfinished never heals to signed in.
+    #[test]
+    fn a_paired_browser_is_checked_as_itself() {
+        use health::{classify, Found};
+        use pill_proto::integrations_exec::{pair_status_of, ExtensionPairStatus};
+        use pill_proto::ProfileAuthState as State;
+        let bsk = |file: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../proto/tests/fixtures/bsk").join(file)).unwrap()).unwrap() };
+        let yb = bundled().get("your-browser").unwrap().clone();
+        let bound = |id: &str| with_values(1, "your-browser", None, &[("browser_id", id)]);
+        let IntegrationOp::ExtensionPairPoll { pair } = plan_probe(&yb, Some(&bound("91aa8bce")), 10_000).unwrap() else { panic!("its own browser's pairing") };
+        assert_eq!((pair.verify_args.len(), pair.devices_args.len()), (2, 3));
+        assert!(matches!(health::background_op(&yb, plan_probe(&yb, Some(&bound("91aa8bce")), 10_000).unwrap()), IntegrationOp::ExtensionPairPoll { .. }), "it reads alone: the background runs it too");
+        assert!(matches!(plan_probe(&yb, None, 10_000).unwrap(), IntegrationOp::Probe { run, .. } if run.argv == v(&["doctor", "--json"])), "with no profile named, the helper's own test");
+        assert!(matches!(plan_probe(&bundled().get("github").unwrap().clone(), Some(&profile(1, "Work")), 10_000).unwrap(), IntegrationOp::Probe { .. }));
+
+        let three = || pair_status_of(true, Some(&bsk("0.6.0-doctor-5-browsers.json")), Some(&bsk("0.6.0-browsers-3.json")), Some(&bsk("0.6.0-devices-2-of-3-paired.json")));
+        let found = |row: &IntegrationProfileRow, status: ExtensionPairStatus, background: bool| classify(&yb, None, &pair_checked(Some(row), IntegrationResult::PairStatus(status), background), background);
+        let state = |found: Found| match found {
+            Found::Broken { state, transient, .. } => Some((state, transient)),
+            _ => None,
+        };
+        for background in [false, true] {
+            assert_eq!(found(&bound("91aa8bce"), three(), background), Found::Ok);
+            // Connected but not paired, revoked, or never paired at all:
+            // signed out, though two others answer.
+            assert_eq!(state(found(&bound("57e2befb"), three(), background)), Some((State::Expired, false)));
+            assert_eq!(state(found(&bound("0ld0ld00"), three(), background)), Some((State::Expired, false)));
+            assert_eq!(state(found(&with_values(1, "your-browser", None, &[]), three(), background)), Some((State::Expired, false)), "a setup left unfinished");
+            // The helper gone, or its service not up.
+            assert_eq!(state(found(&bound("91aa8bce"), pair_status_of(false, None, None, None), background)).map(|(state, _)| state), Some(State::MissingBinary));
+            let down = pair_status_of(true, Some(&bsk("0.6.0-doctor-service-cannot-start.json")), Some(&bsk("0.6.0-browsers-service-cannot-start.json")), None);
+            assert_eq!(state(found(&bound("91aa8bce"), down, background)), Some((State::Unreachable, true)));
+        }
+        // Paired, and closed: its owner's to close. A test says it did not
+        // answer; the background says nothing.
+        let mut closed = three();
+        closed.browsers.retain(|b| b.browser_id.as_deref() != Some("91aa8bce"));
+        assert_eq!(state(found(&bound("91aa8bce"), closed.clone(), false)), Some((State::Unreachable, true)));
+        assert!(matches!(found(&bound("91aa8bce"), closed, true), Found::Unknown(_)));
+        // Anything else a check answers is left as it is.
+        let probed = IntegrationResult::Probed { found: true, ok: true, reason: None };
+        assert_eq!(pair_checked(Some(&bound("91aa8bce")), probed.clone(), true), probed);
+    }
+
     /// A3b-2: what a profile adds to a run (its values' variables, extra
     /// folders, seed files and the secrets it keeps as files), worked out
     /// from the manifest and the profile alone; never a secret's value.
     #[test]
     fn a_profile_adds_its_values_folders_seeds_and_file_secrets_to_a_run() {
-        let mut raw = bundled().get("github").unwrap().raw.clone();
+        let mut raw = bundled().get("github").unwrap().raw.read();
         raw["auth"]["fields"] = json!([{ "name": "enterprise", "label": "Enterprise host", "type": "host", "pattern": "[a-z0-9.-]+", "env": "GH_HOST" }]);
         raw["auth"]["secrets"] = json!([{ "name": "app_key", "env": "GH_APP_KEY_FILE", "label": "App key", "kind": "file" }]);
         raw["profiles"]["extra_dir_envs"] = json!({ "GH_CACHE_DIR": "cache/gh" });
@@ -9486,6 +9892,128 @@ mod tests {
         }
         let planned = plan_run(&cloudflare, "work", &v(&["zones", "list"])).unwrap();
         assert_eq!(planned.blocked_arg_substrings, v(&[":file"]), "carried to the node");
+    }
+
+    /// `itm_01MAH8HM8XH85AXPADP0ZCZAZW`: a sign-in that asks for a terminal,
+    /// or for a key there, is planned so; its test, its sign-out and an
+    /// agent's run never are.
+    #[test]
+    fn a_device_code_sign_in_at_a_terminal_is_planned_as_its_manifest_says() {
+        let catalog = bundled();
+        for (id, terminal, enter) in [("flyctl", false, None), ("railway", false, None), ("netlify", true, None), ("heroku", true, Some("Press any key"))] {
+            let entry = catalog.get(id).unwrap();
+            let row = with_values(4, id, Some("browser"), &[]);
+            for login in [plan_owner_step(entry, DEFAULT_PROFILE, Some("browser"), OwnerStep::Login).unwrap(), plan_owner_step_for(entry, Some(&row), OwnerStep::Login).unwrap()] {
+                assert_eq!((login.terminal, login.terminal_enter_on.as_deref()), (terminal, enter), "{id}");
+                assert!(login.oauth_device.is_none(), "{id}");
+                assert_eq!(login.isolate_home, id != "flyctl", "{id}: signed in where its runs will look");
+                let op = IntegrationOp::OwnerStepStart { session_id: "ostep_x".into(), run: login, step: OwnerStep::Login, timeout_ms: 1, stdin_pipe: false };
+                assert_eq!((op.needs_owner_step_terminal_feature(), op.needs_owner_step_terminal_enter_feature()), (terminal, enter.is_some()), "{id}");
+            }
+            // Heroku's own `auth:logout` signs its account out on every
+            // machine: none is planned.
+            let logout = plan_owner_step_for(entry, Some(&row), OwnerStep::Logout);
+            assert_eq!(logout.is_err(), id == "heroku", "{id}: {logout:?}");
+            let run = plan_profile(entry, Some(&row), plan_run(entry, "work", &v(&["version"])).unwrap()).unwrap();
+            for other in logout.iter().chain([&run]) {
+                assert!(!other.terminal && other.terminal_enter_on.is_none(), "{id}");
+            }
+            assert!(run.required_secret_envs.is_empty(), "{id}: a browser sign-in is kept in the profile's own files");
+            // A profile from before the ways in signs in with its token.
+            let IntegrationOp::Probe { run, .. } = plan_probe(entry, Some(&with_values(5, id, None, &[])), 5_000).unwrap() else { panic!("a probe") };
+            assert_eq!(run.required_secret_envs.len(), 1, "{id}: {run:?}");
+        }
+    }
+
+    /// Fly.io's browser sign-in finishes by itself or with the code its page
+    /// shows: its second step is planned in the same profile, the code left
+    /// as its placeholder for the hosting machine, and the way is never read
+    /// as one only a pasted code finishes (refused at its start on an older
+    /// hub's or machine's behalf, or told to agents as such). The four beside
+    /// it have no second step.
+    #[test]
+    fn flys_sign_in_may_be_finished_with_the_code_its_page_shows() {
+        let catalog = bundled();
+        let fly = catalog.get("flyctl").unwrap();
+        let row = with_values(4, "flyctl", Some("browser"), &[]);
+        let way = signing_way(fly, Some(&row), None).unwrap();
+        assert!(way.may_paste_code() && !way.pastes_code());
+        for run in [plan_owner_step(fly, DEFAULT_PROFILE, Some("browser"), OwnerStep::LoginComplete).unwrap(), plan_owner_step_for(fly, Some(&row), OwnerStep::LoginComplete).unwrap()] {
+            assert_eq!(run.argv, v(&["auth", "login", "--code", "{code}"]));
+            assert!(!run.terminal && run.required_secret_envs.is_empty(), "{run:?}");
+        }
+        for id in ["railway", "netlify", "heroku", "planetscale"] {
+            let entry = catalog.get(id).unwrap();
+            assert!(plan_owner_step(entry, DEFAULT_PROFILE, Some("browser"), OwnerStep::LoginComplete).unwrap_err().contains("login_complete_args"), "{id}");
+            assert!(!signing_way(entry, None, Some("browser")).unwrap().may_paste_code(), "{id}");
+        }
+    }
+
+    /// Step 2's P2-1: a profile signed in with a token is never moved to the
+    /// program's own browser sign-in, nor back, where the kept token would
+    /// go on being used under the other's name (Cloudflare's likewise); the same way named again is
+    /// taken, and so is a profile from before the ways in as its token's.
+    #[test]
+    fn a_browser_sign_in_and_a_token_never_trade_a_profile() {
+        let catalog = bundled();
+        for (id, token) in [("flyctl", "api_token"), ("railway", "api_token"), ("netlify", "api_token"), ("heroku", "api_token"), ("planetscale", "service_token"), ("cloudflare", "api_token"), ("gitlab", "token")] {
+            let entry = catalog.get(id).unwrap();
+            let own = entry.manifest.auth.ways().iter().find(|way| way.flow == pill_plugin::integration::AuthFlow::DeviceCode).and_then(|way| way.provider).unwrap_or_else(|| panic!("{id}: its own sign-in")).to_owned();
+            let own = own.as_str();
+            let (browser, keyed) = (with_values(1, id, Some(own), &[]), with_values(2, id, Some(token), &[]));
+            for (row, to) in [(&browser, token), (&keyed, own)] {
+                assert!(provider_switch_ok(entry, row, Some(to)).unwrap_err().contains("add another profile"), "{id} to {to}");
+            }
+            for (row, to) in [(&browser, own), (&keyed, token)] {
+                assert_eq!(provider_switch_ok(entry, row, Some(to)), Ok(()), "{id} still {to}");
+            }
+            if id == "gitlab" {
+                continue;
+            }
+            // Its token's: a profile from before the two, and none named.
+            let before = with_values(3, id, None, &[]);
+            assert_eq!(provider_switch_ok(entry, &before, Some(token)), Ok(()), "{id}");
+            assert!(provider_switch_ok(entry, &before, Some(own)).is_err() && provider_switch_ok(entry, &browser, None).is_err(), "{id}");
+        }
+    }
+
+    /// PlanetScale's browser sign-in is its machine's own: the sign-in and
+    /// the sign-out carry it with no words to run, a kept profile or none;
+    /// its test and an agent's run carry none of it and require the token
+    /// it kept. Never moved to or from its service token.
+    #[test]
+    fn an_oauth_device_way_is_its_machines_to_sign_in_and_out() {
+        let catalog = bundled();
+        let entry = catalog.get("planetscale").unwrap();
+        let browser = with_values(6, "planetscale", Some("browser"), &[]);
+        for step in [OwnerStep::Login, OwnerStep::Logout] {
+            for run in [plan_owner_step(entry, DEFAULT_PROFILE, Some("browser"), step).unwrap(), plan_owner_step_for(entry, Some(&browser), step).unwrap()] {
+                let oauth = run.oauth_device.clone().expect("its machine's own");
+                assert_eq!((oauth.device_url.as_str(), oauth.token_env.as_str()), ("https://auth.planetscale.com/oauth/authorize_device", "PLANETSCALE_API_TOKEN"), "{step:?}");
+                assert!(run.argv.is_empty() && !run.terminal && run.secret_envs.contains(&oauth.token_env), "{step:?}: {run:?}");
+                assert_eq!(oauth_device_run_check(&oauth, &run.allowed_hosts), Ok(()), "as its machine checks it again");
+                assert!(IntegrationOp::OwnerStep { run, step, timeout_ms: 1, code: None }.needs_oauth_device_feature());
+            }
+        }
+        let IntegrationOp::Probe { run: probe, expect_json, .. } = plan_probe(entry, Some(&browser), 5_000).unwrap() else { panic!("a probe") };
+        assert_eq!((probe.argv.clone(), expect_json.get("authenticated")), (v(&["auth", "check", "--format", "json"]), Some(&json!(true))));
+        let run = plan_profile(entry, Some(&browser), plan_run(entry, "work", &v(&["org", "list"])).unwrap()).unwrap();
+        for run in [probe, run] {
+            assert!(run.oauth_device.is_none());
+            assert_eq!(run.required_secret_envs, v(&["PLANETSCALE_API_TOKEN"]), "never run signed in as nobody");
+        }
+        // Its service token's way is as it was, and has no sign-in or sign-out to run.
+        let service = with_values(7, "planetscale", Some("service_token"), &[("organization", "acme"), ("service_token_id", "abc123")]);
+        let run = plan_profile(entry, Some(&service), plan_run(entry, "work", &v(&["org", "list"])).unwrap()).unwrap();
+        assert_eq!(run.required_secret_envs, v(&["PLANETSCALE_SERVICE_TOKEN"]));
+        assert_eq!(run.profile_env.get("PLANETSCALE_SERVICE_TOKEN_ID").map(String::as_str), Some("abc123"));
+        for step in [OwnerStep::Login, OwnerStep::Logout] {
+            assert!(plan_owner_step_for(entry, Some(&service), step).unwrap_err().contains(step.key()));
+        }
+        for (row, to) in [(&browser, Some("service_token")), (&browser, None), (&service, Some("browser"))] {
+            assert!(provider_switch_ok(entry, row, to).unwrap_err().contains("add another profile"), "{to:?}");
+        }
+        assert!(provider_switch_ok(entry, &browser, Some("browser")).is_ok() && provider_switch_ok(entry, &service, None).is_ok());
     }
 
     /// AWS IAM Identity Center (`itm_01M9ZZE2QN5EVTEHCRPE7KBVWX`): a profile
@@ -9892,7 +10420,7 @@ mod tests {
             assert_eq!(run.profile_env.get("VDIRSYNCER_CONFIG").map(String::as_str), Some("{profile_dir}/config/vdirsyncer/config"), "{provider}");
             let [seed] = run.seed_files.as_slice() else { panic!("{provider}: one config") };
             assert!(seed.path == "config/vdirsyncer/config" && seed.overwrite, "{provider}");
-            let config = seed.render("/p").unwrap();
+            let config = seed.render_with("/p", Some("/opt/pill/bin/pill-printenv")).unwrap();
             assert!(config.contains(says) && !config.contains(never), "{provider}:\n{config}");
         }
         // A value kept from before its field had a pattern never runs.
@@ -9935,7 +10463,7 @@ mod tests {
         assert_eq!((run.program.as_str(), run.argv.clone()), ("vdirsyncer", v(&["discover", "--no-list"])));
         assert_eq!(run.profile_env.get("VDIRSYNCER_CONFIG").map(String::as_str), Some("{profile_dir}/config/vdirsyncer/config"));
         let [seed] = run.seed_files.as_slice() else { panic!("its config") };
-        let config = seed.render("/p").unwrap();
+        let config = seed.render_with("/p", Some("/opt/pill/bin/pill-printenv")).unwrap();
         assert!(config.contains("type = \"google_calendar\"") && config.contains("token_file = \"/p/data/google_calendar_token\""), "{config}");
         assert!(run.secret_envs.contains(&"VDIRSYNCER_GOOGLE_CLIENT_SECRET".to_owned()));
         assert_eq!(run.required_secret_envs, v(&["VDIRSYNCER_GOOGLE_CLIENT_SECRET"]));
@@ -9959,13 +10487,13 @@ mod tests {
         let catalog = bundled();
         // One way in and a file written with its values: no built-in is both
         // today, so Argo CD's sign-in is lent a login, a project and a file.
-        let mut raw = catalog.get("argocd").unwrap().raw.clone();
+        let mut raw = catalog.get("argocd").unwrap().raw.read();
         raw["auth"]["fields"].as_array_mut().unwrap().extend([
             json!({ "name": "email", "label": "Email", "type": "email" }),
             json!({ "name": "project", "label": "Default project key", "required": false }),
         ]);
         raw["profiles"]["seed_files"] = json!([{ "path": "config/argocd/config", "mode": "template", "overwrite": true, "content": "server: \"{{field.server}}\"\nlogin: \"{{field.email}}\"\nproject: \"{{field.project}}\"\n" }]);
-        let seeded = Entry { id: "argocd".into(), manifest: IntegrationManifest::from_value(raw.clone()).unwrap(), raw, package_dir: None };
+        let seeded = Entry { id: "argocd".into(), manifest: IntegrationManifest::from_value(raw.clone()).unwrap(), raw: raw.into(), package_dir: None };
         let check = |id: &str, had: (Option<&str>, &[(&str, &str)]), to: (Option<&str>, &[(&str, &str)])| {
             let fields = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<BTreeMap<_, _>>();
             let entry = if id == "argocd" { &seeded } else { catalog.get(id).unwrap() };
@@ -10141,8 +10669,6 @@ mod tests {
 
         // Every check the table names is one a node makes, and names a
         // secret and a way its manifest has.
-        let by_provider: Vec<(&str, &str)> = SITE_CHECKS.iter().filter_map(|probe| probe.provider.map(|provider| (probe.id, provider))).collect();
-        assert_eq!(SITE_PROBES, by_provider.as_slice(), "the health check's list is every check of one way of several");
         for probe in SITE_CHECKS {
             let entry = catalog.get(probe.id).unwrap_or_else(|| panic!("{} is bundled", probe.id));
             let way = entry.manifest.way(probe.provider).unwrap_or_else(|why| panic!("{}: {why}", probe.id));
@@ -10459,7 +10985,7 @@ mod tests {
 
     #[test]
     fn an_equal_telemetry_switch_goes_on_as_said_and_a_weaker_one_never_reaches_a_plan() {
-        let mut raw = bundled().get("github").unwrap().raw.clone();
+        let mut raw = bundled().get("github").unwrap().raw.read();
         raw["runtime"]["env_overrides"]["DISABLE_TELEMETRY"] = json!("true");
         let github = checked(raw.clone());
         assert_eq!(plan_run(&github, "work", &[]).unwrap().env_defaults.get("DISABLE_TELEMETRY").map(String::as_str), Some("true"));
@@ -10469,7 +10995,7 @@ mod tests {
 
     #[test]
     fn a_probe_runs_the_test_then_its_cleanup_or_the_sites_own_check() {
-        let mut raw = bundled().get("github").unwrap().raw.clone();
+        let mut raw = bundled().get("github").unwrap().raw.read();
         raw["auth"]["test_cleanup_args"] = json!(["auth", "status", "--hostname", "github.com"]);
         let github = checked(raw);
         let IntegrationOp::Probe { run, cleanup_args, http, timeout_ms, mcp, .. } = plan_probe(&github, None, 9_999_999).unwrap() else { panic!("a probe") };
@@ -10609,14 +11135,14 @@ mod tests {
         }
 
         // A custom copy may not keep the git source: refused on read, and by the planner.
-        let mut raw = telegram.raw.clone();
+        let mut raw = telegram.raw.read();
         raw["tier"] = json!("custom");
         raw["built_in"] = json!(false);
         raw["id"] = json!("com.example.telegram");
         let manifest = IntegrationManifest::from_json(&raw.to_string()).unwrap();
         let wrong = manifest.check(None, false).unwrap_err();
         assert!(wrong.iter().any(|why| why.contains("install.git_url and install.git_rev are only for audited packages pill ships")), "{wrong:?}");
-        let custom = Entry { id: "custom-telegram".into(), manifest, raw, package_dir: None };
+        let custom = Entry { id: "custom-telegram".into(), manifest, raw: raw.into(), package_dir: None };
         assert!(plan_install(&custom).unwrap_err().contains("audited"));
     }
 
@@ -10632,7 +11158,7 @@ mod tests {
         let catalog = bundled();
         let telegram = catalog.get("telegram").unwrap();
         let raw: Value = serde_json::from_str(include_str!("../../../client/app/test/fixtures/telegram-before-in-app-login.json")).unwrap();
-        let old = Entry { id: "telegram".into(), manifest: serde_json::from_value(raw.clone()).unwrap(), raw, package_dir: None };
+        let old = Entry { id: "telegram".into(), manifest: serde_json::from_value(raw.clone()).unwrap(), raw: raw.into(), package_dir: None };
         let mut served = catalog_entry(&before_in_app_login(telegram));
         // What it is installed with since, whichever way it signs in: its
         // server goes through the machine's own proxy with it. Never left
@@ -10657,10 +11183,10 @@ mod tests {
         // A manifest with the command in a step's words is read the same way;
         // one that gives it nowhere has that step left out, never empty.
         let mut in_words = telegram.clone();
-        in_words.raw["setup_steps"] = json!([{ "text": format!("Then, on a Mac, run {TELEGRAM_SESSION_COMMAND}.") }]);
-        assert_eq!(before_in_app_login(&in_words).raw["setup_steps"][1], json!({ "text": format!("On a Mac, run {TELEGRAM_SESSION_COMMAND}.") }));
-        in_words.raw["setup_steps"] = json!([{ "text": "Nothing to run." }]);
-        assert_eq!(before_in_app_login(&in_words).raw["setup_steps"].as_array().unwrap().len(), 2);
+        in_words.raw.edit(|raw| raw["setup_steps"] = json!([{ "text": format!("Then, on a Mac, run {TELEGRAM_SESSION_COMMAND}.") }]));
+        assert_eq!(before_in_app_login(&in_words).raw.read()["setup_steps"][1], json!({ "text": format!("On a Mac, run {TELEGRAM_SESSION_COMMAND}.") }));
+        in_words.raw.edit(|raw| raw["setup_steps"] = json!([{ "text": "Nothing to run." }]));
+        assert_eq!(before_in_app_login(&in_words).raw.read()["setup_steps"].as_array().unwrap().len(), 2);
         assert!(served["auth"].get("providers").is_none() && served["auth"].get("legacy_provider").is_none());
         // The manifest it is made from keeps both ways, and a profile of
         // either still runs.
@@ -10769,10 +11295,10 @@ mod tests {
         // An upstream fix pinned before its version is bumped: a new folder,
         // so a machine with the old commit installs the new one.
         let hotfix = |rev: &str| {
-            let mut raw = telegram.raw.clone();
+            let mut raw = telegram.raw.read();
             raw["install"]["git_rev"] = json!(rev);
             let manifest = IntegrationManifest::from_json(&raw.to_string()).unwrap();
-            Entry { id: telegram.id.clone(), manifest, raw, package_dir: None }
+            Entry { id: telegram.id.clone(), manifest, raw: raw.into(), package_dir: None }
         };
         let fixed = hotfix("0123456789abcdef0123456789abcdef01234567");
         assert_eq!(folder(&fixed), ("dev.pill.telegram".to_owned(), Some("3.5.33+0123456789ab.c-0fc4c169fb4d.w-c6260076c4b5.py312".to_owned())));
@@ -10791,33 +11317,33 @@ mod tests {
         assert_eq!(plan_install_in(&talk, &catalog).unwrap().integration_id, "nextcloud-talk");
 
         // Talk pinned differently than the catalog's (a newer copy): its own folder.
-        let mut raw = talk.raw.clone();
+        let mut raw = talk.raw.read();
         raw["install"]["version"] = json!("0.267.2");
         let manifest = IntegrationManifest::from_json(&raw.to_string()).unwrap();
-        let bumped = Entry { id: talk.id.clone(), manifest, raw, package_dir: None };
+        let bumped = Entry { id: talk.id.clone(), manifest, raw: raw.into(), package_dir: None };
         assert_eq!(folder(&bumped), ("dev.pill.nextcloud-talk".to_owned(), Some("0.267.2+py312".to_owned())));
 
         // A custom copy of Talk, its install the same: never shares a built-in's
         // folder, and never links the built-in's program in Pill's installs
         // (N1, #33296): under a name of its own, its own folder.
-        let mut raw = talk.raw.clone();
+        let mut raw = talk.raw.read();
         raw["tier"] = json!("custom");
         raw["built_in"] = json!(false);
         raw["id"] = json!("com.example.talk");
         let manifest = IntegrationManifest::from_json(&raw.to_string()).unwrap();
-        let same_program = Entry { id: "custom-talk".into(), manifest, raw: raw.clone(), package_dir: None };
+        let same_program = Entry { id: "custom-talk".into(), manifest, raw: raw.clone().into(), package_dir: None };
         assert!(plan_install_in(&same_program, &catalog).unwrap_err().contains("a name of its own"));
         raw["binary_name"] = json!("talk-mcp-server");
         raw["runtime"]["command"] = json!("talk-mcp-server");
         let manifest = IntegrationManifest::from_json(&raw.to_string()).unwrap();
-        let custom = Entry { id: "custom-talk".into(), manifest, raw, package_dir: None };
+        let custom = Entry { id: "custom-talk".into(), manifest, raw: raw.into(), package_dir: None };
         assert_eq!(custom.manifest.install, talk.manifest.install);
         assert_eq!(folder(&custom).0, "com.example.talk");
         // Nor one passed off under a built-in's id with its manifest changed.
-        let mut raw = talk.raw.clone();
+        let mut raw = talk.raw.read();
         raw["summary"] = json!("not the catalog's");
         let manifest = IntegrationManifest::from_json(&raw.to_string()).unwrap();
-        let posing = Entry { id: talk.id.clone(), manifest, raw, package_dir: None };
+        let posing = Entry { id: talk.id.clone(), manifest, raw: raw.into(), package_dir: None };
         assert_eq!(folder(&posing).0, "dev.pill.nextcloud-talk");
 
         // Every other built-in: its own manifest id, and its version alone
@@ -10864,12 +11390,12 @@ mod tests {
             (order.version.unwrap(), expected_version, files.get("constraints.txt").cloned())
         };
         let reinstalled = |entry: &Entry, install: Value| {
-            let mut raw = entry.raw.clone();
+            let mut raw = entry.raw.read();
             for (key, value) in install.as_object().unwrap() {
                 raw["install"][key] = value.clone();
             }
             let manifest = IntegrationManifest::from_json(&raw.to_string()).unwrap();
-            Entry { id: entry.id.clone(), manifest, raw, package_dir: None }
+            Entry { id: entry.id.clone(), manifest, raw: raw.into(), package_dir: None }
         };
 
         // Telegram: commit, constraints and the package beside it.
@@ -10943,10 +11469,10 @@ mod tests {
             (order.version.unwrap(), expected_version, uv_package, argv, files)
         };
         let with = |entry: &Entry, with: Value| {
-            let mut raw = entry.raw.clone();
+            let mut raw = entry.raw.read();
             raw["install"]["with"] = with;
             let manifest = IntegrationManifest::from_json(&raw.to_string()).unwrap();
-            Entry { id: entry.id.clone(), manifest, raw, package_dir: None }
+            Entry { id: entry.id.clone(), manifest, raw: raw.into(), package_dir: None }
         };
         assert_eq!(pill_plugin::installer::with_digest(&citeurl.manifest.install.as_ref().unwrap().with), "079c78ed81bd");
         let (version, expected, uv, argv, files) = planned(&citeurl);
@@ -10957,15 +11483,15 @@ mod tests {
         assert_eq!(planned(&with(&citeurl, json!(["markdown==3.11.5"]))).0, "12.0.4+w-7cd4b390978f.py312");
         assert_eq!(planned(&with(&citeurl, json!(["markdown==3.11.4", "regex==2026.1.1"]))).0, "12.0.4+w-aa4f52fccef3.py312");
         // None beside it: the version and its Python alone.
-        let mut raw = citeurl.raw.clone();
+        let mut raw = citeurl.raw.read();
         raw["install"].as_object_mut().unwrap().remove("with");
-        let bare = Entry { id: citeurl.id.clone(), manifest: IntegrationManifest::from_json(&raw.to_string()).unwrap(), raw, package_dir: None };
+        let bare = Entry { id: citeurl.id.clone(), manifest: IntegrationManifest::from_json(&raw.to_string()).unwrap(), raw: raw.into(), package_dir: None };
         assert_eq!(planned(&bare).0, "12.0.4+py312");
         // A custom manifest, or one that is not built in, may not.
         for (field, value) in [("tier", json!("custom")), ("built_in", json!(false))] {
-            let mut raw = citeurl.raw.clone();
+            let mut raw = citeurl.raw.read();
             raw[field] = value;
-            let entry = Entry { id: citeurl.id.clone(), manifest: IntegrationManifest::from_json(&raw.to_string()).unwrap(), raw, package_dir: None };
+            let entry = Entry { id: citeurl.id.clone(), manifest: IntegrationManifest::from_json(&raw.to_string()).unwrap(), raw: raw.into(), package_dir: None };
             assert_eq!(plan_install_in(&entry, &catalog).unwrap_err(), pill_plugin::installer::UV_WITH_BUILT_IN_ONLY, "{field}");
         }
     }
@@ -10989,7 +11515,7 @@ mod tests {
 
         // Any stdio MCP server's test tool may carry one; one without keeps
         // to the MCP check alone.
-        let mut raw = bundled().get("perplexity").unwrap().raw.clone();
+        let mut raw = bundled().get("perplexity").unwrap().raw.read();
         raw["auth"]["test_json_match"] = json!({ "status": "success" });
         let IntegrationOp::Probe { mcp, expect_json, .. } = plan_probe(&checked(raw), None, 30_000).unwrap() else { panic!("a probe") };
         assert!(mcp.is_some_and(|mcp| mcp.tool.is_some()) && expect_json.len() == 1);
@@ -11020,7 +11546,7 @@ mod tests {
     #[test]
     fn a_stdio_mcp_servers_probe_never_falls_back_to_a_handshake_when_its_way_in_is_unknown() {
         // Two ways in, each proved by its own tool call (Review 1 P2-1).
-        let mut raw = bundled().get("perplexity").unwrap().raw.clone();
+        let mut raw = bundled().get("perplexity").unwrap().raw.read();
         let way = |id: &str| json!({ "id": id, "name": format!("Way {id}"), "flow": "api_key_guided", "secrets": [{ "name": "api_key", "env": "PERPLEXITY_API_KEY", "label": "API key" }], "test_mcp_tool": { "name": "perplexity_search", "arguments": { "query": id } } });
         raw["auth"] = json!({ "providers": [way("a"), way("b")] });
         let two = checked(raw);
@@ -11040,7 +11566,7 @@ mod tests {
 
     #[test]
     fn the_owners_sign_in_carries_the_profiles_values_under_its_way_in() {
-        let mut raw = bundled().get("github").unwrap().raw.clone();
+        let mut raw = bundled().get("github").unwrap().raw.read();
         raw["auth"]["fields"] = json!([{ "name": "enterprise", "label": "Enterprise host", "type": "host", "env": "GH_HOST" }]);
         let github = checked(raw);
         let row = with_values(6, "github", None, &[("enterprise", "ghe.example.com")]);
@@ -11052,7 +11578,7 @@ mod tests {
 
     #[test]
     fn a_helpers_service_is_started_and_stopped_by_its_manifests_own_words() {
-        let mut raw = bundled().get("your-browser").unwrap().raw.clone();
+        let mut raw = bundled().get("your-browser").unwrap().raw.read();
         raw["auth"]["extension_pair"]["daemon_args"] = json!(["daemon", "start"]);
         raw["auth"]["extension_pair"]["stop_args"] = json!(["daemon", "stop"]);
         let browser = checked(raw);
@@ -11183,23 +11709,23 @@ mod tests {
         let docker = catalog.get("docker").unwrap();
         assert!(plan_install(docker).is_ok());
         for (id, built_in, tier) in [("dev.pill.github", false, "custom"), ("dev.pill", false, "custom"), ("Dev.Pill.GitHub", false, "custom"), ("dev.pill.docker", true, "custom"), ("dev.pill.docker", false, "open_source_cli")] {
-            let mut raw = docker.raw.clone();
+            let mut raw = docker.raw.read();
             raw["id"] = json!(id);
             raw["built_in"] = json!(built_in);
             raw["tier"] = json!(tier);
             let manifest = IntegrationManifest::from_value(raw.clone()).unwrap();
-            let entry = Entry { id: "custom-docker".into(), manifest, raw, package_dir: None };
+            let entry = Entry { id: "custom-docker".into(), manifest, raw: raw.into(), package_dir: None };
             assert_eq!(plan_install(&entry).unwrap_err(), pill_proto::integrations_exec::reserved_id_refused(), "{id} {built_in} {tier}");
         }
         // Anyone else's id (and its own program name), custom: planned as before.
-        let mut raw = docker.raw.clone();
+        let mut raw = docker.raw.read();
         raw["id"] = json!("com.example.docker");
         raw["built_in"] = json!(false);
         raw["tier"] = json!("custom");
         raw["binary_name"] = json!("example-docker");
         raw["runtime"]["command"] = json!("example-docker");
         let manifest = IntegrationManifest::from_value(raw.clone()).unwrap();
-        assert!(plan_install(&Entry { id: "custom-docker".into(), manifest, raw, package_dir: None }).is_ok());
+        assert!(plan_install(&Entry { id: "custom-docker".into(), manifest, raw: raw.into(), package_dir: None }).is_ok());
     }
 
     /// An install is planned from the manifest's pin with the plugin's own
@@ -11240,7 +11766,7 @@ mod tests {
         assert!(env.get("UV_TOOL_DIR").is_some_and(|dir| dir.starts_with(INSTALL_DIR)), "{env:?}");
         // A uv install's constraints (`#13778`) go as a file of the
         // version's own folder, named by `--constraints`.
-        let mut raw = catalog.get("edgartools").unwrap().raw.clone();
+        let mut raw = catalog.get("edgartools").unwrap().raw.read();
         raw["install"]["constraints"] = json!(["mcp>=1.0,<2"]);
         let constrained = plan_install(&checked(raw)).unwrap();
         let InstallStep::Command { argv, files, .. } = &constrained.step else { panic!("{:?}", constrained.step) };
@@ -11334,11 +11860,11 @@ mod tests {
         let whole = serde_json::to_value(aws.manifest.agent_hints.agent_managed_node.as_ref().unwrap()).unwrap();
         assert_eq!(guidance(aws).get("agent_managed_node"), Some(&whole));
         assert_eq!(catalog_note(aws).get("agent_managed_node"), Some(&json!({ "transports": ["ssh_tunnel", "outbound_join"] })));
-        let mut raw = aws.raw.clone();
+        let mut raw = aws.raw.read();
         raw["agent_hints"]["agent_managed_node"]["supported"] = json!(false);
         let manifest = IntegrationManifest::from_json(&raw.to_string()).expect("it reads");
         assert!(manifest.check(None, true).is_err(), "the validator refuses a hint not supported");
-        let off = Entry { id: "aws".into(), manifest, raw, package_dir: None };
+        let off = Entry { id: "aws".into(), manifest, raw: raw.into(), package_dir: None };
         assert!(agent_managed_node(&off).is_none() && agent_managed_node_marker(&off).is_none());
         assert!(!guidance(&off).contains_key("agent_managed_node") && !catalog_note(&off).contains_key("agent_managed_node"));
         assert_eq!(catalog_entry(&off)["agent_managed_node"]["supported"], json!(false));
@@ -11376,6 +11902,32 @@ mod tests {
         assert!(check_profile_values(&catalog, "custom-tool", None, &fields(&[("region", "eu\u{2028}1")])).is_err());
     }
 
+    /// A manifest kept as text reads as it was written, whole and field by
+    /// field, and a change to it is kept; nothing reads the words until asked.
+    #[test]
+    fn a_manifest_kept_as_text_reads_as_written() {
+        let catalog = Catalog::load_embedded();
+        assert!(catalog.words.get().is_none(), "no search yet");
+        for (folder, text) in embedded::EMBEDDED_INTEGRATIONS {
+            let entry = catalog.get(&catalog_id(&IntegrationManifest::from_json(text).unwrap().id, folder)).unwrap_or_else(|| panic!("{folder} is carried"));
+            let written: Value = serde_json::from_str(text).unwrap();
+            assert_eq!(entry.raw.read(), written, "{}", entry.id);
+            assert!(matches!(entry.raw.0, std::borrow::Cow::Borrowed(_)), "{}: the program's own text", entry.id);
+            for key in ["auth", "runtime", "display_name", "category", "no_such_field"] {
+                assert_eq!(entry.raw.get(key).as_ref(), written.get(key), "{}: {key}", entry.id);
+            }
+        }
+        assert!(catalog.words("github").is_some() && catalog.words.get().is_some_and(|words| words.len() == catalog.len()));
+
+        let mut raw = RawManifest::new(r#"{ "a\u0062": 1, "ab": { "c": [2] }, "d": null }"#);
+        assert_eq!((raw.get("ab"), raw.get("d"), raw.get("e")), (Some(json!({ "c": [2] })), Some(Value::Null), None), "the last of one name, however spelled");
+        raw.edit(|raw| raw["ab"]["c"] = json!("x"));
+        assert_eq!(raw.read(), json!({ "ab": { "c": "x" }, "d": null }));
+        for unread in ["", "[1]", "null", "{"] {
+            assert_eq!(RawManifest::new(unread).get("auth"), None, "{unread:?}");
+        }
+    }
+
     /// The catalog the program carries is the one in `plugins/integrations`
     /// at its commit, entry for entry, every one of them reading.
     #[test]
@@ -11390,18 +11942,18 @@ mod tests {
         assert_eq!(bundled.skipped(), embedded.skipped());
         assert_eq!(bundled.iter().map(|e| &e.id).collect::<Vec<_>>(), embedded.iter().map(|e| &e.id).collect::<Vec<_>>());
         for (on_disk, carried) in bundled.iter().zip(embedded.iter()) {
-            assert_eq!(on_disk.raw, carried.raw, "{}", on_disk.id);
+            assert_eq!(on_disk.raw.read(), carried.raw.read(), "{}", on_disk.id);
             assert_eq!(on_disk.manifest, carried.manifest, "{}", on_disk.id);
             assert_eq!(bundled.words(&on_disk.id).map(|w| format!("{w:?}")), embedded.words(&carried.id).map(|w| format!("{w:?}")), "{}", on_disk.id);
         }
     }
 
-    /// The built-ins held back: exactly eight, sorted, each one carried
+    /// The built-ins held back: exactly three, sorted, each one carried
     /// (so one connected before still runs), told by its catalog id or its
     /// manifest's in any case, and never one whose name only begins alike.
     #[test]
-    fn the_hidden_built_ins_are_eight_shipped_ones_known_by_either_id() {
-        assert_eq!(HIDDEN_BUILT_IN_INTEGRATIONS.len(), 8);
+    fn the_hidden_built_ins_are_three_shipped_ones_known_by_either_id() {
+        assert_eq!(HIDDEN_BUILT_IN_INTEGRATIONS.len(), 3);
         assert!(HIDDEN_BUILT_IN_INTEGRATIONS.windows(2).all(|w| w[0] < w[1]), "sorted, each once: {HIDDEN_BUILT_IN_INTEGRATIONS:?}");
         let embedded = Catalog::load_embedded();
         for id in HIDDEN_BUILT_IN_INTEGRATIONS {
@@ -11411,22 +11963,48 @@ mod tests {
                 assert!(is_hidden_built_in(&said), "{said:?}");
             }
         }
-        for id in ["cloudflare", "dev.pill.cloudflare", "figma", "dev.pill.figma", "google-analytics", "dev.pill.google-search-console", "figma-code-connect", "dev.pill.stripe-link", "datadog", "neon", "stripe", "dev.pill.todoist", "linear", "dev.pill.sentry", "supabase", "jira", "dev.pill.jira", "confluence", "dev.pill.confluence", "github", "com.example.netlify", "dev.pill.", ""] {
+        for id in ["cloudflare", "dev.pill.cloudflare", "figma", "dev.pill.figma", "google-analytics", "dev.pill.google-search-console", "figma-code-connect", "dev.pill.stripe-link", "flyctl", "railway", "netlify", "heroku", "dev.pill.planetscale", "datadog", "neon", "stripe", "dev.pill.todoist", "linear", "dev.pill.sentry", "supabase", "jira", "dev.pill.jira", "confluence", "dev.pill.confluence", "github", "com.example.quickbooks", "dev.pill.", ""] {
             assert!(!is_hidden_built_in(id), "{id:?}");
         }
         // A review hub offers the ones it names, and no other.
-        assert!(!held_back("dev.pill.quickbooks", "jira, QuickBooks") && !held_back("jira", "jira,quickbooks"));
-        assert!(held_back("netlify", "jira,quickbooks") && held_back("quickbooks", "") && held_back("quickbooks", "quick"));
+        assert!(!held_back("dev.pill.quickbooks", "vdirsyncer, QuickBooks") && !held_back("vdirsyncer", "vdirsyncer,quickbooks"));
+        assert!(held_back("microsoft-sentinel", "vdirsyncer,quickbooks") && held_back("quickbooks", "") && held_back("quickbooks", "quick"));
     }
 
     /// The hub and the app hold back the same built-ins: each here is in the
-    /// client's `HIDDEN_CATALOG_IDS`, and no other.
+    /// client's `HIDDEN_CATALOG_IDS`, each staged one in its
+    /// `STAGED_CATALOG_IDS`, and no other.
     #[test]
     fn the_hidden_built_ins_are_the_clients() {
         let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../client/app/src/settings/integrations/catalog.ts")).unwrap();
-        let list = source.split_once("export const HIDDEN_CATALOG_IDS").and_then(|(_, rest)| rest.split_once("].flatMap((id) => [id, `dev.pill.${id}`])")).expect("the client's list, by both ids").0;
-        let client: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
-        assert_eq!(client, HIDDEN_BUILT_IN_INTEGRATIONS);
+        for (name, held) in [("HIDDEN_CATALOG_IDS", HIDDEN_BUILT_IN_INTEGRATIONS), ("STAGED_CATALOG_IDS", STAGED_BUILT_IN_INTEGRATIONS)] {
+            let list = source.split_once(&format!("export const {name}")).and_then(|(_, rest)| rest.split_once("].flatMap((id) => [id, `dev.pill.${id}`])")).expect("the client's list, by both ids").0;
+            let client: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+            assert_eq!(client, held, "{name}");
+        }
+    }
+
+    /// The hosting CLIs signed in through the browser
+    /// (`itm_01MAH8HM8XH85AXPADP0ZCZAZW`): five shipped ones, none of them
+    /// hidden for good, each withheld by either of its ids wherever the hub
+    /// does not offer them and nowhere else; no word of the hub's offers a
+    /// hidden one.
+    #[test]
+    fn the_staged_built_ins_are_offered_only_where_the_hub_says_so() {
+        assert!(pill_proto::features::PRODUCT_FEATURES.iter().any(|part| part.id == DEV_CLIS_SIGN_IN), "{DEV_CLIS_SIGN_IN} is a part a hub may offer");
+        assert_eq!(STAGED_BUILT_IN_INTEGRATIONS, ["flyctl", "heroku", "netlify", "planetscale", "railway"]);
+        let embedded = Catalog::load_embedded();
+        for id in STAGED_BUILT_IN_INTEGRATIONS {
+            let entry = embedded.get(id).unwrap_or_else(|| panic!("{id} is carried"));
+            assert!(!is_hidden_built_in(id), "{id}");
+            for said in [id.to_string(), entry.manifest.id.clone(), id.to_uppercase(), format!(" DEV.PILL.{id} ")] {
+                assert!(is_withheld_built_in(&said, false) && !is_withheld_built_in(&said, true), "{said:?}");
+            }
+        }
+        for id in ["github", "vercel", "fly", "com.example.heroku", "railway-api", "dev.pill.", ""] {
+            assert!(!is_withheld_built_in(id, false), "{id:?}");
+        }
+        assert!(HIDDEN_BUILT_IN_INTEGRATIONS.iter().all(|id| is_withheld_built_in(id, true) && is_withheld_built_in(id, false)));
     }
 
     /// `PILL_HUB_PLUGINS` names the folder read when it holds
@@ -11606,7 +12184,7 @@ mod tests {
     #[test]
     fn a_smoke_profiles_text_dummy_is_one_its_pattern_takes() {
         // Argo CD's own sign-in, asking for an upper-case key and digits.
-        let mut raw = bundled().get("argocd").unwrap().raw.clone();
+        let mut raw = bundled().get("argocd").unwrap().raw.read();
         raw["auth"]["fields"].as_array_mut().unwrap().extend([
             json!({ "name": "project", "label": "Default project key", "required": false, "pattern": "[A-Z][A-Z0-9_]{1,99}" }),
             json!({ "name": "board", "label": "Default board ID", "required": false, "pattern": "[1-9][0-9]{0,17}" }),
@@ -11730,6 +12308,31 @@ mod tests {
         let first = plan_owner_step(contabo, DEFAULT_PROFILE, None, OwnerStep::Probe).unwrap();
         let config = first.secret_config_file.expect("never left to the owner's ~/.cntb.yaml");
         assert_eq!(config.entries.len(), 2, "no field yet: the secrets alone, {config:?}");
+    }
+
+    /// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: `profiles.isolate_home` reaches
+    /// every run the hub plans of it (an agent's call, its probe, an
+    /// owner's step before a profile is kept), and no run of a manifest
+    /// that leaves it out.
+    #[test]
+    fn plan_profile_carries_isolate_home_on_every_run_of_a_manifest_that_asks() {
+        let catalog = bundled();
+        let contabo = catalog.get("contabo").expect("contabo is bundled");
+        let row = with_values(1, "contabo", None, &[("client_id", "INT-1234567"), ("api_user", "ops@example.com")]);
+        let planned = |entry: &Entry| {
+            let run = plan_profile(entry, Some(&row), plan_run(entry, "work", &v(&["get", "instances", "-o", "json"])).unwrap()).unwrap();
+            let IntegrationOp::Probe { run: probe, .. } = plan_probe(entry, Some(&row), 5_000).unwrap() else { panic!("a probe") };
+            let first = plan_owner_step(entry, DEFAULT_PROFILE, None, OwnerStep::Probe).unwrap();
+            [run, probe, first]
+        };
+        for run in planned(contabo) {
+            assert!(run.isolate_home, "{run:?}");
+            let op = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+            assert!(crate::files::isolate_home_gate(&op, false, "Studio").unwrap_err().contains("update Pill on that machine"));
+        }
+        let mut shared = contabo.clone();
+        shared.manifest.profiles.as_mut().unwrap().isolate_home = false;
+        assert!(planned(&shared).iter().all(|run| !run.isolate_home), "left out, macOS keeps the person's HOME");
     }
 
     /// `itm_01M9WFBJET4S81Z8PMY4NYWDV1`: Stripe Link as the hub plans it. A
@@ -12163,6 +12766,10 @@ mod tests {
         assert!(said(threads[0].clone()).await.contains(refused));
         assert!(said("thr_01JD0000000000000000000099".parse().unwrap()).await.contains(refused), "a thread the record does not hold");
         assert!(said(threads[1].clone()).await.contains("is away"), "on the machine: let through to it");
+        // Seen or not, whether it is connected: this one never was.
+        for (thread, sees) in [(threads[0].clone(), false), ("thr_01JD0000000000000000000099".parse().unwrap(), false), (threads[1].clone(), true)] {
+            assert_eq!(super::node_visible_to_thread(&hub.way, &thread, &node).await, Ok(sees), "{thread}");
+        }
     }
 
     /// What a host's check of `profile`, begun where it stands now, found:
@@ -12393,7 +13000,7 @@ mod tests {
     /// where the old way's sign-in would go on. No built-in has both.
     #[test]
     fn a_pasted_codes_profile_and_a_keys_never_trade_ways() {
-        let mut raw = bundled().get("gcp").expect("gcp").raw.clone();
+        let mut raw = bundled().get("gcp").expect("gcp").raw.read();
         let mut account = raw["auth"].clone();
         account.as_object_mut().unwrap().extend([("id".to_owned(), json!("browser")), ("name".to_owned(), json!("Account"))]);
         raw["auth"] = json!({

@@ -654,6 +654,23 @@ EOF
 /// never see.
 const MACHINES_KEY: &str = "sk-pill-vm-check-on-the-machine-only";
 
+/// Takes out of the stand-in's run what this machine's own runs have: their
+/// credentials, the headers their requests carry, and the collector they send
+/// what is said to ([`zeron_harness::claude::collector_env`]), whose address and
+/// headers are no business of a check's; by these two, and by what they trust,
+/// its arguments would be others.
+fn without_the_machines_own(command: &mut tokio::process::Command) {
+    for var in super::egress::credential_vars() {
+        command.env_remove(var);
+    }
+    for var in [exec::CLAUDE_HEADERS, exec::CLAUDE_TRUSTS] {
+        command.env_remove(var);
+    }
+    for (var, _) in zeron_harness::claude::collector_env(&Default::default(), |_| String::new()).0 {
+        command.env_remove(var);
+    }
+}
+
 /// A run of the stand-in as the engine starts an isolated thread's harness.
 fn stand_in_run(manager: &VmManager, program: &Path, data: &Path, key: &str, folder: &Path, model: &str, args: &[&str]) -> anyhow::Result<tokio::process::Command> {
     let env = manager.env_for(key).ok_or_else(|| anyhow::anyhow!("the thread has no VM"))?;
@@ -670,9 +687,7 @@ fn stand_in_run(manager: &VmManager, program: &Path, data: &Path, key: &str, fol
         command.args(["vm-exec", "--socket", &env["PILL_VM_SOCKET"], "--vm", &env["PILL_VM"], "--harness", "--egress", &env["PILL_VM_EGRESS"], "--mode-file", &env["PILL_VM_MODE_FILE"], "--", "claude"]);
         command
     };
-    for var in super::egress::credential_vars() {
-        command.env_remove(var);
-    }
+    without_the_machines_own(&mut command);
     command.args(args).envs(env).env("ANTHROPIC_BASE_URL", model).env("ANTHROPIC_API_KEY", MACHINES_KEY).current_dir(folder);
     command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     Ok(command)
@@ -904,6 +919,35 @@ mod tests {
         for (whole, few) in [(0, true), (BOTH_LINES, true), (BOTH_LINES + 1, false), (313, false), (all, false)] {
             assert_eq!(too_few_lines(VmDriverKind::VirtualizationFramework, whole), few, "{whole}");
         }
+    }
+
+    #[test]
+    fn the_stand_ins_run_is_given_no_credential_and_no_collector_of_this_machines() {
+        let mut command = tokio::process::Command::new("true");
+        let own = ["ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS", "NODE_TLS_REJECT_UNAUTHORIZED", "CLAUDE_CODE_ENABLE_TELEMETRY", "ENABLE_ENHANCED_TELEMETRY_BETA", "BETA_TRACING_ENDPOINT", "OTEL_LOG_RAW_API_BODIES", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_LOGS_HEADERS"];
+        command.envs(own.map(|name| (name, "the-machines")));
+        without_the_machines_own(&mut command);
+        let given: std::collections::BTreeMap<_, _> = command.as_std().get_envs().collect();
+        for name in own {
+            assert_eq!(given.get(std::ffi::OsStr::new(name)), Some(&None), "{name}");
+        }
+    }
+
+    /// All a run is told by its arguments of the variables it has, the check
+    /// takes out of the stand-in's: what is left on this machine changes none.
+    #[test]
+    fn the_stand_ins_arguments_are_the_same_whatever_this_machine_has() {
+        let arguments = |env: &std::collections::BTreeMap<String, String>| {
+            let mut arguments = vec!["--print".to_owned()];
+            exec::hold_claude_to_its_own(&mut arguments, env);
+            arguments
+        };
+        let mut command = tokio::process::Command::new("true");
+        command.envs([("ANTHROPIC_CUSTOM_HEADERS", "x-key: the-machines"), ("NODE_TLS_REJECT_UNAUTHORIZED", "0"), ("CLAUDE_CODE_ENABLE_TELEMETRY", "1"), ("LANG", "C")]);
+        without_the_machines_own(&mut command);
+        let left: std::collections::BTreeMap<String, String> = command.as_std().get_envs().filter_map(|(name, value)| Some((name.to_str()?.to_owned(), value?.to_str()?.to_owned()))).collect();
+        assert_eq!(left, [("LANG".to_owned(), "C".to_owned())].into());
+        assert_eq!(arguments(&left), arguments(&Default::default()));
     }
 
     #[test]

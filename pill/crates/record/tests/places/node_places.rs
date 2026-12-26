@@ -230,7 +230,7 @@ fn a_revoked_machines_place_goes_or_is_switched_off() {
     w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = thread_row(&w, &thread).turn.clone().expect("a turn, running at its pin");
     assert_eq!(thread_row(&w, &thread).place.as_ref(), Some(&place));
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(busy.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(busy.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     let revoked = w.ok(w.member(), Command::NodeRevoke(OnNode { node: busy.clone() }));
     let said = events_of(&revoked.events, EventKind::NodeRevoked);
     assert_eq!(said[0].detail["running"], serde_json::json!([thread]));
@@ -480,7 +480,7 @@ fn a_turn_run_at_a_fallback_place_moves_the_thread_there() {
     let thread = w.thread(Some(&launch), "Tidy");
     w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = thread_row(&w, &thread).turn.clone().unwrap();
-    let started = w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(b.clone()), harness: None, model: None, after: None, place: Some(pb.clone()), message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    let started = w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(b.clone()), harness: None, model: None, after: None, place: Some(pb.clone()), message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     let row = thread_row(&w, &thread);
     assert_eq!((row.place.as_ref(), row.node.as_ref()), (Some(&pb), Some(&b)));
     let running = events_of(&started.events, EventKind::TurnRunning);
@@ -491,7 +491,7 @@ fn a_turn_run_at_a_fallback_place_moves_the_thread_there() {
     w.ok(w.member(), Command::ThreadPinPlace(ThreadPinPlace { thread: thread.clone(), place: Some(pa.clone()) }));
     w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = thread_row(&w, &thread).turn.clone().unwrap();
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(b.clone()), harness: None, model: None, after: None, place: Some(pb.clone()), message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(b.clone()), harness: None, model: None, after: None, place: Some(pb.clone()), message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     assert_eq!(thread_row(&w, &thread).place.as_ref(), Some(&pa));
 }
 
@@ -684,7 +684,7 @@ fn a_turn_is_never_moved_to_a_place_that_filled_up_meanwhile() {
     let ([on_laptop, on_desktop], _, [pa, pb]) = two_full_machines(&mut w);
     let desktop = place_row(&w, &pb).unwrap().node;
     let turn = thread_row(&w, &on_laptop).turn.unwrap();
-    let start = Command::HubTurnStarted(TurnStart { thread: on_laptop.clone(), turn, node: desktop, harness: None, model: None, after: None, place: Some(pb.clone()), message: None, sandbox_provider: None, sandbox_workspace: None });
+    let start = Command::HubTurnStarted(TurnStart { thread: on_laptop.clone(), turn, node: desktop, harness: None, model: None, after: None, place: Some(pb.clone()), message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false });
     let refused = w.hub(start.clone()).unwrap_err();
     assert!(matches!(&refused, Rejected::Full { capacity: Capacity::Place { place }, .. } if *place == pb), "{refused:?}");
     let row = thread_row(&w, &on_laptop);
@@ -759,6 +759,34 @@ fn a_stranded_turns_wait_goes_with_its_turn() {
     assert!(entry(&w, &on_laptop).unwrap().stranded.is_empty());
 }
 
+/// Sent to a cloud sandbox while it waits for a machine's room, and no more
+/// sandboxes may be awake: it waits for a sandbox's room alone, as long in
+/// line as it was, never given a machine's, and the room it had is free.
+#[test]
+fn a_stranded_turn_sent_to_a_cloud_sandbox_waits_for_a_sandboxs_room_alone() {
+    let mut w = World::new();
+    let ([on_laptop, on_desktop], [next, last], [pa, pb]) = two_full_machines(&mut w);
+    w.hub(stranded(&w, &on_laptop, &[&pb])).unwrap();
+    let entered_at = entry(&w, &on_laptop).unwrap().entered_at;
+    let capabilities = SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false };
+    w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Custom, plugin: "/opt/cloud".into(), name: Some("Cloud".into()), credential: None, fields: Some(SandboxFields::default()), capabilities: Some(capabilities), key: None, setup_url: None, tier: None, use_for_heavy_jobs: false }));
+    let cloud = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
+    let target: ExecTarget = serde_json::from_value(serde_json::json!(format!("sandbox:{cloud}"))).unwrap();
+    w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: on_laptop.clone(), target: Some(target), continue_with: None }));
+
+    let turn = thread_row(&w, &on_laptop).turn.unwrap();
+    let waits = Command::HubTurnSandboxWait(TurnSandboxWait { thread: on_laptop.clone(), turn: turn.clone(), provider: Some(cloud.clone()) });
+    let waits_for = Capacity::Sandbox { provider: Some(cloud) };
+    assert_eq!(w.hub(waits).unwrap().output, Output::Queued { who: Runner::Thread { thread: on_laptop.clone() }, waits_for: waits_for.clone(), turn: Some(turn) });
+    let waiting = entry(&w, &on_laptop).unwrap();
+    assert_eq!((waiting.waits_for, waiting.stranded.is_empty(), waiting.entered_at), (waits_for, true, entered_at));
+    assert_eq!(thread_row(&w, &next).place, Some(pa), "the laptop's room is another's");
+
+    ends(&mut w, &on_desktop);
+    assert_eq!(thread_row(&w, &last).place, Some(pb));
+    assert_eq!(thread_row(&w, &on_laptop).state, ThreadState::Queued, "a machine's room is not what it waits for");
+}
+
 /// Said to be stranded again with nothing changed, nothing is written.
 #[test]
 fn a_turn_said_to_be_stranded_again_changes_nothing() {
@@ -784,7 +812,7 @@ fn a_turn_given_room_elsewhere_never_goes_back_over_its_machines_room() {
 
     let laptop = place_row(&w, &pa).unwrap().node;
     let turn = thread_row(&w, &on_laptop).turn.unwrap();
-    let back = |message: Option<&str>| Command::HubTurnStarted(TurnStart { thread: on_laptop.clone(), turn: turn.clone(), node: laptop.clone(), harness: None, model: None, after: None, place: None, message: message.map(str::to_owned), sandbox_provider: None, sandbox_workspace: None });
+    let back = |message: Option<&str>| Command::HubTurnStarted(TurnStart { thread: on_laptop.clone(), turn: turn.clone(), node: laptop.clone(), harness: None, model: None, after: None, place: None, message: message.map(str::to_owned), sandbox_provider: None, sandbox_workspace: None, in_vm: false });
     let refused = w.hub(back(Some("m-1"))).unwrap_err();
     assert!(matches!(&refused, Rejected::Full { capacity: Capacity::Place { place }, .. } if *place == pa), "{refused:?}");
     let row = thread_row(&w, &on_laptop);
@@ -809,7 +837,7 @@ fn a_turn_its_machine_began_is_never_refused_for_that_machines_room() {
 
     let laptop = place_row(&w, &pa).unwrap().node;
     let turn = thread_row(&w, &on_laptop).turn.unwrap();
-    w.hub(Command::HubTurnStarted(TurnStart { thread: on_laptop.clone(), turn, node: laptop.clone(), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: on_laptop.clone(), turn, node: laptop.clone(), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     let row = thread_row(&w, &on_laptop);
     assert_eq!((row.state, row.place, row.node), (ThreadState::Running, Some(pa), laptop));
 }

@@ -779,16 +779,20 @@ pub(crate) fn profile_checked(ctx: &mut Ctx, a: &IntegrationProfileChecked) -> R
         }
     }
     let passed = a.auth_state == ProfileAuthState::Ok;
+    let label = a.account_label.as_deref().map(str::trim).filter(|label| passed && *label != row.account_label).map(str::to_owned);
     let reason = a.reason.as_deref().map(str::trim).filter(|r| !r.is_empty()).map(health_words);
     let found = health_found(&row, a.auth_state, a.transient);
     // Each check is when it was last tested (Wave B), even one that finds
     // it as it was; the same check at the same moment changes nothing but
     // an ask raised since it was found good, which a pass answers.
-    if row.auth_state == found.auth_state && row.auth_reason == found.reason(&row, reason.as_ref()) && row.last_tested_at == Some(ctx.now) && row.health_consecutive_failures == found.failures {
+    if label.is_none() && row.auth_state == found.auth_state && row.auth_reason == found.reason(&row, reason.as_ref()) && row.last_tested_at == Some(ctx.now) && row.health_consecutive_failures == found.failures {
         if passed && super::ask::integration_profile_healthy(ctx, &row)? {
             return Ok(Output::Done);
         }
         return skipped("it was found so already");
+    }
+    if let Some(label) = label {
+        row.account_label = label;
     }
     let before = row.auth_state;
     // A profile from before this was kept, good at its last check with no
@@ -1122,13 +1126,6 @@ impl FindRow for SqliteStore {
     }
 }
 
-impl FindRow for rusqlite::Connection {
-    type Error = ctx::Stop;
-    fn find_row<T: ctx::Stored>(&self, key: &str) -> R<Option<T>> {
-        ctx::get(self, key)
-    }
-}
-
 /// The machine whose Isolated VM a thread runs in, if it runs in one: its
 /// own target's, else, with none of its own, the one it inherits from its
 /// role, its project or the workspace, as the hub places it
@@ -1168,23 +1165,21 @@ fn vm_host<L: FindRow>(look: &L, thread: &Thread) -> Result<Option<NodeId>, L::E
     Ok(vm(effective_for_bound(None, role.as_ref(), project.as_ref(), workspace.as_ref(), bound)))
 }
 
-/// Whether a thread runs in a machine's Isolated VM ([`vm_host`]), read
-/// from the record's connection alone.
-pub(crate) fn runs_in_vm(conn: &rusqlite::Connection, thread: &Thread) -> R<bool> {
-    Ok(vm_host(conn, thread)?.is_some())
-}
-
 /// Where a thread runs, as far as the record says: the provider whose
 /// cloud sandbox its running turn was placed in
 /// (`Thread::turn_sandbox_provider`), fixed for that turn whatever its
 /// target becomes meanwhile (a turn that retargets itself to `vm:<node>`
 /// never takes that VM's scope before its next turn, as the hub's
-/// `hub_skills::turn_runtime` holds it too); else an Isolated VM on the node
-/// its target names, its own or the one it inherits ([`vm_host`]: never
+/// `hub_skills::turn_runtime` holds it too); else the Isolated VM its running
+/// turn was placed in (`Thread::turn_in_vm`), fixed the same; else one on the
+/// node its target names, its own or the one it inherits ([`vm_host`]: never
 /// read as that node itself); else the node it is on (a sandbox's node is that
 /// sandbox, [`known_runtime`]); else the sandbox provider its target names,
-/// or the node. A thread on none of these (a sandbox not chosen yet among
-/// several, or no turn running in one) has no runtime: a no. The one copy:
+/// or the node. A turn the hub said runs on no machine
+/// (`containment::runs_off_machines`) is never on a machine or in a VM, only
+/// in the sandbox its target names. A thread on none of these (a sandbox not
+/// chosen yet among several, or no turn running in one) has no runtime: a no.
+/// The one copy:
 /// the hub's `access_policy::runtime_of` is this.
 pub fn runtime_of(store: &SqliteStore, thread: &Thread) -> Result<Option<EffectiveRuntime>, StoreError> {
     runtime_by(store, thread)
@@ -1208,12 +1203,22 @@ fn runtime_by<L: FindRow>(look: &L, thread: &Thread) -> Result<Option<EffectiveR
     // turn, gone when it ends. First, so a target changed mid-turn (a
     // thread may retarget itself) never changes the scope it runs under.
     let turn_sandbox = thread.turn_sandbox_provider.as_ref().filter(|_| thread.turn_in_sandbox && thread.node.is_none());
-    let said = match (turn_sandbox, vm_host(look, thread)?, &thread.node, &thread.target) {
+    // So too the Isolated VM it was placed in: its host is the machine the
+    // turn runs on, never the one a target changed since names.
+    let vm = vm_host(look, thread)?;
+    let vm = if thread.turn_in_vm { thread.node.clone().or(vm) } else { vm };
+    // Nor is one the hub said runs on no machine, in a sandbox nothing it is
+    // set to allows now (a sandbox's own turn, its thread set to run on a
+    // machine since), ever on the machine, or in the VM, its row or its target
+    // names: only a sandbox its target names, else a place not known.
+    let off_machines = !thread.turn_in_vm && super::containment::runs_off_machines(thread);
+    let (vm, node) = if off_machines { (None, None) } else { (vm, thread.node.as_ref()) };
+    let said = match (turn_sandbox, vm, node, &thread.target) {
         (Some(provider), _, _, _) => EffectiveRuntime::Sandbox { provider: provider.clone() },
         (None, Some(host_node), _, _) => EffectiveRuntime::Vm { host_node },
         (None, None, Some(node), _) => EffectiveRuntime::Node { node: node.clone() },
         (None, None, None, Some(ExecTarget::Sandbox { provider })) => EffectiveRuntime::Sandbox { provider: provider.clone() },
-        (None, None, None, Some(ExecTarget::Node { node })) => EffectiveRuntime::Node { node: node.clone() },
+        (None, None, None, Some(ExecTarget::Node { node })) if !off_machines => EffectiveRuntime::Node { node: node.clone() },
         _ => return Ok(None),
     };
     known_by(look, &said)

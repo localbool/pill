@@ -61,6 +61,7 @@ fn template(id: &'static str, title: &'static str, icon: &'static str, scope: St
         layout: SidebarPageLayout::Wide,
         contracts: &[],
         html: "<main class=\"u-page\"><h2>Sample</h2><div id=\"rows\"></div></main><script>pill.ready();</script>",
+        bundle_sha256: "",
         sample_json: r#"{"rows":[{"title":"Sample row"}]}"#,
     }
 }
@@ -474,7 +475,7 @@ const MATRIX: &str = "video_production.delivery_matrix";
 fn older_matrix() -> &'static [StockViewSpec] {
     let now = pill_hub::stock_views::find(pill_hub::stock_views::STOCK_VIEWS, MATRIX).unwrap();
     let html = "<main class=\"u-page\"><h2>Delivery Matrix</h2></main><script>pill.ready();</script>";
-    Box::leak(vec![StockViewSpec { template_version: "0.9.0", html, ..*now }].into_boxed_slice())
+    Box::leak(vec![StockViewSpec { template_version: "0.9.0", html, bundle_sha256: "", ..*now }].into_boxed_slice())
 }
 
 /// A copy of the older Delivery Matrix on a project's sidebar, as the hub
@@ -622,7 +623,7 @@ async fn an_update_cut_off_mid_publish_still_writes_its_bundle_and_lets_leases_g
     let (record, way, member) = (w.hub.record.clone(), w.hub.way.clone(), w.owner.clone());
     let args = json!({ "page": kept, "expected_version": before.version });
     let asked = tokio::spawn(async move {
-        let with = pill_hub::registry::ReadWith { now: 1_900_000_000_000, transcripts: None, past: None, places: None, way: Some(&way), stores: None, decider: None, outbox: None };
+        let with = pill_hub::registry::ReadWith { now: 1_900_000_000_000, transcripts: None, past: None, places: None, way: Some(&way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         pill_hub::view_offers::read(&record, &with, &Actor::Member { member }, "view_offer.update", args).await
     });
     tokio::time::sleep(Duration::from_millis(1500)).await;

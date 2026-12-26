@@ -17,6 +17,8 @@ import { render } from "@solidjs/web";
 import { bindPersistentLayer } from "@ui-sdk/core";
 import type { JSX } from "@solidjs/web";
 import { Ic } from "../ui";
+import { StreamProgressBar } from "./StreamProgressBar";
+import type { StreamProgress } from "../files/progress";
 import { copyText } from "../clipboard";
 import { letterIs } from "../shell/shortcuts";
 import { isTypingActive } from "../shell/typing";
@@ -27,6 +29,7 @@ import type { SwipeEl } from "./toastSwipe";
 import type { Box, ToastAction, ToastDetailItem, ToastDetails, ToastItem, ToastOptions, ToastPart, ToastRing, ToastTone } from "./toastModel";
 import "./frame";
 import "./toast-rich.css";
+import { lessMotion } from "../appearance/motion";
 
 export type { ToastAction, ToastDetailItem, ToastDetails, ToastItem, ToastOptions, ToastPart, ToastRing, ToastTone };
 
@@ -51,7 +54,7 @@ const BACK_MS = 340;
 /** How tall the deck stands at rest: its front card, and what each card drawn behind it shows below. */
 const restHeight = (front: number, up: number): number => front + Math.min(Math.max(0, up - 1), DECK - 1) * PEEK;
 
-const reduced = (): boolean => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+const reduced = (): boolean => lessMotion();
 const phoneWide = (): boolean =>
   typeof document !== "undefined" && (document.documentElement.dataset.uAt === "phone" || (typeof matchMedia === "function" && matchMedia("(max-width: 600px)").matches));
 
@@ -655,11 +658,11 @@ function Parts(props: { parts: ToastPart[] }): JSX.Element {
       <For each={view().shown}>
         {(p) => (
           <li class="u-toast-part" data-done={p.done ? "1" : undefined}>
-            <svg class="u-toast-part-mark" viewBox="0 0 14 14" aria-hidden="true">
-              <Show when={p.done} fallback={<circle cx="7" cy="7" r="4.5" />}>
-                <path d="M2.8 7.3 5.7 10.2 11.4 4.2" />
+            <span class="u-toast-part-mark" aria-hidden="true">
+              <Show when={p.done}>
+                <Ic i="i-check" class="u-ic" />
               </Show>
-            </svg>
+            </span>
             <span class="u-toast-part-l">
               <span class="u-sr">{p.done ? "Answered: " : "Still asked: "}</span>
               {p.label}
@@ -755,6 +758,16 @@ function Card(props: { t: Accessor<ToastItem> }): JSX.Element {
   };
   /** Three or more items in the footer: a phone shows each action's short label. */
   const crowded = () => acts().length + (t().details ? 1 : 0) >= 3;
+  const bytesIn = (): StreamProgress | null => {
+    const p = t().progress;
+    return p !== undefined && typeof p !== "number" ? p : null;
+  };
+  /** A file's bytes with one thing to press (Cancel): it ends the figures' own row, as it does in a viewer; no footer. */
+  const barAct = () => (bytesIn() && acts().length === 1 && !t().details ? acts()[0]! : null);
+  const percent = (): number => {
+    const p = t().progress;
+    return typeof p === "number" ? p : 0;
+  };
   const inline = () => !rich() && acts().length === 1;
   const compact = () => !rich() && acts().length === 0;
   const icon = () => t().icon ?? (t().tone === "fault" ? "i-fault" : "i-check");
@@ -847,12 +860,14 @@ function Card(props: { t: Accessor<ToastItem> }): JSX.Element {
               </Show>
               <Show when={t().subtitle}>{(s) => <span class="u-toast-s">{s()}</span>}</Show>
               <Show when={t().parts}>{(p) => <Parts parts={p()} />}</Show>
-              <Show when={t().progress !== undefined}>
+              {/* A file's bytes: the one bar every read of a file is shown by, how many of how many said under it. */}
+              <Show when={bytesIn()}>{(p) => <StreamProgressBar class="u-toast-stream" progress={p()} label={t().text} delay={0} compact={!barAct()} cancelLabel={barAct()?.label} onCancel={() => model.press(t().id, 0)} />}</Show>
+              <Show when={typeof t().progress === "number"}>
                 <span class="u-toast-prog">
                   <span class="u-toast-track">
-                    <span class="u-toast-fill" style={{ width: `${t().progress ?? 0}%` }} />
+                    <span class="u-toast-fill" style={{ width: `${percent()}%` }} />
                   </span>
-                  <span class="u-toast-pct">{Math.round(t().progress ?? 0)}%</span>
+                  <span class="u-toast-pct">{Math.round(percent())}%</span>
                 </span>
               </Show>
             </div>
@@ -887,7 +902,7 @@ function Card(props: { t: Accessor<ToastItem> }): JSX.Element {
               </div>
             )}
           </Show>
-          <Show when={!inline() && (acts().length > 0 || t().details)}>
+          <Show when={!inline() && !barAct() && (acts().length > 0 || t().details)}>
             <div class="u-toast-foot" data-crowded={crowded() ? "1" : undefined}>
               <For each={footActs()}>{(x) => <ActionBtn t={t} a={x.a} i={x.i} right={x.right} />}</For>
               <Show when={t().details}>

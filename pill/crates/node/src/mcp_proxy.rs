@@ -53,6 +53,16 @@ pub const NOT_GIVEN: &str = "this MCP server is not given to this thread's turn"
 pub const NO_HUB: &str = "the hub cannot be reached now, or does not carry MCP servers: try again shortly";
 /// What a harness is told when the hub did not answer in time.
 pub const NO_ANSWER: &str = "this MCP server took too long to answer";
+/// What a harness is told of a server hosted here while this machine
+/// answers as many of the hub's messages as it may.
+const MACHINE_BUSY: &str = "this MCP server's machine is busy: try again shortly";
+/// What a harness is told when a server's host answered with nothing.
+const GAVE_NO_ANSWER: &str = "this MCP server gave no answer";
+/// What a harness is told of a server whose session its host let go: before
+/// it was ever opened, where it could not be opened again, and otherwise.
+const NEVER_OPENED: &str = "this MCP server's session ended and was never opened: start it again";
+const NOT_REOPENED: &str = "this MCP server's session ended and could not be opened again";
+const SESSION_ENDED: &str = "this MCP server's session ended";
 /// What a harness is told of a line past [`MCP_PROXY_REPLY_MOST`].
 pub const LINE_TOO_LONG: &str = "this message is larger than an MCP server is passed (8 MiB)";
 /// How long past a call's own time a caller waits for the hub's answer.
@@ -275,7 +285,7 @@ impl McpProxy {
                 let expects = expects_reply(&req.message);
                 let Ok(permit) = self.hosting.clone().try_acquire_owned() else {
                     if expects {
-                        let busy = mcp_rpc_error(mcp_request_id(&req.message), MCP_BUSY, "this MCP server's machine is busy: try again shortly");
+                        let busy = mcp_rpc_error(mcp_request_id(&req.message), MCP_BUSY, MACHINE_BUSY);
                         self.send(NodeFrame::McpProxyReply(McpProxyReply { call_id: req.call_id, session_id: req.session_id, message: Some(busy), error: None }));
                     }
                     return;
@@ -406,7 +416,7 @@ impl McpProxy {
         match (reply.message, reply.error) {
             (Some(message), _) => Ok(Some(message)),
             (None, Some(error)) if error == MCP_SESSION_GONE => Err(Failed::Gone),
-            (None, error) => Err(Failed::Error(MCP_HOST_OFFLINE, error.unwrap_or_else(|| "this MCP server gave no answer".to_owned()))),
+            (None, error) => Err(Failed::Error(MCP_HOST_OFFLINE, error.unwrap_or_else(|| GAVE_NO_ANSWER.to_owned()))),
         }
     }
 
@@ -428,11 +438,11 @@ impl McpProxy {
                     (held.initialize.clone(), held.initialized.clone())
                 };
                 let Some(initialize) = initialize else {
-                    return Err(Failed::Error(MCP_HOST_OFFLINE, "this MCP server's session ended and was never opened: start it again".to_owned()));
+                    return Err(Failed::Error(MCP_HOST_OFFLINE, NEVER_OPENED.to_owned()));
                 };
                 match self.send_one(given, key, initialize, notices).await {
                     Ok(Some(answer)) if answer.get("error").is_none() => {}
-                    Ok(_) | Err(_) => return Err(Failed::Error(MCP_HOST_OFFLINE, "this MCP server's session ended and could not be opened again".to_owned())),
+                    Ok(_) | Err(_) => return Err(Failed::Error(MCP_HOST_OFFLINE, NOT_REOPENED.to_owned())),
                 }
                 if let Some(initialized) = initialized {
                     let _ = self.send_one(given, key, initialized, notices).await;
@@ -441,7 +451,7 @@ impl McpProxy {
             }
         }
         match self.send_one(given, key, message, notices).await {
-            Err(Failed::Gone) => Err(Failed::Error(MCP_HOST_OFFLINE, "this MCP server's session ended".to_owned())),
+            Err(Failed::Gone) => Err(Failed::Error(MCP_HOST_OFFLINE, SESSION_ENDED.to_owned())),
             done => done,
         }
     }
@@ -538,10 +548,14 @@ impl McpProxy {
                     }, if opening_task.is_some() => {
                         opening_task = None;
                         ahead = false;
-                        match parked.take() {
-                            Some(line) => line,
-                            None => continue,
-                        }
+                        let Some(line) = parked.take() else { continue };
+                        // The stream may have failed since the line was
+                        // held, unlooked at with more there to read: the key
+                        // that opened it revoked
+                        // ([`crate::tools::UntilRevoked`]). The line then
+                        // goes nowhere.
+                        still_reads(&mut read).await?;
+                        line
                     }
                     Some(message) = outgoing.recv() => {
                         write.write_all(&pill_proto::json_line::line(&message)?).await?;
@@ -651,7 +665,7 @@ impl McpProxy {
                 }
                 Err(Failed::Gone) => {
                     for id in &ids {
-                        let _ = out.send(mcp_rpc_error(Some(id), MCP_HOST_OFFLINE, "this MCP server's session ended")).await;
+                        let _ = out.send(mcp_rpc_error(Some(id), MCP_HOST_OFFLINE, SESSION_ENDED)).await;
                     }
                 }
             }
@@ -678,6 +692,16 @@ impl McpProxy {
         }
         Taken::default()
     }
+}
+
+/// Whether `read` has failed by now: looked at once, nothing taken from it
+/// and nothing waited for.
+async fn still_reads<R: AsyncBufRead + Unpin>(read: &mut R) -> std::io::Result<()> {
+    std::future::poll_fn(|cx| match std::pin::Pin::new(&mut *read).poll_fill_buf(cx) {
+        std::task::Poll::Ready(Err(err)) => std::task::Poll::Ready(Err(err)),
+        _ => std::task::Poll::Ready(Ok(())),
+    })
+    .await
 }
 
 /// What one read of a harness's stream found: a line (none at its end), or,
@@ -855,6 +879,21 @@ mod tests {
     #[test]
     fn no_hub_says_the_words_the_engine_reads() {
         assert!(NO_HUB.to_ascii_lowercase().contains(zeron_proto::MCP_INIT_HUB_UNREACHABLE), "the engine reads these words: {NO_HUB}");
+    }
+
+    /// Every passing failure this proxy words itself opens with words
+    /// zeron-proto reads as Pill's own proxy away or busy
+    /// ([`zeron_proto::MCP_INIT_PILL_PROXY_SAID`]), so a server that fails to
+    /// start on one has its turn run again: a rewording on either side fails
+    /// here.
+    #[test]
+    fn its_passing_failures_say_the_words_that_run_a_turn_again() {
+        for said in [NO_HUB, NO_ANSWER, crate::mcp_host::TOO_SLOW, crate::mcp_host::SIGNING_OUT, MACHINE_BUSY, GAVE_NO_ANSWER, NEVER_OPENED, NOT_REOPENED, SESSION_ENDED] {
+            let lower = said.to_ascii_lowercase();
+            assert!(zeron_proto::MCP_INIT_PILL_PROXY_SAID.iter().any(|passing| lower.starts_with(passing)), "{said}");
+            let error = format!("MCP load failed for docs: calling \"initialize\": {said}");
+            assert!(zeron_proto::is_transient_mcp_init_error(&error), "{error}");
+        }
     }
 
     /// Spec #35512: the hub is reached once its welcome says it carries
@@ -1050,6 +1089,42 @@ mod tests {
         session.await.unwrap().unwrap();
         let seen = hub.await.unwrap();
         assert_eq!(seen.iter().filter(|method| *method == "tools/call").count(), 1, "only the call made after it was taken up went on: {seen:?}");
+    }
+
+    /// A line held while the session's opening is unanswered goes nowhere
+    /// once the key that opened the connection is revoked, with more of the
+    /// harness's stream already there behind it: the session ends instead.
+    #[tokio::test]
+    async fn a_line_held_for_the_opening_goes_nowhere_once_its_key_is_revoked() {
+        let proxy = Arc::new(McpProxy::default());
+        proxy.set_hub_speaks(true);
+        proxy.set_turn(&thread(), vec![ResolvedMcpServer { id: server_id(), name: "docs".into(), local: false, integration: None, safety_notes: Vec::new() }]);
+        let (frames_tx, mut frames) = mpsc::unbounded_channel::<NodeFrame>();
+        proxy.send_to(Box::new(move |frame| frames_tx.send(frame).is_ok()));
+        let tools = crate::tools::Tools::open().unwrap();
+        let (mut harness, node) = tokio::io::duplex(1 << 16);
+        let (read, write) = tokio::io::split(node);
+        let read = tools.until_revoked("tk_old", tokio::io::BufReader::new(read));
+        let session = tokio::spawn(proxy.clone().session(thread(), server_id(), read, write));
+        harness.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n").await.unwrap();
+        let Some(NodeFrame::McpProxyReq(opening)) = frames.recv().await else { panic!("the opening goes on") };
+        // One line to be held, and one behind it, both found by the loop
+        // before the key goes. The one held is a notice: sent on, nothing
+        // would take it back as the session ends, as a call is.
+        for line in ["{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"search\"}}\n"] {
+            harness.write_all(line.as_bytes()).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        tools.revoke_key("tk_old");
+        let reply = McpProxyReply { call_id: opening.call_id, session_id: opening.session_id, message: Some(json!({ "jsonrpc": "2.0", "id": 1, "result": {} })), error: None };
+        proxy.take(HubFrame::McpProxyReply(reply), false);
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), session).await.expect("the session ends").unwrap();
+        assert!(ended.is_err(), "ended for its key");
+        // Time for one sent on to go.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        while let Ok(frame) = frames.try_recv() {
+            assert!(!matches!(&frame, NodeFrame::McpProxyReq(_)), "a held line went on: {frame:?}");
+        }
     }
 
     /// NH-3 Review 2b: a JSON-RPC batch from a draining slot is taken apart

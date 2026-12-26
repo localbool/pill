@@ -121,10 +121,18 @@ export interface RawWay {
   login_args?: string[];
   /** `oauth_pkce`: the program waits for the code its page shows (`gcloud`); the member pastes it into the live sign-in. */
   login_stdin_code?: boolean;
-  /** `oauth_pkce`: the program's second step, given that code in its one `{code}` (`firebase login <code>`). */
+  /**
+   * The program's second step, given the code its page shows in its one `{code}`: under `oauth_pkce` the only way to
+   * finish (`firebase login <code>`); under `device_code` for a page approved away from the profile's machine, where
+   * the first step cannot finish by itself (`flyctl auth login --code <code>`).
+   */
   login_complete_args?: string[];
   /** It signs in to AWS IAM Identity Center (`auth.aws_sso`): the manifest's own object from a hub, `true` in the roster. */
   aws_sso?: boolean | Record<string, unknown>;
+  /** For `device_code`: the tool shows a page to approve on and no code to type there (Fly.io, Netlify, Heroku). */
+  login_url_only?: boolean;
+  /** For `device_code`: the service takes the approval only from the network the profile's machine is on (Heroku). */
+  login_same_network?: boolean;
   /** The hub signs this way in itself (`oauth_pkce` with a `token_env`), a CLI's or a `stdio_mcp` server's alike: the program gets what the hub hands its machine. */
   hub_signin?: boolean;
   /**
@@ -136,6 +144,8 @@ export interface RawWay {
   telegram_auth?: { modes?: string[] };
   /** The systems this way in works on (`macos`, `linux`, `windows`); left out, every one the integration runs on. */
   os_support?: string[];
+  /** Another integration recommended over this way in (`auth.providers[].instead`): `says` is one whole sentence. */
+  instead?: { readonly id: string; readonly says: string };
 }
 
 
@@ -430,7 +440,10 @@ export interface PluginRuns {
   command?: string;
   /** Arguments always passed first. */
   args: string[];
+  /** A hosted server's address; of several behind one sign-in, the first. */
   remote_mcp_url?: string;
+  /** Every address of several servers behind one sign-in, each sent it; none for one server. */
+  remote_mcp_servers?: string[];
   /** Variables set on every run. */
   env_overrides: Record<string, string>;
   /** Variables a way in sets on every run of its own profiles, by the way's id. Their names are in `extra_envs` too. */
@@ -444,6 +457,10 @@ export interface PluginRuns {
   local_host_only: boolean;
   /** The hosts a run from another machine may reach (`permissions.network`). */
   network_hosts: string[];
+  /** The ports besides 443 such a run may reach (`runtime.egress_ports`); none from a hub that does not say it. */
+  egress_ports?: PluginEgressPort[];
+  /** The machine's own programs such a run may start (`runtime.exec_helpers`); none from a hub that does not say it. */
+  exec_helpers?: string[];
   /** No call of it reaches the network, as the hub judges it (a built-in's `runtime.offline`). */
   offline?: boolean;
   install?: { strategy: string; version?: string; package?: string; downloads: { platform: string; url: string; sha256?: string }[]; constraints: string[] };
@@ -460,6 +477,17 @@ export interface PluginRuns {
   sign_ins?: PluginSignIn[];
 }
 
+/** One port besides 443 a run from another machine may reach: the manifest's own, or the one a setup field gives. */
+export interface PluginEgressPort {
+  port?: number;
+  /** The setup field that gives the port, by name; where `port` is none. */
+  port_field?: string;
+  /** Every port the manifest itself fills that field with. */
+  default_ports: number[];
+  /** How it is held to TLS: `tls` or `smtp_starttls`. */
+  security: string;
+}
+
 /** What a plugin's manifest sets of one browser sign-in, as written (never a secret); each left out where it is. */
 export interface PluginSignIn {
   /** The way in it belongs to, where there are several. */
@@ -468,8 +496,12 @@ export interface PluginSignIn {
   hosted: boolean;
   /** The page the browser opens; may name setup fields in braces (`setup_values`). None for a hosted server. */
   authorize_url?: string;
+  /** Where its machine asks for the code to approve: a device sign-in's, which opens no `authorize_url`. */
+  device_url?: string;
   /** Where the code, and the client's secret where it has one, are sent for the tokens. */
   token_url?: string;
+  /** Where a device sign-in's token is sent as it is signed out. */
+  revoke_url?: string;
   /** What the manifest gives each setup field named above: the only choices (`chosen`), or what fills it in. */
   setup_values: { name: string; chosen: boolean; values: string[] }[];
   /** Added to the address the sign-in opens. */
@@ -562,6 +594,8 @@ export interface PairStatus {
   extension_connected: boolean;
   paired: boolean;
   browsers?: ConnectedBrowser[];
+  /** The browsers whose pairing the helper keeps, open now or closed; left out where it does not say. */
+  paired_ids?: string[];
   detected_browsers?: string[];
   reason?: string;
 }

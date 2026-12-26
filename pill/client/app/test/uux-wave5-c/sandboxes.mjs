@@ -62,7 +62,7 @@ const ago = (at, now = Date.now()) => {
 const INTEGRATED_THREADS = new Set(["boat.dev", "instabox.sh", "daytona.io", "e2b.dev", "sprites.dev", "modal.com", "blaxel.ai"]);
 const sandboxRunsThreads = (p) => (!p ? false : str(p.kind) === "integrated" ? INTEGRATED_THREADS.has(str(p.plugin)) : p.capabilities?.endpoint === true);
 const { RUNS_FAIL } = await load("settings/placesWords");
-const sb = await loadTsx("settings/Sandboxes", { "./placesWords": { RUNS_FAIL }, "../ui": { str, cap, ago }, "solid-js": { createSignal }, "./AttachPlugin": { hubWords }, "../sync": { send }, "../thread/execLocation": { sandboxRunsThreads } });
+const sb = await loadTsx("settings/Sandboxes", { "./placesWords": { RUNS_FAIL }, "../ui": { str, cap, ago }, "solid-js": { createSignal }, "./AttachPlugin": { hubWords }, "../sync": { send }, "../thread/execLocation": { sandboxRunsThreads }, "./sandboxNames": await load("settings/sandboxNames"), "../terminal/offered": { terminalOffered: () => true }, "../terminal/sandboxes": { awayWords: async () => new Map(), sandboxTerminal: () => null } });
 const S = source("settings/Sandboxes.tsx");
 
 test("Settings 14: a provider's row says what runs there now, and ends in its rank among several", () => {
@@ -354,8 +354,8 @@ test("itm_01MA0E2BKC0NXY0MBT0CWCRMDZ: the page says display users; the rows say 
   // the Places list with its Access chip (Thread Mobility S3), the Providers page with its max job size, GPU and
   // Access chips.
   assert.equal((S.match(/line=\{row\(\)\.parts\.length \? <Parts parts=\{row\(\)\.parts\} \/> : row\(\)\.line\}/g) ?? []).length, 0);
-  assert.match(S, /line=\{<ProviderLine parts=\{\[\]\} text=\{ready\(\) \? row\(\)\.line : ""\} chips=\{accessChips\(p\(\), name\)\} \/>\}/);
-  assert.match(S, /<ProviderLine parts=\{\[\]\} text=\{ready\(\) \? row\(\)\.line : ""\} chips=\{chips\(\)\} \/>/);
+  assert.match(S, /line=\{<ProviderLine parts=\{ready\(\) \? row\(\)\.parts : \[\]\} text=\{ready\(\) \? row\(\)\.line : ""\} chips=\{accessChips\(p\(\), name\)\} \/>\}/);
+  assert.match(S, /<ProviderLine parts=\{ready\(\) \? row\(\)\.parts : \[\]\} text=\{ready\(\) \? row\(\)\.line : ""\} chips=\{chips\(\)\} \/>/);
   assert.match(S, /const chips = \(\) => \[\.\.\.sizeChips\(p\(\), integrated\(\)\), \.\.\.accessChips\(p\(\), name\)\];/);
   assert.doesNotMatch(S, /<Parts parts=\{row\(\)\.parts\}/);
   // Parts stand apart with no character between (the copy floor), a comma for a screen reader alone.
@@ -478,7 +478,7 @@ test("P1-6: a write from a row answers in the ledger's words, and a refused one 
   // (0), and the count is shown only while a number holds.
   assert.match(S, /jobs_at_once: on \? jobsAtOnceOn\(j\(\)\.hub_max\) : jobsAtOnceOff\(j\(\)\.hub_max\)/);
   // Each write reads the polled count again before the switch or count lets go (no bounce back for a read).
-  assert.equal((S.match(/if \(w === true\) await live\.load\(\);/g) ?? []).length, 3);
+  assert.equal((S.match(/if \(w === true\) await live\.load\(\);/g) ?? []).length, 5, "Jobs' three, and Capacity's one on each page");
   assert.doesNotMatch(S, /void live\.load\(\);\s*return w;/);
   assert.match(S, /min=\{1\} max=\{JOBS_MOST\} refused="Not saved" write=\{\(n\) => setJobs\(n\)\}/);
   // A provider's switch and count read the workspace row alone, never the polled count (it lags a write).
@@ -569,7 +569,7 @@ test("itm_01MA4WR7899877CGHXGD59H3AK: every page that shows jobs shares one poll
   assert.doesNotMatch(S, /\.finally\(\(\) => \{[^}]*setJobsLoaded/, "never loaded just for having come back");
   assert.equal((S.match(/setJobsLoaded\(/g) ?? []).length, 2, "an answer, or the second failure in a row");
   // R-1: a line that opens reads them at once (not at the next tick), only while a page shows them, the app in view.
-  assert.match(S, /import \{ link, read, send, useRows, useRowsLoaded \} from "\.\.\/sync";/);
+  assert.match(S, /import \{ link, read, send, the, useRows, useRowsLoaded \} from "\.\.\/sync";/);
   assert.match(S, /createEffect\(link, \(\) => void \(on\(\) && !document\.hidden && loadJobsNow\(\)\), \{ defer: true \}\);/);
   // M-1: a row says nothing until the first read is back (or the stand-in is up): never a count guessed from `count` first.
   assert.match(S, /return \{ now: jobsNow, load: reloadJobsNow, loaded: jobsLoaded \};/);
@@ -784,19 +784,24 @@ test("Active table: Name, Type, State and size; the rest on the sandbox's page; 
   const list = S.slice(S.indexOf("function SandboxList("), S.indexOf("export const rankWords"));
   for (const gone of ['name: "Project"', 'name: "Image"', 'name: "Up"', 'name: "Last active"', 'name: "Sandbox"']) assert.ok(!list.includes(gone), `${gone} left the table`);
   // On the phone: what it is and how it stands, its size at the end.
-  assert.match(list, /line: \[kind, state\]\.filter\(Boolean\)\.join\(", "\) \|\| undefined,/);
-  assert.match(list, /value: size\.filter\(Boolean\)\.join\(", "\) \|\| undefined,/);
-  // No mid-dot anywhere on these pages (design-system-and-ux §1): not in a word drawn, not in a join.
-  assert.doesNotMatch(S, /·/, "a mid-dot in Sandboxes.tsx");
+  assert.match(list, /line: \[kind, state\]\.filter\(Boolean\)\.join\(" \\u00b7 "\) \|\| undefined,/);
+  assert.match(list, /value: size\.filter\(Boolean\)\.join\(" \\u00b7 "\) \|\| undefined,/);
+  // A mid-dot parts a row's facts (design-system-and-ux §1, dec_01MAKQ0SYQGXTGWN81XQRSBY6R), written as its escape in a
+  // join: never typed into a word drawn.
+  assert.doesNotMatch(S, /·/, "a mid-dot typed in Sandboxes.tsx");
   // A provider's sandbox that says nothing of what it runs: a dash under Type, never "Job" on no evidence.
   assert.match(list, /cells: \[name, kind \|\| "—", state, \.\.\.size\],/);
   const page = S.slice(S.indexOf("function SandboxPage("));
+  // The Terminal is reached on a sandbox's own page (and from a phone's More), never from a column of the table; its row
+  // leads there as a machine's does (Places), or says why not.
+  assert.doesNotMatch(list, /name: "Terminal"|<LTable[^>]* act=/);
+  assert.match(page, /<Show when=\{t\(\)\.node\} fallback=\{<LRow name="Terminal" value=\{t\(\)\.word\} \/>\}>\s*\{\(node\) => <LRow name="Terminal" value="Ready" onOpen=/);
   for (const fact of ['name="Type"', 'name="Thread"', 'name="Job"', 'name="Project"', '["Image"', '["Up"', '["Last active", agoWords(', '["CPU"', '["RAM"']) assert.ok(page.includes(fact), `${fact} on the sandbox's page`);
   // What runs, as the hub counted the whole list (the same on every frame), else the provider's own count.
-  assert.match(S, /<LSection name="Active" note=\{runningNow\(\) \? <Parts parts=\{activeNote\(runningNow\(\), listOther\(\)\)\} \/> : undefined\}>/);
+  assert.match(S, /<LSection name="Active" note=\{runningNow\(\) \|\| starting\(\) \? <Parts parts=\{activeNote\(runningNow\(\), listOther\(\), starting\(\)\)\} \/> : undefined\}>/);
   assert.match(S, /const runningNow = \(\) => listRunning\(\) \?\? count\(\);/);
-  assert.match(S, /props\.onRunning\?\.\(a\.running, runningOf\(a\.running_other\)\)/);
-  assert.match(S, /onRunning=\{\(n, other\) => void \(setListRunning\(n\), setListOther\(other\)\)\}/);
+  assert.match(S, /props\.onRunning\?\.\(a\.running, runningOf\(a\.running_other\), a\.capped === true\)/);
+  assert.match(S, /onRunning=\{\(n, other, capped\) => void \(setListRunning\(n\), setListOther\(other\), setListCapped\(capped\)\)\}/);
   // N-1 (itm_01MA6RDC8R68ABKDA82CYM8HCG): the head counts what the provider lists; those neither a thread's nor a job's
   // (which the row, counting threads and jobs, leaves out) said apart, so "5 running" over "3 threads and 1 job
   // running" says where the fifth is. None from an older hub: the count alone, as before.
@@ -804,6 +809,15 @@ test("Active table: Name, Type, State and size; the rest on the sandbox's page; 
   assert.deepEqual(sb.activeNote(5, 1), ["5 running", "1 outside Pill"]);
   assert.deepEqual(sb.activeNote(2, 9), ["2 running", "2 outside Pill"], "never more than run");
   for (const bad of [undefined, null, -3, Number.NaN, "x"]) assert.deepEqual(sb.activeNote(4, bad), ["4 running"], String(bad));
+  // What Pill counts as live and the provider does not list yet is being made here: said, so Active never says less
+  // than Capacity under it. Never guessed before the list is read, nor from one cut short.
+  assert.equal(sb.startingOf(1, 0, 0), 1);
+  assert.equal(sb.startingOf(3, 2, 0), 1);
+  assert.equal(sb.startingOf(3, 5, 2), 0, "two of those listed are not Pill's: three are");
+  assert.equal(sb.startingOf(1, null, 0), 0);
+  assert.equal(sb.startingOf(9, 5, 0, true), 0);
+  assert.deepEqual(sb.activeNote(0, 0, 1), ["1 starting"]);
+  assert.deepEqual(sb.activeNote(2, 1, 1), ["2 running", "1 starting", "1 outside Pill"]);
   for (const parts of [sb.activeNote(5, 1), sb.activeNote(1, 1)]) for (const t of parts) assert.doesNotMatch(t, /·|active/, t);
   // A sandbox's page read by its address names it as the list does (P2-3).
   assert.match(S, /seenSandbox\(str\(p\(\)\.id\), s, sandboxDisplayName\(s, ""\)\), setRow/);

@@ -147,7 +147,7 @@ test("the phone's room under a name and between sections, and a refusal in the f
   assert.equal(named.length, 1, "one rule sets a name's room: a second would take it back");
   assert.match(named[0], /padding: 0 0 8px;/);
   // 32 over every part but the first, whatever the first is: Transcription's switch is no section.
-  assert.ok(rules.some(([sel, body]) => sel.includes('html[data-u-at="phone"] .us-page .u-set-col > :not(.sr, .u-sr) ~ *') && body === "margin-top: 32px;"));
+  assert.ok(rules.some(([sel, body]) => sel.includes('html[data-u-at="phone"] .us-page .u-set-col > :not(:first-child):where(:not(:is(.sr, .u-sr):first-child + *))') && body === "margin-top: 32px;"));
   // An alert alone turns red: a status or a hint that shares its class keeps its own colour.
   const red = rules.filter(([sel, body]) => /--u-fault/.test(body) && sel.some((x) => /\.why/.test(x)));
   assert.deepEqual(red.map(([sel]) => sel), [[':is(.us-page, .pjp, .us-sheet) .why[role="alert"]']]);
@@ -658,7 +658,7 @@ test("General waits whole: its list asked again the moment a line opens, its def
   assert.match(page, /<Show\s+when=\{ready\(\)\}\s+fallback=\{\s*<div class="us-gen-wait" aria-busy="true">\s*<Skeleton lines=\{8\} \/>/);
   assert.match(settings, /const GENERAL_WAIT_MS = 2500;/);
   // An older hub's refusal settles the defaults; a line that is down never does.
-  assert.match(settings, /\.catch\(\(e\) => \{\s*if \(!lineDown\(e\)\) setDefaultsSettled\(true\);/);
+  assert.match(source("settings/workspaceDefaults.ts"), /\.catch\(\(e\) => \{\s*if \(!lineDown\(e\)\) setDefaultsSettled\(true\);/);
   // Resources' list and rows are waited on too, from a copy read whole and past a catch-up's first part once (never
   // `caughtUp`, which a slow copy holds back), unless it was emptied since to be sent again.
   assert.match(settings, /new Set\(\["first", "history", "ready"\]\)/);

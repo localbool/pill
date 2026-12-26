@@ -250,8 +250,12 @@ test("every built-in's icon: drawn from the build's data, one for each manifest,
   const parts = source("settings/integrations/parts.tsx");
   // A member's plugin icon is read and drawn as data too (iconParse.ts, thread/integrationIcon.ts), never as HTML.
   for (const src of [parts, area, ints, source("settings/integrations/iconParse.ts"), source("thread/integrationIcon.ts")]) assert.doesNotMatch(src, /innerHTML|outerHTML|insertAdjacentHTML|dangerouslySetInnerHTML|DOMParser|createContextualFragment/);
-  assert.match(parts, /export function IntegrationIcon\(props: \{ id\?: string; kind\?: IconKind; svg\?: string; size\?: 26 \| 28 \| 32 \| 36 \}\)/);
-  for (const k of ["plugin:", "legacy:", "git:", "retired:"]) assert.ok(parts.includes(`  ${k} { attrs: LINE`), `the ${k} glyph`);
+  assert.match(parts, /export function IntegrationIcon\(props: \{ id\?: string; kind\?: IconKind; svg\?: string; size\?: 20 \| 26 \| 28 \| 32 \| 36 \}\)/);
+  // What has no mark of its own wears Pill's icon for it, from the sprite.
+  for (const k of ["plugin", "legacy", "git", "retired", "blank"]) {
+    assert.ok(parts.includes(`  ${k}: "i-${k}",`), `the ${k} icon`);
+    assert.ok(source("design/sprite.svg").includes(`<symbol id="i-${k}"`), `i-${k} is in the sprite`);
+  }
   // The generator refuses anything outside the allowlist.
   const H = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor">';
   for (const bad of [`${H}<script>x</script></svg>`, `${H}<foreignObject/></svg>`, `${H}<style>*{}</style></svg>`, `${H}<path d="M0 0" onload="x"/></svg>`, `${H}<path d="M0 0" fill="url(#a)"/></svg>`, `${H}<use href="#a"/></svg>`, `${H}text</svg>`, `${H}<path d="M0 0&#60;"/></svg>`, `${H}<path d="M0 0"/></path></svg>`, `${H}<g opacity="0.5"><path d="M0 0"/></g></svg>`, `${H}<path d="M0 0" constructor="x"/></svg>`])
@@ -339,7 +343,7 @@ test("Add custom plugin: one choice, one form, what it adds, one primary at a ti
     'k: "Name"',
     'k: "Kind"',
     'k: "Listed under"',
-    'k: "Program"',
+    'k: "Runs on"',
     'k: "Starts", v: "Waiting for approval", help: "Agents cannot use it until you approve it."',
     "Add plugin",
     'label="What should it connect to?"',
@@ -355,11 +359,11 @@ test("Add custom plugin: one choice, one form, what it adds, one primary at a ti
     "file: o.file || file,",
     "if (!a.ok && addRefused(a.reason) === CHANGED_SAYS) {",
     "pluginCheck(file, node)",
-    // M1: Add is pinned to the hash the check answered; N1: what it runs, under what it adds.
+    // M1: Add is pinned to the hash the check answered; N1: what it runs, folded under what it adds.
     "pluginAdd(d.file, d.node, d.hash || undefined)",
     "hash: o.manifest_sha256 ?? \"\",",
     "runs: readRuns(o.execution),",
-    "<PluginRunsSection runs={d().runs} machine={machineName(machines(), d().node)} hash={d().hash || undefined} hashHelp={PIN_SAYS} />",
+    '<TechnicalDetails runs={d().runs} machine={machineName(machines(), d().node)} others="test" shut={pluginShut(d(), d().node, machines(), machines.loaded())} program={d().program} file={d().file} hash={d().hash || undefined} hashHelp={PIN_SAYS} />',
     "if (!a.ok) return void setWhy(addRefused(a.reason));",
     // The answer's `kind` is its own tag (`integration_plugin_checked`): an MCP server is said as one by `plugin_kind`.
     'kind: (o.plugin_kind ?? o.kind) === "mcp" ? "MCP server" : "Command-line tool"',
@@ -380,7 +384,7 @@ test("Add custom plugin: one choice, one form, what it adds, one primary at a ti
   assert.equal(P.CHANGED_SAYS, "The file changed after it was checked. Check it again, then add it.");
   assert.equal(P.addRefused("com.example.w is already added"), "com.example.w is already added");
   assert.equal(P.PIN_SAYS, "Adding it refuses the file if it changes after this check.");
-  assert.equal(P.checkedSays("Weatherdesk"), "Weatherdesk passed the check. What it adds and runs is below.");
+  assert.equal(P.checkedSays("Weatherdesk"), "Weatherdesk passed the check. What it adds is below.");
   assert.match(add, /addRefused\(a\.reason\) === CHANGED_SAYS\) \{\s*\/\/[^\n]*\n\s*setDone\(null\);\s*setError\(CHANGED_SAYS\);/);
   assert.match(P.PLUGINS_NOT_HERE_SAYS, /This hub cannot add your own plugins yet/);
   assert.equal(P.checkRefused("No such file or directory", "Mac mini"), "No file at that path on Mac mini.");
@@ -497,7 +501,7 @@ test("Settings search in the area: Integrations, Add custom plugin, every catego
   assert.ok(find("Integrations").includes("Integrations "));
   assert.ok(find("custom plugin").includes("Add custom plugin plugins/add"));
   for (const c of C.CATEGORIES) assert.ok(idx.some((e) => e.name === c.name && e.path.join("/") === `all/${c.id}`), c.name);
-  assert.equal(idx.filter((e) => e.path[0] && e.path[0] !== "all" && e.path[0] !== "plugins" && !e.path[0].startsWith("con_")).length, CAT.length, "every built-in once");
+  assert.equal(idx.filter((e) => e.path[0] && e.path[0] !== "all" && e.path[0] !== "plugins" && !e.path[0].startsWith("con_")).length, CAT.filter((e) => !C.isUnifiedChild(e.id)).length, "every built-in once, Dia found as Your Browser");
   for (const q of ["git", "ssh", "https"]) for (const n of ["GitHub github", "GitLab gitlab"]) assert.ok(find(q).includes(n), `${q}: ${n}`);
   assert.ok(find("ffmpeg").some((x) => x.startsWith("Audio & Video Converter")), "a built-in by its tool's name");
   assert.ok(find("webdav").some((x) => x.startsWith("Nextcloud Files")), "and by a protocol it speaks");
@@ -624,13 +628,13 @@ test("a connection whose integration left the catalog is listed by its name with
     { id: "k4", integration_id: "dev.pill.github" },
     // The hub ships it and this app does not yet; held back from every list; a plugin's; another forge's.
     { id: "k5", integration_id: "newer" },
-    { id: "k6", integration_id: "netlify", tier: "open_source_cli" },
+    { id: "k6", integration_id: "quickbooks", tier: "open_source_cli" },
     { id: "k7", integration_id: "com.example.weather", tier: "custom" },
     { id: "k8", integration_id: "git", tier: "custom" },
     // A live plugin connected by hand, with no tier: the hub keeps it as `open_source_cli`.
     { id: "k9", integration_id: "com.example.ledger", tier: "open_source_cli" },
   ];
-  assert.equal(C.hidden("netlify"), true);
+  assert.equal(C.hidden("quickbooks"), true);
   assert.deepEqual(C.removedOf(conns, shipped).map((k) => k.id), ["k2", "k3"]);
   // Before the hub has said what it ships, nothing is called gone.
   assert.deepEqual(C.removedOf(conns, undefined), []);
@@ -728,37 +732,39 @@ test("what stops with a retired integration is found by its ids, never its name:
 test("a connection made before its built-in was held back is listed Unlisted, by its own name and icon, with its Disconnect; none is without one", () => {
   const conns = [
     { id: "k1", integration_id: "github", default_node_id: "nod_a" },
-    { id: "k2", integration_id: "netlify", default_node_id: "nod_a" },
-    { id: "k3", integration_id: "dev.pill.railway" },
+    { id: "k2", integration_id: "quickbooks", default_node_id: "nod_a" },
+    { id: "k3", integration_id: "dev.pill.vdirsyncer" },
     // Retired, a plugin's, and a custom one that only shares a held-back id.
     { id: "k4", integration_id: "docusign" },
     { id: "k5", integration_id: "com.example.weather", tier: "custom" },
-    { id: "k6", integration_id: "heroku", tier: "custom" },
+    { id: "k6", integration_id: "microsoft-sentinel", tier: "custom" },
   ];
   assert.deepEqual(C.unlistedOf([]), [], "nothing connected, nothing listed");
-  assert.deepEqual(C.unlistedOf(conns).map(({ k, e }) => [k.id, e.id]), [["k2", "netlify"], ["k3", "railway"]]);
+  assert.deepEqual(C.unlistedOf(conns).map(({ k, e }) => [k.id, e.id]), [["k2", "quickbooks"], ["k3", "vdirsyncer"]]);
   // Never two rows for one connection: not a built-in's, and not a retired one's.
   assert.deepEqual(AREA.builtInStates(CAT, conns, [], studio, 0).map((x) => x.k.id), ["k1"]);
   assert.deepEqual(C.removedOf(conns, C.shippedIds(BUNDLED_MANIFESTS)).map((k) => k.id), ["k4"]);
 
-  const profiles = [{ id: "p1", integration_id: "netlify", name: "Work", slug: "work", auth_state: "expired" }, { id: "p2", integration_id: "github", name: "Home", slug: "home", auth_state: "ok" }];
-  const routine = (id, trigger_id, state = "on") => ({ id, name: id, state, when: { kind: "integration_trigger", integration_id: "netlify", profile_id: "work", trigger_id }, scope: { kind: "workspace" } });
-  const [bare, railway] = C.unlistedOf(conns);
+  const profiles = [{ id: "p1", integration_id: "quickbooks", name: "Work", slug: "work", auth_state: "expired" }, { id: "p2", integration_id: "github", name: "Home", slug: "home", auth_state: "ok" }];
+  const routine = (id, trigger_id, state = "on") => ({ id, name: id, state, when: { kind: "integration_trigger", integration_id: "quickbooks", profile_id: "work", trigger_id }, scope: { kind: "workspace" } });
+  const [bare, vdirsyncer] = C.unlistedOf(conns);
   // None held back has a trigger today, so this one is lent one: its row says what a routine uses, as any other's does.
-  const netlify = { ...bare, e: { ...bare.e, triggers: [{ id: "deploys.failed", name: "Deploy failed" }] } };
+  const quickbooks = { ...bare, e: { ...bare.e, triggers: [{ id: "deploys.failed", name: "Deploy failed" }] } };
   const state = { word: "Unlisted", fault: false, why: "", notYet: true };
   // It still runs, so where it does is said; no page, whatever its sign-in's state no fault.
-  assert.deepEqual(AREA.unlistedRow(netlify, profiles, studio, [routine("r1", "deploys.failed"), routine("r2", "deploys.failed")], LIVE_IN), { key: "gone:k2", name: "Netlify", icon: { id: "netlify" }, profiles: "Work", on: "Mac Studio", triggers: "Deploy failed", state, path: [], removed: conns[1] });
-  assert.deepEqual([C.settingsPathOf(netlify.e), AREA.unlistedRow(railway, profiles, studio, [], LIVE_IN).name], [[], "Railway"]);
+  assert.deepEqual(AREA.unlistedRow(quickbooks, profiles, studio, [routine("r1", "deploys.failed"), routine("r2", "deploys.failed")], LIVE_IN), { key: "gone:k2", name: "QuickBooks", icon: { id: "quickbooks" }, profiles: "Work", on: "Mac Studio", triggers: "Deploy failed", state, path: [], removed: conns[1] });
+  assert.deepEqual([C.settingsPathOf(quickbooks.e), AREA.unlistedRow(vdirsyncer, profiles, studio, [], LIVE_IN).name], [[], "Calendar & Contacts"]);
   // Listed, never counted as connected, and nothing that waits.
   assert.deepEqual(IR.integrationsWaiting([], [], [...builtIns(true).filter(C.readyHealth), state]), { waits: 0, says: "1 of 2 connected" });
-  assert.match(area, /\.\.\.unlistedOf\(r\.connections\(\)\)\.map\(\(\) => UNLISTED\)/);
+  assert.match(area, /\.\.\.unlistedOf\(r\.connections\(\), saidBy\(catalog\)\)\.map\(\(\) => UNLISTED\)/);
+  assert.match(area, /const unlisted = unlistedOf\(r\.connections\(\), saidBy\(catalog\)\)\.map\(/);
+  assert.match(area, /const saidBy = \(catalog: CatalogList\): Entry\[\] \| undefined => \(catalog\.loaded\(\) \? catalog\(\) : undefined\);/, "one offered on Redpill alone is called Unlisted on the hub's own answer only");
   // Its icon is drawn from its id wherever its row is: the table, a search's result, the phone.
   assert.equal((area.match(/<IntegrationIcon id=\{(?:r\(\)|props\.row)\.icon\.id\}/g) ?? []).length, 4);
   // Its confirm asks by the same name, and says neither that it is retired nor that it left the catalog.
-  assert.deepEqual(["netlify", "dev.pill.railway", "docusign", "papis"].map(C.pagelessName), ["Netlify", "Railway", "Docusign", "papis"]);
+  assert.deepEqual(["quickbooks", "dev.pill.vdirsyncer", "docusign", "papis"].map(C.pagelessName), ["QuickBooks", "Calendar & Contacts", "Docusign", "papis"]);
   assert.match(area, /name: pagelessName\(k\.integration_id\), lead: leavingLead\(k, ps, machines\(\)\)/);
-  assert.equal(AREA.unlistedRow(netlify, profiles, studio, [routine("r1", "deploys.failed", "off")], LIVE_IN).triggers, "", "an Off routine uses no trigger");
+  assert.equal(AREA.unlistedRow(quickbooks, profiles, studio, [routine("r1", "deploys.failed", "off")], LIVE_IN).triggers, "", "an Off routine uses no trigger");
 });
 
 test("an Unlisted connection's confirm names the machine its row does; a retired one's still never says its default", async () => {
@@ -767,13 +773,14 @@ test("an Unlisted connection's confirm names the machine its row does; a retired
   const sign = (integration_id, name, node_id) => ({ id: `p_${name}`, integration_id, name, slug: name.toLowerCase(), ...(node_id ? { node_id } : {}) });
   const lead = (integration_id, default_node_id, ...ps) => Area.leavingLead({ id: "k", integration_id, ...(default_node_id ? { default_node_id } : {}) }, ps, machines);
   // Its profile names no machine: the connection's default is where its sign-in is, as its row says.
-  assert.equal(lead("netlify", "nod_a", sign("netlify", "Work")), "The Work sign-in is removed from Mac Studio.");
-  assert.equal(lead("dev.pill.netlify", "nod_a", sign("dev.pill.netlify", "Work")), "The Work sign-in is removed from Mac Studio.");
+  assert.equal(lead("quickbooks", "nod_a", sign("quickbooks", "Work")), "The Work sign-in is removed from Mac Studio.");
+  assert.equal(lead("dev.pill.quickbooks", "nod_a", sign("dev.pill.quickbooks", "Work")), "The Work sign-in is removed from Mac Studio.");
+  assert.equal(lead("railway", "nod_a", sign("railway", "Work")), "The Work sign-in is removed from Mac Studio.", "one held back on this hub alone too");
   // Several on one machine; one that is gone, or none, is not named.
-  assert.equal(lead("netlify", "nod_a", sign("netlify", "Work"), sign("netlify", "Home")), "The Work and Home sign-ins are removed from Mac Studio.");
-  assert.equal(lead("netlify", "nod_x", sign("netlify", "Work")), "The Work sign-in is removed.");
-  assert.equal(lead("netlify", "", sign("netlify", "Work")), "The Work sign-in is removed.");
-  assert.equal(lead("netlify", "nod_a"), "", "nothing was signed in");
+  assert.equal(lead("quickbooks", "nod_a", sign("quickbooks", "Work"), sign("quickbooks", "Home")), "The Work and Home sign-ins are removed from Mac Studio.");
+  assert.equal(lead("quickbooks", "nod_x", sign("quickbooks", "Work")), "The Work sign-in is removed.");
+  assert.equal(lead("quickbooks", "", sign("quickbooks", "Work")), "The Work sign-in is removed.");
+  assert.equal(lead("quickbooks", "nod_a"), "", "nothing was signed in");
   // Retired: only what its lone profile names.
   assert.equal(lead("docusign", "nod_a", sign("docusign", "Legal")), "The Legal sign-in is removed.");
   assert.equal(lead("docusign", "nod_a", sign("docusign", "Legal", "nod_b")), "The Legal sign-in is removed from Home server.");
@@ -792,7 +799,7 @@ test("a routine counts only while its trigger is watched: on, and in a place tha
   // `usePlaces` lists no archived project, nor one that is gone.
   assert.deepEqual(used(r("on", project("prj_archived"))), []);
   assert.match(source("settings/integrations/AccessSheet.tsx"), /\.filter\(\(p\) => !p\.archived && str\(p\.state\) !== "archived" && str\(p\.id\)\)/);
-  assert.match(area, /triggersUsed\(routines\(\), e, places\(\)\)/);
+  assert.match(area, /triggersUsed\(routines\(\), x\.e, places\(\)\)/);
   assert.match(area, /unlistedRow\(x, r\.profiles\(\), m, routines\(\), places\(\)\)/);
 });
 
@@ -809,11 +816,11 @@ test("the triggers a connection's routines use, each once, by either id", () => 
 });
 
 test("the search finds a held-back connection by its name, its other names and its id, once it is connected", () => {
-  const netlify = C.findableRemoved("gone:k2", { integration_id: "netlify" });
+  const quickbooks = C.findableRemoved("gone:k2", { integration_id: "quickbooks" });
   const found = (items, q) => C.search(items, q).map((f) => f.key);
-  for (const q of ["Netlify", "netlify", "netl"]) {
-    assert.ok(found([...CAT.map(C.findableEntry), netlify], q).includes("gone:k2"), q);
-    assert.ok(!found(CAT.map(C.findableEntry), q).some((k) => k === "netlify" || k.startsWith("gone:")), q);
+  for (const q of ["QuickBooks", "quickbooks", "quickb"]) {
+    assert.ok(found([...CAT.map(C.findableEntry), quickbooks], q).includes("gone:k2"), q);
+    assert.ok(!found(CAT.map(C.findableEntry), q).some((k) => k === "quickbooks" || k.startsWith("gone:")), q);
   }
   assert.equal(C.findableRemoved("g", { integration_id: "dev.pill.google-search-console" }).name, "Google Search Console");
   assert.match(area, /\.\.\.removed\(\)\.map\(\(r\) => findableRemoved\(r\.key, r\.removed!\)\)/, "only what has a connection's row");
@@ -833,7 +840,10 @@ test("the search finds a retired connection by its name and by the id it is kept
 test("a project's Integrations: each connection it can use and how, the legacy rows, or one row None that leads to Integrations", () => {
   const part = project.slice(project.indexOf("export function ProjectIntegrations("), project.indexOf("// ------------------------------------------------------------ pause, stop, archive"));
   assert.ok(part.includes('<LSection name="Integrations" id="ps-int" class="pji"'));
-  assert.ok(part.includes('accessSays(policyFor(ints.policies(), { kind: "project", project: id() }, k.integration_id), profiles)'));
+  assert.ok(part.includes('const policy = policyFor(ints.policies(), { kind: "project", project: id() }, k.integration_id);'));
+  assert.ok(part.includes("const says = accessSays(policy, profiles);"));
+  // Dia is a browser of Your Browser: one row, what each may do said together (`accessAcross`).
+  assert.ok(part.includes("was.says = accessAcross(was.parts);"));
   assert.ok(part.includes('says === "No access" ? []'));
   assert.ok(part.includes('<LRow name="None" line="Give this project a profile from an integration\'s page." onOpen={() => openIntegrations()} />'));
   assert.ok(part.includes('action={{ label: "Add integration with agent"'));

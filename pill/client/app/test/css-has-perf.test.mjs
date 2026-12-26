@@ -520,7 +520,7 @@ test("`data-u-dlv-edge` stands for the frame `:has()` it replaced: the phases, t
   assert.match(view, /const viewPhase = createMemo<DlvViewPhase>\(\(\) => \(record\(\) && view\(\) \? "ready" : failed\(\) \? "failed" : "opening"\)\);/);
   assert.match(view, /createEffect\(viewPhase, \(ph\) => \{\s*props\.onPhase\?\.\(ph\);\s*\}\);/);
   assert.match(view, /<Show\s+when=\{record\(\) && view\(\)\}/, "ready is the branch that mounts the surface");
-  assert.match(view, /<Show when=\{failed\(\)\} fallback=\{<div class="dlv-state" role="status" aria-label="Opening">/, "failed, else the Opening skeleton");
+  assert.match(view, /<Show\s+when=\{failed\(\)\}\s+fallback=\{\s*<Show\s+when=\{cancelled\(\)\}\s+fallback=\{\s*<Streaming[^]*?<div class="dlv-state" role="status" aria-label="Opening">/, "failed, else the Opening skeleton");
 
   // The surface draws its toggle on `appSidebar`, outside a phone's, the panel's and a card's placements.
   const surface = src("deliverables/DeliverableSurface.tsx");
@@ -696,11 +696,11 @@ test("nothing in a turn is styled by the turn's own :hover or :focus-within", ()
 
 test("each attribute a thread's rule reads is set by the condition that draws the part it stands for", () => {
   const thread = src("thread/Thread.tsx"), composer = src("thread/Composer.tsx"), versions = src("thread/Versions.tsx");
-  // `.cmp[data-more]`: the queued strip (`.qs`), the tags (`.mns`), the brief (`.brc`) or the chips (`.acs`) are the
+  // `.cmp[data-more]`: the queued strip (`.qs`), the brief (`.brc`) or the chips (`.acs`) are the
   // composer's own children.
-  assert.match(composer, /const more = createMemo\(\(\) => \(!!props\.thread && queued\(\)\.length > 0\) \|\| tags\(\)\.length > 0 \|\| !!carried\(\) \|\| carriesChips\(draftKey\(\)\)\);/);
-  assert.match(composer, /<div class="cmp" data-more=\{more\(\) \? "" : undefined\}>\s*<Show when=\{props\.thread && queued\(\)\.length > 0\}>\s*<Queued/);
-  assert.match(composer, /<Show when=\{tags\(\)\.length > 0\}>\s*<ul class="mns"/);
+  assert.match(composer, /const more = createMemo\(\(\) => \(!!props\.thread && queued\(\)\.length > 0\) \|\| !!carried\(\) \|\| carriesChips\(draftKey\(\)\)\);/);
+  assert.match(composer, /<div class=\{\["cmp cmp-one", [^\n]*\} data-more=\{more\(\) \? "" : undefined\}>\s*<Show when=\{props\.thread && queued\(\)\.length > 0\}>\s*<Queued/);
+  assert.doesNotMatch(composer, /class="mns"/, "a tag is drawn in the words, never on a strip");
   assert.match(composer, /<Show when=\{carried\(\)\}>\{\(b\) => <BriefHeader /);
   assert.match(src("thread/BriefHeader.tsx"), /return \(\s*<section class="brc" /);
   assert.match(composer, /<AttachedChips draft=\{draftKey\(\)\} \/>/);

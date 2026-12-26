@@ -15,11 +15,10 @@ body{position:fixed;inset:0;top:var(--vv-top,0px);width:100%;height:auto}
    it, up and out of place. `clip` cuts the same edge and is no scroll box at all; where it is not known, `hidden`
    stays. Only the regions meant to scroll (`.col`, `.main`, a window's `.db`) do. */
 body{overflow:clip}
-/* iOS zooms into any field under 16px that takes focus: on a touch screen, every field is 16px. Over the boards'
-   own sizes, which name the field's whole `font`. */
-@media (pointer:coarse){
-  :is(input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=file]),textarea,select,[contenteditable=true]){font-size:16px !important}
-}
+/* A field keeps its own type under a finger: no 16px floor. iOS and iPadOS zoom into a field under 16px on focus only where
+   the page may scale, and index.html's viewport says `maximum-scale=1` (shell/viewport.ts puts it back for a field typed
+   in while a file is open and may be pinched). A floor here grew a 13px cell's words as it opened, on an iPad with a
+   trackpad too. What grows under a finger is what it presses, never the words (unified.css). */
 html[data-mode=paper],html[data-mode=paper] body{background:#F4F4F1;color-scheme:light}
 .scr[data-mode=ink]{color-scheme:dark}
 .scr[data-mode=paper]{color-scheme:light}
@@ -78,13 +77,13 @@ html[data-mode=paper],html[data-mode=paper] body{background:#F4F4F1;color-scheme
    under a long outcome list: the header and list take their content's height, and the composer's row (the composer
    `align-self:end` in it) is at least the composer's height, so it sits under the list, never over its last rows */
 .bd .app.r27>.main.dk{grid-template-rows:max-content max-content minmax(max-content,1fr)}
-/* The project page's composer is a thread's: one box (the form), its tags and @ list on the box's edge and 6 over it,
+/* The project page's composer is a thread's: one box (the form), its strips and @ list on the box's edge and 6 over it,
    never board10e's panel round an inset step (screens.css `.cmp`/`.comp` :where(.s10e)), which a task's note input
    (`.itm .comp`) keeps. The page is not drawn on a phone. (itm_01MA7M89RHVATHK4CCDFE089JT) */
 .bd .app.r27>.main.dk>.cmp{position:relative;display:flex;flex-direction:column;padding:0;border-radius:0;background:none;--step:var(--panel);--surf:var(--ground)}
 .bd .app.r27>.main.dk>.cmp>.comp{display:flex;flex-direction:column;margin-left:0;padding:8px;border-radius:12px;background:var(--panel);--step:var(--control);--surf:var(--panel)}
-.bd .app.r27>.main.dk>.cmp>:is(.acs,.mns){position:relative;z-index:2;min-height:40px;padding:6px 10px 6px 4px;margin-block:-6px 0;margin-inline:-4px -10px}
-@media (pointer:coarse){.bd .app.r27>.main.dk>.cmp>:is(.acs,.mns){min-height:44px}}
+.bd .app.r27>.main.dk>.cmp>.acs{position:relative;z-index:2;min-height:40px;padding:6px 10px 6px 4px;margin-block:-6px 0;margin-inline:-4px -10px}
+@media (pointer:coarse){.bd .app.r27>.main.dk>.cmp>.acs{min-height:44px}}
 /* a screen drawn by its own board (`.s10e`...) sits outside 9c's scope, which is what gives `.main` its grid area */
 .bd .app.r27>.main{grid-area:main;grid-row:1/-1}
 /* the thread takes the main pane's place; its turns scroll, its header and composer stay */
@@ -157,12 +156,12 @@ html[data-u-kb] .bd .app.r27>.th>.desk[data-desk=new]~.cmp{--_cmp-desk:20px}
 /* And structurally bounded where those fall short (a short window with the keys up, two queued messages and a wrapped
    row of chips, waves/active #26622 P2-4): the turns give up their room first (their flex basis is 0, so they never
    share a shrink with the composer), then the composer itself, inside which only the strips over the box (the queued
-   strip, the attached chips, the tags) give up height, each kept to a row and scrolling in itself. The box (the words
+   strip, the attached chips) give up height, each kept to a row and scrolling in itself. The box (the words
    at their cap, the model row, its corners) never does: it stays whole inside the thread, above the keys. */
 .bd .app.r27>.th>.cmp{display:flex;flex-direction:column;max-height:100%}
 .bd .app.r27>.th>.cmp[data-more]{flex:0 1 auto;min-height:0}
 .bd .app.r27>.th>.cmp>*{flex:none}
-.bd .app.r27>.th>.cmp>:is(.qs,.acs,.mns){flex:0 1 auto;min-height:32px;overflow-y:auto;overscroll-behavior:contain}
+.bd .app.r27>.th>.cmp>:is(.qs,.acs){flex:0 1 auto;min-height:32px;overflow-y:auto;overscroll-behavior:contain}
 /* A brief over the box gives up height the same way, down to its own folded line (a 36px row in 4px either side, 44px
    on a phone): unfolded, that line stays and what is under it scrolls (r5a-core.css), so the message and Start are
    never pushed out of the thread. It is clipped only while unfolded: as it folds, its line glides down from above the
@@ -170,20 +169,18 @@ html[data-u-kb] .bd .app.r27>.th>.desk[data-desk=new]~.cmp{--_cmp-desk:20px}
 .bd .app.r27>.th>.cmp>.brc{box-sizing:border-box;display:flex;flex-direction:column;flex:0 1 auto;min-height:44px}
 .bd .app.r27>.th>.cmp>.brc:has(.brt[aria-expanded=true]){overflow:clip}
 .bd .app.r27.phn>.th>.cmp>.brc{min-height:52px}
-/* A strip that scrolls clips what stands past its box, whether it scrolls or not: the phone's 44px Remove on a 32px tag
-   (mentions.css `.phn .mns .mnc .mnx`, 6px over its top and bottom, flush with its end) and a chip's focus ring. The chips'
-   strips keep that room inside their own box (padding), given back by margins: laid out where they were, the whole
-   44px hit and the ring drawn. Over the Desk (`z-index: 1`, its pal's feet on the composer's top edge on a new
-   discussion), or the Remove's top would be the Desk's to a finger. 4px at its start for an attachment's ring
-   (`.acb:focus-visible`); the 10px at its end is for the attachments' strip (`.acs`, its last remove's ring), the tags'
-   x ending flush inside its tag. Squeezed (a short window, the keys up), its floor is still a whole 32px row inside that room
+/* A strip that scrolls clips what stands past its box, whether it scrolls or not: a chip's 44px Remove under a finger and
+   its focus ring. The chips' strip keeps that room inside its own box (padding), given back by margins: laid out where it
+   was, the whole 44px hit and the ring drawn. Over the Desk (`z-index: 1`, its pal's feet on the composer's top edge on a
+   new discussion), or the Remove's top would be the Desk's to a finger. 4px at its start for an attachment's ring
+   (`.acb:focus-visible`), 10px at its end for its last remove's. Squeezed (a short window, the keys up), its floor is still a whole 32px row inside that room
    (44px with it), as it was before the room. The queued strip keeps its own 4px for its rows' rings.
-   (itm_01MA5VY7PV0YMF07E4EFJAN3RH). Under a mouse the room is 40px, a 28px tag and its 6px either side, so the box sits
-   6 under the tags as it does under a finger's 44 (a 32px tag); a phone and a finger keep the 44px hit.
+   (itm_01MA5VY7PV0YMF07E4EFJAN3RH). Under a mouse the room is 40px, a 28px chip and its 6px either side; a phone and a
+   finger keep the 44px hit.
    (itm_01MA7M89RHVATHK4CCDFE089JT) */
-.bd .app.r27>.th>.cmp>:is(.acs,.mns){position:relative;z-index:2;min-height:40px;padding:6px 10px 6px 4px;margin-block:-6px 0;margin-inline:-4px -10px}
-.bd .app.r27.phn>.th>.cmp>:is(.acs,.mns){min-height:44px}
-@media (pointer:coarse){.bd .app.r27:not(.phn)>.th>.cmp>:is(.acs,.mns){min-height:44px}}
+.bd .app.r27>.th>.cmp>.acs{position:relative;z-index:2;min-height:40px;padding:6px 10px 6px 4px;margin-block:-6px 0;margin-inline:-4px -10px}
+.bd .app.r27.phn>.th>.cmp>.acs{min-height:44px}
+@media (pointer:coarse){.bd .app.r27:not(.phn)>.th>.cmp>.acs{min-height:44px}}
 .bd .app.r27>.th>.cmp>.comp{display:flex;flex-direction:column}
 /* The kit menu's sheet under the library's pointer driver (a mouse or a trackpad at a phone's width: a finger always
    gets its scroll-snap driver, @ui-sdk/core sheet.js `usesScrollSnap`) stands in its host, as the model picker's
@@ -251,7 +248,6 @@ html:is([data-u-kb],[data-u-kb-bar]) [popover]:not([data-keyboard]):has(>.u-menu
 .comp-r{position:relative}
 /* the model chip keeps 12 clear of the composer it is drawn on, 8 on a phone (clear76, pill-lint): board 9a's foot
    painted it 8 and 4 in (the composer's padding) */
-.comp>.comp-r{padding-left:4px}
 /* the picker: wide, a popover over its chip (16a, 680 at most); on a phone one sheet from the bottom (16a "Open on a
    phone: one sheet"), its body scrolling */
 .bd .pkp.upop:not(.hdp,.dmp,.adf){width:min(680px,calc(100vw - 16px));max-height:min(560px,calc(100dvh - 16px));overflow-y:auto}
@@ -337,10 +333,20 @@ html:is([data-u-kb],[data-u-kb-bar]) [popover]:not([data-keyboard]):has(>.u-menu
     --text: HighlightText;
     --text-2: HighlightText;
     forced-color-adjust: none;
-    border-start-start-radius: 0;
-    border-end-start-radius: 0;
-    background: linear-gradient(Highlight,Highlight) Canvas;
+    isolation: isolate;
+    background: none;
     color: HighlightText;
+  }
+  /* Down to its first line's foot, as every row's (`--ra-foot`): a second line runs on under them. A box of its own, which
+     is drawn on whole pixels: as two sizes of ground, their edges met between two on a page zoomed, and drew a line there. */
+  .bd .app.r27 .col li.trw:not([data-sw])>.row[aria-current]~.ra::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: -1;
+    height: var(--ra-foot,100%);
+    border-start-end-radius: var(--row-r);
+    background: linear-gradient(Highlight,Highlight) Canvas;
   }
   /* An outcome's Copy ID, over the row's words, the same. (Twice the class: over sidebar-ux.css's own fill for a row's copy.) */
   .bd .app.r27 .col li.cpw.cpw>.row.row[aria-current]~.cpr {
@@ -715,7 +721,7 @@ html[data-u-kb] .bd .hp.upop.pksh{padding-bottom:16px}
 .pkp-lock .pklk > div{display:contents}
 .pkp-lock .pklk dt{min-height:28px;display:flex;align-items:center;color:var(--u-text-2)}
 .pkp-lock .pklk dd{min-height:28px;display:flex;align-items:center;gap:6px;min-width:0;margin:0}
-.pkp-lock .pklk dd > .ic{flex:none;width:14px;height:14px;color:var(--u-text-2)}
+.pkp-lock .pklk dd > .ic{flex:none;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2)}
 
 /* A draft to send, edited where it is shown: each message its own field, in the draft's own look (.dr on a card,
    .rp-p.drf on the ask's own screen). Several messages stack with their order between them; the tools sit beside each. */
@@ -795,8 +801,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
    to left) after the time it wakes at; Don't auto settle carries a tick at its end while it is on. */
 .upop.rmn .mi.rmn-sub{justify-content:flex-start;gap:12px}
 .upop.rmn .mi.rmn-sub>span:first-child{margin-inline-end:auto}
-.upop.rmn .mi.rmn-sub::after{content:"";flex:none;width:6px;height:6px;margin-inline-end:2px;border:solid var(--text-2);border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}
-.upop.rmn .mi.rmn-sub:is([dir=rtl],[dir=rtl] *)::after{transform:rotate(-135deg)}
+.upop.rmn .mi.rmn-sub>.ic{flex:none;margin-inline-end:var(--ic-go);color:var(--text-2)}
 .upop.rmn .mi.rmn-sub:is([data-highlighted],[aria-expanded=true]){background:var(--step)}
 .upop .mi>.chk-i{display:flex;align-items:center;color:var(--text)}
 /* a thread's state under its title, and its clock marked while it sleeps */
@@ -903,7 +908,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10g .stf .sel select{min-width:0;max-width:calc(100% + 4px);height:32px;margin:0;padding:0 26px 0 12px;border:4px solid transparent;border-inline-width:0;border-radius:999px;background:var(--ctl,var(--step)) padding-box;color:var(--text);font:var(--t-ui);text-overflow:ellipsis;-webkit-appearance:none;appearance:none;field-sizing:content;cursor:pointer}
 .s10g .stf .sel select:hover{opacity:.84}
 .s10g .stf .sel select:focus-visible{outline:2px solid var(--text);outline-offset:0}
-.s10g .stf .sel .ic{position:absolute;top:50%;right:10px;width:14px;height:14px;translate:0 -50%;pointer-events:none;color:var(--text-2)}
+.s10g .stf .sel .ic{position:absolute;top:50%;right:10px;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);translate:0 -50%;pointer-events:none;color:var(--text-2)}
 .s10g .stf .fld{height:32px;gap:8px}
 .s10g .stf .fld input{height:100%;font:var(--t-ui)}
 .s10g .stf .fld.cd input{font:var(--t-code)}
@@ -917,7 +922,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .scr :is(.db,.psb) .inf{color:var(--text-2);transition:color .16s cubic-bezier(.2,.7,.2,1)}
 .scr :is(.db,.psb) .inf:is(:hover,:focus-visible,[data-open]){color:var(--text)}
 /* the help mark: one crisp weight everywhere, Places and Devices included */
-.scr .inf .ic,.scr .ic.inf{width:14px;height:14px;opacity:1;stroke-width:1.7}
+.scr .inf .ic,.scr .ic.inf{width:14px;height:14px;opacity:1;stroke-width:var(--ic-w-s,2.25)}
 /* ...always on its label's line, centred beside it (an add row's label too, which 10g otherwise stacks). */
 :is(.db,.psb) :is(.ilb,.hlp):has(>.inf),.s10g .srcadd.stad>.ilb:has(>.inf){display:flex;flex-wrap:nowrap;align-items:center;gap:0;min-width:0}
 /* Its label on one line: the label says it holds a tip (`data-has-inf`, settings/Form.tsx), never a `:has(>.inf)` left
@@ -1142,7 +1147,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .pri-st>li[data-state=wait] .pri-t{font:var(--t-ui)}
 .pri-s{display:inline-flex;align-items:center;gap:6px;font:var(--t-ui);color:var(--text-2);white-space:nowrap}
 .pri-st>li[data-state=next] .pri-s{color:var(--text)}
-.pri-s .ic{width:14px;height:14px}
+.pri-s .ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .pri-mv{display:inline-flex}
 .bd .pri-mv .ib{width:32px;height:32px;min-height:32px;color:var(--text-2)}
 .bd .pri-mv .ib:hover{color:var(--text)}
@@ -1190,8 +1195,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10m{--ab-surface:var(--pd-ink-2);--ab-raised:var(--pd-ink-3);--ab-hover:#1A1B18;--ab-float:0 12px 32px rgba(0,0,0,.45);--ab-sel:color-mix(in srgb,var(--text) 22%,transparent)}
 .scr[data-mode=paper] .s10m{--ab-surface:var(--pd-paper-2);--ab-raised:#DADAD3;--ab-hover:#ECECE8;--ab-float:0 12px 32px rgba(18,19,17,.16)}
 .bd .app.r27>.main.s10m,.bd .app.r27.phn>.main.s10m{display:grid;grid-template-rows:auto minmax(0,1fr);gap:0;align-content:stretch;height:100%;min-height:0;padding:0;margin:0;overflow:hidden;container:board/inline-size;font:400 14px/1.5 var(--pd-sans);color:var(--text)}
-.s10m .ab-sprite{position:absolute;width:0;height:0;overflow:hidden}
-.s10m .ab-i,.s10m .ab-card .ab-i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.s10m .ab-i,.s10m .ab-card .ab-i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 .s10m .ab-mono{font-family:var(--pd-mono)}
 .s10m .num{font-variant-numeric:tabular-nums}
 .s10m :focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:6px}
@@ -1236,7 +1240,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10m .ab-li .ab-nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .s10m .ab-li .ab-ct{color:var(--text-2);font:var(--t-time)}
 .s10m .ab-li .ab-ct.unread{color:var(--text);font-weight:600}
-.s10m .ab-pin{width:12px;height:12px;color:var(--text-2)}
+.s10m .ab-pin{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--text-2)}
 .s10m .ab-more{grid-column:2;display:inline-grid;place-items:center;width:26px;height:26px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);opacity:0;cursor:pointer}
 .s10m .ab-more:is(.on,:focus-visible,[data-open]){opacity:1}
 .s10m .ab-more:hover{background:var(--ab-surface);color:var(--text)}
@@ -1265,7 +1269,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10m .ab-stats b{color:var(--text);font-weight:600}
 .s10m .ab-fb{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:4px 16px 8px}
 .s10m .ab-search{position:relative;flex:0 1 280px;min-width:160px}
-.s10m .ab-search .ab-i{position:absolute;inset-inline-start:11px;top:50%;width:14px;height:14px;transform:translateY(-50%);color:var(--text-2);pointer-events:none}
+.s10m .ab-search .ab-i{position:absolute;inset-inline-start:11px;top:50%;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);transform:translateY(-50%);color:var(--text-2);pointer-events:none}
 .s10m .ab-search input{box-sizing:border-box;width:100%;height:32px;padding-block:0;padding-inline:32px 12px;border:0;border-radius:999px;background:var(--ab-surface);color:var(--text);font:var(--t-ui);outline:0}
 .s10m .ab-search input::placeholder{color:var(--text-2)}
 .s10m .ab-search input:focus-visible{outline:2px solid var(--text);outline-offset:0}
@@ -1274,7 +1278,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10m .ab-chips{display:flex;flex-wrap:wrap;gap:6px}
 .s10m .ab-chip{display:inline-flex;align-items:center;gap:4px;height:26px;padding-block:0;padding-inline:10px 6px;border:0;border-radius:999px;background:var(--ab-raised);color:var(--text);font:500 12px/1 var(--pd-mono);cursor:pointer}
 .s10m .ab-chip.who{color:var(--c)}
-.s10m .ab-chip .ab-i{width:12px;height:12px}
+.s10m .ab-chip .ab-i{width:12px;height:12px;stroke-width:var(--ic-w-s,2.25)}
 
 .s10m .ab-logw{min-height:0;overflow-y:auto;overscroll-behavior:contain;overflow-anchor:none;contain:strict}
 .s10m .ab-top{height:1px}
@@ -1300,7 +1304,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10m .ab-chn:hover,.s10m a.ab-chl:hover{color:var(--text)}
 .s10m a.ab-chl{color:inherit;text-decoration:underline;text-decoration-color:var(--text-2);text-underline-offset:3px}
 .s10m span.ab-chl{color:var(--text-2)}
-.s10m .ab-rei{width:13px;height:13px;margin-inline-end:6px;vertical-align:-2px;color:var(--text-2)}
+.s10m .ab-rei{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);margin-inline-end:6px;vertical-align:-2px;color:var(--text-2)}
 .s10m .ab-row.notice .ab-body{color:var(--text-2)}
 .s10m .ab-task-title{font-weight:600}
 .s10m .ab-gone{color:var(--text-2)}
@@ -1318,7 +1322,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10m .ab-end{display:flex;justify-content:flex-end}
 .s10m .ab-rep{display:inline-flex;align-items:center;gap:4px;height:21px;padding:0 6px;border:0;border-radius:999px;background:none;color:var(--text-2);font:400 12px/1 var(--pd-sans);white-space:nowrap;cursor:pointer}
 .s10m .ab-rep:hover{background:var(--ab-surface);color:var(--text)}
-.s10m .ab-rep .ab-i{width:13px;height:13px}
+.s10m .ab-rep .ab-i{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .s10m .ab-empty{margin:0;padding:24px 16px;color:var(--text-2)}
 .s10m .ab-foot{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 16px 10px;color:var(--text-2);font:var(--t-ui)}
 .s10m .ab-newp{position:absolute;left:50%;bottom:52px;display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 14px;border:0;border-radius:999px;background:var(--text);color:var(--ground);font:600 13px/1 var(--pd-sans);box-shadow:var(--ab-float);opacity:0;visibility:hidden;transform:translate(-50%,12px);transition:opacity .16s ease-out,transform .2s cubic-bezier(.2,.8,.2,1),visibility 0s linear .2s;cursor:pointer}
@@ -1617,7 +1621,8 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .amh>.amm{display:flex;min-width:0}
 .amh>.amm :is(.pkc,.u-mp-chip){min-width:0;max-width:min(260px,42vw)}
 .amh>.amm .pkc>.pkcm{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.asx.aphn .amh>.amm :is(.pkc,.u-mp-chip){height:44px}
+/* On a phone a finger's whole 44px, painted 36 inside it, as the Inbox's scope pill is (in-app.css, `.ntp-pill`). */
+.asx.aphn .amh>.amm :is(.pkc,.u-mp-chip){box-sizing:border-box;height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
 
 /* Nothing is sent while the hub swaps its binary: Send rests, whatever was typed. */
 .scr .comp .snd:disabled,.scr .comp .sendc .btn:disabled{opacity:.45;cursor:default}
@@ -1739,6 +1744,8 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .th .alh:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
 .th .alc{display:grid;place-items:center;height:20px}
 .th .alc>.ic,.th .alc>svg{width:14px;height:14px;margin:0}
+/* Pill's own marks alone: an integration's (`.int-ic`) keeps the line its maker drew. */
+.th .alc>.ic{stroke-width:var(--ic-w-s,2.25)}
 /* An integration's own icon (Thread.tsx `int-ic`, never `.ic`: its fill and stroke would wipe a brand's colours). */
 .th .alc>svg.int-ic{display:block;flex:none}
 .th .alh>.ax{display:block;min-width:0}
@@ -1802,12 +1809,17 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .pz-hi .limg-w{display:block;width:min(100%,320px);aspect-ratio:4/3;border:1px solid var(--u-line);border-radius:10px;background:var(--u-panel)} /* taste-skill-ignore: the waiting frame matches the picture's */
 .pz-hi .limg-x{color:var(--u-text-2);font:var(--u-t-ui)}
 /* A picture that could not be shown (md/LocalImage.tsx), wherever words draw one (a reply, a wiki doc, a deliverable, an
-   ask): a calm hairline tile in its place, one row high, never a bare link and never a broken <img>. Its name (cut to one
-   line), why in a token (Source offline, Too large, Preview unavailable) and Retry, with Open file for a file too large
-   to show. On the unified tokens, so Dark and Light, a reply and a panel alike; its actions wrap under it on a narrow
+   ask): a calm flat tile in its place, one row high, never a bare link and never a broken <img>. Its name (cut to one
+   line), why in a token (Source offline, Preview unavailable) and Retry; one not read by itself for its size, how large it
+   is and Open. On the unified tokens, so Dark and Light, a reply and a panel alike; its actions wrap under it on a narrow
    column rather than push it wider. A finger's targets are 44px. */
-.limg-err{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;box-sizing:border-box;width:min(100%,440px);min-width:0;max-width:100%;min-height:48px;margin:0;padding-block:4px;padding-inline:12px 4px;border:1px solid var(--u-line);border-radius:10px;background:var(--u-panel);color:var(--u-text-2);font:var(--u-t-ui);text-align:start;vertical-align:middle} /* taste-skill-ignore: the waiting frame's own 1px hairline */
-.limg-err-i{flex:none;width:16px;height:16px;color:var(--u-text-2)}
+/* A large picture still coming in: its bar along the foot of the frame it will fill (kit/StreamProgressBar.tsx), its track
+   a toast's own step off the frame's panel. */
+.limg-w{position:relative}
+.limg-w>.limg-w-p{position:absolute;inset:0}
+.limg-w>.limg-w-bar{--u-stream-track:color-mix(in srgb,var(--u-text) 10%,transparent);position:absolute;right:14px;bottom:12px;left:14px;width:auto}
+.limg-err{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;box-sizing:border-box;width:min(100%,440px);min-width:0;max-width:100%;min-height:48px;margin:0;padding-block:8px;padding-inline:12px 8px;border:0;border-radius:var(--u-r-panel);background:var(--u-panel);color:var(--u-text-2);font:var(--u-t-ui);text-align:start;vertical-align:middle}
+.limg-err-i{flex:none;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2)}
 .limg-err-t{display:flex;flex:1 1 120px;flex-direction:column;min-width:0}
 .limg-err-n{min-width:0;overflow:hidden;color:var(--u-text);font:var(--u-t-name);white-space:nowrap;text-overflow:ellipsis}
 .limg-err-s{color:var(--u-text-2);font:var(--u-t-small)}
@@ -1824,14 +1836,17 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
    positioned box of its own already (test/ask-sr-bounds.test.mjs measures it). */
 .bd article.ask.ask,.bd .main.akv{position:relative}
 .limg-err-a{display:flex;flex:none;gap:6px;margin-inline-start:auto}
-/* Twice the class: the app root's `.scr button{color:inherit}` would otherwise take its ink (as `.u-btn.u-btn`). Its
-   hairline and hover are the tile's own (`--limg-edge`, `--limg-hover`): a wiki callout, whose tile is on its step,
-   sets them from its context (wiki.css), so they never melt into the tile there. */
-.limg-err-b.limg-err-b{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:32px;margin:0;padding:0 12px;border:1px solid var(--limg-edge,var(--u-line));border-radius:var(--u-r-pill);background:transparent;color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;cursor:pointer} /* taste-skill-ignore: a quiet hairline action, as the tile's own frame */
+/* Twice the class: the app root's `.scr button{color:inherit}` would otherwise take its ink (as `.u-btn.u-btn`). A step
+   up from the tile, and one more pointed at (`--limg-face`): a wiki callout, whose tile is on its step, sets it from its
+   context (wiki.css), so it never melts into the tile there. */
+.limg-err-b.limg-err-b{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:32px;margin:0;padding:0 14px;border:0;border-radius:var(--u-r-pill);background:var(--limg-face,var(--u-control));color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;cursor:pointer}
 .limg-err-b.limg-err-b:focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
 .limg-err-b.limg-err-b[aria-disabled=true]{opacity:.6;cursor:progress}
-@media (hover:hover){.limg-err-b.limg-err-b:not([aria-disabled=true]):hover{background:var(--limg-hover,var(--u-control))}}
-@media (pointer:coarse){.limg-err-b.limg-err-b{min-width:44px;min-height:44px;padding:0 14px}}
+@media (hover:hover){.limg-err-b.limg-err-b:not([aria-disabled=true]):hover{background:color-mix(in srgb,var(--u-text) 8%,var(--limg-face,var(--u-control)))}}
+/* Under a finger, 44px to press and a 32px face, as every tool's. */
+@media (pointer:coarse){.limg-err-b.limg-err-b{min-width:44px;min-height:44px;margin-inline-end:-6px;border:6px solid transparent;background-clip:padding-box}}
+/* High Contrast paints every ground one colour: the tile and its button keep an edge. */
+@media (forced-colors:active){.limg-err,.limg-err-b.limg-err-b{outline:1px solid CanvasText;outline-offset:-1px}}
 /* Inside a link: only its words, the link's to tap, in the link's own ink and its own underline. An inline-flex box
    takes no underline from its link, so the box takes the link's underline color, thickness and offset down without
    drawing one, and only the name draws it: the status token stays muted and plain. `a .limg-x.limg-xl` (0,2,1) outranks

@@ -11,7 +11,7 @@
 :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst-b:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
 /* The presses' glyphs at 14, whichever icon class the caller gave them (`ic s`, `u-ic`). Places' ledger row sizes its
    own (settings2.css), so no `.plc` rule here lays out the kit's `.u-ic` (uux-wave5-c P1-4). */
-:is(.rlp,.np-sh,.rl-sh,.aki-ctl) .nst-b>:is(.ic,.u-ic){width:14px;height:14px}
+:is(.rlp,.np-sh,.rl-sh,.aki-ctl) .nst-b>:is(.ic,.u-ic){width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input{width:5ch;min-width:3ch;padding:0;border:0;background:none;color:var(--text);font:var(--t-ui);font-variant-numeric:tabular-nums;text-align:center}
 @supports (field-sizing:content){:is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input{width:auto;field-sizing:content;min-width:2ch;max-width:8ch}}
 :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input::placeholder{color:var(--text-2);opacity:1}
@@ -36,8 +36,8 @@
   :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst-b{width:44px;height:44px}
   :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input{box-sizing:border-box;width:calc(5ch + 4px);height:44px;min-width:44px;padding:0}
   @supports (field-sizing:content){:is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input{width:auto;max-width:7ch}}
-  /* iOS zooms into a field under 16px, so the box keeps app.css's 16px; at rest its number (or "No limit") is drawn in
-     the interface's 13px over it, as a choice's `.sel-v` is (#19458). Typed into, the box's own digits and caret show. */
+  /* At rest its number (or "No limit") is drawn over it, as a choice's `.sel-v` is (#19458). Typed into, the box's own
+     digits and caret show, in the same type. */
   :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input:not(:focus){-webkit-text-fill-color:transparent}
   :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input:not(:focus)::placeholder{color:transparent}
   :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst-v{position:absolute;inset:0 44px;display:grid;place-items:center;color:var(--text);font:var(--t-ui);font-variant-numeric:tabular-nums;white-space:nowrap;pointer-events:none}
@@ -68,3 +68,37 @@ html[data-u-at="phone"] :is(.np-sh,.rl-sh) .nst input{min-width:var(--u-tap)}
 .us-row-e>.nst{flex:none;width:auto;max-width:100%}
 .us-row-e>.nst input{min-width:44px}
 html[data-u-at="phone"] .us-row:has(>.us-row-e>.nst){min-height:52px}
+/* Windows' High Contrast: the pill is the field, with the one line a field has there, as a Settings count's is
+   (`.us-step`, settings2.css). Opted out, a finger's clear 4px border stays clear (it was two thick arcs), and so do the
+   box's own digits, which `.nst-v` says over it. `!important`: the Roles page's own (`.rl-ao.nst`) says no shadow. */
+@media (forced-colors: active) {
+  .nst {
+    --step: Field;
+    --surf: Field;
+    --rl-tint: Field;
+    --rl-tint-2: Field;
+    --u-step: Field;
+    --u-surf: Field;
+    --text: FieldText;
+    --text-2: FieldText;
+    --u-text: FieldText;
+    --u-text-2: FieldText;
+    forced-color-adjust: none;
+    background-color: Field !important;
+    color: FieldText;
+    box-shadow: inset 0 0 0 1px ButtonBorder !important;
+  }
+  .nst:has(input:disabled) {
+    box-shadow: inset 0 0 0 1px GrayText !important;
+  }
+  .nst input::placeholder {
+    color: GrayText;
+  }
+  .nst :is(.nst-b, input, .nst-v) {
+    color: FieldText !important;
+  }
+  .nst :is(.nst-b[data-disabled], .nst-b:disabled, input:disabled, input:disabled ~ .nst-v) {
+    color: GrayText !important;
+    opacity: 1 !important;
+  }
+}

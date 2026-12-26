@@ -164,6 +164,15 @@ export function deliverablesPaged(): boolean {
 }
 
 /**
+ * Whether the hub reads a new browser's checklist on a machine named outright (its welcome said `extension_pair_node`).
+ * One from before leaves the name unread and answers for its connection's machine, so it is never sent one
+ * (`settings/integrations/SetupSheet`).
+ */
+export function linePairsByNode(): boolean {
+  return untrack(status)?.features?.includes("extension_pair_node") === true;
+}
+
+/**
  * The kept config, read afresh: `ours` while it names this screen's device; `gone` when nothing is kept (another tab
  * signed out); `other` when it names another device (another tab signed in again); `unreadable` when the page may not
  * touch its storage (private modes, blocked site data).
@@ -688,6 +697,30 @@ export function usePicks(spec: () => ListSpec | null, fields: string[]): Accesso
     },
   );
   return value;
+}
+
+/**
+ * A few fields of every row a list holds (`id` among them), in its order, and whether the list has loaded: the copy has
+ * caught up with the hub and the worker has answered. `useRowsLoaded` for a long list read for its names alone, with no
+ * subscription per row.
+ */
+export function usePicksLoaded(spec: () => ListSpec | null, fields: string[]): { rows: Accessor<Row[]>; loaded: Accessor<boolean> } {
+  const asked = useSpec(spec);
+  const [value, setValue] = createSignal<Picks | undefined>(undefined, { ownedWrite: true });
+  createEffect(
+    () => asked(),
+    (s) => {
+      if (!s) {
+        setValue(undefined);
+        return;
+      }
+      const p = the();
+      setValue(() => p.picks(s, fields));
+      return p.watchPicks(s, fields, (v) => setValue(() => v));
+    },
+  );
+  const rows = createMemo(() => (value()?.keys ?? []).map((id) => ({ ...value()!.picked[id], id }) as Row));
+  return { rows, loaded: () => !!status()?.caughtUp && value() !== undefined };
 }
 
 /** Every row a list holds, each kept current: for lists a screen shows whole (asks, outcomes). */

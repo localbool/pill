@@ -147,6 +147,24 @@ pub struct NodeNow {
     pub update_report: Option<pill_proto::fleet::UpdateReport>,
 }
 
+/// What a read says of a node's update from its last word on it
+/// (`hub.status`, `record.rows` of `nodes`): its state, the version and how
+/// far it is. None unless one is under way or went wrong, so a node with
+/// nothing to say of one reads as it always did. The node's own words for a
+/// failure stay the hub's log's.
+pub(crate) fn update_told(report: &pill_proto::fleet::UpdateReport) -> Option<serde_json::Value> {
+    use pill_proto::fleet::NodeUpdateState as S;
+    match report.state {
+        S::Staging | S::Draining | S::Swapping | S::Failed | S::RolledBack => {}
+        S::Current | S::Waiting | S::QueuedOffline | S::Done | S::Skipped | S::Unknown => return None,
+    }
+    let mut told = serde_json::json!({ "state": report.state, "version": report.version });
+    if let Some(progress) = &report.progress {
+        told["progress"] = serde_json::json!(progress);
+    }
+    Some(told)
+}
+
 /// A paired node, with how it is now.
 #[derive(Clone, Debug, Serialize)]
 pub struct NodeReport {
@@ -958,9 +976,9 @@ struct Lanes {
 }
 
 impl Lanes {
-    /// The lanes of one connection of `node`'s, or of a sandbox's link
-    /// (`of_link`).
-    fn start(inner: &Arc<Inner>, node: &NodeId, sent: &SentCatalogs, of_link: bool) -> Lanes {
+    /// The lanes of one connection of `node`'s (`conn`), or of a sandbox's
+    /// link (`of_link`).
+    fn start(inner: &Arc<Inner>, node: &NodeId, sent: &SentCatalogs, conn: u64, of_link: bool) -> Lanes {
         // The jobs lane is open, for the node's next hello to wait on,
         // until its task took the last frame it was given
         // ([`crate::jobs::Jobs::lanes_open`]).
@@ -971,8 +989,10 @@ impl Lanes {
             let task = tokio::spawn(async move {
                 let _open = open;
                 while let Some((frame, taking)) = rx.recv().await {
-                    // None of these frames closes the connection.
-                    let _ = inner.take_frame(&node, &sent, None, frame, false).await;
+                    // None of these frames closes the connection. It may
+                    // have ended by now: how a source stood on it is then
+                    // passed over ([`Msg::SourceState`]).
+                    let _ = inner.take_frame(&node, &sent, Some(conn), frame, false).await;
                     drop(taking);
                 }
             });
@@ -2413,6 +2433,25 @@ impl Nodes {
         now.iter().filter(|(_, n)| n.connected).map(|(id, _)| id.clone()).collect()
     }
 
+    /// What reads say of the nodes' updates now ([`update_told`]), by node:
+    /// only those with one to tell of. A node that went away as it staged or
+    /// drained may have stopped since: neither is said of it until it is
+    /// back and says so. One that went away as it swapped is restarting onto
+    /// the version, which is still said.
+    pub(crate) fn updates_told(&self) -> HashMap<NodeId, serde_json::Value> {
+        use pill_proto::fleet::NodeUpdateState as S;
+        let now = self.inner.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        now.iter()
+            .filter_map(|(id, n)| {
+                let report = n.update_report.as_ref()?;
+                if !n.connected && matches!(report.state, S::Staging | S::Draining) {
+                    return None;
+                }
+                Some((id.clone(), update_told(report)?))
+            })
+            .collect()
+    }
+
     pub fn list(&self) -> Vec<NodeReport> {
         let now = self.inner.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         self.inner
@@ -3406,7 +3445,7 @@ impl Inner {
         // server of another project's.
         #[cfg(test)]
         self.outbox.paused(BEFORE_PUT).await;
-        let put = self.note_and_put(&node, conn, line.clone(), noted.then(|| Noted { features: &features_now, sandbox: hello.sandbox.is_some(), row }));
+        let put = self.note_and_put(&node, conn, line.clone(), noted.then(|| Noted { os: Some(hello.os.as_deref().unwrap_or_default()), features: &features_now, sandbox: hello.sandbox.is_some(), row }));
         // The node dialled again since this connection's welcome: told so by
         // the writer already running, with nothing noted, shown, asked or
         // said of it. What the newer one did, and its end, are its own.
@@ -3643,7 +3682,7 @@ impl Inner {
             }
         }
 
-        let lanes = Lanes::start(&self, &node, &sent, false);
+        let lanes = Lanes::start(&self, &node, &sent, conn, false);
         // Frames read while the one before them was still being taken, and
         // how long the reader has been behind.
         let mut ahead = Ahead::default();
@@ -3987,7 +4026,7 @@ impl Inner {
         // node's are ([`Inner::put_link`]). A sandbox's desktop is no one's:
         // never a path shown on it. The hub dialled it itself: no row says whose
         // it is, and it is no Agent-Managed server.
-        let put = self.put_link(&link, conn, line.clone(), registered, &link_features, Noted { features: &hello.features, sandbox: true, row: None });
+        let put = self.put_link(&link, conn, line.clone(), registered, &link_features, Noted { os: None, features: &hello.features, sandbox: true, row: None });
         // Dialled again since its welcome, or let go: told so by its writer,
         // with nothing kept or said of it, as a node's is. Whoever waits on
         // it hears its link broke.
@@ -4107,7 +4146,7 @@ impl Inner {
         };
         // What waits on the record or a store is taken beside the reader,
         // and the link read on while a frame is taken, as a node's line.
-        let lanes = Lanes::start(&self, &link, &sent, true);
+        let lanes = Lanes::start(&self, &link, &sent, conn, true);
         let mut ahead = Ahead::default();
         let (told_stop, stop) = tokio::sync::watch::channel(false);
         let mut stall = Stall::every(self.stalled_ping());
@@ -4748,9 +4787,11 @@ impl Inner {
     }
 
     /// Puts `line` where frames for `node` go ([`Outbox::put`]), noting
-    /// first, when `noted` says them, the features its hello said and
-    /// whether it runs in a cloud sandbox: where its files, saves, jobs and
-    /// the hub's skills are gated ([`crate::files::Files::note_features`],
+    /// first, when `noted` says them, the system and the features its hello
+    /// said and whether it runs in a cloud sandbox: where its files, saves,
+    /// jobs, integrations and the hub's skills are gated
+    /// ([`crate::files::Files::note_system`],
+    /// [`crate::files::Files::note_features`],
     /// [`Inner::note_hub_skills`]); and whose it is, as its row says
     /// ([`Inner::note_managed`]). One step under [`Inner::noting`], so a
     /// line is never routable ([`Outbox::connected`]) before they are
@@ -4804,7 +4845,10 @@ impl Inner {
             line.close(NEWER_CONNECTION);
             return Put::Superseded;
         }
-        if let Some(Noted { features, sandbox, row }) = noted {
+        if let Some(Noted { os, features, sandbox, row }) = noted {
+            if let Some(os) = os {
+                self.files.note_system(node, os);
+            }
             self.files.note_features(node, features, sandbox);
             self.note_hub_skills(node, features);
             let mark = match row {
@@ -5230,9 +5274,9 @@ impl Inner {
         Some(frame)
     }
 
-    /// Takes one frame, read. `conn`: the connection it was read on, when
-    /// it is taken in the reader's order (none from a lane, which a node's
-    /// state never goes to). `state_noted`: what it says of a thread was
+    /// Takes one frame, read. `conn`: the connection it was read on, which
+    /// may have ended by the time a lane takes its frame (a node's state
+    /// never goes to one). `state_noted`: what it says of a thread was
     /// taken into the thread's seat already, as it was read
     /// ([`Inner::note_state_read`]), and is not again. Returns a reason when
     /// the connection is to be closed.
@@ -5363,9 +5407,8 @@ impl Inner {
                 // A barrier's answer ([`Nodes::flush_sandbox_orders`]): to
                 // whoever waits for it, only where it was read on the very
                 // connection of `node` it was sent on ([`Barriers::answer`]).
-                // One without a connection (a lane's, which a sandbox's
-                // barrier never takes), a machine's (never sent one) or a
-                // late one is dropped. Never to the runner, which sent no
+                // One without a connection, a machine's (never sent one) or
+                // a late one is dropped. Never to the runner, which sent no
                 // such order.
                 if applied.id.starts_with(BARRIER_PREFIX) {
                     if let Some(conn) = conn {
@@ -5544,7 +5587,9 @@ impl Inner {
             // rows go into the hub's own store; a page goes to whoever
             // opened the session.
             NodeFrame::SourceState(frame) => {
-                let _ = self.runner.send(Msg::SourceState { node: node.clone(), frame });
+                if let Some(conn) = conn {
+                    let _ = self.runner.send(Msg::SourceState { node: node.clone(), conn, frame });
+                }
             }
             NodeFrame::Sessions(mut frame) => {
                 // Memory indexes what a session's calls were given: never a
@@ -5916,6 +5961,9 @@ const CUA_TARGETS_READ: &str = "cua targets read";
 /// What is noted of a node or a sandbox's link with its line, before the
 /// line is routable ([`Inner::note_and_put`]).
 struct Noted<'a> {
+    /// The system a paired node's hello said it runs on, none said as an
+    /// empty one. `None` for a sandbox's link: nothing is noted of its own.
+    os: Option<&'a str>,
     /// The features its hello said.
     features: &'a [String],
     /// Whether it runs in a cloud sandbox: a node's own word, never one on
@@ -9909,6 +9957,7 @@ mod silent_cut_tests {
                 inner.note_managed(&node, ManagedMark::AgentManaged(None));
             }
             inner.cua_watch_sent.lock().unwrap().insert(node.clone(), Vec::new());
+            inner.files.note_system(&node, "Ubuntu 24.04");
             if !newer_stays {
                 newer.take().unwrap().abort();
                 // The older one counts as served only from its welcome on.
@@ -9927,6 +9976,7 @@ mod silent_cut_tests {
             assert_eq!(away_since(&world, &node), since);
             assert_eq!(version_shown(&world, &node), "0.2.0");
             assert!(inner.files.takes_agent_reads(&node), "the newer one's features stay");
+            assert!(inner.files.isolates_integration_home(&node), "and its system");
             assert_eq!(inner.files.noted_managed(&node), Some(Some(None)), "whose it is stays");
             assert_eq!(inner.managed.lock().unwrap().get(&node), Some(&None));
             assert!(inner.cua_watch_sent.lock().unwrap().contains_key(&node), "what it was told is watched stays told");
@@ -10702,8 +10752,8 @@ mod silent_cut_tests {
         let said: Vec<String> = [pill_proto::wire::FILES_AGENT_READS_FEATURE, pill_proto::wire::HUB_SKILLS_FEATURE].iter().map(|f| (*f).to_owned()).collect();
         let (older, _older_rx) = inner.outbox.line();
         let (newer, _newer_rx) = inner.outbox.line();
-        assert_eq!(inner.note_and_put(&node, 1, older, Some(Noted { features: &said, sandbox: false, row: None })), Put::Put, "the first replaces none");
-        assert_eq!(inner.note_and_put(&node, 2, newer, Some(Noted { features: &said, sandbox: false, row: None })), Put::Replaced, "the newer takes its place");
+        assert_eq!(inner.note_and_put(&node, 1, older, Some(Noted { os: None, features: &said, sandbox: false, row: None })), Put::Put, "the first replaces none");
+        assert_eq!(inner.note_and_put(&node, 2, newer, Some(Noted { os: None, features: &said, sandbox: false, row: None })), Put::Replaced, "the newer takes its place");
         // The older one is turned away: its line is no longer the node's,
         // and what the newer one noted stays.
         assert!(!inner.let_go_turned_away(&node, 1, true), "its line was no longer the node's");
@@ -10715,7 +10765,7 @@ mod silent_cut_tests {
         // A line dropped from outside (a revoke's cut) before the turn-away
         // is let go of all the same.
         let (cut, _cut_rx) = inner.outbox.line();
-        inner.note_and_put(&node, 3, cut, Some(Noted { features: &said, sandbox: false, row: None }));
+        inner.note_and_put(&node, 3, cut, Some(Noted { os: None, features: &said, sandbox: false, row: None }));
         inner.outbox.drop_node(&node, "revoked");
         assert!(!inner.let_go_turned_away(&node, 3, true), "its line was cut already");
         assert!(!inner.files.holds(&node), "what it noted goes with it");
@@ -10961,7 +11011,7 @@ mod silent_cut_tests {
         let mut put = |conn: u64, row: Result<Option<pill_proto::Node>, String>| {
             let (line, rx) = inner.outbox.line();
             open.push(rx);
-            inner.note_and_put(&amn, conn, line, Some(Noted { features: &said, sandbox: false, row: Some(row) }))
+            inner.note_and_put(&amn, conn, line, Some(Noted { os: None, features: &said, sandbox: false, row: Some(row) }))
         };
         let marked = || (inner.files.noted_managed(&amn), inner.managed.lock().unwrap().get(&amn).cloned());
         let of_shop = (Some(Some(Some(shop.clone()))), Some(Some(shop.clone())));
@@ -11075,9 +11125,9 @@ mod silent_cut_tests {
         let link: NodeId = pill_proto::IdGen::new().id(1);
         let said: Vec<String> = vec![pill_proto::wire::FILES_AGENT_READS_FEATURE.to_owned()];
         let (older, _older_rx) = inner.outbox.line();
-        inner.note_and_put(&link, 1, older, Some(Noted { features: &said, sandbox: true, row: None }));
+        inner.note_and_put(&link, 1, older, Some(Noted { os: None, features: &said, sandbox: true, row: None }));
         let (newer, _newer_rx) = inner.outbox.line();
-        inner.note_and_put(&link, 2, newer, Some(Noted { features: &said, sandbox: true, row: None }));
+        inner.note_and_put(&link, 2, newer, Some(Noted { os: None, features: &said, sandbox: true, row: None }));
         // The older connection ends after the newer one put its line.
         assert!(!inner.outbox.take(&link, 1));
         inner.link_went_away(&link);
@@ -11979,6 +12029,7 @@ mod silent_cut_tests {
                     message: None,
                     sandbox_provider: None,
                     sandbox_workspace: None,
+                    in_vm: false,
                 }),
                 _ => Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false }),
             };
@@ -12040,7 +12091,7 @@ mod silent_cut_tests {
             let said: Vec<String> = [pill_proto::wire::FILES_AGENT_READS_FEATURE, pill_proto::wire::FILES_REVEAL_FEATURE, pill_proto::wire::FILE_WRITE_FEATURE].iter().map(|f| (*f).to_owned()).collect();
             let inner = &world.nodes.inner;
             let (line, sent) = inner.outbox.line();
-            inner.note_and_put(&self.amn, conn, line, Some(Noted { features: &said, sandbox: false, row: Some(Ok(row)) }));
+            inner.note_and_put(&self.amn, conn, line, Some(Noted { os: None, features: &said, sandbox: false, row: Some(Ok(row)) }));
             assert!(inner.outbox.connected(&self.amn));
             sent
         }
@@ -12081,7 +12132,7 @@ mod silent_cut_tests {
                 crate::file_save::prepare(&world.hub.way, files, thread, "a.md").await.map(|_| ()),
                 crate::deliverables::thread_reach_for(&world.hub.way, thread, "/srv/site/app.apk").await.map(|(node, _)| assert_eq!(node, self.amn)),
                 files.thread_file(record, thread, "a.md", false, 1 << 20).await.map(|_| ()).map_err(|err| err.to_string()),
-                files.agent_pieces(record, &me, "a.md", None, None).await.map(|_| ()),
+                files.agent_pieces(record, &me, &crate::registry::Machines::Any, "a.md", None, None).await.map(|_| ()),
             ]
         }
     }
@@ -12375,7 +12426,7 @@ mod silent_cut_tests {
         let changes = |actor: Actor, of: &ThreadId| {
             let args = serde_json::json!({ "thread": of });
             async move {
-                let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(way), stores: None, decider: None, outbox: None };
+                let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
                 crate::reads::read(record, &with, &actor, "thread.changes", args).await
             }
         };
@@ -12514,7 +12565,7 @@ mod silent_cut_tests {
             })
             .await
             .unwrap();
-        let approve = ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at: Some(RunsAt::Place(place)), name: Some("Maya".into()), contact: None, confirm_preapproval: false, change_access: false };
+        let approve = ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at: Some(RunsAt::Place(place)), name: Some("Maya".into()), contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false };
         record.apply(Envelope::new("contact-approve", me, Command::AssistantContactApprove(approve))).await.unwrap();
         let talk = record.read(|store| Ok(store.all::<Thread>()?.into_iter().find(Thread::contact_conversation).expect("her conversation").id)).await.unwrap();
         let maya = Actor::Thread { thread: talk.clone() };
@@ -12531,7 +12582,7 @@ mod silent_cut_tests {
             assert!(crate::runner::server_refuses(record, &talk, &walled.amn).await, "connected: {connected}");
             assert!(!crate::runner::server_refuses(record, &talk, &world.node).await, "a machine is no server");
             world.hub.transcripts.set(&talk, crate::transcripts::Meta::Node(walled.amn.clone()));
-            let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(&world.hub.way), stores: None, decider: None, outbox: None };
+            let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(&world.hub.way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
             let changes = crate::reads::read(record, &with, &Actor::Member { member: world.owner.clone() }, "thread.changes", serde_json::json!({ "thread": talk })).await;
             assert_eq!(changes, Err(format!("thread {talk} is on no machine yet")), "connected: {connected}");
             assert!(matches!(walled.deliverable_read(&world, &maya).await, Err(ByteSourceError::Refused(_))), "connected: {connected}");
@@ -12556,7 +12607,7 @@ mod silent_cut_tests {
 
         let files = world.nodes.files();
         for named in [Some(world.node.as_str()), None] {
-            let linked = files.agent_pieces(&world.hub.record, &inside, "/Users/me/.aws/credentials", named, None).await.map(|(_, size)| size);
+            let linked = files.agent_pieces(&world.hub.record, &inside, &crate::registry::Machines::Any, "/Users/me/.aws/credentials", named, None).await.map(|(_, size)| size);
             assert_eq!(linked, Err(crate::files::VM_READS_NO_MACHINE.to_owned()), "{named:?}");
         }
         let deliverable: pill_proto::Deliverable = serde_json::from_value(serde_json::json!({

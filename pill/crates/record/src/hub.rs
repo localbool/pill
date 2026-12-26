@@ -124,7 +124,7 @@ pub(crate) fn cancel_item_wakes(ctx: &mut Ctx, item: &ItemId) -> R<()> {
 
 /// What still waits on the answer of `ask`, withdrawn, let go
 /// ([`let_go_of_event`], its waits resolved as `withdrawn`): it will never
-/// be answered. Run by every withdrawal ([`withdraw_ask_as`]), once. Who is
+/// be answered. Run by every withdrawal ([`withdrawn`]), once. Who is
 /// told, once each, is [`tell_ask_withdrawn`]'s to say. A wake or wait the
 /// answer would never have reached is left as it was, as the answer leaves
 /// it ([`fire_ask_answered`]).
@@ -845,6 +845,7 @@ fn deliver_to_thread(ctx: &mut Ctx, thread: &ThreadId, group: &[WakeDelivery], m
                 via: None,
                 via_id: None,
                 via_from: None,
+                via_unproven: false,
                 via_from_name: None,
                 via_group: None,
                 via_event: Default::default(),
@@ -1289,14 +1290,14 @@ pub(crate) fn withdraw_ask(
     note: &str,
     rule: Option<RuleId>,
 ) -> R<()> {
-    withdraw_ask_as(ctx, ask, note, rule, false)
+    withdrawn(ctx, ask, note, rule, None, false, false)
 }
 
 /// [`withdraw_ask`], its asking thread told even with no wake on it: for a
 /// withdrawal the record makes as the ask's item goes (dropped, skipped) or
 /// a held routine's ask is taken back, which says nothing else to it.
 pub(crate) fn withdraw_ask_telling_asker(ctx: &mut Ctx, ask: &mut Ask, note: &str) -> R<()> {
-    withdrawn(ctx, ask, note, None, false, true, false)
+    withdrawn(ctx, ask, note, None, None, true, false)
 }
 
 /// [`withdraw_ask`] for a turn cut short (`run::turn_cut`) whose item is
@@ -1304,36 +1305,42 @@ pub(crate) fn withdraw_ask_telling_asker(ctx: &mut Ctx, ask: &mut Ask, note: &st
 /// so (`cut`), so the withdrawal is no "no" on that item
 /// ([`declined_or_withdrawn`] leaves its `auto_dispatch` on).
 pub(crate) fn withdraw_ask_for_cut(ctx: &mut Ctx, ask: &mut Ask, note: &str) -> R<()> {
-    withdrawn(ctx, ask, note, None, false, false, true)
+    withdrawn(ctx, ask, note, None, None, false, true)
 }
 
-/// [`withdraw_ask`], marked `explicit` when the ask's own command
-/// (`ask.withdraw`) withdrew it rather than the record as a side effect.
-/// Every withdrawal lets go of what waited on its answer
-/// ([`cancel_ask_wakes`]): telling only the threads whose wake on it was
-/// cancelled, so a quiet withdrawal stays quiet and a caller that tells
-/// the asker in its own words is not doubled.
-pub(crate) fn withdraw_ask_as(
-    ctx: &mut Ctx,
-    ask: &mut Ask,
-    note: &str,
-    rule: Option<RuleId>,
-    explicit: bool,
-) -> R<()> {
-    withdrawn(ctx, ask, note, rule, explicit, false, false)
+/// What is attached to a withdrawal's note, checked and resolved by its
+/// caller (`ask.withdraw`): nothing on the record's own withdrawals.
+#[derive(Default)]
+pub(crate) struct WithdrawnNoted {
+    pub files: Vec<AttachmentId>,
+    pub stored: Vec<StoredFile>,
+    pub refs: Vec<pill_proto::attach::Resolved>,
+}
+
+/// [`withdraw_ask`] by the ask's own command (`ask.withdraw`), marked
+/// `explicit` and kept with what is attached to its note, rather than by
+/// the record as a side effect. Every withdrawal lets go of what waited on
+/// its answer ([`cancel_ask_wakes`]): telling only the threads whose wake
+/// on it was cancelled, so a quiet withdrawal stays quiet and a caller that
+/// tells the asker in its own words is not doubled.
+pub(crate) fn withdraw_ask_explicit(ctx: &mut Ctx, ask: &mut Ask, note: &str, noted: WithdrawnNoted) -> R<()> {
+    withdrawn(ctx, ask, note, None, Some(noted), false, false)
 }
 
 /// `cut`: withdrawn as the turn it was raised in was cut short, said on its
-/// event alone ([`withdraw_ask_for_cut`]).
+/// event alone ([`withdraw_ask_for_cut`]). `noted`: withdrawn by its own
+/// command, with what is attached to its note ([`withdraw_ask_explicit`]).
 fn withdrawn(
     ctx: &mut Ctx,
     ask: &mut Ask,
     note: &str,
     rule: Option<RuleId>,
-    explicit: bool,
+    noted: Option<WithdrawnNoted>,
     tell_asker: bool,
     cut: bool,
 ) -> R<()> {
+    let explicit = noted.is_some();
+    let noted = noted.unwrap_or_default();
     ask.state = AskState::Withdrawn;
     // A lease lent on it ends with it: never left live on an ask withdrawn
     // (the hub's lease registry hears `ask.withdrawn` and drops its
@@ -1351,6 +1358,9 @@ fn withdrawn(
         note: note.to_owned(),
         rule: rule.clone(),
         explicit,
+        note_files: noted.files,
+        note_stored: noted.stored,
+        note_refs: noted.refs,
     });
     ctx.put(ask)?;
     let mut detail = json!({ "rule": rule, "note": note });
@@ -2211,9 +2221,9 @@ pub(crate) fn declined_or_withdrawn(ctx: &mut Ctx, id: &str, withdrawn: bool) ->
     let Some(about) = ask.item.clone().filter(|_| ask.blocking) else {
         return Ok(());
     };
-    // Any part asked answered with no yes in it: a No, or words given
-    // instead of a yes to a leave, a spend, a sign-off, a draft or a change
-    // (`reduce::ask::carries_word`, failing closed as the record does).
+    // Any part asked answered with no yes in it: a No, or words given to a
+    // part that asked for anything but words (a page or a sign-in, a file, a
+    // choice; `reduce::ask::carries_word`, failing closed as the record does).
     let declined = || ask.active_parts().iter().any(|p| p.answer.as_ref().is_some_and(|a| !crate::reduce::ask::carries_word(p, a)));
     if !withdrawn && !declined() {
         return Ok(());
@@ -3793,6 +3803,29 @@ fn item_wake_claimer(ctx: &Ctx, wake: &Wake) -> R<Option<Thread>> {
     live_claimer(ctx, &row)
 }
 
+/// A thread told of a job's end ([`job_ended_reached`]).
+struct JobEndTold {
+    thread: ThreadId,
+    /// The routine whose run's doing it is told as (invariant 9).
+    mark: Option<RoutineId>,
+    /// The thread the job's end wakes of itself (`Job::notify_thread`).
+    subscriber: bool,
+    /// A wake it is told by was set with the hub's local key alone
+    /// ([`Wake::local_key`]). Never on the job's own subscriber, which is
+    /// told whatever wake was set beside: the job says whose it is
+    /// ([`Job::local_key`]).
+    local_key: bool,
+}
+
+/// Whether `thread` is told of the job's end already, so `wake` brings it no
+/// message more: only that it was set with the hub's local key, where a wake
+/// is all it is told by.
+fn told_already(tell: &mut [JobEndTold], thread: &ThreadId, wake: &Wake) -> bool {
+    let Some(told) = tell.iter_mut().find(|told| &told.thread == thread) else { return false };
+    told.local_key |= wake.local_key && !told.subscriber;
+    true
+}
+
 /// The ended jobs of `names` (each a name whose waiters the job's end may
 /// reach) told and fired: the thread its end wakes, and every thread with
 /// a wake it reaches, is told once in a `job-ended:` message
@@ -3828,8 +3861,9 @@ fn job_ended_reached(ctx: &mut Ctx, id: &str, names: &[String]) -> R<()> {
         }
     }
     // Who is told: the thread its end wakes, then each thread a wake of
-    // its reaches, each with the routine whose run it is (invariant 9).
-    let mut tell: Vec<(ThreadId, Option<RoutineId>, bool)> = Vec::new();
+    // its reaches, each with the routine whose run it is (invariant 9), and
+    // whether a wake it is told by goes back to the hub's local key.
+    let mut tell: Vec<JobEndTold> = Vec::new();
     // The thread its end wakes is told only while the end still reaches it
     // across no sealed wall (one moved since, or gone, is not), as a wake
     // it set on `job.ended:<job>` would be. Not of an end that is its own
@@ -3841,13 +3875,13 @@ fn job_ended_reached(ctx: &mut Ctx, id: &str, names: &[String]) -> R<()> {
     let own_stop = job.state == JobState::Stopped && job.self_stopped;
     if let (true, false, Some(subscriber)) = (job.notify_on_end, own_stop, &job.notify_thread) {
         if job_reaches(ctx, &job, true, &WakeTarget::Thread { thread: subscriber.clone() })? {
-            tell.push((subscriber.clone(), job.from_routine.clone(), true));
+            tell.push(JobEndTold { thread: subscriber.clone(), mark: job.from_routine.clone(), subscriber: true, local_key: false });
         }
     }
     for (_, wake) in &thread_wakes {
         if let WakeTarget::Thread { thread } = &wake.target {
-            if !tell.iter().any(|(t, _, _)| t == thread) {
-                tell.push((thread.clone(), job.from_routine.clone().or_else(|| wake.from_routine.clone()), false));
+            if !told_already(&mut tell, thread, wake) {
+                tell.push(JobEndTold { thread: thread.clone(), mark: job.from_routine.clone().or_else(|| wake.from_routine.clone()), subscriber: false, local_key: wake.local_key });
             }
         }
     }
@@ -3858,14 +3892,14 @@ fn job_ended_reached(ctx: &mut Ctx, id: &str, names: &[String]) -> R<()> {
         let Some(row) = item_wake_claimer(ctx, wake)? else {
             continue;
         };
-        if tell.iter().any(|(t, _, _)| *t == row.id) || thread_held(ctx, &row)? || !viewer_sees_job(ctx, &Viewer::thread(ctx, &row)?, &job)? {
+        if thread_held(ctx, &row)? || !viewer_sees_job(ctx, &Viewer::thread(ctx, &row)?, &job)? || told_already(&mut tell, &row.id, wake) {
             continue;
         }
-        tell.push((row.id, job.from_routine.clone().or_else(|| wake.from_routine.clone()), false));
+        tell.push(JobEndTold { thread: row.id, mark: job.from_routine.clone().or_else(|| wake.from_routine.clone()), subscriber: false, local_key: wake.local_key });
     }
     let entry = job_ended_entry(&job);
     let mut told_now = false;
-    for (thread, mark, subscriber) in tell {
+    for JobEndTold { thread, mark, subscriber, local_key } in tell {
         if job.notified_threads.contains(&thread) {
             continue;
         }
@@ -3886,14 +3920,18 @@ fn job_ended_reached(ctx: &mut Ctx, id: &str, names: &[String]) -> R<()> {
                         Some(routine) => ctx.acting_for.replace(routine),
                         None => ctx.acting_for.clone(),
                     };
+                    // Set on the job's own doing, so it goes back to the
+                    // hub's local key only where the job does.
+                    let local_key = std::mem::replace(&mut ctx.local_key, job.local_key);
                     let added = add_wake(ctx, None, WakeTarget::Thread { thread: thread.clone() }, None, Some(named.clone()));
+                    ctx.local_key = local_key;
                     ctx.acting_for = before;
                     added?;
                 }
             }
             continue;
         }
-        queue_job_ended(ctx, row, entry.clone(), mark)?;
+        queue_job_ended(ctx, row, entry.clone(), mark, local_key)?;
         job.notified_threads.push(thread);
         told_now = true;
     }
@@ -3973,17 +4011,19 @@ pub(crate) fn job_end_waits(conn: &rusqlite::Connection, job: &Job, thread: &Thr
 /// are one turn; else one is queued. Never steered into a turn that runs:
 /// it waits for the next. `mark` is the routine whose run the job is
 /// (invariant 9): the message, and every event it makes, say so.
-fn queue_job_ended(ctx: &mut Ctx, row: Thread, entry: JobEndedEntry, mark: Option<RoutineId>) -> R<()> {
+/// `by_the_key`: it is told by a wake set with the hub's local key alone, so
+/// the message goes back to that key, whoever's the job is.
+fn queue_job_ended(ctx: &mut Ctx, row: Thread, entry: JobEndedEntry, mark: Option<RoutineId>, by_the_key: bool) -> R<()> {
     let before = match mark.clone() {
         Some(routine) => ctx.acting_for.replace(routine),
         None => ctx.acting_for.clone(),
     };
-    let queued = queue_job_ended_as(ctx, row, entry, mark);
+    let queued = queue_job_ended_as(ctx, row, entry, mark, by_the_key);
     ctx.acting_for = before;
     queued
 }
 
-fn queue_job_ended_as(ctx: &mut Ctx, mut row: Thread, entry: JobEndedEntry, mark: Option<RoutineId>) -> R<()> {
+fn queue_job_ended_as(ctx: &mut Ctx, mut row: Thread, entry: JobEndedEntry, mark: Option<RoutineId>, by_the_key: bool) -> R<()> {
     let job = entry.job.clone();
     let mark = match mark {
         Some(mark) => Some(mark),
@@ -3993,11 +4033,11 @@ fn queue_job_ended_as(ctx: &mut Ctx, mut row: Thread, entry: JobEndedEntry, mark
     // with its end to the thread its end wakes alone (`notify_thread`, the
     // one that started or asked for it; never one only watching it, nor
     // the thread it ran in when another started it), and never on a
-    // routine's run's doing.
+    // routine's run's doing, nor on a wake set with the hub's local key.
     let started = ctx.get::<Job>(job.as_str())?;
-    let local_key = started.as_ref().is_some_and(|started| started.local_key);
+    let local_key = by_the_key || started.as_ref().is_some_and(|started| started.local_key);
     let directed = match (&mark, started) {
-        (None, Some(started)) if started.notify_thread.as_ref() == Some(&row.id) => crate::reduce::direct::back_to_asker(ctx, &row, started.directed_by.as_ref())?,
+        (None, Some(started)) if !by_the_key && started.notify_thread.as_ref() == Some(&row.id) => crate::reduce::direct::back_to_asker(ctx, &row, started.directed_by.as_ref())?,
         _ => None,
     };
     let open = (0..row.queued.len()).rev().find(|&at| job_ended_waiting(&row, &row.queued[at]) && !crate::reduce::run::target_after(&row.queued, at));
@@ -4027,6 +4067,7 @@ fn queue_job_ended_as(ctx: &mut Ctx, mut row: Thread, entry: JobEndedEntry, mark
                 via: None,
                 via_id: None,
                 via_from: None,
+                via_unproven: false,
                 via_from_name: None,
                 via_group: None,
                 via_event: Default::default(),
@@ -5084,13 +5125,18 @@ pub(crate) fn members_turn(thread: &Thread) -> bool {
 /// The open ask that blocks a thread: one it raised as `blocking`. It takes
 /// no further turn until that ask is answered or withdrawn.
 pub(crate) fn blocked_by(ctx: &Ctx, thread: &ThreadId) -> R<Option<AskId>> {
+    Ok(open_blocking_asks(ctx, thread)?.into_iter().next().map(|ask| ask.id))
+}
+
+/// Every open ask that blocks a thread ([`blocked_by`]), by id.
+pub(crate) fn open_blocking_asks(ctx: &Ctx, thread: &ThreadId) -> R<Vec<Ask>> {
     let mut asks = ctx.list::<Ask>(
         "thread = ? AND state = 'open'",
         &[Sql::Text(thread.to_string())],
     )?;
     asks.retain(|ask| ask.blocking);
     asks.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(asks.into_iter().next().map(|ask| ask.id))
+    Ok(asks)
 }
 
 /// What a turn runs on: the model, and the harness that runs it, and the
@@ -5417,6 +5463,11 @@ pub(crate) fn no_room(ctx: &Ctx, capacity: &Capacity) -> R<String> {
             format!("the model `{model}` is not up, and no fallback is")
         }
         Capacity::Resource { resource } => format!("{resource} is in use"),
+        Capacity::Sandbox { provider } => {
+            let ws = ctx.get::<Workspace>(WORKSPACE_KEY)?;
+            let name = provider.as_ref().and_then(|id| ws.as_ref()?.sandbox_providers.iter().find(|p| &p.id == id)).map(|p| p.name.clone());
+            name.map_or_else(|| "as many cloud sandboxes are awake as may be".to_owned(), |name| format!("{name} has as many sandboxes awake as it may"))
+        }
         Capacity::Account { account } => {
             let provider = match ctx.get::<Account>(account)? {
                 Some(row) => provider_words(&row.provider),
@@ -6586,9 +6637,70 @@ fn admit_stranded(ctx: &mut Ctx, entry: &QueueEntry, mut row: Thread) -> R<()> {
 /// as there is room. A paused or stopped project admits nothing that is not
 /// kept. An archived one admits nothing at all: what still waits for it (a
 /// row an older record left) is let go of, never held for a resume that
-/// cannot come.
+/// cannot come. A wait for a cloud sandbox's room ([`Capacity::Sandbox`]) is
+/// let in by the hub alone ([`admit_sandbox`]): the record does not know
+/// which are awake, so here it only says what else holds it.
 fn admit(ctx: &mut Ctx) -> R<()> {
+    admit_in(ctx, None)
+}
+
+/// The hub kept room for the cloud sandbox `thread` waits for: it is let in
+/// as the queue would let it in, or says what else holds it.
+pub(crate) fn admit_sandbox(ctx: &mut Ctx, thread: &ThreadId) -> R<()> {
+    admit_in(ctx, Some(thread))
+}
+
+/// A thread waiting in the queue for a cloud sandbox to have room, with
+/// nothing else in its way ([`sandbox_waiters`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SandboxWaiter {
+    pub thread: ThreadId,
+    /// The providers its sandbox may be at, in the order they are tried.
+    pub providers: Vec<SandboxProviderId>,
+    /// Said to run next.
+    pub run_next: bool,
+    /// A person waits on it.
+    pub person_waiting: bool,
+}
+
+/// The threads waiting for a cloud sandbox to have room that would start if
+/// it had, in the order the queue serves them ([`derive::order_queue`]).
+pub(crate) fn sandbox_waiters(ctx: &Ctx) -> R<Vec<SandboxWaiter>> {
+    let waiting = ctx.list::<QueueEntry>("1", &[])?.into_iter().filter(|e| matches!(e.waits_for, Capacity::Sandbox { .. })).collect();
+    let mut waiters = Vec::new();
+    for entry in derive::order_queue(waiting) {
+        let Runner::Thread { thread } = &entry.who else { continue };
+        let Some(mut row) = ctx.get::<Thread>(thread.as_str())?.filter(|row| row.state == ThreadState::Queued) else { continue };
+        if blocked_by(ctx, &row.id)?.is_some() {
+            continue;
+        }
+        // Weighed as `admit_in` weighs it: where the message it takes runs,
+        // or, for a turn that takes none (the hub's carry-on of a cut one),
+        // where the thread is, whatever heads its queue.
+        let at = if crate::reduce::run::reconcile_queued_turn_at_admit(ctx, &mut row)? {
+            row
+        } else {
+            match crate::reduce::run::head_move(ctx, &row)? {
+                crate::reduce::run::HeadMove::Stay => row,
+                crate::reduce::run::HeadMove::Move(moved, _) => *moved,
+                crate::reduce::run::HeadMove::Held(_) => continue,
+            }
+        };
+        let providers = cloud_sandbox_providers(ctx, &at)?;
+        if !providers.is_empty() && matches!(try_start(ctx, &at, None)?, Start::Go(..)) {
+            waiters.push(SandboxWaiter { thread: thread.clone(), providers, run_next: entry.run_next.is_some(), person_waiting: entry.person_waiting });
+        }
+    }
+    Ok(waiters)
+}
+
+/// [`admit`]; with `kept`, only of the thread whose cloud sandbox the hub
+/// kept room for.
+fn admit_in(ctx: &mut Ctx, kept: Option<&ThreadId>) -> R<()> {
     for entry in derive::queue_order(ctx.conn)? {
+        if kept.is_some_and(|kept| !matches!(&entry.who, Runner::Thread { thread } if thread == kept)) {
+            continue;
+        }
         let key = entry.who.key();
         match (&entry.who, &entry.waits_for) {
             (who, Capacity::Resource { resource }) => {
@@ -6675,7 +6787,7 @@ fn admit(ctx: &mut Ctx) -> R<()> {
                     weighed(ctx, &key, why, None)?;
                 }
             }
-            (Runner::Thread { thread }, _) => {
+            (Runner::Thread { thread }, waits_for) => {
                 let Some(mut row) = ctx.get::<Thread>(thread.as_str())? else {
                     ctx.remove(RowKind::QueueEntry, &key)?;
                     continue;
@@ -6750,7 +6862,30 @@ fn admit(ctx: &mut Ctx) -> R<()> {
                         }
                     }
                 };
-                let start = try_start(ctx, retargeted.as_ref().map_or(&row, |(moved, _)| moved), only.as_ref())?;
+                let at = retargeted.as_ref().map_or(&row, |(moved, _)| moved);
+                let start = try_start(ctx, at, only.as_ref())?;
+                if matches!(waits_for, Capacity::Sandbox { .. }) && kept.is_none() {
+                    if in_cloud_sandbox(ctx, at)? {
+                        // Nothing else in its way: it waits for that room
+                        // alone, and says so.
+                        let (why, held) = match why_waits(ctx, &start)? {
+                            Some(waits) => waits,
+                            None => (no_room(ctx, waits_for)?, None),
+                        };
+                        weighed(ctx, &key, why, held)?;
+                        continue;
+                    }
+                    // It runs elsewhere now (its target changed, or the
+                    // provider is gone): what it waits for is what that
+                    // lacks, let in as any wait is from here on.
+                    if let Start::Full(now) | Start::Held(now, _) | Start::Nowhere(now) = &start {
+                        let now = now.clone();
+                        if let Some(mut entry) = ctx.get::<QueueEntry>(&key)? {
+                            entry.waits_for = now;
+                            ctx.put(&mut entry)?;
+                        }
+                    }
+                }
                 if let Some((why, held)) = why_waits(ctx, &start)? {
                     weighed(ctx, &key, why, held)?;
                 }
@@ -6759,6 +6894,8 @@ fn admit(ctx: &mut Ctx) -> R<()> {
                         crate::reduce::run::take_target(&mut row, moved);
                         ctx.emit(EventKind::ThreadHandedOff, crate::ctx::row_ref(&row), detail);
                     }
+                    let mut origin = crate::reduce::run::start_origin(&row, carried);
+                    origin["waited"] = json!({ "entered_at": entry.entered_at, "run_next": entry.run_next, "person_waiting": entry.person_waiting, "resuming": entry.resuming });
                     crate::reduce::run::on_turn_starting(ctx, &mut row, carried)?;
                     row.state = ThreadState::Running;
                     runs.write(&mut row, ctx.now);
@@ -6775,7 +6912,7 @@ fn admit(ctx: &mut Ctx) -> R<()> {
                         ctx::row_ref(&row),
                         crate::reduce::run::turn_started_event_detail(
                             &row,
-                            json!({ "turn": row.turn, "place": row.place, "role": row.role, "model": runs.model, "harness": runs.harness, "account": runs.account }),
+                            json!({ "turn": row.turn, "place": row.place, "role": row.role, "model": runs.model, "harness": runs.harness, "account": runs.account, "origin": origin }),
                         ),
                     );
                 }
@@ -6901,6 +7038,7 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
             declined_or_withdrawn(ctx, &event.row.id, false)?;
             answered(ctx, &event.row.id)?;
             crate::reduce::ask::for_hive_settled(ctx, &event.row.id)?;
+            top_up_unblocked_claims(ctx, &event.row.id)?;
             // The thread it blocked may take a turn again.
             ctx.room = true;
         }
@@ -6912,6 +7050,7 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
                 declined_or_withdrawn(ctx, &event.row.id, true)?;
             }
             crate::reduce::ask::for_hive_settled(ctx, &event.row.id)?;
+            top_up_unblocked_claims(ctx, &event.row.id)?;
             ctx.room = true;
             // The thread that raised it, left with nothing to wake it.
             if let Some(thread) = ctx.get::<Ask>(&event.row.id)?.and_then(|ask| ask.thread) {
@@ -7031,6 +7170,8 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
         | E::HarnessUpdated
         | E::HarnessSettingsSet
         | E::WorkspaceRoutingSet
+        // One that waited for a cloud sandbox's room may run elsewhere now.
+        | E::SandboxProviderRemoved
         | E::HubNodeSet => ctx.room = true,
         _ => {}
     }
@@ -7453,13 +7594,135 @@ fn moves_lines(kind: EventKind) -> bool {
 /// dropped again is news no more ([`prune_stale_lapse_tells`]).
 pub(crate) const LEASE_LAPSED_PREFIX: &str = "A lease lapsed: ";
 
+/// How near its end the lease of a claim held by a thread blocked on an ask
+/// is when the hub renews it ([`lapse_leases`]): as near as the runner's
+/// keepalive of a claim parked on a provider's limit
+/// (`LIMIT_LEASE_RENEW_MARGIN_MS`).
+const ASK_BLOCKED_RENEW_MARGIN_MS: Millis = 10 * 60_000;
+
+/// Whether the hub may keep `item`'s claim for its thread, which an ask
+/// raised at `asked_at` blocks (or blocked until now): no lease that ran
+/// out before the ask was raised is brought back, and the thread is there,
+/// not archived, and its role still picks the item up (`may::pick_up`, as
+/// `item.renew` holds it to: else the claim runs to its lease).
+fn keeps_claim_for_ask(ctx: &Ctx, item: &Item, asked_at: Millis) -> R<bool> {
+    let Some(claim) = &item.claim else { return Ok(false) };
+    // `asked_at` is the ask's `raised.at`, never its `surfaced_at`, which
+    // moves on as an ask is passed on or let out of a hold: a claim blocked
+    // in time would lapse. An answered ask reopened (`ask.take_back`) keeps
+    // its `raised.at`, so a lease that ran out since is renewed if no tick
+    // came between: accepted, as it is the same thread's own claim.
+    if claim.lease_until <= ctx.now && asked_at > claim.lease_until {
+        return Ok(false);
+    }
+    let Some(holder) = ctx.get::<Thread>(claim.thread.as_str())?.filter(|row| row.state != ThreadState::Archived) else {
+        return Ok(false);
+    };
+    match may::pick_up(ctx, &holder, item) {
+        Ok(()) => Ok(true),
+        Err(ctx::Stop::No(_)) => Ok(false),
+        Err(broken) => Err(broken),
+    }
+}
+
+/// Renews `item`'s claim to a default lease from now, as the hub's own
+/// keepalive: never shortened, no word from its thread (its idle marks are
+/// written as `item` has them), and no routine's run's doing, whoever
+/// answered or withdrew the ask.
+fn renew_for_ask(ctx: &mut Ctx, item: Item) -> R<()> {
+    let Some(thread) = item.claim.as_ref().map(|claim| claim.thread.clone()) else {
+        return Ok(());
+    };
+    let until = ctx.now.saturating_add(pill_proto::command::DEFAULT_ITEM_LEASE_MS);
+    let by = std::mem::replace(&mut ctx.actor, Actor::Hub);
+    let acting_for = ctx.acting_for.take();
+    let renewed = crate::reduce::item::renew_tail(ctx, item, &thread, until, false);
+    ctx.actor = by;
+    ctx.acting_for = acting_for;
+    renewed
+}
+
+/// A blocking ask was answered or withdrawn and no other blocks its thread:
+/// each claim the thread holds has a whole default lease again to go on
+/// with, however near its end the ask left it.
+///
+/// It is activity on each too, as background work ending is
+/// (`auto_settle::holds_work`), whatever its lease: the thread could do
+/// nothing for it while it waited, so the idle sweep never takes back a
+/// claim that waited a day in the moments before the turn the answer wakes
+/// starts. One nudged before it asked stays nudged, its stalled count kept,
+/// but its clock starts again too. A thread whose last turn failed has the
+/// same short grace from the reclaim of a dead claim
+/// (`check_in_ops::FAILED_SETTLE_GRACE_MS`). Not for a claim the thread no
+/// longer sees, nor one of the assistant's conversations, as
+/// `check_in_ops::claim_activity`.
+fn top_up_unblocked_claims(ctx: &mut Ctx, ask: &str) -> R<()> {
+    let Some(ask) = ctx.get::<Ask>(ask)?.filter(|ask| ask.blocking) else { return Ok(()) };
+    let Some(thread) = &ask.thread else { return Ok(()) };
+    if blocked_by(ctx, thread)?.is_some() {
+        return Ok(());
+    }
+    let Some(mut row) = ctx.get::<Thread>(thread.as_str())? else { return Ok(()) };
+    let viewer = if crate::reduce::assistant::held_from_work(ctx.conn, &row)? { None } else { Some(Viewer::thread(ctx, &row)?) };
+    let now = ctx.now;
+    let whole = now.saturating_add(pill_proto::command::DEFAULT_ITEM_LEASE_MS);
+    let mut active = false;
+    for mut item in ctx.list::<Item>(crate::store::OPEN_ITEMS_CLAIMED_BY, &[Sql::Text(thread.to_string())])? {
+        if !keeps_claim_for_ask(ctx, &item, ask.raised.at)? {
+            continue;
+        }
+        let seen = match &viewer {
+            Some(viewer) => viewer.sees_item(ctx, &item)?,
+            None => false,
+        };
+        let Some(claim) = &mut item.claim else { continue };
+        if seen {
+            active = true;
+            claim.active_at = Some(now);
+            if claim.nudged_at.is_none() {
+                claim.idle_check_ins = 0;
+            }
+        }
+        if claim.lease_until < whole {
+            renew_for_ask(ctx, item)?;
+        } else if seen {
+            ctx.put_item(&mut item)?;
+        }
+    }
+    if active && crate::check_in_ops::failed_turn(&row).is_some() {
+        crate::reduce::auto_settle::fresh_window(&mut row, now);
+        ctx.put(&mut row)?;
+    }
+    Ok(())
+}
+
 /// A lease lapses: the item reopens, `round` stays, and the project's Hive
-/// is told.
+/// is told. Never one held by a thread blocked on an open ask
+/// ([`open_blocking_asks`]): it takes no turn to renew it in, and nobody
+/// else may, so the hub renews each of its claims as it nears its end
+/// ([`ASK_BLOCKED_RENEW_MARGIN_MS`]), whichever item the ask is about.
 fn lapse_leases(ctx: &mut Ctx) -> R<()> {
-    let lapsed = ctx.list::<Item>(
+    let ending = ctx.list::<Item>(
         "state = 'open' AND lease_until IS NOT NULL AND lease_until <= ?",
-        &[Sql::Integer(ctx.now)],
+        &[Sql::Integer(ctx.now.saturating_add(ASK_BLOCKED_RENEW_MARGIN_MS))],
     )?;
+    let mut lapsed = Vec::new();
+    for item in ending {
+        let Some((thread, lease_until)) = item.claim.as_ref().map(|claim| (claim.thread.clone(), claim.lease_until)) else {
+            continue;
+        };
+        // Blocked since the first of its open asks was raised.
+        let blocked_since = open_blocking_asks(ctx, &thread)?.iter().map(|ask| ask.raised.at).min();
+        let kept = match blocked_since {
+            Some(since) => keeps_claim_for_ask(ctx, &item, since)?,
+            None => false,
+        };
+        if kept {
+            renew_for_ask(ctx, item)?;
+        } else if lease_until <= ctx.now {
+            lapsed.push(item);
+        }
+    }
     for mut item in lapsed {
         let claim = end_claim(ctx, &mut item, ClaimEndReason::TimedOut);
         // On a routine's run's behalf (invariant 9) when a run filed,
@@ -8993,6 +9256,7 @@ fn push_told(ctx: &mut Ctx, row: &mut Thread, text: String, attachments: &[Attac
         via_parts: Vec::new(),
         directed_by: if mark.is_none() { directed } else { None },
         from_routine: mark,
+        via_unproven: false,
         via_from_name: None,
         job_ended: Vec::new(),
         execution_target: None,
@@ -9207,6 +9471,9 @@ fn open_hub_thread(
         sandbox_provider: None,
         turn_sandbox_provider: None,
         turn_sandbox_workspace: None,
+        turn_in_vm: false,
+        turn_off_machines: None,
+        turn_node: None,
         turn_routine: None,
         turn_routine_run: None,
         routine_runs: Default::default(),
@@ -9253,7 +9520,8 @@ pub const CHECK_IN: &str = HIVE_CHECK_IN;
 
 /// What a check-in tells Hive: its standing part as the project's manager,
 /// to move work rather than audit it, in a fixed order (answer what waits
-/// on Hive, owner asks in plain words with options and a recommendation;
+/// on Hive, refresh the owner's asks the digest says are 12 hours old,
+/// owner asks in plain words with options and a recommendation;
 /// ship what is ready (commitments and member discussions too, unfiled or
 /// recurring needs captured, work already running never as a commitment, a
 /// settled named discussion's member messages read, one at work left);
@@ -9273,7 +9541,7 @@ pub const CHECK_IN: &str = HIVE_CHECK_IN;
 /// and asked. It ends the turn when nothing needs it, so a check-in that
 /// finds nothing costs little. Said as a condition: under "What
 /// happened:" a bare statement would read as the hub's finding.
-pub const CHECK_IN_LINE: &str = "Check-in: as this project's manager, move work; don't audit it. Read further only to settle a specific decision. (1) answer or route what waits on Hive (asks `for_hive`, peer questions), raising an ask for every owner decision or action, never parked on them, in plain words with concrete options, tradeoffs and a recommendation; (2) ship what's ready within the rules, else hand it to its role (whatever the rules' cadences make due, commitments and member discussions), capturing unfiled or recurring needs as items, routines or commitments (never a commitment for work already running); read member messages (`thread_member_messages`) only for a discussion named here and not marked `at work` (unmarked ones have settled; a marked one only if stuck or overdue) or on a Horizon check; (3) recover stuck work (Failed/Needs recovery/Stuck): nudge or reclaim stalled and warm claims, unblock items whose blocker cleared, stop or redirect off-course threads; leave healthy claims within their timer and never re-nudge a nudged claim; when coordination stalls or splits, settle one keeper that is moving (`outcome_hand_over`); (4) fill free role capacity (`at_once`) with ready items by priority in one batch, small fixes to the same files as one item, skipping only conflicts and items a rule holds; route every item held for Hive (to a role, a spec or audit item, an owner ask, or closed); respect lane WIP limits (start nothing new in a full lane); (5) failed routines: fix and re-enable each, turn it off, or ask; unhealthy connections: repair, disable, or ask when a sign-in or credential is needed; (6) close outcomes once verified done, else file what's missing; (7) prune stale and duplicate items; (8) if Friction or repeated cycles show a systemic speed, throughput or token bottleneck no efficiency mark covers: mark it, dispatch a diagnosis thread for a >=20% win or a cleared stall, and ask with concrete tasks (declined if refused), never lowering quality, skipping required checks, or changing models or priorities; record every missing workflow step or process gap via `rule_add` now, even while asking; (9) on a Horizon check, sweep outcomes, rules, wiki, member discussions and Memory for untracked overdue or unprepared obligations, filing or asking. Never do deep work here (specs, audits, code review): dispatch it. Leaving capacity idle beside ready work needs a named reason and a recheck condition; caution alone is not one. End by recording what you did, held (why, until what) and asked. If nothing needs you, end the turn.";
+pub const CHECK_IN_LINE: &str = "Check-in: as this project's manager, move work; don't audit it. Read further only to settle a specific decision. (1) answer or route what waits on Hive (asks `for_hive`, peer questions), refreshing each ask under Asks to refresh against project and outside state (a helper if deep): leave a valid one, `ask_withdraw` a stale one and tell its thread if it waits on it, `ask_update` changed facts or options (if gated, withdraw and re-raise; one the record raised or a card share is only left or withdrawn), raising an ask for every owner decision or action, never parked on them, in plain words with concrete options, tradeoffs and a recommendation; (2) ship what's ready within the rules, else hand it to its role (whatever the rules' cadences make due, commitments and member discussions), capturing unfiled or recurring needs as items, routines or commitments (never a commitment for work already running); read member messages (`thread_member_messages`) only for a discussion named here and not marked `at work` (unmarked ones have settled; a marked one only if stuck or overdue) or on a Horizon check; (3) recover stuck work (Failed/Needs recovery/Stuck): nudge or reclaim stalled and warm claims, unblock items whose blocker cleared, stop or redirect off-course threads; leave healthy claims within their timer and never re-nudge a nudged claim; when coordination stalls or splits, settle one keeper that is moving (`outcome_hand_over`); (4) fill free role capacity (`at_once`) with ready items by priority in one batch, small fixes to the same files as one item, skipping only conflicts and items a rule holds; route every item held for Hive (to a role, a spec or audit item, an owner ask, or closed); respect lane WIP limits (start nothing new in a full lane); (5) failed routines: fix and re-enable each, turn it off, or ask; unhealthy connections: repair, disable, or ask when a sign-in or credential is needed; (6) close outcomes once verified done, else file what's missing; (7) prune stale and duplicate items; (8) if Friction or repeated cycles show a systemic speed, throughput or token bottleneck no efficiency mark covers: mark it, dispatch a diagnosis thread for a >=20% win or a cleared stall, and ask with concrete tasks (declined if refused), never lowering quality, skipping required checks, or changing models or priorities; record every missing workflow step or process gap via `rule_add` now, even while asking; (9) on a Horizon check, sweep outcomes, rules, wiki, member discussions and Memory for untracked overdue or unprepared obligations, filing or asking. Never do deep work here (specs, audits, code review): dispatch it. Leaving capacity idle beside ready work needs a named reason and a recheck condition; caution alone is not one. End by recording what you did, held (why, until what) and asked. If nothing needs you, end the turn.";
 
 /// How every check-in's line starts, whatever its wording.
 const CHECK_IN_HEAD: &str = "Check-in: ";
@@ -9571,16 +9839,18 @@ pub(crate) fn open_check_in_for_with_attachments(ctx: &mut Ctx, project: &Projec
     let apart = scope_separates_marks(&scope);
     let standing_scope = scope.clone();
     let opener_mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
+    let opener_told_as = (opener_mark.clone(), crate::reduce::direct::by_local_key(ctx)?);
     // A worker of this scope whose last turn failed is superseded now: it
     // is retired, and what it was told goes on in this one, each line as
-    // the routine's run it was (or no routine's).
-    let mut carried: Vec<(Option<RoutineId>, String)> = Vec::new();
+    // the routine's run it was (or no routine's), and as the hub's local
+    // key's where it was.
+    let mut carried: Vec<(crate::reduce::check_ins::ToldAs, String)> = Vec::new();
     for prev in scope_workers(ctx, &project.id, &scope)? {
         if failed_last(&prev) {
             carried.extend(crate::reduce::check_ins::retire_failed(ctx, prev)?);
         }
     }
-    let (same, other): (Vec<_>, Vec<_>) = carried.into_iter().partition(|(mark, _)| *mark == opener_mark);
+    let (same, other): (Vec<_>, Vec<_>) = carried.into_iter().partition(|(told_as, _)| *told_as == opener_told_as);
     // What its opener told it, before anything carried from a worker it
     // supersedes: only that says what to do with what waited for it.
     let told_by_opener = !lines.is_empty();
@@ -9628,7 +9898,13 @@ pub(crate) fn open_check_in_for_with_attachments(ctx: &mut Ctx, project: &Projec
     // line never is. On an item's worker it joins the opener's message, as
     // any line there does ([`same_mark`]): a routine's run's line makes all
     // of it that run's, and none of no routine's ever unmarks it.
-    for (mark, line) in &other {
+    // Told on as the hub, and not as its opener, so each is the local key's
+    // only where it was: an opener whose own turn goes back to that key
+    // (`direct::by_local_key` reads the thread that acts, too) marks nothing
+    // it did not say. One that joins a message of the opener's own waits in
+    // a message that key marked, and that mark stays: never cleared by what
+    // joins it.
+    for ((mark, local_key), line) in &other {
         let mut whys: Vec<&str> = vec![line.as_str()];
         if apart && told_by_opener {
             let row: Thread = ctx.need(thread.as_str())?;
@@ -9636,7 +9912,12 @@ pub(crate) fn open_check_in_for_with_attachments(ctx: &mut Ctx, project: &Projec
                 whys.push(react_line(&standing_scope, mark.as_ref()));
             }
         }
-        told_with_mark(ctx, &thread, &whys, &[], None, mark.clone())?;
+        let by = std::mem::replace(&mut ctx.actor, Actor::Hub);
+        let before = std::mem::replace(&mut ctx.local_key, *local_key);
+        let told = told_with_mark(ctx, &thread, &whys, &[], None, mark.clone());
+        ctx.actor = by;
+        ctx.local_key = before;
+        told?;
     }
     Ok(thread)
 }
@@ -9685,8 +9966,8 @@ pub(crate) fn drop_told_attachments(ctx: &mut Ctx, thread: &ThreadId, ids: &[Att
     strip_told_attachments(ctx, row, ids, &standing)
 }
 
-/// The files the answers of some asks (`which`, one `?` for `key`) still
-/// hand their threads.
+/// The files the answers of some asks (`which`, one `?` for `key`), or the
+/// notes they were dismissed with, still hand their threads.
 fn standing_files(ctx: &Ctx, which: &str, key: &str) -> R<BTreeSet<AttachmentId>> {
     let mut standing: BTreeSet<AttachmentId> = BTreeSet::new();
     for ask in ctx.list::<Ask>(which, &[Sql::Text(key.to_owned())])? {
@@ -9696,6 +9977,8 @@ fn standing_files(ctx: &Ctx, which: &str, key: &str) -> R<BTreeSet<AttachmentId>
             }
             standing.extend(given.note_files.iter().cloned());
         }
+        // A dismissal's note is never taken back: its files stand.
+        standing.extend(ask.withdrawn.iter().flat_map(|w| w.note_files.iter().cloned()));
     }
     Ok(standing)
 }
@@ -10653,8 +10936,8 @@ fn dispatch_with(ctx: &mut Ctx, project: &Project, scope: &ReactionScope, lines:
         let opened = open_periodic_now(ctx, project, retried.as_ref())?;
         let row: Project = ctx.need(project.id.as_str())?;
         let ready = ready_now(ctx, &project.id)?;
-        let (told, at_work) = periodic_digest(ctx, &row, &opened, &ready, None)?;
-        return Ok(Dispatched::Opened(open_periodic_thread(ctx, project, &opened, (&told, at_work), lines, &ready)?));
+        let told = periodic_digest(ctx, &row, &opened, &ready, None)?;
+        return Ok(Dispatched::Opened(open_periodic_thread(ctx, project, &opened, told, lines, &ready)?));
     }
     if let Some(at) = last_check_in_at(ctx, &project.id)? {
         if ctx.now.saturating_sub(at) < project.check_in_policy.event_coalesce_ms() {
@@ -10685,7 +10968,12 @@ fn dispatch_with(ctx: &mut Ctx, project: &Project, scope: &ReactionScope, lines:
 /// Horizon check is said again, counted from where it was, and never
 /// stamped twice.
 fn retried_periodic(ctx: &Ctx, project: &ProjectId) -> R<Option<PendingPeriodic>> {
-    Ok(match ctx.need::<Project>(project.as_str())?.periodic_pending {
+    retried_of(ctx, &ctx.need(project.as_str())?)
+}
+
+/// [`retried_periodic`], of the project's row as given.
+pub(crate) fn retried_of(ctx: &Ctx, project: &Project) -> R<Option<PendingPeriodic>> {
+    Ok(match project.periodic_pending.clone() {
         Some(pending) if pending.failed => Some(pending),
         Some(pending) => ctx.get::<Thread>(pending.thread.as_str())?.filter(failed_last).map(|_| pending),
         None => None,
@@ -10719,12 +11007,27 @@ fn open_periodic_now(ctx: &mut Ctx, project: &Project, retried: Option<&PendingP
     Ok(since)
 }
 
+/// What a periodic check-in is told of its project ([`periodic_digest`]),
+/// and what the project keeps of having told it.
+#[derive(Clone, Debug)]
+struct PeriodicTold {
+    /// Said before its standing line.
+    lines: Vec<String>,
+    /// The discussions the next one names again
+    /// (`Project::check_in_at_work` once it opens).
+    at_work: Vec<ThreadId>,
+    /// The asks it names to refresh (`Project::check_in_ask_refreshed_at`
+    /// once it opens), and whether more were due
+    /// (`Project::check_in_ask_refresh_at`).
+    refreshed: crate::check_in::Refreshed,
+}
+
 /// What a periodic check-in is told of its project before its standing
-/// line: the digest, or, where it could not be counted, what is ready, then
-/// the Horizon check it opened with; and the discussions the next one names
-/// again (`Project::check_in_at_work` once it opens). Reads only. `row` is
-/// the project as the check-in opening leaves it.
-fn periodic_digest(ctx: &Ctx, row: &Project, opened: &crate::check_in::OpenedPeriodic, ready: &[Item], counted: Option<&HashSet<ItemId>>) -> R<(Vec<String>, Vec<ThreadId>)> {
+/// line: the digest, or, where it could not be counted, what is ready, the
+/// asks to refresh, then the Horizon check it opened with; and what the
+/// project keeps of it ([`PeriodicTold`]). Reads only. `row` is the project
+/// as the check-in opening leaves it.
+fn periodic_digest(ctx: &Ctx, row: &Project, opened: &crate::check_in::OpenedPeriodic, ready: &[Item], counted: Option<&HashSet<ItemId>>) -> R<PeriodicTold> {
     // Its Horizon check is the one this check-in opened with: the row's own
     // was stamped just now.
     let horizon = opened.horizon_since.map(|at| ctx.now.saturating_sub(at));
@@ -10740,25 +11043,55 @@ fn periodic_digest(ctx: &Ctx, row: &Project, opened: &crate::check_in::OpenedPer
             digest.horizon_check = horizon;
             let text = crate::check_in::render(&digest);
             let at_work = digest.carried_after(&text, &row.check_in_at_work);
-            (vec![text], at_work)
+            let refreshed = digest.refreshed_in(&text);
+            PeriodicTold { lines: vec![text], at_work, refreshed }
         }
         Err(why) => {
             eprintln!("pill-record: the check-in digest of {} was not counted ({why:?}); telling what is ready instead", row.id);
-            let mut told: Vec<String> = ready_summary(ctx, &row.id, ready)?.into_iter().collect();
-            told.extend(horizon.map(|elapsed| crate::check_in::horizon_line(elapsed).trim_start().to_owned()));
-            (told, row.check_in_at_work.clone())
+            let mut lines: Vec<String> = ready_summary(ctx, &row.id, ready)?.into_iter().collect();
+            // Named here too, as they may be all that woke it: unnamed, they
+            // would wake it again on every beat.
+            let (line, refreshed) = crate::check_in::refresh_alone(ctx, row)?;
+            lines.extend(line);
+            lines.extend(horizon.map(|elapsed| crate::check_in::horizon_line(elapsed).trim_start().to_owned()));
+            PeriodicTold { lines, at_work: row.check_in_at_work.clone(), refreshed }
         }
     })
 }
 
 /// Opens the project's periodic check-in, told `told` ([`periodic_digest`])
-/// then `lines`, and keeps what a retry of it would open from, and the
-/// discussions the next one names again.
-fn open_periodic_thread(ctx: &mut Ctx, project: &Project, opened: &crate::check_in::OpenedPeriodic, (told, at_work): (&[String], Vec<ThreadId>), lines: &[&str], ready: &[Item]) -> R<ThreadId> {
+/// then `lines`, and keeps what a retry of it would open from, the
+/// discussions the next one names again, and when each ask it names to
+/// refresh was named (one answered, withdrawn or held since is not kept).
+fn open_periodic_thread(ctx: &mut Ctx, project: &Project, opened: &crate::check_in::OpenedPeriodic, told: PeriodicTold, lines: &[&str], ready: &[Item]) -> R<ThreadId> {
+    let PeriodicTold { lines: told, at_work, refreshed } = told;
     let told: Vec<&str> = told.iter().map(String::as_str).chain(lines.iter().copied()).collect();
     let thread = open_check_in_shown(ctx, project, &told, ready)?;
     let mut row: Project = ctx.need(project.id.as_str())?;
-    row.periodic_pending = Some(PendingPeriodic { thread: thread.clone(), since: opened.since, since_at: opened.since_at, failed: false, horizon_due: opened.horizon_since.is_some(), horizon_since: opened.horizon_since, at_work: std::mem::replace(&mut row.check_in_at_work, at_work) });
+    // Every one due was named: the next quiet wake for one is 12 hours on.
+    // Some had no room: the next beat names them.
+    if refreshed.left {
+        row.check_in_ask_refresh_at = None;
+    } else if !refreshed.asks.is_empty() {
+        row.check_in_ask_refresh_at = Some(ctx.now);
+    }
+    let mut asks_to_refresh = Vec::with_capacity(refreshed.asks.len());
+    for id in refreshed.asks {
+        if ctx.get::<Ask>(id.as_str())?.is_some_and(|ask| crate::check_in::awaits_member(&ask, &project.id)) {
+            row.check_in_ask_refreshed_at.insert(id.clone(), ctx.now);
+            asks_to_refresh.push(id);
+        }
+    }
+    row.periodic_pending = Some(PendingPeriodic {
+        thread: thread.clone(),
+        since: opened.since,
+        since_at: opened.since_at,
+        failed: false,
+        horizon_due: opened.horizon_since.is_some(),
+        horizon_since: opened.horizon_since,
+        at_work: std::mem::replace(&mut row.check_in_at_work, at_work),
+        asks_to_refresh,
+    });
     ctx.put(&mut row)?;
     Ok(thread)
 }
@@ -11661,9 +11994,7 @@ pub struct PreparedCheckIn {
     grants: Vec<BoardGrant>,
     rules: Option<crate::check_in::DigestRulesPage>,
     retried: Option<PendingPeriodic>,
-    told: Vec<String>,
-    /// The discussions the next one names again ([`periodic_digest`]).
-    at_work: Vec<ThreadId>,
+    told: PeriodicTold,
     /// The ready items it names, each at the revision it was read at.
     ready: Vec<(ItemId, Revision)>,
 }
@@ -11671,7 +12002,7 @@ pub struct PreparedCheckIn {
 impl PreparedCheckIn {
     /// What the check-in is told before its standing line.
     pub fn told(&self) -> &[String] {
-        &self.told
+        &self.told.lines
     }
 }
 
@@ -11707,7 +12038,7 @@ pub(crate) fn prepare_check_in(ctx: &Ctx, project: &ProjectId, rev: Revision) ->
         None => (opened, crate::check_in_ops::stalled_to_count(ctx, &row).map(|items| items.into_iter().map(|item| item.id).collect()).unwrap_or_default()),
     };
     let ready = ready_now(ctx, project)?;
-    let (told, at_work) = periodic_digest(ctx, &row, &opened, &ready, Some(&counted))?;
+    let told = periodic_digest(ctx, &row, &opened, &ready, Some(&counted))?;
     Ok(Some(PreparedCheckIn {
         rev,
         at: ctx.now,
@@ -11717,7 +12048,6 @@ pub(crate) fn prepare_check_in(ctx: &Ctx, project: &ProjectId, rev: Revision) ->
         rules: crate::check_in::rules_page(ctx, project)?,
         retried,
         told,
-        at_work,
         ready: ready.iter().take(MAX_SHOWN).map(|item| (item.id.clone(), item.rev)).collect(),
     }))
 }
@@ -11814,7 +12144,7 @@ fn open_prepared(ctx: &mut Ctx, project: &Project, prepared: PreparedCheckIn) ->
     row.last_check_in_rev = Some(prepared.rev);
     row.last_check_in_at = Some(prepared.at);
     ctx.put(&mut row)?;
-    let thread = open_periodic_thread(ctx, project, &opened, (&prepared.told, prepared.at_work), &[CHECK_IN_LINE], &ready)?;
+    let thread = open_periodic_thread(ctx, project, &opened, prepared.told, &[CHECK_IN_LINE], &ready)?;
     if pending {
         mark_pending(ctx, &project.id)?;
     }
@@ -11823,8 +12153,9 @@ fn open_prepared(ctx: &mut Ctx, project: &Project, prepared: PreparedCheckIn) ->
 
 /// A project's periodic beat (`hive_heartbeat_mins`, `every`), once due:
 /// a check-in opened, counted into one under way, or passed over while the
-/// project is inactive ([`active_since`]) and no Horizon check wakes it
-/// ([`horizon_wake_due`]). A check-in an event opened (a trailing edge, a
+/// project is inactive ([`active_since`]) and neither a Horizon check
+/// ([`horizon_wake_due`]) nor an ask to refresh ([`ask_refresh_wake_due`])
+/// wakes it. A check-in an event opened (a trailing edge, a
 /// dispatch, a micro check-in) never swallows it: the beat stays due, its
 /// time unmoved, and opens on the first tick after that one ends. Answers
 /// the project's row as it is now.
@@ -11882,13 +12213,14 @@ fn periodic_beat(ctx: &mut Ctx, mut project: Project, every: Millis, sweep: &mut
         project = ctx.need(project.id.as_str())?;
     }
     // Inactive, it is passed over unless the member turned the skip off,
-    // or a Horizon check is due. Activity counts from when the last
-    // check-in opened, not from the last beat: a beat that only coalesced
-    // into a check-in still under way never swallows what came after that
-    // check-in's digest.
+    // or a Horizon check or an ask's refresh is due. Activity counts from
+    // when the last check-in opened, not from the last beat: a beat that
+    // only coalesced into a check-in still under way never swallows what
+    // came after that check-in's digest.
     if project.settings.hive_check_in_skip_when_inactive
         && !active_since(ctx, &project, project.last_check_in_at.unwrap_or(last))?
         && !horizon_wake_due(ctx, &project)?
+        && !ask_refresh_wake_due(ctx, &project)?
     {
         sweep.settled(&project.id);
         sweep.passed.insert(project.id.clone(), ctx.now);
@@ -11965,11 +12297,29 @@ fn horizon_wake_due(ctx: &Ctx, project: &Project) -> R<bool> {
         || ctx.count(RowKind::Outcome, "project = ? AND state = 'open'", &[Sql::Text(project.id.to_string())])? > 0)
 }
 
+/// Whether a quiet project has an open ask to the member due a refresh
+/// (`check_in::asks_to_refresh`): one its own work sees, so none behind a
+/// sealed wall or of the assistant's wakes it. Once in 12 hours, however
+/// far apart its asks came due (`Project::check_in_ask_refresh_at`), but
+/// for those the last check-in had no room to name, and those of one whose
+/// turn failed: named on the next beat. An active project's check-ins name
+/// each as it comes due. Never while a periodic check-in
+/// is under way, as [`horizon_wake_due`]. A project with no open ask reads
+/// nothing more.
+fn ask_refresh_wake_due(ctx: &Ctx, project: &Project) -> R<bool> {
+    let lately = project.check_in_ask_refresh_at.is_some_and(|at| ctx.now.saturating_sub(at) < crate::check_in::ASK_REFRESH_AGE_MS);
+    if lately && retried_of(ctx, project)?.is_none_or(|pending| pending.asks_to_refresh.is_empty()) {
+        return Ok(false);
+    }
+    crate::check_in::ask_refresh_due(ctx, project, || Ok(active_check_in_is_periodic(project) && active_check_in(ctx, &project.id)?.is_some()))
+}
+
 /// Whether the project's next periodic check-in would open, as far as the
 /// schedule says: the project is active and not held, it has one
 /// (`hive_heartbeat_mins`), and either the
-/// inactivity skip is off, it is active ([`active_since`]) or a quiet
-/// Horizon check wakes it ([`horizon_wake_due`]). What `project.check_in_state`
+/// inactivity skip is off, it is active ([`active_since`]), or a quiet
+/// Horizon check ([`horizon_wake_due`]) or an ask to refresh
+/// ([`ask_refresh_wake_due`]) wakes it. What `project.check_in_state`
 /// reads before it says a Horizon check is due: never one no check-in will
 /// carry.
 pub(crate) fn periodic_would_open(ctx: &Ctx, project: &Project) -> R<bool> {
@@ -11981,7 +12331,8 @@ pub(crate) fn periodic_would_open(ctx: &Ctx, project: &Project) -> R<bool> {
     };
     Ok(!project.settings.hive_check_in_skip_when_inactive
         || active_since(ctx, project, project.last_check_in_at.unwrap_or(last))?
-        || horizon_wake_due(ctx, project)?)
+        || horizon_wake_due(ctx, project)?
+        || ask_refresh_wake_due(ctx, project)?)
 }
 
 /// Where in its first interval a project made before check-ins starts
@@ -12943,7 +13294,8 @@ fn slot_freed(ctx: &mut Ctx, event: &Event) -> R<()> {
     }
     // A worker's turn that failed fills nothing: a role that cannot run
     // never burns through its backlog (its worker keeps its room while it
-    // holds its claim, `claimed_active_in_role`).
+    // holds its claim, unless its own ask blocks it: a later pass fills
+    // that, `claimed_active_in_role`).
     let failed = event.kind == EventKind::TurnEnded
         && event.detail["how"] == "failed"
         && thread.role.is_some()
@@ -14761,8 +15113,9 @@ pub(crate) fn try_start_worker(ctx: &mut Ctx, item: &Item, role: &Role, trigger:
             WorkerStart::Hub => false,
         };
     let mark = Mark::take(ctx)?;
-    let local_key_was = ctx.local_key;
-    ctx.local_key |= local_key;
+    // Only the work's own mark: an item started as another change settles
+    // (`WorkerStart::Hub`) is not that change's doing.
+    let local_key_was = std::mem::replace(&mut ctx.local_key, local_key);
     let acting_for = match routine {
         Some(routine) => ctx.acting_for.replace(routine),
         None => ctx.acting_for.clone(),
@@ -14923,6 +15276,7 @@ fn start_as_hub(ctx: &mut Ctx, create: &pill_proto::command::ThreadCreate, text:
         // Started on a routine's run's behalf ([`try_start_worker`]): its
         // first turn is that run's.
         from_routine: ctx.acting_for.clone(),
+        via_unproven: false,
         via_from_name: None,
         job_ended: Vec::new(),
         execution_target: None,
@@ -14961,12 +15315,18 @@ macro_rules! from_claimed_between_turns {
 /// hidden, that is not yet through a turn: none ended yet (its first
 /// message waiting or taken), or its last one failed. A worker whose turns
 /// fail keeps its room while it holds its claim, so a role that cannot run
-/// never burns through its backlog.
+/// never burns through its backlog. Not one that waits on an open blocking
+/// ask of its own ([`blocked_by`]): it ran far enough to ask, takes no turn
+/// until that settles, and its claim is kept as long ([`lapse_leases`]), so
+/// it would hold its room for days. It is weighed as one whose turn went
+/// well. The ask is found through the asks' `thread` index (`r_ask_i3`),
+/// for a failed worker alone.
 macro_rules! starting_worker {
     () => {
         "json_extract(t.body, '$.origin.kind') = 'hub' AND json_extract(t.body, '$.origin.scope.kind') = 'item' \
          AND IFNULL(json_extract(t.body, '$.origin.hidden'), 0) = 0 \
-         AND (json_extract(t.body, '$.last_turn') IS NULL OR json_extract(t.body, '$.last_turn.how') = 'failed')"
+         AND (json_extract(t.body, '$.last_turn') IS NULL OR (json_extract(t.body, '$.last_turn.how') = 'failed' \
+         AND NOT EXISTS (SELECT 1 FROM r_ask a WHERE a.gone = 0 AND a.thread = t.id AND a.state = 'open' AND json_extract(a.body, '$.blocking') = 1)))"
     };
 }
 
@@ -14988,7 +15348,8 @@ pub(crate) const STARTING_IN_ROLE_SQL: &str = concat!("SELECT COUNT(*) ", from_c
 /// what waits in its queue ([`wakes_by_its_queue`]): the hub gathers a job's
 /// end for a moment before it asks for the turn, and nothing takes the slot
 /// from under it meanwhile. A thread counts once, whatever it claims and
-/// whatever keeps it at work. One idle with its claim takes no slot, nor
+/// whatever keeps it at work. One idle with its claim takes no slot (one
+/// whose turn failed, only while an open ask of its own blocks it), nor
 /// does one at work that claims nothing, or whose lease lapsed, or that let
 /// go. (The digest's stalled claims go by the work under way alone, so one
 /// about to be woken is named there too, with what waits for it.)
@@ -15884,6 +16245,63 @@ mod check_in_line_tests {
         }
     }
 
+    /// A check-in whose digest cannot be counted (here a playbook that does
+    /// not read, which only the digest looks at) names the asks to refresh
+    /// all the same, and keeps them as named: they never wake it again on
+    /// the next beat.
+    #[test]
+    fn a_check_in_without_a_digest_keeps_the_asks_to_refresh_it_names() {
+        use pill_proto::command::{Command, Envelope};
+        use pill_proto::*;
+        use serde_json::json;
+
+        use crate::check_in::{ASKS_TO_REFRESH_LABEL, ASK_REFRESH_AGE_MS, DIGEST_HEAD};
+        use crate::{RecordStore, SqliteStore};
+
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", 1).unwrap() };
+        let mut sent = 0;
+        let mut apply = |store: &mut SqliteStore, by: &Actor, name: &str, args: serde_json::Value| -> Output {
+            sent += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            store.apply(&Envelope::new(format!("c{sent}"), by.clone(), command), 1).unwrap().output
+        };
+        let made = |output: Output| match output {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let project: ProjectId = made(apply(&mut store, &member, "project.create", json!({ "name": "Office" }))).parse().unwrap();
+        let thread: ThreadId = made(apply(&mut store, &member, "thread.create", json!({ "project": project, "title": "Hive" }))).parse().unwrap();
+        apply(&mut store, &member, "playbook.create", json!({ "scope": Scope::Project { project: project.clone() }, "name": "Posters", "steps": [{ "title": "Look", "closes_on": { "kind": "manual" } }] }));
+        let mut part = PartKind::Approve.example();
+        part["id"] = "p1".into();
+        let asker = Actor::Thread { thread: thread.clone() };
+        apply(&mut store, &asker, "ask.raise", json!({ "thread": thread, "title": "May we print?", "parts": [part], "context": "A thread asks so its work can go on: this ask is a test fixture." }));
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                ctx.now = 1 + ASK_REFRESH_AGE_MS;
+                let broken = ctx.conn.execute(&format!("UPDATE {} SET body = json_remove(body, '$.name')", crate::schema::table(RowKind::Playbook)), [])?;
+                assert_eq!(broken, 1, "the premise: a playbook that does not read");
+                let row: Project = ctx.need(project.as_str())?;
+                let whole = ReactionScope::Project { project: project.clone() };
+                let opened = match super::dispatch(ctx, &row, &whole, &[CHECK_IN_LINE], true)? {
+                    super::Dispatched::Opened(thread) => thread,
+                    _ => panic!("a check-in opens"),
+                };
+                let told = ctx.need::<Thread>(opened.as_str())?.queued.into_iter().map(|m| m.text).collect::<Vec<_>>().join("\n");
+                assert!(!told.contains(DIGEST_HEAD), "the premise: no digest: {told}");
+                assert!(told.contains(ASKS_TO_REFRESH_LABEL) && told.contains("May we print?"), "{told}");
+                let row: Project = ctx.need(project.as_str())?;
+                assert_eq!(row.check_in_ask_refresh_at, Some(ctx.now));
+                assert_eq!(row.check_in_ask_refreshed_at.values().collect::<Vec<_>>(), [&ctx.now]);
+                assert_eq!(row.periodic_pending.as_ref().expect("it opened").asks_to_refresh.len(), 1);
+                ctx.now += 10 * 60 * 1000;
+                assert!(!super::ask_refresh_wake_due(ctx, &row)?, "not on the next beat");
+                Ok(())
+            })
+            .unwrap();
+    }
+
     /// A check-in's digest is standing by its whole first line, never by
     /// how it starts: a routine named like it that failed is news.
     #[test]
@@ -15894,6 +16312,83 @@ mod check_in_line_tests {
         for news in ["Check-in digest weekly failed 3 runs in a row", "Check-in digest", "Check-in digest, counted by the hub"] {
             assert!(!standing_line(None, news), "{news}");
         }
+    }
+}
+
+#[cfg(test)]
+mod ask_kept_claim_tests {
+    //! What the hub's keepalive of a claim whose thread is blocked on an ask
+    //! ([`super::lapse_leases`]) holds by itself, on rows no command leaves:
+    //! an archived or gone thread's claim, and a renewal made while a
+    //! routine's run is acting.
+
+    use pill_proto::command::{Command, Envelope, DEFAULT_ITEM_LEASE_MS};
+    use pill_proto::*;
+    use serde_json::json;
+
+    use super::{keeps_claim_for_ask, renew_for_ask};
+    use crate::{RecordStore, SqliteStore};
+
+    const NOW: Millis = 1_000_000;
+
+    /// A project's thread holding an item for a minute more.
+    fn scene() -> (SqliteStore, Actor, ThreadId, ItemId) {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", NOW).unwrap() };
+        let mut sent = 0;
+        let mut send = |store: &mut SqliteStore, actor: &Actor, name: &str, args: serde_json::Value| -> String {
+            sent += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|why| panic!("{name}: {why}"));
+            match store.apply(&Envelope::new(format!("c{sent}"), actor.clone(), command), NOW).unwrap_or_else(|why| panic!("{name}: {why:?}")).output {
+                Output::Created { row } => row.id,
+                Output::Filed { item, .. } => item.to_string(),
+                _ => String::new(),
+            }
+        };
+        let project = send(&mut store, &member, "project.create", json!({ "name": "Spring launch" }));
+        let outcome = send(&mut store, &member, "outcome.create", json!({ "project": project, "title": "The launch" }));
+        let thread: ThreadId = send(&mut store, &member, "thread.create", json!({ "project": project, "title": "Worker" })).parse().unwrap();
+        let item: ItemId = send(&mut store, &member, "item.file", json!({ "outcome": outcome, "title": "Print the flyers", "closes_on": { "kind": "manual" }, "auto_dispatch": false })).parse().unwrap();
+        send(&mut store, &Actor::Thread { thread: thread.clone() }, "item.claim", json!({ "item": item, "lease": 60_000 }));
+        (store, member, thread, item)
+    }
+
+    #[test]
+    fn a_claim_is_kept_only_for_a_thread_that_is_there_and_not_archived() {
+        let (mut store, member, thread, item) = scene();
+        store
+            .with_ctx(member, NOW, |ctx| {
+                let row: Item = ctx.need(item.as_str())?;
+                assert!(keeps_claim_for_ask(ctx, &row, NOW)?, "the premise");
+                let mut worker: Thread = ctx.need(thread.as_str())?;
+                worker.state = ThreadState::Archived;
+                ctx.put(&mut worker)?;
+                assert!(!keeps_claim_for_ask(ctx, &row, NOW)?, "archived");
+                ctx.remove(RowKind::Thread, thread.as_str())?;
+                assert!(!keeps_claim_for_ask(ctx, &row, NOW)?, "gone");
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_renewal_is_the_hubs_own_and_leaves_who_acts_as_it_was() {
+        let (mut store, member, _, item) = scene();
+        let routine: RoutineId = "rtn_01JD0000000000000000000001".parse().unwrap();
+        store
+            .with_ctx(member.clone(), NOW, |ctx| {
+                ctx.acting_for = Some(routine.clone());
+                let row: Item = ctx.need(item.as_str())?;
+                renew_for_ask(ctx, row)?;
+                let event = ctx.events.last().expect("renewed").clone();
+                assert_eq!((event.kind, &event.actor), (EventKind::ItemRenewed, &Actor::Hub));
+                assert!(event.detail.get("routine").is_none(), "no routine's doing: {}", event.detail);
+                assert_eq!((&ctx.actor, ctx.acting_for.as_ref()), (&member, Some(&routine)), "as it was");
+                let kept: Item = ctx.need(item.as_str())?;
+                assert_eq!(kept.claim.map(|claim| claim.lease_until), Some(NOW + DEFAULT_ITEM_LEASE_MS));
+                Ok(())
+            })
+            .unwrap();
     }
 }
 
@@ -17076,6 +17571,16 @@ mod writer_stall_plan_tests {
             let body = json!({ "blocking": k % 2 == 0, "state": state });
             ask.execute(rusqlite::params![format!("ask_01JD00000000000000000{k:05}"), gone, body.to_string(), state, by]).unwrap();
         }
+        // Failed workers between turns with asks of their own: every other
+        // one blocked on an open one; the rest with one that does not
+        // block, one answered and one gone.
+        for n in (1..400).step_by(12) {
+            let asks: &[(&str, bool, i64)] = if n % 24 == 1 { &[("open", true, 0), ("open", true, 0)] } else { &[("open", false, 0), ("answered", true, 0), ("open", true, 1)] };
+            for (at, (state, blocking, gone)) in asks.iter().enumerate() {
+                let body = json!({ "blocking": blocking, "state": state });
+                ask.execute(rusqlite::params![format!("ask_01JD00000000000000000{:05}", 10_000 + n * 10 + at), gone, body.to_string(), state, thread_id(n)]).unwrap();
+            }
+        }
         // Board schedules and watches (`#45746`): schedules of several
         // projects, nearly all done, canceled or revoked, a few live, some
         // gone; watches spread over the threads, some gone.
@@ -17122,6 +17627,8 @@ mod writer_stall_plan_tests {
             assert!(steps.iter().any(|s| s.starts_with("SEARCH r_item USING INDEX r_item_i3 (claim_thread>?)") || s.starts_with("SEARCH r_item USING COVERING INDEX r_item_i3 (claim_thread>?)")), "{what} {when} seeks the claimed items, past every unclaimed one: {all}");
             assert!(!steps.iter().any(|s| s.starts_with("SCAN r_item") || s.starts_with("SCAN t") || s.starts_with("SCAN r_thread")), "{what} {when} scans: {all}");
             assert!(!all.contains("r_thread_j1") && !all.contains("r_thread_i"), "{what} {when} leads with the threads: {all}");
+            // A failed worker's own open asks, never every open ask.
+            assert!(steps.iter().any(|s| s.starts_with("SEARCH a USING INDEX r_ask_i3 (thread=? AND state=?)")), "{what} {when} finds a thread's asks by it: {all}");
             // Distinct claim threads, the threads after: never the other way.
             let items_at = steps.iter().position(|s| s.contains("r_item_i3"));
             let thread_at = steps.iter().position(|s| s.starts_with("SEARCH t "));
@@ -17230,7 +17737,8 @@ mod writer_stall_plan_tests {
     /// open claims counted once; a closed or gone item's claim, a gone
     /// thread, one in any state but asleep or warm, a member's, an
     /// outcome's or a hidden worker, and one whose last turn went well,
-    /// never.
+    /// never. Less those whose last turn failed and that an open ask of
+    /// their own blocks, which it counted then.
     #[test]
     fn starting_in_role_counts_what_it_counted_before() {
         let mut store = crate::SqliteStore::in_memory().unwrap();
@@ -17238,14 +17746,19 @@ mod writer_stall_plan_tests {
             .with_ctx(Actor::Hub, 1_000, |ctx| {
                 seed(ctx.conn);
                 let mut total = 0;
+                let mut blocked_in_all = 0;
                 let mut non_zero_roles = 0;
+                let blocked_before = format!("{STARTING_BEFORE} AND json_extract(body, '$.last_turn.how') = 'failed' AND id IN ({OPEN_BLOCKING_ASKS_SQL})");
                 for role in ROLES.iter().chain(["rol_01JD0000000000000000000009"].iter()) {
                     let (now, before) = (count(ctx.conn, STARTING_IN_ROLE_SQL, role), count(ctx.conn, STARTING_BEFORE, role));
-                    assert_eq!(now, before, "{role}");
+                    let blocked = count(ctx.conn, &blocked_before, role);
+                    assert_eq!(now, before - blocked, "{role}");
+                    blocked_in_all += blocked;
                     total += now;
                     non_zero_roles += usize::from(now > 0);
                 }
                 assert!(total > 10, "the premise: hub workers to count, {total}");
+                assert!(blocked_in_all > 1, "the premise: failed workers blocked on an ask, {blocked_in_all}");
                 // The premise: the count is compared in more than one role,
                 // not only in the one role a seed happened to fill.
                 assert!(non_zero_roles >= 2, "the premise: hub workers counted in several roles, {non_zero_roles}");
@@ -19030,6 +19543,47 @@ mod unblock_flush_tests {
                 assert!(marks.iter().all(Option::is_none), "nobody's: {marks:?}");
                 assert_eq!(lines.last().map(String::as_str), Some(super::DISPATCH_LINE), "{lines:?}");
             }
+        }
+    }
+
+    /// A thread whose own turn goes back to the hub's local key opens a
+    /// fresh worker over one whose turn failed: what that one had been told
+    /// by others goes on as it was told, never as the key's, though the
+    /// thread that opens it is; what the opener says itself is the key's.
+    #[test]
+    fn what_a_thread_of_the_local_keys_carries_on_is_not_the_keys() {
+        for key_was in [false, true] {
+            let mut s = Scene::new();
+            let routine = s.routine();
+            let (project, outcome, hive) = (s.project.clone(), s.outcome.clone(), s.hive.clone());
+            let told = s
+                .store
+                .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                    let row: Project = ctx.need(project.as_str())?;
+                    let scope = ReactionScope::Outcome { outcome: outcome.clone() };
+                    ctx.acting_for = Some(routine.clone());
+                    ctx.local_key = key_was;
+                    let gone = super::open_check_in_for(ctx, &row, scope.clone(), &["Earlier word"])?;
+                    (ctx.acting_for, ctx.local_key) = (None, false);
+                    let mut gone: Thread = ctx.need(gone.as_str())?;
+                    assert_eq!(gone.queued.iter().map(|m| m.local_key).collect::<Vec<_>>(), [key_was], "the premise");
+                    gone.state = ThreadState::Asleep;
+                    gone.last_turn = Some(serde_json::from_value(json!({ "turn": "trn_01JD00000000000000000000ZZ", "how": "failed", "at": NOW })).unwrap());
+                    ctx.put(&mut gone)?;
+                    // The opener is the thread itself, on a turn of the key's.
+                    let mut opener: Thread = ctx.need(hive.as_str())?;
+                    opener.local_key = true;
+                    ctx.put(&mut opener)?;
+                    ctx.actor = Actor::Thread { thread: hive.clone() };
+                    let fresh = super::open_check_in_for(ctx, &row, scope, &["Word of the key's"])?;
+                    assert_eq!(ctx.actor, Actor::Thread { thread: hive.clone() }, "who acts is put back");
+                    assert!(!ctx.local_key && ctx.acting_for.is_none(), "and what it acts on");
+                    Ok(ctx.need::<Thread>(fresh.as_str())?.queued)
+                })
+                .unwrap();
+            let marks = |words: &str| told.iter().filter(|m| m.text.contains(words)).map(|m| (m.from_routine.clone(), m.local_key)).collect::<Vec<_>>();
+            assert_eq!(marks("Word of the key's"), [(None, true)], "{told:?}");
+            assert_eq!(marks("Earlier word"), [(Some(routine), key_was)], "{told:?}");
         }
     }
 

@@ -144,6 +144,7 @@ const EXEMPT = new Map([
   ["design/board.css :: .phn .s10m .bnc span", "the phone board's count words"],
   ["design/canvas.css :: .vsg .vtw", "a segmented toggle's word beside its icon"],
   ["design/chat.css :: .s10k .rn[data-cont]>.by", "a continued message's sender, at its row's start"],
+  ["design/composer-next.css :: .bd .phn form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.snd-st>.snd-l", "a narrow phone's Steer beside a model's chip, its word given way to its arrow"],
   ["design/composer-superpowers.css :: .phn .pm-a>.pm-rm>span", "the phone paste editor's Remove, its word beside its icon"],
   ["design/places.css :: .plc .ppw", "Places' table words at a width"],
   ["design/places.css :: .plc .ptb:is(.nds,.dev) thead", "Places' table head at a width"],
@@ -154,6 +155,7 @@ const EXEMPT = new Map([
   ["design/settle-touch.css :: .bd .app .col li.trw:not([data-sw])>.ra.ra.ra.ra,.bd .app li.swr:not([data-sw])>.ra.ra.ra", "a row's actions kept for its swipe and a screen reader"],
   ["design/thread-tools.css :: .th .hdt>.hdt-c", "the thread header's title words"],
   ["onboarding/flow/flow.css :: .ofl .acx-one>.acx-said:empty", "an empty status line, kept for what it says next"],
+  ["runs/runs2.css :: .rt-col-runs > h2", "a routine's Runs heading, at its column's start, where the Runs / Setup choice over it says the word"],
 ]);
 
 test("every screen-reader utility, found by its shape, is held at its placing box's start edge", () => {

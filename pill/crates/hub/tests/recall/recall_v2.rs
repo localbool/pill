@@ -200,7 +200,7 @@ async fn apply(hub: &Hub, id: &str, actor: Actor, command: pill_proto::Command) 
 }
 
 fn with<'a>(hub: &'a Hub, past: Option<&'a Arc<Past>>, decider: Option<&'a Arc<Decider>>, now: i64) -> ReadWith<'a> {
-    ReadWith { now, transcripts: Some(&hub.transcripts), past, places: None, way: None, stores: None, decider, outbox: None }
+    ReadWith { now, transcripts: Some(&hub.transcripts), past, places: None, way: None, stores: None, decider, outbox: None, shown: pill_proto::Shown::Unsaid }
 }
 
 /// The evidence a model was sent, from inside its `<evidence_json>` block.
@@ -513,6 +513,7 @@ async fn contact(hub: &Hub, owner: &MemberId, place: &pill_proto::PlaceId, name:
         name: Some(name.into()),
         contact: None,
         confirm_preapproval: false,
+        messages: Vec::new(),
         change_access: false,
     };
     apply(hub, &format!("approve-{phone}"), Actor::Member { member: owner.clone() }, Command::AssistantContactApprove(approve)).await;
@@ -708,7 +709,7 @@ async fn a_tiered_threads_opening_says_to_run_unlisted_tools_and_keeps_memorys_i
     let opening = first.opening.as_ref().expect("the turn opens its thread");
     assert!(first.turn_rules.is_empty(), "{:?}", first.turn_rules);
     let rules = &opening.rules;
-    assert!(rules.iter().any(|rule| rule.contains("through `tool_run`, never by its own name")), "the tiered rule is said: {rules:?}");
+    assert!(rules.iter().any(|rule| rule.contains("`tool_run` it, never directly")), "the tiered rule is said: {rules:?}");
     let recall = rules.last().expect("rules");
     assert!(recall.starts_with("[Recall] Check Memory"), "Memory's instruction last: {rules:?}");
     assert!(!recall.contains("recall_ask") && recall.len() < RECALL_INSTRUCTION.len(), "the sentence naming the unlisted Memory tools is left out: {recall}");
@@ -2589,7 +2590,7 @@ fn every_read_a_thread_of_work_makes_holds_the_assistants_conversations_from_it(
         assert!(!refused.to_string().contains(&assistant.to_string()), "{refused}");
         // The filter itself, read as her conversation behind the tools: its own
         // row, never the owner's.
-        let with = ReadWith { now: t0, transcripts: Some(&hub.transcripts), past: None, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: t0, transcripts: Some(&hub.transcripts), past: None, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let as_maya = Actor::Thread { thread: maya_thread.clone() };
         let given = Box::pin(pill_hub::board::read(&hub.record, &with, &as_maya, "record.rows", json!({ "collection": "threads", "limit": 1000 }))).await.unwrap_or_else(|why| panic!("{why}"));
         let ids: Vec<String> = given["rows"].as_array().unwrap_or_else(|| panic!("{given}")).iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();

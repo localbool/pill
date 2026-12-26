@@ -712,8 +712,8 @@ test("CUA 6B polish M2: this computer's own Places page says the access panel's 
   assert.doesNotMatch(s, /function useThisComputer\b/, "no copy of its own");
   const hook = code("thread/thisComputer.ts");
   assert.match(hook, /import \{ isThisComputer \} from "\.\/cua";/);
-  assert.match(hook, /import \{ inDesktop \} from "\.\.\/shell\/link";/);
-  assert.match(hook, /export function useThisComputer\(node: \(\) => string\): Accessor<boolean> \{[\s\S]{0,200}inDesktop\(location\.origin, globalThis\)[\s\S]{0,120}isThisComputer\(\{ phone: phone\(\), desktop, node: node\(\), localNode: str\(workspaces\(\)\[0\]\?\.local_node\) \}\)/);
+  assert.match(hook, /import \{ hubIsThisComputer \} from "\.\.\/shell\/link";/);
+  assert.match(hook, /export function useThisComputer\(node: \(\) => string\): Accessor<boolean> \{[\s\S]{0,200}hubIsThisComputer\(\)[\s\S]{0,120}isThisComputer\(\{ phone: phone\(\), desktop, node: node\(\), localNode: str\(workspaces\(\)\[0\]\?\.local_node\) \}\)/);
   for (const f of ["thread/Thread.tsx", "asks/ComputerUsePart.tsx"]) assert.doesNotMatch(code(f), /inDesktop\(location\.origin/, `${f} reads the shared hook`);
   for (const f of ["thread/Thread.tsx", "asks/ComputerUsePart.tsx", "settings/Places.tsx"]) assert.doesNotMatch(code(f), /\bisThisComputer\b/, `${f} reads the rule through the hook`);
   // Both of a machine's pages that draw a System Settings line pass it: computer use, and Files access.
@@ -1249,7 +1249,7 @@ test("the restyle sits on the unified tokens, and no rule of it reaches another 
 test("Integrations' Back: a Git account, its Add steps and a connection go back to the area's page, never to `git` (the same page under another address)", () => {
   const src = source("settings/Integrations.tsx");
   // Integrations Wave B: a plugin's pages and `all/<category>` go back to the first page too; a profile to its integration.
-  assert.match(src, /up: \(path\) => \(path\[0\] === "plugins" \|\| path\[0\] === "all" \|\| \(path\[0\] === "git" && \(path\.length <= 2 \|\| path\[1\] === "add"\)\) \? \[\] : path\.slice\(0, -1\)\),/);
+  assert.match(src, /up: \(path\) => \(path\[0\] === "plugins" \|\| path\[0\] === "all" \|\| \(path\[0\] === "git" && \(path\.length <= 2 \|\| path\[1\] === "add"\)\) \? \[\] : (path\.length === 2 && unifiedParentOf\(path\[0\]\) \? \[unifiedParentOf\(path\[0\]\)!\] : )?path\.slice\(0, -1\)\),/);
 });
 
 // ------------------------------------------------------------------ Places inline Work & Access (#19047, Step 4)

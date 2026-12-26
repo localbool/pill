@@ -11,7 +11,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{RecordStore, CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, DIGEST_MOST_BYTES, EVENT_COALESCE_MS, TOLD, UNASKED_ON_MEMBER_LABEL};
+use pill_record::{RecordStore, ASKS_TO_REFRESH_LABEL, ASK_REFRESH_AGE_MS, CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, DIGEST_MOST_BYTES, EVENT_COALESCE_MS, TOLD, UNASKED_ON_MEMBER_LABEL};
 
 /// Every message waiting in the project's threads taken, as a turn would.
 fn drain(w: &mut World, project: &ProjectId) {
@@ -888,7 +888,7 @@ fn an_item_an_agent_left_on_the_owner_with_no_ask_is_named_until_the_owner_is_as
     assert!(unasked(&w, &project).is_empty());
 
     // That ask withdrawn, nothing tells the owner again: named again.
-    w.ok(World::agent(&hive), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: to_owner.clone(), note: String::new() }));
+    w.ok(World::agent(&hive), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: to_owner.clone(), note: String::new() }));
     assert_eq!(unasked(&w, &project), [sign]);
 }
 
@@ -1118,6 +1118,7 @@ fn contacts_conversation(w: &mut World, name: &str, phone: &str) -> ThreadId {
             name: Some(name.into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     );
@@ -2159,4 +2160,302 @@ fn a_ledger_call_naming_no_field_is_refused_after_who_may_keep_it() {
     assert!(marks(&w) > set, "a ledger event");
     w.ok(w.member(), Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger { efficiency_marks: Some(Vec::new()), ..ledger(Some(&project)) }));
     assert!(project_row(&w, &project).check_in_ledger.efficiency_marks.is_empty());
+}
+
+// ------------------------------------------------------- asks to refresh
+
+/// The asks the digest names as due a refresh now, its row and its words
+/// agreeing; none, and not a byte of either.
+fn to_refresh(w: &World, project: &ProjectId) -> Vec<AskId> {
+    let (digest, text) = digest_now(w, project);
+    let named: Vec<AskId> = digest.asks_to_refresh.iter().map(|a| a.ask.clone()).collect();
+    let line = text.lines().find_map(|l| l.strip_prefix(&format!("  {ASKS_TO_REFRESH_LABEL}: ")));
+    match line {
+        Some(line) => assert!(!named.is_empty() && named.iter().all(|ask| line.contains(ask.as_str())), "{text}"),
+        None => {
+            assert!(named.is_empty() && !text.contains("Asks to refresh"), "{text}");
+            let state = serde_json::to_value(&digest).unwrap();
+            assert!(state.get("asks_to_refresh").is_none() && state.get("asks_to_refresh_count").is_none(), "{state}");
+        }
+    }
+    named
+}
+
+/// An ask the owner answered a part of is fresh from that answer.
+#[test]
+fn an_owners_answer_to_one_part_puts_off_an_asks_refresh() {
+    let mut w = World::new();
+    let (project, hive, ..) = launch(&mut w);
+    let part = |id: &str| {
+        let mut part = PartKind::Approve.example();
+        part["id"] = id.into();
+        part
+    };
+    let raise = serde_json::json!({ "name": "ask.raise", "args": { "thread": hive, "title": "May we print and ship?", "parts": [part("p1"), part("p2")], "context": "A thread asks so its work can go on: this ask is a test fixture." } });
+    let ask: AskId = made(&w.ok(World::agent(&hive), serde_json::from_value(raise).unwrap()));
+    let began = w.now;
+    w.now = began + 11 * HOUR;
+    w.ok(w.member(), yes(&ask));
+    assert_eq!(w.ask(&ask).state, AskState::Open, "the premise: a part is still to answer");
+    w.now = began + ASK_REFRESH_AGE_MS;
+    assert!(to_refresh(&w, &project).is_empty(), "answered in part an hour ago");
+    w.now = began + 11 * HOUR + ASK_REFRESH_AGE_MS - 1;
+    assert!(to_refresh(&w, &project).is_empty(), "a moment before");
+    w.now += 1;
+    assert_eq!(to_refresh(&w, &project), [ask]);
+}
+
+/// A held ask (its project paused) is asked of nobody: never due. Released,
+/// it reaches the owner anew, and is due 12 hours on.
+#[test]
+fn a_held_ask_is_never_due_a_refresh() {
+    let mut w = World::new();
+    let (project, hive, ..) = launch(&mut w);
+    let ask = raise(&mut w, &hive, "May we print?");
+    w.pass(ASK_REFRESH_AGE_MS);
+    assert_eq!(to_refresh(&w, &project), std::slice::from_ref(&ask), "the premise");
+    w.ok(w.member(), Command::ProjectPause(ProjectPause { project: project.clone(), reason: "On hold".into(), keep: Keep::default() }));
+    assert!(w.ask(&ask).held.is_some(), "the premise: held");
+    assert!(to_refresh(&w, &project).is_empty());
+    w.ok(w.member(), Command::ProjectResume(OnProject { project: project.clone() }));
+    assert!(w.ask(&ask).held.is_none() && to_refresh(&w, &project).is_empty(), "just released");
+    w.pass(ASK_REFRESH_AGE_MS);
+    assert_eq!(to_refresh(&w, &project), [ask]);
+}
+
+/// An ask to the owner is due a refresh 12 hours after it was raised,
+/// changed (`ask.update`) or reached the owner (`ask.escalate`), whichever
+/// was last; one still Hive's to answer never is.
+#[test]
+fn an_ask_is_due_a_refresh_twelve_hours_after_it_was_last_fresh() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let worker = w.thread_in(&project, &workhorse, "Kit proofs");
+    let sign = w.file(World::agent(&hive), for_owner(&w, &outcome, "Sign the print order")).0;
+    let began = w.now;
+    let changed = raise(&mut w, &hive, "May we print?");
+    let to_hive = raise_on(&mut w, &worker, &sign, "Who signs the print order?");
+    assert!(w.ask(&to_hive).for_hive.is_some(), "the premise: raised to Hive");
+    w.pass(MINUTE);
+    let plain = raise(&mut w, &hive, "May we ship?");
+
+    w.now = began + 11 * HOUR;
+    let update = AskUpdate { retention_sources: Default::default(), kept_media: Vec::new(), ask: changed.clone(), reason: "The printer moved.".into(), title: Some("May we print in Riga?".into()), brief: None, blocks: None, add_parts: Vec::new(), replace_parts: Vec::new(), remove_parts: Vec::new() };
+    w.ok(World::agent(&hive), Command::AskUpdate(update));
+    w.now = began + MINUTE + ASK_REFRESH_AGE_MS - 1;
+    assert!(to_refresh(&w, &project).is_empty(), "a moment before");
+    w.now += 1;
+    assert_eq!(to_refresh(&w, &project), std::slice::from_ref(&plain), "one changed an hour ago is fresh, one Hive's is not the owner's");
+
+    // Passed on to the owner at 20 hours: fresh to them then.
+    w.now = began + 20 * HOUR;
+    w.ok(World::agent(&hive), Command::AskEscalate(AskEscalate { retention_sources: Default::default(), ask: to_hive.clone(), to: None, note: "Only the owner signs.".into() }));
+    assert_eq!(w.ask(&to_hive).surfaced_at, Some(w.now), "the premise");
+    w.now = began + 11 * HOUR + ASK_REFRESH_AGE_MS;
+    assert_eq!(to_refresh(&w, &project), [plain.clone(), changed.clone()], "the longest unrefreshed first");
+    w.now = began + 20 * HOUR + ASK_REFRESH_AGE_MS;
+    assert_eq!(to_refresh(&w, &project), [plain, changed, to_hive]);
+}
+
+/// Only asks a thread of the project raised are named: not one the member
+/// raised (for a thread of it or none), one a thread of another project
+/// raised about this one's item, a harness's own request, nor the hub's for
+/// a payment provider. One the record raised for a thread's command (an
+/// outcome proposed) is: Hive may withdraw it.
+#[test]
+fn an_ask_the_projects_hive_may_not_change_is_never_due_a_refresh() {
+    let mut w = World::new();
+    let (project, hive, outcome, _) = launch(&mut w);
+    let item = w.file(World::agent(&hive), for_owner(&w, &outcome, "Sign the print order")).0;
+    let other = w.project("Autumn fair");
+    let theirs = w.hive(&other);
+    let approve = || {
+        let mut part = PartKind::Approve.example();
+        part["id"] = "p1".into();
+        part
+    };
+    let member = w.member();
+    let members = raise_as(&mut w, member.clone(), None, Some(&item), "Sign it today?", approve());
+    let for_thread = raise_as(&mut w, member, Some(&hive), None, "Use the blue paper?", approve());
+    let spend = serde_json::json!({
+        "kind": "spend", "id": "p1", "vendor": "Example Shop", "item": "Order 42", "amount": 2500, "currency": "USD", "how_often": "once",
+        "approval_url": "https://app.link.com/approve/lsrq_001", "spend_request_id": "lsrq_001", "integration_id": "stripe-link",
+        "profile": "Personal", "profile_id": "ipf_01ARZ3NDEKTSV4RRFFQ69G5FA1", "payment_method": "Visa 4242", "approval_status": "pending_approval"
+    });
+    let provider = raise_as(&mut w, Actor::Hub, Some(&hive), None, "Approve 25.00 USD to Example Shop", spend);
+    let elsewhere = raise_as(&mut w, World::agent(&theirs), Some(&theirs), Some(&item), "May the fair use the kit?", approve());
+    // Raised to this project's Hive, as its item's; passed on to the owner.
+    w.ok(World::agent(&hive), Command::AskEscalate(AskEscalate { retention_sources: Default::default(), ask: elsewhere.clone(), to: None, note: "Only the owner lends it.".into() }));
+    let harness = raise_as(&mut w, Actor::Hub, Some(&hive), None, "Run the command?", approve());
+    let ours = raise(&mut w, &hive, "May we print?");
+    let proposed: AskId = made(&w.ok(World::agent(&hive), Command::OutcomePropose(OutcomePropose { id: None, title: "Posters are up".into(), statement: "Every poster is on a wall.".into() })));
+    for ask in [&members, &for_thread, &provider, &elsewhere, &harness, &ours, &proposed] {
+        assert_eq!(w.ask(ask).project.as_ref(), Some(&project), "the premise: filed under the project");
+        assert!(w.ask(ask).for_hive.is_none(), "the premise: the owner's: {}", w.ask(ask).title);
+    }
+    assert_eq!(w.ask(&harness).from, AskFrom::Harness, "the premise");
+    assert!(w.ask(&provider).from == AskFrom::Pill && w.ask(&provider).thread.as_ref() == Some(&hive), "the premise: Pill's, for a thread of the project");
+    assert!(w.ask(&for_thread).thread.as_ref() == Some(&hive), "the premise");
+    assert!(w.ask(&proposed).record_raised, "the premise");
+    w.pass(ASK_REFRESH_AGE_MS);
+    let (digest, text) = digest_now(&w, &project);
+    assert_eq!(digest.member_asks_count, 7, "the premise: all seven are said open: {text}");
+    let named = to_refresh(&w, &project);
+    assert!(named.len() == 2 && named.contains(&ours) && named.contains(&proposed), "{named:?}: {text}");
+}
+
+/// `ask`'s title changed (`ask.update`).
+fn retitle(ask: &AskId, title: &str) -> Command {
+    Command::AskUpdate(AskUpdate { retention_sources: Default::default(), kept_media: Vec::new(), ask: ask.clone(), reason: "The facts moved.".into(), title: Some(title.into()), brief: None, blocks: None, add_parts: Vec::new(), replace_parts: Vec::new(), remove_parts: Vec::new() })
+}
+
+fn withdraw(ask: &AskId) -> Command {
+    Command::AskWithdraw(AskWithdraw { ask: ask.clone(), note: "No longer needed.".into(), kept_files: Vec::new(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), retention_sources: Default::default() })
+}
+
+/// A thread's draft split back out of a merged `To send` ask is that
+/// thread's ask still, whoever split it: due a refresh 12 hours after the
+/// split, and changed by its thread or its project's Hive. So is one another
+/// thread raised in its name. The member's own, raised for the very same
+/// thread, stays the member's: never named, never an agent's to change.
+#[test]
+fn a_threads_draft_split_out_is_due_a_refresh_and_the_members_is_not() {
+    let mut w = World::new();
+    let (project, hive, ..) = launch(&mut w);
+    let press = w.role("press", |role| role.drafts_outward = true);
+    let writer = w.thread_in(&project, &press, "The announcement");
+    let billing = w.thread_in(&project, &press, "The invoice");
+    let mut helper = new_thread(Some(&project), "The receipt");
+    helper.role = Some(press.clone());
+    helper.parent = Some(ThreadParent { thread: billing.clone(), parent_as: ParentAs::Helper });
+    let helper: ThreadId = made(&w.ok(World::agent(&billing), Command::ThreadCreate(helper)));
+    let to_dana = || draft("Dana Reyes", None);
+
+    let first = raise_as(&mut w, World::agent(&writer), Some(&writer), None, "Tell Dana the date", to_dana());
+    w.pass(MINUTE);
+    let me = w.member();
+    for (actor, thread) in [(World::agent(&billing), &billing), (me.clone(), &billing), (World::agent(&billing), &helper)] {
+        assert_eq!(raise_as(&mut w, actor, Some(thread), None, "Write to Dana", to_dana()), first, "the premise: merged");
+    }
+    let merged = w.ask(&first).merged;
+    assert_eq!(merged.iter().map(|m| (m.thread.as_ref(), m.by_thread)).collect::<Vec<_>>(), [(Some(&writer), true), (Some(&billing), true), (Some(&billing), false), (Some(&helper), true)]);
+
+    w.pass(HOUR);
+    let split = w.ok(me.clone(), Command::AskSplit(AskSplit { ask: first.clone(), part: None }));
+    let Output::Split { asks } = &split.output else { panic!("{:?}", split.output) };
+    let [theirs, members, named_for] = &asks[..] else { panic!("{asks:?}") };
+    for (ask, by) in [(theirs, World::agent(&billing)), (members, me.clone()), (named_for, World::agent(&helper))] {
+        assert_eq!(w.ask(ask).raised, Stamp { by, at: w.now }, "raised as it was split out");
+        assert_eq!(w.ask(ask).project.as_ref(), Some(&project), "the premise: the project's");
+    }
+    let by_me = |kind| events_of(&split.events, kind).iter().all(|e| e.actor == me);
+    assert!(by_me(EventKind::AskSplit) && by_me(EventKind::AskRaised), "the history says who split it");
+
+    w.pass(ASK_REFRESH_AGE_MS - 1);
+    assert_eq!(to_refresh(&w, &project), std::slice::from_ref(&first), "last fresh as the last draft joined it");
+    w.now += 1;
+    let named = to_refresh(&w, &project);
+    assert!(named.len() == 3 && [&first, theirs, named_for].iter().all(|ask| named.contains(ask)), "{named:?}");
+
+    // What the digest names, its thread and Hive may change, and then it is fresh.
+    w.ok(World::agent(&billing), retitle(theirs, "Send Dana the March invoice"));
+    w.ok(World::agent(&hive), retitle(named_for, "Send Dana the March receipt"));
+    assert_eq!(to_refresh(&w, &project), [first]);
+    for agent in [&billing, &hive] {
+        assert!(matches!(w.refused(World::agent(agent), retitle(members, "Mine now")), Rejected::NotAllowed { .. }), "the member's own");
+    }
+}
+
+/// A draft the member raised first stays his when an agent's joins it, and
+/// the agent's is the agent's once split out: each by who raised it, not by
+/// who raised the ask they shared.
+#[test]
+fn an_agents_draft_split_from_the_members_ask_is_still_the_agents() {
+    let mut w = World::new();
+    let (project, ..) = launch(&mut w);
+    let press = w.role("press", |role| role.drafts_outward = true);
+    let writer = w.thread_in(&project, &press, "The announcement");
+    let me = w.member();
+    let first = raise_as(&mut w, me.clone(), Some(&writer), None, "Tell Dana the date", draft("Dana Reyes", None));
+    w.pass(MINUTE);
+    assert_eq!(raise_as(&mut w, World::agent(&writer), Some(&writer), None, "Tell Dana the hall", draft("Dana Reyes", None)), first, "the premise: merged");
+    assert_eq!(w.ask(&first).merged.iter().map(|m| m.by_thread).collect::<Vec<_>>(), [false, true]);
+    let split = w.ok(me.clone(), Command::AskSplit(AskSplit { ask: first.clone(), part: None }));
+    let Output::Split { asks } = &split.output else { panic!("{:?}", split.output) };
+    assert_eq!((w.ask(&first).raised.by, w.ask(&asks[0]).raised.by), (me, World::agent(&writer)));
+    w.pass(ASK_REFRESH_AGE_MS);
+    assert_eq!(to_refresh(&w, &project), asks[..]);
+}
+
+/// Split by the owner's assistant for him, each draft is whose it was all
+/// the same: the agent's is named to refresh and an agent's to change; the
+/// member's is his, never the assistant thread's, so it is neither. The
+/// history says the assistant split them.
+#[test]
+fn drafts_the_owners_assistant_splits_stay_the_agents_and_the_members() {
+    let mut w = World::new();
+    let (project, hive, ..) = launch(&mut w);
+    let assistant = owners_assistant(&mut w);
+    let press = w.role("press", |role| role.drafts_outward = true);
+    let writer = w.thread_in(&project, &press, "The announcement");
+    let billing = w.thread_in(&project, &press, "The invoice");
+    let me = w.member();
+    let to_dana = || draft("Dana Reyes", None);
+    let first = raise_as(&mut w, World::agent(&writer), Some(&writer), None, "Tell Dana the date", to_dana());
+    w.pass(MINUTE);
+    for actor in [World::agent(&billing), me.clone()] {
+        assert_eq!(raise_as(&mut w, actor, Some(&billing), None, "Write to Dana", to_dana()), first, "the premise: merged");
+    }
+    assert_eq!(w.ask(&first).merged.iter().map(|m| m.by_thread).collect::<Vec<_>>(), [true, true, false], "the premise");
+
+    let split = w.ok(World::agent(&assistant), Command::AskSplit(AskSplit { ask: first.clone(), part: None }));
+    let Output::Split { asks } = &split.output else { panic!("{:?}", split.output) };
+    let [agents, members] = &asks[..] else { panic!("{asks:?}") };
+    assert_eq!(w.ask(agents).raised, Stamp { by: World::agent(&billing), at: w.now });
+    assert_eq!(w.ask(members).raised, Stamp { by: me, at: w.now }, "the member's, never his assistant thread's");
+    for (kind, count) in [(EventKind::AskSplit, 1), (EventKind::AskRaised, 2)] {
+        let said = events_of(&split.events, kind);
+        assert!(said.len() == count && said.iter().all(|e| e.actor == World::agent(&assistant)), "the history says who split it: {said:?}");
+    }
+
+    w.pass(ASK_REFRESH_AGE_MS);
+    let named = to_refresh(&w, &project);
+    assert!(named.len() == 2 && named.contains(&first) && named.contains(agents), "{named:?}");
+    for agent in [&billing, &hive] {
+        assert!(matches!(w.refused(World::agent(agent), retitle(members, "Mine now")), Rejected::NotAllowed { .. }), "the member's own");
+        w.ok(World::agent(agent), retitle(agents, &format!("Send Dana the invoice, says {agent}")));
+    }
+    assert_eq!(to_refresh(&w, &project), [first]);
+}
+
+/// An ask to share a card, and one changed as often as an ask may be, are
+/// named to refresh all the same: `ask.update` refuses both, but Hive still
+/// leaves or withdraws them, so neither sits stale unseen.
+#[test]
+fn an_ask_past_changing_is_still_named_to_be_left_or_withdrawn() {
+    let mut w = World::new();
+    let (project, hive, ..) = launch(&mut w);
+    let mut share = PartKind::Choice.example();
+    share["id"] = pill_proto::cards::APPROVAL_PART.into();
+    let card = raise_as(&mut w, World::agent(&hive), Some(&hive), None, "Share the launch card?", share);
+    let worn = raise(&mut w, &hive, "May we print?");
+    for n in 0..ASK_UPDATES_MOST {
+        w.ok(World::agent(&hive), retitle(&worn, &format!("May we print {n} posters?")));
+    }
+    assert_eq!(w.ask(&worn).updates.len(), ASK_UPDATES_MOST, "the premise");
+    assert!(to_refresh(&w, &project).is_empty(), "fresh");
+
+    w.pass(ASK_REFRESH_AGE_MS);
+    let named = to_refresh(&w, &project);
+    assert!(named.len() == 2 && named.contains(&card) && named.contains(&worn), "{named:?}");
+    let refused = w.refused(World::agent(&hive), retitle(&card, "Share it now?"));
+    assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("share a card")), "{refused:?}");
+    let refused = w.refused(World::agent(&hive), retitle(&worn, "Once more?"));
+    assert!(matches!(&refused, Rejected::Conflict { reason } if reason.contains("withdraw it and raise a new one")), "{refused:?}");
+    assert_eq!(to_refresh(&w, &project).len(), 2, "a change refused freshens nothing");
+
+    w.ok(World::agent(&hive), withdraw(&card));
+    assert_eq!(to_refresh(&w, &project), std::slice::from_ref(&worn));
+    w.ok(World::agent(&hive), withdraw(&worn));
+    assert!(to_refresh(&w, &project).is_empty());
 }

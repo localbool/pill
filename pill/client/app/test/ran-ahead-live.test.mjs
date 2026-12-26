@@ -249,9 +249,9 @@ test("the pane draws the wait only with nothing open, and the composer's Stop st
   assert.match(thread, /const currentPieces = createMemo\(\(\) => \{[\s\S]*?pieces\.filter\(\(p\) => shows\(vs, current\(\), p\.seq\)\)/);
   assert.match(thread, /const version = \(\) => picked\(\) \?\? current\(\);/);
   // The transcript is read in its own memo (`readTurns`); the background and discussion lines are laid over it apart.
-  assert.match(thread, /const readTurns = createMemo\(\(\) => \{[\s\S]*?const n = version\(\);[\s\S]*?shows\(vs, n, p\.seq\)/);
+  assert.match(thread, /const readTurns = createMemo<Turn\[\]>\(\(was\) => \{[\s\S]*?const n = version\(\);[\s\S]*?shows\(vs, n, p\.seq\)/);
   // Wave S3b: a working set pairs discussion lines only once every discussion is known (`whole`).
-  assert.match(thread, /const turns = createMemo\(\(\) => withDiscussions\(withBackground\(readTurns\(\), jobs\(\)\), started\(\)(, \{ whole: !workingSetActive\(\)( \|\| originComplete\(\))? \})?\)\);/);
+  assert.match(thread, /const turns = createMemo<Turn\[\]>\(\(was\) => keepTurns\(was, withDiscussions\(withBackground\(readTurns\(\), jobs\(\)\), started\(\)(, \{ whole: !workingSetActive\(\)( \|\| originComplete\(\))? \})?\)\)\);/);
   // The live end: the wait only when the thread waits with nothing open; else Live, running while a turn streams.
   assert.match(thread, /const openSeq = createMemo\(\(\) => openTurnStart\(currentPieces\(\)\)\);/);
   assert.match(thread, /liveEndOf\(row\(\), running\(\), queued\(\) && openSeq\(\) !== null\)/);
@@ -281,11 +281,12 @@ test("the pane draws the wait only with nothing open, and the composer's Stop st
   assert.match(composer, /ranAhead\?: boolean;/);
   assert.match(composer, /openSeq\?: number \| null;/);
   // Queue only for a turn the record runs (a steer); Stop for that one or one run ahead, wired to `requestStop`.
-  // A pick staged for another harness makes Send itself queue (NH-4): the second Queue goes then.
-  assert.match(composer, /<Show when=\{steers\(\)(?: && !queuesInstead\(\))?\}>\s*<button[^>]*onClick=\{\(\) => submit\("queue"\)\}>\s*Queue\s*<\/button>\s*<\/Show>/);
+  // A pick staged for another harness makes Send itself queue (NH-4): the second Queue goes then, as it does while a queued
+  // message is edited (Save). Stop lets a send's own second tap go by, never a press of its own.
+  assert.match(composer, /<Show when=\{steers\(\) && !queuesInstead\(\) && !editing\(\)\}>\s*<button[^\n]*onClick=\{\(\) => submit\("queue"\)\}>\s*Queue\s*<\/button>\s*<\/Show>/);
   assert.match(
     composer,
-    /<Show when=\{steers\(\) \|\| !!props\.ranAhead \|\| stopping\(\)\}>\s*<button[\s\S]*?aria-label=\{stopping\(\) \? "Stopping" : "Stop"\}\s*disabled=\{stopping\(\)\}\s*aria-busy=\{stopping\(\) \? "true" : undefined\}\s*onClick=\{\(\) => props\.thread && requestStop\(props\.thread, turnId\(\), send, undefined, props\.ranAhead \? \(props\.openSeq \?\? null\) : null\)\}/,
+    /<Show when=\{steers\(\) \|\| !!props\.ranAhead \|\| stopping\(\)\}>\s*<button[\s\S]*?aria-label=\{stopping\(\) \? "Stopping" : "Stop"\}\s*disabled=\{stopping\(\)\}\s*aria-busy=\{stopping\(\) \? "true" : undefined\}\s*onPointerDown=\{\(e\) => \(stopDownAt = e\.timeStamp\)\}\s*onPointerCancel=\{\(\) => \(stopDownAt = null\)\}\s*onClick=\{\(e\) => \{\s*const made = e\.detail > 0 \? \(stopDownAt \?\? e\.timeStamp\) : e\.timeStamp;\s*stopDownAt = null;\s*if \(props\.thread && made - pressedAt > STOP_AFTER_SEND_MS\) requestStop\(props\.thread, turnId\(\), send, undefined, props\.ranAhead \? \(props\.openSeq \?\? null\) : null\);\s*\}\}/,
   );
   assert.match(composer, /isStopping\(props\.thread, !!props\.running, turnId\(\), props\.openSeq\)/);
 

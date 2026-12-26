@@ -9,11 +9,11 @@
 // as the app starts, so the first screen does not wait for it; text drawn
 // before it is ready shows as plain lines and is rendered once it is.
 
-import { createEffect, createSignal, getOwner, onSettled, runWithOwner } from "solid-js";
+import { createEffect, createMemo, createSignal, getOwner, onSettled, runWithOwner } from "solid-js";
 import type { Owner } from "solid-js";
 import { render } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
-import type { HtmlOptions, PluginConfig, createDomRenderer } from "@pierre/words/html";
+import type { HtmlOptions, PluginConfig, createDomRenderer, createHtmlRenderer } from "@pierre/words/html";
 import "@pierre/words/styles.css";
 import "../design/thread-reading.css";
 import { FILE_HASH, fileHref, filesHashOf, filesPlaceOf, isFileHref, isPillFileHref, parseFileHash } from "../files/threadFile";
@@ -29,16 +29,24 @@ import { the } from "../sync";
 import { CopyButton, WrapButton } from "../kit/Code";
 import { announce } from "../shell/Announcer";
 import { codeStop } from "./codeStop";
+import { lessMotion } from "../appearance/motion";
+import { activePalette, activePaletteKey, onPalette } from "../appearance/active";
+import { keptFormatter, resetWordsCache, wordsCacheState } from "./wordsCache";
+import { prefsInForce } from "../appearance/store";
 
 type Renderer = ReturnType<typeof createDomRenderer>;
-type Make = typeof createDomRenderer;
+/** The renderer that draws on the page, and the formatter it draws from (`keptFormatter` stands before it). */
+interface Make {
+  dom: typeof createDomRenderer;
+  html: typeof createHtmlRenderer;
+}
 
 // The renderer, asked for once; `make()` is set when it is here.
 const [make, setMake] = createSignal<Make | null>(null);
 let asked: Promise<unknown> | undefined;
 /** Starts loading the renderer; called as the app starts, and by the first text drawn. */
 export function loadWords(): void {
-  asked ??= import("@pierre/words/html").then((m) => setMake(() => m.createDomRenderer)).catch(() => (asked = undefined));
+  asked ??= import("@pierre/words/html").then((m) => setMake({ dom: m.createDomRenderer, html: m.createHtmlRenderer })).catch(() => (asked = undefined));
 }
 
 /**
@@ -259,13 +267,15 @@ export const langOf = (block: HTMLElement): string => {
 
 /**
  * A code block's controls in its header: Wrap (long lines wrap instead of scrolling sideways, kept per block in `wraps`
- * by its place among the words' blocks, so a repaint keeps it) and the kit's Copy, named "Copy code".
+ * by its place among the words' blocks, so a repaint keeps it; until one is pressed, as the member has every block,
+ * `all`) and the kit's Copy, named "Copy code".
  */
-function CodeControls(props: { block: HTMLElement; wraps: Map<number, boolean>; at: number; say?: (words: string) => void }): JSX.Element {
-  const [on, setOn] = createSignal(!!props.wraps.get(props.at));
+function CodeControls(props: { block: HTMLElement; wraps: Map<number, boolean>; at: number; all: () => boolean; say?: (words: string) => void }): JSX.Element {
+  const [own, setOwn] = createSignal(props.wraps.get(props.at));
+  const on = () => own() ?? props.all();
   const toggle = () => {
     const next = !on();
-    setOn(next);
+    setOwn(next);
     props.wraps.set(props.at, next);
     props.block.toggleAttribute("data-wrap", next);
     codeStop(props.block.querySelector<HTMLElement>(":scope > pre"), next);
@@ -282,13 +292,14 @@ function CodeControls(props: { block: HTMLElement; wraps: Map<number, boolean>; 
  * Fenced code as the kit's code block, in every surface's words (K1; rulings 24 and 31; UNIFIED_SPEC 7.9): the
  * renderer's header keeps the language, and the kit's Wrap and Copy (`CodeControls`) are put at its end. Copy answers
  * in place, its icon a check for two seconds, with a polite "Copied" and no toast; a failure is the kit's one toast.
- * Wrap is a toggle, kept per block (`wraps`, by the block's place) and said again on every paint as `data-wrap`. The
+ * Wrap is a toggle, kept per block (`wraps`, by the block's place; one never pressed is as `all` says, the member's choice
+ * in Settings) and said again on every paint as `data-wrap`. The
  * block's `pre` scrolls sideways inside its frame, a tab stop named "Code, <language>" (none while wrapped: `codeStop`); a bare fence (the renderer's
  * "text") is named, and headed, "Code". `say`: where Copy says "Copied" (`CopyButton`). Run after every paint: a block the renderer drew again is given its controls
  * again, and one it dropped lets them go (`mounted`). They are drawn under `owner`, the words' own: a paint runs in an
  * effect's callback, where a root of nobody's halts Solid's development runtime.
  */
-export function markCode(root: HTMLElement, mounted: Map<HTMLElement, () => void>, owner: Owner | null, wraps: Map<number, boolean>, say?: (words: string) => void): void {
+export function markCode(root: HTMLElement, mounted: Map<HTMLElement, () => void>, owner: Owner | null, wraps: Map<number, boolean>, say?: (words: string) => void, all: () => boolean = () => false): void {
   for (const [host, stop] of mounted) {
     if (root.contains(host) && host.querySelector(":scope > .u-copy") && host.querySelector(":scope > .u-wrap")) continue;
     stop();
@@ -298,7 +309,7 @@ export function markCode(root: HTMLElement, mounted: Map<HTMLElement, () => void
   for (const block of root.querySelectorAll<HTMLElement>('[data-markdown="code-block"]')) {
     at++;
     // Wrapped as it was left, whatever the renderer drew the block again with.
-    const wrapped = !!wraps.get(at);
+    const wrapped = wraps.get(at) ?? all();
     if (block.hasAttribute("data-wrap") !== wrapped) block.toggleAttribute("data-wrap", wrapped);
     const lang = langOf(block);
     const pre = block.querySelector<HTMLElement>(":scope > pre");
@@ -318,7 +329,7 @@ export function markCode(root: HTMLElement, mounted: Map<HTMLElement, () => void
     // Under the words' owner, as a picture drawn in place is (`inlineImages`): the buttons live as long as the header
     // part they sit in.
     const n = at;
-    const stop = runWithOwner(owner, () => render(() => <CodeControls block={block} wraps={wraps} at={n} say={say} />, host))!;
+    const stop = runWithOwner(owner, () => render(() => <CodeControls block={block} wraps={wraps} at={n} all={all} say={say} />, host))!;
     mounted.set(host, stop);
   }
 }
@@ -329,19 +340,22 @@ const HIDDEN_LEAST = 8;
 /**
  * A long code block says how long it is: cut at its height with "Show all 41 lines" under it, in place of a scroller
  * inside the thread's own that ended on what looked like the last line and caught the wheel on its way past. `whole`: the
- * blocks shown whole, by their place, so a repaint keeps them. Measured once laid out, never on a paint.
+ * blocks shown whole, by their place, so a repaint keeps them. Measured once laid out, never on a paint: every block read
+ * first, then every one marked, so a reply of many blocks is laid out once for them all.
  */
 export function foldCode(root: HTMLElement, whole: Set<number>): void {
-  let at = -1;
-  for (const block of root.querySelectorAll<HTMLElement>('[data-markdown="code-block"]')) {
-    const n = ++at;
+  const blocks: Array<{ block: HTMLElement; pre: HTMLElement; open: boolean }> = [];
+  root.querySelectorAll<HTMLElement>('[data-markdown="code-block"]').forEach((block, n) => {
     const pre = block.querySelector<HTMLElement>(":scope > pre");
-    if (!pre) continue;
-    const lines = (pre.querySelector("code")?.textContent ?? "").replace(/\n$/, "").split("\n").length;
-    const line = parseFloat(getComputedStyle(pre).lineHeight) || 18;
+    if (!pre) return;
     const open = whole.has(n);
-    if (!open) block.removeAttribute("data-whole");
-    const hidden = open ? 0 : Math.round((pre.scrollHeight - pre.clientHeight) / line);
+    // Read as it is when cut: one shown whole before is let go of first.
+    if (!open && block.hasAttribute("data-whole")) block.removeAttribute("data-whole");
+    blocks.push({ block, pre, open });
+  });
+  const read = blocks.map(({ pre, open }) => (open ? 0 : Math.round((pre.scrollHeight - pre.clientHeight) / (parseFloat(getComputedStyle(pre).lineHeight) || 18))));
+  blocks.forEach(({ block, pre, open }, i) => {
+    const hidden = read[i]!;
     const long = open || hidden >= HIDDEN_LEAST;
     // A few lines over: shown whole, with nothing to press.
     block.toggleAttribute("data-whole", open || (hidden > 0 && !long));
@@ -349,7 +363,7 @@ export function foldCode(root: HTMLElement, whole: Set<number>): void {
     let more = block.querySelector<HTMLButtonElement>(":scope > .pz-more");
     if (!long) {
       more?.remove();
-      continue;
+      return;
     }
     if (!more) {
       more = document.createElement("button");
@@ -365,10 +379,11 @@ export function foldCode(root: HTMLElement, whole: Set<number>): void {
       });
       block.append(more);
     }
-    const says = open ? "Show less" : `Show all ${lines} lines`;
+    const lines = () => (pre.querySelector("code")?.textContent ?? "").replace(/\n$/, "").split("\n").length;
+    const says = open ? "Show less" : `Show all ${lines()} lines`;
     if (more.textContent !== says) more.textContent = says;
     more.setAttribute("aria-expanded", open ? "true" : "false");
-  }
+  });
 }
 
 // The code highlighter, once: every renderer made before it is ready is
@@ -376,12 +391,20 @@ export function foldCode(root: HTMLElement, whole: Set<number>): void {
 // what is drawn next).
 let plugins: PluginConfig | undefined;
 let loading: Promise<void> | undefined;
+/** The palette `plugins` were made of: another one chosen, they are made again and what is drawn is drawn again. */
+let made = "";
 const live = new Map<Renderer, { paint: () => void; options: HtmlOptions }>();
 function highlighter(): void {
-  if (plugins || loading) return;
+  const key = activePaletteKey();
+  if ((plugins && made === key) || loading) return;
   loading = Promise.all([import("@pierre/words/highlights"), import("../design/pill-theme.mjs")])
     .then(([{ createHighlightsPlugin }, theme]) => {
-      plugins = { code: createHighlightsPlugin({ themes: { light: theme.pillPaper.zed, dark: theme.pillInk.zed }, defaultColor: "light-dark()" } as never) };
+      const p = activePalette();
+      made = activePaletteKey();
+      plugins = { code: createHighlightsPlugin({ themes: { light: theme.buildPierreTheme(p, "light").zed, dark: theme.buildPierreTheme(p, "dark").zed }, defaultColor: "light-dark()" } as never) };
+      loading = undefined;
+      // Another palette chosen meanwhile: made again of that one, and drawn once.
+      if (made !== activePaletteKey()) return highlighter();
       for (const [r, { paint, options }] of live) {
         r.configure({ ...options, plugins });
         paint();
@@ -390,7 +413,9 @@ function highlighter(): void {
     .catch(() => (loading = undefined));
 }
 
-const reduced = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
+// Drawn code takes on another palette where it stands; words with no code never load the highlighter for it.
+onPalette(() => plugins && highlighter());
+
 const FADE = { animation: "fadeIn", duration: 180 } as const;
 
 /** A fenced block in the text: the highlighter is worth loading. */
@@ -511,10 +536,13 @@ export function Words(props: {
   const copies = new Map<HTMLElement, () => void>();
   const wraps = new Map<number, boolean>();
   const whole = new Set<number>();
+  const wrapAll = createMemo(() => prefsInForce().code_wrap === true);
   const code = () => {
     // A wiki page's Copy says "Copied" itself; elsewhere (a thread's column, which holds no live region) the announcer does.
-    if (!gone && root) markCode(root, copies, owner, wraps, props.wiki ? undefined : announce);
+    if (!gone && root) markCode(root, copies, owner, wraps, props.wiki ? undefined : announce, wrapAll);
   };
+  // The member's choice changed: every block they did not set by hand follows where it stands.
+  createEffect(wrapAll, () => code(), { defer: true });
   onSettled(() => () => {
     gone = true;
     for (const stop of copies.values()) stop();
@@ -561,7 +589,11 @@ export function Words(props: {
         ...(wiki ? WIKI : (hub ?? (pictures ? PICTURES : BASE))),
         ...(props.id ? { idPrefix: `${props.id}-` } : {}),
       };
-      r = m(root, { ...options, ...(plugins ? { plugins } : {}) });
+      // How these words are read, for what is kept of them (`wordsCache.ts`): the options above by name, and whether a
+      // project's wiki pictures may be drawn, as that is asked on each paint.
+      const kind = () => (wiki ? "wiki" : hub ? `hub${props.project ? "+" : ""}` : pictures ? "thread" : "words");
+      const given = { ...options, ...(plugins ? { plugins } : {}) };
+      r = m.dom(root, given, keptFormatter(kind, given, m.html));
       r.connect();
       live.set(r, { paint: () => paint(), options });
       paint();
@@ -578,7 +610,10 @@ export function Words(props: {
   // their Copy again, whether each table scrolls (and so takes the focus), the tables watched as they resize, and
   // `onPaint` told again. What the renderer drew is marked as it is drawn (`paint`): it patches its DOM there and then,
   // and nothing adds to it before this frame (its fades only unwrap the words they wrapped), so the chips, links, cells
-  // and lists are not looked for twice.
+  // and lists are not looked for twice. Only for words with something to read once laid out: most of a thread's have no
+  // code, no table and no `onPaint`, and a frame asked for each would be one more per turn as a fling draws them.
+  const LAID = '[data-markdown="code-block"], .pz-tw';
+  const lays = () => !!props.onPaint || watched.size > 0 || !!root.querySelector(LAID);
   let laid = 0;
   const layout = () => {
     laid = 0;
@@ -607,7 +642,7 @@ export function Words(props: {
     const text = hashRefLinks(props.text);
     const streaming = !!props.live;
     if (hasCode(text)) highlighter();
-    r.update(text, streaming, streaming, streaming && !reduced?.matches ? FADE : false, "block");
+    r.update(text, streaming, streaming, streaming && !lessMotion() ? FADE : false, "block");
     if (streaming) caretIn(root);
     linkFiles(root, props.thread);
     code();
@@ -618,7 +653,7 @@ export function Words(props: {
     markLists(root);
     pictures?.sync(root);
     props.onPaint?.(root);
-    laid ||= requestAnimationFrame(layout);
+    if (!laid && lays()) laid = requestAnimationFrame(layout);
   };
   createEffect(
     () => [props.text, props.live] as const,
@@ -669,5 +704,7 @@ if ((globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__) {
     },
     resetImageCache,
     imageCacheState,
+    resetWordsCache,
+    wordsCacheState,
   };
 }

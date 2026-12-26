@@ -13,7 +13,7 @@ import { WikiMoveDialog } from "./wiki/WikiMove";
 import { DismissHost } from "./asks/DismissAsk";
 import { SettingsHost, SettingsPlace } from "./settings/Settings";
 import { VaultAddHost } from "./settings/VaultAdd";
-import { Roles } from "./roles/Roles";
+import { RolesScreen } from "./roles/RolesScreen";
 import { Project } from "./project/Project";
 import { Search, searching } from "./search/Search";
 import { GoTo } from "./files/GoTo";
@@ -443,6 +443,11 @@ function HomeThreads(): JSX.Element {
                               settleSaid(key, str(row().title) || undefined);
                             }}
                           />
+                          <Show when={sweep.swept().has(key)}>
+                            <span class="swp-ck" aria-hidden="true">
+                              <Ic i="i-check" />
+                            </span>
+                          </Show>
                         </li>
                       );
                     }}
@@ -493,10 +498,8 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   // A pop-out window (`?popout=1`, Wave N3): the one screen under its bar, none of the frame's sidebar, dock or prompts.
   const pop = isPopoutWindow();
   const side = () => !pop && phone() && (drawer() || shown().kind === "none");
-  // An edge swipe back to the project's list draws the list under the pane as it moves (`shell/swipeBack.ts`): told
-  // as it is drawn, so the rail and the column are put back where they were scrolled before they are seen.
-  // The rail and the column are on screen: always at desktop width, on a phone only with the drawer (or its peek, under
-  // a swipe back or a push).
+  // The rail and the column are on screen: always at desktop width, on a phone only with the drawer, or drawn under a
+  // pane that moves (a swipe back or a push, `shell/swipePeek.ts`), told as they are, so their scroll is put back first.
   const sideShown = () => !pop && (!phone() || side() || peeking());
   // The Inbox's list and what is open from it, side by side: never a pop-out, one opened from
   // elsewhere (its Back leads there), Inbox History (a page of its own), nor a Quick review, which is one ask at a time
@@ -670,7 +673,9 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
             <SidebarEdges />
           </Show>
           <Switch fallback={<div class="main" />}>
-            <Match when={(shown().kind === "overview" || ((shown().kind === "none" || shown().kind === "onboarding") && !phone())) && shownProject()}>
+            {/* Home and a project's list are the sidebar's on a phone. A pop-out has none, so as narrow as a phone it shows
+                their overview, as a wide one shows their page. */}
+            <Match when={(shown().kind === "overview" || ((shown().kind === "none" || shown().kind === "onboarding") && (!phone() || pop))) && shownProject()}>
               <Show when={shownProject()} keyed>
                 {(id) => <Project id={id} />}
               </Show>
@@ -678,7 +683,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
             <Match when={(shown().kind === "none" || shown().kind === "onboarding" || shown().kind === "overview") && !shownProject() && !phone()}>
               <HomeThreads />
             </Match>
-            <Match when={shown().kind === "overview" && !shownProject() && phone()}>
+            <Match when={(shown().kind === "overview" || (pop && (shown().kind === "none" || shown().kind === "onboarding"))) && !shownProject() && phone()}>
               <HomeOverview />
             </Match>
             <Match when={shown().kind === "thread"}>
@@ -764,7 +769,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
             </Match>
             <Match when={shown().kind === "roles" && shownProject()}>
               <Show when={shownProject()} keyed>
-                {(id) => <Roles project={id} />}
+                {(id) => <RolesScreen project={id} />}
               </Show>
             </Match>
             <Match when={shown().kind === "agent-discussions" && shownProject()}>

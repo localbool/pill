@@ -65,7 +65,9 @@ import "./sidebar-reorder.css";
 import "./health.css";
 import "../design/r5b-ops.css";
 import { useSync } from "./hub";
-import { hubLines, inDesktop, lineFault, lineNote, showSignInAgain, signInAgain } from "./link";
+import { leaveOther } from "./leave";
+import { desktopMode } from "./workspace";
+import { hubIsThisComputer, hubLines, lineFault, lineNote, showSignInAgain, signInAgain } from "./link";
 import { getPlatform } from "../platform";
 import { takePopoutClick, threadPopoutTarget } from "./popout";
 import type { SyncProgress } from "./link";
@@ -88,6 +90,7 @@ import { SidebarSlot } from "../views/SidebarSlot";
 import { useViews } from "../views/data";
 import { hasPinned, openWikiPin } from "../views/model";
 import { nameDir } from "../hive/provenance";
+import { lessMotion } from "../appearance/motion";
 
 // What the sidebar opens stands under its default parent, whatever the pane beside it shows: a pick from a list is no step
 // down from the screen it replaces (`GoOpts.under`).
@@ -307,7 +310,7 @@ export function Rail(props: { visible?: () => boolean }): JSX.Element {
       if (!id || !railEl) return;
       const at = railEl.querySelector<HTMLElement>(`button[data-project="${CSS.escape(id)}"]`);
       if (!at) return;
-      const still = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const still = lessMotion();
       requestAnimationFrame(() => at.scrollIntoView({ block: "nearest", inline: "nearest", behavior: still ? "auto" : "smooth" }));
       arrived(id);
     },
@@ -535,11 +538,11 @@ interface RowLead {
  * whose turns wait for their room: the layers mark, and the names on hover over the row's words, count and mark. The
  * count says them to a screen reader (`countSr`), so the button itself carries no title to say them twice.
  */
-function SideRow(props: { name: string; lead?: RowLead | null; tip?: string; count?: number | null; countSr?: string; yours?: boolean; mark?: Mark; starved?: string | null; said?: string; draft?: boolean; pinned?: boolean; when?: string; current?: boolean; more?: boolean; shortcuts?: string; onClick?: (e: MouseEvent) => void; onHover?: () => void; onIntent?: () => void; onIntentEnd?: () => void }): JSX.Element {
+function SideRow(props: { name: string; icon?: string; lead?: RowLead | null; tip?: string; count?: number | null; countSr?: string; yours?: boolean; mark?: Mark; starved?: string | null; said?: string; draft?: boolean; pinned?: boolean; when?: string; current?: boolean; more?: boolean; shortcuts?: string; onClick?: (e: MouseEvent) => void; onHover?: () => void; onIntent?: () => void; onIntentEnd?: () => void }): JSX.Element {
   return (
     <button
       type="button"
-      class={props.more ? "row mo" : "row"}
+      class={props.more ? "row mo" : props.icon ? "row nvw" : "row"}
       aria-keyshortcuts={props.shortcuts}
       aria-current={props.current ? "true" : undefined}
       title={props.when || props.tip || undefined}
@@ -550,6 +553,8 @@ function SideRow(props: { name: string; lead?: RowLead | null; tip?: string; cou
       onPointerDown={() => props.onHover?.()}
       onFocus={() => props.onHover?.()}
     >
+      {/* A place's icon stands beside its name too: the name runs its own way, the icon with the page. */}
+      <Show when={props.icon}>{(i) => <Ic i={i()} class="ic nvi" />}</Show>
       {/* Beside the words, never in them: it stands at the column's start, whichever way the words run. */}
       <Show when={props.lead}>
         {(l) => (
@@ -1229,6 +1234,12 @@ function ThreadRow(props: {
         onRename={startRename}
         onSelect={props.onSelect}
       />
+      {/* Under a sweep: the check that says this row goes with it (sidebar-ux.css). */}
+      <Show when={props.sweep?.swept().has(props.id)}>
+        <span class="swp-ck" aria-hidden="true">
+          <Ic i="i-check" />
+        </span>
+      </Show>
     </li>
   );
 }
@@ -1401,9 +1412,15 @@ function Fold(props: { name: string; count: number; keys: string[]; page?: PageH
       opening.scoped();
       if (!untrack(open)) return;
       if (untrack(() => props.keys.length) > 0) opening.drew();
-      // Left open as the column moves to another project's list: that list's first page is read too, as if opened
-      // there. `first`, not `more`: a list read already is asked nothing, now or after a reconnect.
-      props.page?.first();
+    },
+  );
+  // Left open as the column moves to another project's list: that list's first page is read too, as if opened there. And
+  // left open before the hub's first welcome, when nothing is paged yet (`paged`): read once it is. `first`, not `more`:
+  // a list read already is asked nothing, now or after a reconnect.
+  createEffect(
+    () => (open() && paged() ? `1:${props.scope ?? ""}` : null),
+    (on) => {
+      if (on !== null) props.page?.first();
     },
   );
   createEffect(
@@ -1573,6 +1590,7 @@ function HalfHead(props: { half: Half; name?: string; count: number; ctl: HalfCt
       <div class="cl-hl">
         <h3 class="cl">
           <button type="button" class="hf" aria-expanded={props.ctl.folded() ? "false" : "true"} aria-controls={props.ctl.alone() ? undefined : props.controls} onClick={() => props.ctl.fold()}>
+            <Ic i={props.half === "outcomes" ? "h-outcome" : props.name === "Threads" ? "i-bubble" : "h-hive"} class="ic nvi" />
             <span class="one">{name()}</span>
             <Show when={props.count > 0}>
               <span class="cl-count num">{props.count}</span>
@@ -2715,6 +2733,7 @@ function OutcomePager(props: { left: number; limit: number; total: number; noun:
 function ProjectHead(props: { project: Row }): JSX.Element {
   const id = () => str(props.project.id);
   const act = (value: string) => {
+    if (value === "overview") go({ project: id(), screen: { kind: "none" } });
     if (value === "deliverables") go({ project: id(), screen: { kind: "deliverables" } });
     if (value === "queue") go({ project: id(), screen: { kind: "queue" } });
     if (value === "board") go({ project: id(), screen: { kind: "board" } });
@@ -2733,7 +2752,13 @@ function ProjectHead(props: { project: Row }): JSX.Element {
           <Ic i="i-more" />
         </MenuTrigger>
         <MenuContent class="pop upop" side="bottom" align="end" sideOffset={4} collisionPadding={8}>
-          {/* First: what agents and Pill opened in the project (UNIFIED_SPEC 7.5), in place of the sidebar's old fold. */}
+          {/* The project's own page, as its rail button opens it. A phone has it as the first row of the list. */}
+          <Show when={!phone()}>
+            <MenuItem class="mi" value="overview">
+              Overview
+            </MenuItem>
+          </Show>
+          {/* What agents and Pill opened in the project (UNIFIED_SPEC 7.5), in place of the sidebar's old fold. */}
           <MenuItem class="mi" value="agent-discussions">
             Agent Activity
           </MenuItem>
@@ -2985,6 +3010,10 @@ export function Column(props: { visible?: () => boolean }): JSX.Element {
     },
   });
   const halfCtl = { outcomes: halfOf("outcomes"), discussions: halfOf("discussions") };
+  const homeAct = (value: string) => {
+    if (value === "overview") go({ project: null, screen: { kind: "none" } });
+    if (value === "deliverables" || value === "terminal") go({ project: null, screen: { kind: value } });
+  };
   // On the desktop, while the member is in Settings, the list of areas is the sidebar's body (UNIFIED_SPEC 7.12): the
   // rail, the top row and the foot stay the app's. The phone's column is unchanged (Settings is a root screen there).
   const inSettings = () => place().screen.kind === "settings-page" && !phone();
@@ -3010,11 +3039,17 @@ export function Column(props: { visible?: () => boolean }): JSX.Element {
         fallback={
           <div class="pj">
             <h2 class="pjn">Home</h2>
-            <Menu onAction={(value) => (value === "deliverables" || value === "terminal") && go({ project: null, screen: { kind: value } })}>
+            <Menu onAction={homeAct}>
               <MenuTrigger class="ib" aria-label="Home menu">
                 <Ic i="i-more" />
               </MenuTrigger>
               <MenuContent class="pop upop" side="bottom" align="end" sideOffset={4} collisionPadding={8}>
+                {/* Home's own page, as the rail's Home opens it. A phone has it in More. */}
+                <Show when={!phone()}>
+                  <MenuItem class="mi" value="overview">
+                    Overview
+                  </MenuItem>
+                </Show>
                 <MenuItem class="mi" value="deliverables">
                   Deliverables
                 </MenuItem>
@@ -3040,38 +3075,38 @@ export function Column(props: { visible?: () => boolean }): JSX.Element {
         <ul>
           <Show when={nav().overview}>
             <li>
-              <SideRow name="Overview" current={place().screen.kind === "overview"} onClick={() => go({ project: place().project, screen: { kind: "overview" } })} />
+              <SideRow name="Overview" icon="i-overview" current={place().screen.kind === "overview"} onClick={() => go({ project: place().project, screen: { kind: "overview" } })} />
             </li>
           </Show>
           <Show when={nav().inbox}>
             <li>
-              <SideRow name="Inbox" count={some(needs())} yours current={place().screen.kind === "needs"} onClick={() => go({ project: place().project, screen: { kind: "needs" } })} />
+              <SideRow name="Inbox" icon="h-inbox" count={some(needs())} yours current={place().screen.kind === "needs"} onClick={() => go({ project: place().project, screen: { kind: "needs" } })} />
             </li>
           </Show>
           <Show when={nav().assistant}>
             <li>
-              <SideRow name="Assistant" count={some(waiting())} countSr=" waiting for approval" yours current={place().screen.kind === "assistant" || place().screen.kind === "chat" || (place().screen.kind === "wiki" && !!(place().screen as { contact?: string }).contact)} onClick={() => go({ project: null, screen: { kind: "assistant" } })} />
+              <SideRow name="Assistant" icon="i-bubble" count={some(waiting())} countSr=" waiting for approval" yours current={place().screen.kind === "assistant" || place().screen.kind === "chat" || (place().screen.kind === "wiki" && !!(place().screen as { contact?: string }).contact)} onClick={() => go({ project: null, screen: { kind: "assistant" } })} />
             </li>
           </Show>
           <Show when={nav().routines}>
             <li>
-              <SideRow name="Routines" count={some(routines().length)} mark={failed().length ? "failed" : null} current={place().screen.kind === "runs"} onClick={() => go({ project: place().project, screen: { kind: "runs" } })} />
+              <SideRow name="Routines" icon="i-rout" count={some(routines().length)} mark={failed().length ? "failed" : null} current={place().screen.kind === "runs"} onClick={() => go({ project: place().project, screen: { kind: "runs" } })} />
             </li>
           </Show>
           <Show when={nav().wiki}>
             <li>
-              <SideRow name="Wiki" count={some(wikiLook())} current={place().screen.kind === "wiki" && !(place().screen as { contact?: string }).contact && !openWikiPin(views(), wiki(), place().project ?? null, (place().screen as { slug?: string }).slug)} onClick={() => go({ project: place().project, screen: { kind: "wiki" } })} />
+              <SideRow name="Wiki" icon="h-wiki" count={some(wikiLook())} current={place().screen.kind === "wiki" && !(place().screen as { contact?: string }).contact && !openWikiPin(views(), wiki(), place().project ?? null, (place().screen as { slug?: string }).slug)} onClick={() => go({ project: place().project, screen: { kind: "wiki" } })} />
             </li>
           </Show>
           <Show when={nav().roles ? shownId() : null}>{(id) => <RolesRow project={id()} />}</Show>
           <Show when={nav().files}>
             <li>
-              <SideRow name="Files" current={place().screen.kind === "files"} onClick={() => go({ project: null, screen: { kind: "files" } })} />
+              <SideRow name="Files" icon="i-folder" current={place().screen.kind === "files"} onClick={() => go({ project: null, screen: { kind: "files" } })} />
             </li>
           </Show>
           <Show when={nav().usage}>
             <li>
-              <SideRow name="Usage" current={place().screen.kind === "usage"} onClick={() => go({ project: null, screen: { kind: "usage" } })} />
+              <SideRow name="Usage" icon="i-chart" current={place().screen.kind === "usage"} onClick={() => go({ project: null, screen: { kind: "usage" } })} />
             </li>
           </Show>
           <SidebarSlot project={projectId()} views={views} />
@@ -3104,6 +3139,7 @@ function RolesRow(props: { project: string }): JSX.Element {
     <li>
       <SideRow
         name="Roles"
+        icon="i-users"
         count={starved().waiting > 0 ? starved().waiting : null}
         countSr={` waiting: ${starved().said}`}
         starved={starved().waiting > 0 ? starved().title : null}
@@ -3211,6 +3247,14 @@ export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; 
   const places = () => ((props.h?.places as Row[] | undefined) ?? []).filter((x) => str(x.kind) !== "hub");
   const checks = () => ((props.h?.checks as Row[] | undefined) ?? []).filter((x) => str(x.state) && str(x.state) !== "good");
   const mem = () => memoryWords(recall());
+  // Letting go of the other device can take a few seconds: said on the button, which takes no second press.
+  const [leaving, setLeaving] = createSignal(false);
+  const again = () => {
+    if (desktopMode() !== "connected") return void signInAgain(undefined, undefined, getPlatform());
+    if (leaving()) return;
+    setLeaving(true);
+    void leaveOther();
+  };
   return (
     <>
       <section class="hs" aria-label="Hub">
@@ -3219,9 +3263,9 @@ export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; 
             <span class="n">Hub</span>
             <span class="v">{props.line}</span>
             <For each={hubLines(props.line, props.sync)}>{(said) => <span class="hsy num">{said}</span>}</For>
-            <Show when={showSignInAgain(props.line, inDesktop(location.origin, window))}>
-              <button type="button" class="btn hsi" onClick={() => void signInAgain(undefined, undefined, getPlatform())}>
-                Sign in again
+            <Show when={showSignInAgain(props.line, hubIsThisComputer())}>
+              <button type="button" class="btn hsi" aria-disabled={leaving() ? "true" : undefined} aria-busy={leaving() ? "true" : undefined} onClick={again}>
+                {leaving() ? "Disconnecting" : "Sign in again"}
               </button>
             </Show>
           </li>

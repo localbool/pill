@@ -30,7 +30,7 @@ use std::sync::{Arc, RwLock};
 
 use pill_plugin::integration::{placeholders, AuthFlow, AuthWay, FieldType, IntegrationManifest, OauthScopes, RemoteMcpClientRegistration, RuntimeMode};
 use pill_proto::integrations_exec::{is_reserved_built_in_id, reserved_id_refused, MAX_PLUGIN_MANIFEST_BYTES};
-use pill_proto::{CapabilityTier, NodeId, PluginDownload, PluginExecution, PluginInstallPlan, PluginSetupStep, PluginSetupValue, PluginSignIn, PluginSignInScopes, PluginTriggerRun};
+use pill_proto::{CapabilityTier, NodeId, PluginDownload, PluginEgressPort, PluginExecution, PluginInstallPlan, PluginSetupStep, PluginSetupValue, PluginSignIn, PluginSignInScopes, PluginTriggerRun};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -174,6 +174,7 @@ fn setup_of(manifest: &IntegrationManifest) -> Vec<PluginSetupStep> {
                 ("extension_pair_replace", &pair.pair_replace_args),
                 ("extension_verify", &pair.verify_args),
                 ("extension_browsers", &pair.browsers_args),
+                ("extension_devices", &pair.devices_args),
                 ("extension_smoke_test", &pair.smoke_test_args),
                 ("extension_smoke_cleanup", &pair.smoke_cleanup_args),
                 ("extension_revoke", &pair.revoke_args),
@@ -261,12 +262,13 @@ fn setup_values_of(way: &AuthWay<'_>, named: &[&Option<String>]) -> Vec<PluginSe
 /// name, among [`PluginExecution::secret_envs`] already).
 ///
 /// The way's flow alone decides which is read. An `auth.oauth` is said only
-/// where the hub signs in with it ([`AuthWay::hub_pkce`]): one beside a
-/// hosted sign-in, a device code or a program's own `login_args` is never
-/// used, and saying it would show the owner addresses and scopes that are
-/// not the sign-in's. `device_url` and `revoke_url` are left out too:
-/// nothing calls them. A level offered that names no scopes is said with
-/// none, never passed over.
+/// where Pill signs in with it: the hub ([`AuthWay::hub_pkce`]), or the
+/// hosting machine with a device code ([`AuthWay::oauth_device_run`]), as
+/// that machine is sent it. One beside a hosted sign-in or a program's own
+/// `login_args` is never used, and saying it would show the owner addresses
+/// and scopes that are not the sign-in's. `device_url` and `revoke_url` are
+/// a device sign-in's alone: nothing else calls them. A level offered that
+/// names no scopes is said with none, never passed over.
 fn sign_ins_of(manifest: &IntegrationManifest) -> Vec<PluginSignIn> {
     let scopes_of = |scopes: Option<&OauthScopes>| match scopes {
         None => vec![PluginSignInScopes::default()],
@@ -301,6 +303,15 @@ fn sign_ins_of(manifest: &IntegrationManifest) -> Vec<PluginSignIn> {
                 client_id: oauth.client_id.clone(),
                 ..PluginSignIn::default()
             }
+        } else if let Some(run) = way.oauth_device_run() {
+            PluginSignIn {
+                device_url: Some(run.device_url),
+                token_url: Some(run.token_url),
+                revoke_url: run.revoke_url,
+                scopes: vec![PluginSignInScopes { level: None, scopes: run.scopes }],
+                client_id: Some(run.client_id),
+                ..PluginSignIn::default()
+            }
         } else {
             continue;
         };
@@ -311,10 +322,58 @@ fn sign_ins_of(manifest: &IntegrationManifest) -> Vec<PluginSignIn> {
     sign_ins
 }
 
+/// The ports besides 443 the manifest declares (`runtime.egress_ports`), in
+/// its order. One a profile gives (`port_field`) says every port the
+/// manifest itself may fill it with, in each way in that asks for it beside
+/// a server's name: its default, the way's preset and what a choice sets it
+/// to ([`IntegrationManifest::profile_values`]), so none is hidden behind
+/// the field's name; but none a call from elsewhere is refused or has
+/// already ([`pill_proto::integrations_exec::egress_port_check`]: 443, 0,
+/// any other system port). A command-line tool's alone: nothing else is
+/// held to them.
+fn egress_ports_of(manifest: &IntegrationManifest) -> Vec<PluginEgressPort> {
+    if manifest.runtime.mode != RuntimeMode::Cli {
+        return Vec::new();
+    }
+    // A port as a manifest writes one for an input: a number, or its digits.
+    let port_in = |value: &Value| value.as_u64().and_then(|port| u16::try_from(port).ok()).or_else(|| value.as_str()?.trim().parse().ok());
+    let ways = manifest.auth.ways();
+    let given = |name: &str| {
+        let mut ports: Vec<u16> = Vec::new();
+        for way in &ways {
+            let mut asked = way.fields.iter().filter(|field| field.field_type == FieldType::Host).filter_map(|field| field.port.as_ref()).filter(|port| port.name == name).peekable();
+            if asked.peek().is_none() {
+                continue;
+            }
+            let sets = way.fields.iter().filter(|field| field.field_type == FieldType::Select).flat_map(|field| &field.options).filter_map(|option| option.set.get(name));
+            for port in asked.map(|port| port.default).chain(way.preset.get(name).into_iter().chain(sets).filter_map(port_in)) {
+                if pill_proto::integrations_exec::egress_port_check(port).is_ok() && !ports.contains(&port) {
+                    ports.push(port);
+                }
+            }
+        }
+        ports
+    };
+    manifest
+        .runtime
+        .egress_ports
+        .iter()
+        .map(|rule| {
+            let security = word(&rule.security);
+            // As a run reads it: the manifest's own port before a field's.
+            match (rule.port, &rule.port_field) {
+                (None, Some(name)) => PluginEgressPort { port: None, port_field: Some(name.clone()), default_ports: given(name), security },
+                (port, _) => PluginEgressPort { port, port_field: None, default_ports: Vec::new(), security },
+            }
+        })
+        .collect()
+}
+
 /// What a plugin runs, from its checked manifest: its program and fixed
 /// arguments, a hosted server's address and the fixed headers sent to it,
 /// the variables set on every run, whether other machines may
-/// call it and which hosts they may reach, what installing it downloads or
+/// call it, which hosts and ports they may reach and which helper programs
+/// a command-line tool may start for them, what installing it downloads or
 /// installs, each trigger's arguments, its setup steps, what each
 /// profile adds (seed files, more variables), the variables its secrets
 /// reach it in (names alone) and what it sets of each browser sign-in.
@@ -340,6 +399,8 @@ pub fn execution_of(manifest: &IntegrationManifest) -> PluginExecution {
         proxy_allowed: runtime.proxy_allowed(),
         local_host_only: runtime.execution_locality == pill_plugin::integration::ExecutionLocality::LocalHostOnly,
         network_hosts: manifest.permissions.network.clone(),
+        egress_ports: egress_ports_of(manifest),
+        exec_helpers: if runtime.mode == RuntimeMode::Cli { runtime.exec_helpers.clone() } else { Vec::new() },
         install,
         triggers: manifest
             .triggers
@@ -439,7 +500,7 @@ pub fn custom_entry_as(text: &str, built_ins: &Catalog, leniency: Leniency) -> R
             return Err("runtime.tier_subcommands lists no level: say which levels it offers (runtime.capability_tiers)".into());
         }
     }
-    Ok(Entry { id, manifest, raw, package_dir: None })
+    Ok(Entry { id, manifest, raw: crate::integrations::RawManifest::new(text.to_owned()), package_dir: None })
 }
 
 /// The catalog as one surface sees it: the built-ins alone (none of the
@@ -790,7 +851,6 @@ impl CustomPlugins {
     /// Uses `kept`: the catalogs each surface reads, made again from each
     /// plugin's entry checked once.
     fn publish(&self, kept: Kept) {
-        let built_ins = catalog();
         let mut approved = Vec::new();
         let mut installed = Vec::new();
         for (id, plugin) in &kept.stored {
@@ -800,7 +860,7 @@ impl CustomPlugins {
             }
             installed.push(entry.clone());
         }
-        let joined = |entries: Vec<Entry>| (!entries.is_empty()).then(|| Arc::new(built_ins.joined(entries)));
+        let joined = |entries: Vec<Entry>| (!entries.is_empty()).then(|| Arc::new(catalog().joined(entries)));
         let (approved, installed) = (joined(approved), joined(installed));
         let mut inner = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         inner.approved = approved;
@@ -843,7 +903,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// how it stands, and the levels it offers.
 pub fn plugin_row(plugin: &StoredCustomPlugin, entry: &Entry, owner: bool) -> Value {
     let manifest = &entry.manifest;
-    let raw = &entry.raw;
+    let raw = &entry.raw.read();
     let levels: Vec<&'static str> = entry.offered_tiers().iter().map(|tier| tier.as_str()).collect();
     let most = entry.offered_tiers().into_iter().max_by_key(|tier| match tier {
         CapabilityTier::ReadOnly => 0,
@@ -1047,7 +1107,7 @@ mod tests {
         assert!(custom_entry(&" ".repeat(MAX_PLUGIN_MANIFEST_BYTES as usize + 1), &built_ins).unwrap_err().contains("bigger than"));
 
         // A built-in's id, by its catalog id or its manifest's.
-        let built_ins = Catalog::of([Entry { id: "com.example.weatherdesk".into(), manifest: entry.manifest.clone(), raw: good.clone(), package_dir: None }]);
+        let built_ins = Catalog::of([Entry { id: "com.example.weatherdesk".into(), manifest: entry.manifest.clone(), raw: good.clone().into(), package_dir: None }]);
         assert!(custom_entry(&good.to_string(), &built_ins).unwrap_err().contains("built-in integration's id"));
     }
 
@@ -1083,21 +1143,69 @@ mod tests {
         assert!(refused.contains(pill_plugin::integration::REMOTE_MCP_SERVERS_REFUSED), "{refused}");
     }
 
-    /// A plugin of the owner's own names no fixed headers
-    /// (`runtime.remote_mcp_headers`): its approval does not list them yet.
-    /// Refused as it is checked and as it is added, nothing kept.
+    /// A hosted plugin of the owner's own may name fixed headers
+    /// (`runtime.remote_mcp_headers`): checked, added and kept over a
+    /// restart, each in `execution.remote_mcp_headers` of the row the hub
+    /// answers the owner, and in nobody else's.
     #[test]
-    fn a_plugin_of_the_owners_never_names_fixed_headers() {
+    fn a_plugin_of_the_owners_says_its_fixed_headers_to_the_owner_alone() {
+        const ID: &str = "com.example.notes";
         let dir = std::env::temp_dir().join(format!("pill-custom-plugins-headers-{}-{:?}", std::process::id(), std::time::SystemTime::now()));
-        let mut manifest = remote_manifest("com.example.notes");
-        assert!(custom_entry(&manifest.to_string(), &Catalog::default()).is_ok());
-        manifest["runtime"]["remote_mcp_headers"] = json!({ "x-vendor-mode": "split" });
-        let refused = custom_entry(&manifest.to_string(), &Catalog::default()).unwrap_err();
-        assert!(refused.contains(pill_plugin::integration::REMOTE_MCP_HEADERS_REFUSED), "{refused}");
+        let mut manifest = remote_manifest(ID);
+        let headers = json!({ "x-vendor-mode": "split", "x-vendor-tenant": "acme" });
+        manifest["runtime"]["remote_mcp_headers"] = headers.clone();
+        let text = manifest.to_string();
+        // What the hub's `integration.plugin_check` answers, before
+        // anything is kept.
+        let entry = custom_entry(&text, &Catalog::default()).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(serde_json::to_value(execution_of(&entry.manifest)).unwrap()["remote_mcp_headers"], headers);
         let plugins = CustomPlugins::open(&dir);
-        let refused = plugins.add(stored("com.example.notes", &manifest.to_string())).unwrap_err();
-        assert!(refused.contains(pill_plugin::integration::REMOTE_MCP_HEADERS_REFUSED), "{refused}");
-        assert!(plugins.kept_as("com.example.notes").is_none() && plugins.for_owner().get("com.example.notes").is_none());
+        plugins.add(stored(ID, &text)).unwrap();
+        for plugins in [plugins, CustomPlugins::open(&dir)] {
+            let kept = plugins.get(ID).expect("kept");
+            assert_eq!((kept.state, kept.manifest_sha256.as_str()), (CustomPluginState::Test, sha256_of(&text).as_str()));
+            let known = plugins.for_owner();
+            let entry = known.get(ID).expect("the owner's");
+            assert_eq!(plugin_row(&kept, entry, true)["execution"]["remote_mcp_headers"], headers);
+            let others = plugin_row(&kept, entry, false);
+            assert!(others.get("execution").is_none() && !others.to_string().contains("x-vendor"), "{others}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Held to every check a built-in's are: one it may not name, an odd
+    /// value, or any on a program is refused as it is checked and as it is
+    /// added, nothing kept.
+    #[test]
+    fn a_plugin_of_the_owners_with_fixed_headers_it_may_not_name_is_never_kept() {
+        const ID: &str = "com.example.notes";
+        let dir = std::env::temp_dir().join(format!("pill-custom-plugins-headers-refused-{}-{:?}", std::process::id(), std::time::SystemTime::now()));
+        let plugins = CustomPlugins::open(&dir);
+        let hosted = |headers: Value| {
+            let mut manifest = remote_manifest(ID);
+            manifest["runtime"]["remote_mcp_headers"] = headers;
+            manifest
+        };
+        let mut program = manifest(ID);
+        program["runtime"]["remote_mcp_headers"] = json!({ "x-vendor-mode": "split" });
+        for (manifest, words) in [
+            (hosted(json!({ "authorization": "Bearer x" })), "may not name"),
+            (hosted(json!({ "x-goog-api-key": "x" })), "may not name"),
+            (hosted(json!({ "mcp-session-id": "x" })), "may not name"),
+            (hosted(json!({ "x-vendor-mode": "split", "cookie": "sid=1" })), "may not name"),
+            (hosted(json!({ "X-Vendor-Mode": "split" })), "lowercase letter"),
+            (hosted(json!({ "x-vendor-mode": "{placeholder}" })), "never a placeholder"),
+            (hosted(json!({ "x-vendor-mode": "split\r\nx-b: 2" })), "printable ASCII"),
+            (hosted(json!({ "x-vendor-mode": "s\u{202e}plit" })), "printable ASCII"),
+            (program, "only for runtime.mode remote_mcp"),
+        ] {
+            let text = manifest.to_string();
+            let refused = custom_entry(&text, &Catalog::default()).unwrap_err();
+            assert!(refused.contains("runtime.remote_mcp_headers") && refused.contains(words), "{words}: {refused}");
+            let refused = plugins.add(stored(ID, &text)).unwrap_err();
+            assert!(refused.contains("runtime.remote_mcp_headers") && refused.contains(words), "{words}: {refused}");
+            assert!(plugins.kept_as(ID).is_none() && plugins.for_owner().get(ID).is_none(), "{words}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1359,14 +1467,13 @@ mod tests {
         assert!(run.local_host_only && run.proxy_allowed, "a machine's own: reached through it by default (#26009 m1)");
 
         // A hosted server's address, and the headers sent with every call,
-        // names and values: none said where it names none. (Read straight
-        // from the manifest: one of the owner's own may not name them yet.)
+        // names and values: none said where it names none.
         let mut hosted = remote_manifest("com.example.notes");
-        let run = execution_of(&IntegrationManifest::from_value(hosted.clone()).unwrap());
+        let run = execution_of(&custom_entry(&hosted.to_string(), &Catalog::default()).unwrap_or_else(|why| panic!("{why}")).manifest);
         assert_eq!((run.mode.as_str(), run.remote_mcp_url.as_deref()), ("remote_mcp", Some("https://mcp.notion.com/mcp")));
         assert!(run.remote_mcp_headers.is_empty() && serde_json::to_value(&run).unwrap().get("remote_mcp_headers").is_none());
         hosted["runtime"]["remote_mcp_headers"] = json!({ "x-vendor-mode": "split", "x-vendor-tenant": "acme" });
-        let run = execution_of(&IntegrationManifest::from_value(hosted).unwrap());
+        let run = execution_of(&custom_entry(&hosted.to_string(), &Catalog::default()).unwrap_or_else(|why| panic!("{why}")).manifest);
         assert_eq!(serde_json::to_value(&run).unwrap()["remote_mcp_headers"], json!({ "x-vendor-mode": "split", "x-vendor-tenant": "acme" }));
 
         // The owner's row carries it and the hash; anyone else's neither.
@@ -1524,8 +1631,8 @@ mod tests {
         assert_eq!(said, execution_of(&custom_entry(&hosted.to_string(), &built_ins).unwrap().manifest).sign_ins);
         assert_eq!((said[0].hosted, said[0].scopes[0].scopes.as_slice(), &said[0].authorize_url), (true, &["everything.admin".to_owned()][..], &None));
 
-        // Beside a program's own sign-in, or under a flow Pill does not sign
-        // in with: nothing reads it, so nothing is said of it.
+        // Beside a program's own sign-in, whatever the flow: nothing reads
+        // it, so nothing is said of it.
         let cli = |change: &dyn Fn(&mut Value)| {
             let mut manifest = manifest("com.example.weatherdesk");
             manifest["auth"] = json!({ "flow": "oauth_pkce", "oauth": vendor.clone(), "test_args": ["auth", "status", "--json"] });
@@ -1534,12 +1641,47 @@ mod tests {
         };
         assert_eq!(cli(&|_| {}).unwrap()[0].authorize_url.as_deref(), Some("https://vendor.example.com/authorize"));
         assert!(cli(&|auth| auth["login_args"] = json!(["auth", "login"])).unwrap().is_empty());
-        assert!(cli(&|auth| {
+        let device = |auth: &mut Value| {
             auth["flow"] = json!("device_code");
-            auth["oauth"]["device_url"] = json!("https://vendor.example.com/device");
+            auth["oauth"] = json!({ "device_url": "https://api.example.com/device", "token_url": "https://api.example.com/token", "revoke_url": "https://api.example.com/revoke", "client_id": "app", "token_env": "EXAMPLE_TOKEN", "scopes": ["notes.read"] });
+        };
+        assert!(cli(&|auth| {
+            device(auth);
+            auth["login_args"] = json!(["auth", "login"]);
         })
         .unwrap()
         .is_empty());
+
+        // A device sign-in the hosting machine runs itself is Pill's too:
+        // every address it calls, its scopes and its client are said, and
+        // no page of the hub's is.
+        assert_eq!(
+            cli(&device).unwrap(),
+            vec![PluginSignIn {
+                device_url: Some("https://api.example.com/device".into()),
+                token_url: Some("https://api.example.com/token".into()),
+                revoke_url: Some("https://api.example.com/revoke".into()),
+                scopes: vec![PluginSignInScopes { level: None, scopes: vec!["notes.read".into()] }],
+                client_id: Some("app".into()),
+                ..PluginSignIn::default()
+            }]
+        );
+        // One that names no scopes says so, and one at a host the owner is
+        // not shown under Network is refused.
+        assert_eq!(
+            cli(&|auth| {
+                device(auth);
+                auth["oauth"]["scopes"] = json!([]);
+            })
+            .unwrap()[0]
+                .scopes,
+            vec![PluginSignInScopes::default()]
+        );
+        let elsewhere = cli(&|auth| {
+            device(auth);
+            auth["oauth"]["device_url"] = json!("https://vendor.example.com/device");
+        });
+        assert!(elsewhere.unwrap_err().contains("which permissions.network does not name"));
 
         // A select another option sets past its own options: refused, so
         // "is one of" is all it can be.
@@ -1651,6 +1793,7 @@ mod tests {
             ("extension_pair_replace", &pair.pair_replace_args),
             ("extension_verify", &pair.verify_args),
             ("extension_browsers", &pair.browsers_args),
+            ("extension_devices", &pair.devices_args),
             ("extension_smoke_test", &pair.smoke_test_args),
             ("extension_smoke_cleanup", &pair.smoke_cleanup_args),
             ("extension_revoke", &pair.revoke_args),
@@ -1710,6 +1853,109 @@ mod tests {
         let wire = serde_json::to_value(&run).unwrap();
         assert_eq!(wire["secret_envs"], json!(["EXAMPLE_ACCESS_TOKEN", "EXAMPLE_TOKEN"]));
         assert!(serde_json::to_value(PluginExecution::default()).unwrap().get("secret_envs").is_none());
+    }
+
+    /// `itm_01MAQ6RNZBWMRJPTDRY3C134K0`: the ports and helper programs a
+    /// call from elsewhere is allowed beyond its sandbox's own are said to
+    /// the owner, a port field with every port the manifest may fill it with.
+    #[test]
+    fn declared_ports_and_helper_programs_are_said_to_the_owner_alone() {
+        let own = |port: u16, security: &str| PluginEgressPort { port: Some(port), security: security.into(), ..PluginEgressPort::default() };
+        let field = |name: &str, default_ports: &[u16], security: &str| PluginEgressPort { port: None, port_field: Some(name.into()), default_ports: default_ports.to_vec(), security: security.into() };
+
+        // A built-in that declares both, as shipped.
+        let bundled = Catalog::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"));
+        let emails = execution_of(&bundled.get("emails").expect("emails is bundled").manifest);
+        assert_eq!(emails.exec_helpers, ["pill-printenv"]);
+        assert_eq!(emails.egress_ports, [own(993, "tls"), own(587, "smtp_starttls"), field("imap_port", &[993], "tls"), field("smtp_port", &[587], "smtp_starttls")]);
+
+        // A custom one: two ways in that each ask for the port, one with a
+        // choice that moves it (a number, digits, a repeat and a word).
+        let mut mail = manifest("com.example.mailroom");
+        let way = mail["auth"].take();
+        let host = |port: u16| json!({ "name": "server", "label": "Server", "type": "host", "port": { "name": "server_port", "default": port } });
+        let (mut home, mut work) = (way.clone(), way);
+        (home["id"], home["name"], home["fields"]) = (json!("home"), json!("Home"), json!([host(993)]));
+        (work["id"], work["name"]) = (json!("work"), json!("Work"));
+        work["fields"] = json!([
+            host(995),
+            { "name": "plan", "label": "Plan", "type": "select", "options": [
+                { "value": "a", "label": "A", "set": { "server_port": 2993 } },
+                { "value": "b", "label": "B", "set": { "server_port": "4993" } },
+                { "value": "c", "label": "C", "set": { "server_port": 993 } }
+            ] }
+        ]);
+        mail["auth"] = json!({ "providers": [home, work] });
+        mail["runtime"]["exec_helpers"] = json!(["trivy", "printenv"]);
+        mail["runtime"]["egress_ports"] = json!([{ "port_field": "server_port", "security": "tls" }, { "port": 587, "security": "smtp_starttls" }]);
+        let text = mail.to_string();
+        let entry = custom_entry(&text, &Catalog::default()).unwrap_or_else(|why| panic!("{why}"));
+        let run = execution_of(&entry.manifest);
+        assert_eq!(run.exec_helpers, ["trivy", "printenv"], "in the manifest's order");
+        assert_eq!(run.egress_ports, [field("server_port", &[993, 995, 2993, 4993], "tls"), own(587, "smtp_starttls")]);
+        let said = serde_json::to_value(&run).unwrap();
+        assert_eq!(said["egress_ports"], json!([{ "port_field": "server_port", "default_ports": [993, 995, 2993, 4993], "security": "tls" }, { "port": 587, "security": "smtp_starttls" }]));
+        assert_eq!(serde_json::from_value::<PluginExecution>(said.clone()).unwrap(), run);
+        // A hub from before says neither, and a plugin that declares none
+        // leaves both out.
+        let mut older = said;
+        for key in ["egress_ports", "exec_helpers"] {
+            older.as_object_mut().unwrap().remove(key);
+        }
+        let older = serde_json::from_value::<PluginExecution>(older).unwrap();
+        assert!(older.egress_ports.is_empty() && older.exec_helpers.is_empty());
+        let plain = serde_json::to_value(execution_of(&custom_entry(&manifest("com.example.weatherdesk").to_string(), &Catalog::default()).unwrap().manifest)).unwrap();
+        assert!(plain.get("egress_ports").is_none() && plain.get("exec_helpers").is_none(), "{plain}");
+        // The owner's row alone says them.
+        let plugin = stored("com.example.mailroom", &text);
+        assert_eq!(plugin_row(&plugin, &entry, true)["execution"]["exec_helpers"], json!(["trivy", "printenv"]));
+        assert!(plugin_row(&plugin, &entry, false).get("execution").is_none());
+
+        // Unchecked: a preset beside the field is said too, what is no port
+        // is not, and a way that does not ask for the port gives none.
+        let mut odd = mail.clone();
+        odd["auth"]["providers"][0]["preset"] = json!({ "server_port": "1993" });
+        odd["auth"]["providers"][1]["fields"][1]["options"] = json!([
+            { "value": "a", "label": "A", "set": { "server_port": 70000 } },
+            { "value": "b", "label": "B", "set": { "server_port": "imaps" } },
+            { "value": "c", "label": "C", "set": { "server_port": 0 } }
+        ]);
+        let ports = |raw: &Value| execution_of(&IntegrationManifest::from_json(&raw.to_string()).unwrap()).egress_ports;
+        assert_eq!(ports(&odd)[0], field("server_port", &[993, 1993, 995], "tls"));
+        odd["auth"]["providers"][1]["fields"] = json!([]);
+        odd["auth"]["providers"][1]["preset"] = json!({ "server_port": 6993 });
+        assert_eq!(ports(&odd)[0], field("server_port", &[993, 1993], "tls"));
+
+        // Nor is one a call from elsewhere is refused, or has already:
+        // wherever it is written, beside one that is said.
+        for (default, said) in [(0, vec![]), (443, vec![]), (22, vec![]), (993, vec![993])] {
+            let mut fills = mail.clone();
+            fills["auth"]["providers"].as_array_mut().unwrap().truncate(1);
+            fills["auth"]["providers"][0]["fields"] = json!([host(default)]);
+            assert_eq!(ports(&fills)[0], field("server_port", &said, "tls"), "default {default}");
+            fills["auth"]["providers"][0]["preset"] = json!({ "server_port": 443 });
+            fills["auth"]["providers"][0]["fields"] = json!([
+                host(default),
+                { "name": "plan", "label": "Plan", "type": "select", "options": [
+                    { "value": "a", "label": "A", "set": { "server_port": 22 } },
+                    { "value": "b", "label": "B", "set": { "server_port": "443" } },
+                    { "value": "c", "label": "C", "set": { "server_port": 0 } },
+                    { "value": "d", "label": "D", "set": { "server_port": 2993 } }
+                ] }
+            ]);
+            let said: Vec<u16> = said.into_iter().chain([2993]).collect();
+            assert_eq!(ports(&fills)[0], field("server_port", &said, "tls"), "default {default}, with choices");
+        }
+
+        // Neither is for an MCP server: refused, and unchecked never said.
+        for mut server in [mcp_manifest("com.example.askdesk"), remote_manifest("com.example.notes")] {
+            server["runtime"]["exec_helpers"] = json!(["node"]);
+            server["runtime"]["egress_ports"] = json!([{ "port": 993, "security": "tls" }]);
+            let why = custom_entry(&server.to_string(), &Catalog::default()).unwrap_err();
+            assert!(why.contains("runtime.exec_helpers is for runtime.mode cli alone") && why.contains("runtime.egress_ports is for runtime.mode cli alone"), "{why}");
+            let run = execution_of(&IntegrationManifest::from_json(&server.to_string()).unwrap());
+            assert!(run.exec_helpers.is_empty() && run.egress_ports.is_empty(), "{:?}", run.mode);
+        }
     }
 
     /// m5: a kept MCP server that no longer passes its checks is still
@@ -1810,6 +2056,14 @@ mod tests {
         let why = custom_entry(&release("SCANHELPER").to_string(), &built_ins).unwrap_err();
         assert!(why.contains("SCANHELPER") && why.contains("a name of its own"), "{why}");
         custom_entry(&release("scanhelper2").to_string(), &built_ins).unwrap_or_else(|why| panic!("{why}"));
+
+        // Email and Calendar & Contacts name Pill's own `pill-printenv`, and a
+        // machine from before it is sent the system's `printenv`, found in
+        // Pill's installs first: no plugin links either there.
+        for name in ["pill-printenv", "printenv", "PRINTENV.exe"] {
+            let why = custom_entry(&release(name).to_string(), catalog()).unwrap_err();
+            assert!(why.contains("a name of its own"), "{name}: {why}");
+        }
 
         // The planner, however the entry was made.
         let mut posing = custom_entry(&release("ghost").to_string(), catalog()).unwrap();

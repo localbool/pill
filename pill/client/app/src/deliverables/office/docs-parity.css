@@ -22,7 +22,7 @@
    suite's one bar: Sheets and Slides write the same rules to the letter (office-menu-bars.test.mjs holds the three
    together), and it tints from the panel it stands on, as the strip under it does. */
 .dlv .dlv-docs-menubar{--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-control))}
-html[data-mode="paper"] .dlv .dlv-docs-menubar{--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground))}
+html[data-mode="paper"] .dlv .dlv-docs-menubar{--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 22%,var(--u-ground))}
 .dlv-docs-menubar{display:flex;align-items:center;gap:0;min-width:0;padding:2px 8px 0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-user-select:none;user-select:none}
 .dlv-docs-menubar::-webkit-scrollbar{display:none}
 /* At 1024px of surface or less, and under a finger at any width (an iPad across at 1180 or 1366px too), the menu bar
@@ -52,8 +52,10 @@ html[data-mode="paper"] .dlv .dlv-docs-menubar{--dlv-over:color-mix(in srgb,var(
 .dlv-docs-pop :is([data-slot="menu-shortcut"],ui-menu-shortcut),.dlv-docs-hint{margin-inline-start:auto;padding-inline-start:16px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
 .dlv-docs-check{display:inline-grid;place-items:center;flex:none;width:16px;height:16px;color:var(--u-text)}
 .dlv-docs-check:not([data-checked]) .ic{visibility:hidden}
-.dlv-docs-sub::after{content:"";flex:none;width:6px;height:6px;margin-inline-start:12px;border:solid var(--u-text-2);border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}
-[dir=rtl] .dlv-docs-sub::after{transform:rotate(-135deg)}
+/* A menu that opens another says so at its end, after a hint where it has one, on the edge the keys end on. */
+.dlv-docs-sub>.dlv-docs-go{margin-inline:auto var(--ic-go)}
+.dlv-docs-hint+.dlv-docs-go{margin-inline-start:0}
+[dir=rtl] .dlv-docs-go{transform:scaleX(-1)}
 .dlv-docs-sub .dlv-docs-hint{padding-inline-start:12px}
 /* The style menu shows each style as it looks. */
 .dlv-docs-style-item.is-title{font-size:20px;line-height:1.3}
@@ -159,7 +161,7 @@ html[data-mode="paper"] .dlv .dlv-docs-menubar{--dlv-over:color-mix(in srgb,var(
    the four alignments too), its ends faded while there is more past them (deliverables.css `[data-strip]`); the menu bar
    is folded into Menus (at 1,024px or less, above); the paper fills the width; no ruler. */
 @container (max-width: 599px){
-  .dlv-office-docwrap[data-docs] .dlv-docs-head .dlv-office-tools{flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:2px 4px 4px}
+  .dlv-office-docwrap[data-docs] .dlv-docs-head .dlv-office-tools{flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:2px 8px 4px}
   .dlv-office-docwrap[data-docs] .dlv-docs-head .dlv-office-tools::-webkit-scrollbar{display:none}
   .dlv-office-docwrap[data-docs] .dlv-office-docbody{padding:0}
   .dlv-office-docwrap[data-docs] .dlv-docs-sheet{padding:0 0 16px}

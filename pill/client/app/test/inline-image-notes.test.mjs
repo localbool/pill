@@ -101,7 +101,8 @@ test("the AskNoteChips, the draft's chips and the sent message's chips read the 
   // The draft's chip reads its place once (`where`), for its words and both buttons' names.
   const draftChips = src("attach/Chips.tsx");
   assert.match(draftChips, /const where = \(\) => notePlace\(props\.note\.anchor, props\.note\.title\);/);
-  assert.match(draftChips, /<span class="acw">\{where\(\)\}<\/span>/);
+  // Shown by the file's own name and its line (the folders before it gone), whole in its tooltip.
+  assert.match(draftChips, /<span class="acw" title=\{where\(\)\}>\s*\{where\(\)\.replace\(\/\^\.\*\\\/\/, ""\)\}\s*<\/span>/);
   assert.doesNotMatch(draftChips, /placeOf\(/);
   assert.match(src("attach/Sent.tsx"), /<code>\{notePlace\(n\.anchor\)\}<\/code>/);
 });
@@ -158,7 +159,7 @@ test("each picture of one document has a name of its own, in the document's orde
   // The picture opens with the document's own name for it, the same the deliverable's notes and Notes' pick use.
   assert.match(img, /const label = shown\?\.dataset\.noteLabel \|\| noteLabel\(\);/);
   assert.match(img, /<span class="limg-v" data-note-base=\{noteLabel\(\)\} ref=\{\(el\) => \(shown = el\)\}>/);
-  assert.match(img, /<span class="limg-w" role="img" aria-busy="true" aria-label=\{label\(\)\} data-note-base=\{noteLabel\(\)\} \/>/, "counted where it stands while still read");
+  assert.match(img, /<span class="limg-w" data-note-base=\{noteLabel\(\)\}>/, "counted where it stands while still read");
   assert.match(src("files/threadFile.ts"), /return \{ \.\.\.to, label: label\?\.trim\(\) \|\| imageNoteLabel\(title, name\), subjectName: name, \.\.\.t \};/);
 });
 

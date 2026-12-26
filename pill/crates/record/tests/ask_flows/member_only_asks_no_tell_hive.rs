@@ -300,7 +300,7 @@ fn every_member_only_ask_tells_no_hive() {
         let draft = members_untold(&mut w, &p, World::agent(by), Command::AskRaise(question(by, "To send", vec![draft("p1", &format!("From {who}."))])), via, &format!("a draft, by {who}"));
         let refused = w.refused(World::agent(&hive), answer(&draft, AnswerValue::Yes));
         assert!(matches!(refused, Rejected::NotAllowed { .. }), "a draft, by {who}: {refused}");
-        w.ok(w.member(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: draft.id.clone(), note: String::new() }));
+        w.ok(w.member(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: draft.id.clone(), note: String::new() }));
     }
 }
 
@@ -318,7 +318,7 @@ fn computer_use_tells_no_hive() {
     w.ok(w.member(), Command::ThreadPinPlace(ThreadPinPlace { thread: worker.clone(), place: Some(place) }));
     w.hub(Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = row(&w, &worker).turn.expect("a turn");
-    w.hub(Command::HubTurnStarted(TurnStart { thread: worker.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: worker.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     let cua = part(json!({ "id": "cu", "kind": "computer_use", "what": "Fill in the supplier's order form in Safari" }));
     let ask = members_untold(&mut w, &p, World::agent(&worker), Command::AskRaise(question(&worker, "Turn on computer use", vec![cua])), Some(&hive), "computer use");
     let refused = w.refused(World::agent(&hive), answer(&ask, AnswerValue::Yes));

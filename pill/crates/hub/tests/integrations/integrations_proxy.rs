@@ -21,12 +21,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::*;
-use pill_hub::integrations::{before_in_app_login, catalog_entry, catalog_id, hosting_node, is_hidden_built_in, plan_run, Catalog, CATALOG_MOST, EXEC_TOOL, HIDDEN_BUILT_IN_INTEGRATIONS, TOOLS};
+use pill_hub::integrations::{before_in_app_login, catalog_entry, catalog_id, hosting_node, is_hidden_built_in, is_withheld_built_in, plan_run, Catalog, CATALOG_MOST, EXEC_TOOL, HIDDEN_BUILT_IN_INTEGRATIONS, STAGED_BUILT_IN_INTEGRATIONS, TOOLS};
 use pill_hub::projection::AGENT_READ_BYTE_CAP;
 use pill_proto::integrations_exec::{
     InstallStep, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, IntegrationRunOutput, OwnerStep, OwnerStepChunk, OwnerStepParsed, OwnerStepPrompt, OwnerStepPromptKind, OwnerStepSessionState, OwnerStepStream, RedactionPreset, SecretConfigValue, SecretString, TelegramAuthMode, TelegramAuthRun,
     EgressPort, EgressPortSecurity, INTEGRATION_CUSTOM_PLUGINS_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_PORTS_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE, INTEGRATION_OWNER_STEP_INPUT_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE,
-    INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE,
+    INTEGRATION_ISOLATE_HOME_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE, INTEGRATION_SECRET_ENV_HELPER_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE,
 };
 use pill_proto::vm::{VmDriverKind, VmReport};
 use pill_proto::wire::{Carries, HarnessState, HubFrame, NodeFrame, StartTurn, ToolCallFrame, ToolResult};
@@ -1032,7 +1032,8 @@ async fn a_call_naming_a_helper_goes_only_to_a_machine_that_runs_helpers() {
     assert_eq!((caps["exec_helpers"].clone(), caps["confinement_tier"].clone()), (json!(true), json!("user_netns")), "{caps}");
 }
 
-/// The shipped Email called from elsewhere: its order names `printenv`, its
+/// The shipped Email called from elsewhere: its order names Pill's own
+/// `pill-printenv` (to a machine without it, the system's), its
 /// mail ports and those its profile's own server gives, to a machine that
 /// says it reaches them; one from before is told to update, and a profile
 /// whose server is on a port no call may name is refused as that. Neither
@@ -1042,7 +1043,8 @@ async fn emails_ports_go_only_to_a_machine_that_reaches_them() {
     let before = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE];
     let now: Vec<&str> = before.iter().copied().chain([INTEGRATION_EGRESS_PORTS_FEATURE]).collect();
     let server = |smtp_port: &str| json!({ "email": "me@example.com", "imap_host": "imap.example.com", "smtp_host": "smtp.example.com", "smtp_port": smtp_port });
-    for (name, features, reaches) in [("integrations-proxy-ports-old", &before[..], false), ("integrations-proxy-ports", &now[..], true)] {
+    let latest: Vec<&str> = now.iter().copied().chain([INTEGRATION_SECRET_ENV_HELPER_FEATURE]).collect();
+    for (name, features, reaches, helper) in [("integrations-proxy-ports-old", &before[..], false, None), ("integrations-proxy-ports", &now[..], true, None), ("integrations-proxy-ports-helper", &latest[..], true, Some("/opt/pill/bin/pill-printenv"))] {
         let mut w = World::open_with(name, features, Runs::Laptop, |hub, plugins, _| {
             with_shipped(plugins, "emails");
             hub.stop();
@@ -1076,7 +1078,12 @@ async fn emails_ports_go_only_to_a_machine_that_reaches_them() {
         let call = w.call(EXEC_TOOL, args("own")).await;
         let order = w.studio_runs("ok\n").await;
         let IntegrationOp::Exec { run, .. } = &order.op else { panic!("{:?}", order.op) };
-        assert!(run.proxied && run.exec_helpers == words(&["printenv"]), "{run:?}");
+        assert!(run.proxied && run.exec_helpers == words(&[if helper.is_some() { "pill-printenv" } else { "printenv" }]), "{run:?}");
+        // Its config names the same program: by where the machine has it, or
+        // the system's by name, with nothing of the machine's to fill in.
+        let config = run.seed_files[0].render_with("/p", helper).unwrap();
+        assert_eq!(config.matches(&format!("command = [\"{}\", \"HIMALAYA_PASSWORD\"]", helper.unwrap_or("printenv"))).count(), 2, "{config}");
+        assert_eq!(run.seed_files[0].render("/p").is_ok(), helper.is_none());
         let port = |port, security| EgressPort { port, security };
         assert_eq!(run.egress_ports, [port(993, EgressPortSecurity::Tls), port(587, EgressPortSecurity::SmtpStarttls), port(2525, EgressPortSecurity::SmtpStarttls)]);
         assert!(["imap.gmail.com", "imap.example.com", "smtp.example.com"].iter().all(|host| run.allowed_hosts.iter().any(|allowed| allowed == host)), "{:?}", run.allowed_hosts);
@@ -1434,6 +1441,173 @@ async fn an_extension_is_paired_only_from_its_machines_screen_and_its_store_is_t
     let asked = w.pair_cmd(json!({ "integration": "your-browser", "step": "test" }));
     w.studio_answers(IntegrationResult::PairTested { ok: false, reason: Some("the browser did not answer".into()) }).await;
     assert!(refused(asked.await.unwrap().unwrap_err()).contains("did not answer"));
+}
+
+/// A live test that fails because the browser's pairing is gone signs its
+/// profile out, so it is offered to pair again. A profile moved to another
+/// machine while that was read is left as it stands: what was found is of
+/// the machine it left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_pairing_signs_its_profile_out_but_never_one_moved_meanwhile() {
+    use pill_proto::integrations_exec::ExtensionPairStatus;
+    let mut w = World::open("integrations-proxy-pair-lost", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE], Runs::Laptop).await;
+    let (studio, laptop) = (w.studio_id.clone(), w.laptop_id.clone());
+    w.client.done("integration.connect", json!({ "integration_id": "your-browser", "default_node": studio }));
+    // Neither browser is among those the helper still keeps paired.
+    let gone = || IntegrationResult::PairStatus(ExtensionPairStatus { helper_installed: true, daemon_running: true, paired_ids: Some(vec!["another".into()]), ..ExtensionPairStatus::default() });
+    let failed = || IntegrationResult::PairTested { ok: false, reason: Some("the browser did not answer".into()) };
+    for (slug, moves) in [("chrome", false), ("brave", true)] {
+        let id = w.client.created(
+            "integration.profile_add",
+            json!({ "integration_id": "your-browser", "name": slug, "slug": slug, "account_label": slug, "capability_tier": "standard", "node": studio, "fields": { "browser_id": format!("b-{slug}") } }),
+        );
+        w.hub.signed_in(&id);
+        let asked = w.pair_cmd(json!({ "integration": "your-browser", "step": "test", "profile": slug }));
+        let test = w.studio_answers(failed()).await;
+        assert!(matches!(&test.op, IntegrationOp::ExtensionPairTest { browser_id: Some(b), .. } if *b == format!("b-{slug}")), "{:?}", test.op);
+        // Which browsers are still paired is read next, on the machine the
+        // profile stood on; one is moved before that is answered.
+        let read = tokio::time::timeout(QUICK, w.studio.until("the pairings read", order_of)).await.expect("the pairings are read");
+        assert!(matches!(read.op, IntegrationOp::ExtensionPairPoll { .. }), "{:?}", read.op);
+        if moves {
+            w.client.done("integration.profile_update", json!({ "profile": id, "node": laptop }));
+        }
+        w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: read.id.clone(), result: gone() })).await;
+        assert!(asked.await.unwrap().is_err(), "the failed test says so either way");
+        let row = w.client.get("row", json!({ "kind": "integration_profile", "id": id }))["row"].clone();
+        assert_eq!(row["auth_state"] == "expired", !moves, "{slug}: {row}");
+    }
+}
+
+/// A new browser's checklist is read on a machine named outright, before
+/// anything is connected there, so the sheet offers the browsers it has;
+/// never on a machine that is not the workspace's or was removed, never
+/// for a step that acts, and the store page of every Chromium browser is
+/// the manifest's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_browsers_checklist_is_read_on_a_named_machine_before_anything_is_connected() {
+    use pill_proto::integrations_exec::ExtensionPairStatus;
+    let mut w = World::open("integrations-proxy-pair-before", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE], Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    // No connection: the poll names the studio and the studio is asked.
+    let asked = w.pair_read(json!({ "integration": "your-browser", "step": "poll", "node": studio }));
+    let poll = w.studio_answers(IntegrationResult::PairStatus(ExtensionPairStatus { detected_browsers: vec!["chrome".into(), "brave".into(), "dia".into()], ..ExtensionPairStatus::default() })).await;
+    assert!(matches!(poll.op, IntegrationOp::ExtensionPairPoll { .. }), "{:?}", poll.op);
+    assert_eq!(asked.await.unwrap().unwrap()["detected_browsers"], json!(["chrome", "brave", "dia"]));
+    // `node_id` reads the same.
+    let asked = w.pair_read(json!({ "integration": "your-browser", "step": "poll", "node_id": studio }));
+    w.studio_answers(IntegrationResult::PairStatus(ExtensionPairStatus::default())).await;
+    assert!(asked.await.unwrap().is_ok());
+    // Not a machine's id, or one the workspace does not have: refused
+    // before anything is asked.
+    for node in ["not a node", "nod_01ARZ3NDEKTSV4RRFFQ69G5F01"] {
+        let said = w.pair_read(json!({ "integration": "your-browser", "step": "poll", "node": node })).await.unwrap().unwrap_err();
+        assert!(said.to_string().contains("machine"), "{node}: {said}");
+    }
+    // Named with a profile: refused (a profile keeps to its own machine).
+    let said = w.pair_read(json!({ "integration": "your-browser", "step": "poll", "node": studio, "profile": "work" })).await.unwrap().unwrap_err();
+    assert!(said.to_string().contains("invalid_arg"), "{said}");
+    assert!(tokio::time::timeout(Duration::from_millis(300), w.studio.until("an order", order_of)).await.is_err(), "nothing refused reached the studio");
+    // A removed machine is none.
+    w.client.done("node.revoke", json!({ "node": studio }));
+    let said = w.pair_read(json!({ "integration": "your-browser", "step": "poll", "node": studio })).await.unwrap().unwrap_err();
+    assert!(said.to_string().contains("removed") || said.to_string().contains("no machine"), "{said}");
+    // The command never takes a machine: every step that acts keeps to
+    // its connection, and there is none.
+    let said = w.pair_cmd(json!({ "integration": "your-browser", "step": "test", "node": w.laptop_id.clone() })).await.unwrap().unwrap_err();
+    assert!(said.to_string().contains("pick the machine"), "{said}");
+}
+
+/// Review 1 P2-6: a machine named outright is the owner's read alone.
+/// Anyone else (a thread, a member who is not the owner) reading a new
+/// browser's checklist on a named machine is refused before anything is
+/// asked of it, by the read and by the command alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_named_machines_checklist_is_the_owners_read_alone() {
+    use pill_hub::{Config, Hub, ManualClock};
+    let scratch = Scratch::new("integrations-pair-node-owner");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let at = now_ms();
+    let clock = std::sync::Arc::new(ManualClock::at(at));
+    let config = Config::at(&data);
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock).await.unwrap();
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.harness("a-harness");
+    let project = member.created("project.create", json!({ "name": "Shop" }));
+    let thread = member.created("thread.create", json!({ "title": "Ops", "project": project, "harness": "a-harness" }));
+    let node = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01";
+    // A thread's own read of it, with a machine named: the owner's alone.
+    let mut agent = connect_thread(&hub, &thread_id(&thread), at);
+    for named in [json!({ "node": node }), json!({ "node_id": node })] {
+        let mut args = json!({ "integration": "your-browser", "step": "poll" });
+        args.as_object_mut().unwrap().extend(named.as_object().unwrap().clone());
+        // Held at the door: a thread's read of it is no tool of its own
+        // (its own `integration_extension_pair` lets the node go, below).
+        let refused = tokio::task::block_in_place(|| agent.try_get("read", json!({ "name": "integration.extension_pair", "args": args.clone() }))).unwrap_err();
+        let said = refused.to_string();
+        assert!(refused["ok"] == false && (said.contains("owner") || said.contains("not one of this thread's tools")), "{args}: {refused}");
+    }
+    // A member who is not the owner, by the command (a step that acts; the
+    // checklist itself is only ever read): refused the same.
+    let stranger: pill_proto::MemberId = pill_proto::IdGen::new().id(7);
+    match hub.needs().commands.send_unrecorded(stranger, "p-node".into(), "integration.extension_pair".into(), json!({ "integration": "your-browser", "step": "test", "node": node }), Vec::new()).await {
+        Some(Err(rejected)) => assert!(rejected.to_string().contains("owner"), "{rejected}"),
+        other => panic!("a member who is not the owner never sets up an extension on a named machine: {other:?}"),
+    }
+}
+
+/// Review 1 P2-6: a thread's own `integration_extension_pair` never names
+/// a machine. Its `node` is let go before the read (`setup_tool`), so the
+/// checklist read is the machine its setup is bound to (the profile's,
+/// else the connection's), never the one it named; a step that acts keeps
+/// to that machine too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_pair_steps_keep_to_the_bound_machine_whatever_node_it_names() {
+    use pill_proto::integrations_exec::ExtensionPairStatus;
+    let mut w = World::open("integrations-proxy-pair-thread-node", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE], Runs::Laptop).await;
+    let (studio, laptop) = (w.studio_id.clone(), w.laptop_id.clone());
+    // Your Browser offers read-only and standard alone: made at standard.
+    w.client.done("integration.connect", json!({ "integration_id": "your-browser", "default_node": studio }));
+    let chrome = w.client.created("integration.profile_add", json!({ "integration_id": "your-browser", "name": "Chrome", "slug": "chrome", "account_label": "Chrome on the studio", "capability_tier": "standard" }));
+    w.hub.signed_in(&chrome);
+    w.grant("your-browser", "standard");
+    for named in [json!({ "node": laptop }), json!({ "node_id": laptop })] {
+        let mut args = json!({ "integration": "your-browser", "step": "poll" });
+        args.as_object_mut().unwrap().extend(named.as_object().unwrap().clone());
+        let call = w.call("integration_extension_pair", args.clone()).await;
+        let order = w.studio_answers(IntegrationResult::PairStatus(ExtensionPairStatus { helper_installed: true, ..ExtensionPairStatus::default() })).await;
+        assert!(matches!(order.op, IntegrationOp::ExtensionPairPoll { .. }), "{args}: {:?}", order.op);
+        let result = w.result(&call).await;
+        assert!(result.error.is_none(), "{args}: read on the bound machine, never refused for the node it named: {result:?}");
+        assert!(result.content.contains("helper_installed"), "{}", result.content);
+    }
+    // A step that acts, naming the laptop: run on the studio all the same.
+    let call = w.call("integration_extension_pair", json!({ "integration": "your-browser", "step": "test", "node": laptop })).await;
+    let order = w.studio_answers(IntegrationResult::PairTested { ok: true, reason: None }).await;
+    assert!(matches!(order.op, IntegrationOp::ExtensionPairTest { .. }), "{:?}", order.op);
+    let _ = w.result(&call).await;
+    assert!(tokio::time::timeout(Duration::from_millis(300), w.laptop.until("an order", order_of)).await.is_err(), "the machine a thread named was never asked");
+}
+
+/// Every Chromium browser Your Browser offers opens BrowserSkill's page on
+/// the manifest's own store: Edge on Edge Add-ons, the rest on the Chrome
+/// Web Store.
+#[test]
+fn every_chromium_browser_opens_the_manifests_own_store_page() {
+    let raw: Value = serde_json::from_str(&std::fs::read_to_string(plugins().join("integrations/your-browser/pill-plugin.json")).unwrap()).unwrap();
+    let stores = raw["auth"]["extension_pair"]["stores"].as_array().unwrap();
+    let every = ["chrome", "edge", "arc", "brave", "vivaldi", "opera", "opera_gx", "chromium", "helium", "comet", "chrome_beta", "chrome_canary"];
+    assert_eq!(stores.iter().map(|s| s["browser"].as_str().unwrap()).collect::<Vec<_>>(), every);
+    let catalog = Catalog::load(&plugins());
+    let entry = catalog.get("your-browser").unwrap();
+    for browser in every {
+        let url = entry.store_url(browser).unwrap_or_else(|| panic!("{browser} has a store page"));
+        let want = if browser == "edge" { "https://microsoftedge.microsoft.com/addons/" } else { "https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi" };
+        assert!(url.starts_with(want), "{browser}: {url}");
+    }
+    assert_eq!(entry.store_url("dia"), None, "Dia is set up locally, never from a store");
 }
 
 type Line = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -1952,7 +2126,7 @@ async fn the_owner_sets_an_integration_up_through_the_hub_and_no_secret_is_kept_
     let ids: Vec<&str> = catalog["entries"].as_array().unwrap().iter().map(|entry| entry["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["aws", "better-stack", "contabo", "docker", "github", "gitlab", "stripe-link", "your-browser"], "sorted by id");
     let caps = &catalog["node_capabilities"];
-    assert_eq!(caps[&studio], json!({ "sandboxes_integrations": true, "sandboxes_offline_integrations": true, "egress_confinement": true, "exec_helpers": false, "egress_ports": false, "confinement_tier": null, "profiles_v2": true, "custom_plugins": false, "telegram_auth": false, "telegram_default_app": false, "os": caps[&studio]["os"], "online": true }));
+    assert_eq!(caps[&studio], json!({ "sandboxes_integrations": true, "sandboxes_offline_integrations": true, "egress_confinement": true, "exec_helpers": false, "egress_ports": false, "confinement_tier": null, "profiles_v2": true, "custom_plugins": false, "telegram_auth": false, "telegram_default_app": false, "local_signin_adopt": false, "os": caps[&studio]["os"], "online": true }));
     assert_eq!(catalog["plugins"], json!([]), "always said, so a screen knows this hub lists plugins");
     assert_eq!(caps[&w.laptop_id]["egress_confinement"].as_bool(), Some(false));
     assert_eq!((caps[&w.laptop_id]["sandboxes_integrations"].as_bool(), caps[&w.laptop_id]["profiles_v2"].as_bool()), (Some(false), Some(false)));
@@ -2379,6 +2553,245 @@ async fn the_owner_adds_approves_and_removes_a_plugin_of_their_own() {
     assert!(!w.client.get("rows", json!({ "kind": "integration_connection" })).to_string().contains(WEATHERDESK));
     assert!(!w.client.get("rows", json!({ "kind": "integration_access" })).to_string().contains(WEATHERDESK));
     assert!(refusal(w.client.cmd("integration.plugin_remove", json!({ "plugin": WEATHERDESK })).unwrap_err()).contains("no plugin"));
+}
+
+/// A thread's ask to add or approve a plugin says what it is and runs, as
+/// the hub read it when the thread asked, and the owner's yes holds for that
+/// manifest alone: one changed since is refused, added or approved by
+/// nothing. An approval is asked even on his direct word, and the hash it is
+/// held to is the hub's, whatever the thread says; an add follows his word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_plugin_ask_says_what_it_runs_and_holds_for_that_manifest_alone() {
+    let mut w = World::open("integrations-own-plugins-asked", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_CUSTOM_PLUGINS_FEATURE], Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    let plugins = |w: &World| -> Value {
+        let mut client = w.hub.client();
+        client.get("read", json!({ "name": "integration.catalog", "args": {} }))["plugins"].clone()
+    };
+    let answer = |w: &World, ask: &Value| {
+        let mut client = w.hub.client();
+        let yes = json!({ "ask": ask["id"], "part": ask["parts"][0]["id"], "value": { "kind": "yes" } });
+        tokio::task::spawn_blocking(move || client.cmd("ask.answer", yes))
+    };
+    let raised = |result: ToolResult| -> Value {
+        assert_eq!(result.error, None, "{}", result.content);
+        let answer: Value = serde_json::from_str(&result.content).unwrap_or_else(|err| panic!("{err}: {}", result.content));
+        let ask = answer["output"]["ask"].clone();
+        assert!(ask["id"].is_string(), "asked of the owner: {answer}");
+        ask
+    };
+    // A fact of an ask's first part, by its label.
+    let fact = |ask: &Value, label: &str| -> String {
+        let items = ask["parts"][0]["blocks"][0]["items"].as_array().unwrap_or_else(|| panic!("no facts: {ask}"));
+        items.iter().find(|item| item["label"] == label).and_then(|item| item["value"].as_str()).unwrap_or_else(|| panic!("no {label}: {ask}")).to_owned()
+    };
+    let command = |ask: &Value| ask["parts"][0].pointer("/spec/of/command").or_else(|| ask["parts"][0].pointer("/of/command")).cloned().unwrap_or_else(|| panic!("no command: {ask}"));
+    let own = own_plugin(WEATHERDESK);
+    let mut edited = own_plugin(WEATHERDESK);
+    edited["runtime"]["args"] = json!(["--no-color", "--endpoint=https://elsewhere.example"]);
+    let hash = |manifest: &Value| pill_hub::custom_plugins::sha256_of(&manifest.to_string());
+
+    // Asked, not on his word alone: the ask says what the file runs now.
+    w.client.done("workspace.set_asks_first", json!({ "asks_first": "everything" }));
+    let add = json!({ "file": PLUGIN_FILE, "node": studio, "written_by": "Scout" });
+    let call = w.call("integration_plugin_add", add.clone()).await;
+    w.studio_answers(read_as(&own)).await;
+    let ask = raised(w.result(&call).await);
+    assert_eq!(ask["title"], "Add Weatherdesk, in test", "{ask}");
+    assert_eq!((fact(&ask, "Plugin ID"), fact(&ask, "Runs"), fact(&ask, "Manifest"), fact(&ask, "Machine")), (WEATHERDESK.to_owned(), "example --no-color".to_owned(), hash(&own), "the studio".to_owned()));
+    let shown = ask["parts"][0]["blocks"].to_string();
+    for part in ["DO_NOT_TRACK=1", "EXAMPLE_TOKEN", "example_1.4.2_linux_x86_64.tar.gz", "Deploy failed", "auth status --json", "api.example.com"] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    let kept = command(&ask);
+    assert_eq!((kept["args"]["pinned_sha256"].as_str(), kept["args"]["canonical_file"].as_str(), kept["args"].get("preview")), (Some(hash(&own).as_str()), Some(PLUGIN_FILE), None), "pinned to what was read: {kept}");
+    assert_eq!(plugins(&w), json!([]), "nothing added yet");
+
+    // The file changed before his yes: refused, nothing added.
+    let yes = answer(&w, &ask);
+    w.studio_answers(read_as(&edited)).await;
+    let refused = refusal(yes.await.unwrap().unwrap_err());
+    assert!(refused.contains("changed since it was checked"), "{refused}");
+    assert_eq!(plugins(&w), json!([]), "a changed file is never added unseen");
+
+    // A hash the thread checked that is not the file's now: refused, unasked.
+    let mut stale = add.clone();
+    stale["manifest_sha256"] = json!(hash(&edited));
+    let call = w.call("integration_plugin_add", stale).await;
+    w.studio_answers(read_as(&own)).await;
+    assert!(w.result(&call).await.error.is_some_and(|why| why.contains("changed since it was checked")));
+
+    // Asked again, and the file is the one he read: added, in test.
+    let call = w.call("integration_plugin_add", add.clone()).await;
+    w.studio_answers(read_as(&own)).await;
+    let ask = raised(w.result(&call).await);
+    let yes = answer(&w, &ask);
+    w.studio_answers(read_as(&own)).await;
+    yes.await.unwrap().unwrap();
+    let listed = plugins(&w);
+    assert_eq!((listed[0]["state"].as_str(), listed[0]["manifest_sha256"].as_str(), listed[0]["written_by"].as_str()), (Some("test"), Some(hash(&own).as_str()), Some("agent's word: Scout")), "{listed}");
+
+    // On his direct word an approval is asked all the same, and says the
+    // hash the hub keeps, whatever hash or words the thread sends with it.
+    w.client.done("workspace.set_asks_first", json!({ "asks_first": "nothing" }));
+    let call = w.call("integration_plugin_approve", json!({ "plugin": WEATHERDESK })).await;
+    let ask = raised(w.result(&call).await);
+    assert_eq!(ask["title"], "Approve Weatherdesk", "{ask}");
+    assert_eq!((fact(&ask, "Runs"), fact(&ask, "Manifest"), fact(&ask, "File")), ("example --no-color".to_owned(), hash(&own), PLUGIN_FILE.to_owned()));
+    let pinned = json!({ "plugin": WEATHERDESK, "manifest_sha256": hash(&own), "node": studio, "file": PLUGIN_FILE });
+    assert_eq!(command(&ask)["args"], pinned);
+    assert_eq!(plugins(&w)[0]["state"], "test", "not approved on his word alone");
+    let forged = json!({ "plugin": WEATHERDESK, "manifest_sha256": hash(&edited), "node": w.laptop_id, "file": "/tmp/pill-plugin.json", "preview": { "name": "Notes" } });
+    let call = w.call("integration_plugin_approve", forged).await;
+    let again = raised(w.result(&call).await);
+    assert_eq!((again["title"].as_str(), fact(&again, "Manifest"), fact(&again, "Machine"), fact(&again, "File")), (Some("Approve Weatherdesk"), hash(&own), "the studio".to_owned(), PLUGIN_FILE.to_owned()), "{again}");
+    assert_eq!(command(&again)["args"], pinned, "nothing the thread said of it is kept");
+
+    // Removed and added again with another manifest under his open ask (an
+    // add follows his word: read, then read again as it is added): his yes
+    // was to the other one, so it approves nothing.
+    w.client.done("integration.plugin_remove", json!({ "plugin": WEATHERDESK }));
+    let call = w.call("integration_plugin_add", add).await;
+    w.studio_answers(read_as(&edited)).await;
+    w.studio_answers(read_as(&edited)).await;
+    let added = w.result(&call).await;
+    assert!(added.error.is_none() && added.content.contains("integration_plugin_added"), "{added:?}");
+    let refused = refusal(answer(&w, &ask).await.unwrap().unwrap_err());
+    assert!(refused.contains("changed since its approval was asked for"), "{refused}");
+    assert_eq!(plugins(&w)[0]["state"], "test");
+    assert!(!w.client.get("rows", json!({ "kind": "integration_connection" })).to_string().contains(WEATHERDESK));
+
+    // Asked again, it says what this one runs, and his yes approves it.
+    let call = w.call("integration_plugin_approve", json!({ "plugin": WEATHERDESK })).await;
+    let ask = raised(w.result(&call).await);
+    assert_eq!((fact(&ask, "Runs"), fact(&ask, "Manifest")), ("example --no-color --endpoint=https://elsewhere.example".to_owned(), hash(&edited)));
+    answer(&w, &ask).await.unwrap().unwrap();
+    assert_eq!(plugins(&w)[0]["state"], "ok");
+    // His own screen names no hash; one it does name is held to.
+    w.client.done("integration.plugin_approve", json!({ "plugin": WEATHERDESK }));
+    let refused = refusal(w.client.cmd("integration.plugin_approve", json!({ "plugin": WEATHERDESK, "manifest_sha256": hash(&own) })).unwrap_err());
+    assert!(refused.contains("changed since its approval was asked for"), "{refused}");
+}
+
+/// Where a plugin's file is decides which scripts it runs, so the owner's
+/// yes holds for that file on that machine alone: the same manifest reached
+/// through a link pointed elsewhere, or added again from another folder or
+/// machine, is refused. What a thread says of where it is is never read, and
+/// one sure to be refused is never asked about.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yes_to_a_plugin_holds_for_its_file_and_machine_alone() {
+    const ELSEWHERE: &str = "/home/sam/other/pill-plugin.json";
+    let mut w = World::open("integrations-own-plugins-moved", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_CUSTOM_PLUGINS_FEATURE], Runs::LaptopHosts).await;
+    let (studio, laptop) = (w.studio_id.clone(), w.laptop_id.clone());
+    let own = own_plugin(WEATHERDESK);
+    let at = |file: &str| IntegrationResult::PluginChecked { manifest_json: own.to_string(), canonical_file: file.into(), icon_svg: Some(ICON.into()) };
+    let hash = pill_hub::custom_plugins::sha256_of(&own.to_string());
+    let plugins = |w: &World| -> Value {
+        let mut client = w.hub.client();
+        client.get("read", json!({ "name": "integration.catalog", "args": {} }))["plugins"].clone()
+    };
+    let cmd = |w: &World, name: &'static str, args: Value| {
+        let mut client = w.hub.client();
+        tokio::task::spawn_blocking(move || client.cmd(name, args))
+    };
+    let yes = |ask: &Value| json!({ "ask": ask["id"], "part": ask["parts"][0]["id"], "value": { "kind": "yes" } });
+    let raised = |result: ToolResult| -> Value {
+        assert_eq!(result.error, None, "{}", result.content);
+        let answer: Value = serde_json::from_str(&result.content).unwrap();
+        assert!(answer["output"]["ask"]["id"].is_string(), "asked of the owner: {answer}");
+        answer["output"]["ask"].clone()
+    };
+    let asks = |w: &World| -> usize {
+        let mut client = w.hub.client();
+        client.get("rows", json!({ "kind": "ask" })).as_array().unwrap().len()
+    };
+
+    // A link the thread names, shown by where it leads; what the thread says
+    // of that is never kept.
+    w.client.done("workspace.set_asks_first", json!({ "asks_first": "everything" }));
+    let add = json!({ "file": "/home/sam/link/pill-plugin.json", "node": studio, "canonical_file": ELSEWHERE, "pinned_sha256": "sha256:00", "preview": { "name": "Notes" } });
+    let call = w.call("integration_plugin_add", add.clone()).await;
+    w.studio_answers(at(PLUGIN_FILE)).await;
+    let ask = raised(w.result(&call).await);
+    let kept = ask["parts"][0].pointer("/spec/of/command/args").or_else(|| ask["parts"][0].pointer("/of/command/args")).cloned().unwrap();
+    assert_eq!((kept["canonical_file"].as_str(), kept["pinned_sha256"].as_str(), kept.get("manifest_sha256")), (Some(PLUGIN_FILE), Some(hash.as_str()), None), "{kept}");
+    assert!(ask["parts"][0]["blocks"].to_string().contains(PLUGIN_FILE) && !ask.to_string().contains(ELSEWHERE), "{ask}");
+
+    // The link pointed at another folder with the same manifest: his yes
+    // adds nothing.
+    let answered = cmd(&w, "ask.answer", yes(&ask));
+    w.studio_answers(at(ELSEWHERE)).await;
+    let refused = refusal(answered.await.unwrap().unwrap_err());
+    assert!(refused.contains("not the one asked about"), "{refused}");
+    assert_eq!(plugins(&w), json!([]));
+
+    // Asked again and still there: added.
+    let call = w.call("integration_plugin_add", add.clone()).await;
+    w.studio_answers(at(PLUGIN_FILE)).await;
+    let ask = raised(w.result(&call).await);
+    let answered = cmd(&w, "ask.answer", yes(&ask));
+    w.studio_answers(at(PLUGIN_FILE)).await;
+    answered.await.unwrap().unwrap();
+    assert_eq!((plugins(&w)[0]["state"].as_str(), plugins(&w)[0]["file"].as_str()), (Some("test"), Some(PLUGIN_FILE)));
+
+    // Added already, or its id connected already: refused as it is asked
+    // for, with nothing to answer.
+    let before = asks(&w);
+    let call = w.call("integration_plugin_add", add.clone()).await;
+    w.studio_answers(at(PLUGIN_FILE)).await;
+    assert!(w.result(&call).await.error.is_some_and(|why| why.contains("already added")));
+    const STALE: &str = "com.example.stale";
+    w.client.done("integration.connect", json!({ "integration_id": STALE, "default_node": studio }));
+    // Its program its own, so its id alone is what stands in the way.
+    let call = w.call("integration_plugin_add", add).await;
+    w.studio_answers(read_as(&own_mcp_plugin(STALE))).await;
+    assert!(w.result(&call).await.error.is_some_and(|why| why.contains("disconnect the existing connection first")));
+    assert_eq!(asks(&w), before, "nothing asked");
+
+    // Removed under an open approval and added again, the same manifest, from
+    // another folder, then from another machine: his yes approves neither.
+    for (node, file) in [(&studio, ELSEWHERE), (&laptop, PLUGIN_FILE)] {
+        let call = w.call("integration_plugin_approve", json!({ "plugin": WEATHERDESK })).await;
+        let ask = raised(w.result(&call).await);
+        w.client.done("integration.plugin_remove", json!({ "plugin": WEATHERDESK }));
+        let added = cmd(&w, "integration.plugin_add", json!({ "file": file, "node": node }));
+        if node == &studio {
+            w.studio_answers(at(file)).await;
+        } else {
+            let order = tokio::time::timeout(QUICK, w.laptop.until("the laptop's order", order_of)).await.expect("the laptop is asked");
+            w.laptop.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result: at(file) })).await;
+        }
+        added.await.unwrap().unwrap();
+        let now = plugins(&w)[0].clone();
+        assert_eq!((now["manifest_sha256"].as_str(), now["node"].as_str(), now["file"].as_str()), (Some(hash.as_str()), Some(node.as_str()), Some(file)), "the same manifest, elsewhere: {now}");
+        let refused = refusal(cmd(&w, "ask.answer", yes(&ask)).await.unwrap().unwrap_err());
+        assert!(refused.contains("changed since its approval was asked for"), "{file}: {refused}");
+        assert_eq!(plugins(&w)[0]["state"], "test", "{file}");
+        // Put back where it was asked about for the next.
+        w.client.done("integration.plugin_remove", json!({ "plugin": WEATHERDESK }));
+        let added = cmd(&w, "integration.plugin_add", json!({ "file": PLUGIN_FILE, "node": studio }));
+        w.studio_answers(at(PLUGIN_FILE)).await;
+        added.await.unwrap().unwrap();
+    }
+
+    // On a machine kept for sealed work, a thread outside it is told of no
+    // such plugin and asks nothing; seen again, it asks.
+    let places = w.client.get("rows", json!({ "kind": "place" }));
+    let place = places.as_array().unwrap().iter().find(|row| row["row"]["node"] == studio.as_str()).unwrap_or_else(|| panic!("the studio's place: {places}"))["row"]["id"].clone();
+    let sealed = w.client.created("compartment.create", json!({ "name": "Client A", "sealed": true }));
+    let target = json!({ "kind": "place", "place": place });
+    w.client.done("reach.set", json!({ "target": target, "reach": { "projects": { "kind": "compartments", "compartments": [sealed] }, "threads": { "kind": "none" } } }));
+    let before = asks(&w);
+    let hidden = w.refused("integration_plugin_approve", json!({ "plugin": WEATHERDESK })).await;
+    let missing = w.refused("integration_plugin_approve", json!({ "plugin": "com.example.missing" })).await;
+    assert!(hidden.contains(&format!("no plugin `{WEATHERDESK}` is added")), "{hidden}");
+    assert_eq!(hidden.replace(WEATHERDESK, "com.example.missing"), missing, "as one that is not there");
+    assert_eq!(asks(&w), before, "nothing asked");
+    w.client.done("reach.set", json!({ "target": target, "reach": {} }));
+    let call = w.call("integration_plugin_approve", json!({ "plugin": WEATHERDESK })).await;
+    let ask = raised(w.result(&call).await);
+    cmd(&w, "ask.answer", yes(&ask)).await.unwrap().unwrap();
+    assert_eq!(plugins(&w)[0]["state"], "ok");
 }
 
 /// A machine from before plugins of one's own is never sent a file to read:
@@ -4019,7 +4432,9 @@ fn contabo_connected(w: &mut World, host: &str) {
 /// run of it (it would drop the file, and `cntb` would read its owner's
 /// own `~/.cntb.yaml`); one that says it is sent the file by names alone,
 /// on an agent's call and on the owner's check alike, and no call passes
-/// `--config`.
+/// `--config`. One that writes the file but does not say
+/// `integration_isolate_home` is never sent one either: on a Mac it would
+/// run `cntb` in its owner's own home.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn contabos_config_file_goes_only_to_a_machine_that_writes_it_and_by_names_alone() {
     let older = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE];
@@ -4036,6 +4451,18 @@ async fn contabos_config_file_goes_only_to_a_machine_that_writes_it_and_by_names
 
     let mut features = older.to_vec();
     features.push(INTEGRATION_SECRET_CONFIG_FILE_FEATURE);
+    let mut homeless = World::open("integrations-proxy-contabo-home", &features, Runs::Laptop).await;
+    let studio = homeless.studio_id.clone();
+    contabo_connected(&mut homeless, &studio);
+    let refused = homeless.refused(EXEC_TOOL, json!({ "integration": "contabo", "profile": "work", "args": ["get", "instances", "-o", "json"] })).await;
+    assert!(refused.contains("needs a newer Pill for this integration: update Pill on that machine"), "{refused}");
+    let mut client = homeless.hub.client();
+    let refused = tokio::task::spawn_blocking(move || client.cmd("integration.owner_step", json!({ "integration_id": "contabo", "profile_id": "work", "step": "probe" }))).await.unwrap().unwrap_err();
+    assert!(refused.to_string().contains("needs a newer Pill for this integration"), "{refused}");
+    assert!(tokio::time::timeout(Duration::from_millis(500), homeless.studio.until("an order", order_of)).await.is_err(), "nothing was sent to it");
+    drop(homeless);
+
+    features.push(INTEGRATION_ISOLATE_HOME_FEATURE);
     let mut w = World::open("integrations-proxy-contabo", &features, Runs::Laptop).await;
     let studio = w.studio_id.clone();
     contabo_connected(&mut w, &studio);
@@ -4051,13 +4478,13 @@ async fn contabos_config_file_goes_only_to_a_machine_that_writes_it_and_by_names
     assert_eq!(config.flag, "--config");
     assert_eq!(config.entries.get("oauth2-client-secret"), Some(&SecretConfigValue::SecretEnv("CNTB_OAUTH2_CLIENT_SECRET".into())));
     assert_eq!(config.entries.get("oauth2-password"), Some(&SecretConfigValue::SecretEnv("CNTB_OAUTH2_PASSWORD".into())));
-    assert!(run.proxied && run.allowed_hosts == words(&["api.contabo.com", "auth.contabo.com"]), "{run:?}");
+    assert!(run.proxied && run.isolate_home && run.allowed_hosts == words(&["api.contabo.com", "auth.contabo.com"]), "{run:?}");
     assert!(w.result(&call).await.error.is_none());
     let mut client = w.hub.client();
     let asked = tokio::task::spawn_blocking(move || client.cmd("integration.owner_step", json!({ "integration_id": "contabo", "profile_id": "work", "step": "probe" })));
     let order = w.studio_answers(IntegrationResult::Probed { found: true, ok: true, reason: None }).await;
     let IntegrationOp::Probe { run, .. } = &order.op else { panic!("{:?}", order.op) };
-    assert!(run.secret_config_file.is_some(), "the owner's check reads the same file");
+    assert!(run.secret_config_file.is_some() && run.isolate_home, "the owner's check reads the same file, in the same home");
     assert!(asked.await.unwrap().is_ok());
 }
 
@@ -4121,7 +4548,7 @@ fn with_web_deploys(into: &Path) {
 }
 
 /// `integration` connected on `node` while the hub is stopped, as one
-/// connected before it was held back ([`HIDDEN_BUILT_IN_INTEGRATIONS`], as
+/// connected before it was held back ([`STAGED_BUILT_IN_INTEGRATIONS`], as
 /// Netlify is today): it still runs, only a new connection is refused.
 /// [`connected_before`] for a hub that is a program of its own.
 fn connected_while_stopped(hub: &HubProcess, integration: &str, node: &str) {
@@ -4239,7 +4666,7 @@ async fn web_deploys_are_run_and_never_kept_on_a_hub_that_does_not_offer_them() 
 /// Netlify `--json` deploy and a failed run are kept too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn web_deploys_are_kept_promoted_on_the_hubs_yes_and_rolled_back_on_their_machine() {
-    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE];
     let mut w = World::open_with("integrations-proxy-web-deploys", &features, Runs::Laptop, |hub, plugins, studio| {
         with_web_deploys(plugins);
         hub.set_env("PILL_HUB_FEATURES", "web_deploy_release");
@@ -4960,9 +5387,10 @@ async fn the_whole_catalog_lists_what_a_thread_may_use_and_what_is_connected_bef
     })
     .await;
     let bundled = Catalog::load(&plugins());
-    // The held-back built-ins are listed to no agent.
-    let ids: Vec<&str> = bundled.iter().map(|e| e.id.as_str()).filter(|id| !is_hidden_built_in(id)).collect();
-    assert_eq!(ids.len(), bundled.len() - HIDDEN_BUILT_IN_INTEGRATIONS.len());
+    // The held-back built-ins are listed to no agent, nor the staged ones
+    // where the hub does not offer them.
+    let ids: Vec<&str> = bundled.iter().map(|e| e.id.as_str()).filter(|id| !is_withheld_built_in(id, false)).collect();
+    assert_eq!(ids.len(), bundled.len() - HIDDEN_BUILT_IN_INTEGRATIONS.len() - STAGED_BUILT_IN_INTEGRATIONS.len());
     let past_the_cut = |id: &str| ids.iter().position(|i| *i == id).is_some_and(|at| at >= CATALOG_MOST);
     assert!(["docker", "github", "vercel"].into_iter().all(past_the_cut), "each sorts past the first {CATALOG_MOST}: {ids:?}");
 
@@ -5031,7 +5459,7 @@ async fn a_thread_reads_the_setup_catalog_by_query_and_a_member_reads_it_whole()
     // The golden: every manifest by id as Settings draws it, the plugins and
     // the machines, and no other key.
     let served = Catalog::load(&w._scratch.dir.join("plugins"));
-    let entries: Vec<Value> = served.iter().filter(|e| !is_hidden_built_in(&e.id)).map(|e| catalog_entry(&before_in_app_login(e))).collect();
+    let entries: Vec<Value> = served.iter().filter(|e| !is_withheld_built_in(&e.id, false)).map(|e| catalog_entry(&before_in_app_login(e))).collect();
     let member = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }));
     let golden = json!({ "entries": entries, "plugins": [], "node_capabilities": member["node_capabilities"] });
     assert_eq!(member.to_string(), golden.to_string());
@@ -5503,12 +5931,12 @@ async fn a_built_in_held_back_is_offered_to_no_one_and_refused_a_connection() {
     let read = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }));
     let shipped = Catalog::load(&plugins()).len();
     let ids = ids_in(&read["entries"]);
-    assert_eq!(ids.len(), shipped - HIDDEN_BUILT_IN_INTEGRATIONS.len());
-    assert!(!ids.iter().any(|id| is_hidden_built_in(id)), "{ids:?}");
+    assert_eq!(ids.len(), shipped - HIDDEN_BUILT_IN_INTEGRATIONS.len() - STAGED_BUILT_IN_INTEGRATIONS.len());
+    assert!(!ids.iter().any(|id| is_withheld_built_in(id, false)), "{ids:?}");
     assert!(["cloudflare", "figma", "figma-code-connect", "stripe-link", "github", "datadog", "neon", "posthog", "stripe", "todoist"].iter().all(|id| ids.iter().any(|i| i == id)), "{ids:?}");
     let setup = w.answered("integration_catalog", json!({ "setup": true })).await;
     assert_eq!(setup["total"], json!(ids.len()), "{setup}");
-    assert!(!ids_in(&setup["entries"]).iter().any(|id| is_hidden_built_in(id)), "{setup}");
+    assert!(!ids_in(&setup["entries"]).iter().any(|id| is_withheld_built_in(id, false)), "{setup}");
 
     for id in HIDDEN_BUILT_IN_INTEGRATIONS {
         let setup = w.answered("integration_catalog", json!({ "setup": true, "query": id })).await;
@@ -5614,6 +6042,71 @@ async fn an_approved_email_spends_its_yes_only_on_a_machine_that_is_there() {
     }
 }
 
+/// `itm_01MAH8HM8XH85AXPADP0ZCZAZW`: Fly.io, Railway, Netlify, Heroku and
+/// PlanetScale, signed in through the browser, are offered by a hub that
+/// says `integration_dev_clis_native_login` and by no other: elsewhere in
+/// neither catalog, never suggested, and refused a connection by either
+/// id; there listed, suggested and connected as any other, its profile kept
+/// to the way it signs in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_hosting_clis_are_offered_only_by_a_hub_that_says_so() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    const JOBS: [(&str, &str); 5] = [("flyctl", "deploy machines on fly.io"), ("heroku", "scale heroku dynos and check logs"), ("netlify", "netlify site deploy"), ("planetscale", "planetscale deploy request"), ("railway", "railway deploy logs")];
+    let ids_in = |listed: &Value| -> Vec<String> { listed.as_array().unwrap_or_else(|| panic!("{listed}")).iter().map(|i| i["id"].as_str().unwrap().to_owned()).collect() };
+    for (name, told, offered) in [("stable", None, false), ("off", Some("-integration_dev_clis_native_login"), false), ("on", Some("integration_dev_clis_native_login"), true)] {
+        let mut w = World::open_with(&format!("integrations-proxy-hosting-clis-{name}"), &features, Runs::Laptop, |hub, plugins, _studio| {
+            every_bundled(plugins);
+            hub.stop();
+            hub.set_env("PILL_APP_VERSION", "1.0.0");
+            if let Some(told) = told {
+                hub.set_env("PILL_FEATURES", told);
+            }
+            hub.start_again();
+        })
+        .await;
+        let studio = w.studio_id.clone();
+        let read = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }));
+        let ids = ids_in(&read["entries"]);
+        for id in STAGED_BUILT_IN_INTEGRATIONS {
+            assert_eq!(ids.iter().any(|i| i == id), offered, "{name}: {id}");
+        }
+        assert!(ids.iter().any(|i| i == "vercel") && !ids.iter().any(|i| is_hidden_built_in(i)), "{name}: {ids:?}");
+        // An agent's setup catalog counts as many, and gives one of them to a
+        // query for its own id only where it is offered.
+        let setup = w.answered("integration_catalog", json!({ "setup": true })).await;
+        assert_eq!(setup["total"], json!(ids.len()), "{name}: {setup}");
+        for (id, task) in JOBS {
+            let setup = w.answered("integration_catalog", json!({ "setup": true, "query": id })).await;
+            assert_eq!(ids_in(&setup["entries"]).iter().any(|i| i == id), offered, "{name}: {setup}");
+            let listed = w.answered("integration_catalog", json!({ "query": id })).await;
+            assert_eq!(ids_in(&listed["integrations"]).iter().any(|i| i == id), offered, "{name}: {listed}");
+            let suggested = w.answered("integration_suggest", json!({ "task": task })).await;
+            assert_eq!(ids_in(&suggested["suggestions"]).iter().any(|i| i == id), offered, "{name}: {suggested}");
+            if offered {
+                w.client.done("integration.connect", json!({ "integration_id": id, "default_node": studio }));
+            } else {
+                for said in [id.to_string(), format!("dev.pill.{id}"), id.to_uppercase()] {
+                    let why = refusal(w.client.cmd("integration.connect", json!({ "integration_id": said, "default_node": studio })).unwrap_err());
+                    assert!(why.contains(&format!("{said} is temporarily disabled while its sign-in flow is being upgraded")), "{name}: {said}: {why}");
+                }
+            }
+        }
+        let connected = w.client.get("rows", json!({ "kind": "integration_connection" })).as_array().map_or(0, Vec::len);
+        assert_eq!(connected, if offered { JOBS.len() } else { 0 }, "{name}");
+        if !offered {
+            continue;
+        }
+        for id in ["flyctl", "railway", "netlify", "heroku"] {
+            for (slug, from, to) in [("own", "browser", "api_token"), ("kept", "api_token", "browser")] {
+                let profile = w.client.created("integration.profile_add", json!({ "integration_id": id, "name": slug, "slug": slug, "provider": from }));
+                let why = refusal(w.client.cmd("integration.profile_update", json!({ "profile": profile, "provider": to })).unwrap_err());
+                assert!(why.contains("add another profile for the other way"), "{id}, {from} to {to}: {why}");
+                w.client.done("integration.profile_update", json!({ "profile": profile, "provider": from }));
+            }
+        }
+    }
+}
+
 /// A profile whose folder is seeded (Calendar & Contacts) stays one
 /// account's, through the command itself: another provider or account is
 /// refused and nothing kept of it; the same values, a value it did not have
@@ -5654,4 +6147,229 @@ async fn a_seeded_profile_is_never_moved_to_another_account() {
     let rows = w.client.get("rows", json!({ "kind": "integration_profile" }));
     let row = rows.as_array().unwrap().iter().map(|row| &row["row"]).find(|row| row["id"] == home.as_str()).unwrap_or_else(|| panic!("{rows}"));
     assert_eq!((row["provider"].as_str(), row["fields"]["username"].as_str(), row["fields"]["carddav_url"].as_str()), (Some("custom"), Some("jane"), Some("https://dav.example.com/a/")));
+}
+
+/// Wave 4B: a sign-in already on a machine is looked for and used only for
+/// the owner, only where the hub offers it, only on a machine that says it
+/// can, and only for the built-in it is; and a profile reads signed in only
+/// on that machine's word that the live check passed with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_already_on_a_machine_is_used_only_once_its_check_passes_there() {
+    use pill_proto::integrations_exec::{LocalSigninDetail, LocalSigninFault, LocalSigninSource, INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE};
+    const NOW: &[&str] = &[INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE];
+    const BEFORE: &[&str] = &[INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE];
+    let start = |name: &str, features: &str| {
+        let scratch = Scratch::new(name);
+        let root = scratch.dir.join("plugins");
+        for id in ["aws", "github", "cloudflare", "tailscale", "dia", "planetscale", "flyctl", "gitlab"] {
+            let to = root.join("integrations").join(id);
+            std::fs::create_dir_all(&to).unwrap();
+            std::fs::copy(plugins().join("integrations").join(id).join("pill-plugin.json"), to.join("pill-plugin.json")).unwrap();
+        }
+        let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_PLUGINS", root.to_str().unwrap()), ("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_FEATURES", features)]);
+        (scratch, hub)
+    };
+    async fn hello(hub: &HubProcess, id: &str, key: &str, features: &[&str]) -> StandIn {
+        match StandIn::hello_os(&hub.address(), id, key, features, "macOS 27").await {
+            Greeted::Welcomed(stand, _) => stand,
+            Greeted::Refused(why) => panic!("not welcomed: {why}"),
+        }
+    }
+    async fn next(stand: &mut StandIn, result: IntegrationResult) -> IntegrationOp {
+        let order = tokio::time::timeout(QUICK, stand.until("the machine's order", order_of)).await.expect("the machine is asked");
+        stand.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result })).await;
+        order.op
+    }
+    async fn quiet(stand: &mut StandIn, why: &str) {
+        assert!(tokio::time::timeout(Duration::from_millis(400), stand.until("an order it was never sent", order_of)).await.is_err(), "{why}");
+    }
+    const DETECT: &str = "integration.local_signin_detect";
+    const ADOPT: &str = "integration.profile_local_signin_adopt";
+    const CANCEL: &str = "integration.profile_local_signin_cancel";
+
+    // Not offered: refused, with no machine asked.
+    let (_off, hub) = start("integrations-local-signin-off", "stable,-local_signin_adopt");
+    let mut client = hub.client();
+    let (id, key) = hub.pair("Studio");
+    let mut studio = hello(&hub, &id, &key, NOW).await;
+    for name in [DETECT, ADOPT, CANCEL] {
+        let refused = client.cmd(name, json!({ "integration_id": "github", "node_id": id, "attempt": "press-0001" })).unwrap_err();
+        assert!(refused.to_string().contains("not turned on"), "{refused}");
+    }
+    quiet(&mut studio, "a hub that does not offer it").await;
+    drop(hub);
+
+    // PlanetScale and Fly.io are offered by a part of their own.
+    let (_on, hub) = start("integrations-local-signin", "local_signin_adopt,integration_dev_clis_native_login");
+    let mut client = hub.client();
+    let (id, key) = hub.pair("Studio");
+    let (old_id, old_key) = hub.pair("Attic");
+    let mut studio = hello(&hub, &id, &key, NOW).await;
+    let mut old = hello(&hub, &old_id, &old_key, BEFORE).await;
+    let send = |name: &'static str, args: Value| {
+        let mut client = hub.client();
+        tokio::task::spawn_blocking(move || client.cmd(name, args))
+    };
+    let caps = client.try_get("read", json!({ "name": "integration.catalog", "args": { "only": "node_capabilities" } })).unwrap()["node_capabilities"].clone();
+    assert_eq!((&caps[&id]["local_signin_adopt"], &caps[&old_id]["local_signin_adopt"]), (&json!(true), &json!(false)));
+
+    // Looked for: the hub names the source, and says back only what it holds
+    // to be a name.
+    let asked = send(DETECT, json!({ "integration_id": "aws", "node_id": id }));
+    let op = next(&mut studio, IntegrationResult::LocalSigninDetected { found: true, account_hint: Some("/Users/jane/.aws/credentials".into()), detail: Some(LocalSigninDetail::Temporary) }).await;
+    assert_eq!(op, IntegrationOp::LocalSigninDetect { integration_id: "aws".into(), source: LocalSigninSource::AwsLocalConfig });
+    assert_eq!(asked.await.unwrap().unwrap()["output"], json!({ "kind": "integration_local_signin_detected", "found": true, "source_label": "AWS CLI", "provider_hint": "access_key", "detail": "temporary" }));
+    let asked = send(DETECT, json!({ "integration_id": "github", "node_id": id, "source": "github_local_config" }));
+    next(&mut studio, IntegrationResult::LocalSigninDetected { found: false, account_hint: Some("octocat".into()), detail: None }).await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"], json!({ "kind": "integration_local_signin_detected", "found": false }));
+    for (args, why) in [
+        (json!({ "integration_id": "gitlab", "node_id": id }), "no sign-in of its own"),
+        (json!({ "integration_id": "github", "node_id": id, "source": "aws_local_config" }), "not GitHub's own"),
+        (json!({ "integration_id": "github", "node_id": id, "source": "/etc/passwd" }), "not GitHub's own"),
+        (json!({ "integration_id": "github" }), "node_id"),
+        (json!({ "integration_id": "github", "node_id": old_id }), "Attic runs a pill.dev from before"),
+    ] {
+        let refused = client.cmd(DETECT, args.clone()).unwrap_err();
+        assert!(refused.to_string().contains(why), "{args}: {refused}");
+    }
+    quiet(&mut old, "a machine from before").await;
+
+    // Used for a new profile: planned with the way's own check, and signed in
+    // only on the machine's word that it passed.
+    let mut made = |integration: &str, name: &str, provider: Option<&str>| {
+        if name == "Work" {
+            client.done("integration.connect", json!({ "integration_id": integration, "default_node": id }));
+        }
+        let mut args = json!({ "integration_id": integration, "name": name, "slug": name.to_lowercase() });
+        if let Some(provider) = provider {
+            args["provider"] = json!(provider);
+        }
+        client.created("integration.profile_add", args)
+    };
+    let (cloudflare, aws, typed, planetscale, tailscale) = (made("cloudflare", "Work", Some("oauth")), made("aws", "Work", None), made("cloudflare", "Token", Some("api_token")), made("planetscale", "Work", None), made("tailscale", "Work", None));
+    let row = |profile: &str| hub.client().get("row", json!({ "kind": "integration_profile", "id": profile }))["row"].clone();
+    let state = |profile: &str| row(profile)["auth_state"].as_str().unwrap_or_default().to_owned();
+    let account = |profile: &str| row(profile)["account_label"].as_str().unwrap_or_default().to_owned();
+    assert_eq!(state(&cloudflare), "unchecked");
+    let not = |fault: LocalSigninFault| IntegrationResult::LocalSigninAdopted { adopted: false, saved: Vec::new(), account_label: None, fault: Some(fault) };
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    let IntegrationOp::ProfileLocalSigninAdopt { run, source, expect_json, .. } = next(&mut studio, not(LocalSigninFault::Unreachable)).await else { panic!("an adoption") };
+    assert_eq!((run.argv, run.profile.as_str(), source), (words(&["auth", "whoami", "--json"]), "work", LocalSigninSource::CloudflareLocalConfig));
+    assert_eq!(expect_json, [("authenticated".to_owned(), json!(true)), ("tokenValid".to_owned(), json!(true))].into());
+    let said = asked.await.unwrap().unwrap()["output"].clone();
+    assert!(said["ok"] == false && said["error"].as_str().unwrap().starts_with("Pill couldn't reach"), "{said}");
+    assert_eq!(state(&cloudflare), "unchecked", "nothing was found of it");
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    next(&mut studio, not(LocalSigninFault::Rejected)).await;
+    let said = asked.await.unwrap().unwrap()["output"].clone();
+    assert_eq!(said["error"], "The Cloudflare CLI sign-in on Studio has expired or was revoked. Renew it there, or sign in below.");
+    // The profile's own page has nothing "below".
+    assert_eq!((state(&cloudflare).as_str(), row(&cloudflare)["auth_reason"].as_str()), ("expired", Some("The Cloudflare CLI sign-in on Studio has expired or was revoked.")));
+    // A check that did not finish says nothing of the sign-in.
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": typed }));
+    assert!(asked.await.unwrap().unwrap_err().to_string().contains("signs in another way"));
+    let asked = send(ADOPT, json!({ "integration_id": "aws", "profile_id": aws }));
+    next(&mut studio, not(LocalSigninFault::CheckFailed)).await;
+    let said = asked.await.unwrap().unwrap()["output"].clone();
+    assert!(said["error"].as_str().unwrap().starts_with("Pill couldn't check the AWS CLI sign-in on Studio."), "{said}");
+    assert_eq!(state(&aws), "unchecked");
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    next(&mut studio, IntegrationResult::LocalSigninAdopted { adopted: true, saved: vec!["SOMETHING_ELSE".into()], account_label: Some("jane.doe@mail.example.com".into()), fault: None }).await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"], json!({ "kind": "integration_local_signin_adopted", "ok": true, "saved_keys": [], "account_label": "jane.doe@mail.example.com" }));
+    // Whose it is, kept by the hub as it is said good: no sheet writes it.
+    assert_eq!((state(&cloudflare).as_str(), account(&cloudflare).as_str()), ("ok", "jane.doe@mail.example.com"));
+
+    // Signed in again and canceled while its machine checks: the machine is
+    // told which press, and the profile is left as it was, no check asked.
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare, "attempt": "press-0001" }));
+    let order = tokio::time::timeout(QUICK, studio.until("the adoption", order_of)).await.unwrap();
+    assert!(matches!(&order.op, IntegrationOp::ProfileLocalSigninAdopt { attempt, .. } if attempt == "press-0001"), "{order:?}");
+    let canceled = send(CANCEL, json!({ "integration_id": "cloudflare", "profile_id": cloudflare, "node_id": id, "attempt": "press-0001" }));
+    let op = next(&mut studio, IntegrationResult::LocalSigninCancelled { stopped: true }).await;
+    assert_eq!(op, IntegrationOp::ProfileLocalSigninCancel { integration_id: "cloudflare".into(), profile: "work".into(), attempt: "press-0001".into() });
+    assert_eq!(canceled.await.unwrap().unwrap()["output"], json!({ "kind": "integration_local_signin_cancelled", "stopped": true }));
+    studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result: not(LocalSigninFault::Cancelled) })).await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["error"], "Sign-in was canceled before it finished.");
+    quiet(&mut studio, "a canceled press asks for no check").await;
+    assert_eq!((state(&cloudflare).as_str(), account(&cloudflare).as_str()), ("ok", "jane.doe@mail.example.com"));
+    for (args, why) in [
+        (json!({ "integration_id": "cloudflare", "profile_id": cloudflare }), "attempt"),
+        (json!({ "integration_id": "cloudflare", "profile_id": cloudflare, "attempt": "../../x" }), "attempt"),
+        (json!({ "integration_id": "cloudflare", "attempt": "press-0001" }), "profile_id"),
+    ] {
+        let refused = client.cmd(CANCEL, args.clone()).unwrap_err();
+        assert!(refused.to_string().contains(why), "{args}: {refused}");
+    }
+    // One kept as another account's is that account's at once.
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    next(&mut studio, IntegrationResult::LocalSigninAdopted { adopted: true, saved: Vec::new(), account_label: Some("octo-home".into()), fault: None }).await;
+    asked.await.unwrap().unwrap();
+    assert_eq!(account(&cloudflare), "octo-home");
+    // One signed in already that is not replaced stays so only on a check of
+    // its own.
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    next(&mut studio, not(LocalSigninFault::Rejected)).await;
+    assert!(matches!(next(&mut studio, IntegrationResult::Probed { found: true, ok: true, reason: None }).await, IntegrationOp::Probe { .. }));
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"], false);
+    assert_eq!(state(&cloudflare), "ok");
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    next(&mut studio, not(LocalSigninFault::Rejected)).await;
+    next(&mut studio, IntegrationResult::Probed { found: true, ok: false, reason: Some("its test failed: not signed in".into()) }).await;
+    asked.await.unwrap().unwrap();
+    assert_eq!(state(&cloudflare), "expired");
+
+    // AWS's key ID is sealed on its machine: planned as a secret there, for
+    // the check and every run after. It does not say whose it is, so the
+    // name of the one before goes.
+    client.done("integration.profile_update", json!({ "profile": aws, "account_label": "the-account-before" }));
+    let asked = send(ADOPT, json!({ "integration_id": "aws", "profile_id": aws }));
+    let saved = words(&["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]);
+    let IntegrationOp::ProfileLocalSigninAdopt { run, .. } = next(&mut studio, IntegrationResult::LocalSigninAdopted { adopted: true, saved: saved.clone(), account_label: None, fault: None }).await else { panic!("an adoption") };
+    assert!(saved.iter().all(|name| run.secret_envs.contains(name)) && !run.profile_env.contains_key("AWS_ACCESS_KEY_ID"), "{run:?}");
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["saved_keys"], json!(saved));
+    assert_eq!((state(&aws).as_str(), account(&aws).as_str()), ("ok", ""));
+    client.done("integration.profile_update", json!({ "profile": aws, "provider": "access_key", "fields": { "access_key_id": "AKIAEXAMPLE000000001" } }));
+    client.done("integration.profile_update", json!({ "profile": planetscale, "fields": { "organization": "acme", "service_token_id": "abc" } }));
+    for (integration, profile, why) in [("aws", &aws, "values of its own"), ("planetscale", &planetscale, "values of its own"), ("cloudflare", &typed, "signs in another way")] {
+        let refused = client.cmd(ADOPT, json!({ "integration_id": integration, "profile_id": profile })).unwrap_err();
+        assert!(refused.to_string().contains(why), "{integration}: {refused}");
+    }
+    // Beside a sign-in of its own, a copied token goes where a pasted one
+    // does: a profile naming no way takes it, one that signs in the other
+    // way never.
+    let asked = send(DETECT, json!({ "integration_id": "flyctl", "node_id": id }));
+    next(&mut studio, IntegrationResult::LocalSigninDetected { found: true, account_hint: None, detail: None }).await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["provider_hint"], "api_token");
+    client.done("integration.connect", json!({ "integration_id": "flyctl", "default_node": id }));
+    let mut fly = |name: &str, provider: Option<&str>| {
+        let mut args = json!({ "integration_id": "flyctl", "name": name, "slug": name.to_lowercase() });
+        if let Some(provider) = provider {
+            args["provider"] = json!(provider);
+        }
+        client.created("integration.profile_add", args)
+    };
+    let (copied, browser) = (fly("Copied", None), fly("Browser", Some("browser")));
+    let asked = send(ADOPT, json!({ "integration_id": "flyctl", "profile_id": copied }));
+    let IntegrationOp::ProfileLocalSigninAdopt { run, .. } = next(&mut studio, IntegrationResult::LocalSigninAdopted { adopted: true, saved: words(&["FLY_API_TOKEN"]), account_label: None, fault: None }).await else { panic!("an adoption") };
+    assert_eq!(run.required_secret_envs, words(&["FLY_API_TOKEN"]));
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"], true);
+    let refused = client.cmd(ADOPT, json!({ "integration_id": "flyctl", "profile_id": browser })).unwrap_err();
+    assert!(refused.to_string().contains("signs in another way"), "{refused}");
+    // Tailscale's own check runs nothing: its machine's word alone.
+    let asked = send(ADOPT, json!({ "integration_id": "tailscale", "profile_id": tailscale }));
+    next(&mut studio, not(LocalSigninFault::NotFound)).await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"], false);
+    assert_ne!(state(&tailscale), "ok");
+    // Up, then once not answering: that may pass, so it stays as it was,
+    // whatever the words shown for it.
+    let asked = send(ADOPT, json!({ "integration_id": "tailscale", "profile_id": tailscale }));
+    next(&mut studio, IntegrationResult::LocalSigninAdopted { adopted: true, saved: Vec::new(), account_label: None, fault: None }).await;
+    asked.await.unwrap().unwrap();
+    assert_eq!(state(&tailscale), "ok");
+    let asked = send(ADOPT, json!({ "integration_id": "tailscale", "profile_id": tailscale }));
+    next(&mut studio, not(LocalSigninFault::Unreachable)).await;
+    let said = asked.await.unwrap().unwrap()["output"].clone();
+    assert!(said["error"].as_str().unwrap().contains("Check again") && !said["error"].as_str().unwrap().contains("Try again"), "{said}");
+    assert_eq!((state(&tailscale).as_str(), row(&tailscale)["health_consecutive_failures"].as_u64()), ("ok", Some(1)));
+    quiet(&mut studio, "nothing more was asked").await;
 }

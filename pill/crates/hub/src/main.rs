@@ -63,6 +63,10 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 extern "C" {
     /// Sets an option of mimalloc's unless its environment variable did.
     fn mi_option_set_default(option: libc::c_int, value: libc::c_long);
+    /// Gives back what mimalloc holds free: the calling thread's, and the
+    /// pages threads that ended left behind. `force`: all of it at once,
+    /// however long it takes.
+    fn mi_collect(force: bool);
 }
 
 /// mimalloc's `mi_option_purge_delay`, which its crate does not name: how
@@ -960,9 +964,9 @@ pill-hub threads register '<args as JSON>'      register a thread (thread.regist
 pill-hub get <row|rows|thread|transcript|changes|events|queue|nodes|status|commands|secrets|requests|gateway|tools|devices|clients|reads> ['<JSON>']
 pill-hub refresh-connection          looks again at how screens reach the hub (after `tailscale serve`, say)
 pill-hub follow [<rev>] [--events]
-pill-hub secret <name> [--drop]      (the value is read from standard input)
+pill-hub secret <name> [--drop]      (before the first device is paired; the value is read from standard input)
 pill-hub vault-import <name> --kind <generic|api_key|password|totp|card|custom> [--label <label>] [--owner workspace|project:<id>] [--replace]
-                                     (the typed secret is read from standard input, never shown)
+                                     (before the first device is paired; the typed secret is read from standard input, never shown)
 pill-hub usage [--range 24h|7d|30d|90d|all] [--tz <IANA>] [--group-by model|provider|harness|role|project|thread|outcome] [--json]
 pill-hub usage rebuild               build the usage rollups again from the events kept
 pill-hub usage demo [--days N]       the demo workspace's usage (a hub run with PILL_HUB_USAGE_DEMO=1)
@@ -1058,15 +1062,25 @@ fn trim_c_heap() {
 #[cfg(all(target_os = "linux", not(target_env = "gnu")))]
 fn trim_c_heap() {}
 
+/// Hands back to the system what either allocator holds free: the C
+/// library's (SQLite's), and of Rust's own what threads that ended left (the
+/// blocking pool's come and go), which no thread looks at again by itself.
+#[cfg(target_os = "linux")]
+fn trim_heaps() {
+    trim_c_heap();
+    // SAFETY: mimalloc is this program's allocator, and its `mi_collect` may
+    // be called from any thread at any time; it frees nothing still in use.
+    unsafe { mi_collect(false) };
+}
+
 /// Starts the thread that, every `trim_ms` (0: never), hands back to the
-/// system the memory the C library has freed and still holds (SQLite's:
-/// Rust's own goes back by itself), and every [`memory::EVERY`] says so
-/// when the hub holds more than `PILL_HUB_RSS_WARN_MIB` (0: never).
+/// system the memory its allocators have free and still hold
+/// ([`trim_heaps`]), and every [`memory::EVERY`] says so when the hub holds more than `PILL_HUB_RSS_WARN_MIB` (0: never).
 #[cfg(target_os = "linux")]
 fn housekeeping(trim_ms: u64) -> Result<(), String> {
     use std::time::Instant;
     let warn_mib = memory::warn_mib(std::env::var("PILL_HUB_RSS_WARN_MIB").ok().as_deref())?;
-    let trim_every = (cfg!(target_env = "gnu") && trim_ms > 0).then(|| Duration::from_millis(trim_ms));
+    let trim_every = (trim_ms > 0).then(|| Duration::from_millis(trim_ms));
     let watch_every = (warn_mib > 0).then_some(memory::EVERY);
     let Some(tick) = trim_every.into_iter().chain(watch_every).min() else { return Ok(()) };
     std::thread::spawn(move || {
@@ -1075,7 +1089,7 @@ fn housekeeping(trim_ms: u64) -> Result<(), String> {
         loop {
             std::thread::sleep(tick);
             if trim_every.is_some_and(|every| trimmed.elapsed() >= every) {
-                trim_c_heap();
+                trim_heaps();
                 trimmed = Instant::now();
             }
             if watch_every.is_some_and(|every| watched.elapsed() >= every) {
@@ -1408,6 +1422,35 @@ mod tests {
             super::purge_at_once();
             assert_eq!(get(super::PURGE_DELAY), 0);
         }
+    }
+
+    /// What ended threads left is given back while others still allocate,
+    /// and nothing in use is touched.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn heaps_are_trimmed_under_threads_that_come_and_go() {
+        let kept: Vec<Vec<u8>> = (0..64u8).map(|n| vec![n; 10_000]).collect();
+        let left = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8u8).map(|n| scope.spawn(move || (0..200).map(|size| vec![n; size * 64]).collect::<Vec<_>>())).collect();
+            for _ in 0..20 {
+                super::trim_heaps();
+            }
+            threads.into_iter().map(|thread| thread.join().unwrap()).collect::<Vec<_>>()
+        });
+        super::trim_heaps();
+        assert!(kept.iter().enumerate().all(|(n, bytes)| bytes.iter().all(|byte| usize::from(*byte) == n)));
+        assert!(left.iter().enumerate().all(|(n, made)| made.iter().flatten().all(|byte| usize::from(*byte) == n)));
+        drop(left);
+        super::trim_heaps();
+    }
+
+    /// Housekeeping starts with a trim, and with neither a trim nor a watch.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn housekeeping_starts_with_and_without_a_trim() {
+        super::housekeeping(1).unwrap();
+        super::housekeeping(0).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 
     /// A SIGHUP and a hub-only swap leave this machine's node running; a

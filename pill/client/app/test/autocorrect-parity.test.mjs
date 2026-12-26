@@ -24,6 +24,7 @@ const KINDS = { ".tsx": ts.ScriptKind.TSX, ".jsx": ts.ScriptKind.JSX, ".ts": ts.
 
 /** Fields that turn spellcheck off yet keep the keyboard's autocorrect, by file: how many, and why. */
 const PROSE = {
+  "src/runs/Runs.tsx": [1, "a routine's instructions, written to an agent in plain words"],
   "src/settings/Dictation.tsx": [1, "the dictation prompt, written to a model in plain words"],
 };
 
@@ -185,6 +186,7 @@ test("the shared fields keep autocorrect for prose, and the callers that are pro
   // The callers that rule reaches: each is prose. A new one is a choice: prose, or `mono` for a token, a script or a path.
   const prose = elements("Field", (named) => named("multiline") && !named("mono"));
   assert.deepEqual(prose, [
+    "src/roles/AddRole.tsx", // the same words, in the redesigned Roles' sheet
     "src/roles/Roles.tsx", // a role's "When to use", written for the other agents in plain words (#41191)
     "src/settings/ProjectParts.tsx", // the project's Description
     "src/settings/Skills.tsx", // a skill's Description

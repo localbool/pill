@@ -232,6 +232,22 @@ test("Composer: every explicit refusal rolls back to the draft, whole, and a thr
   assert.match(composer, /removeEmpty\(\{ cmd: sent\.id \}\);\n\s+say\(attachReason\(s,/, "the waited-for Home send");
 });
 
+test("Composer: a refusal while the composer is still drawn gives its emptied field the words back, never over what was typed since", () => {
+  const rb = composer.slice(composer.indexOf("const rollBack = (why: string, made: boolean"), composer.indexOf("const keptThread = (why: string) => {"));
+  const at = (part) => {
+    const i = rb.indexOf(part);
+    assert.ok(i >= 0, part);
+    assert.equal(rb.indexOf(part, i + 1), -1, `once: ${part}`);
+    return i;
+  };
+  const inOrder = (...parts) => parts.map(at).reduce((a, b, i) => (assert.ok(a < b, `${parts[i - 1]} before ${parts[i]}`), b));
+  assert.match(rb, /const here = mounted && shownKey === key;\n\s+const empty = !draftOf\(key\)\.trim\(\) && \(!here \|\| \(!editing\(\) && !\(field\?\.value \?\? ""\)\.trim\(\)\)\);\n\s+if \(empty\) \{/);
+  // The pastes before the words that name them; the field's words before the citations that go into it; why last.
+  inOrder("return keptThread(why);", "restorePastes(key, pasted);", "if (empty) {", "keepDraft(key, typed);", "field?.load(typed);", "restoreCites(key, citedNow);", "restoreAttached(key, x.notes, x.refs);", "go(from, { replace: true });", "say(why);");
+  // Marked as given back only with the field given them: else the draft's own sync skips it, and leaving wipes the draft.
+  assert.match(rb, /if \(shownKey === key\) lastKept = lastStored = typed;\n\s+if \(here\) \{\n\s+setText\(typed\);\n\s+if \(spoken\) setDictatedSig\(true\);\n\s+setTagPicks\(picks\);\n\s+field\?\.load\(typed\);\n\s+\}\n\s+\}/);
+});
+
 test("Composer: the project is read once, at Send; nothing answered later reads the screen's (Review 2 P2-A, minor C)", () => {
   // The synchronous attached create (the last snapshot): the send-while-uploading path above it takes its own.
   const send = composer.slice(composer.lastIndexOf("const from = place();"), composer.indexOf("const was = editing();"));
@@ -272,6 +288,6 @@ test("Composer: a message with what it carries is drawn as sent only where the n
 });
 
 test("Composer: Edit is offered by one rule on the phone and beside the row: never the device's own copy, nor a block its hub wrote", () => {
-  assert.match(composer, /const editable = \(m: Row\) => m\.carries !== true && !\(mayCarryAttached\(m\) && readAttached\(str\(m\.text\)\)\);/);
+  assert.match(composer, /const editable = \(m: Row\) => m\.local !== true && m\.carries !== true && !\(mayCarryAttached\(m\) && readAttached\(str\(m\.text\)\)\);/);
   assert.equal(composer.match(/<Show when=\{editable\(m\(\)\)\}>/g)?.length, 2);
 });

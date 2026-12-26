@@ -5,6 +5,7 @@
 // ExtensionPairSetup.tsx), and what it asks for is drawn from the manifest's lists (SetupFields.tsx).
 //
 //   div.um-int-setup
+//     section.um-int-adopt     a sign-in already on the machine chosen, where one was found (LocalAdoptPanel.tsx)
 //     div.um-int-setup-top     the way in, where there are several, before anything waits
 //     div.um-int-setup-main    a fault's note, how it is set up (SetupGuide.tsx), then the kind's own body (or the last step)
 //     div.um-int-setup-on      "Runs on" (or "Sign-in kept on"), and Ruling 36's switch, while nothing waits
@@ -20,19 +21,20 @@
 
 import { REVIEW, plays } from "../../kit/pieces";
 import { Seal } from "../../kit/Seal";
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Btn, Confirm, Field, Live, Note, Seg, Select, Sheet as KitSheet, Skeleton, Toggle, phone, toast } from "../../kit";
 import { go, hashOf, place, settingsAt } from "../../route";
 import { clearLeaving } from "../../kit/motion";
 import { useModel } from "../../model";
 import { asSentence } from "../../shell/refusals";
+import { linePairsByNode, status } from "../../sync";
 import { Ic, str } from "../../ui";
 import { FaultNote, IntegrationIcon, Scopes, permissionsFor } from "./parts";
 import { SetupGuide, guideOnSheet } from "./SetupGuide";
 import { copyAs, failureCopy } from "./failureCopy";
 import type { FailureCopy } from "./failureCopy";
-import { closeSetup, openIntegrations, setupRequest } from "./launch";
+import { closeSetup, openIntegrations, openSetup, setupRequest } from "./launch";
 import type { SetupRequest } from "./launch";
 import {
   connect as connectCall,
@@ -46,7 +48,10 @@ import {
   ownerStep,
   ownerStepComplete,
   nodeCapabilities,
+  pairPoll,
   profileAdd,
+  profileLocalSigninAdopt,
+  profileLocalSigninCancel,
   profileSecretClear,
   profileSecretImport,
   profileSecretSet,
@@ -65,12 +70,19 @@ import {
   useCatalog,
   useMachines,
 } from "./api";
-import { CAN, cap, eachMachine, eligible, entryOf, firstHost, hubName, keptValues, levelWord, machineIn, machineName, needs, offeredLevels, defaultLevel, policyFor, startLevel, profileMachine, signsInWith, slug, vendorOf } from "./catalog";
+import { CAN, cap, eachMachine, eligible, entryOf, firstHost, hubName, keptValues, levelWord, machineIn, machineName, mayPasteCode, needs, offeredLevels, pastesCode, defaultLevel, policyFor, raiseNeeded, rankOf, startLevel, profileMachine, signsInWith, slug, vendorOf, authStateOf, unifiedChildrenOf, unifiedParentOf } from "./catalog";
+import { BrowserChips } from "./BrowserChips";
+import type { BrowserPicking } from "./BrowserChips";
+import { fillWords } from "./ExtensionPairSetup";
+import { DIA, browserOptions, firstPick, storeNamed } from "./browserPick";
+import type { BrowserOption } from "./browserPick";
 import { WayLine, WaysChoice, WaysList, quietWay, waysMode } from "./SetupFields";
 import { LinkScopes } from "./StripeLinkWallet";
 import { isLinkScoped } from "./stripeLink";
 import { clampOffered, grantsOf, wholeStart } from "./AccessSheet";
 import { KindBody } from "./SetupKinds";
+import { useLocalAdopt } from "./LocalAdoptPanel";
+import { adoptAccount, attemptId } from "./localAdopt";
 import { entryLetsIn } from "./Detail";
 import { finishOthers, sheetEnd, testFailWords } from "./setupEnd";
 import { AUTH_KINDS } from "./types";
@@ -79,7 +91,7 @@ import { madeRows } from "./madeRows";
 import { goneAlready, mendMade, providerSwitchForbidden, sameValues, swapsAccount, valuesSent, writeAgain } from "./profileWrites";
 import type { ProfileWrites, Written } from "./profileWrites";
 import { accountWords, againWays, importRefusal, importsLocally, wayForMachine, waysByMachine } from "./localImport";
-import type { Answer, CatalogList, HostBlocked, OwnerStepRun, PromptKind, StepFound, TelegramMode } from "./api";
+import type { Answer, CatalogList, HostBlocked, OwnerStepEnd, OwnerStepRun, PromptKind, StepFound, TelegramMode } from "./api";
 import type { AuthKind, ConnectionRow, Entry, Level, Machine, ProfileRow, RawWay, Stage } from "./types";
 
 // ------------------------------------------------------------------ what a kind and the frame say to each other
@@ -111,12 +123,12 @@ export interface KindParts {
   kept?: () => string;
   /** What the kind says under "Runs on", where it turns on the machine chosen. */
   last?: () => JSX.Element;
-  /** The kind draws the level itself (a key's "Give it these permissions"). */
-  ownLevel?: () => boolean;
   /** The member closed the sheet before it was done. A promise where its step names what the sheet made: that is taken back after it. */
   cancel?: () => void | Promise<unknown>;
   /** While true, the kind's own `alt` ("Stop waiting") stands in for the foot's Cancel; ×, Escape and the backdrop still close. */
   replacesCancel?: () => boolean;
+  /** Nothing can be begun from this screen: the foot's one button closes the sheet, there is nothing to cancel. */
+  onlyCloses?: () => boolean;
   /** What the step waits on, at the foot's start before its buttons ("Waiting for scan…"), where the kind says it there. */
   status?: () => JSX.Element | null;
 }
@@ -139,6 +151,8 @@ export interface Made {
   closes?: boolean;
   profile?: string;
   connection?: string;
+  /** The hub kept the account with the check that passed (a sign-in already on the machine): the sheet writes none. */
+  accountKept?: boolean;
 }
 
 /** A sign-in run through the hub's calls, as a kind asks for it. */
@@ -156,7 +170,8 @@ export interface Flow {
   /**
    * The sign-in's page shows a code the member pastes back (`pastesCode`): called once the sign-in can take it, with
    * how to hand it over. That answers "" where it was taken, else why not, and the code may be pasted again; what
-   * comes of a code taken is the run's own end. With `stream` alone.
+   * comes of a code taken is the run's own end. With `stream` alone. A sign-in that may also finish by itself
+   * (`mayPasteCode`) goes on doing so until a code is given.
    */
   code?: (send: (code: string) => Promise<string>) => void;
   /** No profile: a tool with nothing to sign in to is only added. */
@@ -177,6 +192,20 @@ export interface Flow {
   imports?: boolean;
   /** Where a one-click sign-in has got to: the machine reading the app, then the test. */
   phase?: (p: "import" | "test") => void;
+  /**
+   * The machine copies a sign-in its own CLI keeps into the profile, and checks it live before it does (`localAdopt.ts`):
+   * `way`, the way in the profile signs in with ("" for the integration's own, or the one kept from before its ways);
+   * `node`, the machine it was found on and the press named: every step is there or none is, whatever connects meanwhile.
+   */
+  adopts?: {
+    way: string;
+    node: string;
+    verifying: () => void;
+    /** It is the profile's: what follows is drawn as after any other sign-in of its way. */
+    kept: () => void;
+    /** Why it was not used, said beside it: the ways in are back as they were, never as a try of theirs that failed. */
+    missed: (why: string, details: string) => void;
+  };
   /** Empties every sealed field, once the secrets are handed over. */
   clear?: () => void;
   /** Non-secret values the profile keeps, by input name (6.6 rule 9). */
@@ -279,7 +308,71 @@ export interface Setup {
   /** Whether a call that began at `gen` still counts (the stage has not moved on and the sheet is open). */
   live: (gen: number) => boolean;
   gen: () => number;
+  /**
+   * Your Browser's sheet, Dia among its browsers (`Unified`): the browser chosen, the browsers the chosen machine has,
+   * and the choice's options there. Left out for every other sheet, whose browser (where it has one) is its own.
+   */
+  unified?: {
+    pick: () => string;
+    choose: (id: string) => void;
+    detected: () => string[];
+    options: () => BrowserOption[];
+    /** The machines' browsers are read by the sheet: the kind never reads them for itself. */
+    polls: true;
+  };
 }
+
+/**
+ * Your Browser's sheet, Dia among its browsers (wiki `architecture/integrations/your-browser-and-dia-unification` 3.2):
+ * one sheet whose body is Your Browser's own (an extension paired, `your-browser`) or Dia's (a local permission, `dia`)
+ * by the browser chosen. Each backend keeps its own frame, connection and profiles; what the sheet keeps across them is
+ * here: the browser chosen, what each machine has (read before anything is connected there), and the machine and the
+ * level carried from one body to the other.
+ */
+interface Unified {
+  /** Your Browser: the entry the sheet is titled by. */
+  parent: Entry;
+  /** The backend drawn: the parent's, or Dia's. */
+  backend: () => string;
+  pick: () => string;
+  choose: (id: string, carry: { node: string; level?: Level }) => void;
+  /** `undefined` while the machine has not answered yet. */
+  detected: (host: string) => string[] | undefined;
+  setDetected: (host: string, list: string[]) => void;
+  /** Dia is offered on that machine: a Mac, with Dia in the catalog. */
+  offersDia: (host: string) => boolean;
+  /** The sheet was opened to sign one profile in again: no other browser is offered. */
+  fixed: boolean;
+  /** Dia's profile on a machine, where it is connected there already: its sheet allows it again there. */
+  diaOn: (node: string | undefined) => ProfileRow | undefined;
+  /**
+   * The take-back of what a body gave way with (another browser chosen after it made rows, a failed Continue): the
+   * next body's first create waits for it, and never builds on a connection it took back (`gone`). Review 1 P1-1.
+   */
+  settle: (p: Promise<unknown>) => void;
+  settled: () => Promise<void>;
+  /** Connections a body took back (or is taking back): never built on by the other body, nor this one drawn again. */
+  gone: Set<string>;
+  /** The body drawn now, by its key: a body that is no longer it gave way (another browser, or Dia drawn again). */
+  drawn: () => string;
+  /**
+   * Dia's body drawn again for another machine chosen under Runs on, where Dia is (or is not) connected already: its
+   * Allow again there, or a new one (Review 1 M8).
+   */
+  redraw: (carry: { node: string; level?: Level }) => void;
+}
+
+/** What an embedded frame hands its sheet: its title, its foot and its close. */
+interface Slot {
+  title: () => JSX.Element;
+  foot: () => JSX.Element;
+  close: () => void;
+  /** The browser choice over the body, while nothing is begun; else none. */
+  browser: () => BrowserPicking | null;
+}
+
+/** What each machine was last found to have, so a sheet opened again draws it at once and reads it again behind. */
+const foundOn: Record<string, string[]> = {};
 
 /** The kinds that need the member at the machine (Ruling 5): a machine with no screen is listed disabled for them. */
 export const SCREEN_KINDS: ReadonlySet<AuthKind> = new Set(["qr_code", "browser_session", "extension_pair", "local_permission"]);
@@ -322,6 +415,16 @@ export function titleOf(o: { name: string; kind: AuthKind; again?: { name: strin
   }
   if (o.more) return o.kind === "extension_pair" ? "Pair another browser" : `New ${o.name} profile`;
   return o.kind === "none" ? `Add ${o.name}` : `Connect ${o.name}`;
+}
+
+/**
+ * Your Browser's sheet's title, the same whichever browser's body is drawn: "Connect Your Browser" the first time,
+ * "Add a browser" once any is connected; a profile signed in again keeps its own ("Pair Chrome again", "Allow Dia
+ * again").
+ */
+export function unifiedTitle(o: { parent: string; kind: AuthKind; again?: { name: string }; dia: boolean; more: boolean }): string {
+  if (o.again) return o.dia ? `Allow ${DIA.name} again` : titleOf({ name: o.parent, kind: o.kind, again: o.again, more: false });
+  return o.more ? "Add a browser" : `Connect ${o.parent}`;
 }
 
 /** A name not yet taken: the base, then "Chrome 2", "Chrome 3". */
@@ -455,7 +558,13 @@ function SetupSheet(props: { request: SetupRequest }): JSX.Element {
       <Show when={instead() === "wait"}>
         <CatalogWait entry={entry()!} again={again()} more={more()} catalog={catalog} open={open()} onClose={close} onRise={rise} onGone={gone} />
       </Show>
-      <For each={framed()}>{(e) => <Frame request={req} entry={e} catalog={catalog} rows={rows} machines={machines} model={model} open={open} setOpen={setOpen} inPlace={stood} />}</For>
+      <For each={framed()}>
+        {(e) => {
+          const both = untrack(() => unifiedOf(catalog(), e));
+          const x: FrameProps = { request: req, entry: e, catalog, rows, machines, model, open, setOpen, inPlace: stood };
+          return both ? <UnifiedSheet {...x} {...both} /> : <Frame {...x} />;
+        }}
+      </For>
     </>
   );
 }
@@ -519,6 +628,87 @@ function CatalogWait(props: { entry: Entry; again?: ProfileRow; more: boolean; c
   );
 }
 
+/** The entry Your Browser's sheet is titled by and the one shown under it (Dia), where `entry` is either; else none. */
+function unifiedOf(catalog: readonly Entry[], entry: Entry): { parent: Entry; child: Entry } | undefined {
+  const id = unifiedParentOf(entry.id) ?? (unifiedChildrenOf(entry.id).length ? entry.id : "");
+  const parent = id ? entryOf(catalog, id) : undefined;
+  const child = parent ? entryOf(catalog, unifiedChildrenOf(parent.id)[0]) : undefined;
+  return parent && child ? { parent, child } : undefined;
+}
+
+/** Your Browser's sheet, Dia among its browsers: one sheet that stays open as the browser chosen swaps its body. */
+function UnifiedSheet(props: FrameProps & { parent: Entry; child: Entry }): JSX.Element {
+  const { request: req, entry, catalog, rows, machines, model, open, setOpen, parent, child } = props;
+  const [pick, setPick] = createSignal(entry.id === child.id ? DIA.id : "", { ownedWrite: true });
+  const [carry, setCarry] = createSignal<{ node?: string; level?: Level }>({}, { ownedWrite: true });
+  const [seen, setSeen] = createSignal<Record<string, string[]>>({ ...foundOn }, { ownedWrite: true });
+  const [slot, setSlot] = createSignal<Slot | null>(null, { ownedWrite: true });
+  const backend = createMemo(() => (pick() === DIA.id ? child.id : parent.id));
+  const [round, setRound] = createSignal(0, { ownedWrite: true });
+  const body = createMemo(() => `${backend()}#${round()}`);
+  const isMac = (host: string) => machines().find((m) => m.id === host)?.os === "macOS";
+  /** Dia's profile on `node`, where it is connected there already. */
+  const diaOn = (node: string | undefined) => {
+    if (!node) return undefined;
+    const k = connectionOf(rows.connections(), child.id);
+    return profilesOf(rows.profiles(), child.id).find((p) => profileMachine(k, p) === node);
+  };
+  let backs: Promise<unknown> = Promise.resolve();
+  const u: Unified = {
+    parent,
+    backend,
+    pick,
+    choose: (id, c) => {
+      setCarry({ node: c.node || undefined, level: c.level });
+      setPick(id);
+    },
+    detected: (host) => seen()[host],
+    setDetected: (host, list) => {
+      foundOn[host] = list;
+      setSeen((was) => ({ ...was, [host]: list }));
+    },
+    offersDia: (host) => isMac(host),
+    fixed: !!req.again,
+    diaOn,
+    settle: (p) => {
+      backs = Promise.allSettled([backs, p.catch(() => undefined)]);
+    },
+    settled: async () => {
+      await backs;
+    },
+    gone: new Set(),
+    drawn: body,
+    redraw: (c) => {
+      setCarry({ node: c.node || undefined, level: c.level });
+      setRound((n) => n + 1);
+    },
+  };
+  /** The request each backend's frame is drawn for: the one asked for, or the other's, on the machine carried over. */
+  const requestFor = (id: string): SetupRequest => {
+    const c = untrack(carry);
+    const at = { ...(c.node ?? req.node ? { node: c.node ?? req.node } : {}), ...(c.level ?? req.level ? { level: c.level ?? req.level } : {}) };
+    const base: SetupRequest = id === entry.id ? req : { ...req, integration: id, again: undefined, provider: undefined, stage: undefined };
+    // Dia already connected on that Mac: its sheet allows it again there, never a second profile beside it.
+    const there = id === child.id && !base.again ? untrack(() => diaOn(at.node)) : undefined;
+    return { ...base, ...at, ...(there ? { again: there.id } : {}) };
+  };
+  /** The entry a backend's frame is drawn for: Dia by its browser's name in every sentence of it, never "Dia Browser". */
+  const entryFor = (id: string): Entry => {
+    const x = entryOf(catalog(), id) ?? entry;
+    return x.id === child.id ? { ...x, name: DIA.name } : x;
+  };
+  return (
+    <SheetShell open={open()} inPlace={props.inPlace} title={slot()?.title() ?? ""} onClose={() => slot()?.close()} foot={slot()?.foot() ?? null}>
+      <div class="um-int-uni">
+        <Show when={slot()?.browser()}>{(b) => <BrowserChips x={b()} />}</Show>
+        <For each={[body()]}>
+          {(key) => <Frame request={requestFor(key.split("#")[0] ?? "")} entry={entryFor(key.split("#")[0] ?? "")} catalog={catalog} rows={rows} machines={machines} model={model} open={open} setOpen={setOpen} unified={u} embed={setSlot} />}
+        </For>
+      </div>
+    </SheetShell>
+  );
+}
+
 /** The kit's sheet, marked as this pass's. */
 function SheetShell(props: { open: boolean; title: JSX.Element; onClose: () => void; foot: JSX.Element; inPlace?: boolean; children: JSX.Element }): JSX.Element {
   return (
@@ -540,6 +730,10 @@ interface FrameProps {
   setOpen: (v: boolean) => void;
   /** Its sheet takes the place of the wait's, already up. */
   inPlace?: boolean;
+  /** Your Browser's sheet, Dia among its browsers: the frame is one of its two bodies. */
+  unified?: Unified;
+  /** Drawn inside a sheet its parent keeps (`unified`): its title, foot and close are handed up, not drawn here. */
+  embed?: (slot: Slot) => void;
 }
 
 /**
@@ -552,7 +746,13 @@ function Frame(props: FrameProps): JSX.Element {
   const req = props.request;
   const e = props.entry;
   const rows = props.rows;
-  const conn = () => connectionOf(rows.connections(), e.id);
+  /** Which of Your Browser's bodies this frame is (`Unified.drawn`), as it was drawn. */
+  const drawnAs = props.unified ? untrack(props.unified.drawn) : "";
+  /** The connection, unless an earlier body of Your Browser's sheet took it back (`Unified.gone`). */
+  const conn = () => {
+    const k = connectionOf(rows.connections(), e.id);
+    return k && props.unified?.gone.has(k.id) ? undefined : k;
+  };
   /** Profiles this sheet made and removed to make again: the rows may still list one for a moment. */
   const removedDrafts = new Set<string>();
   const profiles = () => profilesOf(rows.profiles(), e.id).filter((p) => !removedDrafts.has(p.id));
@@ -602,6 +802,25 @@ function Frame(props: FrameProps): JSX.Element {
   };
   const kind = (): AuthKind => kindOf(wayOf(provider()));
 
+  // ---------------------------------------------------------------- a kept level no longer offered (#64359)
+  /** The level a profile signed in again is kept at: one that names none reads as the hub's serde default (`Profile.tsx`). */
+  const keptLevel: Level | undefined = again ? (again.capability_tier ?? "standard") : undefined;
+  /**
+   * The level it must be raised to first, where every level offered now is over the one it is kept at. None where the
+   * raise was asked for before the sheet opened (`req.level`: the profile page's own confirm), so it is never asked twice.
+   */
+  const raiseTarget = again && !req.level ? raiseNeeded(e, keptLevel) : undefined;
+  const [raiseConfirmed, setRaiseConfirmed] = createSignal(false, { ownedWrite: true });
+  /**
+   * No raise is waited on: until then no kind is drawn, so nothing can sign in, install or write at a level the member
+   * has not agreed to. It turns on the member's word alone, never on the machines (as `standing`, the foot reads it).
+   */
+  const raiseSettled = () => !raiseTarget || raiseConfirmed();
+  /** The raise is what the sheet asks now: a machine that is gone, or a way no longer offered, is said first. */
+  const needsRaise = () => !raiseSettled() && !nowhere() && !gone() && !wayGone;
+  /** Why it asks, as the profile's page says it, and of whom: the sheet opens from the integration's page too. */
+  const raiseWhy = [`${levelWord(keptLevel)} is no longer offered. Agents cannot use `, again?.name ?? "", " until you raise it."] as const;
+
   // ---------------------------------------------------------------- what the sheet holds
   const [stage, setStage] = createSignal<Stage>("idle", { ownedWrite: true });
   const [why, setWhy] = createSignal("", { ownedWrite: true });
@@ -609,8 +828,8 @@ function Frame(props: FrameProps): JSX.Element {
   const [now, setNow] = createSignal(Date.now(), { ownedWrite: true });
   // A raise signs in at the level asked for (7.2); a second sign-in otherwise keeps its profile's; a new one starts at
   // the highest offered.
-  // A kept profile without a level reads as the hub's serde default (`standard`, as `Profile.tsx` reads it), never raised.
-  const [level, setLevel] = createSignal<Level | undefined>(startLevel(e, req.level ?? (again ? (again.capability_tier ?? "standard") : undefined)), { ownedWrite: true });
+  // One kept under every level offered stays at its own until the member agrees to the raise (`agreeRaise`).
+  const [level, setLevel] = createSignal<Level | undefined>(raiseTarget ? keptLevel : startLevel(e, req.level ?? keptLevel), { ownedWrite: true });
   const [values, setValues] = createSignal<Record<string, string>>(keptValues(e, again?.fields), { ownedWrite: true });
   /** Those the way in chosen now asks for: what a vendor's own server is sent, and all its kind is given. */
   const askedNow = (all: Readonly<Record<string, string>> = values()) => keptValues(e, all, wayOf(provider()));
@@ -629,7 +848,7 @@ function Frame(props: FrameProps): JSX.Element {
    * waits on its sandbox, a machine's own MCP server does not, and a machine that is gone never does.
    */
   const letsIn = () => entryLetsIn(e, host(), props.machines(), !!props.machines.loaded?.(), sandboxesIntegrations);
-  /** The owner's off that did not save (P2-5): why, and the step to try again; the sheet stays open until it does. */
+  /** The owner's off, or a raise agreed to here, that did not save (P2-5): the step to try again; the sheet stays open until it does. */
   const [proxyRetry, setProxyRetry] = createSignal<Made | null>(null, { ownedWrite: true });
   const proxyMeant = () => proxyOn() && letsIn();
   const [asking, setAsking] = createSignal(false, { ownedWrite: true });
@@ -646,7 +865,7 @@ function Frame(props: FrameProps): JSX.Element {
    * hands on what it made, else calls it off and takes it back (setupEnd.ts).
    */
   const ends = sheetEnd<Made>({
-    onDone: (m) => req.onDone?.({ connection: m.connection, profile: m.profile, account: m.account, name: madeName || e.name }),
+    onDone: (m) => req.onDone?.({ connection: m.connection, profile: m.profile, account: m.account, name: madeName || e.name, integration: e.id }),
     callOff: () => callOff(),
   });
   /** Called off before it was done: a row a call still in flight makes after this is taken back as it lands. */
@@ -660,7 +879,14 @@ function Frame(props: FrameProps): JSX.Element {
   const ours = madeRows({
     inFlight,
     removeProfile: (id, at) => removeProfile(e.id, { id, node_id: at }, { node: at }),
-    disconnect,
+    // Your Browser's other body sees a connection this one takes back as gone at once, and again if it was refused.
+    disconnect: (id) => {
+      props.unified?.gone.add(id);
+      return disconnect(id).then((r) => {
+        if (r?.ok === false) props.unified?.gone.delete(id);
+        return r;
+      });
+    },
     keepsOtherThan: (id) => profiles().some((x) => x.id !== id),
     host: () => host(),
   });
@@ -669,6 +895,8 @@ function Frame(props: FrameProps): JSX.Element {
   let madeName = "";
   /** Ends the live sign-in running on the machine, where one runs (§15.3). */
   let endStream: (() => void) | undefined;
+  /** The press being checked on its machine (`f.adopts`), for a cancel to name. */
+  let adopting: { integration: string; profile: string; node: string; attempt: string } | undefined;
   /** Answers it, while it runs. */
   let answerStream: OwnerStepRun["answer"] | undefined;
   const stopStream = () => {
@@ -689,7 +917,21 @@ function Frame(props: FrameProps): JSX.Element {
   tick();
   onCleanup(() => {
     // The screen that drew the sheet went away (a thread closed, the address changed) while it was open: it ends as
-    // a close would, and the request goes with it, so no old sheet is drawn again by the next host.
+    // a close would, and the request goes with it, so no old sheet is drawn again by the next host. Your Browser's
+    // other body chosen (another browser, after a failed or stopped try) is no end of the sheet: it stays open and
+    // the member is never told it was cancelled (`onCancel`), but what this body began is called off and what it made
+    // is taken back, as a close would, so swapping Chrome and Dia never leaves a connection, profile or helper behind.
+    // The next body's first create waits for that take-back (`Unified.settled`). Review 1 P1-1.
+    const sheet = props.unified;
+    if (sheet && untrack(sheet.drawn) !== drawnAs) {
+      cancelled = true;
+      gen++;
+      stopStream();
+      stop();
+      const ending = (parts.cancel ?? kindCancel)?.();
+      sheet.settle(Promise.resolve(ending).catch(() => undefined).then(() => ours.takeBack()));
+      return;
+    }
     if (ends.cleanup(made())) queueMicrotask(() => setupRequest() === req && closeSetup());
     stop();
   });
@@ -698,7 +940,9 @@ function Frame(props: FrameProps): JSX.Element {
   const screen = () => needsScreen(wayOf(provider()));
   /** Each profile keeps its own machine: the one rule (`eachMachine`), with the way in chosen. */
   const each = () => eachMachine({ ...e, auth: kind() });
-  const elig = createMemo(() => eligible(e, props.machines(), { screen: screen() }));
+  // Dia's body in Your Browser's sheet offers every machine Your Browser runs on: one that is no Mac swaps the body to
+  // a Chromium browser there (below), rather than being listed as "Needs a Mac" with no way to it.
+  const elig = createMemo(() => eligible(props.unified && e.id !== props.unified.parent.id ? props.unified.parent : e, props.machines(), { screen: screen() }));
   const here = hereMachine();
   /** The machine a companion tool is already on: the sign-in goes where its window opens. */
   const tied = (): string => {
@@ -736,7 +980,9 @@ function Frame(props: FrameProps): JSX.Element {
   const isHere = () => !phone() && !!here && here === host();
   // A new profile of an entry that keeps a machine for each is put on the machine the member picks (Rulings 8, 43).
   // A retry after a failure never moves: the rows this sheet made are on the machine first chosen.
-  const fixedHost = () => !!again || rowsMade() || (!first && !each()) || !!tied() || elig().filter((n) => n.ok).length < 2;
+  // Dia allowed again only because it is connected on the machine carried over from Your Browser's other body (not a
+  // profile opened to be signed in again): Runs on still moves, and Dia's body is drawn again for the machine chosen.
+  const fixedHost = () => (!!again && !(props.unified && !props.unified.fixed)) || rowsMade() || (!first && !each()) || !!tied() || elig().filter((n) => n.ok).length < 2;
   /**
    * No machine can keep it, before a sign-in begins or after one ends: as `gone()`, never while one is on its way or
    * its profile is being named, so the last machine dropping for a moment never takes down a live sign-in or a made
@@ -854,17 +1100,20 @@ function Frame(props: FrameProps): JSX.Element {
   const faultDetails = () => raws.get(fault()) ?? "";
 
   // ---------------------------------------------------------------- the hub's calls, in the order a sign-in needs them
-  const install = async (): Promise<string> => {
+  const install = async (at = host()): Promise<string> => {
     if (e.tier === "remote") return "";
-    const a = await installCall(e.id, host());
+    const a = await installCall(e.id, at);
     return a.ok ? "" : toolWords(a.reason, `${e.name} could not be added to ${hostName()}.`);
   };
-  const connection = async (): Promise<{ id: string } | { reason: string }> => {
+  const connection = async (way?: string, at?: string): Promise<{ id: string } | { reason: string }> => {
+    // Your Browser's other body gave way with rows it is taking back: those go first, so this one never builds on them.
+    if (props.unified) await props.unified.settled();
     // One this sheet took back is never built on, even while the rows still list it.
     const k = conn();
     if (k && !ours.tookBack(k.id)) return { id: k.id };
     if (ours.connection) return { id: ours.connection };
-    const a = await inFlight.track(connectCall({ integration_id: e.id, ...(host() ? { default_node: host() } : {}), ...(provider() ? { way: provider() } : {}) }));
+    const [by, node] = [way ?? provider(), at ?? host()];
+    const a = await inFlight.track(connectCall({ integration_id: e.id, ...(node ? { default_node: node } : {}), ...(by ? { way: by } : {}) }));
     if (!a.ok) {
       if (cancelled) undo();
       return { reason: words(a.reason, `${e.name} did not connect.`) };
@@ -877,12 +1126,16 @@ function Frame(props: FrameProps): JSX.Element {
   };
   /** What is typed now, as it is sent. */
   const valuesNow = (): Record<string, string> => valuesSent({ ways, again, way: wayOf(provider()) }, values());
-  /** The way in, name and values the profile this sheet made was last given. */
+  /** The way in, name, level and values the profile this sheet made was last given. */
   let madeAs: Written = { way: "", name: "", fields: {} };
   /** A new profile's own name, before the member gives one: its way in's, but where that says how it is read or signed in. */
   const ownName = (id: string): string => {
     const way = wayOf(id);
     const taken = profiles().flatMap((p) => (p.id === ours.profile ? [] : [p.name]));
+    // Dia chosen from Your Browser: its profile is named after its browser ("Dia"), never "Default".
+    if (props.unified && e.id !== props.unified.parent.id) return freeName(DIA.name, taken);
+    // Ways that say how to connect ("Browser sign-in", "API token") name no account of the member's.
+    if (e.setup.providers_label === "How to connect") return profileNameFor({ taken });
     // A one-click way's name says where it reads ("Flighty app on this Mac"), and Telegram's how it signs in ("QR code
     // or phone"), never a profile's: Personal, Work.
     return profileNameFor({ way: ways && !importsLocally(way) && !way.telegram_auth ? (way.name ?? "") : "", taken });
@@ -892,7 +1145,7 @@ function Frame(props: FrameProps): JSX.Element {
     // Nothing was sent, nothing is kept: a way with no secret of its own (a vendor's sign-in) is asked to forget none.
     forget: (id) => (handed ? profileSecretClear({ integration: e.id, profile: id, node: host() }) : Promise.resolve({ ok: true, output: {} })),
   };
-  const profile = async (o: { name?: string; account?: string; node?: string; fields?: Record<string, string> } = {}): Promise<{ id: string } | { reason: string }> => {
+  const profile = async (o: { name?: string; account?: string; node?: string; fields?: Record<string, string>; way?: string } = {}): Promise<{ id: string } | { reason: string }> => {
     const fields = o.fields ?? askedNow(valuesNow());
     // A kind that says which values it uses (`o.fields`) may leave out one the profile kept: that one goes.
     const write = Object.keys(fields).length > 0 || (!!o.fields && !!again && !sameValues(fields, again.fields ?? {}));
@@ -904,14 +1157,14 @@ function Frame(props: FrameProps): JSX.Element {
     }
     /** Adds a profile written as `w`: the sheet's own from then on. */
     const add = async (w: Written): Promise<Answer<{ id: string }>> => {
-      const { way, name, fields } = w;
+      const { way, name, level: lv, fields } = w;
       const a = await inFlight.track(profileAdd({
         integration_id: e.id,
         name,
         slug: slug(name, profiles().map((p) => p.slug)),
         ...(o.account ? { account_label: o.account } : {}),
         ...(each() ? { node: o.node ?? host() } : {}),
-        ...(level() ? { capability_tier: level() } : {}),
+        ...(lv ? { capability_tier: lv } : {}),
         ...(way ? { provider: way } : {}),
         ...(Object.keys(fields).length ? { fields } : {}),
       }));
@@ -926,18 +1179,19 @@ function Frame(props: FrameProps): JSX.Element {
       if (cancelled) undo();
       return a;
     };
-    const way = provider();
-    const now: Written = { way, name: o.name ?? ownName(way), fields };
+    const way = o.way ?? provider();
+    const now: Written = { way, name: o.name ?? ownName(way), level: level(), fields };
     if (ours.profile) {
-      // Kept from a try that failed once its secrets were handed over: this one signs in the way chosen now, with what
-      // is typed now. What the hub never changes in place, a way no profile moves to or files written for another account
-      // (a mistyped address, put right), is a new profile: the old one goes first, its secrets with it, and not gone,
-      // nothing is made beside it. The form has asked for the secrets again: the sealed fields were emptied as sent.
+      // Kept from a try that failed once its secrets were handed over: this one signs in the way and at the level
+      // chosen now, with what is typed now. What the hub never changes in place, a way no profile moves to or files
+      // written for another account (a mistyped address, put right), is a new profile: the old one goes first, its
+      // secrets with it, and not gone, nothing is made beside it. The form has asked for the secrets again: the sealed
+      // fields were emptied as sent.
       const id = ours.profile;
       const remakes = {
         remove: async (old: string): Promise<Answer<unknown>> => {
           if (cancelled) return CALLED_OFF;
-          const a = await inFlight.track(removeProfile(e.id, { id: old, node_id: host() }, { node: host() }));
+          const a = await inFlight.track(removeProfile(e.id, { id: old, node_id: o.node ?? host() }, { node: o.node ?? host() }));
           // Gone already: one before it went through, its answer lost.
           if (!a.ok && !goneAlready(a.reason, old)) return a;
           removedDrafts.add(old);
@@ -949,7 +1203,7 @@ function Frame(props: FrameProps): JSX.Element {
         add: async (w: Written) => (cancelled ? CALLED_OFF : add(w)),
         track: inFlight.track,
       };
-      const recreate = providerSwitchForbidden(wayOf(madeAs.way), wayOf(way)) || swapsAccount(e.raw.profiles?.account_fields, madeAs, now);
+      const recreate = o.way !== undefined || providerSwitchForbidden(wayOf(madeAs.way), wayOf(way)) || swapsAccount(e.raw.profiles?.account_fields, madeAs, now);
       const mended = await mendMade({ ...writes, ...remakes }, id, madeAs, way === madeAs.way ? { ...now, name: madeAs.name } : now, { recreate });
       // Closed meanwhile: what the sheet still holds goes now that nothing is on its way.
       if (cancelled) undo();
@@ -969,7 +1223,12 @@ function Frame(props: FrameProps): JSX.Element {
     // profile about to go (Review 1 P2-1), however fast it follows "Stop waiting".
     await ours.settled();
     if (!live(my)) return;
-    const fail = (w: string) => live(my) && to("failed", w);
+    const fail = (w: string) => {
+      if (!live(my)) return;
+      if (!f.adopts) return to("failed", w);
+      f.adopts.missed(w, raws.get(w) ?? "");
+      to("idle", w);
+    };
     const failSays = () => f.fail?.() ?? parts.fail?.() ?? `${e.name} did not connect.`;
     /** Fails with the hub's word, or `w`; `more` is said after it. */
     const no = (r: string, w = failSays(), more = "") => fail(more ? `${words(r, w).replace(/\.$/, "")}. ${more}` : words(r, w));
@@ -983,16 +1242,22 @@ function Frame(props: FrameProps): JSX.Element {
       if (!again) ours.fall();
       then();
     };
-    const added = again ? "" : await install();
+    const at = f.adopts?.node;
+    // The machine pressed for is not the one the sheet is on any more: nothing is read from either.
+    const strayed = () => at !== undefined && host() !== at;
+    const STRAYED = "The machine changed before it finished. Check again, or sign in below.";
+    if (strayed()) return void fail(STRAYED);
+    const added = again ? "" : await install(at);
     if (!live(my)) return;
     if (added) return void fail(added);
-    const k = await connection();
+    if (strayed()) return void fail(STRAYED);
+    const k = await connection(f.adopts?.way, at);
     if (!live(my)) return;
     if ("reason" in k) return void fail(k.reason);
     let id = "";
     let imported = "";
     if (!f.noProfile) {
-      const p = await profile({ fields: f.fields?.(), ...(f.name ? { name: f.name() } : {}) });
+      const p = await profile({ fields: f.fields?.(), ...(f.name ? { name: f.name() } : {}), ...(f.adopts ? { way: f.adopts.way, node: f.adopts.node } : {}) });
       if (!live(my)) return;
       if ("reason" in p) return void fail(p.reason);
       id = p.id;
@@ -1019,6 +1284,22 @@ function Frame(props: FrameProps): JSX.Element {
         ours.handed(id);
         imported = accountWords(s.output.account_label);
       }
+      // A sign-in the machine's own CLI keeps: copied and checked there in one step, so a copy that does not pass is never
+      // the profile's. What the sheet made for it goes, as any first try's that failed does.
+      if (f.adopts) {
+        if (strayed()) return fell(() => fail(STRAYED));
+        f.adopts.verifying();
+        const press = { integration: e.id, profile: id, node: f.adopts.node, attempt: attemptId() };
+        adopting = press;
+        const s = await profileLocalSigninAdopt(press);
+        if (adopting === press) adopting = undefined;
+        if (!live(my)) return;
+        if (!s.ok) return fell(() => no(s.reason));
+        handed = true;
+        ours.handed(id);
+        imported = adoptAccount(s.output.account_label);
+        f.adopts.kept();
+      }
     }
     if (f.step) {
       const args = { integration: e.id, ...(id ? { profile: id } : {}), ...(provider() ? { provider: provider() } : {}), node: host() };
@@ -1036,8 +1317,33 @@ function Frame(props: FrameProps): JSX.Element {
             return a.ok || !live(my) ? "" : words(a.reason, "The code was not sent. Paste it again.");
           });
         }
-        const end = await session.done;
-        if (endStream === session.cancel) endStream = answerStream = undefined;
+        // Its program finishes by itself once approved on its machine, or takes the code its page shows anywhere else:
+        // whichever comes first ends the wait. A code given ends the waiting program first (the machine keeps its
+        // pending sign-in for the second step); one turned down leaves that sign-in as it was, so it may be pasted again.
+        let given = false;
+        let over = false;
+        let endsIt = session.cancel;
+        const byCode =
+          f.code && mayPasteCode(wayOf(provider()))
+            ? new Promise<OwnerStepEnd>((finished) =>
+                f.code!(async (code) => {
+                  given = true;
+                  session.cancel();
+                  // The wait goes on without its program: whatever ends the stage ends it as it would have the program.
+                  if (endStream === endsIt) endStream = endsIt = () => finished({ state: "cancelled", found: {}, reason: "" });
+                  const s = await ownerStepComplete({ ...args, code });
+                  if (over || !live(my)) return "";
+                  if (!s.ok) return words(bareExit(s.reason) ? "" : s.reason, "That code did not work. Check it, then paste it again.");
+                  finished({ state: "done", found: {}, reason: "" });
+                  return "";
+                }),
+              )
+            : undefined;
+        // Ended by the code given, it says nothing of how the sign-in went: that is the code's to say.
+        const byItself = session.done.then((it) => (given && it.state === "cancelled" ? new Promise<OwnerStepEnd>(() => {}) : it));
+        const end = await (byCode ? Promise.race([byCode, byItself]) : session.done);
+        over = true;
+        if (endStream === endsIt) endStream = answerStream = undefined;
         if (!live(my)) {
           session.cancel();
           // Stopped or run out while it streamed (the sheet still open): nothing it made is left behind the next
@@ -1052,13 +1358,11 @@ function Frame(props: FrameProps): JSX.Element {
         if (end.legacy) oneShot = true;
         else if (end.state === "expired") return fell(() => to("expired"));
         else if (end.state === "cancelled") return fell(() => (end.reason ? no(end.reason) : to("idle")));
-        // A program that ended by itself mostly says only its exit code (`cf ended with exit code 1`, a sign-in turned
-        // down on its page): the kind's own sentence is the plainer one. A reason that says more (the network was gone)
-        // is said, never blamed on the member or on a code.
-        else if (end.state === "failed" && end.exitCode !== undefined) return fell(() => no(bareExit(end.reason) ? "" : end.reason));
-        else if (end.state !== "done") return fell(() => no(end.reason));
+        // A program that ended by itself mostly says only its exit code (`cf ended with exit code 1`): the kind's own sentence is the plainer one. A
+        // reason that says more (the network was gone) is said.
+        else if (end.state !== "done") return fell(() => no(bareExit(end.reason) ? "" : end.reason));
         // The program printed its page and ended: its second step takes the code, once the member pastes it.
-        else if (f.code && wayOf(provider()).login_complete_args?.length) {
+        else if (f.code && pastesCode(wayOf(provider())) && wayOf(provider()).login_complete_args?.length) {
           if (!end.found.url) return fell(() => no(""));
           const code = await new Promise<string>((given) => f.code!(async (c) => (given(c), "")));
           if (!live(my)) return;
@@ -1092,7 +1396,10 @@ function Frame(props: FrameProps): JSX.Element {
       }
     }
     const account = (f.account?.() ?? "") || imported;
-    await finish({ ...(f.made?.(account) ?? {}), account: account || undefined, profile: id || undefined, connection: k.id });
+    const m: Made = f.made?.(account) ?? {};
+    // One browser among Your Browser's keeps the browser's name it was made with ("Dia"): what is a machine's own is
+    // else named after the machine, which its row already says under the name.
+    await finish({ ...m, ...(props.unified && m.given ? { given: madeName || e.name } : {}), ...(f.adopts ? { accountKept: true } : {}), account: account || undefined, profile: id || undefined, connection: k.id });
   };
 
   const answer = async (kind: PromptKind, value: string): Promise<string> => {
@@ -1122,7 +1429,19 @@ function Frame(props: FrameProps): JSX.Element {
     const id = m.profile ?? ours.profile;
     // The account that answered is kept on the profile, a first sign-in's and one signed in again alike (the account
     // behind a refreshed token may be another, or named now where it was not before).
-    if (id && m.account && (!again || m.account !== again.account_label)) await profileUpdate({ profile: id, account_label: m.account });
+    if (id && m.account && !m.accountKept && (!again || m.account !== again.account_label)) await profileUpdate({ profile: id, account_label: m.account });
+    // A raise agreed to here is kept only now that its sign-in has answered. A hosted server's was raised by the hub as it
+    // signed in; any other way's is written here. One raised further meanwhile is never lowered.
+    if (again && raiseTarget && raiseConfirmed() && rankOf(profiles().find((p) => p.id === again.id)?.capability_tier ?? keptLevel) < rankOf(raiseTarget)) {
+      const a = await profileUpdate({ profile: again.id, capability_tier: raiseTarget });
+      if (!live(my)) return;
+      // Never closed as if raised: agents still could not use it.
+      if (!a.ok) {
+        setProxyRetry(m);
+        to("failed", words(a.reason, "The new level was not saved. Try again."));
+        return;
+      }
+    }
     // The new profile's first access (open point 4): from a thread, that thread's project at the level chosen.
     if (id && req.project && !again) {
       const place = { kind: "project" as const, project: req.project };
@@ -1181,15 +1500,38 @@ function Frame(props: FrameProps): JSX.Element {
   const fall = () => {
     if (!again) ours.fall();
   };
-  /** Called off before it was done: the kind ends what it began, and what was made is taken back. */
-  const callOff = () => {
+  /**
+   * A press of "Use existing sign-in" still being checked on its machine is stopped there: a profile signed in again has
+   * no row to take back, and would be given the sign-in once its check passed, after the member had said no. One the
+   * machine had kept already is said, never passed over.
+   */
+  const stopAdopting = () => {
+    const press = adopting;
+    adopting = undefined;
+    if (!press) return;
+    void profileLocalSigninCancel(press).then((a) => {
+      if (!again || (a.ok && a.output.stopped)) return;
+      toast(
+        a.ok
+          ? { text: "Too late to cancel", subtitle: `${again.name} signed in again` }
+          : { text: "Cancel not confirmed", subtitle: `${again.name} may have signed in again on ${machineIn(props.machines(), press.node)}`, tone: "fault" },
+      );
+    });
+  };
+  /** The kind ends what it began, and what was made is taken back, a row a call still in flight makes included. */
+  const letGo = () => {
     cancelled = true;
     gen++;
     stopStream();
+    stopAdopting();
     // The kind's own step may name what the sheet made (a browser's profile): that goes back once the step is done.
     const ending = (parts.cancel ?? kindCancel)?.();
     if (ending instanceof Promise) void ending.catch(() => undefined).finally(undo);
     else undo();
+  };
+  /** Called off before it was done: let go, and whoever opened it hears so. */
+  const callOff = () => {
+    letGo();
     req.onCancel?.();
   };
   /** Ends the sheet. Before it is done, what it made is taken back and the kind ends what it began. */
@@ -1200,7 +1542,7 @@ function Frame(props: FrameProps): JSX.Element {
     queueMicrotask(() => setupRequest() === req && closeSetup());
   };
   const done = (m: { connection?: string; profile?: string; account?: string; name: string }) => {
-    req.onDone?.(m);
+    req.onDone?.({ ...m, integration: e.id });
     ends.done();
     stop();
     props.setOpen(false);
@@ -1209,6 +1551,20 @@ function Frame(props: FrameProps): JSX.Element {
   const goTo = (id: string) => {
     close();
     openIntegrations(id);
+  };
+  /**
+   * The integration recommended over this way in, set up in this sheet's stead. Let go as a close lets go, but said
+   * done first and never cancelled: `onCancel` goes on to the new sheet, which gives the focus back when it is closed.
+   * The page behind follows only where it is this integration's own; a thread or Inbox stays where it is. `onDone` is
+   * left out (a thread's card binds it to this integration), as are the way, the level and the stage, all this one's.
+   */
+  const switchTo = (id: string) => {
+    if (ends.closed) return;
+    letGo();
+    stop();
+    ends.done();
+    if (hashOf(place()) === hashOf(settingsAt("integrations", e.id))) openIntegrations(id);
+    openSetup({ integration: id, project: req.project, thread: req.thread, remote: req.remote, node: req.node, onCancel: req.onCancel });
   };
   /** Closes, then brings the page's Runs on into view with the focus on its first control (Move's choice). */
   const showRunsOn = () => {
@@ -1226,8 +1582,12 @@ function Frame(props: FrameProps): JSX.Element {
   };
 
   // ---------------------------------------------------------------- "Can do"
-  /** The level and what it lets it do. A second sign-in keeps its profile's level, so it is said, not asked. */
-  function Can(p: { label?: string; lines?: (l: Level) => string[]; always?: boolean } = {}): JSX.Element {
+  /**
+   * The level and what it lets it do. A second sign-in keeps its profile's level, so it is said, not asked; one raised
+   * here says it too. `raise`: the question before that, on the same row (its value the kept level, then the new one),
+   * so agreeing changes what the row ends with and moves nothing.
+   */
+  function Can(p: { label?: string; lines?: (l: Level) => string[]; always?: boolean; raise?: boolean } = {}): JSX.Element {
     const levels = offeredLevels(e);
     const kid = `um-int-can-${++canSeq}`;
     const linesAt = (l: Level): string[] => {
@@ -1236,13 +1596,13 @@ function Frame(props: FrameProps): JSX.Element {
       return own.length ? own : [CAN[l]];
     };
     const lines = () => {
-      const l = level();
+      const l = p.raise ? raiseTarget : level();
       return l ? linesAt(l) : [];
     };
     /** One plain line of what the level does ("Reads and makes changes"): a ledger row, its choice on the end edge. */
     const inline = () => !p.label && oneLineEach(levels, linesAt);
     const choice = () => (
-      <Show when={levels.length > 1 && !again} fallback={<p class="um-int-v">{levelWord(level())}</p>}>
+      <Show when={levels.length > 1 && !again} fallback={p.raise ? <Rise /> : <p class="um-int-v">{levelWord(level())}</p>}>
         <Seg
           label={p.label ?? "Can do"}
           value={level() ?? levels[0]!}
@@ -1256,7 +1616,7 @@ function Frame(props: FrameProps): JSX.Element {
       </Show>
     );
     return (
-      <Show when={levels.length && (!again || p.always)}>
+      <Show when={levels.length && (!again || p.always || p.raise || raiseConfirmed())}>
         <Show
           when={inline()}
           fallback={
@@ -1265,11 +1625,11 @@ function Frame(props: FrameProps): JSX.Element {
                 {p.label ?? "Can do"}
               </span>
               {choice()}
-              <Scopes lines={lines()} label={`What ${lowLevelOf(level())} lets it do`} />
+              <Scopes lines={lines()} label={`What ${lowLevelOf(p.raise ? raiseTarget : level())} lets it do`} />
             </div>
           }
         >
-          <div class="um-int-f" data-k="can" data-row="inline">
+          <div class="um-int-f" data-k="can" data-row="inline" data-stack={levels.length > 2 && !again ? "" : undefined}>
             <div class="um-int-row-l">
               <span class="um-int-k" id={kid}>
                 Can do
@@ -1281,6 +1641,46 @@ function Frame(props: FrameProps): JSX.Element {
           </div>
         </Show>
       </Show>
+    );
+  }
+
+  // ---------------------------------------------------------------- the raise, asked before the sign-in (#64359)
+  /** When it was agreed to: the sign-in's own button then stands where Raise did (`btn`). */
+  let raisedAt = 0;
+  /** The member agrees to the raise: only now is the sheet at the new level, and only now is the kind drawn. */
+  const agreeRaise = () => {
+    if (raiseSettled()) return;
+    raisedAt = Date.now();
+    setLevel(raiseTarget);
+    setRaiseConfirmed(true);
+    say(`Can do: ${levelWord(raiseTarget)}`);
+    handOn();
+  };
+  /** The level now, and the one it goes to. */
+  function Rise(): JSX.Element {
+    return (
+      <p class="um-int-v um-int-rise">
+        <span>{levelWord(keptLevel)}</span>
+        <Ic i="i-go" />
+        <span class="u-sr">to</span>
+        <strong>{levelWord(raiseTarget)}</strong>
+      </p>
+    );
+  }
+  /**
+   * Why and whose, then what the level goes from and to with what that lets it do: laid out as the hosted sign-in that
+   * takes its place (a sentence, then Can do), so agreeing moves nothing. Its two answers are the foot's.
+   */
+  function Raise(): JSX.Element {
+    return (
+      <div class="um-int-group">
+        <p class="um-int-say um-int-now um-int-raise-why">
+          {raiseWhy[0]}
+          <strong>{raiseWhy[1]}</strong>
+          {raiseWhy[2]}
+        </p>
+        <Can raise />
+      </div>
     );
   }
 
@@ -1341,6 +1741,7 @@ function Frame(props: FrameProps): JSX.Element {
       goTo,
       live,
       gen: () => gen,
+      ...(uni ? { unified: { pick: pickNow, choose: (id: string) => choosePick(id, false), detected: detectedHere, options: browserChoicesHere, polls: true as const } } : {}),
     };
   };
 
@@ -1374,10 +1775,170 @@ function Frame(props: FrameProps): JSX.Element {
     },
   );
 
+  // ---------------------------------------------------------------- a sign-in already on the machine (localAdopt.ts)
+  const adopt = useLocalAdopt({
+    // Your Browser's sheet looks for none: its chips say already which browsers the machine has, Dia among them.
+    integration: props.unified ? "" : e.id,
+    name: e.name,
+    again,
+    ownWay,
+    legacyWay: ways ? (e.setup.legacy_provider ?? undefined) : undefined,
+    host,
+    hostName,
+    // Nor while a raise is waited on (`raiseSettled`): it signs in at the new level too, so it is offered once that is agreed to.
+    idle: () => stage() !== "working" && stage() !== "done" && raiseSettled() && !nowhere() && !gone() && !wayGone,
+    wayOf,
+    run: (f, phase, missed) => {
+      // The machine pressed for is the sheet's from here on: one that connects meanwhile never takes its place.
+      setPicked(f.node);
+      // From the list of ways in: on the one it signs in with, so what follows is drawn as after any other sign-in.
+      const listed = listing();
+      if (listed && f.way) setProvider(f.way);
+      return run({
+        adopts: {
+          // The way a pasted token goes in is left unsaid: a profile naming none signs in that way, and is not asked for
+          // the values typed beside a pasted one (AWS's key ID, sealed with its key).
+          way: f.way && f.way !== e.setup.legacy_provider ? f.way : "",
+          node: f.node,
+          verifying: () => phase("verify"),
+          // Pressed from inside another way in: the sheet moves to the one it signed in with only now, so a press that
+          // was not used leaves what was typed there as it was.
+          kept: () => {
+            if (f.way && provider() !== f.way) setProvider(f.way);
+          },
+          missed: (why, details) => {
+            if (listed) setProvider("");
+            missed(why, details);
+          },
+        },
+        fields: () => ({}),
+        noTest: true,
+        // A machine's own service goes by the machine, as it does added the usual way.
+        ...(kindOf(wayOf(f.way || provider())) === "none" ? { name: hostName, made: () => ({ given: hostName() }) } : {}),
+      });
+    },
+  });
+
   // ---------------------------------------------------------------- the parts of the column
-  const idle = () => stage() !== "working" && stage() !== "done";
-  const title = createMemo(() => titleOf({ name: e.name, kind: kind(), again, more: !first && hadProfiles }));
+  /** Its form is on show: nothing waits, nothing is done, and no raise is asked. The way in and Runs on go with it. */
+  const idle = () => stage() !== "working" && stage() !== "done" && raiseSettled();
+  // ---------------------------------------------------------------- Your Browser's browsers (`Unified`)
+  const uni = props.unified;
+  /** Your Browser or Dia had a profile when the sheet opened: its title stays put as the bodies swap. */
+  const hadAny = !!uni && [uni.parent.id, ...unifiedChildrenOf(uni.parent.id)].some((id) => profilesOf(rows.profiles(), id).length > 0);
+  const uniStores = uni?.parent.setup.extension_pair?.stores ?? [];
+  /** The browsers offered on the chosen machine: every store's, and Dia on a Mac. */
+  const browserChoicesHere = (): BrowserOption[] => browserOptions(uniStores, !!uni && uni.offersDia(host()));
+  const detectedHere = (): string[] => uni?.detected(host()) ?? [];
+  /** The browsers already connected on the chosen machine, by the store each profile was paired from. */
+  const connectedHere = (): string[] => {
+    if (!uni) return [];
+    const k = connectionOf(rows.connections(), uni.parent.id);
+    const mine = profilesOf(rows.profiles(), uni.parent.id).filter((p) => profileMachine(k, p) === host());
+    const ids = mine.map((p) => storeNamed(uniStores, str(p.fields?.browser_app) || str(p.fields?.browser_name) || p.name)?.browser ?? "").filter(Boolean);
+    return uni.diaOn(host()) ? [...ids, DIA.id] : ids;
+  };
+  /** The browser chosen, else the one the choice starts on (`firstPick`). */
+  const pickNow = (): string => uni?.pick() || firstPick({ options: browserChoicesHere(), detected: detectedHere(), connected: connectedHere(), asked: again ? undefined : req.integration === DIA.id ? DIA.id : undefined });
+  /** A browser chosen: the other body where it is the other backend's, the machine and the level carried there. */
+  const choosePick = (id: string, tell = true) => {
+    if (!uni) return;
+    uni.choose(id, { node: host(), level: level() });
+    if (tell) say(browserChoicesHere().find((o) => o.id === id)?.name ?? "");
+  };
+  // What the chosen machine has, read as the sheet opens and again each time Runs on changes, before anything is
+  // connected there: the newest read alone answers, and one for a machine no longer chosen says nothing. Once the hub has
+  // said what it can do: one that reads no machine by name would answer for another, so it is not asked.
+  let polls = 0;
+  if (uni && !uni.fixed) {
+    // Through a memo: an effect runs again on every run of its compute, even for the same machine (the line's status and
+    // the machines' health move often), and each run would ask again and drop the answer on its way.
+    const asks = createMemo(() => (idle() && machine()?.connected && status()?.features ? host() : ""));
+    createEffect(
+      asks,
+      (h) => {
+        if (!h) return;
+        const my = ++polls;
+        if (!linePairsByNode()) return void (untrack(() => uni.detected(h)) ?? uni.setDetected(h, []));
+        void pairPoll(uni.parent.id, undefined, h).then((a) => {
+          // A late answer once a try has begun (Continue pressed) never moves the browser under it (Review 1 P2-1).
+          if (my !== polls || ends.closed || untrack(host) !== h || !untrack(idle)) return;
+          // No answer to read: the choice falls back to Chrome, Edge (and Dia), and stops waiting.
+          if (!a.ok) return void (uni.detected(h) ?? uni.setDetected(h, []));
+          // By its store's id: a machine from before says a browser's name ("Chrome"), a new one its id ("opera_gx").
+          uni.setDetected(h, (a.output.detected_browsers ?? []).map((d) => (d.toLowerCase() === DIA.id ? DIA.id : (storeNamed(uniStores, d)?.browser ?? d))));
+        });
+      },
+    );
+    // Dia's body, Runs on moved to a Mac where Dia is connected already (or away from one): drawn again there, so it
+    // allows that one again rather than add a second beside it, or adds one where there is none (Review 1 M8).
+    createEffect(
+      () => (e.id !== uni.parent.id && idle() && !rowsMade() && !!host() && uni.offersDia(host()) ? `${host()}|${uni.diaOn(host())?.id ?? ""}` : ""),
+      (now) => {
+        if (!now) return;
+        const [h = "", there = ""] = now.split("|");
+        if (there !== (again?.id ?? "")) uni.redraw({ node: h, level: untrack(level) });
+      },
+    );
+    // Dia's body, Runs on moved to a machine Dia is not offered on (no Mac): the choice goes to the browser it starts
+    // on there, Your Browser's body drawn on that machine at the level chosen, and nothing of Dia's is left behind.
+    createEffect(
+      () => (e.id !== uni.parent.id && idle() && !rowsMade() && !!host() && !!props.machines.loaded?.() && !uni.offersDia(host()) ? host() : ""),
+      (h) => {
+        if (!h) return;
+        const options = browserOptions(uniStores, false);
+        uni.choose(firstPick({ options, detected: uni.detected(h) ?? [], connected: untrack(connectedHere) }), { node: h, level: untrack(level) });
+      },
+    );
+    // All the machine has is Dia: the choice starts there, its own body drawn (never once the member has chosen).
+    createEffect(
+      () => (e.id === uni.parent.id && !uni.pick() && !again && idle() && pickNow() === DIA.id ? host() : ""),
+      (h) => {
+        if (h) choosePick(DIA.id, false);
+      },
+    );
+  }
+  /** The browser choice, drawn by the sheet over either body: while nothing is begun, and there is a machine for it. */
+  const picking = (): BrowserPicking | null =>
+    uni && !uni.fixed && idle() && !gone() && !nowhere()
+      ? { options: browserChoicesHere(), detected: machine()?.connected ? uni.detected(host()) : [], connected: connectedHere(), value: pickNow(), machine: hostName(), onChange: (id) => choosePick(id) }
+      : null;
+  /**
+   * What the member agrees to with Dia, as with any other browser: Your Browser's own first sentence, then how Dia is
+   * worked in, and (Standard alone) the debug mode that page control needs, as Dia's manifest says it (`tips`).
+   */
+  const diaSays = (): string[] => {
+    if (!uni || e.id === uni.parent.id || again) return [];
+    const first = uni.parent.setup.extension_pair?.trust_disclosure?.[0];
+    // The windows and tabs are left alone at Read-only alone: Standard may quit and reopen Dia. The machine is named,
+    // never "this Mac": the sheet may be read on a phone or on another machine.
+    return [
+      ...(first ? [fillWords(first, { browser: DIA.name, machine: hostName() })] : []),
+      ...(level() === "standard"
+        ? ["They work in a background window of their own.", `Standard can quit and reopen Dia in debug mode; your tabs come back. While that is on, any program on ${hostName()} can reach your Dia sign-ins.`]
+        : ["They work in a background window of their own, so your windows and tabs stay untouched."]),
+    ];
+  };
+  /** The same, drawn over Dia's body; nothing for any other sheet, which has no `Unified` to read. */
+  const diaAgree = () => {
+    if (!uni || !idle() || gone() || nowhere() || !diaSays().length) return null;
+    return <For each={diaSays()}>{(line, i) => <p class={i() ? "um-int-say" : "um-int-say um-int-now"}>{line}</p>}</For>;
+  };
+  /** Dia already connected on that Mac: said once, over its Allow again. */
+  const diaThereSays = () => (uni && e.id !== uni.parent.id && again && !uni.fixed ? `Dia is already connected on ${hostName()}.` : "");
+
+  const title = createMemo(() => (uni ? unifiedTitle({ parent: uni.parent.name, kind: kind(), again: uni.fixed ? again : undefined, dia: e.id !== uni.parent.id, more: hadAny }) : titleOf({ name: e.name, kind: kind(), again, more: !first && hadProfiles })));
   const listing = () => mode === "list" && !provider() && !again;
+  /**
+   * What the chosen way recommends in its stead (`auth.providers[].instead`: Google Workspace for Gmail), before a new
+   * sign-in begins or once a try ended: none where the catalog does not show it, nor for a profile signed in again.
+   */
+  const wayInstead = createMemo((): { target: Entry; says: string } | null => {
+    if (again || !idle() || listing() || gone() || nowhere()) return null;
+    const ins = wayOf(provider()).instead;
+    const target = ins && entryOf(props.catalog(), ins.id);
+    return target ? { target, says: ins.says } : null;
+  });
   const runsLabel = () => (e.tier === "remote" || kind() === "remote_mcp_oauth" ? "Sign-in kept on" : "Runs on");
   const kept = () => {
     ver();
@@ -1385,6 +1946,7 @@ function Frame(props: FrameProps): JSX.Element {
     return parts.kept?.() ?? "";
   };
   const runsKid = `um-int-on-${++canSeq}`;
+  const insteadKid = `um-int-instead-${++canSeq}`;
   const last = () => {
     ver();
     return parts.last?.() ?? null;
@@ -1461,6 +2023,12 @@ function Frame(props: FrameProps): JSX.Element {
       handOn();
     },
   );
+
+  // The raise is said as it is asked, on open too: the focus starts on Close, past the words that say why. A memo, as an
+  // effect never compares: read straight off the machines, it would be said again at each beat of their health.
+  createEffect(createMemo(needsRaise), (asks) => {
+    if (asks) say(raiseWhy.join(""));
+  });
 
   // A machine picked for a sign-in not begun goes away mid-sheet (revoked): the pick goes with it, so Runs on falls back
   // to a machine still here, never a gone one to Move from for an integration not connected yet (N3). Once this sheet
@@ -1649,6 +2217,8 @@ function Frame(props: FrameProps): JSX.Element {
         aria-busy={a.busy ? "true" : undefined}
         aria-disabled={a.busy ? "true" : undefined}
         onClick={() => {
+          // The second half of a double press on Raise: what now stands there was not read yet, so it is not pressed.
+          if (Date.now() - raisedAt < DOUBLE_PRESS_MS) return;
           if (a.busy) return;
           a.on();
         }}
@@ -1661,6 +2231,11 @@ function Frame(props: FrameProps): JSX.Element {
    * read straight off it, the foot was drawn again every few seconds, and a press that straddled one was lost.
    */
   const standing = createMemo(() => (nowhere() || stranded() ? "nowhere" : gone() ? "gone" : ""));
+  /** Dia there already, or opened to be allowed again: its one press says that, never "Connect" under "already connected". */
+  const diaAgain = () => !!uni && e.id !== uni.parent.id && !!again;
+  const renamed = (a: Act | null | undefined) => (a && a.label === "Connect" && diaAgain() ? { ...a, label: "Allow again" } : a);
+  /** Dia there already and well: nothing to press, so the foot closes (and checks again while macOS says no). */
+  const diaWell = () => !!diaThereSays() && authStateOf(again!) === "ok" && idle();
   const foot = () => {
     ver();
     if (wayGone) {
@@ -1714,6 +2289,18 @@ function Frame(props: FrameProps): JSX.Element {
         </>
       );
     }
+    if (adopt.running()) return <Btn onClick={close}>Cancel</Btn>;
+    // The kept level is not offered any more: the raise is agreed to before anything signs in.
+    if (!raiseSettled()) {
+      return (
+        <>
+          <Btn onClick={close}>Cancel</Btn>
+          <Btn kind="pri" onClick={agreeRaise}>
+            {`Raise to ${levelWord(raiseTarget)}`}
+          </Btn>
+        </>
+      );
+    }
     if (listing()) return <Btn onClick={close}>Cancel</Btn>;
     // The owner's off did not save: the connection is made, the write is tried again from where it stopped.
     const retry = proxyRetry();
@@ -1746,15 +2333,16 @@ function Frame(props: FrameProps): JSX.Element {
     return (
       <>
         {parts.status?.() ?? null}
-        {parts.replacesCancel?.() ? null : <Btn onClick={close}>Cancel</Btn>}
+        {parts.replacesCancel?.() ? null : <Btn onClick={close}>{parts.onlyCloses?.() || diaWell() ? "Close" : "Cancel"}</Btn>}
         {btn(parts.alt?.(), false)}
-        {btn(parts.act?.(), true)}
+        {diaWell() ? null : btn(renamed(parts.act?.()), true)}
       </>
     );
   };
 
-  // The kind is drawn again from the start for each way: a secret typed for one is never carried to another.
-  const wayKey = () => (listing() ? [] : [`${provider()}|${kind()}`]);
+  // The kind is drawn again from the start for each way: a secret typed for one is never carried to another. None is
+  // drawn while a raise is waited on.
+  const wayKey = () => (listing() ? [] : [`${provider()}|${kind()}`]).filter(raiseSettled);
   // Once drawn, the fields stay drawn, hidden under nowhere's note: the last machine dropping for a moment never loses
   // what was typed (Review 1 #40777 Note A). A sheet opened with nowhere to keep it draws none until a machine comes.
   let fieldsDrawn = false;
@@ -1766,22 +2354,21 @@ function Frame(props: FrameProps): JSX.Element {
     return [...(w.fields ?? []), ...(w.secrets ?? [])].flatMap((d) => d.create_url ?? []);
   };
 
-  const guide = () => (listing() || stage() === "done" || gone() || wayGone ? "" : guideOnSheet(e, wayOf(provider()), { working: stage() === "working", before: !!again?.health_last_ok_at }));
+  /** What is drawn of how it is set up: nothing while a raise is waited on, which is the one thing asked then. */
+  // Your Browser's sheet draws none: its chips and its consent say it already, naming the machine (its lines say "this
+  // Mac", which a phone reading them is not) and what Standard does to Dia (they say it is never restarted).
+  const guide = () => (listing() || stage() === "done" || gone() || wayGone || !raiseSettled() || uni ? "" : guideOnSheet(e, wayOf(provider()), { working: stage() === "working", before: !!again?.health_last_ok_at }));
 
-  return (
-    <SheetShell
-      open={props.open()}
-      inPlace={props.inPlace}
-      title={
-        <span class="um-int-sheet-t">
-          <IntegrationIcon id={e.id} size={26} />
-          <span>{title()}</span>
-        </span>
-      }
-      onClose={close}
-      foot={foot()}
-    >
-      <div class="um-int-setup">
+  const sheetTitle = () => (
+    <span class="um-int-sheet-t">
+      <IntegrationIcon id={uni ? uni.parent.id : e.id} size={26} />
+      <span>{title()}</span>
+    </span>
+  );
+  const body = () => (
+      <div class="um-int-setup" data-adopting={adopt.running() ? "" : undefined}>
+        {/* While a sign-in already on the machine is used the ways in are out of sight, what was typed kept for the way back. */}
+        <adopt.Panel />
         <Show when={top()}>
           <div class="um-int-setup-top">{top()}</div>
         </Show>
@@ -1800,6 +2387,26 @@ function Frame(props: FrameProps): JSX.Element {
               <Show when={stage() === "done" && made()}>
                 <Named />
               </Show>
+              <Show when={needsRaise()}>
+                <Raise />
+              </Show>
+              {/* Over the way's own fields, which stay as usable as without it. */}
+              <Show when={wayInstead()}>
+                {(i) => (
+                  <div class="um-int-instead" role="group" aria-labelledby={insteadKid}>
+                    <IntegrationIcon id={i().target.id} size={20} />
+                    <p class="um-int-instead-t" id={insteadKid}>{`Use ${i().target.name} instead`}</p>
+                    <p class="um-int-instead-s">{i().says}</p>
+                    <Btn aria-label={`Set up ${i().target.name}`} onClick={() => switchTo(i().target.id)}>
+                      Set up
+                    </Btn>
+                  </div>
+                )}
+              </Show>
+              <Show when={idle() && !gone() && diaThereSays()}>
+                <Note>{diaThereSays()}</Note>
+              </Show>
+              {diaAgree()}
               <Show when={gone()}>
                 <Note fault>{goneSays()}</Note>
               </Show>
@@ -1824,9 +2431,26 @@ function Frame(props: FrameProps): JSX.Element {
         </Show>
         <Live text={said()} />
       </div>
+  );
+  // Inside Your Browser's sheet: its title, foot and close are the sheet's, which stays open as the bodies swap.
+  if (props.embed) {
+    props.embed({ title: sheetTitle, foot, close, browser: picking });
+    return body();
+  }
+  return (
+    <SheetShell
+      open={props.open()}
+      inPlace={props.inPlace}
+      title={sheetTitle()}
+      onClose={close}
+      foot={foot()}
+    >
+      {body()}
     </SheetShell>
   );
 }
 
+/** Two presses this close are one double press, as a desktop counts them. */
+const DOUBLE_PRESS_MS = 500;
 let canSeq = 0;
 const lowLevelOf = (l: Level | undefined): string => levelWord(l).toLowerCase() || "it";

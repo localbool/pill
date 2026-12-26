@@ -1612,7 +1612,7 @@ pub const DELIVERABLE_PIN_HINT: &str = "On an ask it shows inline for review; on
 /// for a worker, which posts none, its Hive's), the reply kept brief; a
 /// later version is pinned again on it. One asked for inline alone is
 /// pasted there and registered without a word about it.
-pub const DELIVERABLE_REGISTER_HINT: &str = "Then reply in 1-2 lines (never summarize or paste it); a notice (yours or your Hive's) brings it in `deliverables` (`deliverable_pin` re-pins). Asked for inline only, no files: paste inline, register quietly.";
+pub const DELIVERABLE_REGISTER_HINT: &str = "Then `notice_post` it in `deliverables` (a worker's Hive does; `deliverable_pin` re-pins) and reply in 1-2 lines (never summarize or paste it). Asked for inline only, no files: paste inline, register quietly.";
 
 /// What `notice_post` and `ask_raise` add for a thread: a notice or an
 /// ask is read by a person who is not in the loop, so it is said at their
@@ -1679,8 +1679,8 @@ fn named(only: &[String], command: &str) -> bool {
 const CHANNEL_SEND_FILES_SAY: &str = "Files: attachment ids (`att_...`) or paths on the thread's machine it may read. Its line refuses a type it cannot carry; at most ten, within the line's size.";
 
 /// Takes out of a tool's shown input what PC-4 says there of cards, for a
-/// hub with cards off: `channel_send`'s card ids and `contact_update`'s
-/// `cards_public_links`. Display only: what is read is unchanged.
+/// hub with cards off: `channel_send`'s card ids, `contact_update`'s
+/// `cards_public_links` and `secret_intake_link`'s `card_approve`. Display only: what is read is unchanged.
 fn without_cards_said(input: &mut Value, tool: &str) {
     match tool {
         "channel_send" => {
@@ -1689,7 +1689,26 @@ fn without_cards_said(input: &mut Value, tool: &str) {
             }
         }
         "contact_update" => without_properties(input, &["cards_public_links"]),
+        "secret_intake_link" => without_intake_modes(input, tool, &[pill_proto::vault::SecretIntakeMode::CARD_APPROVE]),
         _ => {}
+    }
+}
+
+/// Takes these `mode`s out of `secret_intake_link`'s shown input, and the
+/// field with its last one. Display only: what is read is unchanged.
+fn without_intake_modes(input: &mut Value, tool: &str, modes: &[&str]) {
+    if tool != "secret_intake_link" {
+        return;
+    }
+    let none_left = match input.pointer_mut("/properties/mode/enum") {
+        Some(Value::Array(words)) => {
+            words.retain(|word| !word.as_str().is_some_and(|word| modes.contains(&word)));
+            words.is_empty()
+        }
+        _ => false,
+    };
+    if none_left {
+        without_properties(input, &["mode"]);
     }
 }
 
@@ -4483,6 +4502,8 @@ const LEXICON: &[(&str, &[&str])] = &[
     ("versions", &["fleet_status", "harness_versions", "page_add_version"]),
     ("fleet", &["fleet_status"]),
     ("managed", &["agent_node_list", "agent_node"]),
+    ("self_managed", &["agent_node"]),
+    ("vps", &["agent_node"]),
     ("suggest", &["propose"]),
     ("save", &["commit", "save", "write"]),
     ("publish", &["publish", "upsert"]),
@@ -6121,6 +6142,25 @@ pub(crate) fn command_note(tool: &str, applied: &pill_proto::Applied) -> Option<
     answer_note(tool, &applied.output).map(|note| (note.to_owned(), false))
 }
 
+/// Why a thread's sandbox job was asked first, and of whom, as the record
+/// kept it with the ask (`setting.asked`'s `why`): said in the answer, so
+/// the thread can start it again another way instead of waiting. None for a
+/// job that started, an ask that is held or not open (it reaches nobody),
+/// or one with no reason kept (a job in no sandbox).
+fn job_asked_note(tool: &str, applied: &pill_proto::Applied) -> Option<String> {
+    let pill_proto::Output::Raised { ask } = &applied.output else { return None };
+    if tool != "job_start" || ask.state != AskState::Open || ask.held.is_some() {
+        return None;
+    }
+    let why = applied
+        .events
+        .iter()
+        .filter(|event| event.kind == pill_proto::EventKind::SettingAsked && event.detail["ask"] == ask.id.as_str())
+        .find_map(|event| event.detail["why"].as_str())?;
+    let dest = if ask.for_hive.is_some() { "Hive" } else { "Inbox" };
+    Some(format!("Sent to {dest} for approval: {}.", why.trim_end_matches('.')))
+}
+
 /// The provider a thread's `sandbox_provider.update` gives the heavy jobs
 /// to with no word of how big one may be: what [`larger_jobs_note`] is
 /// said of. None for any other call.
@@ -6350,17 +6390,60 @@ struct Kept {
 
 /// Every tool the hub offers and what it knows of each: what [`Tools`]
 /// answers from. Pure: made from the record's commands and reads and the
-/// hub's `only` list alone, so the hub makes it beside the rest of its
-/// start, off the runtime ([`crate::Hub::start`]).
+/// hub's `only` list alone, so the hub makes it only once a thread or a call
+/// first asks for it ([`Tools::lazy`]).
 pub struct Catalog {
     list: Vec<ToolSpec>,
+    /// A tool's name, and the command it is.
     commands: HashMap<String, &'static str>,
+    /// A tool's name, and the read it is.
     reads: HashMap<String, &'static str>,
-    schemas: HashMap<String, Value>,
+    /// A tool's name, and the schema a call's arguments are read against
+    /// ([`argument_schemas`]), as far as that reading looks at it.
+    schemas: HashMap<String, crate::tool_args::CoerceSchema>,
+    /// The tools a thread in a cloud sandbox is offered beside its tier's
+    /// list ([`sandbox_read_tools`]).
     sandbox_list: Vec<ToolSpec>,
     digest: String,
+    /// The reads whose arguments name an integration: a call is held to
+    /// those the thread is offered, as a command's is.
     integration_reads: HashSet<String>,
+    /// The commands whose `id` ([`MADE_ID`]) is an integration's they make
+    /// (`connection_make`, `git_account_add`): a new id there is no
+    /// integration that is not offered.
     makes: HashSet<String>,
+}
+
+/// A [`Catalog`] made when first asked for, then kept for the hub's life: a
+/// hub no thread runs on never holds one.
+struct LazyCatalog {
+    made: std::sync::OnceLock<Catalog>,
+    make: Box<dyn Fn() -> Catalog + Send + Sync>,
+}
+
+impl LazyCatalog {
+    fn new(make: impl Fn() -> Catalog + Send + Sync + 'static) -> LazyCatalog {
+        LazyCatalog { made: std::sync::OnceLock::new(), make: Box::new(make) }
+    }
+
+    /// One made already.
+    fn of(catalog: Catalog) -> LazyCatalog {
+        LazyCatalog { made: catalog.into(), make: Box::new(|| unreachable!("it is made already")) }
+    }
+
+    /// The catalog, made now if it was not (some 240 ms, once): a worker of
+    /// the hub's runtime that makes it, or waits on the one making it, hands
+    /// its other tasks on first.
+    fn get(&self) -> &Catalog {
+        if let Some(made) = self.made.get() {
+            return made;
+        }
+        let made = || self.made.get_or_init(|| (self.make)());
+        match tokio::runtime::Handle::try_current().map(|runtime| runtime.runtime_flavor()) {
+            Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(made),
+            _ => made(),
+        }
+    }
 }
 
 impl Catalog {
@@ -6397,12 +6480,13 @@ impl Catalog {
         let digest = digest_of(&list);
         let integration_reads = by_whole_schema(read_tools.iter().map(|(tool, _)| tool), &schemas, names_integrations);
         let makes = by_whole_schema(offered.iter().map(|(tool, _)| tool), &schemas, makes_integration);
+        let schemas = schemas.into_iter().map(|(tool, schema)| (tool, crate::tool_args::CoerceSchema::of(&schema))).collect();
         Catalog { list, commands, reads, schemas, sandbox_list, digest, integration_reads, makes }
     }
 
     /// The tools as a hub that offers no Vault password, and has none on,
-    /// lists them (VP-1): `ask_raise`'s `vault_unlock` part and
-    /// `secret_intake_link`'s `mode` said nothing of. What a call's
+    /// lists them (VP-1): `ask_raise`'s `vault_unlock` part and the Vault
+    /// password's `mode`s of `secret_intake_link` said nothing of. What a call's
     /// arguments are read against is as it was, so one naming either is
     /// told why it is refused.
     pub fn without_vault_password(mut self) -> Catalog {
@@ -6419,11 +6503,7 @@ impl Catalog {
             }
         }
         for tool in &mut self.list {
-            if tool.name == "secret_intake_link" {
-                if let Some(properties) = tool.input["properties"].as_object_mut() {
-                    properties.remove("mode");
-                }
-            }
+            without_intake_modes(&mut tool.input, &tool.name, &["vault_unlock", "vault_password_setup"]);
             unsaid(&mut tool.input);
         }
         self.digest = digest_of(&self.list);
@@ -6554,26 +6634,9 @@ pub struct Tools {
     /// What writes Memory's answers (`recall.ask`).
     decider: Arc<crate::decisions::Decider>,
     outbox: Outbox,
-    list: Vec<ToolSpec>,
-    /// A tool's name, and the command it is.
-    commands: HashMap<String, &'static str>,
-    /// A tool's name, and the read it is.
-    reads: HashMap<String, &'static str>,
-    /// A tool's name, and the schema a call's arguments are read against
-    /// ([`argument_schemas`]).
-    schemas: HashMap<String, Value>,
-    /// The tools a thread in a cloud sandbox is offered beside its tier's
-    /// list ([`sandbox_read_tools`]).
-    sandbox_list: Vec<ToolSpec>,
-    digest: String,
+    /// Every tool offered and what is known of each ([`Tools::catalog`]).
+    catalog: LazyCatalog,
     kept: Mutex<Kept>,
-    /// The reads whose arguments name an integration: a call is held to
-    /// those the thread is offered, as a command's is.
-    integration_reads: HashSet<String>,
-    /// The commands whose `id` ([`MADE_ID`]) is an integration's they make
-    /// (`connection_make`, `git_account_add`): a new id there is no
-    /// integration that is not offered.
-    makes: HashSet<String>,
     /// The name each thread's last list went to its node under.
     generations: Generations,
     /// The turns waiting on a blocking peer question, which the runner
@@ -6647,8 +6710,7 @@ impl Tools {
         Self::with_catalog(way, transcripts, outbox, past, decider, Catalog::build(only), surfaces)
     }
 
-    /// [`Tools::new`] with its [`Catalog`] made already: the hub makes it
-    /// beside the rest of its start ([`crate::Hub::start`]).
+    /// [`Tools::new`] with its [`Catalog`] made already.
     #[allow(clippy::too_many_arguments)]
     pub fn with_catalog(
         way: Arc<WayIn>,
@@ -6660,7 +6722,38 @@ impl Tools {
         surfaces: crate::config::ToolSurfaces,
     ) -> Arc<Tools> {
         let catalog = if way.cards_enabled() { catalog } else { catalog.without_cards() };
-        let Catalog { list, commands, reads, schemas, sandbox_list, digest, integration_reads, makes } = catalog;
+        Self::with(way, transcripts, outbox, past, decider, LazyCatalog::of(catalog), surfaces)
+    }
+
+    /// [`Tools::new`] with its [`Catalog`] made by `make` when first asked
+    /// for: what the hub's start gives ([`crate::Hub::start`]), as making it
+    /// is the costliest part of a start and keeping it a fair part of an
+    /// idle hub's memory.
+    #[allow(clippy::too_many_arguments)]
+    pub fn lazy(
+        way: Arc<WayIn>,
+        transcripts: Transcripts,
+        outbox: Outbox,
+        past: Arc<crate::past::Past>,
+        decider: Arc<crate::decisions::Decider>,
+        make: impl Fn() -> Catalog + Send + Sync + 'static,
+        surfaces: crate::config::ToolSurfaces,
+    ) -> Arc<Tools> {
+        let cards = way.cards_enabled();
+        let catalog = LazyCatalog::new(move || if cards { make() } else { make().without_cards() });
+        Self::with(way, transcripts, outbox, past, decider, catalog, surfaces)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn with(
+        way: Arc<WayIn>,
+        transcripts: Transcripts,
+        outbox: Outbox,
+        past: Arc<crate::past::Past>,
+        decider: Arc<crate::decisions::Decider>,
+        catalog: LazyCatalog,
+        surfaces: crate::config::ToolSurfaces,
+    ) -> Arc<Tools> {
         let consults: Arc<crate::consult::Consults> = Arc::default();
         let peer_waits: Arc<crate::peer_waits::PeerWaits> = Arc::default();
         let ops = crate::ops::HubOps::wired(consults.clone(), way.clone(), peer_waits.clone(), transcripts.clone());
@@ -6671,15 +6764,8 @@ impl Tools {
             past,
             decider,
             outbox,
-            list,
-            commands,
-            reads,
-            schemas,
-            sandbox_list,
-            digest,
+            catalog,
             kept: Mutex::new(Kept::default()),
-            integration_reads,
-            makes,
             generations: Generations::new(),
             peer_waits,
             ops,
@@ -6700,6 +6786,18 @@ impl Tools {
             check_in_turns: Arc::default(),
             deliverables,
         })
+    }
+
+    /// Every tool offered and what is known of each, made now if nothing
+    /// asked before.
+    fn catalog(&self) -> &Catalog {
+        self.catalog.get()
+    }
+
+    /// Whether anything asked for the catalog yet ([`Tools::lazy`]).
+    #[doc(hidden)]
+    pub fn catalog_is_made(&self) -> bool {
+        self.catalog.made.get().is_some()
     }
 
     /// Deliverables co-edited by agents: where their bytes are read and
@@ -6757,7 +6855,7 @@ impl Tools {
     /// [`Tools::offers_recall`] for a caller read already, as the runner
     /// reads it with the rest of a turn's start.
     pub fn offers_recall_to(&self, caller: &AssistantCaller) -> bool {
-        ["recall_ask", "recall_search"].iter().any(|tool| self.reads.contains_key(*tool) && allowed(tool, caller))
+        ["recall_ask", "recall_search"].iter().any(|tool| self.catalog().reads.contains_key(*tool) && allowed(tool, caller))
     }
 
     fn kept(&self) -> std::sync::MutexGuard<'_, Kept> {
@@ -6767,20 +6865,20 @@ impl Tools {
     /// A name for the list as it is: a thread's node is sent the list again
     /// only when this is not the one it has.
     pub fn digest(&self) -> &str {
-        &self.digest
+        &self.catalog().digest
     }
 
     /// How many tools a thread is offered, and their size as they are sent.
     pub fn size(&self) -> (usize, usize) {
-        (self.list.len(), serde_json::to_vec(&self.list).map(|bytes| bytes.len()).unwrap_or(0))
+        (self.catalog().list.len(), serde_json::to_vec(&self.catalog().list).map(|bytes| bytes.len()).unwrap_or(0))
     }
 
     /// The frame that gives a thread its tools. It takes the place of any
     /// list sent before. Never sent as it is (its names are read): it names
     /// no new generation.
     pub fn order(&self, thread: &ThreadId) -> HubFrame {
-        let name = self.peek_of(thread, &self.digest).unwrap_or_else(|| self.digest.clone());
-        HubFrame::Tools(ToolsOrder { id: tools_order_id(thread, &name), thread: thread.clone(), tools: self.list.clone() })
+        let name = self.peek_of(thread, &self.catalog().digest).unwrap_or_else(|| self.catalog().digest.clone());
+        HubFrame::Tools(ToolsOrder { id: tools_order_id(thread, &name), thread: thread.clone(), tools: self.catalog().list.clone() })
     }
 
     /// What a thread is offered of the integrations, as the record has it
@@ -6965,7 +7063,7 @@ impl Tools {
     /// [`Tools::held_for`] before what only a thread's lineage says
     /// (whether it only reads, or is kept from skills).
     fn held_to_caller(&self, caller: &AssistantCaller, flags: ThreadFlags, actions: ChannelActions) -> Vec<ToolSpec> {
-        let held = held_to(self.list.clone(), caller);
+        let held = held_to(self.catalog().list.clone(), caller);
         let mut list = if flags.routine { held_to_workspace_routine(held_to_channels(held, ChannelActions::default())) } else { held_to_channels(held, actions) };
         if flags.wiki_review {
             list = held_to_wiki_review(list);
@@ -6978,7 +7076,7 @@ impl Tools {
         // A sandbox's own tools are offered to every thread whatever its
         // tier, never to a contact's.
         if offers_sandbox_reads(caller) {
-            list.extend(self.sandbox_list.iter().cloned());
+            list.extend(self.catalog().sandbox_list.iter().cloned());
         }
         list
     }
@@ -7074,7 +7172,7 @@ impl Tools {
         };
         let mut withdrawn = 0;
         for ask in open.into_iter().filter(crate::scope::hub_integration_ask) {
-            let withdraw = Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.id.clone(), note: "automatic per-thread integration asks retired".into() });
+            let withdraw = Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.id.clone(), note: "automatic per-thread integration asks retired".into() });
             match self.way.record.hub(format!("retire-integration-ask:{}", ask.id), withdraw).await {
                 Ok(_) => withdrawn += 1,
                 // Answered or withdrawn since it was read: nothing to do.
@@ -7118,7 +7216,7 @@ impl Tools {
             let answer = old_ask.parts.iter().find(|part| part.id == crate::scope::WHICH).and_then(|part| part.answer.as_ref());
             let Some(chosen) = crate::scope::chosen_in(&old_ask) else {
                 if old_ask.state == AskState::Open {
-                    let withdraw = Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: "automatic per-thread integration asks retired".into() });
+                    let withdraw = Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: "automatic per-thread integration asks retired".into() });
                     match self.way.record.hub(format!("integration-ask-moved:{ask}"), withdraw).await {
                         // Answered or withdrawn since it was read: nothing to do.
                         Ok(_) | Err(Rejected::Conflict { .. }) => {}
@@ -7173,6 +7271,8 @@ impl Tools {
         // Whether its node shows a picture beside the text
         // ([`TOOL_RESULT_IMAGES_FEATURE`]): read here, as above.
         let takes_images = self.way.places.nodes.get().is_some_and(|nodes| nodes.says_now(&node, TOOL_RESULT_IMAGES_FEATURE));
+        // Nor is the catalog made under it, should this call be the first to ask.
+        self.catalog();
         let key = (frame.thread.clone(), frame.call.clone());
         let mut kept = self.kept();
         if let Some((content, error, images)) = kept.answers.get(&key).cloned() {
@@ -7305,7 +7405,7 @@ impl Tools {
         if reads >= limits.max_read_queue {
             return Err(Busy { reason: BusyReason::ReadQueue, pressure: reads, cap: limits.max_read_queue, in_flight, queue_depth: reads, fast_read_queue });
         }
-        if self.commands.contains_key(tool) && !self.reads.contains_key(tool) {
+        if self.catalog().commands.contains_key(tool) && !self.catalog().reads.contains_key(tool) {
             let writes = self.way.record.write_queue_depth();
             if writes >= limits.max_write_queue {
                 return Err(Busy { reason: BusyReason::WriteQueue, pressure: writes, cap: limits.max_write_queue, in_flight, queue_depth: writes, fast_read_queue });
@@ -7408,7 +7508,7 @@ impl Tools {
     /// it finish. The hub's own reads that change nothing ([`stoppable_hub_tool`])
     /// may be stopped too.
     fn stoppable(&self, tool: &str) -> bool {
-        stoppable_hub_tool(tool) || self.reads.get(tool).is_some_and(|read| !pill_proto::reads::READS_THAT_WRITE.contains(read))
+        stoppable_hub_tool(tool) || self.catalog().reads.get(tool).is_some_and(|read| !pill_proto::reads::READS_THAT_WRITE.contains(read))
     }
 
     /// The node no longer waits for a call of `thread`'s. A read
@@ -7594,7 +7694,7 @@ impl Tools {
         }
         // The id a command makes, as the record keeps it: one spelled
         // another way is still that id.
-        let made = if self.makes.contains(tool) { arguments.get(MADE_ID).and_then(Value::as_str).and_then(canonical_integration) } else { None };
+        let made = if self.catalog().makes.contains(tool) { arguments.get(MADE_ID).and_then(Value::as_str).and_then(canonical_integration) } else { None };
         let Some(offers) = self.offers(thread).await else {
             return Some("the hub could not read which integrations this thread is offered".into());
         };
@@ -7609,7 +7709,7 @@ impl Tools {
     async fn run(&self, frame: &ToolCallFrame, via: &Via, start: &CallStart) -> (String, Option<String>) {
         // A check-in turn's call counts for its scorecard: a read, or the
         // tiered surface's own search, changes nothing.
-        self.check_in_turns.called(&frame.thread, self.reads.contains_key(&frame.tool) || frame.tool == TOOL_FIND || crate::deliverables::reads(&frame.tool));
+        self.check_in_turns.called(&frame.thread, self.catalog().reads.contains_key(&frame.tool) || frame.tool == TOOL_FIND || crate::deliverables::reads(&frame.tool));
         let (content, error) = self.run_call(frame, via, start).await;
         let bytes = content.len() + error.as_ref().map_or(0, String::len);
         self.way.tool_payloads.record(self.counted_as(&frame.tool), &frame.arguments, bytes);
@@ -7628,7 +7728,7 @@ impl Tools {
     /// read, a command, one it has a schema or a spec for, or one of the
     /// tiered surface's two.
     fn known_tool(&self, tool: &str) -> bool {
-        self.reads.contains_key(tool) || self.commands.contains_key(tool) || self.schemas.contains_key(tool) || META_TOOLS.contains(&tool) || self.list.iter().any(|spec| spec.name == tool)
+        self.catalog().reads.contains_key(tool) || self.catalog().commands.contains_key(tool) || self.catalog().schemas.contains_key(tool) || META_TOOLS.contains(&tool) || self.catalog().list.iter().any(|spec| spec.name == tool)
     }
 
     /// Does one call: the command it names, sent by the thread. A call
@@ -7852,8 +7952,8 @@ impl Tools {
         // An object or list a harness sent as a JSON string, where the
         // tool's schema takes one and no string, is read as that value
         // before anything acts on the arguments (B104).
-        let arguments = match self.schemas.get(&frame.tool) {
-            Some(schema) => crate::tool_args::coerced(schema, frame.arguments.clone()),
+        let arguments = match self.catalog().schemas.get(&frame.tool) {
+            Some(schema) => schema.coerced(frame.arguments.clone()),
             None => frame.arguments.clone(),
         };
         // A thread that only reads raises an ask, but pins nothing on it:
@@ -7871,7 +7971,7 @@ impl Tools {
         // A ping to the member's devices: done by the hub's notifications,
         // never the record. A hub that sends none says no device takes it.
         if frame.tool == crate::notifications::TOOL {
-            if !self.list.iter().any(|tool| tool.name == frame.tool) {
+            if !self.catalog().list.iter().any(|tool| tool.name == frame.tool) {
                 return (String::new(), Some(self.refused(&frame.thread, caller, &frame.tool).await), ArgsWrong::None);
             }
             begun(start).await;
@@ -7894,7 +7994,7 @@ impl Tools {
         // done by the hub, held to the thread's access first.
         if crate::integrations::TOOLS.contains(&frame.tool.as_str()) {
             // A pull request card's: only where this hub offers it.
-            if crate::integrations::git_forge::TOOLS.contains(&frame.tool.as_str()) && !self.list.iter().any(|tool| tool.name == frame.tool) {
+            if crate::integrations::git_forge::TOOLS.contains(&frame.tool.as_str()) && !self.catalog().list.iter().any(|tool| tool.name == frame.tool) {
                 return (String::new(), Some(self.refused(&frame.thread, caller, &frame.tool).await), ArgsWrong::None);
             }
             begun(start).await;
@@ -7905,7 +8005,7 @@ impl Tools {
         // to its project (and `branch_push` to its Hive) there. Only where
         // this hub offers it.
         if crate::git_handoff::is_tool(&frame.tool) {
-            if !self.list.iter().any(|tool| tool.name == frame.tool) {
+            if !self.catalog().list.iter().any(|tool| tool.name == frame.tool) {
                 return (String::new(), Some(self.refused(&frame.thread, caller, &frame.tool).await), ArgsWrong::None);
             }
             begun(start).await;
@@ -7916,7 +8016,7 @@ impl Tools {
         // the machine (or cloud sandbox) the folder is on. Only where this
         // hub offers it.
         if crate::file_save::is_tool(&frame.tool) {
-            if !self.list.iter().any(|tool| tool.name == frame.tool) {
+            if !self.catalog().list.iter().any(|tool| tool.name == frame.tool) {
                 return (String::new(), Some(self.refused(&frame.thread, caller, &frame.tool).await), ArgsWrong::None);
             }
             begun(start).await;
@@ -7927,7 +8027,7 @@ impl Tools {
         // that machine, held to who may write and where (`crate::file_write`).
         // Only where this hub offers it.
         if crate::file_write::is_agent_write_tool(&frame.tool) {
-            if !self.list.iter().any(|tool| tool.name == frame.tool) {
+            if !self.catalog().list.iter().any(|tool| tool.name == frame.tool) {
                 return (String::new(), Some(self.refused(&frame.thread, caller, &frame.tool).await), ArgsWrong::None);
             }
             begun(start).await;
@@ -7938,7 +8038,7 @@ impl Tools {
         // A built-in workflow guide: read by the hub, held to the thread's
         // scope (Home's or a project's). Only where this hub offers it.
         if crate::workflow_guides::is_tool(&frame.tool) {
-            if !self.list.iter().any(|tool| tool.name == frame.tool) {
+            if !self.catalog().list.iter().any(|tool| tool.name == frame.tool) {
                 return (String::new(), Some(self.refused(&frame.thread, caller, &frame.tool).await), ArgsWrong::None);
             }
             begun(start).await;
@@ -7952,7 +8052,7 @@ impl Tools {
         // as the thread, which asks the member first
         // (`crate::sign_in_tools`). Only where this hub offers it.
         if crate::sign_in_tools::is_tool(&frame.tool) {
-            if !self.list.iter().any(|tool| tool.name == frame.tool) {
+            if !self.catalog().list.iter().any(|tool| tool.name == frame.tool) {
                 return (String::new(), Some(self.refused(&frame.thread, caller, &frame.tool).await), ArgsWrong::None);
             }
             begun(start).await;
@@ -7962,7 +8062,7 @@ impl Tools {
         // A card made, changed, turned off or listed: done by the hub, which
         // keeps cards itself (`crate::cards`). Only where this hub offers it.
         if crate::cards::is_tool(&frame.tool) {
-            if !self.list.iter().any(|tool| tool.name == frame.tool) {
+            if !self.catalog().list.iter().any(|tool| tool.name == frame.tool) {
                 return (String::new(), Some(self.refused(&frame.thread, caller, &frame.tool).await), ArgsWrong::None);
             }
             begun(start).await;
@@ -7974,7 +8074,7 @@ impl Tools {
         // record as the thread (`crate::deliverables`). Only where this hub
         // offers it.
         if crate::deliverables::is_tool(&frame.tool) {
-            if !self.list.iter().any(|tool| tool.name == frame.tool) {
+            if !self.catalog().list.iter().any(|tool| tool.name == frame.tool) {
                 return (String::new(), Some(self.refused(&frame.thread, caller, &frame.tool).await), ArgsWrong::None);
             }
             begun(start).await;
@@ -8017,8 +8117,8 @@ impl Tools {
         let id_ignored = frame.tool == "job_start" && job_start_filled(&mut arguments, &frame.thread);
         // A tool that is no command and no read is refused before anything
         // is read for it.
-        let read = self.reads.get(&frame.tool).copied();
-        if read.is_none() && !self.commands.contains_key(&frame.tool) {
+        let read = self.catalog().reads.get(&frame.tool).copied();
+        if read.is_none() && !self.catalog().commands.contains_key(&frame.tool) {
             return (String::new(), Some(self.refused(&frame.thread, caller, &frame.tool).await), ArgsWrong::None);
         }
         // A command's idempotency key, taken out of its arguments before
@@ -8066,7 +8166,7 @@ impl Tools {
         }
         // An integration the thread is not offered is never borrowed, by a
         // command or by a read that names one.
-        if read.is_none() || self.integration_reads.contains(&frame.tool) {
+        if read.is_none() || self.catalog().integration_reads.contains(&frame.tool) {
             if let Some(why) = self.not_offered(&frame.thread, &frame.tool, &arguments).await {
                 return (String::new(), Some(why), ArgsWrong::None);
             }
@@ -8105,6 +8205,7 @@ impl Tools {
                 stores: None,
                 decider: Some(&self.decider),
                 outbox: Some(&self.outbox),
+                shown: pill_proto::Shown::Unsaid,
             };
             let reading = crate::board::read(&self.way.record, &with, &actor, read, arguments);
             // Memory's answer for a thread whose harness gives up on a tool
@@ -8125,7 +8226,7 @@ impl Tools {
                 }
             };
         }
-        let Some(command) = self.commands.get(&frame.tool).copied() else {
+        let Some(command) = self.catalog().commands.get(&frame.tool).copied() else {
             return (String::new(), Some(self.refused(&frame.thread, caller, &frame.tool).await), ArgsWrong::None);
         };
         let actor = Actor::Thread { thread: frame.thread.clone() };
@@ -8194,6 +8295,10 @@ impl Tools {
                             deduped = true;
                         }
                         answer["note"] = json!(note);
+                    }
+                    // A sandbox job asked first: why, and of whom.
+                    if let Some(note) = job_asked_note(&frame.tool, &applied) {
+                        add_note(&mut answer, &note);
                     }
                     if let pill_proto::Output::Deliverable {
                         deliverable:
@@ -8299,7 +8404,7 @@ impl Tools {
     /// Every tool this hub lists, whoever asks.
     #[cfg(all(test, unix))]
     pub(crate) fn listed(&self) -> &[ToolSpec] {
-        &self.list
+        &self.catalog().list
     }
 
     /// The questions put to other models running: the hub wires them once
@@ -8344,10 +8449,10 @@ impl Tools {
         let tool = tool_name(name);
         // A credential on a command line is in the thread's transcript, and
         // told to every program beside it (AVW-1).
-        if tool == crate::vault_store::TOOL && self.commands.contains_key(&tool) {
+        if tool == crate::vault_store::TOOL && self.catalog().commands.contains_key(&tool) {
             return (String::new(), Some(crate::vault_store::NEVER_FROM_A_SHELL.to_owned()));
         }
-        let named = if read { self.reads.get(&tool) } else { self.commands.get(&tool) };
+        let named = if read { self.catalog().reads.get(&tool) } else { self.catalog().commands.get(&tool) };
         if named.copied() != Some(name) {
             return (String::new(), Some(format!("`{tool}` is not one of this thread's tools")));
         }
@@ -8945,6 +9050,10 @@ mod tests {
             for word in ["vault_unlock", "vault_password", "Vault password"] {
                 assert!(!said.contains(word), "{} says `{word}`", without.name);
             }
+            // The link's other mode, a card's share, is none of the Vault's.
+            if with.name == "secret_intake_link" {
+                assert_eq!(without.input["properties"]["mode"]["enum"], json!(["card_approve"]));
+            }
             if with.input != without.input {
                 differ.push(with.name.as_str());
             }
@@ -8952,6 +9061,21 @@ mod tests {
         differ.sort_unstable();
         assert_eq!(differ, ["ask_raise", "secret_intake_link"]);
         assert!(off.list.iter().any(|tool| tool.name == "secret_intake_link" && tool.input["properties"]["name"].is_object()));
+    }
+
+    /// PC-2 N3d: a hub with cards off says nothing of approving a card's
+    /// share on a link; its Vault password's modes stand, and with neither
+    /// the link has no `mode` to say. What a call is read against is the same.
+    #[test]
+    fn a_card_shares_link_is_in_no_tool_with_cards_off() {
+        let mode = |catalog: &Catalog| catalog.list.iter().find(|tool| tool.name == "secret_intake_link").unwrap().input["properties"].get("mode").map(|mode| mode["enum"].clone());
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_cards());
+        assert_eq!(mode(&on), Some(json!(["vault_unlock", "vault_password_setup", "card_approve"])));
+        assert_eq!(mode(&off), Some(json!(["vault_unlock", "vault_password_setup"])));
+        assert!(!serde_json::to_string(&off.list).unwrap().contains("card_approve"));
+        assert_eq!(on.schemas["secret_intake_link"], off.schemas["secret_intake_link"]);
+        assert_eq!(mode(&Catalog::build(None).without_vault_password().without_cards()), None);
+        assert_eq!(mode(&Catalog::build(None).without_cards().without_vault_password()), None);
     }
 
     /// NI-W4: a hub that offers no secret leases lists its tools without the
@@ -9169,17 +9293,17 @@ mod tests {
         let rest = on.list.iter().filter(|spec| !tools.contains(&spec.name.as_str()));
         let differ: Vec<&str> = off.list.iter().zip(rest).filter(|(off, on)| off != on).map(|(off, _)| off.name.as_str()).collect();
         assert_eq!(off.list.len() + tools.len(), on.list.len());
-        assert_eq!(differ, ["channel_send", "contact_update"], "nothing else differs");
-        // Off: neither names cards. On: both do.
+        assert_eq!(differ, ["channel_send", "contact_update", "secret_intake_link"], "nothing else differs");
+        // Off: none names cards. On: each does.
         let said = |catalog: &Catalog, tool: &str| serde_json::to_string(catalog.list.iter().find(|spec| spec.name == tool).unwrap()).unwrap();
-        for (tool, words) in [("channel_send", "crd_"), ("contact_update", "cards_public_links")] {
+        for (tool, words) in [("channel_send", "crd_"), ("contact_update", "cards_public_links"), ("secret_intake_link", "card_approve")] {
             assert!(!said(&off, tool).contains(words), "{}", said(&off, tool));
             assert!(said(&on, tool).contains(words), "{}", said(&on, tool));
         }
         let files = |catalog: &Catalog| catalog.list.iter().find(|spec| spec.name == "channel_send").unwrap().input["properties"]["attachments"].clone();
         assert_eq!(files(&off)["description"], json!(CHANNEL_SEND_FILES_SAY));
         // Read as before, whatever is said.
-        assert!(off.schemas["contact_update"].to_string().contains("cards_public_links"));
+        assert!(off.schemas["contact_update"].schema()["properties"].get("cards_public_links").is_some());
     }
 
     /// HC-1E: the catalog made once, its parts on threads of their own, is
@@ -9203,7 +9327,8 @@ mod tests {
             assert_eq!(catalog.digest, digest_of(&list));
             let mut schemas = argument_schemas(&offered, &reads, &hub);
             schemas.extend(argument_schemas(&[], &sandbox, &[]));
-            assert_eq!(catalog.schemas, schemas);
+            let read_against: HashMap<String, crate::tool_args::CoerceSchema> = schemas.iter().map(|(tool, schema)| (tool.clone(), crate::tool_args::CoerceSchema::of(schema))).collect();
+            assert_eq!(catalog.schemas, read_against);
             let commands: HashMap<String, &'static str> = offered.iter().map(|(tool, command)| (tool.name.clone(), *command)).collect();
             assert_eq!(catalog.commands, commands);
             let read_names: HashMap<String, &'static str> = reads.iter().chain(sandbox.iter()).map(|(tool, read)| (tool.name.clone(), *read)).collect();
@@ -10030,6 +10155,38 @@ mod tests {
         replayed.replayed = true;
         assert_eq!(command_note("ask_raise", &replayed), Some((ASK_RAISED_NOTE.to_owned(), false)));
         assert_eq!(command_note("item_close", &applied(Output::Done, Vec::new())), None);
+    }
+
+    /// A sandbox job asked first says why and of whom, by the record's own
+    /// word for that ask; nothing for an ask that reaches nobody, one with
+    /// no reason kept, another ask's reason, or another tool.
+    #[test]
+    fn a_sandbox_job_asked_first_says_why_and_of_whom() {
+        use pill_proto::{Applied, EventKind, Output, Revision};
+        let ask = |more: Value| -> pill_proto::Ask {
+            let mut row = json!({ "id": "ask_01JD0000000000000000000001", "title": "Run a job", "state": "open", "parts": [], "raised": { "by": { "kind": "hub" }, "at": 1_900_000_000_000_u64 }, "rev": 7, "created_rev": 7 });
+            row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value(row).expect("an ask")
+        };
+        let asked = |detail: Value| -> pill_proto::Event {
+            serde_json::from_value(json!({ "seq": 1, "rev": 7, "at": 1, "actor": { "kind": "hub" }, "cause": { "kind": "tick" }, "kind": EventKind::SettingAsked.as_str(), "row": { "kind": "thread", "id": "thr_01JD0000000000000000000001" }, "detail": detail })).expect("an event")
+        };
+        let why = |ask: &str| asked(json!({ "command": "job.start", "ask": ask, "why": "it is outside." }));
+        let applied = |ask: pill_proto::Ask, events: Vec<pill_proto::Event>| Applied { revision: Revision(7), events, output: Output::Raised { ask: Box::new(ask) }, replayed: false };
+        let own = "ask_01JD0000000000000000000001";
+
+        let raised = applied(ask(json!({})), vec![why("ask_01JD0000000000000000000002"), why(own)]);
+        assert_eq!(job_asked_note("job_start", &raised).as_deref(), Some("Sent to Inbox for approval: it is outside."));
+        assert_eq!(job_asked_note("ask_raise", &raised), None, "another tool");
+        let hives = applied(ask(json!({ "for_hive": "thr_01JD0000000000000000000009" })), vec![why(own)]);
+        assert_eq!(job_asked_note("job_start", &hives).as_deref(), Some("Sent to Hive for approval: it is outside."));
+        assert_eq!(job_asked_note("job_start", &applied(ask(json!({ "held": 5 })), vec![why(own)])), None, "held: it reaches nobody");
+        assert_eq!(job_asked_note("job_start", &applied(ask(json!({ "state": "withdrawn" })), vec![why(own)])), None, "answered by a standing approval");
+        for events in [Vec::new(), vec![why("ask_01JD0000000000000000000002")], vec![asked(json!({ "ask": own }))]] {
+            assert_eq!(job_asked_note("job_start", &applied(ask(json!({})), events)), None, "no reason kept of it");
+        }
+        let started = Applied { revision: Revision(7), events: vec![why(own)], output: Output::Created { row: pill_proto::RowRef::new(pill_proto::RowKind::Job, "job_01JD0000000000000000000001") }, replayed: false };
+        assert_eq!(job_asked_note("job_start", &started), None);
     }
 
     /// Heavy jobs given to a provider with no word of how big one may be:
@@ -11034,7 +11191,7 @@ mod tests {
         }
         assert!(seen >= 6, "the lines name tools: {seen}");
         let named: Vec<&str> = crate::runner::prompt::tools_named(pill_record::CHECK_IN_LINE).collect();
-        for name in ["thread_member_messages", "outcome_hand_over", "rule_add"] {
+        for name in ["ask_withdraw", "ask_update", "thread_member_messages", "outcome_hand_over", "rule_add"] {
             assert!(named.contains(&name), "{named:?}");
         }
         assert!(crate::runner::prompt::tools_named(pill_record::REACT_LINE).any(|name| name == "ask_answer"));
@@ -13338,6 +13495,8 @@ mod tests {
             ("board activity numbers", "board_stats"),
             ("publish a view", "sidebar_page_upsert"),
             ("cancel a background operation", "op_cancel"),
+            ("list self-managed servers", "agent_node_list"),
+            ("list vps machines", "agent_node_list"),
         ] {
             let asked = Query::new(query);
             let mut scored: Vec<(usize, &str)> = every.iter().map(|tool| (score_in(tool, &asked), tool.name.as_str())).collect();

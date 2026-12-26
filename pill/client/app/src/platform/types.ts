@@ -55,6 +55,7 @@ export type PushKind =
   | "task_done"
   | "agent_ping"
   | "in_app_assistant"
+  | "update_available"
   | "dismiss";
 
 export const PUSH_KINDS: readonly PushKind[] = [
@@ -67,6 +68,7 @@ export const PUSH_KINDS: readonly PushKind[] = [
   "task_done",
   "agent_ping",
   "in_app_assistant",
+  "update_available",
   "dismiss",
 ];
 
@@ -164,6 +166,8 @@ export type DeepLinkTarget =
   | { kind: "thread"; id: string; project?: string }
   | { kind: "discussion"; id: string; project?: string }
   | { kind: "task"; id: string; project?: string; outcome?: string }
+  /** Settings, Updates (`pill://settings/updates`): where a release found is reviewed. No other setting has a link. */
+  | { kind: "updates" }
   | { kind: "share" }
   /**
    * A widget's taps (Wave N7b): the Inbox, Home, a project, and a new thread there. A widget's Dictate is no link of its
@@ -272,6 +276,13 @@ export interface KeyboardInsetMeta {
   /** What covers the foot is a bar of the keys' (an iPad's Shortcuts Bar), not the keys, whatever its height says. */
   bar?: boolean;
 }
+
+/** What the page adds to the system's edit menu for the words selected: `SelectionMenu`'s Cite and Add to vocabulary. */
+export interface SelectionActions {
+  cite: boolean;
+  vocab: boolean;
+}
+export type SelectionAction = keyof SelectionActions;
 
 /** What the screens ask of the device. Every method resolves (never rejects) with a plain "no" where unsupported. */
 export interface PlatformBridge {
@@ -414,6 +425,16 @@ export interface PlatformBridge {
   };
 
   /**
+   * The system's own edit menu over selected words (Copy, Look Up), where the page can add to it: the iOS and Android
+   * apps. Left out in a browser and the desktop app.
+   */
+  selectionMenu?: {
+    /** What the menu offers for the words selected now. False where the app is too old to add anything. */
+    setActions(actions: SelectionActions): Promise<boolean>;
+    onAction(listener: (action: SelectionAction) => void): Unlisten;
+  };
+
+  /**
    * The app came back to the foreground (a tab shown again, on the web), and how (`ResumeInfo`): a listener that takes
    * nothing hears every one.
    */
@@ -422,9 +443,11 @@ export interface PlatformBridge {
   /**
    * The app's own chrome (status and navigation bars, the window behind the web view) to match the page's theme,
    * where the device draws it itself (iOS and Android). `followsSystem`: the page follows the device's own Light or
-   * Dark (System), so iOS leaves its style unpinned and the page keeps reading the device's scheme. Never throws.
+   * Dark (System), so iOS leaves its style unpinned and the page keeps reading the device's scheme. `ground`: the page's
+   * own ground (`#RRGGBB`) where a palette is chosen, for the window behind it; a shell that does not know it keeps the
+   * mode's. Never throws.
    */
   appearance?: {
-    setMode(mode: "ink" | "paper", followsSystem?: boolean): Promise<void>;
+    setMode(mode: "ink" | "paper", followsSystem?: boolean, ground?: string): Promise<void>;
   };
 }

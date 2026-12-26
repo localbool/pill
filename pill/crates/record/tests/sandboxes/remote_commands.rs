@@ -133,7 +133,7 @@ fn rule_edit(rule: &RuleId, gate: String, limits: Limits) -> Command {
 
 /// The member's iMessage line, his assistant's, and the place contacts'
 /// conversations run at.
-fn imessage(w: &mut World) -> PlaceId {
+pub(crate) fn imessage(w: &mut World) -> PlaceId {
     w.hub(Command::HubPluginBuiltIn(PluginInstall {
         id: SENDBLUE.into(),
         name: "iMessage".into(),
@@ -171,13 +171,13 @@ fn at(kind: &str, address: &str) -> ChannelAddress {
 }
 
 /// The member writes on his line: his live assistant thread.
-fn owners_assistant(w: &mut World) -> ThreadId {
+pub(crate) fn owners_assistant(w: &mut World) -> ThreadId {
     w.hub(Command::HubChannelReceived(ChannelReceived::text("iMessage", at("phone", OWNER_PHONE), "hi", 1))).unwrap();
     w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.expect("his assistant")
 }
 
 /// A trusted contact's conversation, at `place`.
-fn contacts_conversation(w: &mut World, place: &PlaceId) -> ThreadId {
+pub(crate) fn contacts_conversation(w: &mut World, place: &PlaceId) -> ThreadId {
     let phone = "+15550177";
     w.hub(Command::HubChannelReceived(ChannelReceived::text("iMessage", at("phone", phone), "hi it's Maya", 1))).unwrap();
     let request = w.store.all::<AssistantRequest>().unwrap().into_iter().find(|r| r.from.address == phone).expect("her request").id;
@@ -190,6 +190,7 @@ fn contacts_conversation(w: &mut World, place: &PlaceId) -> ThreadId {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     ));
@@ -230,7 +231,7 @@ fn thread_on(w: &mut World, mac: &NodeId, project: Option<&ProjectId>, title: &s
     w.ok(w.member(), Command::ThreadPinPlace(ThreadPinPlace { thread: thread.clone(), place: Some(place) }));
     w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().turn.expect("a turn");
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     thread
 }
 

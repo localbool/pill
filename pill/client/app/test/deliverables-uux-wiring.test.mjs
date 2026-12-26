@@ -778,8 +778,8 @@ describe("Step 4 fix round", () => {
 
   test("P2-4, P2-5: fresh addresses, pictures from another origin, Download that never leaves the app", () => {
     // Media in the phone's app plays from its address (`canStreamCrossOriginMedia`, waves/active #22036).
-    assert.match(view, /a\.crossOrigin && disposition !== "attachment" && !canStreamCrossOriginMedia\(r\.media_type, a\.url\) && !canStreamCrossOriginPdf\(r\.media_type, a\.url\) \? localCopy\(a\.url, r\.media_type\) : a/);
-    assert.match(view, /const a = await whileReading\(r\.name, \(\) => mint\(rev, "attachment"\)\);/);
+    assert.match(view, /a\.crossOrigin && disposition !== "attachment" && !unread && !canStreamCrossOriginMedia\(r\.media_type, a\.url\) && !canStreamCrossOriginPdf\(r\.media_type, a\.url\) \? localCopy\(a\.url, r\.media_type, following\) : a/);
+    assert.match(view, /a = await whileReading\(r\.name, async \(via\) => \{\s*const made = await mint\(rev, "attachment", via, undefined, via\.onProgress\);/);
     // More → Download and an adapter's own Download full file (`host.download`) share one path: the host's.
     assert.match(surf, /value === "download"\) \{\s*void downloadFile\(\);/);
     assert.match(surf, /const downloadFile = async \(\): Promise<void> => \{\s*if \(props\.onDownload\) \{/);
@@ -847,7 +847,7 @@ describe("Step 4 fix round", () => {
     assert.match(css, /\.dlv :is\(\.dlv-banner,[^)]*\)\{--u-step:var\(--u-control\);--dlv-over:color-mix\(in srgb,var\(--u-text\) 6%,var\(--u-control\)\);--dlv-on:color-mix\(in srgb,var\(--u-text\) 12%,var\(--u-control\)\)\}/);
     assert.match(css, /html\[data-mode="paper"\] \.dlv :is\(\.dlv-banner,[^)]*\)\{--dlv-over:/);
     assert.match(css, /\n\.dlv-note\.is-selected \.dlv-btn\{--u-step:var\(--u-control\);--dlv-over:color-mix\(in srgb,var\(--u-text\) 6%,var\(--u-control\)\)\}/);
-    assert.match(css, /html\[data-mode="paper"\] \.dlv \.dlv-note\.is-selected \.dlv-btn\{--dlv-over:color-mix\(in srgb,var\(--u-text\) 9%,var\(--u-ground\)\)\}/);
+    assert.match(css, /html\[data-mode="paper"\] \.dlv \.dlv-note\.is-selected \.dlv-btn\{--dlv-over:color-mix\(in srgb,var\(--u-text\) 14%,var\(--u-ground\)\)\}/);
     assert.match(css, /\.dlv-notes \.dlv-note\.is-selected \.dlv-btn\{--u-step:var\(--u-panel\)\}/);
     assert.match(surf, /<R \{\.\.\.chromeCtx\(\)\} \/>/, "the kind's own row");
     assert.match(surf, /data-nav=\{adapterNav\(\)\?\.at\}/);

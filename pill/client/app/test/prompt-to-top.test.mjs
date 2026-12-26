@@ -541,9 +541,9 @@ test("a mouse come from an earlier reply onto Jump to latest presses it, floatin
   }
 });
 
-/** A thread of its own in `app`, a long reply told and at rest, open at its end. */
-async function longThread(app, title) {
-  const made = await app.run(`__pill.the().send("thread.create", { project: null, title: ${J(title)}, harness: "claude-code" }).answer`);
+/** A thread of its own in `app`, a long reply told and at rest, open at its end; `on`: what it runs on. */
+async function longThread(app, title, on = { harness: "claude-code" }) {
+  const made = await app.run(`__pill.the().send("thread.create", ${J({ project: null, title, ...on })}).answer`);
   assert.equal(made.ok, true, J(made));
   const id = made.output.row.id;
   await app.until(`!!__pill.the().row('thread', ${J(id)})`);
@@ -668,37 +668,73 @@ for (const [width, height] of [
   });
 }
 
-test("a finger resting on the reply as its turn ends: nothing moves under it as the composer's running row goes, and its own scroll is still its own (phone 390x844, touch)", { timeout: 300_000 }, async (t) => {
-  const app = await openApp({ width: 390, height: 844, hover: true, signal: t.signal });
-  const touch = (type, ...touchPoints) => app.send("Input.dispatchTouchEvent", { type, touchPoints });
-  try {
-    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-    const id = await longThread(app, "Held as it ends");
-    await app.run(KEEP_FROM_THE_RUN);
-    await sayIn(app, "show me the times");
-    await app.until(`window.__run`, 60_000);
-    await ended(app.hub, id);
-    await sleep(500);
-    const LOOK = `(() => { const s = ${MSGS}, w = s.querySelector('[data-work="' + CSS.escape(window.__run) + '"]'), b = s.getBoundingClientRect(), r = w.getBoundingClientRect(); return { y: Math.round(r.top - b.top), top: Math.round(s.scrollTop), c: s.clientHeight, anchor: s.dataset.anchor ?? null, runs: ${RUNS(id)}, at: { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + 60) } }; })()`;
-    const before = await app.run(LOOK);
-    assert.ok(before.runs && before.anchor === "anchored", `held at the top while the turn ran for the page: ${J(before)}`);
-    await touch("touchStart", before.at);
-    await app.run(`(() => { const pill = __pill.the(), take = Object.getPrototypeOf(pill).receive; while (window.__kept.length) take.call(pill, window.__kept.shift()); delete pill.receive; return true; })()`);
-    await app.until(`!(${RUNS(id)})`, 15_000);
-    await sleep(700);
-    const under = await app.run(LOOK);
-    assert.ok(under.c > before.c + 20, `the screen grew as the turn ended, the running row gone: ${J({ before, under })}`);
-    assert.ok(Math.abs(under.y - before.y) <= 2, `nothing moved under the finger: ${J({ before, under })}`);
-    // The finger then drags down: the thread scrolls up with it, and is left where the reader took it.
-    for (let d = 20; d <= 200; d += 20) await touch("touchMove", { x: before.at.x, y: before.at.y + d }), await sleep(30);
-    await touch("touchEnd");
-    await sleep(700);
-    const after = await app.run(LOOK);
-    assert.ok(after.top < under.top - 100, `the finger's own scroll up kept: ${J({ under, after })}`);
-  } finally {
-    await app.close();
-  }
-});
+/** All that was kept told to the page in one task, the turn's end with it. */
+const TELL_THE_REST = `(() => { const pill = __pill.the(), take = Object.getPrototypeOf(pill).receive; while (window.__kept.length) take.call(pill, window.__kept.shift()); delete pill.receive; return true; })()`;
+/**
+ * The same as the phone's composer closes to its one line, the focus gone from its words (the keyboard put away): told in
+ * the very task its row of controls goes, before that frame is laid out, so the turn ends as the screen grows.
+ */
+const TELL_AS_IT_RESTS = `(() => {
+  const f = document.querySelector('.th form.comp');
+  window.__rested = false;
+  new MutationObserver((_, o) => {
+    if (!f.classList.contains('comp-rest')) return;
+    o.disconnect();
+    window.__rested = true;
+    ${TELL_THE_REST};
+  }).observe(f, { attributes: true, attributeFilter: ['class'] });
+  document.activeElement.blur();
+  return !f.classList.contains('comp-rest');
+})()`;
+
+// The composer has one row of controls whatever it offers, so the turn's end alone never makes the screen taller; its
+// closing to one line does, and the room sized for the shorter screen would then let the end clamp the scroll.
+for (const [how, tell, grows] of [
+  ["the composer as tall as it was", TELL_THE_REST, false],
+  ["the composer closing to one line in that very frame", TELL_AS_IT_RESTS, true],
+]) {
+  test(`a finger resting on the reply as its turn ends, ${how}: nothing moves under it, and its own scroll is still its own (phone 390x844, touch)`, { timeout: 300_000 }, async (t) => {
+    const app = await openApp({ width: 390, height: 844, hover: true, signal: t.signal });
+    const touch = (type, ...touchPoints) => app.send("Input.dispatchTouchEvent", { type, touchPoints });
+    try {
+      await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      // Its model known, or a phone's composer never closes: there is one to pick in its row.
+      const id = await longThread(app, "Held as it ends", { harness: "claude-code", model: "Sonnet 5.5" });
+      await app.run(KEEP_FROM_THE_RUN);
+      await sayIn(app, "show me the times");
+      await app.until(`window.__run`, 60_000);
+      await ended(app.hub, id);
+      await sleep(500);
+      // Closed by itself once the message went: the words written in again, its row of controls back, the prompt held still.
+      if (grows) {
+        await app.run(`(document.querySelector('.th #msg').__api.focus(), true)`);
+        await app.until(`!document.querySelector('.th form.comp').classList.contains('comp-rest') && document.querySelector('.th #msg').contains(document.activeElement)`, 5_000);
+        await sleep(700);
+      }
+      const LOOK = `(() => { const s = ${MSGS}, w = s.querySelector('[data-work="' + CSS.escape(window.__run) + '"]'), b = s.getBoundingClientRect(), r = w.getBoundingClientRect(); return { y: Math.round(r.top - b.top), top: Math.round(s.scrollTop), c: s.clientHeight, anchor: s.dataset.anchor ?? null, runs: ${RUNS(id)}, at: { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + 60) } }; })()`;
+      const before = await app.run(LOOK);
+      assert.ok(before.runs && before.anchor === "anchored", `held at the top while the turn ran for the page: ${J(before)}`);
+      await touch("touchStart", before.at);
+      assert.equal(await app.run(tell), true, "the composer open until then");
+      if (grows) await app.until(`window.__rested`, 5_000).catch(async (e) => assert.fail(`the composer never closed: ${e.message}: ${J(await app.run(`({ form: document.querySelector('.th form.comp').className, focus: document.activeElement?.outerHTML.slice(0, 120), model: __pill.the().row('thread', ${J(id)})?.model ?? null })`))}`));
+      await app.until(`!(${RUNS(id)})`, 15_000);
+      await sleep(700);
+      const under = await app.run(LOOK);
+      if (grows) {
+        assert.ok(under.c > before.c + 20, `the screen grew as the turn ended, the composer's row gone: ${J({ before, under })}`);
+      } else assert.equal(under.c, before.c, `the turn's end alone leaves the composer, and the screen, as tall: ${J({ before, under })}`);
+      assert.ok(Math.abs(under.y - before.y) <= 2, `nothing moved under the finger: ${J({ before, under })}`);
+      // The finger then drags down: the thread scrolls up with it, and is left where the reader took it.
+      for (let d = 20; d <= 200; d += 20) await touch("touchMove", { x: before.at.x, y: before.at.y + d }), await sleep(30);
+      await touch("touchEnd");
+      await sleep(700);
+      const after = await app.run(LOOK);
+      assert.ok(after.top < under.top - 100, `the finger's own scroll up kept: ${J({ under, after })}`);
+    } finally {
+      await app.close();
+    }
+  });
+}
 
 test("a turn drawn while the thread is being told of a resize raises no ResizeObserver loop error, and is watched from the next frame (desktop 1440x900)", { timeout: 300_000 }, async (t) => {
   const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
@@ -917,6 +953,58 @@ test("a steer no turn took, sent again as a message, still waits for its reply: 
       await app.until(`!${RUNS(id)} && !${PENDING}`, 30_000);
       await sleep(600);
     }
+  } finally {
+    await app.close();
+  }
+});
+
+test("a held prompt lets go of a scroll up that no input made (find in the page, a screen reader), an earlier turn drawn again a while before it; never put back (desktop 1440x900)", { timeout: 300_000 }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  try {
+    await longThread(app, "Held, and scrolled by the page");
+    // Kept from the hub: no reply comes, so the prompt stays held for as long as this looks.
+    await app.run(HOLD());
+    await sayIn(app, "held while a turn is drawn again");
+    await app.until(AT_TOP("held while a turn is drawn again"), 10_000);
+    // Past the reader's own input (follow.ts `own`, 1.2s): what scrolls from here on is not theirs.
+    await sleep(1_500);
+    assert.equal(await app.run(`${MSGS}.dataset.anchor`), "anchored", "still held");
+    // An earlier turn drawn again, its size the same.
+    assert.ok(
+      await app.run(`(() => {
+        const turn = [...${MSGS}.querySelectorAll(':scope > .ag[data-k]')].pop(), box = turn?.firstElementChild;
+        if (!box) return false;
+        const n = document.createElement('span');
+        n.hidden = true;
+        box.append(n);
+        n.remove();
+        return true;
+      })()`),
+      "a turn drawn again",
+    );
+    await sleep(500);
+    const from = await app.run(`(() => { const s = ${MSGS}, top = s.scrollTop; s.scrollTop = top - 300; return Math.round(top); })()`);
+    await sleep(600);
+    const now = await app.run(STATE("held while a turn is drawn again"));
+    assert.ok(now.anchor !== "anchored" && Math.abs(now.top - (from - 300)) <= 2, `let go of, and left where it was scrolled to: ${J({ from, now })}`);
+  } finally {
+    await app.close();
+  }
+});
+
+test("a reply parked a little past the screen stays where it is, to the pixel, as its turn ends: its row of actions never out of the thread for a moment, which would pull the screen up (desktop 1440x900, mouse)", { timeout: 300_000 }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  try {
+    const id = await longThread(app, "Parked near the end");
+    const mark = `${STREAM_ASK} 600`;
+    await sayIn(app, mark);
+    const parked = await app.until(`(() => { const s = ${STATE(mark)}; return s.anchor === 'parked' && s.jump && s; })()`, 60_000);
+    // Stopped at once: the end is only just past the screen, so a thread shorter for a moment would clamp the scroll.
+    await rest(app.hub, id);
+    await app.until(`!${RUNS(id)} && !!${MSGS}.querySelector(':scope > .ag:last-of-type > .ag-tl')`, 15_000);
+    await sleep(800);
+    const end = await app.run(STATE(mark));
+    assert.ok(end.jump && Math.abs(end.top - parked.top) <= 1, `still parked where it was: ${J({ parked, end })}`);
   } finally {
     await app.close();
   }

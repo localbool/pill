@@ -32,15 +32,29 @@ const stub = new Proxy(function () {}, {
   construct: () => stub,
 });
 
+/** `{expr}` in JSX as `__lazy(() => expr)`: a branch a `Show` leaves out is never run, as in the app. */
+const lazyBraces = (ctx) => (file) => {
+  const f = ctx.factory;
+  const visit = (node) => {
+    const n = ts.visitEachChild(node, visit, ctx);
+    if (!ts.isJsxExpression(n) || !n.expression) return n;
+    const get = f.createArrowFunction(undefined, undefined, [], undefined, undefined, f.createParenthesizedExpression(n.expression));
+    return f.updateJsxExpression(n, f.createCallExpression(f.createIdentifier("__lazy"), undefined, [get]));
+  };
+  return ts.visitNode(file, visit);
+};
+
 /**
  * Imports `src/<rel>.tsx` with no page: its JSX draws nothing, every import is `stub` but those named in `real`. Each
  * element made is shown to `globalThis.__wbsSeen` where a test sets it (a control's own handlers, read as made; its
  * children as written, a list's row function among them).
- * `patch` changes the source before it is compiled; `tail` is added to the module's end.
+ * `patch` changes the source before it is compiled; `tail` is added to the module's end. `draws`: each element is kept
+ * as `{ t, p, kids }`, for `drawn` below to walk, what its JSX says in braces read only when asked, as Solid's is.
  */
-async function loadTsx(rel, real = {}, { patch = (s) => s, tail = "" } = {}) {
+async function loadTsx(rel, real = {}, { patch = (s) => s, tail = "", draws = false } = {}) {
   const js = ts.transpileModule(patch(source(`${rel}.tsx`)), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__h", jsxFragmentFactory: "__F" },
+    transformers: draws ? { before: [lazyBraces] } : undefined,
   }).outputText;
   const deps = `__wbs_${Math.random().toString(36).slice(2)}`;
   globalThis[deps] = { real, stub };
@@ -52,7 +66,10 @@ async function loadTsx(rel, real = {}, { patch = (s) => s, tail = "" } = {}) {
     });
   assert.doesNotMatch(body, /^import\s/m, `an import of ${rel} was not stood in for`);
   const out = join(mkdtempSync(join(tmpdir(), "pill-wbs-")), `${rel.replaceAll("/", "__")}.mjs`);
-  writeFileSync(out, `const __h = (t, p, ...kids) => (globalThis.__wbsSeen?.(t, p, kids), null); const __F = () => null;\n${body}\n${tail}`);
+  const h = draws
+    ? "const __lazy = (get) => ({ __lazy: get }); const __F = Symbol.for('wbs.fragment'); const __h = (t, p, ...kids) => ({ t, p: p ?? {}, kids });"
+    : "const __h = (t, p, ...kids) => (globalThis.__wbsSeen?.(t, p, kids), null); const __F = () => null;";
+  writeFileSync(out, `${h}\n${body}\n${tail}`);
   return import(pathToFileURL(out).href);
 }
 
@@ -63,11 +80,17 @@ const CAT = C.buildCatalog(BUNDLED_MANIFESTS);
 const byId = (id) => CAT.find((e) => e.id === id);
 /** A shipped manifest's entry, one held back from the catalog too (`HIDDEN_CATALOG_IDS`): its form is still kept. */
 const shipped = (id) => C.toEntry(BUNDLED_MANIFESTS.find((m) => m.folder === id));
-const real = { "./catalog": C, "./types": T };
+const real = { "./catalog": C, "./types": T, "./browserPick": await load(`${DIR}/browserPick`) };
+/** No sign-in already on the machine: the sheet as it is without one (integrations-local-adopt.test.mjs has its own). */
+const NO_ADOPT = { useLocalAdopt: () => ({ found: () => null, running: () => false, press: () => {}, Panel: () => null }) };
 const F = await loadTsx(`${DIR}/SetupFields`, real);
 const S = await loadTsx(`${DIR}/SetupSheet`, real);
 const K = await loadTsx(`${DIR}/SetupKinds`, real);
 const X = await loadTsx(`${DIR}/ExtensionPairSetup`, real);
+/** api.ts's own word for a program that said no more than its exit code. */
+const BARE = /const BARE_EXIT = (\/.+\/[a-z]*);/.exec(source(`${DIR}/api.ts`))?.[1];
+assert.ok(BARE, "api.ts says what a bare exit code reads as");
+const BARE_EXIT_OF = (reason) => !reason.trim() || (0, eval)(BARE).test(reason.trim());
 
 // ------------------------------------------------------------------ the ten kinds
 
@@ -95,7 +118,7 @@ test("no generic token fallback: a key field is drawn only from the manifest's s
 test("the primaries and the waits each kind says (6.2, the state matrix)", () => {
   for (const w of ['"Continue in browser"', "`Open ${who}`", '"Get a new code"', "`Continue to ${who}`", '"Open sign-in window"', '"Show a new code"', '"Test and connect"', '"Sign in again"', '"Sign in"', '"Add"', '"Connect"', '"Check again"'])
     assert.ok(KINDS.includes(w), `${w} is a primary or plain action`);
-  for (const w of ["You closed the page before approving.", "This code ran out.", "The code stopped refreshing.", "The window was closed before you signed in.", "Copy code", "Code copied", ", so Pill cannot inspect its code.", "Your session is kept there, encrypted. The key never leaves that machine.", "Stop waiting"])
+  for (const w of ["This code ran out.", "The code stopped refreshing.", "Copy code", "Code copied", ", so Pill cannot inspect its code.", "Your session is kept there, encrypted. The key never leaves that machine.", "Stop waiting"])
     assert.ok(KINDS.includes(w), w);
   assert.match(KINDS, /class="um-int-code" role="group" aria-label=\{link \? `Phrase for \$\{x\.entry\.name\}` : `Code for \$\{x\.entry\.name\}`\}/);
   assert.match(KINDS, /class="um-int-code-v"/);
@@ -122,7 +145,7 @@ test("the owner's step runs as the hub's wire has it: login for a sign-in, probe
   assert.match(KINDS, /step: "probe"/);
   assert.match(SHEET, /readStepOutput\(s\.output\)/);
   assert.match(SHEET, /profileTest\(e\.id, id, host\(\)\)/, "then the profile is tested");
-  assert.match(SHEET, /installCall\(e\.id, host\(\)\)/, "the tool is added before it connects");
+  assert.match(SHEET, /const install = async \(at = host\(\)\)[\s\S]{0,120}installCall\(e\.id, at\)/, "the tool is added before it connects");
 });
 
 test("addresses outside Pill open only in a new tab, only where they are https", () => {
@@ -941,11 +964,13 @@ test("an app the member makes says what to tick by level, a step of its own righ
   assert.deepEqual(drawn(bare, { guided: true }), listed, "signed in before: no guide, the scopes still");
   // A way with no guide and no page (a member's own manifest) still has its level to choose, once.
   assert.deepEqual(drawn(bare), listed);
-  // A lone key: its page, the level and what to tick, then the key (Proxmox).
+  // A key made with its ID on one page: both in the first step, then what to tick (Proxmox).
   const proxmox = byId("proxmox").setup;
   const key = proxmox.secrets.find((d) => d.permissions);
   assert.ok(key.create_url, "Proxmox's secret names its page");
-  assert.deepEqual(drawn(proxmox), ["step", picks(key.permissions), "step", "step"]);
+  assert.deepEqual(drawn(proxmox), ["step", picks(key.permissions), "step"]);
+  // A lone key: its page, the level and what to tick, then the key.
+  assert.deepEqual(drawn({ ...proxmox, fields: [] }), ["step", picks(key.permissions), "step", "step"]);
   // Without any, no such step.
   assert.deepEqual(drawn({ ...zoom, fields: [{ ...field, permissions: undefined }] }), ["step"]);
   assert.deepEqual(drawn({ ...zoom, fields: [{ ...field, permissions: {} }] }), ["step"]);
@@ -953,9 +978,10 @@ test("an app the member makes says what to tick by level, a step of its own righ
   const from = KINDS.indexOf("export function RemoteKind");
   const remote = KINDS.slice(from, KINDS.indexOf("\nfunction ", from));
   assert.ok(from > 0 && remote.includes("Address you were sent to"), "the hosted server's own kind, whole");
-  assert.match(remote, /<Show when=\{!f\.perms\}>\{x\.Can\(\)\}<\/Show>/);
+  assert.match(remote, /<div class="um-int-can-wrap">\s*\{f\.can\(\)\}/);
   assert.doesNotMatch(remote, /\n\s+\{x\.Can\(\)\}/);
-  assert.match(KINDS, /perms: \[\.\.\.\(opts\.secrets === false \? \[\] : \(x\.way\.secrets \?\? \[\]\)\), \.\.\.\(x\.way\.fields \?\? \[\]\)\]\.some\(/);
+  assert.match(KINDS, /const perms = !!permissionsOf\(\[\.\.\.\(opts\.secrets === false \? \[\] : \(x\.way\.secrets \?\? \[\]\)\), \.\.\.\(x\.way\.fields \?\? \[\]\)\]\);/);
+  assert.match(KINDS, /can: \(\) => \(perms \? null : x\.Can\(\)\),/);
 });
 
 test("a page's address is offered only once it is whole and https, through fillUrl, in a new tab", () => {
@@ -1124,7 +1150,7 @@ test("machines: every one listed, those that cannot keep it disabled with the re
   const e = byId("wacli");
   assert.deepEqual(C.eligible(e, machines, { screen: true }).map((n) => n.why), ["No screen", "", "Not connected"]);
   assert.equal(C.firstHost(e, machines, { screen: true }), "m");
-  assert.match(SHEET, /eligible\(e, props\.machines\(\), \{ screen: screen\(\) \}\)/);
+  assert.match(SHEET, /eligible\(props\.unified && e\.id !== props\.unified\.parent\.id \? props\.unified\.parent : e, props\.machines\(\), \{ screen: screen\(\) \}\)/);
   assert.match(SHEET, /name: n\.ok \? n\.name : `\$\{n\.name\} \(\$\{n\.why\}\)`, disabled: !n\.ok/);
 });
 
@@ -1178,7 +1204,7 @@ test("every timer ends with its stage and with the sheet; closing takes back wha
   assert.match(SHEET, /onCleanup\(\(\) => \{\n\s*\/\/ The screen that drew the sheet went away[\s\S]*?if \(ends\.cleanup\(made\(\)\)\) queueMicrotask\(\(\) => setupRequest\(\) === req && closeSetup\(\)\);\s*stop\(\);/);
   assert.match(SHEET, /const ending = \(parts\.cancel \?\? kindCancel\)\?\.\(\);\n\s*if \(ending instanceof Promise\) void ending\.catch\(\(\) => undefined\)\.finally\(undo\);\n\s*else undo\(\);/);
   // A retry after a failure never moves the rows it made: "Runs on" holds once the sheet made a connection or a profile.
-  assert.match(SHEET, /const fixedHost = \(\) => !!again \|\| rowsMade\(\) \|\|/);
+  assert.match(SHEET, /const fixedHost = \(\) => \(!!again && !\(props\.unified && !props\.unified\.fixed\)\) \|\| rowsMade\(\) \|\|/);
   assert.match(SHEET, /let hostSeq = 0;/, "one host draws, however many are mounted");
   assert.match(SHEET, /const mine = \(\) => hosts\(\)\[0\] === me;/);
 });
@@ -1208,6 +1234,73 @@ test("the extension's words: the disclosure filled, rulings 38 and 44, the rows"
   assert.match(EXT, /replace_browser_id: replacing/, "pair again replaces the pairing, by the browser_id the row's fields keep");
 });
 
+test("the browser this setup pairs, among every one the machine lists (as the real `bsk` names them)", () => {
+  const stores = byId("your-browser").setup.extension_pair.stores;
+  const store = (id) => stores.find((s) => s.browser === id);
+  const other = (id) => (b) => X.isOther(stores, store(id), b);
+  const row = (browser_id, name, paired = false) => ({ browser_id, name, paired });
+  // Ruling 38: Brave, Vivaldi, Chromium and Chrome Beta all say "chrome"; Edge and Opera say themselves.
+  for (const id of ["chrome", "brave", "vivaldi", "chromium", "chrome_beta"]) assert.equal(X.isOther(stores, store(id), { name: "chrome" }), false, id);
+  for (const id of ["edge", "opera"]) assert.equal(X.isOther(stores, store(id), { name: id }), false, id);
+  assert.equal(X.isOther(stores, store("edge"), { name: "chrome" }), true);
+  assert.equal(X.isOther(stores, store("brave"), { name: "edge" }), true);
+  assert.equal(X.isOther(stores, store("edge"), { name: "Work", app: "edge" }), false, "one its owner named is known by its app");
+  const pick = (list, id, known = [], left = []) => X.newcomer({ browsers: list }, known, { other: other(id), left })?.browser_id;
+  // Chromium has the extension too, unpaired and listed first: Edge is the one chosen, unpaired or paired.
+  assert.equal(pick([row("c", "chrome"), row("e", "edge")], "edge"), "e");
+  assert.equal(pick([row("c", "chrome"), row("e", "edge", true)], "edge"), "e");
+  // The link pasted into Chrome instead: Chrome answered, whatever Edge does.
+  assert.equal(pick([row("e", "edge"), row("c", "chrome", true)], "edge"), "c");
+  // Of two that both say "chrome", the one paired is the one the link was pasted into.
+  assert.equal(pick([row("c", "chrome"), row("b", "chrome", true)], "brave"), "b");
+  // Another profile's browser never is; nor one an earlier setup paired and left, whatever it is called.
+  assert.equal(pick([row("c", "chrome", true)], "edge", ["c"]), undefined);
+  assert.equal(pick([row("c", "chrome", true)], "edge", [], ["c"]), undefined);
+  assert.equal(pick([row("c", "chrome", true), row("e", "edge")], "edge", [], ["c"]), "e");
+  assert.equal(pick([row("b", "chrome", true)], "chrome", [], ["b"]), undefined, "Brave's, left behind, is not Chrome's answer");
+  assert.equal(pick([row("e", "edge", true)], "edge", [], ["e"]), undefined, "nor its own: nobody pasted this link into it");
+  // As the real `bsk` lists them: Chromium unpaired and first, then Chrome and Edge. Edge chosen never takes another's name.
+  const real = JSON.parse(readFileSync(new URL("../../../crates/proto/tests/fixtures/bsk/0.6.0-browsers-3.json", import.meta.url), "utf8")).map((b) => row(b.instance_id, b.browser_name));
+  assert.deepEqual(real.map((b) => b.name), ["chrome", "chrome", "edge"]);
+  assert.equal(pick(real, "edge"), "940da8ca", "Edge, not paired yet, before the Chromium listed first");
+  assert.equal(pick(real.slice(0, 2), "edge"), undefined, "its extension not there yet: nobody answered");
+  assert.equal(pick(real.map((b) => ({ ...b, paired: b.name === "edge" })), "edge"), "940da8ca");
+  // Another that only has the extension has answered nothing: the one chosen is still waited for.
+  assert.equal(pick([row("c", "chrome")], "edge"), undefined);
+  // One that may be another by its name alone gives way to one that is not, and to one paired.
+  const unsure = (b) => b.browser_id === "c";
+  const pickSure = (list) => X.newcomer({ browsers: list }, [], { other: other("chrome_beta"), unsure })?.browser_id;
+  assert.equal(pickSure([row("c", "chrome"), row("n", "chrome")]), "n");
+  assert.equal(pickSure([row("c", "chrome"), row("n", "chrome", true)]), "n");
+  assert.equal(pickSure([row("c", "chrome")]), "c", "alone, it may still be the one");
+});
+
+test("the rows with several browsers there: another's extension is not this one's, and Copy link once the store opened", () => {
+  assert.match(EXT, /if \(!seen\(\) && \(b \|\| \(s\.extension_connected && !s\.browsers\?\.length\)\)\)/, "a second browser waits for its own extension, never the first one's");
+  assert.match(EXT, /const one = paired\(\) \? s\.browsers\?\.find\(\(x\) => x\.browser_id === browserId\(\)\) : newcomer\(/, "once paired it stays the one");
+  assert.match(EXT, /const b = one && unsure\(one\) \? undefined : one;/, "one that may be another browser's is never said to be connected");
+  assert.match(EXT, /if \(!opened\(\)\) for \(const b of s\.browsers \?\? \[\]\) if \(b\.browser_id\) early\.add\(b\.browser_id\);/, "one that comes once the store page was opened is the one chosen");
+  assert.match(EXT, /\(seen\(\) \|\| opened\(\) \|\| maybe\(\)\) && !paired\(\) \?/, "an extension whose pairing was let go is not listed until it is paired again");
+});
+
+test("the pairings left behind: every one no profile holds, but this setup's own, until it has made a link", () => {
+  const status = (paired_ids, browsers = []) => ({ paired_ids, browsers });
+  const at = (o = {}) => ({ linked: false, held: [], ...o });
+  // Listed by the machine, open or closed; those a profile holds are theirs.
+  assert.deepEqual(X.leftBehind([], status(["b", "c"]), at({ held: ["c"] })), ["b"]);
+  // One first seen on a later read is left behind too, as long as no link was made.
+  assert.deepEqual(X.leftBehind([], status(["b"]), at()), ["b"]);
+  assert.deepEqual(X.leftBehind(["b"], status(["b", "c"]), at()), ["b", "c"]);
+  // This setup's own, paired before Connect failed, answers again.
+  assert.deepEqual(X.leftBehind([], status(["b"]), at({ own: "b" })), []);
+  // A link made: a browser newly paired is the answer, and one left behind stays so until it is let go.
+  assert.deepEqual(X.leftBehind(["b"], status(["b", "c"]), at({ linked: true })), ["b"]);
+  assert.deepEqual(X.leftBehind(["b"], status(["c"]), at({ linked: true })), []);
+  assert.deepEqual(X.leftBehind([], status(["b"]), at({ linked: true })), [], "let go, then paired again: it answers");
+  // A helper that lists no pairings: what answers paired is all there is to go by.
+  assert.deepEqual(X.leftBehind([], { browsers: [{ browser_id: "b", name: "x", paired: true }, { browser_id: "c", name: "x", paired: false }] }, at()), ["b"]);
+});
+
 test("Ruling 44: the rows run from here only on this machine's own hub, warmed as the sheet opens; a step in flight waits (K21)", () => {
   assert.match(EXT, /if \(offered\) hubHereKnown\(\);/, "the workspace is asked for as the sheet opens, not at the first press");
   assert.match(EXT, /const hubHere = createMemo<boolean \| null>\(\(prev\) => \(hubHereKnown\(\) \? hubIsHere\(\) : \(prev \?\? null\)\)\);/, "latched once known: a later catch-up never takes the rows (or Connect, or focus) away mid-setup");
@@ -1216,7 +1309,7 @@ test("Ruling 44: the rows run from here only on this machine's own hub, warmed a
   assert.match(EXT, /const finding = \(\) => offered && x\.here\(\) && !waited\(\) && proof\(\) !== false && hubHere\(\) !== false && \(proof\(\) === null \|\| hubHere\(\) === null\);/, "either half known false says where to finish at once, without waiting on the other");
   assert.match(EXT, /const waiting = setTimeout\(\(\) => setWaited\(true\), hubHereWaitMs\(\)\);\s*onCleanup\(\(\) => clearTimeout\(waiting\)\);/, "finding out is bounded (offline, a large workspace's first catch-up): the note shows after the step's own wait");
   assert.match(source("settings/integrations/api.ts"), /\(await hubIsHereSoon\(\)\) \? await hostProof\(\) : ""/, "the step that sends the proof still asks again (pairStep)");
-  assert.match(EXT, /last: \(\) => \(at\(\) \|\| finding\(\) \? null :/, "no 'finish on the machine' while it is still finding out");
+  assert.match(EXT, /last: \(\) => \(uni \|\| at\(\) \|\| finding\(\) \? null :/, "no 'finish on the machine' while it is still finding out");
   assert.match(EXT, /aria-busy=\{busy\(\) === "open" \? "true" : undefined\}/, "Open store says it waits");
   assert.match(EXT, /aria-busy=\{busy\(\) === "link" \? "true" : undefined\}/, "Copy link says it waits");
   assert.match(EXT, /const openStore = async \(\) => \{\s*const s = store\(\);\s*if \(!s \|\| busy\(\)\) return;/, "a second Open store press while one is in flight is not taken");
@@ -1225,7 +1318,9 @@ test("Ruling 44: the rows run from here only on this machine's own hub, warmed a
 });
 
 test("Ruling 40: cancel takes off the tool the sheet added, naming its profile; the link is always let go", () => {
-  assert.match(EXT, /const cancelPairing = \(\) => \(started && !again && !backedOut \? pairStep\(e\.id, "cancel", \{ remove_helper: toolAdded, \.\.\.named\(\) \}\) : undefined\);/, "Pair X again never cancels: the hub's cancel would stop the helper's service (#14650 R1)");
+  assert.match(EXT, /const cancelPairing = \(\) => \{\n\s*if \(!started \|\| again \|\| backedOut\) return undefined;/, "Pair X again never cancels: the hub's cancel would stop the helper's service (#14650 R1)");
+  assert.match(EXT, /const mine = named\(\);\n\s*const args = \{ remove_helper: toolAdded, \.\.\.mine \};\n\s*const off = \(\) => pairStep\(e\.id, "cancel", args\);/, "what it names is read at once: Back clears it while the steps are on their way");
+  assert.match(EXT, /const ids = \[\.\.\.made\];\n\s*made\.clear\(\);\n\s*own = undefined;\n\s*if \(!ids\.length\) return off\(\);/, "every browser this sheet paired is unpaired first, and none it did not");
   assert.match(EXT, /cancel: \(\) => \{\n\s*dropPairLink\(\);\n\s*return cancelPairing\(\);/, "the frame's cancel, through the one call");
   assert.equal(EXT.match(/pairStep\(e\.id, "cancel"/g).length, 1, "one cancel, and only that one");
   // The frame takes back what it made only once that step is done (its profile is named in it).
@@ -1234,8 +1329,9 @@ test("Ruling 40: cancel takes off the tool the sheet added, naming its profile; 
 });
 
 /**
- * The pairing's own body with no page (`loadTsx`), taken through Continue, a browser that answers paired and a test
- * that passes, up to Connect. The sheet is a stand-in whose `finish` waits for `ends` (the owner's Off on its way).
+ * The pairing's own body with no page (`loadTsx`), taken through Continue, Copy link, the browser that answers paired
+ * once it has the link (one paired before it is an earlier setup's: `leftBehind`) and a test that passes, up to
+ * Connect. The sheet is a stand-in whose `finish` waits for `ends` (the owner's Off on its way).
  */
 async function pairedUpToConnect({ again } = {}) {
   const sent = [];
@@ -1243,6 +1339,8 @@ async function pairedUpToConnect({ again } = {}) {
   let ends;
   let stage = "idle";
   let gen = 0;
+  let linked = false;
+  let look;
   const signals = {
     createSignal: (v) => [() => v, (next) => (v = typeof next === "function" ? next(v) : next)],
     createMemo: (f) => () => f(),
@@ -1259,13 +1357,18 @@ async function pairedUpToConnect({ again } = {}) {
     hubHereKnown: () => true,
     hubIsHere: () => true,
     install: async () => ({ ok: true, output: { installed: true } }),
-    pairPoll: async () => ({ ok: true, output: { browsers: [{ name: "Chrome", app: "Google Chrome", browser_id: "chrome-1", paired: true }] } }),
-    pairStep: async (_, step, extra) => (sent.push([step, extra]), { ok: true }),
+    pairPoll: async () => ({ ok: true, output: { browsers: [{ name: "Chrome", app: "Google Chrome", browser_id: "chrome-1", paired: linked }] } }),
+    pairStep: async (_, step, extra) => (sent.push([step, extra]), step === "start" && (linked = true), { ok: true }),
     profileUpdate: async () => ({ ok: true }),
     noteTested: () => {},
     dropPairLink: () => {},
   };
-  const M = await loadTsx(`${DIR}/ExtensionPairSetup`, { ...real, "solid-js": signals, "./api": api, "./SetupSheet": { freeName: (n) => n } });
+  // The rows are drawn once, before Continue, so "Copy link" is pressed through its own handler.
+  const patch = (src) => {
+    assert.equal(src.split("\n  x.use({").length, 2, "the body hands its parts over once");
+    return src.replace("\n  x.use({", "\n  x.copyLink = newLink;\n  x.use({");
+  };
+  const M = await loadTsx(`${DIR}/ExtensionPairSetup`, { ...real, "solid-js": signals, "./api": api, "./SetupSheet": { freeName: (n) => n } }, { patch });
   const x = {
     entry: byId("your-browser"),
     way: { extension_pair: { stores: [{ browser: "chrome", name: "Chrome", label: "Chrome Web Store" }] } },
@@ -1282,7 +1385,7 @@ async function pairedUpToConnect({ again } = {}) {
     now: () => 0,
     to: (s) => (gen++, (stage = s)),
     say: () => {},
-    every: () => {},
+    every: (_, f) => (look = f),
     words: (r, w) => r || w,
     connection: async () => ({ id: "icn_1" }),
     profile: async () => ({ id: "ipr_1" }),
@@ -1300,6 +1403,10 @@ async function pairedUpToConnect({ again } = {}) {
   parts.act().on();
   await rest();
   assert.equal(parts.act().label, "Connect");
+  assert.equal(parts.act().disabled, true, "not paired until the link is copied");
+  await x.copyLink();
+  look();
+  await rest();
   assert.equal(parts.act().disabled, false, "its test passed");
   sent.length = 0;
   parts.act().on();
@@ -1307,13 +1414,19 @@ async function pairedUpToConnect({ again } = {}) {
   assert.equal(typeof ends, "function", "Connect reached the sheet's finish, still on its way");
   return { parts, sent, rest, stage: () => stage, ends: () => ends(), restore: () => Object.assign(globalThis, page) };
 }
-const CALLED_OFF = ["cancel", { remove_helper: true, profile: "ipr_1" }];
+/** The browser this sheet paired is unpaired first, then its pairing called off. */
+const CALLED_OFF = [
+  ["revoke", { browser_id: "chrome-1", profile: "ipr_1" }],
+  ["cancel", { remove_helper: true, profile: "ipr_1" }],
+];
 
 test("#54904: Cancel while the sheet's last write is on its way, or after it was refused, calls the pairing off on its machine", async () => {
   const s = await pairedUpToConnect();
   try {
-    assert.ok(s.parts.cancel() instanceof Promise, "the sheet waits for it before it takes the profile back");
-    assert.deepEqual(s.sent, [CALLED_OFF]);
+    const off = s.parts.cancel();
+    assert.ok(off instanceof Promise, "the sheet waits for it before it takes the profile back");
+    await off;
+    assert.deepEqual(s.sent, CALLED_OFF);
   } finally {
     s.restore();
   }
@@ -1322,8 +1435,8 @@ test("#54904: Cancel while the sheet's last write is on its way, or after it was
   try {
     b.ends();
     await b.rest();
-    b.parts.cancel();
-    assert.deepEqual(b.sent, [CALLED_OFF]);
+    await b.parts.cancel();
+    assert.deepEqual(b.sent, CALLED_OFF);
   } finally {
     b.restore();
   }
@@ -1335,9 +1448,10 @@ test("#54904: Back while the sheet's last write is on its way calls the pairing 
     s.parts.alt().on();
     await s.rest();
     assert.equal(s.stage(), "idle");
-    assert.deepEqual(s.sent, [CALLED_OFF, ["takeBack"]]);
+    assert.deepEqual(s.sent, [...CALLED_OFF, ["takeBack"]]);
     assert.equal(s.parts.cancel(), undefined, "a close after it cancels nothing twice");
-    assert.equal(s.sent.length, 2);
+    await s.rest();
+    assert.equal(s.sent.length, 3);
   } finally {
     s.restore();
   }
@@ -1531,7 +1645,7 @@ test("#24889 N3: a picked machine gone mid-sheet is let go before rows are made;
   // With the pick let go, Runs on falls back to defHost (a live machine) and never shows the gone-host Move sheet.
   assert.match(SHEET, /const host = \(\) => \(picked\(\) && !lostPick\(\) \? picked\(\) : defHost\(\)\);/);
   // After rows are made the host is fixed and undo takes them back from host(): the pick it was made with.
-  assert.match(SHEET, /const fixedHost = \(\) => !!again \|\| rowsMade\(\)/);
+  assert.match(SHEET, /const fixedHost = \(\) => \(!!again && !\(props\.unified && !props\.unified\.fixed\)\) \|\| rowsMade\(\)/);
   // (The take-back is `madeRows.ts`'s, given the sheet's own `host()`, read as each take-back begins.)
   assert.match(SHEET, /const undo = \(\) => ours\.undo\(\);/);
   assert.match(SHEET, /const ours = madeRows\(\{[^]*?\n\s+host: \(\) => host\(\),\n\s+\}\);/);
@@ -1663,16 +1777,81 @@ test("a page that ends on its own machine is opened again only there; one approv
   }
 });
 
+test("a program's own browser sign-in that did not finish says so, never that the member closed the page", async () => {
+  const { failureCopy } = await load(`${DIR}/failureCopy`);
+  const { couldNotFinish } = await load(`${DIR}/remoteWords`);
+  const KW = await loadTsx(`${DIR}/SetupKinds`, { ...real, "solid-js": SOLID, "./SetupFields": F, "./remoteWords": { couldNotFinish } }, { tail: "export { OauthKind };" });
+  for (const [id, who, way] of [["whoop", "WHOOP", shipped("whoop").setup], ["vdirsyncer", "Google", { flow: "oauth_pkce", login_args: ["login"] }]]) {
+    let parts;
+    let run;
+    SOLID.createRoot((dispose) => {
+      KW.OauthKind({ x: { entry: shipped(id), way, who, again: undefined, stage: () => "idle", here: () => true, host: () => "m", values: () => ({}), use: (p) => (parts = p), run: async (a) => void (run = a), Can: () => null } });
+      parts.act().on();
+      dispose();
+    });
+    const unfinished = `${who}'s sign-in could not finish. Try again.`;
+    // The flow's own sentence, and the sheet's for a stage with none of its own (a sign-in run out).
+    assert.deepEqual([run.fail(), parts.fail(), parts.expired], [unfinished, unfinished, undefined]);
+    // As the sheet's `words` reads each failure: the program ended (its exit code alone is left out), refused, crashed.
+    const said = (reason) => failureCopy(reason, run.fail(), "hub").summary;
+    for (const reason of ["", '{"error":"access_denied"}', "`login` failed: os error 111", "Error: connect ECONNREFUSED\n    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1555:16)"]) assert.doesNotMatch(said(reason), /closed|approv/i, reason);
+    assert.equal(said(""), unfinished);
+    assert.equal(said("`login` failed: os error 111"), unfinished);
+    // A plain reason is still said as it is.
+    assert.equal(said("Mac Studio is away"), "Mac Studio is away");
+  }
+  assert.doesNotMatch(KINDS, /You closed the page before approving/);
+});
+
+test("a browser window's sign-in that did not finish says so, never that the member closed the window", async () => {
+  const { failureCopy } = await load(`${DIR}/failureCopy`);
+  const { couldNotFinish } = await load(`${DIR}/remoteWords`);
+  // What Uber's window opens in is there already, and this device is no phone: its primary opens the window.
+  const there = { integrationRows: () => ({ connections: () => [{ id: "icn_web", integration_id: "agent-browser" }] }), connectionOf: (rows, id) => rows.find((c) => c.integration_id === id) };
+  const KW = await loadTsx(`${DIR}/SetupKinds`, { ...real, "solid-js": SOLID, "../../kit": { phone: () => false }, "./SetupFields": F, "./api": there, "./remoteWords": { couldNotFinish } }, { tail: "export { BrowserKind };" });
+  const entry = shipped("uber");
+  let parts;
+  let run;
+  SOLID.createRoot((dispose) => {
+    KW.BrowserKind({ x: { entry, way: entry.setup, who: "Uber", again: undefined, catalog: () => CAT, stage: () => "idle", here: () => true, host: () => "m", hostName: () => "MacBook", values: () => ({}), detailsOf: () => "", use: (p) => (parts = p), run: async (a) => void (run = a), Can: () => null } });
+    assert.equal(parts.act().label, "Open sign-in window");
+    parts.act().on();
+    dispose();
+  });
+  assert.deepEqual([run.step, run.stream], ["login", true]);
+  const unfinished = "Uber's sign-in could not finish. Try again.";
+  // The flow's own sentence, and the sheet's for a stage with none of its own; one run out still says the session ended.
+  assert.deepEqual([run.fail(), parts.fail(), parts.expired()], [unfinished, unfinished, "Uber ended the session."]);
+  // As the sheet reads each failure (`run`, then `words`): a bare exit code is left out first, then what is not plain.
+  const said = (reason) => failureCopy(BARE_EXIT_OF(reason) ? "" : reason, run.fail(), "hub").summary;
+  for (const reason of ["", "uber ended with exit code 1", "`login` failed: os error 111", "Error: connect ECONNREFUSED\n    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1555:16)", '{"error":"access_denied"}']) {
+    assert.equal(said(reason), unfinished, reason);
+    assert.doesNotMatch(said(reason), /closed/i, reason);
+  }
+  // A plain reason is still said as it is.
+  assert.equal(said("Mac Studio is away"), "Mac Studio is away");
+  assert.doesNotMatch(KINDS, /The window was closed before you signed in/);
+});
+
 // ------------------------------------------------------------------ Review 1 #40777 residuals (M1, M2, Note A)
 // The sheet's own Frame on Solid's real reactive core (the browser build, as LocalKind's rig above): its JSX draws
 // nothing, so what a member would see is read from the sheet itself: the live region's words (`said`), whether the
 // switch's confirm is open (`asking`), and where `handOn` puts the focus on a stand-in page. The switch is the sheet's
 // own Toggle, pressed by its own `onChange`; the machines are a signal flipped mid-sheet, as `useMachines()` does.
 
-const FRAME_HOOK = "  globalThis.__wbsFrame?.({ said, asking, nowhere, fieldsHeld, stage, to, kind, why, run, setValues, callOff, takeBack });\n";
+const FRAME_HOOK =
+  "  globalThis.__wbsFrame?.({ said, asking, nowhere, fieldsHeld, stage, to, kind, why, run, level, setLevel, setValues, callOff, takeBack, choose, wayInstead, switchTo, pickWay, makeSetup, foot, close });\n";
 /** The hub a sheet that signs in talks to: each call by name, answered by the test that sets it. */
 let hubNow = {};
-const hubCall = (name) => async (...args) => hubNow[name](...args);
+/**
+ * What the sheet asks of the hub, the address and the launcher, as they come; a test reads them, and may hold a create.
+ * `request` is the launcher's own (launch.ts): the sheet asked for last, or none once closed.
+ */
+const did = { calls: [], at: "", connect: null, hub: undefined, request: null };
+const note = (name, out) => (...a) => (did.calls.push([name, ...a]), out);
+const hubCall = (name) => async (...args) => (did.calls.push([name, ...args]), (did.hub ?? hubNow)[name](...args));
+/** The sheet's look for a sign-in already on the machine: none, but where a test gives it the real one. */
+let adoptWith = NO_ADOPT.useLocalAdopt;
 const FR = await loadTsx(
   `${DIR}/SetupSheet`,
   {
@@ -1687,13 +1866,25 @@ const FR = await loadTsx(
     // Which way a sheet starts on, for real: a stand-in here would give an integration of one way a provider it has not.
     "./SetupFields": F,
     "./localImport": await load(`${DIR}/localImport`),
+    "./localAdopt": await load(`${DIR}/localAdopt`),
+    "./LocalAdoptPanel": { useLocalAdopt: (o) => adoptWith(o) },
     "./stripeLink": await load(`${DIR}/stripeLink`),
     "./api": {
-      ...Object.fromEntries(["install", "connect", "profileAdd", "profileUpdate", "profileSecretSet", "profileSecretClear", "removeProfile", "profileTest", "updateConnection", "disconnect"].map((name) => [name, hubCall(name)])),
+      ...Object.fromEntries(["install", "connect", "profileAdd", "profileUpdate", "profileSecretSet", "profileSecretClear", "removeProfile", "profileTest", "updateConnection", "disconnect", "ownerStepComplete"].map((name) => [name, hubCall(name)])),
+      runOwnerStepStream: (...args) => hubNow.runOwnerStepStream(...args),
+      bareExit: BARE_EXIT_OF,
       // api.ts's own, as written there.
       connectionOf: (rows, integration) => rows.find((c) => c.integration_id === integration),
       profilesOf: (rows, integration) => rows.filter((p) => p.integration_id === integration),
       hereMachine: () => "",
+    },
+    // An address is its path here; `did.at` is the one on show.
+    "../../route": { place: () => did.at, hashOf: (p) => p, settingsAt: (...path) => path.join("/"), go: note("go") },
+    "./launch": {
+      openSetup: (r) => (did.calls.push(["openSetup", r]), (did.request = r), undefined),
+      openIntegrations: note("openIntegrations"),
+      closeSetup: () => (did.calls.push(["closeSetup"]), (did.request = null), undefined),
+      setupRequest: () => did.request,
     },
   },
   {
@@ -1709,7 +1900,7 @@ const FR = await loadTsx(
 const MAC = { id: "m", name: "Mac Studio", os: "macOS", connected: true, hub: false, sandboxes: true, screen: true };
 
 /** The sheet for GitHub from a remote thread (the switch offered), on Mac Studio, with a stand-in page for the focus. */
-function frameRig({ machines: start = [MAC], entry = "github", request: asks = {}, connections = [], profiles = [] } = {}) {
+function frameRig({ machines: start = [MAC], entry = "github", request: asks = {}, connections = [], profiles = [], catalog, hub, unified } = {}) {
   const { createRoot, createSignal } = SOLID;
   const r = { frames: [], focused: null, toggle: null };
   const [machines, setMachines] = createSignal(start);
@@ -1740,11 +1931,15 @@ function frameRig({ machines: start = [MAC], entry = "github", request: asks = {
   globalThis.document = r.page;
   globalThis.requestAnimationFrame = (fn) => r.raf.push(fn);
   globalThis.__wbsFrame = (f) => (r.sheet = f);
-  globalThis.__wbsSeen = (_, p) => {
+  r.seen = [];
+  globalThis.__wbsSeen = (_, p, kids) => {
+    r.seen.push({ p: p ?? {}, kids });
     if (p && p.label === "Other machines and sandboxes") r.toggle = p;
   };
-  const e = typeof entry === "string" ? shipped(entry) : entry;
+  Object.assign(did, { calls: [], at: "", connect: null, hub });
+  const e = typeof entry !== "string" ? entry : catalog ? catalog.find((x) => x.id === entry) : shipped(entry);
   const request = { integration: e.id, remote: true, ...asks };
+  did.request = request;
   const [open, setOpen] = createSignal(true);
   createRoot((dispose) => {
     r.dispose = () => {
@@ -1756,12 +1951,13 @@ function frameRig({ machines: start = [MAC], entry = "github", request: asks = {
     FR.__Frame({
       request,
       entry: e,
-      catalog: () => CAT,
+      catalog: () => catalog ?? CAT,
       rows: { connections: () => connections, profiles: () => profiles, policies: () => [], profilesLoaded: () => true },
       machines: list,
       model: null,
       open,
       setOpen,
+      unified,
     });
   });
   r.entry = e;
@@ -1958,7 +2154,9 @@ test("#40777 Note a: the sheet's live region stays drawn while it says nothing, 
   assert.match(css, /\.um-int-setup > :empty:not\(\[aria-live\]\) \{\s*display: none;\s*\}/);
   assert.doesNotMatch(css, /\.um-int-setup > :empty \{/);
   // It is the column's own child, its last, and a polite region (`<Live>` draws `aria-live`).
-  assert.match(SHEET, /<Live text=\{said\(\)\} \/>\s*<\/div>\s*<\/SheetShell>/);
+  // The column is the frame's `body()`, drawn in its own sheet or in Your Browser's (`embed`): either way its last child.
+  assert.match(SHEET, /<Live text=\{said\(\)\} \/>\s*<\/div>\s*\);/);
+  assert.match(SHEET, /foot=\{foot\(\)\}\s*>\s*\{body\(\)\}\s*<\/SheetShell>/);
   const kit = readFileSync(resolve(SRC, "kit/States.tsx"), "utf8");
   assert.match(kit, /export function Live[\s\S]*?class="u-sr"[^>]*aria-live=/);
   // `.u-sr` is out of flow, so the region being drawn adds no gap to the column.
@@ -2089,14 +2287,16 @@ const hubManifests = (id) => HUB.readCatalogAnswer({ entries: [hubSays(id)], nod
 const connected = (id) => C.toEntry(HUB.mergeManifests(BUNDLED_MANIFESTS, hubManifests(id))[0]);
 
 /**
- * A first sign-in of `entry` by `way`, tried once for each of `tries` (what is typed, the secrets, whether its check
- * passes), against a hub that keeps a profile to the account its files were written for, as `seeded_profile_update_ok`.
+ * A first sign-in of `entry` by `way`, tried once for each of `tries` (what is typed, the level picked, the secrets,
+ * whether its check passes), against a hub that keeps a profile to the account its files were written for, as `seeded_profile_update_ok`.
  */
 async function signFirst({ entry, way, tries, remove = REMOVES, listed = [] }) {
   const calls = [];
   const kept = new Map();
+  /** The level the hub holds each profile to. */
+  const levels = new Map();
   // What the hub locks is its own to know: never read from the entry under test.
-  const named = shipped(entry).raw.profiles.account_fields[way ?? ""];
+  const named = shipped(entry).raw.profiles?.account_fields?.[way ?? ""] ?? [];
   const e = connected(entry);
   let sheet;
   let n = 0;
@@ -2112,6 +2312,7 @@ async function signFirst({ entry, way, tries, remove = REMOVES, listed = [] }) {
     updateConnection: says("updateConnection", () => ok),
     profileAdd: says("profileAdd", (a) => {
       kept.set(`ipf_${++n}`, { provider: a.provider, name: a.name, fields: a.fields, secrets: {} });
+      levels.set(`ipf_${n}`, a.capability_tier);
       return { ok: true, output: { id: `ipf_${n}` } };
     }),
     profileUpdate: says("profileUpdate", (a) => {
@@ -2119,6 +2320,7 @@ async function signFirst({ entry, way, tries, remove = REMOVES, listed = [] }) {
       if (!p) return { ok: false, reason: "no such profile" };
       if ((a.provider && a.provider !== p.provider) || (a.fields && named.some((k) => p.fields[k] && a.fields[k] !== p.fields[k]))) return { ok: false, reason: OTHER_ACCOUNT };
       Object.assign(p, a.fields ? { fields: a.fields } : {});
+      if (a.capability_tier) levels.set(a.profile, a.capability_tier);
       return ok;
     }),
     profileSecretClear: says("profileSecretClear", () => ok),
@@ -2139,12 +2341,13 @@ async function signFirst({ entry, way, tries, remove = REMOVES, listed = [] }) {
           const typed = now;
           calls.length = 0;
           r.sheet.setValues(() => ({ ...typed.fields }));
+          if (typed.level) r.sheet.setLevel(typed.level);
           await r.settle();
           await r.sheet.run({ secrets: () => typed.secret, clear: () => {}, fail: () => "It did not sign in." });
           // A take-back begun meanwhile ends too.
           await new Promise((done) => setTimeout(done, 40));
           await r.settle();
-          seen.push({ names: calls.map((c) => c[0]), calls: [...calls], stage: r.sheet.stage(), why: r.sheet.why(), kept: structuredClone([...kept]) });
+          seen.push({ names: calls.map((c) => c[0]), calls: [...calls], stage: r.sheet.stage(), why: r.sheet.why(), shows: r.sheet.level(), levels: Object.fromEntries(levels), kept: structuredClone([...kept]) });
         }
       },
       { entry: e, profiles: listed, request: { remote: false, ...(way ? { provider: way } : {}) } },
@@ -2173,6 +2376,46 @@ test("a first sign-in whose address was mistyped, then put right: the profile ma
     assert.equal(made[1].slug, made[0].slug, `${entry}: and the same address`);
     assert.notEqual(then.stage, "failed", then.why);
   }
+});
+
+test("a level lowered after a failed first sign-in is the profile's before the next try signs in, never Admin under a sheet that says Read-only (Proxmox VE)", async () => {
+  const fields = { server: "https://pve.example.lan:8006", token_id: "pill@pve!agents" };
+  const secret = { token_secret: "11111111-2222-3333-4444-555555555555" };
+  const [first, lowered] = await signFirst({ entry: "proxmox", tries: [{ fields, secret }, { fields, secret, level: "read_only", good: true }] });
+  assert.deepEqual([first.stage, first.shows, first.levels], ["failed", "admin", { ipf_1: "admin" }], "made at the level the sheet starts at, and kept: its secret was handed over");
+  assert.deepEqual(writes(lowered), ["profileUpdate", "profileSecretSet", "profileTest"], "before its secret is handed over again");
+  assert.deepEqual(lowered.calls.find((c) => c[0] === "profileUpdate").slice(1), [{ profile: "ipf_1", capability_tier: "read_only" }], "the level alone: nothing else changed");
+  assert.deepEqual([lowered.shows, lowered.levels], ["read_only", { ipf_1: "read_only" }], "what the sheet says is what the profile is");
+  assert.notEqual(lowered.stage, "failed", lowered.why);
+  // Left as it was, nothing is written over it.
+  const [, same] = await signFirst({ entry: "proxmox", tries: [{ fields, secret }, { fields, secret, good: true }] });
+  assert.deepEqual([writes(same), same.levels], [["profileSecretSet", "profileTest"], { ipf_1: "admin" }]);
+  // A level and a value changed together are one update; a level changed again is written again.
+  const other = { ...fields, token_id: "pill@pve!other" };
+  const [, both, back] = await signFirst({ entry: "proxmox", tries: [{ fields, secret }, { fields: other, secret, level: "read_only" }, { fields: other, secret, level: "standard", good: true }] });
+  assert.deepEqual(both.calls.filter((c) => c[0] === "profileUpdate").map((c) => c[1]), [{ profile: "ipf_1", capability_tier: "read_only", fields: other }]);
+  assert.deepEqual(back.calls.filter((c) => c[0] === "profileUpdate").map((c) => c[1]), [{ profile: "ipf_1", capability_tier: "standard" }]);
+  assert.deepEqual(back.levels, { ipf_1: "standard" });
+});
+
+test("a lowered level the hub refuses ends the try there, and the next one sends it again", async () => {
+  const W = await load(`${DIR}/profileWrites`);
+  const sent = [];
+  let away = true;
+  const hub = {
+    forget: () => assert.fail("the same way in: no secret is forgotten"),
+    update: async (a) => (sent.push(a), away ? { ok: false, reason: "the hub is away" } : { ok: true, output: {} }),
+  };
+  const was = { way: "", name: "Personal", level: "admin", fields: { server: "https://pve.example.lan:8006" } };
+  const now = { ...was, level: "read_only" };
+  const first = await W.mendMade(hub, "ipf_1", was, now);
+  assert.deepEqual(first, { written: was, refused: { reason: "the hub is away" }, profile: "ipf_1" }, "still known as Admin");
+  away = false;
+  const next = await W.mendMade(hub, "ipf_1", first.written, now);
+  assert.deepEqual(next, { written: now, refused: null, profile: "ipf_1" });
+  assert.deepEqual(sent, [{ profile: "ipf_1", capability_tier: "read_only" }, { profile: "ipf_1", capability_tier: "read_only" }]);
+  await W.mendMade(hub, "ipf_1", next.written, now);
+  assert.equal(sent.length, 2, "written once, it is not written again");
 });
 
 test("another provider chosen after a failed first sign-in is a new profile too", async () => {
@@ -2218,7 +2461,7 @@ test("a hub's own answer keeps the values that name an account, so a connected a
     assert.deepEqual(rest, said.profiles, `${id}: the rest is the hub's word`);
   }
   // As the app reads it, whole: the catalog its screens are drawn from.
-  const W_ = HUB.catalogOf(BUNDLED_MANIFESTS, hubManifests("emails"), true, true).find((e) => e.id === "emails");
+  const W_ = HUB.catalogOf(BUNDLED_MANIFESTS, hubManifests("emails"), true, true, true).find((e) => e.id === "emails");
   assert.deepEqual(W_.raw.profiles.account_fields.icloud, ["email"]);
   // A hub that says nothing of profiles leaves the roster's; one with no list of its own gains none.
   const { profiles: _, ...silent } = hubManifests("emails")[0];
@@ -2281,6 +2524,54 @@ test("the values that name an account are the ones each manifest writes into a p
   assert.deepEqual(BUNDLED_MANIFESTS.filter((m) => m.profiles?.account_fields).map((m) => m.folder).sort(), ["emails", "vdirsyncer"]);
 });
 
+test("Your Browser's sheet asks no machine for a sign-in of Dia's, and draws none", async () => {
+  const asked = [];
+  const panel = await loadTsx(`${DIR}/LocalAdoptPanel`, {
+    "solid-js": SOLID,
+    "../../features": { hasFeature: () => true },
+    "./localAdopt": await load(`${DIR}/localAdopt`),
+    "./api": {
+      nodeCapabilities: () => ({ local_signin_adopt: true, online: true }),
+      localSigninDetect: async (a) => (asked.push(a), { ok: true, output: { found: true, source_label: "Dia", detail: "set_up" } }),
+    },
+  });
+  let adopt;
+  adoptWith = (o) => (adopt = panel.useLocalAdopt(o));
+  const unifiedIn = (backend) => ({
+    parent: shipped("your-browser"),
+    backend: () => backend,
+    pick: () => (backend === "dia" ? "dia" : "chrome"),
+    choose: () => {},
+    detected: () => ["chrome", "dia"],
+    setDetected: () => {},
+    offersDia: () => true,
+    fixed: false,
+    diaOn: () => undefined,
+    settle: () => {},
+    settled: async () => {},
+    gone: new Set(),
+    drawn: () => `${backend}#0`,
+    redraw: () => {},
+  });
+  const opened = async (entry, unified) => {
+    asked.length = 0;
+    const r = frameRig({ entry, unified });
+    try {
+      await r.settle();
+      return { asked: [...asked], found: adopt.found()?.label ?? null };
+    } finally {
+      r.dispose();
+    }
+  };
+  try {
+    // Alone, the same machine is asked and what it found is drawn: the look is live here, so none below is no accident.
+    assert.deepEqual(await opened("dia"), { asked: [{ integration: "dia", node: "m" }], found: "Dia" });
+    for (const id of ["dia", "your-browser"]) assert.deepEqual(await opened(id, unifiedIn(id)), { asked: [], found: null }, id);
+  } finally {
+    adoptWith = NO_ADOPT.useLocalAdopt;
+  }
+});
+
 // ------------------------------------------------------------------ another way chosen after a failed check
 // The hub moves no profile to or from a way whose session its machine keeps (`provider_switch_ok`: IAM Identity Center,
 // a Microsoft account). The sheet's own Frame, on Solid's real core, against a hub that keeps the real one's rules; its
@@ -2299,6 +2590,8 @@ const SW = await loadTsx(
     "./inFlight": await load(`${DIR}/inFlight`),
     "./profileWrites": await load(`${DIR}/profileWrites`),
     "./localImport": await load(`${DIR}/localImport`),
+    "./localAdopt": await load(`${DIR}/localAdopt`),
+    "./LocalAdoptPanel": NO_ADOPT,
     "./stripeLink": { isLinkScoped: () => false },
     "./failureCopy": { failureCopy: (reason, fallback) => ({ summary: reason || fallback }) },
     "./api": {
@@ -2314,7 +2607,7 @@ const SW = await loadTsx(
     patch: (src) => {
       const at = "\n  return (\n    <SheetShell\n      open={props.open()}\n";
       assert.equal(src.split(at).length, 2, "the Frame's return is where the rig reads the sheet");
-      return src.replace(at, `\n  globalThis.__wbsFrame?.({ stage, why, provider, pickWay, makeSetup, close, ours });\n${at.slice(1)}`);
+      return src.replace(at, `\n  globalThis.__wbsFrame?.({ stage, why, provider, pickWay, setLevel, makeSetup, close, ours });\n${at.slice(1)}`);
     },
     tail: "export { Frame as __Frame };",
   },
@@ -2462,6 +2755,8 @@ async function onSwitch(manifest, fn) {
     switchHub = null;
   }
 }
+/** `manifest` with nothing in it that tells a way keeping its own session: neither its mark, nor a sign-in of its own beside a key's. */
+const silentOf = (manifest) => ({ ...manifest, auth: { ...manifest.auth, providers: manifest.auth.providers.map(({ aws_sso: _a, azure_device_code: _z, ...w }) => (w.flow === "device_code" ? { ...w, flow: "browser_session" } : w)) } });
 /** What was sent since the last look. */
 const since = (hub) => hub.sent.splice(0);
 
@@ -2494,15 +2789,15 @@ for (const [id, { manifest, key, session }] of Object.entries(APART)) {
         // What was typed for the other way stays where this one asks for it too (a directory's ID).
         const names = new Set(manifest.auth.providers.find((w) => w.id === to.id).fields.map((f) => f.name));
         const asked = Object.fromEntries(Object.entries({ ...from.typed, ...to.typed }).filter(([name]) => names.has(name)));
-        assert.deepEqual([now.provider, now.name, now.fields, now.secrets], [to.id, to.name, asked, to.secrets ?? {}], "only what the new way asks for");
+        assert.deepEqual([now.provider, now.name, now.fields, now.secrets], [to.id, "Personal", asked, to.secrets ?? {}], "only what the new way asks for, under a name of the member's kind: never the way's");
         assert.equal(r.sheet.ours.profile, now.id);
       });
     });
   }
 
   test(`${id}: a rule only the hub knows still ends in a new profile (its refusal read)`, async () => {
-    // The catalog says nothing of the way that keeps its session, so the sheet asks for the move and is refused.
-    const silent = { ...manifest, auth: { ...manifest.auth, providers: manifest.auth.providers.map(({ aws_sso: _a, azure_device_code: _z, ...w }) => w) } };
+    // The catalog says nothing the sheet knows the rule by, so it asks for the move and is refused.
+    const silent = silentOf(manifest);
     await onSwitch(silent, async (r, hub) => {
       hub.bad.add(key.id);
       await r.start(key);
@@ -2514,6 +2809,22 @@ for (const [id, { manifest, key, session }] of Object.entries(APART)) {
       assert.equal(r.sheet.stage(), "done", r.sheet.why());
       assert.deepEqual(hub.profiles.map((p) => [p.provider, p.id === old.id]), [[session.id, false]]);
     });
+  });
+
+  test(`${id}: a level lowered with the other way chosen is the new profile's, asked first or made again on the hub's refusal`, async () => {
+    const silent = { ...manifest, auth: { ...manifest.auth, providers: manifest.auth.providers.map(({ aws_sso: _a, azure_device_code: _z, ...w }) => w) } };
+    for (const m of [manifest, silent])
+      await onSwitch(m, async (r, hub) => {
+        r.sheet.setLevel("standard");
+        hub.bad.add(key.id);
+        await r.start(key);
+        assert.deepEqual(hub.profiles.map((p) => p.capability_tier), ["standard"]);
+        if (m === silent) hub.refuse.update = `${m.name}'s profile ${hub.profiles[0].name} keeps the way it signs in: add another profile for the other way`;
+        r.sheet.setLevel("read_only");
+        await r.start(session);
+        assert.equal(r.sheet.stage(), "done", r.sheet.why());
+        assert.deepEqual(hub.profiles.map((p) => [p.provider, p.capability_tier]), [[session.id, "read_only"]]);
+      });
   });
 
   test(`${id}: a draft the hub does not remove is kept, said, and removed by the next try`, async () => {
@@ -2545,13 +2856,13 @@ for (const [id, { manifest, key, session }] of Object.entries(APART)) {
       await r.start(session);
       assert.deepEqual(since(hub), ["install", "add", "login", "test"]);
       assert.equal(r.sheet.stage(), "done", r.sheet.why());
-      assert.equal(hub.profiles[0].name, session.name, "the removed draft's name is free, though its row is still listed");
+      assert.equal(hub.profiles[0].name, "Personal", "the removed draft's name is free, though its row is still listed");
     });
   });
 
   for (const at of ["forget", "update"]) {
     test(`${id}: stopped or closed while a move the hub refuses is at its ${at}: nothing is left, however it ends`, async () => {
-      const silent = { ...manifest, auth: { ...manifest.auth, providers: manifest.auth.providers.map(({ aws_sso: _a, azure_device_code: _z, ...w }) => w) } };
+      const silent = silentOf(manifest);
       for (const how of ["stopped", "closed"])
         await onSwitch(silent, async (r, hub) => {
           hub.bad.add(key.id);
@@ -2634,7 +2945,7 @@ test("back to the first way again: its name and slug are free, though the rows s
     hub.bad.clear();
     await r.start(key);
     assert.equal(r.sheet.stage(), "done", r.sheet.why());
-    assert.deepEqual(hub.profiles.map((p) => [p.name, p.slug]), [["Access key", "access-key"]], "never \"Access key 2\"");
+    assert.deepEqual(hub.profiles.map((p) => [p.name, p.slug]), [["Personal", "personal"]], "never \"Work\"");
   });
 });
 
@@ -2823,10 +3134,10 @@ test("a key with permissions by level always has its level to choose, whether or
   assert.equal(step.title, "Create an API token");
   assert.match(step.note, /Auditor, VM Admin and Datastore User start with PVE\.$/);
   assert.equal(C.fillUrl(step.url, { server: "https://pve.example.lan:8006" }), "https://pve.example.lan:8006/");
-  assert.equal(F.loneKey(pve.fields, pve.secrets)?.name, "token_secret");
+  assert.deepEqual(step.inputs.map((d) => d.name), ["token_id", "token_secret"], "made together, on one page");
   // A member's own manifest that names no page: the level and its permissions are drawn over the key.
   assert.deepEqual(F.stepsOf([], [{ name: "token", label: "Token", permissions: { read_only: ["Read"] } }]), []);
-  assert.match(FIELDS, /<Show when=\{perms\(\) && !steps\(\)\.length\}>\{permsStep\(\)\}<\/Show>\s*<For each=\{loose\(\)\}>/);
+  assert.match(FIELDS, /<Show when=\{!steps\(\)\.length && perms\(\)\}>[\s\S]{0,400}\{permsStep\(\)\}\s*<\/Show>\s*<For each=\{loose\(\)\}>/);
   assert.equal(FIELDS.match(/permsStep\(\)/g).length, 3, "in a lone key's steps, in any other's, and where there are none: never twice in one sheet");
 });
 
@@ -2880,4 +3191,595 @@ test("a hub from before the words keeps the roster's, way by way; one that says 
   assert.deepEqual(merged(before("emails", (a) => ({ ...a, providers: a.providers.map((w) => (w.id === "google_oauth" ? { ...w, permissions: own } : w)) }))).providers.find((w) => w.id === "google_oauth").permissions, own);
   // Another sign-in than the roster's: none of the roster's words are laid under it.
   assert.equal(merged({ ...before("github"), auth: { flow: "api_key_guided" } }).permissions, undefined);
+});
+
+// ------------------------------------------------------------------ the hosting CLIs' browser sign-ins (Fly.io)
+
+/**
+ * A browser sign-in run on the sheet's own Frame against a hub that keeps its rows: what was called, in order, and the
+ * live session, ended by the test (`end`). `took` is what the machine's second step answers to each code.
+ */
+async function browserSignIn({ entry = "flyctl", provider = "browser", took = () => ({ ok: true, output: {} }), test: tests = () => ({ ok: true, output: {} }) }, fn) {
+  const log = [];
+  const kept = new Map();
+  let n = 0;
+  const says = (name, answer) => async (...args) => (log.push(name), answer(...args));
+  const ok = { ok: true, output: {} };
+  const s = { log, kept, ended: null, code: null, codes: [], cancels: 0 };
+  hubNow = {
+    install: says("install", () => ok),
+    connect: says("connect", () => ({ ok: true, output: { id: "icn_1" } })),
+    updateConnection: says("updateConnection", () => ok),
+    disconnect: says("disconnect", () => ok),
+    profileAdd: says("profileAdd", (a) => (kept.set(`ipf_${++n}`, { provider: a.provider, name: a.name }), { ok: true, output: { id: `ipf_${n}` } })),
+    profileUpdate: says("profileUpdate", (a) => (a.provider && a.provider !== kept.get(a.profile)?.provider ? { ok: false, reason: "this profile signs in another way: add a new profile" } : ok)),
+    profileSecretSet: says("profileSecretSet", () => ok),
+    profileSecretClear: says("profileSecretClear", () => ok),
+    removeProfile: says("removeProfile", (_, p) => (kept.delete(p.id), { ok: true, left: false, away: false })),
+    profileTest: says("profileTest", (...args) => tests(...args)),
+    ownerStepComplete: says("ownerStepComplete", (a) => (s.codes.push(a), took(a))),
+    runOwnerStepStream: (a) => {
+      log.push("start");
+      s.started = a;
+      let done;
+      const ends = new Promise((r) => (done = r));
+      s.end = (state, more = {}) => done({ state, found: { url: "https://fly.io/app/auth/cli/6f74" }, reason: "", ...more });
+      const cancel = () => (s.cancels++, log.push("cancel"), s.end("cancelled"));
+      return { done: ends, cancel, input: async () => ({ ok: false, reason: "" }), answer: async () => ({ ok: false, reason: "" }) };
+    },
+  };
+  try {
+    await onFrame(
+      async (r) => {
+        /** The browser way's run, as DeviceKind starts it. */
+        s.run = () => {
+          s.code = null;
+          return r.sheet.run({ step: "login", stream: true, found: () => {}, code: (send) => (s.code = send), fail: () => "The sign-in was not approved." });
+        };
+        s.until = async (is) => {
+          for (let i = 0; i < 50 && !is(); i++) await r.settle();
+          assert.ok(is(), log.join(" "));
+        };
+        await fn(s, r);
+      },
+      { entry, request: { remote: false, provider } },
+    );
+  } finally {
+    hubNow = {};
+  }
+}
+
+test("Fly.io approved on its machine finishes by itself: no code is asked for, and the profile is checked", async () => {
+  await browserSignIn({}, async (s, r) => {
+    const run = s.run();
+    await s.until(() => s.code);
+    s.end("done", { exitCode: 0 });
+    await run;
+    assert.deepEqual(s.log.filter((n) => ["start", "cancel", "ownerStepComplete", "profileTest", "removeProfile"].includes(n)), ["start", "profileTest"]);
+    assert.notEqual(r.sheet.stage(), "failed", r.sheet.why());
+    assert.deepEqual([...s.kept.values()], [{ provider: "browser", name: "Personal" }], "named as a person would, never after the way in");
+  });
+});
+
+test("Fly.io's code pasted while its program waits: that program ends first, then the second step takes the code, then the check", async () => {
+  await browserSignIn({}, async (s, r) => {
+    const run = s.run();
+    await s.until(() => s.code);
+    assert.equal(await s.code("fly-code-1"), "");
+    await run;
+    assert.deepEqual(s.log.filter((n) => ["start", "cancel", "ownerStepComplete", "profileTest", "removeProfile"].includes(n)), ["start", "cancel", "ownerStepComplete", "profileTest"]);
+    const { code, integration, profile, provider, node } = s.codes[0];
+    assert.deepEqual([code, integration, profile, provider, node], ["fly-code-1", "flyctl", "ipf_1", "browser", MAC.id], "for the same profile, way and machine");
+    assert.notEqual(r.sheet.stage(), "failed", r.sheet.why());
+  });
+});
+
+test("a Fly.io code turned down is said at the field, its rows kept, and the next one pasted finishes it", async () => {
+  const says = { lost: "The network connection was lost while signing in", early: "Error: this login hasn't been approved yet", wrong: "flyctl ended with exit code 1" };
+  await browserSignIn({ took: (a) => (a.code === "good" ? { ok: true, output: {} } : { ok: false, reason: says[a.code] }) }, async (s, r) => {
+    const run = s.run();
+    await s.until(() => s.code);
+    assert.match(await s.code("lost"), /network connection was lost/, "a reason that says more is said, never blamed on the code");
+    for (const own of ["early", "wrong"]) assert.equal(await s.code(own), "That code did not work. Check it, then paste it again.", "in plain words, never the program's own error");
+    assert.deepEqual([r.sheet.stage(), [...s.kept.keys()], s.cancels], ["working", ["ipf_1"], 3], "still waiting, nothing taken back");
+    assert.equal(await s.code("good"), "");
+    await run;
+    assert.ok(s.log.includes("profileTest"));
+    assert.notEqual(r.sheet.stage(), "failed", r.sheet.why());
+    assert.equal(s.log.includes("removeProfile"), false);
+  });
+});
+
+test("Fly.io's page never approved, or stopped while a code is checked: nothing is left behind", async () => {
+  await browserSignIn({}, async (s, r) => {
+    const run = s.run();
+    await s.until(() => s.code);
+    s.end("failed", { exitCode: 1, reason: "flyctl ended with exit code 1" });
+    await run;
+    await s.until(() => !s.kept.size);
+    assert.deepEqual([r.sheet.stage(), r.sheet.why()], ["failed", "The sign-in was not approved."], "never an exit code");
+  });
+  let taken;
+  await browserSignIn({ took: () => new Promise((done) => (taken = done)) }, async (s, r) => {
+    void s.run();
+    await s.until(() => s.code);
+    const sent = s.code("late");
+    await s.until(() => taken);
+    r.sheet.to("idle");
+    taken({ ok: true, output: {} });
+    await sent;
+    await s.until(() => !s.kept.size);
+    assert.deepEqual([r.sheet.stage(), s.log.includes("profileTest")], ["idle", false]);
+  });
+  // A code turned down, then the wait run out or another way chosen: its program is long gone, and its rows go all the same.
+  for (const end of [(r) => r.sheet.to("expired"), (r) => r.sheet.choose("api_token")])
+    await browserSignIn({ took: () => ({ ok: false, reason: "" }) }, async (s, r) => {
+      const run = s.run();
+      await s.until(() => s.code);
+      assert.notEqual(await s.code("wrong"), "");
+      end(r);
+      await run;
+      await s.until(() => !s.kept.size);
+      assert.equal(s.log.includes("profileTest"), false);
+    });
+});
+
+test("a token that did not work, then the browser instead: a new profile takes the old one's place", async () => {
+  for (const [entry, token] of [["flyctl", "api_token"], ["railway", "api_token"], ["netlify", "api_token"], ["heroku", "api_token"], ["planetscale", "service_token"]]) {
+    let good = false;
+    await browserSignIn({ entry, provider: token, test: () => (good ? { ok: true, output: {} } : { ok: false, reason: "That token was not accepted." }) }, async (s, r) => {
+      await r.sheet.run({ secrets: () => ({ TOKEN: "made-up" }), clear: () => {}, fail: () => "It did not sign in." });
+      await r.settle();
+      assert.deepEqual([r.sheet.stage(), [...s.kept.keys()]], ["failed", ["ipf_1"]], entry);
+      r.sheet.choose("browser");
+      await r.settle();
+      good = true;
+      s.log.length = 0;
+      const run = s.run();
+      await s.until(() => s.end);
+      s.end("done", { exitCode: 0 });
+      await run;
+      assert.deepEqual(s.log.filter((n) => /^profile|^remove|^start/.test(n)), ["removeProfile", "profileAdd", "start", "profileTest"], `${entry}: ${r.sheet.why()}`);
+      assert.deepEqual([...s.kept], [["ipf_2", { provider: "browser", name: "Personal" }]], entry);
+    });
+  }
+});
+
+// ------------------------------------------------------------------ a way in recommends another integration (#57499)
+
+/** The catalog with Microsoft 365 in it: its own once it ships, else a stand-in made of Google Workspace's manifest. */
+const CAT_MS = byId("microsoft-365")
+  ? CAT
+  : C.buildCatalog([...BUNDLED_MANIFESTS, { ...BUNDLED_MANIFESTS.find((m) => m.id === "dev.pill.google-workspace"), id: "dev.pill.microsoft-365", folder: "microsoft-365", name: "Microsoft 365", display_name: undefined }]);
+/** A hub that makes what a try asks for, and takes it back; `did.connect` holds the connection until a test lands it. */
+const MAKES = {
+  connect: () => did.connect ?? { ok: true, output: { id: "con_1" } },
+  profileAdd: () => ({ ok: true, output: { id: "prf_1" } }),
+  removeProfile: () => ({ ok: true }),
+  disconnect: () => ({ ok: true }),
+};
+const email = (provider, more = {}) => ({ entry: "emails", catalog: CAT_MS, hub: MAKES, ...more, request: { provider, remote: false, ...more.request } });
+const callsOf = (name) => did.calls.filter((c) => c[0] === name).map((c) => c.slice(1));
+
+test("#57499: Gmail and Google recommend Google Workspace, Outlook's two ways Microsoft 365, by name and in a whole sentence", async () => {
+  for (const [way, id, name] of [
+    ["gmail", "google-workspace", "Google Workspace"],
+    ["google_oauth", "google-workspace", "Google Workspace"],
+    ["outlook_oauth", "microsoft-365", "Microsoft 365"],
+    ["outlook", "microsoft-365", "Microsoft 365"],
+  ])
+    await onFrame(async (r) => {
+      const i = r.sheet.wayInstead();
+      assert.equal(i?.target.id, id, way);
+      assert.equal(i.target.name, name);
+      assert.equal(i.says, byId("emails").setup.providers.find((p) => p.id === way).instead.says);
+      assert.match(i.says, /^\S.*\.$/);
+      // What it draws: the mark, the heading, the sentence, and one plain button that names where it goes.
+      const drawn = r.seen.find((s) => s.p.when && s.p.when === i);
+      assert.ok(drawn, "the sheet draws it as it opens");
+      r.seen.length = 0;
+      drawn.kids[0](() => i);
+      const said = r.seen.flatMap((s) => s.kids).filter((k) => typeof k === "string");
+      assert.deepEqual(said, [`Use ${name} instead`, i.says, "Set up"]);
+      assert.ok(r.seen.some((s) => s.p.id === id && s.p.size === 20), "its own mark");
+      const btn = r.seen.find((s) => s.kids[0] === "Set up");
+      assert.equal(btn.p["aria-label"], `Set up ${name}`, "named whole to a screen reader");
+      assert.equal(btn.p.kind, undefined, "never a second primary beside the foot's");
+      btn.p.onClick();
+      assert.equal(callsOf("openSetup")[0][0].integration, id, "its press sets that one up");
+    }, email(way));
+});
+
+test("#57499: nothing is recommended by a way with no instead, before a way is chosen, or where the catalog does not show it", async () => {
+  for (const way of ["icloud", "fastmail", "custom"]) await onFrame(async (r) => assert.equal(r.sheet.wayInstead(), null, way), email(way));
+  // The list of ways: none chosen yet. Choosing one brings its recommendation, another's takes its place, or none.
+  await onFrame(async (r) => {
+    assert.equal(r.sheet.wayInstead(), null, "no way chosen");
+    for (const [way, id] of [["gmail", "google-workspace"], ["outlook", "microsoft-365"], ["icloud", undefined], ["google_oauth", "google-workspace"]]) {
+      r.sheet.pickWay(way);
+      await r.settle();
+      assert.equal(r.sheet.wayInstead()?.target.id, id, way);
+    }
+  }, email(undefined));
+  // Held back from the catalog, or not in this hub's at all.
+  const without = (id) => CAT_MS.filter((e) => e.id !== id);
+  await onFrame(async (r) => assert.equal(r.sheet.wayInstead(), null), email("gmail", { catalog: without("google-workspace") }));
+  await onFrame(async (r) => assert.equal(r.sheet.wayInstead(), null), email("outlook_oauth", { catalog: without("microsoft-365") }));
+});
+
+test("#57499: a profile signed in again, a sign-in on its way or done, and a sheet with no machine recommend nothing; a failed try does", async () => {
+  const kept = { id: "prf_kept", integration_id: "emails", slug: "personal", name: "Personal", provider: "gmail", node_id: "m" };
+  await onFrame(async (r) => assert.equal(r.sheet.wayInstead(), null, "signed in again"), email("gmail", { profiles: [kept], request: { again: "prf_kept" } }));
+  await onFrame(async (r) => {
+    for (const [stage, shown] of [["working", false], ["failed", true], ["working", false], ["expired", true], ["done", false], ["idle", true]]) {
+      r.sheet.to(stage);
+      await r.settle();
+      assert.equal(!!r.sheet.wayInstead(), shown, stage);
+    }
+    await r.offline(true);
+    assert.equal(r.sheet.wayInstead(), null, "no machine to keep it");
+    await r.offline(false);
+    assert.ok(r.sheet.wayInstead());
+  }, email("gmail"));
+});
+
+test("#57499: Email's own way stays whole beside it: its fields drawn and live, its primary on", async () => {
+  await onFrame(async (r) => {
+    assert.ok(r.sheet.wayInstead());
+    const held = r.seen.find((s) => s.p.class === "um-int-setup-held");
+    assert.ok(!held.p.hidden && !held.p.inert, "the fields are neither hidden nor inert");
+    const x = r.sheet.makeSetup("gmail");
+    assert.deepEqual([...x.way.fields, ...x.way.secrets].map((f) => f.name), ["email", "password"]);
+    let pressed = 0;
+    x.use({ act: () => ({ label: "Test and connect", on: () => pressed++ }) });
+    r.seen.length = 0;
+    r.sheet.foot();
+    const pri = r.seen.filter((s) => s.p.kind === "pri");
+    assert.equal(pri.length, 1);
+    assert.equal(pri[0].kids[0], "Test and connect");
+    assert.equal(pri[0].p.disabled, false);
+    pri[0].p.onClick();
+    assert.equal(pressed, 1);
+  }, email("gmail"));
+  // Right over the kind's own fields, inside what nowhere's note hides, under a fault.
+  const at = ["<Show when={fault() && !gone()}>", "<Show when={wayInstead()}>", "<Show when={gone()}>", "<KindBody x="].map((w) => SHEET.indexOf(w, SHEET.indexOf('class="um-int-setup-held"')));
+  assert.ok(at.every((n, i) => n > 0 && (!i || n > at[i - 1])), String(at));
+});
+
+test("#57499: the switch opens the other's sheet for the same thread, never cancels, and moves the page only from Email's own", async () => {
+  const from = { project: "prj_1", thread: "thr_1", remote: true, node: "m" };
+  for (const [at, follows] of [["integrations/emails", true], ["thread/thr_1", false], ["integrations/emails/personal", false], ["inbox", false]]) {
+    let cancelled = 0;
+    const onCancel = () => cancelled++;
+    const onDone = () => assert.fail("never said done");
+    await onFrame(async (r) => {
+      did.at = at;
+      r.sheet.switchTo("google-workspace");
+      await r.settle();
+      // Exactly these: no onDone (a thread's card binds it to Email), way, level, stage or profile.
+      assert.deepEqual(callsOf("openSetup"), [[{ integration: "google-workspace", ...from, onCancel }]], at);
+      assert.deepEqual(callsOf("openIntegrations"), follows ? [["google-workspace"]] : [], at);
+      if (follows) assert.ok(did.calls.findIndex((c) => c[0] === "openIntegrations") < did.calls.findIndex((c) => c[0] === "openSetup"), "the page moves first: an address that changes closes an open sheet");
+      // Pressed twice, or closed as it goes: nothing more.
+      r.sheet.switchTo("google-workspace");
+      r.sheet.close();
+      r.dispose();
+      await new Promise((done) => setTimeout(done, 0));
+      assert.equal(callsOf("openSetup").length, 1);
+      assert.equal(callsOf("closeSetup").length, 0, "the new sheet is never closed by the old one going");
+      assert.equal(did.request, callsOf("openSetup")[0][0], "it is still the one asked for");
+      assert.equal(cancelled, 0, "onCancel is the new sheet's now");
+    }, email("gmail", { request: { ...from, provider: "gmail", level: "standard", stage: "idle", onDone, onCancel } }));
+  }
+  // The same sheet taken down without a switch does say it was cancelled.
+  let cancelled = 0;
+  await onFrame(async (r) => {
+    r.dispose();
+    await new Promise((done) => setTimeout(done, 0));
+    assert.equal(callsOf("closeSetup").length, 1, "and closes its own request, so no other host draws it again");
+    assert.equal(did.request, null);
+  }, email("gmail", { request: { onCancel: () => cancelled++ } }));
+  assert.equal(cancelled, 1);
+});
+
+test("#57499: the switch takes back what a failed try of Email made, a connection still on its way included", async () => {
+  await onFrame(async (r) => {
+    const x = r.sheet.makeSetup("gmail");
+    assert.deepEqual(await x.connection(), { id: "con_1" });
+    assert.deepEqual(await x.profile(), { id: "prf_1" });
+    r.sheet.to("failed", "It did not answer.");
+    await r.settle();
+    r.sheet.switchTo("google-workspace");
+    await r.settle();
+    assert.equal(callsOf("removeProfile")[0]?.[1].id, "prf_1");
+    assert.deepEqual(callsOf("disconnect"), [["con_1"]]);
+  }, email("gmail"));
+  await onFrame(async (r) => {
+    let land;
+    did.connect = new Promise((done) => (land = done));
+    void r.sheet.makeSetup("gmail").connection();
+    r.sheet.switchTo("google-workspace");
+    await r.settle();
+    assert.deepEqual(callsOf("disconnect"), [], "not made yet");
+    land({ ok: true, output: { id: "con_late" } });
+    await r.settle();
+    assert.deepEqual(callsOf("disconnect"), [["con_late"]], "taken back as it lands");
+  }, email("gmail"));
+  // Nothing made: nothing asked of the hub.
+  await onFrame(async (r) => {
+    r.sheet.switchTo("google-workspace");
+    await r.settle();
+    assert.deepEqual(did.calls.map((c) => c[0]), ["openSetup"]);
+  }, email("gmail"));
+});
+
+test("#57499: its look: a tone step on the sheet with no edge or shadow, its pill a tint over it, 36 painted in 44 for a finger", () => {
+  const css = readFileSync(resolve(SRC, "design/integrations.css"), "utf8");
+  const rule = (sel) => css.slice(css.indexOf(`\n${sel} {`), css.indexOf("}", css.indexOf(`\n${sel} {`)));
+  const box = rule(".um-int-instead");
+  for (const d of ["background: var(--u-control);", "--u-step: color-mix(in srgb, var(--u-text) 10%, transparent);", "border-radius: var(--u-r-panel);", "border: 0;", "box-shadow: none;"]) assert.ok(box.includes(d), d);
+  assert.ok(rule(".um-int-instead > .u-btn").includes("border-radius: var(--u-r-pill);"));
+  for (const at of ["  :root .um-int-instead > .u-btn {", 'html[data-u-at="phone"] .um-int-instead > .u-btn {']) {
+    const touch = css.slice(css.indexOf(at), css.indexOf("}", css.indexOf(at)));
+    for (const d of ["height: 44px;", "border-block: 4px solid transparent;", "border-radius: 18px / 22px;", "background-clip: padding-box;"]) assert.ok(css.includes(at) && touch.includes(d), `${at} ${d}`);
+  }
+});
+
+// ------------------------------------------------------------------ the level is asked once (Proxmox VE's sheet asked for none)
+// The kinds themselves on Solid's real core, their JSX walked as the app would draw it (`Show` and `For` followed, the
+// sheet's own components run, the kit's controls named by their label), with the sheet's "Can do" noted wherever it
+// comes: how many times the level is asked, under which words, where, and what each level says.
+
+const DRAWS = { draws: true };
+const SHOW = Symbol("Show");
+const FOR = Symbol("For");
+const SOLID_DRAWN = { ...SOLID, Show: SHOW, For: FOR };
+const FIELDS_DRAWN = await loadTsx(`${DIR}/SetupFields`, { ...real, "solid-js": SOLID_DRAWN }, DRAWS);
+const API_DRAWN = { integrationRows: () => ({ connections: () => [], profiles: () => [] }), connectionOf: () => undefined, profilesOf: () => [], hubCallbackOrigin: () => "", telegramLack: () => "" };
+const drawnWith = { ...real, "solid-js": SOLID_DRAWN, "./SetupFields": FIELDS_DRAWN, "./api": API_DRAWN, "./localImport": await load(`${DIR}/localImport`), "../../kit": { phone: () => false } };
+const EXT_DRAWN = await loadTsx(`${DIR}/ExtensionPairSetup`, { ...drawnWith, "./api": { ...API_DRAWN, pairStep: () => ({}) } }, DRAWS);
+const KINDS_DRAWN = await loadTsx(`${DIR}/SetupKinds`, { ...drawnWith, "./ExtensionPairSetup": EXT_DRAWN }, DRAWS);
+
+const unlazy = (v) => (v && typeof v === "object" && "__lazy" in v ? unlazy(v.__lazy()) : v);
+
+/** The words written in a tree, as one line. */
+const words = (v) => {
+  const n = unlazy(v);
+  if (Array.isArray(n)) return n.map(words).join("");
+  return typeof n === "string" || typeof n === "number" ? String(n) : n && typeof n === "object" && n !== stub && n.kids ? words(n.kids) : "";
+};
+
+/**
+ * What a tree draws, in the order it is on the page: "Can do" as `{ can }`, a sentence or a control's hint as
+ * `{ say }`, a labelled control or a `data-k` as its name.
+ */
+function drawn(node, out = []) {
+  const n = unlazy(node);
+  if (n === stub || n === null || typeof n !== "object") return out;
+  if (Array.isArray(n)) return n.forEach((k) => drawn(k, out)), out;
+  if (n.can) return out.push(n), out;
+  const get = (k) => unlazy(n.p[k]);
+  // A lone child may be a function (`Show`'s, `For`'s row): given as written.
+  const kids = () => (n.kids.length === 1 ? unlazy(n.kids[0]) : n.kids);
+  if (n.t === SHOW) {
+    const when = get("when");
+    const body = when ? kids() : get("fallback");
+    return drawn(typeof body === "function" ? body(() => when) : body, out);
+  }
+  if (n.t === FOR) return [...(get("each") ?? [])].forEach((v, i) => drawn(kids()(v, () => i), out)), out;
+  if (typeof n.t === "function" && n.t !== stub) {
+    const props = Object.defineProperties({}, Object.fromEntries([...Object.keys(n.p).map((k) => [k, { get: () => get(k) }]), ["children", { get: kids }]]));
+    return drawn(n.t(props), out);
+  }
+  const name = typeof n.t === "string" ? get("data-k") : get("label");
+  if (typeof name === "string") out.push(name);
+  const say = n.t === "p" ? words(n.kids) : typeof n.t === "string" ? "" : get("hint");
+  if (say && typeof say === "string") out.push({ say });
+  const body = kids();
+  return drawn(typeof body === "function" ? null : body, out);
+}
+
+/** The ways of an entry as the sheet reads them (`wayOf`): what its `providers` share, and over it each one's own. */
+const waysOf = (e) => {
+  const { providers, providers_label: _l, legacy_provider: _p, ...shared } = e.setup;
+  return providers?.length ? providers.map((w) => ({ ...shared, ...w })) : [e.setup];
+};
+
+/** The sheet for one way of `entry`, not begun: what it draws. */
+function sheetOf(entry, way, { stage = "idle", again } = {}) {
+  const values = {};
+  const x = {
+    entry, way, again, provider: way.id ?? "", ways: entry.setup.providers ?? null, kind: S.kindOf(way),
+    request: {}, catalog: () => CAT, open: () => [], pick: () => {}, conn: () => undefined,
+    who: way.name ?? entry.name, vendor: entry.name, remote: false,
+    stage: () => stage, why: () => "", to: () => {}, level: () => C.defaultLevel(entry), gen: () => 0, live: () => true,
+    host: () => "m", hostName: () => "Mac Studio", machine: () => MAC, here: () => true,
+    values: () => values, setValue: (k, v) => void (values[k] = v),
+    now: () => 0, say: () => {}, after: () => {}, every: () => {}, use: () => {}, goTo: () => {},
+    words: (r, f) => r || f, toolWords: (r, f) => r || f, detailsOf: () => "", run: async () => {}, install: async () => "",
+    // As the sheet's own `Can` has it: nothing where no level is offered, nor on a second sign-in but in a key's own step.
+    Can: (p = {}) => (C.offeredLevels(entry).length && (!again || p.always) ? { can: p.label ?? "Can do", lines: p.lines } : null),
+  };
+  return SOLID.createRoot((dispose) => {
+    try {
+      return drawn(KINDS_DRAWN.KindBody({ x }));
+    } finally {
+      dispose();
+    }
+  });
+}
+const cansOf = (seen) => seen.filter((k) => k.can);
+/** The page's controls in order, its sentences left out. */
+const namesOf = (seen) => seen.filter((k) => !k.say).map((k) => k.can ?? k);
+/** What stands right before and after a sentence, and how many times it is said. */
+const around = (seen, say) => {
+  const at = seen.findIndex((k) => k.say === say);
+  const name = (k) => k?.say ?? k?.can ?? k;
+  return { times: seen.filter((k) => k.say === say).length, before: name(seen[at - 1]), after: name(seen[at + 1]) };
+};
+
+/** A plugin of the member's own: one key with permissions by level and no page to make it on, signed in by `flow`. */
+const PERMISSIONS = { read_only: ["Viewer"], standard: ["Editor"], admin: ["Owner"] };
+const ownPlugin = (setup, secret = {}) =>
+  C.toEntry({
+    ...BUNDLED_MANIFESTS.find((m) => m.folder === "proxmox"),
+    id: "example.own", name: "Own", folder: "own",
+    auth: { fields: [{ name: "server", label: "Server address", type: "url" }], secrets: [{ name: "key", label: "Key", permissions: PERMISSIONS, ...secret }], ...setup },
+  });
+/** Each kind that draws a way's own inputs, by what its manifest says. */
+const INPUT_KINDS = {
+  none: { flow: "none" },
+  "oauth_pkce, on the machine": { flow: "oauth_pkce" },
+  "oauth_pkce, a code pasted back": { flow: "oauth_pkce", login_stdin_code: true },
+  "oauth_pkce, by the hub": { flow: "oauth_pkce", hub_signin: true },
+  device_code: { flow: "device_code" },
+  api_key_guided: { flow: "api_key_guided" },
+  session_vault: { flow: "session_vault" },
+  remote_mcp_oauth: { flow: "remote_mcp_oauth" },
+};
+
+test("every shipped way asks for the level exactly once: never not at all, never twice", () => {
+  const asked = [];
+  const notAsked = [];
+  for (const m of BUNDLED_MANIFESTS) {
+    const e = C.toEntry(m);
+    if (!e || !C.offeredLevels(e).length) continue;
+    for (const way of waysOf(e)) {
+      const at = `${e.id}${way.id ? ` (${way.id})` : ""}, ${S.kindOf(way)}`;
+      const n = cansOf(sheetOf(e, way)).length;
+      const inputs = !!(way.fields?.length || way.secrets?.length);
+      // Two ask none by design: a tool only added makes no profile to hold to a level (one that makes a profile for
+      // its machine, or a vendor's server, does: Docker, Tailscale, CoinGecko), and one read from an app on the machine
+      // is read-only alone, which its own facts say.
+      const added = S.kindOf(way) === "none" && !inputs && e.tier !== "remote" && !C.eachMachine(e);
+      const none = added || !!way.local_secret_import;
+      if (way.local_secret_import) assert.deepEqual(C.offeredLevels(e), ["read_only"], `${at}: read from an app, it offers no other level`);
+      assert.equal(n, none ? 0 : 1, `${at}: the level is asked ${n} times`);
+      (none ? notAsked : asked).push(at);
+      if (none) assert.ok(!way.secrets?.some((d) => d.permissions), `${at}: permissions by level, and no level asked`);
+    }
+  }
+  assert.ok(asked.length > 100, `the walk reaches the catalog (${asked.length} asked, ${notAsked.length} not)`);
+  for (const id of ["proxmox", "docker", "tailscale", "coingecko"]) assert.ok(asked.some((a) => a.startsWith(`${id},`)), `${id} among them`);
+  assert.ok(notAsked.some((a) => a.startsWith("ffmpeg,")), "a tool only added is not");
+});
+
+test("Docker: nothing to sign in to, but a profile is made for its machine, so its level is asked, never Admin unseen", () => {
+  const e = byId("docker");
+  assert.deepEqual([S.kindOf(e.setup), !!e.setup.fields?.length, !!e.setup.secrets?.length, C.eachMachine(e)], ["none", false, false, true]);
+  assert.deepEqual(C.offeredLevels(e), ["read_only", "standard", "admin"]);
+  assert.equal(C.defaultLevel(e), "admin");
+  assert.deepEqual(cansOf(sheetOf(e, e.setup)).map((c) => c.can), ["Can do"]);
+  // The one fact both turn on: a profile made is a level asked.
+  const kind = KINDS.slice(KINDS.indexOf("function NoneKind"), KINDS.indexOf("function OauthKind"));
+  assert.match(kind, /noProfile: !makes,/);
+  assert.match(kind, /<Show when=\{makes\}>\{f\.can\(\)\}<\/Show>/);
+});
+
+test("Proxmox VE: its token is made before its ID is asked for, then the permissions to give it, with Proxmox's own roles", () => {
+  const e = byId("proxmox");
+  const seen = sheetOf(e, e.setup);
+  assert.deepEqual(namesOf(seen), ["Server address", "Certificate fingerprint (optional)", "Token ID", "token_secret", "Give it these permissions"]);
+  const [can] = cansOf(seen);
+  assert.deepEqual(can.lines("read_only"), ["Auditor role: view everything"]);
+  assert.deepEqual(can.lines("standard"), ["VM Admin role: manage VMs and containers", "Datastore User role: use storage and make backups"]);
+  assert.deepEqual(can.lines("admin"), ["Administrator role: full access"]);
+  // The page is the member's own server: named once its address is typed, and its note stands over the token's own fields.
+  const note = e.setup.fields.find((d) => d.name === "token_id").create_note;
+  assert.deepEqual(around(seen, note), { times: 1, before: "Type the server address above first.", after: "Token ID" });
+  assert.equal(C.defaultLevel(e), "admin", "the level it starts at is now shown, and can be lowered");
+});
+
+test("Proxmox VE signed in again: its level and that level's roles are still said, once", () => {
+  const e = byId("proxmox");
+  const again = { id: "ipf_pve", name: "Homelab", capability_tier: "standard", fields: {} };
+  const seen = sheetOf(e, e.setup, { again });
+  const cans = cansOf(seen);
+  assert.deepEqual(cans.map((c) => c.can), ["Give it these permissions"]);
+  assert.deepEqual(cans[0].lines(again.capability_tier), ["VM Admin role: manage VMs and containers", "Datastore User role: use storage and make backups"]);
+  assert.deepEqual(namesOf(seen), namesOf(sheetOf(e, e.setup)), "the same sheet as the first time");
+  // The sheet's own `Can` says the profile's level in words there, never a choice of another.
+  assert.match(SHEET, /<Show when=\{levels\.length > 1 && !again\} fallback=\{p\.raise \? <Rise \/> : <p class="um-int-v">\{levelWord\(level\(\)\)\}<\/p>\}>/);
+  assert.match(SHEET, /<Show when=\{levels\.length && \(!again \|\| p\.always \|\| p\.raise \|\| raiseConfirmed\(\)\)\}>/);
+  // A sign-in with no roles of its own asks nothing the second time.
+  const docker = byId("docker");
+  assert.deepEqual(cansOf(sheetOf(docker, docker.setup, { again })), []);
+});
+
+test("how a key is made is said where no page makes it: over its permissions, else under its label", () => {
+  const note = (d) => d.create_note;
+  // A plugin whose key has permissions and no page: a heading of its own right before them, so "it" is the key.
+  const pageless = ownPlugin({ flow: "api_key_guided" }, { label: "Token secret", create_note: "Under Settings, press New token." });
+  assert.deepEqual(around(sheetOf(pageless, pageless.setup), "Under Settings, press New token."), { times: 1, before: "make", after: "Give it these permissions" });
+  assert.match(FIELDS, /<span class="um-int-k">\{makeTitle\(d\(\)\)\}<\/span>/);
+  assert.equal(F.stepsOf([], [{ ...pageless.setup.secrets[0], create_url: "https://own.example.com" }])[0].title, "Create a token secret");
+  // Flighty's pasted token names no permissions: said in the key's own block, before its field.
+  for (const [id, name] of [["flighty", "token"]]) {
+    const e = byId(id);
+    const way = waysOf(e).find((w) => !w.local_secret_import && w.secrets?.some((d) => d.name === name));
+    const seen = sheetOf(e, way);
+    const said = around(seen, note(way.secrets.find((d) => d.name === name)));
+    assert.deepEqual([said.times, said.before], [1, name], id);
+    assert.ok(!seen.includes("make"), `${id}: no heading of its own`);
+  }
+  // Every shipped input that says how it is made says it once, page or none; where the way's numbered guide says its
+  // steps instead (a client of the member's own: Slack, Asana), the note is not said beside it.
+  let notes = 0;
+  const guides = [];
+  for (const m of BUNDLED_MANIFESTS) {
+    const e = C.toEntry(m);
+    if (!e) continue;
+    for (const way of waysOf(e)) {
+      // The kinds that draw what a way asks for; a one-click import asks for nothing.
+      if (way.local_secret_import || !["none", "oauth_pkce", "device_code", "api_key_guided", "session_vault", "remote_mcp_oauth"].includes(S.kindOf(way))) continue;
+      const inputs = [...(way.fields ?? []), ...(way.secrets ?? [])];
+      // Inputs made on one page share its step, which says the first one's note.
+      const firsts = inputs.filter((d, i) => d.create_note && (!d.create_url || inputs.findIndex((o) => o.create_url === d.create_url) === i));
+      const all = sheetOf(e, way).filter((k) => k.say).map((k) => k.say);
+      const guided = KINDS_DRAWN.showsInlineSetupGuide(e, way);
+      if (guided && firsts.length) guides.push(e.id);
+      for (const d of firsts) {
+        notes++;
+        assert.equal(all.filter((s) => s.includes(d.create_note.trim())).length, guided ? 0 : 1, `${e.id}${way.id ? ` (${way.id})` : ""}, ${d.name}`);
+      }
+    }
+  }
+  assert.ok(notes > 50, `the walk reaches the catalog's notes (${notes})`);
+  for (const id of ["asana", "slack", "google-workspace"]) assert.ok(guides.includes(id), `${id} is guided (${guides.join(", ")})`);
+  // A plugin's own field with no page says it in its hint, before what the hint says already.
+  const own = ownPlugin({ flow: "api_key_guided", fields: [{ name: "org", label: "Organization", create_note: "It is in your account's settings.", hint: "Ten digits." }] });
+  assert.ok(sheetOf(own, own.setup).some((k) => k.say === "It is in your account's settings. Ten digits."));
+  // With a page, the page's step says it, and the field under it does not say it again.
+  const paged = ownPlugin({ flow: "api_key_guided" }, { create_url: "https://own.example.com/keys", create_note: "Under Keys, press New." });
+  assert.equal(around(sheetOf(paged, paged.setup), "Under Keys, press New.").times, 1);
+});
+
+test("the sign-in sheet's frame never scrolls: the segments' hidden inputs stay in the body that does", () => {
+  const css = source("design/integrations.css");
+  assert.match(css, /\.um-int-setup-sheet\.u-sheet-in \{\s*overflow: hidden;\s*overflow: clip;\s*\}/);
+  assert.match(css, /\.um-int-setup-sheet > \.u-sheet-b \{\s*position: relative;\s*\}/);
+});
+
+test("three levels always stand under their line, so the choice never moves as the line changes; two and one keep the row", () => {
+  assert.match(SHEET, /data-k="can" data-row="inline" data-stack=\{levels\.length > 2 && !again \? "" : undefined\}/);
+  assert.match(source("design/integrations.css"), /\.um-int-f\[data-k="can"\]\[data-row="inline"\]\[data-stack\] \{\s*display: grid;/);
+});
+
+test("a plugin of the member's own: permissions by level are asked once in every kind that draws inputs, with a page for the key or none", () => {
+  for (const [kind, setup] of Object.entries(INPUT_KINDS))
+    for (const [page, secret] of Object.entries({ "no page": {}, "a page": { create_url: "https://own.example.com/keys" } })) {
+      const e = ownPlugin(setup, secret);
+      const cans = cansOf(sheetOf(e, e.setup));
+      assert.deepEqual(cans.map((c) => c.can), ["Give it these permissions"], `${kind}, ${page}`);
+      for (const [l, lines] of Object.entries(PERMISSIONS)) assert.deepEqual(cans[0].lines(l), lines, `${kind}, ${page}, ${l}`);
+      // The same key with no permissions named: the sheet's own "Can do", once.
+      const bare = ownPlugin(setup, { ...secret, permissions: undefined });
+      assert.deepEqual(cansOf(sheetOf(bare, bare.setup)).map((c) => c.can), ["Can do"], `${kind}, ${page}, no permissions named`);
+    }
+  // A browser's session brings its own secrets, so none is asked and the permissions are not the inputs' to draw.
+  const window = ownPlugin({ flow: "browser_session" });
+  assert.deepEqual(cansOf(sheetOf(window, window.setup)).map((c) => c.can), ["Can do"]);
+  // A code that ran out takes the inputs away: the sheet's own "Can do" stands alone.
+  const code = ownPlugin({ flow: "device_code" });
+  assert.deepEqual(cansOf(sheetOf(code, code.setup, { stage: "expired" })).map((c) => c.can), ["Can do"]);
 });

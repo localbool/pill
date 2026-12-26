@@ -478,7 +478,7 @@ test("sidebar: one Back in the header on a desktop and an iPad, never on a phone
   assert.doesNotMatch(sb, /sh-nav|i-forward|FORWARD_KEY|goForward|canGoForwardHistory|forwardLabel/, "no Forward button, no muted pair");
   assert.doesNotMatch(sb, /disabled=\{!canGoBackHistory\(\)\}/, "never drawn muted");
   const sprite = source("design/sprite.svg");
-  assert.match(sprite, /<symbol id="i-back" viewBox="0 0 24 24"><path d="m14\.5 5\.5-6\.5 6\.5 6\.5 6\.5"\/><\/symbol>/);
+  assert.match(sprite, /<symbol id="i-back" viewBox="0 0 24 24"><path d="M14\.5 5\.5 8 12l6\.5 6\.5"\/><\/symbol>/);
   // #35548 M3: no Forward button in the sidebar, so no reactive Forward label (the pure one stays). The arrow stays in
   // the sprite: other screens draw it (Quick review's Next ask, the palette's Move thread to…).
   assert.match(sprite, /id="i-forward"/);
@@ -1163,7 +1163,7 @@ test("#53300 Parts B and C: the screens' own Backs ask the one rule; New discuss
   assert.match(source("asks/NoticeView.tsx"), /<Show when=\{phone\(\)\}>\s*<header class="pgh">\s*<button type="button" class="ib akv-bk"/, "a phone's, always");
   assert.match(source("settings/integrations/AccessRequestCard.tsx"), /<Show when=\{wideDetailBack\(\)\}>\s*<nav class="akv-nav"/);
   assert.equal(source("runs/Runs.tsx").match(/deskBack=\{wideDetailBack\(\)\}/g)?.length, 2, "a routine, loading and drawn");
-  assert.equal(source("runs/Runs.tsx").match(/ deskBack(?:>| )/g)?.length, 3, "a run, the form and the review step the screen's own state: always");
+  assert.equal((source("runs/Runs.tsx") + source("runs/RunLedger.tsx")).match(/ deskBack(?:>| )/g)?.length, 3, "a run, the form and the review step the screen's own state: always");
   assert.match(source("outcome/Outcome.tsx"), /<Show when=\{wideDetailBack\(\)\}>\s*<button type="button" class="ib bk" aria-label=\{taskBack\(\)\}/);
   // An ask's empty nav takes no row, but for the offline bar's slot after it; with no row the ask leads by the pane's 12px.
   assert.match(source("design/asks-focus.css"), /\.bd \.akv-nav:not\(:has\(>:not\(\.akv-end\),>\.akv-end>\*\)\):not\(:has\(\+\.sy-off\)\)\{display:none\}/);

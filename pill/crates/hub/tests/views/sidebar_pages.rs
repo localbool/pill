@@ -1237,8 +1237,8 @@ async fn a_views_record_rows_reads_its_own_collections_alone_f0b() {
 
     // Rows the member keeps in blocked collections.
     let node = member.created("node.pair", json!({ "name": "Studio", "public_key": format!("sha256:{}", "b".repeat(64)) }));
-    let device = member.created("device.pair", json!({ "name": "Ana's phone", "public_key": pill_hub::keys::digest("a-token-for-anas-phone-f0b") }));
     let connection = member.created("connection.make", json!({ "name": "a-tool", "runs_on": { "on": "kind", "kind": "any" }, "backend": { "type": "cli", "program": "a-tool" } }));
+    let device = member.created("device.pair", json!({ "name": "Ana's phone", "public_key": pill_hub::keys::digest("a-token-for-anas-phone-f0b") }));
     let contact = member.created("contact.add", json!({ "name": "A buyer" }));
     let integration = member.created("integration.connect", json!({ "integration_id": "github" }));
     let profile = member.created("integration.profile_add", json!({ "integration_id": "github", "name": "Work", "slug": "work", "account_label": "octo-f0b" }));
@@ -1405,7 +1405,7 @@ async fn a_views_places_and_members_rows_keep_no_indirect_fields_f0b2() {
     let pinned: ThreadCreate = serde_json::from_value(json!({ "project": launch, "title": "Runs on the studio", "target": format!("node:{node}") })).unwrap();
     let runner: ThreadId = made(&apply(&hub, "runner", me.clone(), Command::ThreadCreate(pinned)).await);
     command(&mut member, "thread.allow_paths", json!({ "thread": runner, "paths": ["/srv/notes-f0b2"], "node": node, "why": "its notes" }));
-    apply(&hub, "runner-begun", Actor::Hub, Command::HubTurnBegun(TurnBegun { thread: runner.clone(), person_waiting: false, node: Some(NodeId::parse(&node).unwrap()), sandbox_provider: None, sandbox_workspace: None })).await;
+    apply(&hub, "runner-begun", Actor::Hub, Command::HubTurnBegun(TurnBegun { thread: runner.clone(), person_waiting: false, node: Some(NodeId::parse(&node).unwrap()), sandbox_provider: None, sandbox_workspace: None, in_vm: false })).await;
 
     let place_fields = ["node", "mcp_servers", "skills"];
     let member_fields = ["notification_prefs", "ui_prefs", "whats_new_seen"];

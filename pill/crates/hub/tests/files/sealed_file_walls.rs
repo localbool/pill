@@ -441,6 +441,8 @@ async fn a_kept_file_carried_only_behind_a_wall_is_used_by_no_one_outside_it() {
         assert_eq!(refused(client, "ask.answer", answer(&secret), &secret), refused(client, "ask.answer", answer(&unknown), &unknown), "an answer's file");
         let noted = |id: &str| json!({ "ask": asked, "part": "plan", "value": { "kind": "files", "files": [open] }, "note_files": [id] });
         assert_eq!(refused(client, "ask.answer", noted(&secret), &secret), refused(client, "ask.answer", noted(&unknown), &unknown), "a note's file");
+        let dismissed = |id: &str| json!({ "ask": asked, "note_files": [open, id] });
+        assert_eq!(refused(client, "ask.withdraw", dismissed(&secret), &secret), refused(client, "ask.withdraw", dismissed(&unknown), &unknown), "a dismissal's file");
     }
     let many = |id: &str| json!({ "answers": [{ "ask": asked, "part": "plan", "value": { "kind": "files", "files": [id] } }] });
     assert_eq!(refused(&mut assistant, "ask.answer_many", many(&secret), &secret), refused(&mut assistant, "ask.answer_many", many(&unknown), &unknown), "answers at once");
@@ -1327,6 +1329,7 @@ async fn a_contacts_conversation(w: &World, name: &str, phone: &str) -> ThreadId
         name: Some(name.into()),
         contact: None,
         confirm_preapproval: false,
+        messages: Vec::new(),
         change_access: false,
     };
     apply(&w.hub, &format!("approve-{phone}"), me, Command::AssistantContactApprove(approve)).await;

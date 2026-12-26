@@ -66,7 +66,7 @@ pub use reduce::job::{in_use_refusal as kept_sandbox_in_use_refusal, kept_across
 pub use reduce::routine::{HELD_ON_A_WAIT, MOVED_AWAY_NO_RUN, RUNS_KEPT_FOR, RUNS_RETAINED};
 pub use file::{Candidate, DefaultDecider, FileDecider, Verdict};
 pub use check_in::{
-    render_within, with_hub_lines, with_queue_line, BoardDepth, CheckInDigest, Delta, DigestRulesPage, LaneLoad, OpenAsk, ReadyItem, RoleRoom, StaleItem, StalledClaim, DIGEST_HEAD, DIGEST_MOST_BYTES, RULES_INLINE_MOST_BYTES, READY_LINE, UNASKED_ON_MEMBER_LABEL,
+    render_within, with_hub_lines, with_queue_line, BoardDepth, CheckInDigest, Delta, DigestRulesPage, LaneLoad, OpenAsk, ReadyItem, RoleRoom, StaleItem, StalledClaim, DIGEST_HEAD, DIGEST_MOST_BYTES, RULES_INLINE_MOST_BYTES, READY_LINE, UNASKED_ON_MEMBER_LABEL, ASKS_TO_REFRESH_LABEL, ASK_REFRESH_AGE_MS,
 };
 pub use check_in_ops::{CLOSE_BURST_MOST, CLOSE_BURST_WINDOW_MS, MICRO_DIGEST_HEAD, MICRO_DIGEST_MOST_BYTES, NUDGE_HEAD, OVER_LIMIT_NOTE, SANDBOX_FAILURES_MOST, SANDBOX_FAILURE_QUIET_MS, SANDBOX_FAILURE_WINDOW_MS};
 pub use hub::{CHECK_IN, CHECK_IN_LINE, DISPATCH_COOLDOWN_MS, DISPATCH_LINE, EVENT_COALESCE_MS, JOB_ENDED_MSG, MICRO_CHECK_IN_LINE, OWNER_REACT_LINE, PEER_ANSWER_MSG, REACT_LINE, ROUTINE_REACT_LINE, ROUTINE_SCOPED_OVERFLOW, SCOPED_FANOUT, TOLD};
@@ -78,7 +78,8 @@ pub use reduce::{built, NOT_YET};
 pub use reduce::assistant::{HiveSibling, HiveView};
 pub use reduce::ask::{members_own as ask_answer_members_own, VAULT_PASSWORD_NEEDED};
 pub use reduce::remote::odd_char;
-pub use reduce::direct::DEVICE_ONLY;
+pub use reduce::containment::Kept;
+pub use reduce::direct::{LocalKeyHold, DEVICE_ONLY, LOCAL_KEY_HOLDS, LOCAL_KEY_REFUSED};
 pub use reduce::pairing::device_holds;
 pub use reduce::integrations::{given_level_for_thread as integration_given_level_for_thread, known_runtime, resolve_access_for_place as resolve_integration_access_for_place, resolve_access_for_place_at as resolve_integration_access_for_place_at, resolve_access_for_thread as resolve_integration_access_for_thread, places_of_thread as integration_places_of_thread, runtime_of, ACCESS_REQUEST_REFUSED as INTEGRATION_ACCESS_REQUEST_REFUSED};
 pub use reduce::setting::{names_by_parts as ask_names_by_parts, sandbox_sizing_moved, CHOSEN_ID_REFUSED, MADE_ID_COMMANDS, MADE_ID_REFUSED};
@@ -91,7 +92,7 @@ pub use registry::{cursor_of as index_cursor, Preamble, RegistrationSummary};
 pub use retention::{Pruned, Retention, HISTORY_KEPT, HISTORY_KEPT_FOR, HISTORY_PER_ROW};
 pub use said::{NoTranscripts, Said, Transcripts};
 pub use schema::{verify as verify_schema, SchemaError};
-pub use hub::{is_assistant_main_thread, machine_out_of_reach, HubTickTiming, OutOfReach, PlacementGate, PreparedCheckIn, SettleTiming, NO_PLACE_CONFINED, NO_PLACE_UNPLACED, NO_PLACE_SEALED, POOL_SEALED, SANDBOX_STRADDLES};
+pub use hub::{is_assistant_main_thread, machine_out_of_reach, HubTickTiming, OutOfReach, PlacementGate, PreparedCheckIn, SandboxWaiter, SettleTiming, NO_PLACE_CONFINED, NO_PLACE_UNPLACED, NO_PLACE_SEALED, POOL_SEALED, SANDBOX_STRADDLES};
 pub use store::{attachments_named_in, channel_delivered_command, channel_send_failed_command, ApplyTiming, AttachmentsNamed, Checkpoint, Checkpointed, CrossProjectPulse, OpenThread, ProjectPulseDelta, ProjectPulseDeltaRead, QueuedHelper, RecordStore, RegisteredWork, RowKey, SidebarPagePublishTarget, SqliteStore, StoreError, TickTiming, DEFAULT_AUTO_SETTLE_SWEEP_MS, DEFAULT_BOARD_SWEEP_MS, DEFAULT_CHECK_IN_SWEEP_MS, READER_CACHE_KIB, READER_MMAP_BYTES, WAL_SIZE_LIMIT, WRITER_CACHE_KIB};
 pub use writer::{GroupCommit, Groups, LogKeeper, LogKeeping, LogKept, LogPass, Pending, Writer};
 

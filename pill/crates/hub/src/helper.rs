@@ -95,6 +95,7 @@ fn waits_for(capacity: &Capacity) -> String {
     match capacity {
         Capacity::Role { .. } => "its role has as many threads running as it may".to_owned(),
         Capacity::Place { .. } => "the place it runs at has no room".to_owned(),
+        Capacity::Sandbox { .. } => "as many cloud sandboxes are awake as may be".to_owned(),
         Capacity::Model { model } => format!("its model, {model}, is not up"),
         Capacity::Reach { needs, .. } => format!("no {} reaches its project or compartment", needs.as_str()),
         _ => "what it needs has no room".to_owned(),
@@ -440,6 +441,9 @@ mod tests {
         sandbox_provider: None,
         turn_sandbox_provider: None,
         turn_sandbox_workspace: None,
+        turn_in_vm: false,
+        turn_off_machines: None,
+        turn_node: None,
         turn_routine: None,
         turn_routine_run: None,
         routine_runs: Default::default(),

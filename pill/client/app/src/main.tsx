@@ -18,6 +18,8 @@ import "./design/pierre.css";
 import "./design/dictation.css";
 import "./design/app.css";
 import "./design/unified.css";
+// The Appearance choices over the tokens above: the text's scale, a palette, an accent, density, the reading width.
+import "./appearance/appearance.css";
 import "./design/places.css";
 import "./wiki/wiki.css";
 import "./design/assistant.css";
@@ -52,11 +54,13 @@ import "./design/asks-pages.css";
 import "./design/asks-blocks.css";
 import "./design/slot-wait.css";
 import "./design/roles.css";
+import "./design/roles-ux.css";
 import "./design/stepper.css";
 import "./design/copy-id.css";
 import "./design/exec-location.css";
 import "./design/sidebar-ux.css";
 import "./design/inline-rename.css";
+import "./design/sender-name.css";
 import "./design/structured-content.css";
 import "./design/whats-new.css";
 import "./design/entity-hover.css";
@@ -64,6 +68,7 @@ import "./design/asks-dismiss.css";
 import "./design/secret.css";
 import "./design/vault.css";
 import "./design/vault-password.css";
+import "./design/card-share.css";
 import "./design/integrations.css";
 // Views and pinned Deliverables (Sidebar Pages S4): after the base and component sheets it refines.
 import "./design/views.css";
@@ -107,12 +112,22 @@ import "./design/rtl-chevrons.css";
 import "./design/craft.css";
 // The second wave of motion (N9e): an ask handed over, what locks in, a file carried or pulled away.
 import "./design/polish.css";
+// The composer's one shape: after every sheet that lays its rows out.
+import "./design/composer-next.css";
+// The icon system's line, tones and places (assets/brand/icon-system): after every sheet that sizes an icon.
+import "./design/icon-system.css";
 // The app's small motion (Wave N9d, kit/motion.ts): after every sheet whose controls it moves.
 import "./design/motion.css";
 // Last: no focus outlines anywhere (it wins by `!important`, so later component sheets cannot bring one back).
 import "./design/no-focus-outline.css";
-import { Show, createSignal, flush } from "solid-js";
-import { mode as themeMode } from "./theme";
+// A review build's stand-in for the desktop shell, before anything asks which platform this is (no other build has it).
+import "./onboarding/flow/sampleShell";
+import { Show, createSignal, flush, untrack } from "solid-js";
+import { mode as themeMode, onBeforeMode } from "./theme";
+import { stillFrame } from "./appearance/apply";
+import { installTextKeys } from "./appearance/keys";
+import { appearanceListed, appearanceOffered, changeAppearance, changeDevice, connectAppearance, device, startAppearance, synced } from "./appearance/store";
+import { joinAppearance } from "./appearance/hub";
 import { render } from "@solidjs/web";
 import { App } from "./App";
 import { DesktopCompanionSync } from "./tray/CompanionSync";
@@ -135,15 +150,22 @@ import type { Config, Fault, Link } from "./home/SignIn";
 import sprite from "./design/sprite.svg?raw";
 import { startViewport } from "./shell/viewport";
 import { startMotion } from "./kit/motion";
+import { toast } from "./kit/Toast";
+import { isApplePlatform } from "./shell/newShortcut";
 import { startScrollPassThrough } from "./shell/scrollPassThrough";
-import { HUB_KEY, holdHub, keptConfig, openHub, sealHub, unsealed, wipePending, wipeUnopened } from "./shell/link";
+import { HUB_KEY, holdHub, keptConfig, noteKeptHub, openHub, sealHub, unsealed, wipePending, wipeUnopened } from "./shell/link";
 import { migrate } from "./hubConfig";
 import type { HubConfig } from "./hubConfig";
 import { onboardingDebug } from "./onboarding/Onboarding";
 import { connectionOf, defaultVia } from "./settings/Devices";
 import { getPlatform, shouldProbeOwnOrigin } from "./platform";
+import { desktopWorkspace } from "./shell/workspace";
+import { OtherNameSync } from "./shell/OtherName";
 import type { DeepLinkTarget } from "./platform";
 
+// The kept Appearance choices, on the page before anything is drawn; the boot guard put the same there for the first paint.
+onBeforeMode(stillFrame);
+startAppearance();
 startViewport();
 // A wheel over a table, a draft or a file inside a thread, an ask or a page goes on scrolling the pane when that is what
 // the reader is doing (shell/scrollPassThrough.ts). Let go of when a hot update replaces this module.
@@ -151,6 +173,16 @@ const stopScrollPassThrough = startScrollPassThrough();
 import.meta.hot?.dispose(stopScrollPassThrough);
 const stopMotion = startMotion();
 import.meta.hot?.dispose(stopMotion);
+// Cmd or Ctrl with +, − and 0 step the text size, where the window is Pill's own: a browser tab keeps its own zoom.
+const stopTextKeys = installTextKeys(window, () => document.activeElement, isApplePlatform(), {
+  offered: () => untrack(appearanceListed) && (getPlatform().kind === "desktop" || window.matchMedia("(display-mode: standalone)").matches),
+  now: () => untrack(device).fontScale,
+  set: (fontScale) => changeDevice({ fontScale }),
+  say: (percent) => void toast({ id: "text-size", text: `Text size ${percent}%` }),
+});
+import.meta.hot?.dispose(stopTextKeys);
+// For the tests: the choices, made with no screen.
+if ((globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__) (globalThis as { __pillAppearance?: unknown }).__pillAppearance = { changeAppearance, changeDevice, connectAppearance, device, offered: appearanceOffered, synced };
 // Whether this page refuses plain ways to other machines, as the platform reads it: a browser's https page does, the
 // iOS and Android apps never (`sync.ts` tells the engine, and Settings' Connections offers those ways).
 readPageSecureWith(refusesPlain);
@@ -243,6 +275,17 @@ async function main() {
     },
     true,
   );
+  // The desktop app with no Pill to show: disconnected from another device, or its sign-in there could not be read.
+  const shell = desktopWorkspace();
+  if (shell && (shell.mode === "choosing" || shell.fault)) {
+    // What the pairing before left to delete: nothing has it open now.
+    void wipePending().catch(() => {});
+    // No config is read here, so what is kept of the other device is taken note of: choosing again lets go of that.
+    if (shell.fault) noteKeptHub();
+    const { Choosing } = await import("./onboarding/flow/Choosing");
+    render(() => <Choosing shell={shell} />, mount());
+    return;
+  }
   const c = await config();
   if (typeof c === "string" || "link" in c) {
     // The address it was opened from gives it no hub: the sign-in page, until one does; from a pairing link, the
@@ -399,6 +442,8 @@ function upgraded(c: Config): HubConfig {
 
 async function begin(c: Config, mode: "ink" | "paper") {
   await start(upgraded(c), place().project);
+  // The member's Appearance choices, followed and sent on this line from here on.
+  joinAppearance();
   // Markdown's renderer, its own chunk: asked for now, so the first message needs no wait.
   loadWords();
   // The desktop app's Menu Bar popover (`#/tray`, a window of its own) is drawn alone, with no app around it; the main
@@ -415,6 +460,7 @@ async function begin(c: Config, mode: "ink" | "paper") {
         <>
           <App mode={mode} />
           <DesktopCompanionSync />
+          <OtherNameSync />
         </>
       ),
       mount(),

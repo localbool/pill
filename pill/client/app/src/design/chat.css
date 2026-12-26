@@ -63,7 +63,7 @@
 @media (pointer:coarse){.s10k .cc-err>button{min-height:44px;margin-block:-10px}}
 .s10k .emp{margin:0;color:var(--u-text-2);font:var(--u-t-read)}
 /* 14px between one speaker's cluster and the next; 2px between the runs of one cluster (ChannelChat `head`) */
-.s10k .cccol>*+*{margin-top:14px}
+.s10k .cccol>:where(:not(:first-child)){margin-top:14px}
 .s10k .cccol>.rn[data-cont]{margin-top:2px}
 .s10k .dy,.s10k .tm{margin:14px 0 4px;color:var(--u-text-2);font:var(--u-t-small);text-align:center}
 .s10k .cccol>:is(.dy,.tm)+.rn{margin-top:4px}
@@ -93,8 +93,16 @@ html[data-mode="paper"] .s10k{--cc-out:#0068db;--cc-in:#e5e5e0}
 /* in a group, who wrote the run, once, over its first bubble; a run going on the same member's cluster keeps it for a reader only */
 .s10k .rn>.by{max-width:min(72%,520px);margin:0;padding-inline-start:14px;overflow:hidden;color:var(--u-text-2);font:var(--u-t-small);text-overflow:ellipsis;white-space:nowrap}
 .s10k .rn[data-cont]>.by{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%)}
+/* A name the owner or their contacts give reads as one; a name they gave the line themselves by weight alone; no name
+   (Someone, a bare handle) as quiet as the times: the Assistant's chat's own four (assistant.css .atmh b). */
+.s10k .rn>.by.named{color:var(--u-text);font-weight:600}
+.s10k .rn>.by.prov{font-weight:600}
+/* an SMS nothing proves they sent: a long name is cut, never the mark after it */
+.s10k .rn>.by.sms{display:flex;gap:4px}
+.s10k .rn>.by.sms>span[aria-hidden]{flex:none}
+.s10k .rn>.by.sms>span:first-child{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* the owner, writing in the group from their own phone: still on the people's side, set apart by weight */
-.s10k .rn>.by.own{color:var(--u-text,var(--text));font-weight:600}
+.s10k .rn>.by.own{color:var(--u-text,var(--text));font-weight:700}
 .s10k .bu.fl{display:inline-flex;align-items:center;gap:8px}
 .s10k .bu.fl .ic{width:16px;height:16px;flex:none;color:inherit;opacity:.85}
 /* the assistant writing: a pill of three soft dots that breathe, still where motion is asked to be less */
@@ -109,7 +117,7 @@ html[data-mode="paper"] .s10k{--cc-out:#0068db;--cc-in:#e5e5e0}
 /* the foot, where a box to write in would be: read only, and the way to the full thread */
 /* its own box is the transcript's width (no contact column in it): its edges are the column's */
 .s10k .ccfoot{display:flex;align-items:center;gap:10px;min-width:0;padding:8px max(var(--u-gutter),calc((100% - var(--u-read)) / 2));border-top:1px solid color-mix(in srgb,var(--u-rule) 60%,transparent)}
-.s10k .ccfoot>.u-ic{flex:none;width:14px;height:14px;color:var(--u-text-2);opacity:.8}
+.s10k .ccfoot>.u-ic{flex:none;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2);opacity:.8}
 .s10k .ccfoot>p{flex:1;min-width:0;margin:0;color:var(--u-text-2);font:var(--u-t-small)}
 .s10k .ccfoot>.u-btn{flex:none;margin-inline-start:auto;padding:0 14px;background:color-mix(in srgb,var(--u-text) 7%,transparent)}
 .s10k .ccfoot>.u-btn.u-btn{font:var(--u-t-small)}

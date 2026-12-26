@@ -696,8 +696,8 @@ describe("Wave 5C · Spreadsheets 9.5/10 parity (m1–m4, Find chevrons)", () =>
     assert.doesNotMatch(src, /<Ic i="i-up" \/>/, "no arrow left beside a chevron");
     assert.match(docs, /<IconTool icon="i-upc" label=\{DOCS_WORDS\.prevMatch\}[^\n]*\n\s*<IconTool icon="i-down" label=\{DOCS_WORDS\.nextMatch\}/, "Docs' pair");
     const sprite = readFileSync(resolve(here, "../src/design/sprite.svg"), "utf8");
-    assert.match(sprite, /<symbol id="i-upc" viewBox="0 0 24 24"><path d="m7 14 5-5 5 5"\/>/, "⌃: i-down turned over");
-    assert.match(sprite, /<symbol id="i-down" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"\/>/);
+    assert.match(sprite, /<symbol id="i-upc" viewBox="0 0 24 24"><path d="m6\.5 14\.5 5\.5-5\.5 5\.5 5\.5"\/>/, "⌃: i-down turned over");
+    assert.match(sprite, /<symbol id="i-down" viewBox="0 0 24 24"><path d="m6\.5 9\.5 5\.5 5\.5 5\.5-5\.5"\/>/);
   });
 });
 
@@ -1211,7 +1211,7 @@ describe("Iter 3B · Spreadsheets in the app", { skip: browserSkip }, () => {
       for (let i = 1; i <= 4; i++) await k.mouse("mouseMoved", b5.x + ((d5.x - b5.x) * i) / 4, b5.y);
       await k.mouse("mouseReleased", d5.x, d5.y);
       await until(`document.querySelector(${Q("input.dlv-cell-input")})?.value === "=SUM(B5:D5"`);
-      const outlined = await app.run(`[...document.querySelectorAll(${Q(".dlv-grid-wrap style")})].some((s) => s.textContent.includes('td[data-cell="4:1"]{box-shadow:') && s.textContent.includes("--ss-ref-0"))`);
+      const outlined = await app.run(`[...document.querySelectorAll(${Q(".dlv-grid-wrap style")})].some((s) => s.textContent.includes('td[data-cell="4:1"]{') && s.textContent.includes("--ss-ref-0")) && getComputedStyle(document.querySelector(${J(td(4, 1))})).boxShadow.includes("inset")`);
       assert.equal(outlined, true, "the reference outlined on the grid");
       await app.send("Input.insertText", { text: ")" });
       await key("Enter", "Enter", 13);

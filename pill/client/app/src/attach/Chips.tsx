@@ -73,7 +73,10 @@ function NoteChip(props: { draft: string; note: PendingNote }): JSX.Element {
               }}
             >
               <Ic i={props.note.voice ? "i-mic" : "i-note"} class="ic s" />
-              <span class="acw">{where()}</span>
+              {/* The file's own name and its line: a path cut at its end lost the line, which is what tells two apart. */}
+              <span class="acw" title={where()}>
+                {where().replace(/^.*\//, "")}
+              </span>
               <span class="acm">{props.note.text}</span>
             </button>
             <button type="button" class="ib" aria-label={`Remove the comment on ${where()}`} onClick={remove}>
@@ -185,6 +188,8 @@ export function RefPicker(props: {
   project?: string | null;
   /** The thread written to, when there is one: what the picker offers is what the hub lets it carry. */
   threadRow?: Row | null;
+  /** On an ask's note (a comment with an answer, a dismissal's): offered what a note may carry (`refScope`'s `note`). */
+  note?: boolean;
   onPick?: (ref: PendingRef) => void;
   onFiles?: (files: File[]) => void;
 }): JSX.Element {
@@ -235,7 +240,7 @@ export function RefPicker(props: {
     // Only what the hub lets the thread written to carry: no assistant conversation in a project, nothing across a
     // sealed compartment.
     const scope = refScope(
-      { project: props.project ?? null, threadRow: props.threadRow ?? null },
+      { project: props.project ?? null, threadRow: props.threadRow ?? null, note: props.note },
       { projects: m.projects(), compartments: compartments.rows(), threads: threads.rows(), ownAssistant: str(m.workspace()?.assistant_thread) || null },
     );
     const list: RefHit[] = stableOrder(threads.rows(), id, frozen.threads)

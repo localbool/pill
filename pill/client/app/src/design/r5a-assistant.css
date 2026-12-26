@@ -108,10 +108,8 @@
 .arn-in{flex:1 1 220px;min-width:0;font:var(--t-name)}
 .arn-w{flex-basis:100%;margin:0!important}
 /* The field in the size of the name it renames: a person's in a group is a row's (13px), a contact's own is the page's
-   title (18px, `.adh h2`). `!important` over app.css's coarse 16px, as in design/inline-rename.css, which says why. */
-@media (pointer:coarse){
-  .bd .arn>.arn-in{font:var(--t-name) !important}
-}
+   title (18px, `.adh h2`). */
+.bd .arn>.arn-in{font:var(--t-name)}
 /* One surface with a row's and a title's rename field (inline-rename.css): their tone, and their soft selection over the
    Assistant's own hard one (assistant.css, `.asx ::selection`). */
 .bd .arn>.arn-in{background:var(--control)}
@@ -124,7 +122,7 @@
 .bd .adh>div{text-align:start}
 .bd .adh .arn:not([data-editing]){flex-wrap:nowrap}
 .bd .adh .arn[data-editing]{align-items:flex-start}
-.bd .adh .arn>.arn-in{height:32px;padding-inline:8px;margin-inline-start:-8px;font:var(--t-title) !important;letter-spacing:-.01em}
+.bd .adh .arn>.arn-in{height:32px;padding-inline:8px;margin-inline-start:-8px;font:var(--t-title);letter-spacing:-.01em}
 
 /* The facts under a contact's name, and "Channels": one row a channel, ending in "Open chat" and a chevron. */
 .afacts{margin:0}
@@ -159,6 +157,7 @@
 /* One column the foot's width: the kit's foot sits its row at the end (`justify-content`), which would shrink a grid. */
 .u-phone-foot.arqf{display:grid;grid-template-columns:minmax(0,1fr);justify-content:stretch;gap:8px}
 .u-phone-foot.arqf>.btn{width:100%;min-height:44px}
+.u-phone-foot.arqf>.aq{margin:0;text-wrap:pretty}
 .asx.aphn .acmt{display:none}
 .apd .awir,.apd .aacc{width:100%}
 
@@ -182,6 +181,6 @@
 .awir.awcmp .sel.pd-sel.asel{display:flex;width:100%;min-width:0}
 /* Its words end on the field's end edge: the padding hangs past it (inline end only, never the start). */
 .awir.awcmp .amng{height:24px;margin-inline-end:-6px;padding:0 6px;border-radius:6px;color:var(--text-2);font:var(--t-time,500 12px/16px var(--pd-sans))}
-.awir.awcmp .amng .ic{width:14px;height:14px}
+.awir.awcmp .amng .ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 html[data-u-at="phone"] .awir.awcmp .amng{height:44px;min-height:44px;margin-inline-end:-8px;padding:0 8px}
 @media (pointer:coarse){.awir.awcmp .amng{height:44px;min-height:44px;margin-inline-end:-8px;padding:0 8px}}

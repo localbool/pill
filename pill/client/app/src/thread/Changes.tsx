@@ -11,12 +11,14 @@ import type { JSX } from "@solidjs/web";
 import type { ChangedFile, DiffNote } from "@pill/sync";
 import { send, the } from "../sync";
 import { Ic } from "../ui";
-import { CODE, diffs, themeType } from "../md/pierre";
+import { codeOptions, diffs, themeType } from "../md/pierre";
 import { overflowFor, reachScroller } from "../md/Code";
 import { addNote, dropNote, notesFor } from "../attach/batch";
 import type { PendingNote } from "../attach/format";
 import { quoteOf } from "../attach/quote";
 import { CommentBox } from "../attach/CommentBox";
+import { paletteKey } from "../appearance/active";
+import { prefsInForce } from "../appearance/store";
 
 /** What a patch draws under a line: a check or review note, or a comment waiting in the draft. */
 interface Mark {
@@ -96,8 +98,8 @@ function Patch(props: { file: ChangedFile; notes: DiffNote[]; draft: string; com
   // The draft's comments alone: its words, typed in the composer, wake neither these nor the patch.
   const waiting = createMemo(() => notesFor(props.draft));
   // As a file is read (`Code`): a code file's lines stay whole and scroll under the gutter, a note under one stays in
-  // view; writing wraps.
-  const overflow = () => overflowFor(props.file.path);
+  // view; writing wraps, and so does code where the member has long lines wrap (Settings, Appearance).
+  const overflow = createMemo(() => (prefsInForce().code_wrap === true ? "wrap" : overflowFor(props.file.path)));
   const marks = createMemo(() => [
     ...props.notes.map((n) => ({ side: "additions" as const, lineNumber: n.line, metadata: { note: n } as Mark })),
     ...waiting()
@@ -108,8 +110,8 @@ function Patch(props: { file: ChangedFile; notes: DiffNote[]; draft: string; com
       }),
   ]);
   createEffect(
-    () => [diffs.get(), props.commenting] as const,
-    ([d, commenting]) => {
+    () => [diffs.get(), props.commenting, paletteKey(), overflow()] as const,
+    ([d, commenting, , wraps]) => {
       if (!d || !host) return;
       view?.cleanUp();
       host.querySelectorAll(":scope > :not(pre)").forEach((el) => el.remove());
@@ -118,12 +120,12 @@ function Patch(props: { file: ChangedFile; notes: DiffNote[]; draft: string; com
         props.onPick({ start: Math.min(r.start, r.end), end: Math.max(r.start, r.end), side: (r.endSide ?? r.side) === "deletions" ? "old" : "new" });
       };
       const fd = new d.FileDiff<Mark>({
-        ...CODE,
+        ...codeOptions(),
         themeType: themeType(),
         disableFileHeader: true,
-        overflow: overflow(),
+        overflow: wraps,
         diffStyle: "unified",
-        onPostRender: reachScroller(() => props.file.path, () => overflow() === "scroll"),
+        onPostRender: reachScroller(() => props.file.path, () => wraps === "scroll"),
         diffIndicators: "bars",
         lineDiffType: "word-alt",
         hunkSeparators: "line-info",

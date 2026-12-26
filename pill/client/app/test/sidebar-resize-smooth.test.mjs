@@ -498,7 +498,7 @@ test("a thread's breakpoint is a token: no container query on the pane's parts g
   assert.ok(agAll > agStep, "board9a's `.ag>:not(.hd){margin-left:0}`, after the step, in its @scope, under no @container or @media");
   assert.match(stripCss(src("design/mobile-composer-fixes.css")), /\.bd form\.comp \.comp-t>\.tools\{display:inline-flex[;}]/, "the composer's tools at every width");
   const comp = src("thread/Composer.tsx");
-  assert.match(comp, /<div class="comp-t">\s*<span class="tools">/, "a thread's `.tools`: the composer's, right in `.comp-t`");
+  assert.match(comp, /<div class="comp-t comp-bar">\s*<span class="tools">/, "a thread's `.tools`: the composer's, right in `.comp-t`");
   for (const f of readdirSync(resolve(here, "../src/thread"), { recursive: true }).map(String).filter((f) => f.endsWith(".tsx"))) {
     const tsx = readFileSync(resolve(here, "../src/thread", f), "utf8");
     assert.doesNotMatch(tsx, /class(?:List)?=\{?["'`][^"'`]*(?<![\w-])chips(?![\w-])/, `thread/${f} draws no .chips`);
@@ -749,7 +749,7 @@ test("beside a sidebar Inbox's pane and its list are no query containers: every 
     }
   }
   assert.equal(blocks, 6, "the 6 um-needs blocks: the rows' and the notices' at 900 and 639.98px, a request row's 640-899px, and a finger's Dismiss on a wide notice row (900px, in its pointer's @media, #41263)");
-  assert.equal(sels, 22, "and their 22 selectors (what waits on an ask stands in its title: no step of its own)");
+  assert.equal(sels, 23, "and their 23 selectors, a right-to-left notice's preview <bdi> among them (what waits on an ask stands in its title: no step of its own)");
   assert.deepEqual([...where].sort(), ["design/asks-focus.css", "design/integrations.css"]);
   // No token rule of any sheet puts its step after a pseudo-element, where it would void the rule.
   for (const sheet of allSheets())
@@ -1006,9 +1006,10 @@ test("the strip's tab: docked on the edge mid-height, a finger's 26x56 and a mou
   assert.match(ux, /@media not all and \(pointer:coarse\)\{\s*\.bd \.app\.r27>\.sb-pull:is\(:hover,:focus-visible\)>\.sb-grip,:root\[data-resizing=sidebar\] \.bd \.app\.r27>\.sb-pull>\.sb-grip\{width:15px;height:52px\}/, "1px short of the pane past the 16px strip");
   const coarse = ux.slice(ux.indexOf("@media (pointer:coarse){\n  .bd .app.r27>.sb-pull{width:44px}"));
   assert.ok(coarse.includes(".bd .app.r27>.sb-pull>.sb-grip{width:26px;height:56px;border-start-end-radius:12px;border-end-end-radius:12px}"), "a finger's tab, on the same --u-control-g");
-  assert.ok(ux.includes(".bd .app.r27>.sb-pull>.sb-grip>svg:is([dir=rtl],[dir=rtl] *){transform:scaleX(-1)}"), "right to left its chevron points into the window, leftward");
+  // Right to left its chevron, the sprite's own, points into the window by the rule every `i-chev` turns by.
+  assert.doesNotMatch(ux, /\.sb-grip>svg:is\(\[dir=rtl\]/, "never turned twice");
   assert.ok(coarse.includes(".bd .app.r27>.sb-pull>.sb-grip>svg{width:14px;height:14px}"), "a finger's chevron");
-  assert.ok(ux.includes(".bd .app.r27>.sb-pull>.sb-grip>svg{display:block;width:10px;height:10px;pointer-events:none}"), "a mouse's chevron");
+  assert.ok(ux.includes(".bd .app.r27>.sb-pull>.sb-grip>svg{display:block;width:12px;height:12px;stroke-width:var(--ic-w-s,2.25);pointer-events:none}"), "a mouse's chevron");
   assert.ok(ux.includes(".bd .app.r27:not(.sb-off)>.sb-pull>.sb-grip{opacity:0}"), "previewed open, the tab is gone");
   assert.ok(ux.includes(":root[data-resizing=sidebar] .bd .app.r27>.sb-pull>.sb-grip{transition-property:width,height,background-color,color,opacity}"), "under a pull it follows at once");
   assert.ok(ux.includes(".bd .app.r27>.sb-pull:focus-visible>.sb-grip{outline:2px solid var(--text);outline-offset:-2px}"), "the focus ring inside the tab, never over the pane");
@@ -1498,7 +1499,8 @@ test("in the page: the edge follows the column in every frame and pointer, the w
       })))`;
       // The rows' steps as um-needs read them: one line from 900px of list, two under it, three under 640.
       // What its answer does (`g`, ask-gist.css) is a line of its own under the title; what waits on it stands in the title.
-      const areas = (w) => (w >= 900 ? /"pi t an who at"( "pi g an who at")?/ : w > 639.98 ? /"pi t t (t|bn)"( ". g g g")? ". an who at"/ : /"pi t t t( bn)?"( ". g g g")? ". an an an( an)?" ". who at \.( \.)?"/);
+      // The answer (`an`, inbox-rows.css) is at the row's end, beside its tick; under 640 it closes the row.
+      const areas = (w) => (w >= 900 ? /^"pi t who at an"( "pi g who at an")?$/ : w > 639.98 ? /^"pi t t an"( ". g g an")? ". who at an"$/ : /^"pi t t t"( ". g g g")? ". who at \." ". an an an"$/);
       const check = (v, what) => {
         assert.equal(v.main.type, "normal", `${what}: Inbox's pane is no query container: ${J(v)}`);
         assert.equal(v.list.type, "normal", `${what}: its list is no query container: ${J(v)}`);

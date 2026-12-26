@@ -1250,6 +1250,8 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubSandboxDescribed(_)
         | Command::HubSandboxStatus(_)
         | Command::HubLeaseWait(_)
+        | Command::HubTurnSandboxWait(_)
+        | Command::HubSandboxAdmit(_)
         | Command::HubLegacyAsksFirst(_)
         | Command::HubLegacyJoinedAt(_)
         | Command::HubAntigravityBroker(_)
@@ -2392,7 +2394,7 @@ impl Viewer {
             Capacity::Place { place } => self.target_seen(ctx, &ReachTarget::Place { place: place.clone() }),
             Capacity::Account { account } => self.target_seen(ctx, &ReachTarget::Account { account: account.clone() }),
             Capacity::Resource { resource } => self.resource_seen(ctx, resource),
-            Capacity::Model { .. } | Capacity::Reach { .. } => Ok(()),
+            Capacity::Model { .. } | Capacity::Reach { .. } | Capacity::Sandbox { .. } => Ok(()),
         }
     }
 
@@ -4371,8 +4373,9 @@ pub(crate) fn asks_for_secret(command: &Command) -> bool {
 /// (the rows it names, a contact tied to other projects, a rule's answers,
 /// a role's change, the proposal's own fields, [`directed_allows`]), and
 /// failing closed: anything `by_thread` would refuse or ask reads as None.
-/// The hub's door refuses the command still if the record asks after all
-/// (`way_in`).
+/// The word may come or go before the record weighs it itself, so the hub
+/// says what it did (`Shown::HubActed`, `Shown::HubHeldOff`), and
+/// `by_thread` asks nothing it acted on and applies nothing it held off from.
 pub(crate) fn would_apply_directly(ctx: &Ctx, row: &Thread, command: &Command) -> R<Option<DirectAuth>> {
     if command.caller() != Caller::Member || !pill_proto::thread_may_send(command.name()) || pill_proto::hard_floor_always_asked(command) || asks_for_secret(command) {
         return Ok(None);
@@ -5049,13 +5052,23 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
     };
     // A heavy job sent to a sandbox runs on no machine of the member's: it
     // runs unasked only when it does no more than the thread could do
-    // itself (`job::sandbox_unasked` says when), and is asked otherwise. It
+    // itself (`job::sandbox_unasked_reason` says when), and is asked otherwise. It
     // is the thread's own, so the record keeps it as the thread's.
+    // What holds one that is asked is kept with its `setting.asked`, for the
+    // thread to read: never which place, provider or compartment it is.
+    let mut sandbox_why: Option<String> = None;
     if let Command::JobStart(a) = command {
         if let Some(sandbox) = &a.sandbox {
-            // Never one that packs or unpacks on a machine the thread, kept
-            // in a cloud sandbox, may not act on itself.
-            if !uncovered && super::containment::allows(ctx, &row, command)? && super::job::sandbox_unasked(ctx, &row, a, sandbox)? {
+            sandbox_why = if uncovered {
+                Some("a named target, place, or sandbox provider is outside this thread's reach".to_owned())
+            } else if !super::containment::allows(ctx, &row, command)? {
+                // Never one that packs or unpacks on a machine the thread,
+                // kept in a cloud sandbox, may not act on itself.
+                Some("this thread runs in a cloud sandbox and cannot pack or unpack on that machine unasked".to_owned())
+            } else {
+                super::job::sandbox_unasked_reason(ctx, &row, a, sandbox)?
+            };
+            if sandbox_why.is_none() {
                 return super::run(ctx, command);
             }
         }
@@ -5115,7 +5128,13 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
     // What his word does not carry ([`directed_allows`]) his turn does not
     // either: it is asked below (`always_ask`), never applied in scope.
     let carried = directed_allows(ctx, &row, command)?;
+    // What the hub acts on first, and held off from at its door: a word
+    // that came since (his steer, his yes to another ask) applies nothing
+    // here, or the hub's part of it would never be done. He is asked, and
+    // his yes has the hub act.
+    let held_off = ctx.shown == pill_proto::Shown::HubHeldOff;
     let directed = if !enters_secret
+        && !held_off
         && !each_command
         && secret.is_none()
         && secret_asked.is_none()
@@ -5149,6 +5168,7 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
     let always_ask = always_asked(command)
         || pill_proto::hard_floor_always_asked(command)
         || !carried
+        || held_off
         || !unasked
         || runs_new_code(ctx, command)?
         || sends_new_folders(ctx, command)?
@@ -5210,6 +5230,16 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
     if let Some(auth) = directed {
         asked_rows_seen(ctx, &row, command)?;
         return apply_directed(ctx, &row, &thread, command, auth);
+    }
+    // The hub took it up already, on a word that no longer holds (his turn
+    // ended meanwhile, or another steered it): refused, never asked, so no
+    // ask waits for his yes to what is done and none is raised twice. Some
+    // are done by then (a sandbox stopped), others only checked, and the
+    // record cannot tell which: it says neither.
+    if ctx.shown == pill_proto::Shown::HubActed {
+        return no(Rejected::Conflict {
+            reason: format!("the member's direct word no longer holds for `{}`: nothing was recorded, and he was not asked. The hub may already have done its part: check before sending it again, which asks him", command.name()),
+        });
     }
     // A command on another machine, every wall passed (`job::checked`):
     // run unasked under a standing approval for that machine where one
@@ -5336,6 +5366,9 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
         let mut detail = json!({ "command": command.name(), "by": Actor::Thread { thread: thread.clone() }, "role": row.role, "ask": ask.id });
         if let Some(themes) = themes {
             detail[THEMES_SAID] = themes;
+        }
+        if let Some(why) = sandbox_why {
+            detail["why"] = json!(why);
         }
         ctx.emit(EventKind::SettingAsked, ctx::row_ref(&row), detail);
     }
@@ -5767,6 +5800,10 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
     let program_ask = matches!(command, Command::RoutineCreate(_) | Command::RoutineUpdate(_)) && runs_new_code(ctx, command)?;
     let blocks = if program_ask {
         super::routine::programs_ask_blocks(ctx, command)?
+    } else if let Some((_, facts)) = super::plain::plugin_facts(ctx, command)? {
+        // What a plugin runs, long lists as they are, never cut as a fact's
+        // value is.
+        super::native_ask_blocks::plugin_ask(&facts)
     } else {
         super::native_ask_blocks::setting(command, &shown, &sandbox, place.as_deref(), folder.as_deref())
     };
@@ -5936,11 +5973,14 @@ fn without_probe(command: &Command) -> Command {
 
 /// A connection command without its reader's text, which the hub sets
 /// beside where it keeps it only for the ask to show: the ask replays it,
-/// and a row keeps only where the text is kept.
+/// and a row keeps only where the text is kept. So is a plugin's command
+/// without what the hub read of it for the ask's words alone.
 fn without_reader_text(command: &Command) -> Command {
     match command {
         Command::ConnectionMake(a) => Command::ConnectionMake(ConnectionMake { reader_text: None, ..a.clone() }),
         Command::ConnectionUpdate(a) => Command::ConnectionUpdate(ConnectionUpdate { reader_text: None, ..a.clone() }),
+        Command::IntegrationPluginAdd(a) => Command::IntegrationPluginAdd(IntegrationPluginAdd { preview: None, ..a.clone() }),
+        Command::IntegrationPluginApprove(a) => Command::IntegrationPluginApprove(IntegrationPluginApprove { preview: None, ..a.clone() }),
         other => other.clone(),
     }
 }
@@ -7091,6 +7131,7 @@ fn lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, note: &str, told: String, key
         via_reply_to_text: None,
         via_parts: Vec::new(),
         from_routine: crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?,
+        via_unproven: false,
         via_from_name: None,
         job_ended: Vec::new(),
         execution_target: None,

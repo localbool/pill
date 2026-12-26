@@ -1,7 +1,7 @@
 // The client's half of the feed. A page calls `Pill`; the worker runs
 // `worker.js`; everything else is theirs.
 
-export { Pill, PairError, pair, pairRelay, DICTATION_PCM_RATE, DICTATION_CHUNK_MOST, DICTATION_CHUNKED_AUDIO } from "./client.js";
+export { Pill, PairError, pair, pairRelay, signOutDevice, DICTATION_PCM_RATE, DICTATION_CHUNK_MOST, DICTATION_CHUNKED_AUDIO } from "./client.js";
 export type { PageNote, PageText, RelayPairedDevice, TerminalEvent, TerminalLocalEvent } from "./client.js";
 export { TERMINAL_INPUT_HELD_BYTES, TERMINAL_INPUT_HELD_FULL, TERMINAL_INPUT_HELD_MOST } from "./client.js";
 export { DEFAULT_RELAY, E2E_KEY_MISMATCH, PairLinkError, RELAY_DIAL_MOST, RELAY_MAX_MESSAGE, RELAY_MAX_QUEUED, TunnelError, closeOf, connectionOf, e2eSocket, parsePairLink, relayLineUrl, relaySocket } from "./relay.js";
@@ -62,6 +62,7 @@ export {
   scheduleOf, scheduleWords, searchIndex, sourceHealth, sourceOf, sourceStatusOf, sourceTokens, sourcesOf, spanShort, syncErrorWords, wayOnHub,
   ACCESS_WORDS, PROBE_WORDS, byTitle, credentialFixes, entryFacts, entryInTab, entryLine, entryTitle, lastSyncWords, nextSyncWords, probeOn, readyWords, sourceNeed, sourceNeeds, websiteFilterWords,
   EXPORT_WANTED, addressFromInput, loginDirection, massHeld, misplacedTo, moveSource, remakes, sourceErrorWords, syncedWords,
+  SECRET_HISTORY_READ, authorshipOf, historyOf, ownerOf, ownerProject, readSecretHistory, restoreSecretVersion, setSecretOwner, versionDiffers, versionRemoves,
 } from "./vault.js";
 export type {
   Built, CardBrand, CardMeta, CardPayload, CustomMeta, CustomPayload, OtpAuth, PasswordMeta, PasswordPayload, PolicyGrant, PolicyMode,
@@ -70,4 +71,5 @@ export type {
   ConnectWay, ProviderInfo, SourceBuilt, SourceDraft, SourceHealth, SourceToken, SyncDirectionKind, SyncEvery, SyncLocalityKind, SyncModeKind,
   SyncScheduleSpec, SyncState, VaultFilter, VaultProvider, VaultSource, VaultSourceStatus, CredentialField, ProbeSeen, ReadyChip,
   EntryFacts, SourceNeed, VaultTab,
+  SecretAuthor, SecretHistoryArgs, SecretHistoryVersion, SecretOwner, SecretRestoreVersionArgs, SecretSetOwnerArgs, VaultLine, VersionFact,
 } from "./vault.js";

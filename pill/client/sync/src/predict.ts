@@ -468,7 +468,7 @@ function wakeEdits(ctx: Context, thread: string, waves: Wave[], closing: Readonl
   // before the wake included; and nothing said of a turn before (one settled then restored ahead of the hub keeps it)
   // is this turn's, nor where that one ran or what it waited for. When it began is the hub's to say.
   const queue = [...queued, ...drawn.map((m) => ({ ...m, woke: true }))];
-  const before = { turn_message: undefined, running_since: undefined, sandbox_status: undefined, lease_wait: undefined, turn_in_sandbox: undefined, turn_sandbox_provider: undefined, turn_sandbox_workspace: undefined };
+  const before = { turn_message: undefined, running_since: undefined, sandbox_status: undefined, lease_wait: undefined, turn_in_sandbox: undefined, turn_sandbox_provider: undefined, turn_sandbox_workspace: undefined, turn_in_vm: undefined, turn_off_machines: undefined, turn_node: undefined };
   return [{ kind: "thread", key: thread, row: withRow(row, { ...before, queued: queue, state: "running", turn_unsaid: true }) }];
 }
 
@@ -576,14 +576,17 @@ function sameMemory(m: Row): Json[] {
 }
 
 /** The notification categories, as the record names them (`NotificationCategory`), and which are on unless chosen off. */
-const NOTIFY_CATEGORIES = ["inbox_notices", "inbox_asks_blocking", "inbox_asks_nonblocking", "thread_done", "discussion_done", "agent_activity", "task_done", "agent_pings", "in_app_assistant"];
+const NOTIFY_CATEGORIES = ["inbox_notices", "inbox_asks_blocking", "inbox_asks_nonblocking", "thread_done", "discussion_done", "agent_activity", "task_done", "agent_pings", "in_app_assistant", "updates"];
 /** What a badge counts, a lock screen shows and a sound is, as the record names them; the first of each its default. */
 const BADGE_SOURCES = ["inbox_and_assistant", "assistant_only", "inbox_only"];
 const PREVIEW_PRIVACIES = ["full", "private"];
 const NOTIFY_SOUNDS = ["default", "subtle", "silent"];
-/** Home's own categories, never a project's override (`in_app_assistant`: the assistant's chat is Home's). */
-const HOME_CATEGORIES = ["in_app_assistant"];
-const NOTIFY_OFF_BY_DEFAULT = ["inbox_asks_nonblocking", "agent_activity", "task_done"];
+/**
+ * The categories of no project, never a project's override (`in_app_assistant`: the assistant's chat is Home's;
+ * `updates`: a release is the workspace's).
+ */
+const HOME_CATEGORIES = ["in_app_assistant", "updates"];
+const NOTIFY_OFF_BY_DEFAULT = ["inbox_asks_nonblocking", "agent_activity", "task_done", "updates"];
 const notifyOnByDefault = (c: string) => !NOTIFY_OFF_BY_DEFAULT.includes(c);
 const MINUTES_IN_DAY = 1440;
 
@@ -634,7 +637,7 @@ function overridesPatch(held: Json | undefined, patch: Json | undefined, device:
     if (c !== choice || Object.keys(c).some((k) => !fields.includes(k))) return null;
     if (c.enabled !== undefined && c.enabled !== null && typeof c.enabled !== "boolean") return null;
     const cats = c.categories === undefined ? {} : categoriesOf(c.categories);
-    // Home's own In-app assistant is never a project's to choose: the hub refuses it there.
+    // One of no project (the In-app assistant, updates) is never a project's to choose: the hub refuses it there.
     if (!cats || (!device && HOME_CATEGORIES.some((k) => k in cats))) return null;
     const badge = choiceOf(c.badge_source, BADGE_SOURCES);
     const preview = choiceOf(c.preview_privacy, PREVIEW_PRIVACIES);
@@ -1966,13 +1969,18 @@ export const PREDICT: Record<string, Predict> = {
     const ask = id ? ctx.get("ask", id) : undefined;
     if (!id || !ask || ask.state !== "open") return [];
     const gone: Edit = { kind: "ask", key: id, row: null };
-    // A dismissal with a note wakes each thread that asked, with the note (`reduce/ask.rs::withdraw`): what to do
-    // instead. With none it goes quietly; a note of any length is told whole.
+    // A dismissal with a note wakes each thread that asked, with the note (`reduce/ask.rs::dismissed_line`): what to do
+    // instead. Files or references alone are a note. With none it goes quietly; a note of any length is told whole.
     const note = typeof a.note === "string" ? rustTrim(a.note) : "";
-    if (!note) return [gone];
-    const text = `The member dismissed your ask \u201c${rustTrim(String(ask.title ?? ""))}\u201d (${id}) with a note:\n  ${note.replaceAll("\n", "\n  ")}\n  Dismissing is not an answer; do not treat it as approval. Act on the note above, or raise a new ask if you still need a decision.`;
-    // Word for word the hub's, naming the ask (dismissed once ever): any told message holding it is the hub's copy.
-    const why: Told = { text, heads: [text], once: true };
+    const { note_files, note_refs } = noteDrawn(a);
+    const attached = !!note_files || !!note_refs;
+    if (!note && !attached) return [gone];
+    const head = `The member dismissed your ask \u201c${rustTrim(String(ask.title ?? ""))}\u201d (${id}) with${note ? ` a note:\n  ${note.replaceAll("\n", "\n  ")}` : ":"}`;
+    const text = `${head}\n  Dismissing is not an answer; do not treat it as approval. Act on ${note ? "the note above" : "what is attached"}, or raise a new ask if you still need a decision.`;
+    // Word for word the hub's, naming the ask (dismissed once ever): any told message holding it is the hub's copy. What
+    // is attached is the hub's to name (each file's name and size, each reference's title), between the two: its copy is
+    // then known by its start.
+    const why: Told = { text, heads: [attached ? head : text], once: true };
     return [gone, ...askThreads(ask).flatMap((thread) => wakeEdits(ctx, thread, [{ part: "", things: [why] }], new Set([id])))];
   },
 
@@ -2189,6 +2197,7 @@ export const PREDICT: Record<string, Predict> = {
       ...(typeof was.preview_privacy === "string" ? { preview_privacy: was.preview_privacy } : {}),
       ...(typeof was.sound === "string" ? { sound: was.sound } : {}),
       category_sounds: { ...obj(was.category_sounds) },
+      ...(was.updates_in_app === false ? { updates_in_app: false } : {}),
     };
     let named = false;
     if (a.enabled !== undefined && a.enabled !== null) {
@@ -2239,6 +2248,13 @@ export const PREDICT: Record<string, Predict> = {
       if (v === undefined) continue;
       if (v === allowed[0]) delete next[field];
       else next[field] = v;
+      named = true;
+    }
+    // The app's own word of a new release: on unless turned off, kept only then.
+    if (a.updates_in_app !== undefined && a.updates_in_app !== null) {
+      if (typeof a.updates_in_app !== "boolean") return [];
+      if (a.updates_in_app) delete next.updates_in_app;
+      else next.updates_in_app = false;
       named = true;
     }
     if (a.category_sounds !== undefined && a.category_sounds !== null) {

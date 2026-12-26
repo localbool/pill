@@ -20,7 +20,7 @@ pub(crate) mod ask;
 pub(crate) mod board;
 pub(crate) mod cascade;
 mod cards;
-mod containment;
+pub(crate) mod containment;
 mod cua;
 pub(crate) mod deliverable;
 pub(crate) mod direct;
@@ -127,8 +127,9 @@ pub(crate) fn named(text: &str, what: &str) -> R<()> {
 }
 
 pub(crate) fn run(ctx: &mut Ctx, command: &Command) -> R<Output> {
-    // What would let another speak as the owner is a paired device's to do,
-    // never the hub's local key's, whichever way it came.
+    // What would let another speak as the owner, or widens what may be
+    // reached, is a paired device's to do, never the hub's local key's,
+    // whichever way it came.
     direct::held_to_a_device(ctx, command)?;
     // A setting the hub finishes on the member's yes, sent again as him
     // (`setting-approved:<ask>:<part>`): done on the behalf of the routine's
@@ -378,7 +379,10 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
             retention::tag_asks_if(ctx, &out, true, worded, &a.retention_sources).map(|()| out)
         }),
         C::AskTakeBack(a) => ask::take_back(ctx, a),
-        C::AskWithdraw(a) => ask::withdraw(ctx, a).and_then(|out| retention::tag_asks_if(ctx, &out, retention::worded(&a.note), [&a.ask], &a.retention_sources).map(|()| out)),
+        C::AskWithdraw(a) => ask::withdraw(ctx, a).and_then(|out| {
+            let worded = retention::worded(&a.note) || !a.note_files.is_empty() || !a.note_refs.is_empty() || !a.kept_files.is_empty();
+            retention::tag_asks_if(ctx, &out, worded, [&a.ask], &a.retention_sources).map(|()| out)
+        }),
         C::HubAskSpendStatus(a) => ask::spend_status(ctx, a),
         C::HubAskSecretLeaseStatus(a) => ask::secret_lease_status(ctx, a),
         C::NoticePost(a) => ask::notice_post(ctx, a),
@@ -683,6 +687,8 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::HubSandboxDescribed(a) => places::sandbox_described(ctx, a),
         C::HubSandboxStatus(a) => run::sandbox_status(ctx, a),
         C::HubLeaseWait(a) => run::lease_wait(ctx, a),
+        C::HubTurnSandboxWait(a) => run::turn_sandbox_wait(ctx, a),
+        C::HubSandboxAdmit(a) => run::sandbox_admit(ctx, a),
         C::HubAntigravityBroker(a) => account::auth_may_move(ctx, |ctx| account::antigravity_broker(ctx, a)),
         C::HubLegacyAsksFirst(_) => setup::legacy_asks_first(ctx),
         C::HubLegacyJoinedAt(_) => setup::legacy_joined_at(ctx),

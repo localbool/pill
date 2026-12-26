@@ -1546,7 +1546,7 @@ fn a_running_turn_is_never_moved_and_the_next_starts_on_the_new_model() {
     assert_eq!(events_of(&moved.events, EventKind::WorkspaceAssistantModelSet)[0].detail["threads"], serde_json::json!([]));
     assert_eq!(thread(&w, &home).model.as_deref(), Some("c-model"), "never moved under a running turn");
     // The running turn reports what it started on, the old model.
-    w.hub(Command::HubTurnStarted(TurnStart { thread: home.clone(), turn, node: None, harness: Some("a-harness".into()), model: Some("c-model".into()), after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: home.clone(), turn, node: None, harness: Some("a-harness".into()), model: Some("c-model".into()), after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     w.hub(Command::HubTurnEnded(OnThread { thread: home.clone() })).unwrap();
     let row = thread(&w, &home);
     assert_ne!(row.state, ThreadState::Running);
@@ -1584,7 +1584,7 @@ fn a_thread_moved_into_a_project_no_longer_follows_the_assistant() {
     assert_eq!(row.state, ThreadState::Running, "{row:?}");
     assert_eq!((row.model.as_deref(), row.follows_assistant), (Some("c-model"), Some(false)));
     let turn = row.turn.clone().expect("a turn, running");
-    w.hub(Command::HubTurnStarted(TurnStart { thread: home.clone(), turn, node: None, harness: Some("a-harness".into()), model: Some("c-model".into()), after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: home.clone(), turn, node: None, harness: Some("a-harness".into()), model: Some("c-model".into()), after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     w.hub(Command::HubTurnEnded(OnThread { thread: home.clone() })).unwrap();
     // Moved back out, it stays on what it runs on: the member moved it.
     w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: talk.clone(), project: None }));
@@ -3419,7 +3419,7 @@ fn running(w: &mut World, thread: &ThreadId) -> TurnId {
 /// The hub says the running turn `turn` takes `message`, as its dispatch
 /// does before the node is handed it (`hub.turn_started`).
 fn takes(w: &mut World, thread: &ThreadId, turn: &TurnId, message: &str) {
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message: Some(message.into()), sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message: Some(message.into()), sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
 }
 
 fn picture(id: &str) -> AttachmentMeta {
@@ -3791,7 +3791,7 @@ fn a_message_never_joins_the_one_the_running_turn_took() {
     w.hub(Command::HubSteerFolded(SteerFolded::plain(talk.clone(), "c1".into(), me, Vec::new(), None))).unwrap();
     let turn = running(&mut w, &talk);
     let m1 = thread(&w, &talk).queued.iter().find(|m| m.text == "m1").unwrap().id.clone();
-    w.hub(Command::HubTurnStarted(TurnStart { thread: talk.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: Some(m1.clone()), sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: talk.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: Some(m1.clone()), sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     let m2 = w.hub(Command::HubChannelReceived(came("Chat", at("user_id", "me"), "m2", "p-2"))).unwrap();
     assert!(!steered_in(&m2), "his fold still waits");
     let order: Vec<String> = thread(&w, &talk).queued.iter().map(|m| m.text.clone()).collect();
@@ -3897,7 +3897,7 @@ fn a_line_message_never_overtakes_the_members_own_message_queued_in_the_app() {
 /// queue, and that message taken by its node: what else waits stays.
 fn turn_on(w: &mut World, thread: &ThreadId, message: &str) -> TurnId {
     let turn = running(w, thread);
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message: Some(message.into()), sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message: Some(message.into()), sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: message.into() })).unwrap();
     turn
 }
@@ -3962,7 +3962,7 @@ fn an_agents_waiting_message_stays_and_the_members_line_message_behind_it_is_ste
     w.hub(Command::HubChannelReceived(came("iMessage", at("phone", "+1 555 0100"), "delete them", "i-1"))).unwrap();
     let go = thread(&w, &home).queued.iter().find(|m| m.text == "go").unwrap().id.clone();
     let turn = running(&mut w, &home);
-    w.hub(Command::HubTurnStarted(TurnStart { thread: home.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: Some(go.clone()), sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: home.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: Some(go.clone()), sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     let applied = steer_queued(&mut w, &home);
     let steered = events_of(&applied.events, EventKind::ThreadSteered);
     assert_eq!(steered.iter().map(|e| e.detail["text"].as_str().unwrap()).collect::<Vec<_>>(), ["delete them"]);
@@ -4002,7 +4002,7 @@ fn nothing_overtakes_what_its_sender_left_waiting_for_a_reason_of_its_own() {
         }
         w.hub(Command::HubChannelReceived(came("iMessage", at("phone", "+1 555 0100"), "then", "i-1"))).unwrap();
         let turn = running(&mut w, &home);
-        w.hub(Command::HubTurnStarted(TurnStart { thread: home.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: Some(go.clone()), sandbox_provider: None, sandbox_workspace: None })).unwrap();
+        w.hub(Command::HubTurnStarted(TurnStart { thread: home.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: Some(go.clone()), sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
         w.hub(Command::HubQueuedSent(QueuedOne { thread: home.clone(), message: go })).unwrap();
         assert!(!pill_record::steers_waiting_channel_messages(&thread(&w, &home)), "{which}");
         let applied = steer_queued(&mut w, &home);
@@ -4028,7 +4028,7 @@ fn nothing_is_steered_into_a_turn_that_tries_a_failed_message_again() {
     // As the hub runs it: the turn starts on the failed message, its node
     // takes that message out of the queue, and only then is it asked.
     let turn = running(&mut w, &home);
-    w.hub(Command::HubTurnStarted(TurnStart { thread: home.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message: Some(again.clone()), sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: home.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message: Some(again.clone()), sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     assert!(!pill_record::steers_waiting_channel_messages(&thread(&w, &home)), "while the turn's message waits");
     w.hub(Command::HubQueuedSent(QueuedOne { thread: home.clone(), message: again.clone() })).unwrap();
     assert_eq!(thread(&w, &home).turn_message, None, "the premise: the record no longer knows the turn's message");
@@ -4493,7 +4493,7 @@ fn turn_running(w: &mut World, thread: &ThreadId) {
     let row = self::thread(w, thread);
     let turn = row.turn.clone().expect("a turn, running");
     let message = row.queued.last().map(|m| m.id.clone());
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     for waiting in row.queued {
         w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: waiting.id })).unwrap();
     }
@@ -4504,7 +4504,7 @@ fn wake(w: &mut World, thread: &ThreadId) {
     assert!(self::thread(w, thread).queued.is_empty(), "nothing waits");
     w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = self::thread(w, thread).turn.clone().expect("a turn, running");
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
 }
 
 fn turn_ends(w: &mut World, thread: &ThreadId) {
@@ -5051,7 +5051,7 @@ fn the_owners_assistant_answers_for_him_with_his_whole_say() {
 
     // Withdrawn by it.
     let question = raised_ask(&w.hub(asking(&helper, vec![spend_part()])).unwrap());
-    w.ok(World::agent(&assistant), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: question.id.clone(), note: "not needed".into() }));
+    w.ok(World::agent(&assistant), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: question.id.clone(), note: "not needed".into() }));
     assert_eq!(w.ask(&question.id).state, AskState::Withdrawn);
 
     // Its own ask, answered by itself: never told back to it.
@@ -5103,7 +5103,7 @@ fn no_other_thread_acts_for_the_owner_and_sealed_asks_are_not_found() {
         owners_say_only(w.refused(actor.clone(), Command::AskEdit(AskEdit { retention_sources: Default::default(), ask: spend.id.clone(), part: "pay".into(), messages: vec!["x".into()], patch: None, expect_rev: None })), "ask.edit");
         owners_say_only(w.refused(actor.clone(), Command::AskSplit(AskSplit { ask: spend.id.clone(), part: None })), "ask.split");
         if thread != &helper {
-            let withdrew = w.refused(actor, Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: spend.id.clone(), note: String::new() }));
+            let withdrew = w.refused(actor, Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: spend.id.clone(), note: String::new() }));
             if sees {
                 assert!(matches!(withdrew, Rejected::NotAllowed { .. }), "{thread} withdrew: {withdrew:?}");
             } else {
@@ -5125,7 +5125,7 @@ fn no_other_thread_acts_for_the_owner_and_sealed_asks_are_not_found() {
     for command in [
         answering(&sealed.id, "pay", AnswerValue::Yes),
         Command::AskAnswerMany(AskAnswerMany { retention_sources: Default::default(), kept_files: Vec::new(), answers: vec![one], through: String::new() }),
-        Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: sealed.id.clone(), note: String::new() }),
+        Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: sealed.id.clone(), note: String::new() }),
         Command::AskTakeBack(AskTakeBack { ask: sealed.id.clone(), part: "pay".into() }),
     ] {
         let refused = w.refused(actor.clone(), command);
@@ -5567,7 +5567,7 @@ fn the_assistant_acts_only_as_the_owner() {
     assert!(matches!(refused, Rejected::NotAllowed { .. }), "{refused:?}");
     let many = Command::AskAnswerMany(AskAnswerMany { retention_sources: Default::default(), kept_files: Vec::new(), answers: vec![OneAnswer { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), ask: theirs.id.clone(), part: "pay".into(), value: AnswerValue::Yes, note: String::new(), expect_rev: None }], through: String::new() });
     assert!(matches!(w.refused(World::agent(&assistant), many), Rejected::NotAllowed { .. }));
-    assert!(matches!(w.refused(World::agent(&assistant), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: theirs.id.clone(), note: String::new() })), Rejected::NotAllowed { .. }));
+    assert!(matches!(w.refused(World::agent(&assistant), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: theirs.id.clone(), note: String::new() })), Rejected::NotAllowed { .. }));
     assert_eq!(w.ask(&theirs.id).state, AskState::Open);
     // Settling the helper withdraws only what it may withdraw: the owner's
     // ask goes with it, the other member's stays open, theirs to answer.
@@ -5738,6 +5738,30 @@ fn the_assistant_is_told_a_one_time_secret_is_the_owners_to_confirm() {
     assert!(matches!(w.refused(World::agent(&assistant), answering(&asked.id, &asked.parts[0].id, AnswerValue::Yes)), Rejected::NotAllowed { .. }));
 }
 
+/// A card's share is answered by the owner alone: the assistant is told so,
+/// and how the owner is reached on a channel, never invited to answer it. A
+/// choice of another shape is as any other ask.
+#[test]
+fn the_assistant_is_told_a_cards_share_is_the_owners_to_answer() {
+    let mut w = lines();
+    let assistant = workspace(&w).assistant_thread.unwrap();
+    let helper = helper_of(&mut w, &assistant, "Send the payroll");
+    let share = |options: &[&str]| {
+        let options: Vec<_> = options.iter().map(|id| serde_json::json!({ "id": id, "label": format!("Answer {id}"), "consequence": "As it says." })).collect();
+        new_part("share", serde_json::json!({ "kind": "choice", "question": "Share this card publicly?", "options": options }))
+    };
+    let asked = raised_ask(&w.ok(World::agent(&helper), asking(&helper, vec![share(&["allow_once", "always", "in_app_only", "decline"])])));
+    let other = raised_ask(&w.ok(World::agent(&helper), asking(&helper, vec![share(&["allow_once", "decline"])])));
+    let all = told_to(&w, &assistant);
+    let told = |id: &AskId| all.split("An ask is waiting").filter(|entry| entry.contains(id.as_str())).collect::<Vec<_>>().join("\n");
+    let said = told(&asked.id);
+    assert!(said.contains("only the owner can answer it") && said.contains("never `ask_answer`"), "{said}");
+    assert!(said.contains(&format!("`secret_intake_link` (`mode: \"card_approve\"`, `ask: \"{}\"`)", asked.id)) && said.contains("`channel_send`"), "{said}");
+    assert!(!said.contains("Answer or withdraw it for the owner"), "never invited to answer it: {said}");
+    let said = told(&other.id);
+    assert!(said.contains("Answer or withdraw it for the owner") && !said.contains("card_approve"), "{said}");
+}
+
 /// An ask to run a command quotes it to the assistant with no link's key in
 /// it, nor any part of one where the quote is cut short; the ask itself
 /// keeps it whole, for the member to read and the job to run.
@@ -5787,7 +5811,7 @@ fn asks_of_sealed_work_by_reach_or_named_thread_or_resource_are_not_found() {
     let childs = raised_ask(&w.hub(asking(&child, vec![spend_part()])).unwrap());
     assert_eq!(w.ask(&childs.id).project, None, "the premise: in no project");
     not_found(&mut w, answering(&childs.id, "pay", AnswerValue::Yes), &childs.id);
-    not_found(&mut w, Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: childs.id.clone(), note: String::new() }), &childs.id);
+    not_found(&mut w, Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: childs.id.clone(), note: String::new() }), &childs.id);
     assert_eq!(w.ask(&childs.id).state, AskState::Open);
 
     // Asks in no project whose setting names a thread or a resource.
@@ -5822,7 +5846,7 @@ fn asks_of_sealed_work_by_reach_or_named_thread_or_resource_are_not_found() {
         assert_eq!(w.ask(&ask).state, AskState::Answered);
     }
     // Inside the compartment, the sealed thread sees its helper's ask.
-    w.ok(World::agent(&inside), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: childs.id.clone(), note: String::new() }));
+    w.ok(World::agent(&inside), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: childs.id.clone(), note: String::new() }));
     drop(raw);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -5947,7 +5971,7 @@ fn drafts_are_never_merged_across_a_sealed_wall() {
     assert_eq!(open_again.id, open_after.id, "the premise: the assistant's own drafts merge");
     // The other way round: the sealed one settled first, so the
     // assistant's draft is the only one open to merge into.
-    w.ok(w.member(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: sealed_first.id.clone(), note: String::new() }));
+    w.ok(w.member(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: sealed_first.id.clone(), note: String::new() }));
     assert_eq!(w.ask(&sealed_first.id).state, AskState::Withdrawn);
     let open: Vec<AskId> = w.store.all::<Ask>().unwrap().into_iter().filter(|a| a.state == AskState::Open).map(|a| a.id).collect();
     assert_eq!(open, vec![open_after.id.clone()], "the premise: only the assistant's draft is open");
@@ -5993,9 +6017,9 @@ fn drafts_are_never_merged_across_a_sealed_wall() {
         ask.id
     };
     let sealed = signing_in(&mut w, "Client key");
-    not_found(&mut w, Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: sealed.clone(), note: String::new() }), &sealed);
+    not_found(&mut w, Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: sealed.clone(), note: String::new() }), &sealed);
     let open = signing_in(&mut w, "Shared key");
-    w.ok(World::agent(&assistant), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: open.clone(), note: String::new() }));
+    w.ok(World::agent(&assistant), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: open.clone(), note: String::new() }));
     assert_eq!(w.ask(&open).state, AskState::Withdrawn);
     drop(raw);
     let _ = std::fs::remove_dir_all(&dir);
@@ -6022,7 +6046,7 @@ fn a_straddlers_drafts_never_merge_with_a_sealed_threads() {
     let inside = w.thread(Some(&client), "Client work");
     let draft = || vec![new_part("d", PartKind::Draft.example())];
     let withdraw = |w: &mut World, ask: &AskId| {
-        w.ok(w.member(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
+        w.ok(w.member(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
     };
 
     // The sealed thread's first, then the straddler's.
@@ -6086,7 +6110,7 @@ fn a_draft_on_a_sealed_helpers_item_outside_projects_never_merges_with_open_work
         raised_ask(&w.ok(w.member(), Command::AskRaise(raise)))
     };
     let withdraw = |w: &mut World, ask: &AskId| {
-        w.ok(w.member(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
+        w.ok(w.member(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
     };
 
     // The open thread's first, then the member's on the sealed item.
@@ -6145,7 +6169,7 @@ fn the_members_threadless_drafts_merge_with_open_work() {
     };
     let withdraw_open = |w: &mut World| {
         for ask in w.store.all::<Ask>().unwrap().into_iter().filter(|a| a.state == AskState::Open) {
-            w.ok(w.member(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.id, note: String::new() }));
+            w.ok(w.member(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.id, note: String::new() }));
         }
     };
 
@@ -6194,7 +6218,7 @@ fn the_members_threadless_draft_never_merges_with_the_assistants_or_a_sealed_hel
     };
     let withdraw_open = |w: &mut World| {
         for ask in w.store.all::<Ask>().unwrap().into_iter().filter(|a| a.state == AskState::Open) {
-            w.ok(w.member(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.id, note: String::new() }));
+            w.ok(w.member(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.id, note: String::new() }));
         }
     };
 

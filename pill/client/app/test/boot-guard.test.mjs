@@ -47,12 +47,13 @@ function element(tag) {
 }
 
 /** A page with the static boot loader up, and the guard run in it. */
-function page({ lastReload = null, storage = true, at = "https://app.pill.link/threads/1" } = {}) {
+function page({ lastReload = null, storage = true, parsed = true, at = "https://app.pill.link/threads/1" } = {}) {
   const listeners = [];
   const store = new Map(lastReload === null ? [] : [["pill.boot-reload", String(lastReload)]]);
   const root = element("div");
   root.children = [Object.assign(element("div"), { className: "boot" })];
-  const p = { reloads: 0, errors: [], root, store };
+  const p = { reloads: 0, errors: [], root, store, parsed };
+  const ready = [];
   const window = {
     addEventListener: (type, fn, capture) => listeners.push({ type, fn, capture: !!capture }),
     removeEventListener: (type, fn, capture) => {
@@ -62,7 +63,7 @@ function page({ lastReload = null, storage = true, at = "https://app.pill.link/t
   };
   const ctx = {
     window,
-    document: { getElementById: (id) => (id === "root" ? root : null), createElement: element },
+    document: { getElementById: (id) => (id === "root" && p.parsed ? root : null), createElement: element, addEventListener: (type, fn) => type === "DOMContentLoaded" && ready.push(fn) },
     location: { href: at, protocol: new URL(at).protocol, host: new URL(at).host, reload: () => p.reloads++ },
     sessionStorage: storage
       ? { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) }
@@ -82,6 +83,11 @@ function page({ lastReload = null, storage = true, at = "https://app.pill.link/t
   p.window = window;
   p.fire = (type, event) => {
     for (const l of listeners.filter((l) => l.type === type)) l.fn(event);
+  };
+  /** The rest of the page is read: its body, and the app's root in it. */
+  p.read = () => {
+    p.parsed = true;
+    for (const fn of ready.splice(0)) fn();
   };
   p.listening = () => listeners.length;
   p.failedShown = () => {
@@ -119,6 +125,28 @@ test("a page with no session storage says so at once, with no reload in a loop",
   p.fire("error", { target: p.window, ...thrown });
   assert.equal(p.reloads, 0);
   assert.ok(p.failedShown());
+});
+
+test("failing before the body is read (the guard runs in the head): said once it is, unless the app started after all", () => {
+  const preload = { target: { tagName: "LINK", rel: "modulepreload", href: "/assets/VoiceButton-abc.js" } };
+  for (const at of [{ lastReload: Date.now() - 5_000 }, { storage: false }]) {
+    const p = page({ parsed: false, ...at });
+    p.fire("error", preload);
+    assert.equal(p.reloads, 0);
+    assert.equal(p.failedShown(), false, "no root to say it in yet");
+    p.read();
+    assert.ok(p.failedShown(), "not Connecting… for good");
+    p.root.children[0].children[1].click();
+    assert.equal(p.reloads, 1, "Reload loads the page again");
+  }
+  const first = page({ parsed: false });
+  first.fire("error", preload);
+  assert.equal(first.reloads, 1, "a first failure loads the page again at once");
+  const started = page({ parsed: false, lastReload: Date.now() - 5_000 });
+  started.fire("error", preload);
+  started.window.__pillBootGuard.off();
+  started.read();
+  assert.equal(started.failedShown(), false, "main.tsx ran: the page is its own");
 });
 
 test("the app's script or a module preload that would not load counts; a picture, a font or a stylesheet does not", () => {
@@ -198,6 +226,7 @@ test("index.html loads the guard from its own origin before the app's module, ne
   const guard = INDEX.indexOf('<script src="/boot-guard.js"></script>');
   const app = INDEX.indexOf('<script type="module" src="/src/main.tsx"></script>');
   assert.ok(guard > 0 && app > guard, "the guard runs first");
+  assert.ok(guard > INDEX.indexOf('name="theme-color"') && guard < INDEX.indexOf("<style") && guard < INDEX.indexOf("</head>"), "in the head: from the body, a frame was painted before the member's look was on it");
   assert.doesNotMatch(INDEX, /<script\b(?![^>]*(?<![\w-])src\s*=)[^>]*>/i, "no inline script (script-src 'self')");
 });
 
@@ -205,4 +234,21 @@ test("main.tsx turns the guard off once it runs, before main", () => {
   const off = MAIN.indexOf("__pillBootGuard?.off()");
   const start = MAIN.lastIndexOf("void main().catch(bootFailed);");
   assert.ok(off > 0 && start > off);
+});
+
+/** The look the guard gives the root from what is kept, before the app runs. */
+function look(kept) {
+  const attrs = {};
+  const root = { setAttribute: (k, v) => void (attrs[k] = v), style: { setProperty: (k, v) => void (attrs[k] = v) } };
+  const store = new Map(Object.entries(kept));
+  const window = { addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false }) };
+  const document = { documentElement: root, head: { append() {} }, createElement: element, querySelector: () => null, getElementById: () => null, addEventListener() {} };
+  vm.runInNewContext(GUARD, { window, document, location: { search: "", href: ORIGIN }, localStorage: { getItem: (k) => store.get(k) ?? null }, URLSearchParams, URL, console });
+  return attrs;
+}
+
+test("the look kept is drawn before the app, but never on a hub known not to offer the choices", () => {
+  const boot = JSON.stringify({ v: 1, attrs: { "data-u-theme": "nord" }, vars: { "--u-scale": "1.25" } });
+  assert.deepEqual(look({ "pill.appearance.boot": boot }), { "data-mode": "ink", "data-u-theme": "nord", "--u-scale": "1.25" });
+  assert.deepEqual(look({ "pill.appearance.boot": boot, "pill.appearance.off": "1", "pill.theme": "light" }), { "data-mode": "paper" });
 });

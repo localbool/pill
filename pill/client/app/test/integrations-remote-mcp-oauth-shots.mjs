@@ -21,6 +21,8 @@
 //   c-paste-hub        the same, the address asked for by the hub (`callback_mode: "paste"`)
 //   c-paste-empty      "Finish" pressed with nothing pasted
 //   c-paste-refused    an address the hub refused, in its own words (remote_mcp_oauth.rs `pasted_return`)
+//   c-paste-ended      the address taken, then its code refused by the vendor's server: the sheet failed at once, with
+//                      Details, never still waiting and never the server's address in its line
 //   d-expired          the sign-in ran out
 //   d-error            the hub refused the start
 //   f-too-long         approved in Linear, then its server's answer longer than Pill reads: never that it was not approved
@@ -28,6 +30,15 @@
 //   f-check            approved, then Linear's server refused the new sign-in
 //   f-down             approved, then Linear's server answered 503
 //   f-turned-down      the member's own no in Linear: "The sign-in was not approved.", with no Details
+//   f-read-only        approved in Linear, whose server gave more than Read-only or did not say: what to do about it
+//   f-read-only-details  the same, its Details open: the hub's own sentence
+//   f-read-only-own-app  the same at Zoom, whose app is the member's own: use another; f-read-only-own-app-details
+//   g-unclear          Zendesk (a program's sign-in the hub runs), approved, its server naming no access; g-unclear-details
+//   h-oauth-failed     WHOOP's own browser sign-in ended with an exit code alone: never that the page was closed
+//   i-browser-failed   Uber's window on the machine ended with an exit code alone: never that the window was closed; its
+//                      primary opens the window again (desktop and tablet)
+//   i-browser-phone    Uber's sheet on a phone, which is never the machine the window opens on: where to finish, with no
+//                      "Open sign-in window" (phone)
 //   e-lower-confirm    a hosted profile's level lowered from its page: asked first
 //   e-signed-out       once lowered: Signed out, "Level lowered, sign in again", "Sign in again" (the row stood in: a seed
 //                      holds no sign-in to let go, see the stub)
@@ -36,11 +47,15 @@
 // integrations-stand-in.mjs answers a machine's calls): the start says `hub` (or `paste` for PagerDuty and Xero, whose
 // vendors send the member back to a fixed address, or for any while `__rmPaste` is set, as on a line that is not straight
 // to the hub), a poll says `pending` (or what `__rmPoll` says), a cancel is done.
+// A machine's own calls (WHOOP's and Zendesk's program added, a secret handed over) are integrations-stand-in.mjs's, and
+// a live sign-in's (`integration.owner_step_*`) this file's: it ends at once with an exit code (`__rmStepErr`, else
+// WHOOP's program's).
 // Nothing reaches a vendor, and no tab opens (`window.open` stood in). The record's own commands go to the real hub, so
 // the lowered level is the hub's own doing. Not a test: it says what it could not reach and goes on.
 //
 //   CHROME=… node test/integrations-remote-mcp-oauth-shots.mjs [folder]   (default $SHOTS_DIR or /tmp/bridge2-shots)
 //   SHOTS_VIEWS=desktop,tablet,phone  SHOTS_MODES=ink,paper  SHOTS_DIST=<built app>
+//   SHOTS_WALKS=sheets,finishes,programs,lower   (which parts; default all)
 //   SHOTS_PRINT_ONLY=c-waiting,b-byo  SHOTS_PRINT_JPEG=60   (print only those, as JPEG; every PNG is still written)
 //
 // Each picture is a PNG in the folder, and is printed as base64 between `===SHOT_BEGIN:<file>===` and
@@ -52,6 +67,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
+import { STUB as MACHINE } from "./integrations-stand-in.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(here, "../../../target/release/pill-hub");
@@ -66,6 +82,8 @@ const PRINT_ONLY = (process.env.SHOTS_PRINT_ONLY ?? "").split(",").filter(Boolea
 const PRINT_JPEG = Number(process.env.SHOTS_PRINT_JPEG ?? 0);
 /** The printed copy's format where a quality is given: `jpeg` (default) or `webp` (smaller, for a job's 512 KiB window). */
 const PRINT_FORMAT = process.env.SHOTS_PRINT_FORMAT === "webp" ? "webp" : "jpeg";
+/** The parts walked, each on its own sheets. */
+const WALKS = (process.env.SHOTS_WALKS ?? "sheets,finishes,programs,lower").split(",");
 const printed = [];
 const taken = [];
 const missed = [];
@@ -111,6 +129,12 @@ const STUB = `(() => {
       }
       case "integration.remote_mcp_oauth_cancel":
         return { ok: true, output: { kind: "integration_remote_mcp_oauth_cancelled", flow_id: flow, cancelled: true } };
+      case "integration.owner_step_start":
+        return { ok: true, output: { kind: "integration_owner_step_started", session_id: "ostep_shots" } };
+      case "integration.owner_step_poll":
+        return { ok: true, output: { kind: "integration_owner_step_events", session_id: "ostep_shots", state: "failed", seq: 1, chunks: [], exit_code: 1, error: globalThis.__rmStepErr || "whoop-ai-mcp ended with exit code 1" } };
+      case "integration.owner_step_cancel":
+        return { ok: true, output: { kind: "integration_owner_step_cancelled", session_id: "ostep_shots", cancelled: true } };
     }
     return { ok: false, reason: "unknown" };
   };
@@ -145,7 +169,7 @@ const STUB = `(() => {
     }
     postMessage(m, ...rest) {
       try {
-        if (m && m.op === "cmd" && typeof m.name === "string" && m.name.startsWith("integration.remote_mcp_oauth_")) {
+        if (m && m.op === "cmd" && typeof m.name === "string" && /^integration\\.(?:remote_mcp_oauth_|owner_step_)/.test(m.name)) {
           sent.push({ name: m.name, keys: Object.keys(m.args || {}) });
           const a = answer(m.name, m.args || {});
           const data = { op: "answer", answer: a.ok ? { id: m.id, ok: true, rev: 0, output: a.output } : { id: m.id, ok: false, reason: a.reason, rejected: { kind: "invalid", why: a.reason } } };
@@ -274,7 +298,8 @@ const pasteCheck = ({ says, site, caret }) => `(() => {
   const input = document.querySelector('.u-sheet input[type=url]');
   const hold = input?.placeholder ?? '';
   if (!${site}.test(hold)) out.push('the empty field says "' + hold + '"');
-  if (input && input.scrollWidth > input.clientWidth) out.push('the field is cut off');
+  // What the empty field says must fit; an address typed in it scrolls, as any does.
+  if (input && !input.value && input.scrollWidth > input.clientWidth) out.push('the field is cut off');
   if ((document.activeElement === input) !== ${caret}) out.push('the caret is on ' + (words(document.activeElement).slice(0, 40) || document.activeElement?.tagName));
   return out;
 })()`;
@@ -340,6 +365,9 @@ function seed(app) {
   const two = cmd(hub, "integration.connect", { integration_id: "intercom" });
   const made = [["US team", "us"], ["EU team", "eu"]].map(([name, region]) => cmd(hub, "integration.profile_add", { integration_id: "intercom", name, slug: region, fields: { region } }));
   notes.push(`seed: connect intercom ${two?.ok === false ? J(two).slice(0, 200) : "ok"}; profiles ${made.map((q) => idOf(q) || J(q).slice(0, 200)).join(", ")}`);
+  // What Uber's window opens in, there already: its sheet then opens at "Open sign-in window".
+  const web = cmd(hub, "integration.connect", { integration_id: "agent-browser" });
+  notes.push(`seed: connect agent-browser ${web?.ok === false ? J(web).slice(0, 200) : "ok"}`);
   // Signed in, so lowering its level is what signs it out.
   notes.push(`seed: signed in ${J(signInSeeded(HUB, hub))}`);
   return idOf(p);
@@ -352,7 +380,20 @@ const FINISHES = [
   ["f-check", "linear did not take the new sign-in: it refused the token", "Signed in, but Linear's check did not pass. Try again."],
   ["f-down", "linear did not take the new sign-in: https://mcp.linear.app/mcp answered 503", "Linear's server is not answering right now. Try again later."],
   ["f-turned-down", "the authorization server refused the sign-in: access_denied", NOT_APPROVED],
+  ["f-read-only", "the server granted more than reading, or did not say what it granted: a Read-only sign-in is not kept", "Linear did not confirm Read-only access, so Pill did not keep the sign-in. Remove Pill's access in Linear, then try again. If asked, choose read-only."],
 ];
+/** The level chosen on the sheet, as its segmented choice draws it. */
+const READ_ONLY_ON = `(() => { const on = [...document.querySelectorAll('.u-sheet .u-seg > button[aria-checked="true"]')].map((b) => b.textContent.trim()); return on.join() === 'Read-only' ? [] : ['the level chosen is "' + on.join() + '"']; })()`;
+/**
+ * What Zoom's own list under the level names to add to the member's app at Read-only (its manifest's, for its Public
+ * client ID): those scopes and no more. The list alone is read, so its setup steps may name any scope.
+ */
+const ZOOM_READS = ["meeting:read:search", "meeting:read:assets", "cloud_recording:read:list_user_recordings", "cloud_recording:read:content"];
+const ZOOM_LIST = `(() => { const said = [...document.querySelectorAll('.u-sheet .um-int-scopes li')].map((l) => l.textContent.trim()).join(', '); return said === ${J(ZOOM_READS.join(", "))} ? [] : ['the scopes to add are "' + said + '"']; })()`;
+/** Those pictured with their Details open too, and what the hub said that they show. */
+const DETAILED = { "f-too-long": "answered with more than 8388608 bytes", "f-read-only": "a Read-only sign-in is not kept" };
+/** Opens the failure's Details; false where it has none. */
+const openDetails = (app) => app.run(`(() => { const d = document.querySelector('.u-sheet .um-int-fault details'); d?.querySelector('summary').click(); return !!d; })()`);
 /** The failure's line on one row, at every width: no last word left alone under it. */
 const ONE_ROW = `(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('.u-sheet .um-int-fault-b > span')); const rows = new Set([...r.getClientRects()].map((b) => Math.round(b.top))).size; return rows === 1 ? [] : ['the line takes ' + rows + ' rows']; })()`;
 async function finishes(app, tag) {
@@ -361,24 +402,121 @@ async function finishes(app, tag) {
   let press = /^Continue to /;
   for (const [name, reason, says] of FINISHES) {
     await setStub(app, { reason });
+    // The hub refuses this one at Read-only alone.
+    const readOnly = name === "f-read-only";
+    if (readOnly && !(await click(app, ".u-sheet", /^Read-only$/))) missed.push(`${name}-${tag}: Read-only not selected`);
+    // What Read-only lets it do, as Linear's manifest says it, and never what Standard adds.
+    const level = readOnly ? ["Read issues, comments and documents", "Read projects, cycles and teams"] : [];
+    const writes = readOnly ? ["Create, change, complete and delete issues"] : [];
     if (!(await click(app, ".u-sheet", press))) missed.push(`${name}-${tag}: no ${press}`);
     press = /^Try again$/;
     await toFoot(app);
-    const never = ["https://", "answered", ...(says === NOT_APPROVED ? ["Details"] : [NOT_APPROVED])];
-    await shot(app, name, tag, { ready: `${text(".u-sheet")}.includes(${J(says)})`, must: [says, "Try again"], never, ...(name === "f-too-long" ? { check: ONE_ROW } : {}) });
-    if (name !== "f-too-long") continue;
-    const opened = await app.run(`(() => { const d = document.querySelector('.u-sheet .um-int-fault details'); d?.querySelector('summary').click(); return !!d; })()`);
-    if (!opened) missed.push(`${name}-details-${tag}: no Details`);
-    await shot(app, `${name}-details`, tag, { must: [says, "answered with more than 8388608 bytes"] });
+    const never = ["https://", "answered", ...(says === NOT_APPROVED ? ["Details"] : [NOT_APPROVED]), ...writes];
+    await shot(app, name, tag, { ready: `${text(".u-sheet")}.includes(${J(says)})`, must: [says, "Try again", ...level], never, ...(name === "f-too-long" ? { check: ONE_ROW } : readOnly ? { check: READ_ONLY_ON } : {}) });
+    if (!DETAILED[name]) continue;
+    if (!(await openDetails(app))) missed.push(`${name}-details-${tag}: no Details`);
+    await toFoot(app);
+    await shot(app, `${name}-details`, tag, { must: [says, DETAILED[name], ...level], never: writes, ...(readOnly ? { check: READ_ONLY_ON } : {}) });
+  }
+  await closeSheets(app);
+
+  // The same refusal where the app is the member's own (Zoom's): its level says which scopes to add to that app, by name.
+  const name = "f-read-only-own-app";
+  const says = "Zoom did not confirm Read-only access, so Pill did not keep the sign-in. Use an app that has never had write access, then try again.";
+  await setStub(app, { reason: FINISHES.find(([n]) => n === "f-read-only")[1] });
+  await openSheet(app, "zoom");
+  if (!(await fillField(app, "Public client ID", "shots_public_client"))) missed.push(`${name}-${tag}: no field Public client ID`);
+  if (!(await click(app, ".u-sheet", /^Read-only$/))) missed.push(`${name}-${tag}: Read-only not selected`);
+  if (!(await click(app, ".u-sheet .u-sheet-f", /^Continue to /))) missed.push(`${name}-${tag}: no Continue`);
+  await app.until(`${text(".u-sheet")}.includes(${J(says)})`, 15_000).catch(() => {});
+  await toFoot(app);
+  const zoom = { must: [says, "Try again"], never: ["Schedule and change meetings", "Remove Pill's access", NOT_APPROVED], check: `[...${READ_ONLY_ON}, ...${ZOOM_LIST}]` };
+  await shot(app, name, tag, zoom);
+  if (!(await openDetails(app))) missed.push(`${name}-details-${tag}: no Details`);
+  await toFoot(app);
+  await shot(app, `${name}-details`, tag, { ...zoom, must: [...zoom.must, DETAILED["f-read-only"]] });
+  await closeSheets(app);
+}
+
+/** Types into the sheet's field labelled `label` as a person does; a sealed one takes a paste, never typed keys. */
+const fillField = async (app, label, value) => {
+  const found = await app.run(`(() => {
+    const box = [...document.querySelectorAll('.u-sheet .um-int-inputs *')].filter((e) => (e.textContent || '').trim().startsWith(${J(label)}) && e.querySelector('input, textarea') && e.getClientRects().length).at(-1);
+    const i = box?.querySelector('input.u-input, textarea.um-secret-in');
+    if (!i) return '';
+    i.scrollIntoView({ block: 'center' });
+    i.focus();
+    if (!i.matches('.um-secret-in')) return 'plain';
+    const dt = new DataTransfer();
+    dt.setData('text/plain', ${J(value)});
+    i.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    return 'sealed';
+  })()`);
+  if (found === "plain") await app.send("Input.insertText", { text: value });
+  await wait(150);
+  return !!found;
+};
+
+/**
+ * A program's sign-ins: one the hub runs, whose server named no access; one the program runs itself, ended; and one in a
+ * window on the machine, ended the same way, or on a phone, where no window opens.
+ */
+async function programs(app, tag) {
+  const unclear = "Zendesk did not say what access it gave, so Pill did not keep the sign-in. Try again.";
+  const unfinished = "WHOOP's sign-in could not finish. Try again.";
+  for (const [name, id, fields, press, says, never, detail] of [
+    ["g-unclear", "zendesk", [["Subdomain", "acme"], ["Client identifier", "pill"]], /^Continue to /, unclear, ["the sign-in server", NOT_APPROVED], "did not say what it granted"],
+    ["h-oauth-failed", "whoop", [["Client ID", "shots-client"], ["Client secret", "shots-secret-not-real"]], /^Continue in browser$/, unfinished, ["closed the page", "exit code", NOT_APPROVED]],
+  ]) {
+    await setStub(app, { reason: "the sign-in server did not say what it granted: that sign-in is not kept. Sign in again" });
+    await openSheet(app, id);
+    for (const [label, value] of fields) if (!(await fillField(app, label, value))) missed.push(`${name}-${tag}: no field ${label}`);
+    if (!(await click(app, ".u-sheet .u-sheet-f", press))) missed.push(`${name}-${tag}: no ${press}`);
+    await app.until(`${text(".u-sheet")}.includes(${J(says)})`, 15_000).catch(() => {});
+    await toFoot(app);
+    await shot(app, name, tag, { ready: `${text(".u-sheet")}.includes(${J(says)})`, must: [says], never });
+    if (detail) {
+      if (!(await openDetails(app))) missed.push(`${name}-details-${tag}: no Details`);
+      await toFoot(app);
+      await shot(app, `${name}-details`, tag, { must: [says, detail] });
+    }
+    await closeSheets(app);
+  }
+  await setStub(app, "pending");
+
+  // Uber's, in a window on the machine; a phone is never that machine (Ruling 5), so it says where to finish instead.
+  const opens = "Open sign-in window";
+  await openSheet(app, "uber");
+  if (tag.startsWith("phone")) {
+    await toFoot(app);
+    const where = "to finish signing in.";
+    await shot(app, "i-browser-phone", tag, { ready: `${text(".u-sheet")}.includes(${J(where)})`, must: ["Open Pill on ", where], never: [opens, "window was closed", NOT_APPROVED] });
+  } else {
+    const ended = "Uber's sign-in could not finish. Try again.";
+    await app.run(`(() => { globalThis.__rmStepErr = "uber ended with exit code 1"; return true; })()`);
+    if (!(await click(app, ".u-sheet .u-sheet-f", /^Open sign-in window$/))) missed.push(`i-browser-failed-${tag}: no ${opens}`);
+    await app.until(`${text(".u-sheet")}.includes(${J(ended)})`, 15_000).catch(() => {});
+    await toFoot(app);
+    await shot(app, "i-browser-failed", tag, { ready: `${text(".u-sheet")}.includes(${J(ended)})`, must: [ended, opens], never: ["window was closed", "exit code", NOT_APPROVED] });
+    await app.run(`(() => { globalThis.__rmStepErr = ""; return true; })()`);
   }
   await closeSheets(app);
 }
 
 async function walk(app, tag, mode) {
+  await open(app, mode);
+  if (WALKS.includes("sheets")) await sheets(app, tag);
+  // f: approved in Linear, then not finished by the hub; and the member's own no there.
+  if (WALKS.includes("finishes")) await finishes(app, tag);
+  // g, h, i: a program's sign-ins.
+  if (WALKS.includes("programs")) await programs(app, tag);
+  if (WALKS.includes("lower")) await lower(app, tag);
+}
+
+async function sheets(app, tag) {
   // The field takes the caret as it comes, but on a phone.
   const caret = !tag.startsWith("phone");
   // a: nothing to type: Better Stack's server and its client are the hub's to find.
-  await open(app, mode);
   await openSheet(app, "better-stack");
   await shot(app, "a-dcr-idle", tag, { ready: `${text(".u-sheet")}.includes('Continue to')`, must: ["Continue to Better Stack", "so Pill cannot inspect its code"], never: ["Runs on"] });
 
@@ -447,9 +585,21 @@ async function walk(app, tag, mode) {
   await pressEnter(app);
   await shot(app, "c-paste-refused", tag, { ready: `${text(".u-sheet")}.includes('no sign-in code')`, must: PASTE_MUST, check: pasteCheck({ says: PASTE_REFUSED_SAID, site: PINNED, caret: true }) });
   await busyKeepsFocus(app, tag);
-  await app.run(`(() => { globalThis.__rmPaste = false; return true; })()`);
+  // Taken, then its code refused by the vendor's server: the sign-in is over, and the poll sent after says the same.
   await click(app, ".u-sheet", /^Stop waiting$/);
   await wait(300);
+  await setStub(app, "pending");
+  if (!(await click(app, ".u-sheet", /^Continue to /))) missed.push(`c-paste-ended-${tag}: no Continue`);
+  await app.until(`!!document.querySelector('.u-sheet input[type=url]')`, 15_000).catch(() => {});
+  await typeAddress(app, "http://127.0.0.1:51180/?code=c&state=s");
+  await setStub(app, { reason: "https://auth.example.com/token refused the code: invalid_grant: the code has expired" });
+  await pressEnter(app);
+  const ended = "Better Stack's sign-in could not finish. Try again.";
+  await shot(app, "c-paste-ended", tag, { ready: `${text(".u-sheet")}.includes(${J("sign-in could not finish")})`, must: [ended, "Details", "Try again"], never: ["Waiting for you to approve", "auth.example.com", "invalid_grant", "refused the code"] });
+  await app.run(`(() => { globalThis.__rmPaste = false; return true; })()`);
+  await setStub(app, "pending");
+  await closeSheets(app);
+  await openSheet(app, "better-stack");
 
   // d: ran out; then refused at the start.
   await setStub(app, "expired");
@@ -464,10 +614,9 @@ async function walk(app, tag, mode) {
   await toFoot(app);
   await shot(app, "d-error", tag, { ready: `${text(".u-sheet")}.includes(${J(unreached)})`, must: [unreached, "Try again"] });
   await closeSheets(app);
+}
 
-  // f: approved in Linear, then not finished by the hub; and the member's own no there.
-  await finishes(app, tag);
-
+async function lower(app, tag) {
   // e: a hosted profile's level lowered from its page: asked first, then signed out by the hub.
   await setStub(app, "pending");
   await app.run(`(__pill.go({ project: null, screen: ${J({ kind: "settings-page", area: "integrations", path: ["notion", "work"] })} }), true)`);
@@ -493,6 +642,7 @@ const MODES = ["ink", "paper"].filter((m) => !process.env.SHOTS_MODES || process
 for (const [view, width, height, finger] of VIEWS) {
   const app = await openApp({ width, height, hover: !finger, plugins: true, ...(process.env.SHOTS_DIST ? { dist: process.env.SHOTS_DIST } : {}) });
   try {
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: MACHINE() });
     await app.send("Page.addScriptToEvaluateOnNewDocument", { source: STUB });
     // A finger's page as the PKCE pictures draw it: a phone's viewport, touch, nothing that hovers.
     await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: finger });
@@ -504,7 +654,7 @@ for (const [view, width, height, finger] of VIEWS) {
       await walk(app, `${view}-${mode === "ink" ? "dark" : "light"}`, mode).catch((e) => missed.push(`${view}-${mode}: ${String(e.message ?? e).slice(0, 300)}`));
       // Put back at Standard for the next pass (the hub signed it out as it was lowered).
       const rows = JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind: "integration_profile" }), "--data", app.hub]).toString()).result.map((r) => r.row);
-      const seeded = ["notion", "vanta", "splunk", "intercom"];
+      const seeded = ["notion", "vanta", "splunk", "intercom", "agent-browser"];
       for (const p of rows.filter((p) => seeded.includes(p.integration_id))) cmd(app.hub, "integration.profile_remove", { profile: p.id });
       const conns = JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind: "integration_connection" }), "--data", app.hub]).toString()).result.map((r) => r.row);
       for (const c of conns.filter((c) => seeded.includes(c.integration_id))) cmd(app.hub, "integration.disconnect", { connection: c.id });

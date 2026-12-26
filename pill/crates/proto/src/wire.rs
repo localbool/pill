@@ -207,6 +207,15 @@ pub const BULK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// it ([`crate::integrations_exec::INTEGRATION_SECRET_CONFIG_FILE_FEATURE`]).
 /// A node without it is never sent one: an older node would drop the file
 /// and the tool would read its owner's own config instead.
+/// `integration_isolate_home`: the node points `HOME` at the profile's own
+/// folder on macOS too where a run asks for it
+/// ([`crate::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE`]). A node
+/// without it is never sent one: an older node would drop the ask and, on
+/// macOS, run the tool in its owner's own home.
+/// `integration_oauth_device`: the node signs a profile in, and out, with
+/// OAuth's device grant itself and keeps the token there
+/// ([`crate::integrations_exec::INTEGRATION_OAUTH_DEVICE_FEATURE`]). A node
+/// without it is never sent either step.
 /// `integration_exec_stdin`: the node pipes a run's own standard input
 /// ([`crate::integrations_exec::IntegrationOp::Exec`]'s `stdin`) to the
 /// program, then closes it
@@ -234,6 +243,10 @@ pub const BULK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// (Flighty for macOS) and keeps it sealed there
 /// ([`crate::integrations_exec::INTEGRATION_LOCAL_SECRET_IMPORT_FEATURE`]).
 /// Said on every system: one the source is not for refuses it in words.
+/// `integration_local_signin_adopt`: the node looks for a sign-in a
+/// built-in's own CLI or app keeps on that machine, and copies it into a
+/// profile on the owner's click once its live check passes
+/// ([`crate::integrations_exec::INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE`]).
 /// `integration_telegram_auth`: the node signs a profile in to Telegram
 /// itself, by a QR or a phone number and code, and takes the owner's
 /// answers to a live session's prompts
@@ -329,7 +342,10 @@ pub const WIRE_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_TELEGRAM_AUTH_FEATURE,
     crate::storage::NODE_STORAGE_GC_FEATURE,
     crate::integrations_exec::INTEGRATION_LOCAL_PERMISSION_NATIVE_FEATURE,
+    crate::integrations_exec::INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE,
     OAUTH_CALLBACK_DELIVER_FEATURE,
+    crate::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE,
+    crate::integrations_exec::INTEGRATION_OAUTH_DEVICE_FEATURE,
 ];
 
 /// `tool_result_images`: the node reads [`ToolResult::images`] and gives
@@ -638,10 +654,13 @@ pub const OAUTH_CALLBACK_DELIVER_FEATURE: &str = "oauth_callback_deliver";
 /// Windows that tier alone until its administrator setup is made, then
 /// [`crate::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE`]
 /// with the rest), and
-/// [`crate::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_FEATURE`]
+/// [`crate::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_FEATURE`] and
+/// [`crate::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE`]
 /// where it can open a terminal for an owner's sign-in, and
 /// [`crate::integrations_exec::INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE`]
 /// where it holds Pill's own Telegram app, and
+/// [`crate::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE`]
+/// where `pill-printenv` is beside it, and
 /// [`crate::vault::VAULT_CARD_FILL_FEATURE`],
 /// [`crate::vault::VAULT_LOGIN_FILL_FEATURE`] and
 /// [`crate::vault::VAULT_FILL_FRAME_HOST_FEATURE`] where a person may browse, and
@@ -655,9 +674,11 @@ pub const HOST_FEATURES: &[&str] = &[
     OAUTH_CAPTURE_FEATURE,
     crate::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_FEATURE,
     crate::integrations_exec::INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE,
+    crate::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE,
     crate::integrations_exec::INTEGRATION_SANDBOX_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_CONFINEMENT_FEATURE,
     crate::integrations_exec::INTEGRATION_EXEC_HELPERS_FEATURE,
+    crate::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_PORTS_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_USER_NETNS_FEATURE,
@@ -2888,7 +2909,8 @@ pub struct JobOut {
 
 /// Why a node refused a job it was sent while it drains for an update
 /// ([`JobOutKind::Failed`]): it never ran, and runs if sent again once the
-/// node is back.
+/// node is back. Said alone, or with how the drain stands after `": "`
+/// ([`job_draining_reason`]).
 pub const JOB_DRAINING_REFUSED: &str = "The machine is restarting for an update; retry once it is back";
 
 /// Why a node that is stopping refused a job, or let go of one it had taken
@@ -2909,6 +2931,12 @@ fn with_why(prefix: &str, why: &str) -> String {
     }
 }
 
+/// [`JOB_DRAINING_REFUSED`], with how the drain stands: the version it is
+/// for, what it waits on, how long it may still take.
+pub fn job_draining_reason(detail: &str) -> String {
+    with_why(JOB_DRAINING_REFUSED, detail)
+}
+
 /// [`JOB_STOPPING_PREFIX`], with why the node stopped.
 pub fn job_stopping_reason(why: &str) -> String {
     with_why(JOB_STOPPING_PREFIX, why)
@@ -2920,12 +2948,12 @@ pub fn job_stopped_reason(why: &str) -> String {
 }
 
 /// Whether a job failed only because its node stopped or drained for an
-/// update ([`JOB_DRAINING_REFUSED`], [`job_stopping_reason`],
+/// update ([`job_draining_reason`], [`job_stopping_reason`],
 /// [`job_stopped_reason`]), never for anything the command did: the hub
 /// may send it again once the node is back.
 pub fn is_node_shutdown_job_failure(why: &str) -> bool {
     let said = |prefix: &str| why == prefix || why.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(": "));
-    why == JOB_DRAINING_REFUSED || said(JOB_STOPPING_PREFIX) || said(JOB_STOPPED_MID_RUN_PREFIX)
+    said(JOB_DRAINING_REFUSED) || said(JOB_STOPPING_PREFIX) || said(JOB_STOPPED_MID_RUN_PREFIX)
 }
 
 #[cfg(test)]
@@ -2939,7 +2967,11 @@ mod job_shutdown_reason_tests {
         assert_eq!(job_stopped_reason(&format!("  {why}\n")), format!("{JOB_STOPPED_MID_RUN_PREFIX}: {why}"));
         assert_eq!(job_stopping_reason(" "), JOB_STOPPING_PREFIX);
         assert_eq!(job_stopped_reason(""), JOB_STOPPED_MID_RUN_PREFIX);
-        for known in [JOB_DRAINING_REFUSED.to_owned(), job_stopping_reason(why), job_stopping_reason(""), job_stopped_reason(why), job_stopped_reason("")] {
+        let drain = "draining for 0.1.1-redpill.40 (waiting on 1 active turn, 0 jobs; up to ~6m left; check record_rows nodes)";
+        assert_eq!(job_draining_reason(drain), format!("{JOB_DRAINING_REFUSED}: {drain}"));
+        // Said alone, it is what a node that says no detail says.
+        assert_eq!(job_draining_reason(""), "The machine is restarting for an update; retry once it is back");
+        for known in [job_draining_reason(drain), job_draining_reason(""), job_stopping_reason(why), job_stopping_reason(""), job_stopped_reason(why), job_stopped_reason("")] {
             assert!(is_node_shutdown_job_failure(&known), "{known}");
         }
         for other in [
@@ -2950,7 +2982,9 @@ mod job_shutdown_reason_tests {
             "The machine stopped while the command was running.",
             "The machine stopped while the command was runningX",
             "The machine was stopping, so the command never ran but",
-            "The machine is restarting for an update; retry once it is back: more",
+            "The machine is restarting for an update; retry once it is backX",
+            "The machine is restarting for an update; retry once it is back:more",
+            "note: The machine is restarting for an update; retry once it is back",
             "note: The machine stopped while the command was running",
         ] {
             assert!(!is_node_shutdown_job_failure(other), "{other}");
@@ -7755,6 +7789,13 @@ pub struct TriggerStateFrom {
 }
 
 impl IntegrationTriggerRun {
+    /// The same trigger for a node without
+    /// [`crate::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE`]
+    /// ([`crate::integrations_exec::IntegrationRunSpec::lower_secret_env_helper`]).
+    pub fn lower_secret_env_helper(&mut self) {
+        self.run.lower_secret_env_helper();
+    }
+
     /// Whether only a node with [`INTEGRATION_TRIGGER_SHARED_FEATURE`] may be
     /// sent it.
     pub fn needs_trigger_shared_feature(&self) -> bool {
@@ -9271,6 +9312,18 @@ mod tests {
         use crate::integrations_exec::{INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE};
         assert!(WIRE_FEATURES.contains(&INTEGRATION_TELEGRAM_AUTH_FEATURE) && known_features().contains(&INTEGRATION_TELEGRAM_AUTH_FEATURE));
         assert!(!WIRE_FEATURES.contains(&INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE) && HOST_FEATURES.contains(&INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE));
+    }
+
+    /// `itm_01MAH8HM8XH85AXPADP0ZCZAZW`: every node says it runs OAuth's
+    /// device grant itself; answering a prompt at a terminal is said only
+    /// where one can be opened, and a hub keeps both from a hello.
+    #[test]
+    fn a_node_says_it_runs_an_oauth_device_sign_in_and_answers_a_terminal() {
+        use crate::integrations_exec::{INTEGRATION_OAUTH_DEVICE_FEATURE, INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE};
+        assert_eq!((INTEGRATION_OAUTH_DEVICE_FEATURE, INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE), ("integration_oauth_device", "integration_owner_step_terminal_enter"));
+        assert!(WIRE_FEATURES.contains(&INTEGRATION_OAUTH_DEVICE_FEATURE) && !HOST_FEATURES.contains(&INTEGRATION_OAUTH_DEVICE_FEATURE));
+        assert!(HOST_FEATURES.contains(&INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE) && !WIRE_FEATURES.contains(&INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE));
+        assert!([INTEGRATION_OAUTH_DEVICE_FEATURE, INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE].iter().all(|feature| known_features().contains(feature)));
     }
 
     /// Slice 1B: a node that says `thread_entry` takes an entry the hub

@@ -2,8 +2,8 @@
    its own (`a…`), under .asx or the Pre-approve dialog (.apd), and takes the board's role tokens only: no new colour.
    Surfaces step by tone; the one line between sections is the board's --line. */
 
-.asx{--bub-in:var(--control);--bub-out:var(--button);--on-out:var(--on-button);display:flex;flex-direction:column;gap:12px;min-width:0;min-height:0;height:100%;padding:12px 16px 16px;overflow:hidden;color:var(--text);font:var(--t-ui)}
-.scr[data-mode=paper] .asx{--bub-in:var(--pd-paper)}
+.asx{--bub-in:var(--control);--bub-out:var(--text);--on-out:var(--ground);display:flex;flex-direction:column;gap:12px;min-width:0;min-height:0;height:100%;padding:12px 16px 16px;overflow:hidden;color:var(--text);font:var(--t-ui)}
+.scr[data-mode=paper] .asx{--bub-in:var(--ground)}
 /* (0,4,0): the whole inset, over the board's `@scope (.bd) .main` (right 0), so "Pre-approve" in the header keeps 16px
    from the window's edge; the phone (`.app.r27.phn>.main.asx`) and the channel wizard (`.asetup`) keep their own. */
 .app.r27>.main.asx{overflow:hidden;padding:12px 16px 16px}
@@ -98,7 +98,7 @@
 /* a person's picture */
 .apic{display:grid;place-items:center;flex:none;border-radius:50%;background:var(--control-g);color:var(--text-2);font:var(--t-name)}
 .alp .apic,.adp .apic{background:var(--ground)}
-.scr[data-mode=paper] :is(.alp,.adp) .apic{background:var(--pd-paper)}
+.scr[data-mode=paper] :is(.alp,.adp) .apic{background:var(--ground)}
 .apic.aplg{width:28px;height:28px;font-size:12px}
 .apic.apxl{width:40px;height:40px}
 .apic .ic{width:16px;height:16px}
@@ -107,14 +107,16 @@
    off whatever it is on (the panel, a picked row, the phone's ground) as far in Ink as in Paper. Owner sits on the
    button colour; one not settled yet (Pre-approved, a claim) is said in the second colour. */
 .atb{display:inline-flex;align-items:center;gap:5px;flex:none;height:22px;padding:0 9px 0 7px;border:0;border-radius:999px;background:color-mix(in srgb,var(--text) 11%,transparent);color:var(--text);font:500 12px/18px var(--pd-sans);white-space:nowrap}
-.atb .ic{width:13px;height:13px}
-.atb.k-owner{background:var(--button);color:var(--on-button)}
+.atb .ic{width:13px;height:13px;stroke-width:var(--ic-w-s,2.25)}
+.atb.k-owner{background:var(--text);color:var(--ground)}
 .atb:is(.k-blocked,.k-pre,.k-claim){color:var(--text-2)}
 
 /* the detail: its header, then sections */
 .adh{display:grid;grid-template-columns:auto minmax(0,1fr) auto;column-gap:12px;align-items:center;padding:20px 24px 16px}
 .adh h2{font:var(--t-title);letter-spacing:-.01em;overflow-wrap:anywhere}
-.adh .ameta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-top:2px;color:var(--text-2)}
+.adh .ameta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-top:2px;color:var(--text-2);overflow-wrap:anywhere}
+/* On a phone, an address its bar cuts, whole and first on a line of its own (Requests.tsx `under`). */
+.asx.aphn .adh .ameta>.afrom{flex:0 0 100%;min-width:0;color:var(--text);font:var(--t-ui)}
 /* a narrow detail: its switch goes under the picture and name, never beside them off the edge */
 @container (max-width:559px){.adh{grid-template-columns:auto minmax(0,1fr);row-gap:12px}.adh>.aseg{grid-column:1/-1;justify-self:start}}
 .ads{padding:16px 24px;border-top:1px solid var(--line)} /* taste-skill-ignore: the locked draft's one rule between sections (board --line, existing system) */
@@ -126,18 +128,26 @@
 .aerr{margin-top:10px!important;color:var(--fault)}
 .amng{display:inline-flex;align-items:center;gap:4px;height:32px;padding:0 4px;border:0;background:none;color:var(--text-2);font:var(--t-ui);cursor:pointer}
 .amng:hover{color:var(--text)}
-.amng .ic{width:14px;height:14px}
+.amng .ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 
 /* messages as they came */
-.amsgs{display:grid;gap:6px;justify-items:start}
+.amsgs,.amsg{display:grid;gap:6px;justify-items:start}
+.amsg{justify-self:stretch;min-width:0}
+/* each added by itself: its Add beside it, all in one column after the widest */
+.amsgs.aone{grid-template-columns:minmax(0,max-content) minmax(max-content,1fr);gap:8px;align-items:center}
+.amsgs.aone .abub{max-width:min(460px,100%)}
+.amsgs.aone>.out{grid-column:1/-1;max-width:min(460px,88%)}
 .abub{max-width:min(460px,88%);padding:8px 12px;border-radius:18px;background:var(--bub-in);font:var(--t-read);text-wrap:pretty;overflow-wrap:anywhere}
 .abub.out{justify-self:end;background:var(--bub-out);color:var(--on-out)}
 .abub.aatt{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px}
 .abub.aatt .btn{background:var(--panel)}
-.atip{max-width:240px;padding:6px 10px;border-radius:8px;background:var(--button);color:var(--on-button);font:var(--t-ui);box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade)} /* taste-skill-ignore: a tooltip floats */
+.atip{max-width:240px;padding:6px 10px;border-radius:8px;background:var(--text);color:var(--ground);font:var(--t-ui);box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade)} /* taste-skill-ignore: a tooltip floats */
 .aph{flex-basis:100%;display:grid;place-items:center;min-height:120px;padding:8px;border-radius:12px;background:var(--panel)}
 .aph img{display:block;max-width:100%;max-height:320px;border-radius:8px}
-.aflag{display:grid;grid-template-columns:18px minmax(0,1fr);gap:10px;align-items:start;padding:14px;border-radius:12px;border:1.5px solid var(--text)}
+.aflag{display:grid;grid-template-columns:18px minmax(0,1fr);gap:10px;align-items:start;padding:14px;border-radius:12px;background:var(--step);text-wrap:pretty}
+.aflag>div{max-width:64ch}
+/* On the flag's step a plain button takes the surface under it, or it draws nothing. */
+.aflag .btn:not(.pri){background-color:var(--surf)}
 .aflag .aacts{margin-top:10px}
 .asafe{display:grid;grid-template-columns:18px minmax(0,1fr);gap:10px;align-items:start;margin-top:12px;padding:12px 14px;border-radius:12px;background:var(--step);text-wrap:pretty}
 .asafe .ic,.aflag .ic{width:18px;height:18px;margin-top:1px}
@@ -154,7 +164,7 @@
 .atl{color:var(--text-2);text-wrap:pretty}
 .acks{display:grid;gap:4px;margin-top:4px}
 .acks li{display:grid;grid-template-columns:16px minmax(0,1fr);gap:8px;align-items:start;text-wrap:pretty}
-.acks .ic{width:14px;height:14px;margin-top:3px}
+.acks .ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);margin-top:3px}
 .acks .an{color:var(--text-2)}
 .acks .an .ic{color:var(--fault)}
 /* Its rows' rule is the text's colour thinned: --line's own tone on the panel, and still there on the card's step,
@@ -196,9 +206,10 @@
 .adp .akv{grid-template-columns:minmax(0,1fr)} /* each row the column's width at most: a long choice ("As every channel (…)") gives way in its row, never the panel */
 .akv>div{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;padding:6px 0;border-top:1px solid var(--line)} /* taste-skill-ignore: setting rows, a settings list (board --line, existing system) */
 .akv>div:first-child{border-top:0}
-.akv .ak{display:grid;min-width:0}
+.akv .ak{display:grid;gap:2px;min-width:0}
+.akv .ak .aq{text-wrap:balance}
 .akv .av{display:flex;align-items:center;gap:8px;flex:none;max-width:100%;min-width:0;color:var(--text-2)}
-/* a choice too wide to sit beside its words (a finger's 16px select, a long option) goes under them, from the same
+/* a choice too wide to sit beside its words (a long option) goes under them, from the same
    start edge, never past the detail's edge; a switch or a plain value stays beside its words. `:where(.akv>*)` stands
    before the `:has()` so that only a row of this list is asked it, never every div of the app (css-has-perf.test.mjs) */
 .akv>div:where(.akv>*):has(>.av>.asel){flex-wrap:wrap;row-gap:6px}
@@ -218,7 +229,7 @@
    Every `.asel` is a Select (`.sel.pd-sel.asel`, parts.tsx), so the kit's heavier base (0,3,1) says each of these
    again; they keep its values (32px for the chevron) so a reader of this sheet sees what the page draws. */
 .asel select{appearance:none;max-width:100%;height:32px;padding-block:0;padding-inline:12px 32px;border:0;border-radius:999px;background:var(--step);color:var(--text);font:var(--t-ui);cursor:pointer}
-.asel .ic{position:absolute;top:50%;inset-inline:auto 11px;width:14px;height:14px;translate:0 -50%;color:var(--text-2);pointer-events:none}
+.asel .ic{position:absolute;top:50%;inset-inline:auto 11px;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);translate:0 -50%;color:var(--text-2);pointer-events:none}
 .asel select:disabled{opacity:.45;cursor:not-allowed}
 .aseg,.asx [data-slot=segmented-control].aseg{display:inline-flex;flex:none;flex-wrap:wrap;max-width:100%;padding:2px;gap:2px;border-radius:999px;background:var(--step)}
 .aseg>button,.aseg>[data-slot=segmented-control-item]{display:grid;place-items:center;height:28px;padding:0 12px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui);white-space:nowrap;cursor:pointer}
@@ -279,7 +290,11 @@
 .atmh{display:flex;align-items:baseline;gap:8px;margin-top:8px;color:var(--text-2)}
 .atmh b{color:var(--text);font:var(--t-name)}
 .atmh b.own{font-weight:700}
-.atmh b.prov{color:var(--text-2)}
+.atmh b:is(.prov,.sms){color:var(--text-2)}
+.atmh b.sms{min-width:0;overflow-wrap:anywhere}
+.atmh .amark{flex:none;margin-inline-start:-4px;font:var(--t-ui)}
+/* No one has named them (Someone, or a bare handle): quieter than a name. Named from here: sender-name.css. */
+.atmh b.anon{color:var(--text-2);font:var(--t-ui)}
 .atm .abub.amine{background:var(--step)}
 /* Ink's --step is the incoming bubble's own tone on the panel: there the outgoing one takes the ground, a step the other way. */
 .scr[data-mode=ink] .asx:not(.aphn) .atm .abub.amine{background:var(--ground)}
@@ -396,8 +411,8 @@ html[data-u-at="phone"] .apd :is(.btn,.ainp,.sel.pd-sel.asel>select,.awir .amng)
   .apd [data-slot=segmented-control].aseg,.apd .aacc>div:first-child{display:flex;justify-self:stretch;width:100%}
   .apd .aseg>:is(button,[data-slot=segmented-control-item]){flex:1 1 0;min-width:0;height:auto;min-height:44px;padding:0 6px;overflow:hidden}
   .apd :is(.btn,.ainp,.sel.pd-sel.asel>select,.awir .amng){height:44px;min-height:44px}
-  /* Under a finger every field is 16px (app.css), so the handle and Name take a row each, as on a phone: half the
-     sheet's row leaves "+1 202 555 0100 or Apple ID" cut at 834. */
+  /* Under a finger the handle and Name take a row each, as on a phone: half the sheet's row leaves little past
+     "+1 202 555 0100 or Apple ID" at 834. */
   .apd .apf>.atwo{grid-template-columns:minmax(0,1fr)}
 }
 /* Pre-approve's Channel: two lines can share a word ("iMessage", "iMessage (Sendblue)"), so no name is ever cut to
@@ -434,8 +449,15 @@ html[data-u-at="phone"] .apd [data-f=line] .aseg>:is(button,[data-slot=segmented
 .asx.aphn{padding:0 var(--phx,16px) 12px;gap:10px}
 .app.r27.phn>.main.asx{padding:0 var(--phx,16px) 12px}
 /* The phone's page starts at the window's top (no padding above it): the header's row (back, title, the model's chip)
-   stands 8px clear of that edge, as every control does, rather than touching it. */
-.asx.aphn .amh{min-height:44px;margin-top:8px}
+   stands 4px clear of that edge, its title on the line every other root's has; the chip's face is 4px in from its
+   44px target (app.css), so it is 8px clear. */
+.asx.aphn .amh{min-height:44px;margin-top:4px}
+/* Pre-approve's box ends on the screen's edge, its plus on the 16px one, as the last tool of every other bar does. */
+.asx.aphn .amh>.ib.apreb{margin-inline-end:calc(var(--phx,16px) * -1)}
+/* The root's Back, in a pop-out alone (`rootBack`): a 44px box from the window's edge, its chevron's ink on the 16px one
+   and the name at 48, as every other root's there (unified.css, `.u-bar-back`; popout.css). */
+.asx.aphn:not(.adet) .amh>.ib:first-child{box-sizing:border-box;justify-content:flex-start;place-items:center start;margin-inline:calc(var(--phx,16px) * -1) -4px;padding:0;padding-inline-start:calc(var(--u-gutter) - var(--u-ic) * .3)}
+.asx.aphn:not(.adet) .amh>.ib:first-child>svg{width:var(--u-ic);height:var(--u-ic)}
 .asx.aphn.adet .amh{margin-inline-start:-6px}
 .asx.aphn .amh .ib{width:44px;height:44px}
 .asx.aphn .alp{padding:0;margin:0 -8px;background:none;border-radius:0}
@@ -475,7 +497,7 @@ html[data-u-at="phone"] .apd [data-f=line] .aseg>:is(button,[data-slot=segmented
 /* ---------------------------------------------------------------- U4-A (section 7.8): the bar, the tabs, the column */
 
 /* A picked row's page is one reading column of 760px, centred in the room beside the list (ruling 25). */
-.asx .adp>:not(.as-welcome){width:100%;max-width:var(--u-read,760px);margin-inline:auto;box-sizing:border-box}
+.asx .adp>:not(.as-welcome){width:100%;max-width:var(--u-read-col,760px);margin-inline:auto;box-sizing:border-box}
 /* The tabs' count is part of the tab's name; Approved carries none (R2). The phone's third tab reads "Channels". */
 .atabs .atl-s{display:none}
 .asx.aphn .atabs .atl-l{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -542,13 +564,17 @@ html[data-u-at="phone"] .apd [data-f=line] .aseg>:is(button,[data-slot=segmented
 /* Fresh after: one pill, the minutes in it and "min" after them once there are some; no spin buttons. */
 .lnnum{display:inline-flex;align-items:center;gap:4px;height:var(--u-tap,32px);padding:0 12px;border-radius:999px;background:var(--step);color:var(--text);box-sizing:border-box}
 .lnnum:focus-within{outline:2px solid var(--text);outline-offset:1px}
-/* Scoped under .asx (0,3,0) so the phone's html[data-u-at=phone] .u-input (0,2,1) never puts its padding back; its 16px
-   font still applies, so iOS never zooms. Only the pill draws the focus ring: the field's own kit ring is off. */
-.asx .lnnum .u-input{width:auto;min-width:2ch;max-width:72px;field-sizing:content;height:100%;padding:0;border:0;border-radius:0;background:transparent;text-align:end;font-variant-numeric:tabular-nums;outline:none;-moz-appearance:textfield;appearance:textfield}
+/* Scoped under .asx (0,3,0) so the phone's html[data-u-at=phone] .u-input (0,2,1) never puts its padding back. Only the
+   pill draws the focus ring: the field's own kit ring is off. The field reaches over the pill's own padding, and under
+   "min", by a padding its margin takes back: all of the pill is typed into (a finger's 44 across, however short the
+   number) while the pill stays as wide as what it says. */
+.asx .lnnum .u-input{box-sizing:content-box;width:auto;min-width:2ch;max-width:72px;field-sizing:content;height:100%;margin-inline:-12px;padding:0 12px;border:0;border-radius:0;background:transparent;text-align:end;font-variant-numeric:tabular-nums;outline:none;-moz-appearance:textfield;appearance:textfield}
 .asx .lnnum .u-input:is(:focus,:focus-visible){outline:none}
 .asx .lnnum .u-input::-webkit-inner-spin-button,.asx .lnnum .u-input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
 .asx .lnnum .u-input::placeholder{color:var(--text-2);opacity:1}
 .asx.aphn .lnnum{height:44px}
+.asx .lnnum:has(>.aq) .u-input{margin-inline-end:-36px;padding-inline-end:36px}
+.lnnum>.aq{pointer-events:none}
 /* High Contrast: the edge a field has there (unified.css) is the pill's, never a square round its minutes. */
 @media (forced-colors: active) {
   .lnnum {
@@ -567,20 +593,16 @@ html[data-u-at="phone"] .apd [data-f=line] .aseg>:is(button,[data-slot=segmented
    pre-approval's Match, a group's name, Add your contact's address), but a name renamed in place, in its title's size, and
    the Pre-approve sheet's (`.apd`, drawn inside the page), 44px as its own Where it runs is.
    `:not(.lnlink)` also keeps this over a row button's own fill, whose shorthand would take the clip back. The minutes'
-   field reaches over its pill, clear edge and sides, so it takes the whole 44 both ways however short its words. */
+   field reaches over its pill's clear edge too (over its sides it does already), so it takes the whole 44 both ways. */
 @media (pointer:coarse){
   .asx :is(.lnsty .chip.styc,.lnv>.u-btn.quiet:not(.lnlink),.lnnum,.styv>.fld,.ainp:not(textarea,.arn-in,.apd *)){box-sizing:border-box;height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
-  .asx .lnnum .u-input{height:44px;min-width:44px;max-width:96px;margin:-4px -12px;padding-inline:12px}
+  .asx .lnnum .u-input{height:44px;margin-block:-4px}
   /* The pages' buttons too, as Settings' are (settings2.css): Undo, Add as you, Conversation, Reply once, an expiry.
      `:root` and the `:not()` weigh it with `.asx .btn.ghost:hover`, whose shorthand would take the clip back. Not the
      Pre-approve sheet's nor a sheet's foot (theirs, settings2.css), a row's plain link, nor the channel setup's. */
   :root .asx :is(.btn,.u-btn):not(.u-mp-chip,.u-mp-place,.lnlink,.apd *,.u-sheet-f>*,.asetup *){box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
   /* Set expiry's rows, wrapped: 8px apart as its buttons are side by side, by their clear edges alone. */
   .asx .aacts[role=group]:not(.arm){row-gap:0}
-  /* A field's placeholder is the interface's 13px, as Settings' are, its typed words 16px still (iOS zooms on less): not
-     a name's being renamed, in its title's size. A mouse's is 13px already. The figures stay the field's
-     own, all one width, which `font` alone would undo. */
-  .asx :is(.ainp:not(textarea,.arn-in,.apd *),.lnnum .u-input)::placeholder{font:var(--t-ui);font-variant-numeric:inherit}
 }
 /* The phone's buttons as wide as the page (a request's foot, the first time's Set up a channel) paint 40, as a sheet's
    foot does. */
@@ -652,7 +674,8 @@ html[data-u-at="phone"] :is(.u-phone-foot.arqf,.awel-go)>.btn{box-sizing:border-
    none of its steps applied (an iPad's bar broke over two lines): the frame's names, and this one. */
 .bd .app.r27>.main.asx{container-name:pane mn main asx}
 @container asx (max-width:520px){.asx .amh>.atabs{order:9;flex-basis:100%;margin-inline-end:0}}
-.asx.aphn .amh>.atabs{order:9;flex-basis:100%;margin-inline-end:0}
+/* On the phone that row runs to the screen's edges, its own 16px inside it: the first starts under the title. */
+.asx.aphn .amh>.atabs{order:9;flex-basis:calc(100% + var(--phx,16px) * 2);margin-inline:calc(var(--phx,16px) * -1)}
 .asx.aphn .amh>.amt{margin-inline-end:auto}
 /* What is open names the bar there, and nowhere else on the page: a name that does not fit beside the model keeps Back's
    row and the model goes under it. Only one longer than that row (less Back's 44px and the 8px after it) ends in an
@@ -685,3 +708,92 @@ html[data-u-at="phone"] :is(.u-phone-foot.arqf,.awel-go)>.btn{box-sizing:border-
 .asx.aphn.adet .adp>.adh .arn[data-editing]~.ameta{grid-area:1/2;visibility:hidden}
 .asx.aphn.adet .adp>.adh .arn>.arn-in{flex-basis:120px}
 .ads[data-sec=name] .afld{max-width:420px}
+
+/* Windows' High Contrast, the rest of the Assistant's own controls. The tab shown and the choice made were told by weight
+   alone: each is the system's selection there, a track with the edge the kit's has (`.u-seg`, unified.css; `!important`
+   as there: the Pre-approve sheet's and Hive mind's own weigh more). Opted out, the clear border a finger's tab and icon
+   button have in the bar (tablet-touch.css) stays clear: it was drawn as arcs over a tab and a ring round the +. */
+@media (forced-colors: active) {
+  .atabs [data-slot=tabs-tab] {
+    --control-g: ButtonFace;
+    --text: ButtonText;
+    --text-2: ButtonText;
+    forced-color-adjust: none;
+    color: ButtonText !important;
+  }
+  .atabs [data-slot=tabs-tab][aria-selected=true] {
+    --text-2: HighlightText;
+    background-color: Highlight !important;
+    color: HighlightText !important;
+  }
+  .asx .amh > .ib,
+  .rlp .rla > .ib {
+    --step: ButtonFace;
+    --control: ButtonFace;
+    --control-g: ButtonFace;
+    --u-step: ButtonFace;
+    --rl-tint: ButtonFace;
+    --rl-tint-2: ButtonFace;
+    --text: ButtonText;
+    --text-2: ButtonText;
+    --u-text: ButtonText;
+    --u-text-2: ButtonText;
+    forced-color-adjust: none;
+    color: ButtonText !important;
+  }
+  @media (hover: hover) {
+    :is(.asx .amh, .rlp .rla) > .ib:hover {
+      box-shadow: inset 0 0 0 1px ButtonBorder;
+    }
+  }
+  /* How it writes: a button that opens a list, drawn as the older buttons are (forms.css). */
+  .asx .chip.styc {
+    --step: ButtonFace;
+    --text: ButtonText;
+    --text-2: ButtonText;
+    forced-color-adjust: none;
+    background-color: ButtonFace !important;
+    color: ButtonText !important;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  .aseg {
+    forced-color-adjust: none;
+    background: Canvas !important;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  .aseg > :is(button, [data-slot=segmented-control-item]) {
+    color: ButtonText !important;
+  }
+  .aseg > :is(button, [data-slot=segmented-control-item]):is([aria-pressed=true], [aria-checked=true]) {
+    background: Highlight !important;
+    color: HighlightText !important;
+  }
+  .aseg > :is(button, [data-slot=segmented-control-item]):is(:disabled, [aria-disabled=true], [data-disabled]) {
+    color: GrayText !important;
+  }
+  .aseg > :is(button, [data-slot=segmented-control-item]):is([aria-pressed=true], [aria-checked=true]):is(:disabled, [aria-disabled=true], [data-disabled]) {
+    background: GrayText !important;
+    color: Canvas !important;
+  }
+  .aopt:has(input:checked) {
+    --line: Highlight;
+    --step: Highlight;
+    --text: HighlightText;
+    --text-2: HighlightText;
+    forced-color-adjust: none;
+    border-color: Highlight;
+    color: HighlightText;
+  }
+  .ainp {
+    --step: Field;
+    --panel: Field;
+    --text: FieldText;
+    --text-2: GrayText;
+    forced-color-adjust: none;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  /* A sheet's mixes its ink into its fill under the pointer and the focus: there its line says it. */
+  .apd .ainp.ainp:is(:hover, :focus-visible) {
+    background-color: Field;
+  }
+}

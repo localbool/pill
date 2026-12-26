@@ -16,7 +16,7 @@ import { send, status, useRow } from "../sync";
 import { ago, cap, Ic, str } from "../ui";
 import { hapticNotify } from "../platform/haptics";
 import { CopyIdButton } from "../CopyId";
-import { AskMoreMenu, Dismissed, askerName, dismissAbout, dismissOpenIn, dismissedHere, inTurn, isSettledAskThread, openDismiss, stateWord } from "./DismissAsk";
+import { AskMoreMenu, Dismissed, askerName, dismissAbout, dismissOpenIn, dismissedHere, inTurn, isDismissal, isSettledAskThread, openDismiss, stateWord } from "./DismissAsk";
 import { DraftEditor, isSending, sendDraft } from "./Draft";
 import { withOnce } from "./ShownOnce";
 import { answering, fetchAsk, onAnswerTaken } from "./askRow";
@@ -36,6 +36,7 @@ import { VoiceBar, VoiceNotice, dictatingIn, useVoiceHost } from "../dictation/v
 import { signAnswer, wordsDecision } from "./dictatedAnswer";
 import { NOTE_UPLOADING, noteCarried, noteGoing } from "./noteWords";
 import { expectRev } from "./expect";
+import { shareSaid } from "./cardApproval";
 import { contextOf, joinWords, noteWith, sourceThread, takesNote, trailAt } from "./lead";
 import { AskOrigin, OpenThread } from "./AskOrigin";
 import { Lead, NoteField, NoteToggle, SavedNote, SURFACE as CARD_SURFACE, noting } from "./Note";
@@ -1047,7 +1048,7 @@ function OpenSetup(props: { part: Row }): JSX.Element {
 }
 
 /** The sent answer: its decision line, the note given with it, then its reasons and conditions folded. */
-export function Decided(props: { part: Row; key: string; full?: boolean }): JSX.Element {
+export function Decided(props: { part: Row; key: string; full?: boolean; line?: string }): JSX.Element {
   const d = createMemo(() => decision(props.part));
   // On the ask's own screen an answer in words is read whole, as it was written, never folded under Why.
   const whole = () => {
@@ -1098,7 +1099,7 @@ export function Decided(props: { part: Row; key: string; full?: boolean }): JSX.
     >
       <p class="dec">
         {/* Files are named on their own chips under it: the line only says they went. */}
-        <b>{files() ? "Uploaded" : d().line}</b>
+        <b>{files() ? "Uploaded" : (props.line ?? d().line)}</b>
         <Show when={by()}>
           <span class="q num">{by()}</span>
         </Show>
@@ -1471,7 +1472,7 @@ function Part(props: { ask: string; askRow?: Row; title: string; part: Row; firs
           <p class="q">Not answered</p>
         </Show>
       </Show>
-      <Show when={!props.part.answer} fallback={<Decided part={props.part} key={`${props.ask}-${id()}`} />}>
+      <Show when={!props.part.answer} fallback={<Decided part={props.part} key={`${props.ask}-${id()}`} line={drawsCardApproval(props.part) ? shareSaid(props.part, !!str(props.askRow?.project)) : undefined} />}>
         <Show when={props.live && !props.pending}>
           {/* On the record's own asks, what the part would do as blocks, drawn here: they stand for its plain words
               (`nat`), whole under "Full change", unless one was cut, when the words are drawn as well. Its fields open,
@@ -1799,7 +1800,7 @@ export function AskCard(props: { id: string; inThread?: boolean; onClose?: () =>
     // Its question open here, or a part to answer late, its record not read yet: the card as it was.
     if (!h) return k;
     // Taken by the hub, its record not read yet: as the hub keeps it, from what was sent.
-    if (h.done) return { ...k, state: "withdrawn", withdrawn: { by: { kind: "member", member: str(status()?.member) }, at: h.at, note: h.note, explicit: true } };
+    if (h.done) return { ...k, state: "withdrawn", withdrawn: { by: { kind: "member", member: str(status()?.member) }, at: h.at, note: h.note, explicit: true, ...h.carried } };
     // On its way: the card as it was.
     return k;
   });
@@ -2063,7 +2064,10 @@ export function AskCard(props: { id: string; inThread?: boolean; onClose?: () =>
             when={a().state !== "withdrawn"}
             fallback={
               <>
-                <p class="q">{stateWord(a())}</p>
+                {/* Dismissed by a member, the block says it, and who. */}
+                <Show when={!isDismissal(a().withdrawn as Row | undefined)}>
+                  <p class="q">{stateWord(a())}</p>
+                </Show>
                 <Dismissed ask={a()} id={`ask-${props.id}-wd`} ref={(el) => (wdEl = el)} />
               </>
             }

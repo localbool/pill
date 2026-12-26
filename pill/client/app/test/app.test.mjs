@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openApp } from "./browser.mjs";
+import { openApp, openComposer } from "./browser.mjs";
 import { load } from "./ts.mjs";
 import { bareControls, internals, surface } from "./controls.mjs";
 import { settle as comeToRest } from "./model-picker-ui.mjs";
@@ -580,7 +580,7 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
     const usTitle = `document.querySelector('.us-page #us-t')?.textContent.trim()`;
     await app.until(`location.hash.startsWith('#/settings') && ${usTitle} === 'General'`, 15_000);
     assert.equal(await app.run(`!!document.querySelector('.dp, .sysw')`), false, "no window");
-    const parts = await app.run(`[...document.querySelectorAll('.us-side .us-side-g[role=group] .us-side-row > span:first-child')].map((e) => e.textContent.trim())`);
+    const parts = await app.run(`[...document.querySelectorAll('.us-side .us-side-g[role=group] .us-side-row > span:not(.us-side-n)')].map((e) => e.textContent.trim())`);
     assert.deepEqual(parts, ["General", "Notifications", "Models", "Skills", "Integrations", "Memory", "Vault", "Voice", "Places", "Devices", "Updates"], JSON.stringify(parts));
     // The system's own work is Models' "Defaults": the default model and naming threads, no other job (7.12, Models).
     await app.run(`(location.hash = '#/settings/models', true)`);
@@ -858,6 +858,7 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
       // In a project you always talk to the hive: its threads have no model to pick, only a place when there are several.
       assert.equal(await app.run(`!!document.querySelector('.th .comp .u-mp-chip')`), false, `${width}: a model picker in a project thread`);
       await app.until(`!!document.querySelector('.th .comp .plc')`);
+      await openComposer(app);
       wrong.push(...at(await opened("place picker", `document.querySelector('.th .comp .plc').click()`, ".pkp.plp:popover-open")));
       assert.equal(await app.run(`!!document.querySelector('.th .comp .u-mp-chip')`), false, `${width}: a model picker in a project thread`);
       wrong.push(...at(await opened("thread menu", `document.querySelector('.th [data-slot=menu-trigger]').click()`, "[data-slot=menu-content]:popover-open")));
@@ -865,6 +866,7 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
       // A thread outside any project picks its own.
       await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${JSON.stringify(outside)} } })`);
       await app.until(`!!document.querySelector('.th .comp .u-mp-chip')`);
+      await openComposer(app);
       // The model picker: a popover on the desktop, a sheet on the phone (spec 5.4).
       wrong.push(...at(await opened("model picker", `document.querySelector('.th .comp .u-mp-chip').click()`, ".u-mp")));
       // Settings is a place, no window (UNIFIED_SPEC 7.12): the default model's row is on Models, in "Defaults".
@@ -1405,7 +1407,8 @@ test("drafts edited and split, an ask discussed, threads settled and snoozed", a
     // Said once: the quiet line's state word, never a second line above it.
     await app.until(`document.querySelector('.thh .th-word')?.textContent === 'Settled'`);
     assert.equal(await app.run(`[...document.querySelectorAll('.thh .sub')].filter((p) => p.textContent.includes('Settled')).length`), 1);
-    assert.equal(state(manager)?.state, "archived");
+    // The header says it at once, before the hub has it.
+    await waitFor("settled from More", () => state(manager)?.state === "archived");
     await headMore(app, "Restore");
     await app.until(`document.querySelector('.thh .th-word')?.textContent !== 'Settled' && !document.querySelector('.thh .tst')`);
     await waitFor("restored from More", () => state(manager)?.state !== "archived");

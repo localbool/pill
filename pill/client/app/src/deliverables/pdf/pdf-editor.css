@@ -4,7 +4,7 @@
 /* impeccable-disable overused-font -- on the page, Helvetica is the PDF's own base-14 face: the engine bakes text boxes,
    notes and fields in it, so the live marks drawn here match the saved file to the point. Chrome keeps the unified type. */
 
-.pdfe-ic{width:var(--u-ic,18px);height:var(--u-ic,18px);flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.pdfe-ic{width:var(--u-ic,18px);height:var(--u-ic,18px);flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 
 /* ---------------------------------------------------------------- Edit, in the surface's tool slot */
 /* Edit, Undo, Redo and Save are the surface's own icon tools (ChromeTools.tsx, deliverables.css `.dlv-tool.is-icon`):
@@ -154,7 +154,7 @@
 .dla .pdfe-check:has(>:focus-visible)::before{content:"";position:absolute;inset:-4px;border-radius:4px;background-color:color-mix(in srgb,var(--pdfe-focus) 24%,transparent)}
 @media (pointer:coarse){.dla .pdfe-check::after{content:"";position:absolute;inset:min(0px,calc(50% - 22px))}}
 .dla[data-placement="mobile"] .pdfe-check::after{content:"";position:absolute;inset:min(0px,calc(50% - 22px))}
-/* A field too short for a finger's 16px words: its value, as the field shows it, and a tap fills it in the foot's sheet. */
+/* A field too short for a finger to press and read: its value, as the field shows it, and a tap fills it in the foot's sheet. */
 .dla .pdfe-field-tap{display:block;overflow:hidden;text-align:start;text-overflow:ellipsis;white-space:nowrap;cursor:text}
 .dla .pdfe-field-tap:focus:not(:focus-visible){outline:none;background:color-mix(in srgb,#e8f0ff 72%,transparent)}
 .dla .pdfe-field[data-editing]{outline:2px solid var(--pdfe-focus);outline-offset:0;background:#fff}
@@ -243,7 +243,7 @@
 /* ---------------------------------------------------------------- the view's zoom menu, Find while editing, Thumbnails */
 /* The zoom readout is the menu's button: flat at rest, its value and a caret, in the stepper between − and +. */
 .dla-tool.pdfe-zoom-pick{gap:0;min-width:56px;height:calc(var(--u-tap,32px) - 4px);padding:0 2px 0 8px;background-color:transparent;color:var(--u-text);font:var(--u-t-small);font-variant-numeric:tabular-nums}
-.pdfe-zoom-pick .pdfe-ic{width:14px;height:14px;color:var(--u-text-2)}
+.pdfe-zoom-pick .pdfe-ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2)}
 @media (hover:hover){.dla-tool.pdfe-zoom-pick:hover:not([aria-expanded="true"]){background-color:var(--dlv-over,var(--u-control))}}
 .dla-tool.pdfe-zoom-pick[aria-expanded="true"]{background-color:var(--dlv-on,var(--u-control))}
 .pdfe-menu{position:absolute;z-index:40;display:grid;min-width:148px;padding:4px;border-radius:var(--u-r-panel);background:var(--u-panel);color:var(--u-text);box-shadow:var(--u-shadow-pop,0 8px 24px rgba(0,0,0,.2));-webkit-user-select:none;user-select:none}
@@ -251,7 +251,7 @@
 @media (hover:hover){.pdfe-menu-item:hover{background:var(--dlv-over,var(--u-control))}}
 .pdfe-menu-item:focus{background-color:var(--dlv-over,var(--u-control))}
 .pdfe-menu-tick{display:inline-grid;place-items:center;width:16px;visibility:hidden}
-.pdfe-menu-tick .pdfe-ic{width:14px;height:14px}
+.pdfe-menu-tick .pdfe-ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .pdfe-menu-item[aria-checked="true"] .pdfe-menu-tick{visibility:visible}
 .pdfe-menu-sep{height:1px;margin:4px 6px;background:var(--u-line)}
 @media (pointer:coarse){.pdfe-menu-item{height:44px}}
@@ -378,6 +378,8 @@ html[data-mode="paper"] .dla-pdf .dla-pdf-page{box-shadow:0 0 0 1px rgba(0,0,0,.
 .pdfe-thumb-card{position:relative}
 /* Pages chosen (their box, or Shift- and Cmd/Ctrl-click): a step up behind them, and what they can become in one bar. */
 .pdfe-thumb[data-chosen]{--_plate:var(--dlv-on,var(--u-control));background:var(--_plate);box-shadow:0 0 0 6px var(--_plate)}
+/* Behind a whole page Light's pressed step is a slab: a lighter one there, still a step past an unchosen page's keys. */
+html[data-mode="paper"] .pdfe-thumb[data-chosen]{--dlv-on:color-mix(in srgb,var(--u-text) 18%,var(--u-ground))}
 /* Its tools stand on that plate: pointed at or under the keys, a step on from it, never back to the panel's. */
 .pdfe-thumb[data-chosen] .pdfe-mini{--dlv-over:color-mix(in srgb,var(--u-text) 10%,var(--dlv-on,var(--u-control)))}
 /* The page the keys are on: the card's own ground a step up, and a chosen one's a step on from its plate. */
@@ -389,7 +391,7 @@ html[data-mode="paper"] .dla-pdf .dla-pdf-page{box-shadow:0 0 0 1px rgba(0,0,0,.
 .pdfe-thumb-check{position:absolute;left:0;bottom:0;display:grid;place-items:center;width:28px;height:28px;cursor:pointer}
 .pdfe-thumb-check input{width:16px;height:16px;margin:0;color-scheme:light;accent-color:#121311;cursor:pointer}
 .pdfe-thumb-grip{position:absolute;top:2px;right:2px;display:grid;place-items:center;width:24px;height:24px;border-radius:var(--u-r-pill);background:#121311;color:#FFFFFF;cursor:grab;touch-action:none}
-.pdfe-thumb-grip .pdfe-ic{width:14px;height:14px}
+.pdfe-thumb-grip .pdfe-ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 @media (hover:hover){
   .pdfe-thumbs:not(:has(.pdfe-thumb[data-chosen])) .pdfe-thumb:not(:hover):not(:focus-within) .pdfe-thumb-check{opacity:0}
   .pdfe-thumb:not(:hover) .pdfe-thumb-grip{opacity:0}
@@ -454,8 +456,8 @@ html[data-mode="paper"] .dla-pdf .dla-pdf-page{box-shadow:0 0 0 1px rgba(0,0,0,.
 }
 
 /* ---------------------------------------------------------------- a field filled at the foot */
-/* A finger on a field too small for 16px words: the field at the PDF's foot, over the keys, as Pill's sheets rise (grab
-   bar, a pull down closes it): its name and the form's Prev and Next, then the field at 16px and Done. One flat soft
+/* A finger on a field too short to press and read: the field at the PDF's foot, over the keys, as Pill's sheets rise (grab
+   bar, a pull down closes it): its name and the form's Prev and Next, then the field at 44px and Done. One flat soft
    square in the surface's chrome, Dark or Light; never over the page's whole width on a tablet. */
 .pdfe-fsheet{position:absolute;z-index:30;left:0;right:0;bottom:0;box-sizing:border-box;display:grid;gap:10px;width:min(560px,100%);margin:0 auto;padding:10px 16px max(14px,var(--u-safe-b,0px));border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;background-color:var(--u-panel);color:var(--u-text);box-shadow:0 -8px 28px rgba(0,0,0,.10);overscroll-behavior:contain;-webkit-user-select:none;user-select:none;transition:transform 200ms var(--u-ease-out,ease)}
 .pdfe-fsheet .pdfe-grab{display:block;width:32px;height:3.5px;margin:0 auto;border-radius:2px;background:color-mix(in srgb,var(--u-text) 20%,transparent);touch-action:none}
@@ -465,7 +467,7 @@ html[data-mode="paper"] .dla-pdf .dla-pdf-page{box-shadow:0 0 0 1px rgba(0,0,0,.
 .pdfe-fsheet-steps .pdfe-chip{padding:0;width:var(--u-tap,32px)}
 .pdfe-fsheet-pick{display:flex;flex:1;min-width:0}
 .pdfe-fsheet-row{display:flex;align-items:flex-start;gap:8px}
-.dla .pdfe-fsheet-input{flex:1;min-width:0;box-sizing:border-box;height:44px;margin:0;padding:0 16px;border:0;border-radius:var(--u-r-pill);background-color:var(--u-ground);color:var(--u-text);font:var(--u-t-ui);font-size:16px;-webkit-user-select:text;user-select:text}
+.dla .pdfe-fsheet-input{flex:1;min-width:0;box-sizing:border-box;height:44px;margin:0;padding:0 16px;border:0;border-radius:var(--u-r-pill);background-color:var(--u-ground);color:var(--u-text);font:var(--u-t-ui);-webkit-user-select:text;user-select:text}
 .dla textarea.pdfe-fsheet-input{height:auto;min-height:88px;padding:10px 12px;resize:none}
 .dla .pdfe-fsheet-input:is(:focus,:focus-visible){outline:none}
 .dla .pdfe-fsheet-input[aria-invalid=true]{color:var(--u-fault)}
@@ -490,6 +492,8 @@ html[data-mode="paper"] .dla-pdf .dla-pdf-page{box-shadow:0 0 0 1px rgba(0,0,0,.
 @media (pointer:coarse){.pdfe-swatch{box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}.pdfe-color{inset:-6px;width:calc(100% + 12px);height:calc(100% + 12px)}}
 /* Under a finger the bar's tools keep their 44px and paint a 32px pill inside it, never a 44px blob. */
 @media (pointer:coarse){:is(.pdfe-bar,.pdfe-dialog-head) :is(.pdfe-tool,.pdfe-chip){box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}.pdfe-bar .pdfe-chip{padding-inline:6px}.pdfe-size>.pdfe-chip{width:44px}}
+/* So do a page's own tools, under it in Pages. */
+@media (pointer:coarse){.pdfe-mini{box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}}
 @media (pointer:coarse){.pdfe-size-pick{height:44px}}
 /* The signature's sheet under a finger: Draw | Type ends on the field's edge (its clear 6px past it), and a 44px button is
    wide enough to read as a pill. */

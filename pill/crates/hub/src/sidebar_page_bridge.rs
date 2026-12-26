@@ -1200,9 +1200,10 @@ async fn call_unboxed(record: &Record, with: &ReadWith<'_>, actor: &Actor, args:
     };
     let id = format!("spg:{}:v{version}:{call}", page.id);
     // What a page sends as itself goes as the page ("via page"), never as
-    // the member viewing it; the rest goes as the member.
+    // the member viewing it; the rest goes as the member. Either way from one
+    // who showed the hub what the page's viewer did.
     let sender = if pill_proto::SIDEBAR_PAGE_SENDS.contains(&name) { Actor::Page { page: page.id.clone(), member: member.clone() } } else { actor.clone() };
-    let applied = Box::pin(way.send(sender, Some(id.clone()), name, inner, Vec::new())).await.map_err(|rejected| crate::tools::refusal(&rejected))?;
+    let applied = Box::pin(way.send_shown(with.shown.clone(), sender, Some(id.clone()), name, inner, Vec::new())).await.map_err(|rejected| crate::tools::refusal(&rejected))?;
     // And noted on the page in words: the hub's own, straight to the record.
     let noted = SidebarPageCallNoted { page: page.id.clone(), version, tool: name.to_owned(), command: id.clone(), member: Some(member.clone()) };
     if let Err(why) = record.hub(format!("spg-note:{}:v{version}:{call}", page.id), pill_proto::Command::HubSidebarPageCalled(noted)).await {
@@ -1265,7 +1266,7 @@ async fn call_as_thread(record: &Record, with: &ReadWith<'_>, actor: &Actor, arg
     // the member's own as one already used.
     let Actor::Thread { thread } = actor else { return Err("a View is called through as a thread by a thread".into()) };
     let id = format!("spg:{}:v{version}:t:{thread}:{call}", page.id);
-    let applied = Box::pin(way.send(actor.clone(), Some(id.clone()), name, inner, Vec::new())).await.map_err(|rejected| crate::tools::refusal(&rejected))?;
+    let applied = Box::pin(way.send_shown(with.shown.clone(), actor.clone(), Some(id.clone()), name, inner, Vec::new())).await.map_err(|rejected| crate::tools::refusal(&rejected))?;
     let noted = SidebarPageCallNoted { page: page.id.clone(), version, tool: name.to_owned(), command: id.clone(), member: None };
     if let Err(why) = record.hub(format!("spg-note:{}:v{version}:t:{thread}:{call}", page.id), pill_proto::Command::HubSidebarPageCalled(noted)).await {
         eprintln!("pill-hub: a call a thread made through page {}'s bridge ({name}) was not noted: {why}", page.id);
@@ -1524,7 +1525,7 @@ mod tests {
                     "pinned", "no_auto_settle", "prompt_cache_ttl", "rank", "snoozed_until", "last_seq", "last_line", "last_at", "holds_work", "holds_work_drains", "session_started_at", "rotation_nudged_at", "rotation_pending", "session_generation", "started_by", "settle_after_at", "pinned_place",
                     "turn", "running_since", "turn_message", "turn_unsaid", "turn_by", "joined_at", "project_setup", "last_member_at", "granted_models", "cut_for", "last_turn", "wait_cancelled_at", "quiet", "peer_questions", "waiting_on", "waits_on_helpers", "helper_wait_mode", "helper_wait_indefinite",
                     "helper_wait_armed", "helper_answers_pending", "helper_answers_pending_directed", "helper_wake_on_blocked", "helper_wait_until", "settlement", "helper_turns_told", "helper_blocks_told", "helper_of_turn", "reply_on", "turn_reply_on", "heard", "sent", "reply_sent",
-                    "wrote_to", "integration_choices", "vm_network", "assistant", "handoff", "versions", "forked_from_seq", "folder", "sandbox_status", "lease_wait", "sandbox_provider", "turn_in_sandbox", "turn_sandbox_provider", "turn_sandbox_workspace", "turn_routine", "turn_routine_run", "routine_runs",
+                    "wrote_to", "integration_choices", "vm_network", "assistant", "handoff", "versions", "forked_from_seq", "folder", "sandbox_status", "lease_wait", "sandbox_provider", "turn_in_sandbox", "turn_sandbox_provider", "turn_sandbox_workspace", "turn_in_vm", "turn_off_machines", "turn_node", "turn_routine", "turn_routine_run", "routine_runs",
                     "from_routine_turn", "routine_hold", "directed_by", "let_go_turn", "local_key", "granted_threads", "rev", "created_rev",
                 ],
             ),

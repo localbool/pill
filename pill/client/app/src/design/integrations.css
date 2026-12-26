@@ -2,7 +2,7 @@
    prefix .um-int-, on the kit's tokens (unified.css) and the Settings ledger's own classes (settings2.css: .us-*).
    Colour, type and radius come from the tokens; every gap is one of 4, 8, 12, 16, 24, 28, 32. Nothing here draws a
    status dot, a brand mark, a mid-dot or a second raised surface: a state is a word. Targets are 32px with a fine
-   pointer and 44px with a finger; a field's type is 16px on the phone, so the page does not zoom; nothing scrolls
+   pointer and 44px with a finger; nothing scrolls
    sideways at 390. The page's column is the ledger's own (.us-col, the lab's .u-col). */
 
 
@@ -96,6 +96,16 @@ html[data-mode="paper"] .um-int-ic {
   height: 36px;
 }
 .um-int-ic[data-size="36"] > svg {
+  width: 20px;
+  height: 20px;
+}
+/* The mark alone, on the line of a name. */
+html[data-mode] .um-int-ic[data-size="20"] {
+  width: 20px;
+  height: 20px;
+  background: none;
+}
+.um-int-ic[data-size="20"] > svg {
   width: 20px;
   height: 20px;
 }
@@ -362,13 +372,6 @@ html[data-mode="paper"] .um-int-ic {
 .um-int-add-out:not(:empty) {
   margin-top: 32px;
 }
-/* What it adds, then What it runs: a section's own gap, as on any settings page. */
-.um-int-add-out > .us-sec + .us-sec {
-  margin-top: 32px;
-}
-html[data-u-at="phone"] .um-int-add-out > .us-sec + .us-sec {
-  margin-top: 28px;
-}
 .um-int-add-out > * + .us-acts {
   margin-top: 16px;
 }
@@ -388,8 +391,107 @@ html[data-u-at="phone"] .um-int-add-out > .us-sec + .us-sec {
   margin: 0;
 }
 
-/* What a plugin of the member's own runs (PluginRuns.tsx): each line of a value on its own, code wrapping anywhere so a
-   long address or hash never pushes the column wider. */
+/* All a plugin of the member's own runs and reaches (PluginRuns.tsx), behind one quiet line: its words on the edge every
+   name over it starts on, its chevron after them. What it opens starts on that edge too: a phone's column is too narrow
+   to give code an indent. */
+.um-int-tech {
+  min-width: 0;
+}
+.us-col > * + .um-int-tech {
+  margin-top: 32px;
+}
+.um-int-add-out > .us-sec + .um-int-tech,
+.um-int-approve-cf > * + .um-int-tech {
+  margin-top: 12px;
+}
+.um-int-tech > .u-fold-t.u-fold-t {
+  gap: 4px;
+  width: fit-content;
+  color: var(--u-text-2);
+}
+/* Down where it opens in place, up where it shuts, as Vault's folds end: one pointing on would lead to another page. */
+.um-int-tech > .u-fold-t > .u-ic {
+  order: 1;
+  width: 16px;
+  height: 16px;
+  transform: rotate(90deg);
+}
+.um-int-tech > .u-fold-t[aria-expanded="true"] > .u-ic {
+  transform: rotate(-90deg);
+}
+@media (hover: hover) {
+  .um-int-tech > .u-fold-t.u-fold-t:hover {
+    color: var(--u-text);
+  }
+}
+.um-int-tech > .u-fold-b {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 28px;
+  padding: 12px 0 0;
+}
+.um-int-tech-g {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+/* A fact here is often several lines: further from the next than they are from each other. */
+.um-int-tech .u-facts {
+  gap: 12px;
+}
+/* A phone: a row like those over it, its chevron where they end. On the plugin's page, whose lists are each one soft
+   surface, it is one too, and so is what it opens: a tag in it takes the next tone up. */
+html[data-u-at="phone"] .um-int-add-out > .us-sec + .um-int-tech,
+html[data-u-at="phone"] .um-int-approve-cf > * + .um-int-tech {
+  margin-top: 0;
+}
+html[data-u-at="phone"] .um-int-tech > .u-fold-t.u-fold-t {
+  justify-content: space-between;
+  width: 100%;
+  color: var(--u-text);
+}
+html[data-u-at="phone"] .um-int-tech > .u-fold-t > .u-ic {
+  margin-inline-end: -4px;
+  color: var(--u-text-2);
+}
+html[data-u-at="phone"] .us-col > .um-int-tech {
+  --u-step: var(--u-control);
+  border-radius: var(--u-r-window);
+  background: var(--u-panel);
+}
+html[data-u-at="phone"] .us-col > .um-int-tech > .u-fold-t.u-fold-t {
+  min-height: 56px;
+  padding-inline: 16px;
+  border-radius: inherit;
+}
+html[data-u-at="phone"] .um-int-tech > .u-fold-b {
+  gap: 16px;
+}
+html[data-u-at="phone"] .us-col > .um-int-tech > .u-fold-b {
+  padding: 4px 16px 16px;
+}
+html[data-u-at="phone"] :is(.um-int-tech-g, .um-int-tech .u-facts) {
+  gap: 0;
+}
+.um-int-tech-g > h3 {
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+/* In the member's own code font. Letter for letter: `--status` is never one long dash, `://` never reads as a space. */
+.um-int-tech code {
+  font: var(--u-t-code);
+  font-variant-ligatures: none;
+}
+/* Each line of a value on its own. A command breaks at its spaces, an address, a scope or a path after a slash, a
+   variable after its `=` (their <wbr>s), and inside a word (`--status`, never split at its hyphens) only where that is
+   wider than the column: a long hash never pushes it wider. */
+.um-int-tech code .arg {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 .um-int-runs {
   display: grid;
   gap: 4px;
@@ -400,20 +502,36 @@ html[data-u-at="phone"] .um-int-add-out > .us-sec + .us-sec {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.um-int-runs-sec code,
-.um-int-runs-cf code {
-  overflow-wrap: anywhere;
-  word-break: break-all;
-}
 /* Scopes are words: each whole, a clear gap between them. */
 .um-int-runs-w {
   display: flex;
   flex-wrap: wrap;
   gap: 0 12px;
 }
-/* An address or a scope breaks after a slash (its <wbr>s), inside a piece only where that is wider than the column. */
-:is(.um-int-runs-sec, .um-int-runs-cf) .um-int-runs-u {
-  word-break: normal;
+/* An extra port: the port or its field, what fills the field in, and how it is held to TLS as a tag. Each part whole,
+   wrapping between them where a phone's column is too narrow for all three. */
+.um-int-runs-port {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.um-int-runs-meta {
+  min-width: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+}
+/* --u-step: the control's tone on whatever it sits on, the page's ground or the confirm's sheet. */
+.um-int-runs-tag {
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text-2);
+  font: var(--u-t-small);
 }
 /* What the lines under it belong to: closer to them than to the lines before. */
 .um-int-runs-k {
@@ -423,13 +541,38 @@ html[data-u-at="phone"] .um-int-add-out > .us-sec + .us-sec {
 .um-int-runs-l:not(:first-child):has(> .um-int-runs-k) {
   margin-top: 8px;
 }
-.um-int-runs-cf {
+.um-int-approve-cf {
   margin-top: 12px;
 }
-.um-int-runs-cf .u-facts {
+.um-int-approve-cf .u-facts {
   --u-facts-k: 120px;
 }
-/* Approve's confirm can be taller than its window: what is still below fades out above the buttons, so a list cut
+/* Why it was refused, as a confirm says it, but over the details: under a long open list it would be out of sight. */
+.um-int-approve-cf > .u-note.fault {
+  margin: 12px 0 0;
+  color: var(--u-text);
+  font: var(--u-t-read);
+  scroll-margin-block: 8px;
+}
+.um-int-approve-cf > .u-note.fault > .u-ic {
+  flex: none;
+  margin-top: 3px;
+}
+/* Approve's confirm grows as its details open: from its top down, so the line just pressed stays under the pointer (a
+   centred window would move it up by half of what it grows). On a phone it stands on the foot, as every sheet does. */
+html:not([data-u-at="phone"]) .u-confirm.u-sheet-in:has(.um-int-approve-cf) {
+  top: calc(var(--u-win-h, 100%) * 0.2);
+  max-height: calc(var(--u-win-h, 100%) * 0.8 - 24px);
+  transform: translate(-50%, 0);
+  animation-name: um-approve-in;
+}
+@keyframes um-approve-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.985);
+  }
+}
+/* Open, it can be taller than its window: what is still below fades out above the buttons, so a list cut
    between two lines never reads as all of it. Over the last 32px of the way the fade shrinks with what is left, so one
    that is at its end, fits, or is a few pixels too long keeps its last line sharp: the fade is then shorter than the
    room under it, as it is with no scroll timelines or no motion. */
@@ -446,7 +589,7 @@ html[data-u-at="phone"] .um-int-add-out > .us-sec + .us-sec {
     --um-cf-more: 24px;
   }
 }
-.u-confirm.u-sheet-in > .u-sheet-b:has(> .um-int-runs-cf) {
+.u-confirm.u-sheet-in > .u-sheet-b:has(> .um-int-approve-cf .um-int-tech > [aria-expanded="true"]) {
   padding-bottom: 32px;
   mask-image: linear-gradient(to bottom, black calc(100% - var(--um-cf-more)), transparent);
   animation: um-cf-more linear both;
@@ -648,6 +791,122 @@ html[data-mode="paper"] .um-int-qr {
   --u-facts-k: 72px;
   gap: 12px;
 }
+/* A sign-in already on the machine chosen (LocalAdoptPanel.tsx), over the sheet's own ways in: one step of tone off the
+   sheet, as the guide's note under it is, and its button a step back. No line and no shadow. */
+.um-int-adopt {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-step);
+  animation: um-int-adopt-in 400ms linear;
+}
+/* It comes once the machine has answered, over ways in already on screen: a press on its way to one of those as it lands
+   is never taken as this one's. */
+@keyframes um-int-adopt-in {
+  0%,
+  99% {
+    pointer-events: none;
+  }
+}
+.um-int-setup .um-int-adopt > :not(.u-btn) {
+  --u-step: var(--u-panel);
+}
+.um-int-adopt-h {
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-name);
+  overflow-wrap: anywhere;
+}
+/* The usual ways in, under it: another way, never its next step. */
+.um-int-adopt-or {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.um-int-adopt-or::before,
+.um-int-adopt-or::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--u-rule);
+}
+/* One panel in the sheet: the guide's words stand on the sheet itself there, its pills a step off it. */
+.um-int-adopt ~ .um-int-setup-main .um-int-setup-guide {
+  padding: 0;
+  background: none;
+}
+.um-int-adopt ~ .um-int-setup-main .um-int-setup-guide > * {
+  --u-step: var(--u-control);
+}
+.um-int-adopt ~ .um-int-setup-main .um-int-setup-guide:not(:last-child) {
+  margin-block-end: 0;
+}
+.um-int-setup[data-adopting] > .um-int-setup-main {
+  display: none;
+}
+.um-int-adopt .u-facts {
+  --u-facts-k: 72px;
+  gap: 8px;
+}
+/* What is agreed to reads the same on a phone: the kit's phone facts are a settings page's rows (a finger's height, the
+   value muted at the end), and these are read, not pressed. */
+html[data-u-at="phone"] .um-int-adopt .u-facts {
+  gap: 8px;
+}
+html[data-u-at="phone"] .um-int-adopt .u-facts > div {
+  grid-template-columns: var(--u-facts-k) minmax(0, 1fr);
+  align-items: start;
+  min-height: 0;
+  padding-block: 0;
+}
+html[data-u-at="phone"] .um-int-adopt .u-facts dt {
+  color: var(--u-text-2);
+}
+html[data-u-at="phone"] .um-int-adopt .u-facts dd {
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
+}
+.um-int-setup .um-int-adopt > .um-int-fault {
+  margin-block-end: 0;
+}
+/* A long machine's name wraps in it, never past it. */
+.um-int-setup .um-int-adopt > .um-int-adopt-go.u-btn {
+  justify-self: start;
+  max-width: 100%;
+  height: auto;
+  min-height: var(--u-tap);
+  padding-block: 6px;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  white-space: normal;
+}
+/* A step up from its panel, over the sheet's small pills and under its one solid button. High Contrast keeps the kit's. */
+@media (forced-colors: none) {
+  .um-int-setup .um-int-adopt > .um-int-adopt-go.u-btn {
+    --u-step: color-mix(in srgb, var(--u-text) 12%, transparent);
+  }
+}
+/* A finger's 44px round a 36px face (40 the width of a phone's panel, settings2.css): the clear part is given back. */
+@media (pointer: coarse) {
+  .um-int-setup .um-int-adopt > .um-int-adopt-go.u-btn {
+    min-height: 44px;
+    margin-block: -4px;
+  }
+}
+html[data-u-at="phone"] .um-int-setup .um-int-adopt > .um-int-adopt-go.u-btn {
+  justify-self: stretch;
+  height: auto;
+  min-height: 44px;
+  margin-block: -2px;
+  border-block-width: 2px;
+  border-radius: 20px / 22px;
+}
 /* What a machine the way does not run on needs, said as a chip in the facts, its step under it. */
 .um-int-import .um-int-needs {
   color: var(--u-text);
@@ -736,6 +995,53 @@ html[data-u-at="phone"] .um-int-f > :is(.u-seg, .u-select) {
   margin-top: 2px;
   color: var(--u-text-2);
 }
+/* The integration recommended over the way chosen (Google Workspace for Gmail): one row on a plate a tone step up from the
+   sheet. Its mark stands on the name's line, its words beside it, its button at the end edge, a tint of the text over the
+   plate as the toasts' buttons are, so it reads as raised in Dark and Light alike and never as the sheet's primary. */
+.um-int-instead {
+  --u-surf: var(--u-control);
+  --u-step: color-mix(in srgb, var(--u-text) 10%, transparent);
+  --u-hover: color-mix(in srgb, var(--u-text) 17%, transparent);
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  column-gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 0;
+  border-radius: var(--u-r-panel);
+  background: var(--u-control);
+  box-shadow: none;
+}
+.um-int-instead > :is(.um-int-instead-t, .um-int-instead-s) {
+  grid-column: 2;
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.um-int-instead-t {
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+.um-int-instead-s {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  text-wrap: pretty;
+}
+.um-int-instead > .u-btn {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  align-self: center;
+  margin-inline-start: 6px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+}
+/* Under the pointer its fill steps on and its words keep their ink: the kit's fade would read as a button going out. */
+@media (hover: hover) {
+  .um-int-instead > .u-btn:hover:not(:disabled) {
+    background-color: var(--u-hover);
+    opacity: 1;
+  }
+}
 /* A sentence of the sheet's own; what it turns on (an account, a time left) is in the text colour. */
 .um-int-say {
   max-width: 60ch;
@@ -743,6 +1049,7 @@ html[data-u-at="phone"] .um-int-f > :is(.u-seg, .u-select) {
   color: var(--u-text-2);
   font: var(--u-t-ui);
   overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 /* Code in the sheet (a server's name) is in the face its links are in. `:where`: the large device code
    (`.um-int-code-v`) keeps its own size. */
@@ -1126,22 +1433,146 @@ html[data-u-at="phone"] .um-int-setup .um-secret-box {
   color: var(--u-text-2);
 }
 
+/* Your Browser's sheet: the browser choice, then the body it draws (an extension's, or Dia's), one column. */
+.um-int-uni {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+/* Off the phone its top edge holds still: a browser chosen changes the body's height (Dia's is another), and a centred
+   sheet would slide the chips out from under the pointer. It grows down instead. With a tablet's keys up, the kit's own
+   place for it stands (unified.css). */
+html[data-u-at="desk"]:not([data-u-kb], [data-u-kb-bar]) .um-int-setup-sheet.u-sheet-in:has(.um-int-uni) {
+  --_top: max(32px, calc(50% - 300px));
+  top: var(--_top);
+  max-height: min(660px, calc(100% - var(--_top) - 32px));
+  transform: translate(-50%, 0);
+  animation-name: um-int-uni-in;
+}
+@keyframes um-int-uni-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.985);
+  }
+}
+/* The choice (BrowserChips.tsx): pills that wrap, 8 apart. One tone step off the sheet at rest, darker than it in Light
+   and lighter in Dark (--u-line in both), so a chip never washes out on Light's sheet; the text's own colour chosen.
+   The kit's control height (32, 44 under a finger) and its button's padding. No outline, no ring, no shadow. */
+.um-int-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.um-int-chip {
+  --_chip: var(--u-line);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--u-tap);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: var(--_chip);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--u-fast) linear,
+    color var(--u-fast) linear,
+    transform 80ms var(--u-ease-out);
+}
+html[data-mode="paper"] .um-int-chip {
+  --_chip: color-mix(in srgb, var(--u-text) 10%, var(--u-surf));
+}
+.um-int-chip[aria-checked="true"] {
+  background: var(--u-text);
+  color: var(--u-ground);
+}
+.um-int-chip:active {
+  transform: scale(0.97);
+}
+/* A profile there already: its word, quieter than the name. */
+.um-int-chip-s {
+  color: color-mix(in srgb, currentColor 68%, transparent);
+  font: var(--u-t-small);
+}
+html[data-u-at="phone"] .um-int-chip {
+  padding: 0 14px;
+}
+/* The machine is being asked: the row's place held, its chips drawn only if the answer is slow, so they never swap. */
+@keyframes um-int-chip-late {
+  from {
+    visibility: hidden;
+  }
+  to {
+    visibility: visible;
+  }
+}
+.um-int-chips[data-wait] > .um-int-chip {
+  animation: um-int-chip-late 1ms step-end 400ms backwards;
+}
+/* "Other browsers": words and a chevron on the label's edge, quiet. */
+.um-int-f > .um-int-chips-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  cursor: pointer;
+}
+.um-int-chips-more > .u-ic {
+  width: 16px;
+  height: 16px;
+  transition: rotate var(--u-fast) var(--u-ease-out);
+}
+.um-int-chips-more[aria-expanded="true"] > .u-ic {
+  rotate: 90deg;
+}
+.um-int-f > .um-int-chips-more:focus-visible {
+  color: var(--u-text);
+}
+@media (hover: hover) {
+  .um-int-chip[aria-checked="false"]:hover {
+    background: color-mix(in srgb, var(--u-text) 8%, var(--_chip));
+  }
+  .um-int-f > .um-int-chips-more:hover {
+    color: var(--u-text);
+  }
+}
+@media (pointer: coarse) {
+  .um-int-f > .um-int-chips-more {
+    height: 44px;
+  }
+}
+
 /* A code's copy button keeps its own height beside the 40px code. */
 .um-int-code > .u-btn {
   flex: none;
   border-radius: var(--u-r-pill);
 }
+/* A sign-in link where a code would be (a page to approve on, no code to type): it takes the room beside its copy
+   button and is cut there, so the two stay on one line; the host is never cut (`.um-int-link-h`). */
+.um-int-code > .um-int-approve {
+  flex: 1 1 16ch;
+  min-width: 0;
+}
+.um-int-approve > .um-int-link-t {
+  flex: 1 1 auto;
+}
 
-/* Any finger: 44px targets for the controls this sheet adds (its choices are the kit's, a finger's already); 16px in the
-   fields on a phone (no zoom). */
+/* Any finger: 44px targets for the controls this sheet adds (its choices are the kit's, a finger's already). */
 @media (pointer: coarse) {
   .um-int-sheet .u-sheet-f > .u-btn,
   .um-int-setup .us-row .u-btn {
     min-height: 44px;
   }
-}
-html[data-u-at="phone"] .um-int-sheet :is(input, textarea, select) {
-  font-size: 16px;
 }
 
 /* Every integration sheet's body (the access, routine and wallet sheets'): the foot is its own row, and the body keeps
@@ -1177,6 +1608,15 @@ html[data-u-at="phone"] .um-int-sheet .u-sheet-h {
 html:not([data-u-at="phone"]) .um-int-setup-sheet.u-sheet-in {
   width: min(440px, calc(100% - 32px));
   max-height: min(800px, calc(100% - 64px));
+}
+/* As `.apd` (assistant.css): ui-sdk's hidden inputs, beside every segment, stay in the body that scrolls, and the frame
+   itself never scrolls: its head would slide away and leave a gap under its foot. */
+.um-int-setup-sheet.u-sheet-in {
+  overflow: hidden;
+  overflow: clip;
+}
+.um-int-setup-sheet > .u-sheet-b {
+  position: relative;
 }
 .um-int-setup-sheet > .u-sheet-h {
   min-height: 56px;
@@ -1348,6 +1788,7 @@ html[data-mode="paper"] .um-int-tg .um-int-qr {
 .um-int-tg-path .u-ic {
   width: 12px;
   height: 12px;
+  stroke-width: var(--ic-w-s, 2.25);
   margin-inline: 4px;
 }
 .um-int-tg-path .u-ic:is([dir="rtl"], [dir="rtl"] *) {
@@ -1464,6 +1905,13 @@ html[data-u-at="phone"] .um-int-setup-sheet .um-int-way {
   justify-content: space-between;
   gap: 6px 16px;
 }
+/* Three levels: the choice always stands under its line, so it never moves as a longer line comes with another level. */
+.um-int-f[data-k="can"][data-row="inline"][data-stack] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 8px;
+}
 .um-int-row-l {
   display: grid;
   gap: 2px;
@@ -1482,6 +1930,29 @@ html[data-u-at="phone"] .um-int-setup-sheet .um-int-way {
 /* What a ledger row ends with is a value, in the second colour: Can do's one level as Runs on's machine. */
 .um-int-f[data-row="inline"] .um-int-v {
   color: var(--u-text-2);
+}
+/* A kept level no longer offered, asked about before the sign-in that raises it: Can do's own row, ending in the level
+   now and the one it goes to, that one in the text's own ink. Agreed to, the row says the new one alone, in place. */
+.um-int-rise {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--u-text-2);
+}
+.um-int-rise > .u-ic {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
+}
+.um-int-rise > strong {
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+/* Why, with the profile's own name in it: however long that is, no last word is left on a line of its own. */
+.um-int-raise-why {
+  text-wrap: pretty;
 }
 /* Runs on's note sits under its name as Can do's does (a select there keeps the row's own gap). */
 .um-int-f[data-k="on"]:has(> .um-int-v) {
@@ -1606,7 +2077,7 @@ html[data-u-at="phone"] .us-row.um-int-segrow > .us-row-e > .u-seg {
   width: 16px;
   height: 16px;
   color: var(--u-text-2);
-  stroke-width: 1.6;
+  stroke-width:var(--ic-w,2);
 }
 .um-int-card .ue-card-t {
   flex: 1 1 auto;
@@ -1866,7 +2337,7 @@ html:not([data-u-at="phone"]) .bd .app:not(.phn) ul.al.akrl > li.akr.um-int-rq >
   min-width: 0;
 }
 
-/* ── any finger: 44px targets; the phone: 16px fields ─────────────────────────────────────────────────────── */
+/* ── any finger: 44px targets ─────────────────────────────────────────────────────────────────────────────── */
 @media (pointer: coarse) {
   /* The search's Clear: a 44px target around its mark, the field's height kept. */
   html[data-u-at] .um-int-top .u-search-x {
@@ -1912,9 +2383,6 @@ html:not([data-u-at="phone"]) .bd .app:not(.phn) ul.al.akrl > li.akr.um-int-rq >
   .um-int-rqp :is(.akv-bk, .ask-src) {
     min-height: 44px;
   }
-}
-html[data-u-at="phone"] :is(.um-int-setup, .um-int-add, .um-int-top) :is(input, textarea, select) {
-  font-size: 16px;
 }
 :is(.um-int-setup, .um-int-add, .um-int-found, .um-int-browse, .um-int-conn) {
   min-width: 0;
@@ -2008,6 +2476,7 @@ html[data-u-at="phone"] :is(.um-int-setup, .um-int-add, .um-int-top) :is(input, 
 .um-int-why-i {
   width: 12px;
   height: 12px;
+  stroke-width: var(--ic-w-s, 2.25);
   transition: transform var(--u-move) var(--u-ease);
 }
 .um-int-why[open] > .um-int-why-t .um-int-why-i {
@@ -2111,7 +2580,7 @@ html[data-u-at="phone"] .us-sec > .um-int-setup-guide {
   max-width: 76ch;
 }
 /* Over the sheet's form, a step further off than the form's own parts are (as a fault's note stands). */
-.um-int-setup-held > .um-int-setup-guide:not(:last-child) {
+.um-int-setup-held > :is(.um-int-setup-guide, .um-int-instead):not(:last-child) {
   margin-block-end: 8px;
 }
 .um-int-setup-guide-n {
@@ -2201,6 +2670,7 @@ html[data-u-at="phone"] .us-sec > .um-int-setup-guide {
   flex: none;
   width: 12px;
   height: 12px;
+  stroke-width: var(--ic-w-s, 2.25);
   color: var(--u-text-2);
 }
 .um-int-setup-guide-l:focus-visible {
@@ -2241,4 +2711,29 @@ html[data-u-at="phone"] .um-int-setup-sheet .um-int-setup-held > .us-rows {
   padding: 0;
   border-radius: 0;
   background: none;
+}
+
+/* The recommendation's button paints 36 inside the 44 box that takes the tap wherever the sheet opens: a Settings page
+   gives its buttons that already (settings2.css), a thread or the Inbox does not. */
+@media (pointer: coarse) {
+  :root .um-int-instead > .u-btn {
+    box-sizing: border-box;
+    height: 44px;
+    min-height: 44px;
+    min-width: 56px;
+    padding-inline: 14px;
+    border-block: 4px solid transparent;
+    border-radius: 18px / 22px;
+    background-clip: padding-box;
+  }
+}
+html[data-u-at="phone"] .um-int-instead > .u-btn {
+  box-sizing: border-box;
+  height: 44px;
+  min-height: 44px;
+  min-width: 56px;
+  padding-inline: 14px;
+  border-block: 4px solid transparent;
+  border-radius: 18px / 22px;
+  background-clip: padding-box;
 }

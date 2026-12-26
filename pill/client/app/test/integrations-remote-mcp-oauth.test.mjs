@@ -187,10 +187,56 @@ test("a pasted address finishes it; one a finish already under way answers waits
   sent = hub({ polls: [stood("pending")], finish: { ok: false, reason: "that address is from another sign-in: paste the one this sign-in sent you to" } });
   w = api.waitRemoteMcpOauth("rmf_1", 60_000);
   assert.equal(await w.finish("http://localhost:51122/?code=abc&state=nope"), "that address is from another sign-in: paste the one this sign-in sent you to");
-  await waitFor(() => named(sent, "poll").length >= 1, { label: "a poll after the refused finish" });
-  assert.ok(named(sent, "poll").length >= 1, "asked again at once");
+  assert.equal(named(sent, "poll").length, 1, "asked again at once, and waited for before it is said");
   w.cancel();
   assert.equal((await w.done).state, "cancelled", "still waiting until then");
+});
+
+test("a pasted address whose refusal ended the sign-in says nothing of the address: the wait ends failed first", async () => {
+  const BACK = "http://localhost:51122/?code=abc&state=xyz";
+  const over = { ok: false, reason: "https://mcp.example.com/token refused the code: invalid_grant: the code has expired" };
+  let sent = hub({ polls: [over], finish: over });
+  let w = api.waitRemoteMcpOauth("rmf_1", 60_000);
+  let ended;
+  void w.done.then((e) => (ended = e));
+  assert.equal(await w.finish(BACK), "");
+  assert.deepEqual(ended, { state: "failed", reason: over.reason }, "ended by the time the address is answered");
+  assert.equal(named(sent, "poll").length, 1);
+
+  // A poll already on its way, asked before the code was traded: its "pending" is out of date, so one more is asked.
+  let release;
+  sent = hub({ polls: [() => new Promise((r) => (release = () => r(stood("pending")))), over], finish: over });
+  w = api.waitRemoteMcpOauth("rmf_1", 60_000);
+  w.poke();
+  await waitFor(() => release, { label: "a poll on its way" });
+  let said;
+  const finished = w.finish(BACK).then((r) => (said = r));
+  await waitFor(() => named(sent, "finish").length === 1, { label: "the finish sent" });
+  await tick(20);
+  assert.equal(said, undefined, "nothing said while the poll is out");
+  release();
+  await finished;
+  assert.equal(said, "");
+  assert.deepEqual(await w.done, { state: "failed", reason: over.reason });
+  assert.equal(named(sent, "poll").length, 2);
+
+  // A mistyped address during a poll is still said: the sign-in waits.
+  const no = "that is not the address this sign-in sends you back to";
+  release = undefined;
+  hub({ polls: [() => new Promise((r) => (release = () => r(stood("pending")))), stood("pending")], finish: { ok: false, reason: no } });
+  w = api.waitRemoteMcpOauth("rmf_1", 60_000);
+  w.poke();
+  await waitFor(() => release, { label: "a poll on its way" });
+  const typo = w.finish(BACK);
+  release();
+  assert.equal(await typo, no);
+  w.cancel();
+
+  // The hub not reached: said at once, whatever the poll does.
+  hub({ polls: [() => new Promise(() => {})], finish: { ok: false, reason: "" } });
+  w = api.waitRemoteMcpOauth("rmf_1", 60_000);
+  assert.equal(await w.finish(BACK), "Pill could not reach the hub. Try again.");
+  w.cancel();
 });
 
 test("a finish under way holds the sheet's deadline off until it answers", async () => {
@@ -305,10 +351,10 @@ const stub = new Proxy(function () {}, {
 
 /**
  * Imports `src/<rel>.tsx` with no page: its JSX draws nothing (or what `h`, given each element's type and props, does
- * with it), every import is `stub` but those named in `real`.
+ * with it), every import is `stub` but those named in `real`. `patch` changes the source before it is compiled.
  */
-async function loadTsx(rel, real = {}, h = () => null) {
-  const js = ts.transpileModule(source(`${rel}.tsx`), {
+async function loadTsx(rel, real = {}, h = () => null, patch = (s) => s) {
+  const js = ts.transpileModule(patch(source(`${rel}.tsx`)), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__h", jsxFragmentFactory: "__F" },
   }).outputText;
   const deps = `__rmo_${Math.random().toString(36).slice(2)}`;
@@ -420,6 +466,8 @@ const AFTER = {
   down: "linear did not take the new sign-in: https://mcp.linear.app/mcp answered 503",
   exchange: "https://mcp.linear.app/token refused the code: invalid_grant: the code has expired",
   audience: "the access token is for another audience than https://mcp.linear.app/mcp: refused",
+  // `held_to_level`: a Read-only held by scopes, given more or told nothing.
+  notReadOnly: "the server granted more than reading, or did not say what it granted: a Read-only sign-in is not kept",
 };
 /** A program's own (`integrations/oauth_pkce.rs`, `integrations/oauth_broker.rs`): each as the hub says it. */
 const PROGRAM = {
@@ -439,6 +487,7 @@ const PROGRAM = {
   noRefresh: "the sign-in server gave no refresh token, so Pill could not keep you signed in: sign in again and approve offline access",
   pastReading: "the sign-in server granted more than reading: a Read-only sign-in is not kept. Remove the access granted to the app at your account's provider, then sign in again",
   pastAsked: "the sign-in server granted more than was asked for: that sign-in is not kept. Remove the access granted to the app at your account's provider, then sign in again",
+  unclear: "the sign-in server did not say what it granted: that sign-in is not kept. Sign in again",
 };
 const NOT_APPROVED = "The sign-in was not approved.";
 
@@ -458,6 +507,14 @@ const PROGRAM_SAYS = {
   noRefresh: "The sign-in server gave no refresh token, so Pill could not keep you signed in: sign in again and approve offline access",
   pastReading: "The sign-in server granted more than reading: a Read-only sign-in is not kept. Remove the access granted to the app at your account's provider, then sign in again",
   pastAsked: "The sign-in server granted more than was asked for: that sign-in is not kept. Remove the access granted to the app at your account's provider, then sign in again",
+  unclear: "Zoho Cliq did not say what access it gave, so Pill did not keep the sign-in. Try again.",
+};
+/** The hub's words on a pasted address that is not this sign-in's return, the sign-in still waiting; each as the field says it. */
+const PASTE_SAYS = {
+  "that address carries no sign-in code: paste the whole address from the address bar": "That address carries no sign-in code: paste the whole address from the address bar.",
+  "that is not the address this sign-in sends you back to": "That is not the address this sign-in sends you back to.",
+  "that address is from another sign-in: paste the one this sign-in sent you to": "That address is from another sign-in: paste the one this sign-in sent you to.",
+  "that address is too long to be a sign-in's return": "That address is too long to be a sign-in's return.",
 };
 
 test("why a hosted sign-in could not finish is said plainly: only the member's own no at the vendor is not approved", () => {
@@ -482,6 +539,12 @@ test("why a hosted sign-in could not finish is said plainly: only the member's o
   for (const r of [AFTER.down, "https://mcp.linear.app/token answered 502"]) assert.equal(said(r), "Linear's server is not answering right now. Try again later.", r);
   for (const why of ["https://mcp.linear.app/mcp could not be reached", "https://mcp.linear.app/mcp did not answer within 20 s", "https://mcp.linear.app/mcp did not finish its answer in time", "https://mcp.linear.app/mcp broke off its answer", "mcp.linear.app does not resolve", "TLS to https://mcp.linear.app failed", "TLS to https://mcp.linear.app did not finish within 10 s"])
     for (const r of [why, `linear did not take the new sign-in: ${why}`]) assert.equal(said(r), reach, r);
+  // Read-only not held by what the server granted: what to do, never the hub's own words for it.
+  assert.equal(said(AFTER.notReadOnly), "Linear did not confirm Read-only access, so Pill did not keep the sign-in. Remove Pill's access in Linear, then try again. If asked, choose read-only.");
+  // A machine named with an underscore and a digit is no id (`oauth_pkce.rs` `deliver`): what is wrong with it is said.
+  assert.equal(said("the machine could not be given the sign-in: Build_01 is away"), "The machine could not be given the sign-in: Build_01 is away");
+  // Nothing raw, whatever reads as a sentence round it: an address with no domain in it, a query, an id.
+  for (const r of ["http://127.0.0.1:51180/?code=4/0Abc&state=xyz was refused", "the return code=4/0Abc was refused", "sign-in rmo_Ab3dEf9 is gone", "sign-in opk_Zz is gone", "Sign-in xyz_9fKq2LmN8pRtVwYz4bCd is gone", "it said invalid_grant"]) assert.equal(said(r), unfinished, r);
   // The code not traded, or a token meant for another server.
   for (const r of [AFTER.exchange, AFTER.audience, "", "boom_code: `x`"]) assert.equal(said(r), unfinished, r);
   // A plain sentence of the hub's is said as it is.
@@ -499,12 +562,53 @@ test("why a program's own sign-in could not finish is said plainly, from the hub
   for (const domain of ["zoho.com", "zoho.com.au", "zohocloud.ca"]) assert.equal(said(PROGRAM.region.replace("zoho.in", domain)), `Your account is in another data center. Set Data center to ${domain}, then try again.`);
 });
 
+test("Read-only not confirmed says to use another app where the app is the member's own, else to let Pill's access go", async () => {
+  const { BUNDLED_MANIFESTS: all } = await load("settings/integrations/roster.gen");
+  const wayOf = (folder) => all.find((m) => m.folder === folder).auth;
+  const lead = (who) => `${who} did not confirm Read-only access, so Pill did not keep the sign-in. `;
+  const own = (who) => `${lead(who)}Use an app that has never had write access, then try again.`;
+  const pills = (who) => `${lead(who)}Remove Pill's access in ${who}, then try again. If asked, choose read-only.`;
+  for (const [folder, who, want] of [["zoom", "Zoom", own], ["slack", "Slack", own], ["linear", "Linear", pills], ["shiphero", "ShipHero", pills], ["dovetail", "Dovetail", pills]]) {
+    const mine = words.membersApp(wayOf(folder));
+    assert.equal(words.remoteFinishWords(AFTER.notReadOnly, who, mine), want(who), folder);
+    assert.equal(words.pasteMissWords(AFTER.notReadOnly, who, mine), want(who), `${folder}, pasted`);
+  }
+  // ShipHero's client ID is the manifest's own, never a field: not the member's app.
+  assert.ok(wayOf("shiphero").remote_mcp_oauth.client_id);
+  assert.equal(words.membersApp(undefined), false);
+  // Every one whose Read-only is held by scopes (`held_to_level`) and whose app is the member's.
+  const held = all.filter((m) => ["oauth_scopes", "both"].includes(m.auth?.remote_mcp_oauth?.read_only_enforcement));
+  assert.deepEqual(held.filter((m) => words.membersApp(m.auth)).map((m) => m.folder).sort(), ["bamboohr", "google-workspace", "pagerduty", "slack", "xero", "zoom"]);
+});
+
+test("why a pasted address did not finish is said plainly: what is wrong with it, else as the sheet says a sign-in that failed", () => {
+  const said = (reason, who = "Linear") => asSentence(words.pasteMissWords(reason, who));
+  for (const [reason, want] of Object.entries(PASTE_SAYS)) assert.equal(said(reason), want, reason);
+  // The hub not reached (`api.ts` `finish`), and a sign-in it holds no more.
+  assert.equal(said("Pill could not reach the hub. Try again."), "Pill could not reach the hub. Try again.");
+  assert.equal(said("that sign-in is not waiting any more: start it again"), "That sign-in is not waiting any more: start it again.");
+  // The address was taken and the sign-in then ended, but the poll did not say so: the sheet's own line, for either kind.
+  for (const reason of Object.values(AFTER)) {
+    assert.equal(said(reason), words.remoteFinishWords(reason, "Linear"), reason);
+    assert.doesNotMatch(said(reason), /https?:|\/|_|\d|audience|granted/, reason);
+  }
+  for (const [k, reason] of Object.entries(PROGRAM)) assert.equal(said(reason, "Zoho Cliq"), asSentence(PROGRAM_SAYS[k]), k);
+  assert.equal(said("the authorization server refused the sign-in: access_denied"), NOT_APPROVED);
+  // On the address, but only once the sign-in has ended: pasting another would not mend it.
+  for (const r of ["that address names a parameter twice", "that address is not from this sign-in (its state differs)", "that address is from another authorization server (its iss differs)", "that address is from another sign-in server (its iss differs)", "`returned_url` is text"]) assert.equal(said(r), "Linear's sign-in could not finish. Try again.", r);
+});
+
 test("the words of a finish that failed are the hub's own (`remote_mcp.rs`, `remote_mcp_oauth.rs`, `oauth_pkce.rs`, `oauth_broker.rs`)", () => {
   const hubSource = (file) => readFileSync(resolve(SRC, "../../../crates/hub/src", file), "utf8");
   assert.ok(hubSource("remote_mcp.rs").includes('pub const TOO_LONG: &str = " answered with more than ";'));
   assert.ok(hubSource("remote_mcp.rs").includes('format!("the authorization server refused the sign-in: {code}")'));
   assert.ok(hubSource("remote_mcp_oauth.rs").includes("did not take the new sign-in: {why}"));
+  assert.ok(hubSource("remote_mcp_oauth.rs").includes(`"${AFTER.notReadOnly}"`));
   const pkce = hubSource("integrations/oauth_pkce.rs");
+  // What is wrong with a pasted address, from each kind's own check of it; its length, before either.
+  const [noCode, elsewhere, another, tooLong] = Object.keys(PASTE_SAYS);
+  for (const of of [hubSource("remote_mcp_oauth.rs"), pkce]) for (const line of [noCode, elsewhere, another]) assert.ok(of.includes(`"${line}"`), line);
+  assert.ok(hubSource("remote_mcp_oauth.rs").includes(`"${tooLong}"`));
   for (const line of [
     "data center ({domain}), not the one this profile names: pick that data center, then sign in again",
     '"in" => "zoho.in"',
@@ -516,7 +620,7 @@ test("the words of a finish that failed are the hub's own (`remote_mcp.rs`, `rem
     'format!("the sign-in server could not be reached for the {what}: {why}")',
     '"that address names a parameter twice"',
     '"you did not approve the sign-in"',
-    ...[PROGRAM.noRefresh, PROGRAM.pastReading, PROGRAM.pastAsked].map((said) => `"${said}"`),
+    ...[PROGRAM.noRefresh, PROGRAM.pastReading, PROGRAM.pastAsked, PROGRAM.unclear].map((said) => `"${said}"`),
   ])
     assert.ok(pkce.includes(line), line);
   const broker = hubSource("integrations/oauth_broker.rs");
@@ -605,7 +709,6 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     host: () => "",
     testSays: () => "",
     failSays: () => "",
-    perms: false,
   };
   const Inputs = function Inputs() {};
   const WayLine = function WayLine() {};
@@ -821,6 +924,7 @@ test("a sign-in that failed after the member approved says what stopped it, neve
     down: "Zoho Cliq's server is not answering right now. Try again later.",
     exchange: "Zoho Cliq's sign-in could not finish. Try again.",
     audience: "Zoho Cliq's sign-in could not finish. Try again.",
+    notReadOnly: "Zoho Cliq did not confirm Read-only access, so Pill did not keep the sign-in. Remove Pill's access in Zoho Cliq, then try again. If asked, choose read-only.",
   };
   // Each kind with the hub's own sentences for it: a hosted server's, then a program's.
   for (const [cli, reasons, says] of [[false, { ...AFTER, declined: "the authorization server refused the sign-in: access_denied" }, { ...wants, declined: NOT_APPROVED }], [true, PROGRAM, PROGRAM_SAYS]])
@@ -830,6 +934,14 @@ test("a sign-in that failed after the member approved says what stopped it, neve
       assert.deepEqual(sheet.kept, want === NOT_APPROVED ? [] : [[reasons[k], want]], "what the hub said in full kept for Details, but for their own no");
     }
   assert.equal((await run({ state: "failed", reason: "", away: true })).why(), "Pill could not reach the hub. Try again.");
+  // The member's own app: the sheet and the field under a pasted address both say to use another.
+  const way = { flow: "remote_mcp_oauth", remote_mcp_oauth: { client_id: "{client_id}" } };
+  const another = "Zoho Cliq did not confirm Read-only access, so Pill did not keep the sign-in. Use an app that has never had write access, then try again.";
+  assert.equal((await run({ state: "failed", reason: AFTER.notReadOnly }, { way })).why(), another);
+  const pasted = await waiting({ way, finish: async () => AFTER.notReadOnly });
+  pasted.paste(BACK);
+  pasted.act().on();
+  await waitFor(() => pasted.said.includes(another), { label: "said under the field too" });
 });
 
 test("Stop, then Continue at once: the new try waits for the take-back and builds fresh rows, never on one about to go (Review 1 P2-1a)", async () => {
@@ -1009,7 +1121,7 @@ test("the frame's take-back waits for every create on its way, then is its own u
   // The sheet's take-back and undo are `madeRows.ts`'s, given the sheet's own count of creates and its hub calls.
   assert.match(SHEET, /const takeBack = \(\) => ours\.takeBack\(\);/);
   assert.match(SHEET, /const undo = \(\) => ours\.undo\(\);/);
-  assert.match(SHEET, /const ours = madeRows\(\{\n\s+inFlight,\n\s+removeProfile: \(id, at\) => removeProfile\(e\.id, \{ id, node_id: at \}, \{ node: at \}\),\n\s+disconnect,\n\s+keepsOtherThan: \(id\) => profiles\(\)\.some\(\(x\) => x\.id !== id\),/);
+  assert.match(SHEET, /const ours = madeRows\(\{\n\s+inFlight,\n\s+removeProfile: \(id, at\) => removeProfile\(e\.id, \{ id, node_id: at \}, \{ node: at \}\),\n(?:\s+\/\/[^\n]*\n)?\s+disconnect(?:,|: \(id\) => \{\n[\s\S]*?\n\s+\},)\n\s+keepsOtherThan: \(id\) => profiles\(\)\.some\(\(x\) => x\.id !== id\),/);
   assert.match(SHEET, /const profiles = \(\) => profilesOf\(rows\.profiles\(\), e\.id\)\.filter\(\(p\) => !removedDrafts\.has\(p\.id\)\);/, "a draft it removed itself, listed for a moment more, never keeps the connection");
   assert.match(SHEET, /const a = await inFlight\.track\(connectCall\(/, "a connection on its way is counted");
   assert.match(SHEET, /const a = await inFlight\.track\(profileAdd\(\{/, "a profile on its way is counted");
@@ -1345,6 +1457,28 @@ test("a refused address is said, frees Finish and can be sent again; the caret g
   assert.equal(finishes(sheet).length, 3, "sent again each time");
 });
 
+test("a pasted address the hub took and then failed on, its poll not saying so, never puts the hub's own words, an address or a code under the field", async () => {
+  const unfinished = "Zoho Cliq's sign-in could not finish. Try again.";
+  for (const [reason, want] of [
+    ["https://accounts.zoho.in/oauth/v2/token refused the code: invalid_grant: the code has expired", unfinished],
+    ["http://127.0.0.1:51180/?code=4/0Abc&state=xyz was refused", unfinished],
+    [AFTER.status, "Signed in, but Zoho Cliq's check did not pass. Try again."],
+    [AFTER.down, "Zoho Cliq's server is not answering right now. Try again later."],
+    [PROGRAM.refused, unfinished],
+    ...Object.entries(PASTE_SAYS),
+  ]) {
+    const sheet = await waiting({ finish: async () => reason });
+    sheet.paste(BACK);
+    sheet.said.length = 0;
+    const act = sheet.act();
+    act.on();
+    await waitFor(() => !act.busy, { label: "Finish free again" });
+    // The kind's signals from the press on: Finish busy, the field's error cleared, Finish free, then the one line.
+    assert.deepEqual(sheet.said, [true, "", false, want], reason);
+    assert.equal(sheet.stage(), "working", "a later poll says how it ended");
+  }
+});
+
 test("a program's sign-in: Finish stays busy once its address is taken, until its test on the machine has ended", async () => {
   let end;
   let tested;
@@ -1530,7 +1664,7 @@ async function againSheet(setup, fields, provider) {
     return typeof type === "function" && own.has(type.name) ? type({ ...props, children }) : null;
   };
   const S = await loadTsx("settings/integrations/SetupSheet", {
-    "solid-js": { For, createSignal: signal, createMemo: (f) => f, createEffect: () => {}, onSettled: (f) => void f(), onCleanup: (f) => void ends.push(f) },
+    "solid-js": { For, createSignal: signal, createMemo: (f) => f, createEffect: () => {}, onSettled: (f) => void f(), onCleanup: (f) => void ends.push(f), untrack: (f) => f() },
     "./launch": { setupRequest: () => request, closeSetup: () => {} },
     "./api": {
       useCatalog: () => Object.assign(() => [entry], { loaded: () => true, failed: () => false, reload: () => {} }),
@@ -1539,10 +1673,11 @@ async function againSheet(setup, fields, provider) {
       profilesOf: (all) => all,
       profileUpdate: async (args) => (updates.push(args), { ok: true, output: {} }),
     },
-    "./catalog": { entryOf: (all) => all[0], startLevel: (_, asked) => asked, keptValues: C.keptValues },
+    "./catalog": { entryOf: (all) => all[0], startLevel: (_, asked) => asked, keptValues: C.keptValues, raiseNeeded: C.raiseNeeded, unifiedParentOf: C.unifiedParentOf, unifiedChildrenOf: C.unifiedChildrenOf },
     "./SetupFields": { waysMode: () => "seg", quietWay: () => undefined },
     "./stripeLink": { isLinkScoped: () => false },
     "./localImport": { againWays: (ways) => ways, waysByMachine: () => false },
+    "./LocalAdoptPanel": { useLocalAdopt: () => ({ found: () => null, running: () => false, press: () => {}, Panel: () => null }) },
     "./types": { AUTH_KINDS: ["remote_mcp_oauth", "api_key_guided"] },
     "./profileWrites": writes,
     "./SetupKinds": { KindBody },
@@ -1598,4 +1733,326 @@ test("another way chosen, the sheet sends only what that way declares, and what 
   } finally {
     sheet.close();
   }
+});
+
+// ------------------------------------------------------------------ a kept level no longer offered (#64359)
+
+test("raiseNeeded: the lowest level offered, and only where the kept one is under them all; nothing else is asked about", () => {
+  const at = (levels, kept) => C.raiseNeeded({ levels }, kept);
+  assert.equal(at(["standard"], "read_only"), "standard", "Rippling and Zoho's hosted servers");
+  assert.equal(at(["standard", "admin"], "read_only"), "standard", "the least of those offered, never the highest");
+  assert.equal(at(["admin"], "read_only"), "admin");
+  assert.equal(at(["admin"], "standard"), "admin");
+  assert.equal(at(["admin"], undefined), "admin", "a profile that names no level is at the hub's default, standard");
+  assert.equal(at(["standard"], undefined), undefined);
+  assert.equal(at(["read_only", "standard"], "read_only"), undefined, "still offered");
+  assert.equal(at(["read_only", "standard"], "admin"), undefined, "held down, never raised");
+  assert.equal(at(["read_only", "admin"], "standard"), undefined, "one under it is offered: held down to that");
+  assert.equal(at(["standard"], "standard"), undefined);
+  for (const kept of [undefined, "read_only", "standard", "admin"]) assert.equal(at([], kept), undefined, "no levels offered");
+  // The shipped catalog: asked wherever Read-only is not offered, and nowhere else.
+  const under = CATALOG.filter((e) => C.raiseNeeded(e, "read_only"));
+  assert.deepEqual(under.map((e) => e.id), CATALOG.filter((e) => e.levels.length && !e.levels.includes("read_only")).map((e) => e.id));
+  for (const id of ["rippling", "zoho-crm"]) assert.ok(under.some((e) => e.id === id), id);
+  // The clamp every other caller uses is as it was.
+  assert.deepEqual([C.clampLevel({ levels: ["standard"] }, "read_only"), C.startLevel({ levels: ["standard"] }, "read_only"), C.defaultLevel({ levels: ["standard"] })], ["standard", "standard", "standard"]);
+});
+
+const MACHINE = { id: "nod_a", name: "Studio", os: "macOS", connected: true, hub: true, sandboxes: true, screen: true };
+/** Every command the sheet can send, each recorded as it goes. */
+const COMMANDS = ["install", "connect", "disconnect", "updateConnection", "profileAdd", "profileUpdate", "removeProfile", "profileSecretSet", "profileSecretClear", "profileSecretImport", "profileTest", "ownerStep", "ownerStepComplete", "runOwnerStepStream", "setAccess"];
+
+/**
+ * The real sheet over one hosted profile kept at `tier`, on an integration that offers `levels`. `kinds`, how many
+ * times its sign-in was drawn as it opened; `sent`, every command it sent; `frame`, its own parts, read again after a
+ * press (signals here are plain values); `foot()`, the buttons it ends in; `body()`, the raise's words.
+ */
+async function raiseSheet({ levels = ["standard"], tier, level, isNew = false, provider, machines = [MACHINE], account, permissions, okAt, answer = () => ({ ok: true, output: {} }) } = {}) {
+  const sent = [];
+  const toasts = [];
+  const cleanups = [];
+  const said = { cancelled: 0, closed: 0, done: 0 };
+  const row = { id: "ipr_again", slug: "work", name: "Work", integration_id: "example", auth_state: "expired", ...(tier ? { capability_tier: tier } : {}), ...(provider ? { provider } : {}), ...(account ? { account_label: account } : {}), ...(okAt ? { health_last_ok_at: okAt } : {}) };
+  const entry = { id: "example", name: "Example", tier: "remote", auth: "remote_mcp_oauth", runs: {}, setup: { flow: "remote_mcp_oauth", ...(permissions ? { permissions } : {}) }, levels };
+  const request = { integration: entry.id, ...(isNew ? {} : { again: row.id }), ...(level ? { level } : {}), onCancel: () => said.cancelled++, onDone: () => said.done++ };
+  const signal = (v) => {
+    let s = v;
+    return [() => s, (n) => (s = typeof n === "function" ? n(s) : n)];
+  };
+  const For = (p, one) => (Array.isArray(p.each) ? p.each.map((x) => one(x)) : null);
+  const Show = (p, ...kids) => (p.when ? kids.map((k) => (typeof k === "function" ? k(() => p.when) : k)) : (p.fallback ?? null));
+  let kinds = 0;
+  let frame;
+  let adopts;
+  const h = (type, props, ...kids) => {
+    const p = props ?? {};
+    if (type === For || type === Show) return type(p, ...kids);
+    if (type === "kind") return void kinds++;
+    if (typeof type === "function" && (type.name === "SetupSheet" || type.name === "Frame")) return type(p);
+    return { type, props: p, kids };
+  };
+  /** What a tree says, a part of the sheet's own drawn as it is read. */
+  const words = (n) => {
+    if (n === null || n === undefined || typeof n === "boolean") return "";
+    if (typeof n !== "object") return String(n);
+    if (Array.isArray(n)) return n.map(words).filter(Boolean).join(" ");
+    if (n.type === "scopes") return n.props.lines.map((l) => `+${l}`).join(" ");
+    if (typeof n.type === "function" && OWN_PARTS.has(n.type.name)) return words(n.type(n.props));
+    return words(n.kids);
+  };
+  const OWN_PARTS = new Set(["Can", "Rise"]);
+  const buttons = (n) => (!n || typeof n !== "object" ? [] : Array.isArray(n) ? n.flatMap(buttons) : [...(n.type === "btn" ? [{ label: words(n.kids), pri: n.props.kind === "pri", press: n.props.onClick }] : []), ...buttons(n.kids)]);
+  const [writes, setupEnd, rowsMade, creates] = await loadMany(["settings/integrations/profileWrites", "settings/integrations/setupEnd", "settings/integrations/madeRows", "settings/integrations/inFlight"]);
+  const S = await loadTsx("settings/integrations/SetupSheet", {
+    "solid-js": { For, Show, createSignal: signal, createMemo: (f) => f, createEffect: () => {}, onSettled: (f) => void f(), onCleanup: (f) => void cleanups.push(f), untrack: (f) => f() },
+    "../../kit": { Btn: "btn", Note: "note", Sheet: "sheet", phone: () => false, toast: (t) => toasts.push(t) },
+    "./launch": { setupRequest: () => request, closeSetup: () => said.closed++ },
+    "./parts": { Scopes: "scopes", permissionsFor: (way, l) => way?.permissions?.[l] ?? [] },
+    "./SetupGuide": { SetupGuide: "guide", guideOnSheet: (_, way, at) => (at.before ? "" : "whole") },
+    "./api": {
+      useCatalog: () => Object.assign(() => [entry], { loaded: () => true, failed: () => false, reload: () => {} }),
+      useMachines: () => Object.assign(() => machines, { loaded: () => true }),
+      integrationRows: () => ({ connections: () => [{ id: "con_1", integration_id: entry.id, default_node_id: MACHINE.id }], profiles: () => [row], policies: () => [], profilesLoaded: () => true }),
+      connectionOf: (all) => all[0],
+      profilesOf: (all) => all,
+      hereMachine: () => "",
+      telegramLack: () => "",
+      ...Object.fromEntries(COMMANDS.map((name) => [name, async (...args) => (sent.push([name, ...args]), answer(name, ...args))])),
+    },
+    "./catalog": { ...C, entryOf: (all) => all[0] },
+    "./SetupFields": { waysMode: () => "", quietWay: () => undefined },
+    "./stripeLink": { isLinkScoped: () => false },
+    "./localImport": { againWays: (ways) => ways, waysByMachine: () => false },
+    "./LocalAdoptPanel": { useLocalAdopt: (o) => ((adopts = o), { found: () => null, running: () => false, press: () => {}, Panel: () => null }) },
+    "./types": { AUTH_KINDS: ["remote_mcp_oauth"] },
+    "./failureCopy": { failureCopy: (reason, fallback) => ({ summary: reason || fallback }) },
+    "./profileWrites": writes,
+    "./setupEnd": setupEnd,
+    "./madeRows": rowsMade,
+    "./inFlight": creates,
+    "./SetupKinds": { KindBody: "kind" },
+  }, h, (text) => {
+    const at = "\n  return (\n    <SheetShell\n      open={props.open()}\n";
+    assert.equal(text.split(at).length, 2, "the Frame's return is where the rig reads the sheet");
+    return text.replace(at, `\n  globalThis.__rmoFrame = { level, guide, needsRaise, idle, wayKey, makeSetup, foot, Raise, Can, stage, why, to, close, said, gone };\n${at.slice(1)}`);
+  });
+  const was = { document: globalThis.document, raf: globalThis.requestAnimationFrame };
+  globalThis.document = { querySelector: () => null, body: {}, activeElement: null };
+  globalThis.requestAnimationFrame = (fn) => (fn(), 0);
+  S.SetupHost();
+  frame = globalThis.__rmoFrame;
+  delete globalThis.__rmoFrame;
+  return {
+    frame, row, sent, toasts, said,
+    kinds: () => kinds,
+    /** Whether a sign-in already on the machine may be offered and pressed now (`useLocalAdopt`). */
+    adoptable: () => adopts.idle(),
+    foot: () => buttons(frame.foot()),
+    labels: () => buttons(frame.foot()).map((b) => (b.pri ? `*${b.label}` : b.label)),
+    body: () => words(frame.Raise()).replace(/\s+/g, " "),
+    can: () => words(frame.Can()),
+    press: (label) => buttons(frame.foot()).find((b) => b.label === label).press(),
+    end: () => {
+      cleanups.forEach((f) => f());
+      globalThis.document = was.document;
+      globalThis.requestAnimationFrame = was.raf;
+    },
+  };
+}
+/** Runs `fn` over a sheet, its timers and the page's globals put back whatever it throws. */
+async function onRaise(o, fn) {
+  const s = await raiseSheet(o);
+  try {
+    await fn(s);
+  } finally {
+    s.end();
+  }
+}
+const rest = () => new Promise((r) => setTimeout(r, 0));
+
+test("a legacy Read-only profile signed in again where only Standard is offered: asked first, with no sign-in drawn and its level as it was", async () => {
+  await onRaise({ tier: "read_only", account: "sam@northfield.example" }, async (s) => {
+    assert.equal(s.frame.needsRaise(), true);
+    assert.equal(s.kinds(), 0, "no kind drawn: nothing can start a sign-in, by a press or by Enter");
+    assert.deepEqual(s.frame.wayKey(), []);
+    assert.equal(s.frame.level(), "read_only", "never raised before the member agrees");
+    assert.equal(s.frame.idle(), false, "the way in, Runs on and what is said under it wait too");
+    assert.deepEqual(s.labels(), ["Cancel", "*Raise to Standard"]);
+    assert.equal(
+      s.body(),
+      "Read-only is no longer offered. Agents cannot use Work until you raise it. Can do Reads and makes changes Read-only to Standard",
+    );
+    assert.equal(s.can(), "", "the kinds' own Can do still says nothing");
+    assert.deepEqual(s.sent, []);
+  });
+  // Said in the profile page's own words, but for whose it is: that page has its name at the top.
+  assert.match(PROFILE, /is no longer offered\. Agents cannot use this profile until you raise it\./);
+});
+
+test("no sign-in already on the machine is offered while the raise is asked, and one is once it is agreed to", async () => {
+  await onRaise({ tier: "read_only" }, async (s) => {
+    assert.equal(s.adoptable(), false, "it would sign in at a level nobody agreed to");
+    s.press("Raise to Standard");
+    assert.equal(s.adoptable(), true);
+  });
+  for (const o of [{ tier: "standard" }, { isNew: true }]) await onRaise(o, async (s) => assert.equal(s.adoptable(), true, JSON.stringify(o)));
+});
+
+test("the raise lists the new level's own permissions where its way names them, never the kept one's", async () => {
+  const permissions = { read_only: ["Read records"], standard: ["Read records", "Create and edit records"] };
+  await onRaise({ tier: "read_only", permissions }, async (s) => {
+    assert.match(s.body(), /Can do Read-only to Standard \+Read records \+Create and edit records$/);
+    s.press("Raise to Standard");
+    assert.equal(s.can(), "Can do Standard +Read records +Create and edit records", "the same rows, at the level agreed to");
+  });
+});
+
+test("how it is set up waits for the raise too: said once it is agreed to, and only to a profile that never signed in", async () => {
+  await onRaise({ tier: "read_only" }, async (s) => {
+    assert.equal(s.frame.guide(), "", "the raise is the one thing asked");
+    s.press("Raise to Standard");
+    assert.equal(s.frame.guide(), "whole");
+  });
+  await onRaise({ tier: "read_only", okAt: 1 }, async (s) => {
+    s.press("Raise to Standard");
+    assert.equal(s.frame.guide(), "", "set up already");
+  });
+  await onRaise({ tier: "standard" }, async (s) => assert.equal(s.frame.guide(), "whole", "no raise: as on any sheet"));
+});
+
+test("a double press on Raise stops there: the sign-in that takes its place is started by a press of its own", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  await onRaise({ tier: "read_only" }, async (s) => {
+    let started = 0;
+    s.press("Raise to Standard");
+    s.frame.makeSetup("").use({ act: () => ({ label: "Continue to Example", on: () => started++ }) });
+    assert.deepEqual(s.labels(), ["Cancel", "*Continue to Example"]);
+    t.mock.timers.tick(200);
+    s.press("Continue to Example");
+    assert.equal(started, 0, "the second half of a double press");
+    t.mock.timers.tick(400);
+    s.press("Continue to Example");
+    assert.equal(started, 1);
+    s.press("Continue to Example");
+    assert.equal(started, 2, "no other press is held back");
+  });
+});
+
+test("Cancel on the raise closes the sheet: nothing sent, nothing changed", async () => {
+  await onRaise({ tier: "read_only" }, async (s) => {
+    s.press("Cancel");
+    await rest();
+    assert.deepEqual(s.sent, []);
+    assert.equal(s.row.capability_tier, "read_only");
+    assert.deepEqual(s.said, { cancelled: 1, closed: 1, done: 0 });
+    assert.deepEqual(s.toasts, []);
+  });
+});
+
+test("Raise to Standard: the sign-in is drawn in place at Standard, says what that lets it do, and nothing is written yet", async () => {
+  await onRaise({ tier: "read_only" }, async (s) => {
+    const [, raise] = s.foot();
+    raise.press();
+    assert.equal(s.frame.needsRaise(), false);
+    assert.equal(s.frame.level(), "standard");
+    assert.deepEqual(s.frame.wayKey(), ["|remote_mcp_oauth"], "the kind is drawn");
+    assert.equal(s.frame.makeSetup("").level(), "standard", "the level the sign-in starts at");
+    assert.equal(s.frame.idle(), true);
+    assert.match(s.can(), /Can do.*Reads and makes changes.*Standard/, "the raised level stays in sight before Continue");
+    assert.equal(s.frame.said(), "Can do: Standard");
+    assert.ok(!s.labels().some((l) => l.includes("Raise to")));
+    // A second press that was already on its way does nothing more.
+    raise.press();
+    assert.deepEqual(s.sent, [], "agreeing writes nothing: the sign-in has to answer first");
+    // A try that fails, runs out or is closed leaves the record's level as it was, and is not asked about again.
+    s.frame.to("failed", "It did not answer.");
+    s.frame.to("expired");
+    assert.equal(s.frame.needsRaise(), false);
+    s.frame.close();
+    await rest();
+    assert.deepEqual(s.sent, []);
+    assert.equal(s.said.done, 0);
+  });
+});
+
+test("once the sign-in has answered, the agreed level is kept, unless the hub has raised the profile already", async () => {
+  const finish = async (s) => {
+    s.press("Raise to Standard");
+    await s.frame.makeSetup("").finish({ lead: "Connected to ", profile: "ipr_again", connection: "con_1" });
+    await rest();
+  };
+  await onRaise({ tier: "read_only" }, async (s) => {
+    await finish(s);
+    assert.deepEqual(s.sent, [["profileUpdate", { profile: "ipr_again", capability_tier: "standard" }]]);
+    assert.deepEqual([s.said.done, s.toasts], [1, ["Work signed in again"]]);
+  });
+  for (const now of ["standard", "admin"]) {
+    await onRaise({ tier: "read_only", levels: ["standard", "admin"] }, async (s) => {
+      s.row.capability_tier = now;
+      await finish(s);
+      assert.deepEqual(s.sent, [], `at ${now} already: not written again, and never lowered`);
+      assert.equal(s.said.done, 1);
+    });
+  }
+});
+
+test("a new level the hub did not save is said, never closed as raised; Try again writes it", async () => {
+  const answers = [{ ok: false, reason: "The hub is busy." }, { ok: true, output: {} }];
+  await onRaise({ tier: "read_only", answer: () => answers.shift() }, async (s) => {
+    s.press("Raise to Standard");
+    await s.frame.makeSetup("").finish({ lead: "Connected to ", profile: "ipr_again", connection: "con_1" });
+    assert.deepEqual([s.frame.stage(), s.frame.why()], ["failed", "The hub is busy."]);
+    assert.deepEqual([s.said.done, s.toasts], [0, []]);
+    assert.deepEqual(s.labels(), ["Cancel", "*Try again"]);
+    s.press("Try again");
+    await rest();
+    assert.equal(s.sent.length, 2);
+    assert.deepEqual([s.said.done, s.toasts], [1, ["Work signed in again"]]);
+  });
+});
+
+test("the raise goes to the lowest level offered, and a profile that names no level counts as Standard", async () => {
+  await onRaise({ tier: "read_only", levels: ["standard", "admin"] }, async (s) => {
+    assert.deepEqual(s.labels(), ["Cancel", "*Raise to Standard"]);
+    s.press("Raise to Standard");
+    assert.equal(s.frame.level(), "standard");
+  });
+  await onRaise({ levels: ["admin"] }, async (s) => {
+    assert.equal(s.frame.level(), "standard");
+    assert.deepEqual(s.labels(), ["Cancel", "*Raise to Admin"]);
+    assert.match(s.body(), /^Standard is no longer offered\..* Can do Full access Standard to Admin$/);
+  });
+});
+
+test("no raise is asked where none happens: asked for already, held down, still offered, a new profile, or no levels", async () => {
+  for (const [o, level, why] of [
+    [{ tier: "read_only", level: "standard" }, "standard", "the profile page asked already (`req.level`)"],
+    [{ tier: "admin", levels: ["read_only", "standard"] }, "standard", "held down"],
+    [{ tier: "read_only", levels: ["read_only", "standard"] }, "read_only", "still offered"],
+    [{ levels: ["standard"] }, "standard", "no level named reads as Standard"],
+    [{ isNew: true }, "standard", "a new profile"],
+    [{ tier: "read_only", levels: [] }, undefined, "no levels offered"],
+  ]) {
+    await onRaise(o, async (s) => {
+      assert.equal(s.frame.needsRaise(), false, why);
+      assert.equal(s.kinds(), 1, `${why}: its sign-in is drawn at once`);
+      assert.equal(s.frame.level(), level, why);
+      assert.ok(!s.labels().some((l) => l.includes("Raise to")), why);
+      assert.deepEqual(s.sent, []);
+    });
+  }
+});
+
+test("a machine that is gone, or a way no longer offered, is said before the raise, and no sign-in is drawn under it", async () => {
+  await onRaise({ tier: "read_only", machines: [{ ...MACHINE, id: "nod_b", name: "Laptop" }] }, async (s) => {
+    assert.equal(s.frame.gone(), true);
+    assert.equal(s.frame.needsRaise(), false);
+    assert.equal(s.kinds(), 0);
+    assert.ok(!s.labels().some((l) => l.includes("Raise to")));
+  });
+  await onRaise({ tier: "read_only", provider: "old_way" }, async (s) => {
+    assert.equal(s.frame.needsRaise(), false);
+    assert.equal(s.kinds(), 0);
+    assert.deepEqual(s.labels(), ["*Close"]);
+  });
 });

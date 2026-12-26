@@ -153,8 +153,8 @@ test("Settings 1: the areas are made once, with the whole record; U5-C's areas f
   assert.match(fn(settings, "SettingsPlace"), /<SettingsAt path=\{path\(\)\} go=\{goTo\} leave=\{leaveSettings\} areas=\{settingsAreaSlots\(\)\} settings=\{list\(\) \?\? \[\]\} routed \/>/);
   assert.match(fn(settings, "SettingsSide"), /areas=\{settingsAreaSlots\(\)\} settings=\{list\(\) \?\? \[\]\}/);
   // An area no slot fills is not listed and is not searched.
-  assert.match(fn(settings, "SettingsAreaList"), /SETTINGS_AREAS\.filter\(\(a\) => a\.group === group && !!defs\(\)\[a\.id\]\)/);
-  assert.match(fn(settings, "settingsFinds"), /if \(!defs\[a\.id\]\) continue;/);
+  assert.match(fn(settings, "SettingsAreaList"), /SETTINGS_AREAS\.filter\(\(a\) => a\.group === group && shownArea\(defs\(\)\[a\.id\]\)\)/);
+  assert.match(fn(settings, "settingsFinds"), /if \(!shownArea\(defs\[a\.id\]\)\) continue;/);
 });
 
 test("Settings 1: a project's page is a page of the place, New project's old address opens the sheet; Back goes where it was opened from, else the list", () => {
@@ -187,16 +187,16 @@ test("U5-A R10: after a change of page the focus is on the page's name unless th
 
 test("Settings 3: a find opens its page and brings its row into view a moment", () => {
   const list = fn(settings, "SettingsAreaList");
-  assert.match(list, /if \(f\.name !== AREA_NAME\.get\(area\)\) reveal\(f\.name, "\.us-page"\);/);
+  assert.match(list, /if \(f\.name !== AREA_NAME\.get\(area\)\) reveal\(f\.name, area === "projects" \? "\.pjp" : "\.us-page", \{ or: f\.or, focus: !!f\.adv \}\);/);
   assert.match(css, /\[data-found\]\{/);
 });
 
 // ------------------------------------------------------------ U5-A residuals
 
-test("U5-A R1: the count's field keeps the kit's 16px on the phone; the file ends without a blank line", () => {
+test("U5-A R1: the count's field keeps the kit's type on the phone; the file ends without a blank line", () => {
   const phone = css.match(/html\[data-u-at="phone"\] \.us-step > \.us-step-n \{([^}]*)\}/);
   assert.ok(phone, "the phone's own rule");
-  assert.ok(!/font\s*:/.test(phone[1]), "no font on the phone: the kit's 16px wins (no iOS zoom)");
+  assert.ok(!/font\s*:/.test(phone[1]), "no font on the phone: the kit's own type wins");
   assert.match(phone[1], /width: calc\(5ch \+ 4px\);\s*min-width: 44px;\s*height: 44px;\s*margin-block: -4px;\s*padding: 0;/, "a finger's 44, the box reaching over the pill's clear border (#26945)");
   assert.match(css, /@supports \(field-sizing: content\) \{\s*html\[data-u-at="phone"\] \.us-step > \.us-step-n \{\s*width: auto;\s*max-width: 7ch;/, "as wide as what it holds: room for five digits (a job count of 10000)");
   assert.ok(!/\.us-step > \.us-step-n,\s*html/.test(css), "the two selectors are apart");
@@ -258,7 +258,7 @@ test("U1-Nav Stage 3 note: the dock is the one writer of html[data-u-dock]; a fl
   assert.match(foot, /setUp\(\(n\) => n \+ 1\);\s*return \(\) => void setUp\(\(n\) => Math\.max\(0, n - 1\)\);/);
   assert.match(dock, /import \{ dockOn \} from "\.\/dockOn";/);
   assert.match(dock, /export \{ dockOn \};/);
-  assert.match(source("shell/dockOn.ts"), /export const dockSettled = \(\): boolean => phone\(\) && dockState\(place\(\), phone\(\) && drawer\(\)\)\.shown && footsUp\(\) === 0;/);
+  assert.match(source("shell/dockOn.ts"), /export const dockSettled = \(\): boolean => phone\(\) && !isPopoutWindow\(\) && dockState\(place\(\), phone\(\) && drawer\(\)\)\.shown && footsUp\(\) === 0;/);
   assert.match(source("shell/dockOn.ts"), /export const dockOn = \(\): boolean => dockSettled\(\) \|\| \(phone\(\) && swipePeeking\(\)\);/, "drawn under a swipe back's peek too, whatever foot the finger is leaving");
   const writers = ["shell/Dock.tsx", "kit/PhoneFoot.tsx", "App.tsx", "kit/frame.ts", "kit/Toast.tsx"].filter((f) => /dataset\.uDock\s*=/.test(source(f)));
   assert.deepEqual(writers, ["shell/Dock.tsx"]);
@@ -294,7 +294,7 @@ test("P1-3(a): asked for no tab, Settings opens the place itself (the phone's li
 });
 
 test("P2-4: a find on a page drawn with the kit's rows reaches its row", () => {
-  const reveal = fn(settings, "reveal");
+  const reveal = fn(source("settings/reveal.ts"), "look");
   assert.equal((reveal.match(/\.us-row-n,\.u-row-n/g) ?? []).length, 2);
 });
 

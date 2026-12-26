@@ -858,11 +858,11 @@ async function inMode(app, mode) {
   await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === ${J(mode)} && !!document.querySelector('.bd .app')`, 30_000);
 }
 /**
- * A lit ask's row as seen: its answer's chip (Approve) and Snooze's pill, each one's contrast against the lit row (every
+ * A lit ask's row as seen: its answer's chip (Approve; a button of its own where the hub offers the row's menu) and Snooze's pill, each one's contrast against the lit row (every
  * ground under it painted in turn), the chip's own words on it, and its shape: a capsule, no outline, no shadow.
  */
 const chipTones = (li) => `(() => {
-  const l = ${li}, chip = l.querySelector(':scope > .ar .rt'), snooze = l.querySelector(':scope > .ra button');
+  const l = ${li}, chip = l.querySelector(':is(:scope > .ar .rt, .akr-ch-p)'), snooze = l.querySelector(':scope > .ra button');
   const cv = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
   const under = (e) => { const all = []; for (let x = e; x; x = x.parentElement) all.unshift(getComputedStyle(x).backgroundColor); return all; };
   const seen = (all) => { cv.fillStyle = '#fff'; cv.fillRect(0, 0, 1, 1); for (const c of all) { cv.fillStyle = c; cv.fillRect(0, 0, 1, 1); } return [...cv.getImageData(0, 0, 1, 1).data].slice(0, 3); };
@@ -897,12 +897,13 @@ test("the phone Inbox, lit: Approve reads apart from the row, as Snooze does, in
       await step(`${mode}: swiped open`);
       await inMode(app, mode);
       await app.run(`__pill.go({ project: ${J(ask.project)}, screen: { kind: "needs" } })`);
-      await app.until(`!!(${li})?.querySelector(':scope > .ar .rt')`, 20_000);
+      await app.until(`!!(${li})?.querySelector(':is(:scope > .ar .rt, .akr-ch-p)')`, 20_000);
       await sleep(600);
       await swipeAt(app, li, 210, -150);
       const m = await app.run(chipTones(li));
       console.log(`tones phone ${mode} ${J(m)}`);
       await picture(app, `6-phone-${mode}-inbox-open`);
+      assert.ok(await app.run(`(${li}).querySelector(':is(:scope > .ar .rt, .akr-ch-p)').checkVisibility({ visibilityProperty: true })`), `phone ${mode}: the answer still read, swiped`);
       assertChip(m, `phone ${mode}`);
       await shutRow(app);
     }
@@ -941,7 +942,7 @@ test("the tablet Inbox: \"3 behind\" 8px after the title, at rest and swiped; a 
         await inMode(app, mode);
         await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
         await app.run(`__pill.go({ project: ${J(ask.project)}, screen: { kind: "needs" } })`);
-        await app.until(`!!(${li})?.querySelector('.akr-wt') && !!(${li})?.querySelector(':scope > .ar .rt')`, 20_000);
+        await app.until(`!!(${li})?.querySelector('.akr-wt') && !!(${li})?.querySelector(':is(:scope > .ar .rt, .akr-ch-p)')`, 20_000);
         await sleep(600);
         const rest = await app.run(gap(rtl)), was = await app.run(words(rtl));
         const b = await app.run(`(() => { const r = (${li}).getBoundingClientRect(); return { left: r.left, right: r.right }; })()`);
@@ -1011,15 +1012,21 @@ const beforeMark = (li, rtl) => `(() => { const l = ${li}; l.removeAttribute('da
 for (const [what, width, height] of [["phone", 390, 844], ["iPad in portrait", 834, 1194]]) {
   test(`Agent Activity on ${what === "phone" ? "a" : "an"} ${what}, a row swiped left: its title stays at the start edge, cut at the end; the state word clear of the tray; a long swipe gives the title the room`, async (t) => {
     // With room for its turn to run: a thread still queued has no time on its second line, and the long swipe hides it.
-    const app = await openAppWithRoom({ width, height, signal: t.signal });
+    const app = await openAppWithRoom({ width, height, quiet: true, signal: t.signal });
     try {
       await touchOnly(app);
       const project = app.world.projects[0];
       const TITLE = "Quarterly review of the release checklist and the nightly rebuild";
-      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "agent-discussions" } })`);
-      const id = await app.until(`[...document.querySelectorAll('.main.ags li.ags-r2')].find((l) => l.querySelector('.ra .stl') && l.querySelector('.ags-at'))?.dataset.id`, 40_000);
+      // A thread of the test's own, its one turn told and the demo at rest: no row changes place under the finger.
+      const id = ownAgentThread(app, project, "Release checklist");
+      const thread = () => rows(app.hub, "thread").find((t) => t.id === id);
+      cmd(app.hub, "thread.send", { thread: id, text: "Go through the checklist." });
+      await waitFor("its turn told", () => thread()?.last_turn && !thread().turn && thread().state !== "running" && thread().state !== "queued", 60_000);
       cmd(app.hub, "thread.rename", { thread: id, title: TITLE });
+      await demoAtRest(app);
+      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "agent-discussions" } })`);
       const li = `document.querySelector('.main.ags li.ags-r2[data-id="${id}"]')`;
+      await app.until(`!!${li}?.querySelector('.ra .stl') && !!${li}.querySelector('.ags-at')`, 40_000);
       for (const dir of ["ltr", "rtl"]) {
         const rtl = dir === "rtl";
         await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
@@ -1066,7 +1073,7 @@ for (const [what, width, height] of [["phone", 390, 844], ["iPad in portrait", 8
         const back = await app.run(now);
         assert.ok(back.start === rest.start && back.h === rest.h && back.wordShown && back.at && back.pin === rest.pin && back.sw === null, `shut, back as it was: ${J({ rest, back })}`);
       }
-      assert.notEqual(rows(app.hub, "thread").find((t) => t.id === id)?.state, "archived", "nothing settled");
+      assert.notEqual(thread()?.state, "archived", "nothing settled");
     } finally {
       await app.close();
     }
@@ -1475,8 +1482,13 @@ async function picture(app, name, clip = null, scale = 1) {
 }
 /** The box round an element, `by` px more on each side, for a picture close up. */
 const around = (el, by = 12) => `(() => { const r = (${el}).getBoundingClientRect(); return { x: Math.max(0, r.left - ${by}), y: Math.max(0, r.top - ${by}), width: r.width + ${2 * by}, height: r.height + ${2 * by} }; })()`;
+/**
+ * The pointer over an element, brought into view. In a thread, a wheel up comes first, as the reader's own scroll does:
+ * a thread just opened holds its end every frame until then (follow.ts) and would scroll the element away again. Where
+ * it stands is read a frame later, once the scroll has settled.
+ */
 const pointAt = async (app, el, block = "nearest") => {
-  const at = await app.run(`(() => { const e = ${el}; e.scrollIntoView({ block: ${J(block)}, inline: 'nearest' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  const at = await app.run(`(async () => { const e = ${el}; e.closest('.th .msgs')?.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, bubbles: true })); e.scrollIntoView({ block: ${J(block)}, inline: 'nearest' }); await new Promise((f) => requestAnimationFrame(f)); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
   await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
   await sleep(350);
 };
@@ -1507,16 +1519,18 @@ test("the desktop Inbox under a mouse and the keys: a lit row's Approve stands o
   try {
     const ask = await waitedAsk(app);
     const li = `document.querySelector('.main.akn ul.akrl > li.akr[data-ask-id="${ask.id}"]')`;
-    const chip = `${li}.querySelector(':scope > .ar .rt')`;
+    // Its answer's pill: in the row's button, or (where the hub offers the row's menu) a button of its own beside it.
+    const chip = `${li}.querySelector(':is(:scope > .ar .rt, .akr-ch-p)')`;
+    const over = `(${li}.querySelector('[data-choose]') ?? ${li}.querySelector(':scope > .ar'))`;
     for (const mode of ["ink", "paper"]) {
       await inMode(app, mode);
       await app.run(`__pill.go({ project: ${J(ask.project)}, screen: { kind: "needs" } })`);
       await app.until(`!!${li} && !!${chip}`, 20_000);
       await sleep(600);
       const rest = await app.run(fillOf(chip));
-      await pointAt(app, `${li}.querySelector(':scope > .ar')`);
+      await pointAt(app, over);
       const hovered = await app.run(fillOf(chip));
-      assert.ok(await app.run(`${li}.querySelector(':scope > .ar').matches(':hover')`), `${mode}: the pointer is on the row`);
+      assert.ok(await app.run(`${over}.matches(':hover')`), `${mode}: the pointer is on what lights the pill`);
       await picture(app, `1-desktop-${mode}-inbox-hover`);
       await picture(app, `1-zoom-${mode}-after`, await app.run(around(li, 8)));
       if (process.env.SETTLE_SHOTS) {
@@ -1565,7 +1579,7 @@ test("the desktop Inbox, a project with no icon: its letter's tile, an answer's 
     const asked = `document.querySelector('.main.akn ul.akrl > li.akr[data-ask-id]')`;
     const told = `document.querySelector('.main.akn li.akno[data-notice-id="${notice}"]')`;
     const tile = (li) => `${li}.querySelector(':scope > .ar > .akr-pi .pic.ltr')`;
-    const chip = `${asked}.querySelector(':scope > .ar .rt')`, file = `${told}.querySelector('.akno-att')`;
+    const chip = `${asked}.querySelector(':is(:scope > .ar .rt, .akr-ch-p)')`, file = `${told}.querySelector('.akno-att')`;
     const faults = [];
     for (const mode of ["ink", "paper"]) {
       await inMode(app, mode);
@@ -1575,8 +1589,11 @@ test("the desktop Inbox, a project with no icon: its letter's tile, an answer's 
       await pointAway(app);
       const at = { rest: { letter: await app.run(fillOf(tile(asked))), pill: await app.run(fillOf(chip)), file: await app.run(fillOf(file)) } };
       await pointAt(app, `${asked}.querySelector(':scope > .ar')`);
-      at.hovered = { letter: await app.run(fillOf(tile(asked))), pill: await app.run(fillOf(chip)) };
+      at.hovered = { letter: await app.run(fillOf(tile(asked))) };
       await picture(app, `7-zoom-${mode}-letter-hovered`, await app.run(around(asked, 8)));
+      // The pill lights with the row's button it is in, or under the pointer itself where it is a button of its own.
+      await pointAt(app, `(${asked}.querySelector('[data-choose]') ?? ${asked}.querySelector(':scope > .ar'))`);
+      at.hovered.pill = await app.run(fillOf(chip));
       await pointAt(app, `${told}.querySelector(':scope > .ar')`);
       at["notice hovered"] = { letter: await app.run(fillOf(tile(told))), file: await app.run(fillOf(file)) };
       await pointAway(app);
@@ -1620,9 +1637,9 @@ test("the desktop Inbox, a project with no icon: its letter's tile, an answer's 
 });
 
 // The same letter on a row under a finger: swiped either way it once kept its tile's resting colour, 1.04:1 on the lit row.
-test("the Inbox by finger, a project with no icon: its letter's tile stands off a swiped row, either way, on a desktop's width, a tablet and a phone, in Ink and Paper; back as it was once shut", async (t) => {
-  const faults = [];
-  for (const [what, width, height] of [["desktop", 1440, 900], ["tablet", 834, 1194], ["phone", 390, 844]]) {
+for (const [what, width, height] of [["desktop", 1440, 900], ["tablet", 834, 1194], ["phone", 390, 844]]) {
+  test(`the Inbox by finger, a project with no icon: its letter's tile stands off a swiped row, either way, on a ${what === "desktop" ? "desktop's width" : what}, in Ink and Paper; back as it was once shut`, async (t) => {
+    const faults = [];
     const app = await openAppWithRoom({ width, height, quiet: true, signal: t.signal });
     try {
       await touchOnly(app);
@@ -1668,12 +1685,12 @@ test("the Inbox by finger, a project with no icon: its letter's tile stands off 
         console.log(`swiped letter ${at} ${J(seen)}`);
       }
       assert.ok(ids.every((id) => rows(app.hub, "ask").find((a) => a.id === id)?.state === "open"), "nothing answered");
+      assert.deepEqual(faults, []);
     } finally {
       await app.close();
     }
-  }
-  assert.deepEqual(faults, []);
-});
+  });
+}
 
 // Every kit icon button under an iPad's trackpad: the fill a mouse's hover has, in the circle it paints, its icon bright.
 test("an iPad's trackpad over the kit's icon buttons: Find, Dismiss, Approve, Wrap and Copy fill to their own circle and brighten; under a finger alone nothing sticks", async (t) => {
@@ -1825,56 +1842,36 @@ test("the tablet Inbox: a row swiped while its neighbour still closes shows no h
   }
 });
 
-/**
- * `once` run on Agent Activity's list as it stands. The seed's own tasks end while a test runs: their rows settle, close
- * and change places, so a finger lands on another row. When the list did change under it, it is run again (4 times at
- * most), the finger lifted first; when it did not, what it said stands.
- */
-async function whileListStands(app, what, once) {
-  const list = () => app.run(`JSON.stringify([...document.querySelectorAll('.main.ags li[data-id]')].map((l) => [l.dataset.id, l.querySelector('.ags-w')?.textContent.trim() ?? '']))`);
-  for (let i = 1; ; i++) {
-    const was = await list();
-    try {
-      return await once();
-    } catch (e) {
-      if (i >= 4 || (await list()) === was) throw e;
-      console.log(`step: (the list changed meanwhile; ${what} once more) ${String(e.message ?? e).slice(0, 120)}`);
-      await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }).catch(() => {});
-      await shutRow(app);
-      // Until it has stood still for a second.
-      for (let last = "", n = 0; n < 10 && last !== (last = await list()); n++) await sleep(1000);
-    }
-  }
-}
-
 for (const [what, width, height] of [["phone", 390, 844], ["tablet", 834, 1194]]) {
   test(`Agent Activity in Paper on a ${what}, a row swiped left: its title from the start edge, clear of the tray, the pills drawn on Paper's own ground`, async (t) => {
-    const app = await openAppWithRoom({ width, height, signal: t.signal });
+    const app = await openAppWithRoom({ width, height, quiet: true, signal: t.signal });
     try {
       await touchOnly(app);
       const project = app.world.projects[0];
       const TITLE = "Quarterly review of the release checklist and the nightly rebuild";
+      // A thread of the test's own, its one turn told and the demo at rest: no row changes place under the finger.
+      const id = ownAgentThread(app, project, TITLE);
+      const thread = () => rows(app.hub, "thread").find((t) => t.id === id);
+      cmd(app.hub, "thread.send", { thread: id, text: "Go through the checklist." });
+      await waitFor("its turn told", () => thread()?.last_turn && !thread().turn && thread().state !== "running" && thread().state !== "queued", 60_000);
+      await demoAtRest(app);
       await inMode(app, "paper");
       await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "agent-discussions" } })`);
-      const id = await app.until(`[...document.querySelectorAll('.main.ags li.ags-r2')].find((l) => l.querySelector('.ra .stl') && l.querySelector('.ags-at'))?.dataset.id`, 40_000);
-      cmd(app.hub, "thread.rename", { thread: id, title: TITLE });
       const li = `document.querySelector('.main.ags li.ags-r2[data-id="${id}"]')`;
-      await app.until(`${li}?.querySelector('.ags-t')?.textContent === ${J(TITLE)}`, 20_000);
+      await app.until(`${li}?.querySelector('.ags-t')?.textContent === ${J(TITLE)} && !!${li}.querySelector('.ags-at')`, 40_000);
       await app.run(reveal(li));
       await sleep(1200);
-      await whileListStands(app, `${what} paper`, async () => {
-        const now = activityNow(li, false);
-        const rest = await app.run(now);
-        const b = await app.run(`(() => { const r = (${li}).getBoundingClientRect(); return { right: r.right }; })()`);
-        await swipeAt(app, li, b.right - 160, -150);
-        const open = await app.run(now);
-        const { ground, on } = await app.run(fillOf(`${li}.querySelector('.ags-t')`));
-        console.log(`agents paper ${what} ${J({ rest, open, ground, on })}`);
-        await picture(app, `6-${what}-paper-ltr-agents-open`);
-        assert.deepEqual(ground, [244, 244, 241], "Paper's ground, the frame's own");
-        assert.ok(on.every((c) => c > 200), `the lit row is Paper's too: ${J(on)}`);
-        assert.ok(Math.abs(open.start - rest.start) <= 1 && open.w >= 120 && open.clear >= 4 && open.wordShown && open.wordClear >= 4 && open.h === rest.h, J({ rest, open }));
-      });
+      const now = activityNow(li, false);
+      const rest = await app.run(now);
+      const b = await app.run(`(() => { const r = (${li}).getBoundingClientRect(); return { right: r.right }; })()`);
+      await swipeAt(app, li, b.right - 160, -150);
+      const open = await app.run(now);
+      const { ground, on } = await app.run(fillOf(`${li}.querySelector('.ags-t')`));
+      console.log(`agents paper ${what} ${J({ rest, open, ground, on })}`);
+      await picture(app, `6-${what}-paper-ltr-agents-open`);
+      assert.deepEqual(ground, [244, 244, 241], "Paper's ground, the frame's own");
+      assert.ok(on.every((c) => c > 200), `the lit row is Paper's too: ${J(on)}`);
+      assert.ok(Math.abs(open.start - rest.start) <= 1 && open.w >= 120 && open.clear >= 4 && open.wordShown && open.wordClear >= 4 && open.h === rest.h, J({ rest, open }));
     } finally {
       await app.close();
     }

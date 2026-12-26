@@ -18,7 +18,8 @@
 //!   `TMPDIR`, `BAKU_RUNTIME_DIR`, Git's global config (`GIT_CONFIG_GLOBAL`)
 //!   and the manifest's `extra_dir_envs` point into
 //!   `<data>/integrations/profiles/<integration>/<profile>/`, each folder
-//!   `0700`, and `HOME` too on Linux (never on macOS, `rules` §3: the
+//!   `0700`, and `HOME` too on Linux (on macOS only for a manifest that
+//!   opts in, `profiles.isolate_home`; else never, `rules` §3: the
 //!   person's `~/Library` and login Keychain are found from it). Its
 //!   non-secret seed files are written there before it runs, never through
 //!   a link.
@@ -73,7 +74,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pill_proto::integrations_exec::{
-    baseline_equivalent, bind_args, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, blocked_prefix, blocked_subcommand_reason, starts_with_flag, normalized_blocked_flag, check_argv, cleanup_args, dotted_flag, dotted_flag_reason, env_name_ok, env_reserved, empty_env_ref_reason, escape_reason, fill_id, proxied_empty_env_ref, proxied_escaping_word_with, EscapeOptions, http_probe_url_check, ip_is_public, isolates_home, mcp_probe_tool_check, pair_status_of,
+    baseline_equivalent, bind_args, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, blocked_prefix, blocked_subcommand_reason, starts_with_flag, normalized_blocked_flag, check_argv, cleanup_args, dotted_flag, dotted_flag_reason, env_name_ok, env_reserved, empty_env_ref_reason, escape_reason, fill_id, proxied_empty_env_ref, proxied_escaping_word_with, EscapeOptions, http_probe_url_check, ip_is_public, isolates_home, mcp_probe_tool_check, pair_status_of, paired_ids,
     profile_key_check, profile_subdir_check, program_check, scrub, scrub_forms, scrub_with_forms, session_of, with_dirs, ExtensionPairSpec, HostProof, HttpProbe, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, McpProbe,
     IntegrationRunOutput, IntegrationRunSpec, OwnerStep, PairLink, SeedFile, BROWSER_ID, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_STDIN_MOST, EXEC_TIMEOUT_MOST_MS, GIT_CONFIG_GLOBAL, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, MIN_SECRET_LEN,
     PASSTHROUGH_ENV, PAIR_STEP_MS, REDACTED, SHARED, TELEMETRY_BASELINE, URL_MOST, InstallOrder, InstallStep, SecretMap, INSTALL_DIR, INSTALL_ENV, INSTALL_PASSTHROUGH_ENV, RELEASE_DOWNLOAD_CEILING, RELEASE_UNPACK_CEILING,
@@ -93,9 +94,11 @@ use crate::tasks::{AbortOnDrop, REAP, kill_within};
 mod appdrop;
 mod aws_sso;
 mod browser_use_live;
+mod oauth_device;
 mod imagemagick_policy;
 mod local_permission;
 mod local_import;
+mod local_signin;
 mod mcp_probe;
 mod owner_step;
 pub(crate) use owner_step::callback_for;
@@ -266,7 +269,7 @@ const PAIR_OUTPUT_MOST: usize = 64 * 1024;
 /// Programs that run other programs or code they are given: never run
 /// directly, whatever links lead to them.
 const REFUSED: &[&str] = &[
-    "sh", "bash", "rbash", "bash-static", "zsh", "dash", "ash", "fish", "ksh", "mksh", "csh", "tcsh", "nu", "elvish", "xonsh", "env", "sudo", "doas", "su", "xargs", "nohup", "nice", "timeout", "stdbuf", "busybox", "toybox", "osascript", "open",
+    "sh", "bash", "rbash", "bash-static", "zsh", "dash", "ash", "fish", "ksh", "mksh", "csh", "tcsh", "nu", "elvish", "xonsh", "env", "sudo", "doas", "su", "xargs", "nohup", "nice", "timeout", "stdbuf", "busybox", "toybox", "coreutils", "osascript", "open",
     "npx", "bunx", "pnpx", "cmd", "powershell", "pwsh", "python", "python2", "python3", "pypy", "node", "nodejs", "deno", "bun", "ruby", "perl", "php", "lua", "luajit", "rscript", "r", "java", "tclsh", "wish",
     "awk", "gawk", "mawk", "sed", "expect", "script",
 ];
@@ -284,6 +287,10 @@ pub fn start(data: &Path) {
     let swept = sweep_orphaned_installs(data);
     if swept > 0 {
         tracing::info!(swept, "downloads and stagings of releases left behind were removed");
+    }
+    let swept = local_signin::sweep(data);
+    if swept > 0 {
+        tracing::info!(swept, "sign-ins cut short as they were copied were put right");
     }
     if let Err(why) = renew_host_proof(data) {
         tracing::warn!("no host proof was made, so no browser is set up from this machine's screen until the node starts again: {why}");
@@ -361,6 +368,10 @@ fn kind_of(result: &IntegrationResult) -> &'static str {
         IntegrationResult::SecretsStatus { .. } => "secrets_status",
         IntegrationResult::SecretsSaved { .. } => "secrets_saved",
         IntegrationResult::SecretImported { .. } => "secret_imported",
+        IntegrationResult::LocalSigninDetected { .. } => "local_signin_detected",
+        IntegrationResult::LocalSigninAdopted { adopted: true, .. } => "local_signin_adopted",
+        IntegrationResult::LocalSigninAdopted { .. } => "local_signin_not_adopted",
+        IntegrationResult::LocalSigninCancelled { .. } => "local_signin_cancelled",
         IntegrationResult::SecretsCleared { .. } => "secrets_cleared",
         IntegrationResult::ProfileWiped { .. } => "profile_wiped",
         IntegrationResult::ThreadSessionsPurged { .. } => "thread_sessions_purged",
@@ -710,6 +721,10 @@ struct Prepared {
     /// its standard input and output on a pseudo-terminal. Never an agent's
     /// run, never a confined one.
     terminal: bool,
+    /// What it prints before it waits for a key at that terminal
+    /// ([`IntegrationRunSpec::terminal_enter_on`]): a live session's alone
+    /// ([`owner_step`]) answers it.
+    enter_on: Option<String>,
 }
 
 impl Prepared {
@@ -1006,6 +1021,22 @@ impl Runner {
             Wanting(waiting.clone())
         });
         self.profile_lock(integration, profile).lock_owned().await
+    }
+
+    /// [`Runner::change_turn`] for an order that signs a profile in or out by
+    /// its secrets: what an adoption left open of it is closed first
+    /// ([`local_signin::close_open`]), in this one turn, so the change is
+    /// made with nothing between the two. Refused where the profile was
+    /// removed while it waited: the change would make it again. (Only of what
+    /// can be adopted: any other's is as it was.)
+    async fn sign_in_turn(&self, integration: &str, profile: &str) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+        let wipes = local_import::wipes_of(self, integration, profile);
+        let turn = self.change_turn(integration, profile).await;
+        if local_signin::adoptable(integration) && local_import::wipes_of(self, integration, profile) != wipes {
+            return Err(owner_step::PROFILE_REMOVED.to_owned());
+        }
+        local_signin::close_open(self, integration, profile)?;
+        Ok(turn)
     }
 
     /// The lock one version of an integration is installed under.
@@ -1560,7 +1591,7 @@ impl Runner {
         }
         let program = self.installer(first).ok_or_else(|| format!("{first} is not on this machine: install it, then try again"))?;
         let args: Vec<String> = rest.iter().map(|word| word.replace(INSTALL_DIR, dir_text)).collect();
-        let prepared = Prepared { umask: None, program, args, env: self.install_env(env, dir)?, cwd: dir.to_path_buf(), secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, terminal: false };
+        let prepared = Prepared { umask: None, program, args, env: self.install_env(env, dir)?, cwd: dir.to_path_buf(), secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, terminal: false, enter_on: None };
         bounded(&prepared, wait, 16 * 1024, false).await
     }
 
@@ -1644,7 +1675,7 @@ impl Runner {
         let bare = expected.strip_prefix('v').unwrap_or(expected);
         let env = self.install_env(&BTreeMap::new(), program.parent().unwrap_or(program))?;
         let cwd = std::env::temp_dir();
-        let prepared = Prepared { umask: None, program: program.to_path_buf(), args: vec!["--version".into()], env, cwd, secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, terminal: false };
+        let prepared = Prepared { umask: None, program: program.to_path_buf(), args: vec!["--version".into()], env, cwd, secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, terminal: false, enter_on: None };
         let ended = bounded(&prepared, VERSION_WAIT, 8 * 1024, false).await?;
         let said = format!("{}\n{}", ended.stdout, ended.stderr);
         let found = said.split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')' | '/' | '@')).any(|word| word.trim_start_matches('v') == bare);
@@ -1902,6 +1933,9 @@ impl Runner {
             // A Telegram profile's likewise (`telegram_auth`).
             IntegrationOp::OwnerStep { run, step: OwnerStep::Login, .. } if run.telegram_auth.is_some() => refused("a Telegram sign-in runs as a live session: retry from Settings, Integrations"),
             IntegrationOp::OwnerStep { run, step: OwnerStep::Logout, .. } if run.telegram_auth.is_some() => self.telegram_sign_out(&run).await,
+            // An OAuth device sign-in and its sign-out likewise.
+            IntegrationOp::OwnerStep { run, step: OwnerStep::Logout, .. } if run.oauth_device.is_some() => self.oauth_device_sign_out(&run).await,
+            IntegrationOp::OwnerStep { run, .. } if run.oauth_device.is_some() => refused("this sign-in runs as a live session: retry from Settings, Integrations"),
             // A sign-in's second step (`auth.login_complete_args`), given the
             // code its page showed. One at a time with whatever else changes
             // the profile: a removal waits for it, then wipes what it wrote.
@@ -1912,6 +1946,9 @@ impl Runner {
                 // Removed while this waited: its folder is never made again.
                 if local_import::wipes_of(self, &run.integration_id, &run.profile) != wipes {
                     return refused(owner_step::PROFILE_REMOVED);
+                }
+                if let Err(why) = local_signin::close_open(self, &run.integration_id, &run.profile) {
+                    return refused(&why);
                 }
                 self.owner_step_complete(&run, &code, timeout_ms).await
             }
@@ -1951,6 +1988,9 @@ impl Runner {
             IntegrationOp::OwnerStepStart { run, step, .. } if run.aws_sso.is_some() => refused(&format!("an IAM Identity Center profile's live session signs in alone, never its {}", step.key())),
             IntegrationOp::OwnerStepStart { session_id, run, step: OwnerStep::Login, timeout_ms, stdin_pipe: false } if run.telegram_auth.is_some() => self.telegram_sign_in_start(&session_id, &run, timeout_ms).await,
             IntegrationOp::OwnerStepStart { run, step, .. } if run.telegram_auth.is_some() => refused(&format!("a Telegram profile's live session signs in alone, never its {}", step.key())),
+            IntegrationOp::OwnerStepStart { session_id, run, step: OwnerStep::Login, timeout_ms, stdin_pipe: false } if run.oauth_device.is_some() => self.oauth_device_sign_in_start(&session_id, &run, timeout_ms).await,
+            IntegrationOp::OwnerStepStart { run, step: OwnerStep::Login, stdin_pipe: true, .. } if run.oauth_device.is_some() => refused("an OAuth device sign-in is approved on its page: it takes no pasted code"),
+            IntegrationOp::OwnerStepStart { run, step, .. } if run.oauth_device.is_some() => refused(&format!("an OAuth device sign-in's live session signs in alone, never its {}", step.key())),
             IntegrationOp::OwnerStepStart { session_id, run, step, timeout_ms, stdin_pipe } => {
                 // Before the wait for the background sync, as above.
                 let wipes = local_import::wipes_of(self, &run.integration_id, &run.profile);
@@ -1975,11 +2015,17 @@ impl Runner {
             // One profile's kept secrets and folder are changed by one order
             // at a time: two saves never lose one another's keys.
             IntegrationOp::ProfileSecretSet { integration_id, profile, secrets } => {
-                let _turn = self.change_turn(&integration_id, &profile).await;
+                let _turn = match self.sign_in_turn(&integration_id, &profile).await {
+                    Ok(turn) => turn,
+                    Err(why) => return refused(&why),
+                };
                 self.secrets_set(&integration_id, &profile, &secrets).unwrap_or_else(|why| refused(&why))
             }
             IntegrationOp::ProfileSecretClear { integration_id, profile, keys } => {
-                let _turn = self.change_turn(&integration_id, &profile).await;
+                let _turn = match self.sign_in_turn(&integration_id, &profile).await {
+                    Ok(turn) => turn,
+                    Err(why) => return refused(&why),
+                };
                 // A vault open for it is open no more ([`vault_lease`]).
                 vault_lease::forget(self, &integration_id, &profile);
                 self.secrets_clear(&integration_id, &profile, &keys).unwrap_or_else(|why| refused(&why))
@@ -1991,6 +2037,14 @@ impl Runner {
             // prompt), under no lock; the profile's lock is taken only to
             // keep what was read in time.
             IntegrationOp::ProfileSecretImport { integration_id, profile, source, env, pattern } => local_import::import(self, &integration_id, &profile, source, &env, pattern.as_deref()).await,
+            // A sign-in the built-in's own CLI or app keeps here: looked for,
+            // or copied into a profile once its live check passes
+            // ([`local_signin`]).
+            IntegrationOp::LocalSigninDetect { integration_id, source } => local_signin::detect(self, &integration_id, source).await,
+            IntegrationOp::ProfileLocalSigninAdopt { run, source, timeout_ms, expect_json, attempt } => local_signin::adopt(self, run, source, timeout_ms, &expect_json, &attempt).await,
+            // The press canceled: under no lock, for its check may hold one a
+            // while; whichever of the two is settled first stands.
+            IntegrationOp::ProfileLocalSigninCancel { integration_id, profile, attempt } => local_signin::cancel(self, &integration_id, &profile, &attempt),
             IntegrationOp::ProfileWipe { integration_id, profile } => {
                 let _turn = self.change_turn(&integration_id, &profile).await;
                 // Held back first: a trigger's read or a run finishing
@@ -2005,7 +2059,13 @@ impl Runner {
                 // A sign-in under way for it is ended before its folder goes,
                 // so none writes a login back there ([`owner_step`]).
                 owner_step::end_removed(self, &integration_id, &profile).await;
-                let result = self.profile_wipe(&integration_id, &profile).unwrap_or_else(|why| refused(&why));
+                // What an adoption cut short still keeps of it goes too
+                // ([`local_signin`]), said on the disk to be never put back
+                // before any of the profile is touched.
+                let result = local_signin::forget(self, &integration_id, &profile)
+                    .and_then(|left| self.profile_wipe(&integration_id, &profile).and_then(|wiped| left.map_or(Ok(wiped), Err)))
+                    .unwrap_or_else(|why| refused(&why));
+                // However it ended: its MCP servers may start again.
                 if let Some(change) = change {
                     change.finish().await;
                 }
@@ -2427,6 +2487,12 @@ impl Runner {
     }
 
     fn prepare(&self, run: &IntegrationRunSpec, argv: &[String], owner_step: bool, require_secrets: bool) -> Result<Prepared, String> {
+        self.prepare_with(run, argv, owner_step, require_secrets, pill_printenv_bin().as_deref())
+    }
+
+    /// [`Runner::prepare`], Pill's own `pill-printenv` at `secret_env_helper`
+    /// (none: this machine has none).
+    fn prepare_with(&self, run: &IntegrationRunSpec, argv: &[String], owner_step: bool, require_secrets: bool, secret_env_helper: Option<&Path>) -> Result<Prepared, String> {
         check_argv(argv)?;
         // Its helper programs, checked again here whoever sent them: one
         // that is not a bare helper's name refuses the run.
@@ -2494,9 +2560,16 @@ impl Runner {
             // Nor the words the hub sent with it, whoever sent them: the
             // profile's flags, the manifest's own arguments and a bound
             // argument never name the file's flag (the tool would keep the
-            // last one it is given), any run, the owner's own included.
+            // last one it is given), any run, the owner's own included. An
+            // owner's step's words are the manifest's too (`test_args`,
+            // `login_args`), read apart from the others: after a bound flag
+            // with no value beside it, the first would read as its value.
+            // Each by another spelling too, where the run folds its flags.
+            let passes = |fixed: &[String], manifest: &[String], words: &[String]| {
+                secret_config_flag_override(config, fixed, manifest, words).is_some() || (run.normalize_blocked_flags && secret_config_flag_override_normalized(config, fixed, manifest, words).is_some())
+            };
             let sent: Vec<String> = prefix.iter().chain(&run.fixed_args).chain(run.arg_bindings.iter().map(|binding| &binding.flag)).cloned().collect();
-            if secret_config_flag_override(config, &[], &[], &sent).is_some() {
+            if passes(&[], &[], &sent) || (owner_step && passes(&prefix, &run.fixed_args, argv)) {
                 return Err(format!("this integration's own arguments pass `{}`, the flag its config file is given with", config.flag.trim_end_matches('=')));
             }
         }
@@ -2560,11 +2633,10 @@ impl Runner {
         let gitconfig = dir.join(GIT_CONFIG_GLOBAL.1);
         check_profile_leaf_file(&gitconfig, "the profile's Git config")?;
         env.insert(GIT_CONFIG_GLOBAL.0.to_owned(), gitconfig.to_string_lossy().into_owned());
-        // `HOME`: the profile's own on Linux; the person's on macOS, never
-        // overridden there (`rules` §3: `~/Library`, the login Keychain).
-        if isolates_home() {
-            env.insert(ISOLATED_HOME.0.to_owned(), dir.join(ISOLATED_HOME.1).to_string_lossy().into_owned());
-        } else if let Ok(home) = std::env::var(ISOLATED_HOME.0) {
+        // `HOME`: the profile's own on Linux; on macOS the person's
+        // (`rules` §3: `~/Library`, the login Keychain), unless its manifest
+        // asks for the profile's own there too (`profiles.isolate_home`).
+        if let Some(home) = home_of(isolates_home(), run, &dir, std::env::var(ISOLATED_HOME.0).ok()) {
             env.insert(ISOLATED_HOME.0.to_owned(), home);
         }
         // More folders of the profile's own (`profiles.extra_dir_envs`),
@@ -2632,7 +2704,7 @@ impl Runner {
         vault_lease::trust_the_hosts_roots(run, &mut env);
         // Its seed files, before the program first runs: non-secret, inside
         // the profile's folder alone, never through a link.
-        seed_profile(&dir, &run.seed_files, &dir_text)?;
+        seed_profile(&dir, &run.seed_files, &dir_text, secret_env_helper)?;
         // Again, last before the program starts: a folder made above (an
         // `extra_dir_envs` folder, another file's folders or a seed's) may
         // now stand where the Git config or a profile's file goes.
@@ -2666,8 +2738,9 @@ impl Runner {
         }
         // A program missing a secret its way in requires never runs as
         // nobody, or as whoever the host's own files sign in (`~/.netrc`).
-        if require_secrets {
-            check_required_secrets(run, &kept)?;
+        if require_secrets && let Err(why) = check_required_secrets(run, &kept) {
+            // Unless its own files sign it in: scrubbed as a secret is.
+            secrets.extend(local_signin::in_place_of_secrets(run, &dir).ok_or(why)?);
         }
         for name in &run.secret_envs {
             // An IAM Identity Center session reaches every role its person
@@ -2863,9 +2936,13 @@ impl Runner {
             // installed in the person's home (`~/.nvm`) is found as a
             // program there is.
             let own = both_names(&[root.join(PROFILES), root.join(RUNS), root.join(HOST_PROOF), root.join(SECRETS)]);
-            let helpers = crate::integration_egress::helpers_found(&run.exec_helpers, &self.bin(), &self.path, &write, &own)?;
+            let helpers = crate::integration_egress::helpers_found(&run.exec_helpers, &self.bin(), &self.path, &write, &own, secret_env_helper)?;
+            // Pill's own `pill-printenv` is read as one file: the folder it is
+            // in holds Pill's own programs (`~/.pill/bin`,
+            // `PillNode.app/Contents/MacOS`), and is never opened for it.
+            let (read_files, helpers_with_roots): (Vec<PathBuf>, Vec<PathBuf>) = helpers.iter().cloned().partition(|helper| crate::integration_egress::is_secret_env_helper(helper));
             let mut read: Vec<PathBuf> = std::iter::once(&program)
-                .chain(&helpers)
+                .chain(&helpers_with_roots)
                 .flat_map(|file| program_roots(file, &self.path, &homes))
                 .filter(|dir| !guarded.iter().any(|kept| folded(kept).starts_with(folded(dir))))
                 .fold(Vec::new(), |mut read, dir| {
@@ -2903,7 +2980,7 @@ impl Runner {
             let exec = crate::integration_egress::exec_allow(&program, &helpers, &self.path, &self.data, home.as_deref(), &write);
             (program_chain, helper_chains) = (exec.program_chain, exec.helper_chains);
             let no_read = crate::integration_egress::shared_bin_dirs(&self.data, &self.path, home.as_deref());
-            Some(Confine { write, read, private, exec_files: exec.files, exec_dirs: exec.dirs, no_read, proxy_port: egress.as_ref().and_then(crate::integration_egress::Egress::port), install: self.data.clone() })
+            Some(Confine { write, read, read_files, private, exec_files: exec.files, exec_dirs: exec.dirs, no_read, proxy_port: egress.as_ref().and_then(crate::integration_egress::Egress::port), install: self.data.clone() })
         } else {
             None
         };
@@ -2934,7 +3011,14 @@ impl Runner {
         // A terminal for the owner's own sign-in alone: an agent's run, or
         // one held in the OS's sandbox, always runs on pipes.
         let terminal = owner_step && run.terminal && confine.is_none();
-        Ok(Prepared { umask: None, program, args, env, cwd, secrets, secret_forms, secret_longest_form, link, redact, confine, egress, _secret_files: secret_files, _scratch: Some(scratch), terminal })
+        let enter_on = if owner_step { run.terminal_enter_on.clone() } else { None };
+        if let Some(words) = &enter_on {
+            if !terminal {
+                return Err(format!("{} waits for a key only at a terminal, and this step has none", run.program));
+            }
+            pill_proto::integrations_exec::terminal_enter_on_check(words).map_err(|why| format!("what {} prints before it waits for a key {why}", run.program))?;
+        }
+        Ok(Prepared { umask: None, program, args, env, cwd, secrets, secret_forms, secret_longest_form, link, redact, confine, egress, _secret_files: secret_files, _scratch: Some(scratch), terminal, enter_on })
     }
 
     /// One of the manifest's own setup commands for the owner on this
@@ -2954,12 +3038,24 @@ impl Runner {
     /// `lock_held`: the caller already holds the profile's lock (a sign-out,
     /// which keeps it until its program ends so no MCP check runs beside it).
     async fn owner_step(&self, run: &IntegrationRunSpec, step: pill_proto::integrations_exec::OwnerStep, timeout_ms: u64, wipes: u64, lock_held: bool) -> IntegrationResult {
+        // It would wait for its key until its time ran out: only a live
+        // session types it.
+        if run.terminal_enter_on.is_some() {
+            return refused(&format!("{}'s sign-in runs as a live session: retry from Settings, Integrations", run.program));
+        }
         if let Err(why) = self.aws_sso_ready(run, timeout_ms.clamp(1, EXEC_TIMEOUT_MOST_MS)).await {
             return refused(&why);
         }
         let turn = if lock_held { None } else { Some(self.profile_lock(&run.integration_id, &run.profile).lock_owned().await) };
         if local_import::wipes_of(self, &run.integration_id, &run.profile) != wipes {
             return refused(owner_step::PROFILE_REMOVED);
+        }
+        // Signed in or out some other way: no adoption left open is put back
+        // over it. In the turn it starts in.
+        if step != pill_proto::integrations_exec::OwnerStep::Probe
+            && let Err(why) = local_signin::close_open(self, &run.integration_id, &run.profile)
+        {
+            return refused(&why);
         }
         let under_way = owner_step::OneShot::new(self, run);
         let prepared = match self.prepare_async(run, &run.argv, true, step == pill_proto::integrations_exec::OwnerStep::Probe).await {
@@ -3167,7 +3263,10 @@ impl Runner {
         // MCP server runs.
         if !run.required_secret_envs.is_empty() {
             let checked = self.secrets_file(&run.integration_id, &run.profile).and_then(|file| read_secrets(&file)).and_then(|kept| check_required_secrets(run, &kept));
-            if let Err(why) = checked {
+            let own_files = || self.profile_dir(&run.integration_id, &run.profile).ok().and_then(|dir| local_signin::in_place_of_secrets(run, &dir));
+            if let Err(why) = checked
+                && own_files().is_none()
+            {
                 return IntegrationResult::Probed { found: true, ok: false, reason: Some(why) };
             }
         }
@@ -3353,6 +3452,14 @@ impl Runner {
             },
             None => pair.pair_args.clone(),
         };
+        // A pairing already gone (revoked, or let go in the browser) cannot
+        // be replaced (`bsk`: "local device not found"): pairing that browser
+        // again is an ordinary link then. Where the pairings cannot be read,
+        // the link asked for is made as it is.
+        let pair_args = match replace {
+            Some(id) if self.step_json(pair, &pair.devices_args).await.as_ref().and_then(paired_ids).is_some_and(|kept| !kept.contains(id)) => pair.pair_args.clone(),
+            _ => pair_args,
+        };
         if pair_args.is_empty() {
             return refused("this integration makes no pairing link");
         }
@@ -3401,11 +3508,7 @@ impl Runner {
         };
         let mut command = tokio::process::Command::new(&program);
         command.args(&args).env_clear().stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
-        for name in ["PATH", "HOME", "USER", "LANG", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"] {
-            if let Ok(value) = std::env::var(name) {
-                command.env(name, value);
-            }
-        }
+        command.envs(launch_env(cfg!(windows), |name| std::env::var(name).ok()));
         let Ok(mut child) = crate::process::with_spawn_lock(|| command.spawn()) else { return false };
         let written = match child.stdin.take() {
             Some(mut stdin) => {
@@ -3420,16 +3523,33 @@ impl Runner {
         written && matches!(ended, Ok(Ok(status)) if status.success())
     }
 
+    /// What a step printed, as JSON, whatever its exit status (a health check
+    /// fails where no browser is connected, and still says so). None for a
+    /// step the manifest does not declare, one that took too long, and one
+    /// that printed no JSON.
+    async fn step_json(&self, pair: &ExtensionPairSpec, args: &[String]) -> Option<Value> {
+        if args.is_empty() {
+            return None;
+        }
+        let ended = self.step(pair, args, false).await.ok().filter(|e| !e.timed_out)?;
+        serde_json::from_str(ended.stdout.trim()).ok()
+    }
+
     /// How the helper, its service and the extension stand.
     pub async fn pair_poll(&self, pair: &ExtensionPairSpec) -> pill_proto::integrations_exec::ExtensionPairStatus {
         let installed = matches!(self.locate(&pair.run), Ok(Located::Found(_)));
+        // The machine's browsers are said before the helper is installed:
+        // the sheet offers them before anything is set up there.
         if !installed {
-            return pair_status_of(false, None, None);
+            let mut status = pair_status_of(false, None, None, None);
+            status.detected_browsers = detected_browsers(&self.path);
+            return status;
         }
-        let json_of = |ended: Result<Ended, String>| ended.ok().filter(|e| !e.timed_out).and_then(|e| serde_json::from_str::<Value>(e.stdout.trim()).ok());
-        let doctor = if pair.verify_args.is_empty() { None } else { json_of(self.step(pair, &pair.verify_args, false).await) };
-        let browsers = if pair.browsers_args.is_empty() { None } else { json_of(self.step(pair, &pair.browsers_args, false).await) };
-        let mut status = pair_status_of(true, doctor.as_ref(), browsers.as_ref());
+        let doctor = self.step_json(pair, &pair.verify_args).await;
+        // After the health check, never beside it: a helper starts its own
+        // service from the first of them.
+        let (browsers, devices) = tokio::join!(self.step_json(pair, &pair.browsers_args), self.step_json(pair, &pair.devices_args));
+        let mut status = pair_status_of(true, doctor.as_ref(), browsers.as_ref(), devices.as_ref());
         status.detected_browsers = detected_browsers(&self.path);
         status
     }
@@ -3626,18 +3746,14 @@ impl Runner {
             command.args(&args).env_clear().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(false);
             #[cfg(unix)]
             command.process_group(0);
-            for name in ["PATH", "HOME", "USER", "LANG", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"] {
-                if let Ok(value) = std::env::var(name) {
-                    command.env(name, value);
-                }
-            }
+            command.envs(launch_env(cfg!(windows), |name| std::env::var(name).ok()));
             // A launcher (`open`, `xdg-open`, `gio`) says how it went when it
             // ends; a browser started itself runs on: still running after a
             // moment is opened, and left running.
             let wait = if launch.launcher { OPEN_WAIT } else { BROWSER_GRACE };
             opened = match crate::process::with_spawn_lock(|| command.spawn()) {
                 Ok(mut child) => match tokio::time::timeout(wait, child.wait()).await {
-                    Ok(Ok(status)) => status.success(),
+                    Ok(Ok(status)) => store_opened(browser, launch.launcher, status.success(), status.code()),
                     Ok(Err(_)) => false,
                     Err(_) => true,
                 },
@@ -3649,6 +3765,36 @@ impl Runner {
         }
         IntegrationResult::StoreOpened { ok: opened, reason: (!opened).then(|| format!("{browser} did not open the store page")) }
     }
+}
+
+/// How Opera and Opera GX end having handed a page to the Opera already open
+/// (Chromium's `RESULT_CODE_NORMAL_EXIT_PROCESS_NOTIFIED`, which every other
+/// Chromium browser turns into 0 as it exits).
+const OPERA_HANDED_ON: i32 = 24;
+
+/// Whether a program that ended opened the store page: it succeeded, or it
+/// is Opera itself handing the page to its open window. Any other failure,
+/// another browser's 24 and a launcher's (`open`, `xdg-open`) stay failures.
+fn store_opened(browser: &str, launcher: bool, success: bool, code: Option<i32>) -> bool {
+    success || (!launcher && matches!(browser, "opera" | "opera_gx") && code == Some(OPERA_HANDED_ON))
+}
+
+/// What a browser or the clipboard needs of the node's environment on a Unix
+/// machine: its search path, its user and language, and the desktop session
+/// it draws on. Everything else is cleared (`env_clear`).
+const LAUNCH_ENV_UNIX: &[&str] = &["PATH", "HOME", "USER", "LANG", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"];
+
+/// The same on Windows: Chromium (and `cmd /c start`) will not start without
+/// the system folder, the user's profile and app-data folders, and a temp
+/// folder (Review 1 P2-5). `PATH` is kept to find the launcher.
+const LAUNCH_ENV_WINDOWS: &[&str] = &["PATH", "SystemRoot", "windir", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "ProgramData", "HOMEDRIVE", "HOMEPATH"];
+
+/// The variables a browser or clipboard program is started with, out of a
+/// cleared environment: the allowlist for the machine's system (`windows`),
+/// each only where `lookup` has it. Pure, so both lists are tested anywhere.
+fn launch_env(windows: bool, lookup: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+    let names = if windows { LAUNCH_ENV_WINDOWS } else { LAUNCH_ENV_UNIX };
+    names.iter().filter_map(|&name| lookup(name).map(|value| (name, value))).collect()
 }
 
 /// The node's own variables a run starts from ([`PASSTHROUGH_ENV`]): `PATH`
@@ -3728,16 +3874,75 @@ fn store_url_ok(url: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err("that store page is not an https address".into()) }
 }
 
-/// The browsers a store may be for, with their macOS application and the
-/// programs that start them on Linux.
-const BROWSERS: &[(&str, &str, &[&str])] = &[
-    ("chrome", "Google Chrome", &["google-chrome", "google-chrome-stable"]),
-    ("edge", "Microsoft Edge", &["microsoft-edge", "microsoft-edge-stable"]),
-    ("brave", "Brave Browser", &["brave-browser", "brave"]),
-    ("chromium", "Chromium", &["chromium", "chromium-browser"]),
-    ("opera", "Opera", &["opera"]),
-    ("vivaldi", "Vivaldi", &["vivaldi", "vivaldi-stable"]),
+/// A browser a store may be for: its id (as `auth.extension_pair.stores[]`
+/// names it), its macOS application, the programs that start it on Linux,
+/// and where its program is under `%LOCALAPPDATA%`, `%PROGRAMFILES%` or
+/// `%PROGRAMFILES(X86)%` on Windows (one path, by its parts).
+struct Browser {
+    id: &'static str,
+    mac_app: &'static str,
+    linux: &'static [&'static str],
+    windows: &'static [&'static [&'static str]],
+}
+
+/// Every Chromium browser Your Browser pairs, in the order a choice lists
+/// them.
+const BROWSERS: &[Browser] = &[
+    Browser { id: "chrome", mac_app: "Google Chrome", linux: &["google-chrome", "google-chrome-stable"], windows: &[&["Google", "Chrome", "Application", "chrome.exe"]] },
+    Browser { id: "edge", mac_app: "Microsoft Edge", linux: &["microsoft-edge", "microsoft-edge-stable"], windows: &[&["Microsoft", "Edge", "Application", "msedge.exe"]] },
+    Browser { id: "arc", mac_app: "Arc", linux: &[], windows: &[&["Arc", "Application", "arc.exe"]] },
+    Browser { id: "brave", mac_app: "Brave Browser", linux: &["brave-browser", "brave-browser-stable", "brave"], windows: &[&["BraveSoftware", "Brave-Browser", "Application", "brave.exe"]] },
+    Browser { id: "vivaldi", mac_app: "Vivaldi", linux: &["vivaldi", "vivaldi-stable"], windows: &[&["Vivaldi", "Application", "vivaldi.exe"]] },
+    Browser { id: "opera", mac_app: "Opera", linux: &["opera", "opera-stable"], windows: &[&["Programs", "Opera", "opera.exe"], &["Programs", "Opera", "launcher.exe"]] },
+    Browser { id: "opera_gx", mac_app: "Opera GX", linux: &[], windows: &[&["Programs", "Opera GX", "opera.exe"], &["Programs", "Opera GX", "launcher.exe"]] },
+    Browser { id: "chromium", mac_app: "Chromium", linux: &["chromium", "chromium-browser"], windows: &[&["Chromium", "Application", "chrome.exe"]] },
+    Browser { id: "helium", mac_app: "Helium", linux: &["helium", "helium-browser"], windows: &[&["Helium", "Application", "chrome.exe"]] },
+    Browser { id: "comet", mac_app: "Comet", linux: &[], windows: &[&["Perplexity", "Comet", "Application", "comet.exe"]] },
+    Browser { id: "chrome_beta", mac_app: "Google Chrome Beta", linux: &["google-chrome-beta"], windows: &[&["Google", "Chrome Beta", "Application", "chrome.exe"]] },
+    Browser { id: "chrome_canary", mac_app: "Google Chrome Canary", linux: &[], windows: &[&["Google", "Chrome SxS", "Application", "chrome.exe"]] },
 ];
+
+/// Dia, found beside the Chromium browsers on macOS: set up by its own
+/// integration (`dev.pill.dia`, local permission), so never a store's or
+/// opened here.
+const DIA: (&str, &str) = ("dia", "Dia");
+
+fn browser(id: &str) -> Option<&'static Browser> {
+    BROWSERS.iter().find(|b| b.id == id)
+}
+
+/// The browser's program under the first of `roots` that holds it
+/// (Windows).
+fn windows_program(browser: &Browser, roots: &[PathBuf]) -> Option<PathBuf> {
+    roots.iter().flat_map(|root| browser.windows.iter().map(move |parts| parts.iter().fold(root.clone(), |at, part| at.join(part)))).find(|program| program.is_file())
+}
+
+/// Where Windows keeps its programs: `%LOCALAPPDATA%`, `%PROGRAMFILES%`,
+/// `%PROGRAMFILES(X86)%`, as set, each absolute.
+fn windows_roots() -> Vec<PathBuf> {
+    ["LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"].iter().filter_map(std::env::var_os).map(PathBuf::from).filter(|root| root.is_absolute()).collect()
+}
+
+/// The browsers in `app_dirs` (macOS: `/Applications`, `~/Applications`),
+/// Dia last when it is there.
+pub(crate) fn detect_browsers_macos(app_dirs: &[PathBuf]) -> Vec<String> {
+    let has = |app: &str| app_dirs.iter().any(|dir| dir.join(format!("{app}.app")).is_dir());
+    let mut found: Vec<String> = BROWSERS.iter().filter(|b| has(b.mac_app)).map(|b| b.id.to_owned()).collect();
+    if has(DIA.1) {
+        found.push(DIA.0.to_owned());
+    }
+    found
+}
+
+/// The browsers whose program is on `path` (Linux).
+pub(crate) fn detect_browsers_linux(path: &OsString) -> Vec<String> {
+    BROWSERS.iter().filter(|b| b.linux.iter().any(|name| on_path(path, name).is_some())).map(|b| b.id.to_owned()).collect()
+}
+
+/// The browsers whose program is under one of `roots` (Windows).
+pub(crate) fn detect_browsers_windows(roots: &[PathBuf]) -> Vec<String> {
+    BROWSERS.iter().filter(|b| windows_program(b, roots).is_some()).map(|b| b.id.to_owned()).collect()
+}
 
 fn on_path(path: &OsString, name: &str) -> Option<PathBuf> {
     std::env::split_paths(path).filter(|dir| dir.is_absolute()).find_map(|dir| crate::setup::runnable_as(dir.join(name)))
@@ -3752,21 +3957,31 @@ struct Launch {
     launcher: bool,
 }
 
-/// What opens `url` in `browser`: `open -a <App> <url>` on macOS; on Linux
-/// the browser's own program (so the page opens in the browser chosen),
-/// else `xdg-open`, else `gio open`. None for a browser not known.
+/// What opens `url` in `browser`: `open -a <App> <url>` on macOS; on
+/// Windows the browser's own program, as found under its folders (never a
+/// shell); on Linux the browser's own program (so the page opens in the
+/// browser chosen), else `xdg-open`, else `gio open`. None for a browser
+/// not known, or Dia (set up by its own integration).
 fn browser_launcher(browser: &str, url: &str, path: &OsString) -> Option<Launch> {
-    let (_, app, programs) = BROWSERS.iter().find(|(id, _, _)| *id == browser)?;
+    let found = self::browser(browser)?;
     if cfg!(target_os = "macos") {
-        return Some(Launch { program: PathBuf::from("/usr/bin/open"), args: vec!["-a".into(), (*app).to_owned(), url.to_owned()], launcher: true });
+        return Some(Launch { program: PathBuf::from("/usr/bin/open"), args: vec!["-a".into(), found.mac_app.to_owned(), url.to_owned()], launcher: true });
     }
-    if let Some(program) = programs.iter().find_map(|name| on_path(path, name)) {
+    if cfg!(target_os = "windows") {
+        return windows_launch(found, url, &windows_roots());
+    }
+    if let Some(program) = found.linux.iter().find_map(|name| on_path(path, name)) {
         return Some(Launch { program, args: vec![url.to_owned()], launcher: false });
     }
     if let Some(program) = on_path(path, "xdg-open") {
         return Some(Launch { program, args: vec![url.to_owned()], launcher: true });
     }
     on_path(path, "gio").map(|program| Launch { program, args: vec!["open".into(), url.to_owned()], launcher: true })
+}
+
+/// The browser's own program under `roots`, given the page alone (Windows).
+fn windows_launch(browser: &Browser, url: &str, roots: &[PathBuf]) -> Option<Launch> {
+    windows_program(browser, roots).map(|program| Launch { program, args: vec![url.to_owned()], launcher: false })
 }
 
 /// A helper's service this node started and that was still running: its
@@ -3866,22 +4081,18 @@ fn daemon_key(data: &Path, integration: &str) -> String {
 
 
 
-/// The browsers installed on this machine that an extension's store may
-/// serve: Chrome and Edge, found best-effort (Ruling 39); never an error.
+/// The browsers installed on this machine that Your Browser may set up:
+/// every Chromium browser it pairs, and Dia on macOS, found best-effort
+/// (Ruling 39); never an error.
 pub fn detected_browsers(path: &OsString) -> Vec<String> {
-    let home = crate::harness_tools::real_home();
-    BROWSERS
-        .iter()
-        .filter(|(id, _, _)| matches!(*id, "chrome" | "edge"))
-        .filter(|(_, app, programs)| {
-            if cfg!(target_os = "macos") {
-                [PathBuf::from("/Applications"), home.join("Applications")].iter().any(|dir| dir.join(format!("{app}.app")).is_dir())
-            } else {
-                programs.iter().any(|name| on_path(path, name).is_some())
-            }
-        })
-        .map(|(id, _, _)| (*id).to_owned())
-        .collect()
+    if cfg!(target_os = "macos") {
+        let home = crate::harness_tools::real_home();
+        detect_browsers_macos(&[PathBuf::from("/Applications"), home.join("Applications")])
+    } else if cfg!(target_os = "windows") {
+        detect_browsers_windows(&windows_roots())
+    } else {
+        detect_browsers_linux(path)
+    }
 }
 
 /// Whether two byte strings are equal, in time that depends on their
@@ -5717,6 +5928,40 @@ fn private_dir_make(dir: &Path) -> Result<(), String> {
 /// there.
 pub const BUILT_IN_HELPERS: &[&str] = &["pill-quickbooks", "pill-zoho-cliq"];
 
+/// Pill's own `pill-printenv`
+/// ([`pill_proto::integrations_exec::SECRET_ENV_HELPER_BIN`]), beside this
+/// node's own program and nowhere else (never the `PATH` nor an install's
+/// folder): with links followed. None where there is none, or it is no
+/// plain file that runs.
+pub fn pill_printenv_bin() -> Option<PathBuf> {
+    pill_printenv_beside(&std::env::current_exe().ok()?)
+}
+
+/// Whether this node has `pill-printenv` and can write where it is into a
+/// config: what its hello says ([`crate::link`]), so the hub never names it
+/// to a node whose own seed files would refuse it.
+pub fn has_pill_printenv() -> bool {
+    pill_printenv_bin().is_some_and(|file| nameable(&file))
+}
+
+/// Whether a seed file can name `file`: text, with nothing in it
+/// [`SeedFile::render_with`] refuses.
+fn nameable(file: &Path) -> bool {
+    file.to_str().is_some_and(|text| !text.chars().any(pill_proto::breaks_line))
+}
+
+/// [`pill_printenv_bin`] beside the program `exe`: where that really is,
+/// else where it was started from. A link in its place is never followed.
+fn pill_printenv_beside(exe: &Path) -> Option<PathBuf> {
+    let name = format!("{}{}", pill_proto::integrations_exec::SECRET_ENV_HELPER_BIN, std::env::consts::EXE_SUFFIX);
+    [std::fs::canonicalize(exe).ok(), Some(exe.to_path_buf())]
+        .into_iter()
+        .flatten()
+        .filter_map(|exe| Some(exe.parent()?.join(&name)))
+        .find(|file| std::fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file()) && crate::setup::runnable(file))
+        .and_then(|file| std::fs::canonicalize(file).ok())
+}
+
 /// The folder this node's own program is in, for one of
 /// [`BUILT_IN_HELPERS`]: where the release puts its helpers, whether or not
 /// that folder is on the `PATH` (a launchd or systemd service's is short).
@@ -6033,15 +6278,33 @@ async fn bounded_fed(prepared: &Prepared, wait: Duration, cap: usize, keep_group
 /// its terminal ([`Prepared::terminal`]).
 type StdoutReader = Box<dyn AsyncRead + Unpin + Send>;
 
+#[cfg(unix)]
+use terminal::Keys;
+/// No terminal is opened here, so nothing is ever typed into one.
+#[cfg(not(unix))]
+#[derive(Debug)]
+enum Keys {}
+
+#[cfg(not(unix))]
+impl Keys {
+    fn enter(self) -> std::io::Result<()> {
+        match self {}
+    }
+}
+
 /// Puts a step's standard input and output on a terminal of its own where it
 /// runs at one ([`Prepared::terminal`]), and gives back what its output is
-/// read from; else leaves its pipes as they are set (`None`). Called after
-/// its pipes are set, before it starts; the command is dropped once it has.
-fn standard_out(command: &mut tokio::process::Command, prepared: &Prepared) -> Result<Option<StdoutReader>, String> {
+/// read from, with its keys where it waits for one
+/// ([`Prepared::enter_on`]); else leaves its pipes as they are set (`None`).
+/// Called after its pipes are set, before it starts; the command is dropped
+/// once it has.
+fn standard_out(command: &mut tokio::process::Command, prepared: &Prepared) -> Result<Option<(StdoutReader, Option<Keys>)>, String> {
     #[cfg(unix)]
     if prepared.terminal {
-        let near = terminal::attach(command).map_err(|err| format!("a terminal for {} could not be opened: {err}", prepared.program.display()))?;
-        return Ok(Some(Box::new(near)));
+        let failed = |err: std::io::Error| format!("a terminal for {} could not be opened: {err}", prepared.program.display());
+        let near = terminal::attach(command).map_err(failed)?;
+        let keys = prepared.enter_on.is_some().then(|| near.keys()).transpose().map_err(failed)?;
+        return Ok(Some((Box::new(near) as StdoutReader, keys)));
     }
     let _ = (command, prepared);
     Ok(None)
@@ -6086,7 +6349,7 @@ async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group:
     }
     #[cfg(unix)]
     command.process_group(0);
-    let terminal = standard_out(&mut command, prepared)?;
+    let terminal = standard_out(&mut command, prepared)?.map(|(near, _)| near);
     #[cfg(unix)]
     if let Some(mask) = prepared.umask {
         // SAFETY: `umask` is async-signal-safe and touches nothing but the
@@ -6432,6 +6695,11 @@ fn gh_profile_token(file: &Path) -> Result<Option<String>, String> {
 /// tab, an anchor) is none, never a guess. A token is a word of letters,
 /// digits, `_`, `-` and `.`, long enough to be scrubbed ([`MIN_SECRET_LEN`]).
 fn gh_hosts_token(text: &str) -> Option<String> {
+    gh_hosts_signin(text).map(|(_, token)| token)
+}
+
+/// [`gh_hosts_token`], and the user it is, where the file names one.
+fn gh_hosts_signin(text: &str) -> Option<(Option<String>, String)> {
     let mut path: Vec<(usize, String)> = Vec::new();
     let (mut user, mut host_token) = (None::<String>, None::<String>);
     let mut user_tokens: Vec<(String, String)> = Vec::new();
@@ -6467,8 +6735,9 @@ fn gh_hosts_token(text: &str) -> Option<String> {
         }
     }
     let token_ok = |token: &String| (MIN_SECRET_LEN..=1024).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
-    let active = user.and_then(|user| user_tokens.into_iter().rev().find(|(login, _)| *login == user).map(|(_, token)| token));
-    active.filter(token_ok).or_else(|| host_token.filter(token_ok))
+    let active = user.as_ref().and_then(|user| user_tokens.into_iter().rev().find(|(login, _)| login == user).map(|(_, token)| token));
+    let token = active.filter(token_ok).or_else(|| host_token.filter(token_ok))?;
+    Some((user, token))
 }
 
 /// What a key of a block mapping holds, as [`yaml_key_value`] reads it.
@@ -6556,14 +6825,15 @@ fn private_dirs_under(dir: &Path, sub: &str) -> Result<PathBuf, String> {
 /// (`renameat`), so a link at its name is replaced, never followed. One
 /// already there is left as the tool keeps it, unless `overwrite`. A static
 /// file is written as it is; a template's parts are filled once
-/// ([`SeedFile::render`]).
-fn seed_profile(dir: &Path, seeds: &[SeedFile], dir_text: &str) -> Result<(), String> {
+/// ([`SeedFile::render_with`]), one that names Pill's own `pill-printenv`
+/// with where it is (`secret_env_helper`), and never written without it.
+fn seed_profile(dir: &Path, seeds: &[SeedFile], dir_text: &str, secret_env_helper: Option<&Path>) -> Result<(), String> {
     for seed in seeds {
         profile_subdir_check(&seed.path)?;
         if seed.path.rsplit('/').next().is_some_and(|name| name.eq_ignore_ascii_case(SECRETS_FILE)) {
             return Err("a seed file is never named as the profile's secrets".into());
         }
-        let content = seed.render(dir_text)?;
+        let content = seed.render_with(dir_text, secret_env_helper.and_then(Path::to_str))?;
         seed_one(dir, &seed.path, content.as_bytes(), seed.overwrite).map_err(|why| format!("the seed file {} could not be written: {why}", seed.path))?;
     }
     Ok(())
@@ -6815,8 +7085,8 @@ fn site_said(status: u16) -> Result<(), String> {
 /// What a proxied run may reach, in the OS's own sandbox around it: macOS
 /// `sandbox-exec` (Seatbelt), Linux Landlock and seccomp (and a network
 /// namespace of its own where the kernel allows one,
-/// [`crate::integration_egress`]). Never `HOME` moved on macOS (`rules`
-/// §3).
+/// [`crate::integration_egress`]). It never moves `HOME` on macOS (`rules`
+/// §3): only a run's own `isolate_home` does.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Confine {
     /// Read and written, never run from: its run's own folder, its
@@ -6825,6 +7095,11 @@ pub(crate) struct Confine {
     pub(crate) write: Vec<PathBuf>,
     /// Read, never run from: the program's folders, the run's secret files.
     pub(crate) read: Vec<PathBuf>,
+    /// Read, each the one file alone, never the folder it is in: Pill's own
+    /// `pill-printenv`. Named among `exec_files` too, which is all Landlock
+    /// and an AppContainer need to read it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) read_files: Vec<PathBuf>,
     /// Never read on macOS, where all else may be (Landlock reads only
     /// what it is given): the person's home, `/Volumes`, the temporary
     /// folders, the system's Keychains and pill's own data; the run's own
@@ -6873,19 +7148,24 @@ fn both_names(paths: &[PathBuf]) -> Vec<PathBuf> {
 /// files: nothing written save its own folders (and the few devices every
 /// program writes); nothing read under the person's home, `/Volumes`, the
 /// temporary folders or pill's data, save its own folders and its
-/// program's (the last rule that matches wins). The folders above its own
+/// program's, and `read_files` one by one (the last rule that matches
+/// wins). The folders above its own
 /// may be looked up (`file-read-metadata`, a path's walk), never listed or
 /// read. Then its network and programs
 /// ([`crate::integration_egress::seatbelt_rules`]): no connection but its
 /// proxy's, no lookup of the Keychain's or the resolver's services, no
-/// program but its own. `HOME` is never moved (`rules` §3).
+/// program but its own. The profile says nothing of `HOME`, the person's
+/// own on macOS (`rules` §3) unless the run's manifest opts in to its
+/// profile's (`profiles.isolate_home`), a folder among `confine.write`;
+/// `confine.private` denies the person's real home either way.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn seatbelt_profile(confine: &Confine) -> String {
     let q = |p: &Path| format!("\"{}\"", p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""));
     let subpaths = |paths: &[PathBuf]| both_names(paths).iter().map(|p| format!("(subpath {})", q(p))).collect::<Vec<_>>().join(" ");
     let own: Vec<PathBuf> = confine.write.iter().chain(&confine.read).cloned().collect();
     let mut above: Vec<PathBuf> = Vec::new();
-    for path in both_names(&own) {
+    let read_files = both_names(&confine.read_files);
+    for path in both_names(&own).iter().chain(&read_files) {
         for dir in path.ancestors().skip(1) {
             if !above.iter().any(|known| known == dir) {
                 above.push(dir.to_path_buf());
@@ -6897,7 +7177,7 @@ pub(crate) fn seatbelt_profile(confine: &Confine) -> String {
     // folders above it: looked up (`lstat`, `readlink`), never read or
     // listed, so a chain through a denied folder still resolves
     // (`#18273` S3-1).
-    let linked: Vec<PathBuf> = both_names(&own).iter().chain(&confine.exec_files).chain(&confine.exec_dirs).flat_map(|path| symlink_hops(path)).collect();
+    let linked: Vec<PathBuf> = both_names(&own).iter().chain(&confine.exec_files).chain(&confine.exec_dirs).chain(&confine.read_files).flat_map(|path| symlink_hops(path)).collect();
     for hop in linked {
         for dir in hop.ancestors() {
             if dir.parent().is_some() && !above.iter().any(|known| known == dir) {
@@ -6906,13 +7186,15 @@ pub(crate) fn seatbelt_profile(confine: &Confine) -> String {
         }
     }
     let literals = above.iter().map(|p| format!("(literal {})", q(p))).collect::<Vec<_>>().join(" ");
+    // A file read alone, as itself: no sibling of it.
+    let files: String = read_files.iter().map(|p| format!(" (literal {})", q(p))).collect();
     format!(
         "(version 1)\n(allow default)\n\
          (deny file-write*)\n\
          (allow file-write* (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/fd/\") {write})\n\
          (deny file-read* {private})\n\
          (allow file-read-metadata {literals})\n\
-         (allow file-read* {own})\n\
+         (allow file-read* {own}{files})\n\
          {egress}",
         write = subpaths(&confine.write),
         private = subpaths(&confine.private),
@@ -6997,6 +7279,16 @@ fn lexically_normal(path: &Path) -> PathBuf {
 
 /// The most links [`symlink_hops`] follows.
 const SYMLINK_HOPS: usize = 16;
+
+/// The `HOME` a run of the profile in `profile` starts with: its own
+/// ([`ISOLATED_HOME`]) where the system gives every run one (`system`:
+/// [`isolates_home`], false on macOS) or the run asks for it
+/// (`profiles.isolate_home`), else the person's (`host`), none where they
+/// have none. The system's answer is given, so every system's is tested on
+/// any.
+fn home_of(system: bool, run: &IntegrationRunSpec, profile: &Path, host: Option<String>) -> Option<String> {
+    if system || run.isolate_home { Some(profile.join(ISOLATED_HOME.1).to_string_lossy().into_owned()) } else { host }
+}
 
 /// The person's home folders a confined run's program folders are kept
 /// out of: `home` (`HOME`) where it is set, and on Windows `profile`
@@ -7588,8 +7880,9 @@ mod tests {
         assert_eq!(out.exit_code, Some(0), "{out:?}");
         let said: BTreeMap<&str, &str> = out.stdout.lines().filter_map(|line| line.split_once('=')).collect();
         let p = profile.to_string_lossy();
-        // `HOME` is the profile's own on Linux; on macOS it is never
-        // overridden (`rules` §3).
+        // `HOME` is the profile's own on Linux; on macOS it is the person's
+        // (`rules` §3), for a run that does not ask for its profile's
+        // (`profiles.isolate_home`), as this one does not.
         if isolates_home() {
             assert_eq!(said["home"], format!("{p}/home"));
         } else {
@@ -8362,7 +8655,7 @@ esac
 
     #[test]
     fn launchers_and_interpreters_are_known_by_name() {
-        for name in ["sh", "bash", "python3.12", "node18", "env", "osascript", "x.sh", "NPX", "Python3", "rbash", "bash-static", "toybox", "bash5.exe", "pwsh7.exe"] {
+        for name in ["sh", "bash", "python3.12", "node18", "env", "osascript", "x.sh", "NPX", "Python3", "rbash", "bash-static", "toybox", "coreutils", "COREUTILS", "coreutils.exe", "coreutils-0.0.27", "bash5.exe", "pwsh7.exe"] {
             assert!(refused_name(name), "{name}");
         }
         for name in ["gh", "aws", "bsk", "ba", "docker", "hcloud", "rclone", "vc.js", "cli.js", "run.mjs", "firebase.py"] {
@@ -8984,6 +9277,38 @@ esac
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// "Pair again" for a browser whose pairing is gone (revoked: `bsk` then
+    /// answers `--replace` with "local device not found") makes an ordinary
+    /// link; one still paired is replaced; and where the pairings cannot be
+    /// read, or the manifest lists none, it is asked for as it is.
+    #[tokio::test]
+    async fn pairing_again_replaces_only_a_pairing_that_is_there() {
+        let dir = scratch("again");
+        let helper = |devices: &str| format!("#!/bin/sh\ncase \"$1 $2 $3\" in\n  \"daemon devices --json\") {devices};;\n  \"daemon pair --replace\") echo \"$4\" > \"$TMPDIR/how\"; echo https://pair.example/p/one;;\n  \"daemon pair \") echo plain > \"$TMPDIR/how\"; echo https://pair.example/p/two;;\n  *) exit 9;;\nesac\n");
+        let how = async |devices: &str, declared: bool| {
+            let runner = runner(&dir, "bsk", &helper(devices));
+            let mut pair = pair_spec();
+            pair.pair_replace_args = ["daemon", "pair", "--replace", "{browser_id}"].map(str::to_owned).to_vec();
+            if declared {
+                pair.devices_args = ["daemon", "devices", "--json"].map(str::to_owned).to_vec();
+            }
+            renew_host_proof(&runner.data).unwrap();
+            let proof = Some(HostProof(read_host_proof(&runner.data).unwrap()));
+            match runner.answer(IntegrationOp::ExtensionPairStart { pair, replace_browser_id: Some("b-1".into()), host_proof: proof }).await {
+                IntegrationResult::PairStarted { .. } => {}
+                other => panic!("{other:?}"),
+            }
+            std::fs::read_to_string(runner.profile_dir("your-browser", "studio").unwrap().join("tmp/how")).unwrap().trim().to_owned()
+        };
+        let device = |status: &str| format!("echo '[{{\"browser_id\":\"b-1\",\"status\":\"{status}\"}},{{\"browser_id\":\"b-2\",\"status\":\"active\"}}]'");
+        assert_eq!(how(&device("active"), true).await, "b-1");
+        assert_eq!(how(&device("revoked"), true).await, "plain");
+        assert_eq!(how("echo '[]'", true).await, "plain");
+        assert_eq!(how("echo broken; exit 2", true).await, "b-1", "not read: asked for as it is");
+        assert_eq!(how(&device("revoked"), false).await, "b-1", "a manifest from before `devices_args`");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn a_pairing_link_is_scrubbed_from_every_other_run() {
         let dir = scratch("scrub");
@@ -9129,10 +9454,112 @@ esac
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Every Chromium browser Your Browser pairs is found on each system
+    /// by where it is installed there, and Dia on macOS alone.
+    #[test]
+    fn every_chromium_browser_and_dia_are_found_where_each_system_keeps_them() {
+        let every = ["chrome", "edge", "arc", "brave", "vivaldi", "opera", "opera_gx", "chromium", "helium", "comet", "chrome_beta", "chrome_canary"];
+        assert_eq!(BROWSERS.iter().map(|b| b.id).collect::<Vec<_>>(), every, "in the order a choice lists them");
+        let dir = scratch("browsers");
+        // macOS: `<App>.app` folders in /Applications or ~/Applications.
+        let (system, user) = (dir.join("Applications"), dir.join("home/Applications"));
+        std::fs::create_dir_all(&system).unwrap();
+        std::fs::create_dir_all(&user).unwrap();
+        assert!(detect_browsers_macos(&[system.clone(), user.clone()]).is_empty());
+        for (i, b) in BROWSERS.iter().enumerate() {
+            let root = if i % 2 == 0 { &system } else { &user };
+            std::fs::create_dir_all(root.join(format!("{}.app", b.mac_app))).unwrap();
+        }
+        assert_eq!(detect_browsers_macos(&[system.clone(), user.clone()]), every);
+        std::fs::create_dir_all(user.join("Dia.app")).unwrap();
+        let mut with_dia = every.map(str::to_owned).to_vec();
+        with_dia.push("dia".into());
+        assert_eq!(detect_browsers_macos(&[system.clone(), user.clone()]), with_dia, "Dia last");
+        // A file named like an app is no app.
+        let lone = dir.join("lone");
+        std::fs::create_dir_all(&lone).unwrap();
+        std::fs::write(lone.join("Arc.app"), "").unwrap();
+        std::fs::create_dir_all(lone.join("Dia.app")).unwrap();
+        assert_eq!(detect_browsers_macos(&[lone]), ["dia"]);
+
+        // Linux: a program on PATH that can run.
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let path = OsString::from(bin.as_os_str());
+        assert!(detect_browsers_linux(&path).is_empty());
+        for name in ["google-chrome-stable", "microsoft-edge", "brave-browser-stable", "vivaldi", "opera-stable", "chromium-browser", "helium-browser", "google-chrome-beta"] {
+            let file = bin.join(name);
+            std::fs::write(&file, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // One that cannot run is none.
+        std::fs::write(bin.join("dia"), "").unwrap();
+        assert_eq!(detect_browsers_linux(&path), ["chrome", "edge", "brave", "vivaldi", "opera", "chromium", "helium", "chrome_beta"], "Arc, Opera GX, Comet and Chrome Canary have no Linux build; Dia none");
+        assert!(detect_browsers_linux(&OsString::from("relative/bin")).is_empty(), "a relative PATH entry is never searched");
+
+        // Windows: the program under %LOCALAPPDATA%, %PROGRAMFILES% or
+        // %PROGRAMFILES(X86)%.
+        let (local, programs, x86) = (dir.join("Local"), dir.join("Program Files"), dir.join("Program Files (x86)"));
+        let roots = [local.clone(), programs.clone(), x86.clone()];
+        assert!(detect_browsers_windows(&roots).is_empty());
+        let put = |root: &Path, parts: &[&str]| {
+            let file = parts.iter().fold(root.to_path_buf(), |at, part| at.join(part));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "MZ").unwrap();
+            file
+        };
+        for (i, b) in BROWSERS.iter().enumerate() {
+            put(&roots[i % 3], b.windows[b.windows.len() - 1]);
+        }
+        assert_eq!(detect_browsers_windows(&roots), every);
+        // Opened by its own program with the page alone: no shell.
+        let opened = windows_launch(browser("edge").unwrap(), "https://microsoftedge.microsoft.com/addons/x", &roots).unwrap();
+        assert_eq!(opened.program, programs.join("Microsoft").join("Edge").join("Application").join("msedge.exe"));
+        assert_eq!((opened.args.as_slice(), opened.launcher), (&["https://microsoftedge.microsoft.com/addons/x".to_owned()][..], false));
+        // Opera's own program first, its launcher where that is all there is.
+        let opera_only = dir.join("opera-only");
+        let launcher = put(&opera_only, &["Programs", "Opera", "launcher.exe"]);
+        assert_eq!(windows_launch(browser("opera").unwrap(), "https://x", std::slice::from_ref(&opera_only)).unwrap().program, launcher);
+        let own = put(&opera_only, &["Programs", "Opera", "opera.exe"]);
+        assert_eq!(windows_launch(browser("opera").unwrap(), "https://x", &[opera_only]).unwrap().program, own);
+        assert!(windows_launch(browser("comet").unwrap(), "https://x", &[dir.join("nowhere")]).is_none());
+        // Dia is set up by its own integration: never opened here.
+        assert!(browser("dia").is_none() && browser_launcher("dia", "https://x", &path).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The checklist says the machine's browsers before the helper is
+    /// installed, so the sheet offers them before anything is set up.
+    #[tokio::test]
+    async fn a_machines_browsers_are_said_before_its_helper_is_installed() {
+        let dir = scratch("pair-before");
+        let mut runner = runner(&dir, "bsk", HELPER);
+        let bin = dir.join("browsers");
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["brave", "google-chrome"] {
+            let file = bin.join(name);
+            std::fs::write(&file, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        runner.path = OsString::from(bin.as_os_str());
+        let mut missing = pair_spec();
+        missing.run.program = "not-bsk".into();
+        match runner.answer(IntegrationOp::ExtensionPairPoll { pair: missing }).await {
+            IntegrationResult::PairStatus(status) => {
+                assert!(!status.helper_installed, "{status:?}");
+                if cfg!(target_os = "linux") {
+                    assert_eq!(status.detected_browsers, ["chrome", "brave"]);
+                }
+            }
+            other => panic!("{other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn browsers_are_found_without_failing() {
         let found = detected_browsers(&OsString::from("/nonexistent"));
-        assert!(found.iter().all(|b| b == "chrome" || b == "edge"));
+        assert!(found.iter().all(|b| browser(b).is_some() || b == "dia"), "{found:?}");
         assert!(browser_launcher("netscape", "https://x", &OsString::new()).is_none());
         assert!(store_url_ok("https://chromewebstore.google.com/detail/x").is_ok());
         for bad in ["http://x", "https://", "https://a b", "https://x\n", "file:///etc"] {
@@ -9454,6 +9881,51 @@ esac
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The whole poll against what the released `bsk` prints: a health check
+    /// that exits 1 is still read, and `devices_args` says who is paired. A
+    /// manifest from before it, sent by an older hub, still polls.
+    #[tokio::test]
+    async fn the_real_bsk_is_polled_as_it_prints_and_exits() {
+        let dir = scratch("bsk-real");
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../proto/tests/fixtures/bsk");
+        let script = |doctor: &str, exit: u8, browsers: &str, devices: &str| {
+            let at = |file: &str| fixtures.join(file).display().to_string();
+            format!("#!/bin/sh\ncase \"$*\" in\n  \"doctor --json\") cat '{}'; exit {exit};;\n  \"browsers --json\") cat '{}';;\n  \"daemon devices --json\") cat '{}';;\n  *) exit 9;;\nesac\n", at(doctor), at(browsers), at(devices))
+        };
+        let poll = async |script: String, pair: ExtensionPairSpec| match runner(&dir, "bsk", &script).answer(IntegrationOp::ExtensionPairPoll { pair }).await {
+            IntegrationResult::PairStatus(status) => status,
+            other => panic!("{other:?}"),
+        };
+        let mut pair = pair_spec();
+        pair.devices_args = ["daemon", "devices", "--json"].map(str::to_owned).to_vec();
+        let none = poll(script("0.6.0-doctor-0-browsers.json", 1, "0.6.0-browsers-0.json", "0.6.0-browsers-0.json"), pair.clone()).await;
+        assert!(none.daemon_running && !none.extension_connected && !none.paired, "{none:?}");
+        let three = script("0.6.0-doctor-5-browsers.json", 0, "0.6.0-browsers-3.json", "0.6.0-devices-2-of-3-paired.json");
+        let some = poll(three.clone(), pair).await;
+        assert_eq!(some.browsers.iter().map(|b| (b.browser_id.as_deref().unwrap(), b.paired)).collect::<Vec<_>>(), [("57e2befb", false), ("91aa8bce", true), ("940da8ca", true)], "{some:?}");
+        let before = poll(three, pair_spec()).await;
+        assert!(before.extension_connected && before.browsers.len() == 3 && !before.paired, "{before:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Opera ends 24 having handed the page to its open window: opened.
+    /// Nothing else is taken for it.
+    #[test]
+    fn only_operas_own_handing_on_is_no_failure() {
+        for browser in ["opera", "opera_gx"] {
+            assert!(store_opened(browser, false, false, Some(24)), "{browser}");
+            assert!(store_opened(browser, false, true, Some(0)), "{browser}");
+            for code in [Some(1), Some(2), Some(21), Some(127), None] {
+                assert!(!store_opened(browser, false, false, code), "{browser} {code:?}: a real failure");
+            }
+            assert!(!store_opened(browser, true, false, Some(24)), "{browser}: a launcher's 24 is its own failure");
+        }
+        for browser in BROWSERS.iter().map(|b| b.id).filter(|id| !id.starts_with("opera")) {
+            assert!(!store_opened(browser, false, false, Some(24)), "{browser}: 24 is a failure");
+            assert!(store_opened(browser, false, true, Some(0)), "{browser}");
+        }
+    }
+
     #[test]
     fn the_host_proof_is_never_read_by_path_or_link() {
         let dir = scratch("proof-read");
@@ -9628,6 +10100,154 @@ esac
         let dir = runner.profile_dir(integration, profile).unwrap();
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Pill's own `pill-printenv` is looked for beside the node's own program
+    /// alone, where that really is before where it was started from: a plain
+    /// file that runs, never a link, a folder or one that does not run.
+    #[test]
+    fn pills_own_printenv_is_found_beside_the_nodes_program_alone() {
+        let dir = scratch("printenv-beside");
+        let folder = |name: &str| {
+            let made = dir.join(name);
+            std::fs::create_dir_all(&made).unwrap();
+            crate::test_files::write_executable(&made.join("pill-node"), "a program");
+            made
+        };
+        let (app, linked) = (folder("PillNode.app/Contents/MacOS"), dir.join("bin"));
+        std::fs::create_dir_all(&linked).unwrap();
+        std::os::unix::fs::symlink(app.join("pill-node"), linked.join("pill-node")).unwrap();
+        assert_eq!(pill_printenv_beside(&app.join("pill-node")), None, "there is none");
+        // Beside the link alone: taken, as that is where it was started from.
+        crate::test_files::write_executable(&linked.join("pill-printenv"), "a program");
+        assert_eq!(pill_printenv_beside(&linked.join("pill-node")), Some(linked.join("pill-printenv")));
+        assert_eq!(pill_printenv_beside(&app.join("pill-node")), None);
+        // Beside the program itself: that one first.
+        crate::test_files::write_executable(&app.join("pill-printenv"), "a program");
+        for exe in [&app, &linked] {
+            assert_eq!(pill_printenv_beside(&exe.join("pill-node")), Some(app.join("pill-printenv")));
+        }
+        // A program replaced while it runs (`pill-node (deleted)`) still has
+        // its folder.
+        assert_eq!(pill_printenv_beside(&app.join("pill-node (deleted)")), Some(app.join("pill-printenv")));
+        let (link, not_run, a_folder) = (folder("link"), folder("not-run"), folder("a-folder"));
+        std::os::unix::fs::symlink("/bin/sh", link.join("pill-printenv")).unwrap();
+        std::fs::write(not_run.join("pill-printenv"), "a program").unwrap();
+        std::fs::set_permissions(not_run.join("pill-printenv"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::create_dir(a_folder.join("pill-printenv")).unwrap();
+        for at in [link, not_run, a_folder] {
+            assert_eq!(pill_printenv_beside(&at.join("pill-node")), None, "{at:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Pill run from a temporary folder (an AppImage's mount, a Mac app opened
+    /// from its download): what its hello says of `pill-printenv` and what a
+    /// call from elsewhere is let run agree. Any other helper there is refused
+    /// as ever, and so is it where a run writes or among pill's own.
+    #[test]
+    fn a_node_in_a_temporary_folder_says_it_has_pills_own_printenv_and_runs_it() {
+        use std::os::unix::ffi::OsStrExt;
+        let mount = scratch(".mount_Pill");
+        let bin = mount.join("usr/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["pill-node", "pill-printenv", "other-helper"] {
+            crate::test_files::write_executable(&bin.join(name), "a program");
+        }
+        let helper = pill_printenv_beside(&bin.join("pill-node")).expect("beside the node");
+        assert_eq!(helper, bin.join("pill-printenv"));
+        assert!(nameable(&helper), "said in its hello");
+        for unsaid in [&b"/opt/\xff/pill-printenv"[..], b"/opt/a\nb/pill-printenv", "/opt/a\u{2028}b/pill-printenv".as_bytes()] {
+            let file = Path::new(std::ffi::OsStr::from_bytes(unsaid));
+            let seed = SeedFile { path: "c".into(), parts: vec![SeedPart::SecretEnvHelper], ..SeedFile::default() };
+            assert!(!nameable(file) && seed.render_with("/p", file.to_str()).is_err(), "{file:?}: neither said nor written");
+        }
+        if !confinable() {
+            let _ = std::fs::remove_dir_all(mount);
+            return;
+        }
+        let dir = scratch("mounted");
+        let mut runner = runner(&dir, "mail", "#!/bin/sh\nexit 0\n");
+        runner.path = std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+        let mut run = spec("mail", &["list"]);
+        run.proxied = true;
+        run.exec_helpers = vec!["pill-printenv".into()];
+        run.seed_files = vec![SeedFile { path: "config/c.json".into(), parts: vec![SeedPart::Text("[\"".into()), SeedPart::SecretEnvHelper, SeedPart::Text("\"]".into())], overwrite: true, ..SeedFile::default() }];
+        let prepare = |run: &IntegrationRunSpec, helper: &Path| runner.prepare_with(run, &run.argv, false, false, Some(helper));
+        let prepared = prepare(&run, &helper).unwrap_or_else(|why| panic!("{why}"));
+        let confine = prepared.confine.as_ref().expect("held");
+        assert!(confine.exec_files.contains(&helper) && confine.read_files == std::slice::from_ref(&helper), "{confine:?}");
+        assert!(!confine.exec_files.contains(&bin.join("other-helper")), "{confine:?}");
+        for opened in confine.read.iter().chain(&confine.exec_dirs).chain(&confine.write) {
+            assert!(!helper.starts_with(opened), "{opened:?} holds what is beside it: {confine:?}");
+        }
+        // Another helper of the same folder, found on the `PATH`.
+        let other = IntegrationRunSpec { exec_helpers: vec!["other-helper".into()], seed_files: Vec::new(), ..run.clone() };
+        assert!(prepare(&other, &helper).expect_err("refused").contains("a temporary one"));
+        // The run's own profile, and pill's other runs' and secrets' folders.
+        let root = runner.data.join(DIR);
+        for place in [runner.profile_dir("example", "work").unwrap(), root.join(RUNS).join("another"), root.join(SECRETS)] {
+            std::fs::create_dir_all(&place).unwrap();
+            let planted = place.join("pill-printenv");
+            crate::test_files::write_executable(&planted, "a program");
+            let why = prepare(&run, &planted).err().unwrap_or_else(|| panic!("run from {place:?}"));
+            assert!(why.contains("a folder a run writes or pill's own"), "{place:?}: {why}");
+        }
+        for made in [mount, dir] {
+            let _ = std::fs::remove_dir_all(made);
+        }
+    }
+
+    /// A seed file that names Pill's own `pill-printenv` is written with where
+    /// it is, on this machine's own run, the owner's step and a call from
+    /// elsewhere alike, and refuses the run where there is none; one that
+    /// names none never asks. A call from elsewhere is let that one file
+    /// alone, never the folder it is in.
+    #[test]
+    fn a_seed_file_is_given_pills_own_printenv_and_a_held_run_that_file_alone() {
+        // Never a temporary folder, where no helper is run from: beside this
+        // test program, as an install is; its name needs escaping.
+        let dir = std::env::current_exe().unwrap().parent().unwrap().join(format!("pill-secret-\"helper\"-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(dir).unwrap();
+        let runner = runner(&dir, "mail", "#!/bin/sh\nexit 0\n");
+        let bin = dir.join("pill/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let helper = bin.join("pill-printenv");
+        crate::test_files::write_executable(&helper, "a program");
+        let config = runner.profile_dir("example", "work").unwrap().join("config/c.json");
+        let mut run = spec("mail", &["list"]);
+        run.exec_helpers = vec!["pill-printenv".into()];
+        run.seed_files = vec![SeedFile { path: "config/c.json".into(), parts: vec![SeedPart::Text("[\"".into()), SeedPart::SecretEnvHelper, SeedPart::Text("\", \"EX_TOKEN\"]".into())], overwrite: true, ..SeedFile::default() }];
+        let mut held = run.clone();
+        held.proxied = true;
+        let ways = [("this machine's own", &run, false), ("the owner's step", &run, true), ("one from elsewhere", &held, false)];
+        for (way, run, owner_step) in ways.into_iter().filter(|(_, run, _)| !run.proxied || confinable()) {
+            let _ = std::fs::remove_file(&config);
+            let why = runner.prepare_with(run, &run.argv, owner_step, false, None).err().unwrap_or_else(|| panic!("{way}: run without it"));
+            assert!(why.contains("pill-printenv") && why.contains("not installed beside pill-node"), "{way}: {why}");
+            assert!(!config.exists(), "{way}: nothing is written");
+            let prepared = runner.prepare_with(run, &run.argv, owner_step, false, Some(&helper)).unwrap_or_else(|why| panic!("{way}: {why}"));
+            let written: Vec<String> = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+            assert_eq!(written, [helper.to_str().unwrap(), "EX_TOKEN"], "{way}");
+            let Some(confine) = &prepared.confine else {
+                assert!(!run.proxied, "{way}");
+                continue;
+            };
+            assert_eq!(confine.read_files, std::slice::from_ref(&helper));
+            assert!(confine.exec_files.contains(&helper), "{confine:?}");
+            for opened in confine.read.iter().chain(&confine.exec_dirs).chain(&confine.write) {
+                assert!(!helper.starts_with(opened), "{opened:?} holds what is beside it: {confine:?}");
+            }
+            // Nor is the system's own let in beside it.
+            assert!(!confine.exec_files.iter().any(|file| file.ends_with("printenv")), "{confine:?}");
+        }
+        // One that names none is written whether there is one or not.
+        run.exec_helpers.clear();
+        run.seed_files[0].parts[1] = SeedPart::Text("printenv".into());
+        assert!(runner.prepare_with(&run, &run.argv, false, false, None).is_ok());
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "[\"printenv\", \"EX_TOKEN\"]");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -9992,6 +10612,193 @@ esac
         other.fixed_args = vec!["--config-dir=/tmp/x".into()];
         let out = ran(&runner, other).await;
         assert!(out.stdout.contains("--config-dir=/tmp/x get instances"), "{}", out.stdout);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `itm_01MA17E4M7D0DXKKTVH85CTSAS` (R2-Note 2): an owner's step whose
+    /// own words pass the config file's flag is refused by the node too,
+    /// whatever the hub's validator let by, before a byte is written: exact,
+    /// joined, a short flag in a cluster, and by another spelling where the
+    /// run folds its flags. An agent's call is still refused as a caller's.
+    #[tokio::test]
+    async fn an_owner_step_whose_words_pass_the_secret_config_files_flag_is_refused() {
+        use pill_proto::integrations_exec::{ArgBinding, OwnerStep, SecretConfigFormat};
+        let dir = scratch("secret-config-owner-words");
+        let runner = runner(&dir, "cntb", CONFIG_SCRIPT);
+        contabo_kept(&runner);
+        let run_of = |flag: &str, argv: &[&str], folds: bool| {
+            let mut run = contabo_run("cntb", argv, SecretConfigFormat::Yaml);
+            run.secret_config_file.as_mut().unwrap().flag = flag.into();
+            run.normalize_blocked_flags = folds;
+            run
+        };
+        let step = |run: IntegrationRunSpec, step: OwnerStep| {
+            let runner = runner.clone();
+            async move { runner.answer(IntegrationOp::OwnerStep { run, step, timeout_ms: 10_000, code: None }).await }
+        };
+        let files_left = || std::fs::read_dir(runner.data.join(DIR).join(RUNS)).map(|dir| dir.count()).unwrap_or(0);
+        let cases: [(&str, &[&str], bool); 9] = [
+            ("--config", &["get", "instances", "--config", "/tmp/mine.yaml"], false),
+            ("--config", &["get", "instances", "--config=/tmp/mine.yaml"], false),
+            ("--config", &["--CONFIG=/tmp/mine.yaml", "get", "instances"], false),
+            ("--config=", &["get", "--", "--config", "x"], false),
+            ("-c", &["-c", "/tmp/mine.yaml"], false),
+            ("-c", &["-xc", "/tmp/mine.yaml"], false),
+            ("--config", &["get", "instances", "--con_fig", "x"], true),
+            ("--config", &["--Con.Fig=x", "get", "instances"], true),
+            ("-c", &["--c", "x"], true),
+        ];
+        for (flag, argv, folds) in cases {
+            for which in [OwnerStep::Login, OwnerStep::Probe] {
+                match step(run_of(flag, argv, folds), which).await {
+                    IntegrationResult::Refused { reason } => assert!(reason.contains(&format!("this integration's own arguments pass `{}`, the flag its config file is given with", flag.trim_end_matches('='))), "{argv:?}: {reason}"),
+                    other => panic!("{argv:?}: {other:?}"),
+                }
+            }
+            let said = refusal(&runner, run_of(flag, argv, folds)).await;
+            assert!(said.contains("is blocked for this integration"), "an agent's call, as a caller's: {argv:?}: {said}");
+            assert_eq!(files_left(), 0, "{argv:?}: no file made");
+        }
+        // The hub's other words by another spelling, on either kind of run.
+        let mut fixed = run_of("--config", &["get", "instances"], true);
+        fixed.fixed_args = vec!["--con_fig=/tmp/other.yaml".into()];
+        assert!(refusal(&runner, fixed.clone()).await.contains("the flag its config file is given with"));
+        match step(fixed.clone(), OwnerStep::Probe).await {
+            IntegrationResult::Refused { reason } => assert!(reason.contains("the flag its config file is given with"), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+        // What passes no such flag still runs: plain words, a longer flag,
+        // another spelling where flags are not folded, and a bound flag
+        // (`--region`) before words of its own.
+        let mut bound = run_of("--config", &["get", "instances"], true);
+        bound.arg_bindings = vec![ArgBinding { subcommand: vec!["create".into()], flag: "--region".into(), value: "EU".into(), unless_flag: None }];
+        fixed.normalize_blocked_flags = false;
+        for run in [run_of("--config", &["get", "instances", "-o", "json"], true), run_of("--config", &["get", "--config-dir", "x"], true), run_of("--config", &["get", "--con_fig", "x"], false), bound, fixed] {
+            let words = run.argv.join(" ");
+            match step(run, OwnerStep::Probe).await {
+                IntegrationResult::Ran(out) => assert!(out.stdout.starts_with("args=--config ") && out.stdout.lines().next().unwrap().ends_with(&words), "{}", out.stdout),
+                other => panic!("{words}: {other:?}"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: a run that asks for it
+    /// (`profiles.isolate_home`) has the profile's own `0700` `home` as its
+    /// `HOME` on every system, an agent's call and an owner's step alike, so
+    /// `cntb`'s `~/.cache/cntb/token` is one profile's; one that does not
+    /// keeps its system's default (the person's on macOS).
+    #[tokio::test]
+    async fn an_isolate_home_run_has_its_profiles_home_on_every_system() {
+        use pill_proto::integrations_exec::OwnerStep;
+        let dir = scratch("isolate-home");
+        let runner = runner(&dir, "cntb", "#!/bin/sh\necho \"home=$HOME\"\necho \"mode=$(ls -ld \"$HOME\" | cut -c1-10)\"\nif [ \"$1\" = cache ]; then mkdir -p \"$HOME/.cache/cntb\" && echo token > \"$HOME/.cache/cntb/token\"; fi\n");
+        fn said(out: &IntegrationRunOutput) -> BTreeMap<&str, &str> {
+            out.stdout.lines().filter_map(|line| line.split_once('=')).collect()
+        }
+        let run_of = |profile: &str, isolate_home: bool, argv: &[&str]| {
+            let mut run = spec("cntb", argv);
+            run.integration_id = "contabo".into();
+            run.profile = profile.into();
+            run.isolate_home = isolate_home;
+            run
+        };
+        for profile in ["work", "personal"] {
+            let home = runner.profile_dir("contabo", profile).unwrap().join(ISOLATED_HOME.1);
+            let out = ran(&runner, run_of(profile, true, &["cache"])).await;
+            assert_eq!((said(&out)["home"], said(&out)["mode"]), (home.to_str().unwrap(), "drwx------"), "{}", out.stdout);
+            assert!(home.join(".cache/cntb/token").exists(), "its cache is this profile's alone");
+            match runner.answer(IntegrationOp::OwnerStep { run: run_of(profile, true, &["get"]), step: OwnerStep::Probe, timeout_ms: 10_000, code: None }).await {
+                IntegrationResult::Ran(out) => assert_eq!(said(&out)["home"], home.to_str().unwrap(), "the owner's check reads the same home"),
+                other => panic!("{other:?}"),
+            }
+        }
+        // Left out: as the system has it. (Nothing is written there.)
+        let out = ran(&runner, run_of("work", false, &["get"])).await;
+        let home = runner.profile_dir("contabo", "work").unwrap().join(ISOLATED_HOME.1);
+        if isolates_home() {
+            assert_eq!(said(&out)["home"], home.to_str().unwrap());
+        } else {
+            assert_eq!(said(&out)["home"], std::env::var("HOME").unwrap());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Step 4 (P2-1): which `HOME` a run gets, macOS's answer (`false`)
+    /// tested on every system: the person's, unless the run asks for its
+    /// profile's; where the system gives every run its own, that always.
+    #[test]
+    fn an_isolate_home_run_is_given_its_profiles_home_where_the_system_would_not() {
+        let profile = Path::new("/srv/pill/integrations/profiles/contabo/work");
+        let person = || Some("/Users/ada".to_owned());
+        let own = Some("/srv/pill/integrations/profiles/contabo/work/home".to_owned());
+        let plain = spec("cntb", &["get"]);
+        let asks = IntegrationRunSpec { isolate_home: true, ..plain.clone() };
+        assert_eq!(home_of(false, &plain, profile, person()), person(), "macOS, left out: the person's");
+        assert_eq!(home_of(false, &asks, profile, person()), own, "macOS, asked for: the profile's");
+        assert_eq!(home_of(true, &plain, profile, person()), own, "Linux: always the profile's");
+        assert_eq!(home_of(true, &asks, profile, person()), own);
+        assert_eq!(home_of(false, &plain, profile, None), None, "a person with none gives none");
+        assert_eq!(home_of(false, &asks, profile, None), own, "the profile's needs none of theirs");
+    }
+
+    /// A call from elsewhere whose `HOME` is the profile's own writes there
+    /// and never in the person's real home, as planned and then as run in
+    /// this system's own sandbox: `cntb`'s cache folder and token are made
+    /// (macOS's `Could not ensure cache folder`), and a file in the
+    /// person's home is refused. Skipped (and said) where this machine
+    /// cannot hold a run in its sandbox.
+    #[tokio::test]
+    async fn a_proxied_isolate_home_run_may_write_its_home_and_never_the_persons() {
+        let confined = confinable();
+        eprintln!("a_proxied_isolate_home_run: confinable() = {confined}");
+        if !confined {
+            return eprintln!("a_proxied_isolate_home_run: skipped, this machine cannot hold a run in its sandbox");
+        }
+        let dir = scratch("isolate-home-confine");
+        let host = PathBuf::from(std::env::var_os(ISOLATED_HOME.0).expect("a HOME"));
+        // Writable outside the sandbox, so a refusal in it is the sandbox's.
+        let canary = host.join(format!(".pill-isolate-home-canary-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::write(&canary, "x").expect("the person's home is writable outside the sandbox");
+        std::fs::remove_file(&canary).unwrap();
+        // A proxied run starts no program but its own and the helpers it
+        // names: `mkdir` is one here (`cntb` makes its folders itself).
+        let script = format!(
+            "#!/bin/sh\nprintf 'home=%s\\n' \"$HOME\"\n\
+             if mkdir -p \"$HOME/.cache/cntb\" && {{ printf token > \"$HOME/.cache/cntb/token\"; }}; then echo 'cache=written'; else echo 'cache=refused'; fi\n\
+             if {{ printf x > '{}'; }} 2>/dev/null; then echo 'person=written'; else echo 'person=refused'; fi\n",
+            canary.display()
+        );
+        let runner = runner(&dir, "cntb", &script);
+        let mut run = spec("cntb", &["get", "instances"]);
+        run.integration_id = "contabo".into();
+        run.isolate_home = true;
+        run.proxied = true;
+        run.exec_helpers = vec!["mkdir".into()];
+        let prepared = runner.prepare(&run, &run.argv, false, false).unwrap();
+        let profile = runner.profile_dir("contabo", "work").unwrap();
+        let home = PathBuf::from(&prepared.env[ISOLATED_HOME.0]);
+        assert_eq!(home, profile.join(ISOLATED_HOME.1));
+        let confine = prepared.confine.as_ref().expect("held in the OS's sandbox");
+        assert!(confine.write.iter().any(|kept| home.starts_with(kept)), "{:?}", confine.write);
+        assert!(confine.private.contains(&host), "the person's own home, never the child's: {:?}", confine.private);
+        assert!(!confine.private.contains(&home) && !confine.write.contains(&host), "{confine:?}");
+        let seatbelt = seatbelt_profile(confine);
+        let (writes, reads) = seatbelt.split_once("(deny file-read*").unwrap();
+        assert!(writes.contains(&format!("(subpath \"{}\")", profile.display())), "{seatbelt}");
+        assert!(reads.split_once("(allow file-read* ").unwrap().1.contains(&format!("(subpath \"{}\")", profile.display())), "{seatbelt}");
+        drop(prepared);
+
+        // And run.
+        let out = ran(&runner, run).await;
+        eprintln!("a_proxied_isolate_home_run: ran confined, exit {:?}", out.exit_code);
+        let escaped = std::fs::remove_file(&canary).is_ok();
+        assert_eq!(out.exit_code, Some(0), "{out:?}");
+        let said: BTreeMap<&str, &str> = out.stdout.lines().filter_map(|line| line.split_once('=')).collect();
+        assert_eq!(said["home"], home.to_str().unwrap(), "{out:?}");
+        assert_eq!((said["cache"], said["person"]), ("written", "refused"), "{out:?}");
+        assert!(!escaped, "nothing was written in the person's home");
+        assert_eq!(std::fs::read_to_string(home.join(".cache/cntb/token")).unwrap(), "token", "the cache is on disk, in the profile's home");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -16015,6 +16822,31 @@ esac
         assert_eq!(refused(&held), None, "a program of its own");
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn launch_env_on_windows_forwards_what_chromium_needs_and_nothing_else() {
+        let all = |name: &str| Some(format!("v-{name}"));
+        let got: Vec<&str> = launch_env(true, all).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(got, ["PATH", "SystemRoot", "windir", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "ProgramData", "HOMEDRIVE", "HOMEPATH"]);
+        // Never the Unix desktop's variables, nor anything outside the list.
+        for unix_only in ["HOME", "DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "SECRET"] {
+            assert!(!got.contains(&unix_only), "{unix_only} is not forwarded on Windows");
+        }
+        // Each keeps its value; one the node does not have is left out.
+        let some = |name: &str| (name == "SystemRoot" || name == "TEMP").then(|| format!("v-{name}"));
+        assert_eq!(launch_env(true, some), vec![("SystemRoot", "v-SystemRoot".to_string()), ("TEMP", "v-TEMP".to_string())]);
+    }
+
+    #[test]
+    fn launch_env_on_unix_is_unchanged() {
+        let all = |name: &str| Some(format!("v-{name}"));
+        let got: Vec<&str> = launch_env(false, all).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(got, ["PATH", "HOME", "USER", "LANG", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"]);
+        for windows_only in ["SystemRoot", "USERPROFILE", "APPDATA", "TEMP"] {
+            assert!(!got.contains(&windows_only), "{windows_only} is not forwarded on Unix");
+        }
+        assert!(launch_env(false, |_| None).is_empty());
+    }
 }
 
 /// Live on Windows (Phase 3B W0); the module above is Unix's alone.
@@ -16052,6 +16884,7 @@ mod windows_tests {
             _secret_files: None,
             _scratch: None,
             terminal: false,
+            enter_on: None,
         };
         let fed = prepared(&["/d", "/c", "echo w0-bounded& more"]);
         let ended = bounded_fed(&fed, Duration::from_secs(60), 4096, false, Some(b"fed-in\r\n"), Raw::Text).await.expect("runs confined");
@@ -16110,6 +16943,7 @@ mod windows_tests {
             _secret_files: None,
             _scratch: None,
             terminal: false,
+            enter_on: None,
         };
         let ended = bounded(&prepared, Duration::from_secs(60), 64 * 1024, false).await.expect("runs confined");
         println!("live: bounded exit {:?}; {} bytes out; err {:?}", ended.exit_code, ended.stdout.len(), ended.stderr);

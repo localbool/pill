@@ -1021,10 +1021,10 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
     let mut keyed = Keyed::Untried;
     if let Actor::Thread { thread } = actor {
         if name == "record.rows" {
-            match built_on_heap(|| item_bounded(record, with, thread, &args)).await {
-                ItemBounded::Answered(answer) => return answer,
-                ItemBounded::NotByKey => keyed = Keyed::Left,
-                ItemBounded::Unread => {}
+            match built_on_heap(|| row_bounded(record, with, thread, &args)).await {
+                RowBounded::Answered(answer) => return answer,
+                RowBounded::NotByKey => keyed = Keyed::Left,
+                RowBounded::Unread => {}
             }
         } else if let Some(answer) = built_on_heap(|| read_bounded(record, with, actor, thread, name, &args)).await {
             return answer;
@@ -1090,45 +1090,49 @@ enum Verified {
 /// whether who stopped it is told, and whether the caller may read it.
 type OutputFound = (ThreadId, pill_proto::Job, bool, bool, Result<(), String>);
 
-/// What a thread's `record.rows` came to on the fast readers
-/// ([`item_bounded`]).
-enum ItemBounded {
+/// What a thread's `record.rows` of one item or job came to on the fast
+/// readers ([`row_bounded`]).
+enum RowBounded {
     /// Answered, or refused, as its whole sight would have it.
     Answered(Result<Value, String>),
-    /// One item, which keys alone do not tell ([`ItemFound::NotByKey`]):
+    /// One item, which keys alone do not tell ([`RowFound::NotByKey`]):
     /// not to be looked up by them again ([`Keyed::Left`]).
     NotByKey,
     /// Not looked up so, or decided only by the caller's whole sight.
     Unread,
 }
 
-/// A thread's `record.rows` of one item by its `id`, on the fast readers as
-/// [`read_bounded`] answers the others ([`item_for_thread`]): word for word
-/// what its whole sight is told. Anything else asked of `record.rows` is
-/// left to that sight, unread.
-async fn item_bounded(record: &Record, with: &ReadWith<'_>, thread: &ThreadId, args: &Value) -> ItemBounded {
+/// A thread's `record.rows` of one item or job by its `id`, on the fast
+/// readers as [`read_bounded`] answers the others ([`item_for_thread`],
+/// [`job_for_thread`]): word for word what its whole sight is told. Anything
+/// else asked of `record.rows` is left to that sight, unread.
+async fn row_bounded(record: &Record, with: &ReadWith<'_>, thread: &ThreadId, args: &Value) -> RowBounded {
     let mut args = if args.is_null() { json!({}) } else { args.clone() };
-    let Ok(inferred) = crate::tool_aliases::record_rows_collection(&mut args) else { return ItemBounded::Unread };
-    let Ok(asked) = crate::tool_args::from_args::<RecordRowsArgs>(args) else { return ItemBounded::Unread };
-    let Some(id) = asked.id.clone().filter(|_| asked.collection == RowCollection::Items) else { return ItemBounded::Unread };
+    let Ok(inferred) = crate::tool_aliases::record_rows_collection(&mut args) else { return RowBounded::Unread };
+    let Ok(asked) = crate::tool_args::from_args::<RecordRowsArgs>(args) else { return RowBounded::Unread };
+    let of = asked.collection;
+    let Some(id) = asked.id.clone().filter(|_| matches!(of, RowCollection::Items | RowCollection::Jobs)) else { return RowBounded::Unread };
     let me = thread.clone();
     let read = record
         .read_fast(move |store| {
             let Some(caller) = store.find::<Thread>(me.as_str())? else { return Ok(None) };
-            item_for_thread(store, &caller, &id).map(Some)
+            match of {
+                RowCollection::Jobs => job_for_thread(store, &caller, &id),
+                _ => item_for_thread(store, &caller, &id),
+            }
+            .map(Some)
         })
         .await;
     match read {
-        Err(err) => ItemBounded::Answered(Err(store_err(err))),
-        Ok(None) => ItemBounded::Answered(Err(format!("thread {thread} does not exist"))),
-        Ok(Some(ItemFound::BySight)) => ItemBounded::Unread,
-        Ok(Some(ItemFound::NotByKey)) => ItemBounded::NotByKey,
-        Ok(Some(ItemFound::Told(sight, read))) => ItemBounded::Answered(record_rows_from(record, *sight, asked, with.now, true, with.transcripts, Keyed::Read(read)).await.map(|mut answer| {
-            if inferred.is_some() {
-                answer["collection_from"] = json!("id");
-            }
-            answer
-        })),
+        Err(err) => RowBounded::Answered(Err(store_err(err))),
+        Ok(None) => RowBounded::Answered(Err(format!("thread {thread} does not exist"))),
+        Ok(Some(RowFound::BySight)) => RowBounded::Unread,
+        Ok(Some(RowFound::NotByKey)) => RowBounded::NotByKey,
+        Ok(Some(RowFound::Told(sight, read))) => RowBounded::Answered(
+            record_rows_from(record, *sight, asked, with.now, true, with.transcripts, Keyed::Read(read), NodeUpdates::new())
+                .await
+                .map(|answer| rows_answer_said(answer, inferred.is_some(), of == RowCollection::Jobs)),
+        ),
     }
 }
 
@@ -1138,7 +1142,7 @@ async fn item_bounded(record: &Record, with: &ReadWith<'_>, thread: &ThreadId, a
 /// which reads every thread on the shared queue): `reply.formats`,
 /// `page.read`, `device.pairing_requests`, `job.find_verified` and
 /// `job.output` of a job that is there and was not stopped by a routine
-/// (`record.rows` of one item by its `id` is [`item_bounded`]'s).
+/// (`record.rows` of one item or job by its `id` is [`row_bounded`]'s).
 /// Each is answered exactly as [`read_seen`] answers it, refusals word for
 /// word: a missing caller as [`sight`] refuses it, then the same checks in
 /// the same order. `None`: left to the whole sight (any other read; one
@@ -1420,16 +1424,33 @@ async fn record_rows_read(record: &Record, with: &ReadWith<'_>, sight: Sight, na
         return Err(crate::tools::SNIPPETS_NOT_OFFERED.to_owned());
     }
     let job_by_id = asked.collection == RowCollection::Jobs && asked.id.is_some();
-    let mut answer = built_on_heap(|| record_rows(record, sight, asked, with.now, with.transcripts, keyed)).await?;
-    if inferred.is_some() {
+    let updates = if asked.collection == RowCollection::Nodes { node_updates(with.way) } else { NodeUpdates::new() };
+    let answer = built_on_heap(|| record_rows(record, sight, asked, with.now, with.transcripts, keyed, updates)).await?;
+    Ok(rows_answer_said(answer, inferred.is_some(), job_by_id))
+}
+
+/// `record.rows`' answer with what is said beside its rows: that its
+/// collection was read from the `id` (`inferred`), and, of one job by its
+/// `id` (`job_by_id`) with no row, where to look for it. A job a thread
+/// asked for has no row until the member's yes starts it: `job_output` tells
+/// how such a one stands.
+fn rows_answer_said(mut answer: Value, inferred: bool, job_by_id: bool) -> Value {
+    if inferred {
         answer["collection_from"] = json!("id");
     }
-    // A job a thread asked for has no row until the member's yes starts it:
-    // `job_output` tells how such a one stands.
     if job_by_id && answer["total"].as_u64() == Some(0) {
         answer["hint"] = json!(JOB_NOT_YET_HINT);
     }
-    Ok(answer)
+    answer
+}
+
+/// What the hub holds now of its nodes' updates, by node
+/// ([`crate::nodes::Nodes::updates_told`]): never the record's.
+type NodeUpdates = HashMap<pill_proto::NodeId, Value>;
+
+/// [`NodeUpdates`] now: none where there is no way in to ask.
+fn node_updates(way: Option<&crate::way_in::WayIn>) -> NodeUpdates {
+    way.and_then(|way| way.places.nodes.get()).map(crate::nodes::Nodes::updates_told).unwrap_or_default()
 }
 
 /// Why a read's arguments could not be read.
@@ -1473,7 +1494,7 @@ fn read_seen_here<'a>(record: &'a Record, with: &'a ReadWith<'a>, sight: Box<Sig
         "lifecycle.preflight" => built_on_heap(|| answer_lifecycle_preflight(record, sight, actor, name, args)),
         // A plugin the member built, checked as attaching it would check
         // it, and nothing attached.
-        "plugin.validate" => built_on_heap(|| answer_plugin_validate(with, sight, name, args)),
+        "plugin.validate" => built_on_heap(|| answer_plugin_validate(record, with, sight, actor, name, args)),
         "channels.catalog" => built_on_heap(|| answer_channels_catalog(record, sight, name, args)),
         // Ids of any kind, read at once, as a chip shows each.
         "entities.resolve" => built_on_heap(|| answer_entities_resolve(record, with, sight, actor, name, args)),
@@ -1881,6 +1902,8 @@ async fn answer_thread_changes(record: &Record, with: &ReadWith<'_>, sight: Box<
     if withheld_server(record, &sight, &thread, &node).await {
         return Err(on_none());
     }
+    // What changed is the files' own lines.
+    with.machines(record, actor).await?.allow(&node)?;
     let files = way.files.get().ok_or("this hub reads no files yet")?;
     let changes = files.changes_at(&node, thread.clone(), asked.scope, asked.base, asked.turn_seq).await?;
     if let Some(folder) = &changes.not_git {
@@ -1939,6 +1962,7 @@ async fn answer_thread_rewind_preview(record: &Record, with: &ReadWith<'_>, sigh
     let (files, unavailable) = match runner {
         _ if target.steer => (pill_proto::wire::RewindFrame::to(String::new(), thread.clone()), Some("steer")),
         Some(node) => {
+            with.machines(record, actor).await?.allow(&node)?;
             let files = way.files.get().ok_or("this hub reads no files yet")?;
             (files.rewind_preview(&node, thread.clone(), asked.message_seq, row.versions.clone(), Some(target.version)).await?, None)
         }
@@ -2173,10 +2197,15 @@ async fn answer_lifecycle_preflight(record: &Record, sight: Box<Sight>, actor: &
 }
 
 /// `plugin.validate`, for [`read_seen_here`].
-async fn answer_plugin_validate(with: &ReadWith<'_>, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+async fn answer_plugin_validate(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     let asked: pill_proto::reads::PluginValidateArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
     if sight.thread.is_some() {
         return Err("checking a plugin to attach is the member's".into());
+    }
+    // It runs the program the caller names, with a kept secret it names: as
+    // `plugin.attach` is, a paired device's once there is one.
+    if with.machines(record, actor).await? != crate::registry::Machines::Any {
+        return Err(pill_record::DEVICE_ONLY.into());
     }
     let way = with.way.ok_or("plugins are checked on the hub")?;
     let validation = match asked.kind {
@@ -3425,8 +3454,17 @@ const BEHIND_BY_KEY_MOST: u64 = 64;
 /// The most overlaps and sources, counted together, one item may name and
 /// be read by its key on the fast readers ([`point_rows`]): each is looked
 /// up by its own key, and each thread among them has its parents walked.
-/// Past it, the shared readers tell the item ([`listed`]).
+/// Past it, the shared readers tell the item ([`listed`]). As many threads
+/// told of a job's end, too ([`job_for_thread`]).
 const NAMED_BY_KEY_MOST: usize = 64;
+
+/// Whether a job's row names a routine anywhere the caller's sight of it
+/// decides what is told ([`Seer::scrub_job`]): the one it came from, the one
+/// that stopped it, or either as who did so. Only a whole sight tells those
+/// (a partial one decides no routine: [`Sight::sees_routine`]).
+fn job_names_routine(row: &Value) -> bool {
+    ["from_routine", "stopped_by_routine"].iter().any(|key| !row[*key].is_null()) || ["by", "stopped_by"].iter().any(|key| row[*key]["kind"] == "routine")
+}
 
 /// Which of [`About`]'s maps a read of rows uses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -3729,6 +3767,15 @@ impl About {
             about.things = store.all::<pill_proto::Thing>()?.into_iter().map(|thing| (thing.id.to_string(), thing.wall.map(|wall| wall.to_string()))).collect();
         }
         Ok(about)
+    }
+
+    /// Reads one thread's project, by its key, as [`AboutNeeds::threads`]
+    /// reads every thread's: one that is not there is left out.
+    fn place_thread(&mut self, store: &SqliteStore, thread: &str) -> Result<(), StoreError> {
+        if let Some(thread) = store.find::<Thread>(thread)? {
+            self.threads.insert(thread.id.to_string(), thread.project.map(|p| p.to_string()));
+        }
+        Ok(())
     }
 
     /// What a thread's sight of these thread and job rows reads beside them
@@ -4643,9 +4690,15 @@ impl<'a> Seer<'a> {
         }
         // A partial sight ([`sight_among`]) holds back only the threads it
         // was told of: a routine, notice or thread row naming another would
-        // read as seen (as would a job's, a run's or a rule use's routine).
-        // Never asked; refused if so.
-        if self.sight.partial && matches!(collection, C::Routines | C::Notices | C::Threads | C::Jobs | C::Runs | C::RuleUses) {
+        // read as seen (as would a run's or a rule use's routine, and a
+        // job's, where it names one: [`job_names_routine`]). Never asked;
+        // refused if so.
+        let undecided = match collection {
+            C::Routines | C::Notices | C::Threads | C::Runs | C::RuleUses => true,
+            C::Jobs => job_names_routine(&row),
+            _ => false,
+        };
+        if self.sight.partial && undecided {
             debug_assert!(false, "a partial sight never decides {collection:?}");
             return None;
         }
@@ -5617,9 +5670,14 @@ impl<'a> Seer<'a> {
         }
         // The discussions its check-ins found at work: the hub's own
         // bookkeeping, named to Hive by the digest as far as it sees them.
+        // So are the asks they named to refresh: an ask may have moved
+        // behind a wall since.
         fields.remove("check_in_at_work");
+        fields.remove("check_in_ask_refreshed_at");
+        fields.remove("check_in_ask_refresh_at");
         if let Some(pending) = fields.get_mut("periodic_pending").and_then(Value::as_object_mut) {
             pending.remove("at_work");
+            pending.remove("asks_to_refresh");
         }
         // The items closed lately its next close burst counts: a record from
         // before, or an item moved since, may keep one the caller does not
@@ -6529,7 +6587,9 @@ fn row_key(collection: RowCollection, row: &Value) -> Option<String> {
 /// Whether `record.rows` reads its one row by its key ([`point_row`]): one
 /// item by its `id`, the member's or a thread's, a `project` named or not
 /// (what it is seen and placed by is read by key beside it,
-/// [`About::beside_items`]); and the member's (no thread's sight, which
+/// [`About::beside_items`]); the member's one job, a `project` named or not
+/// (its thread is read by key beside it; a thread's own is
+/// [`job_for_thread`]'s); and the member's (no thread's sight, which
 /// weighs asks as read and reads beside them) one ask, notice or page, with
 /// no `project` (which reads every item and thread beside it). Its answer is
 /// the general read's, row for row: only where the row comes from differs.
@@ -6537,6 +6597,7 @@ fn point_read(sight: &Sight, asked: &RecordRowsArgs) -> bool {
     asked.id.is_some()
         && match asked.collection {
             RowCollection::Items => true,
+            RowCollection::Jobs => sight.thread.is_none(),
             RowCollection::Asks | RowCollection::Notices | RowCollection::Pages => sight.thread.is_none() && asked.project.is_none(),
             _ => false,
         }
@@ -6552,6 +6613,7 @@ fn point_row(store: &SqliteStore, collection: RowCollection, id: &str) -> Result
     match collection {
         // Only one still owed is ever a row ([`rows_of`]).
         RowCollection::Items => Ok(store.find::<pill_proto::Item>(id)?.filter(|item| item.state.owed()).into_iter().map(|row| serde_json::to_value(row).unwrap_or(Value::Null)).collect()),
+        RowCollection::Jobs => one::<pill_proto::Job>(store, id),
         RowCollection::Asks => one::<pill_proto::Ask>(store, id),
         RowCollection::Notices => one::<pill_proto::Notice>(store, id),
         RowCollection::Pages => one::<pill_proto::Page>(store, id),
@@ -6570,6 +6632,10 @@ struct RowsRead {
     memory: Option<HashMap<ProjectId, Option<pill_proto::Millis>>>,
     /// The threads, not yet rows (else none).
     threads: Vec<Thread>,
+    /// The thread whose jobs this read already found the caller may read
+    /// ([`may_read_job_in`], in [`job_for_thread`] alone), so that is not
+    /// read again ([`rows_whole`]). None: nothing was decided here.
+    jobs_readable: Option<ThreadId>,
 }
 
 /// The one row [`point_read`] lets through, with what it is seen by, each
@@ -6586,10 +6652,17 @@ fn point_rows(store: &SqliteStore, member: bool, collection: RowCollection, id: 
         }
         About::beside_items(store, member, &rows)?
     } else {
-        // The member's sight with no project reads nothing beside the row.
-        Some(About::read_for(store, AboutNeeds::default())?)
+        // The member's sight with no project reads nothing beside the row;
+        // a job's project, where one is named, is its thread's.
+        let mut about = About::read_for(store, AboutNeeds::default())?;
+        if collection == RowCollection::Jobs {
+            for thread in rows.iter().filter_map(|row| row["thread"].as_str()) {
+                about.place_thread(store, thread)?;
+            }
+        }
+        Some(about)
     };
-    Ok(about.map(|about| RowsRead { rev: store.revision(), rows, about, memory: None, threads: Vec::new() }))
+    Ok(about.map(|about| RowsRead { rev: store.revision(), rows, about, memory: None, threads: Vec::new(), jobs_readable: None }))
 }
 
 /// What looking up the one row `record.rows` asks for by its key came to.
@@ -6604,14 +6677,14 @@ enum Keyed {
     Left,
 }
 
-/// One item for a thread, as the fast readers found it
-/// ([`item_for_thread`]).
-enum ItemFound {
-    /// The item, and the sight of only the threads that decide it.
+/// One item or job for a thread, as the fast readers found it
+/// ([`item_for_thread`], [`job_for_thread`]).
+enum RowFound {
+    /// The row, and the sight of only the threads that decide it.
     Told(Box<Sight>, Box<RowsRead>),
     /// Only the caller's whole sight decides it; its key still tells it.
     BySight,
-    /// Not told by keys alone ([`point_rows`]).
+    /// An item not told by keys alone ([`point_rows`]).
     NotByKey,
 }
 
@@ -6620,15 +6693,44 @@ enum ItemFound {
 /// read beside it, a page's a note names, and those its `sources` name. An
 /// item a routine's run reported is left to its whole sight (a partial one
 /// decides no routine).
-fn item_for_thread(store: &SqliteStore, caller: &Thread, id: &str) -> Result<ItemFound, StoreError> {
-    let Some(read) = point_rows(store, false, RowCollection::Items, id)? else { return Ok(ItemFound::NotByKey) };
+fn item_for_thread(store: &SqliteStore, caller: &Thread, id: &str) -> Result<RowFound, StoreError> {
+    let Some(read) = point_rows(store, false, RowCollection::Items, id)? else { return Ok(RowFound::NotByKey) };
     if !read.about.runs.is_empty() {
-        return Ok(ItemFound::BySight);
+        return Ok(RowFound::BySight);
     }
     let sources = read.rows.iter().filter_map(|row| row["sources"].as_array()).flatten().filter_map(|source| source["from"]["thread"].as_str());
     let named: HashSet<ThreadId> = read.about.threads.keys().map(String::as_str).chain(sources).filter_map(|id| ThreadId::parse(id).ok()).collect();
     let sight = sight_among_bounded(store, caller, named)?;
-    Ok(ItemFound::Told(Box::new(sight), Box::new(read)))
+    Ok(RowFound::Told(Box::new(sight), Box::new(read)))
+}
+
+/// One job for the thread `caller`, seen through its sight of only the
+/// threads the job names ([`sight_among_bounded`]): the one it runs for, the
+/// one its end wakes, those told of it, and who started and stopped it. Told
+/// only where the caller may read it ([`may_read_job_in`]); one it may not
+/// read, or not there, is no row, alike. A job that names a routine
+/// ([`job_names_routine`]), or was told to more threads than a fast reader
+/// looks up ([`NAMED_BY_KEY_MOST`]), is left to the caller's whole sight.
+fn job_for_thread(store: &SqliteStore, caller: &Thread, id: &str) -> Result<RowFound, StoreError> {
+    let told = |sight: Sight, rows: Vec<Value>, about: About, jobs_readable: Option<ThreadId>| {
+        RowFound::Told(Box::new(sight), Box::new(RowsRead { rev: store.revision(), rows, about, memory: None, threads: Vec::new(), jobs_readable }))
+    };
+    let Some(job) = store.find::<pill_proto::Job>(id)? else {
+        return Ok(told(sight_among_bounded(store, caller, [])?, Vec::new(), About::read_for(store, AboutNeeds::default())?, None));
+    };
+    let row = serde_json::to_value(&job).unwrap_or(Value::Null);
+    if job_names_routine(&row) || job.notified_threads.len() > NAMED_BY_KEY_MOST {
+        return Ok(RowFound::BySight);
+    }
+    let actors = [&job.by, &job.stopped_by].into_iter().flatten().filter_map(Actor::thread);
+    let named: HashSet<ThreadId> = std::iter::once(&job.thread).chain(&job.notify_thread).chain(&job.notified_threads).chain(actors).cloned().collect();
+    let sight = sight_among_bounded(store, caller, named)?;
+    if may_read_job_in(store, &sight, &job.thread, &job.id)?.is_err() {
+        return Ok(told(sight, Vec::new(), About::read_for(store, AboutNeeds::default())?, None));
+    }
+    let mut about = About::read_for(store, AboutNeeds { places: true, ..AboutNeeds::default() })?;
+    about.place_thread(store, job.thread.as_str())?;
+    Ok(told(sight, vec![row], about, Some(job.thread)))
 }
 
 /// A thread's row as JSON, as it stands now (what the transcripts hold of
@@ -6670,7 +6772,7 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
     // Only the asks the read could tell are weighed: one its `id` or
     // `state` leaves out is never told, and one not weighed is held anyway.
     let (only_id, only_state) = (asked.id.clone(), state_filter.map(str::to_owned));
-    let RowsRead { rev, rows, about, memory, threads } = match read {
+    let RowsRead { rev, rows, about, memory, threads, jobs_readable } = match read {
         Some(read) => read,
         None => record
             .read_bulk("record_rows", move |store| {
@@ -6703,7 +6805,7 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
                 if !needs_member && collection == RowCollection::Items {
                     about.load_item_sources(store, &rows)?;
                 }
-                Ok(RowsRead { rev: store.revision(), rows, about, memory, threads })
+                Ok(RowsRead { rev: store.revision(), rows, about, memory, threads, jobs_readable: None })
             })
             .await
             .map_err(store_err)?,
@@ -6726,8 +6828,9 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
         row["state"].as_str().or_else(|| row["status"].as_str()).map(str::to_ascii_lowercase)
     };
     let mut out = Vec::new();
-    // Whether the caller may read the jobs of each thread ([`may_read_job`]).
-    let mut job_readable: HashMap<ThreadId, bool> = HashMap::new();
+    // Whether the caller may read the jobs of each thread ([`may_read_job`]):
+    // the one the read of the row itself found it may, not asked again.
+    let mut job_readable: HashMap<ThreadId, bool> = jobs_readable.into_iter().map(|thread| (thread, true)).collect();
     for (row, said_at) in rows {
         let Some(mut row) = seer.see(collection, row) else { continue };
         if let (Some(me), Some(memory)) = (&sight.thread, &memory) {
@@ -6993,8 +7096,8 @@ fn hide_last_line(me: &Thread, row: &mut Value, said_at: Option<pill_proto::Mill
 /// is told them, not as the record last caught them up. What a caller may
 /// see of it (and, of another thread, its last line as Memory would tell
 /// it) is decided on that.
-async fn record_rows(record: &Record, sight: Sight, asked: RecordRowsArgs, now: pill_proto::Millis, transcripts: Option<&crate::transcripts::Transcripts>, keyed: Keyed) -> Result<Value, String> {
-    record_rows_from(record, sight, asked, now, true, transcripts, keyed).await
+async fn record_rows(record: &Record, sight: Sight, asked: RecordRowsArgs, now: pill_proto::Millis, transcripts: Option<&crate::transcripts::Transcripts>, keyed: Keyed, updates: NodeUpdates) -> Result<Value, String> {
+    record_rows_from(record, sight, asked, now, true, transcripts, keyed, updates).await
 }
 
 /// [`record_rows`], with `by_key` false reading every row of the collection
@@ -7002,13 +7105,17 @@ async fn record_rows(record: &Record, sight: Sight, asked: RecordRowsArgs, now: 
 /// ([`point_read`]) and the lists by their keys ([`listed`]) to.
 #[cfg(test)]
 async fn record_rows_by(record: &Record, sight: Sight, asked: RecordRowsArgs, now: pill_proto::Millis, by_key: bool, transcripts: Option<&crate::transcripts::Transcripts>) -> Result<Value, String> {
-    record_rows_from(record, sight, asked, now, by_key, transcripts, Keyed::Untried).await
+    record_rows_from(record, sight, asked, now, by_key, transcripts, Keyed::Untried, NodeUpdates::new()).await
 }
 
 /// [`record_rows`], with `by_key` false reading every row whole, and what
 /// looking its one row up by its key came to (`keyed`), where a thread's one
-/// item was, with the sight it is told by ([`item_for_thread`]).
-async fn record_rows_from(record: &Record, sight: Sight, asked: RecordRowsArgs, now: pill_proto::Millis, by_key: bool, transcripts: Option<&crate::transcripts::Transcripts>, keyed: Keyed) -> Result<Value, String> {
+/// item or job was, with the sight it is told by ([`item_for_thread`],
+/// [`job_for_thread`]). A node's
+/// row is told with what `updates` says of it, as `update`: put on the rows
+/// the caller sees alone, and before brief and `fields`, as any key.
+#[allow(clippy::too_many_arguments)]
+async fn record_rows_from(record: &Record, sight: Sight, asked: RecordRowsArgs, now: pill_proto::Millis, by_key: bool, transcripts: Option<&crate::transcripts::Transcripts>, keyed: Keyed, updates: NodeUpdates) -> Result<Value, String> {
     use crate::projection::{self, AGENT_READ_BYTE_CAP, NOTE_RESERVE};
     if let Some(project) = &asked.project {
         if !sight.sees_project(project) {
@@ -7039,7 +7146,7 @@ async fn record_rows_from(record: &Record, sight: Sight, asked: RecordRowsArgs, 
     // A thread's list, or a brief one a member asked for, is held near the
     // cap.
     let capped = list && (agent || asked.view == Some(pill_proto::reads::ReadView::Brief));
-    // One item by its `id`, or the member's one ask, notice or page (an
+    // One item by its `id`, or the member's one job, ask, notice or page (an
     // answer, a dismissal, a page's card read back at once): looked up by
     // its key on the fast readers, never behind the shared queue's long
     // reads nor a whole kind read for one row. What it is told is decided
@@ -7087,6 +7194,15 @@ async fn record_rows_from(record: &Record, sight: Sight, asked: RecordRowsArgs, 
     }).collect();
     if agent {
         page.iter_mut().for_each(strip_nulls);
+    }
+    if collection == RowCollection::Nodes && !updates.is_empty() {
+        for row in &mut page {
+            // One let go of is updated no more, whatever it last said.
+            let update = row["id"].as_str().and_then(|id| pill_proto::NodeId::parse(id).ok()).and_then(|id| updates.get(&id));
+            if let Some(update) = update.filter(|_| row["revoked"] != true) {
+                row["update"] = update.clone();
+            }
+        }
     }
     // `fields` held to a row's keys: its type's, and those the page's rows
     // hold (a field its schema leaves out, a flattened map), so a key a row
@@ -7159,11 +7275,15 @@ const CHECK_IN_MARKDOWN_FLOOR: usize = 1_800;
 /// The lists of a check-in state kept oldest first: their oldest rows go
 /// first. Every other list (the ledger's commitments among them, in the
 /// order Hive gave) loses its last.
-const CHECK_IN_STATE_OLDEST_FIRST: &[&str] = &["scorecards", "ledger.holds", "ledger.pending_asks"];
+const CHECK_IN_STATE_OLDEST_FIRST: &[&str] = &["scorecards", "ledger.holds", "ledger.pending_asks", "ledger.efficiency_marks"];
 
 /// The ledger's lists, as a capped check-in state gives up whole rows of
 /// them for its Markdown digest.
-const CHECK_IN_LEDGER_LISTS: &[&str] = &["ledger.holds", "ledger.pending_asks", "ledger.commitments"];
+const CHECK_IN_LEDGER_LISTS: &[&str] = &["ledger.holds", "ledger.pending_asks", "ledger.commitments", "ledger.efficiency_marks"];
+
+/// The sandbox queue's rows, one a provider: the first a capped check-in
+/// state gives up (the queue's own counts stay).
+const CHECK_IN_PROVIDERS: &str = "sandbox_queue.providers";
 
 /// A thread's `project.check_in_state` held to at most `cap` bytes, as
 /// close to whole as fits, measured as sent (`more` and `note` included):
@@ -7171,12 +7291,15 @@ const CHECK_IN_LEDGER_LISTS: &[&str] = &["ledger.holds", "ledger.pending_asks", 
 /// 1. under the cap, as it is;
 /// 2. what it says twice goes: the digest's own `ledger` and `scorecards`,
 ///    and its `rules_page`, whole or not at all as the Markdown says it
-///    (its bytes in `more`: with no Rules line, `wiki_read` has it);
+///    (its bytes in `more`: with no Rules line, `wiki_read` has it); then
+///    the sandbox providers with nothing waiting and no trouble
+///    ([`quiet_provider`]);
 /// 3. the lists `digest_markdown` already says: the digest's, then its
 ///    delta's, then the top-level `scorecards` (every `*_count` kept);
-/// 4. whole ledger rows (holds and asks oldest first, commitments from the
-///    end), only while the Markdown digest would have less than
-///    [`CHECK_IN_MARKDOWN_FLOOR`] bytes; a ledger's words are never cut;
+/// 4. only while the Markdown digest would have less than
+///    [`CHECK_IN_MARKDOWN_FLOOR`] bytes: the sandbox providers left, then
+///    whole ledger rows (holds, asks and efficiency marks oldest first,
+///    commitments from the end); a ledger's words are never cut;
 /// 5. the Markdown digest fit to the room left: rendered again within it
 ///    (`refit`, each section keeping its first entries and saying `+N
 ///    more`), or, with no digest to render, cut at a line;
@@ -7197,6 +7320,9 @@ pub(crate) fn capped_check_in_state(mut answer: Value, cap: usize, refit: Option
         if let Some(rules) = digest.remove("rules_page") {
             more.insert("digest.rules_page_bytes".into(), json!(rules["body"].as_str().map_or(0, str::len)));
         }
+    }
+    if json_bytes(&told(&answer, &more, cap)) > cap {
+        drop_quiet_providers(&mut answer, &mut more);
     }
     let markdown = answer.get("digest_markdown").and_then(Value::as_str).unwrap_or_default().to_owned();
     if !markdown.is_empty() {
@@ -7226,7 +7352,7 @@ pub(crate) fn capped_check_in_state(mut answer: Value, cap: usize, refit: Option
     };
     let wanted = string_bytes(&markdown).min(CHECK_IN_MARKDOWN_FLOOR);
     while !markdown.is_empty() && room_for(&answer, &more) < wanted {
-        let Some(path) = longest_of(&answer, CHECK_IN_LEDGER_LISTS) else { break };
+        let Some(path) = longest_of(&answer, &[CHECK_IN_PROVIDERS]).or_else(|| longest_of(&answer, CHECK_IN_LEDGER_LISTS)) else { break };
         pop_row(&mut answer, &path, &mut more);
     }
     if !markdown.is_empty() {
@@ -7286,15 +7412,16 @@ fn drop_markdown(answer: &mut Value, more: &mut serde_json::Map<String, Value>, 
 }
 
 /// `answer` as it is sent: with `more` and its `note` when anything was
-/// left off. A partial ledger list says it must not be written back whole
-/// (`project_set_check_in_ledger` replaces each list it is given).
+/// left off. A partial ledger list says it must not be written back whole:
+/// `project_set_check_in_ledger` replaces the commitments and asks it is
+/// given, and an empty `efficiency_marks` clears every active mark.
 fn told(answer: &Value, more: &serde_json::Map<String, Value>, cap: usize) -> Value {
     let mut out = answer.clone();
     if more.is_empty() {
         return out;
     }
     let mut note = format!("cut to fit {cap} B: `more` counts what each list left off (`digest_markdown` says the digest's rows; `*_count` are whole)");
-    let partial: Vec<&str> = ["ledger.commitments", "ledger.pending_asks"].into_iter().filter(|list| more.contains_key(*list)).collect();
+    let partial: Vec<&str> = ["ledger.commitments", "ledger.pending_asks", "ledger.efficiency_marks"].into_iter().filter(|list| more.contains_key(*list)).collect();
     if !partial.is_empty() {
         note.push_str(&format!(". {} here are partial: never write them back whole", partial.join(" and ")));
     }
@@ -7311,6 +7438,26 @@ fn drop_lists(answer: &mut Value, pointer: &str, prefix: &str, more: &mut serde_
     for key in lists {
         let left = map.remove(&key).and_then(|list| list.as_array().map(Vec::len)).unwrap_or(0);
         more.insert(format!("{prefix}.{key}"), json!(left));
+    }
+}
+
+/// Whether a sandbox provider's row (`placement::ProviderQueue`) says
+/// nothing a check-in acts on: nothing waits for it, and it is neither
+/// cooling, skipped nor over its budget.
+fn quiet_provider(provider: &Value) -> bool {
+    let waits = ["queued", "pinned_queued", "spool_waiting"].iter().any(|key| provider[*key].as_u64().is_some_and(|n| n > 0));
+    let troubled = ["over_budget", "skipped_after_failures"].iter().any(|key| provider[*key] == true);
+    !waits && !troubled && provider["cooling_s"].is_null()
+}
+
+/// The sandbox queue's quiet providers taken out, counted in `more`.
+fn drop_quiet_providers(answer: &mut Value, more: &mut serde_json::Map<String, Value>) {
+    let Some(providers) = answer.pointer_mut("/sandbox_queue/providers").and_then(Value::as_array_mut) else { return };
+    let before = providers.len();
+    providers.retain(|provider| !quiet_provider(provider));
+    let left = before - providers.len();
+    if left > 0 {
+        more.insert(CHECK_IN_PROVIDERS.into(), json!(left));
     }
 }
 
@@ -8231,9 +8378,18 @@ async fn hub_status(record: &Record, way: Option<&crate::way_in::WayIn>, sight: 
     let live: Vec<&pill_proto::Node> = nodes.iter().filter(|n| !n.revoked && sight.machine(&n.id)).collect();
     let local_node = workspace.local_node.as_ref().filter(|n| sight.machine(n));
     let connected = way.map(|way| live.iter().filter(|n| way.outbox.connected(&n.id)).count());
+    // A machine taking an update says so: it is up and connected all the
+    // while, yet refuses commands from elsewhere as it drains.
+    let updates = node_updates(way);
     let states: Vec<Value> = live
         .iter()
-        .map(|n| json!({ "id": n.id, "name": n.name, "state": n.state, "os": n.os, "last_seen": n.last_seen, "connected": way.map(|w| w.outbox.connected(&n.id)) }))
+        .map(|n| {
+            let mut told = json!({ "id": n.id, "name": n.name, "state": n.state, "os": n.os, "last_seen": n.last_seen, "connected": way.map(|w| w.outbox.connected(&n.id)) });
+            if let Some(update) = updates.get(&n.id) {
+                told["update"] = update.clone();
+            }
+            told
+        })
         .collect();
     let paired: Vec<&pill_proto::Device> = devices.iter().filter(|d| !d.revoked).collect();
     // A thread hears of the health of what reaches it; a provider's is the
@@ -8716,7 +8872,7 @@ mod release_whats_new_callers {
     use super::*;
 
     fn with() -> ReadWith<'static> {
-        ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None }
+        ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid }
     }
 
     /// `release.whats_new` is a lazy tool since TP-2: a routine or someone
@@ -8829,7 +8985,7 @@ mod held_from_threads {
         }
         // Through the reads themselves: a sealed thread is refused a look at
         // the machines before anything is asked of them.
-        let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         for name in ["git.detect", "memory.detect", "node.detect_local_skills", "hub.move_preflight", "pill_router.probe", "memory.import_sessions", "attachment.file", "attachment.picture", pill_proto::reads::DOWNLOAD_LINK_READ] {
             let refused = crate::board::read(&record, &with, &Actor::Thread { thread: sealed.clone() }, name, json!({})).await.expect_err(name);
             assert!(refused.contains("sealed compartment"), "{name}: {refused}");
@@ -8886,7 +9042,7 @@ mod thread_member_messages_callers {
     use std::time::Duration;
 
     fn bare() -> ReadWith<'static> {
-        ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None }
+        ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid }
     }
 
     /// The composer's past messages are a member's or a thread's: the hub,
@@ -8957,7 +9113,7 @@ mod thread_member_messages_callers {
             transcripts.write(&node, piece).await;
         }
         transcripts.flush().await;
-        let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let me = Actor::Member { member: owner.clone() };
         let name = pill_proto::reads::THREAD_MEMBER_MESSAGES_READ;
         let page = crate::board::read(&record, &with, &me, name, json!({ "thread": thread, "limit": 1 })).await.unwrap();
@@ -9096,8 +9252,9 @@ mod tests {
             preview_privacy: _,
             sound: _,
             category_sounds: _,
+            updates_in_app: _,
         } = Default::default();
-        const TOLD: &[&str] = &["enabled", "categories", "quiet_hours", "suppress_when_focused_elsewhere", "badge_source", "preview_privacy", "sound", "category_sounds"];
+        const TOLD: &[&str] = &["enabled", "categories", "quiet_hours", "suppress_when_focused_elsewhere", "badge_source", "preview_privacy", "sound", "category_sounds", "updates_in_app"];
         const SCRUBBED: &[&str] = &["project_overrides"];
         let (keys, open) = pill_proto::reads::schema_keys::<pill_proto::notifications::MemberNotificationPrefs>();
         assert!(!open, "notification choices hold no key beyond their type's");
@@ -9498,11 +9655,14 @@ mod tests {
         let told = Seer::new(&sight, &about).see(RowCollection::Projects, project.clone()).unwrap();
         assert!(told.get("check_in_shown").is_none(), "{told}");
         assert_eq!(Seer::new(&member_sight, &about).see(RowCollection::Projects, project.clone()).unwrap()["check_in_shown"], json!([far]));
-        // The discussions its check-ins found at work: told to no thread.
+        // The discussions its check-ins found at work, and the asks they
+        // named to refresh: told to no thread.
         project["check_in_at_work"] = json!(["thr_a"]);
-        project["periodic_pending"] = json!({ "thread": "thr_b", "at_work": ["thr_a"] });
+        project["check_in_ask_refreshed_at"] = json!({ "ask_a": 1 });
+        project["check_in_ask_refresh_at"] = json!(1);
+        project["periodic_pending"] = json!({ "thread": "thr_b", "at_work": ["thr_a"], "asks_to_refresh": ["ask_a"] });
         let told = Seer::new(&sight, &about).see(RowCollection::Projects, project).unwrap();
-        assert!(told.get("check_in_at_work").is_none() && told["periodic_pending"] == json!({ "thread": "thr_b" }), "{told}");
+        assert!(told.get("check_in_at_work").is_none() && told.get("check_in_ask_refreshed_at").is_none() && told.get("check_in_ask_refresh_at").is_none() && told["periodic_pending"] == json!({ "thread": "thr_b" }), "{told}");
     }
 
     /// [`seen_among`] reads only the rows it is given (`About::named`), so
@@ -10640,6 +10800,7 @@ mod sight_among_parity {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         };
         let maya = made_of(r.send(owner, Command::AssistantContactApprove(approve)).unwrap().output);
@@ -11458,6 +11619,39 @@ mod sight_among_parity {
         let thread = rows_of(&r.store, RowCollection::Threads).unwrap().into_iter().find(|t| t["id"] == planning.as_str()).unwrap();
         assert_eq!(Seer::new(&point, &about).see(RowCollection::Threads, thread), None, "a release build refuses it");
     }
+
+    /// A partial sight decides a job's row only where it names no routine,
+    /// in any of the four places a job may name one: asked of one that does
+    /// is a bug, caught at once in a debug build and refused in a release
+    /// one.
+    #[test]
+    fn a_partial_sight_decides_no_job_that_names_a_routine() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let owner = store.init("A workspace", "The owner", NOW).unwrap();
+        let mut r = Rec { store, owner: Actor::Member { member: owner }, sent: 0, path: std::path::PathBuf::new() };
+        let open = r.member("project.create", json!({ "name": "Spring launch" }));
+        let planning = r.member("thread.create", json!({ "project": open, "title": "Planning" }));
+        let point = sight_among(&r.store, &r.thread(&planning), std::iter::empty()).unwrap();
+        assert!(point.partial);
+        let about = About::read(&r.store).unwrap();
+        let routine = "rtn_01JD0000000000000000000001";
+        let job = |more: Value| {
+            let mut row = json!({ "id": "job_01JD0000000000000000000001", "thread": planning, "command": "make", "state": "done", "by": { "kind": "thread", "thread": planning }, "from_routine": null });
+            row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            row
+        };
+        let told = |row: Value| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Seer::new(&point, &about).see(RowCollection::Jobs, row)));
+        assert!(told(job(json!({}))).unwrap().is_some(), "one that names none is told");
+        for named in [
+            json!({ "from_routine": routine }),
+            json!({ "stopped_by_routine": routine }),
+            json!({ "by": { "kind": "routine", "routine": routine } }),
+            json!({ "stopped_by": { "kind": "routine", "routine": routine } }),
+        ] {
+            let told = told(job(named.clone()));
+            assert!(if cfg!(debug_assertions) { told.is_err() } else { told.unwrap().is_none() }, "{named}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -12157,7 +12351,7 @@ mod tp2_record_rows_walls {
 
         /// `record.rows` as `actor` reads it.
         async fn rows(&self, actor: &Actor, args: Value) -> Value {
-            let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+            let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
             read(&self.record, &with, actor, "record.rows", args).await.unwrap_or_else(|why| panic!("record.rows refused: {why}"))
         }
 
@@ -12565,7 +12759,7 @@ mod tp2_record_rows_walls {
 
         let missing = "itm_01JD0000000000000000000098".to_owned();
         let every = [&plain, &owed, &walled, &loosely, &nobodys, &closed, &root, &first, &hidden, &past, &releasing, &parked[0], &crowded, &told, &ran, &his_errand, &his_own, &by_thread, &orphan, &lost, &later, &reported, &missing];
-        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         // The revision aside: the record's own tick may move it between two.
         let compared = |answer: Result<Value, String>| {
             answer.map(|mut answer| {
@@ -12701,9 +12895,9 @@ mod tp2_record_rows_walls {
             let (of, me) = (id.clone(), ours.clone());
             let found = w.record.read(move |store| item_for_thread(store, &store.find::<Thread>(&me)?.unwrap(), &of)).await.unwrap();
             let as_said = match found {
-                ItemFound::Told(..) => ![&ran, &releasing, &crowded].contains(&id),
-                ItemFound::BySight => id == &ran,
-                ItemFound::NotByKey => [&releasing, &crowded].contains(&id),
+                RowFound::Told(..) => ![&ran, &releasing, &crowded].contains(&id),
+                RowFound::BySight => id == &ran,
+                RowFound::NotByKey => [&releasing, &crowded].contains(&id),
             };
             assert!(as_said, "{id}");
         }
@@ -12737,7 +12931,7 @@ mod tp2_record_rows_walls {
         let parked = file(&mut w, &launch, "Paint the walls").await;
         w.member("hold.set", json!({ "reason": "No keys yet", "releases": { "kind": "item", "item": releasing }, "items": [parked] })).await;
 
-        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let reader = thread_actor(&ours);
         let (to_see, whole_sight) = w.reads_of(sight(&w.record, &reader)).await;
         let whole_sight = whole_sight.unwrap();
@@ -12920,6 +13114,207 @@ mod tp2_record_rows_walls {
         w.finish();
     }
 
+    /// One job by its `id` is told a thread, through its sight of only the
+    /// threads the job names, and the member, by its key, as reading every
+    /// job tells it, to the byte: its own, a peer's, one under it, another
+    /// project's, one behind the wall, one whose thread is gone and one never
+    /// there; whoever started, stopped, waits on or was told of it, on either
+    /// side of the wall; with a project, a state, a view and fields named.
+    /// Only a job that names a routine, or was told to more threads than are
+    /// looked up, is left to the caller's whole sight.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_job_by_its_key_reads_as_every_job_read_does() {
+        let mut w = World::start("rows-job-by-key");
+        let launch = w.member("project.create", json!({ "name": "Spring launch" })).await;
+        let books = w.member("project.create", json!({ "name": "Client books" })).await;
+        let secret = w.member("project.create", json!({ "name": "The merger" })).await;
+        let vault = w.member("compartment.create", json!({ "name": "Vault", "sealed": true })).await;
+        w.member("project.set_compartment", json!({ "project": secret, "compartment": vault })).await;
+        let ours = w.member("thread.create", json!({ "project": launch, "title": "Print run" })).await;
+        let peer = w.member("thread.create", json!({ "project": launch, "title": "Posters" })).await;
+        let under = w.member("thread.create", json!({ "project": books, "title": "Invoices", "parent": { "thread": ours, "as": "handoff" } })).await;
+        let theirs = w.member("thread.create", json!({ "project": books, "title": "Ledger" })).await;
+        let sealed = w.member("thread.create", json!({ "project": secret, "title": "Term sheet" })).await;
+        let loose = w.member("thread.create", json!({ "title": "Odds and ends" })).await;
+        let his = w.assistant().await;
+        let gone = "thr_01JD0000000000000000000099";
+        let routine = w.member("routine.create", json!({ "name": "Nightly", "scope": { "kind": "project", "project": launch }, "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Look" } })).await;
+
+        // Each a real job's row, kept again under an id of its own.
+        let first = w.member("job.start", json!({ "thread": ours, "command": "curl https://me:hunter2@example.com/feed" })).await;
+        w.hub("hub.job_state", json!({ "job": first, "state": "running" })).await;
+        w.hub("hub.job_state", json!({ "job": first, "state": "failed", "exit_code": 1, "reason": "no answer from https://me:hunter2@example.com", "output_bytes": 64, "output_tail": "GET https://me:hunter2@example.com 404" })).await;
+        let of = first.clone();
+        let base = w.record.read(move |store| Ok(serde_json::to_value(store.find::<pill_proto::Job>(&of)?.unwrap()).unwrap())).await.unwrap();
+        let by = |thread: &str| json!({ "kind": "thread", "thread": thread });
+        let as_routine = json!({ "kind": "routine", "routine": routine });
+        let everyone = json!([ours, peer, theirs, under, sealed, his, loose, gone]);
+        let kept = [
+            ("own", &ours, json!({ "by": by(&ours), "notify_thread": ours, "secrets": { "KEY": "a-secret" }, "place": "plc_01JD0000000000000000000099" })),
+            ("a peer's, named across the wall", &peer, json!({ "by": by(&sealed), "stopped_by": by(&his), "notify_thread": sealed, "notified_threads": everyone })),
+            ("a peer's, named by one gone", &peer, json!({ "by": by(gone), "stopped_by": by(&theirs), "notify_thread": gone, "state": "stopped" })),
+            ("one under it", &under, json!({ "by": by(&ours), "stopped_by": by(&loose), "notified_threads": everyone })),
+            ("another project's", &theirs, json!({ "by": by(&ours), "notify_thread": ours })),
+            ("the wall's", &sealed, json!({ "by": by(&ours), "notify_thread": ours, "notified_threads": everyone })),
+            ("in no project", &loose, json!({ "by": { "kind": "hub" } })),
+            ("his", &his, json!({ "notified_threads": everyone })),
+            ("a gone thread's", &gone.to_owned(), json!({ "notify_thread": ours })),
+            ("as many told as are looked up", &ours, json!({ "notified_threads": vec![&sealed; NAMED_BY_KEY_MOST] })),
+            ("one more told", &ours, json!({ "notified_threads": vec![&sealed; NAMED_BY_KEY_MOST + 1] })),
+            ("from a routine", &ours, json!({ "from_routine": routine })),
+            ("stopped by a routine's turn", &ours, json!({ "stopped_by": by(&peer), "stopped_by_routine": routine })),
+            ("started by a routine", &ours, json!({ "by": as_routine })),
+            ("stopped by a routine", &peer, json!({ "stopped_by": as_routine })),
+            ("the wall's, from a routine", &sealed, json!({ "from_routine": routine })),
+        ];
+        let mut every = vec![("never there", "job_01JD0000000000000000000099".to_owned()), ("the first", first.clone())];
+        for (n, (what, thread, more)) in kept.iter().enumerate() {
+            let mut row = base.clone();
+            let id = format!("job_01JD00000000000000000001{n:02}");
+            (row["id"], row["thread"]) = (json!(id), json!(thread));
+            row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value::<pill_proto::Job>(row.clone()).unwrap_or_else(|err| panic!("{what}: {err}"));
+            w.keep("job", &row);
+            every.push((what, id));
+        }
+        let id_of = |what: &str| every.iter().find(|(named, _)| *named == what).unwrap_or_else(|| panic!("no {what}")).1.clone();
+
+        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+        // The revision aside: the record's own tick may move it between two.
+        let compared = |answer: Result<Value, String>| {
+            answer.map(|mut answer| {
+                answer.as_object_mut().unwrap().remove("rev");
+                answer.to_string()
+            })
+        };
+        let mut readers = vec![w.me.clone()];
+        readers.extend([&ours, &peer, &under, &theirs, &sealed, &loose, &his].map(|thread| thread_actor(thread)));
+        for reader in &readers {
+            let whole_sight = sight(&w.record, reader).await.unwrap();
+            for (what, id) in &every {
+                for more in [
+                    json!({}),
+                    json!({ "project": launch }),
+                    json!({ "project": books }),
+                    json!({ "project": secret }),
+                    json!({ "state": "failed" }),
+                    json!({ "state": "running" }),
+                    json!({ "view": "brief" }),
+                    json!({ "view": "full" }),
+                    json!({ "fields": ["id", "state", "by", "stopped_by", "notified_threads"] }),
+                    json!({ "fields": ["no_such_field"] }),
+                    json!({ "cursor": "offset:1" }),
+                    json!({ "cursor": "nowhere" }),
+                ] {
+                    let mut args = more.clone();
+                    (args["collection"], args["id"]) = (json!("jobs"), json!(id));
+                    let every_row = record_rows_by(&w.record, whole_sight.clone(), asked(args.clone()), with.now, false, None).await;
+                    let by_key = record_rows_by(&w.record, whole_sight.clone(), asked(args.clone()), with.now, true, None).await;
+                    assert_eq!(compared(by_key), compared(every_row.clone()), "{reader:?}, its whole sight, {what}: {args}");
+                    for inferred in [false, true] {
+                        if inferred {
+                            args.as_object_mut().unwrap().remove("collection");
+                        }
+                        let want = every_row.clone().map(|answer| rows_answer_said(answer, inferred, true));
+                        let answered = read(&w.record, &with, reader, "record.rows", args.clone()).await;
+                        assert_eq!(compared(answered), compared(want), "{reader:?}, {what}: {args}");
+                    }
+                }
+            }
+        }
+
+        // What it tells: the walls hold, by key too.
+        let as_ours = thread_actor(&ours);
+        for what in ["never there", "another project's", "the wall's", "in no project", "his", "a gone thread's", "the wall's, from a routine"] {
+            let answer = w.rows(&as_ours, json!({ "id": id_of(what) })).await;
+            assert_eq!((&answer["total"], &answer["hint"], &answer["collection_from"]), (&json!(0), &json!(JOB_NOT_YET_HINT), &json!("id")), "{what}: {answer}");
+        }
+        for what in ["own", "a peer's, named across the wall", "a peer's, named by one gone", "one under it"] {
+            let answer = w.rows(&as_ours, json!({ "collection": "jobs", "id": id_of(what), "view": "full" })).await;
+            assert_eq!(answer["total"], json!(1), "{what}: {answer}");
+            for unsaid in [sealed.as_str(), his.as_str(), gone, "hunter2", "a-secret", "plc_01JD0000000000000000000099"] {
+                assert!(!answer.to_string().contains(unsaid), "{what} says {unsaid}: {answer}");
+            }
+        }
+        let row = w.rows(&as_ours, json!({ "collection": "jobs", "id": id_of("one under it") })).await["rows"][0].clone();
+        assert_eq!((&row["by"], &row["stopped_by"]), (&by(&ours), &by(&loose)), "{row}");
+        assert_eq!(row["notified_threads"], json!([ours, peer, theirs, under, loose]), "{row}");
+        let row = w.rows(&as_ours, json!({ "collection": "jobs", "id": id_of("from a routine") })).await["rows"][0].clone();
+        assert_eq!(row["from_routine"], json!(routine), "its own project's routine is told, by its whole sight: {row}");
+        let refused = read(&w.record, &with, &as_ours, "record.rows", json!({ "collection": "jobs", "id": id_of("own"), "project": secret })).await;
+        assert_eq!(refused, Err(NOT_SEEN.to_owned()));
+
+        // Which are told on the fast readers alone.
+        for (what, id) in &every {
+            let (of, me) = (id.clone(), ours.clone());
+            let found = w.record.read(move |store| job_for_thread(store, &store.find::<Thread>(&me)?.unwrap(), &of)).await.unwrap();
+            let by_sight = what.contains("routine") || *what == "one more told";
+            match found {
+                RowFound::Told(sight, _) => assert!(!by_sight && sight.partial, "{what}"),
+                RowFound::BySight => assert!(by_sight, "{what}"),
+                RowFound::NotByKey => panic!("{what}: a job is always told by its key"),
+            }
+        }
+        w.finish();
+    }
+
+    /// One job by its `id` waits for none of the shared readers: with every
+    /// one of them held, a thread and the member are answered all the same,
+    /// in one read, whether it is theirs to read, held from them or not
+    /// there, and with a project named.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_job_by_its_key_waits_for_no_shared_reader() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let mut w = World::start("rows-job-fast");
+        let launch = w.member("project.create", json!({ "name": "Spring launch" })).await;
+        let books = w.member("project.create", json!({ "name": "Client books" })).await;
+        let ours = w.member("thread.create", json!({ "project": launch, "title": "Print run" })).await;
+        let theirs = w.member("thread.create", json!({ "project": books, "title": "Ledger" })).await;
+        let own = w.member("job.start", json!({ "thread": ours, "command": "make" })).await;
+        let held_from_it = w.member("job.start", json!({ "thread": theirs, "command": "make" })).await;
+        let missing = "job_01JD0000000000000000000099".to_owned();
+
+        let (release, holding) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let mut held = Vec::new();
+        for _ in 0..w.record.readers() {
+            let (record, release, holding) = (w.record.clone(), release.clone(), holding.clone());
+            held.push(tokio::spawn(async move {
+                record
+                    .read(move |_| {
+                        holding.fetch_add(1, Ordering::SeqCst);
+                        let began = std::time::Instant::now();
+                        while !release.load(Ordering::SeqCst) && began.elapsed() < Duration::from_secs(60) {
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        Ok(())
+                    })
+                    .await
+            }));
+        }
+        let began = std::time::Instant::now();
+        while holding.load(Ordering::SeqCst) < w.record.readers() {
+            assert!(began.elapsed() < Duration::from_secs(10), "every shared reader is taken");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert!(tokio::time::timeout(Duration::from_millis(200), w.record.read(|_| Ok(()))).await.is_err(), "the premise: a shared read waits");
+
+        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+        let as_ours = thread_actor(&ours);
+        for (who, job, total) in [(&as_ours, &own, 1), (&as_ours, &held_from_it, 0), (&as_ours, &missing, 0), (&w.me, &own, 1), (&w.me, &held_from_it, 1), (&w.me, &missing, 0)] {
+            for (args, total) in [(json!({ "id": job }), total), (json!({ "collection": "jobs", "id": job, "project": launch }), if job == &own { 1 } else { 0 })] {
+                let reading = read(&w.record, &with, who, "record.rows", args.clone());
+                let (reads, answer) = w.reads_of(tokio::time::timeout(Duration::from_secs(20), reading)).await;
+                let answer = answer.unwrap_or_else(|_| panic!("{who:?} waits on a shared reader: {args}")).unwrap();
+                assert_eq!((reads, answer["total"].as_u64()), (1, Some(total)), "{who:?}: {args}: {answer}");
+            }
+        }
+        release.store(true, Ordering::SeqCst);
+        for read in held {
+            read.await.unwrap().unwrap();
+        }
+        w.finish();
+    }
+
     /// Who stopped a job is told only where its reader sees them. A thread's
     /// open Home parent stops its job, and their project is put in a sealed
     /// compartment before the job's end is in: a peer in that project reads
@@ -13064,7 +13459,7 @@ mod tp2_record_rows_walls {
 #[cfg(test)]
 mod rows_by_key {
     //! The member's one ask, notice or page by its `id` (and anyone's one
-    //! item, held to it in [`super::tp2_record_rows_walls`]) is read by its key
+    //! item or job, held to it in [`super::tp2_record_rows_walls`]) is read by its key
     //! on the fast readers ([`point_read`], [`point_row`]): its answer is
     //! the general read's, word for word, whatever `state`, `view` or
     //! `fields` it names, for a row that is there, one that is closed, one
@@ -13188,6 +13583,11 @@ mod rows_by_key {
             assert!(point_read(sight, &rows_args(json!({ "collection": "items", "id": "itm_01JD0000000000000000000099", "project": project }))));
             assert!(!point_read(sight, &rows_args(json!({ "collection": "items", "project": project }))));
         }
+        // One job is, for the member alone, a project named or not.
+        for args in [json!({ "collection": "jobs", "id": "job_01JD0000000000000000000099" }), json!({ "collection": "jobs", "id": "job_01JD0000000000000000000099", "project": project })] {
+            assert!(point_read(&sight, &rows_args(args.clone())) && !point_read(&theirs, &rows_args(args)));
+        }
+        assert!(!point_read(&sight, &rows_args(json!({ "collection": "jobs" }))));
         let with_project = rows_args(json!({ "collection": "asks", "id": open, "project": project }));
         let told = record_rows_by(&record, sight.clone(), with_project, now, true, None).await.unwrap();
         assert_eq!(told["total"].as_u64(), Some(1), "{told}");
@@ -13879,7 +14279,7 @@ mod bounded_parity_reads {
             (&at_worker, "reply.formats", json!({ "kind": "choice" })),
             (&at_gone, "reply.formats", json!({ "section": "charts" })),
         ];
-        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
 
         // (1) Alike: each answered as the caller's whole sight answers it.
         let mut expected = Vec::with_capacity(cases.len());
@@ -14299,6 +14699,192 @@ mod check_in_state_cap {
         })
     }
 
+    fn item(n: usize) -> pill_proto::ItemId {
+        format!("itm_01M9X{n:021}").parse().unwrap()
+    }
+
+    fn ready_item(n: usize) -> pill_record::ReadyItem {
+        pill_record::ReadyItem {
+            item: item(n),
+            title: format!("Hill-climb wave item {n}: bound the read that spills to disk and say how to page on"),
+            outcome_rank: Some("a0".into()),
+            outcome_place: Some(1),
+            role: Some("workhorse".into()),
+            behind: 0,
+            tag: "auto_dispatch",
+            overlaps: None,
+            held: None,
+            lanes: vec!["hub".into()],
+            conflict: None,
+            handed_back: None,
+            hold_note: None,
+            noted: false,
+        }
+    }
+
+    /// A sandbox provider with nothing waiting and no trouble, however many
+    /// jobs and threads' sandboxes run there.
+    fn provider(n: usize) -> crate::placement::ProviderQueue {
+        crate::placement::ProviderQueue {
+            id: format!("sbx_01M9X{n:021}").parse().unwrap(),
+            name: format!("Home Sandbox Heavy {n}"),
+            running: 3,
+            max: 12,
+            queued: 0,
+            longest_wait_s: 0,
+            cooling_s: None,
+            skipped_after_failures: false,
+            over_budget: false,
+            pinned_queued: 0,
+            spool_waiting: 0,
+            thread_vms: 4,
+            threads_sleeping: 9,
+        }
+    }
+
+    /// `digest` answered to a thread as `project.check_in_state` does, with
+    /// these sandbox providers: before the cap, and capped.
+    fn answered(digest: &pill_record::CheckInDigest, providers: Vec<crate::placement::ProviderQueue>) -> (Value, Value) {
+        let queued = providers.iter().map(|p| p.queued).sum();
+        let queue = crate::placement::QueueDigest { running: 3 * providers.len(), max: 50, queued, providers, thread_vms: 28, threads_sleeping: 63, ..Default::default() };
+        let line = queue.line();
+        let whole = json!({
+            "project": "prj_01M9X000000000000000000001",
+            "digest_markdown": pill_record::render_within(digest, &[line.as_str()], pill_record::DIGEST_MOST_BYTES),
+            "ledger": &digest.ledger,
+            "scorecards": &digest.scorecards,
+            "digest": digest,
+            "sandbox_queue": queue,
+        });
+        let refit = |most: usize| pill_record::render_within(digest, &[line.as_str()], most);
+        let capped = capped_check_in_state(whole.clone(), THREAD_PAGE_CAP, Some(&refit));
+        assert!(json_bytes(&capped) <= THREAD_PAGE_CAP, "{} B: {capped}", json_bytes(&capped));
+        (whole, capped)
+    }
+
+    /// A digest with `ready` ready items, two stalled claims, and a ledger
+    /// of `held` holds, commitments and asks.
+    fn digest(ready: usize, held: usize) -> pill_record::CheckInDigest {
+        use pill_proto::{CheckInHold, CheckInLedger, CheckInPendingAsk};
+        let at = 1_800_000_000_000;
+        let words = |what: &str, n: usize| format!("{what} {n}: {}", "waits on the sandbox run and the merge train ".repeat(3).trim_end());
+        let mut digest = pill_record::CheckInDigest::default();
+        digest.at = at;
+        digest.free_slots = 6;
+        digest.ready = (0..ready).map(ready_item).collect();
+        digest.ready_count = ready;
+        digest.stalled = (0..2).map(|n| pill_record::StalledClaim::named(item(60 + n), format!("Stalled wave item {n}"))).collect();
+        digest.stalled_count = 2;
+        digest.ledger = CheckInLedger {
+            holds: (0..held).map(|n| CheckInHold { item: item(20 + n), reason: words("reason", n), recheck_condition: words("recheck", n), remaining_check_ins: 2, updated_at: at, release_item: None }).collect(),
+            commitments: (0..held).map(|n| words("commitment", n)).collect(),
+            pending_asks: (0..held).map(|n| CheckInPendingAsk { ask: format!("ask_01M9X{n:021}").parse().unwrap(), note: words("note", n), recorded_at: at }).collect(),
+            efficiency_marks: Vec::new(),
+            updated_at: Some(at),
+        };
+        digest
+    }
+
+    fn rows(answer: &Value, pointer: &str) -> usize {
+        answer.pointer(pointer).and_then(Value::as_array).map_or(0, Vec::len)
+    }
+
+    /// A provider is quiet by what waits for it and its trouble alone: read
+    /// off the real row, so a field renamed there fails here.
+    #[test]
+    fn a_provider_with_waiting_jobs_or_trouble_is_not_quiet() {
+        let quiet = |change: fn(&mut crate::placement::ProviderQueue)| {
+            let mut row = provider(1);
+            change(&mut row);
+            quiet_provider(&json!(row))
+        };
+        assert!(quiet(|_| ()));
+        assert!(!quiet(|p| p.queued = 1));
+        assert!(!quiet(|p| p.pinned_queued = 1));
+        assert!(!quiet(|p| p.spool_waiting = 1));
+        assert!(!quiet(|p| p.over_budget = true));
+        assert!(!quiet(|p| p.skipped_after_failures = true));
+        assert!(!quiet(|p| p.cooling_s = Some(0)));
+    }
+
+    /// Quiet sandbox providers go before anything else is given up: with
+    /// room once they are gone, the busy one, the ready rows and the ledger
+    /// all stay.
+    #[test]
+    fn quiet_providers_go_first_and_a_busy_one_stays() {
+        let mut providers: Vec<_> = (0..7).map(provider).collect();
+        providers[3].queued = 2;
+        // Small enough to fit once the quiet ones are gone.
+        let mut digest = digest(1, 1);
+        digest.stalled.clear();
+        digest.stalled_count = 0;
+        digest.ledger.holds.clear();
+        digest.ledger.pending_asks.clear();
+        let (whole, capped) = answered(&digest, providers);
+        assert!(json_bytes(&whole) > THREAD_PAGE_CAP, "{} B", json_bytes(&whole));
+        assert_eq!(rows(&capped, "/sandbox_queue/providers"), 1, "{capped}");
+        assert_eq!(capped["sandbox_queue"]["providers"][0]["name"], "Home Sandbox Heavy 3");
+        assert_eq!(capped["more"], json!({ "sandbox_queue.providers": 6 }));
+        for key in ["running", "max", "queued", "thread_vms", "threads_sleeping"] {
+            assert_eq!(capped["sandbox_queue"][key], whole["sandbox_queue"][key], "{key}");
+        }
+        assert_eq!(capped["digest"]["ready"], whole["digest"]["ready"]);
+        assert_eq!(capped["ledger"], whole["ledger"]);
+        assert_eq!(capped["digest_markdown"], whole["digest_markdown"]);
+    }
+
+    /// Far over the cap, every provider goes before a ledger row does, and
+    /// the Markdown digest keeps its floor: a check-in is never left blind
+    /// behind a list of idle providers.
+    #[test]
+    fn providers_never_crowd_out_the_markdown() {
+        for busy in [0, 1] {
+            let mut providers: Vec<_> = (0..7).map(provider).collect();
+            providers.iter_mut().take(busy).for_each(|p| p.queued = 2);
+            let (whole, capped) = answered(&digest(12, 6), providers);
+            let said = capped["digest_markdown"].as_str().unwrap_or_else(|| panic!("the Markdown is kept: {capped}"));
+            assert!(said.len() >= CHECK_IN_MARKDOWN_FLOOR - 300, "{} B of Markdown: {capped}", said.len());
+            assert!((0..12).any(|n| said.contains(item(n).as_str())), "a ready item by id: {said}");
+            assert_eq!(rows(&capped, "/sandbox_queue/providers"), 0, "{capped}");
+            assert_eq!(capped["more"]["sandbox_queue.providers"], 7);
+            assert_eq!(capped["sandbox_queue"]["queued"], whole["sandbox_queue"]["queued"]);
+            for list in ["holds", "commitments", "pending_asks"] {
+                let left = capped["more"].get(format!("ledger.{list}")).and_then(Value::as_u64).unwrap_or(0) as usize;
+                assert_eq!(left + rows(&capped, &format!("/ledger/{list}")), 6, "{list}: {capped}");
+            }
+        }
+    }
+
+    /// Long efficiency marks give way too, the oldest first: one ready item
+    /// asked for alone (`actionable_only`) is still said, and marks left off
+    /// are never to be written back (`[]` would clear them).
+    #[test]
+    fn long_efficiency_marks_never_crowd_out_the_one_ready_item() {
+        use pill_proto::{CheckInEfficiencyMark, CheckInEfficiencyStatus};
+        let mut digest = digest(1, 2);
+        let at = digest.at;
+        digest.ledger.efficiency_marks = (0..4)
+            .map(|n| CheckInEfficiencyMark {
+                key: format!("sandbox.queue-{n}"),
+                status: CheckInEfficiencyStatus::Proposed,
+                note: "split the hot lane so reviews stop waiting on one sandbox ".repeat(5).trim_end().to_owned(),
+                expires_at: Some(at + 86_400_000),
+                updated_at: at + n,
+            })
+            .collect();
+        let (whole, capped) = answered(&digest, (0..3).map(provider).collect());
+        let said = capped["digest_markdown"].as_str().unwrap_or_else(|| panic!("the Markdown is kept: {capped}"));
+        assert!(said.contains(item(0).as_str()), "the ready item by id: {said}");
+        assert_eq!(capped["more"]["sandbox_queue.providers"], 3);
+        let kept = rows(&capped, "/ledger/efficiency_marks");
+        assert!(kept < 4, "{capped}");
+        assert_eq!(capped["more"]["ledger.efficiency_marks"], 4 - kept);
+        let marks = whole["ledger"]["efficiency_marks"].as_array().unwrap();
+        assert_eq!(capped["ledger"]["efficiency_marks"].as_array().unwrap()[..], marks[4 - kept..], "the newest stay, whole");
+        let note = capped["note"].as_str().unwrap();
+        assert!(note.contains("ledger.efficiency_marks") && note.contains("never write them back whole"), "{note}");
+    }
+
     /// One under the cap is answered as it is.
     #[test]
     fn a_small_state_is_whole() {
@@ -14411,25 +14997,7 @@ mod check_in_state_cap {
     fn a_real_digest_keeps_its_markdown_and_whole_ledger_words() {
         use pill_proto::{CheckInHold, CheckInLedger, CheckInPendingAsk, CheckInScorecard};
         let at = 1_800_000_000_000;
-        let item = |n: usize| -> pill_proto::ItemId { format!("itm_01M9X{n:021}").parse().unwrap() };
-        let ready: Vec<pill_record::ReadyItem> = (0..12)
-            .map(|n| pill_record::ReadyItem {
-                item: item(n),
-                title: format!("Hill-climb wave item {n}: bound the read that spills to disk and say how to page on"),
-                outcome_rank: Some("a0".into()),
-                outcome_place: Some(1),
-                role: Some("workhorse".into()),
-                behind: 0,
-                tag: "auto_dispatch",
-                overlaps: None,
-                held: None,
-                lanes: vec!["hub".into()],
-                conflict: None,
-                handed_back: None,
-                hold_note: None,
-                noted: false,
-            })
-            .collect();
+        let ready: Vec<pill_record::ReadyItem> = (0..12).map(ready_item).collect();
         let words = |n: usize, what: &str| format!("{what} {n}: {}", "the review is waiting on the sandbox run and the merge train lane before it can move again ".repeat(3)).chars().take(230).collect::<String>();
         let ledger = CheckInLedger {
             holds: (20..26).map(|n| CheckInHold { item: item(n), reason: words(n, "reason"), recheck_condition: words(n, "recheck"), remaining_check_ins: 2, updated_at: at, release_item: None }).collect(),

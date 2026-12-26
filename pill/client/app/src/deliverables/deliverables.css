@@ -74,7 +74,10 @@ html[data-mode="paper"] .dlv-bottom{--dlv-track:color-mix(in srgb,var(--u-text) 
 .dlv-title:focus{outline:0}
 /* The surface's icons: the sprite's outline at 16px (18px under a finger), in the ink of the control that holds one;
    in the bar, quieter than the name until pointed at or pressed. */
-.dlv-bar .ic,:is(.dlv-tool,.dlv-btn,.dlv-icon-btn,.dlv-tab,.dlv-link,.dlv-chip-x)>.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dlv-bar .ic,:is(.dlv-tool,.dlv-btn,.dlv-icon-btn,.dlv-tab,.dlv-link,.dlv-chip-x)>.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
+/* A tool that opens a list ends on one arrow, the same in Docs, Sheets and Slides: 14px, 16 under a finger. */
+:is(.dlv-docs-zoom,.dlv-office-style,.dlv-docs-font,.dlv-sheet-numfmt,.dlv-sheet-font,.dlv-sheet-size,.dlv-tool-drop,.dlv-sp-zoom,.dlv-sp-family,.dlv-sp-font-menu,.dlv-sp-talign,.dlv-sp-new-menu).dlv-tool>.ic:last-child{width:14px;height:14px;flex:none;stroke-width:var(--ic-w-s,2.25)}
+@media (pointer:coarse){:is(.dlv-docs-zoom,.dlv-office-style,.dlv-docs-font,.dlv-sheet-numfmt,.dlv-sheet-font,.dlv-sheet-size,.dlv-tool-drop,.dlv-sp-zoom,.dlv-sp-family,.dlv-sp-font-menu,.dlv-sp-talign,.dlv-sp-new-menu).dlv-tool>.ic:last-child{width:16px;height:16px;stroke-width:var(--ic-w,2)}}
 .dlv-bar .dlv-icon-btn{color:var(--u-text-2)}
 .dlv-bar .dlv-icon-btn:is(:active,[aria-expanded=true],[aria-pressed=true]){color:var(--u-text)}
 @media (hover:hover){.dlv-bar .dlv-icon-btn:hover{color:var(--u-text)}}
@@ -114,12 +117,16 @@ html[data-mode="paper"] .dlv-retry:focus-visible{background-color:color-mix(in s
 .dlv-btn,.dlv-tool,.dlv-tab{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:var(--u-tap);padding:0 12px;border:0;border-radius:var(--u-r-pill);background-color:var(--u-step);white-space:nowrap}
 /* A control the surface draws on the page's body (a list's Reset, in a popover) is outside `.dlv` and its steps: there
    the kit's own hover stands in. */
-@media (hover:hover){.dlv-btn:hover:not(:disabled,[aria-pressed=true],[aria-expanded=true]),.dlv-tool:hover:not(:disabled,[aria-pressed=true],[aria-expanded=true]),.dlv-tab:hover:not(:disabled,[aria-selected=true]){background-color:var(--dlv-over,var(--u-hover))}}
+@media (hover:hover){.dlv-btn:hover:not(:disabled,.is-primary,[aria-pressed=true],[aria-expanded=true]),.dlv-tool:hover:not(:disabled,.is-primary,[aria-pressed=true],[aria-expanded=true]),.dlv-tab:hover:not(:disabled,[aria-selected=true]){background-color:var(--dlv-over,var(--u-hover))}}
 .dlv-btn[aria-pressed=true],.dlv-tool[aria-pressed=true],.dlv-tab[aria-selected=true]{background-color:var(--dlv-on);color:var(--u-text)}
 /* What rests on a panel inside the surface steps up from the panel, as the kit's .u-on-panel says, and its hover and
-   pressed steps up again from there (in Dark --u-control is the ground's own step up). Light keeps its own steps. */
+   pressed steps up again from there (in Dark --u-control is the ground's own step up). Light's are
+   deeper than the ground's: the panel is a step darker, and 9% stood 7 levels off it. */
 .dlv :is(.dlv-banner,.dlv-notice,.dlv-fallback,.dlv-formula,.dlv-sheet-foot,.dlv-filmstrip,.dlv-office-tools,.dla-tools,.dla-more,.dla-notice,.pdfe-bar,.pdfe-rail,.pdfe-organizer,.pdfe-dialog,.pdfe-fsheet,.pdfe-menu,.pdfe-pop,.pdfe-sel-actions,.dlv-od-panel){--u-step:var(--u-control);--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-control))}
-html[data-mode="paper"] .dlv :is(.dlv-banner,.dlv-notice,.dlv-fallback,.dlv-formula,.dlv-sheet-foot,.dlv-filmstrip,.dlv-office-tools,.dla-tools,.dla-more,.dla-notice,.pdfe-bar,.pdfe-rail,.pdfe-organizer,.pdfe-dialog,.pdfe-fsheet,.pdfe-menu,.pdfe-pop,.pdfe-sel-actions,.dlv-od-panel){--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground))}
+html[data-mode="paper"] .dlv :is(.dlv-banner,.dlv-notice,.dlv-fallback,.dlv-formula,.dlv-sheet-foot,.dlv-filmstrip,.dlv-office-tools,.dla-tools,.dla-more,.dla-notice,.pdfe-bar,.pdfe-rail,.pdfe-organizer,.pdfe-dialog,.pdfe-fsheet,.pdfe-menu,.pdfe-pop,.pdfe-sel-actions,.dlv-od-panel){--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 22%,var(--u-ground))}
+/* A strip at a phone's foot, or in its bar on its side, stands on the ground: it keeps the ground's steps, as the bar's own
+   tools do. (A value's well in one takes the deeper ones, below.) */
+html[data-mode="paper"] .dlv :is(.dlv-bottom,.dlv-bar) :is(.dlv-office-tools,.pdfe-bar){--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground))}
 /* The segmented controls (Notes' Open and Resolved, Compare's revision, a provider's view): a pill as wide as its
    words, never stretched, the chosen segment a pill inside it. */
 .dlv .seg.dlv-seg{display:inline-flex;flex:none;align-items:center;gap:2px;width:fit-content;max-width:100%;padding:3px;box-sizing:border-box;border-radius:var(--u-r-pill);background:var(--u-panel)}
@@ -154,6 +161,9 @@ html[data-mode="paper"] .dlv .seg.dlv-seg>:is(button,[data-slot=segmented-contro
   .dlv-compare-word{display:none}
 }
 .dlv-btn.is-primary,.dlv-tool.is-primary{background-color:var(--u-button);color:var(--u-on-button)}
+/* Pointed at, a primary goes a step on from its own fill, the one the keys give it: never a plain button's, where its
+   words are lost. The class weighs nothing (`:where`), so a place that says its own hover keeps it. */
+@media (hover:hover){:is(.dlv-btn,.dlv-tool):where(.is-primary):hover:not(:disabled,[aria-disabled=true]){background-color:color-mix(in srgb,var(--u-button) 88%,var(--u-ground))}}
 .dlv-btn:disabled,.dlv-tool:disabled,.dlv-tab:disabled{opacity:.52;cursor:default}
 .dlv-icon-btn{display:inline-grid;place-items:center;min-width:var(--u-tap);min-height:var(--u-tap);border:0;border-radius:var(--u-r-pill);background-color:transparent;font-size:18px;line-height:1}
 /* The small × of a chip in Notes: a pill as the layer's other controls are. */
@@ -235,6 +245,8 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
 .dlv-bar>.dlv-find-row::before{content:"";position:absolute;inset-inline:0;top:0;height:1px;background:var(--u-rule)}
 .dlv-find-row .dlv-find{flex:1 1 auto;margin:0}
 .dlv-find-row .dlv-find-input{flex:1 1 0;width:auto;min-width:0}
+/* Its face is a 32px pill in the 44px target, as every Find's under a finger, starting on the edge the tools under it do. */
+.dlv-find-row .dlv-find-input{--_edge:calc((var(--u-tap) - 32px)/2);margin-inline:calc(-1*var(--_edge));padding-block:0;border:var(--_edge) solid transparent;background-clip:padding-box}
 .dlv-find-line{display:contents}
 .dlv-find-line>.dlv-readout{margin-inline:6px 2px}
 .dlv-own-row{justify-content:flex-start}
@@ -264,6 +276,8 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
 .dlv-banner.dlv-archived{padding-inline:var(--u-gutter)}
 .dlv-error{margin:4px 0;color:var(--u-text);font:var(--u-t-name)}
 .dlv-notice{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;margin:8px;padding:8px 12px;border-radius:var(--u-r-panel);background:var(--u-panel)}
+/* A file's name with no space in it breaks where the line ends, or it ran on past the notice's edge. */
+.dlv-notice>span:first-child{min-width:0;overflow-wrap:anywhere}
 
 /* ---------------------------------------------------------------------------------------------------- body */
 /* Only the body stretches; min-height:0 holds from the body to the box that scrolls. Notes beside the file is placed
@@ -321,7 +335,7 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
    row shows them at its foot as Excel does. Only for one line with room to spare: `--cell-foot` says the plain 1px
    instead for a cell aligned top or middle (so Top lifts and Middle centres) or wrapped (`cellStyle`), and for a row
    with a height of its own (`sizeCss`, SpreadsheetEditor.tsx), so neither grows for it (#55880 P2-2). A variable, never
-   an inline padding: a cell being edited keeps its 0 (sheet.css). Every cell of the grid takes this rule, and an Enter
+   an inline padding, so the rows with a height of their own may say theirs. Every cell of the grid takes this rule, and an Enter
    styles and lays them out again: no `lh` here, nor a selector that reads each cell's style (#52189). */
 .dlv-grid td{vertical-align:bottom;padding-bottom:var(--cell-foot,clamp(1px,11.5px - .65em,2.5px))}
 /* A press, a Shift+click or a drag over the cells (the fill handle's too) never draws the browser's own text selection
@@ -374,23 +388,23 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
 /* A sheet cell's marker keeps 3px a side round its count (#film2 :435): a 3-digit count clears the right-aligned words
    beside it in a fixed 76px column, LTR and RTL; a 1-digit one stays an 18px circle (its min-width). */
 .dlv-grid td>.dlv-marker.dlv-marker{top:calc(50% - 9px);inset-inline-end:3px;padding:0 3px}
-.dlv-grid td.has-note:not(.is-editing){padding-inline-end:30px}
+.dlv-grid td.has-note{padding-inline-end:30px}
 /* A number stands right-aligned on its column's edge, noted or not: its marker rides the cell's left corner and the
    cell keeps that corner instead, so a noted 42000 lines up with the 25000 under it (Film 2 Layer 3 craft). Physical
    left, as a number's right alignment is physical: right to left, the number still ends at the right. A list cell keeps
    its list button's 24px at the end (sheet-po2b.css), noted or not, so its digits stay clear of the button and in line
    with the unnoted list cells under it. */
 .dlv-grid td.is-num>.dlv-marker.dlv-marker{inset-inline:auto;left:3px}
-.dlv-grid td.is-num.has-note:not(.is-editing){padding-inline-end:6px;padding-left:30px}
-.dlv-grid td.is-num.has-note.has-list:not(.is-editing){padding-inline-end:24px}
+.dlv-grid td.is-num.has-note{padding-inline-end:6px;padding-left:30px}
+.dlv-grid td.is-num.has-note.has-list{padding-inline-end:24px}
 /* At rest, a noted number with a list rule (`has-list-rule`, below) keeps the 18px its button will take at the end on its
    marker's side instead: the digits stay in line with the unnoted numbers under them, and the press that shows the
    button moves the room across, never the column's width. */
-.dlv-grid td.is-num.has-note.has-list-rule:where(:not(.has-list)):not(.is-editing){padding-left:48px}
+.dlv-grid td.is-num.has-note.has-list-rule:where(:not(.has-list)){padding-left:48px}
 /* Right to left, a list cell's button rides the left corner: the marker steps in past it (1px + 20px + 3px). By the
    `dir` attribute, on the cell or above it: the build lowers `:dir()` to language lists that never match it. */
 :where([dir=rtl]) .dlv-grid td.is-num.has-list>.dlv-marker.dlv-marker,.dlv-grid td.is-num.has-list[dir=rtl]>.dlv-marker.dlv-marker,:where([dir=rtl]) .dlv-grid td.is-num.has-list-rule>.dlv-marker.dlv-marker,.dlv-grid td.is-num.has-list-rule[dir=rtl]>.dlv-marker.dlv-marker{left:24px}
-:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list:not(.is-editing),.dlv-grid td.is-num.has-note.has-list[dir=rtl]:not(.is-editing),:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list-rule:not(.is-editing),.dlv-grid td.is-num.has-note.has-list-rule[dir=rtl]:not(.is-editing){padding-left:51px}
+:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list,.dlv-grid td.is-num.has-note.has-list[dir=rtl],:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list-rule,.dlv-grid td.is-num.has-note.has-list-rule[dir=rtl]{padding-left:51px}
 /* A text cell's list button rides its end corner, as a number's does right to left: its marker steps in past it the
    same way (1px + 20px + 3px), never under or over the button, and the cell keeps the marker's room in from it (N1).
    A noted cell with a list rule (`has-list-rule`, SpreadsheetEditor.tsx) keeps that room and its marker's place at
@@ -398,7 +412,7 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
    column, nor moves the columns beside it or the marker (#46857 Minor 1). Only in a column that sizes itself to its
    cells: one with a width of its own never moves, so its cells keep that room for their words. */
 .dlv-grid td:not(.is-num).has-list>.dlv-marker.dlv-marker,.dlv-grid td:not(.is-num).has-list-rule>.dlv-marker.dlv-marker{inset-inline-end:24px}
-.dlv-grid td:not(.is-num).has-note.has-list:not(.is-editing),.dlv-grid td:not(.is-num).has-note.has-list-rule:not(.is-editing){padding-inline-end:51px}
+.dlv-grid td:not(.is-num).has-note.has-list,.dlv-grid td:not(.is-num).has-note.has-list-rule{padding-inline-end:51px}
 /* Right to left, a cell aligned left (its own format: physical, as a number's right) has its words at the left edge,
    where the end corner is: its marker rides the right corner instead, and the cell keeps that corner, so the words
    never stand under the marker nor indented from their unnoted neighbours (#46857 Minor 3). So do English words with no
@@ -406,9 +420,9 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
    corner (the left): the two take opposite corners, and at rest its room is kept on the marker's side, as a number's
    is. `cellStyle` writes the alignment in lower case. */
 :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"])>.dlv-marker.dlv-marker,.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"])>.dlv-marker.dlv-marker{inset-inline:auto;right:3px}
-:where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note:not(.is-editing),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note:not(.is-editing){padding-left:6px;padding-right:30px}
-:where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list:not(.is-editing),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list:not(.is-editing){padding-left:24px}
-:where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)):not(.is-editing),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)):not(.is-editing){padding-left:6px;padding-right:48px}
+:where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note,.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note{padding-left:6px;padding-right:30px}
+:where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list,.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list{padding-left:24px}
+:where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)){padding-left:6px;padding-right:48px}
 .dlv-para .dlv-marker{position:static;margin-inline-start:6px;vertical-align:super}
 /* A slide's own notes stand on the stage, not on the paper: their numbers take the theme's ink, or in Dark the disc is the
    colour behind it. */
@@ -455,7 +469,7 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
   .dlv-notes>.dlv-sheet-handle{z-index:1}
   .dlv-notes-head>:is(.dlv-seg,.dlv-notes-hide){position:relative;z-index:2}
   .dlv-notes{--u-step:var(--u-control);--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-control))}
-  html[data-mode="paper"] .dlv-notes{--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground))}
+  html[data-mode="paper"] .dlv-notes{--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 22%,var(--u-ground))}
   /* On the sheet's panel the segmented track and the edits card are a step the other way, on the ground. */
   .dlv-notes .seg.dlv-seg{background:var(--u-ground)}
   html[data-mode="paper"] .dlv-notes .seg.dlv-seg{background:color-mix(in srgb,var(--u-text) 7%,transparent)}
@@ -494,7 +508,7 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
 .dlv-note.is-selected{background:var(--u-step)}
 /* A selected note's fill is a resting button's: its buttons (Reply, a draft's Save) step up, so they keep their pill. */
 .dlv-note.is-selected .dlv-btn{--u-step:var(--u-control);--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control))}
-html[data-mode="paper"] .dlv .dlv-note.is-selected .dlv-btn{--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground))}
+html[data-mode="paper"] .dlv .dlv-note.is-selected .dlv-btn{--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground))}
 .dlv-note-head{display:flex;align-items:center;gap:8px;width:100%;min-height:var(--u-row);padding:0 4px;border:0;border-radius:var(--u-r-hover);background:none;text-align:left}
 .dlv-num{display:inline-grid;place-items:center;flex:none;min-width:18px;height:18px;padding:0 5px;border-radius:var(--u-r-pill);background:var(--u-button);color:var(--u-on-button);font:var(--u-t-small)}
 .dlv-num.is-draft{background:transparent;color:var(--u-text);box-shadow:inset 0 0 0 1.5px var(--u-text)}
@@ -531,9 +545,15 @@ html[data-mode="paper"] .dlv .dlv-note.is-selected .dlv-btn{--dlv-over:color-mix
 /* A note, a reply or the words with Send are of any length (#37386): the field stops growing at a bounded height and
    scrolls inside itself, never past the rail's width. */
 textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow-y:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
-/* A search field's clear is the sprite's own cross in the field's ink, never the browser's (a blue cross in Light, no
-   part of the kit; the kit's search field draws its own too). A filter list's field stands on the page's body. */
-:is(.dlv input[type=search],.dlv-filter-search)::-webkit-search-cancel-button{-webkit-appearance:none;appearance:none;width:16px;height:16px;margin:0 0 0 6px;background:currentColor;opacity:.6;cursor:pointer;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m7 7 10 10M17 7 7 17' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E") center/16px no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m7 7 10 10M17 7 7 17' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E") center/16px no-repeat}
+/* A search field's clear is the sprite's own cross in the field's ink (`FieldClear`), never the browser's (a blue cross
+   in Light, no part of the kit). It stands inside the field's end, which keeps room for it, while the field holds words. */
+:is(.dlv input[type=search],.dlv-filter-search)::-webkit-search-cancel-button{display:none}
+.dlv-filter-q{position:relative;display:flex;align-items:center}
+.dlv-clear{position:absolute;inset-inline-end:6px;top:50%;display:grid;place-items:center;width:20px;height:20px;margin:0;padding:0;border:0;border-radius:var(--u-r-pill);background:none;color:inherit;opacity:.6;translate:0 -50%;cursor:pointer}
+.dlv-clear>.ic{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:var(--ic-w-s,2.25);stroke-linecap:round;stroke-linejoin:round}
+@media (hover:hover){.dlv-clear:hover{opacity:1}}
+input:placeholder-shown~.dlv-clear{display:none}
+:is(.dlv,.dlv-filter-q) input[type=search]:has(~.dlv-clear){padding-inline-end:28px}
 
 /* ------------------------------------------------------------------------------------------------ the foot (7) */
 .dlv-foot{border-top:1px solid var(--u-rule);background:var(--u-ground)}
@@ -554,7 +574,7 @@ textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow
 .dlv-chip-x{display:inline-grid;place-items:center;min-width:24px;min-height:24px;padding:0;border:0;border-radius:12px;background:none;color:var(--u-text-2)}
 .dlv-chip-x:active{color:var(--u-text)}
 @media (hover:hover){.dlv-chip-x:hover{color:var(--u-text)}}
-.dlv-chip-x>.ic{width:12px;height:12px;stroke-width:2}
+.dlv-chip-x>.ic{width:12px;height:12px;stroke-width:var(--ic-w-s,2.25)}
 /* Every chip is one 28px pill, a × or none (Whole file, Region ×, S!A1 ×; #38404): the ×'s mark 6px after the
    words and 10px in from the chip's end (its centre); its press reaches back over the words' last 2px, never past the
    chip's end. Under a finger the press is 44 by 44 inside the same pill (touch, below). */
@@ -609,6 +629,8 @@ textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow
    its words and a button (the Retry drawn as a pane-wide oval). One rule (#18388 M6). */
 .dlv-state{display:grid;gap:10px;align-self:start;align-content:start;box-sizing:border-box;margin:0;padding:24px var(--u-gutter)}
 .dlv-state.dlv-trouble{justify-items:start}
+/* A file's bytes still coming in (adapters/shared.tsx `Streaming`), in the middle of the place it will fill. */
+.dla-stream{flex:none;align-self:center;justify-self:center;margin:auto;width:min(360px,calc(100% - 2*var(--u-gutter)))}
 /* The bar a host that can close the file gets while it opens or after it failed: the surface's own bar, then the state. */
 .dlv-state-shell{display:grid;grid-template-rows:auto minmax(0,1fr);height:100%;min-width:0;min-height:0;container-type:inline-size;container-name:dlv;
   background:var(--u-ground);color:var(--u-text);font:var(--u-t-ui)}
@@ -622,7 +644,7 @@ textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow
 .dlv-state-shell[data-placement=fullpage] .dlv-title,.dlv-state-shell[data-placement=compare] .dlv-title{font:var(--u-t-title)}
 .dlv-fallback{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;justify-items:start;align-content:start;align-self:start;width:min(520px,calc(100% - 2*var(--u-gutter)));max-width:520px;margin:24px auto;padding:20px;border-radius:var(--u-r-panel);background:var(--u-panel)}
 /* The file's glyph stands beside what the card says; its kind, size and Download line up under those words. */
-.dlv-fallback>.dlv-fallback-i{grid-row:1;grid-column:1;width:18px;height:18px;margin-top:1px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2)}
+.dlv-fallback>.dlv-fallback-i{grid-row:1;grid-column:1;width:18px;height:18px;margin-top:1px;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2)}
 .dlv-fallback>:not(.dlv-fallback-i){grid-column:2}
 .dlv-fallback-meta{display:flex;gap:0;margin:0;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
 .dlv-fallback-meta>span+span::before{content:"·";margin-inline:6px}
@@ -632,6 +654,15 @@ textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow
 .dlv-fallback-said{display:grid;gap:4px}
 .dlv-fallback-next{margin:0;color:var(--u-text-2);text-wrap:pretty}
 .dlv-office>.dlv-fallback{flex:none;align-self:stretch}
+/* Nor does its bar fill: in the middle, where every other viewer's stands and the tile after Cancel does. */
+.dlv-office>.dla-stream{flex:none}
+/* What a file is and how large, where its bytes are not read (`FileTile`): opened, in the bar's own place and width, so a
+   press of Cancel moves nothing to a corner. A phone's two presses share one line, each half of it. */
+.dlv-fallback.dla-tile.is-opened{flex:none;align-self:center;justify-self:center;box-sizing:border-box;width:min(360px,calc(100% - 2*var(--u-gutter)));margin:auto}
+@container dlv (max-width:400px){
+  .dla-tile.is-opened>.dlv-fallback-actions.is-pair{grid-column:1/-1;justify-self:stretch}
+  .dla-tile.is-opened>.dlv-fallback-actions.is-pair>.dlv-btn{flex:1 1 0}
+}
 .dlv-fallback-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 /* Expanded it is all there is to see: in the middle of its room, never in a corner of an empty screen. */
 .dlv:not([data-placement=inline]) .dlv-canvas:has(>.dlv-fallback){display:grid;place-items:center}
@@ -694,13 +725,13 @@ textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow
 .dlv-prov-row .dlv-prov-conflict{display:inline-flex;align-items:center;gap:5px;box-sizing:border-box;height:28px;padding:0 8px;border:0;border-radius:var(--u-r-pill);background-color:transparent;color:var(--u-fault);box-shadow:none;font:var(--u-t-small);font-weight:500;cursor:pointer}
 @media (hover:hover){.dlv-prov-row .dlv-prov-conflict:hover{background-color:var(--dlv-over)}}
 .dlv-prov-row .dlv-prov-conflict:active{background-color:var(--dlv-on)}
-.dlv-prov-row .ic{flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-.dlv-prov-row .dlv-prov-conflict>.ic{width:14px;height:14px}
+.dlv-prov-row .ic{flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
+.dlv-prov-row .dlv-prov-conflict>.ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .dlv-prov-error{flex-basis:100%;margin:0;color:var(--u-text);font:var(--u-t-small)}
 /* The mode: one inline switcher, its words in the ink and a quiet chevron, no box at rest. Its words stand where the
    row's first letter would (the hover's pill breathes 6px past them); open, the pressed pill. */
 .dlv-prov-row .dlv-prov-mode{flex:none;display:inline-flex;align-items:center;gap:4px;box-sizing:border-box;height:28px;margin-inline-start:-8px;padding:0 8px;border:0;border-radius:var(--u-r-pill);background-color:transparent;box-shadow:none;color:var(--u-text);font:var(--u-t-small);font-weight:500;white-space:nowrap;cursor:pointer}
-.dlv-prov-row .dlv-prov-mode>.ic{width:14px;height:14px;color:var(--u-text-2)}
+.dlv-prov-row .dlv-prov-mode>.ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2)}
 @media (hover:hover){.dlv-prov-row .dlv-prov-mode:hover:not([aria-expanded=true]){background-color:var(--dlv-over)}}
 .dlv-prov-row .dlv-prov-mode[aria-expanded=true]{background-color:var(--dlv-on)}
 .dlv-prov-mode-row{display:flex;align-items:center;gap:8px}
@@ -709,7 +740,7 @@ textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow
 .dlv-prov-row .dlv-btn{box-sizing:border-box;gap:5px;height:28px;min-height:28px;padding:0 8px;border:0;border-radius:var(--u-r-pill);background-color:transparent;box-shadow:none;color:var(--u-text-2);font:var(--u-t-small);font-weight:500;text-decoration:none}
 .dlv-prov-row .dlv-btn>.ic{width:15px;height:15px}
 .dlv-prov-row .dlv-btn.is-primary{padding:0 6px;background-color:transparent;color:var(--u-text);font-weight:600}
-.dlv-prov-row .dlv-btn.is-primary>.ic{width:14px;height:14px}
+.dlv-prov-row .dlv-btn.is-primary>.ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .dlv-prov-row .dlv-btn.is-blocked{background-color:transparent;color:var(--u-text-2);font-weight:500}
 .dlv-prov-row .dlv-btn[aria-disabled=true]{cursor:default}
 @media (hover:hover){
@@ -758,11 +789,11 @@ textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow
   .dlv-row>.dlv-prov-row{min-height:44px}
   .dlv-prov-actions{gap:0;margin-inline-end:-14px}
   .dlv-prov-row .dlv-btn{height:44px;min-height:44px;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
-  .dlv-prov-row .dlv-btn>.ic,.dlv-prov-row .dlv-btn.is-primary>.ic{width:16px;height:16px}
+  .dlv-prov-row .dlv-btn>.ic,.dlv-prov-row .dlv-btn.is-primary>.ic{width:16px;height:16px;stroke-width:var(--ic-w,2)}
   .dlv-prov-row .dlv-prov-conflict{height:44px;min-height:44px;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
-  .dlv-prov-row .dlv-prov-conflict>.ic{width:16px;height:16px}
+  .dlv-prov-row .dlv-prov-conflict>.ic{width:16px;height:16px;stroke-width:var(--ic-w,2)}
   .dlv-prov-row .dlv-prov-mode{height:44px;min-height:44px;margin-inline-start:-14px;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
-  .dlv-prov-row .dlv-prov-mode>.ic{width:16px;height:16px}
+  .dlv-prov-row .dlv-prov-mode>.ic{width:16px;height:16px;stroke-width:var(--ic-w,2)}
   @container dlv (max-width:679px){
     .dlv-prov-row .dlv-prov-pull:not(.is-primary),.dlv-prov-row[data-syncs] .dlv-prov-open{width:44px;min-width:44px}
   }
@@ -862,8 +893,8 @@ html[data-u-at="phone"] .dlv-tray-foot .dlv-btn.is-primary{height:auto;min-heigh
 @media (hover:hover){.dlv .vb>.ib:hover{background:var(--dlv-over,var(--u-hover));color:var(--u-text)}}
 .dlv .vb>.ib:active:not(:disabled){background:var(--dlv-over,var(--u-hover));color:var(--u-text)}
 .dlv .vb>.ib:disabled{opacity:.52;cursor:default}
-.dlv .vb .ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-.dlv .vb .ic.s{width:14px;height:14px;stroke-width:2}
+.dlv .vb .ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
+.dlv .vb .ic.s{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .dlv .vb .ic.sq{fill:currentColor;stroke:none}
 .dlv .vb.on>.ib:last-of-type{background:var(--u-text);color:var(--u-ground)}
 .dlv .vb.busy>.ib{opacity:.55}
@@ -912,18 +943,18 @@ html[data-u-at="phone"] .dlv-tray-foot .dlv-btn.is-primary{height:auto;min-heigh
      on the words selects the cell, never the note. Centred on a 28px badge 3px in: 3 + 14 + 22 = 39. Beside a list
      button (a text cell's, a number's right to left): its area from the midpoint 22.5px in, 44 across, so 67. Column
      A's number: its area from the cell's own edge, so 44 (below, with its touch area). */
-  .dlv-grid td.has-note:not(.is-editing){padding-inline-end:39px}
-  .dlv-grid td.is-num.has-note:not(.is-editing){padding-left:39px}
+  .dlv-grid td.has-note{padding-inline-end:39px}
+  .dlv-grid td.is-num.has-note{padding-left:39px}
   /* A number's list button's 18px kept on its marker's side at rest: 39 + 18, and column A's 44 + 18. Before the right to
      left rule under them, of the same weight, whose 67 already holds both. */
-  .dlv-grid td.is-num.has-note.has-list-rule:where(:not(.has-list)):not(.is-editing){padding-left:57px}
-  .dlv-grid :where(tbody th)+td.is-num.has-note.has-list-rule:where(:not(.has-list)):not(.is-editing){padding-left:62px}
-  :where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list:not(.is-editing),.dlv-grid td.is-num.has-note.has-list[dir=rtl]:not(.is-editing),:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list-rule:not(.is-editing),.dlv-grid td.is-num.has-note.has-list-rule[dir=rtl]:not(.is-editing){padding-left:67px}
-  .dlv-grid td:not(.is-num).has-note.has-list:not(.is-editing),.dlv-grid td:not(.is-num).has-note.has-list-rule:not(.is-editing){padding-inline-end:67px}
+  .dlv-grid td.is-num.has-note.has-list-rule:where(:not(.has-list)){padding-left:57px}
+  .dlv-grid :where(tbody th)+td.is-num.has-note.has-list-rule:where(:not(.has-list)){padding-left:62px}
+  :where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list,.dlv-grid td.is-num.has-note.has-list[dir=rtl],:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list-rule,.dlv-grid td.is-num.has-note.has-list-rule[dir=rtl]{padding-left:67px}
+  .dlv-grid td:not(.is-num).has-note.has-list,.dlv-grid td:not(.is-num).has-note.has-list-rule{padding-inline-end:67px}
   /* Right to left, words at the left edge: their marker's whole area kept clear of them at the right corner (39), and at
      rest a list button's 18px with it (57). */
-  :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note:not(.is-editing),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note:not(.is-editing){padding-right:39px}
-  :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)):not(.is-editing),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)):not(.is-editing){padding-right:57px}
+  :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note,.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note{padding-right:39px}
+  :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)){padding-right:57px}
   .dlv-grid td>.dlv-marker.dlv-marker{top:calc(50% - 14px);padding:0 4px}
   /* A marker's badge stays 28px; a finger's press on it is 44 by 44 (#29450): its touch area reaches past the cell's
      edge, so a noted cell lets it out, and the cell's text clips in its own box (.dlv-cell-v) instead. */
@@ -946,8 +977,8 @@ html[data-u-at="phone"] .dlv-tray-foot .dlv-btn.is-primary{height:auto;min-heigh
   :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"])>.dlv-marker::after,.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"])>.dlv-marker::after{inset:50% auto auto 50%;transform:translate(-50%,-50%)}
   :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list .dlv-list-btn::after,.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list .dlv-list-btn::after{inset:50% auto auto 50%;inline-size:44px;transform:translate(-50%,-50%)}
   :where([dir=rtl]) .dlv-grid tbody th+td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"])>.dlv-marker::after{inset:50% -3px auto auto;transform:translateY(-50%)}
-  :where([dir=rtl]) .dlv-grid tbody th+td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note:not(.is-editing){padding-right:44px}
-  :where([dir=rtl]) .dlv-grid tbody th+td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)):not(.is-editing){padding-right:62px}
+  :where([dir=rtl]) .dlv-grid tbody th+td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note{padding-right:44px}
+  :where([dir=rtl]) .dlv-grid tbody th+td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)){padding-right:62px}
   /* Column A's number: its marker's touch area starts at the cell's own left edge, never under the sticky row head
      beside it, which lies over it (M2). Right to left, the row head stands at the other side. */
   .dlv-grid tbody th+td.is-num>.dlv-marker::after{left:-3px;transform:translateY(-50%)}
@@ -955,16 +986,17 @@ html[data-u-at="phone"] .dlv-tray-foot .dlv-btn.is-primary{height:auto;min-heigh
   /* Its digits start past that area: 44px (#35138 Note 1). Right to left, centred again: 39. Column A's number with a
      list rule in a column under 77px: its marker's area and the button's still meet over the gap between their faces
      (up to 6px of it in a 71px cell), the marker's on top; both faces stay their own (locked, #35138 Note 1). */
-  .dlv-grid tbody th+td.is-num.has-note:not(.is-editing){padding-left:44px}
-  :where([dir=rtl]) .dlv-grid tbody th+td.is-num.has-note:not(.is-editing){padding-left:39px}
+  .dlv-grid tbody th+td.is-num.has-note{padding-left:44px}
+  :where([dir=rtl]) .dlv-grid tbody th+td.is-num.has-note{padding-left:39px}
   /* Over the next cells, under the sheet's own sticky heads (a row scrolled under them never shows its marker over
      them), and all of it inside the grid: the Notes sheet still lies over the whole grid. */
   .dlv-grid-wrap{isolation:isolate}
   .dlv-grid th,.dlv-grid tbody th{z-index:3}
   .dlv-grid .dlv-corner{z-index:4}
-  .dlv-input,.dlv textarea,.dlv input{font-size:16px}
   /* A finger's clear: the same cross, with more of the field's end to press. */
-  :is(.dlv input[type=search],.dlv-filter-search)::-webkit-search-cancel-button{width:32px;height:32px;margin:0 -6px 0 2px;-webkit-mask-size:18px;mask-size:18px}
+  .dlv-clear{inset-inline-end:2px;width:32px;height:32px}
+  .dlv-clear>.ic{width:16px;height:16px;stroke-width:var(--ic-w,2)}
+  :is(.dlv,.dlv-filter-q) input[type=search]:has(~.dlv-clear){padding-inline-end:34px}
   .dlv-grid td{height:36px}
   .dlv-grid td{padding-bottom:var(--cell-foot,clamp(1px,17.5px - .65em,8.5px))}
   /* Chrome is pressed, never selected: a held finger opens no selection and no callout on the bar, a tool row, the
@@ -998,13 +1030,13 @@ html[data-u-platform="android"] .bd .app.r27:not(.phn)>.main.dlv-page{padding-bo
    a step up, as the bar's other pills (no ring). */
 .dlv-rev.dlv-rev-btn{display:inline-flex;align-items:center;gap:2px;height:var(--u-tap);padding-block:0;padding-inline:10px 6px;border:0;border-radius:var(--u-r-pill);background-color:transparent;color:var(--u-text-2);font:var(--u-t-small);line-height:normal;font-variant-numeric:tabular-nums;cursor:pointer;overflow:visible}
 .dlv-rev-word{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dlv-bar .dlv-rev-btn>.ic{width:14px;height:14px;flex:none}
+.dlv-bar .dlv-rev-btn>.ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);flex:none}
 .dlv-rev-btn:is([aria-expanded=true],:active){background-color:var(--dlv-on);box-shadow:none;color:var(--u-text)}
 @media (hover:hover){.dlv-rev-btn:hover:not([aria-expanded=true]){background-color:var(--dlv-over);color:var(--u-text)}}
 .dlv .dlv-rev-btn:focus-visible{outline:0;background-color:var(--dlv-over);color:var(--u-text)}
 @media (pointer:coarse){
   .dlv-rev.dlv-rev-btn{min-height:44px;padding-inline:12px 8px}
-  .dlv-bar .dlv-rev-btn>.ic{width:16px;height:16px}
+  .dlv-bar .dlv-rev-btn>.ic{width:16px;height:16px;stroke-width:var(--ic-w,2)}
 }
 /* The list: held inside the window and scrolled inside itself, never past the screen's foot; each row one line (the
    check, `Rev N`, its state word, then who and when at the end in the second colour). A proposal that was rejected or
@@ -1016,7 +1048,7 @@ html[data-u-platform="android"] .bd .app.r27:not(.phn)>.main.dlv-page{padding-bo
 .dlv-rev-what{flex:0 0 100%;box-sizing:border-box;min-width:0;padding-inline-start:24px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--u-text-2);font:400 13px/18px var(--u-sans)}
 .dlv-rev-row[data-highlighted] .dlv-rev-what{color:var(--u-text)}
 .dlv-rev-menu .mi.dlv-rev-row:focus-visible{outline:0}
-.dlv-rev-row>.ic,.dlv-rev-check .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dlv-rev-row>.ic,.dlv-rev-check .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 .dlv-rev-row>.ic{color:var(--u-text-2)}
 /* Back to latest points back along the line of reading: the other way in right to left. */
 .dlv-rev-back>.ic:is([dir=rtl],[dir=rtl] *){transform:scaleX(-1)}
@@ -1096,6 +1128,15 @@ html[data-mode="paper"] :is(.dlv-bottom,.dlv-bar) :is(.dlv-docs-sizebox,.pdfe-si
 .dlv-bar .dlv-btn.is-primary:focus-visible{background-color:color-mix(in srgb,var(--u-button) 88%,var(--u-ground))}
 /* Find's words (Replace, Replace all) are buttons of the surface's, not tools. */
 .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find) .dlv-btn:focus-visible{background-color:var(--dlv-over)}
+/* Every other button of the layer (a proposal's decisions, a banner's, a notice's, the tray's send, a PDF sheet's), the
+   same three ways. The conditions weigh nothing (`:where`), so a place that says its own (the bar, a provider's row, a
+   note's composer) keeps it. A word has a face at rest: in Light its step is the deeper one, on the ground as on a panel. */
+:is(.dlv-btn,.dlv-icon-btn):where(:not(.is-primary,[aria-pressed=true],[aria-expanded=true])):focus-visible{background-color:var(--dlv-over,var(--u-hover));color:var(--u-text)}
+:where(html[data-mode="paper"]) .dlv-btn:where(:not(.is-primary,[aria-pressed=true],[aria-expanded=true])):focus-visible{background-color:color-mix(in srgb,var(--u-text) 14%,var(--u-ground))}
+:is(.dlv-btn,.dlv-icon-btn):where(:is([aria-pressed=true],[aria-expanded=true]):not(.is-primary)):focus-visible{background-color:color-mix(in srgb,var(--u-text) 6%,var(--dlv-on,var(--u-control)))}
+.dlv-btn:where(.is-primary):focus-visible,.dlv-tray-foot .dlv-btn.is-primary:focus-visible{background-color:color-mix(in srgb,var(--u-button) 88%,var(--u-ground))}
+/* A Download on its way rests on the grey step (above): under the keys it takes the plain one's. */
+.dlv-fallback-actions .dlv-btn.is-primary[aria-disabled="true"]:focus-visible{background-color:var(--dlv-over)}
 /* On a track (Edit | Pages, Preview | Source) the chosen half stays the brightest, wherever the keys are. The other half
    is the same step laid over the track, not --dlv-over: half way to the thumb in Dark, away from it in Light. The chosen
    one steps up from its thumb: in Light to white, as the words' colour laid over it would sink it into the track. */
@@ -1105,14 +1146,14 @@ html[data-mode="paper"] .dlv :is(.dlv-office-viewswitch>.dlv-tool,.dla-seg>.dla-
 /* A native picker: the platform's list, the layer's face. Its arrow stands clear of the pill's round end. */
 .dlv .dlv-pick{position:relative}
 .dlv .dlv-pick>select{-webkit-appearance:none;appearance:none;padding-inline:14px 34px;cursor:pointer}
-.dlv .dlv-pick::after{content:"";position:absolute;inset-block-start:calc(50% - 5px);inset-inline-end:16px;box-sizing:border-box;inline-size:7px;block-size:7px;border:solid var(--u-text-2);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);pointer-events:none}
+.dlv .dlv-pick>.ic{position:absolute;inset-block-start:calc(50% - 7px);inset-inline-end:13px;inline-size:14px;block-size:14px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2);pointer-events:none}
 /* Read only (a proposal, an older revision, no right to edit): said once, a quiet token, never a sentence or a pill. */
 .dlv-view-only{flex:none;display:inline-flex;align-items:center;height:24px;margin-inline:auto 4px;padding:0 6px;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
 .dlv-view-only+*{margin-inline-start:4px}
 /* A phone's foot: the editor's strip is its formatting bar, the full width over the keys, clear of the home bar (the
    bottom bar's own inset), its ground the surface's. */
 .dlv-bottom:has([data-strip]){padding:0}
-.dlv-bottom [data-strip]{position:static;flex:1 1 auto;min-width:0;min-height:0;margin:0;padding:3px 4px;border:0}
+.dlv-bottom [data-strip]{position:static;flex:1 1 auto;min-width:0;min-height:0;margin:0;padding:3px 8px;border:0}
 .dlv[data-placement=mobile]:not(:has(>.dlv-foot))>.dlv-bottom:has([data-strip],.pdfe-bar){padding-bottom:var(--u-safe-b)}
 /* A bottom bar with nothing in it (a phone's PDF only read: Edit is in its top bar) is not drawn, a foot under it or not. */
 .dlv-bottom:empty{display:none}
@@ -1148,8 +1189,9 @@ html[data-mode="paper"] .dlv :is(.dlv-office-viewswitch>.dlv-tool,.dla-seg>.dla-
 /* Edit Rev H in the bar (an older revision in view): words and its glyph, quiet until pointed at. */
 .dlv-bar .dlv-head-btn{flex:none;gap:6px;padding-inline:8px 10px;background-color:var(--u-step);box-shadow:none;color:var(--u-text);font:var(--u-t-small)}
 @media (hover:hover){.dlv-bar .dlv-head-btn:hover{background-color:var(--dlv-over)}}
-/* It has a face at rest, so in Light its step is the deeper one (the bar's 9% is 7 levels off that face). */
-html[data-mode="paper"] .dlv-bar .dlv-head-btn{--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground))}
+/* It has a face at rest, as Compare's change in view has, so in Light their step is the deeper one (the bar's 9% is 7
+   levels off that face). */
+html[data-mode="paper"] .dlv-bar :is(.dlv-head-btn,.dlv-step-pill){--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground))}
 /* A narrow surface (a phone, a Side Panel, a small window): the pill says Review alone, its whole words
    in its name; the sidebar's toggle gives the name its room (Cmd/Ctrl+\ still brings the sidebar, and with the toggle
    hidden the window-edge strip is drawn again: sidebar-ux.css hides it only beside a toggle in sight), but not while
@@ -1231,6 +1273,17 @@ html[data-mode="paper"] .dlv-bar .dlv-head-btn{--dlv-over:color-mix(in srgb,var(
 @container dlv (max-width:440px){
   .dlv-bar>.dlv-bar-slot[data-slot=left]{gap:6px}
   .dlv-bar .dlv-title+:is(.dlv-rev,.dlv-proposal-pill,.dlv-save){margin-inline-start:0}
+  /* Beside Edit Rev H or the proposals' pill the name has room for a few letters: it is cut as one line, from its end,
+     so what is left is how it starts (`Q3 budg…`), never the extension alone. */
+  .dlv-bar-slot[data-slot=left]:has(>:is(.dlv-head-btn,.dlv-proposal-pill))>.dlv-title{display:block}
+  .dlv-bar-slot[data-slot=left]:has(>:is(.dlv-head-btn,.dlv-proposal-pill))>.dlv-title>:is(.dlv-title-stem,.dlv-title-ext){display:inline}
+  /* Under a finger the buttons' own clear edges part them, as in a strip: the bar's gaps go to the name, or beside Edit
+     Rev H and the pill it had one letter. (The pill has no clear edge: without Edit Rev H it keeps its room from Notes.) */
+  @media (pointer:coarse){
+    .dlv-bar>.dlv-bar-slot[data-slot=left]:has(>:is(.dlv-head-btn,.dlv-proposal-pill)),.dlv-bar:has(>.dlv-bar-slot>.dlv-head-btn){gap:0}
+    /* What has no clear edge of its own keeps 8px instead: the word, and a file's only revision, a plain chip. */
+    .dlv-bar-slot[data-slot=left]:has(>:is(.dlv-head-btn,.dlv-proposal-pill))>:is(.dlv-save,.dlv-rev:not(.dlv-rev-btn),.dlv-rev:not(.dlv-rev-btn)+.dlv-proposal-pill){margin-inline-start:8px}
+  }
   .dlv-bar .dlv-rev:not(.dlv-rev-btn){padding:0 6px;font-size:11px}
   .dlv-bar>.dlv-bar-slot[data-slot=right]{gap:4px}
   .dlv-bar>.dlv-bar-slot[data-slot=right]>.dlv-tools:not(:last-child){margin-inline-end:4px}
@@ -1249,14 +1302,14 @@ html[data-mode="paper"] .dlv-bar .dlv-head-btn{--dlv-over:color-mix(in srgb,var(
 /* A Deliverable's working assets: one folded line under its bar; opened, a row each with Preview. */
 .dlv-banner.dlv-was{display:grid;grid-template-columns:minmax(0,1fr);align-items:stretch;gap:0;padding:0}
 .dlv-was-h{display:flex;align-items:center;gap:8px;min-width:0;min-height:calc(var(--u-tap) + 12px);padding:0 var(--u-gutter);border:0;background:none;color:var(--u-text);font:var(--u-t-name);text-align:start;cursor:pointer}
-.dlv-was-chv{flex:none;width:16px;height:16px;color:var(--u-text-2);fill:none;stroke:currentColor;stroke-width:1.6;transition:transform var(--u-fast) var(--u-ease-out)}
+.dlv-was-chv{flex:none;width:16px;height:16px;color:var(--u-text-2);fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);transition:transform var(--u-fast) var(--u-ease-out)}
 .dlv-was[data-open] .dlv-was-chv{transform:rotate(90deg)}
 .dlv-was-n{color:var(--u-text-2);font-variant-numeric:tabular-nums}
 @media (hover:hover){.dlv-was-h:hover{background-color:var(--dlv-over,var(--u-hover))}}
 .dlv-was-h:focus-visible{background-color:var(--dlv-over,var(--u-hover))}
 .dlv-was-l{display:grid;gap:2px;margin:0;padding:0 8px 8px;list-style:none}
 .dlv-was-r{display:flex;align-items:center;gap:12px;min-width:0;min-height:calc(var(--u-tap) + 8px);padding:4px 0 4px 8px}
-.dlv-was-i{flex:none;width:16px;height:16px;color:var(--u-text-2);fill:none;stroke:currentColor;stroke-width:1.6}
+.dlv-was-i{flex:none;width:16px;height:16px;color:var(--u-text-2);fill:none;stroke:currentColor;stroke-width:var(--ic-w,2)}
 .dlv-was-t{display:flex;align-items:baseline;gap:12px;flex:1 1 auto;min-width:0}
 .dlv-was-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dlv-was-kind{flex:none;color:var(--u-text-2);font:var(--u-t-small)}
@@ -1333,10 +1386,9 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-cap-pill:not([data-cap-scope=whole]){width:var(--u-tap);gap:0;padding:0}
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-cap-pill:not([data-cap-scope=whole])>.dlv-cap-word{display:none}
 /* A save that failed is one 44px row, its Retry beside the words (they take two lines on the smallest), never under
-   them: wrapped, it took 85px of a phone's 360. A file's name with no space in it breaks where the line ends, or it ran
-   on behind Retry. */
+   them: wrapped, it took 85px of a phone's 360. */
 .dlv[data-short-wide=true] .dlv-office>.dlv-notice.dlv-office-failed{flex-wrap:nowrap;min-height:44px;padding-block:0}
-.dlv[data-short-wide=true] .dlv-office-failed>span:first-child{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
+.dlv[data-short-wide=true] .dlv-office-failed>span:first-child{flex:1 1 auto}
 .dlv[data-short-wide=true] .dlv-office-failed>.dlv-notice-actions{flex:none}
 /* Under a finger Retry is a 32px face in its 44px target, as the bar's buttons are: whole, it filled the row edge to edge.
    Its clear edge runs 4px into the row's padding, so the face ends 14px from the edge, as the formula's field over it does. */
@@ -1345,10 +1397,10 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
    count inside it, the previous and next match. The field's face is 32px in the bar's height, a press on all of it. */
 .dlv-bar-find>.dlv-find{flex:1 1 auto;gap:0}
 .dlv-find-well{display:flex;flex:1 1 auto;align-items:center;box-sizing:border-box;min-width:0;height:44px;padding-inline:12px;border:6px solid transparent;border-radius:var(--u-r-pill);background-color:var(--u-panel);background-clip:padding-box;cursor:text}
-.dlv-find-well>.dlv-input.dlv-find-input{flex:1 1 auto;width:auto;min-width:0;height:32px;min-height:0;padding:0;border-radius:0;background:transparent;font-size:16px}
+.dlv-find-well>.dlv-input.dlv-find-input{flex:1 1 auto;width:auto;min-width:0;height:32px;min-height:0;padding:0;border-radius:0;background:transparent}
 .dlv-find-well>.dlv-readout{margin-inline-start:8px;unicode-bidi:plaintext}
 .dlv-find-well>.dlv-readout:empty{display:none}
-.dlv-find-well>.dlv-find-input::placeholder{color:var(--u-text-2);font:var(--u-t-ui);opacity:1;transform:translateY(-1px)}
+.dlv-find-well>.dlv-find-input::placeholder{color:var(--u-text-2);opacity:1}
 .dlv-find-well:focus-within{background-color:color-mix(in srgb,var(--u-text) 6%,var(--u-panel))}
 /* All's face ends 14px from the edge, where Present's under it and Send's at the foot do. */
 .dlv[data-short-wide=true]>.dlv-bar:has(>.dlv-bar-find:not(:empty)){padding-inline:4px 8px}
@@ -1366,7 +1418,7 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
   .dlv[data-short-wide=true] .dla .dla-tools{min-height:44px;padding-block:0}
   /* The Find a workbook keeps at its strip's end, folded into the bar with it: its glyph 10px inside the face. */
   .dlv-bar-slot [data-strip] .dlv-sheet-find .dlv-input{padding-block:0;border:6px solid transparent;background-clip:padding-box}
-  .dlv-bar-slot [data-strip] .dlv-sheet-find .dlv-input::placeholder{color:var(--u-text-2);font:var(--u-t-ui);opacity:1;transform:translateY(-1px)}
+  .dlv-bar-slot [data-strip] .dlv-sheet-find .dlv-input::placeholder{color:var(--u-text-2);opacity:1}
   .dlv-bar-slot [data-strip] .dlv-sheet-find>.dlv-sheet-find-i{inset-inline-start:24px;margin-top:-9px}
   .dlv[data-short-wide=true] .dla .dla-tools>.dla-stepper:first-child{margin-inline-start:6px}
 }
@@ -1382,7 +1434,7 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
    under a finger here grows with a control's height (`--u-tap`: 32px, 44px on a phone and under a finger). */
 .dlv-sig-btn{flex:none;display:inline-flex;align-items:center;min-width:0;min-height:var(--u-tap);margin:0;padding:0;border:0;border-radius:var(--u-r-pill);background:none;color:var(--u-text);cursor:pointer}
 .dlv-sig-face{display:inline-flex;align-items:center;gap:6px;box-sizing:border-box;height:24px;padding-inline:8px 10px;border-radius:var(--u-r-pill);background-color:color-mix(in srgb,var(--u-text) 7%,transparent);font:500 11.5px/16px var(--u-sans);letter-spacing:.01em;white-space:nowrap;font-variant-numeric:tabular-nums}
-.dlv-bar .dlv-sig-ic{width:14px;height:14px;color:var(--u-text-2)}
+.dlv-bar .dlv-sig-ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2)}
 .dlv-sig-btn.is-ok .dlv-sig-ic{color:var(--u-text)}
 .dlv-sig-btn.is-fault,.dlv-sig-btn.is-fault .dlv-sig-ic{color:var(--u-fault)}
 .dlv-sig-n{color:var(--u-text-2)}
@@ -1417,6 +1469,8 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
   /* A paid session running with the sidebar away (SessionChromePill.tsx): at the second line's end, so the name keeps the
      first; short of room it is what gives way. */
   .dlv-bar:has(.dlv-sig-btn)>.scp-at>.scp{order:5;flex:1 1 44px;max-width:max-content;margin-block-start:calc(-1 * var(--_up));margin-inline:auto 0}
+  /* A phone's Find, opened: its row stays the bar's last line, under both of these. */
+  .dlv>.dlv-bar:has(.dlv-sig-btn)>.dlv-find-row{order:6}
   .dlv>.dlv-bar:has(.dlv-sig-btn)>.scp-at+.dlv-bar-slot{margin-inline-start:auto}
   .dlv>.dlv-bar:has(.dlv-sig-btn)>.dlv-bar-slot[data-slot=center]:has(.dlv-tools>*,.dlv-find,.dlv-stepper)+.scp-at+.dlv-bar-slot{margin-inline-start:0}
   .dlv-bar:has(.dlv-sig-btn)>.dlv-bar-slot[data-slot=left]>:where(.dlv-sb-toggle,.dlv-back,.dlv-drag-handle,.dlv-title,.dlv-prov-badge,.dlv-rev,.dlv-rev-menu,.dlv-sig-btn,.dlv-sig-pop,.dlv-proposal-pill,.dlv-head-btn,.dlv-save){order:4;margin-block-start:calc(-1 * var(--_up))}
@@ -1430,7 +1484,7 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
      whose words still start under the name's: the same edge on every side, all of it drawn back past the start. */
   .dlv-bar:has(.dlv-sig-btn) .dlv-rev:not(.dlv-rev-btn){height:var(--u-tap);padding:0;background-color:transparent;font:var(--u-t-small);line-height:var(--u-tap)}
   .dlv-bar:has(.dlv-sig-btn) .dlv-rev.dlv-rev-btn{--_edge:calc(var(--_more) / 2);margin-inline:calc(-6px - var(--_edge)) calc(4px - var(--_more) / 3);padding-inline:6px 4px;border:var(--_edge) solid transparent;background-clip:padding-box}
-  .dlv-bar:has(.dlv-sig-btn) .dlv-rev.dlv-rev-btn>.ic{width:14px;height:14px}
+  .dlv-bar:has(.dlv-sig-btn) .dlv-rev.dlv-rev-btn>.ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 }
 /* The grip of a file dragged out, where it is drawn: a mouse's alone (files-native.css). */
 @media (any-hover) and (pointer:fine){
@@ -1501,8 +1555,8 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
 .dlv-sig-state.is-fault{color:var(--u-fault)}
 .dlv-sig-acts{display:flex;flex-wrap:wrap;gap:8px}
 .dlv-sig-act{display:inline-flex;align-items:center;gap:6px;height:var(--u-tap);margin:0;padding-inline:calc(10px + (var(--u-tap) - 32px) / 3) calc(14px + (var(--u-tap) - 32px) / 3);border:0;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text);font:var(--u-t-ui);cursor:pointer}
-.dlv-sig-pop .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-.dlv-sig-state>.ic{width:14px;height:14px}
+.dlv-sig-pop .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
+.dlv-sig-state>.ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .dlv-sig-act:disabled{color:var(--u-text-2);cursor:default}
 .dlv-sig-act:not(:disabled):active{background:color-mix(in srgb,var(--u-text) 14%,var(--u-control))}
 @media (hover:hover){.dlv-sig-act:not(:disabled):hover{background:color-mix(in srgb,var(--u-text) 10%,var(--u-control))}}

@@ -29,12 +29,13 @@ import { onHubSwitch } from "../../shell/hubSwitch";
 import { shared } from "../areaPage";
 import { directOrigin } from "../../files/stream";
 import { BUNDLED_MANIFESTS } from "./roster.gen";
-import { autoReauthAdd, autoReauthRules, autoReauthState, buildCatalog, hostedByHub, osWord, shippedIds, withoutCodeWays } from "./catalog";
+import { autoReauthAdd, autoReauthRules, autoReauthState, buildCatalog, hostedByHub, osWord, shippedIds, withoutCodeWays, withoutStaged } from "./catalog";
 import { LEVELS } from "./types";
 import { bounceCallbackOrigin, oauthStateOf, onOauthBounceCallback } from "./oauthBounce";
 import { LINK_ID, readMethod, readWallet } from "./stripeLink";
+import type { LocalSigninSaid } from "./localAdopt";
 import type { PaymentMethod, WalletProfile } from "./stripeLink";
-import type { AccessDecision, AccessPolicyRow, ConnectionRow, Entry, Level, Machine, PairStatus, PairStep, Place, PluginRow, PluginRuns, PluginSignIn, ProfileRow, RawManifest, ThreadGrantRow, AccessRequestRow, GitProfileConfig } from "./types";
+import type { AccessDecision, AccessPolicyRow, ConnectionRow, Entry, Level, Machine, PairStatus, PairStep, Place, PluginEgressPort, PluginRow, PluginRuns, PluginSignIn, ProfileRow, RawManifest, ThreadGrantRow, AccessRequestRow, GitProfileConfig } from "./types";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -145,6 +146,8 @@ export interface NodeCapabilities {
   telegram_default_app: boolean;
   /** It can run Telegram's own sign-in (`integration_telegram_auth`): false only where the hub says so, a Pill from before it. */
   telegram_auth: boolean;
+  /** It looks for a sign-in already on it, and uses one (`integration_local_signin_adopt`): asked of no other. */
+  local_signin_adopt: boolean;
   os: string;
   online: boolean;
 }
@@ -245,7 +248,7 @@ export function readCatalogAnswer(raw: unknown): CatalogAnswer {
   const capabilities: CatalogAnswer["capabilities"] = {};
   for (const [node, caps] of Object.entries(obj(o.node_capabilities))) {
     const c = obj(caps);
-    capabilities[node] = { sandboxes_integrations: c.sandboxes_integrations === true, sandboxes_offline_integrations: (c.sandboxes_offline_integrations ?? c.sandboxes_integrations) === true, profiles_v2: c.profiles_v2 === true, custom_plugins: c.custom_plugins === true, telegram_default_app: c.telegram_default_app === true, telegram_auth: c.telegram_auth !== false, os: str(c.os), online: c.online === true };
+    capabilities[node] = { sandboxes_integrations: c.sandboxes_integrations === true, sandboxes_offline_integrations: (c.sandboxes_offline_integrations ?? c.sandboxes_integrations) === true, profiles_v2: c.profiles_v2 === true, custom_plugins: c.custom_plugins === true, telegram_default_app: c.telegram_default_app === true, telegram_auth: c.telegram_auth !== false, local_signin_adopt: c.local_signin_adopt === true, os: str(c.os), online: c.online === true };
   }
   return { manifests, plugins, capabilities, listsPlugins: Array.isArray(o.plugins) };
 }
@@ -268,6 +271,7 @@ export function readRuns(raw: unknown): PluginRuns | undefined {
     ...(str(o.command) ? { command: str(o.command) } : {}),
     args: words(o.args),
     ...(str(o.remote_mcp_url) ? { remote_mcp_url: str(o.remote_mcp_url) } : {}),
+    ...(words(o.remote_mcp_servers).length ? { remote_mcp_servers: words(o.remote_mcp_servers) } : {}),
     env_overrides: env,
     ...(Object.keys(ways).length ? { provider_env_overrides: ways } : {}),
     // On unless the hub says no outright: every plugin is reachable from elsewhere by default (the owner's off is on
@@ -275,6 +279,8 @@ export function readRuns(raw: unknown): PluginRuns | undefined {
     proxy_allowed: o.proxy_allowed !== false,
     local_host_only: o.local_host_only === true,
     network_hosts: words(o.network_hosts),
+    ...(Array.isArray(o.egress_ports) ? { egress_ports: o.egress_ports.map(obj).flatMap(readEgressPort) } : {}),
+    ...(Array.isArray(o.exec_helpers) ? { exec_helpers: words(o.exec_helpers) } : {}),
     ...(o.offline === true ? { offline: true } : {}),
     ...(i && str(i.strategy)
       ? {
@@ -305,6 +311,17 @@ export function readRuns(raw: unknown): PluginRuns | undefined {
   };
 }
 
+/** One declared port, as the hub says it (`PluginEgressPort`); none where it names neither a port nor a field, or not how it is held. */
+function readEgressPort(p: Record<string, unknown>): PluginEgressPort[] {
+  const isPort = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 65535;
+  // Words alone: a number or an object in their place is malformed, never made one.
+  const security = typeof p.security === "string" ? p.security : "";
+  const field = typeof p.port_field === "string" ? p.port_field : "";
+  if (!security) return [];
+  if (isPort(p.port)) return [{ port: p.port, default_ports: [], security }];
+  return field ? [{ port_field: field, default_ports: arr(p.default_ports).filter(isPort), security }] : [];
+}
+
 /** One browser sign-in's settings, as the hub says them (`PluginSignIn`). */
 function readSignIn(s: Record<string, unknown>): PluginSignIn {
   const words = (v: unknown) => arr(v).map(str).filter(Boolean);
@@ -313,7 +330,9 @@ function readSignIn(s: Record<string, unknown>): PluginSignIn {
     ...text("provider"),
     hosted: s.hosted === true,
     ...text("authorize_url"),
+    ...text("device_url"),
     ...text("token_url"),
+    ...text("revoke_url"),
     setup_values: arr(s.setup_values)
       .map(obj)
       .map((x) => ({ name: str(x.name), chosen: x.chosen === true, values: words(x.values) }))
@@ -399,14 +418,16 @@ export function catalogWaits(id: string): boolean {
 /**
  * The catalog of `hub`'s manifests over the bundled ones (none: the bundled alone), as a hub that offers Telegram's
  * sign-in in the app, or does not, is drawn; and one that takes pasted sign-in codes, or does not: there an integration
- * with no other way in is left out (`withoutCodeWays`).
+ * with no other way in is left out (`withoutCodeWays`). `devClis`: it offers the hosting CLIs signed in through the
+ * browser; elsewhere they are left out (`withoutStaged`), whatever its answer or the bundled roster holds.
  */
-export function catalogOf(bundled: readonly RawManifest[], hub: readonly RawManifest[] | null, inAppLogin: boolean, codes: boolean): Entry[] {
+export function catalogOf(bundled: readonly RawManifest[], hub: readonly RawManifest[] | null, inAppLogin: boolean, codes: boolean, devClis: boolean): Entry[] {
   const drawn = (list: readonly RawManifest[]) => {
     const ways = inAppLogin ? list : list.map(beforeInAppLogin);
     return codes ? ways : ways.flatMap((m) => withoutCodeWays(m) ?? []);
   };
-  return hub?.length ? buildCatalog(drawn(bundled), drawn(mergeManifests(bundled, hub))) : buildCatalog(drawn(bundled));
+  const all = hub?.length ? buildCatalog(drawn(bundled), drawn(mergeManifests(bundled, hub))) : buildCatalog(drawn(bundled));
+  return devClis ? all : withoutStaged(all);
 }
 
 /** Each machine the workspace's health names, and whether it is up now. */
@@ -605,13 +626,16 @@ const catalogState = shared(() => {
   const inAppLogin = createMemo(() => hasFeature("telegram_in_app_login"));
   /** Whether it takes pasted sign-in codes: until it has said so, what signs in no other way is not listed. */
   const takesCodes = createMemo(() => hubTakesSignInCodes());
-  // Built again only when the manifests change, or either word: a machine's word alone leaves the catalog as it is.
-  let last: { from: RawManifest[] | null; login: boolean; codes: boolean; entries: Entry[] } | null = null;
+  /** Whether it offers Fly.io, Railway, Netlify, Heroku and PlanetScale: until it has said so, none is listed. */
+  const devClis = createMemo(() => hasFeature("integration_dev_clis_native_login"));
+  // Built again only when the manifests change, or one of these words: a machine's word alone leaves the catalog as it is.
+  let last: { from: RawManifest[] | null; login: boolean; codes: boolean; clis: boolean; entries: Entry[] } | null = null;
   const list = () => {
     const m = answer()?.manifests ?? null;
     const login = !!m?.length && inAppLogin();
     const codes = takesCodes();
-    if (!last || last.from !== m || last.login !== login || last.codes !== codes) last = { from: m, login, codes, entries: catalogOf(BUNDLED_MANIFESTS, m, login, codes) };
+    const clis = devClis();
+    if (!last || last.from !== m || last.login !== login || last.codes !== codes || last.clis !== clis) last = { from: m, login, codes, clis, entries: catalogOf(BUNDLED_MANIFESTS, m, login, codes, clis) };
     return last.entries;
   };
   const entries: CatalogList = Object.assign(list, { loaded: whole, failed: () => fullFailed() && !whole(), reload: retry });
@@ -1232,6 +1256,26 @@ export const profileSecretImport = (a: { integration: string; profile: string; n
     ...(a.provider ? { provider: a.provider } : {}),
   });
 
+/** Looks on a machine for a sign-in the integration's own CLI or app keeps there: reads, and keeps nothing (`localAdopt.ts`). */
+export const localSigninDetect = (a: { integration: string; node: string }) => call<LocalSigninSaid>("integration.local_signin_detect", { integration_id: a.integration, node_id: a.node });
+
+/**
+ * Has the profile's machine copy that sign-in into the profile, once the integration's live check passes with it. Nothing
+ * secret is sent or answered; where it does not pass, the profile is as it was and `error` says why, plainly. `attempt`
+ * names this press alone, for `profileLocalSigninCancel`.
+ */
+export const profileLocalSigninAdopt = (a: { integration: string; profile: string; node: string; attempt: string }) =>
+  owned<{ kind?: "integration_local_signin_adopted"; ok: boolean; saved_keys?: string[]; account_label?: string; error?: string }>("integration.profile_local_signin_adopt", {
+    integration_id: a.integration,
+    profile_id: a.profile,
+    node_id: a.node,
+    attempt: a.attempt,
+  });
+
+/** Cancels that press on its machine: `stopped`, unless the profile had its sign-in already. */
+export const profileLocalSigninCancel = (a: { integration: string; profile: string; node: string; attempt: string }) =>
+  call<{ stopped?: boolean }>("integration.profile_local_signin_cancel", { integration_id: a.integration, profile_id: a.profile, node_id: a.node, attempt: a.attempt });
+
 /** Forgets a profile's secrets on its machine: the ones named, or every one. */
 export const profileSecretClear = (a: { integration: string; profile: string; node?: string; keys?: string[] }) =>
   owned<{ kind?: "integration_secrets_cleared"; ok: boolean; cleared_keys?: string[]; error?: string }>("integration.profile_secret_clear", { integration_id: a.integration, profile_id: a.profile, ...(a.node ? { node_id: a.node } : {}), ...(a.keys ? { keys: a.keys } : {}) });
@@ -1751,7 +1795,7 @@ export interface RemoteMcpOauthWait {
   /**
    * Finishes with a pasted address: "" once taken (or one is being finished already), else what is wrong with it. A
    * pasted address that is not this sign-in's return is refused by the hub with the sign-in still waiting, so it can be
-   * corrected in place.
+   * corrected in place. One whose refusal ended the sign-in is "" too: `done` says why.
    */
   finish: (returned: string) => Promise<string>;
   cancel: () => void;
@@ -1805,9 +1849,17 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => void poll(), everyMs);
   };
-  const poll = async (): Promise<void> => {
-    if (ended) return;
-    if (busy) return void (more = true);
+  /** The poll on its way, and the one asked for during it: over once both are. */
+  let asking: Promise<void> = Promise.resolve();
+  const poll = (): Promise<void> => {
+    if (ended) return Promise.resolve();
+    if (busy) {
+      more = true;
+      return asking;
+    }
+    return (asking = ask());
+  };
+  const ask = async (): Promise<void> => {
     busy = true;
     if (timer) clearTimeout(timer);
     const a = await remoteMcpOauthPoll(flow);
@@ -1826,11 +1878,12 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
     finishing++;
     const a = await remoteMcpOauthFinish(flow, returned).finally(() => finishing--);
     if (ended) return taken;
-    // Refused: what is wrong with the address. The sign-in still waits (a code the hub did trade and fail on is said by
-    // the next poll, which ends the wait).
+    // Refused: what is wrong with the address, the sign-in still waiting; or a code the hub did trade and fail on, the
+    // sign-in over. The poll tells them apart, and is waited for: nothing is said of the address of one that has ended.
     if (!a.ok) {
-      void poll();
-      return { said: a.reason || "Pill could not reach the hub. Try again.", away: !a.reason };
+      const asked = poll();
+      if (a.reason) await asked;
+      return ended ? taken : { said: a.reason || "Pill could not reach the hub. Try again.", away: !a.reason };
     }
     misses = 0;
     // Done or run out ends the wait; `pending` is a finish already under way (the vendor's own return): keep waiting.
@@ -1888,9 +1941,12 @@ export function onRemoteMcpCallback(poke: () => void): () => void {
 
 // ------------------------------------------------------------------ an extension's setup (6.8)
 
-/** Reads the live checklist (the `integration.extension_pair` read, `step: "poll"`). */
-export async function pairPoll(integration: string, profile?: string): Promise<Answer<PairStatus>> {
-  const a = await ask<unknown>("integration.extension_pair", { integration, step: "poll", ...(profile ? { profile } : {}) });
+/**
+ * Reads the live checklist (the `integration.extension_pair` read, `step: "poll"`). `node`, with no `profile`: a new
+ * browser's checklist on that machine, read before anything is connected there (the browsers it has).
+ */
+export async function pairPoll(integration: string, profile?: string, node?: string): Promise<Answer<PairStatus>> {
+  const a = await ask<unknown>("integration.extension_pair", { integration, step: "poll", ...(profile ? { profile } : {}), ...(node && !profile ? { node } : {}) });
   if (!a.ok) return a;
   const o = obj(a.output);
   const s = obj(o.kind === "pair_status" ? o : (o.status ?? o));
@@ -1905,6 +1961,7 @@ export async function pairPoll(integration: string, profile?: string): Promise<A
         const r = obj(b);
         return { name: str(r.name), paired: r.paired === true, app: str(r.app) || undefined, browser_id: str(r.browser_id) || undefined, online: typeof r.online === "boolean" ? r.online : undefined };
       }),
+      paired_ids: Array.isArray(s.paired_ids) ? s.paired_ids.map(str).filter(Boolean) : undefined,
       detected_browsers: arr(s.detected_browsers).map(str).filter(Boolean),
       reason: str(s.reason) || undefined,
     },

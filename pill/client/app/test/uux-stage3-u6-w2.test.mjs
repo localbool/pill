@@ -147,7 +147,7 @@ test("Wiki 4: a list row is one row high (32px, 44px under a finger) and ends in
   has(row, "min-height", "var(--u-row)");
   assert.match(row, /padding-block:0;padding-inline:calc\(12px \+ var\(--wk-base, 0px\) \+ var\(--wk-step\) \* 12px\) 12px/);
   // M9: a pinned page that is not fresh shows both its pin and its word.
-  assert.match(folderSrc, /<Show when=\{pinned\(\) && !props\.word\}>\s*<Pin class="ic wk-pi" \/>[\s\S]{0,120}<\/Show>\s*<Show when=\{f\(\) !== "fresh"\}>/);
+  assert.match(folderSrc, /<Show when=\{pinned\(\) && !props\.word\}>\s*<Ic i="i-pin" class="ic wk-pi" \/>[\s\S]{0,120}<\/Show>\s*<Show when=\{f\(\) !== "fresh"\}>/);
   assert.deepEqual(W.FRESHNESS_WORDS, { fresh: "Fresh", aging: "Aging", stale: "Stale", needs_review: "Needs review" });
 });
 
@@ -160,7 +160,7 @@ test("Wiki 5: a 200px column in the margin from 1520px of the Wiki's pane, the r
   // At a 1440px window the pane is at most 1440 less the sidebar: the menu.
   assert.equal(W.wikiLayout(1440).tocColumn, false);
   // The column sits between two equal margins in both cases, so the margin's column coming or going moves nothing.
-  has(rule(".wk .wk-read"), "grid-template-columns", "minmax(0,1fr) minmax(0,min(100%,var(--u-read))) minmax(0,1fr)");
+  has(rule(".wk .wk-read"), "grid-template-columns", "minmax(0,1fr) minmax(0,min(100%,var(--u-read-col))) minmax(0,1fr)");
   has(rule(".wk .wk-read>:not(.wk-toc)"), "grid-column", "2");
   has(rule(".wk .wk-toc"), "display", "none");
   const wide = rule(".wk .wk-toc", block("@container wiki (min-width:1520px)"));

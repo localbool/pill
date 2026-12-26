@@ -1,7 +1,7 @@
 // A form field filled at a finger's foot (Iter 3A, `itm_01MA668Y1KC3N0SWT8YXF839F3`). A PDF's field is often 10 to 14
-// points tall: drawn on a phone that is a box a few pixels high, and iOS zooms the page into any field set under 16px.
-// So under a finger, a text or choice field too short for 16px words opens this sheet instead (`fillsInSheet`): docked
-// at the PDF's foot over the keys, its name, the same field at 16px, the form's Prev and Next (reading order,
+// points tall: drawn on a phone that is a box a few pixels high, too small to press or to read.
+// So under a finger, a text or choice field that short opens this sheet instead (`fillsInSheet`): docked
+// at the PDF's foot over the keys, its name, the same field 44px tall, the form's Prev and Next (reading order,
 // `formSteps`) and Done. The field on the page stays its document's own box, and marked while it is being filled.
 //
 // The sheet is opened inside the tap on the field (`PdfPageOverlay`'s `openSheet`: drawn with `flush`, focused in the
@@ -13,7 +13,7 @@
 
 import { For, Show, createEffect, createMemo, flush, onCleanup, onSettled, untrack } from "solid-js";
 import { PDF_EDIT_WORDS, type PdfEditController } from "./pdfEditController";
-import { PdfIcon } from "./pdfIcons";
+import { Ic } from "../../ui";
 import { fieldLabel, fieldValues, formSteps } from "./pdfEditModel";
 import { pullToClose } from "./pdfSheet";
 import type { PdfFormField } from "./pdfTypes";
@@ -259,10 +259,10 @@ export function PdfFormFieldSheet(props: { ctl: PdfEditController }) {
                 </Show>
                 <div class="pdfe-seg pdfe-fsheet-steps" role="group" aria-label="Fields">
                   <button type="button" class="pdfe-chip" aria-label={PDF_FORM_SHEET_WORDS.prev} title={PDF_FORM_SHEET_WORDS.prev} disabled={index() <= 0} onMouseDown={hold} onClick={() => step(-1)}>
-                    <PdfIcon name="prev" />
+                    <Ic i="i-upc" class="pdfe-ic" />
                   </button>
                   <button type="button" class="pdfe-chip" aria-label={PDF_FORM_SHEET_WORDS.next} title={PDF_FORM_SHEET_WORDS.next} disabled={index() < 0 || index() >= steps().length - 1} onMouseDown={hold} onClick={() => step(1)}>
-                    <PdfIcon name="next" />
+                    <Ic i="i-down" class="pdfe-ic" />
                   </button>
                 </div>
               </header>
@@ -285,6 +285,7 @@ export function PdfFormFieldSheet(props: { ctl: PdfEditController }) {
                       <option value="" />
                       <For each={choices}>{(o) => <option value={o.export}>{o.display}</option>}</For>
                     </select>
+                    <Ic i="i-down" />
                   </span>
                 ) : f.multiline ? (
                   <textarea id={id} class="pdfe-fsheet-input" data-fsheet-input="" aria-invalid={invalid()} aria-describedby={saidBy()} rows={3} value={start} maxlength={f.max_len ?? undefined} ref={ref} onInput={typed} onBlur={() => void mine.commit()} />

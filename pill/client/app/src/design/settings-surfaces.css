@@ -143,9 +143,9 @@ html[data-u-at="phone"] .us-page .pfn-g .pfn-g {
 html[data-u-at="phone"] .us-page .pfn-g .pfn-g > :is(summary, .pfn-gb) {
   padding-inline: 0;
 }
-/* A project page's rows stand in their section with no list round them: each is its stretch of the surface, the first
-   and the last of a run rounding it. */
-html[data-u-at="phone"] .pjp .pjs2 > .pjr {
+/* A project page's rows stand in their section (or its Advanced part) with no list round them: each is its stretch of
+   the surface, the first and the last of a run rounding it. */
+html[data-u-at="phone"] .pjp :is(.pjs2, .adv-b) > .pjr {
   --u-surf: var(--u-panel);
   --u-control-g: var(--u-control);
   --u-step: var(--u-control);
@@ -159,11 +159,12 @@ html[data-u-at="phone"] .pjp .pjs2 > .pjr {
   padding-inline: 16px;
   background: var(--u-panel);
 }
-html[data-u-at="phone"] .pjp .pjs2 > :not(.pjr) + .pjr {
+html[data-u-at="phone"] .pjp .pjs2 > :not(.pjr) + .pjr,
+html[data-u-at="phone"] .pjp .adv-b > .pjr:first-child {
   border-start-start-radius: var(--u-r-window);
   border-start-end-radius: var(--u-r-window);
 }
-html[data-u-at="phone"] .pjp .pjs2 > .pjr:not(:has(+ .pjr)) {
+html[data-u-at="phone"] .pjp :is(.pjs2, .adv-b) > .pjr:not(:has(+ .pjr)) {
   border-end-start-radius: var(--u-r-window);
   border-end-end-radius: var(--u-r-window);
 }
@@ -176,7 +177,7 @@ html[data-u-at="phone"] .pjp .pjs2 > .pjr:not(:has(+ .pjr)) {
 }
 
 /* ── a phone: rows a little taller, with nothing drawn between them ────────────────────────────────────────────── */
-html[data-u-at="phone"] :is(.us-page, .pjp) :is(.us-rows .us-row, .u-list .u-row, .pjs2 > .pjr) {
+html[data-u-at="phone"] :is(.us-page, .pjp) :is(.us-rows .us-row, .u-list .u-row, :is(.pjs2, .adv-b) > .pjr) {
   min-height: 48px;
 }
 
@@ -255,8 +256,10 @@ html[data-u-at="phone"] .us-page .u-set-col {
 html[data-u-at="phone"] .us-page .u-set-col > .u-set-sec:is(:first-child, :is(.sr, .u-sr):first-child + *) {
   margin-top: 0;
 }
-/* 32 over every part but the first, whatever is over it (a section, or Transcription's switch), as on the desk. */
-html[data-u-at="phone"] .us-page .u-set-col > :not(.sr, .u-sr) ~ * {
+/* 32 over every part but the first, whatever is over it (a section, or Transcription's switch), as on the desk. The first
+   is said by its place: a sibling rule with no class on either side has every long list on the page styled again as one of
+   its children comes or goes (long-thread-scroll-perf.test.mjs). */
+html[data-u-at="phone"] .us-page .u-set-col > :not(:first-child):where(:not(:is(.sr, .u-sr):first-child + *)) {
   margin-top: 32px;
 }
 html[data-u-at="phone"] .us-page .u-set-col > .u-set-lead + .u-set-sec {
@@ -279,6 +282,7 @@ html[data-u-at="phone"] .us-page .u-set-col > .u-set-sec > .u-set-note {
 html[data-u-at="phone"] :is(.us-page .u-set-col .u-row-e, .u-page .pjr-e) > .u-ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
   margin-inline: 0 -4px;
   color: var(--u-text-2);
 }

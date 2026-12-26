@@ -73,14 +73,15 @@ test("Settings 3: the search box passes each area's finds and a find opens its p
   // Settings 1 (U1-B1): the window's search is retired with the window; the list of areas searches every area's finds.
   assert.ok(!/function SettingsSearch\(/.test(settings), "no second search");
   const list = fn(settings, "SettingsAreaList");
-  assert.match(list, /const finds = createMemo\(\(\) => \(q\(\)\.trim\(\) \? settingsFinds\(q\(\)\.trim\(\), defs\(\), live\(\)\.map\(\(p\) => \(\{ id: str\(p\.id\), name: str\(p\.name\) \}\)\)\) : \[\]\)\);/);
+  assert.match(list, /const finds = createMemo\(\(\) => \(q\(\)\.trim\(\) \? settingsFinds\(q\(\)\.trim\(\), defs\(\), live\(\)\.map\(\(p\) => \(\{ id: str\(p\.id\), name: str\(p\.name\) \}\)\), inView\(\)\) : \[\]\)\);/);
   assert.match(list, /onEnter=\{\(\) => finds\(\)\[0\] && openFind\(finds\(\)\[0\]!\.area, finds\(\)\[0\]!\.finds\[0\]!\)\}/, "Enter opens the first find");
-  assert.match(list, /if \(f\.name !== AREA_NAME\.get\(area\)\) reveal\(f\.name, "\.us-page"\);/, "the found row is brought into view and marked");
+  assert.match(list, /if \(f\.name !== AREA_NAME\.get\(area\)\) reveal\(f\.name, area === "projects" \? "\.pjp" : "\.us-page", \{ or: f\.or, focus: !!f\.adv \}\);/, "the found row is brought into view and marked");
+  assert.match(list, /open\(area, f\.path, \(\) => openAdvanced\(f\.adv \?\? null\)\);/, "a row in an Advanced part: the part opened as the move is made, never for one held back");
   assert.match(list, /Nothing found/);
 });
 
 test("the place: Settings 1 mounts the addresses; what still asks for a tab opens its address, never a window", () => {
-  assert.match(settings, /export function openSettings\(area = "", path: string\[\] = \[\], opts\?: \{ replace\?: boolean \}\): void \{/);
+  assert.match(settings, /export function openSettings\(area = "", path: string\[\] = \[\], opts\?: \{ replace\?: boolean; taken\?: \(\) => void \}\): void \{/);
   assert.match(settings, /export function openSystem\(part\?: string, account: string \| null = null, _straight = false, _title\?: string\): void \{/);
   assert.match(fn(settings, "openSystem"), /go\(settingsOfTab\(part\)\);/);
   assert.ok(!/<Dialog\b|DialogContent|systemOpen|setAreaPath/.test(settings), "the window, its tab column and its path in memory are gone");
@@ -113,7 +114,7 @@ test("Settings 2: the page, the section, the rows: a name over a hairline, flat 
   assert.ok(at("unified.css") >= 0 && at("unified.css") < at("settings2.css"), "unified.css loads before settings2.css");
   assert.match(ledger, /\.us-rows > li \+ li \{\s*border-top: 1px solid var\(--u-rule\);/);
   assert.match(ledger, /\.us-col \{[^}]*max-width: var\(--u-read\);/);
-  assert.match(ledger, /\.us-col > \* \+ \.us-sec \{\s*margin-top: 32px;/);
+  assert.match(ledger, /\.us-col > \* \+ \.us-sec \{\s*margin-top: var\(--u-gap-sec, 32px\);/);
   assert.match(ledger, /\.us-col > \.us-lead \+ \.us-sec \{\s*margin-top: 20px;/);
   assert.ok(!/\.us-row-n \{[^}]*(ellipsis|nowrap)/.test(ledger), "a row's name wraps and is never cut");
 });
@@ -439,7 +440,8 @@ const RECORD = [
 test("P1-2: General draws Merge drafts from the whole record, though the hub files it under the Assistant", () => {
   const all = F.generalDrawn(RECORD);
   // The assistant's picture (Wave 2, #45157) is drawn only for a hub whose record names it; this record is older.
-  assert.deepEqual(all, { yourName: true, approvals: true, mergeDrafts: true, autoSettle: true, timeZone: true, assistantPicture: false });
+  // Idle compaction (#51636) is newer than this record too.
+  assert.deepEqual(all, { yourName: true, approvals: true, mergeDrafts: true, autoSettle: true, autoCompactIdle: false, timeZone: true, assistantPicture: false });
   // Only the System tab's rows, as the window gave General before: the row was lost.
   const systemOnly = F.generalDrawn(RECORD.filter((r) => r.tab === "System"));
   assert.equal(systemOnly.mergeDrafts, false);
@@ -515,7 +517,8 @@ test("P2-3: SettingsAt makes its areas once and keys the page on the area's id",
   const at = fn(settings, "SettingsAt");
   assert.match(at, /const own = ownAreas\(\(\) => props\.settings \?\? \[\]\);\s*const defs = createMemo\(\(\) => \(\{ \.\.\.\(props\.areas \?\? \{\}\), \.\.\.own \}\)\);/);
   assert.match(at, /<Show when=\{area\(\)\} keyed>\s*\{\(at\) =>/);
-  assert.match(at, /<Show when=\{!!def\(\) && title\(\) !== "Not found"\} fallback=\{<SettingsNotFound go=\{props\.go\} \/>\}>/);
+  // Its title says when there is no page, but for an area that says so itself (`found`).
+  assert.match(at, /<Show when=\{def\(\)\?\.found\?\.\(rest\(\)\) \?\? \(!!def\(\) && title\(\) !== "Not found"\)\} fallback=\{<SettingsNotFound go=\{props\.go\} \/>\}>/);
   assert.ok(!/<Show when=\{title\(\) !== "Not found" \? def\(\) : null\} keyed/.test(at), "not keyed on the definition");
   assert.match(fn(settings, "SettingsAreaList"), /const own = ownAreas\(/);
   assert.ok(!/export function NotHere/.test(settings), "one Not found page");

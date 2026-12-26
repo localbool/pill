@@ -44,13 +44,13 @@ const has = (decls, prop, value) => assert.match(decls, new RegExp(`(^|;)\\s*${p
 
 test("Wiki 1: one 760px column, centred in what the list leaves, filling it when narrower; Edit in the same column", () => {
   const both = rule(wikiCss, ".wk .wk-doc,.wk .wk-ed");
-  has(both, "max-width", "var(--u-read)");
+  has(both, "max-width", "var(--u-read-col)");
   has(both, "margin-inline", "auto");
   has(both, "width", "100%");
   has(both, "min-width", "0");
   assert.doesNotMatch(wikiCss, /max-width:720px/);
   // The edge: half of what the list and the column leave, never under the gutter, on the screen's own container.
-  assert.match(wikiCss, /\n\.wk\{--wk-nav:264px;--wk-edge:max\(var\(--u-gutter\),calc\(\(100cqi - var\(--wk-nav\) - var\(--u-read\)\) \/ 2\)\)\}/);
+  assert.match(wikiCss, /\n\.wk\{--wk-nav:264px;--wk-edge:max\(var\(--u-gutter\),calc\(\(100cqi - var\(--wk-nav\) - var\(--u-read-col\)\) \/ 2\)\)\}/);
   assert.match(wikiCss, /@supports \(width:round\(down,1px,1px\)\)\{\s*\.wk\{--wk-edge:max\(var\(--u-gutter\),round\(down,/);
   has(rule(wikiCss, ".wk .wk-app"), "grid-template-columns", "var(--wk-nav) minmax(0,1fr)");
   // The pane keeps the gutter and the column centres itself in what is left, a scrollbar never taken from it.
@@ -62,6 +62,7 @@ test("Wiki 1: one 760px column, centred in what the list leaves, filling it when
   has(rule(wikiCss, ".wk.wk-ph .wk-pane"), "padding", "0 16px 32px");
   const tokens = read("design/unified.css");
   assert.match(tokens, /--u-read: 760px;/);
+  assert.match(read("appearance/appearance.css"), /:root \{[^}]*--u-read-col: var\(--u-read\);/, "the column is it until the member chooses another reading width");
   assert.match(tokens, /--u-gutter: 16px;/);
 });
 
@@ -130,7 +131,7 @@ test("Wiki 2: the wiki's words draw no Copy of the renderer's; the kit's Copy co
   assert.match(words, /import \{ CopyButton, WrapButton \} from "\.\.\/kit\/Code";/);
   const mark = words.slice(words.indexOf("export function markCode"), words.indexOf("// The code highlighter"));
   // Each header's controls, the kit's Wrap and Copy code, drawn once under the words' owner.
-  assert.match(mark, /runWithOwner\(owner, \(\) => render\(\(\) => <CodeControls block=\{block\} wraps=\{wraps\} at=\{n\} say=\{say\} \/>, host\)\)/);
+  assert.match(mark, /runWithOwner\(owner, \(\) => render\(\(\) => <CodeControls block=\{block\} wraps=\{wraps\} at=\{n\} all=\{all\} say=\{say\} \/>, host\)\)/);
   const controls = words.slice(words.indexOf("function CodeControls"), words.indexOf("export function markCode"));
   assert.match(controls, /<WrapButton wrapped=\{on\} onToggle=\{toggle\} \/>/);
   assert.match(controls, /<CopyButton text=\{[^}]*\} label="Copy code" say=\{props\.say\} \/>/);
@@ -158,7 +159,7 @@ test("Wiki 2: the wiki's words draw no Copy of the renderer's; the kit's Copy co
   assert.match(mark, /mounted\.has\(host\)\) continue;/);
   // Every surface's words (a thread's, a card's, a wiki page's), on each paint and once laid out; a wiki page's Copy
   // says "Copied" itself, elsewhere the app's announcer does (a thread's column holds no live region).
-  assert.match(words, /if \(!gone && root\) markCode\(root, copies, owner, wraps, props\.wiki \? undefined : announce\);/);
+  assert.match(words, /if \(!gone && root\) markCode\(root, copies, owner, wraps, props\.wiki \? undefined : announce, wrapAll\);/);
   const base = words.slice(words.indexOf("const BASE: HtmlOptions"), words.indexOf("};", words.indexOf("const BASE: HtmlOptions")));
   assert.match(base, /controls:\s*\{\s*code:\s*\{\s*copy:\s*false,\s*download:\s*false\s*\}\s*\}/, "never the renderer's own Copy");
   assert.equal((words.match(/\n\s+code\(\);/g) ?? []).length, 2);

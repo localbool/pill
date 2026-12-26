@@ -32,7 +32,7 @@
 /* Its summary: name, state and the controls that act on the whole of it on one line; what it is for under the name;
    then what goes wrong with its fix, then the facts. */
 .dph{display:grid;gap:0;min-width:0}
-.dph>*+*{margin-top:12px}
+.dph>:where(:not(:first-child)){margin-top:12px}
 .dph .dpt{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;min-height:32px;min-width:0}
 .dph .dpn{flex:0 1 auto;min-width:0;margin:0;overflow-wrap:anywhere;font:var(--t-title);letter-spacing:-.01em}
 .dph .dpc{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin-left:auto}
@@ -69,7 +69,7 @@
 .olk{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 12px;border-radius:999px;background:var(--ctl,var(--control));color:var(--text);font:var(--t-ui);text-decoration:none}
 .olk:hover{opacity:.86}
 .olk:focus-visible{outline:2px solid var(--text);outline-offset:2px}
-.olk .ic{width:14px;height:14px;color:var(--text-2)}
+.olk .ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--text-2)}
 :is(.phn,.phw) .olk{min-height:44px}
 @media (pointer:coarse){.olk{min-height:44px}}
 
@@ -134,7 +134,7 @@ html[data-u-at="phone"] .us-page .us-rows>li.us-row-x>.btn{min-height:44px}
 .tier .tln>.q{color:var(--text-2);font:var(--t-ui)}
 .tier .tcl{display:grid;gap:6px;margin:0;padding:0;list-style:none}
 .tier .tcl>li{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:8px;align-items:start;font:var(--t-ui)}
-.tier .tcl>li>.ic{width:14px;height:14px;margin-top:3px;color:var(--text-2)}
+.tier .tcl>li>.ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);margin-top:3px;color:var(--text-2)}
 .tier .tcl>li>span{display:grid;gap:1px;min-width:0}
 .tier .tcl.no>li>span>b{font:var(--t-name);color:var(--text)}
 .tier .tcl.no>li>span>.q{color:var(--text-2)}

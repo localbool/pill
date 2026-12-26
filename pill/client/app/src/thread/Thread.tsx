@@ -33,6 +33,12 @@ import { sendSaid } from "../shell/sendSaid";
 import { ASSISTANT_NAME, Ic, Pg, Span, Stamp, ago, cap, clock, dur, fullTime, isoDuration, isoTime, now, spanTitle, str } from "../ui";
 import { AssistantAvatar } from "../assistant/AssistantAvatar";
 import { known as knownAt } from "../times";
+import { PromptCacheItems } from "./PromptCacheItems";
+import { CACHE_HARNESS, pickOf, runsOnHarness, setPromptCacheSaid } from "./promptCache";
+import { usePickerData } from "./pickerData";
+import { useStartModel } from "./startModel";
+import { hasFeature } from "../features";
+import "../design/advanced.css";
 import { presets, restore, setAutoSettleSaid, settleSaid, snooze, snoozeSaid, snoozedUntil, wakeLabel } from "../shell/settle";
 import { threadTitle } from "../shell/threadOrder";
 import { runsNow } from "../shell/grouping";
@@ -116,6 +122,7 @@ import type { SplitPaneContext } from "../shell/splitPane";
 import type { CuaItem } from "./cua";
 import { CuaAccessPanel } from "../cua/CuaAccessPanel";
 import { accessPhase, recoverable, supersededByAsk } from "../cua/access";
+import { sizesDrawn } from "../appearance/active";
 import "./cua-preview.css";
 import { addCite } from "./cites";
 import { readInterleavedCitations, withoutCitations } from "../dictation/cite";
@@ -155,6 +162,8 @@ import {
   turnFailure,
   unlistedLine,
   waitsByAction,
+  keepTurns,
+  sameData,
   withBackground,
   withDiscussions,
   hasDiscussionAction,
@@ -197,6 +206,7 @@ import { OPEN_MS, createThreadFollow } from "./follow";
 import { leaveOver, watchOver } from "./turnOver";
 import { BREATH, IDLE, awaits as anchorAwaits, holds, live as anchorLive, measure as anchorMeasure, pendingN, pickPrompt, release as anchorRelease, send as anchorSend, unanswered as anchorUnanswered, unheldAt } from "./promptAnchor";
 import type { PromptAnchor, SentUnheld } from "./promptAnchor";
+import { markLast } from "./paneMarks";
 import { failureNews } from "./failureNews";
 import { RETRY_MS } from "./stopping";
 import { autoMore, newPager, resetPager } from "./autoMore";
@@ -1367,7 +1377,7 @@ function AgentTurn(props: {
         >
           {/* Another model tagged into the thread: its own pal, small and in the turn's header, never following. */}
           <span class="hd-pal" aria-hidden="true">
-            <StaticAvatar role="model" handle={guest()!} harness={props.turn.harness ?? props.harness} size={28} facing="right" edge />
+            <StaticAvatar role="model" handle={guest() ?? undefined} harness={props.turn.harness ?? props.harness} size={28} facing="right" edge />
           </span>
         </Show>
         {props.name} <span class="role">{modelWords(props.turn.model ?? props.model, m.models())}</span>
@@ -2064,7 +2074,7 @@ function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpe
         <div class="ald" id={id}>
           <Show when={call()} fallback={<Words text={text()} />}>
             <Show when={file() && target()}>
-              {(t) => <FileBar target={t()} kind={file()!.kind} onOpen={() => void openFile()} />}
+              {(t) => <FileBar target={t()} kind={file()?.kind ?? "read"} onOpen={() => void openFile()} />}
             </Show>
             <Show when={patchTargets().length > 0}>
               <PatchFiles thread={props.thread} targets={patchTargets()} messageable={props.messageable !== false} />
@@ -2097,7 +2107,7 @@ function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpe
                 <RunClipped text={out()} most={RUN_OUT_LINES} tail={given().code || failed()} label={`the output of ${label()}`} />
               </div>
             </Show>
-            <Show when={!out() && call()!.result && !failed()}>
+            <Show when={!out() && call()?.result && !failed()}>
               <p class="ald-n">Nothing returned</p>
             </Show>
           </Show>
@@ -2123,10 +2133,17 @@ function runLineage(thread: string, row: Row | null | undefined, at: RunAt, stat
  * The run's screen inside the thread's pane: its bar and its flow. `address`: the run's own address on the route
  * (`/in/<address>`), the key its screen was drawn for.
  */
-function RunView(props: { thread: string; address: string; row: Row | null | undefined; at: RunAt; project: Row | undefined; control: JSX.Element; messageable?: boolean }): JSX.Element {
-  const top = () => props.at.path.length === 0;
-  const item = () => props.at.block.item;
-  const run = () => props.at.run;
+function RunView(props: { thread: string; address: string; row: Row | null | undefined; at: RunAt | null; project: Row | undefined; control: JSX.Element; messageable?: boolean }): JSX.Element {
+  /**
+   * The run, or the last one while this screen goes: an edit of the message that started it takes it out of the thread's
+   * turns before this screen is gone, and what is drawn here may still read it in that moment (never a read of nothing,
+   * which would stop the whole app). As the file beside the thread keeps its own (`besideKey`).
+   */
+  let last = untrack(() => props.at)!;
+  const held = (): RunAt => (last = props.at ?? last);
+  const top = () => held().path.length === 0;
+  const item = () => held().block.item;
+  const run = () => held().run;
   const [detail, setDetail] = createSignal<ActionDetail | null | undefined>(undefined, { ownedWrite: true });
   const [failedRead, setFailedRead] = createSignal(false, { ownedWrite: true });
   /** The steps whose drawers Find opened, by key. */
@@ -2173,11 +2190,11 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
       })
       .catch(() => n === asked && setFailedRead(true));
   };
-  const state = (): string => (top() ? runStateOf(props.at.run, item()) : runStateOf(run()));
+  const state = (): string => (top() ? runStateOf(held().run, item()) : runStateOf(run()));
   const live = () => state() === "running";
   // Read when it opens, and again whenever its call moves on while it runs: at once when the last read is older than
   // RUN_REFRESH_MS, else once when it is.
-  const signature = createMemo(() => `${run().id ?? props.at.block.key}|${item().seq ?? ""}|${item().state ?? ""}|${state()}|${run().steps}|${run().failed}|${run().last ?? ""}|${treeWords(props.at.block.run)}`);
+  const signature = createMemo(() => `${run().id ?? held().block.key}|${item().seq ?? ""}|${item().state ?? ""}|${state()}|${run().steps}|${run().failed}|${run().last ?? ""}|${treeWords(held().block.run)}`);
   createEffect(signature, (_, was) => {
     if (!was || detail() === undefined) return void load();
     const since = Date.now() - lastLoad;
@@ -2205,7 +2222,7 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
   const mine = createMemo(() => trace().filter((x) => (x.subagentId ?? null) === target()));
   const rows = createMemo(() => traceRows(trace(), target()));
   const askedWords = createMemo(() => {
-    if (top()) return givenOf(detail()?.input, true, props.at.run.task).lead || str(mine().find((x) => x.kind === "prompt")?.text);
+    if (top()) return givenOf(detail()?.input, true, held().run.task).lead || str(mine().find((x) => x.kind === "prompt")?.text);
     const spawn = trace().find((x) => x.kind === "tool_call" && x.callId === target());
     return givenOf(spawn?.input, true, run().task).lead || str(mine().find((x) => x.kind === "prompt")?.text);
   });
@@ -2246,11 +2263,11 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
   const startLost = () => detail() !== undefined && trace().length > 0 && !askedWords() && mine()[0]?.kind !== "prompt";
   const output = createMemo(() => (top() ? shownOutput(str(detail()?.output)) : ""));
   const [stepsOpen, setStepsOpen] = createSignal(false, { ownedWrite: true });
-  const parentName = () => (top() ? str(props.row?.title) || "the thread" : props.at.path[props.at.path.length - 1]!.task || "Sub-agent");
+  const parentName = () => (top() ? str(props.row?.title) || "the thread" : held().path[held().path.length - 1]!.task || "Sub-agent");
   /** The run above it, by its address (the card's own run by its address, a nested one by its id); null under the thread. */
   const parentRun = (): string | null => {
-    const above = props.at.path[props.at.path.length - 1];
-    return top() ? null : props.at.path.length === 1 ? runAddress(props.at.block, null) : (above?.id ?? runAddress(props.at.block, null));
+    const above = held().path[held().path.length - 1];
+    return top() ? null : held().path.length === 1 ? runAddress(held().block, null) : (above?.id ?? runAddress(held().block, null));
   };
   /** The run's parent: the thread, or the run above it. */
   const parentPlace = () => parentIn(place().project, parentRun());
@@ -2425,10 +2442,10 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
             </div>
           )}
         </For>
-        <Show when={end()?.text && !end()!.failed}>
+        <Show when={end()?.text && !end()?.failed}>
           <div class="run-say">
-            <Words text={end()!.text} />
-            <Stamp at={knownAt(end()!.at) ? end()!.at : endedAt()} class="txs" />
+            <Words text={end()?.text ?? ""} />
+            <Stamp at={knownAt(end()?.at) ? end()?.at : endedAt()} class="txs" />
           </div>
         </Show>
         <Show when={output() && !said().some((r) => r.kind === "reply") && !end()?.text}>
@@ -2680,7 +2697,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const version = () => picked() ?? current();
   // The thread's tool calls in the background (T4): its job rows, the member's own terminal runs left out (`bgJobs`).
   const { rows: jobRows, loaded: jobsLoaded } = useRowsLoaded("job", () => ({ kind: "job", where: { thread: props.id }, order: [{ field: "at" }] }));
-  const jobs = createMemo<BgJob[]>(() => bgJobs(jobRows()), { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
+  const jobs = createMemo<BgJob[]>(() => bgJobs(jobRows()), { equals: sameData });
   // The threads it started (S6, T4): its discussions with Hive get a line in the flow (gap G32), in the order they were
   // made; what runs of them is counted in the background group.
   const { rows: startedRows, loaded: startedLoaded } = useChildThreadsLoaded(
@@ -2708,7 +2725,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       const n = version();
       return readCua(vs.length ? pieces.filter((p) => shows(vs, n, p.seq)) : pieces, props.id);
     },
-    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+    { equals: sameData },
   );
   // The transcript read once per window or version; the background and discussion lines laid over it apart, so a job
   // row or a child thread that moves never reads the whole transcript again.
@@ -2716,12 +2733,14 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // thread itself, and stay the member's side; anywhere else such a message is one the thread sent itself.
   // Read from the device's copy at once, as `messageable` is: the watched row comes an effect later.
   const legacyChannel = createMemo(() => isLegacyChannelThread(row() ?? the().row("thread", props.id)));
-  const readTurns = createMemo(() => {
+  // Every turn that says what it said before is the object it was (`keepTurns`), here and once the lines are laid over
+  // them: a piece streamed in changes the turn it is in, and nothing is drawn or guessed again for the ones above it.
+  const readTurns = createMemo<Turn[]>((was) => {
     const pieces = (window() as Window | undefined)?.pieces ?? [];
     const vs = versions();
     const n = version();
     // Computer use's steps and notes (C1, C2) laid in by time: the turn reader leaves their entries out.
-    return withCua(withOwnModels(read(vs.length ? pieces.filter((p) => shows(vs, n, p.seq)) : pieces, props.id, { legacyChannel: legacyChannel() })), cuaRead().steps, cuaRead().notes);
+    return keepTurns(was, withCua(withOwnModels(read(vs.length ? pieces.filter((p) => shows(vs, n, p.seq)) : pieces, props.id, { legacyChannel: legacyChannel() })), cuaRead().steps, cuaRead().notes));
   });
   // On a hub that narrows pages (Wave S3c, `threads_page_filters`), once a turn opened a discussion the threads this one
   // started are read from the hub (`originThread`): settled ones and another project's too, which no id the device holds
@@ -2733,7 +2752,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     const s = originPage.state();
     return s.started && !s.loading && !s.stale && s.error === null && !s.hasMore && openedRows().length >= s.loaded;
   });
-  const turns = createMemo(() => withDiscussions(withBackground(readTurns(), jobs()), started(), { whole: !workingSetActive() || originComplete() }));
+  const turns = createMemo<Turn[]>((was) => keepTurns(was, withDiscussions(withBackground(readTurns(), jobs()), started(), { whole: !workingSetActive() || originComplete() })));
   // The pieces of the version that runs (`current`), whichever the reader looks at: whether a turn is open is that
   // version's, so an older version opened at a switcher neither hides a turn that streams nor opens one left behind.
   const currentPieces = createMemo(() => {
@@ -3497,6 +3516,12 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     if (str(ws.assistant_thread) === props.id) return false;
     return !f.project || f.hive || movedIn(f.origin, r.outcomes, str((role()?.scope as Row | null | undefined)?.kind) === "workspace");
   };
+  // Its own prompt cache (`thread.set_prompt_cache_ttl`), over its role's: offered while it runs on Claude Code, by its
+  // own harness, its role's, or what new work starts on.
+  const cacheOffered = () => hasFeature("token_efficiency_settings_ui") && !settled();
+  const pickerData = usePickerData(m);
+  const starts = useStartModel(m, () => cacheOffered() && !!row() && ![row(), role()].some((r) => !!str(r?.harness) || !!str(r?.model)));
+  const caches = createMemo(() => cacheOffered() && !!row() && runsOnHarness(pickerData.index(), pickOf(row()), pickOf(role()), starts.model()) === CACHE_HARNESS);
   // ── The lineage (T6, T7, T9), a run opened as a thread (T8), and computer use (C3 to C8) ──────────────────────────
   // The address inside this thread: a run it started (`…/in/<run>`), and the lineage open for this visit (`…/lineage`).
   // Read from the screen shown, so a run or the phone's Lineage stays open while a move away waits on its thread.
@@ -3902,6 +3927,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     // The page let go of the end itself (Find revealing a match, a card or a reading walked to, a row kept in place): a
     // prompt held at the top is let go of with it, its room left to ebb, so nothing streaming in puts the screen back.
     onLetGo: () => anchorLetGo(),
+    streaming: () => untrack(live),
     onStuckChange: (stuck) => {
       // The reader scrolled away from a prompt held at the top: let go of, the room below left to ebb as they read up.
       // Back down to the end of a reply parked below the fold: followed again.
@@ -4176,6 +4202,12 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     if (anchorFrame) cancelAnimationFrame(anchorFrame);
     if (arming) cancelAnimationFrame(arming);
     anchorFrame = arming = 0;
+  });
+  // Before the look below: the last turn is marked first, so a held prompt is measured with the turns as they are drawn.
+  onSettled(() => {
+    const list = scroller;
+    if (!list) return;
+    return markLast(list);
   });
   // The thread's own children come and go (the bubble drawn as sent taken away as its copy comes, drawn elsewhere in
   // the list): looked at before the frame is drawn, while a prompt is held, so its copy is held at the top from the
@@ -4952,12 +4984,14 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // never both stand, nor neither, in the same gutter (Review 2 M-c).
   const tileShown = () =>
     (slotShown() || liveShown()) && formFor({ pane: paneRoom().width, coarse: coarse(), phone: phone(), gutter: paneRoom().gutter }) === "tile";
-  const railOn = createMemo(() => railShown({ phone: phone(), covered: !!covered(), width: railWidth(), height: msgsBox().height, coarse: finger(), landmarks: landmarks().length, tile: tileShown() }));
+  // Where they stand goes with the reading width as well (`metrics()`), which another window may change.
+  const railOn = createMemo(() => (sizesDrawn(), railShown({ phone: phone(), covered: !!covered(), width: railWidth(), height: msgsBox().height, coarse: finger(), landmarks: landmarks().length, tile: tileShown() })));
   const railBox = createMemo(
     () => {
+      sizesDrawn();
       const w = finger() ? RAIL_SIZE.coarse.w : RAIL_SIZE.fine.w;
       const b = msgsBox();
-      return { top: b.top + 8, height: Math.max(0, b.height - 16), end: sideWidth() + railEnd(railWidth(), w) };
+      return { top: b.top + 8, height: Math.max(0, b.height - 16), end: sideWidth() + railEnd(railWidth(), w, finger()) };
     },
     { equals: (a, b) => a.top === b.top && a.height === b.height && a.end === b.end },
   );
@@ -5009,18 +5043,33 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     const top = id === null ? undefined : r.tops.get(id);
     return at(id, top !== undefined && top >= r.land - 24);
   };
-  // Read once a frame as the pane scrolls, only while the rail or the Outline is drawn.
+  // Read once a frame as the pane scrolls, only while the rail or the Outline is drawn; flung, a few times a second (every
+  // landmark's place is read for it), and once more as the fling ends.
+  const MARK_FLING_MS = 120;
   let markFrame = 0;
+  let markWait: ReturnType<typeof setTimeout> | undefined;
+  let markedAt = -Infinity;
   const scheduleActive = () => {
-    if (markFrame || !(untrack(railOn) || untrack(outlineOpen))) return;
+    if (markFrame || markWait !== undefined || !(untrack(railOn) || untrack(outlineOpen))) return;
+    const wait = list.flinging() ? markedAt + MARK_FLING_MS - performance.now() : 0;
+    if (wait > 0) {
+      markWait = setTimeout(() => {
+        markWait = undefined;
+        scheduleActive();
+      }, wait);
+      return;
+    }
     markFrame = requestAnimationFrame(() => {
       markFrame = 0;
+      markedAt = performance.now();
       readActive();
     });
   };
   onCleanup(() => {
     if (markFrame) cancelAnimationFrame(markFrame);
     markFrame = 0;
+    clearTimeout(markWait);
+    markWait = undefined;
   });
   onSettled(() => {
     const el = scroller;
@@ -5277,7 +5326,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       </Show>
       <Show when={runNow() && !(phone() && lineageAddr()) ? runParam() : null} keyed>
         {/* Keyed by the run's address (M4): a child's screen starts afresh, its fold and its read its own. */}
-        {(address) => <RunView thread={props.id} address={address} row={row()} at={runNow()!} project={m.projects().find((p) => p.id === row()?.project)} control={lineageControl(true)} messageable={messageable()} />}
+        {(address) => <RunView thread={props.id} address={address} row={row()} at={runNow()} project={m.projects().find((p) => p.id === row()?.project)} control={lineageControl(true)} messageable={messageable()} />}
       </Show>
       {/* Two panes side by side: this pane's bar (its focus cue and its tools) above its head. */}
       <Show when={props.split}>{(sp) => sp().bar() as JSX.Element}</Show>
@@ -5311,7 +5360,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
           </h1>
           {/* A settled thread says so once, as its quiet line's state word below. */}
           <Show when={!settled() && wake()}>
-            <p class="sub tst">{`Snoozed until ${wakeLabel(wake()!, now())}`}</p>
+            <p class="sub tst">{`Snoozed until ${wakeLabel(wake() ?? now(), now())}`}</p>
           </Show>
           <Show when={nameWhy()}>{(why) => <p class="sub th-mvw">{why()}</p>}</Show>
           <Show when={forkParent()}>{(parent) => <ForkedFrom parent={parent()} />}</Show>
@@ -5423,6 +5472,9 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
               <MenuItem class="mi" value="fork" disabled={forking()}>
                 Fork thread
               </MenuItem>
+            </Show>
+            <Show when={caches()}>
+              <PromptCacheItems ttl={str(row()?.prompt_cache_ttl)} roleTtl={str(role()?.prompt_cache_ttl)} onPick={(ttl, name) => setPromptCacheSaid(props.id, ttl, name)} />
             </Show>
             {/* One item however many projects there are; a sub-agent's run is part of its thread and has none. */}
             <MenuItem class="mi sep" value="move">
@@ -5670,6 +5722,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
             };
             // Its row holds the versions' switcher: the next turn takes no margin of its own (message-actions.css).
             const [versioned, setVersioned] = createSignal(false, { ownedWrite: true });
+            // Read from the messages before it, so asked again with every piece that streams in: told only as it changes.
+            const tagged = createMemo(() => taggedModels(turns(), t()), { equals: (a, b) => a.size === b.size && [...a].every((x) => b.has(x)) });
             return (
               <Switch
                 fallback={
@@ -5752,7 +5806,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                     harness={str(row()?.harness) || null}
                     model={str(row()?.model) || null}
                     messageable={messageable()}
-                    tagged={taggedModels(turns(), t())}
+                    tagged={tagged()}
                     workOpen={(key) => openWork().has(key)}
                     onToggleWork={toggleWork}
                     onInspect={openRun}

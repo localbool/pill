@@ -3,13 +3,16 @@
 // @part diff, stacked, bars on changed lines and the changed words marked in
 // them), highlighted by @pierre/highlights in the Ink or Paper theme. The
 // library is loaded the first time one is drawn; until then the text shows
-// plain. A code file's long lines scroll sideways under a sticky gutter; writing (and a change) wraps.
+// plain. A code file's long lines scroll sideways under a sticky gutter, unless the member has
+// long lines wrap (Settings, Appearance); writing (and a change) wraps.
 
-import { Show, createEffect, createSignal, onSettled } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import { render } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
-import { CODE, diffs, noShadowRing, themeType } from "./pierre";
+import { codeOptions, diffs, noShadowRing, themeType } from "./pierre";
 import { withFileHeaders } from "./patch";
+import { paletteKey } from "../appearance/active";
+import { prefsInForce } from "../appearance/store";
 
 type Drawn = { cleanUp(): void };
 
@@ -116,9 +119,11 @@ export function reachScroller(name: () => string, on: () => boolean, marked?: (s
   };
 }
 
-/** A file's text, to read: its line numbers and highlighting (by its name's type). Code scrolls sideways; writing wraps. */
+/** A file's text, to read: its line numbers and highlighting (by its name's type). Code scrolls sideways, or wraps where
+ * the member chose it (over `overflow` too); writing wraps. */
 export function Code(props: { name: string; text: string; label?: string; overflow?: "wrap" | "scroll" }): JSX.Element {
-  const overflow = () => props.overflow ?? overflowFor(props.name);
+  const wraps = createMemo(() => prefsInForce().code_wrap === true);
+  const overflow = () => (wraps() ? "wrap" : (props.overflow ?? overflowFor(props.name)));
   const name = () => props.label ?? props.name;
   // Whether code's own scroller holds the stop. Until diffs has marked one (the library, then the highlighter, load
   // the first time), and always for writing, the host is the stop and carries the name.
@@ -134,7 +139,7 @@ export function Code(props: { name: string; text: string; label?: string; overfl
     (d, posted) => {
       setInner(false);
       return new d.File({
-        ...CODE,
+        ...codeOptions(),
         themeType: themeType(),
         disableFileHeader: true,
         overflow: overflow(),
@@ -146,7 +151,7 @@ export function Code(props: { name: string; text: string; label?: string; overfl
     },
     (f, host) => f.render({ file: { name: props.name, contents: props.text }, containerWrapper: host }),
     () => [props.name, props.text, props.label],
-    overflow,
+    () => `${overflow()} ${paletteKey()}`,
   );
   return (
     <div
@@ -176,7 +181,7 @@ export function Diff(props: { name: string; before: string; after: string; patch
   const { ref, drawn } = useDrawn(
     (d, posted) =>
       new d.FileDiff({
-        ...CODE,
+        ...codeOptions(),
         themeType: themeType(),
         disableFileHeader: true,
         overflow: "wrap",
@@ -203,7 +208,7 @@ export function Diff(props: { name: string; before: string; after: string; patch
       f.render({ oldFile: { name: props.name, contents: line(props.before) }, newFile: { name: props.name, contents: line(props.after) }, containerWrapper: host });
     },
     () => [props.name, props.before, props.after, props.patch],
-    style,
+    () => `${style()} ${paletteKey()}`,
   );
   return (
     <div class={`pz-d${props.class ? ` ${props.class}` : ""}`} ref={ref} role="group" aria-label={props.label ?? props.name}>

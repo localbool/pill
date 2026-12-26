@@ -113,6 +113,9 @@ const fn stable(id: &'static str, summary: &'static str) -> ProductFeature {
 pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Drawn by the app now, where the hub says so.
     stable("inbox_history", "Inbox History: its link in the Inbox and its page"),
+    // Unsaid, a row still says its answer and its tick sends it; another is
+    // picked on the ask.
+    redpill("inbox_row_chooser", "Another answer to an ask, picked from its row in the Inbox: the answer's menu, and 1 to 9"),
     // Claude Code, Codex and OpenCode (from 2.3.1) compact in the background
     // unless their row says otherwise
     // (`wire::HarnessSettings::effective_background_compaction`), whatever
@@ -132,6 +135,13 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub and its machines ask macOS themselves whatever is said here:
     // unsaid, a Mac's setup sheet has no button that opens its settings.
     stable("macos_native_permissions", "A Mac's permissions, asked for by Pill Node and opened in Privacy & Security from an integration's setup"),
+    // The record takes the limits and holds to them whatever is said here;
+    // a hub from before them reads none, so the app shows Jobs alone there.
+    redpill("sandbox_capacity_limits", "Max sandboxes, threads and jobs of cloud sandboxes, in all and by provider"),
+    // The record holds an SMS in the owner's name, and takes the setting that
+    // lets them in, whatever is said here; a hub from before it drops the
+    // setting unsaid, so the app offers the switch only where this is said.
+    stable("owner_sms_policy", "SMS from my number, a switch in the Assistant's New senders, and SMS from their number, one on a contact's page"),
     // The record takes the three settings whatever is said here, and they
     // hold wherever they are set; a hub from before them has none, so the
     // app draws and sends them only where this is said.
@@ -165,6 +175,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     hidden("agent_vault_writes", "Agents save new credentials into Vault and rotate agent-created ones"),
     redpill("disk_retention_ui", "A machine's disk retention and clean-up in Settings"),
     hidden("role_context_window_ui", "A role's context window and cold compaction in Settings"),
+    // The hub takes and keeps each of these settings whatever is said here;
+    // one from before refuses them, so the app draws them only where said.
+    redpill("token_efficiency_settings_ui", "Advanced Settings for check-in coalescing, wiki warm compaction, idle auto-compaction, role rotation, and Claude prompt cache TTL"),
     hidden("multimodal_input_controls", "What a model takes as input, set by hand"),
     hidden("multi_source_harnesses", "OpenCode and Pi on several sources at once, and the Add models sheet"),
     // The card, its actions and the two tools that keep one: the hub offers
@@ -174,6 +187,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Google Cloud and Firebase have no other way in: the app lists them, and
     // the hub's tools name them to an agent, only where this is said.
     stable("integration_code_sign_in", "GCP & Firebase browser OAuth code-paste sign-in ways"),
+    // Fly.io, Railway, Netlify, Heroku and PlanetScale: unsaid, the hub lists
+    // and suggests none of them and connects none, and the app draws none
+    // (`pill-hub`'s `integrations::STAGED_BUILT_IN_INTEGRATIONS`).
+    redpill("integration_dev_clis_native_login", "Fly.io, Railway, Netlify, Heroku and PlanetScale, signed in through the browser"),
     // The hub answers without it too: Telegram's one way in from before
     // (`pill-hub`'s `integrations::before_in_app_login`).
     stable("telegram_in_app_login", "Telegram in-app QR and phone sign-in"),
@@ -200,11 +217,23 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub answers `view_offer.updates` and `view_offer.update` whatever is
     // said here; one from before refuses them, so the app asks only where said.
     hidden("stock_view_updates", "A built-in View's newer version, offered on its screen and in All views"),
+    // Each is made of commands and rows every hub has, whatever is said
+    // here: this is only whether the app offers them. The rest of the
+    // redesign (the list's groups, a routine's page, its form's order) is
+    // drawn on every hub.
+    redpill("routines_ux_v2", "Routines UX v2: All projects on Home's list, Duplicate routine, safe one-shot Test run, next-runs preview with daily-limit warning, and unsaved draft restore"),
+    // The rest of the composer's redesign is drawn on every hub: these two
+    // are lived with first. What they put in the words is a reference as a
+    // drag makes, which a hub from before takes too.
+    redpill("composer_ux_v2", "The composer's @ citing threads, outcomes and tasks, and a long draft expanded to the thread's height"),
     // The hub takes both whatever is said here (`ask.edit` of an outward
     // draft, `integration.secret_lease_unlock`); one from before refuses
     // them once the ask is answered, so the app offers them only where said.
     hidden("answered_ask_parts", "On an answered ask, a draft still waiting edited, and a vault unlocked for a lease still waiting"),
     stable("onboarding_flow", "The rebuilt setup guide: five screens over one capsule, in place of the tour and its sample workspace"),
+    // The hub refuses both commands where this is unsaid, and the app asks
+    // for neither.
+    redpill("local_signin_adopt", "Use existing sign-in on a machine, in an integration's setup"),
     // The hub catches nothing where this is unsaid: no machine is sent a
     // listener, and every address is pasted as before.
     hidden("oauth_loopback_capture", "Automatic local OAuth loopback callback capture across Desktop, Web/Node, Mobile, and pill.link"),
@@ -219,6 +248,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // A step of `onboarding_flow`, so drawn only where that is said too. The
     // node says and asks for the same permissions whatever is said here.
     hidden("onboarding_permissions", "The setup guide's Permissions step, on the Mac Pill runs on"),
+    // The way in alone: leaving another device, or choosing again, is the
+    // desktop shell's and asks nothing of a hub.
+    hidden("onboarding_join", "Connecting this computer to another device's Pill, from the setup guide and Settings"),
     // The app alone: a new thread's first message, written and not sent.
     redpill("settings_search_ask_agent", "A search of Settings handed to an agent, in a new thread not sent until Start"),
     // The app's alone: nothing is asked of the hub for either.
@@ -228,6 +260,16 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // said here; the app sends it, and a thread's tool names it, only where
     // this is said (`ui_prefs::APPEARANCE_FEATURE`).
     hidden("appearance_customization", "Appearance, typography & custom theme settings synced across devices"),
+    // The hub takes them whatever is said here (`ask.withdraw`'s
+    // `note_files`, `note_refs`); one from before drops them unsaid, so the
+    // app offers no way to attach one where this is unsaid.
+    redpill("ask_dismiss_attachments", "Files and references on the note an ask is dismissed with"),
+    // The record takes the schedule, the downloads ahead of time and the
+    // `updates` notification choices whatever is said here; a hub from
+    // before them refuses each, so the app draws and sends them only where
+    // this is said.
+    redpill("update_controls_v2", "Update notifications (in-app and push), scheduled auto-updates, and updates downloaded in the background"),
+    redpill("roles_ux_v2", "A project's Roles redesigned: a tighter list, and a page for each role with what it is doing now"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -424,6 +466,17 @@ mod tests {
         }
     }
 
+    /// The five hosting CLIs, until real accounts have signed in to each on
+    /// Redpill.
+    #[test]
+    fn the_hosting_clis_are_offered_by_a_redpill_build_and_no_public_one() {
+        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:integration_dev_clis_native_login");
+        assert!(offers("0.1.1-redpill.49", None) && !offers("0.1.1-redpill.49", Some("-integration_dev_clis_native_login")));
+        for public in ["0.1.1", "1.0.0", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some("integration_dev_clis_native_login")), "{public}");
+        }
+    }
+
     /// Hidden until it has been lived with on every surface: no build, on
     /// either track, catches a sign-in's return unless told to by name.
     #[test]
@@ -490,6 +543,17 @@ mod tests {
         }
         for public in ["0.1.1", "1.0.0", "0.1.0-0123456789ab"] {
             assert!(!offers(public, None) && offers(public, Some("outward_email_cal_drafts")), "{public}");
+        }
+    }
+
+    /// Until it has been lived with on Redpill, a public build's rows only
+    /// say their answer.
+    #[test]
+    fn the_inboxs_row_chooser_is_offered_by_a_redpill_build_and_no_public_one() {
+        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:inbox_row_chooser");
+        assert!(offers("0.1.1-redpill.48", None) && !offers("0.1.1-redpill.48", Some("-inbox_row_chooser")));
+        for public in ["0.1.1", "1.0.0", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some("inbox_row_chooser")), "{public}");
         }
     }
 

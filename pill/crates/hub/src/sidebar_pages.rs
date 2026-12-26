@@ -43,8 +43,9 @@ pub struct SidebarPages {
     /// The stock Views this release ships, by their bundle's hash
     /// ([`crate::stock_views`]): a publish naming one writes its bundle to
     /// `bundles` as any View's ([`prepare`]); served from here only while
-    /// it is not on disk yet.
-    stock: crate::stock_views::StockIndex,
+    /// it is not on disk yet. None: this release's own
+    /// ([`crate::stock_views::embedded`]), indexed when first asked for.
+    stock: Option<crate::stock_views::StockIndex>,
     /// Held while blobs are written or made new again ([`Staged::commit`])
     /// and while a sweep reads and removes them ([`SidebarPages::collect`]):
     /// a blob a publish names again is either made new before the sweep
@@ -59,7 +60,7 @@ impl SidebarPages {
             bundles: Pages::new(dir.join("bundles")),
             scripts: Pages::new(dir.join("scripts")),
             data: Pages::new(dir.join("data")),
-            stock: crate::stock_views::embedded(),
+            stock: None,
             root: dir,
             gc: Arc::default(),
         }
@@ -70,19 +71,24 @@ impl SidebarPages {
     /// hub's own and its end-to-end tests'), never reachable from the wire.
     #[doc(hidden)]
     pub fn with_stock_views(mut self, specs: &'static [crate::stock_views::StockViewSpec]) -> SidebarPages {
-        self.stock = crate::stock_views::index(specs);
+        self.stock = Some(crate::stock_views::index(specs));
         self
+    }
+
+    /// The stock Views known here, by their bundle's hash.
+    fn stock(&self) -> &crate::stock_views::StockIndex {
+        self.stock.as_ref().unwrap_or_else(|| crate::stock_views::embedded())
     }
 
     /// Whether a bundle is one of the stock Views this release ships
     /// (nothing copied).
     pub fn has_stock_bundle(&self, blob: &str) -> bool {
-        self.stock.contains_key(blob)
+        self.stock().contains_key(blob)
     }
 
     /// The stock View this release ships whose bundle this is.
     pub fn stock_spec(&self, blob: &str) -> Option<&'static crate::stock_views::StockViewSpec> {
-        self.stock.get(blob).copied()
+        self.stock().get(blob).copied()
     }
 
     /// Whether a bundle can be served: kept, or a stock View's this release
@@ -96,7 +102,7 @@ impl SidebarPages {
     /// View, or one whose template no longer ships.
     pub fn move_refusal(&self, page: &pill_proto::SidebarPage, home: bool) -> Option<String> {
         let origin = page.origin.as_ref()?;
-        let spec = self.stock.values().filter(|spec| spec.template_id == origin.template_id).max_by_key(|spec| pill_proto::sidebar_page_semver(spec.template_version).unwrap_or_default())?;
+        let spec = self.stock().values().filter(|spec| spec.template_id == origin.template_id).max_by_key(|spec| pill_proto::sidebar_page_semver(spec.template_version).unwrap_or_default())?;
         crate::stock_views::scope_refusal(spec, home)
     }
 
@@ -113,7 +119,7 @@ impl SidebarPages {
     /// A kept bundle: on disk, else a stock View's this release ships not
     /// yet written there.
     pub fn bundle(&self, blob: &str) -> Option<String> {
-        self.bundles.get(blob).or_else(|| self.stock.get(blob).map(|spec| spec.html.to_owned()))
+        self.bundles.get(blob).or_else(|| self.stock().get(blob).map(|spec| spec.html.to_owned()))
     }
 
     /// A kept dataset.
@@ -744,20 +750,22 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
             let asker = match actor {
                 Actor::Member { member } => crate::sidebar_page_actions::Asker::Member(member.clone()),
                 Actor::Thread { thread } => {
-                    crate::sidebar_page_actions::thread_may_run(record, thread).await?;
+                    crate::sidebar_page_actions::thread_may_run(record, with.way, thread).await?;
                     crate::sidebar_page_actions::Asker::Thread(thread.clone())
                 }
                 _ => return Err("a page's action is run by the member viewing it or a thread that sees it: check it with `sidebar_page_action_preflight`".into()),
             };
             let asked: pill_proto::SidebarPageActionRunArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
             let actions = with.way.and_then(|way| way.page_actions.get()).ok_or("this hub runs no page's actions")?;
-            actions.run(&asked.page, &asked.action, asked.args, asker).await
+            // By the hub's local key alone once a device is paired, only an
+            // action of the hub's own machine.
+            actions.run(&asked.page, &asked.action, asked.args, asker, &with.machines(record, actor).await?).await
         }
         "sidebar_page.action_preflight" => {
             let asked: pill_proto::SidebarPageActionPreflightArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
             // An approved action's check resolves its interpreter and its
             // dependencies on its machine.
-            crate::reads::held_from_vm(record, actor, name).await?;
+            crate::sidebar_page_actions::may_preflight(record, with.way, actor).await?;
             let way = with.way.ok_or("a page's actions are checked on the hub")?;
             let actions = way.page_actions.get().ok_or("this hub runs no page's actions")?;
             // A page the caller sees, as `sidebar_page.read` holds it.
@@ -768,6 +776,14 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
             if let Some(only) = &asked.action {
                 if page.action(only).is_none() {
                     return Err(format!("the page has no action `{only}`"));
+                }
+            }
+            // Checked where it would run: a machine the caller may not have
+            // asked refuses the check, before any is asked.
+            let machines = with.machines(record, actor).await?;
+            for action in page.actions.iter().filter(|action| asked.action.as_ref().is_none_or(|only| action.name == *only)) {
+                if let Some(node) = &action.target_node {
+                    machines.allow(node)?;
                 }
             }
             let pages = way.sidebar_pages.clone();
@@ -885,7 +901,7 @@ A View is a small tool the member's agents build on demand and pin to a project'
 ## pill-kit.css (kit 2)
 Loaded for you; never link a stylesheet or a font. Colors, type, sizes and radii are tokens that follow Dark and Light live: write `var(--u-…)` or `currentColor`, never a color literal (a `var(--x, #fff)` fallback is a literal too).
 - Surfaces and ink: `--u-ground` (the page), `--u-panel` (one step up), `--u-step` (a second step, the most), `--u-rule` (hairlines), `--u-text`, `--u-text-2` (secondary), `--u-fault`, `--u-ok`, `--u-focus`, `--u-select`. No shadows, no gradients, never nested cards.
-- Layout and metrics: `--u-safe-b`, `--u-kb`, `--u-gutter`, `--u-row`, `--u-tap`, `--u-fs`, `--u-fs-input` (inputs stay at least 16px on phones; the kit sets it).
+- Layout and metrics: `--u-safe-b`, `--u-kb`, `--u-gutter`, `--u-row`, `--u-tap`, `--u-fs`, `--u-fs-input` (a field's own size: never raise it to 16px, the app never zooms into one).
 - Type and radii: `--u-sans` (Instrument Sans), `--u-mono` (JetBrains Mono), `--u-r`, `--u-r-s`, `--u-r-pill`. A radius is one of those, or 0, 6px, 8px, 12px, 16px, 999px, 9999px or 50%.
 - Primitives: `.u-page`, `.u-row` (a list row), `.u-btn` with `.pri` (or `data-kind="pri"`), `.quiet` or `.danger`, `.u-input`, `.u-seg` (a segmented switch), tables with `data-prio="1|2|3"` on cells (lower priorities collapse on narrow frames), `.u-num` (tabular mono, right-aligned, true minus, never red or green), `.u-chip` (text only), `.u-empty`, `.u-sk` (skeleton), `.u-actionbar`, and `<pill-icon name="…">` with the icon names below.
 - Helpers: `pill.ui.virtualTable(el, { columns, rows, render?, onRow?, overscan?, label? })` for long tables; `pill.ui.num(value, opts?)` to format a number; `pill.ui.kanban(root, { onMove })`, desktop columns and a phone `.u-seg`, with `.moveTo(cardId)` for a keyboard or menu move. Kit 2: `pill.ui.filterBar(el, { label, tabs, count, onChange })` (search, state tabs, live count, Clear), `pill.ui.dataGrid(el, { label, columns, rows, selected, onSelect })` (one Tab stop, arrows, Enter; phone row cards), `pill.ui.splitPane(el, { label })` over a `.u-split-list` and a `.u-split-detail` (an adjustable separator; a phone shows one, with Back), `pill.ui.diffViewer(el, { label, before, after })` (escaped, Removed and Added said in words) and `pill.ui.timeline(el, { label, events })`.
