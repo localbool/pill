@@ -81,12 +81,15 @@ fn sequence(chars: &[char], at: usize) -> Option<usize> {
 }
 
 /// Characters with no ink of their own that change how others read: bidi
-/// controls, joiners, fillers, tags and variation selectors.
+/// controls, joiners, fillers, tags and variation selectors. All that the
+/// record refuses in a label (`unseen` in its `reduce/places.rs`), and the
+/// joiners it lets by: here a name is shown beside Approve.
 fn unseen(c: char) -> bool {
     matches!(c,
         '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
         | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
-        | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+        | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+        | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// How many columns `text` takes.
@@ -213,6 +216,24 @@ mod tests {
         }
         // Stacked marks climb over the rows above: two are kept.
         assert_eq!(clean(&format!("e{}", "\u{301}".repeat(40))).chars().count(), 3);
+    }
+
+    /// Every character a person does not see, as the record lists them, and
+    /// the joiners: none passes a name off as another, or turns it round.
+    #[test]
+    fn a_name_cannot_be_dressed_up_with_what_nobody_sees() {
+        let hidden = [
+            0xad..=0xad, 0x34f..=0x34f, 0x61c..=0x61c, 0x115f..=0x1160, 0x17b4..=0x17b5, 0x180b..=0x180f, 0x200b..=0x200f, 0x202a..=0x202e, 0x2060..=0x206f, 0x3164..=0x3164,
+            0xfe00..=0xfe0f, 0xfeff..=0xfeff, 0xffa0..=0xffa0, 0xfff0..=0xfffb, 0x1bca0..=0x1bca3, 0x1d173..=0x1d17a, 0xe0000..=0xe0fff,
+        ];
+        for c in hidden.into_iter().flatten().filter_map(char::from_u32) {
+            assert_eq!(clean(&format!("{c}Sam's{c} iPh{c}one{c}")), "Sam's iPhone", "U+{:04X}", c as u32);
+        }
+        // Line and paragraph separators are only space.
+        assert_eq!(clean("iPhone\u{2028}\u{2029}paired"), "iPhone paired");
+        // The usual tricks: an override, and isolates round a reversed word.
+        assert_eq!(clean("\u{202e}cam ruoy\u{202c} iPhone"), "cam ruoy iPhone");
+        assert_eq!(clean("\u{2067}\u{2066}Your Mac\u{2069}\u{2069}"), "Your Mac");
     }
 
     #[test]
