@@ -1,6 +1,6 @@
 # Google Cloud: audit
 
-`dev.pill.gcp` · package `0.1.0` · audited 2026-12-18, sign-in 2026-12-23.
+`dev.pill.gcp` · package `0.1.0` · audited 2026-12-18, sign-in 2026-12-23, sign-out 2026-12-26.
 
 | | |
 |---|---|
@@ -84,7 +84,17 @@ screen.
 - The sign-in is kept in the profile's own `CLOUDSDK_CONFIG` (`credentials.db`,
   `access_tokens.db`), never `~/.config/gcloud`. It is gcloud's own store: readable by
   the node's user, not sealed by Pill.
-- `logout_args` `auth revoke --all`: revokes it at Google and removes it there.
+- `logout_args` `auth revoke --all`: revokes it at Google and removes it there. Not for a profile that uses this
+  machine's own sign-in (**Use existing sign-in**), which holds the very refresh token of the member's own
+  `~/.config/gcloud`: revoked, it would sign that out too. Google revokes by the grant, not by the token
+  (https://developers.google.com/identity/protocols/oauth2/native-app#tokenrevoke), so another token of the same
+  account is no safer. The profile's folder is marked as the copy is made
+  (`.pill-adopted-local-signin`, `0600`), and signing it out runs no `gcloud`: Pill's copy is removed, with the profile's
+  folder and kept secrets, and nothing is revoked. Where the mark cannot be read, or the copy not removed, the sign-out
+  is refused. Signed in again as the shared account (compared whatever its case), the profile stays marked and its
+  sign-out stays local. Signed in as another, the shared account is first taken out of the profile's `credentials.db`,
+  whatever its token, then the mark goes, so `--all` never reaches the shared one. A profile that never used this
+  machine's sign-in is not marked: signed in here as the account the member's own gcloud uses, its sign-out ends both.
 - `CLOUDSDK_CORE_CHECK_GCE_METADATA=false` (`env_overrides`): on a Google Cloud VM, `gcloud` never falls back to
   the VM's own service account from its metadata server. With nobody signed in to the profile, a call fails.
 - An agent never signs in, out or as another account: `auth` and `--account` stay

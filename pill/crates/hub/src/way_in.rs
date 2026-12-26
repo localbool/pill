@@ -1550,6 +1550,10 @@ impl WayIn {
             })
             .await
             .unwrap_or_default();
+            // Each wipe's turn taken before the record says it is gone: a
+            // profile added since under its slug waits for it on its machine.
+            // Let go of with nothing changed where the removal is not made.
+            let reserved = if targets.is_empty() { Vec::new() } else { built_on_heap(|| crate::integrations::reserve_wipes(self, targets)).await };
             let applied = self.apply_now(envelope).await?;
             if matches!(applied.output, pill_proto::Output::Done) && !sign_ins.is_empty() {
                 // Read before they are let go here, revoked at their vendor
@@ -1586,8 +1590,8 @@ impl WayIn {
             // Only what this command removed now (not a replay, nor one
             // skipped as nothing to do), in a task of its own: a machine
             // slow or away never holds up the device's ordered lane.
-            if !applied.replayed && matches!(applied.output, pill_proto::Output::Done) && !targets.is_empty() {
-                crate::integrations::spawn_wipe_profiles(self, targets);
+            if !applied.replayed && matches!(applied.output, pill_proto::Output::Done) {
+                crate::integrations::spawn_reserved_wipes(self, reserved);
             }
             return Ok(Applying::Answered(Box::new(applied)));
         }

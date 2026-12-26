@@ -1810,7 +1810,35 @@ Each file must be a plain one of the owner's own that nobody else may write
 that is still the owner alone: a group of their own with nobody else in it, or
 a folder on the way that lets nobody else through), reached through no link from the home folder on. gcloud's database is
 read from a private copy of the files that were checked, the log SQLite keeps
-beside it included. Only a hub that offers `feat:local_signin_adopt`
+beside it included.
+
+A mode does not show an access list, so those are looked at too, on the file
+and on each folder on the way (from the home, or the folder the CLI's own
+variable names). A sign-in is refused where its file has one, or
+none can be ruled out, unless a folder on the way shuts everyone else out: the
+owner's, with no permission for anyone else in its mode (`0700`), and with no
+such list itself.
+
+| System | No list | Anything else |
+|---|---|---|
+| Linux | Neither a POSIX access list nor a default one (`ENODATA`) | Refused, a file system that keeps none of these lists included: it may keep others |
+| macOS | No extended access list (`ENOENT`), on a volume that keeps them (`_PC_EXTENDED_SECURITY_NP`), or one whose every entry denies, as macOS's own `everyone deny delete` on a home does | Refused: any entry that allows, one of a kind not known, a list that cannot be read, or a volume that keeps none (some network homes) |
+
+Google Cloud's copy is the same token the machine's own `gcloud` signs in with,
+and `gcloud auth revoke` ends every sign-in the account gave `gcloud`, on every
+machine. So a profile that has a copy is marked, in its own folder, and signing
+it out never runs `gcloud`: Pill's copy goes, with the profile's folder and kept
+secrets, and the machine's own sign-in stays. Signed in again as the same
+account, it is marked still, for a new token is revoked with the old. Once it
+has signed in as another account, the shared one is taken out of the profile,
+then the mark, and its sign-out revokes as any does. No other built-in's
+sign-out is held back this way.
+
+Where the machine is gone or silent before it says how an adoption went, the
+profile may have either sign-in: it is kept as not checked yet, under no
+account's name, until a check says.
+
+Only a hub that offers `feat:local_signin_adopt`
 asks, and only a machine whose Pill says `integration_local_signin_adopt`.
 
 A live sign-in may ask its owner for something: a poll's `parsed.prompt` says what (`phone`,

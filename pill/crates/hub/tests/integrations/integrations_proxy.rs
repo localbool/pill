@@ -6688,6 +6688,48 @@ async fn a_sign_in_already_on_a_machine_is_used_only_once_its_check_passes_there
     asked.await.unwrap().unwrap();
     assert_eq!(state(&cloudflare), "expired");
 
+    // Sent, and never answered as it should be (its machine gone, or silent):
+    // the profile may hold either sign-in, so it names nobody and is not
+    // checked yet.
+    let odd = |id: String| NodeFrame::ReaderRunResult(serde_json::from_value(json!({ "id": id, "outcome": "ok" })).unwrap());
+    let signed_in = async |studio: &mut StandIn, label: &str| {
+        let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+        next(studio, IntegrationResult::LocalSigninAdopted { adopted: true, saved: Vec::new(), account_label: Some(label.into()), fault: None }).await;
+        asked.await.unwrap().unwrap();
+        assert_eq!((state(&cloudflare).as_str(), account(&cloudflare).as_str()), ("ok", label));
+    };
+    signed_in(&mut studio, "old@example.com").await;
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    let order = tokio::time::timeout(QUICK, studio.until("the adoption", order_of)).await.unwrap();
+    studio.send(&odd(order.id)).await;
+    assert!(asked.await.unwrap().is_err());
+    assert_eq!((state(&cloudflare).as_str(), account(&cloudflare).as_str()), ("unchecked", ""));
+    assert_eq!(row(&cloudflare)["health_consecutive_failures"].as_u64().unwrap_or_default(), 0);
+    // Asked again and signed in while the first waited: its end, however
+    // late, says nothing of the newer sign-in.
+    signed_in(&mut studio, "old@example.com").await;
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    let order = tokio::time::timeout(QUICK, studio.until("the adoption", order_of)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    signed_in(&mut studio, "new@example.com").await;
+    studio.send(&odd(order.id)).await;
+    assert!(asked.await.unwrap().is_err());
+    assert_eq!((state(&cloudflare).as_str(), account(&cloudflare).as_str()), ("ok", "new@example.com"));
+    // Moved while it was asked: what is on the machine it left says nothing
+    // of it.
+    signed_in(&mut studio, "old@example.com").await;
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    let order = tokio::time::timeout(QUICK, studio.until("the adoption", order_of)).await.unwrap();
+    client.done("integration.profile_update", json!({ "profile": cloudflare, "node": old_id }));
+    studio.send(&odd(order.id)).await;
+    assert!(asked.await.unwrap().is_err());
+    assert_eq!(account(&cloudflare), "old@example.com");
+    // Never sent, to a machine that takes no such order: nothing changed.
+    let refused = client.cmd(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare })).unwrap_err();
+    assert!(refused.to_string().contains("Attic runs a pill.dev from before"), "{refused}");
+    assert_eq!(account(&cloudflare), "old@example.com");
+    client.done("integration.profile_update", json!({ "profile": cloudflare, "node": id }));
+
     // AWS's key ID is sealed on its machine: planned as a secret there, for
     // the check and every run after. It does not say whose it is, so the
     // name of the one before goes.

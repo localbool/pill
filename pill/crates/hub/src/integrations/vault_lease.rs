@@ -84,6 +84,11 @@ impl VaultHost {
         VaultScope::of(self.kind.integration_id(), self.profile.as_ref().map(|p| &p.id))
     }
 
+    /// The profile its orders are planned for, if any.
+    fn planned(&self) -> Option<&pill_proto::IntegrationProfileId> {
+        self.profile.as_ref().map(|row| &row.id)
+    }
+
     fn lock_op(&self) -> Result<IntegrationOp, String> {
         Ok(IntegrationOp::VaultLock { run: vault_run(self)?, vault_kind: self.kind })
     }
@@ -198,13 +203,13 @@ pub async fn bitwarden_server_first(way: &WayIn, actor: &Actor, entry: &Entry, r
         run.argv = argv;
         Ok(run)
     };
-    if let Ok(IntegrationResult::Ran(out)) = super::owner_step(way, actor, node, step(vec!["status".into()])?, OwnerStep::Login, None).await {
+    if let Ok(IntegrationResult::Ran(out)) = super::owner_step(way, actor, node, row.map(|row| &row.id), step(vec!["status".into()])?, OwnerStep::Login, None).await {
         let set = serde_json::from_str::<Value>(out.stdout.trim()).ok().and_then(|said| said.get("serverUrl").and_then(Value::as_str).map(str::to_owned));
         if out.exit_code == Some(0) && set.is_some_and(|set| same_vault_server(&set, &server)) {
             return Ok(());
         }
     }
-    match super::owner_step(way, actor, node, step(vec!["config".into(), "server".into(), server])?, OwnerStep::Login, None).await? {
+    match super::owner_step(way, actor, node, row.map(|row| &row.id), step(vec!["config".into(), "server".into(), server])?, OwnerStep::Login, None).await? {
         IntegrationResult::Ran(out) if out.exit_code == Some(0) => Ok(()),
         IntegrationResult::Ran(_) => Err("Bitwarden did not take that server address: sign this profile out, then sign in again".into()),
         IntegrationResult::Refused { reason } => Err(reason),
@@ -235,7 +240,7 @@ pub async fn verify_token(way: &WayIn, entry: &Entry, row: Option<&IntegrationPr
     let run = vault_run(&host)?;
     way.secret_leases.begin_unlock(&vault);
     let op = IntegrationOp::VaultUnlock { run, vault_kind: VaultKind::OpenBao, credential: token, ttl_secs: 1, server: None };
-    match files.integration(node, op, VAULT_WAIT + ANSWER_GRACE).await? {
+    match files.integration_for_profile(node, host.planned(), op, VAULT_WAIT + ANSWER_GRACE).await? {
         IntegrationResult::VaultUnlocked { .. } => Ok(()),
         IntegrationResult::Refused { reason } => Err(reason),
         _ => Err("the vault's machine answered something else".into()),
@@ -294,13 +299,14 @@ struct LockAgain {
     files: Arc<crate::files::Files>,
     node: NodeId,
     integration: String,
+    profile: Option<pill_proto::IntegrationProfileId>,
     op: Option<IntegrationOp>,
     turn: Option<Turn>,
 }
 
 impl LockAgain {
     fn of(files: &Arc<crate::files::Files>, host: &VaultHost, turn: Turn) -> Result<LockAgain, String> {
-        Ok(LockAgain { files: files.clone(), node: host.node.clone(), integration: host.kind.integration_id().to_owned(), op: Some(host.lock_op()?), turn: Some(turn) })
+        Ok(LockAgain { files: files.clone(), node: host.node.clone(), integration: host.kind.integration_id().to_owned(), profile: host.planned().cloned(), op: Some(host.lock_op()?), turn: Some(turn) })
     }
 
     /// Nothing to lock: open as it should be, or locked there already.
@@ -313,9 +319,9 @@ impl Drop for LockAgain {
     fn drop(&mut self) {
         let (Some(op), turn) = (self.op.take(), self.turn.take()) else { return };
         let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
-        let (files, node, integration) = (self.files.clone(), self.node.clone(), std::mem::take(&mut self.integration));
+        let (files, node, profile, integration) = (self.files.clone(), self.node.clone(), self.profile.take(), std::mem::take(&mut self.integration));
         handle.spawn(async move {
-            said_locked(&integration, files.integration(&node, op, LOCK_WAIT).await);
+            said_locked(&integration, files.integration_for_profile(&node, profile.as_ref(), op, LOCK_WAIT).await);
             drop(turn);
         });
     }
@@ -358,7 +364,7 @@ pub async fn unlock(way: &WayIn, ask: &AskId, part: &str, vault: &VaultScope, cr
     };
     let generation = way.secret_leases.begin_unlock(vault);
     let op = IntegrationOp::VaultUnlock { run, vault_kind: host.kind, credential, ttl_secs, server };
-    let secs = match files.integration(&host.node, op, VAULT_WAIT + ANSWER_GRACE).await.map_err(Rejected::invalid)? {
+    let secs = match files.integration_for_profile(&host.node, host.planned(), op, VAULT_WAIT + ANSWER_GRACE).await.map_err(Rejected::invalid)? {
         IntegrationResult::VaultUnlocked { expires_in_secs } => expires_in_secs.clamp(1, ttl_secs),
         IntegrationResult::Refused { reason } => return Err(Rejected::invalid(reason)),
         _ => return Err(Rejected::invalid("the vault's machine answered something else")),
@@ -410,7 +416,7 @@ pub async fn lock_best_effort(way: &WayIn, vault: &VaultScope) {
         let host = vault_host(way, vault).await?;
         let files = files_for(way, &host)?;
         let _turn = way.secret_leases.turn(&host.scope()).try_lock_owned().ok();
-        files.integration(&host.node, host.lock_op()?, LOCK_WAIT).await
+        files.integration_for_profile(&host.node, host.planned(), host.lock_op()?, LOCK_WAIT).await
     };
     said_locked(&vault.integration, ordered.await);
 }
@@ -525,7 +531,7 @@ async fn relock(way: &WayIn, vault: &VaultScope, generation: u64) {
         if way.secret_leases.generation(vault) != generation || way.secret_leases.vault_fetch(vault).is_some() {
             return Ok(IntegrationResult::VaultLocked);
         }
-        files.integration(&host.node, host.lock_op()?, LOCK_WAIT).await
+        files.integration_for_profile(&host.node, host.planned(), host.lock_op()?, LOCK_WAIT).await
     };
     said_locked(&vault.integration, ordered.await);
 }
@@ -566,7 +572,7 @@ async fn fetch(way: &WayIn, binding: &LeaseBinding) -> Result<SecretString, Stri
         }
     };
     let op = IntegrationOp::VaultFetchItem { run: vault_run(&host)?, vault_kind: host.kind, item_name: binding.item_name.clone(), item_ref: binding.item_ref.clone() };
-    let answered = files.integration(&host.node, op, FETCH_WAIT).await;
+    let answered = files.integration_for_profile(&host.node, host.planned(), op, FETCH_WAIT).await;
     way.secret_leases.forget_unlock(&binding.vault, generation);
     match answered? {
         IntegrationResult::VaultItem { value } => {

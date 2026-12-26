@@ -412,6 +412,39 @@ impl Runner {
         {
             return refused(&why);
         }
+        // This machine's own sign-in too: its copy goes, and nothing is
+        // revoked. No program runs, so its session has ended as it starts;
+        // it has its place first, for one refused removes nothing.
+        if step == OwnerStep::Logout {
+            match super::local_signin::is_shared(self, &run.integration_id, &run.profile) {
+                Ok(false) => {}
+                Ok(true) => {
+                    let session = match self.owner_step_native(session_id, run, &[]) {
+                        Ok(session) => session,
+                        Err(refused) => return *refused,
+                    };
+                    match super::local_signin::sign_out_shared(self, &run.integration_id, &run.profile) {
+                        Ok(Some(said)) => {
+                            if let Some(change) = change {
+                                change.finish().await;
+                            }
+                            session.say(said, OwnerStepParsed::default());
+                            session.end(OwnerStepSessionState::Done, Some(0), None);
+                            return IntegrationResult::OwnerStepStarted { session_id: session_id.to_owned() };
+                        }
+                        // Not marked after all: its own program's session
+                        // takes the place.
+                        Ok(None) => sessions().remove(session_id),
+                        Err(why) => {
+                            sessions().remove(session_id);
+                            return refused(&why);
+                        }
+                    }
+                }
+                Err(why) => return refused(&why),
+            }
+        }
+        let shared = super::local_signin::shared_before(self, &run.integration_id, &run.profile, step);
         let store = sessions();
         store.sweep();
         let prepared = match self.prepare(run, &run.argv, true, step == OwnerStep::Probe) {
@@ -474,7 +507,7 @@ impl Runner {
         }
         session.keep_stdin(child.stdin.take());
         let wait = Duration::from_millis(timeout_ms.clamp(1_000, OWNER_STEP_SESSION_MAX_MS));
-        tokio::spawn(drive(session, child, out, group, prepared, wait, run.program.clone(), enter, change));
+        tokio::spawn(drive(session, child, out, group, prepared, wait, run.program.clone(), enter, change, shared));
         IntegrationResult::OwnerStepStarted { session_id: session_id.to_owned() }
     }
 }
@@ -868,9 +901,10 @@ impl Enter {
 
 /// Runs a session to its end: what it prints read and sent on as it comes,
 /// the key it waits for typed once (`enter`), then its group ended, however
-/// it ended, then `change` finished.
+/// it ended, then `change` finished. `shared`: the sign-in the profile shared
+/// with this machine as it started, let go of once this one has passed.
 #[allow(clippy::too_many_arguments)]
-async fn drive(session: Arc<Session>, mut child: tokio::process::Child, out: StdoutReader, mut group: Ends, prepared: Prepared, wait: Duration, program: String, mut enter: Option<Enter>, change: Option<crate::mcp_host::SignChange>) {
+async fn drive(session: Arc<Session>, mut child: tokio::process::Child, out: StdoutReader, mut group: Ends, prepared: Prepared, wait: Duration, program: String, mut enter: Option<Enter>, change: Option<crate::mcp_host::SignChange>, shared: Option<super::local_signin::Shared>) {
     let mut out = Some(out);
     let mut err = child.stderr.take();
     let mut cancel = session.cancel.subscribe();
@@ -961,6 +995,21 @@ async fn drive(session: Arc<Session>, mut child: tokio::process::Child, out: Std
     drop(group);
     if let Some(change) = change {
         change.finish().await;
+    }
+    if let Some(shared) = shared
+        && matches!(ending, Ending::Exited)
+        && exited.is_some_and(|status| status.success())
+    {
+        let runner = Runner::of_data(&session.data);
+        // A removal holds the turn while it waits for this to end: told so,
+        // this never waits for it.
+        tokio::select! {
+            biased;
+            _ = cancel.changed() => {}
+            _turn = runner.profile_lock(&session.integration, &session.profile).lock_owned() => {
+                super::local_signin::signed_in_anew(&runner, &session.integration, &session.profile, &shared);
+            }
+        }
     }
     match ending {
         Ending::Exited => {

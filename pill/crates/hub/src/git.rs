@@ -1337,13 +1337,14 @@ impl Forges {
     /// by the caller for one clone or push alone. Refused at once for a
     /// machine that is from before it or away: the caller signs in as the
     /// profile's Git settings say instead. A reason names no token.
-    pub(crate) async fn profile_token(&self, node: &NodeId, node_name: &str, integration_id: &str, profile: &str, host: &str, within: Duration) -> Result<String, String> {
+    #[allow(clippy::too_many_arguments)] // The profile by its id and by its folder, and where it is.
+    pub(crate) async fn profile_token(&self, node: &NodeId, node_name: &str, id: &pill_proto::IntegrationProfileId, integration_id: &str, profile: &str, host: &str, within: Duration) -> Result<String, String> {
         use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult};
         if !self.files.hands_git_tokens(node) {
             return Err(format!("{node_name} runs a pill.dev from before forge profiles' Git tokens"));
         }
         let op = IntegrationOp::ProfileGitToken { integration_id: integration_id.to_owned(), profile: profile.to_owned(), host: Some(host.trim().to_owned()).filter(|h| !h.is_empty()) };
-        match self.files.integration(node, op, within.min(TOKEN_WAIT)).await {
+        match self.files.integration_for_profile(node, Some(id), op, within.min(TOKEN_WAIT)).await {
             Ok(IntegrationResult::GitToken { token }) => {
                 let token = token.expose().trim();
                 if token.is_empty() || token.chars().any(|c| c.is_whitespace() || c.is_control()) {

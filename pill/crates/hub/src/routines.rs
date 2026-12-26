@@ -3106,10 +3106,11 @@ impl Worker {
         self.polling.insert(run.clone(), self.clock.now());
         let integration = RoutineScriptIntegration { integration_id: poll.integration_id.clone(), profile_id: poll.profile_id.clone() };
         let files = self.nodes.files();
+        let profile = used.profile.as_ref().map(|row| row.id.clone());
         tokio::spawn(async move {
             let began = std::time::Instant::now();
             let op = IntegrationOp::Exec { run: spec, timeout_ms, max_output_bytes: ROUTINE_PAYLOAD_MAX, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
-            let answer = files.integration_checked(&host, op, Duration::from_millis(timeout_ms) + crate::integrations::ANSWER_GRACE).await;
+            let answer = files.integration_checked_for_profile(&host, profile.as_ref(), op, Duration::from_millis(timeout_ms) + crate::integrations::ANSWER_GRACE).await;
             let ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
             let _ = tx.send(Msg::PollDone(run, PollEnd { host, gate_node, integration, ms, result: poll_result(answer) }));
         });

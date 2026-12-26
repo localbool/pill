@@ -1965,7 +1965,14 @@ impl Runner {
                 if let Err(why) = local_signin::close_open(self, &run.integration_id, &run.profile) {
                     return refused(&why);
                 }
-                self.owner_step_complete(&run, &code, timeout_ms).await
+                let shared = local_signin::shared_before(self, &run.integration_id, &run.profile, OwnerStep::LoginComplete);
+                let result = self.owner_step_complete(&run, &code, timeout_ms).await;
+                if let Some(shared) = shared
+                    && matches!(&result, IntegrationResult::Ran(out) if out.exit_code == Some(0))
+                {
+                    local_signin::signed_in_anew(self, &run.integration_id, &run.profile, &shared);
+                }
+                result
             }
             IntegrationOp::OwnerStep { code: Some(_), .. } => refused("only a sign-in's second step takes a code"),
             IntegrationOp::OwnerStep { run, step, timeout_ms, code: None } => {
@@ -3101,6 +3108,17 @@ impl Runner {
         {
             return refused(&why);
         }
+        // This machine's own sign-in too: its copy goes, and nothing is
+        // revoked.
+        if step == pill_proto::integrations_exec::OwnerStep::Logout {
+            let started = std::time::Instant::now();
+            match local_signin::sign_out_shared(self, &run.integration_id, &run.profile) {
+                Ok(None) => {}
+                Ok(Some(said)) => return IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(0), stdout: said.to_owned(), duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), ..IntegrationRunOutput::default() }),
+                Err(why) => return refused(&why),
+            }
+        }
+        let shared = local_signin::shared_before(self, &run.integration_id, &run.profile, step);
         let under_way = owner_step::OneShot::new(self, run);
         let prepared = match self.prepare_async(run, &run.argv, true, step == pill_proto::integrations_exec::OwnerStep::Probe).await {
             Ok(prepared) => prepared,
@@ -3112,6 +3130,14 @@ impl Runner {
         // However it ended: what it kept goes with the profile.
         if under_way.called_off() {
             return refused(owner_step::PROFILE_REMOVED);
+        }
+        if let Some(shared) = shared
+            && matches!(&ended, Ok(ended) if !ended.timed_out && ended.exit_code == Some(0))
+        {
+            // Over by now: a removal that holds the turn never waits for it.
+            drop(under_way);
+            let _turn = self.profile_lock(&run.integration_id, &run.profile).lock_owned().await;
+            local_signin::signed_in_anew(self, &run.integration_id, &run.profile, &shared);
         }
         match ended {
             Ok(ended) if ended.timed_out => refused(&format!("{} timed out after {}s", run.program, wait.as_secs())),

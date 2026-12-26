@@ -10,7 +10,8 @@
 //!   program run is `tailscale status`, for Tailscale.
 //! - Read strictly ([`read_plain`]): each folder under the person's home
 //!   opened without following a link, the file a plain one with one name,
-//!   this user's, that no one else may write, and no larger than its cap.
+//!   this user's, that no one else may write, by its mode or by an access
+//!   list ([`Alone`]), and no larger than its cap.
 //!   (A folder the person names in `XDG_CONFIG_HOME` and the like is taken
 //!   as named.) Off Tokio and bounded ([`crate::fs_probe`]), under no lock.
 //!   gcloud's database is copied from the files held open and read there
@@ -31,6 +32,11 @@
 //!   was neither removed ([`super::local_import::wipes_of`]) nor canceled
 //!   ([`settle`]) meanwhile. One that does not pass leaves the profile
 //!   exactly as it was, and so does a crash at any step ([`Record`]).
+//! - gcloud's copy is the very token this machine's own gcloud signs in with,
+//!   and its sign-out ends the account's sign-ins at Google, that one with
+//!   them: a profile that has it is marked
+//!   ([`SHARED`]), and signed out by removing the copy alone
+//!   ([`sign_out_shared`]).
 //! - What goes back is closed: found or not, whose, a fault by name. Never a
 //!   value, a path or what a program printed.
 //!
@@ -41,7 +47,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use pill_proto::integrations_exec::{local_signin_account, IntegrationResult, IntegrationRunSpec, LocalSigninDetail, LocalSigninFault, LocalSigninSource, SecretMap};
+use pill_proto::integrations_exec::{local_signin_account, IntegrationResult, IntegrationRunSpec, LocalSigninDetail, LocalSigninFault, LocalSigninSource, OwnerStep, SecretMap};
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -81,6 +87,12 @@ const AFTER: &str = "after";
 /// A mark there: `over@<integration>@<profile>`. What the adoption keeps of
 /// that profile from before is never put back ([`bar`]).
 const OVER: &str = "over";
+/// In a profile's folder: the gcloud sign-in there was copied from this
+/// machine's own, one token for both. An id of the copy's own on its first
+/// line, the account on its second.
+const SHARED: &str = ".pill-adopted-local-signin";
+/// Said as a profile marked so is signed out.
+const SHARED_REMOVED: &str = "Pill's copy of this sign-in was removed. gcloud's own sign-in on this machine was not revoked, and still works there.\n";
 /// What a database's copy goes in there starts with.
 const READING: &str = "read-";
 /// The most presses remembered as canceled or kept, past those under way.
@@ -104,17 +116,19 @@ struct Places {
     data: Option<PathBuf>,
     gcloud: Option<PathBuf>,
     macos: bool,
+    /// Where a Mac keeps the apps every account shares.
+    applications: PathBuf,
     /// The node's own folder for what is copied to be read ([`Database`]):
     /// none as a sheet only looks, when nothing is copied at all.
     scratch: Option<PathBuf>,
-    /// Who else could write what a group may.
+    /// Who else could write what is read.
     alone: Alone,
 }
 
 impl Places {
     fn here(scratch: Option<PathBuf>) -> Places {
         let named = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|path| path.is_absolute());
-        Places { home: crate::harness_tools::real_home(), config: named("XDG_CONFIG_HOME"), data: named("XDG_DATA_HOME"), gcloud: named("CLOUDSDK_CONFIG"), macos: cfg!(target_os = "macos"), scratch, alone: Alone { own_group, no_lists } }
+        Places { home: crate::harness_tools::real_home(), config: named("XDG_CONFIG_HOME"), data: named("XDG_DATA_HOME"), gcloud: named("CLOUDSDK_CONFIG"), macos: cfg!(target_os = "macos"), applications: PathBuf::from("/Applications"), scratch, alone: Alone { own_group, no_lists } }
     }
 
     /// `rel` in the CLI's config folder: `XDG_CONFIG_HOME`, else
@@ -516,7 +530,7 @@ fn aws(places: &Places) -> Result<Found, LocalSigninFault> {
     // The files first, whole: what narrows the key may be in either.
     let mut files = Vec::new();
     for file in [".aws/credentials", ".aws/config"] {
-        match read_text(&places.home, file) {
+        match read_text(places, &places.home, file) {
             Ok(text) => files.push(ini(&text)?),
             Err(LocalSigninFault::NotFound) => {}
             Err(fault) => return Err(fault),
@@ -571,7 +585,7 @@ fn aws_default(section: &str) -> bool {
 /// own: no other host's token comes with it.
 fn github(places: &Places) -> Result<Found, LocalSigninFault> {
     let (base, rel) = places.in_dot_config("gh/hosts.yml");
-    let text = read_text(&base, &rel)?;
+    let text = read_text(places, &base, &rel)?;
     let (user, token) = super::gh_hosts_signin(&text).ok_or(LocalSigninFault::NotFound)?;
     let token = Zeroizing::new(token);
     let user = user.filter(|user| !user.is_empty() && user.len() <= 64 && user.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')));
@@ -589,7 +603,7 @@ fn github(places: &Places) -> Result<Found, LocalSigninFault> {
 /// would sign the person's `cf` out.
 fn cloudflare(places: &Places) -> Result<Found, LocalSigninFault> {
     let (base, rel) = places.in_config("cloudflare/config/default.json");
-    let mut bytes = read_plain(&base, &rel, FILE_MOST)?;
+    let mut bytes = read_plain(places, &base, &rel)?;
     lasting_token(&bytes, "oauth_token")?;
     Ok(Found::files(vec![("config/cloudflare/config/default.json", std::mem::take(&mut *bytes))], None))
 }
@@ -602,7 +616,7 @@ fn vercel(places: &Places) -> Result<Found, LocalSigninFault> {
     at.push((places.home.clone(), if places.macos { "Library/Application Support/com.vercel.cli/auth.json" } else { ".local/share/com.vercel.cli/auth.json" }));
     at.push((places.home.clone(), ".config/com.vercel.cli/auth.json"));
     for (base, rel) in at {
-        match read_plain(&base, rel, FILE_MOST) {
+        match read_plain(places, &base, rel) {
             Ok(mut bytes) => {
                 lasting_token(&bytes, "token")?;
                 return Ok(Found::files(vec![("auth.json", std::mem::take(&mut *bytes))], None));
@@ -627,7 +641,7 @@ fn gcloud(places: &Places) -> Result<Found, LocalSigninFault> {
     // each user has a group of their own. They hold no secret, and say which
     // account is taken and what narrows it: never one another person may
     // change.
-    let settings_file = |rel: &str| text_of(read_as(&base, &format!("{at}{rel}"), FILE_MOST, Others::OwnGroupMayWrite(places.alone))?);
+    let settings_file = |rel: &str| text_of(read_as(&base, &format!("{at}{rel}"), Others::OwnGroupMayWrite, places.alone)?);
     let active = match settings_file("active_config") {
         Ok(name) => name.trim().to_owned(),
         Err(LocalSigninFault::NotFound) => "default".to_owned(),
@@ -655,9 +669,9 @@ fn gcloud(places: &Places) -> Result<Found, LocalSigninFault> {
     let database = format!("{at}credentials.db");
     let mut found = Found::files(Vec::new(), local_signin_account(&account));
     let Some(scratch) = &places.scratch else {
-        return Database::open(&base, &database).map(|_| found);
+        return Database::open(&base, &database, places.alone).map(|_| found);
     };
-    let value = gcloud_credential(&base, &database, scratch, &account)?;
+    let value = gcloud_credential(&base, &database, places.alone, scratch, &account)?;
     found.gcloud = Some((account.clone(), value));
     // A credential that names a file or a program to run is not one a copy
     // may carry.
@@ -683,7 +697,7 @@ fn gcloud(places: &Places) -> Result<Found, LocalSigninFault> {
 }
 
 fn flyctl(places: &Places) -> Result<Found, LocalSigninFault> {
-    let text = read_text(&places.home, ".fly/config.yml")?;
+    let text = read_text(places, &places.home, ".fly/config.yml")?;
     let mut lines = text.lines().skip_while(|line| !line.starts_with("access_token:"));
     let mut said = Zeroizing::new(String::with_capacity(text.len() + 1));
     said.push_str(lines.next().ok_or(LocalSigninFault::NotFound)?);
@@ -703,14 +717,14 @@ fn flyctl(places: &Places) -> Result<Found, LocalSigninFault> {
 /// hour, and the token that renews it ends the person's own sign-in once
 /// two programs use it: neither is taken.
 fn railway(places: &Places) -> Result<Found, LocalSigninFault> {
-    let kept = json(&read_plain(&places.home, ".railway/config.json", FILE_MOST)?)?;
+    let kept = json(&read_plain(places, &places.home, ".railway/config.json")?)?;
     let token = kept.pointer("/user/token").and_then(Value::as_str).unwrap_or_default();
     sealed("RAILWAY_API_TOKEN", token, token, None)
 }
 
 fn netlify(places: &Places) -> Result<Found, LocalSigninFault> {
     let (base, rel) = places.in_config("netlify/config.json");
-    let kept = json(&read_plain(&base, &rel, FILE_MOST)?)?;
+    let kept = json(&read_plain(places, &base, &rel)?)?;
     let user = kept.get("userId").and_then(Value::as_str).and_then(|id| kept.get("users")?.get(id)).ok_or(LocalSigninFault::NotFound)?;
     let token = user.pointer("/auth/token").and_then(Value::as_str).unwrap_or_default();
     let account = ["email", "name"].iter().find_map(|key| user.get(*key).and_then(Value::as_str).and_then(local_signin_account));
@@ -718,7 +732,7 @@ fn netlify(places: &Places) -> Result<Found, LocalSigninFault> {
 }
 
 fn heroku(places: &Places) -> Result<Found, LocalSigninFault> {
-    let text = read_text(&places.home, ".netrc")?;
+    let text = read_text(places, &places.home, ".netrc")?;
     let (login, token) = netrc(&text, "api.heroku.com").ok_or(LocalSigninFault::NotFound)?;
     let token = Zeroizing::new(token);
     sealed("HEROKU_API_KEY", &token, &token, login.as_deref().and_then(local_signin_account))
@@ -730,7 +744,7 @@ fn planetscale(places: &Places) -> Result<Found, LocalSigninFault> {
     if places.macos {
         return Err(LocalSigninFault::NotFound);
     }
-    let mut bytes = read_plain(&places.home, PLANETSCALE_TOKEN, FILE_MOST)?;
+    let mut bytes = read_plain(places, &places.home, PLANETSCALE_TOKEN)?;
     planetscale_secrets(&bytes).ok_or(LocalSigninFault::NotFound)?.zeroize();
     Ok(Found::files(vec![(PLANETSCALE_IN_PROFILE, std::mem::take(&mut *bytes))], None))
 }
@@ -762,13 +776,13 @@ pub(super) fn in_place_of_secrets(run: &IntegrationRunSpec, dir: &Path) -> Optio
     if !own || run.required_secret_envs != [PLANETSCALE_SERVICE_TOKEN] || LocalSigninSource::PlanetscaleLocalConfig.typed_envs().iter().any(|name| run.profile_env.contains_key(*name)) {
         return None;
     }
-    planetscale_secrets(&read_plain(dir, PLANETSCALE_IN_PROFILE, FILE_MOST).ok()?)
+    planetscale_secrets(&read_as(dir, PLANETSCALE_IN_PROFILE, Others::MayNotWrite, PILLS_OWN).ok()?)
 }
 
 /// Dia on this Mac: there, and whether this person has opened it.
 fn dia(places: &Places) -> Option<LocalSigninDetail> {
     let there = |path: PathBuf| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
-    if !places.macos || !(there(PathBuf::from("/Applications/Dia.app")) || there(places.home.join("Applications/Dia.app"))) {
+    if !places.macos || !(there(places.applications.join("Dia.app")) || there(places.home.join("Applications/Dia.app"))) {
         return None;
     }
     Some(if there(places.home.join("Library/Application Support/Dia")) { LocalSigninDetail::SetUp } else { LocalSigninDetail::Installed })
@@ -956,27 +970,32 @@ fn netrc(text: &str, machine: &str) -> Option<(Option<String>, String)> {
 
 /// Whether a file that is read may be its group's to write. Nobody but this
 /// user ever may change it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(unix), allow(dead_code))]
 enum Others {
     /// No: every file with a secret in it.
     MayNotWrite,
     /// Only where that is still this user alone: the group is theirs, or a
-    /// folder on the way lets nobody else through, and no access list says
-    /// more than the modes of those do.
-    OwnGroupMayWrite(Alone),
+    /// folder on the way lets nobody else through.
+    OwnGroupMayWrite,
 }
 
-/// How a file its group may write is known to be this user's alone to write:
-/// what this machine says ([`own_group`], [`no_lists`]), or a test does.
+/// How a file is known to be this user's alone to write, past what its mode
+/// says: by this machine ([`own_group`], [`no_lists`]), or by a test.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(not(unix), allow(dead_code))]
 struct Alone {
     /// Whether a group is this user's, with nobody else in it.
     own_group: fn(u32) -> bool,
-    /// Whether a file's, or a folder's, mode is all that says who gets in.
+    /// Whether no access list lets anyone into a file, or a folder, past its
+    /// mode.
     no_lists: fn(&std::fs::File) -> bool,
 }
+
+/// For what is in a profile's own folder, which Pill made `0700` among its
+/// other secrets and wrote itself: its lists are not asked after, so a
+/// profile works wherever Pill's data can be kept.
+const PILLS_OWN: Alone = Alone { own_group: |_| false, no_lists: |_| true };
 
 /// Whether the group `gid` is this user's alone, as Linux makes one for each
 /// user: their first group, by their own name, with nobody else in it. Any
@@ -1077,9 +1096,8 @@ fn group_of(gid: u32) -> Option<(String, Vec<String>)> {
 /// Only [`libc::ENODATA`], "there is none", is a yes. `EOPNOTSUPP` is not: it
 /// says these lists are not kept there, and so too says a file system that
 /// keeps others, which the mode need not show (NFSv4's, SMB's, some FUSE's).
-/// Its cost is small: ext4, XFS, Btrfs and tmpfs answer `ENODATA` as they are
-/// mounted by default, and elsewhere a file only its owner may write is taken
-/// all the same.
+/// ext4, XFS, Btrfs and tmpfs answer `ENODATA` as they are mounted by
+/// default; from a home on one that does not, no sign-in is taken.
 #[cfg(target_os = "linux")]
 fn no_lists(file: &std::fs::File) -> bool {
     use std::os::fd::AsRawFd;
@@ -1091,16 +1109,91 @@ fn no_lists(file: &std::fs::File) -> bool {
     })
 }
 
-/// Never known elsewhere: a Mac's lists let others in past any mode, and are
-/// not read here. Nothing is lost by it, for what a Mac's own default (umask
-/// `022`) makes is its owner's alone to write.
-#[cfg(not(target_os = "linux"))]
+/// Whether no access list lets anyone into a file, or a folder, past its
+/// mode, which shows nothing of a Mac's lists. Any doubt is a no.
+///
+/// Without a list only [`libc::ENOENT`], "there is none", is a yes, and only
+/// on a volume that keeps them: macOS says the same of one that does not (some
+/// network homes), which may hold others to rules of its own. With one, each
+/// entry must deny: macOS itself puts `everyone deny delete` on a home and the
+/// folders in it, and that lets nobody in.
+#[cfg(target_os = "macos")]
+fn no_lists(file: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    let errno = || std::io::Error::last_os_error().raw_os_error();
+    // SAFETY: acl_get_fd_np of a descriptor held here; what it gives is this
+    // function's to free, which `List` does once.
+    let list = List(unsafe { mac_acl::acl_get_fd_np(file.as_raw_fd(), mac_acl::ACL_TYPE_EXTENDED) });
+    if list.0.is_null() {
+        // SAFETY: fpathconf of a descriptor held here takes no pointer.
+        return errno() == Some(libc::ENOENT) && unsafe { libc::fpathconf(file.as_raw_fd(), libc::_PC_EXTENDED_SECURITY_NP) } > 0;
+    }
+    let mut which = mac_acl::ACL_FIRST_ENTRY;
+    loop {
+        let mut entry: mac_acl::Entry = std::ptr::null_mut();
+        // SAFETY: a list held by `list`, and a live local for the entry.
+        // Unlike other systems', a Mac's answers 0 for an entry, and -1 with
+        // `EINVAL` past the last one.
+        if unsafe { mac_acl::acl_get_entry(list.0, which, &mut entry) } != 0 {
+            return errno() == Some(libc::EINVAL);
+        }
+        let mut tag: mac_acl::Tag = 0;
+        // SAFETY: `entry` points into the list `list` holds, just given for
+        // it, and `tag` is a live local.
+        if unsafe { mac_acl::acl_get_tag_type(entry, &mut tag) } != 0 || tag != mac_acl::ACL_EXTENDED_DENY {
+            return false;
+        }
+        which = mac_acl::ACL_NEXT_ENTRY;
+    }
+}
+
+/// An access list macOS gave, freed as it is let go.
+#[cfg(target_os = "macos")]
+struct List(mac_acl::Acl);
+
+#[cfg(target_os = "macos")]
+impl Drop for List {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: given by acl_get_fd_np, and freed here alone.
+            unsafe { mac_acl::acl_free(self.0) };
+        }
+    }
+}
+
+/// `<sys/acl.h>`, which the `libc` crate leaves out: part of libSystem, that
+/// every program on a Mac is linked with.
+#[cfg(target_os = "macos")]
+mod mac_acl {
+    use libc::{c_int, c_uint, c_void};
+
+    /// `acl_t` and `acl_entry_t`: each a pointer to what only it knows.
+    pub(super) type Acl = *mut c_void;
+    pub(super) type Entry = *mut c_void;
+    /// `acl_tag_t`.
+    pub(super) type Tag = c_uint;
+
+    pub(super) const ACL_TYPE_EXTENDED: c_uint = 0x100;
+    pub(super) const ACL_FIRST_ENTRY: c_int = 0;
+    pub(super) const ACL_NEXT_ENTRY: c_int = -1;
+    pub(super) const ACL_EXTENDED_DENY: Tag = 2;
+
+    unsafe extern "C" {
+        pub(super) fn acl_get_fd_np(fd: c_int, kind: c_uint) -> Acl;
+        pub(super) fn acl_get_entry(acl: Acl, which: c_int, entry: *mut Entry) -> c_int;
+        pub(super) fn acl_get_tag_type(entry: Entry, tag: *mut Tag) -> c_int;
+        pub(super) fn acl_free(of: *mut c_void) -> c_int;
+    }
+}
+
+/// Never known elsewhere, so nothing is taken there.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn no_lists(_file: &std::fs::File) -> bool {
     false
 }
 
-fn read_text(base: &Path, rel: &str) -> Result<Zeroizing<String>, LocalSigninFault> {
-    text_of(read_plain(base, rel, FILE_MOST)?)
+fn read_text(places: &Places, base: &Path, rel: &str) -> Result<Zeroizing<String>, LocalSigninFault> {
+    text_of(read_plain(places, base, rel)?)
 }
 
 fn text_of(bytes: Zeroizing<Vec<u8>>) -> Result<Zeroizing<String>, LocalSigninFault> {
@@ -1108,12 +1201,12 @@ fn text_of(bytes: Zeroizing<Vec<u8>>) -> Result<Zeroizing<String>, LocalSigninFa
 }
 
 /// `rel` under `base`, whole ([`open_plain`]).
-fn read_plain(base: &Path, rel: &str, most: u64) -> Result<Zeroizing<Vec<u8>>, LocalSigninFault> {
-    read_as(base, rel, most, Others::MayNotWrite)
+fn read_plain(places: &Places, base: &Path, rel: &str) -> Result<Zeroizing<Vec<u8>>, LocalSigninFault> {
+    read_as(base, rel, Others::MayNotWrite, places.alone)
 }
 
-fn read_as(base: &Path, rel: &str, most: u64, others: Others) -> Result<Zeroizing<Vec<u8>>, LocalSigninFault> {
-    whole(&open_plain(base, rel, most, others)?, most)
+fn read_as(base: &Path, rel: &str, others: Others, alone: Alone) -> Result<Zeroizing<Vec<u8>>, LocalSigninFault> {
+    whole(&open_plain(base, rel, FILE_MOST, others, alone)?, FILE_MOST)
 }
 
 /// All of an open file, wiped as it is let go.
@@ -1141,19 +1234,19 @@ fn fault_of_io(err: &std::io::Error) -> LocalSigninFault {
 /// none followed where it is a link; never waits on a FIFO. What was opened
 /// must be a plain file with one name, this user's, that nobody else may
 /// write ([`Others`]), of at most `most` bytes.
+///
+/// Its mode says so only where no access list says more: one on the file, or
+/// one that cannot be ruled out, refuses it, unless a folder on the way lets
+/// nobody else through, by its own mode and with no such list either.
 #[cfg(unix)]
-fn open_plain(base: &Path, rel: &str, most: u64, others: Others) -> Result<std::fs::File, LocalSigninFault> {
+fn open_plain(base: &Path, rel: &str, most: u64, others: Others, alone: Alone) -> Result<std::fs::File, LocalSigninFault> {
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let mut at = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC).open(base).map_err(|err| fault_of_io(&err))?;
     // SAFETY: getuid takes nothing and cannot fail.
     let me = unsafe { libc::getuid() };
-    let alone = match others {
-        Others::MayNotWrite => None,
-        Others::OwnGroupMayWrite(alone) => Some(alone),
-    };
     // A folder's mode shuts others out only where no list lets them in.
-    let shut = |dir: &std::fs::File| alone.is_some_and(|alone| dir.metadata().is_ok_and(|meta| meta.uid() == me && meta.mode() & 0o077 == 0) && (alone.no_lists)(dir));
+    let shut = |dir: &std::fs::File| dir.metadata().is_ok_and(|meta| meta.uid() == me && meta.mode() & 0o077 == 0) && (alone.no_lists)(dir);
     // Whether a folder on the way lets nobody else through.
     let mut private = shut(&at);
     let mut parts = rel.split('/').peekable();
@@ -1174,9 +1267,10 @@ fn open_plain(base: &Path, rel: &str, most: u64, others: Others) -> Result<std::
         private |= parts.peek().is_some() && shut(&at);
     }
     let meta = at.metadata().map_err(|err| fault_of_io(&err))?;
-    let group_may = alone.is_some_and(|alone| (alone.no_lists)(&at) && (private || (alone.own_group)(meta.gid())));
+    let unlisted = (alone.no_lists)(&at);
+    let group_may = others == Others::OwnGroupMayWrite && unlisted && (private || (alone.own_group)(meta.gid()));
     let writable = if group_may { 0o002 } else { 0o022 };
-    if !meta.is_file() || meta.nlink() != 1 || meta.uid() != me || meta.mode() & writable != 0 || meta.len() > most {
+    if !meta.is_file() || meta.nlink() != 1 || meta.uid() != me || meta.mode() & writable != 0 || meta.len() > most || !(private || unlisted) {
         return Err(LocalSigninFault::Unreadable);
     }
     Ok(at)
@@ -1184,7 +1278,7 @@ fn open_plain(base: &Path, rel: &str, most: u64, others: Others) -> Result<std::
 
 /// No built-in here runs on Windows: nothing is looked for there.
 #[cfg(not(unix))]
-fn open_plain(_base: &Path, _rel: &str, _most: u64, _others: Others) -> Result<std::fs::File, LocalSigninFault> {
+fn open_plain(_base: &Path, _rel: &str, _most: u64, _others: Others, _alone: Alone) -> Result<std::fs::File, LocalSigninFault> {
     Err(LocalSigninFault::NotFound)
 }
 
@@ -1199,10 +1293,10 @@ struct Database {
 }
 
 impl Database {
-    fn open(base: &Path, rel: &str) -> Result<Database, LocalSigninFault> {
+    fn open(base: &Path, rel: &str, alone: Alone) -> Result<Database, LocalSigninFault> {
         let mut files = Vec::new();
         for suffix in ["", "-wal", "-shm", "-journal"] {
-            match open_plain(base, &format!("{rel}{suffix}"), DATABASE_MOST, Others::MayNotWrite) {
+            match open_plain(base, &format!("{rel}{suffix}"), DATABASE_MOST, Others::MayNotWrite, alone) {
                 Ok(file) => files.push((suffix, file)),
                 Err(LocalSigninFault::NotFound) if !suffix.is_empty() => {}
                 Err(fault) => return Err(fault),
@@ -1266,15 +1360,15 @@ impl Drop for Scratch {
 /// `account`'s credential in gcloud's database at `rel` under `base`: read
 /// from a copy of the very files that were checked, taken again where gcloud
 /// wrote to them meanwhile.
-fn gcloud_credential(base: &Path, rel: &str, adopting: &Path, account: &str) -> Result<SqlValue, LocalSigninFault> {
+fn gcloud_credential(base: &Path, rel: &str, alone: Alone, adopting: &Path, account: &str) -> Result<SqlValue, LocalSigninFault> {
     for _ in 0..DATABASE_TRIES {
-        let source = Database::open(base, rel)?;
+        let source = Database::open(base, rel, alone)?;
         let before = source.stamps();
         let scratch = Scratch::make(adopting).map_err(|_| LocalSigninFault::Unreadable)?;
         source.copy_into(&scratch.0)?;
         // The same files still, under the same names, none of them written
         // to: a copy of one moment.
-        if before.is_some() && before == source.stamps() && before == Database::open(base, rel)?.stamps() {
+        if before.is_some() && before == source.stamps() && before == Database::open(base, rel, alone)?.stamps() {
             return credential_in(&scratch.0.join("credentials.db"), account);
         }
     }
@@ -1638,6 +1732,118 @@ pub(super) fn close_open(runner: &Runner, integration: &str, profile: &str) -> R
     Ok(())
 }
 
+// --------------------------------------------- a sign-in this machine shares
+
+/// The mark in a profile's folder of a sign-in it shares with this machine's
+/// own gcloud ([`SHARED`]), if there. Anything of that name is one; what
+/// cannot be looked at, or read, is an error, never a no.
+fn shared_mark(dir: &Path) -> Result<Option<String>, String> {
+    let at = dir.join(SHARED);
+    match std::fs::symlink_metadata(&at) {
+        Ok(_) => std::fs::read_to_string(&at).map(Some).map_err(|err| err.to_string()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+/// Whether a profile is marked so, asked before it is signed out. An error
+/// where that cannot be told: nothing is to be revoked then.
+///
+/// Under the profile's lock, taken by the caller, and once what an adoption
+/// left open is closed ([`close_open`]).
+pub(super) fn is_shared(runner: &Runner, integration: &str, profile: &str) -> Result<bool, String> {
+    match std::fs::symlink_metadata(runner.profile_dir(integration, profile)?.join(SHARED)) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(runner.redact(&format!("the profile could not be signed out, for whose sign-in it has could not be read: {err}"))),
+    }
+}
+
+/// Signs a profile out that shares this machine's own gcloud sign-in, by
+/// removing Pill's copy with the profile's folder and secrets: `gcloud auth
+/// revoke` would end the account's sign-ins at Google, and the person's own
+/// gcloud with them. None for any other, whose own sign-out is run. An error
+/// where it cannot be told which it is ([`is_shared`]), or the copy could not
+/// be removed: nothing is to be revoked then either.
+///
+/// Under the profile's lock, as [`is_shared`].
+pub(super) fn sign_out_shared(runner: &Runner, integration: &str, profile: &str) -> Result<Option<&'static str>, String> {
+    if !is_shared(runner, integration, profile)? {
+        return Ok(None);
+    }
+    let dir = runner.profile_dir(integration, profile)?;
+    // Before the mark, which goes with the folder: one left behind without
+    // its mark would be revoked by the next sign-out.
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        match std::fs::remove_file(dir.join(format!("credentials.db{suffix}"))) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(runner.redact(&format!("the profile's copy of the sign-in could not be removed: {err}"))),
+            _ => {}
+        }
+    }
+    runner.profile_wipe(integration, profile)?;
+    Ok(Some(SHARED_REMOVED))
+}
+
+/// The mark of a sign-in shared with this machine ([`SHARED`]) as one of the
+/// profile's own starts: what may be let go of once that has passed
+/// ([`signed_in_anew`]).
+pub(super) struct Shared(String);
+
+/// What a profile shares with this machine as `step` starts, under the
+/// profile's lock. None where nothing is, where the step is no sign-in, and
+/// where it cannot be told: the mark then stays, and nothing shared is ever
+/// revoked.
+pub(super) fn shared_before(runner: &Runner, integration: &str, profile: &str, step: OwnerStep) -> Option<Shared> {
+    if !matches!(step, OwnerStep::Login | OwnerStep::LoginComplete) {
+        return None;
+    }
+    shared_mark(&runner.profile_dir(integration, profile).ok()?).ok()?.map(Shared)
+}
+
+/// A sign-in of the profile's own passed. Of the shared account again, it is
+/// shared still, whatever its token: Google revokes all an account gave a
+/// program at once, so ending the new one would end this machine's too. Of
+/// another account, it stands beside the shared one in gcloud's database,
+/// whose `auth revoke --all` would end both: the shared one is taken out, and
+/// only then the mark, so its next sign-out revokes as any does. Kept marked
+/// where the shared one could not be taken out.
+///
+/// Under the profile's lock. A profile removed, signed out or adopted for
+/// again meanwhile has another mark or none, and is left alone.
+pub(super) fn signed_in_anew(runner: &Runner, integration: &str, profile: &str, Shared(mark): &Shared) {
+    let let_go = || -> Result<(), String> {
+        let dir = runner.profile_dir(integration, profile)?;
+        if shared_mark(&dir)?.as_ref() != Some(mark) {
+            return Ok(());
+        }
+        let account = mark.lines().nth(1).filter(|account| !account.is_empty()).ok_or("whose sign-in is shared is not said")?;
+        let conn = credentials(&dir, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|err| err.to_string())?;
+        let others: i64 = conn.query_row("SELECT count(*) FROM credentials WHERE account_id <> ?1 COLLATE NOCASE", [account], |row| row.get(0)).map_err(|err| err.to_string())?;
+        if others == 0 {
+            return Ok(());
+        }
+        // Written over, not only let go of.
+        conn.pragma_update(None, "secure_delete", true).map_err(|err| err.to_string())?;
+        conn.execute("DELETE FROM credentials WHERE account_id = ?1 COLLATE NOCASE", [account]).map_err(|err| err.to_string())?;
+        // Where gcloud keeps a log beside it, what was there is in the log
+        // too: emptied where it can be.
+        if conn.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0)).is_ok_and(|mode| mode.eq_ignore_ascii_case("wal")) {
+            let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        }
+        drop(conn);
+        std::fs::remove_file(dir.join(SHARED)).map_err(|err| err.to_string())
+    };
+    if let Err(why) = let_go() {
+        tracing::warn!(integration, profile, "a profile signed in anew is still held to share this machine's own sign-in, so signing it out revokes nothing: {}", runner.redact(&why));
+    }
+}
+
+/// gcloud's credential database in a profile's folder.
+fn credentials(dir: &Path, how: rusqlite::OpenFlags) -> rusqlite::Result<rusqlite::Connection> {
+    let database = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()).join("credentials.db");
+    rusqlite::Connection::open_with_flags(database, how | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW)
+}
+
 /// A copy not yet checked: a profile of its own under a slug nobody is
 /// given, and its [`Record`]; gone from the machine when dropped, whatever
 /// happened.
@@ -1689,6 +1895,7 @@ impl<'a> Staged<'a> {
             super::seed_one(&dir, path, bytes, true)?;
         }
         if let Some((account, value)) = &found.gcloud {
+            super::seed_one(&dir, SHARED, format!("{}\n{account}\n", uuid::Uuid::new_v4().simple()).as_bytes(), true)?;
             // Made `0600` and empty first: SQLite keeps the file's mode.
             super::seed_one(&dir, "credentials.db", b"", true)?;
             let conn = rusqlite::Connection::open_with_flags(dir.join("credentials.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|err| err.to_string())?;

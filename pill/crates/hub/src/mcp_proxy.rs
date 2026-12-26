@@ -222,7 +222,11 @@ pub const NOT_GIVEN: &str = "this MCP server is not this thread's to use here";
 pub const NOT_HERE: &str = "this thread does not run at this place";
 /// What a caller is told of a thread whose turn has ended.
 pub const TURN_ENDED: &str = "this thread's turn has ended: it can call nothing until its next turn";
-/// What a caller is told when the server's host cannot take the call.
+/// What a caller is told of a server whose machine still keeps the sign-in
+/// of a profile removed from under this one's name ([`McpHub::clean_start`]).
+pub const NOT_CLEAN: &str = "a removed profile's sign-in is still on this MCP server's machine under the same name, and could not be cleared: try again once that machine answers";
+/// What a caller is told when the server's host is away, or does not speak
+/// the hub's MCP servers.
 pub const HOST_AWAY: &str = "this MCP server's machine is offline, or runs a pill.dev without the hub's MCP servers";
 /// What a caller is told when the server's host is a Windows machine, and
 /// the server is one held in its host's own sandbox ([`McpHub::cannot_hold`]).
@@ -748,6 +752,10 @@ struct State {
     touches: u64,
     /// What each host was last sent (a hash of it, never its secrets).
     catalogs: HashMap<NodeId, String>,
+    /// What each host's last catalog left out, by integration and slug: a
+    /// removed profile's sign-in was there still under that name
+    /// ([`McpHub::clean_start`]).
+    left_out: HashMap<NodeId, HashSet<(String, String)>>,
     /// Tests asked of hosts, waiting for their answers.
     tests: HashMap<String, (NodeId, McpServerId, oneshot::Sender<McpTestResult>)>,
     /// Closes of every session of a thread with a server ([`McpHub::revoke`])
@@ -2076,8 +2084,10 @@ impl McpHub {
         // Its session opened: a sign-in the hub keeps for it is renewed and
         // on its machine first. Waited for without holding its place among
         // the messages being checked.
+        // Before that, what a removed profile left there under its name goes.
         if let Some((integration, profile)) = admit.source.as_ref().filter(|_| opens(&req.message)) {
             drop(permit.take());
+            Box::pin(self.clean_start(integration, profile.as_ref(), host)).await?;
             self.sign_in_ready(integration, profile.as_ref(), host).await?;
             // Checked again after the wait: signed out, taken away or moved
             // meanwhile, it is never opened.
@@ -2359,6 +2369,43 @@ impl McpHub {
             Admitted::NotGiven => Err((MCP_ACCESS_DENIED, NOT_GIVEN)),
             Admitted::TurnOver => Err((MCP_ACCESS_DENIED, TURN_ENDED)),
         }
+    }
+
+    /// Whether `host`'s last catalog left out a server of `integration` (of
+    /// that profile's slug, where given) for what a removed one had there.
+    fn left_out(&self, host: &NodeId, integration: &str, slug: Option<&str>) -> bool {
+        self.state().left_out.get(host).is_some_and(|left| left.iter().any(|(of, profile)| of == integration && slug.is_none_or(|slug| slug == profile)))
+    }
+
+    /// Before a `stdio_mcp` server's session is opened on `host`: what a
+    /// profile removed from under its profile's slug left there is wiped
+    /// ([`crate::files::Files::ensure_profile_clean`]), and `host` told of the
+    /// server, which was left out of its catalog until then
+    /// ([`McpHub::push_catalogs`]). Refused where it could not be: its server
+    /// would start signed in as the one removed.
+    async fn clean_start(&self, integration: &str, profile: Option<&IntegrationProfileId>, host: &NodeId) -> Result<(), Refusal> {
+        let Some(files) = self.way.get().and_then(Weak::upgrade).and_then(|way| way.files().cloned()) else { return Ok(()) };
+        if !files.wipes_pending_of(host, integration) && !self.left_out(host, integration, None) {
+            return Ok(());
+        }
+        let slug = match profile.cloned() {
+            Some(wanted) => {
+                let row = self.record.read(move |store| store.find::<IntegrationProfileRow>(wanted.as_str())).await.map_err(|_| (MCP_HOST_OFFLINE, NOT_READY))?;
+                row.ok_or((MCP_ACCESS_DENIED, NOT_GIVEN))?.slug
+            }
+            None => pill_proto::integrations_exec::DEFAULT_PROFILE.to_owned(),
+        };
+        let key = (host.clone(), integration.to_owned(), slug);
+        if !files.wipe_pending(&key) && !self.left_out(host, integration, Some(&key.2)) {
+            return Ok(());
+        }
+        if let Err(why) = files.ensure_profile_clean(&key).await {
+            eprintln!("pill-hub: {integration}'s MCP server was not opened: {}", why.into_message());
+            return Err((MCP_HOST_OFFLINE, NOT_CLEAN));
+        }
+        // On its line ahead of the message that opens it.
+        self.push_catalogs(Some(host), false).await;
+        Ok(())
     }
 
     /// The sign-in the hub keeps for a `stdio_mcp` server's profile
@@ -3194,6 +3241,7 @@ impl McpHub {
         };
         #[cfg(test)]
         self.outbox.paused(CATALOGS_READ).await;
+        let files = self.way.get().and_then(Weak::upgrade).and_then(|way| way.files().cloned());
         for (host, said) in hosts {
             let conn = said.conn;
             let Some(rows) = rows.get(&host) else { continue };
@@ -3204,13 +3252,33 @@ impl McpHub {
             // there ([`McpHub::cannot_hold`]), and a thread on that machine
             // is told why by the machine itself, or, where it would not know
             // why, by the hub ([`McpHub::resolve_turn`]).
-            let servers = catalog_servers(own, integrations.get(&host).cloned().unwrap_or_default(), said);
+            // One whose profile's name a removed one still has there is not:
+            // it would start signed in as that one. Looked at after the
+            // record: a removal is pending before the record says so.
+            let mut integrations = integrations.get(&host).cloned().unwrap_or_default();
+            let mut left_out = HashSet::new();
+            if let Some(files) = &files {
+                integrations.retain(|spec| {
+                    let Some(run) = &spec.integration else { return true };
+                    let pending = files.wipe_pending(&(host.clone(), run.integration_id.clone(), run.profile.clone()));
+                    if pending {
+                        left_out.insert((run.integration_id.clone(), run.profile.clone()));
+                    }
+                    !pending
+                });
+            }
+            let servers = catalog_servers(own, integrations, said);
             let catalog = McpHostCatalog { id: self.id("mcp-catalog"), servers };
             let print = fingerprint(&catalog.servers);
             {
                 let mut state = self.state();
                 if !state.speaks.get(&host).is_some_and(|speaks| !speaks.sandbox && speaks.conn == conn) || self.outbox.connection(&host) != Some(conn) {
                     continue;
+                }
+                if left_out.is_empty() {
+                    state.left_out.remove(&host);
+                } else {
+                    state.left_out.insert(host.clone(), left_out);
                 }
                 if !force && state.catalogs.get(&host) == Some(&print) {
                     continue;
@@ -4325,7 +4393,12 @@ impl McpHub {
         self.state().view_sessions.insert(key.clone(), ViewSession { host: host.clone(), elicited: elicited.clone() });
         let _end = ViewHostEnd { hub: self, key: key.clone(), host: host.clone() };
         // A sign-in the hub keeps for it, on its machine before it is opened.
-        match tokio::time::timeout_at(opened_by, self.sign_in_ready(&call.integration, call.profile.as_ref(), host)).await {
+        // Before that, what a removed profile left there under its name goes.
+        let readied = async {
+            Box::pin(self.clean_start(&call.integration, call.profile.as_ref(), host)).await?;
+            self.sign_in_ready(&call.integration, call.profile.as_ref(), host).await
+        };
+        match tokio::time::timeout_at(opened_by, readied).await {
             Ok(Ok(())) => {}
             _ => return Err(ViewMcpError::NotRun),
         }
@@ -13767,5 +13840,102 @@ mod tests {
         let (used, status, summary) = at.settled(&ask).await;
         assert!(used && status == "cancelled" && summary.starts_with("Not sent: its machine went away"), "{summary}");
         assert!(at.mail.state().pending.is_empty() && at.mail.state().waiting_host.is_empty(), "not sent again");
+    }
+
+    /// A removed profile's MCP server, and one of the same name added since,
+    /// on the machine that keeps both sign-ins under that name: until the old
+    /// one is wiped there the new one is not among what the machine may start,
+    /// and is not opened through the hub; opened, it finds nothing of the
+    /// old one's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_server_of_a_profile_added_again_never_starts_on_the_removed_ones_sign_in() {
+        use crate::integrations::tests::{Machine, Wiping};
+        use serde_json::json;
+        let (dir, hub, me) = crate::remote_mcp_oauth::tests::a_hub("mcp-clean-start", None).await;
+        let mail = hub.way.mcp().expect("the hub's servers").clone();
+        let made = |command: &'static str, args: serde_json::Value| {
+            let (way, me) = (hub.way.clone(), me.clone());
+            async move {
+                match way.send(me, None, command, args, vec![]).await.unwrap_or_else(|why| panic!("{command}: {why:?}")).output {
+                    pill_proto::Output::Created { row, .. } => row.id,
+                    _ => String::new(),
+                }
+            }
+        };
+        made("harness.add", json!({ "name": "a-harness", "version": "1" })).await;
+        let host: NodeId = made("node.pair", json!({ "name": "Studio", "public_key": crate::keys::digest("a-studios-key") })).await.parse().unwrap();
+        let caller: NodeId = made("node.pair", json!({ "name": "Laptop", "public_key": crate::keys::digest("a-laptops-key") })).await.parse().unwrap();
+        let project = made("project.create", json!({ "name": "Research" })).await;
+        let thread: ThreadId = made("thread.create", json!({ "title": "Ask", "harness": "a-harness", "project": project })).await.parse().unwrap();
+        let machine = Machine::connect(&hub, &host, 1);
+        let (line, mut at_caller) = mail.outbox.line();
+        assert!(mail.outbox.put(&caller, 1, line).installed());
+        mail.link_up(&host, 1, &[HUB_MCP_PROXY_FEATURE.to_owned()], false).await;
+        made("integration.connect", json!({ "integration_id": "perplexity", "default_node": host })).await;
+        made("integration.set_access", json!({ "place": { "kind": "project", "project": project }, "integration_id": "perplexity", "all_profiles": true, "max_capability_tier": "read_only" })).await;
+        // A profile of that name, found good, and its server as the thread
+        // is given it.
+        let added = async || {
+            let profile: IntegrationProfileId = made("integration.profile_add", json!({ "integration_id": "perplexity", "name": "Work", "slug": "work", "capability_tier": "read_only" })).await.parse().unwrap();
+            let checked = pill_proto::IntegrationProfileChecked::found(profile.clone(), pill_proto::ProfileAuthState::Ok, None);
+            hub.record.hub(format!("signed-in-{profile}"), pill_proto::Command::HubIntegrationProfileChecked(checked)).await.unwrap();
+            mail.refresh_soon();
+            let row = thread_row(&hub.record, &thread).await;
+            let runtime = EffectiveRuntime::Node { node: caller.clone() };
+            let given = mail.resolve_turn(&row, Some(&runtime), &caller, false).await.unwrap();
+            let server = given.iter().find(|s| s.integration.as_deref() == Some("perplexity")).unwrap_or_else(|| panic!("given: {given:?}")).id.clone();
+            mail.state().note_given((caller.clone(), thread.clone()), Given { runtime, servers: vec![server.clone()], turn: None });
+            (profile, server)
+        };
+        mail.transcripts.set(&thread, crate::transcripts::Meta::Link(Some(caller.clone())));
+        written(&mail, &caller, &thread, 1, vec![turn_started()]).await;
+        let open = |server: &McpServerId, call_id: &str| {
+            let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+            mail.take_req(&caller, McpProxyReq { call_id: call_id.into(), thread: thread.clone(), server: server.clone(), session_id: Some(format!("s-{call_id}")), message, expects_reply: true });
+        };
+
+        let (old, server) = added().await;
+        machine.keep("perplexity", "work", "secret-P");
+        let told = machine.told();
+        mail.push_catalogs(Some(&host), true).await;
+        machine.told_since(told).await;
+        assert!(machine.may_start("work"));
+        open(&server, "old");
+        let opened = reply_to(&mut at_caller, "old").await.message.expect("opened");
+        assert_eq!(opened["result"]["serverInfo"]["name"], "secret-P", "the premise: a server starts on what is kept there: {opened}");
+
+        // Removed as the machine is slow to wipe it, and added again.
+        machine.wipes(Wiping::Holds);
+        made("integration.profile_remove", json!({ "profile": old })).await;
+        let (_, server) = added().await;
+        let told = machine.told();
+        mail.push_catalogs(Some(&host), true).await;
+        machine.told_since(told).await;
+        assert!(!machine.may_start("work"), "left out while it is wiped");
+        open(&server, "early");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!machine.seen().iter().any(|seen| seen == "start work: nothing") && machine.starts() == 1, "it waits: {:?}", machine.seen());
+        // The machine will not: the server is not opened, now or asked again.
+        machine.wipes(Wiping::Refuses);
+        let refused = reply_to(&mut at_caller, "early").await;
+        assert!(serde_json::to_string(&refused).unwrap().contains(NOT_CLEAN), "{refused:?}");
+        open(&server, "again");
+        let refused = reply_to(&mut at_caller, "again").await;
+        assert!(serde_json::to_string(&refused).unwrap().contains(NOT_CLEAN), "{refused:?}");
+        let told = machine.told();
+        mail.push_catalogs(Some(&host), true).await;
+        machine.told_since(told).await;
+        assert!(!machine.may_start("work") && machine.starts() == 1, "{:?}", machine.seen());
+        assert_eq!(machine.kept("perplexity", "work").as_deref(), Some("secret-P"), "still there");
+
+        // It does: wiped, told of the server, then asked to open it.
+        machine.wipes(Wiping::Does);
+        open(&server, "clean");
+        let opened = reply_to(&mut at_caller, "clean").await.message.expect("opened");
+        assert_eq!(opened["result"]["serverInfo"]["name"], "nothing", "{opened}");
+        assert!(machine.may_start("work") && machine.starts() == 2);
+        assert!(!machine.seen().iter().skip_while(|seen| *seen != "start work: secret-P").skip(1).any(|seen| seen.contains("secret-P")), "{:?}", machine.seen());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

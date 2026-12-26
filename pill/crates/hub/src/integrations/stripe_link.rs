@@ -1023,7 +1023,7 @@ async fn run(way: &WayIn, entry: &Entry, profile: Option<&IntegrationProfileRow>
     let planned = plan_profile(entry, profile, plan_run_for_tier(entry, &slug, tier, argv)?)?;
     let files = way.files().ok_or("the hub is still starting: retry")?;
     let op = IntegrationOp::Exec { run: planned, timeout_ms: RUN_MS, max_output_bytes: EXEC_OUTPUT_DEFAULT, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
-    match files.integration(node, op, Duration::from_millis(RUN_MS) + ANSWER_GRACE).await? {
+    match files.integration_for_profile(node, profile.map(|row| &row.id), op, Duration::from_millis(RUN_MS) + ANSWER_GRACE).await? {
         IntegrationResult::Ran(out) => Ok(out),
         IntegrationResult::Refused { reason } => Err(reason),
         other => Err(format!("the machine answered something else: {}", kind(&other))),

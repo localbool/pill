@@ -1945,8 +1945,8 @@ pub fn app_named(entry: &Entry, answered: IntegrationResult) -> IntegrationResul
 }
 
 /// The host's check of a profile's sign-in ([`plan_probe`]), for the owner
-/// alone, on the machine that keeps it.
-pub async fn probe(way: &WayIn, actor: &Actor, node: &NodeId, op: IntegrationOp) -> Result<IntegrationResult, String> {
+/// alone, on the machine that keeps it. `profile`: the one it was planned for.
+pub async fn probe(way: &WayIn, actor: &Actor, node: &NodeId, profile: Option<&pill_proto::IntegrationProfileId>, op: IntegrationOp) -> Result<IntegrationResult, String> {
     if !matches!(op, IntegrationOp::Probe { .. } | IntegrationOp::ExtensionPairPoll { .. }) {
         return Err("only a probe is a profile's check".into());
     }
@@ -1960,7 +1960,7 @@ pub async fn probe(way: &WayIn, actor: &Actor, node: &NodeId, op: IntegrationOp)
         IntegrationOp::Probe { timeout_ms, .. } => Duration::from_millis(timeout_ms.saturating_mul(2)),
         _ => Duration::from_millis(EXEC_TIMEOUT_DEFAULT_MS),
     };
-    files.integration(node, op, wait + ANSWER_GRACE).await
+    files.integration_for_profile(node, profile, op, wait + ANSWER_GRACE).await
 }
 
 /// What the hosting node runs for one of the manifest's own setup steps
@@ -2129,15 +2129,17 @@ pub fn plan_owner_step_for(entry: &Entry, row: Option<&IntegrationProfileRow>, s
 /// One of the manifest's own setup commands, for the owner alone, on the
 /// machine that keeps the profile.
 /// `code`: what goes in its one placeholder there, for a sign-in's second
-/// step alone ([`OwnerStep::LoginComplete`]).
-pub async fn owner_step(way: &WayIn, actor: &Actor, node: &NodeId, run: IntegrationRunSpec, step: OwnerStep, code: Option<SecretString>) -> Result<IntegrationResult, String> {
+/// step alone ([`OwnerStep::LoginComplete`]). `profile`: the one it was
+/// planned for.
+#[allow(clippy::too_many_arguments)] // A step as it is run, and whose.
+pub async fn owner_step(way: &WayIn, actor: &Actor, node: &NodeId, profile: Option<&pill_proto::IntegrationProfileId>, run: IntegrationRunSpec, step: OwnerStep, code: Option<SecretString>) -> Result<IntegrationResult, String> {
     let who = actor.clone();
     if !way.record.read(move |store| is_owner(store, &who)).await.map_err(|err| err.to_string())? {
         return Err("an integration's setup is the owner's alone".into());
     }
     let files = way.files().ok_or("the hub is still starting: retry")?;
     let op = IntegrationOp::OwnerStep { run, step, timeout_ms: EXEC_TIMEOUT_DEFAULT_MS, code };
-    files.integration(node, op, Duration::from_millis(EXEC_TIMEOUT_DEFAULT_MS) + ANSWER_GRACE).await
+    files.integration_for_profile(node, profile, op, Duration::from_millis(EXEC_TIMEOUT_DEFAULT_MS) + ANSWER_GRACE).await
 }
 
 /// The machine a thread's use of an integration runs on: the profile's (or
@@ -3223,7 +3225,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     }
     // Lost on the way (a timeout, the machine gone): it may have run, so the
     // guard keeps its outcome unknown.
-    let result = files.integration(&host, op, Duration::from_millis(timeout_ms) + grace).await?;
+    let result = files.integration_for_profile(&host, profile.as_ref().map(|row| &row.id), op, Duration::from_millis(timeout_ms) + grace).await?;
     oauth_pkce::missed(way, &host, &result);
     if matches!(&result, IntegrationResult::Refused { reason } if !refused_after_start(reason)) {
         // The machine refused it before it ran. One refused once its
@@ -6019,7 +6021,7 @@ async fn pair_step_on(way: &WayIn, actor: &Actor, integration: &str, profile: Op
         let client_on_host = proof_given(host_proof.as_ref()) && host_checked(way, &node, host_proof.clone()).await?;
         pair_gate(client_on_host, &machine)?;
     }
-    let answer = extension_pair(way, actor, &node, step, pair, store_url, host_proof).await?;
+    let answer = extension_pair(way, actor, &node, picked.as_ref().map(|row| &row.id), step, pair, store_url, host_proof).await?;
     // The node's own word that the screen is not on it, in the owner's.
     match answer {
         IntegrationResult::Refused { reason } if reason.starts_with("not_on_host") => Err(not_on_host(&machine)),
@@ -6043,8 +6045,10 @@ async fn host_checked(way: &WayIn, node: &NodeId, proof: Option<HostProof>) -> R
 /// when it cannot does the answer hold the link, which goes to the owner's
 /// screen as it is and is never kept or logged here. `store_url`: the
 /// manifest's page for [`PairStep::OpenStore`]. `host_proof` goes on to the
-/// node for the steps that need it, which checks it again.
-pub async fn extension_pair(way: &WayIn, actor: &Actor, node: &NodeId, step: PairStep, pair: ExtensionPairSpec, store_url: Option<String>, host_proof: Option<HostProof>) -> Result<IntegrationResult, String> {
+/// node for the steps that need it, which checks it again. `profile`: the one
+/// it was planned for, none for a new browser's setup.
+#[allow(clippy::too_many_arguments)] // A step as it is run, and whose.
+pub async fn extension_pair(way: &WayIn, actor: &Actor, node: &NodeId, profile: Option<&pill_proto::IntegrationProfileId>, step: PairStep, pair: ExtensionPairSpec, store_url: Option<String>, host_proof: Option<HostProof>) -> Result<IntegrationResult, String> {
     let who = actor.clone();
     let owner = way.record.read(move |store| is_owner(store, &who)).await.map_err(|err| err.to_string())?;
     if !owner {
@@ -6068,7 +6072,7 @@ pub async fn extension_pair(way: &WayIn, actor: &Actor, node: &NodeId, step: Pai
     // link, the clipboard).
     let steps = if matches!(op, IntegrationOp::ExtensionPairStart { .. }) { 7 } else { 4 };
     let files = way.files().ok_or("the hub is still starting: retry")?;
-    files.integration(node, op, Duration::from_millis(PAIR_STEP_MS * steps) + ANSWER_GRACE).await
+    files.integration_for_profile(node, profile, op, Duration::from_millis(PAIR_STEP_MS * steps) + ANSWER_GRACE).await
 }
 
 /// The owner's command for a step of an extension's setup, intercepted by
@@ -6504,6 +6508,13 @@ struct Target {
     at: Option<pill_proto::IntegrationCheckedAt>,
 }
 
+impl Target {
+    /// The profile an order of this step is planned for, if any.
+    fn planned(&self) -> Option<&pill_proto::IntegrationProfileId> {
+        self.row.as_ref().map(|row| &row.id)
+    }
+}
+
 /// A text argument, trimmed, or none.
 pub(crate) fn opt_text(args: &Value, key: &str) -> Result<Option<String>, pill_proto::Rejected> {
     match args.get(key) {
@@ -6610,7 +6621,7 @@ pub async fn client_secrets_status(way: &WayIn, actor: &Actor, args: &Value) -> 
     let names = secret_names(&target.entry, target.entry.provider_of(target.row.as_ref()));
     let files = way.files().ok_or("the hub is still starting: retry")?;
     let op = IntegrationOp::ProfileSecretsStatus { integration_id: target.entry.id.clone(), profile: slug_of(target.row.as_ref()) };
-    let present = match files.integration(&target.node, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await? {
+    let present = match files.integration_for_profile(&target.node, target.planned(), op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await? {
         IntegrationResult::SecretsStatus { present } => present,
         IntegrationResult::Refused { reason } => return Err(reason),
         other => return Err(format!("the machine answered something else: {}", kind(&other))),
@@ -7390,7 +7401,7 @@ async fn asked_first(way: &WayIn, actor: &Actor, target: &Target, provider: Opti
     let wait = Duration::from_millis(pill_proto::integrations_exec::LOCAL_PERMISSION_ASK_DEADLINE_MS) + ANSWER_GRACE;
     match files.integration(&target.node, ask, wait).await {
         Ok(IntegrationResult::LocalPermissionAsked { asked: true, reason: Some(reason) }) => Ok(IntegrationResult::Probed { found: true, ok: false, reason: Some(reason) }),
-        Ok(IntegrationResult::LocalPermissionAsked { asked: true, reason: None }) => probe(way, actor, &target.node, op).await,
+        Ok(IntegrationResult::LocalPermissionAsked { asked: true, reason: None }) => probe(way, actor, &target.node, target.planned(), op).await,
         // Nothing was asked (Dia, a permission refused already, another
         // question up), or it could not be put: the check stands, and is
         // not run a second time.
@@ -7446,7 +7457,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
             let named = named_secrets(&target.entry, provider, values.keys().cloned())?;
             let secrets = SecretMap(named.iter().map(|(key, env)| (env.clone(), values.get(key).cloned().unwrap_or_default())).collect());
             let op = IntegrationOp::ProfileSecretSet { integration_id: target.entry.id.clone(), profile: slug_of(target.row.as_ref()), secrets };
-            match files.integration(&target.node, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await.map_err(failed)? {
+            match files.integration_for_profile(&target.node, target.planned(), op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await.map_err(failed)? {
                 IntegrationResult::SecretsSaved { saved } => {
                     signed_in_again(way, &target.entry, target.row.as_ref());
                     Output::IntegrationSecretsSaved { ok: true, saved_keys: named.into_iter().filter(|(_, env)| saved.contains(env)).map(|(key, _)| key).collect() }
@@ -7460,7 +7471,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
             let order = plan_secret_import(&target.entry, target.row.as_ref(), opt_text(args, "provider")?.as_deref()).map_err(Rejected::invalid)?;
             let (name, env) = (order.name.clone(), order.env.clone());
             let op = IntegrationOp::ProfileSecretImport { integration_id: target.entry.id.clone(), profile: slug_of(target.row.as_ref()), source: order.source, env: order.env, pattern: order.pattern };
-            match files.integration(&target.node, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await.map_err(failed)? {
+            match files.integration_for_profile(&target.node, target.planned(), op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await.map_err(failed)? {
                 IntegrationResult::SecretImported { saved, account_label } => {
                     signed_in_again(way, &target.entry, target.row.as_ref());
                     Output::IntegrationSecretImported { ok: true, saved_keys: if saved.contains(&env) { vec![name] } else { Vec::new() }, account_label: account_label.as_deref().and_then(shown_account_label) }
@@ -7500,7 +7511,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
             }
             let envs: Vec<String> = if keys.is_empty() { Vec::new() } else { named.iter().map(|(_, env)| env.clone()).collect() };
             let op = IntegrationOp::ProfileSecretClear { integration_id: target.entry.id.clone(), profile: slug_of(target.row.as_ref()), keys: envs };
-            let answered = files.integration(&target.node, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await;
+            let answered = files.integration_for_profile(&target.node, target.planned(), op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await;
             if let Some(why) = held {
                 return Err(failed(why));
             }
@@ -7530,7 +7541,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
             };
             let op = plan_probe(&target.entry, target.row.as_ref(), EXEC_TIMEOUT_DEFAULT_MS).map_err(Rejected::invalid)?;
             let probed = match fresh {
-                Ok(()) => app_named(&target.entry, pair_checked(target.row.as_ref(), probe(way, actor, &target.node, op).await.map_err(failed)?, false)),
+                Ok(()) => app_named(&target.entry, pair_checked(target.row.as_ref(), probe(way, actor, &target.node, target.planned(), op).await.map_err(failed)?, false)),
                 Err(reason) => IntegrationResult::Refused { reason },
             };
             oauth_pkce::missed(way, &target.node, &probed);
@@ -7610,7 +7621,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
                 // OpenBao's one-time token (NI-W4): checked once the address
                 // answers, dropped on the machine at once, never kept.
                 let verify = vault_lease::credential_arg(&json!({ "credential": args.get("verify_token").cloned().unwrap_or(Value::Null) })).map_err(|why| Rejected::invalid(why.replace("credential", "verify_token")))?;
-                let probed = probe(way, actor, &target.node, op.clone()).await.map_err(failed)?;
+                let probed = probe(way, actor, &target.node, target.planned(), op.clone()).await.map_err(failed)?;
                 // The owner's press (`ask_permission: true`) has macOS ask
                 // where it has not yet; a look of the sheet's own never does.
                 let press = args.get("ask_permission").and_then(Value::as_bool);
@@ -7668,7 +7679,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
                 let (_, after_dashes) = owner_step_code_slot(&run.argv).map_err(Rejected::invalid)?;
                 owner_step_code_check(code.expose(), !after_dashes).map_err(Rejected::invalid)?;
             }
-            match owner_step(way, actor, &target.node, run, step, code).await.map_err(failed)? {
+            match owner_step(way, actor, &target.node, target.planned(), run, step, code).await.map_err(failed)? {
                 IntegrationResult::Ran(out) => {
                     if ends_server && out.exit_code == Some(0) {
                         signed_in_again(way, &target.entry, target.row.as_ref());
@@ -7830,11 +7841,25 @@ async fn signed_out(way: &WayIn, row: Option<&IntegrationProfileRow>) {
     }
 }
 
+/// A profile's copy on a machine that is to go ([`spawn_wipe_profiles`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WipeTarget {
+    pub integration_id: String,
+    /// The profile's slug, by which its machine knows it.
+    pub profile: String,
+    pub node: NodeId,
+    id: pill_proto::IntegrationProfileId,
+    /// Where it stood as this was read.
+    at: pill_proto::IntegrationCheckedAt,
+    /// Whether the owner's assistant may be told of it: read while it is
+    /// still there, and never of one kept for sealed work alone.
+    alert_assistant: bool,
+}
+
 /// What of the record a removed profile or connection leaves on its
-/// machines: each profile's integration, slug and machine
-/// (`integration.profile_remove`, `integration.disconnect`), read before the
-/// command is applied.
-pub fn wipe_targets(store: &SqliteStore, command: &Command) -> Result<Vec<(String, String, NodeId)>, pill_record::StoreError> {
+/// machines (`integration.profile_remove`, `integration.disconnect`), read
+/// before the command is applied.
+pub fn wipe_targets(store: &SqliteStore, command: &Command) -> Result<Vec<WipeTarget>, pill_record::StoreError> {
     let profiles: Vec<IntegrationProfileRow> = match command {
         Command::IntegrationProfileRemove(remove) => store.find::<IntegrationProfileRow>(remove.profile.as_str())?.into_iter().collect(),
         Command::IntegrationDisconnect(disconnect) => match store.find::<IntegrationConnectionRow>(disconnect.connection.as_str())? {
@@ -7852,39 +7877,245 @@ pub fn wipe_targets(store: &SqliteStore, command: &Command) -> Result<Vec<(Strin
 
 /// The one machine `profile` may have left its secrets and folder on: its
 /// own, or its connection's. None: it names no machine.
-pub fn wipe_target(store: &SqliteStore, profile: &IntegrationProfileRow) -> Result<Option<(String, String, NodeId)>, pill_record::StoreError> {
+pub fn wipe_target(store: &SqliteStore, profile: &IntegrationProfileRow) -> Result<Option<WipeTarget>, pill_record::StoreError> {
     let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == profile.integration_id);
-    Ok(pair_node(connection.as_ref(), Some(profile)).map(|node| (profile.integration_id.clone(), profile.slug.clone(), node)))
+    let Some(node) = pair_node(connection.as_ref(), Some(profile)) else { return Ok(None) };
+    // Not known is no, and no reason to leave its secrets where they are.
+    let alert_assistant = store.assistant_sees_integration_profile(&profile.id).unwrap_or_else(|err| {
+        eprintln!("pill-hub: whether the owner's assistant may be told of profile {} could not be read, so it is not: {err}", profile.id);
+        false
+    });
+    let at = pill_proto::IntegrationCheckedAt::of(connection.as_ref(), profile);
+    Ok(Some(WipeTarget { integration_id: profile.integration_id.clone(), profile: profile.slug.clone(), node, id: profile.id.clone(), at, alert_assistant }))
 }
 
-/// Wipes removed profiles off their machines ([`wipe_profiles`]) in a task
-/// of its own: the command that removed them is answered at once, and a
-/// machine slow or away never holds up the device's other commands. Also a
-/// profile that now signs in to a hosted MCP server, which leaves nothing
-/// on a machine: what a CLI before it kept there goes.
-pub fn spawn_wipe_profiles(way: &WayIn, targets: Vec<(String, String, NodeId)>) {
+/// Whether an order for that slug on that machine may still go there, by the
+/// record. One `planned` for a profile: only while that very profile is there,
+/// under that slug and kept on that machine (or, `moved_too`, on another by
+/// now; one that names no machine is set up on any). Another added since under
+/// its slug is not it. One planned for none: a slug some profile has there, or
+/// [`DEFAULT_PROFILE`], a connection's own use and what is set up on a machine
+/// before anything is connected.
+pub(crate) fn profile_still_on(store: &SqliteStore, (node, integration, slug): &crate::files::ProfileOnNode, planned: Option<&pill_proto::IntegrationProfileId>, moved_too: bool) -> Result<bool, pill_record::StoreError> {
+    let row = match planned {
+        Some(id) => store.find::<IntegrationProfileRow>(id.as_str())?,
+        None if slug == DEFAULT_PROFILE => return Ok(true),
+        None => store.all::<IntegrationProfileRow>()?.into_iter().find(|row| row.integration_id == *integration && row.slug == *slug),
+    };
+    let Some(row) = row.filter(|row| row.integration_id == *integration && row.slug == *slug) else { return Ok(false) };
+    if moved_too {
+        return Ok(true);
+    }
+    let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == row.integration_id);
+    Ok(pair_node(connection.as_ref(), Some(&row)).is_none_or(|kept| kept == *node))
+}
+
+impl WipeTarget {
+    fn key(&self) -> crate::files::ProfileOnNode {
+        (self.node.clone(), self.integration_id.clone(), self.profile.clone())
+    }
+
+    /// The same, its failure logged alone.
+    pub(crate) fn without_assistant_alert(self) -> WipeTarget {
+        WipeTarget { alert_assistant: false, ..self }
+    }
+
+    /// Whether its slug on its machine is another profile's by now, or this
+    /// one's again after a change: a wipe would take what that one keeps.
+    fn taken(&self, store: &SqliteStore) -> Result<bool, pill_record::StoreError> {
+        let Some(row) = store.all::<IntegrationProfileRow>()?.into_iter().find(|row| row.integration_id == self.integration_id && row.slug == self.profile) else { return Ok(false) };
+        let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == row.integration_id);
+        let here = pair_node(connection.as_ref(), Some(&row)).as_ref() == Some(&self.node);
+        Ok(here && (row.id != self.id || pill_proto::IntegrationCheckedAt::of(connection.as_ref(), &row) != self.at))
+    }
+}
+
+/// How long is waited before each time a wipe is tried again that was
+/// refused, or that its machine did not answer. Then what is left is told.
+const WIPE_BACKOFF: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
+/// The most of a machine's reason told.
+const WIPE_REASON_MOST: usize = 300;
+
+/// One wipe, with what is said where it fails.
+struct Wipe {
+    target: WipeTarget,
+    /// The integration's name, and its machine's.
+    name: String,
+    machine: String,
+    /// The one command its alert is sent under.
+    alert_id: String,
+}
+
+/// A removed profile's wipe, reserved before the record was told of the
+/// removal ([`reserve_wipes`]).
+pub(crate) struct ReservedWipe {
+    target: WipeTarget,
+    turn: crate::files::OwnedWipeTurn,
+}
+
+/// The first turn of a removed profile's wipe, and which removal it is
+/// ([`crate::files::Files::mark_unwiped`]).
+struct Removal {
+    turn: crate::files::OwnedWipeTurn,
+    number: u64,
+}
+
+/// Takes the turn of each wipe a removal leaves to do, before the record is
+/// told of it: from here on nothing of a profile added under the same slug
+/// reaches the machine before the wipe. Dropped, where the removal is not
+/// made, as if never taken. In one order, so two removals never wait for one
+/// another.
+pub(crate) async fn reserve_wipes(way: &WayIn, mut targets: Vec<WipeTarget>) -> Vec<ReservedWipe> {
+    let Some(files) = way.files() else { return Vec::new() };
+    targets.sort_by_key(WipeTarget::key);
+    targets.dedup_by_key(|target| target.key());
+    let mut reserved = Vec::with_capacity(targets.len());
+    for target in targets {
+        let turn = files.wipe_turn(&target.key()).await;
+        reserved.push(ReservedWipe { target, turn });
+    }
+    reserved
+}
+
+/// The removal was made: each profile is known not to be wiped yet, before
+/// its turn is let go of, then wiped ([`wipe_profiles`]) in a task of its own.
+/// The command that removed them is answered at once, and a machine slow or
+/// away never holds up the device's other commands.
+pub(crate) fn spawn_reserved_wipes(way: &WayIn, reserved: Vec<ReservedWipe>) {
+    let Some(files) = way.files().cloned() else { return };
+    let wipes: Vec<(Wipe, Option<Removal>)> = reserved
+        .into_iter()
+        .map(|ReservedWipe { target, turn }| {
+            let number = files.mark_unwiped(&target.key());
+            (wipe_of(way, &files, target), Some(Removal { turn, number }))
+        })
+        .collect();
+    if !wipes.is_empty() {
+        tokio::spawn(wipe_profiles(files, way.record.clone(), wipes));
+    }
+}
+
+/// Wipes off its machine what a profile kept there that now signs in to a
+/// hosted MCP server, which leaves nothing on one: what a CLI before it kept
+/// goes. The profile is the same one, so nothing is reserved for it.
+pub fn spawn_wipe_profiles(way: &WayIn, targets: Vec<WipeTarget>) {
     let Some(files) = way.files().cloned() else { return };
     if targets.is_empty() {
         return;
     }
-    tokio::spawn(wipe_profiles(files, targets));
+    let wipes = targets.into_iter().map(|target| (wipe_of(way, &files, target), None)).collect();
+    tokio::spawn(wipe_profiles(files, way.record.clone(), wipes));
 }
 
-/// Wipes removed profiles off their machines ([`IntegrationOp::ProfileWipe`]):
-/// their kept secrets and folders, so a profile of the same slug added later
-/// starts clean. Best effort, after the record command is kept: a machine
-/// away or from before is logged, never a refusal of what was done.
-pub async fn wipe_profiles(files: std::sync::Arc<crate::files::Files>, targets: Vec<(String, String, NodeId)>) {
-    let files = &files;
-    let wipes = targets.into_iter().map(|(integration_id, profile, node)| async move {
-        let op = IntegrationOp::ProfileWipe { integration_id: integration_id.clone(), profile: profile.clone() };
-        match files.integration(&node, op, Duration::from_millis(PAIR_STEP_MS)).await {
-            Ok(IntegrationResult::ProfileWiped { .. }) => {}
-            Ok(other) => eprintln!("pill-hub: profile {integration_id}/{profile} was not wiped from its machine: {}", kind(&other)),
-            Err(why) => eprintln!("pill-hub: profile {integration_id}/{profile} was not wiped from its machine: {why}"),
-        }
+fn wipe_of(way: &WayIn, files: &crate::files::Files, target: WipeTarget) -> Wipe {
+    Wipe {
+        name: way.custom_plugins.for_owner().get(&target.integration_id).map_or_else(|| target.integration_id.clone(), display_name),
+        machine: files.node_name(&target.node),
+        alert_id: way.command_id("integration-wipe-failed", target.id.as_str()),
+        target,
+    }
+}
+
+/// Each of `wipes`, all at once: over only once every one is done, or given
+/// up on and told ([`wipe_or_tell`]). One given up on is tried again only as
+/// a profile of the same slug is first used there
+/// ([`crate::files::Files::ensure_profile_clean`]).
+async fn wipe_profiles(files: std::sync::Arc<crate::files::Files>, record: crate::record::Record, wipes: Vec<(Wipe, Option<Removal>)>) {
+    let (files, record) = (&files, &record);
+    let wipes = wipes.into_iter().map(|(wipe, removal)| async move {
+        let node = &wipe.target.node;
+        wipe_or_tell(files, record, &wipe, removal, &WIPE_BACKOFF, move |op| async move { files.integration(node, op, Duration::from_millis(PAIR_STEP_MS)).await }).await;
     });
     futures_util::future::join_all(wipes).await;
+}
+
+/// Wipes one profile off its machine ([`IntegrationOp::ProfileWipe`]): its
+/// kept secrets and folder, so a profile of the same slug added later starts
+/// clean. After the record command is kept, so a machine away, from before
+/// or that refuses is never a refusal of what was done: it is asked again
+/// after each of `backoff`, then logged, and the owner's assistant is told
+/// what may still be there.
+///
+/// Each time in a turn of its own ([`crate::files::Files::wipe_turn`]), let go
+/// of while it waits. A `removal`'s first was taken before the record was
+/// told, so whatever is there is the removed profile's, even where another has
+/// its slug by now: it is wiped, until its machine has said so once, to this
+/// or to that other's first use of it. After that what is there is the other's
+/// and is left alone. Without a `removal` the profile is there still, and is
+/// wiped only while the record says it is as it was.
+async fn wipe_or_tell<F: std::future::Future<Output = Result<IntegrationResult, String>>>(files: &std::sync::Arc<crate::files::Files>, record: &crate::record::Record, wipe: &Wipe, removal: Option<Removal>, backoff: &[Duration], ask: impl Fn(IntegrationOp) -> F) {
+    let WipeTarget { integration_id, profile, .. } = &wipe.target;
+    let key = wipe.target.key();
+    let (mut first, number) = removal.map_or((None, None), |removal| (Some(removal.turn), Some(removal.number)));
+    let mut backoff = backoff.iter();
+    // Why its machine refused, and else why it last failed.
+    let (mut refused, mut failed) = (None, None);
+    let why = loop {
+        let answered = {
+            let _turn = match first.take() {
+                Some(turn) => turn,
+                None => files.wipe_turn(&key).await,
+            };
+            let ours = match number {
+                Some(number) if files.unwiped_since(&key) == Some(number) => Ok(true),
+                // Wiped by another's first use of it, or a later removal's to
+                // do: only what the machine refused is left to say.
+                Some(_) => match refused {
+                    Some(why) => break why,
+                    None => return,
+                },
+                None => {
+                    let target = wipe.target.clone();
+                    record.read(move |store| target.taken(store).map(|taken| !taken)).await
+                }
+            };
+            match ours {
+                Ok(true) => {
+                    let answered = ask(IntegrationOp::ProfileWipe { integration_id: integration_id.clone(), profile: profile.clone() }).await;
+                    if let (Ok(IntegrationResult::ProfileWiped { .. }), Some(number)) = (&answered, number) {
+                        files.clear_unwiped(&key, number);
+                    }
+                    answered
+                }
+                Ok(false) => match refused.or(failed) {
+                    Some(why) => break why,
+                    None => return,
+                },
+                // It may be another's: not wiped, and not passed over either.
+                Err(err) => Err(format!("whether the profile was changed could not be read: {err}")),
+            }
+        };
+        match answered {
+            // A machine that could not delete all of it says so once, and has
+            // nothing left under that name the next time: what it said stands.
+            Ok(IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: false }) => match refused {
+                Some(why) => break why,
+                None => return,
+            },
+            Ok(IntegrationResult::ProfileWiped { .. }) => return,
+            Ok(IntegrationResult::Refused { reason }) => refused = Some(reason),
+            Ok(other) => failed = Some(format!("the machine answered something else: {}", kind(&other))),
+            Err(why) => failed = Some(why),
+        }
+        match backoff.next() {
+            Some(wait) => tokio::time::sleep(*wait).await,
+            None => break refused.or(failed).unwrap_or_default(),
+        }
+    };
+    let why = pill_record::redact::secrets(&why).split_whitespace().collect::<Vec<_>>().join(" ");
+    let why: String = why.chars().take(WIPE_REASON_MOST).collect();
+    eprintln!("pill-hub: profile {integration_id}/{profile} was not wiped from its machine: {why}");
+    if !wipe.target.alert_assistant {
+        return;
+    }
+    let text = format!(
+        "Pill couldn't remove the sign-in kept for {} \u{b7} {profile} from {}.\nWhy: {why}\nIts files may still be on that machine. Pill tries again only when a profile with the same name is used there. Tell the owner.",
+        wipe.name, wipe.machine
+    );
+    let alert = Command::AssistantA2aSend(pill_proto::assistant::A2aSend { id: None, to: Some(pill_proto::assistant::A2aParty::Owner), on_behalf: None, kind: pill_proto::assistant::A2aKind::Alert, text, urgent: false, spend: None });
+    if let Err(err) = record.hub(wipe.alert_id.clone(), alert).await {
+        eprintln!("pill-hub: profile {integration_id}/{profile}, not wiped from its machine, was not told to the owner's assistant: {err}");
+    }
 }
 
 /// A profile's provider and non-secret values, as they would be kept by an
@@ -8977,7 +9208,7 @@ pub async fn secret_ref_reachable(way: &WayIn, thread: &ThreadId, name: &str) ->
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use pill_proto::integrations_exec::{http_probe_said, tier_allows, SeedPart};
     use pill_proto::ProfileAuthState;
@@ -13849,5 +14080,819 @@ mod tests {
         for dropped in ["", " \n", "eyJhbGciOiJIUzI1NiJ9.eyJ4IjoxfQ.c2ln", "a.b.c"] {
             assert_eq!(shown_account_label(dropped), None, "{dropped:?}");
         }
+    }
+
+    /// A hub with GitHub connected on a machine, and its `Work` profile.
+    async fn wiped_hub(name: &str) -> (PathBuf, crate::Hub, Actor, NodeId, IntegrationProfileRow) {
+        wiped_hub_of(name, "work").await
+    }
+
+    /// The same, its profile under `slug`.
+    async fn wiped_hub_of(name: &str, slug: &str) -> (PathBuf, crate::Hub, Actor, NodeId, IntegrationProfileRow) {
+        let (dir, hub, actor) = crate::remote_mcp_oauth::tests::a_hub(name, None).await;
+        let pair = Command::NodePair(pill_proto::command::NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "1a".repeat(32)) });
+        let node: NodeId = match hub.record.apply(pill_proto::Envelope::new("pair", actor.clone(), pair)).await.unwrap().output {
+            pill_proto::Output::Created { row } => row.id.parse().unwrap(),
+            other => panic!("{other:?}"),
+        };
+        send_wiped(&hub, &actor, "connect", json!({ "name": "integration.connect", "args": { "integration_id": "github", "default_node": node } })).await;
+        let row = add_slugged(&hub, &actor, "add", slug).await;
+        (dir, hub, actor, node, row)
+    }
+
+    async fn send_wiped(hub: &crate::Hub, actor: &Actor, id: &str, command: Value) -> pill_proto::Output {
+        hub.record.apply(pill_proto::Envelope::new(id, actor.clone(), serde_json::from_value::<Command>(command).unwrap())).await.unwrap_or_else(|why| panic!("{id}: {why:?}")).output
+    }
+
+    async fn add_wiped(hub: &crate::Hub, actor: &Actor, id: &str) -> IntegrationProfileRow {
+        add_slugged(hub, actor, id, "work").await
+    }
+
+    async fn add_slugged(hub: &crate::Hub, actor: &Actor, id: &str, slug: &str) -> IntegrationProfileRow {
+        send_wiped(hub, actor, id, json!({ "name": "integration.profile_add", "args": { "integration_id": "github", "name": "Work", "slug": slug, "capability_tier": "standard" } })).await;
+        hub.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|row| row.integration_id == "github").unwrap()
+    }
+
+    /// The wipe `integration.profile_remove` leaves to do, the profile gone.
+    async fn removed_wiped(hub: &crate::Hub, actor: &Actor, row: &IntegrationProfileRow) -> Wipe {
+        let remove = json!({ "name": "integration.profile_remove", "args": { "profile": row.id } });
+        let command: Command = serde_json::from_value(remove.clone()).unwrap();
+        let target = hub.record.read(move |store| wipe_targets(store, &command)).await.unwrap().remove(0);
+        send_wiped(hub, actor, "remove", remove).await;
+        Wipe { name: "GitHub".into(), machine: "Studio".into(), alert_id: hub.way.command_id("integration-wipe-failed", target.id.as_str()), target }
+    }
+
+    /// Its first turn, as a removal takes it.
+    async fn removal_of(hub: &crate::Hub, wipe: &Wipe) -> Option<Removal> {
+        let (files, key) = (hub.way.files().unwrap(), wipe.target.key());
+        let turn = files.wipe_turn(&key).await;
+        Some(Removal { turn, number: files.mark_unwiped(&key) })
+    }
+
+    async fn told_wiped(hub: &crate::Hub) -> Vec<String> {
+        use pill_proto::assistant::{A2aKind, A2aMessage, A2aParty};
+        let all = hub.record.read(|store| store.all::<A2aMessage>()).await.unwrap();
+        all.into_iter().filter(|m| m.from == A2aParty::Hub && m.to == A2aParty::Owner && m.kind == A2aKind::Alert).map(|m| m.text).collect()
+    }
+
+    /// A machine that answers each wipe with the next of `said`, and how
+    /// often it was asked.
+    async fn wipe_answered(hub: &crate::Hub, wipe: &Wipe, said: Vec<Result<IntegrationResult, String>>) -> usize {
+        answered_for(hub, wipe, removal_of(hub, wipe).await, said).await
+    }
+
+    /// [`wipe_answered`] of a removal's, or of a profile that is there still.
+    async fn answered_for(hub: &crate::Hub, wipe: &Wipe, removal: Option<Removal>, said: Vec<Result<IntegrationResult, String>>) -> usize {
+        let (said, asked) = (std::cell::RefCell::new(said.into_iter()), std::cell::Cell::new(0));
+        let (said, count) = (&said, &asked);
+        wipe_or_tell(hub.way.files().unwrap(), &hub.record, wipe, removal, &[Duration::ZERO; 2], |op| {
+            assert_eq!(op, IntegrationOp::ProfileWipe { integration_id: "github".into(), profile: "work".into() });
+            count.set(count.get() + 1);
+            let next = said.borrow_mut().next().expect("asked no more than this");
+            async move { next }
+        })
+        .await;
+        asked.get()
+    }
+
+    fn wipe_refused(why: &str) -> Result<IntegrationResult, String> {
+        Ok(IntegrationResult::Refused { reason: why.into() })
+    }
+
+    const WIPED: IntegrationResult = IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true };
+    const NOTHING_THERE: IntegrationResult = IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: false };
+
+    /// A removed profile's machine that refuses once, or is away a moment,
+    /// is asked again, and nobody is told. One that goes on refusing is told
+    /// of once, by name, with why and none of its secrets.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wipe_refused_is_tried_again_then_told_to_the_owners_assistant() {
+        let (dir, hub, actor, node, row) = wiped_hub("wipe-told").await;
+        let wipe = removed_wiped(&hub, &actor, &row).await;
+        assert!(wipe.target.node == node && wipe.target.alert_assistant);
+        assert_eq!(wipe_answered(&hub, &wipe, vec![Ok(WIPED)]).await, 1);
+        assert_eq!(wipe_answered(&hub, &wipe, vec![wipe_refused("busy"), Ok(WIPED)]).await, 2);
+        assert_eq!(wipe_answered(&hub, &wipe, vec![Err("Studio is away".into()), wipe_refused("busy"), Ok(WIPED)]).await, 3);
+        assert_eq!(told_wiped(&hub).await, Vec::<String>::new());
+
+        let key = format!("ghp_{}", "a1B2".repeat(9));
+        let last = format!("what earlier sign-ins left on this machine\ncould not be listed: {key}");
+        assert_eq!(wipe_answered(&hub, &wipe, vec![Err("Studio is away".into()), wipe_refused("busy"), wipe_refused(&last)]).await, 3);
+        let told = told_wiped(&hub).await;
+        assert_eq!(told.len(), 1, "{told:?}");
+        for said in ["GitHub \u{b7} work", "from Studio", "Why: what earlier sign-ins left on this machine could not be listed"] {
+            assert!(told[0].contains(said), "{said}: {}", told[0]);
+        }
+        assert!(!told[0].contains(&key), "{}", told[0]);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A Windows machine that could not delete a file of the profile's puts it
+    /// aside and says so, and has nothing under that name the next time it is
+    /// asked: what it said is told all the same. One whose answer was lost
+    /// had wiped it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wipe_that_left_files_aside_is_told_though_nothing_is_there_the_next_time() {
+        let (dir, hub, actor, _, row) = wiped_hub("wipe-aside").await;
+        let wipe = removed_wiped(&hub, &actor, &row).await;
+        assert_eq!(wipe_answered(&hub, &wipe, vec![Err("the machine did not answer".into()), Ok(NOTHING_THERE)]).await, 2);
+        assert_eq!(wipe_answered(&hub, &wipe, vec![Ok(NOTHING_THERE)]).await, 1);
+        assert_eq!(wipe_answered(&hub, &wipe, vec![wipe_refused("busy"), Ok(IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: true })]).await, 2);
+        assert_eq!(told_wiped(&hub).await, Vec::<String>::new());
+        let aside = "part of its folder could not be deleted: it was moved aside";
+        assert_eq!(wipe_answered(&hub, &wipe, vec![wipe_refused(aside), Ok(NOTHING_THERE)]).await, 2);
+        let told = told_wiped(&hub).await;
+        assert!(told.len() == 1 && told[0].contains(aside), "{told:?}");
+        // Nor is it lost where the machine is then away.
+        let wipe = Wipe { alert_id: hub.way.command_id("integration-wipe-failed", wipe.target.id.as_str()), ..wipe };
+        assert_eq!(wipe_answered(&hub, &wipe, vec![wipe_refused(aside), Err("Studio is away".into()), Err("Studio is away".into())]).await, 3);
+        let told = told_wiped(&hub).await;
+        assert!(told.len() == 2 && told.iter().all(|text| text.contains(aside)), "{told:?}");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A wipe of a profile that is there still (it signs in to a hosted server
+    /// now), its slug another's before its machine is first asked: what is
+    /// there is that one's, and no wipe is sent. After one that failed, what
+    /// failed is told.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wipe_of_a_profile_kept_is_never_sent_once_its_slug_is_anothers() {
+        let (dir, hub, actor, _, row) = wiped_hub("wipe-again").await;
+        let wipe = removed_wiped(&hub, &actor, &row).await;
+        let added = std::cell::Cell::new(false);
+        let (hub_, actor_, added_) = (&hub, &actor, &added);
+        wipe_or_tell(hub.way.files().unwrap(), &hub.record, &wipe, None, &[Duration::ZERO; 2], |_| async move {
+            assert!(!added_.replace(true), "asked once");
+            add_wiped(hub_, actor_, "add-again").await;
+            wipe_refused("busy")
+        })
+        .await;
+        assert!(added.get());
+        let told = told_wiped(&hub).await;
+        assert!(told.len() == 1 && told[0].contains("Why: busy"), "{told:?}");
+        // There already as the first is about to be sent.
+        assert_eq!(answered_for(&hub, &wipe, None, Vec::new()).await, 0);
+        assert_eq!(told_wiped(&hub).await.len(), 1, "nothing failed");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The machine connected to the hub, and what it is sent.
+    fn wiped_machine(hub: &crate::Hub, node: &NodeId) -> tokio::sync::mpsc::Receiver<crate::outbox::Out> {
+        let (line, sent) = hub.way.outbox.line();
+        let files = hub.way.files().unwrap();
+        files.note_agent_managed(node, None);
+        files.note_features(node, &[pill_proto::integrations_exec::INTEGRATION_EXEC_FEATURE, pill_proto::integrations_exec::INTEGRATION_PROFILES_V2_FEATURE].map(str::to_owned), false);
+        hub.way.outbox.put(node, 1, line);
+        sent
+    }
+
+    /// The next integration order it is sent, within `wait`.
+    async fn wiped_order(sent: &mut tokio::sync::mpsc::Receiver<crate::outbox::Out>, wait: Duration) -> Option<pill_proto::integrations_exec::IntegrationOrder> {
+        tokio::time::timeout(wait, async {
+            loop {
+                if let crate::outbox::Out::Frame(text) = sent.recv().await? {
+                    if let Ok(pill_proto::wire::HubFrame::Integration(order)) = serde_json::from_str(&text) {
+                        return Some(order);
+                    }
+                }
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    fn wiped_answer(hub: &crate::Hub, node: &NodeId, id: String, result: IntegrationResult) {
+        hub.way.files().unwrap().answered(node, pill_proto::wire::NodeFrame::IntegrationAnswer(pill_proto::integrations_exec::IntegrationAnswer { id, result }));
+    }
+
+    /// A wipe about to be sent, as a profile of the
+    /// same slug is added and first signed in: that one's order waits until
+    /// the machine has answered the wipe, so it is never wiped. An order of
+    /// another profile's does not wait, and a second wipe takes its turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_profile_added_as_the_last_is_wiped_is_first_signed_in_after_it() {
+        const SOON: Duration = Duration::from_millis(300);
+        const LONG: Duration = Duration::from_secs(20);
+        let (dir, hub, actor, node, row) = wiped_hub("wipe-order").await;
+        let mut sent = wiped_machine(&hub, &node);
+        let wipe = removed_wiped(&hub, &actor, &row).await;
+        let files = hub.way.files().unwrap().clone();
+        let set = |profile: &str| IntegrationOp::ProfileSecretSet { integration_id: "github".into(), profile: profile.into(), secrets: pill_proto::integrations_exec::SecretMap([("GH_TOKEN".to_owned(), "a-new-token-0001".to_owned())].into()) };
+        let saved = IntegrationResult::SecretsSaved { saved: vec!["GH_TOKEN".into()] };
+
+        let (looked, go) = (std::sync::Arc::new(tokio::sync::Notify::new()), std::sync::Arc::new(tokio::sync::Notify::new()));
+        let removal = removal_of(&hub, &wipe).await;
+        let key = wipe.target.key();
+        let wiping = tokio::spawn({
+            let (files, record, node, looked, go) = (files.clone(), hub.record.clone(), node.clone(), looked.clone(), go.clone());
+            async move {
+                wipe_or_tell(&files, &record, &wipe, removal, &[], |op| {
+                    let (files, node, looked, go) = (&files, &node, &looked, &go);
+                    async move {
+                        looked.notify_one();
+                        go.notified().await;
+                        files.integration(node, op, LONG).await
+                    }
+                })
+                .await;
+            }
+        });
+        tokio::time::timeout(LONG, looked.notified()).await.expect("it is about to be sent");
+        let again = add_wiped(&hub, &actor, "add-again").await;
+        assert!(again.id != row.id && again.slug == row.slug);
+        let signing_in = tokio::spawn({
+            let (files, node, op) = (files.clone(), node.clone(), set("work"));
+            async move { files.integration_for_profile(&node, Some(&again.id), op, LONG).await }
+        });
+        let second = tokio::spawn({
+            let files = files.clone();
+            async move { drop(files.wipe_turn(&key).await) }
+        });
+        assert!(wiped_order(&mut sent, SOON).await.is_none(), "it waits for the wipe");
+        assert!(!signing_in.is_finished() && !second.is_finished());
+        // Another profile's, there or elsewhere, goes at once.
+        send_wiped(&hub, &actor, "add-home", json!({ "name": "integration.profile_add", "args": { "integration_id": "github", "name": "Home", "slug": "home", "capability_tier": "standard" } })).await;
+        let home = hub.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|row| row.slug == "home").unwrap();
+        let other = tokio::spawn({
+            let (files, node, op) = (files.clone(), node.clone(), set("home"));
+            async move { files.integration_for_profile(&node, Some(&home.id), op, LONG).await }
+        });
+        let order = wiped_order(&mut sent, LONG).await.expect("another profile's");
+        assert_eq!(order.op.profile_scope(), Some(("github", "home")));
+        wiped_answer(&hub, &node, order.id, saved.clone());
+        assert_eq!(other.await.unwrap(), Ok(saved.clone()));
+
+        go.notify_one();
+        let order = wiped_order(&mut sent, LONG).await.expect("the wipe");
+        assert_eq!(order.op, IntegrationOp::ProfileWipe { integration_id: "github".into(), profile: "work".into() });
+        assert!(wiped_order(&mut sent, SOON).await.is_none(), "sent, and not answered yet");
+        wiped_answer(&hub, &node, order.id, WIPED);
+        let order = wiped_order(&mut sent, LONG).await.expect("the new one's");
+        assert_eq!(order.op, set("work"));
+        wiped_answer(&hub, &node, order.id, saved.clone());
+        assert_eq!(signing_in.await.unwrap(), Ok(saved));
+        wiping.await.unwrap();
+        second.await.unwrap();
+        assert!(wiped_order(&mut sent, SOON).await.is_none(), "nothing is wiped after it");
+        assert!(!files.wipes_pending_of(&node, "github"), "each is let go of");
+        assert_eq!(told_wiped(&hub).await, Vec::<String>::new());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An order running as its profile is removed holds up no wipe, which is
+    /// what ends it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wipe_does_not_wait_for_what_the_removed_profile_still_runs() {
+        const LONG: Duration = Duration::from_secs(20);
+        let (dir, hub, actor, node, row) = wiped_hub("wipe-running").await;
+        let mut sent = wiped_machine(&hub, &node);
+        let files = hub.way.files().unwrap().clone();
+        let running = tokio::spawn({
+            let (files, node, id) = (files.clone(), node.clone(), row.id.clone());
+            async move { files.integration_for_profile(&node, Some(&id), IntegrationOp::ProfileSecretsStatus { integration_id: "github".into(), profile: "work".into() }, LONG).await }
+        });
+        let first = wiped_order(&mut sent, LONG).await.expect("it runs");
+        let wipe = removed_wiped(&hub, &actor, &row).await;
+        let removal = removal_of(&hub, &wipe).await;
+        let wiping = tokio::spawn(wipe_profiles(files, hub.record.clone(), vec![(wipe, removal)]));
+        let order = wiped_order(&mut sent, LONG).await.expect("the wipe, beside it");
+        assert!(matches!(order.op, IntegrationOp::ProfileWipe { .. }));
+        wiped_answer(&hub, &node, order.id, WIPED);
+        wiping.await.unwrap();
+        assert!(!running.is_finished());
+        wiped_answer(&hub, &node, first.id, IntegrationResult::Refused { reason: "removed".into() });
+        assert!(running.await.unwrap().is_ok());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a CLI kept for a profile that signs in to a hosted server now is
+    /// wiped with no word to the owner's assistant: the sign-in is good, and
+    /// its machine may be away for days.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wipe_after_a_hosted_sign_in_is_never_told() {
+        let (dir, hub, _, node, row) = wiped_hub("wipe-hosted").await;
+        let id = row.id.clone();
+        let (left, removed) = hub.record.read(move |store| Ok((crate::remote_mcp_oauth::left_on_machine(store, &id)?.unwrap(), wipe_target(store, &row)?.unwrap()))).await.unwrap();
+        assert!(!left.alert_assistant && removed.alert_assistant, "a removed one's is told");
+        assert_eq!((left.node.clone(), left.profile.as_str()), (node, "work"));
+        let wipe = Wipe { name: "GitHub".into(), machine: "Studio".into(), alert_id: "never-sent".into(), target: left };
+        assert_eq!(answered_for(&hub, &wipe, None, vec![Err("Studio is away".into()), Err("Studio is away".into()), Err("Studio is away".into())]).await, 3);
+        assert_eq!(told_wiped(&hub).await, Vec::<String>::new());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // ------------------------------- a machine that keeps each sign-in by name
+
+    /// What a [`Machine`] does with an order to wipe.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Wiping {
+        Does,
+        Refuses,
+        /// Not yet: it does as it is told next.
+        Holds,
+    }
+
+    /// A machine on the hub's own line that keeps each profile's sign-in by
+    /// its integration and slug, as one does: read by a run or an MCP server
+    /// it starts, written as a secret is saved, gone as it is wiped. Each order
+    /// is done as it comes, beside the others, so one sent too early shows.
+    #[derive(Clone)]
+    pub(crate) struct Machine {
+        kept: std::sync::Arc<std::sync::Mutex<BTreeMap<(String, String), String>>>,
+        catalog: std::sync::Arc<std::sync::Mutex<(usize, BTreeMap<String, String>)>>,
+        seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        wiping: std::sync::Arc<tokio::sync::watch::Sender<Wiping>>,
+    }
+
+    impl Machine {
+        /// `node` connected on `conn`, with nothing kept.
+        pub(crate) fn connect(hub: &crate::Hub, node: &NodeId, conn: u64) -> Machine {
+            let machine = Machine { kept: Default::default(), catalog: Default::default(), seen: Default::default(), wiping: std::sync::Arc::new(tokio::sync::watch::channel(Wiping::Does).0) };
+            machine.back(hub, node, conn);
+            machine
+        }
+
+        /// The same machine, connected again.
+        fn back(&self, hub: &crate::Hub, node: &NodeId, conn: u64) {
+            use pill_proto::integrations_exec::{IntegrationAnswer, INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE};
+            use pill_proto::wire::{HubFrame, NodeFrame};
+            let (line, mut sent) = hub.way.outbox.line();
+            let files = hub.way.files().unwrap().clone();
+            let mcp = hub.way.mcp().unwrap().clone();
+            files.note_agent_managed(node, None);
+            files.note_features(node, &[INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE].map(str::to_owned), false);
+            hub.way.outbox.put(node, conn, line);
+            let (machine, node) = (self.clone(), node.clone());
+            tokio::spawn(async move {
+                while let Some(out) = sent.recv().await {
+                    let crate::outbox::Out::Frame(text) = out else { continue };
+                    match serde_json::from_str(&text) {
+                        Ok(HubFrame::Integration(order)) => {
+                            let (machine, files, node) = (machine.clone(), files.clone(), node.clone());
+                            tokio::spawn(async move {
+                                let result = machine.done(order.op).await;
+                                files.answered(&node, NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result }));
+                            });
+                        }
+                        Ok(HubFrame::McpHostCatalog(catalog)) => {
+                            let servers = catalog.servers.into_iter().filter_map(|server| Some((server.id.to_string(), server.integration?))).map(|(id, run)| (id, format!("{}/{}", run.integration_id, run.profile))).collect();
+                            let mut held = machine.catalog.lock().unwrap();
+                            *held = (held.0 + 1, servers);
+                        }
+                        Ok(HubFrame::McpProxyReq(asked)) if asked.message["method"] == "initialize" => mcp.take_reply(&node, machine.started(asked)),
+                        _ => {}
+                    }
+                }
+            });
+        }
+
+        async fn done(&self, op: IntegrationOp) -> IntegrationResult {
+            let note = |seen: String| self.seen.lock().unwrap().push(seen);
+            match op {
+                IntegrationOp::ProfileSecretSet { integration_id, profile, secrets } => {
+                    let value = secrets.0.values().next().cloned().unwrap_or_default();
+                    note(format!("set {profile}: {value}"));
+                    self.keep(&integration_id, &profile, &value);
+                    IntegrationResult::SecretsSaved { saved: secrets.0.keys().cloned().collect() }
+                }
+                IntegrationOp::Exec { run, .. } => {
+                    let read = self.kept(&run.integration_id, &run.profile).unwrap_or_else(|| "nothing".into());
+                    note(format!("run {}: {read}", run.profile));
+                    IntegrationResult::Ran(pill_proto::integrations_exec::IntegrationRunOutput { exit_code: Some(0), stdout: read, ..Default::default() })
+                }
+                IntegrationOp::ProfileWipe { integration_id, profile } => {
+                    let mut told = self.wiping.subscribe();
+                    let does = *told.wait_for(|wiping| *wiping != Wiping::Holds).await.unwrap();
+                    note(format!("wipe {profile}: {does:?}"));
+                    if does == Wiping::Refuses {
+                        return IntegrationResult::Refused { reason: "a file of it is in use".into() };
+                    }
+                    let had = self.kept.lock().unwrap().remove(&(integration_id, profile)).is_some();
+                    IntegrationResult::ProfileWiped { removed_secrets: had, removed_profile_dir: had }
+                }
+                _ => IntegrationResult::Refused { reason: "not of this test".into() },
+            }
+        }
+
+        /// An MCP server started, only where the last catalog holds it: named
+        /// by the sign-in it found.
+        fn started(&self, asked: pill_proto::McpProxyReq) -> pill_proto::McpProxyReply {
+            let held = self.catalog.lock().unwrap().1.get(asked.server.as_str()).cloned();
+            let found = held.as_deref().and_then(|held| held.split_once('/')).map(|(integration, profile)| (profile.to_owned(), self.kept(integration, profile).unwrap_or_else(|| "nothing".into())));
+            let message = match found {
+                Some((profile, read)) => {
+                    self.seen.lock().unwrap().push(format!("start {profile}: {read}"));
+                    json!({ "jsonrpc": "2.0", "id": asked.message["id"], "result": { "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": read, "version": "1" } } })
+                }
+                None => json!({ "jsonrpc": "2.0", "id": asked.message["id"], "error": { "code": -32000, "message": "no such server here" } }),
+            };
+            pill_proto::McpProxyReply { call_id: asked.call_id, session_id: asked.session_id, message: Some(message), error: None }
+        }
+
+        pub(crate) fn wipes(&self, wiping: Wiping) {
+            self.wiping.send_replace(wiping);
+        }
+
+        pub(crate) fn keep(&self, integration: &str, profile: &str, value: &str) {
+            self.kept.lock().unwrap().insert((integration.into(), profile.into()), value.into());
+        }
+
+        pub(crate) fn kept(&self, integration: &str, profile: &str) -> Option<String> {
+            self.kept.lock().unwrap().get(&(integration.to_owned(), profile.to_owned())).cloned()
+        }
+
+        pub(crate) fn seen(&self) -> Vec<String> {
+            self.seen.lock().unwrap().clone()
+        }
+
+        fn wiped(&self) -> usize {
+            self.seen().iter().filter(|seen| *seen == "wipe work: Does").count()
+        }
+
+        pub(crate) fn starts(&self) -> usize {
+            self.seen().iter().filter(|seen| seen.starts_with("start ")).count()
+        }
+
+        /// How many catalogs it has been sent.
+        pub(crate) fn told(&self) -> usize {
+            self.catalog.lock().unwrap().0
+        }
+
+        /// Whether it may start a server of the profile `slug` by itself, for
+        /// a thread of its own.
+        pub(crate) fn may_start(&self, slug: &str) -> bool {
+            self.catalog.lock().unwrap().1.values().any(|held| held.ends_with(&format!("/{slug}")))
+        }
+
+        /// Until it has been sent more than `before` catalogs.
+        pub(crate) async fn told_since(&self, before: usize) {
+            until_so("a catalog", || self.told() > before).await;
+        }
+    }
+
+    async fn until_so(what: &str, so: impl Fn() -> bool) {
+        for _ in 0..4_000 {
+            if so() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("{what} never came");
+    }
+
+    const KEEPS_WAIT: Duration = Duration::from_secs(30);
+
+    /// A run and a sign-in of `slug`'s, `planned` for that profile or none.
+    async fn runs_as(hub: &crate::Hub, node: &NodeId, slug: &str, planned: Option<&pill_proto::IntegrationProfileId>) -> Result<String, String> {
+        let run = IntegrationRunSpec { integration_id: "github".into(), profile: slug.into(), program: "gh".into(), ..IntegrationRunSpec::default() };
+        let op = IntegrationOp::Exec { run, timeout_ms: 1_000, max_output_bytes: 4_096, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        match hub.way.files().unwrap().integration_for_profile(node, planned, op, KEEPS_WAIT).await? {
+            IntegrationResult::Ran(out) => Ok(out.stdout),
+            other => Err(kind(&other).to_owned()),
+        }
+    }
+
+    async fn signs_in_as(hub: &crate::Hub, node: &NodeId, slug: &str, planned: Option<&pill_proto::IntegrationProfileId>, value: &str) -> Result<(), String> {
+        let secrets = pill_proto::integrations_exec::SecretMap([("GH_TOKEN".to_owned(), value.to_owned())].into());
+        hub.way.files().unwrap().integration_for_profile(node, planned, IntegrationOp::ProfileSecretSet { integration_id: "github".into(), profile: slug.into(), secrets }, KEEPS_WAIT).await.map(|_| ())
+    }
+
+    async fn runs(hub: &crate::Hub, node: &NodeId, of: &IntegrationProfileRow) -> Result<String, String> {
+        runs_as(hub, node, &of.slug, Some(&of.id)).await
+    }
+
+    async fn signs_in(hub: &crate::Hub, node: &NodeId, of: &IntegrationProfileRow, value: &str) -> Result<(), String> {
+        signs_in_as(hub, node, &of.slug, Some(&of.id), value).await
+    }
+
+    /// `Work` removed as its owner does, on the way in.
+    async fn removes(hub: &crate::Hub, actor: &Actor, row: &IntegrationProfileRow) {
+        let remove = serde_json::from_value::<Command>(json!({ "name": "integration.profile_remove", "args": { "profile": row.id } })).unwrap();
+        let applied = hub.way.apply(pill_proto::Envelope::new(format!("remove-{}", row.id), actor.clone(), remove)).await.unwrap();
+        assert!(matches!(applied.output, pill_proto::Output::Done), "{:?}", applied.output);
+    }
+
+    fn work_on(node: &NodeId) -> crate::files::ProfileOnNode {
+        (node.clone(), "github".into(), "work".into())
+    }
+
+    /// Added again under the same slug before the first wipe is sent: the
+    /// removed one's sign-in is wiped all the same, the new one's first use
+    /// finds nothing of it, and what the new one keeps stays.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_profile_added_before_the_removed_one_is_wiped_starts_clean() {
+        let (dir, hub, actor, node, row) = wiped_hub("clean-before").await;
+        let machine = Machine::connect(&hub, &node, 1);
+        machine.keep("github", "work", "secret-P");
+        assert_eq!(runs(&hub, &node, &row).await.as_deref(), Ok("secret-P"), "the premise");
+        let id = row.id.clone();
+        let targets = hub.record.read(move |store| wipe_targets(store, &Command::IntegrationProfileRemove(pill_proto::IntegrationProfileRemove { profile: id }))).await.unwrap();
+        let reserved = reserve_wipes(&hub.way, targets).await;
+        send_wiped(&hub, &actor, "remove", json!({ "name": "integration.profile_remove", "args": { "profile": row.id } })).await;
+        let again = add_wiped(&hub, &actor, "add-again").await;
+        assert!(again.id != row.id && again.slug == row.slug);
+        let hub = std::sync::Arc::new(hub);
+        let first = tokio::spawn({
+            let (hub, node, again) = (hub.clone(), node.clone(), again.clone());
+            async move { runs(&hub, &node, &again).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!first.is_finished() && machine.seen().len() == 1, "{:?}", machine.seen());
+        spawn_reserved_wipes(&hub.way, reserved);
+        assert_eq!(first.await.unwrap().as_deref(), Ok("nothing"));
+        signs_in(&hub, &node, &again, "secret-Q").await.unwrap();
+        assert_eq!(runs(&hub, &node, &again).await.as_deref(), Ok("secret-Q"));
+        assert_eq!(machine.seen(), ["run work: secret-P", "wipe work: Does", "run work: nothing", "set work: secret-Q", "run work: secret-Q"]);
+        assert!(!hub.way.files().unwrap().wipe_pending(&work_on(&node)));
+        std::sync::Arc::into_inner(hub).expect("its last").stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Added again as the machine is wiping the removed one, by the very way
+    /// its owner takes: the new one's sign-in waits, then stays.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_profile_added_as_the_removed_one_is_wiped_keeps_its_own_sign_in() {
+        let (dir, hub, actor, node, row) = wiped_hub("clean-during").await;
+        let machine = Machine::connect(&hub, &node, 1);
+        machine.keep("github", "work", "secret-P");
+        machine.wipes(Wiping::Holds);
+        removes(&hub, &actor, &row).await;
+        let again = add_wiped(&hub, &actor, "add-again").await;
+        let hub = std::sync::Arc::new(hub);
+        let set = tokio::spawn({
+            let (hub, node, again) = (hub.clone(), node.clone(), again.clone());
+            async move { signs_in(&hub, &node, &again, "secret-Q").await }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!set.is_finished() && machine.seen().is_empty(), "{:?}", machine.seen());
+        machine.wipes(Wiping::Does);
+        assert_eq!(set.await.unwrap(), Ok(()));
+        assert_eq!(machine.seen(), ["wipe work: Does", "set work: secret-Q"]);
+        assert_eq!(runs(&hub, &node, &again).await.as_deref(), Ok("secret-Q"));
+        std::sync::Arc::into_inner(hub).expect("its last").stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A sign-in planned for a profile that is removed by the time it is to be
+    /// sent, held up by the wipe or come after it: it is never put back, under
+    /// a name of its own or `default`, which a connection's own use goes by
+    /// too, with another profile of that name there or none. One added after
+    /// finds nothing of it, and one there already keeps its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removed_profiles_late_sign_in_is_never_put_back() {
+        for slug in ["work", DEFAULT_PROFILE] {
+            for held_up in [true, false] {
+                for replaced in [true, false] {
+                    let at = format!("{slug}, held up: {held_up}, replaced: {replaced}");
+                    let (dir, hub, actor, node, row) = wiped_hub_of("clean-late", slug).await;
+                    let machine = Machine::connect(&hub, &node, 1);
+                    machine.keep("github", slug, "secret-P");
+                    assert_eq!(runs(&hub, &node, &row).await.as_deref(), Ok("secret-P"), "{at}: the premise");
+                    if held_up {
+                        machine.wipes(Wiping::Holds);
+                    }
+                    removes(&hub, &actor, &row).await;
+                    let files = hub.way.files().unwrap().clone();
+                    let left = hub.record.read(|store| Ok((store.all::<IntegrationProfileRow>()?.len(), store.all::<IntegrationConnectionRow>()?.len()))).await.unwrap();
+                    assert_eq!(left, (0, 1), "{at}: its connection is there still");
+                    if !held_up {
+                        until_so("the wipe", || !files.wipes_pending_of(&node, "github")).await;
+                    }
+                    let mut new = None;
+                    if replaced {
+                        let added = add_slugged(&hub, &actor, "add-again", slug).await;
+                        if !held_up {
+                            signs_in(&hub, &node, &added, "secret-Q").await.unwrap();
+                        }
+                        new = Some(added);
+                    }
+                    let hub = std::sync::Arc::new(hub);
+                    let late = tokio::spawn({
+                        let (hub, node, row) = (hub.clone(), node.clone(), row.clone());
+                        async move { signs_in(&hub, &node, &row, "secret-P").await }
+                    });
+                    if held_up {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        assert!(!late.is_finished(), "{at}");
+                        machine.wipes(Wiping::Does);
+                    }
+                    let why = late.await.unwrap().unwrap_err();
+                    assert!(why.contains("that profile was removed"), "{at}: {why}");
+                    assert!(runs(&hub, &node, &row).await.is_err(), "{at}");
+                    let q = match new {
+                        Some(q) => {
+                            if held_up {
+                                signs_in(&hub, &node, &q, "secret-Q").await.unwrap();
+                            }
+                            assert_eq!(machine.kept("github", slug).as_deref(), Some("secret-Q"), "{at}");
+                            q
+                        }
+                        None => {
+                            assert_eq!(machine.kept("github", slug), None, "{at}");
+                            add_slugged(&hub, &actor, "add-again", slug).await
+                        }
+                    };
+                    assert_eq!(runs(&hub, &node, &q).await.as_deref(), Ok(if replaced { "secret-Q" } else { "nothing" }), "{at}");
+                    assert_eq!(machine.seen().iter().filter(|seen| seen.contains("secret-P")).count(), 1, "{at}: the premise alone: {:?}", machine.seen());
+                    std::sync::Arc::into_inner(hub).expect("its last").stop().await;
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            }
+        }
+    }
+
+    /// What is planned for no profile still goes: a connection's own use, once
+    /// it has none, and a setup on a machine before anything is connected. Not
+    /// under a name no profile has there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_is_set_up_for_no_profile_goes_on() {
+        let (dir, hub, actor, node, row) = wiped_hub_of("clean-none", DEFAULT_PROFILE).await;
+        let machine = Machine::connect(&hub, &node, 1);
+        machine.keep("github", DEFAULT_PROFILE, "secret-P");
+        machine.wipes(Wiping::Refuses);
+        removes(&hub, &actor, &row).await;
+        // The connection's own, while the removed one's is there: not on it.
+        assert!(runs_as(&hub, &node, DEFAULT_PROFILE, None).await.is_err());
+        machine.wipes(Wiping::Does);
+        assert_eq!(runs_as(&hub, &node, DEFAULT_PROFILE, None).await.as_deref(), Ok("nothing"));
+        signs_in_as(&hub, &node, DEFAULT_PROFILE, None, "secret-own").await.unwrap();
+        assert_eq!(runs_as(&hub, &node, DEFAULT_PROFILE, None).await.as_deref(), Ok("secret-own"));
+        assert!(signs_in_as(&hub, &node, "work", None, "secret-stray").await.is_err());
+        assert_eq!(machine.kept("github", "work"), None);
+        // Nothing connected.
+        let connection = hub.record.read(|store| store.all::<IntegrationConnectionRow>()).await.unwrap().remove(0);
+        send_wiped(&hub, &actor, "disconnect", json!({ "name": "integration.disconnect", "args": { "connection": connection.id } })).await;
+        assert!(runs_as(&hub, &node, DEFAULT_PROFILE, None).await.is_ok());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A profile moved to another machine: nothing more is kept for it on the
+    /// one it left, where a run may still stop what it began there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_moved_profile_is_signed_in_only_where_it_is_now() {
+        let (dir, hub, actor, node, row) = wiped_hub("clean-moved").await;
+        let pair = Command::NodePair(pill_proto::command::NodePair { id: None, name: "Attic".into(), public_key: format!("sha256:{}", "2b".repeat(32)) });
+        let attic: NodeId = match hub.record.apply(pill_proto::Envelope::new("pair-attic", actor.clone(), pair)).await.unwrap().output {
+            pill_proto::Output::Created { row } => row.id.parse().unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let (left, now) = (Machine::connect(&hub, &node, 1), Machine::connect(&hub, &attic, 1));
+        left.keep("github", "work", "secret-P");
+        send_wiped(&hub, &actor, "move", json!({ "name": "integration.profile_update", "args": { "profile": row.id, "node": attic } })).await;
+        assert!(signs_in(&hub, &node, &row, "secret-late").await.unwrap_err().contains("moved to another machine"));
+        assert_eq!(runs(&hub, &node, &row).await.as_deref(), Ok("secret-P"));
+        signs_in(&hub, &attic, &row, "secret-new").await.unwrap();
+        assert_eq!((left.kept("github", "work").as_deref(), now.kept("github", "work").as_deref()), (Some("secret-P"), Some("secret-new")));
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A machine that will not wipe the removed one, or is away: the new one
+    /// is refused there, never run as the old one, however long that is. The
+    /// first it does once the machine will has the old one's wiped first, and
+    /// what was still to be tried again then wipes nothing more.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_profile_is_refused_until_the_removed_one_is_wiped_and_is_never_wiped_after() {
+        let (dir, hub, actor, node, row) = wiped_hub("clean-refused").await;
+        let files = hub.way.files().unwrap().clone();
+        let machine = Machine::connect(&hub, &node, 1);
+        machine.keep("github", "work", "secret-P");
+        machine.wipes(Wiping::Refuses);
+        let wipe = removed_wiped(&hub, &actor, &row).await;
+        let removal = removal_of(&hub, &wipe).await;
+        let number = removal.as_ref().unwrap().number;
+        // Told of once given up on, and still known not to be wiped.
+        let ask = |op| {
+            let (files, node) = (files.clone(), node.clone());
+            async move { files.integration(&node, op, KEEPS_WAIT).await }
+        };
+        wipe_or_tell(&files, &hub.record, &wipe, removal, &[Duration::ZERO], ask).await;
+        assert_eq!(told_wiped(&hub).await.len(), 1);
+        let again = add_wiped(&hub, &actor, "add-again").await;
+        for _ in 0..2 {
+            let why = runs(&hub, &node, &again).await.unwrap_err();
+            assert!(why.contains("a removed profile's sign-in is still on ") && why.contains("a file of it is in use"), "{why}");
+        }
+        assert!(signs_in(&hub, &node, &again, "secret-Q").await.is_err());
+        // Away: refused too, and as unwiped as it was once it is back.
+        assert!(hub.way.outbox.take(&node, 1));
+        assert!(runs(&hub, &node, &again).await.is_err());
+        assert_eq!(files.unwiped_since(&work_on(&node)), Some(number));
+        machine.back(&hub, &node, 2);
+        assert!(runs(&hub, &node, &again).await.is_err());
+        assert_eq!(machine.kept("github", "work").as_deref(), Some("secret-P"));
+        assert!(!machine.seen().iter().any(|seen| seen.starts_with("run ") || seen.starts_with("set ")), "{:?}", machine.seen());
+
+        machine.wipes(Wiping::Does);
+        signs_in(&hub, &node, &again, "secret-Q").await.unwrap();
+        assert_eq!(machine.wiped(), 1);
+        // The removal's own next try, its number the one it had.
+        let turn = files.wipe_turn(&wipe.target.key()).await;
+        wipe_or_tell(&files, &hub.record, &wipe, Some(Removal { turn, number }), &[Duration::ZERO; 2], ask).await;
+        assert_eq!((machine.wiped(), runs(&hub, &node, &again).await.as_deref()), (1, Ok("secret-Q")));
+        assert_eq!(told_wiped(&hub).await.len(), 1, "nothing more to tell");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a machine refused is told, though the new profile's first use has
+    /// it wiped before the removal tries again: files it put aside are there
+    /// still. A later removal of that slug is not the first one's to do.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refusal_is_told_though_another_had_it_wiped_since() {
+        let (dir, hub, actor, node, row) = wiped_hub("clean-told").await;
+        let files = hub.way.files().unwrap().clone();
+        let machine = Machine::connect(&hub, &node, 1);
+        let wipe = removed_wiped(&hub, &actor, &row).await;
+        add_wiped(&hub, &actor, "add-again").await;
+        let removal = removal_of(&hub, &wipe).await;
+        // Waits for the removal's first turn, then has it wiped.
+        let used = tokio::spawn({
+            let (files, key) = (files.clone(), work_on(&node));
+            async move { files.ensure_profile_clean(&key).await }
+        });
+        let asked = std::cell::Cell::new(0);
+        let count = &asked;
+        wipe_or_tell(&files, &hub.record, &wipe, removal, &[Duration::from_secs(3)], |_| async move {
+            count.set(count.get() + 1);
+            wipe_refused("part of it was moved aside")
+        })
+        .await;
+        assert_eq!(used.await.unwrap(), Ok(true));
+        assert_eq!((asked.get(), machine.wiped()), (1, 1));
+        let told = told_wiped(&hub).await;
+        assert!(told.len() == 1 && told[0].contains("moved aside"), "{told:?}");
+
+        // Taken over by a later removal: nothing of it is the first's.
+        let (turn, first) = (files.wipe_turn(&work_on(&node)).await, files.mark_unwiped(&work_on(&node)));
+        let later = files.mark_unwiped(&work_on(&node));
+        assert!(!files.clear_unwiped(&work_on(&node), first));
+        assert_eq!(answered_for(&hub, &wipe, Some(Removal { turn, number: first }), Vec::new()).await, 0);
+        assert_eq!(files.unwiped_since(&work_on(&node)), Some(later));
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A removal that is not made leaves nothing to wipe, and holds nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removal_not_made_leaves_its_profile_as_it_was() {
+        let (dir, hub, actor, node, row) = wiped_hub("clean-not-made").await;
+        let machine = Machine::connect(&hub, &node, 1);
+        machine.keep("github", "work", "secret-P");
+        let id = row.id.clone();
+        let targets = hub.record.read(move |store| wipe_targets(store, &Command::IntegrationProfileRemove(pill_proto::IntegrationProfileRemove { profile: id }))).await.unwrap();
+        let twice: Vec<WipeTarget> = targets.iter().chain(&targets).cloned().collect();
+        let reserved = reserve_wipes(&hub.way, twice).await;
+        assert!(reserved.len() == 1 && hub.way.files().unwrap().wipe_pending(&work_on(&node)));
+        drop(reserved);
+        // Refused by the record: nobody's to remove it.
+        let remove = serde_json::from_value::<Command>(json!({ "name": "integration.profile_remove", "args": { "profile": row.id } })).unwrap();
+        let stranger = Actor::Member { member: pill_proto::IdGen::new().id(7) };
+        assert!(hub.way.apply(pill_proto::Envelope::new("remove-no", stranger, remove)).await.is_err());
+        assert!(!hub.way.files().unwrap().wipe_pending(&work_on(&node)));
+        assert_eq!(runs(&hub, &node, &row).await.as_deref(), Ok("secret-P"));
+        assert_eq!(machine.wiped(), 0);
+        // Made, it is.
+        removes(&hub, &actor, &row).await;
+        until_so("the wipe", || machine.kept("github", "work").is_none()).await;
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Kept for a sealed compartment's project alone: the owner's assistant,
+    /// who reaches no sealed work, is told nothing of it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wipe_refused_of_a_profile_kept_for_sealed_work_is_not_told() {
+        let (dir, hub, actor, _, row) = wiped_hub("wipe-sealed").await;
+        let made = |output: pill_proto::Output| match output {
+            pill_proto::Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let client = made(send_wiped(&hub, &actor, "project", json!({ "name": "project.create", "args": { "name": "Client Zephyr" } })).await);
+        let sealed = made(send_wiped(&hub, &actor, "compartment", json!({ "name": "compartment.create", "args": { "name": "Clients", "sealed": true } })).await);
+        send_wiped(&hub, &actor, "seal", json!({ "name": "project.set_compartment", "args": { "project": client, "compartment": sealed } })).await;
+        let access = pill_proto::IntegrationSetAccess {
+            place: pill_proto::IntegrationPlace::Project { project: client.parse().unwrap() },
+            integration_id: "github".into(),
+            all_profiles: false,
+            max_capability_tier: CapabilityTier::Standard,
+            profiles: vec![pill_proto::IntegrationProfileGrant { profile: row.id.clone(), max_capability_tier: CapabilityTier::Standard, from_git_account: None }],
+            runtime: None,
+        };
+        hub.record.apply(pill_proto::Envelope::new("access", actor.clone(), Command::IntegrationSetAccess(access))).await.unwrap();
+        let wipe = removed_wiped(&hub, &actor, &row).await;
+        assert!(!wipe.target.alert_assistant);
+        assert_eq!(wipe_answered(&hub, &wipe, vec![wipe_refused("busy"), wipe_refused("busy"), wipe_refused("busy")]).await, 3);
+        assert_eq!(told_wiped(&hub).await, Vec::<String>::new());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

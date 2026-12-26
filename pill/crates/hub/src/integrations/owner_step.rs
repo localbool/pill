@@ -471,7 +471,7 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
             let now = Instant::now();
             way.owner_steps.add(&session_id, Kept { member: member.clone(), by: by.cloned(), node: target.node.clone(), integration: target.entry.id.clone(), profile: target.row.as_ref().map(|row| row.id.to_string()), presets, accepts_stdin, catching: None, said_at: 0, handed: Handed::No, created: now, seen: now })?;
             let op = IntegrationOp::OwnerStepStart { session_id: session_id.clone(), run, step: OwnerStep::Login, timeout_ms: OWNER_STEP_SESSION_MAX_MS, stdin_pipe: accepts_stdin };
-            match files.integration(&target.node, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await {
+            match files.integration_for_profile(&target.node, target.planned(), op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await {
                 Ok(IntegrationResult::OwnerStepStarted { session_id: started }) if started == session_id => Output::IntegrationOwnerStepStarted { session_id },
                 Ok(IntegrationResult::Refused { reason }) => {
                     let_go(way, &session_id);

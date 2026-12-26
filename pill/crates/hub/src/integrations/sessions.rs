@@ -2303,7 +2303,7 @@ async fn cli_stop(way: &WayIn, session: &IntegrationSessionRow, integration: &st
     let files = way.files().ok_or("the hub is still starting: retry")?;
     const RUN_MS: u64 = 60_000;
     let op = IntegrationOp::Exec { run: planned, timeout_ms: RUN_MS, max_output_bytes: EXEC_OUTPUT_DEFAULT, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
-    match files.integration(&node, op, Duration::from_millis(RUN_MS) + super::ANSWER_GRACE).await? {
+    match files.integration_for_profile(&node, profile.as_ref().map(|row| &row.id), op, Duration::from_millis(RUN_MS) + super::ANSWER_GRACE).await? {
         IntegrationResult::Ran(out) if out.exit_code == Some(0) => Ok(Teardown::Stopped),
         IntegrationResult::Ran(out) => {
             let said = format!("{} {}", out.stderr, out.stdout);

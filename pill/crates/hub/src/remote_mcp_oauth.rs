@@ -1502,20 +1502,21 @@ pub(crate) fn lowered_since(started: CapabilityTier, level: CapabilityTier, tier
 /// which nothing uses or shows any more. The hub alone calls a hosted server
 /// (`hub_direct`), so nothing of this sign-in is on a machine. Only once the
 /// sign-in is kept and marked, so one that fails or is called off loses
-/// nothing; best effort, in a task of its own.
+/// nothing; best effort, in a task of its own. The sign-in is good whatever
+/// comes of it, and there is mostly nothing there to wipe: one that fails is
+/// logged alone, never told to the owner's assistant.
 async fn wipe_machine(way: &WayIn, profile: &pill_proto::IntegrationProfileId) {
     let wanted = profile.clone();
-    let target = way
-        .record
-        .read(move |store| match store.find::<IntegrationProfileRow>(wanted.as_str())? {
-            Some(row) => crate::integrations::wipe_target(store, &row),
-            None => Ok(None),
-        })
-        .await;
-    match target {
+    match way.record.read(move |store| left_on_machine(store, &wanted)).await {
         Ok(target) => crate::integrations::spawn_wipe_profiles(way, target.into_iter().collect()),
         Err(err) => eprintln!("pill-hub: profile {profile}'s machine could not be read, so it was not wiped: {err}"),
     }
+}
+
+/// What [`wipe_machine`] has to wipe.
+pub(crate) fn left_on_machine(store: &pill_record::SqliteStore, profile: &pill_proto::IntegrationProfileId) -> Result<Option<crate::integrations::WipeTarget>, pill_record::StoreError> {
+    let Some(row) = store.find::<IntegrationProfileRow>(profile.as_str())? else { return Ok(None) };
+    Ok(crate::integrations::wipe_target(store, &row)?.map(crate::integrations::WipeTarget::without_assistant_alert))
 }
 
 /// What a profile's values become as its sign-in is kept, where an earlier

@@ -3233,6 +3233,21 @@ impl IntegrationOp {
         }
     }
 
+    /// The integration and the profile whose folder, secrets or sign-in it
+    /// reads or writes on its machine, if any: what waits there for a removed
+    /// profile of the same name to be gone. Not the removal itself, nor what
+    /// only stops a press or a session already under way.
+    pub fn profile_scope(&self) -> Option<(&str, &str)> {
+        match self {
+            IntegrationOp::ProfileSecretsStatus { integration_id, profile }
+            | IntegrationOp::ProfileSecretSet { integration_id, profile, .. }
+            | IntegrationOp::ProfileSecretClear { integration_id, profile, .. }
+            | IntegrationOp::ProfileSecretImport { integration_id, profile, .. }
+            | IntegrationOp::ProfileGitToken { integration_id, profile, .. } => Some((integration_id, profile)),
+            _ => self.run().map(|run| (run.integration_id.as_str(), run.profile.as_str())),
+        }
+    }
+
     /// [`IntegrationOp::run`], to change.
     fn run_mut(&mut self) -> Option<&mut IntegrationRunSpec> {
         match self {

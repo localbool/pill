@@ -32,9 +32,12 @@ fn put(home: &Path, rel: &str, text: &str) -> PathBuf {
     file
 }
 
+/// Nobody else in a group, and no access list anywhere.
+const ALONE: Alone = Alone { own_group: |_| true, no_lists: |_| true };
+
 fn places(home: &Path, macos: bool) -> Places {
     std::fs::create_dir_all(home.join("node")).unwrap();
-    Places { home: home.to_path_buf(), config: None, data: None, gcloud: None, macos, scratch: Some(home.join("node").join(SECRETS).join(ADOPTING)), alone: Alone { own_group: |_| true, no_lists: |_| true } }
+    Places { home: home.to_path_buf(), config: None, data: None, gcloud: None, macos, applications: home.join("every-account/Applications"), scratch: Some(home.join("node").join(SECRETS).join(ADOPTING)), alone: ALONE }
 }
 
 fn fault(places: &Places, source: LocalSigninSource) -> LocalSigninFault {
@@ -306,7 +309,7 @@ fn gclouds_settings_another_person_may_change_are_refused() {
 
 /// A mode says who gets in only where no access list lets in more: with one
 /// on the file, or on the folder that would shut others out, or where none
-/// can be ruled out (a Mac), a file its group may write is refused.
+/// can be ruled out, a file its group may write is refused.
 #[test]
 fn gclouds_settings_an_access_list_may_open_are_refused() {
     let source = LocalSigninSource::GcpLocalConfig;
@@ -326,12 +329,138 @@ fn gclouds_settings_an_access_list_may_open_are_refused() {
         assert_eq!(fault(&with(|_| true, on_the_file), source), LocalSigninFault::Unreadable, "{file}: it has a list");
         assert_eq!(fault(&with(|_| true, |_| false), source), LocalSigninFault::Unreadable, "{file}: none can be ruled out");
         mode(file, 0o644);
-        assert!(read(&with(|_| false, |_| false), source).is_ok(), "{file}: its group may only read it");
+        assert!(read(&with(|_| false, on_the_file), source).is_ok(), "{file}: it has a list, and nobody else gets to it");
+        assert_eq!(fault(&with(|_| false, |_| false), source), LocalSigninFault::Unreadable, "{file}: a list may let others get to it, and write it");
     }
 }
 
-/// [`no_lists`] asked of the system: known only on Linux, and there only of
-/// what has neither list.
+/// A mode of `0644`, or `0600`, says no more than another: a Mac's list lets
+/// others write past either and leaves both as they were. Refused where the
+/// file has one and others can get to it, by its folders' modes or by a list
+/// on the one that would keep them out.
+#[test]
+fn a_list_on_a_file_only_its_owner_may_write_is_refused_where_others_get_to_it() {
+    type NoLists = fn(&std::fs::File) -> bool;
+    let lists: [(&str, NoLists); 4] = [
+        ("none", |_| true),
+        ("on the file", |file| file.metadata().unwrap().is_dir()),
+        ("on the folders", |file| !file.metadata().unwrap().is_dir()),
+        ("on both", |_| false),
+    ];
+    let token = json!({ "user": { "token": "railway-example-token-01" } }).to_string();
+    for (folders, list, taken) in [
+        (0o755, "none", true),
+        (0o755, "on the file", false),
+        (0o755, "on the folders", true),
+        (0o755, "on both", false),
+        (0o700, "none", true),
+        (0o700, "on the file", true),
+        (0o700, "on the folders", true),
+        (0o700, "on both", false),
+    ] {
+        let no_lists = lists.iter().find(|(name, _)| *name == list).unwrap().1;
+        let home = gcloud_home("lists-any-mode", GCLOUD, "authorized_user");
+        put(&home, ".railway/config.json", &token);
+        let mode = |rel: &str, mode: u32| std::fs::set_permissions(home.join(rel), std::fs::Permissions::from_mode(mode)).unwrap();
+        for dir in ["", ".config", ".config/gcloud", ".config/gcloud/configurations", ".railway"] {
+            mode(dir, folders);
+        }
+        let at = Places { alone: Alone { own_group: |_| false, no_lists }, ..places(&home, false) };
+        let expected = if taken { Ok(()) } else { Err(LocalSigninFault::Unreadable) };
+        for file_mode in [0o644, 0o600] {
+            for file in [".config/gcloud/active_config", ".config/gcloud/configurations/config_work", ".railway/config.json"] {
+                mode(file, file_mode);
+            }
+            // Settings a group may ever write, and a secret none may.
+            for source in [LocalSigninSource::GcpLocalConfig, LocalSigninSource::RailwayLocalConfig] {
+                assert_eq!(read(&at, source).map(|_| ()), expected, "{source:?}: {folders:o}, {file_mode:o}, a list {list}");
+            }
+            // One that only looks holds gcloud's database to the same.
+            assert_eq!(read(&Places { scratch: None, ..at.clone() }, LocalSigninSource::GcpLocalConfig).map(|_| ()), expected);
+        }
+    }
+    // One folder shut to all is enough, wherever on the way it is.
+    let home = gcloud_home("lists-one-folder", GCLOUD, "authorized_user");
+    for dir in ["", ".config", ".config/gcloud", ".config/gcloud/configurations"] {
+        std::fs::set_permissions(home.join(dir), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let at = Places { alone: Alone { own_group: |_| false, no_lists: |file| file.metadata().unwrap().is_dir() }, ..places(&home, false) };
+    for dir in ["", ".config", ".config/gcloud"] {
+        assert_eq!(fault(&at, LocalSigninSource::GcpLocalConfig), LocalSigninFault::Unreadable);
+        std::fs::set_permissions(home.join(dir), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(read(&at, LocalSigninSource::GcpLocalConfig).is_ok(), "{dir:?}");
+        std::fs::set_permissions(home.join(dir), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// A Mac's own lists, put on with its own `chmod`: what they let in is seen,
+/// though no mode shows it, and macOS's own `deny delete` lets nobody in.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_macs_own_lists_are_read_and_only_what_lets_others_in_is_refused() {
+    let list = |entry: &str, path: &Path| {
+        let done = std::process::Command::new("/bin/chmod").args(["+a", entry]).arg(path).status().unwrap();
+        assert!(done.success(), "chmod +a {entry:?} {}", path.display());
+    };
+    let unlisted = |path: &Path| no_lists(&std::fs::File::open(path).unwrap());
+    let settings = ".config/gcloud/configurations/config_work";
+    let made = |name: &str, folders: u32| {
+        let home = gcloud_home(name, GCLOUD, "authorized_user");
+        for dir in ["", ".config", ".config/gcloud", ".config/gcloud/configurations"] {
+            std::fs::set_permissions(home.join(dir), std::fs::Permissions::from_mode(folders)).unwrap();
+        }
+        for file in [".config/gcloud/active_config", settings] {
+            std::fs::set_permissions(home.join(file), std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        home
+    };
+    let real = |home: &Path| Places { alone: Alone { own_group, no_lists }, ..places(home, true) };
+    let source = LocalSigninSource::GcpLocalConfig;
+
+    // None at all, behind a folder of this user's alone or not.
+    for folders in [0o700, 0o755] {
+        let home = made("mac-clean", folders);
+        assert!(unlisted(&home) && unlisted(&home.join(settings)), "{folders:o}");
+        assert!(read(&real(&home), source).is_ok(), "{folders:o}");
+    }
+    // What macOS puts on a home itself: still shut, so a list on the file
+    // lets nobody in.
+    let home = made("mac-deny", 0o700);
+    list("everyone deny delete", &home);
+    assert!(unlisted(&home) && read(&real(&home), source).is_ok());
+    list("everyone allow write", &home.join(settings));
+    assert!(!unlisted(&home.join(settings)) && read(&real(&home), source).is_ok(), "nobody else gets to it");
+    // Denying first does not hide what is let in after.
+    list("everyone allow search", &home);
+    assert!(!unlisted(&home));
+    // Others may write it, and get to it by its folders' modes.
+    let home = made("mac-file", 0o755);
+    list("everyone allow write", &home.join(settings));
+    assert_eq!(std::fs::metadata(home.join(settings)).unwrap().mode() & 0o777, 0o644, "its mode says nothing of it");
+    assert!(!unlisted(&home.join(settings)));
+    assert_eq!(fault(&real(&home), source), LocalSigninFault::Unreadable);
+    // Or by a list on each folder that would keep them out.
+    let home = made("mac-both", 0o700);
+    list("everyone allow write", &home.join(settings));
+    for dir in ["", ".config", ".config/gcloud", ".config/gcloud/configurations"] {
+        assert!(read(&real(&home), source).is_ok(), "{dir:?} is shut still");
+        list("everyone allow search", &home.join(dir));
+        assert_eq!(std::fs::metadata(home.join(dir)).unwrap().mode() & 0o777, 0o700);
+        assert!(!unlisted(&home.join(dir)));
+    }
+    assert_eq!(fault(&real(&home), source), LocalSigninFault::Unreadable);
+    // A secret of `0600` is held to the same.
+    let home = made("mac-secret", 0o755);
+    list("everyone allow read,write", &home.join(".config/gcloud/credentials.db"));
+    assert_eq!(fault(&real(&home), source), LocalSigninFault::Unreadable);
+    // Its last entry taken off again, it lets nobody in.
+    let off = std::process::Command::new("/bin/chmod").args(["-a#", "0"]).arg(home.join(".config/gcloud/credentials.db")).status().unwrap();
+    assert!(off.success() && read(&real(&home), source).is_ok());
+}
+
+/// [`no_lists`] asked of the system: on Linux only of what has neither list,
+/// on a Mac of what has none ([`a_macs_own_lists_are_read_and_only_what_lets_others_in_is_refused`]),
+/// and known nowhere else.
 #[test]
 fn a_list_is_ruled_out_only_where_the_system_says_there_is_none() {
     let dir = scratch("lists");
@@ -340,7 +469,9 @@ fn a_list_is_ruled_out_only_where_the_system_says_there_is_none() {
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(folder.join("file"), "").unwrap();
     let ruled_out = |path: &Path| no_lists(&std::fs::File::open(path).unwrap());
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    assert!(ruled_out(&folder) && ruled_out(&folder.join("file")));
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     assert!(!ruled_out(&folder) && !ruled_out(&folder.join("file")));
     #[cfg(target_os = "linux")]
     for list in [c"system.posix_acl_access", c"system.posix_acl_default"] {
@@ -454,7 +585,7 @@ fn what_lies_beside_gclouds_database_is_held_to_the_same() {
 fn gclouds_database_is_read_from_the_files_that_were_checked() {
     let home = gcloud_home("gcloud-swapped", GCLOUD, "authorized_user");
     let rel = ".config/gcloud/credentials.db";
-    let source = Database::open(&home, rel).unwrap();
+    let source = Database::open(&home, rel, ALONE).unwrap();
     let other = gcloud_home("gcloud-other", GCLOUD, "service_account");
     std::fs::rename(other.join(rel), home.join(rel)).unwrap();
     let copy = scratch("gcloud-copy");
@@ -462,7 +593,7 @@ fn gclouds_database_is_read_from_the_files_that_were_checked() {
     let Ok(SqlValue::Text(value)) = credential_in(&copy.join("credentials.db"), "jane@example.com") else { panic!("read") };
     assert!(value.contains("authorized_user") && !value.contains("service_account"), "{value}");
     assert_eq!(std::fs::metadata(copy.join("credentials.db")).unwrap().mode() & 0o777, 0o600);
-    assert!(source.stamps().is_some() && source.stamps() != Database::open(&home, rel).unwrap().stamps(), "a swap is seen");
+    assert!(source.stamps().is_some() && source.stamps() != Database::open(&home, rel, ALONE).unwrap().stamps(), "a swap is seen");
     // Nothing of a read is left on the node.
     let at = places(&home, false);
     assert!(read(&at, LocalSigninSource::GcpLocalConfig).is_ok());
@@ -586,6 +717,12 @@ fn dia_is_a_macs_app_alone() {
     std::fs::create_dir_all(home.join("Library/Application Support/Dia")).unwrap();
     assert_eq!(dia(&places(&home, true)), Some(LocalSigninDetail::SetUp));
     assert_eq!(dia(&places(&home, false)), None);
+    // Where every account's apps are, and only there.
+    let home = scratch("dia-shared");
+    let at = places(&home, true);
+    std::fs::create_dir_all(at.applications.join("Dia.app")).unwrap();
+    assert_eq!(dia(&at), Some(LocalSigninDetail::Installed));
+    assert_eq!(Places::here(None).applications, Path::new("/Applications"));
 }
 
 /// No Keychain, whatever is added here: the module's own text names no way
@@ -1334,4 +1471,287 @@ fn a_persons_own_profile_named_like_a_copy_is_left_alone() {
     assert_eq!((std::fs::read_to_string(live.join("auth.json")).unwrap().as_str(), read_secrets(&file).unwrap()["RAILWAY_API_TOKEN"].as_str()), ("mine", "my-own-token-kept-001"));
     assert_eq!(std::fs::read_dir(live.parent().unwrap()).unwrap().count(), 1);
     assert_eq!(sweep(&runner.data), 0);
+}
+
+// --------------------------------------------- a sign-in this machine shares
+
+/// A profile's `gcloud`: `script` run with its folder as `$CLOUDSDK_CONFIG`,
+/// each run of it said in `ran`.
+fn gcloud_program(dir: &Path, script: &str) {
+    program(dir, "gcloud", &format!("echo \"$*\" >> '{}'\n{script}", dir.join("ran").display()));
+}
+
+fn gcloud_run(argv: &[&str]) -> IntegrationRunSpec {
+    IntegrationRunSpec { integration_id: "gcp".into(), profile: "work".into(), program: "gcloud".into(), argv: argv.iter().map(|word| (*word).to_owned()).collect(), profile_env: [("CLOUDSDK_CONFIG".to_owned(), PROFILE_DIR.to_owned())].into(), ..IntegrationRunSpec::default() }
+}
+
+fn gcloud_ran(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("ran")).unwrap_or_default().lines().map(str::to_owned).collect()
+}
+
+/// `gcp/work` signed in with this machine's own gcloud sign-in.
+async fn shares_gcloud(name: &str) -> (PathBuf, Runner, PathBuf) {
+    let (dir, home) = (scratch(name), gcloud_home(&format!("{name}-home"), GCLOUD, "authorized_user"));
+    let runner = runner(&dir);
+    gcloud_program(&dir, "exit 0");
+    assert_eq!(adopted(&runner, gcloud_run(&["projects", "list"]), LocalSigninSource::GcpLocalConfig, &home).await, (true, vec![], None));
+    let live = runner.profile_dir("gcp", "work").unwrap();
+    assert_eq!(std::fs::metadata(live.join(SHARED)).unwrap().mode() & 0o777, 0o600);
+    assert!(home.join(".config/gcloud/credentials.db").exists());
+    std::fs::remove_file(dir.join("ran")).unwrap();
+    (dir, runner, live)
+}
+
+/// What gcloud's own sign-in leaves in a profile: `account` signed in.
+fn gcloud_signs_in(live: &Path, account: &str, token: &str) {
+    let conn = credentials(live, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE).unwrap();
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS \"credentials\" (account_id TEXT PRIMARY KEY, value BLOB)").unwrap();
+    conn.execute("REPLACE INTO credentials VALUES (?1, ?2)", [account, &json!({ "type": "authorized_user", "refresh_token": token }).to_string()]).unwrap();
+}
+
+fn accounts(live: &Path) -> Vec<String> {
+    let conn = credentials(live, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    conn.prepare("SELECT account_id FROM credentials ORDER BY 1").unwrap().query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
+}
+
+fn gcloud_step(step: OwnerStep) -> IntegrationOp {
+    let argv: &[&str] = if step == OwnerStep::Logout { &["auth", "revoke", "--all"] } else { &["auth", "login"] };
+    IntegrationOp::OwnerStep { run: gcloud_run(argv), step, timeout_ms: 20_000, code: None }
+}
+
+/// Reads a live session to its end: how it ended, and what it said.
+async fn ended(runner: &Runner, session: &str) -> (pill_proto::integrations_exec::OwnerStepSessionState, Option<i32>, String) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let (mut after, mut text) = (0, String::new());
+    loop {
+        assert!(std::time::Instant::now() < deadline, "it never ended: {text}");
+        match runner.answer(IntegrationOp::OwnerStepPoll { session_id: session.into(), after_seq: after, wait_ms: 1_000 }).await {
+            IntegrationResult::OwnerStepEvents { state, seq, chunks, exit_code, .. } => {
+                after = seq;
+                chunks.iter().for_each(|chunk| text.push_str(&chunk.text));
+                if state.is_terminal() {
+                    return (state, exit_code, text);
+                }
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// One token for the profile and for this machine's own gcloud: signed out,
+/// the profile's copy goes and `gcloud auth revoke`, which would end it for
+/// both, is never run, whether as one step or as a live session. A profile
+/// with a sign-in of its own is signed out by gcloud, as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_profile_sharing_this_machines_gcloud_is_signed_out_without_revoking_it() {
+    let (dir, runner, live) = shares_gcloud("shared-out").await;
+    runner.secrets_set("gcp", "work", &SecretMap([("A_KEPT_SECRET".to_owned(), "a-kept-secret-0001".to_owned())].into())).unwrap();
+    match runner.answer(gcloud_step(OwnerStep::Logout)).await {
+        IntegrationResult::Ran(out) => assert_eq!((out.exit_code, out.stdout.as_str()), (Some(0), SHARED_REMOVED)),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(gcloud_ran(&dir), Vec::<String>::new(), "no program is run");
+    assert!(!live.exists() && !runner.secrets_file("gcp", "work").unwrap().exists());
+
+    // A live session of it, the same.
+    let (dir, runner, live) = shares_gcloud("shared-out-live").await;
+    let session = format!("shared_{}", uuid::Uuid::new_v4().simple());
+    let started = runner.answer(IntegrationOp::OwnerStepStart { session_id: session.clone(), run: gcloud_run(&["auth", "revoke", "--all"]), step: OwnerStep::Logout, timeout_ms: 20_000, stdin_pipe: false }).await;
+    assert!(matches!(started, IntegrationResult::OwnerStepStarted { .. }), "{started:?}");
+    let (state, code, said) = ended(&runner, &session).await;
+    assert_eq!((state, code, said.trim()), (pill_proto::integrations_exec::OwnerStepSessionState::Done, Some(0), SHARED_REMOVED.trim()));
+    assert!(gcloud_ran(&dir).is_empty() && !live.exists());
+
+    // Never adopted.
+    let dir = scratch("own-out");
+    let runner = self::runner(&dir);
+    gcloud_program(&dir, "echo revoked");
+    let live = runner.profile_dir("gcp", "work").unwrap();
+    std::fs::create_dir_all(&live).unwrap();
+    gcloud_signs_in(&live, "jane@example.com", "1//her-own");
+    match runner.answer(gcloud_step(OwnerStep::Logout)).await {
+        IntegrationResult::Ran(out) => assert_eq!((out.exit_code, out.stdout.trim()), (Some(0), "revoked")),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(gcloud_ran(&dir), ["auth revoke --all"]);
+    assert!(live.exists());
+}
+
+/// Where the mark cannot be told, or the copy not removed, nothing is run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_sign_in_that_cannot_be_removed_is_not_revoked_either() {
+    let (dir, runner, live) = shares_gcloud("shared-stuck").await;
+    std::fs::remove_file(live.join("credentials.db")).unwrap();
+    std::fs::create_dir(live.join("credentials.db")).unwrap();
+    let said = runner.answer(gcloud_step(OwnerStep::Logout)).await;
+    assert!(matches!(&said, IntegrationResult::Refused { reason } if reason.contains("could not be removed")), "{said:?}");
+    assert!(gcloud_ran(&dir).is_empty() && live.join(SHARED).exists(), "marked still");
+}
+
+/// Runs `gcp/work`'s sign-in, as one step or as a live session, to `code`.
+async fn signs_in(runner: &Runner, live: bool, code: i32) {
+    if live {
+        let session = format!("anew_{}", uuid::Uuid::new_v4().simple());
+        runner.answer(IntegrationOp::OwnerStepStart { session_id: session.clone(), run: gcloud_run(&["auth", "login"]), step: OwnerStep::Login, timeout_ms: 20_000, stdin_pipe: false }).await;
+        assert_eq!(ended(runner, &session).await.1, Some(code));
+    } else {
+        let said = runner.answer(gcloud_step(OwnerStep::Login)).await;
+        assert!(matches!(&said, IntegrationResult::Ran(out) if out.exit_code == Some(code)), "{said:?}");
+    }
+}
+
+/// A `gcloud` whose sign-in leaves `signed_in` in the profile, beside what is
+/// there: each an account and its token.
+fn gcloud_leaves(dir: &Path, live: &Path, signed_in: &[(&str, &str)]) {
+    let next = scratch("anew-next");
+    std::fs::copy(live.join("credentials.db"), next.join("credentials.db")).unwrap();
+    for (account, token) in signed_in {
+        gcloud_signs_in(&next, account, token);
+    }
+    gcloud_program(dir, &format!("[ \"$2\" != login ] || cp '{}' \"$CLOUDSDK_CONFIG/credentials.db\"", next.join("credentials.db").display()));
+}
+
+/// Google ends all an account gave gcloud at once, whichever of its tokens is
+/// revoked. So a profile signed in again as the account it shares, however
+/// that is written, shares it still: its sign-out removes Pill's copy alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_profile_signed_in_again_as_the_shared_account_is_never_revoked() {
+    for (live_one, account) in [(false, "jane@example.com"), (true, "jane@example.com"), (false, "JANE@EXAMPLE.COM"), (true, "JANE@EXAMPLE.COM")] {
+        let (dir, runner, live) = shares_gcloud("again").await;
+        // Failed, or passed with nothing new there.
+        for code in [1, 0] {
+            gcloud_program(&dir, &format!("exit {code}"));
+            signs_in(&runner, live_one, code).await;
+            assert!(live.join(SHARED).exists(), "{account}, {live_one}, {code}");
+        }
+        gcloud_leaves(&dir, &live, &[(account, "1//a-new-one")]);
+        signs_in(&runner, live_one, 0).await;
+        assert!(live.join(SHARED).exists(), "{account}, {live_one}");
+        assert!(accounts(&live).contains(&account.to_owned()), "it is signed in");
+        std::fs::remove_file(dir.join("ran")).unwrap();
+        match runner.answer(gcloud_step(OwnerStep::Logout)).await {
+            IntegrationResult::Ran(out) => assert_eq!((out.exit_code, out.stdout.as_str()), (Some(0), SHARED_REMOVED)),
+            other => panic!("{other:?}"),
+        }
+        assert!(gcloud_ran(&dir).is_empty() && !live.exists(), "{account}, {live_one}");
+    }
+    // One whose database is gone, or does not read, is held to share it too.
+    for text in [None, Some("not a database at all, however long this text of it is")] {
+        let (dir, runner, live) = shares_gcloud("again-unread").await;
+        std::fs::remove_file(live.join("credentials.db")).unwrap();
+        if let Some(text) = text {
+            std::fs::write(live.join("credentials.db"), text).unwrap();
+        }
+        gcloud_program(&dir, "exit 0");
+        signs_in(&runner, false, 0).await;
+        assert!(live.join(SHARED).exists(), "{text:?}");
+    }
+}
+
+/// Signed in as another account, a profile's sign-in is its own, and its
+/// sign-out revokes it. The shared one is out of gcloud's database by then,
+/// whatever became of its token and however it is written, for `--all` would
+/// end it too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_in_of_another_account_ends_what_a_profile_shares_with_this_machine() {
+    let new = ("new@example.com", "1//a-new-one");
+    for live_one in [false, true] {
+        for signed_in in [&[new][..], &[new, ("jane@example.com", "1//renewed")], &[new, ("Jane@Example.com", "1//renewed")]] {
+            let (dir, runner, live) = shares_gcloud("anew").await;
+            gcloud_leaves(&dir, &live, signed_in);
+            signs_in(&runner, live_one, 0).await;
+            assert!(!live.join(SHARED).exists(), "{signed_in:?}, {live_one}");
+            assert_eq!(accounts(&live), ["new@example.com"], "{signed_in:?}, {live_one}");
+            std::fs::remove_file(dir.join("ran")).unwrap();
+            assert!(matches!(runner.answer(gcloud_step(OwnerStep::Logout)).await, IntegrationResult::Ran(_)));
+            assert_eq!(gcloud_ran(&dir), ["auth revoke --all"], "{signed_in:?}, {live_one}");
+        }
+    }
+}
+
+/// Taken out of the database, the shared token is in none of its files, the
+/// log SQLite may keep beside it included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_token_taken_out_is_left_in_no_file() {
+    for wal in [false, true] {
+        let (_dir, runner, live) = shares_gcloud("token-out").await;
+        let shared = shared_before(&runner, "gcp", "work", OwnerStep::Login).unwrap();
+        gcloud_signs_in(&live, "new@example.com", "1//a-new-one");
+        // Held open, so its log is not emptied for it as the last one closes.
+        let held = credentials(&live, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        if wal {
+            held.pragma_update(None, "journal_mode", "wal").unwrap();
+        }
+        let held_token = || {
+            std::fs::read_dir(&live).unwrap().flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with("credentials.db")).any(|entry| {
+                let bytes = std::fs::read(entry.path()).unwrap();
+                bytes.windows(17).any(|part| part == b"1//refresh-jane@e")
+            })
+        };
+        assert!(held_token(), "the premise");
+        signed_in_anew(&runner, "gcp", "work", &shared);
+        assert!(!live.join(SHARED).exists() && !held_token(), "wal: {wal}");
+        drop(held);
+    }
+}
+
+/// A live sign-out refused for its session, one of that name running or as
+/// many as may run, has removed nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_sign_out_refused_its_session_removes_nothing() {
+    let (dir, runner, live) = shares_gcloud("no-session").await;
+    let go = dir.join("go");
+    program(&dir, "railway", &format!("while [ ! -e '{}' ]; do sleep 0.05; done", go.display()));
+    let start = async |session: &str, profile: usize| {
+        let run = IntegrationRunSpec { profile: format!("p{profile}"), ..railway_run() };
+        let said = runner.answer(IntegrationOp::OwnerStepStart { session_id: session.into(), run, step: OwnerStep::Login, timeout_ms: 60_000, stdin_pipe: false }).await;
+        assert!(matches!(said, IntegrationResult::OwnerStepStarted { .. }), "{said:?}");
+    };
+    let sign_out = async |session: &str| runner.answer(IntegrationOp::OwnerStepStart { session_id: session.into(), run: gcloud_run(&["auth", "revoke", "--all"]), step: OwnerStep::Logout, timeout_ms: 20_000, stdin_pipe: false }).await;
+    let whole = || live.join("credentials.db").exists() && live.join(SHARED).exists() && gcloud_ran(&dir).is_empty();
+    let id = |n: usize| format!("busy_{n}_{}", uuid::Uuid::new_v4().simple());
+    let first = id(0);
+    start(&first, 0).await;
+    let said = sign_out(&first).await;
+    assert!(matches!(&said, IntegrationResult::Refused { reason } if reason.contains("runs already")), "{said:?}");
+    assert!(whole());
+    let mut ids = vec![first];
+    for n in 1..pill_proto::integrations_exec::OWNER_STEP_CONCURRENT_MOST {
+        ids.push(id(n));
+        start(&ids[n], n).await;
+    }
+    let late = id(99);
+    let said = sign_out(&late).await;
+    assert!(matches!(&said, IntegrationResult::Refused { reason } if reason.contains("finish or stop one")), "{said:?}");
+    assert!(whole());
+    std::fs::write(&go, "").unwrap();
+    for session in &ids {
+        ended(&runner, session).await;
+    }
+    // A copy that cannot be removed gives its place back: the same session
+    // may be asked for again.
+    std::fs::rename(live.join("credentials.db"), dir.join("aside.db")).unwrap();
+    std::fs::create_dir(live.join("credentials.db")).unwrap();
+    let said = sign_out(&late).await;
+    assert!(matches!(&said, IntegrationResult::Refused { reason } if reason.contains("could not be removed")), "{said:?}");
+    std::fs::remove_dir(live.join("credentials.db")).unwrap();
+    std::fs::rename(dir.join("aside.db"), live.join("credentials.db")).unwrap();
+    let said = sign_out(&late).await;
+    assert!(matches!(said, IntegrationResult::OwnerStepStarted { .. }), "{said:?}");
+    assert_eq!(ended(&runner, &late).await.1, Some(0));
+    assert!(!live.exists() && gcloud_ran(&dir).is_empty());
+}
+
+/// Adopted for again while a sign-in ran: the mark is the new copy's, and
+/// that sign-in's end does not take it off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_that_came_after_a_sign_in_began_stays_marked() {
+    let (_dir, runner, live) = shares_gcloud("mark-of-another").await;
+    let before = shared_before(&runner, "gcp", "work", OwnerStep::Login).unwrap();
+    let home = gcloud_home("mark-again-home", GCLOUD, "authorized_user");
+    assert!(adopted(&runner, gcloud_run(&["projects", "list"]), LocalSigninSource::GcpLocalConfig, &home).await.0);
+    gcloud_signs_in(&live, "new@example.com", "1//a-new-one");
+    signed_in_anew(&runner, "gcp", "work", &before);
+    assert!(live.join(SHARED).exists());
+    assert!(shared_before(&runner, "gcp", "work", OwnerStep::Probe).is_none() && shared_before(&runner, "gcp", "other", OwnerStep::Login).is_none());
 }

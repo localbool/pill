@@ -758,7 +758,7 @@ async fn checked_once(way: &WayIn, entry: &Entry, row: &IntegrationProfileRow, n
         IntegrationOp::Probe { timeout_ms, .. } => Duration::from_millis(timeout_ms.saturating_mul(2)),
         _ => Duration::from_millis(pill_proto::integrations_exec::EXEC_TIMEOUT_DEFAULT_MS),
     };
-    match files.integration(node, op, wait + ANSWER_GRACE).await {
+    match files.integration_for_profile(node, Some(&row.id), op, wait + ANSWER_GRACE).await {
         Ok(probed) => {
             super::oauth_pkce::missed(way, node, &probed);
             classify(entry, row.provider.as_deref(), &super::app_named(entry, super::pair_checked(Some(row), probed, true)), true)
