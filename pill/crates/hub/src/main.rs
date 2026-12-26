@@ -16,6 +16,8 @@
 //!                                         events, queue, nodes, status, commands,
 //!                                         secrets, requests, gateway, tools,
 //!                                         devices, clients, reads
+//! pill-hub refresh-connection             looks again at how screens reach the
+//!                                         hub, after `tailscale serve` say
 //! pill-hub follow [<rev>]                 the change feed, a line at a time
 //! pill-hub secret <name> [--drop]         keeps what is read from standard input
 //!                                         under a name; the value is never shown
@@ -645,6 +647,14 @@ fn get(args: &Args) -> Result<ExitCode, String> {
     Ok(show(&call(&config.socket, &request)?))
 }
 
+/// `pill-hub refresh-connection`: the hub looks again at how screens reach
+/// it, with no restart, and says how they do now.
+fn refresh_connection(args: &Args) -> Result<ExitCode, String> {
+    let config = config(args)?;
+    let request = json!({ "do": "connection_refresh", "as": caller(&config, args)? });
+    Ok(show(&call(&config.socket, &request)?))
+}
+
 /// Usage at API list prices: the dashboard's figures, as text or JSON.
 fn usage(args: &Args) -> Result<ExitCode, String> {
     let config = config(args)?;
@@ -940,7 +950,7 @@ const USAGE: &str = "\
 pill-hub init --workspace <name> --owner <name>
 pill-hub run
 pill-hub pair <name>
-pill-hub device <name>               (the first device; the rest are paired in Pill)
+pill-hub device <name>               (the first device; the rest are paired by a link: device.pair_link)
 pill-hub reset-devices [--yes]       (the hub stopped) signs out every paired device, when all are lost
 pill-hub cmd <command> ['<args as JSON>'] [--id <id>] [--as-member <id> | --as-thread <token> | --as-outside <name>]
 pill-hub read <read> ['<args as JSON>'] [--as-member <id> | --as-thread <token> | --as-outside <name>]
@@ -948,6 +958,7 @@ pill-hub board <verb> ...                       the agent board (`pill-hub board
 pill-hub threads index ['<args as JSON>']       the work registry (threads.index)
 pill-hub threads register '<args as JSON>'      register a thread (thread.register)
 pill-hub get <row|rows|thread|transcript|changes|events|queue|nodes|status|commands|secrets|requests|gateway|tools|devices|clients|reads> ['<JSON>']
+pill-hub refresh-connection          looks again at how screens reach the hub (after `tailscale serve`, say)
 pill-hub follow [<rev>] [--events]
 pill-hub secret <name> [--drop]      (the value is read from standard input)
 pill-hub vault-import <name> --kind <generic|api_key|password|totp|card|custom> [--label <label>] [--owner workspace|project:<id>] [--replace]
@@ -1353,6 +1364,7 @@ fn main() -> ExitCode {
         Some("get") => get(&args),
         Some("read") => read(&args),
         Some("threads") => threads(&args),
+        Some("refresh-connection") => refresh_connection(&args),
         Some("follow") => follow(&args),
         Some("secret") => secret(&args),
         Some("vault-import") => vault_import(&args),

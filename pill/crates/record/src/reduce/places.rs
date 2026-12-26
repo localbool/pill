@@ -170,10 +170,12 @@ pub(crate) fn turn_off_hub(ctx: &mut Ctx) -> R<Output> {
     set_hub_state(ctx, HubState::Off)
 }
 
-/// What the hub found at start. A hub that was turned off runs again.
-pub(crate) fn connection_found(ctx: &mut Ctx, a: &ConnectionFound) -> R<Output> {
-    // Each time the hub starts: a project made before every project had
-    // its fixed rules page is given one.
+/// What an earlier hub left in the record, put right each time the hub
+/// starts: how many rows changed. It reads whole tables and the jobs'
+/// events, so it is a start's alone, never a refresh's on a hub at work.
+fn put_right_at_start(ctx: &mut Ctx) -> R<usize> {
+    // A project made before every project had its fixed rules page is given
+    // one.
     let seeded = super::wiki::seed_missing_rules(ctx)?;
     // An account an older record kept as held by a node is the hub's now:
     // one with no credential here needs signing in again, and says so.
@@ -209,6 +211,14 @@ pub(crate) fn connection_found(ctx: &mut Ctx, a: &ConnectionFound) -> R<Output> 
     // And one an earlier hub's enrichment wrote onto a subwiki entry by a
     // sibling entry or a page elsewhere (a film's page by another film's).
     crate::curated::clear_cross_entry_edges(ctx.conn)?;
+    Ok(seeded)
+}
+
+/// What the hub found at start, or when it was asked to look again
+/// ([`ConnectionFound::refresh`]). A hub that was turned off runs again at
+/// its start.
+pub(crate) fn connection_found(ctx: &mut Ctx, a: &ConnectionFound) -> R<Output> {
+    let seeded = if a.refresh { 0 } else { put_right_at_start(ctx)? };
     let mut row = workspace(ctx)?;
     let before = (row.hub_host.clone(), row.connection.clone(), row.hub_state);
     if let Some(host) = a.host.clone().filter(|h| !h.name.trim().is_empty()) {
@@ -243,7 +253,7 @@ pub(crate) fn connection_found(ctx: &mut Ctx, a: &ConnectionFound) -> R<Output> 
         relay_hub_key(key)?;
         row.connection.relay.hub_key = Some(key.to_owned());
     }
-    if row.hub_state == HubState::Off {
+    if row.hub_state == HubState::Off && !a.refresh {
         row.hub_state = HubState::Running;
     }
     if (row.hub_host.clone(), row.connection.clone(), row.hub_state) == before {

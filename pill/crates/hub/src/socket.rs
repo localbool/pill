@@ -23,14 +23,23 @@
 //!
 //! The local key is a file any program of the hub's user can read, so it
 //! says less than a paired device's token does. Once an owner has a device
-//! paired, a member shown by the local key alone may not do what would hand
-//! the workspace to whoever holds it: pair another device, open the hub to
-//! the outside, turn a machine's remote commands on or run a command on
-//! another machine, answer an ask or make a standing approval
-//! ([`asks_a_device`]), or make another's messages arrive as the owner's
-//! (`SqliteStore::speaks_for_the_owner`). Those are done from a signed-in
-//! device, whose commands come in by `clients` and never here. With no device paired yet
-//! (a first launch, or after `pill-hub reset-devices`) all of it is open.
+//! paired, a member shown by the local key alone may not put a device's
+//! token in with no screen waiting (`device.pair`), turn a machine's remote
+//! commands on or run a command on another machine, answer an ask or make a
+//! standing approval ([`asks_a_device`]), or make another's messages arrive
+//! as the owner's (`SqliteStore::speaks_for_the_owner`). Those are done from
+//! a signed-in device, whose commands come in by `clients` and never here.
+//! With no device paired yet (a first launch, or after `pill-hub
+//! reset-devices`) all of it is open.
+//!
+//! What the terminal's setup and pairing screens (`pill`) do is open to the
+//! local key all the same, by the owner's decision: make a pairing link, let
+//! the screen that shows it in or turn it away, and choose how screens reach
+//! the hub (`device.pair_link`, `device.approve_pairing`,
+//! `device.deny_pairing`, `workspace.set_connection`). So a program of the
+//! hub's user can pair a device of its own and do the rest from there: what
+//! is held above stops a command sent here, not that. `SECURITY.md` says so,
+//! and what keeps such a program out (a user of the hub's own).
 //!
 //! A query offered beside the commands (`pill_proto::reads`) is
 //! `{"do":"read","as":…,"name":"board.read","args":{…}}`.
@@ -78,7 +87,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pill_proto::command::Expect;
-use pill_proto::places::HubConnection;
 use pill_proto::{
     registry, Actor, AnyRow, Applied, Change, Command, Device, Member, MemberId, NodeId, Rejected, Revision, RowKind,
     RowRef, Shown, SyncCollection, ThreadId, Workspace, WORKSPACE_KEY,
@@ -102,6 +110,9 @@ use crate::runner::Msg;
 use crate::tokens::Tokens;
 use crate::transcripts::Transcripts;
 
+/// The longest `connection_refresh` waits on Tailscale's program, each of
+/// whose answers has a bound of its own (`places`).
+const REFRESH_WAIT: Duration = Duration::from_secs(30);
 /// How long changes are gathered before a follower is sent them.
 const FOLLOW_EVERY: Duration = Duration::from_millis(100);
 /// The most pieces one request for a thread's list returns.
@@ -149,10 +160,13 @@ fn paired_refused(data: &Path) -> String {
 
 /// Whether `command`, from a member shown by the local key alone, is one
 /// that asks for a paired device while an owner has one: it would let its
-/// sender in for good, open the hub to the outside, let another machine's
-/// commands run, or say yes in the member's name, now or from then on. What
-/// closes a way in, or changes nothing (`connection` is how the hub is
-/// reached now), is not.
+/// sender in with nobody shown a screen waiting, let another machine's
+/// commands run, or say yes in the member's name, now or from then on.
+///
+/// Pairing by a link and how screens reach the hub are not: the terminal's
+/// screens do them here (`device.pair_link`, `device.approve_pairing`,
+/// `device.deny_pairing`, `workspace.set_connection`; see the module's own
+/// words for what that lets in).
 ///
 /// What the record weighs itself, as it makes the change, is not here
 /// (`reduce::direct`): what would let another speak as the owner (asked
@@ -161,19 +175,14 @@ fn paired_refused(data: &Path) -> String {
 /// machine, the revoke of the last device
 /// (`reduce::pairing::device_revoke`), and what a message sent with the
 /// local key may have an agent do (`by_local_key`).
-fn asks_a_device(command: &Command, connection: &HubConnection) -> bool {
-    // An address as the record keeps it; an empty one clears it.
-    let moves = |given: &Option<String>, now: &Option<String>| given.as_deref().is_some_and(|given| given.trim().trim_end_matches('/') != now.as_deref().unwrap_or_default());
+fn asks_a_device(command: &Command) -> bool {
     match command {
-        Command::DevicePair(_) | Command::DevicePairLink(_) | Command::DeviceApprovePairing(_) => true,
+        Command::DevicePair(_) => true,
         // `ask.answer`, and the two other commands that answer an ask.
         Command::AskAnswer(_) | Command::AskAnswerMany(_) | Command::ThreadRespond(_) => true,
         Command::NodeRemoteCommandsConfigure(set) => set.enabled,
         // A standing approval answers asks before they are raised.
         Command::RuleAdd(_) | Command::RuleEdit(_) => pill_proto::sets_standing_rule(command),
-        Command::WorkspaceSetConnection(set) => {
-            (set.relay == Some(true) && !connection.relay.on) || moves(&set.relay_url, &connection.relay.url) || moves(&set.custom, &connection.custom)
-        }
         _ => false,
     }
 }
@@ -184,13 +193,10 @@ fn asks_a_device(command: &Command, connection: &HubConnection) -> bool {
 /// without a look at the record.
 const WEIGHED: &[&str] = &[
     "device.pair",
-    "device.pair_link",
-    "device.approve_pairing",
     "ask.answer",
     "ask.answer_many",
     "thread.respond",
     "node.remote_commands_configure",
-    "workspace.set_connection",
     "rule.add",
     "rule.edit",
     "assistant.contact.add_owner_line",
@@ -929,7 +935,10 @@ impl Socket {
                 "transcripts": self.transcripts.tally(),
                 "unread_frames": self.nodes.unread(),
                 "models_address": self.gateway.as_ref().map(|gateway| gateway.address().to_string()),
-                "clients_address": self.clients.as_ref().map(|clients| clients.address().to_string()),
+                "clients_address": self.clients_address(),
+                // How the relay's connection is now, live: null on a hub
+                // that runs none.
+                "relay": self.relay_now(),
                 // Whether cloud sandboxes' threads reach the gateway, and
                 // why not when they cannot.
                 "sandbox_model_access": self.way.places.sandbox_links.get().map(|links| links.model_access()),
@@ -938,6 +947,26 @@ impl Socket {
                 "sandbox_node": self.way.places.sandbox_links.get().map(|links| links.node_versions()),
                 "up_ms": self.started.elapsed().as_millis() as u64,
             })),
+            // Looks again at how screens reach the hub (a `tailscale serve`
+            // set up since it started), and says how they do now: the
+            // workspace's `connection`, the relay as `status` says it, and
+            // where screens dial.
+            "connection_refresh" => {
+                if !matches!(actor, Actor::Member { .. }) {
+                    return no("looking again at how screens reach the hub is a member's to do");
+                }
+                let looked = Box::pin(self.way.places.refresh(self.clients.as_ref().map(|clients| clients.address())));
+                match tokio::time::timeout(REFRESH_WAIT, looked).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(rejected)) => return refused(&rejected),
+                    Err(_) => return no(format!("Tailscale on this machine did not answer within {} seconds: try again", REFRESH_WAIT.as_secs())),
+                }
+                match self.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await {
+                    Ok(Some(row)) => ok(json!({ "connection": row.connection, "relay": self.relay_now(), "clients_address": self.clients_address() })),
+                    Ok(None) => no("this hub has no workspace yet"),
+                    Err(err) => no(err.to_string()),
+                }
+            }
             // The devices that were paired. A device's token is never kept:
             // what is shown is its digest.
             "devices" => ok(self.keys.devices()),
@@ -1036,6 +1065,16 @@ impl Socket {
             }
             other => no(format!("`{other}` is not something this socket does")),
         }
+    }
+
+    /// How the relay's connection is now; none on a hub that runs none.
+    fn relay_now(&self) -> Option<crate::relay::RelayStatus> {
+        self.way.places.relay.get().map(|relay| relay.status())
+    }
+
+    /// Where screens dial on this machine; none when no client is let in.
+    fn clients_address(&self) -> Option<String> {
+        self.clients.as_ref().map(|clients| clients.address().to_string())
     }
 
     /// A row as a reader is to see it.
@@ -1171,7 +1210,7 @@ impl Socket {
                 if !device_holds(&store.all::<Device>()?, &store.all::<Member>()?, Some(&member)) {
                     return Ok(false);
                 }
-                Ok(store.speaks_for_the_owner(&command)? || asks_a_device(&command, &store.find::<Workspace>(WORKSPACE_KEY)?.map(|row| row.connection).unwrap_or_default()))
+                Ok(store.speaks_for_the_owner(&command)? || asks_a_device(&command))
             })
             .await
             .map_err(|err| Rejected::Failed { error: err.to_string() })?;
@@ -1457,46 +1496,67 @@ mod tests {
     const RULE: &str = "rul_01M9A5T4XQ0S44Q5BAK8ENDVZC";
 
     #[test]
-    fn what_lets_its_sender_in_asks_for_a_device_and_what_closes_a_way_in_does_not() {
-        let mut now = HubConnection::default();
-        now.relay.url = Some("https://relay.example.com".into());
-        now.custom = Some("https://hub.example.com".into());
+    fn a_yes_a_token_and_remote_commands_ask_for_a_device_and_the_terminals_screens_do_not() {
         let yes = json!({ "kind": "yes" });
         let standing = json!({ "kind": "standing", "standing": { "gate": "deploy" } });
-        let connection = |args: Value| read("workspace.set_connection", args);
         for command in [
             read("device.pair", json!({ "name": "x", "public_key": "sha256:0" })),
-            read("device.pair_link", json!({})),
-            read("device.approve_pairing", json!({ "request": "prq_01M9A5T4XQ0S44Q5BAK8ENDVZC" })),
             read("ask.answer", json!({ "ask": ASK, "part": "p1", "value": yes })),
             read("ask.answer_many", json!({ "answers": [{ "ask": ASK, "part": "p1", "value": yes }] })),
             read("thread.respond", json!({ "thread": THREAD, "request": ASK, "response": yes })),
             read("node.remote_commands_configure", json!({ "node": NODE, "enabled": true })),
-            connection(json!({ "relay": true })),
-            connection(json!({ "relay_url": "https://other.example.com" })),
-            connection(json!({ "relay_url": "" })),
-            connection(json!({ "custom": "https://other.example.com" })),
-            connection(json!({ "custom": " " })),
-            connection(json!({ "relay": false, "custom": "https://other.example.com" })),
             read("rule.add", json!({ "scope": { "kind": "workspace" }, "text": "Go on", "kind": standing })),
             read("rule.edit", json!({ "rule": RULE, "standing": standing["standing"] })),
         ] {
-            assert!(asks_a_device(&command, &now), "{command:?}");
+            assert!(asks_a_device(&command), "{command:?}");
         }
-        let same = connection(json!({ "relay_url": " https://relay.example.com/ ", "custom": "https://hub.example.com" }));
         for command in [
             read("node.remote_commands_configure", json!({ "node": NODE, "enabled": false })),
-            connection(json!({ "relay": false })),
-            connection(json!({ "tailscale": true, "lan": false, "prefer_tailnet": true })),
-            same.clone(),
             read("rule.add", json!({ "scope": { "kind": "workspace" }, "text": "Write short commits" })),
             read("rule.edit", json!({ "rule": RULE, "text": "Write shorter commits" })),
         ] {
-            assert!(!asks_a_device(&command, &now), "{command:?}");
+            assert!(!asks_a_device(&command), "{command:?}");
         }
-        assert!(asks_a_device(&same, &HubConnection::default()), "new here");
-        now.relay.on = true;
-        assert!(!asks_a_device(&connection(json!({ "relay": true })), &now), "on already");
+        // Pairing by a link and how screens reach the hub: these four, and
+        // no other pairing command, are sent on without a look.
+        let request = json!({ "request": "prq_01M9A5T4XQ0S44Q5BAK8ENDVZC" });
+        for (name, args) in [
+            ("device.pair_link", json!({})),
+            ("device.approve_pairing", request.clone()),
+            ("device.deny_pairing", request),
+            ("workspace.set_connection", json!({ "relay": true, "relay_url": "https://other.example.com", "custom": "https://hub.example.com" })),
+        ] {
+            assert!(!WEIGHED.contains(&name), "`{name}`");
+            let command = crate::tool_args::command(name, args).unwrap_or_else(|why| panic!("`{name}`: {why}"));
+            assert!(!asks_a_device(&command), "{command:?}");
+        }
+    }
+
+    /// What is held is held by name: one let go of here is let go of on
+    /// purpose, in this test too.
+    #[test]
+    fn the_commands_weighed_are_these() {
+        let mut weighed = WEIGHED.to_vec();
+        weighed.sort_unstable();
+        assert_eq!(
+            weighed,
+            [
+                "ask.answer",
+                "ask.answer_many",
+                "assistant.audit.undo",
+                "assistant.contact.add_owner_line",
+                "channel.add",
+                "channel.pair_start",
+                "channel.update",
+                "contact.update",
+                "device.pair",
+                "node.remote_commands_configure",
+                "plugin.update",
+                "rule.add",
+                "rule.edit",
+                "thread.respond",
+            ]
+        );
     }
 
     #[test]

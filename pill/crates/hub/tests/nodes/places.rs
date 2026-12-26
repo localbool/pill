@@ -349,6 +349,83 @@ async fn a_pairing_link_goes_over_the_tailnet_and_pairs_one_screen_once() {
     assert!(refusal(&off).contains("relay is off"), "{off}");
 }
 
+/// Tailscale set up while the hub runs is found when it is asked to look
+/// again, with no restart: by the socket's `connection_refresh` and by
+/// `pill-hub refresh-connection`. It is a member's to ask, and one that
+/// finds nothing new writes nothing.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tailnet_set_up_while_the_hub_runs_is_found_with_no_restart() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("places-refresh");
+    // A stand-in `tailscale`, first on the hub's PATH, that says what these
+    // files hold.
+    let bin = scratch.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let says = |file: &str, what: &Value| std::fs::write(bin.join(file), what.to_string()).unwrap();
+    says("status.json", &json!({ "BackendState": "NeedsLogin" }));
+    says("serve.json", &json!({}));
+    let program = bin.join("tailscale");
+    std::fs::write(&program, format!("#!/bin/sh\ncase \"$1\" in\n  status) cat '{0}/status.json' ;;\n  serve) cat '{0}/serve.json' ;;\nesac\n", bin.display())).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_LOCAL_NODE", "off"), ("PATH", &path)]);
+    let mut client = hub.client();
+    let status = client.get("status", json!({}));
+    let address = status["clients_address"].as_str().unwrap().to_owned();
+    let port: u16 = address.rsplit_once(':').unwrap().1.parse().unwrap();
+    let host = workspace(&mut client)["hub_host"].clone();
+
+    // Signed out: nothing to use and no line to run.
+    let looked = client.get("connection_refresh", json!({}));
+    assert_eq!(looked["clients_address"], address.as_str(), "{looked}");
+    assert_eq!(looked["relay"], status["relay"], "{looked}");
+    assert_eq!(looked["relay"]["state"], "off", "{looked}");
+    assert_eq!(looked["connection"], workspace(&mut client)["connection"], "{looked}");
+    let tailscale = &looked["connection"]["tailscale"];
+    assert!(tailscale["found"].is_null() && tailscale["setup"].is_null(), "{looked}");
+
+    // Signed in, and serving nothing: the line that serves the hub.
+    says("status.json", &json!({ "BackendState": "Running", "Self": { "DNSName": "studio.tail1234.ts.net." } }));
+    assert!(workspace(&mut client)["connection"]["tailscale"]["setup"].is_null(), "not known until it is asked to look");
+    let looked = client.get("connection_refresh", json!({}));
+    assert_eq!(looked["connection"]["tailscale"]["setup"], format!("tailscale serve --bg http://127.0.0.1:{port}"), "{looked}");
+
+    // Served: its address, from the command line this time, and the next
+    // link goes over it.
+    says("serve.json", &json!({ "TCP": { "443": { "HTTPS": true } }, "Web": { "studio.tail1234.ts.net:443": { "Handlers": { "/": { "Proxy": format!("http://127.0.0.1:{port}") } } } } }));
+    let looked = hub.cli(&["refresh-connection"]);
+    assert_eq!(looked["ok"], true, "{looked}");
+    let tailscale = &looked["result"]["connection"]["tailscale"];
+    assert!(tailscale["found"] == TAILNET && tailscale["setup"].is_null(), "{looked}");
+    let link = client.done("device.pair_link", json!({}))["output"].clone();
+    assert!(link["url"].as_str().unwrap().starts_with(TAILNET), "{link}");
+
+    // Nothing new, several at once: nothing written, the machine as it was.
+    let revision = client.get("status", json!({}))["revision"].clone();
+    let asked: Vec<_> = (0..4)
+        .map(|_| {
+            let mut client = hub.client();
+            std::thread::spawn(move || client.get("connection_refresh", json!({})))
+        })
+        .collect();
+    for one in asked {
+        assert_eq!(one.join().unwrap()["connection"]["tailscale"]["found"], TAILNET);
+    }
+    assert_eq!(client.get("status", json!({}))["revision"], revision);
+    assert_eq!(workspace(&mut client)["hub_host"], host);
+
+    // No longer served: said so.
+    says("serve.json", &json!({}));
+    assert!(client.get("connection_refresh", json!({}))["connection"]["tailscale"]["found"].is_null());
+
+    // A member's alone.
+    let key = std::fs::read_to_string(hub.data.join("local.key")).unwrap();
+    let mut outside = Client::connect(&hub.socket(), json!({ "kind": "outside", "name": "A script", "key": key.trim() }));
+    let refused = outside.try_get("connection_refresh", json!({})).expect_err("an outside caller");
+    assert!(refused["error"].as_str().unwrap().contains("a member's to do"), "{refused}");
+}
+
 /// A plain `GET` on the clients' address: its head (lower case) and body.
 async fn plain_get(address: &str, path: &str) -> (String, String) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

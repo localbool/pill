@@ -315,6 +315,9 @@ fn a_paused_hub_holds_every_turn_until_it_resumes() {
 
     w.ok(w.member(), Command::WorkspaceTurnOffHub(NoArgs {}));
     assert_eq!(workspace(&w).hub_state, HubState::Off);
+    // Asked to look again at how screens reach it: that alone is kept.
+    w.hub(Command::HubConnectionFound(ConnectionFound { refresh: true, tailscale: Some("https://mbp.tail1234.ts.net".into()), ..Default::default() })).unwrap();
+    assert_eq!((workspace(&w).hub_state, workspace(&w).connection.tailscale.found.as_deref()), (HubState::Off, Some("https://mbp.tail1234.ts.net")));
     // Started again on its machine: running.
     w.hub(Command::HubConnectionFound(ConnectionFound { host: None, local: "http://127.0.0.1:7420".into(), ..Default::default() })).unwrap();
     assert_eq!(workspace(&w).hub_state, HubState::Running);

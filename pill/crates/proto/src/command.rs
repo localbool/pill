@@ -6760,7 +6760,8 @@ pub struct PairingEnded {
     pub why: String,
 }
 
-/// What the hub found of its machine and how screens reach it, at start.
+/// What the hub found of its machine and how screens reach it, at start or
+/// when it was asked to look again.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ConnectionFound {
     #[serde(default)]
@@ -6794,6 +6795,11 @@ pub struct ConnectionFound {
     /// The hub's Ed25519 public key (43 characters of base64url).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_hub_key: Option<String>,
+    /// Looked for again while the hub runs, not as it starts: what a start
+    /// puts right in the record is left to the next one, and a hub turned
+    /// off stays off.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
+    pub refresh: bool,
 }
 
 /// What a node said of its machine.
@@ -8491,7 +8497,7 @@ commands! {
     "hub.pairing_requested" => HubPairingRequested(PairingRequested), Hub, None, "A screen showed a pairing link the hub checked: it waits, for three minutes at most, for a member to approve or deny it, and the link is held for it so no other screen uses it.";
     "hub.review_pairing" => HubReviewPairing(ReviewPairing), Hub, None, "A hub started in review mode says its reviewer pairing link: up to `max_uses` screens over `days` days, each paired at once as `member` (no owner), with nobody asked. A link said before with another token is revoked. With no `digest` (a hub not in review mode), every reviewer link is revoked.";
     "hub.pairing_ended" => HubPairingEnded(PairingEnded), Hub, None, "A pairing request nobody answered in time, or whose screen went away: it is not let in, and its link is revoked.";
-    "hub.connection_found" => HubConnectionFound(ConnectionFound), Hub, None, "What the hub found at start: its machine's name and system, its loopback address and its address on the tailnet. A hub that was turned off runs again.";
+    "hub.connection_found" => HubConnectionFound(ConnectionFound), Hub, None, "What the hub found at start, or when it was asked to look again (`refresh`): its machine's name and system, its loopback address and its address on the tailnet. A hub that was turned off runs again at its start.";
     "hub.node_reported" => HubNodeReported(NodeReported), Hub, None, "What a node said of its machine when it connected: its system.";
     "hub.node_vm_reported" => HubNodeVmReported(NodeVmReported), Hub, None, "What a node said of its Isolated VM: whether its machine can run one (and if not, why), what runs it, and the VMs it has now, running or asleep.";
     "hub.node_cua_reported" => HubNodeCuaReported(NodeCuaReported), Hub, None, "What a node said of its computer use: whether its machine has the bundled driver and it runs, who the OS charges its permissions to, how they stand, and who holds the desktop.";

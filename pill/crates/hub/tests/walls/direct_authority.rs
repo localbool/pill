@@ -86,7 +86,6 @@ async fn only_a_paired_devices_message_is_the_owners_word_and_never_for_the_last
         ("ask.answer", json!({ "ask": ask, "part": part, "value": { "kind": "yes" } })),
         ("device.revoke", json!({ "device": phone })),
         ("device.pair", json!({ "name": "Rogue", "public_key": format!("sha256:{}", "9f".repeat(32)) })),
-        ("device.pair_link", json!({})),
     ] {
         let refused = member.cmd(name, args).expect_err(name);
         assert!(refused["error"].as_str().unwrap().contains("a device is already paired with this hub"), "`{name}`: {refused}");

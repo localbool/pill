@@ -238,6 +238,11 @@ fn a_kept_credentialed_skill_address_is_cut_at_start_and_never_read_back() {
         }
     }
 
+    // A look again at how screens reach a hub that runs puts nothing right:
+    // that reads whole tables, and is a start's.
+    w.hub(Command::HubConnectionFound(ConnectionFound { refresh: true, local: "http://127.0.0.1:7420".into(), ..Default::default() })).unwrap();
+    assert_eq!(revs(&w), before);
+
     // The hub starts: every row with one is cut and written again.
     let started = w.hub(Command::HubConnectionFound(ConnectionFound { local: "http://127.0.0.1:7420".into(), ..Default::default() })).unwrap();
     let after = revs(&w);

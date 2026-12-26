@@ -1,7 +1,8 @@
 //! What the hub's local key alone may do once a device is paired, on a real
-//! hub: pairing, letting a screen in, opening the hub to the outside, a
-//! machine's remote commands and the answer to an ask are a signed-in
-//! device's (`socket`); with none paired, a first launch goes on as before.
+//! hub: a device's token put in by hand, a machine's remote commands and the
+//! answer to an ask are a signed-in device's (`socket`), while a pairing link,
+//! the screen it lets in and how screens reach the hub are the terminal's
+//! still; with none paired, a first launch goes on as before.
 //! And the way back in when every device is lost, `pill-hub reset-devices`,
 //! which does nothing while the hub runs.
 //!
@@ -169,13 +170,6 @@ async fn once_a_device_is_paired_the_local_key_alone_is_not_enough() {
 
     let held = [
         ("device.pair", a_device("a-token-of-another-device")),
-        ("device.pair_link", json!({})),
-        ("device.approve_pairing", json!({ "request": waiting.request })),
-        ("workspace.set_connection", json!({ "relay_url": "http://127.0.0.1:1" })),
-        ("workspace.set_connection", json!({ "custom": "https://hub.example.com" })),
-        ("workspace.set_connection", json!({ "relay": true })),
-        // Named beside something that is let through.
-        ("workspace.set_connection", json!({ "relay": true, "prefer_tailnet": false, "relay_url": "http://127.0.0.1:2" })),
         ("node.remote_commands_configure", json!({ "node": node, "enabled": true })),
         ("ask.answer", json!({ "ask": asks[0].0, "part": asks[0].1, "value": keep })),
         ("ask.answer_many", json!({ "answers": [{ "ask": asks[1].0, "part": asks[1].1, "value": keep }] })),
@@ -220,19 +214,16 @@ async fn once_a_device_is_paired_the_local_key_alone_is_not_enough() {
             Err(why) => panic!("`{name}` from a paired device was refused: {why}"),
         }
     }
+    assert_eq!(devices(&mut client).len(), 2, "and the one paired by its token");
+    // The laptop, on the phone's link, is let in from the command line.
+    client.done("device.approve_pairing", json!({ "request": waiting.request }));
     laptop.let_in().await;
-    assert_eq!(devices(&mut client).len(), 3, "the laptop, and the one paired by its token");
-    let now = connection(&mut client);
-    assert_eq!((now["relay"]["on"].as_bool(), now["relay"]["url"].as_str(), now["custom"].as_str()), (Some(true), Some("http://127.0.0.1:2"), Some("https://hub.example.com")), "{now}");
+    assert_eq!(devices(&mut client).len(), 3);
     assert_eq!(client.get("row", json!({ "kind": "node", "id": node }))["row"]["remote_commands"], true);
     let answered = client.get("rows", json!({ "kind": "ask" }));
     assert!(answered.as_array().unwrap().iter().all(|row| row["row"]["state"] == "answered"), "{answered}");
 
     // What closes a way in, or changes nothing, is the command line's still.
-    client.done("workspace.set_connection", json!({ "relay": true, "relay_url": "http://127.0.0.1:2/", "custom": "https://hub.example.com" }));
-    client.done("workspace.set_connection", json!({ "relay": false, "tailscale": false }));
-    client.cmd("workspace.set_connection", json!({ "relay": true })).expect_err("on again");
-    client.cmd("workspace.set_connection", json!({ "custom": "" })).expect_err("the owner's address cleared");
     client.done("node.remote_commands_configure", json!({ "node": node, "enabled": false }));
     client.done("workspace.rename", json!({ "name": "Renamed" }));
     // Nor is a rule that approves nothing held, nor a job in a cloud sandbox
@@ -240,6 +231,101 @@ async fn once_a_device_is_paired_the_local_key_alone_is_not_enough() {
     client.done("rule.add", json!({ "scope": { "kind": "workspace" }, "text": "Write short commits" }));
     let sandboxed = client.cmd("job.start", json!({ "thread": thread, "command": "true", "sandbox": { "upload": false } }));
     assert!(!sandboxed.is_err_and(|refused| refused.to_string().contains(PAIRED)));
+}
+
+/// What the terminal's setup and pairing screens do over the socket, with a
+/// device paired: they see who is paired and who waits, make a link, let one
+/// screen in and turn another away, and choose how screens reach the hub,
+/// with no device asked. What else asks for one still does, and an outside
+/// caller with the same key gets none of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_a_device_paired_the_terminal_still_pairs_by_a_link_and_sets_the_connection() {
+    let scratch = Scratch::new("local-key-terminal");
+    let hub = HubProcess::start(&scratch.dir, HUB);
+    let mut client = hub.client();
+    assert_eq!(hub.cli(&["device", "A phone"])["ok"], true);
+    let held = |client: &mut Client| {
+        let refused = client.cmd("device.pair", a_device("a-token-by-hand")).expect_err("a token by hand");
+        assert!(refused["error"].as_str().unwrap().contains(PAIRED), "{refused}");
+    };
+    held(&mut client);
+    let waiting_now = |client: &mut Client| client.get("read", json!({ "name": "device.pairing_requests" }))["waiting"].as_array().unwrap().clone();
+    assert!(waiting_now(&mut client).is_empty());
+
+    // The feed, followed over the socket: told of the screen that waits.
+    let rev = client.get("status", json!({}))["revision"].as_u64().unwrap();
+    let (told, mut heard) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let (socket, owner) = (hub.socket(), json!({ "kind": "member", "member": hub.owner, "key": std::fs::read_to_string(hub.data.join("local.key")).unwrap().trim() }));
+    #[cfg(unix)]
+    std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Write};
+        let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+        writeln!(stream, "{}", json!({ "do": "follow", "as": owner, "rev": rev, "collections": ["core"] })).unwrap();
+        for line in BufReader::new(stream).lines().map_while(Result::ok) {
+            if told.send(serde_json::from_str(&line).unwrap()).is_err() {
+                return;
+            }
+        }
+    });
+    #[cfg(not(unix))]
+    drop((told, socket, owner, rev));
+
+    // One let in.
+    let link = client.done("device.pair_link", json!({ "via": "local" }))["output"].clone();
+    assert!(link["url"].as_str().unwrap().starts_with("http://127.0.0.1:") && link["expires_at"].is_i64(), "{link}");
+    let (mut tablet, waiting) = Screen::waiting(&mut client, &link, "A tablet").await;
+    let seen = waiting_now(&mut client);
+    assert_eq!((seen.len(), seen[0]["id"].as_str(), seen[0]["untrusted"]["name"].as_str()), (1, Some(waiting.request.as_str()), Some("A tablet")), "{seen:?}");
+    if cfg!(unix) {
+        tokio::time::timeout(QUICK, async {
+            loop {
+                let line = heard.recv().await.expect("the feed goes on");
+                if line["ok"] == true && line["changes"].to_string().contains(waiting.request.as_str()) {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("the feed told of the screen that waits");
+    }
+    client.done("device.approve_pairing", json!({ "request": waiting.request }));
+    let token = tablet.let_in().await;
+    Screen::signed_in(&mut client, &token).await;
+    assert_eq!(devices(&mut client).len(), 2);
+    assert_eq!(client.get("devices", json!({})).as_array().map(Vec::len), Some(2));
+    assert!(waiting_now(&mut client).is_empty());
+
+    // One turned away, on a link that takes another's place.
+    let first = client.done("device.pair_link", json!({ "via": "local" }))["output"].clone();
+    let link = client.done("device.pair_link", json!({ "via": "local", "replaces": first["enrollment"] }))["output"].clone();
+    let (mut stranger, waiting) = Screen::waiting(&mut client, &link, "A stranger").await;
+    client.done("device.deny_pairing", json!({ "request": waiting.request }));
+    let why = stranger.until("refusal", |f| match f {
+        FeedFrame::Bye(bye) => Some(bye.reason),
+        FeedFrame::Paired(_) => panic!("a screen turned away was let in"),
+        _ => None,
+    })
+    .await;
+    assert!(why.contains("denied"), "{why}");
+    assert_eq!(devices(&mut client).len(), 2);
+
+    // How screens reach the hub, set and set back.
+    client.done("workspace.set_connection", json!({ "relay": true, "relay_url": "http://127.0.0.1:2", "custom": "https://hub.example.com" }));
+    let now = connection(&mut client);
+    assert_eq!((now["relay"]["on"].as_bool(), now["relay"]["url"].as_str(), now["custom"].as_str()), (Some(true), Some("http://127.0.0.1:2"), Some("https://hub.example.com")), "{now}");
+    client.done("workspace.set_connection", json!({ "relay": false, "custom": "", "relay_url": "" }));
+    let now = connection(&mut client);
+    assert_eq!((now["relay"]["on"].as_bool(), now["custom"].as_str(), now["relay"]["url"].as_str()), (Some(false), None, None), "{now}");
+
+    // An outside caller, shown by the same key, is no member.
+    let key = std::fs::read_to_string(hub.data.join("local.key")).unwrap();
+    let mut outside = Client::connect(&hub.socket(), json!({ "kind": "outside", "name": "A script", "key": key.trim() }));
+    for (name, args) in [("device.pair_link", json!({})), ("device.approve_pairing", json!({ "request": waiting.request })), ("workspace.set_connection", json!({ "relay": true }))] {
+        let refused = outside.cmd(name, args).expect_err("an outside caller");
+        assert_eq!(refused["rejected"]["why"], "members_only", "`{name}`: {refused}");
+    }
+    outside.try_get("read", json!({ "name": "device.pairing_requests" })).expect_err("nor told who waits");
+    held(&mut client);
 }
 
 /// The last device is never revoked by the local key, however the revokes
@@ -269,7 +355,7 @@ async fn the_last_device_is_revoked_only_by_a_device() {
     assert_eq!(left.len(), 1);
     let refused = client.cmd("device.revoke", json!({ "device": left[0]["id"] })).expect_err("the last one");
     assert!(refused["error"].as_str().unwrap().contains(PAIRED), "{refused}");
-    client.cmd("device.pair_link", json!({})).expect_err("still held");
+    client.cmd("device.pair", a_device("a-third-token")).expect_err("still held");
 }
 
 /// Its own last device let go by its own hand, the hub is as at its first
@@ -281,7 +367,7 @@ async fn with_every_device_revoked_the_first_is_paired_from_the_command_line_aga
     let mut client = hub.client();
     let paired = hub.cli(&["device", "A phone"]);
     assert_eq!(paired["ok"], true, "the first launch: {paired}");
-    client.cmd("device.pair_link", json!({})).expect_err("one is paired");
+    client.cmd("device.pair", a_device("a-second-token")).expect_err("one is paired");
     let mut phone = Screen::signed_in(&mut client, paired["token"].as_str().unwrap()).await;
     // Its line is cut as it loses its access: the record says it was done.
     phone.say(json!({ "t": "cmd", "id": "let-go", "name": "device.revoke", "args": { "device": paired["device"] } })).await;
@@ -292,7 +378,7 @@ async fn with_every_device_revoked_the_first_is_paired_from_the_command_line_aga
     }
     client.done("device.pair_link", json!({}));
     assert_eq!(hub.cli(&["device", "A new phone"])["ok"], true);
-    client.cmd("device.pair_link", json!({})).expect_err("held again");
+    client.cmd("device.pair", a_device("a-second-token")).expect_err("held again");
 }
 
 /// A demo's or a test's hub, told so in its own environment, is not held.

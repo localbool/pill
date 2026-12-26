@@ -6,7 +6,8 @@
 //!   (`hub.connection_found`). A tailnet address is given only when
 //!   `tailscale serve` proxies https to the hub's port for screens;
 //!   otherwise the record is given the one line that sets it up. Nothing is
-//!   fetched: the Tailscale program is asked, on this machine.
+//!   fetched: the Tailscale program is asked, on this machine. The socket's
+//!   `connection_refresh` has it look again ([`Places::refresh`]).
 //! - A join or pairing token is made here, from random bytes, and shown
 //!   once: the record is given only its digest, and the token is put into
 //!   the first answer alone.
@@ -49,6 +50,9 @@ pub struct Places {
     pub(crate) keys: Arc<Keys>,
     /// Where nodes are taken, once the hub listens.
     pub(crate) nodes_at: OnceLock<SocketAddr>,
+    /// Held from a look at Tailscale until what it found is kept, so of two
+    /// looks at once the older never lands last.
+    finding: tokio::sync::Mutex<()>,
     /// Set when the member turned the hub off: the process stops.
     pub(crate) turned_off: watch::Sender<bool>,
     /// Set once this hub is demoted by a move: nothing more is let in or
@@ -170,6 +174,7 @@ impl Places {
             record,
             keys,
             nodes_at: OnceLock::new(),
+            finding: tokio::sync::Mutex::new(()),
             turned_off,
             demoted,
             sandboxes,
@@ -222,12 +227,29 @@ impl Places {
         // It runs programs (`scutil`, `sw_vers`) and reads files: off the
         // reactor.
         let host = tokio::task::spawn_blocking(pill_proto::places::this_machine).await.unwrap_or_default();
+        if let Err(err) = self.look(clients, Some(host)).await {
+            eprintln!("pill-hub: what the hub found of its machine was not kept: {err}");
+        }
+    }
+
+    /// Looks again at how screens reach the hub while it runs (a
+    /// `tailscale serve` set up since it started), and tells the record.
+    pub async fn refresh(&self, clients: Option<SocketAddr>) -> Result<(), Rejected> {
+        self.look(clients, None).await
+    }
+
+    /// Finds how screens reach the hub and tells the record: with the
+    /// machine it runs on (`host`) as the hub starts, without it again
+    /// later.
+    async fn look(&self, clients: Option<SocketAddr>, host: Option<HubHost>) -> Result<(), Rejected> {
+        let _one = self.finding.lock().await;
         let tailscale = self.tailscale(clients.map(|address| address.port())).await;
         let local = clients.map(|address| format!("http://127.0.0.1:{}", address.port())).unwrap_or_default();
         let lan = self.lan(clients);
         let identity = self.relay_identity.as_ref();
         let found = ConnectionFound {
-            host: Some(host),
+            refresh: host.is_none(),
+            host,
             local,
             lan: lan.url,
             lan_setup: lan.setup,
@@ -237,10 +259,10 @@ impl Places {
             relay_hub_id: identity.map(|i| i.hub_id().to_string()),
             relay_hub_key: identity.map(|i| i.hub_key().to_string()),
         };
-        let id = format!("connection-found:{}", crate::now_ms());
-        if let Err(err) = self.record.hub(id, Command::HubConnectionFound(found)).await {
-            eprintln!("pill-hub: what the hub found of its machine was not kept: {err}");
-        }
+        // Never the same twice, or the record would take a second look in
+        // one millisecond for the first said again.
+        let id = format!("connection-found:{}:{}", crate::now_ms(), random_hex(4).map_err(|error| Rejected::Failed { error })?);
+        self.record.hub(id, Command::HubConnectionFound(found)).await.map(|_| ())
     }
 
     /// The hub's address on the local network, as configured

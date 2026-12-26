@@ -910,9 +910,7 @@ user alone, and show it `<data>/local.key`. Any program that runs as that user c
 it proves less than a paired device's token does. Once an owner has a device paired, the hub refuses
 these from a caller that shows the local key alone, and takes them only from a signed-in device:
 
-- pairing another device, making a pairing link, or letting a waiting screen in (`device.pair`,
-  `device.pair_link`, `device.approve_pairing`);
-- turning the relay on, or changing the relay's address or the hub's own (`workspace.set_connection`);
+- pairing a device by its token alone, with no link and no waiting screen to approve (`device.pair`);
 - turning a machine's remote commands on (`node.remote_commands_configure`);
 - running a command on another machine, or reading or writing files there: `job.start` that names one,
   or for a thread that lives on one or is pinned to one, and a job in a cloud sandbox that takes its
@@ -933,6 +931,33 @@ these from a caller that shows the local key alone, and takes them only from a s
 - answering an ask (`ask.answer`, `ask.answer_many`, `thread.respond`);
 - making a standing approval, or changing what one covers (`rule.add`, `rule.edit`);
 - revoking the last paired device, which would open all of the above again.
+
+**What the terminal may do without a device.** Four commands are taken from the local key even with a device
+paired, so that `pill`, on the hub's machine or over SSH, can always pair another screen and set how screens
+reach the hub:
+
+- making a pairing link, and approving or denying the screen that opened it (`device.pair_link`,
+  `device.approve_pairing`, `device.deny_pairing`);
+- choosing how screens reach the hub: the relay on or off and its address, Tailscale, the local network, and an
+  address of your own (`workspace.set_connection`).
+
+There is no PIN and no second device to confirm on. This is a deliberate trade: pairing from a terminal is
+easy, and **a program that runs as the hub's user can do it too.** It can make a link, open it itself,
+approve it, and then hold a paired device of its own. From that device it can do everything in the list above, and
+from anywhere if it also turns the relay on. So while such a program can reach `local.key`, the list stops a
+command sent straight to the socket and what an agent is told with the local key, not a program set on
+getting in.
+
+What still protects you:
+
+- The device it pairs is listed with the others in Settings, and its pairing and any change to the connection
+  are in the workspace's history. Revoke a device you do not know from one you do. If it revoked yours first,
+  `pill-hub reset-devices` (below) signs every device out.
+- Where other people use the same machine, run the hub as a user of its own:
+  `sudo bash install.sh --hub --service-user <name>`. Programs of other users cannot open the socket or read
+  `local.key`. The hub's own node and the agents it runs are still the hub's user: to keep agents apart from it,
+  run them on another machine, or on a node with a user of its own.
+- Integration readers and connection checks are kept from Pill's folders and sockets.
 
 The hub weighs the job, routine, channel and last-device checks as it makes the change itself, so a device
 paired or a thread moved at the same moment is not missed, and two revokes at once cannot leave none.
@@ -959,10 +984,11 @@ Whichever way a message came, an agent never turns the relay on, changes the rel
 address, or revokes the last paired device on the strength of it. You are asked, and your assistant
 cannot answer that ask for you.
 
-A hub with no paired device takes them, so a first launch and `install.sh --hub` pair the first one
-with no extra step.
+A hub with no paired device takes everything in the list, so a first launch and `install.sh --hub` pair the
+first one with no extra step.
 
-**All devices lost.** Stop the hub and run `pill-hub reset-devices --data <data folder>` on its machine. It revokes every
+**All devices lost.** Pair a new one from the hub's machine, then revoke the lost ones from it. Or sign them
+all out at once: stop the hub and run `pill-hub reset-devices --data <data folder>` on its machine. It revokes every
 paired device, and the hub is then as at its first launch. It refuses while anything answers on the
 socket, while `pill-watchdog` holds `<data>/watchdog.lock`, and while any other process has
 `record.db` open. The last is a lock the system holds, so deleting the socket's file does not get
