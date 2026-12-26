@@ -9,8 +9,9 @@
 //   more wheels: a glide here would be a second. The numbers are WebKit's own (ScrollAnimationKinetic.cpp): the speed
 //   over the last `CAPTURE_MS`, slowing by `FRICTION`, over once a frame moves less than a pixel.
 //
-// Whatever is under way ends at once with the next wheel, a press, a key or a finger (the caller's `stop`), a picker
-// holding the page, the pane gone from the page or at its end, or the app scrolling the pane itself. It sends no wheels.
+// Whatever is under way ends at once with a press, a key or a finger (the caller's `stop`), a wheel the browser keeps (its
+// `finish`: what is left of a notch is moved first), a picker holding the page, the pane gone from the page or at its end,
+// or the app scrolling the pane itself. It sends no wheels.
 
 /** How long one notch takes (ms): what Chrome takes over the page itself, 167 to 183 measured. */
 export const EASE_MS = 180;
@@ -93,6 +94,8 @@ export interface PaneMotion {
   take(feed: Element, dy: number, kind: WheelKind, at: number, least?: number): void;
   /** Ends whatever is under way, where it is. */
   stop(): void;
+  /** Ends it, what is left of a notch moved at once: the reader turned the wheel that far. */
+  finish(): void;
 }
 
 /** One for the page. `glides`: WebKitGTK; `less`: less motion asked for; `held`: a picker holds the page still. */
@@ -116,10 +119,12 @@ export function paneMotion(o: { now: () => number; raf: (fn: () => void) => numb
     owed = 0;
   };
   const again = () => (frame = o.raf(tick));
+  // What is left of a move, and what it has moved, are read from where it last put the pane (`seen`), never from where the
+  // pane is now: the app may have scrolled it since, to keep the reader's place as something above grew.
   /** What is left of a notch still easing `feed` the way `dy` goes, and its pace. */
   const left = (feed: Element, dy: number) => {
     if (run?.kind !== "ease" || run.feed !== feed || Math.sign(run.far) !== Math.sign(dy)) return { far: 0, pace: 0 };
-    return { far: run.from + run.far - feed.scrollTop, pace: easeAt(o.now() - run.since, run.far, run.pace).pace };
+    return { far: run.from + run.far - run.seen, pace: easeAt(o.now() - run.since, run.far, run.pace).pace };
   };
 
   /** One step of a swipe on WebKitGTK: moved at once, and watched for the lift. */
@@ -189,7 +194,7 @@ export function paneMotion(o: { now: () => number; raf: (fn: () => void) => numb
     take(feed, dy, kind, at, least = 2) {
       const was = left(feed, dy);
       // Still the same swipe, its glide begun a little soon: what that moved is part of this step.
-      const early = run?.kind === "glide" && run.feed === feed && o.now() - run.last <= QUIET_MS[1] ? feed.scrollTop - run.from : 0;
+      const early = run?.kind === "glide" && run.feed === feed && o.now() - run.last <= QUIET_MS[1] ? run.seen - run.from : 0;
       rest();
       if (kind === "notch" && !o.less()) {
         stop();
@@ -200,5 +205,9 @@ export function paneMotion(o: { now: () => number; raf: (fn: () => void) => numb
       else moveBy(feed, was.far + dy);
     },
     stop,
+    finish() {
+      if (run?.kind === "ease" && run.feed.isConnected) moveBy(run.feed, run.from + run.far - run.seen);
+      stop();
+    },
   };
 }

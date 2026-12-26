@@ -448,8 +448,8 @@ export function startScrollPassThrough(doc: Document = document): () => void {
     // The pane moves (the browser's own scroll, or handed on): a sweep under way, and a press in a box is let go.
     if (step.letGoPress) pressed = null;
     if (step.sweep) swept(step.sweep, now);
-    // The browser's own, or nothing's: what was under way here is over.
-    if (!step.take) return still();
+    // The browser's own, or nothing's: what was under way here is over, none of a notch lost.
+    if (!step.take) return moves.finish();
     e.preventDefault();
     passed.add(e);
     if (step.take.beside) tell(step.take.feed, step.take.dy);

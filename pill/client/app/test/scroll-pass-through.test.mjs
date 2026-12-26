@@ -687,24 +687,30 @@ test("a pane made inert under a panel is never scrolled from beside it", () => {
   }
 });
 
-test("the pane's scroller is looked for once a gesture, not once a wheel", () => {
+test("the pane's scroller is looked for once a gesture, not once a wheel", (t) => {
+  // Its own clock: a slow machine takes longer over these wheels than a lookup is kept for.
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
   const p = page();
   globalThis.Element ??= class {};
   try {
     const h = p.node("th");
     const f = p.node("msgs", h, FEED);
     const bar = p.node("bar", h);
-    for (let i = 0; i < 20; i++) assert.equal(p.send(bar, { deltaY: 10 }), true);
+    for (let i = 0; i < 20; i++, now += 16) assert.equal(p.send(bar, { deltaY: 10 }), true);
     assert.equal(f.scrollTop, 1200);
     assert.equal(p.said.find, 1);
+    now += P.ACTIVE_MS;
+    p.send(bar, { deltaY: 10 });
+    assert.equal(p.said.find, 2, "and again after a while");
     p.heard.pointerdown({ target: bar });
     p.send(bar, { deltaY: 10 });
-    assert.equal(p.said.find, 2, "a press starts afresh");
+    assert.equal(p.said.find, 3, "a press starts afresh");
     f.isConnected = false;
     h.kids = [bar];
     p.node("msgs", h, FEED);
     assert.equal(p.send(bar, { deltaY: 10 }), true, "the one found went: looked for again");
-    assert.equal(p.said.find, 3);
+    assert.equal(p.said.find, 4);
   } finally {
     p.stop();
   }
@@ -876,6 +882,59 @@ test("what is read in place as something above grows is no end to a glide", () =
   assert.ok(x.feed.scrollTop > y + 50);
 });
 
+test("a wheel that comes before the next frame never undoes what the app scrolled to keep the reader's place", () => {
+  // Older messages read in above, and the scroll moved down by as much, between a frame and the next wheel.
+  const prepend = (x, by) => { x.feed.scrollHeight += by; x.feed.scrollTop += by; };
+  const two = mover({ top: 2000 });
+  two.m.take(two.feed, -120, "notch", two.at.now);
+  for (let i = 0; i < 4; i++) two.frame();
+  prepend(two, 1500);
+  two.m.take(two.feed, -120, "notch", two.at.now);
+  two.run();
+  assert.equal(two.feed.scrollTop, 2000 + 1500 - 240, "two notches up from where the reader was, no more");
+  // The same with a trackpad's step after a notch.
+  const mixed = mover({ top: 2000 });
+  mixed.m.take(mixed.feed, -120, "notch", mixed.at.now);
+  for (let i = 0; i < 4; i++) mixed.frame();
+  prepend(mixed, 1500);
+  mixed.m.take(mixed.feed, -10, "step", mixed.at.now);
+  assert.equal(mixed.feed.scrollTop, 2000 + 1500 - 130);
+  // A swipe on WebKitGTK, one step late: its glide begun, then the same.
+  const late = mover({ glides: true, top: 2000 });
+  late.swipe(6, -22);
+  late.frame();
+  late.frame();
+  assert.ok(late.feed.scrollTop < 2000 - 132, "taken for a lift");
+  prepend(late, 300);
+  late.swipe(8, -22);
+  assert.equal(late.feed.scrollTop, 2000 + 300 - 308, "every step of it moves the pane");
+});
+
+test("what is left of a notch is moved at once as it is finished, and dropped as it is stopped", () => {
+  const { m, feed, at, frame } = mover();
+  m.take(feed, 120, "notch", 0);
+  for (let i = 0; i < 4; i++) frame();
+  assert.ok(feed.scrollTop > 1000 && feed.scrollTop < 1120);
+  m.finish();
+  assert.equal(feed.scrollTop, 1120);
+  assert.equal(at.fn, null);
+  m.finish();
+  assert.equal(feed.scrollTop, 1120, "once");
+  m.take(feed, 120, "notch", at.now);
+  for (let i = 0; i < 4; i++) frame();
+  const y = feed.scrollTop;
+  m.stop();
+  m.finish();
+  assert.equal(feed.scrollTop, y, "stopped dead");
+  const glide = mover({ glides: true });
+  glide.swipe();
+  for (let i = 0; i < 6; i++) glide.frame();
+  const g = glide.feed.scrollTop;
+  glide.m.finish();
+  assert.equal(glide.feed.scrollTop, g, "a glide just ends");
+  assert.equal(glide.at.fn, null);
+});
+
 test("a notch is eased, the next carries on from its pace, and all of each is moved", () => {
   const { m, feed, at, frame, run } = mover();
   m.take(feed, 120, "notch", 0);
@@ -932,9 +991,12 @@ test("the page's wheel moves the pane so: a notch eased, a press ending it, no w
       p.heard[t]({});
       assert.equal(p.frames.size, 0, t);
     }
+    assert.equal(f.scrollTop, 1000, "each stops it dead");
+    // The next notch is over the page itself, the browser's own: this one's is not lost.
     p.send(bar, { deltaY: 120, wheelDeltaY: -120 });
-    p.send(p.node("x"), { deltaY: 10 });
-    assert.equal(p.frames.size, 0, "a wheel anywhere else");
+    assert.equal(p.send(p.node("turn", f), { deltaY: 120, wheelDeltaY: -120 }), false);
+    assert.equal(p.frames.size, 0);
+    assert.equal(f.scrollTop, 1120, "what was left is moved at once");
     assert.equal(f.told.length, 4, "told once a wheel");
   } finally {
     p.stop();
