@@ -4507,7 +4507,7 @@ impl Jobs {
     }
 
     /// The sandboxes asked for its jobs, to be asked for one in a test.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn creating_for_tests(&self) -> &crate::sandboxes::PendingCreates {
         &self.sandboxes.get().expect("its sandbox jobs set up").creating
     }
@@ -22021,7 +22021,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     async fn restarted_delivering(h: &transfers::World, jobs: &Arc<Jobs>, row: &Job, node: &NodeId) {
         let db = rusqlite::Connection::open(h.hub.config.record_path()).unwrap();
         db.busy_timeout(Duration::from_secs(10)).unwrap();
-        db.execute("INSERT INTO r_job (id, rev, created_rev, gone, body) VALUES (?1, 1, 1, 0, ?2)", rusqlite::params![row.id.as_str(), serde_json::to_string(row).unwrap()]).unwrap();
+        db.execute("INSERT INTO r_job (id, rev, created_rev, gone, body, thread, state) VALUES (?1, 1, 1, 0, ?2, json_extract(?2, '$.thread'), json_extract(?2, '$.state'))", rusqlite::params![row.id.as_str(), serde_json::to_string(row).unwrap()]).unwrap();
         jobs.sandboxes.get().unwrap().active.put(crate::sandboxes::ActiveJob {
             job: row.id.to_string(),
             provider_id: h.provider.id.to_string(),

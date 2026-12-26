@@ -159,7 +159,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     redpill("views_ux_v2", "Views: another View from the open one's name, how old its data is, an earlier version previewed, and shapes a new one starts from"),
     // Kept for parts of the app still being built.
     hidden("typed_inbox_parts", "Asks raised with typed pre-flight and secret-lease parts"),
-    hidden("terminal", "Terminal: a screen of its own, and its launchers"),
+    // The hub and its nodes open terminals whatever is said here: unsaid, a
+    // thread's own drawer is the one way to one.
+    redpill("terminal", "Terminal: a screen of its own, and its launchers"),
     redpill("vault_sync_ui", "Password manager sync in Settings, Vault"),
     // The hub waits for it too: where it is unsaid, Dashlane is neither found,
     // added nor synced (`pill-hub`'s `vault_sync::DASHLANE_FEATURE`).
@@ -270,6 +272,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // this is said.
     redpill("update_controls_v2", "Update notifications (in-app and push), scheduled auto-updates, and updates downloaded in the background"),
     redpill("roles_ux_v2", "A project's Roles redesigned: a tighter list, and a page for each role with what it is doing now"),
+    // The hub answers everything it reads whatever is said here: unsaid, the
+    // app keeps to the list, and opens no file to draw it.
+    redpill("deliverables_library_v2", "The Deliverables Library as a grid, each file shown by what is in it, and the choice of grid or list"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -519,6 +524,18 @@ mod tests {
         }
     }
 
+    /// Lived with on Redpill first: a public build keeps a thread's drawer
+    /// and has no Terminal of its own, unless told to.
+    #[test]
+    fn the_terminal_is_offered_by_a_redpill_build_and_no_public_one() {
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == "terminal").map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:terminal");
+        assert!(offers("1.0.2-redpill.2", None) && !offers("1.0.2-redpill.2", Some("-terminal")));
+        for public in ["0.1.1", "1.0.0", "1.0.2", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some("terminal")), "{public}");
+        }
+    }
+
     /// Hidden until it has been run against a live Dashlane account: no
     /// build says it unless told to by name, password manager sync on or not.
     #[test]
@@ -589,6 +606,18 @@ mod tests {
         for public in ["0.1.1", "1.0.0", "0.1.0-0123456789ab"] {
             assert!(!offers(public, None) && offers(public, Some(id)) && offers(public, Some("redpill")), "{public}");
         }
+    }
+
+    /// Being lived with: a Redpill hub says it, a Stable one only when told.
+    #[test]
+    fn the_library_grid_is_said_on_redpill_alone() {
+        let token = format!("{FEATURE_PREFIX}deliverables_library_v2");
+        let says = |version: &str, redpill: bool, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, redpill), told).tokens.contains(&token);
+        assert!(says("1.0.1-redpill.1", false, None));
+        assert!(says("1.0.0", true, None));
+        assert!(!says("1.0.0", false, None));
+        assert!(says("1.0.0", false, Some("deliverables_library_v2")));
+        assert!(!says("1.0.1-redpill.1", false, Some("-deliverables_library_v2")));
     }
 
     #[test]

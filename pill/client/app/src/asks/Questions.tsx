@@ -15,7 +15,7 @@ import { Diff } from "../md/Code";
 import { Words } from "../md/Words";
 import { Ic, cap, str } from "../ui";
 import { useRow } from "../sync";
-import { lessMotion } from "../appearance/motion";
+import { bringClear, centreShift, keyed, stripMotion } from "../hive/focusClear";
 import { VoiceButton } from "../dictation/VoiceButton";
 import { insertAt } from "../dictation/record";
 import { VoiceBar, VoiceNotice, useVoiceHost } from "../dictation/voiceHost";
@@ -690,9 +690,17 @@ export function nextLine(q: QState): string {
 /** A pressed chip comes to its line's middle, its neighbours in reach. The line alone scrolls: `scrollIntoView` could move the pane too, under the jump. */
 const centreChip = (chip: HTMLElement) => {
   const line = chip.parentElement!;
-  const l = line.getBoundingClientRect();
-  const c = chip.getBoundingClientRect();
-  line.scrollBy({ left: c.left + c.width / 2 - (l.left + l.width / 2), behavior: lessMotion() ? "instant" : "smooth" });
+  line.scrollBy({ left: centreShift(line, chip), behavior: stripMotion() });
+};
+
+/**
+ * A chip the keyboard reaches stands clear of the line's faded ends (`focusClear.ts`), as wide as the line's own
+ * `scroll-padding-inline` says. In the middle, as a pressed one; at once, as the browser's own focus scroll is.
+ */
+const clearChip = (chip: HTMLElement) => {
+  if (!keyed(chip)) return;
+  const line = chip.parentElement!;
+  bringClear(line, chip, { fade: parseFloat(getComputedStyle(line).scrollPaddingInlineStart) || 0, to: "centre", behavior: "instant" });
 };
 
 /** The answer bar, docked at the ask's foot. */
@@ -711,7 +719,6 @@ export function AnswerBar(props: {
   /** Sends the one question's verdict, or (with no value) whatever is picked; on several questions, every answer. */
   onSend: (e: MouseEvent, verdict?: "yes" | "no" | "always") => void;
   onJump: (part: string, by: "pointer" | "key") => void;
-  phone: boolean;
 }): JSX.Element {
   const askId = () => str(props.ask.id);
   const one = () => (props.qs.length === 1 ? props.qs[0]! : null);
@@ -738,6 +745,7 @@ export function AnswerBar(props: {
                     class="lk akb-i"
                     title={readBack(q)}
                     data-empty={!q.value && !q.skipped && !q.sendsNotes ? "" : undefined}
+                    onFocus={(e) => clearChip(e.currentTarget)}
                     onClick={(e) => {
                       centreChip(e.currentTarget);
                       props.onJump(str(q.part.id), e.detail > 0 ? "pointer" : "key");
