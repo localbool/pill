@@ -1721,7 +1721,10 @@ async fn an_ask_whose_pins_were_cleared_carries_quick_approve() {
 #[test]
 fn a_push_names_the_release_alone() {
     let agent = push_user_agent();
-    assert_eq!(agent, crate::release::release_user_agent(crate::config::VERSION));
+    assert_eq!(agent, crate::release::outbound_user_agent());
+    if env!("PILL_BUILD_VERSION_SET").is_empty() {
+        assert_eq!(agent, crate::release::DEV_USER_AGENT, "built from source");
+    }
     assert!(agent == "pill-hub" || agent.starts_with("pill-hub/"), "{agent}");
     assert!(!agent.contains('+'), "no build metadata: {agent}");
     let commit = env!("PILL_GIT_SHA");

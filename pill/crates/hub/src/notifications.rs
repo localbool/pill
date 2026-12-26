@@ -577,9 +577,9 @@ impl HttpsRelay {
 }
 
 /// The `User-Agent` a push to the relay carries: the one the hub sends
-/// where releases are published ([`crate::release::release_user_agent`]).
+/// where releases are published ([`crate::release::outbound_user_agent`]).
 pub fn push_user_agent() -> String {
-    crate::release::release_user_agent(crate::config::VERSION)
+    crate::release::outbound_user_agent()
 }
 
 impl PushRelay for HttpsRelay {
