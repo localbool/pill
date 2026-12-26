@@ -1543,11 +1543,13 @@ node_join() {
     else die "running as $service_user needs runuser or sudo"; fi
   fi
   : >"$log"
+  joining=1
   # $as is split into its words; a user name has no space or pattern in it.
   # shellcheck disable=SC2086
   printf '%s\n' "$node_token" | $as env "PILL_NODE_DATA=$node_data" RUST_LOG=info NO_COLOR=1 ${service_user:+"HOME=$node_data"} \
     "$(node_program)" join --join-stdin --hub "$node_hub" >"$log" 2>&1 &
   join_pid=$!
+  joining=0
   until_at=$(($(date +%s) + node_wait))
   while :; do
     if grep -q 'hub: connected' "$log"; then break; fi
@@ -1583,6 +1585,9 @@ node_kin() {
 # so the service is never started beside it.
 node_join_end() {
   local kin pid left n=0
+  # Interrupted between its start and join_pid being set: the last started.
+  # With none started $! is unset, which bash 3.2 has no default for.
+  if [ -z "$join_pid" ] && [ "${joining:-0}" = 1 ]; then set +u; join_pid=$!; set -u; fi
   [ -n "$join_pid" ] || return 0
   kin="$(node_kin "$join_pid")"
   # $kin is pids alone, here and below.
@@ -1745,6 +1750,7 @@ tmp="$(mktemp -d)"
 case "$tmp" in /*) ;; *) tmp="$PWD/$tmp" ;; esac
 mounted="" # the disk image mounted, while it is
 join_pid="" # pill-node join, while it runs
+joining=0 # 1 as it is started, until join_pid says it is
 node_stopped=0 # 1 while the node's service is stopped for that
 unmount() {
   [ -n "$mounted" ] || return 0
@@ -1760,10 +1766,12 @@ cleanup() {
   rm -rf "$tmp"
 }
 trap cleanup EXIT
+# Ignored from the first on: Ctrl-C reaches what bash waits for as well, and
+# bash then raises it again, which would end cleanup before it is done.
 interrupts() {
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
+  trap 'trap "" HUP INT TERM; exit 129' HUP
+  trap 'trap "" HUP INT TERM; exit 130' INT
+  trap 'trap "" HUP INT TERM; exit 143' TERM
 }
 interrupts
 

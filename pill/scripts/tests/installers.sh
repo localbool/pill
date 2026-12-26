@@ -1938,6 +1938,10 @@ if command -v ps >/dev/null 2>&1; then
   chmod 755 "$tmp/kin/as-user"
   check "install.sh: a pill-node that outlives what ran it" hub_fn ". '$tmp/node_fns.sh'; '$tmp/kin/as-user' & join_pid=\$!; until [ -s '$tmp/kin/pid' ]; do sleep 1; done; node_join_end 2"
   ! kill -0 "$(cat "$tmp/kin/pid")" 2>/dev/null && ok "  ... is ended all the same" || { bad "  ... still runs"; kill -9 "$(cat "$tmp/kin/pid")"; }
+  # Interrupted before its pid is kept (join_pid): it is ended still.
+  check "install.sh: a pill-node just started, its pid not kept yet" hub_fn ". '$tmp/node_fns.sh'; join_pid=; joining=1; sleep 60 & echo \"\$!\"; node_join_end 2"
+  ! kill -0 "$(cat "$tmp/out")" 2>/dev/null && ok "  ... is ended" || { bad "  ... still runs"; kill "$(cat "$tmp/out")"; }
+  check "install.sh: nothing started yet" hub_fn ". '$tmp/node_fns.sh'; join_pid=; joining=1; node_join_end 2"
 else
   echo "skip install.sh: a pill-node that outlives what ran it (no ps)"
 fi
@@ -2174,6 +2178,10 @@ said, seen, end = b"", 0, time.time() + 40
 while True:
     if steps and steps[0][0].encode() in said[seen:]:
         seen = len(said)
+        # As someone types: after bash, which says a prompt first, reads (and
+        # shows no token). But at once where it is no prompt that is said.
+        if "joining ws://" != steps[0][0]:
+            time.sleep(0.3)
         os.write(fd, steps.pop(0)[1].encode())
     if time.time() > end:
         os.kill(pid, 9)
@@ -2638,9 +2646,18 @@ Environment="PILL_HUB_NODES_URL=ws://atlas.example.ts.net:7421"' "$unit"; } >"$t
   # Interrupted while it joins: the service it stopped is started again.
   : >"$hs/st/join_deaf"
   if command -v python3 >/dev/null 2>&1; then
-    rm -f "$hs/st/join_pid"
-    exits "install.sh --node, running, Ctrl-C as it joins again" 130 un_env "$h" PILL_NODE_JOIN_TIMEOUT=30 "$py" -I "$un/pty.py" "$un/tty" "joining ws://" "$(printf '\003')" -- "$bash_bin" "$hs/install.sh" --node --hub-url ws://hub.test:7801 --join-file "$tmp/token"
-    [ -e "$hs/st/node_active" ] && join_gone && grep -qF 'the node runs again as it was set up before' "$un/tty" && cmp -s "$unit" "$hs/node.before" && ok "  ... the node runs again as before, and it is said" || bad "  ... $(cat "$un/tty" "$hlog")"
+    # Typed as soon as it says it joins, once or twice, so that it falls
+    # anywhere from before pill-node is started on. Exit 1: the join ended
+    # by it first, and said to have failed.
+    for c in 1 2 1 2 1 2; do
+      rm -f "$hs/st/join_pid"
+      : >"$hs/st/node_active"
+      un_env "$h" PILL_NODE_JOIN_TIMEOUT=30 "$py" -I "$un/pty.py" "$un/tty" "joining ws://" "$(printf '\003\003' | head -c "$c")" -- "$bash_bin" "$hs/install.sh" --node --hub-url ws://hub.test:7801 --join-file "$tmp/token" >"$tmp/out" 2>"$tmp/err"
+      b=$?
+      sleep 0.3
+      { [ "$b" = 130 ] || [ "$b" = 1 ]; } && [ -e "$hs/st/node_active" ] && join_gone && grep -qF 'the node runs again as it was set up before' "$un/tty" && cmp -s "$unit" "$hs/node.before" \
+        && ok "install.sh --node, running, Ctrl-C ($c) as it joins again: the node runs again as before, and it is said" || bad "install.sh --node, Ctrl-C ($c): exit $b $(cat "$un/tty" "$hlog")"
+    done
   fi
   for c in TERM HUP; do
     rm -f "$hs/st/join_pid"
