@@ -209,9 +209,14 @@ impl Host {
         format!("{}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", self.bin.display())
     }
 
-    pub fn hub_env(&self, hub: &HubService) -> Vec<(String, String)> {
+    /// The hub's variables. `kept` are a person's own ([`Host::kept`]).
+    pub fn hub_env(&self, hub: &HubService, kept: &[(String, String)]) -> Vec<(String, String)> {
         let share = self.share();
         let mut env = vec![("PILL_HUB_DATA".to_owned(), hub.data.display().to_string()), ("PILL_HUB_CLIENTS".to_owned(), hub.clients.clone())];
+        if let (true, Some(nodes)) = (self.mac, &hub.nodes) {
+            env.push(("PILL_HUB_NODES".into(), nodes.clone()));
+        }
+        env.extend(kept.iter().cloned());
         for (name, folder) in [("PILL_HUB_APP", "app"), ("PILL_HUB_PLUGINS", "plugins"), ("PILL_HUB_HARNESSES", "harnesses")] {
             let folder = share.join(folder);
             if folder.is_dir() {
@@ -283,18 +288,14 @@ impl Host {
         out
     }
 
-    pub fn hub_unit(&self, hub: &HubService) -> String {
-        let mut env = self.hub_env(hub);
-        if let (true, Some(nodes)) = (self.mac, &hub.nodes) {
-            env.push(("PILL_HUB_NODES".into(), nodes.clone()));
-        }
+    pub fn hub_unit(&self, hub: &HubService, kept: &[(String, String)]) -> String {
         self.unit_of(&Says {
             description: "Pill Hub",
             label: "dev.pill.hub",
             program: self.bin.join("pill-watchdog"),
             args: &["--", "pill-hub", "run"],
             user: hub.user.as_deref(),
-            env,
+            env: self.hub_env(hub, kept),
             logs: hub.data.join("logs/pill-hub"),
             reloads: true,
             restart_after: 2,
@@ -325,6 +326,44 @@ impl Host {
 
     // --------------------------------------------------------- what is there
 
+    /// The service's file alone, a plist as XML; none when it cannot be read.
+    fn text(&self, what: What) -> Option<String> {
+        let unit = self.unit(what);
+        let xml = || run("plutil", &["-convert", "xml1", "-o", "-", &unit.display().to_string()], QUICK, |_| false).filter(|ran| ran.ok).map(|ran| ran.out);
+        self.mac.then(xml).flatten().or_else(|| std::fs::read_to_string(&unit).ok())
+    }
+
+    fn reads(&self, text: &str) -> Written {
+        if self.mac { read_plist(text) } else { read_unit(text) }
+    }
+
+    /// What a person put in the hub's file that nothing here writes (where
+    /// it takes nodes, say): written back with it, as the installer does.
+    fn kept(&self, ours: &HubService) -> Vec<(String, String)> {
+        const OURS: [&str; 8] = ["PILL_HUB_DATA", "PILL_HUB_CLIENTS", "PILL_HUB_APP", "PILL_HUB_PLUGINS", "PILL_HUB_HARNESSES", "PILL_HUB_LOCAL_NODE", "PILL_HUB_GATEWAY", "PATH"];
+        let written = self.text(What::Hub).map(|text| self.reads(&text)).unwrap_or_default();
+        let nodes_ours = self.mac && (ours.nodes.is_some() || self.nodes_ours(&written).is_some());
+        written.env.into_iter().filter(|(name, _)| !OURS.contains(&name.as_str()) && !(nodes_ours && name == "PILL_HUB_NODES")).collect()
+    }
+
+    /// Whether every line of a service's file is one written here or by the
+    /// installer: one changed by hand (its program wrapped in another, a
+    /// limit added) is the person's, and never written over. `would` is the
+    /// file as it would be written with today's values.
+    fn untouched(&self, text: &str, would: &str, program: &str) -> bool {
+        let would: Vec<&str> = would.lines().map(str::trim).collect();
+        let mut was_variable = false;
+        text.lines().map(str::trim).all(|line| {
+            // A variable's value may have moved on; its name is held to
+            // what is known elsewhere.
+            let variable = line.starts_with("Environment=") || line.starts_with("<key>PILL_") || line == "<key>PATH</key>";
+            let value = std::mem::replace(&mut was_variable, variable && self.mac) && line.starts_with("<string>");
+            let runs = [format!("/{program}</string>"), format!("/{program}\" -- pill-hub run"), format!("/{program}\" run")];
+            let ours = (line.starts_with("<string>/") || line.starts_with("ExecStart=\"/")) && runs.iter().any(|end| line.ends_with(end.as_str()));
+            line.is_empty() || variable || value || ours || would.contains(&line)
+        })
+    }
+
     /// What the service's file says, with its drop-ins; none when there is
     /// no service.
     pub fn written(&self, what: What) -> Option<Written> {
@@ -332,17 +371,14 @@ impl Host {
         if !unit.exists() {
             return None;
         }
-        let unread = Some(Written::default());
-        if self.mac {
-            let xml = run("plutil", &["-convert", "xml1", "-o", "-", &unit.display().to_string()], QUICK, |_| false).filter(|ran| ran.ok).map(|ran| ran.out);
-            return xml.or_else(|| std::fs::read_to_string(&unit).ok()).map(|text| read_plist(&text)).or(unread);
+        let Some(mut text) = self.text(what) else { return Some(Written::default()) };
+        if !self.mac {
+            for drop_in in self.drop_ins(what) {
+                let Ok(more) = std::fs::read_to_string(drop_in) else { return Some(Written::default()) };
+                text = format!("{text}\n{more}\n");
+            }
         }
-        let Ok(mut text) = std::fs::read_to_string(&unit) else { return unread };
-        for drop_in in self.drop_ins(what) {
-            let Ok(more) = std::fs::read_to_string(drop_in) else { return unread };
-            text = format!("{text}\n{more}\n");
-        }
-        Some(read_unit(&text))
+        Some(self.reads(&text))
     }
 
     fn drop_ins(&self, what: What) -> Vec<PathBuf> {
@@ -436,12 +472,16 @@ impl Host {
     pub fn write_hub(&self, hub: &HubService) -> Result<(), String> {
         let unit = self.unit(What::Hub);
         let was = std::fs::read(&unit).ok();
-        if self.written(What::Hub).is_some_and(|written| !written.plain) {
-            return Err(format!("{} was written by hand. Change it there", unit.display()));
+        let kept = self.kept(hub);
+        if let Some(written) = self.written(What::Hub) {
+            let would = self.hub_unit(&crate::setup::current(&written, self), &kept);
+            if !written.plain || !self.text(What::Hub).is_some_and(|text| self.untouched(&text, &would, "pill-watchdog")) {
+                return Err(format!("{} was changed by hand. Change it there", unit.display()));
+            }
         }
-        self.put(&unit, &self.hub_unit(hub))?;
+        self.put(&unit, &self.hub_unit(hub, &kept))?;
         let now = self.written(What::Hub).unwrap_or_default();
-        let wrong = self.hub_env(hub).iter().any(|(name, value)| now.env.get(name) != Some(value)) || now.user != hub.user || !now.plain;
+        let wrong = self.hub_env(hub, &[]).iter().any(|(name, value)| now.env.get(name) != Some(value)) || now.user != hub.user || !now.plain;
         if wrong {
             match was {
                 Some(was) => self.put(&unit, &String::from_utf8_lossy(&was))?,
@@ -482,19 +522,28 @@ impl Host {
         Ok(())
     }
 
-    /// A node set up some other way holds its key, its id or a token in its
-    /// unit: written over, that node would be lost.
+    /// Whether the node's service, if there is one, was written here or by
+    /// the installer. One set up some other way may hold its key, its id or
+    /// a token: written over, that node would be lost.
     pub fn node_is_ours(&self) -> Result<(), String> {
         let unit = self.unit(What::Node);
-        let mut said = std::fs::read(&unit).unwrap_or_default();
-        for drop_in in self.drop_ins(What::Node) {
-            said.extend(std::fs::read(drop_in).unwrap_or_default());
+        if !unit.exists() {
+            return Ok(());
         }
-        let said = String::from_utf8_lossy(&said);
-        if ["PILL_NODE_KEY", "PILL_NODE_ID", "PILL_NODE_JOIN"].iter().any(|name| said.contains(name)) {
-            return Err(format!("{} holds a node set up another way", unit.display()));
-        }
-        Ok(())
+        let ours = self.text(What::Node).is_some_and(|text| {
+            let written = self.reads(&text);
+            let said = |name: &str| written.env.get(name).cloned().unwrap_or_default();
+            let would = self.node_unit(&NodeService { hub: said("PILL_HUB"), data: said("PILL_NODE_DATA").into(), user: written.user.clone() });
+            // launchd's word for "after a failure alone", over four lines as
+            // plutil writes it.
+            let would = format!("{would}\n<dict>\n<key>SuccessfulExit</key>\n<false/>\n</dict>\n");
+            written.plain && written.env.keys().all(|name| ["PILL_HUB", "PILL_NODE_DATA", "PATH"].contains(&name.as_str())) && self.untouched(&text, &would, "pill-node")
+        });
+        let secret = self.drop_ins(What::Node).iter().any(|path| {
+            let said = std::fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+            said.map_or(true, |said| ["PILL_NODE_KEY", "PILL_NODE_ID", "PILL_NODE_JOIN"].iter().any(|name| said.contains(name)))
+        });
+        if ours && !secret { Ok(()) } else { Err(format!("{} holds a node set up another way", unit.display())) }
     }
 
     /// Starts, stops, restarts or removes a service, and waits for it.
@@ -832,7 +881,11 @@ pub(crate) mod tests {
                     let mut hub = service(&root, only);
                     hub.user = (uid == 0).then(|| "pill".to_owned());
                     let node = NodeService { hub: "ws://atlas.tail1a2b3.ts.net:7421".into(), data: hub.data.clone(), user: hub.user.clone() };
-                    let mut render = vec![(if mac { "hub_launchd_plist" } else { "hub_systemd_unit" }, host.hub_unit(&hub))];
+                    // An installer that keeps where nodes are taken writes it
+                    // back, and so is it here.
+                    let keeps = function("hub_nodes_check").is_some();
+                    let kept: Vec<(String, String)> = [("PILL_HUB_NODES", "10.0.0.4:7421"), ("PILL_HUB_NODES_URL", "ws://atlas.lan:7421")].iter().filter(|_| keeps).map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect();
+                    let mut render = vec![(if mac { "hub_launchd_plist" } else { "hub_systemd_unit" }, host.hub_unit(&hub, &kept))];
                     if newer {
                         render.push((if mac { "node_launchd_plist" } else { "node_systemd_unit" }, host.node_unit(&node)));
                     }
@@ -848,6 +901,8 @@ pub(crate) mod tests {
                             .env("hub_data", &hub.data)
                             .env("node_data", &hub.data)
                             .env("node_hub", &node.hub)
+                            .env("hub_nodes", if keeps { "10.0.0.4:7421" } else { "" })
+                            .env("hub_nodes_url", if keeps { "ws://atlas.lan:7421" } else { "" })
                             .env("clients", &hub.clients)
                             .env("hub_mode", if only { "only" } else { "node" })
                             .env("service_user", hub.user.as_deref().unwrap_or_default())
@@ -870,7 +925,7 @@ pub(crate) mod tests {
             let host = host(mac, &root);
             let mut hub = service(&root, true);
             hub.nodes = Some("100.101.102.103:7421".into());
-            let text = host.hub_unit(&hub);
+            let text = host.hub_unit(&hub, &[]);
             let written = if mac { read_plist(&text) } else { read_unit(&text) };
             assert!(written.plain);
             assert_eq!(written.env["PILL_HUB_DATA"], hub.data.display().to_string());
@@ -931,6 +986,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_a_person_set_in_the_file_is_written_back_and_what_they_changed_is_theirs() {
+        for mac in [false, true] {
+            let root = scratch(if mac { "kept-mac" } else { "kept" });
+            let host = host(mac, &root);
+            let hub = HubService { data: root.join("hub"), ..service(&root, false) };
+            host.write_hub(&hub).unwrap();
+            // As written, and as an upgrade in another folder left it.
+            host.write_hub(&hub).unwrap();
+            let unit = host.unit(What::Hub);
+            let ours = std::fs::read_to_string(&unit).unwrap();
+            std::fs::write(&unit, ours.replace("/bin/pill-watchdog", "/old/pill-watchdog")).unwrap();
+            host.write_hub(&hub).unwrap();
+            assert_eq!(std::fs::read_to_string(&unit).unwrap(), ours);
+            // Where they have nodes taken goes on being so in another mode.
+            let theirs = if mac { "<key>PILL_HUB_NODES</key>\n    <string>10.0.0.4:7421</string>\n    <key>PATH</key>" } else { "Environment=\"PILL_HUB_NODES=10.0.0.4:7421\"\nEnvironment=\"PATH=" };
+            std::fs::write(&unit, ours.replacen(if mac { "<key>PATH</key>" } else { "Environment=\"PATH=" }, theirs, 1)).unwrap();
+            host.write_hub(&HubService { only: true, ..hub.clone() }).unwrap();
+            let written = host.written(What::Hub).unwrap();
+            assert_eq!((written.env["PILL_HUB_NODES"].as_str(), written.env["PILL_HUB_LOCAL_NODE"].as_str()), ("10.0.0.4:7421", "off"));
+            // Its program wrapped, or a line added: not written over.
+            let ours = std::fs::read_to_string(&unit).unwrap();
+            let changes = if mac {
+                [ours.replacen("<array>", "<array>\n    <string>/usr/bin/nice</string>", 1), ours.replacen("<key>RunAtLoad</key>", "<key>Nice</key>\n  <integer>5</integer>\n  <key>RunAtLoad</key>", 1)]
+            } else {
+                [ours.replacen("ExecStart=", "ExecStart=/usr/bin/nice ", 1), ours.replacen("[Service]", "[Service]\nMemoryMax=2G", 1)]
+            };
+            for changed in changes {
+                assert_ne!(changed, ours);
+                std::fs::write(&unit, &changed).unwrap();
+                assert!(host.write_hub(&hub).unwrap_err().contains("by hand"), "{changed}");
+                assert_eq!(std::fs::read_to_string(&unit).unwrap(), changed);
+            }
+        }
+    }
+
+    #[test]
     fn a_node_set_up_another_way_is_left_alone() {
         let root = scratch("foreign");
         let host = host(false, &root);
@@ -939,6 +1030,24 @@ pub(crate) mod tests {
         let node = NodeService { hub: "ws://h:1".into(), data: "/d".into(), user: None };
         assert!(host.write_node(&node).unwrap_err().contains("another way"));
         assert!(std::fs::read_to_string(host.unit(What::Node)).unwrap().contains("KEY_FILE"));
+        for mac in [false, true] {
+            let root = scratch(if mac { "foreign-mac" } else { "foreign-2" });
+            let host = self::host(mac, &root);
+            host.write_node(&node).unwrap();
+            // Ours again, as plutil would write it too.
+            host.write_node(&NodeService { hub: "ws://other:1".into(), ..node.clone() }).unwrap();
+            let ours = std::fs::read_to_string(host.unit(What::Node)).unwrap();
+            if mac {
+                std::fs::write(host.unit(What::Node), ours.replace("<dict><key>SuccessfulExit</key><false/></dict>", "<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>")).unwrap();
+                host.write_node(&node).unwrap();
+            }
+            let ours = std::fs::read_to_string(host.unit(What::Node)).unwrap();
+            let wrapped = if mac { ours.replacen("<array>", "<array>\n    <string>/usr/bin/op</string>", 1) } else { ours.replacen("ExecStart=", "ExecStart=/usr/bin/op run -- ", 1) };
+            assert_ne!(wrapped, ours);
+            std::fs::write(host.unit(What::Node), &wrapped).unwrap();
+            assert!(host.write_node(&node).is_err(), "run through another program");
+            assert_eq!(std::fs::read_to_string(host.unit(What::Node)).unwrap(), wrapped);
+        }
     }
 
     #[test]

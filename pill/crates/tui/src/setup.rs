@@ -248,7 +248,7 @@ fn in_window(host: &Host, service: &HubService, owner: Option<&crate::host::User
     let mut command = Command::new(host.bin.join("pill-watchdog"));
     command
         .args(["--parent-pid", &std::process::id().to_string(), "--", "pill-hub", "run"])
-        .envs(host.hub_env(service))
+        .envs(host.hub_env(service, &[]))
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(|err| err.to_string())?)
         .stderr(log);
