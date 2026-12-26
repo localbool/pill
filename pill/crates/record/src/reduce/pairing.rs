@@ -345,6 +345,26 @@ pub(crate) fn pair_device(ctx: &mut Ctx, id: DeviceId, name: &str, public_key: &
     Ok(row)
 }
 
+/// Tells the member of a new device in the Inbox. The first one has no other to tell.
+pub(crate) fn tell_of_device(ctx: &mut Ctx, device: &Device) -> R<()> {
+    if !ctx.list::<Device>("1", &[])?.iter().any(|other| !other.revoked && other.id != device.id) {
+        return Ok(());
+    }
+    // The device chose these words.
+    let safe = |text: &str| plain_markdown::escaped(&untrusted(text, 80));
+    let about: Vec<String> = [&device.os, &device.client].into_iter().map(|text| safe(text)).filter(|text| !text.is_empty()).collect();
+    let mut said = safe(&device.name);
+    if !about.is_empty() {
+        said = format!("{said} ({})", about.join(", "));
+    }
+    if let Some(member) = device.member.as_ref().map(|id| ctx.get::<Member>(id.as_str())).transpose()?.flatten() {
+        said = format!("{said} is signed in as {}", safe(&member.name));
+    }
+    let text = format!("A new device signed in\n\n{said}. If you don't know it, sign it out.");
+    super::ask::post_notice(ctx, None, &text, Some(format!("{NEW_DEVICE_NOTICE}{}", device.id)), None, None)?;
+    Ok(())
+}
+
 pub(crate) fn node_rename(ctx: &mut Ctx, a: &NodeRename) -> R<Output> {
     ctx.owner("node.rename", "renames a machine")?;
     named(&a.name, "a node's name")?;
@@ -447,6 +467,7 @@ pub(crate) fn device_pair(ctx: &mut Ctx, a: &DevicePair) -> R<Output> {
         ctx::row_ref(&row),
         json!({ "name": row.name, "member": member }),
     );
+    tell_of_device(ctx, &row)?;
     Ok(created(&row))
 }
 

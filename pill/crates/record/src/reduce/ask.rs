@@ -5893,7 +5893,7 @@ fn superseded_by_post(ctx: &Ctx, a: &NoticePost) -> R<Vec<Notice>> {
         seen.push(id);
         let old: Notice = ctx.need(id.as_str())?;
         if !actor_may_withdraw_notice(ctx, &old)? {
-            return not_allowed(format!("{id}: {}", notice_withdraw_refused(&old)));
+            return not_allowed(format!("{id}: {}", notice_withdraw_refused(ctx, &old)));
         }
         superseded.push(old);
     }
@@ -5906,27 +5906,44 @@ const NOTICE_WITHDRAW_REFUSED: &str =
     "a notice is withdrawn by the thread that posted it, a thread that started that thread, the Hive of that thread's project, the owner's assistant thread, or a member; never by another thread when the member or the hub posted it";
 
 /// Why any thread, the owner's assistant's too, is refused putting away a
-/// notice that the Vault password was changed.
-const VAULT_NOTICE_REFUSED: &str = "a notice that the Vault password was changed is the member's alone to dismiss, in Inbox";
+/// security notice.
+const SECURITY_NOTICE_REFUSED: &str = "a security notice is the member's alone to dismiss, in Inbox";
 
 /// The same, of a notice that a denied payment was not cancelled, or is not
 /// confirmed to be.
 const SPEND_NOTICE_REFUSED: &str = "a notice that a denied payment was not cancelled, or not confirmed to be, is the member's alone to dismiss, in Inbox";
+
+/// Why a new device is refused putting away the notice about itself.
+const NEW_DEVICE_REFUSED: &str = "this notice is about this device, so dismiss it on another one";
+
+/// Whether the sender is the new device the notice is about, while another is signed in.
+fn from_the_new_device(ctx: &Ctx, notice: &Notice) -> R<bool> {
+    let Shown::Device(sender) = &ctx.shown else { return Ok(false) };
+    let about = notice.key.as_deref().and_then(|key| key.strip_prefix(NEW_DEVICE_NOTICE));
+    if !matches!(notice.from, Actor::Hub) || about != Some(sender.as_str()) {
+        return Ok(false);
+    }
+    Ok(ctx.list::<Device>("1", &[])?.iter().any(|other| !other.revoked && &other.id != sender))
+}
 
 /// Why a thread is refused putting this notice away, where it is the
 /// member's alone ([`pill_proto::notice_members_alone`]); none where it is
 /// not.
 fn members_alone_refused(notice: &Notice) -> Option<&'static str> {
     let key = notice.key.as_deref();
-    pill_proto::notice_members_alone(&notice.from, key).then(|| if key.is_some_and(|key| [SPEND_NOT_CANCELLED_NOTICE, SPEND_CANCEL_UNCONFIRMED_NOTICE].iter().any(|start| key.starts_with(start))) { SPEND_NOTICE_REFUSED } else { VAULT_NOTICE_REFUSED })
+    pill_proto::notice_members_alone(&notice.from, key).then(|| if key.is_some_and(|key| [SPEND_NOT_CANCELLED_NOTICE, SPEND_CANCEL_UNCONFIRMED_NOTICE].iter().any(|start| key.starts_with(start))) { SPEND_NOTICE_REFUSED } else { SECURITY_NOTICE_REFUSED })
 }
 
-fn notice_withdraw_refused(notice: &Notice) -> &'static str {
+fn notice_withdraw_refused(ctx: &Ctx, notice: &Notice) -> &'static str {
+    if matches!(ctx.actor, Actor::Member { .. }) {
+        return NEW_DEVICE_REFUSED;
+    }
     members_alone_refused(notice).unwrap_or(NOTICE_WITHDRAW_REFUSED)
 }
 
 /// Whether the one acting may withdraw this notice (`notice.withdraw`, or
-/// superseded by `notice.post`): a member, or the hub, always; the owner's
+/// superseded by `notice.post`): a member, or the hub, always (but a new
+/// device its own notice, [`from_the_new_device`]); the owner's
 /// own assistant thread on any notice it sees but one that is the member's
 /// alone ([`pill_proto::notice_members_alone`]); a thread when it posted
 /// the notice, started the thread that did, or is the writing Hive of that
@@ -5941,7 +5958,8 @@ fn notice_withdraw_refused(notice: &Notice) -> &'static str {
 /// no notice at all (`setting::guard`).
 pub(crate) fn actor_may_withdraw_notice(ctx: &Ctx, notice: &Notice) -> R<bool> {
     let thread = match &ctx.actor {
-        Actor::Member { .. } | Actor::Hub => return Ok(true),
+        Actor::Member { .. } => return Ok(!from_the_new_device(ctx, notice)?),
+        Actor::Hub => return Ok(true),
         Actor::Thread { thread } => thread,
         _ => return Ok(false),
     };
@@ -5990,7 +6008,7 @@ pub(crate) fn notice_withdraw(ctx: &mut Ctx, a: &NoticeWithdraw) -> R<Output> {
     // The notice first, so a missing one reads as a sealed one does.
     let mut notice: Notice = ctx.need(a.notice.as_str())?;
     if !actor_may_withdraw_notice(ctx, &notice)? {
-        return not_allowed(notice_withdraw_refused(&notice));
+        return not_allowed(notice_withdraw_refused(ctx, &notice));
     }
     if notice.past {
         return Ok(Output::Done);
@@ -6005,7 +6023,7 @@ pub(crate) fn notice_withdraw(ctx: &mut Ctx, a: &NoticeWithdraw) -> R<Output> {
 /// A notice dismissed by the member, or by the owner's own assistant
 /// thread for them: marked past, as an aged one is, so it leaves what
 /// clients hold. One already past is left as it is. One of the Vault
-/// password's, or of a payment not cancelled, is the member's alone
+/// password's, of a new device, or of a payment not cancelled, is the member's alone
 /// ([`pill_proto::notice_members_alone`]).
 pub(crate) fn notice_dismiss(ctx: &mut Ctx, a: &NoticeDismiss) -> R<Output> {
     // The caller first, so nothing is said of a notice to one refused.
@@ -6013,6 +6031,9 @@ pub(crate) fn notice_dismiss(ctx: &mut Ctx, a: &NoticeDismiss) -> R<Output> {
     let mut notice: Notice = ctx.need(a.notice.as_str())?;
     if let Some(refused) = members_alone_refused(&notice).filter(|_| !matches!(ctx.actor, Actor::Member { .. })) {
         return not_allowed(refused);
+    }
+    if from_the_new_device(ctx, &notice)? {
+        return not_allowed(NEW_DEVICE_REFUSED);
     }
     if notice.past {
         return Ok(Output::Done);

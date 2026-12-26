@@ -73,6 +73,8 @@ let batch: Batch | null = null;
 
 /** Said when a dismissal did not reach the hub: the notice is back in the list. */
 export const NOTICE_NOT_DISMISSED = (): string => t("inbox.notice.notDismissed");
+/** The hub refuses a member one dismissal alone: a new device's, of the notice about itself. */
+export const NOTICE_OF_THIS_DEVICE = (): string => t("inbox.notice.ofThisDevice");
 
 /** The notices' card in the kit's stack: dismissals in a row change it in place. */
 const NOTICE_TOAST = "notice-dismiss";
@@ -120,6 +122,7 @@ function flushNotices(b: Batch | null = batch): void {
   if (batch === b) batch = null;
   for (const id of b.ids) known.delete(id);
   const failed: string[] = [];
+  let refused = false;
   let left = b.ids.length;
   const done = (id: string, ok: boolean) => {
     if (!ok) failed.push(id);
@@ -128,12 +131,17 @@ function flushNotices(b: Batch | null = batch): void {
     if (!failed.length) return;
     backInList(failed);
     // Said in the one toast, unless a later dismissal's Undo stands there: the notices are back in the list either way.
-    if (!batch) toast({ text: NOTICE_NOT_DISMISSED(), tone: "fault" });
+    if (batch) return;
+    if (refused) toast({ text: NOTICE_OF_THIS_DEVICE(), tone: "fault" });
+    else toast({ text: NOTICE_NOT_DISMISSED(), tone: "fault" });
   };
   for (const id of b.ids) {
     try {
       send("notice.dismiss", { notice: id }).answer.then(
-        (res) => done(id, !!res.ok),
+        (res) => {
+          if (!res.ok && res.rejected?.why === "not_allowed") refused = true;
+          done(id, !!res.ok);
+        },
         () => done(id, false),
       );
     } catch {

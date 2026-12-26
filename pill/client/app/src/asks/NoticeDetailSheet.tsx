@@ -26,6 +26,7 @@ import { Ic, ProjectIcon, cap, str } from "../ui";
 import { finger, pinsOfNotice, samePins } from "./NoticeView";
 import { pinsComing } from "./askPin";
 import { LinkCard } from "./LinkCard";
+import { SignOutNewDevice } from "./SignOutNewDevice";
 import { linkName, noticeLinks, noticePrimaryLink, safeWeb } from "./noticeAttachments";
 import { CommentButton, NoticeCommentBox, createNoticeComment } from "./NoticeCommentBox";
 import { metaWords, noticeSheetParts } from "./mobileInbox";
@@ -191,6 +192,9 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
                 </Show>
               </>
             )}
+          </Show>
+          <Show when={!past()}>
+            <SignOutNewDevice notice={n()} class="u-btn" onDone={props.onClose} />
           </Show>
           <Show when={!past() && props.onDismiss} fallback={<Btn onClick={props.onClose}>{t("asks.w.close")}</Btn>}>
             {(dismiss) => (

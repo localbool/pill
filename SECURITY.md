@@ -1633,6 +1633,10 @@ do without a device" above.
 A hub with no paired device takes everything in the list, so a first launch and `install.sh --hub` pair the
 first one with no extra step.
 
+You are told of every device paired after the first, in your Inbox (with a button to sign it out) and by
+a notification on your phones. The new device cannot put that notice away while another is signed in,
+and no agent can.
+
 **All devices lost.** Pair a new one from the hub's machine, then revoke the lost ones from it. Or sign them
 all out at once: stop the hub and run `pill-hub reset-devices --data <data folder>` on its machine. It revokes every
 paired device, and the hub is then as at its first launch. It refuses while anything answers on the

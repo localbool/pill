@@ -80,6 +80,7 @@ import { CommentButton, NoticeCommentBox, createNoticeComment } from "./NoticeCo
 import { dismissNotice, noticeAboutNamed, noticeTitle } from "./noticeDismiss";
 import { noticeSheetParts } from "./mobileInbox";
 import { LinkCard } from "./LinkCard";
+import { SignOutNewDevice } from "./SignOutNewDevice";
 import { linkName, noticeLinks, noticePrimaryLink, safeWeb } from "./noticeAttachments";
 import { dayClock, fullTime, isoTime } from "../times";
 import { fetchNotice, isPastNotice, keptNotice } from "./noticeRow";
@@ -726,6 +727,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
           <button type="button" class={sendsBack() || primary() || (line && !!comment.draft().trim()) ? "btn" : "btn pri"} onClick={dismiss}>
             {t("asks.w.dismiss")}
           </button>
+          <SignOutNewDevice notice={notice()} class="btn" onDone={toInbox} />
         </Show>
         {/* About a file, so never on a plain notice. Its place is kept while the files its row says it has are still read or
             their read failed, not to be pressed: Start would have no file to name, and do nothing. */}
