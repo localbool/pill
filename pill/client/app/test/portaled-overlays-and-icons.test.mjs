@@ -10,6 +10,9 @@
 //     before an update stood 876px tall, not 226. Here each overlay that is a grid is made taller than its content, and
 //     nothing in it may move (app.css, `[popover]`).
 //
+// The first reaches a field's placeholder too, which is in the field's own shadow tree: it was the browser's pale grey. No
+// selector ends a scope there, so the scoped rules for it are taken out of the page and it must keep its color.
+//
 // Then the windows themselves, opened in the app on the demo hub: drawn where they are written, inside `.bd > .scr.pd`
 // (ui-sdk lifts them into the top layer and portals nothing while the browser has `showPopover`), with the app's colors,
 // type and icons, Dark and Light, on a desktop (in a palette too), an iPad and a phone.
@@ -73,6 +76,38 @@ const READ = `(() => [...document.querySelectorAll('[data-i]')].map((w) => [...w
   }
   return [e.tagName.toLowerCase() + (e.getAttribute('class') ? '.' + e.getAttribute('class').trim().split(/\\s+/).join('.') : ''), o];
 })))()`;
+/** The boards' fields, and where they stand: some boards say nothing of some, whose placeholder must stay as it is. */
+const FIELDS = [
+  `<label class="fld"><input data-f placeholder="Paste the code"></label>`,
+  `<label class="srch"><input data-f type="search" placeholder="Search"></label>`,
+  `<div class="comp"><textarea data-f placeholder="Say it"></textarea></div>`,
+  `<div class="pal"><div class="pf"><input data-f placeholder="Find"></div></div>`,
+  `<div class="cmp"><textarea data-f placeholder="Say it"></textarea></div>`,
+];
+const PLACES = [
+  ["the page", (f) => f],
+  ["settings", (f) => `<div class="stk s10g">${f}</div>`],
+  ["search", (f) => `<div class="s10h">${f}</div>`],
+  ["a task", (f) => `<div class="s10e">${f}</div>`],
+  ["a page's body", (f) => `<div class="main">${f}</div>`],
+  ["a thread", (f) => `<div class="th">${f}</div>`],
+  ["a thread in a page's body", (f) => `<div class="main"><div class="th">${f}</div></div>`],
+  ["an ask", (f) => `<article class="ask">${f}</article>`],
+  ["an ask in a thread", (f) => `<div class="main"><div class="th"><article class="ask">${f}</article></div></div>`],
+];
+/** Takes every rule for a placeholder out of every scope, and says how many there were. */
+const UNSCOPE = `(() => {
+  let n = 0;
+  const walk = (at, scoped) => {
+    for (let i = at.cssRules.length - 1; i >= 0; i--) {
+      const r = at.cssRules[i];
+      if (scoped && r.selectorText?.includes('::placeholder')) (at.deleteRule(i), n++);
+      else if (r.cssRules) walk(r, scoped || r.cssText.startsWith('@scope'));
+    }
+  };
+  for (const s of document.styleSheets) walk(s, false);
+  return n;
+})()`;
 const differ = (a, b) => {
   const out = [];
   a.forEach((els, i) =>
@@ -185,6 +220,39 @@ for (const [engine, off] of engines()) {
       bad.push(...differ(await calm(without), whole).map((x) => `${engine}, less motion, scopes whole: ${x}`));
       await ctx.close();
       assert.deepEqual(bad, []);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test(`${engine}: a placeholder keeps its color where no scoped rule reaches into a field`, { skip: off, timeout: 120_000 }, async () => {
+    const browser = await launch(engine);
+    try {
+      const css = built();
+      const fields = PLACES.flatMap(([, wrap]) => FIELDS.map((f) => wrap(f))).join("");
+      const names = PLACES.flatMap(([at]) => FIELDS.map((f) => `${at}: ${[...f.matchAll(/class="([^"]+)"/g)].at(-1)[1]}`));
+      const ctx = await context(browser, VIEWS[0]);
+      const read = async (sheet, mode, lost) => {
+        const p = await ctx.newPage();
+        await p.setContent(page(sheet, fields, mode, false));
+        if (lost) assert.ok((await p.evaluate(UNSCOPE)) >= 4, "the scoped rules for a placeholder are found");
+        const got = await p.evaluate(`[...document.querySelectorAll('[data-f]')].map((e) => { const c = getComputedStyle(e, '::placeholder'); return c.color + ' ' + c.opacity; })`);
+        await p.close();
+        return got;
+      };
+      // The stand-in shows the defect: without the sheet's own rule for them the color goes.
+      const mute = css.replace(/:where\(\.bd [^{}]*\)::placeholder\{[^{}]*\}/g, "");
+      assert.ok(mute.length < css.length, "the sheet's rule for a placeholder is found in the build");
+      for (const mode of ["ink", "paper"]) {
+        const whole = await read(css, mode, false);
+        assert.equal(whole.length, names.length);
+        assert.notDeepEqual(await read(mute, mode, true), whole, "without details-scope.css the scopes' loss is seen");
+        const lost = await read(css, mode, true);
+        const off = (was, now) => names.flatMap((n, i) => (now[i] === was[i] ? [] : [`${n}: ${was[i]} -> ${now[i]}`]));
+        assert.deepEqual(off(whole, lost), [], `${engine} ${mode}`);
+        assert.deepEqual(off(await read(mute, mode, false), whole), [], `${engine} ${mode}: where scopes work the sheet draws nothing of its own`);
+      }
+      await ctx.close();
     } finally {
       await browser.close();
     }

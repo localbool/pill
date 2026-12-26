@@ -89,6 +89,17 @@
   .scr :where(details,details *)::after{transition:none!important;animation:none!important}
 }
 
+/* ---------- inside a field ---------- */
+/* A placeholder and a search field's own clear button are in the field's shadow tree, so there no scoped rule reaches them
+   in any field, in a `<details>` or not: a placeholder was the browser's own pale grey. No weight, so any other rule wins;
+   and only where a board says it, each line one board's reach: screens.css, ask.css, then 9c's and 9a's up to their limits. */
+:where(.bd :is(.s10g,.s10h) .fld input,.bd .s10h .pf input,.bd :is(.s10h,.s10e) .comp textarea,.bd .s10e .srch input,.bd .s10e .cmp textarea)::placeholder{color:var(--text-2);opacity:1}
+:where(.bd .th .ask .comp textarea,.bd .th .ask .srch input)::placeholder{color:var(--u-text-2);opacity:1}
+:where(.bd .comp textarea,.bd .srch input):where(:not(:is(.th,.s10h,.s10e,.s10g) *))::placeholder{color:var(--text-2);opacity:1}
+:where(.bd .comp textarea):where(:not(:is(.sh,.rail,.col,.sft,.main,.sheet,.ask,.s10h,.s10e,.s10g) *))::placeholder{color:var(--text-2);opacity:1}
+:where(.bd :is(.s10e,.th .ask) .srch input)::-webkit-search-cancel-button{-webkit-appearance:none}
+:where(.bd .srch input):where(:not(:is(.th,.s10h,.s10e,.s10g) *))::-webkit-search-cancel-button{-webkit-appearance:none}
+
 /* ---------- on the page's body ---------- */
 /* An icon, and the words only a screen reader is told (the composer's menu says its count there), where no scope reaches
    at all. An icon has no weight here, so any rule of its own wins. */
