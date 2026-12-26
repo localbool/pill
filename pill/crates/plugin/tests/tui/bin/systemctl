@@ -48,6 +48,7 @@ start() {
       esac
     done <"$file"
   done
+  # shellcheck disable=SC2034 # read by the eval below
   home="$HOME"
   [ -z "$user" ] || home="$(getent passwd "$user" | cut -d: -f6)"
   eval "set -- env -i HOME=\"\$home\" \"\$@\" $program"

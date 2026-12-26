@@ -134,7 +134,7 @@ impl Hub {
     /// How many agents are at work on the hub's own machine.
     pub fn agents_here(&self, node: Option<&str>) -> Result<usize, Error> {
         let Some(node) = node else { return Ok(0) };
-        Ok(self.talk()?.rows("thread")?.iter().filter(|t| t["node"] == node && t["state"] == "running").count())
+        Ok(self.talk()?.rows("thread")?.iter().filter(|thread| at_work_on(thread, node)).count())
     }
 
     /// Everything the screens show of the hub, read together.
@@ -209,6 +209,21 @@ impl Talk {
         }
         Ok(rows)
     }
+}
+
+/// Whether a thread's agent is at work on `node`. One just started runs
+/// before the hub has said on which machine: it is counted here, unless the
+/// thread is to run elsewhere.
+fn at_work_on(thread: &Value, node: &str) -> bool {
+    if thread["state"] != "running" {
+        return false;
+    }
+    if let Some(on) = thread["node"].as_str() {
+        return on == node;
+    }
+    let sandboxed = thread["turn_in_sandbox"] == true || !thread["sandbox_provider"].is_null();
+    let elsewhere = thread["target"].as_str().is_some_and(|target| target.strip_prefix("node:").or(target.strip_prefix("vm:")) != Some(node));
+    !sandboxed && !elsewhere
 }
 
 fn read_answer(line: &UnixStream, until: Instant) -> Result<Value, Error> {
@@ -723,6 +738,21 @@ pub(crate) mod tests {
         let own = connection(json!({ "custom": "https://pill.example.com", "tailscale": { "found": "https://a", "on": true }, "prefer_tailnet": false }));
         assert_eq!((own.way(), own.connection().as_str()), (Way::Custom, "pill.example.com +1"));
         assert_eq!(connection(json!({})).connection(), "This machine");
+    }
+
+    #[test]
+    fn an_agent_just_started_is_counted_before_its_machine_is_said() {
+        let on = |more: Value| {
+            let mut thread = json!({ "state": "running", "node": null });
+            thread.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            at_work_on(&thread, "nod_1")
+        };
+        for here in [json!({ "node": "nod_1" }), json!({}), json!({ "target": "node:nod_1" }), json!({ "target": "vm:nod_1" })] {
+            assert!(on(here.clone()), "{here}");
+        }
+        for away in [json!({ "node": "nod_2" }), json!({ "target": "node:nod_2" }), json!({ "target": "sandbox:auto" }), json!({ "sandbox_provider": "sbx_1" }), json!({ "turn_in_sandbox": true }), json!({ "node": "nod_1", "state": "warm" })] {
+            assert!(!on(away.clone()), "{away}");
+        }
     }
 
     #[test]
