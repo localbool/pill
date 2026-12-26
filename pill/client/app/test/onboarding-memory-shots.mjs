@@ -187,7 +187,8 @@ async function settings(name, d) {
       await w.app.run("(localStorage.setItem('pill.welcome-seen', '1'), true)");
       await sessionsIn(w.app, { machines });
       for (const theme of ["dark", "light"]) {
-        await reload(w.app, { query: `?mode=${theme === "light" ? "paper" : "ink"}` });
+        // (`film`: none of the review's own buttons over it)
+        await reload(w.app, { query: `?mode=${theme === "light" ? "paper" : "ink"}&film` });
         await w.app.run(`(__pill.go({ project: null, screen: { kind: "settings-page", area: "memory" } }), true)`);
         await w.app.until(`document.querySelectorAll('.mmy .mmdt li .us-row').length === ${what === "before" ? 3 : 5}`, 15_000);
         await wait(900);
@@ -199,7 +200,7 @@ async function settings(name, d) {
         // One imported: its own page, with a path that has a space.
         await w.app.run(`(document.querySelector('.mmy .mmdt button[aria-label="Import Codex (Orca) from MacBook Pro"]').click(), true)`);
         await w.app.until(`[...document.querySelectorAll('.mmy section[data-sec-name="Imported"] .us-row')].some((r) => /Orca/.test(r.textContent))`, 15_000);
-        await w.app.run(`([...document.querySelectorAll('.mmy section[data-sec-name="Imported"] .us-row')].find((r) => /Orca/.test(r.textContent)).querySelector('button, a').click(), true)`);
+        await w.app.run(`([...document.querySelectorAll('.mmy section[data-sec-name="Imported"] .us-row')].find((r) => /Orca/.test(r.textContent)).click(), true)`);
         await w.app.until(`/#\\/settings\\/memory\\/source\\//.test(location.hash)`, 10_000);
         await wait(900);
         await w.shot(11, "settings-source", `${name}-light`);
