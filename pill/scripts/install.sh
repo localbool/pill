@@ -1028,8 +1028,22 @@ hub_status() {
   else echo "systemctl --user status pill-hub.service"; fi
 }
 
+# Has the hub a device paired (0), none (1), or could it not be told (2)?
+# Asked before a pairing link is: a hub may make one whoever is paired, and
+# an upgrade must not leave a link that lets a device in where its output is
+# kept (cloud-init, CI). Each device says "revoked"; one named to look as if
+# it did has its quotes escaped, and is not taken for it.
+hub_paired() {
+  local said
+  said="$(hub_as env "PILL_HUB_DATA=$hub_data" "$install_dir/pill-hub" get rows '{"kind":"device","limit":5000}' 2>/dev/null)" || return 2
+  if printf '%s\n' "$said" | grep -Eq '"revoked": *false'; then return 0; fi
+  printf '%s\n' "$said" | grep -Eq '"ok": *true' || return 2
+  if printf '%s\n' "$said" | grep -Eq '"has_more": *true'; then return 2; fi
+  return 1
+}
+
 hub_provision() {
-  local said link
+  local said="" link="" paired=0
   hub_init
   if [ "$hub_os" = linux ]; then hub_systemd; else hub_launchd; fi
   hub_wait_healthy
@@ -1037,13 +1051,17 @@ hub_provision() {
   if [ "${hub_mode:-}" = only ]; then echo "  mode:    hub only, no node on this machine (--hub --with-node adds one)"; fi
   echo "  data:    $hub_data (back it up: record.db, and master.key when the hub keeps its key there)"
   echo "  status:  $(hub_status)"
-  said="$(hub_as env "PILL_HUB_DATA=$hub_data" "$install_dir/pill-hub" cmd device.pair_link '{}' 2>/dev/null)" || :
-  link="$(printf '%s\n' "$said" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p' | head -n 1)"
+  hub_paired || paired=$?
+  if [ "$paired" = 1 ]; then
+    said="$(hub_as env "PILL_HUB_DATA=$hub_data" "$install_dir/pill-hub" cmd device.pair_link '{}' 2>/dev/null)" || :
+    link="$(printf '%s\n' "$said" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p' | head -n 1)"
+  fi
   if [ -n "$link" ]; then
     echo "  pair:    $link (once, for a little while)"
-  elif [[ "$said" == *"already paired"* ]]; then
-    # The hub pairs the first device from here; each later one is let in by a paired one.
-    echo "  pair:    a device is paired already: add another in Pill, Settings, Devices"
+  elif [ "$paired" = 0 ] || [[ "$said" == *"already paired"* ]]; then
+    # The first device is paired from here; the next from Pill, or by pill pair where there is one.
+    if "$install_dir/pill" pair --help </dev/null >/dev/null 2>&1; then echo "  pair:    a device is paired already: add another with pill pair, or in Pill, Settings, Devices"
+    else echo "  pair:    a device is paired already: add another in Pill, Settings, Devices"; fi
   else
     printf '  pair:    PILL_HUB_DATA=%q %q cmd device.pair_link %q\n' "$hub_data" "$install_dir/pill-hub" '{}'
   fi

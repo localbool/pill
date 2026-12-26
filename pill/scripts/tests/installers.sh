@@ -874,6 +874,10 @@ if [ "$e2e" = 1 ]; then
 echo "pill-hub \$* PILL_HUB_DATA=\$PILL_HUB_DATA" >>"$hlog"
 case "\$1" in
   init) [ ! -e "\$PILL_HUB_DATA/record.db" ] || exit 2; : >"\$PILL_HUB_DATA/record.db"; echo '{"ok":true,"owner":"mem_test"}' ;;
+  get)
+    if [ -e "$hs/st/devices" ]; then cat "$hs/st/devices"
+    elif [ -e "$hs/st/paired" ]; then echo '{"ok":true,"result":[{"row":{"id":"dev_1","name":"phone","revoked":false}}],"has_more":false}'
+    else echo '{"ok":true,"result":[],"has_more":false}'; fi ;;
   cmd) [ ! -e "$hs/st/paired" ] || { echo '{"ok":false,"error":"a device is already paired with this hub"}'; exit 1; }
     echo '{"ok":true,"output":{"kind":"enrollment","url":"https://hub.test/pair#one-time"}}' ;;
 esac
@@ -1002,6 +1006,30 @@ STUB
   exits "install.sh --hub (Linux): run again with a device paired" 0 hub_run "$h" --hub
   grep -qF 'add another in Pill, Settings, Devices' "$tmp/out" && ! grep -qF 'device.pair_link' "$tmp/out" && ok "  ... says where the next is paired, no command the hub refuses" || bad "  ... $(cat "$tmp/out")"
   rm -f "$hs/st/paired"
+  # A hub that makes a link whoever is paired (pairing over hub.sock): it is
+  # not asked for one, so that none is left in what an upgrade prints.
+  dev() { printf '{"row":{"id":"dev_%s","name":"%s","revoked":%s}}' "$1" "$2" "$3"; }
+  : >"$hlog"
+  printf '{"ok":true,"result":[%s,%s],"has_more":false}\n' "$(dev 1 old true)" "$(dev 2 phone false)" >"$hs/st/devices"
+  exits "install.sh --hub (Linux): run again with a device paired, a hub that would make a link" 0 hub_run "$h" --hub
+  grep -qF 'add another in Pill, Settings, Devices' "$tmp/out" && ! logged "device.pair_link" && ! grep -qF 'one-time' "$tmp/out" && ok "  ... no link asked for or printed" || bad "  ... $(cat "$tmp/out" "$hlog")"
+  # Every device revoked, one named to look paired: the next is the first.
+  printf '{"ok":true,"result":[%s],"has_more":false}\n' "$(dev 1 'x\",\"revoked\":false' true)" >"$hs/st/devices"
+  : >"$hlog"
+  exits "install.sh --hub (Linux): run again, every device revoked" 0 hub_run "$h" --hub
+  grep -qF '\"revoked\":false' "$hs/st/devices" && grep -qF 'https://hub.test/pair#one-time' "$tmp/out" && ok "  ... prints a link" || bad "  ... $(cat "$hs/st/devices" "$tmp/out")"
+  for c in '{"ok":false,"error":"busy"}' '{"ok":true,"result":[],"has_more":true}' ''; do
+    printf '%s\n' "$c" >"$hs/st/devices"
+    : >"$hlog"
+    exits "install.sh --hub (Linux): its devices not told ($c)" 0 hub_run "$h" --hub
+    ! logged "device.pair_link" && ! grep -qF 'one-time' "$tmp/out" && grep -qF 'cmd device.pair_link' "$tmp/out" && ok "  ... no link made; how to make one said" || bad "  ... $(cat "$tmp/out" "$hlog")"
+  done
+  # Paired between the two: the hub's own refusal says it still.
+  echo '{"ok":true,"result":[],"has_more":false}' >"$hs/st/devices"
+  : >"$hs/st/paired"
+  exits "install.sh --hub (Linux): a hub that refuses a link, a device paired" 0 hub_run "$h" --hub
+  grep -qF 'add another in Pill, Settings, Devices' "$tmp/out" && ok "  ... says where the next is paired" || bad "  ... $(cat "$tmp/out")"
+  rm -f "$hs/st/devices" "$hs/st/paired"
 
   : >"$hlog"
   rm -f "$hs/st/health"
