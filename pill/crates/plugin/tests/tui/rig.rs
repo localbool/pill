@@ -186,6 +186,20 @@ impl Device {
         Ok(device)
     }
 
+    /// A command as this device: what came of it.
+    pub async fn done(&mut self, name: &str, args: Value) -> Value {
+        self.say(json!({ "t": "cmd", "id": format!("{name}-{}", SystemClock.now()), "name": name, "args": args })).await;
+        let answer = self
+            .hears(|frame| match frame {
+                FeedFrame::Done(done) => Some(serde_json::to_value(&done).unwrap()),
+                FeedFrame::Refused(refused) => panic!("`{name}` was refused: {}", serde_json::to_string(&refused).unwrap()),
+                _ => None,
+            })
+            .await
+            .expect("its answer");
+        answer["output"].clone()
+    }
+
     /// Let in: the token it is given.
     pub async fn let_in(&mut self) -> Result<String, String> {
         self.hears(|frame| match frame {
@@ -213,7 +227,7 @@ pub fn on_hub_stacks<F: std::future::Future<Output = ()>>(test: impl FnOnce() ->
 }
 
 /// Machines that are a hub's nodes, for as long as this is held.
-pub struct Machines(Vec<tokio::task::JoinHandle<()>>);
+pub struct Machines(pub Vec<tokio::task::JoinHandle<()>>);
 
 impl Drop for Machines {
     fn drop(&mut self) {
@@ -228,18 +242,14 @@ impl Rig {
         config.local_node = Some(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tui/bin/pill-node").into());
     }
 
-    /// This machine's node and another machine's, `studio`, connected.
-    pub async fn machines(&self) -> Machines {
-        let workspace = self.ask(json!({ "do": "rows", "kind": "workspace" })).await[0]["row"].clone();
-        let here = workspace["local_node"].as_str().expect("this machine's node").to_owned();
-        let folder = std::fs::read_dir(&self.data).unwrap().flatten().map(|entry| entry.path()).find(|path| path.join("key").exists() && path.join("id").exists()).expect("where its key is");
-        let key = std::fs::read_to_string(folder.join("key")).unwrap().trim().to_owned();
-        let line = tokio::net::UnixStream::connect(self.data.join("run/node.sock")).await.unwrap();
-        let (local, _) = tokio_tungstenite::client_async("ws://localhost/", line).await.expect("the hub's own socket");
-        let token = self.command("node.join_token", json!({})).await["token"].as_str().unwrap().to_owned();
+    /// This machine's node and another machine's, `studio`, connected. `by`
+    /// is a paired device: letting a machine in is asked of one.
+    pub async fn machines(&self, by: &mut Device) -> Machines {
+        let here = own_node(&self.data).await;
+        let token = by.done("node.join_token", json!({})).await["token"].as_str().unwrap().to_owned();
         let (away, _) = tokio_tungstenite::connect_async(format!("ws://{}", self.hub.node_address())).await.unwrap();
         let studio = pill_proto::IdGen::new().id::<pill_proto::NodeId>(self.clock.now()).to_string();
-        Machines(vec![node(local, json!({ "node": here, "key": key, "os": "Ubuntu 24.04" })).await, node(away, json!({ "node": studio, "key": "k".repeat(40), "join": token, "machine": "studio", "os": "macOS 26" })).await])
+        Machines(vec![here, node(away, json!({ "node": studio, "key": "k".repeat(40), "join": token, "machine": "studio", "os": "macOS 26" })).await.expect("it is let in")])
     }
 
     /// A device let in without a terminal: its line, signed in.
@@ -254,8 +264,29 @@ impl Rig {
     }
 }
 
-/// Says hello as a node and stays connected, doing nothing it is asked.
-async fn node<S>(mut line: tokio_tungstenite::WebSocketStream<S>, says: Value) -> tokio::task::JoinHandle<()>
+/// The node of the hub's own machine, whose data is `data`: connected as
+/// the hub's own is, once the hub has made it one.
+pub async fn own_node(data: &Path) -> tokio::task::JoinHandle<()> {
+    let within = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let folder = std::fs::read_dir(data).into_iter().flatten().flatten().map(|entry| entry.path()).find(|path| path.join("key").exists() && path.join("id").exists());
+        if let (Some(folder), Ok(line)) = (folder, tokio::net::UnixStream::connect(data.join("run/node.sock")).await) {
+            let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap().trim().to_owned();
+            let (local, _) = tokio_tungstenite::client_async("ws://localhost/", line).await.expect("the hub's own socket");
+            // Turned away until the hub has paired it, as it starts: it dials
+            // again, as a node does.
+            if let Ok(node) = node(local, json!({ "node": read("id"), "key": read("key"), "os": "Ubuntu 24.04" })).await {
+                return node;
+            }
+        }
+        assert!(std::time::Instant::now() < within, "the hub made no node of its own in {}", data.display());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Says hello as a node and stays connected. It says each turn it is given
+/// has begun, and never ends one. Or why it was not let in.
+async fn node<S>(mut line: tokio_tungstenite::WebSocketStream<S>, says: Value) -> Result<tokio::task::JoinHandle<()>, String>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -267,10 +298,28 @@ where
     loop {
         match line.next().await {
             Some(Ok(Message::Text(text))) if matches!(serde_json::from_str(&text), Ok(HubFrame::Welcome(_))) => break,
-            Some(Ok(Message::Close(why))) => panic!("a node was not let in: {why:?}"),
+            Some(Ok(Message::Close(why))) => return Err(format!("{why:?}")),
             Some(Ok(_)) => {}
-            other => panic!("a node was not let in: {other:?}"),
+            other => return Err(format!("{other:?}")),
         }
     }
-    tokio::spawn(async move { while let Some(Ok(_)) = line.next().await {} })
+    Ok(tokio::spawn(async move {
+        while let Some(Ok(said)) = line.next().await {
+            let Message::Text(text) = said else { continue };
+            let (id, begun) = match serde_json::from_str(&text) {
+                Ok(HubFrame::CreateThread(made)) => (made.id, None),
+                Ok(HubFrame::StartTurn(turn)) => (turn.id, Some(turn.thread)),
+                _ => continue,
+            };
+            let at = SystemClock.now();
+            let mut say = vec![json!({ "frame": "applied", "id": id, "ok": true })];
+            say.extend(begun.map(|thread| json!({ "frame": "entry", "thread": thread, "seq": 1, "at": at, "block": 0, "turn": { "mark": "started" } })));
+            for frame in say {
+                let frame: NodeFrame = serde_json::from_value(frame).expect("a node's frame");
+                if line.send(Message::Text(serde_json::to_string(&frame).unwrap())).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }))
 }

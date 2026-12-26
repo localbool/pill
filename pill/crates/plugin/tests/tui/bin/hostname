@@ -1,2 +1,2 @@
 #!/bin/sh
-echo atlas
+cat "$HOME/.hostname" 2>/dev/null || echo atlas

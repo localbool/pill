@@ -20,7 +20,7 @@ use std::time::Duration;
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use serde_json::json;
 
-use super::rig::{on_hub_stacks, Device, Rig, Scratch};
+use super::rig::{on_hub_stacks, own_node, Device, Machines, Rig, Scratch};
 use super::setup::{free_port, install, Services};
 use super::terminal::{rgb, Look, Rgb, Terminal, DARK, LIGHT};
 
@@ -226,27 +226,82 @@ impl Drop for Fresh {
 
 impl Fresh {
     fn new(name: &str) -> Fresh {
+        let fresh = Fresh::made(name, None);
+        fresh.set_up(&["--hub-only"], "\x1b[A\x1b[A");
+        fresh
+    }
+
+    /// Hub + Node, the node's part taken by the test, with two agents at
+    /// work on it.
+    async fn busy(name: &str) -> (Fresh, Machines) {
+        let fresh = Fresh::made(name, Some(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tui/bin/pill-node"))));
+        let data = fresh.data();
+        let node = tokio::spawn(async move { Machines(vec![own_node(&data).await]) });
+        tokio::task::block_in_place(|| fresh.set_up(&[], "a\x1b[B\x1b[B\x1b[B"));
+        let node = node.await.expect("its node");
+        let here = fresh.rows("workspace")[0]["row"]["local_node"].as_str().expect("this machine's node").to_owned();
+        fresh.command("harness.add", json!({ "name": "a-harness", "version": "1" }));
+        for title in ["Spring launch", "Print run"] {
+            let thread = fresh.command("thread.create", json!({ "title": title, "harness": "a-harness", "target": format!("node:{here}") }))["row"]["id"].clone();
+            fresh.command("thread.send", json!({ "thread": thread, "text": "Go on" }));
+        }
+        // At work on this machine, and still so a moment later.
+        let mut held = 0;
+        for _ in 0..300 {
+            held = if fresh.at_work(&here) == 2 { held + 1 } else { 0 };
+            if held == 10 {
+                return (fresh, node);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let rows: Vec<_> = fresh.rows("thread").into_iter().map(|row| ["title", "state", "node", "turn", "last_turn", "last_line", "queued"].map(|name| row["row"][name].clone())).collect();
+        panic!("no two agents at work on {here}: {rows:#?}");
+    }
+
+    /// How many agents are at work on `node`.
+    fn at_work(&self, node: &str) -> usize {
+        self.rows("thread").iter().filter(|row| row["row"]["state"] == "running" && row["row"]["node"] == node).count()
+    }
+
+    fn made(name: &str, node: Option<&Path>) -> Fresh {
         let scratch = Scratch::new(name);
-        let bin = install(&scratch, None);
+        let bin = install(&scratch, node);
         let fresh = Fresh { scratch, bin, port: free_port() };
         // Its owner as the other pictures have them; the rest is set up.
         let made = fresh.hub(&["init", "--workspace=My hive", "--owner=Sam"]).output().unwrap();
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
-        let mut terminal = Terminal::open(fresh.pill(), &DARK, (80, 24));
-        terminal.shows("Address");
-        let address = format!("127.0.0.1:{}", fresh.port);
-        terminal.types("\x1b[A\x1b[A\r\x15");
-        terminal.types(&format!("{address}\r"));
-        terminal.shows(&format!("Address         {address}"));
-        terminal.types("\x1b[B\x1b[B\r");
-        terminal.shows("How your devices reach this hub");
-        terminal.types("q");
-        terminal.ends();
         fresh
     }
 
+    /// Set up from its first screen; `to_address` are the keys that lead to
+    /// the Address row.
+    fn set_up(&self, args: &[&str], to_address: &str) {
+        let mut terminal = Terminal::open(self.pill(&[&["setup"], args].concat()), &DARK, (80, 24));
+        terminal.shows("Set up atlas");
+        let address = format!("127.0.0.1:{}", self.port);
+        terminal.types(to_address);
+        terminal.types("\r\x15");
+        terminal.types(&format!("{address}\r"));
+        terminal.shows(&format!("Address         {address}"));
+        terminal.types("\x1b[B\x1b[B\r");
+        terminal.until("Connection", |text| text.contains("How your devices reach this hub") || text.contains(" !  "));
+        terminal.shows("How your devices reach this hub");
+        terminal.types("q");
+        terminal.ends();
+    }
+
+    fn data(&self) -> PathBuf {
+        self.scratch.home().join(".local/share/pill-hub")
+    }
+
+    fn rows(&self, kind: &str) -> Vec<serde_json::Value> {
+        let out = self.hub(&["get", "rows", &json!({ "kind": kind }).to_string()]).output().unwrap();
+        let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{kind}: {}", String::from_utf8_lossy(&out.stderr)));
+        answer["result"].as_array().unwrap_or_else(|| panic!("{kind}: {answer}")).clone()
+    }
+
     fn hub(&self, args: &[&str]) -> std::process::Command {
-        let data = self.scratch.home().join(".local/share/pill-hub");
+        let data = self.data();
         std::fs::create_dir_all(&data).unwrap();
         let mut command = self.scratch.command(self.bin.join("pill-hub"), args);
         command.env("PILL_HUB_DATA", data);
@@ -260,14 +315,14 @@ impl Fresh {
         answer["result"]["output"].clone()
     }
 
-    fn pill(&self) -> std::process::Command {
-        self.scratch.command(self.bin.join("pill"), &["setup", "--hub-only"])
+    fn pill(&self, args: &[&str]) -> std::process::Command {
+        self.scratch.command(self.bin.join("pill"), args)
     }
 
     /// `pill setup` as far as Connection. The hub there already is left as
     /// it is, so each picture is of the same one.
     fn connection(&self, look: &Look, size: (u16, u16)) -> Terminal {
-        let mut terminal = Terminal::open(self.pill(), look, size);
+        let mut terminal = Terminal::open(self.pill(&["setup", "--hub-only"]), look, size);
         terminal.shows("1 of 3");
         terminal.types("\r");
         terminal.until("Connection", |text| text.contains("How your devices reach this hub") || text.contains(" !  "));
@@ -358,7 +413,100 @@ fn shots_pair_and_approve() {
         camera.take(&terminal, "polish/pair-dark-80x23");
         terminal.types("q");
         terminal.ends();
+        // One let in: last, as from then on the hub has a device.
+        for look in [DARK, LIGHT] {
+            let mut terminal = fresh.connection(&look, (80, 24));
+            terminal.types("\r");
+            terminal.shows("Waiting for a device");
+            terminal.until("the link's code", |_| terminal.code().is_some());
+            let link = terminal.code().unwrap();
+            let mut phone = Device::opens(&feed, &link, "iPhone", "iOS 26", "Safari").await.unwrap();
+            terminal.shows("iPhone wants to sign in as Sam");
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            terminal.types("a");
+            phone.let_in().await.expect("it is let in");
+            terminal.shows("iPhone paired");
+            camera.take(&terminal, &name(12, "paired", &look, (80, 24)));
+            terminal.types("q");
+            terminal.ends();
+        }
     });
+}
+
+/// The screens that ask before agents are stopped, and the service's, on a
+/// hub with two at work; and a join filled in with a real token of its.
+#[test]
+#[ignore = "takes pictures: scripts/tui-screenshots.sh"]
+fn shots_with_agents_at_work() {
+    on_hub_stacks(|| async {
+        let camera = Camera::from_env();
+        let (fresh, _node) = Fresh::busy("sh-busy").await;
+        let token = fresh.command("node.join_token", json!({}))["token"].as_str().unwrap().to_owned();
+        let join = format!("printf '%s' '{token}' | pill-node join --join-stdin --hub ws://atlas.tail1a2b3.ts.net:7421");
+        let studio = Scratch::new("sh-join");
+        std::fs::write(studio.home().join(".hostname"), "studio").unwrap();
+        const SIZE: (u16, u16) = (80, 24);
+        for look in [DARK, LIGHT] {
+            let mut terminal = Terminal::open(fresh.pill(&["setup"]), &look, SIZE);
+            terminal.shows("Set up atlas");
+            terminal.types("a\x1b[C");
+            terminal.shows("You can add the node later.");
+            terminal.types(&"\x1b[B".repeat(10));
+            terminal.types("\r");
+            terminal.shows("2 agents running here will stop.");
+            camera.take(&terminal, &name(9, "setup-asks", &look, SIZE));
+            terminal.types("\r");
+            terminal.shows("Set up atlas");
+            terminal.types("q");
+            terminal.ends();
+
+            let mut terminal = Terminal::open(studio.pill(&["join"]), &look, SIZE);
+            terminal.shows("Paste the join command");
+            terminal.types(&format!("\x1b[200~{join}\x1b[201~"));
+            let text = terminal.shows("pj_•");
+            assert!(text.contains("Name            studio") && !text.contains(&token), "{text}");
+            camera.take(&terminal, &name(10, "join", &look, SIZE));
+            terminal.types("q");
+            terminal.ends();
+
+            let mut terminal = Terminal::open(fresh.pill(&[]), &look, SIZE);
+            terminal.shows("Machines        1");
+            terminal.types("m");
+            terminal.shows("Switch to Hub only");
+            terminal.shows("2 agents running here will stop.");
+            camera.take(&terminal, &name(13, "mode", &look, SIZE));
+            terminal.types("\x1b");
+            terminal.shows("Machines        1");
+            terminal.types("s");
+            terminal.shows("After logout    Keeps running");
+            camera.take(&terminal, &name(14, "service", &look, SIZE));
+            terminal.types("q");
+            terminal.ends();
+        }
+        // Nothing of it was stopped.
+        let here = fresh.rows("workspace")[0]["row"]["local_node"].as_str().unwrap().to_owned();
+        assert_eq!(fresh.at_work(&here), 2);
+    });
+}
+
+/// Setting up where another program has the hub's port.
+#[test]
+#[ignore = "takes pictures: scripts/tui-screenshots.sh"]
+fn shots_setup_failed() {
+    let camera = Camera::from_env();
+    let _held = std::net::TcpListener::bind("127.0.0.1:7420").expect("the hub's usual port is free here");
+    for look in [DARK, LIGHT] {
+        let scratch = Scratch::new("sh-failed");
+        let bin = install(&scratch, None);
+        let mut terminal = Terminal::open(scratch.command(bin.join("pill"), &["setup"]), &look, (80, 24));
+        terminal.shows("Set up atlas");
+        terminal.types("\r");
+        let text = terminal.shows("Port 7420 is already in use");
+        assert!(text.contains("✓  Service         systemd") && text.contains("Try again"), "{text}");
+        camera.take(&terminal, &name(11, "setup-failed", &look, (80, 24)));
+        terminal.types("q");
+        terminal.ends();
+    }
 }
 
 /// Turns pill.link on and waits until it is connected.
@@ -386,7 +534,7 @@ fn shots_home() {
             paired.push(rig.device(name, os, client).await);
         }
         relay_on(&rig).await;
-        let _machines = rig.machines().await;
+        let _machines = rig.machines(paired.last_mut().expect("a device")).await;
         let feed = rig.feed().await;
         for look in [DARK, LIGHT] {
             let mut terminal = Terminal::open(rig.pill(&[]), &look, (80, 24));

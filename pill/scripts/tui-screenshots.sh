@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Pictures of every screen of `pill`, dark and light, at 100x32 and 80x24 (two
-# of them at 80x24 alone), from the real program on a real hub
+# Pictures of every screen of `pill`, dark and light, at 100x32 and 80x24 (from
+# the seventh on at 80x24 alone), from the real program on a real hub
 # (crates/plugin/tests/tui/shots.rs), and each pairing code read back off its
 # picture.
 #
@@ -29,8 +29,8 @@ font PILL_SCREENSHOT_FALLBACK "DejaVu Sans" DejaVuSans
 cargo build --locked -p pill-hub -p pill-watchdog --bins
 PILL_SCREENSHOTS="$out" cargo test --locked -p pill-plugin --test tui -- --ignored shots_
 
-count="$(find "$out" -maxdepth 1 -name '0[1-8]-*.png' | wc -l | tr -d ' ')"
-[ "$count" = 28 ] || { echo "tui-screenshots: $count pictures, not 28" >&2; exit 1; }
+count="$(find "$out" -maxdepth 1 -name '[01][0-9]-*.png' | wc -l | tr -d ' ')"
+[ "$count" = 40 ] || { echo "tui-screenshots: $count pictures, not 40" >&2; exit 1; }
 if command -v zbarimg >/dev/null 2>&1; then
   for picture in "$out"/04-pair-*.png "$out"/polish/pair-*x24.png; do
     [ "$(zbarimg -q --raw "$picture")" = "$(cat "${picture%.png}.txt")" ] || { echo "tui-screenshots: zbar does not read $picture" >&2; exit 1; }

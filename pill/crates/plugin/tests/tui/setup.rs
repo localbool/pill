@@ -88,6 +88,10 @@ fn setup_from_nothing_to_a_paired_phone_and_a_joined_machine() {
         let nodes = unit(&scratch, "pill-hub.service.d/pill-nodes.conf");
         assert!(nodes.contains("Environment=\"PILL_HUB_NODES=100.101.102.103:7421\""), "{nodes}");
         assert!(!unit(&scratch, "pill-hub.service").contains("PILL_HUB_NODES"));
+        // For the machine below: once a device is paired, a token is made on
+        // one, and not from this machine.
+        let made = scratch.command(bin.join("pill-hub"), &["cmd", "node.join_token", "{}"]).env("PILL_HUB_DATA", scratch.home().join(".local/share/pill-hub")).output().unwrap();
+        let made: serde_json::Value = serde_json::from_slice(&made.stdout).unwrap();
         let link = terminal.code().expect("a code that reads");
         let mut phone = Device::opens(&format!("127.0.0.1:{port}"), &link, "iPhone", "iOS 26", "Safari").await.unwrap();
         terminal.shows("iPhone wants to sign in as");
@@ -104,8 +108,6 @@ fn setup_from_nothing_to_a_paired_phone_and_a_joined_machine() {
         assert!(left.contains("pill pair            Pair a device"), "how to be back is said on the way out:\n{left}");
 
         // Another machine joins with the app's line, over the "tailnet".
-        let made = scratch.command(bin.join("pill-hub"), &["cmd", "node.join_token", "{}"]).env("PILL_HUB_DATA", scratch.home().join(".local/share/pill-hub")).output().unwrap();
-        let made: serde_json::Value = serde_json::from_slice(&made.stdout).unwrap();
         let output = &made["result"]["output"];
         let join = output["join"].as_str().unwrap_or_else(|| panic!("no join line: {made}")).to_owned();
         let token = output["token"].as_str().unwrap().to_owned();

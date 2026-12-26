@@ -987,18 +987,19 @@ pub(crate) mod tests {
 
     #[test]
     fn no_name_or_value_kept_from_the_file_is_a_line_of_its_own() {
-        // A plist can write a line break in a name, and a unit would end
-        // the line there.
+        // Read a line at a time, neither holds a line's end; what else moves
+        // a cursor, or ends a line for another reader, is refused.
         let root = scratch("kept-names");
         let host = host(true, &root);
         let hub = service(&root, false);
         std::fs::create_dir_all(&host.units).unwrap();
-        for (name, value) in [("PILL_X&#10;ExecStart=/bin/sh", "1"), ("PILL_X", "1&#10;2")] {
-            let own = format!("<key>EnvironmentVariables</key>\n    <dict>\n    <key>{name}</key>\n    <string>{value}</string>");
-            let text = host.hub_unit(&hub, &[]).replacen("<key>EnvironmentVariables</key>\n    <dict>", &own, 1);
+        for (name, value) in [("PILL_X\rExecStart=/bin/sh", "1"), ("PILL_X\u{1b}[2J", "1"), ("PILL_X", "1\r2")] {
+            let own = format!("<key>EnvironmentVariables</key>\n  <dict>\n    <key>{name}</key>\n    <string>{value}</string>");
+            let text = host.hub_unit(&hub, &[]).replacen("<key>EnvironmentVariables</key>\n  <dict>", &own, 1);
             assert!(text.contains(&own), "{text}");
             std::fs::write(host.unit(What::Hub), &text).unwrap();
-            assert!(host.write_hub(&hub).is_err());
+            let why = host.write_hub(&hub).unwrap_err();
+            assert!(why.contains("holds a line break") && !why.chars().any(char::is_control), "{why:?}");
             assert_eq!(std::fs::read_to_string(host.unit(What::Hub)).unwrap(), text, "left as it was");
         }
         std::fs::remove_dir_all(&root).unwrap();
