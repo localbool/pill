@@ -2445,8 +2445,9 @@ mod tests {
     }
 
     /// P2-3 of #76907: a handoff that takes a file away, which the system keeps
-    /// git from: the working tree is another folder than the one that was
-    /// looked at by then. The file is left, tracked no more: git lists nothing
+    /// git from: a link to another folder is in place of the working tree that was
+    /// looked at by then. (A folder moved there would do on Linux, which goes by
+    /// the folder; a Mac goes by where it is.) The file is left, tracked no more: git lists nothing
     /// as changed, and only says so on its way.
     #[cfg(unix)]
     #[test]
@@ -2472,17 +2473,15 @@ mod tests {
             as_git_runs(
                 &f.root,
                 "checkout",
-                || {
-                    std::fs::rename(&tree, f.root.join("aside")).unwrap();
-                    std::fs::rename(&other, &tree).unwrap();
-                },
+                || swap(&tree, &other),
                 |git| {
                     let git = if kept { git.clone().within(&tree) } else { git.clone() };
                     done = Some(apply_with(&git, &f.dir, false, &order, || Ok(Landing { folder: tree.clone(), undo: None, _busy: None })));
                 },
             );
             let done = done.unwrap();
-            assert_eq!(tree.join("a").exists(), kept, "{done:?}");
+            assert_eq!(other.join("a").exists(), kept, "{done:?}");
+            assert!(tree.with_extension("aside").join("a").exists(), "{done:?}");
             assert_eq!(sh(&tree, &["status", "--porcelain", "--untracked-files=no"]), "", "nothing git lists");
             if kept {
                 let why = done.unwrap_err();
@@ -2491,6 +2490,68 @@ mod tests {
                 assert!(done.unwrap().checked_out);
             }
         }
+    }
+
+    /// #77683: a checkout in a linked worktree ends a pick, a revert or a merge
+    /// under way there as git does by itself, though it is refused the lock on
+    /// the `packed-refs` of the repository, which git takes to do so. Nothing
+    /// is put in that repository's own folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_checkout_in_a_worktree_ends_what_was_under_way_as_git_does() {
+        let names = |dir: &Path| std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect::<std::collections::BTreeSet<_>>();
+        for under_way in [&["CHERRY_PICK_HEAD"][..], &["REVERT_HEAD"], &["AUTO_MERGE"], &["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"], &["BISECT_HEAD"], &[]] {
+            let left = [true, false].map(|kept| {
+                let f = Fixture::new("under-way");
+                let (main, tree) = (f.root.join("main"), f.root.join("tree"));
+                sh(&f.root, &["clone", "-q", "-b", "main", f.root.join("src").to_str().unwrap(), "main"]);
+                sh(&main, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+                let own = main.join(".git/worktrees/tree");
+                for name in under_way {
+                    std::fs::write(own.join(name), format!("{}\n", f.b0)).unwrap();
+                }
+                let mut order = f.order(&f.bundle_sha256, true, &f.c1, &format!("{GIT_HANDOFF_REF_PREFIX}feat/n"));
+                order.bridge = None;
+                let git = if kept { git().within(&tree) } else { git() };
+                let before = names(&main.join(".git"));
+                let done = apply_with(&git, &f.dir, false, &order, || Ok(Landing { folder: tree.clone(), undo: None, _busy: None })).unwrap_or_else(|why| panic!("{under_way:?}, kept {kept}: {why}"));
+                assert!(done.checked_out);
+                assert_eq!(sh(&tree, &["rev-parse", "HEAD"]), f.c1);
+                assert_eq!(names(&main.join(".git")).difference(&before).filter(|name| *name != "FETCH_HEAD").count(), 0);
+                names(&own)
+            });
+            assert_eq!(left[0], left[1], "{under_way:?}");
+            for name in under_way {
+                assert_eq!(left[0].contains(*name), *name == "BISECT_HEAD", "{name}");
+            }
+        }
+    }
+
+    /// #77683: changes a merge put aside (`--autostash`) git is to stash as it
+    /// checks another commit out, in the repository's `refs/stash`, where it may
+    /// not write: the checkout is not said to be complete, and they are named.
+    #[cfg(unix)]
+    #[test]
+    fn changes_a_merge_put_aside_are_not_lost_unsaid() {
+        if !walled() {
+            eprintln!("SKIPPED: nothing here holds git to its folders");
+            return;
+        }
+        let f = Fixture::new("put-aside");
+        let (main, tree) = (f.root.join("main"), f.root.join("tree"));
+        sh(&f.root, &["clone", "-q", "-b", "main", f.root.join("src").to_str().unwrap(), "main"]);
+        sh(&main, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+        std::fs::write(tree.join("a"), "put aside\n").unwrap();
+        let stash = sh(&tree, &["stash", "create"]);
+        sh(&tree, &["checkout", "-q", "--", "a"]);
+        std::fs::write(main.join(".git/worktrees/tree/MERGE_AUTOSTASH"), format!("{stash}\n")).unwrap();
+        let mut order = f.order(&f.bundle_sha256, true, &f.c1, &format!("{GIT_HANDOFF_REF_PREFIX}feat/n"));
+        order.bridge = None;
+        let git = git().within(&tree);
+        let why = apply_with(&git, &f.dir, false, &order, || Ok(Landing { folder: tree.clone(), undo: None, _busy: None })).unwrap_err();
+        assert!(why.contains("its checkout is incomplete") && why.contains(&format!("`git stash apply {stash}`")) && !why.contains("packed-refs"), "{why}");
+        sh(&tree, &["stash", "apply", "-q", &stash]);
+        assert_eq!(std::fs::read_to_string(tree.join("a")).unwrap(), "put aside\n", "as it was told");
     }
 
     /// P2-3 of #76907: a file git was kept from writing, though the one there

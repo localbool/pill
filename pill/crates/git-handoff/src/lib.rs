@@ -1219,16 +1219,87 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// How git says it could not stash the changes a merge had put aside: their
+/// commit is named after it.
+const NOT_STORED: &str = "error: cannot store ";
+
 /// Whether a checkout's `complaint` says it was kept from a file: that git
 /// could not make, write or remove one, or was not let. (git says it in these
 /// words, in the C locale.) Not that a folder was left, as a submodule's no
 /// longer tracked is, nor that a config file of the member's cannot be read:
 /// where the line begins so, as a file may be named by any of these words.
 fn kept_from(complaint: &str) -> bool {
-    const SAYS: [&str; 11] = ["unable to create", "unable to unlink", "unable to open", "unable to write", "unable to stat just-written", "cannot create", "cannot unlink", "already exists, no checkout", "Permission denied", "Operation not permitted", "Read-only file system"];
+    const SAYS: [&str; 12] = [NOT_STORED, "unable to create", "unable to unlink", "unable to open", "unable to write", "unable to stat just-written", "cannot create", "cannot unlink", "already exists, no checkout", "Permission denied", "Operation not permitted", "Read-only file system"];
     const BUT: [&str; 2] = ["unable to rmdir", "unable to access"];
     let is_but = |line: &str| ["error: ", "warning: ", "fatal: "].iter().filter_map(|kind| line.strip_prefix(kind)).any(|said| BUT.iter().any(|but| said.starts_with(but)));
     complaint.lines().any(|line| SAYS.iter().any(|says| line.contains(says)) && !is_but(line))
+}
+
+/// The linked worktree a checkout kept to its folders is run in. The common
+/// folder of the repository it is of is not one of them ([`pill_git_confine`]
+/// says why), and git wants a lock there all the same: a ref it takes away is
+/// to be taken out of `packed-refs` too. As it checks a commit out, that is
+/// each of [`UNDER_WAY`], and from git 2.54 on `AUTO_MERGE` whether it is there
+/// or not. Refused the lock, it says so, leaves the ref, and ends well.
+struct Linked {
+    /// The worktree's own Git folder, held open since before the checkout.
+    git_dir: pill_git_confine::Folder,
+    common_dir: PathBuf,
+}
+
+/// The refs of a pick, a revert or a merge under way that git takes away once
+/// it has checked another commit out: files of the worktree's own Git folder,
+/// never in `packed-refs`. (What else it takes away then are no refs, and need
+/// no lock. `BISECT_HEAD` it leaves. `MERGE_AUTOSTASH` is changes put aside,
+/// for `refs/stash`: never ours to take away, and said by [`kept_from`].)
+const UNDER_WAY: [&str; 3] = ["CHERRY_PICK_HEAD", "REVERT_HEAD", "AUTO_MERGE"];
+
+impl Linked {
+    /// The one at `root`, for a checkout kept to `within` (a path as it really
+    /// is); none for any other repository, whose common folder git writes in,
+    /// nor where no folder is held open ([`pill_git_confine::Folder`]), and
+    /// nothing is refused git either.
+    ///
+    /// Refused where the worktree found is not in `within`: a link may have been
+    /// put at `root` since that was last looked at, and what is taken away here
+    /// is by our own hand, which the system does not hold. It is this look that
+    /// is asked, as another may find another one.
+    fn at(root: &Path, within: &Path) -> Result<Option<Linked>, String> {
+        let Some(repo) = pill_git_confine::find_repo(root)?.filter(|repo| cfg!(unix) && repo.git_dir != repo.common_dir) else { return Ok(None) };
+        if !repo.work_tree.as_ref().is_some_and(|work_tree| work_tree.starts_with(within)) {
+            return Err(format!("{} is outside {}, which a checkout is kept to", repo.work_tree.as_ref().unwrap_or(&repo.git_dir).display(), within.display()));
+        }
+        let git_dir = pill_git_confine::Folder::open(&repo.git_dir).map_err(|e| format!("{}: {e}", repo.git_dir.display()))?;
+        Ok(Some(Linked { git_dir, common_dir: repo.common_dir }))
+    }
+
+    /// Whether `line` says that the system refused git the lock of this
+    /// repository's `packed-refs`, and nothing else: the whole line, and that
+    /// one file, by its path as it is or through links (`/var` is one on a Mac).
+    fn is_lock_refused(&self, line: &str) -> bool {
+        let said = line.strip_prefix("error: ").and_then(|said| said.strip_prefix("Unable to create '").or_else(|| said.strip_prefix("unable to create '")));
+        let Some(at) = said.and_then(|said| ["Permission denied", "Operation not permitted"].iter().find_map(|why| said.strip_suffix(why)?.strip_suffix("': "))) else { return false };
+        // (By its text: a path does not tell `packed-refs.lock/` from it.)
+        let folder = at.strip_suffix("/packed-refs.lock").map(Path::new).filter(|folder| folder.is_absolute());
+        folder.and_then(|folder| folder.canonicalize().ok()).is_some_and(|folder| folder == self.common_dir)
+    }
+
+    /// A checkout's `complaint` without that ([`Linked::is_lock_refused`]);
+    /// none when it does not say it.
+    fn but_for_the_lock(&self, complaint: &str) -> Option<String> {
+        let rest: Vec<&str> = complaint.lines().filter(|line| !self.is_lock_refused(line)).collect();
+        (rest.len() < complaint.lines().count()).then(|| rest.join("\n"))
+    }
+
+    /// Takes away what git left of [`UNDER_WAY`] for want of the lock, as it
+    /// does where it has it, or a `git status` would say that the pick goes on,
+    /// and the next commit be made as its. For a checkout that is complete.
+    fn end_under_way(&self) -> Result<(), String> {
+        UNDER_WAY.iter().try_for_each(|name| match self.git_dir.remove(OsStr::new(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", self.git_dir.path().join(name).display())),
+            _ => Ok(()),
+        })
+    }
 }
 
 /// A folder removed with everything in it when dropped.
@@ -2643,6 +2714,8 @@ impl Git {
         }
         let mut checked_out = false;
         if req.checkout {
+            let not_out = |why: String| format!("the handoff was fetched onto `{}` but could not be checked out: {why}", req.target_ref);
+            let linked = self.within.as_deref().map_or(Ok(None), |within| Linked::at(root, within)).map_err(not_out)?;
             let ran = match req.target_ref.strip_prefix("refs/heads/") {
                 Some(short) => {
                     // The short name is a branch, never an option.
@@ -2652,14 +2725,21 @@ impl Git {
                 None => self.git(root, &["-c", NO_HOOKS, "checkout", "--quiet", "--detach", req.expected_commit, "--"])?,
             };
             if !ran.ok {
-                return Err(format!("the handoff was fetched onto `{}` but could not be checked out: {}", req.target_ref, said(&ran.stderr)));
+                return Err(not_out(said(&ran.stderr)));
             }
             // git ends as if all went well where the system kept it from a
             // file: a link put in a folder's place led out of those it writes.
             let untold = |why: String| format!("the handoff was fetched onto `{}` and checked out, but whether all of it was could not be told: {why}", req.target_ref);
-            if self.within.is_some() && self.left_undone(root, &ran.stderr).map_err(untold)? {
-                let why = if ran.stderr.trim().is_empty() { "files are missing".to_owned() } else { said(&ran.stderr) };
-                return Err(format!("the handoff was fetched onto `{}`, but its checkout is incomplete (`git status` says what is missing or changed): {why}", req.target_ref));
+            let but_for_the_lock = linked.as_ref().and_then(|linked| linked.but_for_the_lock(&ran.stderr));
+            let complaint = but_for_the_lock.as_deref().unwrap_or(&ran.stderr);
+            if self.within.is_some() && self.left_undone(root, complaint).map_err(untold)? {
+                let why = if complaint.trim().is_empty() { "files are missing".to_owned() } else { said(complaint) };
+                let put_aside = complaint.lines().filter_map(|line| line.strip_prefix(NOT_STORED)).find(|id| check_commit_sha(id).is_ok());
+                let hint = put_aside.map(|id| format!(". Changes a merge had put aside could not be stashed: `git stash apply {id}` brings them back")).unwrap_or_default();
+                return Err(format!("the handoff was fetched onto `{}`, but its checkout is incomplete (`git status` says what is missing or changed): {why}{hint}", req.target_ref));
+            }
+            if let (Some(linked), Some(_)) = (&linked, &but_for_the_lock) {
+                linked.end_under_way().map_err(|why| format!("the handoff was fetched onto `{}` and checked out, but what was under way there before could not be ended: {why}", req.target_ref))?;
             }
             checked_out = true;
         }
@@ -5787,6 +5867,7 @@ mod tests {
     fn a_checkouts_complaints_are_told_apart() {
         for kept in [
             "error: unable to create file sub/x: Permission denied",
+            "error: cannot store 1c1b1f1e",
             "warning: unable to unlink 'sub/f': Permission denied",
             "warning: unable to unlink 'sub/f': Operation not permitted",
             "error: unable to write file sub/x",
@@ -5802,6 +5883,132 @@ mod tests {
         for fine in ["", "\n", "warning: unable to rmdir 'b': Directory not empty", "warning: unable to rmdir 'b': Permission denied", "warning: unable to access '/home/a/.config/git/attributes': Permission denied", "warning: in the working copy of 'x', CRLF will be replaced by LF"] {
             assert!(!kept_from(fine), "{fine}");
         }
+    }
+
+    /// A linked worktree `tree` of a repository `main`, in a folder with a
+    /// link `by-link` to it: its folders, and what a checkout is kept from.
+    #[cfg(unix)]
+    fn linked(what: &str) -> (Scratch, PathBuf, Linked) {
+        let (tmp, repo) = repo(what);
+        commit(&repo, "a", b"a", "a");
+        let root = tmp.0.canonicalize().unwrap();
+        sh(&repo, &["worktree", "add", "-q", "--detach", root.join("tree").to_str().unwrap()]);
+        std::os::unix::fs::symlink(&root, root.join("by-link")).unwrap();
+        assert!(Linked::at(&root.join("repo"), &root).unwrap().is_none(), "one that is not linked writes in its common folder");
+        let linked = Linked::at(&root.join("tree"), &root.join("tree")).unwrap().unwrap();
+        assert_eq!((linked.git_dir.path(), &*linked.common_dir), (&*root.join("repo/.git/worktrees/tree"), &*root.join("repo/.git")));
+        (tmp, root, linked)
+    }
+
+    /// git 2.54's word on every checkout in a linked worktree: no lock on the
+    /// `packed-refs` it shares. That, of that one file, is passed over.
+    #[cfg(unix)]
+    #[test]
+    fn only_the_shared_packed_refs_lock_is_passed_over() {
+        let (_tmp, root, linked) = linked("lock");
+        let at = |path: &str| root.join(path).display().to_string();
+        let refused = |path: &str, why: &str| format!("error: Unable to create '{}': {why}", at(path));
+        const WHYS: [&str; 2] = ["Permission denied", "Operation not permitted"];
+        let lock = refused("repo/.git/packed-refs.lock", WHYS[0]);
+        for why in WHYS {
+            // By its path as it is, and through a link (`/var`, on a Mac).
+            for path in ["repo/.git/packed-refs.lock", "by-link/repo/.git/packed-refs.lock"] {
+                let line = refused(path, why);
+                assert!(kept_from(&line), "{line}");
+                assert_eq!(linked.but_for_the_lock(&format!("{line}\n{line}\n")).as_deref(), Some(""), "{line}");
+                assert_eq!(linked.but_for_the_lock(&line.replace("Unable", "unable")).as_deref(), Some(""));
+            }
+        }
+        std::fs::create_dir_all(root.join("other/.git")).unwrap();
+        for other in [
+            refused("other/.git/packed-refs.lock", WHYS[1]),
+            refused("repo/packed-refs.lock", WHYS[0]),
+            refused("tree/packed-refs.lock", WHYS[0]),
+            refused("repo/.git/worktrees/tree/packed-refs.lock", WHYS[0]),
+            refused("repo/.git/gone/packed-refs.lock", WHYS[0]),
+            refused("repo/.git/packed-refs", WHYS[0]),
+            refused("repo/.git/packed-refs.lock.lock", WHYS[0]),
+            refused("repo/.git/packed-refs.lock/", WHYS[0]),
+            refused("repo/.git/packed-refs.lock/.", WHYS[0]),
+            refused("repo/.git/index.lock", WHYS[1]),
+            refused("repo/.git/refs/stash.lock", WHYS[1]),
+            refused("repo/.git/packed-refs.lock", "Read-only file system"),
+            "error: Unable to create 'packed-refs.lock': Permission denied".to_owned(),
+            format!("error: unable to create file {}: Permission denied", at("repo/.git/packed-refs.lock")),
+            format!("warning: unable to unlink '{}': Permission denied", at("repo/.git/packed-refs.lock")),
+            format!("error: cannot lock ref 'refs/stash': {}", lock.trim_start_matches("error: ")),
+            format!("{lock} and more"),
+            format!(" {lock}"),
+        ] {
+            assert_eq!(linked.but_for_the_lock(&other), None, "{other}");
+            // Beside the one that is passed over, it is all that is left.
+            for both in [format!("{lock}\n{other}\n{lock}"), format!("{other}\n{lock}\n")] {
+                assert_eq!(linked.but_for_the_lock(&both).as_deref(), Some(&*other));
+            }
+            assert!(kept_from(&other), "{other}");
+        }
+        assert_eq!(linked.but_for_the_lock(""), None);
+    }
+
+    /// P2-1 of #78186: a link to another worktree of the same repository, put in
+    /// the worktree's place as it is looked for, leads to nothing outside the
+    /// folder the checkout is kept to: what is under way there goes on.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_another_worktree_ends_nothing_under_way_there() {
+        let (_tmp, root, _) = linked("sibling");
+        let (own, tree, sibling) = (root.join("own"), root.join("own/tree"), root.join("tree"));
+        std::fs::create_dir(&own).unwrap();
+        sh(&root.join("repo"), &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+        let git_dir = Linked::at(&tree, &own).unwrap().unwrap().git_dir.path().to_path_buf();
+        assert_ne!(git_dir, root.join("repo/.git/worktrees/tree"), "each has its own");
+        for name in UNDER_WAY {
+            std::fs::write(root.join("repo/.git/worktrees/tree").join(name), "x\n").unwrap();
+        }
+        std::fs::rename(&tree, own.join("aside")).unwrap();
+        std::os::unix::fs::symlink(&sibling, &tree).unwrap();
+        let found = Linked::at(&tree, &own);
+        if let Ok(Some(linked)) = &found {
+            linked.end_under_way().unwrap();
+        }
+        for name in UNDER_WAY {
+            assert!(root.join("repo/.git/worktrees/tree").join(name).exists(), "{name}");
+        }
+        assert!(found.err().unwrap().contains("is outside"));
+        // Nor one the folder is only a part of.
+        std::fs::create_dir(sibling.join("part")).unwrap();
+        assert!(Linked::at(&sibling, &sibling.join("part")).is_err());
+    }
+
+    /// Of a pick, a revert or a merge under way, what git takes away by the lock
+    /// is taken away, in the worktree's own Git folder as it was held open: not
+    /// what it leaves, nor the repository's own.
+    #[cfg(unix)]
+    #[test]
+    fn what_git_left_under_way_is_taken_out_of_the_worktree_alone() {
+        let (_tmp, root, linked) = linked("under-way");
+        let (common, own) = (root.join("repo/.git"), root.join("repo/.git/worktrees/tree"));
+        let left = ["BISECT_HEAD", "MERGE_AUTOSTASH", "HEAD", "index"];
+        for dir in [&common, &own] {
+            for name in UNDER_WAY.iter().chain(&left[..2]) {
+                std::fs::write(dir.join(name), "x\n").unwrap();
+            }
+        }
+        // Moved aside, and the repository's in its place, by a link.
+        let aside = root.join("aside");
+        std::fs::rename(&own, &aside).unwrap();
+        std::os::unix::fs::symlink(&common, &own).unwrap();
+        linked.end_under_way().unwrap();
+        for name in UNDER_WAY {
+            assert!(!aside.join(name).exists() && common.join(name).exists(), "{name}");
+        }
+        for name in left {
+            assert!(aside.join(name).exists(), "{name}");
+        }
+        linked.end_under_way().unwrap();
+        // What cannot be taken away is said.
+        std::fs::create_dir(aside.join("REVERT_HEAD")).unwrap();
+        assert!(linked.end_under_way().unwrap_err().contains("REVERT_HEAD"));
     }
 
     /// What a pack was sent with is told by its count, in pack order: never a
