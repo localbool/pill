@@ -57,6 +57,18 @@ test("a wheel going down with sideways noise over a wide table is handed to the 
   assert.deepEqual({ kind: d.kind, pass: d.pass, dy: d.dy, feed: d.feed === msgs }, { kind: "feed", pass: true, dy: 120, feed: true });
 });
 
+test("a table or code that fits takes no wheel with sideways noise either; a page's own body that fits is left alone", () => {
+  const msgs = pane();
+  for (const overflowY of ["hidden", "auto"]) {
+    const fits = box({ scrollWidth: 400, clientWidth: 400, css: { overflowX: "auto", overflowY, overscrollBehaviorY: "auto" } }, msgs);
+    const d = P.decide(wheel(box({}, fits), { deltaX: 30, deltaY: 100 }), env());
+    assert.deepEqual({ kind: d.kind, pass: d.pass, dy: d.dy }, { kind: "feed", pass: true, dy: 100 }, overflowY);
+    assert.equal(P.decide(wheel(box({}, fits)), env()).pass, false, "straight down is the browser's");
+  }
+  const body = box({ feed: true, css: { overflowX: "auto", overflowY: "auto", overscrollBehaviorY: "auto" } }, msgs);
+  assert.equal(P.decide(wheel(box({}, body), { deltaX: 30, deltaY: 100 }), env()).pass, false);
+});
+
 test("a plain wheel down over a wide table is the pane's, left to the browser", () => {
   const msgs = pane();
   const d = P.decide(wheel(box({}, table(msgs)), { deltaY: 100 }), env());
@@ -483,4 +495,56 @@ test("boxes that scroll sideways only never scroll down", () => {
     const body = css.slice(at, css.indexOf("}", at)).replace(/\s+/g, "");
     assert.ok(body.includes("overflow-x:auto;overflow-y:hidden"), `${file} ${sel}: ${body}`);
   }
+});
+
+// A pane's dead areas: a box with nothing to scroll that keeps its overscroll, and what stands beside the scroller.
+test("a box with nothing to scroll that keeps its overscroll hands the wheel to the pane", () => {
+  const msgs = pane();
+  for (const ob of ["contain", "none"])
+    for (const overflowY of ["auto", "scroll", "hidden"]) {
+      const kept = box({ css: { overflowY, overflowX: "visible", overscrollBehaviorY: ob } }, msgs);
+      const d = P.decide(wheel(box({}, kept)), env());
+      assert.deepEqual({ kind: d.kind, pass: d.pass, feed: d.feed === msgs, beside: d.beside }, { kind: "feed", pass: true, feed: true, beside: undefined }, `${overflowY} ${ob}`);
+    }
+  assert.equal(P.decide(wheel(box({}, box({ css: { overflowY: "auto", overscrollBehaviorY: "auto" } }, msgs))), env()).pass, false, "one that hands it on is left to the browser");
+  assert.equal(P.decide(wheel(box({}, box({ css: { overflowY: "visible", overscrollBehaviorY: "contain" } }, msgs))), env()).pass, false, "one that is no scroller says nothing");
+});
+
+test("Settings: a page's body with nothing to scroll is passed over for the pane that has; one that scrolls is the pane", () => {
+  const main = pane();
+  const short = box({ feed: true, css: { overflowY: "auto", overscrollBehaviorY: "contain" } }, main);
+  const d = P.decide(wheel(box({}, short)), env());
+  assert.equal(d.feed, main);
+  assert.equal(d.pass, true);
+  const still = box({ feed: true, css: { overflowY: "auto" } });
+  const body = pane({ parentElement: still });
+  assert.equal(P.decide(wheel(box({}, body)), env()).feed, body);
+});
+
+test("beside a pane's scroller: its bar, its composer and its margin scroll it, and it is told", () => {
+  const feed = pane();
+  const host = box({ host: true });
+  const beside = env({ feedIn: (el) => (el.host ? feed : undefined), ownWheel: (el) => !!el.own });
+  const bar = box({}, box({}, host));
+  assert.deepEqual(P.decide(wheel(bar), beside), { kind: "feed", feed, pass: true, dy: 100, beside: true });
+  assert.equal(P.decide(wheel(box({}, box({ css: { overflowY: "auto", overscrollBehaviorY: "contain" } }, host))), beside).feed, feed, "a tree with nothing to scroll");
+  assert.equal(P.decide(wheel(box({}, output(host))), beside), null, "a draft or a tree that scrolls keeps its wheel");
+  assert.equal(P.decide(wheel(box({}, output(host, 200))), beside), null, "at its end too");
+  assert.equal(P.decide(wheel(box({}, box({ contained: true }, host))), beside), null, "an overlay over it");
+  assert.equal(P.decide(wheel(box({}, box({ own: true }, host))), beside), null, "a file's own zoom, a terminal");
+  assert.equal(P.decide(wheel(bar, { deltaX: 100, deltaY: 40 }), beside), null, "a sideways wheel");
+  assert.equal(P.decide(wheel(bar, { ctrlKey: true }), beside), null, "a pinch");
+  assert.equal(P.decide(wheel(bar, { cancelable: false }), beside), null, "a gesture the browser has given away");
+  assert.equal(P.decide(wheel(box({})), beside), null, "outside any pane (the sidebar)");
+  assert.equal(P.decide(wheel(bar), env({ feedIn: (el) => (el.host ? null : undefined) })), null, "a pane with two that scroll, or none");
+  feed.scrollTop = 0;
+  assert.equal(P.decide(wheel(bar, { deltaY: -100 }), beside), null, "no room that way");
+  const latch = { kind: null, feed: null };
+  assert.deepEqual(P.wheelStep(latch, true, () => ({ kind: "feed", feed, pass: true, dy: 40, beside: true })).take, { feed, dy: 40, beside: true });
+});
+
+test("Settings' pages and a project's settings never keep a wheel or a drag from their pane, on any frame", () => {
+  const css = source("design/unified.css");
+  assert.match(css, /\n:is\(\.us-page, \.us-main > \.pjp\) > \.u-body \{\s*overscroll-behavior: auto;\s*\}/);
+  assert.match(css, /\n\.u-body \{[^}]*overscroll-behavior: contain;/, "every other page's body keeps its own");
 });

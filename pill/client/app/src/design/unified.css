@@ -446,10 +446,11 @@ html[data-u-at="desk"] .u-bar:has(> .u-bar-back) > .u-bar-back {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-/* On the phone a Settings page grows with what it holds and scrolls as a whole in the pane (`.main`, which keeps its own
-   overscroll in): its body, which does not scroll then, must not hold a drag or a wheel back from it. Settings' pages
-   only: every other kit page keeps its body's own overscroll (no bounce or pull to refresh through it). */
-html[data-u-at="phone"] .us-page > .u-body {
+/* A Settings page and a project's settings grow with what they hold and scroll as a whole in the pane (`.main`, which
+   keeps its own overscroll in), on every frame: their body, which does not scroll then, must not hold a drag or a wheel
+   back from it (it did, and only the bar over it scrolled the page). Theirs only: every other kit page scrolls in its
+   body, which keeps its overscroll (no bounce or pull to refresh through it). */
+:is(.us-page, .us-main > .pjp) > .u-body {
   overscroll-behavior: auto;
 }
 .u-page:is([data-layout="split"], [data-layout="full"]) > .u-body {
