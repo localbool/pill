@@ -311,6 +311,19 @@ html[data-mode="paper"] .th>.te-ol:is([data-mode="over"],[data-mode="sheet"]),ht
   .th>.te-ol[data-mode="over"]{box-sizing:border-box;border-inline-start:1px solid CanvasText}
   .th>.te-ol[data-mode="sheet"]{box-sizing:border-box;border:1px solid CanvasText;border-bottom:0}
   .th>.te-ol>.u-grab{forced-color-adjust:none;background:CanvasText}
+  /* The drawer's the same, over the pane and from the foot (beside it the panel has a line of its own), and its grip. */
+  .th>.lnp.te-assets[data-mode="over"]{box-sizing:border-box;border-inline-start:1px solid CanvasText}
+  .th>.lnp.te-assets[data-mode="sheet"]{box-sizing:border-box;border:1px solid CanvasText;border-bottom:0}
+  .te-assets[data-mode="sheet"] .te-in::before{forced-color-adjust:none;background:CanvasText}
+  /* Its list's scroll bar as the Outline's: a solid 4px, 2px clear of the frame, in the 8px the rows leave at the end. */
+  @supports selector(::-webkit-scrollbar){
+    .te-assets[data-mode="sheet"] .te-bd{scrollbar-gutter:stable;scrollbar-color:auto;padding-inline-end:0;forced-color-adjust:none}
+    .te-assets[data-mode="sheet"] .te-bd>*{forced-color-adjust:auto}
+    .te-assets[data-mode="sheet"] .te-bd::-webkit-scrollbar{width:8px}
+    .te-assets[data-mode="sheet"] .te-bd::-webkit-scrollbar-button{display:none}
+    .te-assets[data-mode="sheet"] .te-bd::-webkit-scrollbar-track{background:none}
+    .te-assets[data-mode="sheet"] .te-bd::-webkit-scrollbar-thumb{border:2px solid transparent;border-radius:999px;background:CanvasText content-box}
+  }
   /* Close, over the pane and on a sheet. */
   .th>.te-ol .te-x:focus-visible{forced-color-adjust:none;background:Canvas;color:ButtonText;box-shadow:inset 0 0 0 2px CanvasText}
   /* The list's scroll thumb: a solid bar 2px clear of the frame, where the system's hollow one read as a second line of it. */
@@ -335,6 +348,10 @@ html[data-mode="paper"] .th>.te-ol:is([data-mode="over"],[data-mode="sheet"]),ht
   .te-assets .te-q{--text:FieldText;--ground:Field;forced-color-adjust:none;background:Field;color:FieldText;caret-color:FieldText;box-shadow:inset 0 0 0 1px ButtonBorder}
   .te-assets .te-q::placeholder{color:GrayText}
   .te-assets .te-q:focus-visible{box-shadow:inset 0 0 0 2px Highlight}
+  /* Its glass and its files' marks in the ink of the words beside them, never dimmed. A dimmed glass was painted over the
+     field; a whole one goes under the field's fill unless it is raised. */
+  .te-assets .te-qw>.te-qi{z-index:1;forced-color-adjust:none;color:FieldText;opacity:1}
+  .th>.te-assets .te-rb>.te-ri{color:inherit;opacity:1}
 
   /* The rows: the reader's place filled by its own row, the mark that glides under it clear (still laid out). */
   .th>.te-ol .te-here,.te-ol:not([data-scrub]) .te-list:has(.te-row[data-lit]) .te-here{background:transparent}

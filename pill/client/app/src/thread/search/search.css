@@ -93,6 +93,22 @@ html[data-u-at="phone"] .tf-opts::-webkit-scrollbar,.phn .tf-opts::-webkit-scrol
 /* The phone: a sheet from the screen's foot, never a pane beside. */
 .th>.lnp[data-mode="sheet"]{inset-block:auto 0;inset-inline:0;width:100%!important;height:min(72%,600px);border-inline-start:0;border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;box-shadow:var(--u-shadow-window);z-index:40;overflow:hidden} /* taste-skill-ignore: it floats over the thread (Pill: what floats is lifted, never bordered) */
 .th>.lnp[data-mode="sheet"] .lnp-bd{padding-bottom:calc(16px + var(--u-safe-b,0px))}
+/* Windows' High Contrast drops its shadow and paints it as the thread behind it: a line round it, open at the foot, as the
+   Turn Outline's sheet has. Beside the pane and over it, the panel's own line is there already (thread-lineage.css). */
+@media (forced-colors:active){
+  .th>.lnp.tf-frame[data-mode="sheet"]{box-sizing:border-box;border:1px solid CanvasText;border-bottom:0}
+  /* Its list's scroll bar clear of that line, as the drawer's (thread-ergonomics.css). */
+  @supports selector(::-webkit-scrollbar){
+    .th>.lnp.tf-frame[data-mode="sheet"] .lnp-bd{scrollbar-gutter:stable;scrollbar-color:auto;padding-inline-end:0;forced-color-adjust:none}
+    .th>.lnp.tf-frame[data-mode="sheet"] .lnp-bd>*{forced-color-adjust:auto}
+    .th>.lnp.tf-frame[data-mode="sheet"] .lnp-bd::-webkit-scrollbar{width:8px}
+    .th>.lnp.tf-frame[data-mode="sheet"] .lnp-bd::-webkit-scrollbar-button{display:none}
+    .th>.lnp.tf-frame[data-mode="sheet"] .lnp-bd::-webkit-scrollbar-track{background:none}
+    .th>.lnp.tf-frame[data-mode="sheet"] .lnp-bd::-webkit-scrollbar-thumb{border:2px solid transparent;border-radius:999px;background:CanvasText content-box}
+  }
+  /* A matched word in the system's own pair for one: the tint is kept there, and its words were lost on it. */
+  mark.tf-mk{background:Mark;color:MarkText}
+}
 .tf-panel .lnp-hd{gap:4px}
 .tf-panel-n{flex:none;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
 .tf-panel-nil{margin:0;padding:8px;color:var(--u-text-2);font:var(--u-t-ui)}
