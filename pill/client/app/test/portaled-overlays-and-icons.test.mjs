@@ -2,10 +2,10 @@
 // Two defects of WebKit's, both in Safari 26 and WebKitGTK 2.50 to 2.52 (the Linux app), neither in the WebKit Playwright
 // ships, so each is stood in for in a way any engine can show:
 //
-//   - a rule in an `@scope` reaches nothing slotted into a shadow tree, as a `<details>` slots its summary and its body
-//     (webkit.org/b/308330): a chevron was 300x150 and black. Here every built `@scope (.bd)` is ended at `details > *`,
-//     which leaves the same elements out, and every `<details>` (details-fixtures.mjs) must be drawn as with the scopes
-//     whole (design/details-scope.css);
+//   - a rule in an `@scope` reaches no `<details>`, nor its summary and its body, which are slotted into its shadow tree
+//     (webkit.org/b/308330): a chevron was 300x150 and black, a card 24px wider than its column. Here every built
+//     `@scope (.bd)` is ended at `details`, which leaves the same elements out, and every `<details>`
+//     (details-fixtures.mjs) must be drawn as with the scopes whole (design/details-scope.css);
 //   - a positioned grid as tall as its content takes its rows as stretching over its `max-height` first: the question
 //     before an update stood 876px tall, not 226. Here each overlay that is a grid is made taller than its content, and
 //     nothing in it may move (app.css, `[popover]`).
@@ -45,7 +45,7 @@ async function launch(engine) {
   const { chromium } = await import("playwright-core");
   return chromium.launch({ args: ["--no-sandbox"], executablePath: chromeExecutable() });
 }
-const context = (browser, v) => browser.newContext({ viewport: { width: v.width, height: v.height }, deviceScaleFactor: 2, hasTouch: v.finger, isMobile: v.finger });
+const context = (browser, v, more = {}) => browser.newContext({ viewport: { width: v.width, height: v.height }, deviceScaleFactor: 2, hasTouch: v.finger, isMobile: v.finger, ...more });
 
 // ------------------------------------------------------------------------------------------------- the built sheets
 
@@ -54,13 +54,14 @@ const built = () => {
   const names = readdirSync(DIST).filter((n) => n.endsWith(".css"));
   return [...names.filter((n) => n.startsWith("index-")), ...names.filter((n) => !n.startsWith("index-"))].map((n) => readFileSync(join(DIST, n), "utf8")).join("\n");
 };
-/** The same with no scope reaching into a `<details>`, as the older WebKit has it. */
-const cut = (css) => css.replace(/@scope\s*\(\.bd\)\s*to\s*\(/g, "@scope (.bd) to (details>*,").replace(/@scope\s*\(\.bd\)\s*\{/g, "@scope (.bd) to (details>*){");
+/** The same with no scope reaching a `<details>` or into it, as the older WebKit has it. */
+const cut = (css) => css.replace(/@scope\s*\(\.bd\)\s*to\s*\(/g, "@scope (.bd) to (details,").replace(/@scope\s*\(\.bd\)\s*\{/g, "@scope (.bd) to (details){");
 /** The same without details-scope.css: every rule that names a `details` inside a `:where()`. */
 const bare = (css) => css.replace(/[^{};]*(?::where\((?:\.bd|\.s10g|\.me)?[^{}()]*\bdetails\b)[^{}]*\{[^{}]*\}/g, "");
 
-const page = (css, body, mode, phone) =>
-  `<!doctype html><html data-mode="${mode}" data-u-at="${phone ? "phone" : "desk"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>${css}</style><style>*,*::before,*::after{transition:none!important;animation:none!important}</style></head><body><div id="root"><div class="bd"><div class="scr pd app r27${phone ? " phn" : ""}" data-mode="${mode}">${body}</div></div></div></body></html>`;
+const STILL = "<style>*,*::before,*::after{transition:none!important;animation:none!important}</style>";
+const page = (css, body, mode, phone, still = STILL) =>
+  `<!doctype html><html data-mode="${mode}" data-u-at="${phone ? "phone" : "desk"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>${css}</style>${still}</head><body><div id="root"><div class="bd"><div class="scr pd app r27${phone ? " phn" : ""}" data-mode="${mode}">${body}</div></div></div></body></html>`;
 
 /** Every element of every `<details>`: its name, and all that is computed for it and its `::before` and `::after`. */
 const READ = `(() => [...document.querySelectorAll('[data-i]')].map((w) => [...w.querySelectorAll('details, details *')].map((e) => {
@@ -170,6 +171,19 @@ for (const [engine, off] of engines()) {
             if (Math.abs(c.w - c.h) > 0.5 || c.w < 12 || c.w > 18 || c.fill !== "none" || c.stroke === "none") bad.push(`${at}, scopes ${as}: the sign-in's chevron ${J(c)}`);
           await ctx.close();
         }
+      // Asked for less motion, with nothing here holding it still: the boards' own rule for it, said again.
+      const ctx = await context(browser, VIEWS[0], { reducedMotion: "reduce" });
+      const calm = async (sheet) => {
+        const p = await ctx.newPage();
+        await p.setContent(page(sheet, body, "ink", false, ""));
+        const got = await p.evaluate(READ);
+        await p.close();
+        return got;
+      };
+      const whole = await calm(css);
+      bad.push(...differ(whole, await calm(cut(css))).map((x) => `${engine}, less motion: ${x}`));
+      bad.push(...differ(await calm(without), whole).map((x) => `${engine}, less motion, scopes whole: ${x}`));
+      await ctx.close();
       assert.deepEqual(bad, []);
     } finally {
       await browser.close();
@@ -200,12 +214,15 @@ for (const [engine, off] of engines()) {
 
 const live = !existsSync(HUB) && "no pill-hub build";
 let app = null;
+/** A second hub with nothing in it, so no thread runs there: what the update's question says then. */
+let empty = null;
 const at = {};
 const stop = new AbortController();
 const begin = async () => {
   if (app) return;
   const { cmd, openApp, rows } = await import("./browser.mjs");
   app = await openApp({ signal: stop.signal });
+  empty = await openApp({ bare: true, signal: stop.signal });
   at.project = app.world.projects[0];
   cmd(app.hub, "thread.create", { project: at.project, title: "Pick the venue", harness: "claude-code" });
   const thread = rows(app.hub, "thread").find((t) => t.title === "Pick the venue").id;
@@ -214,7 +231,7 @@ const begin = async () => {
   if (shots) mkdirSync(shots, { recursive: true });
 };
 after(async () => {
-  await app?.close();
+  await Promise.all([app?.close(), empty?.close()]);
   stop.abort();
 });
 
@@ -247,6 +264,28 @@ const LOOK = (sel, { fits, touch }) => `(() => {
 })()`;
 const SCRIM = (sel) => `(() => { const c = getComputedStyle(document.querySelector(${J(sel)})), x = document.createElement('canvas').getContext('2d'); x.fillStyle = c.backgroundColor; x.fillRect(0, 0, 1, 1); return x.getImageData(0, 0, 1, 1).data[3] / 255; })()`;
 
+/**
+ * The question before an update: its parts near each other and no box line round it, and its title, its sentence and what
+ * stops (`list`) starting on one line, the words themselves measured.
+ */
+const QUESTION = (list) => `(() => {
+  const e = document.querySelector('.pcf'), bad = [];
+  const kids = [...e.children].map((k) => k.getBoundingClientRect()), gaps = kids.slice(1).map((r, i) => r.top - kids[i].bottom);
+  if (Math.max(...gaps) > 24) bad.push('its parts stand apart: ' + gaps);
+  if (e.getBoundingClientRect().width > 440) bad.push('wide: ' + e.getBoundingClientRect().width);
+  if (getComputedStyle(e).borderTopWidth !== '0px') bad.push('a line round it: ' + getComputedStyle(e).border);
+  const parts = { title: e.querySelector('h2'), lead: e.querySelector(':scope > p'), stops: e.querySelector(${J(list)}) };
+  if (!parts.title || !parts.lead || !parts.stops || parts.lead === parts.stops) return [...bad, 'not all there: ' + e.innerText];
+  const x = Object.entries(parts).map(([k, el]) => { const r = document.createRange(); r.selectNodeContents(el); return [k, r.getBoundingClientRect().left]; });
+  if (Math.max(...x.map((v) => v[1])) - Math.min(...x.map((v) => v[1])) > 0.5) bad.push('its words start apart: ' + x.map((v) => v.join(' ')).join(', '));
+  if (parts.stops.matches('.us-none') && parseFloat(getComputedStyle(parts.stops).paddingTop)) bad.push('its last words float: ' + getComputedStyle(parts.stops).padding);
+  return bad;
+})()`;
+const askUpdate = async (p) => {
+  await p.evaluate(`(__pill.fleet.fixture({ state: "available", scope: "nodes" }), (location.hash = "#/settings/updates"), true)`);
+  await p.locator(".us-page section.upv button", { hasText: /^Update$/ }).first().click();
+};
+
 /** The windows, each opened as a person opens it: `sel` the window, `scrim` what is behind it, `touch` what a finger presses in it. */
 const WINDOWS = [
   {
@@ -255,11 +294,8 @@ const WINDOWS = [
     scrim: ".pdk",
     fits: true,
     touch: ".btn",
-    open: async (p) => {
-      await p.evaluate(`(__pill.fleet.fixture({ state: "available", scope: "nodes" }), (location.hash = "#/settings/updates"), true)`);
-      await p.locator(".us-page section.upv button", { hasText: /^Update$/ }).first().click();
-    },
-    also: `(() => { const e = document.querySelector('.pcf'), kids = [...e.children].map((k) => k.getBoundingClientRect()); const gaps = kids.slice(1).map((r, i) => r.top - kids[i].bottom); return Math.max(...gaps) <= 24 && e.getBoundingClientRect().width <= 440 && !!e.querySelector('.us-stops, .us-none') ? [] : ['its parts stand apart: ' + gaps]; })()`,
+    open: askUpdate,
+    also: QUESTION(".us-stops .us-row-n"),
   },
   {
     name: "sign-in sheet",
@@ -316,6 +352,17 @@ const WINDOWS = [
       await p.locator(".ntp-pill:visible").first().click();
     },
   },
+  // Last: it is on the other hub.
+  {
+    name: "update confirm, nothing running",
+    empty: true,
+    sel: ".pcf",
+    scrim: ".pdk",
+    fits: true,
+    touch: ".btn",
+    open: askUpdate,
+    also: QUESTION(".us-none"),
+  },
 ];
 
 for (const [engine, off] of engines(live)) {
@@ -331,9 +378,12 @@ for (const [engine, off] of engines(live)) {
           const ctx = await context(browser, v);
           await ctx.addInitScript("globalThis.__PILL_TEST__ = true;");
           const p = await ctx.newPage();
+          let on = app;
           const load = async () => {
             await p.goto("about:blank");
-            await p.goto(`http://127.0.0.1:${app.port}/?mode=${mode}`);
+            await p.goto(`http://127.0.0.1:${on.port}/?mode=${mode}`);
+            // A hub with nothing in it opens on Getting started.
+            if (on === empty) await p.waitForFunction(`typeof __pill !== "undefined" && (__pill.onboarding.close(), true)`, null, { timeout: 40_000 });
             await p.waitForFunction(`typeof __pill !== "undefined" && !!document.querySelector(".col, .main") && !document.querySelector(".app[inert]")`, null, { timeout: 40_000 });
             // The palette on the page alone: the demo's member keeps none.
             if (look !== "nord") return;
@@ -344,9 +394,13 @@ for (const [engine, off] of engines(live)) {
           for (const w of WINDOWS) {
             if (w.only && !w.only(v)) continue;
             const name = `${engine} ${v.name} ${look}: ${w.name}`;
-            const file = `${engine}-${v.name}-${look}-${w.name.replaceAll(" ", "-")}.png`;
+            const file = `${engine}-${v.name}-${look}-${w.name.replace(/\W+/g, "-")}.png`;
             const box = p.locator(w.sel).first();
             try {
+              if (w.empty && on !== empty) {
+                on = empty;
+                await load();
+              }
               await w.open(p);
               await box.waitFor({ state: "visible", timeout: 20_000 });
               await p.waitForTimeout(450);

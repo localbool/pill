@@ -1,9 +1,9 @@
-/* What the boards give the parts inside a `<details>`, said again outside their scope.
+/* What the boards give a `<details>` and the parts inside it, said again outside their scope.
 
    The boards' rules sit in `@scope (.bd)`. WebKit from Safari 26 until Safari 27, and WebKitGTK until 2.54 (the Linux app
-   on a machine not yet updated), applies no scoped rule to an element slotted into a shadow tree nor to anything in it, and
-   a `<details>` slots its summary and its body into one of its own: https://bugs.webkit.org/show_bug.cgi?id=308330. A
-   chevron there was 300x150 and black, a button and a field the system's own.
+   on a machine not yet updated), applies no scoped rule to a `<details>`, which has a shadow tree of its own, nor to
+   anything slotted into it, its summary and its body: https://bugs.webkit.org/show_bug.cgi?id=308330. A chevron there was
+   300x150 and black, a button and a field the system's own, a card's box wider than its column.
 
    Each rule here has the weight and the words of the scoped one it stands in for, which wins over it (a scope beats a tie)
    wherever scopes work: this file draws nothing there. A part newly put in a `<details>` that leans on a board's rule needs
@@ -11,13 +11,14 @@
    what differs. Goes once Safari 27 and WebKitGTK 2.54 are the oldest the app runs on. */
 
 /* ---------- the resets ---------- */
+:where(.bd details),
 :where(.bd details) *,
 :where(.bd details) *::before,
 :where(.bd details) *::after{box-sizing:border-box}
 /* (The parts named: their own sheets come later, or weigh as much, and would win the tie the scope won.) */
-.scr.pd :where(details:not(.th *)) *,
+.scr.pd :where(details:not(.th *),details:not(.th *) *,.th .ask details,.th .ask details *),
 .scr.pd :where(details) :is(.pfn-p,.kl,.r5p-day){font-variant-numeric:tabular-nums}
-.scr :where(.s10g details) *{font-variant-numeric:tabular-nums!important}
+.scr :where(.s10g details,.s10g details *){font-variant-numeric:tabular-nums!important}
 :where(.bd details) button{font:inherit;letter-spacing:inherit;color:inherit;cursor:pointer}
 :where(.bd details) :where(h1,h2,h3,h4,input,select,textarea,output,legend){font:inherit;letter-spacing:inherit}
 :where(.bd details) :where(h1,h2,h3,h4,p,ul,ol,dl,dd,figure,pre,blockquote,fieldset,legend){margin:0;padding:0}
@@ -68,6 +69,8 @@
 :where(.bd .s10g details) .kl{display:flex;align-items:center;min-height:32px;white-space:nowrap}
 .scr :where(.s10g details) .kl{color:var(--text-2)}
 :where(.bd details) .sel{position:relative;display:inline-flex;max-width:100%}
+/* A price's dollar sign: `.r5p-in`'s own 2px comes later (r5b-accounts-usage.css) and would win the tie `.fld` won. */
+.scr :where(details) .r5p-in{gap:8px}
 
 /* ---------- a phone ---------- */
 .phn :where(details) :is(.ib,.btn,.lk){min-height:44px}
@@ -78,6 +81,13 @@
 .phn :where(.s10g details) .inf{width:44px;height:44px;margin:-15px -15px -15px -9px}
 .phn :where(.s10g details) .fld{position:relative}
 .phn :where(.s10g details) .fld::before{content:"";position:absolute;inset:min(0px,calc(50% - 22px)) 0;border-radius:inherit}
+
+/* ---------- less motion asked for ---------- */
+@media (prefers-reduced-motion:reduce){
+  .scr :where(details,details *),
+  .scr :where(details,details *)::before,
+  .scr :where(details,details *)::after{transition:none!important;animation:none!important}
+}
 
 /* ---------- on the page's body ---------- */
 /* An icon, and the words only a screen reader is told (the composer's menu says its count there), where no scope reaches
