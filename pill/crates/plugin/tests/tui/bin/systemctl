@@ -28,6 +28,8 @@ stop() {
   done
   rm -f "$state/$unit.pid"
 }
+# `home` is read by the eval at its end.
+# shellcheck disable=SC2034
 start() {
   running && return 0
   [ -f "$units/$unit" ] || { echo "Failed to start $unit: Unit $unit not found." >&2; exit 5; }
@@ -48,7 +50,6 @@ start() {
       esac
     done <"$file"
   done
-  # shellcheck disable=SC2034 # read by the eval below
   home="$HOME"
   [ -z "$user" ] || home="$(getent passwd "$user" | cut -d: -f6)"
   eval "set -- env -i HOME=\"\$home\" \"\$@\" $program"

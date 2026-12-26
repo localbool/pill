@@ -2709,7 +2709,7 @@ EnvironmentFile=-/etc/pill-hub.env|' "$hs/unit.before" >"$unit"
   exits "  ... and to the hub it is with" 0 node_new
   ! grep -qF 'moving it' "$tmp/err" && ok "  ... nothing said of a move" || bad "  ... $(cat "$tmp/err")"
   : >"$hlog"
-  hub_base= exits "install.sh --uninstall-node" 0 un_env "$h" PILL_BASE_URL=file:///nonexistent "$bash_bin" "$hs/install.sh" --uninstall-node
+  hub_base='' exits "install.sh --uninstall-node" 0 un_env "$h" PILL_BASE_URL=file:///nonexistent "$bash_bin" "$hs/install.sh" --uninstall-node
   [ ! -e "$unit" ] && logged "systemctl --user disable --now pill-node.service" && logged "systemctl --user daemon-reload" && ok "  ... disabled and removed, with nothing downloaded" || bad "  ... $(cat "$tmp/err" "$hlog")"
   [ -f "$data/node.sqlite3" ] && grep -qF "its data is kept in $data" "$tmp/out" && grep -qF "its drop-ins in $unit.d are left in place" "$tmp/out" && ok "  ... its data and drop-ins kept, and said" || bad "  ... $(cat "$tmp/out")"
   rm -rf "$unit.d"

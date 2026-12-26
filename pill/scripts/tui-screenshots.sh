@@ -14,7 +14,10 @@ set -euo pipefail
 [ "$#" -ge 1 ] || { sed -n '2,14s/^# \{0,1\}//p' "$0"; exit 2; }
 mkdir -p "$1"
 out="$(cd "$1" && pwd)"
-[ -z "${2:-}" ] || export PILL_SCREENSHOT_INSTALLER="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+if [ -n "${2:-}" ]; then
+  PILL_SCREENSHOT_INSTALLER="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+  export PILL_SCREENSHOT_INSTALLER
+fi
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 font() { # <variable> <what fc-match is asked> <what its file is to be called>
   [ -z "${!1:-}" ] || return 0
