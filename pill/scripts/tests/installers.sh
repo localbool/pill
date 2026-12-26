@@ -2710,6 +2710,17 @@ Environment="PILL_HUB_NODES_URL=ws://atlas.example.ts.net:7421"' "$unit"; } >"$t
     exits "install.sh --node --node-data, a unit with $c" 1 un_run "$h" --node --hub-url ws://h:1 --node-data "$h/data" --join-file "$tmp/token"
     grep -qF 'was not set up by this installer' "$tmp/err" && cmp -s "$unit" "$hs/node.foreign" && [ ! -s "$hlog" ] && ok "  ... left alone" || bad "  ... $(cat "$tmp/err")"
   done
+  # Run by another program, which gives it its key: quoted or not.
+  for c in '"/usr/bin/op" "run" "--env-file=/x/env" "--" "/x/pill-node" run' '"/usr/bin/op" run --env-file=/x/env -- "/x/pill-node" run' '/usr/bin/op run --env-file=/x/env -- /x/pill-node run'; do
+    own_unit | sed "s|^ExecStart=.*|ExecStart=$c|" >"$unit"
+    cp "$unit" "$hs/node.foreign"
+    for b in "--node" "--node --hub-url ws://h:1 --node-data $h/data --join-file $tmp/token" --uninstall-node; do
+      : >"$hlog"
+      # shellcheck disable=SC2086 # options
+      exits "install.sh ${b%% *}, a unit with ExecStart=$c" 1 un_run "$h" $b
+      grep -qF 'was not set up by this installer' "$tmp/err" && cmp -s "$unit" "$hs/node.foreign" && [ ! -s "$hlog" ] && ok "  ... left alone" || bad "  ... $(cat "$tmp/err")"
+    done
+  done
   printf '[Service]\nExecStart=/x/start-my-node\n' >"$unit"
   exits "install.sh --uninstall-node, a unit that runs something else" 1 un_run "$h" --uninstall-node
   [ -e "$unit" ] && ok "  ... left alone" || bad "  ... removed"
@@ -2747,10 +2758,27 @@ Environment="PILL_HUB_NODES_URL=ws://atlas.example.ts.net:7421"' "$unit"; } >"$t
   sed 's|<string>run</string>|<string>run</string><string>--x</string>|' "$hs/node.plist" >"$plist"
   exits "install.sh --node (macOS): a plist changed since" 1 un_run "$h" --node
   grep -qF 'was not set up by this installer' "$tmp/err" && ok "  ... left alone" || bad "  ... $(cat "$tmp/err")"
+  awk '/<key>ProgramArguments</ { print; getline; print; print "    <string>/usr/local/bin/op</string>\n    <string>run</string>\n    <string>--env-file=/x/env</string>\n    <string>--</string>"; next } { print }' "$hs/node.plist" >"$plist"
+  cp "$plist" "$hs/node.foreign"
+  for c in --node --uninstall-node; do
+    : >"$hlog"
+    exits "install.sh $c (macOS): a plist that runs it by op run" 1 un_run "$h" "$c"
+    grep -qF '<string>--env-file=/x/env</string>' "$plist" && grep -qF 'was not set up by this installer' "$tmp/err" && cmp -s "$plist" "$hs/node.foreign" && [ ! -s "$hlog" ] && ok "  ... left alone" || bad "  ... $(cat "$tmp/err" "$plist")"
+  done
   cp "$hs/node.plist" "$plist"
   exits "install.sh --uninstall-node (macOS)" 0 un_run "$h" --uninstall-node
   [ ! -e "$plist" ] && logged "launchctl bootout gui/1000/dev.pill.node" && [ -f "$h/.pill/node/node.sqlite3" ] && ok "  ... booted out and removed, its data kept" || bad "  ... $(cat "$tmp/err" "$hlog")"
   ! logged dev.pill.hub && ok "  ... the hub's job never touched" || bad "  ... $(cat "$hlog")"
+  # Its own, in a folder whose name has what a unit or plist escapes.
+  for c in "Linux|.config/systemd/user/pill-node.service" "Darwin|Library/LaunchAgents/dev.pill.node.plist"; do
+    fresh "${c%%|*}"
+    h="$tmp/uni node a&b \$c \"q\" ${c%%|*}"
+    exits "install.sh --node (${c%%|*}), a home with spaces and quotes" 0 node_new
+    exits "  ... run again" 0 un_run "$h" --node
+    [ -f "$h/${c#*|}" ] && grep -qF 'already running' "$tmp/out" && ok "  ... known for its own" || bad "  ... $(cat "$tmp/out" "$tmp/err" "$h/${c#*|}")"
+    exits "  ... --uninstall-node" 0 un_run "$h" --uninstall-node
+    [ ! -e "$h/${c#*|}" ] && ok "  ... removed" || bad "  ... $(cat "$tmp/err")"
+  done
 fi
 
 # A real pill-hub (PILL_HUB_BIN, e.g. pill/target/debug/pill-hub): its own

@@ -1290,7 +1290,8 @@ node_where() {
 # Was the node's service set up some other way than --node writes it? It is
 # written over or removed only when it was: another may hold the node's key,
 # or say where it is, and that node would be lost. --node's own runs
-# pill-node run and nothing else, sets no PILL_ variable but its two, and
+# pill-node run and nothing else (nor by another program, as op run --
+# pill-node run), sets no PILL_ variable but its two, and
 # has systemd read nothing from a file for it.
 node_foreign() {
   local t all vars
@@ -1298,13 +1299,13 @@ node_foreign() {
     t="$(cat "$node_unit" 2>/dev/null)" || die "could not read $node_unit, set up before: make it readable, then run this again"
     all="$(node_as_svc hub_sd_files 2>/dev/null)" || all="$t"
     if printf '%s\n' "$t" | grep -Eq '^[[:space:]]*(EnvironmentFile|PassEnvironment|LoadCredential|LoadCredentialEncrypted|SetCredential|SetCredentialEncrypted|ImportCredential)[[:space:]]*='; then return 0; fi
-    [ "$(printf '%s\n' "$t" | grep -Ec '^[[:space:]]*Exec[A-Za-z]*[[:space:]]*=')" = 1 ] && printf '%s\n' "$t" | grep -Eq '^ExecStart=".*/pill-node" run$' || return 0
+    [ "$(printf '%s\n' "$t" | grep -Ec '^[[:space:]]*Exec[A-Za-z]*[[:space:]]*=')" = 1 ] && printf '%s\n' "$t" | grep -Eq '^ExecStart="([^"\\]|\\.)*/pill-node" run$' || return 0
     vars="$(printf '%s\n' "$t" | grep -Eo 'PILL_[A-Z0-9_]+=')" || vars=""
   else
     if command -v plutil >/dev/null 2>&1; then t="$(plutil -convert xml1 -o - "$node_unit" 2>/dev/null)" || t=""; else t="$(cat "$node_unit" 2>/dev/null)" || t=""; fi
     all="$t"
     case "$t" in *"<key>Program</key>"*) return 0 ;; esac
-    case "$(printf '%s\n' "$t" | tr -d ' \t\n')" in *"<key>ProgramArguments</key><array><string>"*"/pill-node</string><string>run</string></array>"*) ;; *) return 0 ;; esac
+    printf '%s\n' "$(printf '%s\n' "$t" | tr -d ' \t\n')" | grep -Eq '<key>ProgramArguments</key><array><string>[^<]*/pill-node</string><string>run</string></array>' || return 0
     vars="$(printf '%s\n' "$t" | grep -Eo '<key>PILL_[A-Z0-9_]+</key>' | sed -e 's/^<key>//' -e 's/<.*/=/')" || vars=""
   fi
   case "$all" in *PILL_NODE_KEY* | *PILL_NODE_ID* | *PILL_NODE_JOIN*) return 0 ;; esac
