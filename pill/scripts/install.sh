@@ -65,8 +65,9 @@ What to install:
   --hub                    the programs, then a hub as a service: systemd on
                            Linux, launchd on macOS (PILL_INSTALL_HUB=1)
   --hub-only               as --hub, with no node on this machine. Another
-                           machine can join it only once PILL_HUB_NODES names
-                           an address that machine reaches (PILL_HUB_ONLY=1)
+                           machine can join it only once its service sets
+                           PILL_HUB_NODES to an address that machine reaches:
+                           how is said at the end (PILL_HUB_ONLY=1)
   --node                   the programs, then this machine as a node of a hub
                            elsewhere, as a service
   --cli-only               the programs alone: pill, pill-hub, pill-node
@@ -470,7 +471,7 @@ hub_mode_check() {
 # would cut every such node off. A drop-in's own stay in it. hub_nodes_on is
 # 1 when either is set, whoever says it.
 hub_nodes_check() {
-  local k v rc unsure=""
+  local k v rc rest unsure=""
   hub_nodes="" hub_nodes_url="" hub_nodes_on=0
   if [ "$hub_os" = linux ] && [ -d "$hub_unit.d" ]; then
     rc=0
@@ -490,11 +491,36 @@ hub_nodes_check() {
         unsure=1
         continue
       fi
+      if [ "$hub_os" = linux ]; then
+        # Plain but for a file systemd reads over it?
+        rest="$(grep -v '^[[:space:]]*EnvironmentFile[[:space:]]*=' "$hub_unit" 2>/dev/null)" || rest=""
+        if hub_sd_said "$k" <<<"$rest" >/dev/null; then
+          die "$hub_unit sets $k, but its EnvironmentFile= may set another over it: take the EnvironmentFile= line out of $hub_unit, with $k there as it should be, then run this again"
+        fi
+      fi
       die "could not read $k plainly from $hub_unit, set up before, and writing it anew would cut off the nodes on other machines: write it there as one plain line of its own, then run this again"
     fi
     if [ "$k" = PILL_HUB_NODES ]; then hub_nodes="$v" hub_nodes_on=1; else hub_nodes_url="$v"; fi
   done
   [ -z "$unsure" ] || warn "$hub_unit may have set PILL_HUB_NODES somewhere it cannot be read from: if it did, set it again for nodes on other machines"
+}
+
+# Where PILL_HUB_NODES is set, for a hub no other machine can join yet: in a
+# drop-in on Linux; launchd has none, and reads a plist only as it loads it.
+hub_nodes_how() {
+  local sc="systemctl --user" lc=launchctl
+  if [ "$hub_uid" = 0 ]; then sc=systemctl lc="sudo launchctl"; fi
+  echo "  nodes:   other machines cannot join yet. To let them, with an address of this one that they reach:"
+  if [ "$hub_os" = linux ]; then
+    echo "             $sc edit pill-hub.service, adding the two lines"
+    echo "               [Service]"
+    echo "               Environment=PILL_HUB_NODES=<address>:<port>"
+    echo "             $sc restart pill-hub.service"
+  else
+    echo "             add PILL_HUB_NODES, <address>:<port>, to EnvironmentVariables in $hub_unit"
+    echo "             $lc bootout $hub_domain/dev.pill.hub"
+    echo "             $lc bootstrap $hub_domain $(printf %q "$hub_unit")"
+  fi
 }
 
 # What the service already set up says of $1 (PILL_HUB_DATA,
@@ -771,7 +797,9 @@ hub_xml() {
 
 hub_systemd_unit() {
   local kv
-  printf '%s\n' "[Unit]" "Description=Pill Hub" "After=network-online.target" "Wants=network-online.target" "" "[Service]" "Type=simple"
+  # After Tailscale, where it is: PILL_HUB_NODES may be its address. `pill`
+  # writes this unit too, the same byte for byte.
+  printf '%s\n' "[Unit]" "Description=Pill Hub" "After=network-online.target tailscaled.service" "Wants=network-online.target" "" "[Service]" "Type=simple"
   if [ -n "$service_user" ]; then echo "User=$service_user"; fi
   # ExecStart= expands $NAME as well: $$ is a $.
   printf 'ExecStart="%s" -- pill-hub run\n' "$(hub_sd_quote "$install_dir/pill-watchdog" | sed 's/\$/$$/g')"
@@ -1197,7 +1225,7 @@ hub_provision() {
   echo "pill hub $version is running at http://$clients/"
   if [ "${hub_mode:-}" = only ]; then
     echo "  mode:    hub only, no node on this machine (--hub --with-node adds one)"
-    if [ "${hub_nodes_on:-0}" = 0 ]; then echo "  nodes:   other machines cannot join yet: set PILL_HUB_NODES to an <address>:<port> of this one that they reach"; fi
+    if [ "${hub_nodes_on:-0}" = 0 ]; then hub_nodes_how; fi
   fi
   echo "  data:    $hub_data (back it up: record.db, and master.key when the hub keeps its key there)"
   echo "  status:  $(hub_status)"
@@ -1298,8 +1326,10 @@ node_foreign() {
   if [ "$hub_os" = linux ]; then
     t="$(cat "$node_unit" 2>/dev/null)" || die "could not read $node_unit, set up before: make it readable, then run this again"
     all="$(node_as_svc hub_sd_files 2>/dev/null)" || all="$t"
-    if printf '%s\n' "$t" | grep -Eq '^[[:space:]]*(EnvironmentFile|PassEnvironment|LoadCredential|LoadCredentialEncrypted|SetCredential|SetCredentialEncrypted|ImportCredential)[[:space:]]*='; then return 0; fi
-    [ "$(printf '%s\n' "$t" | grep -Ec '^[[:space:]]*Exec[A-Za-z]*[[:space:]]*=')" = 1 ] && printf '%s\n' "$t" | grep -Eq '^ExecStart="([^"\\]|\\.)*/pill-node" run$' || return 0
+    # No pipe into grep -q: it ends at its first match, and pipefail would
+    # then take what still writes to it, ended by SIGPIPE, for no match.
+    if grep -Eq '^[[:space:]]*(EnvironmentFile|PassEnvironment|LoadCredential|LoadCredentialEncrypted|SetCredential|SetCredentialEncrypted|ImportCredential)[[:space:]]*=' <<<"$t"; then return 0; fi
+    [ "$(printf '%s\n' "$t" | grep -Ec '^[[:space:]]*Exec[A-Za-z]*[[:space:]]*=')" = 1 ] && grep -Eq '^ExecStart="([^"\\]|\\.)*/pill-node" run$' <<<"$t" || return 0
     vars="$(printf '%s\n' "$t" | grep -Eo 'PILL_[A-Z0-9_]+=')" || vars=""
   else
     if command -v plutil >/dev/null 2>&1; then t="$(plutil -convert xml1 -o - "$node_unit" 2>/dev/null)" || t=""; else t="$(cat "$node_unit" 2>/dev/null)" || t=""; fi
@@ -1332,7 +1362,7 @@ node_hub_ok() {
 # As with the hub, what the service set up before says stands unless given
 # again, is asked for when it is not said plainly, and no drop-in may undo it.
 node_check() {
-  local f k v rc want="" dropins="" re_user='^[A-Za-z_][A-Za-z0-9_.-]*$'
+  local f k v rc want="" dropins="" now="" re_user='^[A-Za-z_][A-Za-z0-9_.-]*$'
   node_where
   node_had=0
   if [ -f "$node_unit" ]; then
@@ -1353,6 +1383,7 @@ node_check() {
     done <<<"$dropins"
   fi
   if [ "$node_had" = 1 ]; then
+    now="$(node_as_svc hub_said PILL_HUB)" || now=""
     if [ -z "$node_hub" ]; then
       rc=0
       node_hub="$(node_as_svc hub_said PILL_HUB)" || rc=$?
@@ -1401,6 +1432,11 @@ node_check() {
     id "$service_user" >/dev/null 2>&1 || die "--service-user $service_user: no such user here"
   elif [ "$hub_uid" = 0 ]; then
     warn "the node and every agent it runs will run as root: --service-user <user> runs them as a user of their own"
+  fi
+  if [ -n "$now" ] && [ "$now" != "$node_hub" ]; then
+    # Written by hand, it may hold a password: only a plain address is shown.
+    if node_hub_ok "$now"; then now="the hub at $now"; else now="another hub"; fi
+    warn "this machine is a node of $now now: moving it to $node_hub"
   fi
   node_wait="${PILL_NODE_JOIN_TIMEOUT:-60}"
   [[ "$node_wait" =~ ^[0-9]+$ ]] || die "PILL_NODE_JOIN_TIMEOUT must be a number of seconds, not $node_wait"
@@ -1615,9 +1651,13 @@ node_join_end() {
 # the join failed, or this was interrupted (cleanup). In a subshell, so that
 # a start that fails is said and ends nothing else.
 node_back() {
+  local rc=0
   [ "${node_stopped:-0}" = 1 ] || return 0
+  # Started, or not to be, only once this is done: interrupted before,
+  # cleanup tries again.
+  (node_start) || rc=$?
   node_stopped=0
-  if (node_start); then warn "the node runs again as it was set up before"
+  if [ "$rc" = 0 ]; then warn "the node runs again as it was set up before"
   else warn "the node was stopped, and could not be started again: see $(node_logs)"; fi
 }
 
@@ -2385,8 +2425,13 @@ desktop_install() {
   else echo "Pill $version installed: open Pill from your applications"; fi
 }
 
-# Row $1 of the menu: <number> <name> <what it is>, or what is there already.
-choice() { printf '  %s%s%s  %-18s%s%s%s\n' "$bold" "$1" "$off" "$2" "$dim" "$3" "$off" >/dev/tty; }
+# A row of the menu: <number> <name> <what it is, or what is there already>
+# <the default's number>. The default's number and name alone are bold.
+choice() {
+  local on="" out=""
+  if [ "$1" = "$4" ]; then on="$bold" out="$off"; fi
+  printf '  %s%s  %-18s%s%s%s%s\n' "$on" "$1" "$2" "$out" "$dim" "$3" "$off" >/dev/tty
+}
 
 # Asked at a terminal, once the release is known to be good: what to install,
 # into mode. The default is what is set up here already, which is then
@@ -2411,9 +2456,9 @@ choose() {
   fi
   waited
   printf '%s%spill.dev%s  %sv%s%s Signature verified%s\n\n' "$mark" "$bold" "$off" "$dim" "$version" "$dot" "$off" >/dev/tty
-  choice 1 "Desktop app" "$app"
-  choice 2 "Headless server" "$hub_row"
-  choice 3 "Join a hub" "$node_row"
+  choice 1 "Desktop app" "$app" "$best"
+  choice 2 "Headless server" "$hub_row" "$best"
+  choice 3 "Join a hub" "$node_row" "$best"
   echo >/dev/tty
   trap 'printf "\n  Nothing was installed.\n" >/dev/tty; exit 130' INT
   while :; do

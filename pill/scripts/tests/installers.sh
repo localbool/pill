@@ -1342,7 +1342,7 @@ grep -qxF "Environment=\"PATH=$sd_weird/bin:/usr/local/sbin:/usr/local/bin:/usr/
 grep -qxF "Environment=\"PILL_HUB_LOCAL_NODE=$sd_weird/bin/pill-node\"" "$tmp/system.unit" && ! grep -q PILL_HUB_GATEWAY "$tmp/system.unit" && ok "  ... the node that is there, no gateway that is not" || bad "  ... node/gateway: $(grep -E 'NODE|GATEWAY' "$tmp/system.unit")"
 grep -q 'PILL_HUB_HARNESSES=' "$tmp/system.unit" && grep -q 'PILL_HUB_PLUGINS=' "$tmp/system.unit" && ! grep -q 'PILL_HUB_APP=' "$tmp/system.unit" && ok "  ... harnesses and plugins (there), no app (not there)" || bad "  ... folders: $(grep -E 'APP|PLUGINS|HARNESSES' "$tmp/system.unit")"
 lines_ok=1
-for l in "[Unit]" "Description=Pill Hub" "After=network-online.target" "Wants=network-online.target" "[Service]" "Type=simple" "User=svc" 'ExecReload=/bin/kill -HUP $MAINPID' "Restart=on-failure" "RestartSec=2" "KillMode=mixed" "TimeoutStopSec=30" "LimitNOFILE=65536" "[Install]" "WantedBy=multi-user.target"; do
+for l in "[Unit]" "Description=Pill Hub" "After=network-online.target tailscaled.service" "Wants=network-online.target" "[Service]" "Type=simple" "User=svc" 'ExecReload=/bin/kill -HUP $MAINPID' "Restart=on-failure" "RestartSec=2" "KillMode=mixed" "TimeoutStopSec=30" "LimitNOFILE=65536" "[Install]" "WantedBy=multi-user.target"; do
   grep -qxF -- "$l" "$tmp/system.unit" || { bad "  ... no line: $l"; lines_ok=0; }
 done
 [ "$lines_ok" = 0 ] || ok "  ... [Unit], [Service] and [Install] as the spec has them (User=svc, LimitNOFILE, multi-user.target)"
@@ -1942,6 +1942,10 @@ if command -v ps >/dev/null 2>&1; then
   check "install.sh: a pill-node just started, its pid not kept yet" hub_fn ". '$tmp/node_fns.sh'; join_pid=; joining=1; sleep 60 & echo \"\$!\"; node_join_end 2"
   ! kill -0 "$(cat "$tmp/out")" 2>/dev/null && ok "  ... is ended" || { bad "  ... still runs"; kill "$(cat "$tmp/out")"; }
   check "install.sh: nothing started yet" hub_fn ". '$tmp/node_fns.sh'; join_pid=; joining=1; node_join_end 2"
+  # Interrupted while the node is started again: cleanup starts it still.
+  : >"$tmp/kin/starts"
+  exits "install.sh: interrupted as the node is started again" 143 hub_fn ". '$tmp/node_fns.sh'; node_logs() { echo log; }; node_start() { echo x >>'$tmp/kin/starts'; if [ \"\$(wc -l <'$tmp/kin/starts' | tr -d ' ')\" = 1 ]; then kill -TERM \$\$; exit 1; fi; }; trap 'trap \"\" TERM; node_back; exit 143' TERM; node_stopped=1; node_back"
+  [ "$(wc -l <"$tmp/kin/starts" | tr -d ' ')" = 2 ] && grep -qF 'the node runs again' "$tmp/err" && ok "  ... started once more, and said" || bad "  ... $(cat "$tmp/kin/starts" "$tmp/err")"
 else
   echo "skip install.sh: a pill-node that outlives what ran it (no ps)"
 fi
@@ -2236,7 +2240,7 @@ PY
     tty_env=(TERM=xterm LC_ALL=C.UTF-8)
     exits "install.sh at a terminal with colour and UTF-8" 0 un_tty "$tmp/uni-ttyc" "$q" "3
 "
-    grep -qF "$(printf '\033[38;5;202;48;5;253m\342\226\200')" "$un/tty" && grep -qF "$(printf '\342\234\223')  Verified" "$un/tty" && grep -qF "Downloading Pill 9.9.9 $(printf '\302\267 1 MB\033[0m\r\033[K')" "$un/tty" && ok "  ... the mark, a tick, and what is waited for taken back" || bad "  ... $(cat "$un/tty")"
+    grep -qF "$(printf '\033[38;5;202;48;5;253m\342\226\200')" "$un/tty" && grep -qF "$(printf '\342\234\223')  Verified" "$un/tty" && grep -qF "$(printf '\n  \033[1m2  Headless server   \033[0m\033[2mAlways on')" "$un/tty" && grep -qF "$(printf '  1  Desktop app       \033[2mPill in')" "$un/tty" && grep -qF "$(printf '  3  Join a hub        \033[2mAdds this')" "$un/tty" && grep -qF "Downloading Pill 9.9.9 $(printf '\302\267 1 MB\033[0m\r\033[K')" "$un/tty" && ok "  ... the mark, a tick, the default row alone bold, and what is waited for taken back" || bad "  ... $(cat "$un/tty")"
     tty_env=(TERM=xterm LC_ALL=C.UTF-8 NO_COLOR=1)
     exits "install.sh at a terminal with NO_COLOR" 0 un_tty "$tmp/uni-ttyc" "$q" "3
 "
@@ -2542,7 +2546,14 @@ $two
   is_mode "$beside" && ok "  ... the option says it" || bad "  ... $(cat "$unit")"
   # Where it takes other machines: no option of its own, so written back.
   exits "install.sh --hub-only, no PILL_HUB_NODES" 0 un_run "$h" --hub-only
-  grep -qF 'nodes:   other machines cannot join yet: set PILL_HUB_NODES' "$tmp/out" && ok "  ... says what other machines need to join" || bad "  ... $(cat "$tmp/out")"
+  grep -qF 'nodes:   other machines cannot join yet' "$tmp/out" && grep -qF 'systemctl --user edit pill-hub.service' "$tmp/out" && grep -qxF '               Environment=PILL_HUB_NODES=<address>:<port>' "$tmp/out" && grep -qF 'systemctl --user restart pill-hub.service' "$tmp/out" \
+    && ok "  ... says what other machines need to join, and where it is set" || bad "  ... $(cat "$tmp/out")"
+  # Set there as it says: read, and no longer said.
+  mkdir -p "$unit.d"
+  printf '[Service]\nEnvironment=PILL_HUB_NODES=100.64.0.1:7421\n' >"$unit.d/override.conf"
+  exits "install.sh --hub, PILL_HUB_NODES in that drop-in" 0 un_run "$h" --hub
+  ! grep -qF 'nodes:' "$tmp/out" && ! grep -q PILL_HUB_NODES "$unit" && ok "  ... taken, and left there" || bad "  ... $(cat "$tmp/out" "$unit")"
+  rm -rf "$unit.d"
   { sed '/PILL_HUB_CLIENTS/a\
 Environment="PILL_HUB_NODES=100.64.0.1:7421"\
 Environment="PILL_HUB_NODES_URL=ws://atlas.example.ts.net:7421"' "$unit"; } >"$tmp/nodes" && cp "$tmp/nodes" "$unit"
@@ -2554,6 +2565,14 @@ Environment="PILL_HUB_NODES_URL=ws://atlas.example.ts.net:7421"' "$unit"; } >"$t
   cp "$unit" "$hs/unit.odd"
   exits "install.sh --hub, a unit whose PILL_HUB_NODES is not plain" 1 un_run "$h" --hub
   grep -qF 'could not read PILL_HUB_NODES plainly' "$tmp/err" && cmp -s "$unit" "$hs/unit.odd" && ok "  ... refused, never dropped in silence" || bad "  ... $(cat "$tmp/err")"
+  # Plain, but a file is read over it: that is named, not the plain line.
+  sed 's|^Environment="PILL_HUB_NODES=.*|&\
+EnvironmentFile=-/etc/pill-hub.env|' "$hs/unit.before" >"$unit"
+  cp "$unit" "$hs/unit.odd"
+  exits "install.sh --hub, PILL_HUB_NODES plain beside an EnvironmentFile=" 1 un_run "$h" --hub --with-node --data "$h/.local/share/pill-hub" --clients 127.0.0.1:7420
+  grep -qF "take the EnvironmentFile= line out of $unit" "$tmp/err" && ! grep -qF 'one plain line' "$tmp/err" && [ "$(wc -l <"$tmp/err" | tr -d ' ')" = 1 ] && cmp -s "$unit" "$hs/unit.odd" && ok "  ... refused, saying what to take out" || bad "  ... $(cat "$tmp/err")"
+  grep -v '^EnvironmentFile=' "$hs/unit.odd" >"$unit"
+  exits "  ... and once it is" 0 un_run "$h" --hub
   cp "$hs/unit.before" "$unit"
   exits "install.sh --hub --with-node, PILL_HUB_NODES set" 0 un_run "$h" --hub --with-node
   is_mode "$beside" && grep -qxF 'Environment="PILL_HUB_NODES=100.64.0.1:7421"' "$unit" && ok "  ... kept whatever else changes" || bad "  ... $(cat "$unit")"
@@ -2595,6 +2614,7 @@ Environment="PILL_HUB_NODES_URL=ws://atlas.example.ts.net:7421"' "$unit"; } >"$t
   mac_off() { grep -A 1 '<key>PILL_HUB_LOCAL_NODE</key>' "$plist" | grep -qxF '    <string>off</string>'; }
   exits "install.sh --hub-only (macOS)" 0 un_run "$h" --hub-only
   mac_off && ok "  ... PILL_HUB_LOCAL_NODE off in the plist" || bad "  ... $(cat "$tmp/err" "$plist")"
+  grep -qF "to EnvironmentVariables in $plist" "$tmp/out" && grep -qF 'launchctl bootout gui/1000/dev.pill.hub' "$tmp/out" && grep -qF 'launchctl bootstrap gui/1000 ' "$tmp/out" && ok "  ... and where PILL_HUB_NODES is set" || bad "  ... $(cat "$tmp/out")"
   if ! command -v plutil >/dev/null 2>&1 || [ "$("$(command -v uname)" -s)" = Darwin ]; then
     exits "  ... then a bare --hub" 0 un_run "$h" --hub
     mac_off && logged "launchctl kill SIGHUP gui/1000/dev.pill.hub" && ok "  ... stays the hub alone, reloaded" || bad "  ... $(cat "$tmp/err" "$plist")"
@@ -2669,6 +2689,13 @@ Environment="PILL_HUB_NODES_URL=ws://atlas.example.ts.net:7421"' "$unit"; } >"$t
     [ -e "$hs/st/node_active" ] && join_gone && grep -qF 'the node runs again as it was set up before' "$tmp/err" && ok "install.sh --node, running, SIG$c as it joins again: the node runs again as before" || bad "install.sh --node, SIG$c: $(cat "$tmp/err" "$hlog")"
   done
   rm "$hs/st/join_deaf"
+  exits "install.sh --node, running, another hub's address and token" 0 un_run "$h" --node --hub-url ws://new.test:7801 --join-file "$tmp/token"
+  grep -qF 'this machine is a node of the hub at ws://hub.test:7801 now: moving it to ws://new.test:7801' "$tmp/err" && grep -qxF 'Environment="PILL_HUB=ws://new.test:7801"' "$unit" && ok "  ... moved, the hub it leaves named" || bad "  ... $(cat "$tmp/err" "$unit")"
+  sed 's|^Environment="PILL_HUB=.*|Environment="PILL_HUB=ws://me:s3cret@old.test:7801"|' "$unit" >"$tmp/unit.pw" && cat "$tmp/unit.pw" >"$unit"
+  exits "  ... and back" 0 node_new
+  grep -qF 'this machine is a node of another hub now: moving it to ws://hub.test:7801' "$tmp/err" && ! grep -qF s3cret "$tmp/err" "$tmp/out" && ok "  ... no password in the old address shown" || bad "  ... $(cat "$tmp/err")"
+  exits "  ... and to the hub it is with" 0 node_new
+  ! grep -qF 'moving it' "$tmp/err" && ok "  ... nothing said of a move" || bad "  ... $(cat "$tmp/err")"
   : >"$hlog"
   hub_base= exits "install.sh --uninstall-node" 0 un_env "$h" PILL_BASE_URL=file:///nonexistent "$bash_bin" "$hs/install.sh" --uninstall-node
   [ ! -e "$unit" ] && logged "systemctl --user disable --now pill-node.service" && logged "systemctl --user daemon-reload" && ok "  ... disabled and removed, with nothing downloaded" || bad "  ... $(cat "$tmp/err" "$hlog")"
@@ -2727,6 +2754,15 @@ Environment="PILL_HUB_NODES_URL=ws://atlas.example.ts.net:7421"' "$unit"; } >"$t
     exits "install.sh --node --node-data, a unit with $c" 1 un_run "$h" --node --hub-url ws://h:1 --node-data "$h/data" --join-file "$tmp/token"
     grep -qF 'was not set up by this installer' "$tmp/err" && cmp -s "$unit" "$hs/node.foreign" && [ ! -s "$hlog" ] && ok "  ... left alone" || bad "  ... $(cat "$tmp/err")"
   done
+  # Longer than a pipe holds, what tells it apart at its start: read whole.
+  long="$(printf '%070000d' 0)"
+  { printf '[Service]\nEnvironmentFile=/x/env\n'; own_unit | sed 1d; printf '# %s\n' "$long" "$long" "$long"; } >"$unit"
+  cp "$unit" "$hs/node.foreign"
+  exits "install.sh --node --node-data, a long unit with an EnvironmentFile=" 1 un_run "$h" --node --hub-url ws://h:1 --node-data "$h/data" --join-file "$tmp/token"
+  grep -qF 'was not set up by this installer' "$tmp/err" && cmp -s "$unit" "$hs/node.foreign" && ok "  ... left alone" || bad "  ... $(cut -c1-300 "$tmp/err")"
+  { own_unit; printf '# %s\n' "$long" "$long" "$long"; } >"$unit"
+  exits "install.sh --uninstall-node, a long unit of its own" 0 un_run "$h" --uninstall-node
+  [ ! -e "$unit" ] && ok "  ... known for its own, and removed" || bad "  ... $(cut -c1-300 "$tmp/err")"
   # Run by another program, which gives it its key: quoted or not.
   for c in '"/usr/bin/op" "run" "--env-file=/x/env" "--" "/x/pill-node" run' '"/usr/bin/op" run --env-file=/x/env -- "/x/pill-node" run' '/usr/bin/op run --env-file=/x/env -- /x/pill-node run'; do
     own_unit | sed "s|^ExecStart=.*|ExecStart=$c|" >"$unit"
