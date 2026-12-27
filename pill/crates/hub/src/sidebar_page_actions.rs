@@ -274,7 +274,7 @@ fn contained(store: &pill_record::SqliteStore, row: &pill_proto::Thread, in_sand
 /// ([`crate::sandbox_links::SandboxLinks::helps_in_sandbox`]), or its own,
 /// connected and what runs it. Never by a sandbox merely kept for it, asleep
 /// or left for a machine that has run it since.
-fn runs_in_sandbox(way: Option<&crate::way_in::WayIn>, thread: &pill_proto::ThreadId) -> bool {
+pub(crate) fn runs_in_sandbox(way: Option<&crate::way_in::WayIn>, thread: &pill_proto::ThreadId) -> bool {
     let Some(way) = way else { return false };
     let Some(links) = way.places.sandbox_links.get() else { return false };
     let own = || links.live(thread).is_some_and(|link| way.transcripts.view(thread).and_then(|view| view.runner()) == Some(link));
@@ -1312,8 +1312,10 @@ pub fn checked_args(action: &SidebarPageAction, args: Value) -> Result<Value, St
 /// or changed actions preflighted on their nodes. A preflight that found a
 /// node away, or a closure not approved yet, lets the publish through (the
 /// page says so when it runs); one that found the interpreter, `uv`, a
-/// dependency or a secret missing refuses it, saying which.
-pub async fn before_publish(actions: Option<&Arc<Actions>>, record: &Record, actor: &Actor, command: &Command, staged: &crate::sidebar_pages::Staged) -> Result<(), pill_proto::Rejected> {
+/// dependency or a secret missing refuses it, saying which. `shown`: how its
+/// publisher was kept as it came in ([`pill_proto::Shown::KeptOff`]), so none
+/// is checked on a machine it was kept off, wherever it is by now.
+pub async fn before_publish(actions: Option<&Arc<Actions>>, record: &Record, actor: &Actor, shown: &pill_proto::Shown, command: &Command, staged: &crate::sidebar_pages::Staged) -> Result<(), pill_proto::Rejected> {
     let Command::SidebarPageUpsert(up) = command else { return Ok(()) };
     if let Some(html) = staged.html() {
         let smoke = actions.map_or_else(default_smoke, |a| a.smoke());
@@ -1391,7 +1393,8 @@ pub async fn before_publish(actions: Option<&Arc<Actions>>, record: &Record, act
     // The publisher's own machines alone are reached: those whose owner
     // the publisher speaks for, the workspace asking nothing first (as the
     // record approves a publish's own actions). Any other is pending.
-    let nodes: Vec<NodeId> = draft.actions.iter().filter_map(|a| a.target_node.clone()).collect();
+    let let_on = |node: &NodeId| !matches!(shown, pill_proto::Shown::KeptOff { on } if on.as_ref() != Some(node));
+    let nodes: Vec<NodeId> = draft.actions.iter().filter_map(|a| a.target_node.clone()).filter(let_on).collect();
     let who = actor.clone();
     let own: std::collections::HashSet<NodeId> = record
         .read(move |store| {
@@ -1851,11 +1854,11 @@ mod tests {
             ..Default::default()
         });
         let staged = crate::sidebar_pages::prepare(&pages, &Actor::Hub, &HashSet::new(), &mut up).unwrap();
-        before_publish(Some(&s.actions), &s.record, &Actor::Hub, &up, &staged).await.unwrap();
+        before_publish(Some(&s.actions), &s.record, &Actor::Hub, &pill_proto::Shown::Unsaid, &up, &staged).await.unwrap();
         assert_eq!(s.link.calls(), 0, "a publish's preflight reached no machine for a closure not approved");
         // The machine's owner publishing for their own machine: reached.
         let member = Actor::Member { member: s.owner.clone() };
-        before_publish(Some(&s.actions), &s.record, &member, &up, &staged).await.unwrap();
+        before_publish(Some(&s.actions), &s.record, &member, &pill_proto::Shown::Unsaid, &up, &staged).await.unwrap();
         assert_eq!(s.link.calls(), 1);
         assert!(s.link.sent.lock().unwrap()[0].preflight);
         let _ = std::fs::remove_dir_all(&s.dir);
@@ -1878,7 +1881,7 @@ mod tests {
         let mut up = Command::SidebarPageUpsert(SidebarPageUpsert { page: Some(s.page.clone()), html: Some(READY.replace("pill.ready();", "pill.ready(); window.x = 1;")), ..Default::default() });
         let member = Actor::Member { member: s.owner.clone() };
         let staged = crate::sidebar_pages::prepare(&pages, &member, &HashSet::new(), &mut up).unwrap();
-        let why = before_publish(Some(&refusing), &s.record, &member, &up, &staged).await.unwrap_err();
+        let why = before_publish(Some(&refusing), &s.record, &member, &pill_proto::Shown::Unsaid, &up, &staged).await.unwrap_err();
         assert!(why.to_string().contains("ReferenceError"), "{why}");
         // Refused before `apply`: the live version is as it was.
         assert_eq!(page_row(&s).await.version, 1);
@@ -2254,7 +2257,7 @@ mod tests {
         // page's project's, and let through.
         let mut up = Command::SidebarPageUpsert(SidebarPageUpsert { page: Some(s.page.clone()), actions: Some(vec![changed(31_000)]), ..Default::default() });
         let staged = crate::sidebar_pages::prepare(&pages, &member, &HashSet::new(), &mut up).unwrap();
-        before_publish(Some(&s.actions), &s.record, &member, &up, &staged).await.unwrap();
+        before_publish(Some(&s.actions), &s.record, &member, &pill_proto::Shown::Unsaid, &up, &staged).await.unwrap();
         // Made by a project's thread naming no project: its own project's.
         let made = s.record.apply(Envelope::new("thread", member.clone(), Command::ThreadCreate(serde_json::from_value(json!({ "title": "Builder", "project": project })).unwrap()))).await.unwrap();
         let thread: pill_proto::ThreadId = match made.output {
@@ -2265,12 +2268,12 @@ mod tests {
         let new = |home: bool| SidebarPageUpsert { slug: Some("prs-two".into()), title: Some("More PRs".into()), html: Some(READY.into()), home, actions: Some(vec![changed(32_000)]), ..Default::default() };
         let mut up = Command::SidebarPageUpsert(new(false));
         let staged = crate::sidebar_pages::prepare(&pages, &agent, &HashSet::new(), &mut up).unwrap();
-        before_publish(Some(&s.actions), &s.record, &agent, &up, &staged).await.unwrap();
+        before_publish(Some(&s.actions), &s.record, &agent, &pill_proto::Shown::Unsaid, &up, &staged).await.unwrap();
         // On Home's sidebar the same action is refused, naming the secret
         // and never its value.
         let mut up = Command::SidebarPageUpsert(new(true));
         let staged = crate::sidebar_pages::prepare(&pages, &member, &HashSet::new(), &mut up).unwrap();
-        let why = before_publish(Some(&s.actions), &s.record, &member, &up, &staged).await.unwrap_err().to_string();
+        let why = before_publish(Some(&s.actions), &s.record, &member, &pill_proto::Shown::Unsaid, &up, &staged).await.unwrap_err().to_string();
         assert!(why.contains("launch-token") && !why.contains("tok_value_never_said"), "{why}");
         let _ = std::fs::remove_dir_all(&s.dir);
     }
@@ -2407,7 +2410,7 @@ mod tests {
             let staged = crate::sidebar_pages::prepare(&pages, &member, &HashSet::new(), &mut up).unwrap();
             let Command::SidebarPageUpsert(sent) = &up else { unreachable!() };
             assert_eq!(sent.actions.as_ref().unwrap()[0].closure_sha256 == waiting, probes == 0, "the premise");
-            before_publish(Some(&s.actions), &s.record, &member, &up, &staged).await.unwrap();
+            before_publish(Some(&s.actions), &s.record, &member, &pill_proto::Shown::Unsaid, &up, &staged).await.unwrap();
             assert_eq!(s.link.calls(), probes, "{timeout}");
         }
         let _ = std::fs::remove_dir_all(&s.dir);
@@ -2438,7 +2441,7 @@ mod tests {
                 ..Default::default()
             });
             let staged = crate::sidebar_pages::stage(&s.record, &pages, &by, &mut up).await.unwrap().expect("a View's publish");
-            before_publish(Some(&s.actions), &s.record, &by, &up, &staged).await.unwrap();
+            before_publish(Some(&s.actions), &s.record, &by, &pill_proto::Shown::Unsaid, &up, &staged).await.unwrap();
             assert_eq!(s.link.calls() - before, usize::from(own), "{n}: its preflight on the machine");
             s.record.apply(Envelope::new(format!("publish-{n}"), by, up)).await.unwrap();
             staged.commit().unwrap();
@@ -2562,7 +2565,7 @@ mod tests {
         ] {
             let mut up = Command::SidebarPageUpsert(up);
             let staged = crate::sidebar_pages::prepare(&pages, &agent, &HashSet::new(), &mut up).unwrap();
-            before_publish(Some(&s.actions), &s.record, &agent, &up, &staged).await.unwrap();
+            before_publish(Some(&s.actions), &s.record, &agent, &pill_proto::Shown::Unsaid, &up, &staged).await.unwrap();
             assert_eq!(s.link.calls(), 0, "{key}: nothing reached a machine");
             said.push(s.record.apply(Envelope::new(key, agent.clone(), up)).await.map(|_| ()).unwrap_err());
         }
@@ -2575,7 +2578,7 @@ mod tests {
         let chosen: SidebarPageId = "spg_01M9A5T4XQ0S44Q5BAK8ENDVZC".parse().unwrap();
         let mut up = Command::SidebarPageUpsert(SidebarPageUpsert { id: Some(chosen), slug: Some("mine".into()), title: Some("Mine".into()), html: Some(READY.into()), actions: Some(vec![action("not-kept")]), ..Default::default() });
         let staged = crate::sidebar_pages::prepare(&pages, &agent, &HashSet::new(), &mut up).unwrap();
-        before_publish(Some(&s.actions), &s.record, &agent, &up, &staged).await.unwrap();
+        before_publish(Some(&s.actions), &s.record, &agent, &pill_proto::Shown::Unsaid, &up, &staged).await.unwrap();
         assert_eq!(s.link.calls(), 0, "a thread's chosen id: nothing reached a machine");
         match s.record.apply(Envelope::new("chosen", agent.clone(), up)).await {
             Err(refused) => assert_eq!(refused, pill_proto::Rejected::invalid(pill_record::CHOSEN_ID_REFUSED)),
@@ -2586,7 +2589,7 @@ mod tests {
         let taken = SidebarPageUpsert { id: Some(theirs.clone()), project: Some(ours.clone()), slug: Some("fresh".into()), title: Some("Fresh".into()), html: Some(READY.into()), actions: Some(vec![action("not-kept")]), ..Default::default() };
         let mut up = Command::SidebarPageUpsert(taken.clone());
         let staged = crate::sidebar_pages::prepare(&pages, &member, &HashSet::new(), &mut up).unwrap();
-        before_publish(Some(&s.actions), &s.record, &member, &up, &staged).await.unwrap();
+        before_publish(Some(&s.actions), &s.record, &member, &pill_proto::Shown::Unsaid, &up, &staged).await.unwrap();
         assert_eq!(s.link.calls(), 0, "a member's taken id: nothing reached a machine");
         match s.record.apply(Envelope::new("taken", member.clone(), up)).await {
             Err(pill_proto::Rejected::Exists { .. }) => {}
@@ -2595,13 +2598,13 @@ mod tests {
         // Without the id, the member's same publish is checked, as any.
         let mut up = Command::SidebarPageUpsert(SidebarPageUpsert { id: None, ..taken });
         let staged = crate::sidebar_pages::prepare(&pages, &member, &HashSet::new(), &mut up).unwrap();
-        let why = before_publish(Some(&s.actions), &s.record, &member, &up, &staged).await.unwrap_err().to_string();
+        let why = before_publish(Some(&s.actions), &s.record, &member, &pill_proto::Shown::Unsaid, &up, &staged).await.unwrap_err().to_string();
         assert!(why.contains("not-kept"), "{why}");
         // The same publish the record takes is checked: a secret not kept is
         // refused, naming it.
         let mut up = Command::SidebarPageUpsert(SidebarPageUpsert { slug: Some("mine".into()), title: Some("Mine".into()), html: Some(READY.into()), actions: Some(vec![action("not-kept")]), ..Default::default() });
         let staged = crate::sidebar_pages::prepare(&pages, &agent, &HashSet::new(), &mut up).unwrap();
-        let why = before_publish(Some(&s.actions), &s.record, &agent, &up, &staged).await.unwrap_err().to_string();
+        let why = before_publish(Some(&s.actions), &s.record, &agent, &pill_proto::Shown::Unsaid, &up, &staged).await.unwrap_err().to_string();
         assert!(why.contains("not-kept"), "{why}");
         let _ = std::fs::remove_dir_all(&s.dir);
     }
@@ -2633,7 +2636,7 @@ mod tests {
         let publish = move |up: SidebarPageUpsert| async move {
             let mut up = Command::SidebarPageUpsert(up);
             let staged = crate::sidebar_pages::prepare(on, who, &HashSet::new(), &mut up).unwrap();
-            before_publish(Some(&at.actions), &at.record, who, &up, &staged).await.unwrap();
+            before_publish(Some(&at.actions), &at.record, who, &pill_proto::Shown::Unsaid, &up, &staged).await.unwrap();
         };
         // Published again as it is, by its id or by its slug: not checked again.
         publish(SidebarPageUpsert { page: Some(id.clone()), actions: Some(vec![prs(None)]), ..Default::default() }).await;

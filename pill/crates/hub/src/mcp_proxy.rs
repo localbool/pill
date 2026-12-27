@@ -6589,9 +6589,9 @@ fn admit(store: &SqliteStore, bridge: Option<&Bridge>, known: Option<Bridged>, t
 /// now comes before a target changed since: one placed in a VM
 /// (`Thread::turn_in_vm`) is in the VM of the node calling. Fails closed: a
 /// sandbox's link with no provider known, or a node's link for a thread
-/// whose target is a sandbox or whose turn runs on no machine
-/// ([`pill_record::runs_off_machines`]), has no runtime, and so is given
-/// nothing.
+/// whose target is a sandbox or whose turn is in one, on no machine
+/// (`Thread::turn_in_sandbox`, [`pill_record::runs_off_machines`]), has no
+/// runtime, and so is given nothing.
 ///
 /// `sandbox_link`: none for a node's link; for a sandbox's, the provider
 /// the hub's bindings name for it, if they do.
@@ -6617,7 +6617,7 @@ pub fn caller_runtime(store: &SqliteStore, row: &Thread, caller: &NodeId, sandbo
         EffectiveRuntime::Sandbox { provider }
     } else if row.turn_in_vm {
         EffectiveRuntime::Vm { host_node: caller.clone() }
-    } else if pill_record::runs_off_machines(row) {
+    } else if row.turn_in_sandbox || pill_record::runs_off_machines(row) {
         return Ok(None);
     } else {
         match target.as_ref().map(ExecTarget::kind) {
@@ -8420,6 +8420,10 @@ mod tests {
                 assert_eq!(caller_runtime(&w.store, &in_vm, &studio, None).unwrap(), Some(EffectiveRuntime::Vm { host_node: studio.clone() }), "in a VM, set to {target:?}");
                 let off = Thread { turn_off_machines: Some(turn.clone()), target: target.clone(), ..running.clone() };
                 assert_eq!(caller_runtime(&w.store, &off, &studio, None).unwrap(), None, "in a sandbox, set to {target:?}");
+                // Said only as in one, by a row from before the turn on no
+                // machine was kept.
+                let marked = Thread { turn_in_sandbox: true, target: target.clone(), ..running.clone() };
+                assert_eq!(caller_runtime(&w.store, &marked, &studio, None).unwrap(), None, "marked in a sandbox, set to {target:?}");
                 let link: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F77".parse().unwrap();
                 assert_eq!(caller_runtime(&w.store, &off, &link, Some(Some(&provider))).unwrap(), Some(EffectiveRuntime::Sandbox { provider: provider.clone() }), "over its own link, set to {target:?}");
             }

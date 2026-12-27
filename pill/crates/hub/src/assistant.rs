@@ -1061,6 +1061,7 @@ mod tests {
             turn_sandbox_workspace: None,
             turn_in_vm: false,
             turn_off_machines: None,
+            turn_placed_in_vm: None,
             turn_node: None,
             turn_routine: None,
             turn_routine_run: None,

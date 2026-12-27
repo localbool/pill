@@ -8776,6 +8776,14 @@ pub enum Shown {
     /// to act on: the record asks him, and never applies it on a word that
     /// came meanwhile, since the hub's part of it would be left undone.
     HubHeldOff,
+    /// A thread's View (`sidebar_page.upsert`) that came in while the thread
+    /// was kept off the owner's machines (in a cloud sandbox, an Isolated VM
+    /// or on an Agent-Managed server, itself or through one it helps). The
+    /// hub checks a View before the record is told of it, and the thread may
+    /// be on a machine by then: what it publishes is still held as from where
+    /// it was sent. `on`: the sandbox's or server's node it lived on then,
+    /// whose actions alone it may approve by itself.
+    KeptOff { on: Option<NodeId> },
 }
 
 impl Envelope {

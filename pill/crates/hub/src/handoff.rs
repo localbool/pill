@@ -1180,9 +1180,9 @@ pub fn delta_from(transcripts: &Transcripts, thread: &ThreadId, versions: &[Thre
 }
 
 /// Where a thread's slot was left by a handoff, as the hub saw it then
-/// (NH-3): what a native resume of that slot is weighed against. In memory
-/// alone: a hub started again resumes nothing, and carries the whole
-/// conversation instead.
+/// (NH-3): what a native resume of that slot is weighed against. Kept beside
+/// the transcripts too ([`Transcripts::keep_left_slot`]), so a hub started
+/// again weighs it as before.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeftSlot {
     pub node: pill_proto::NodeId,
@@ -1193,19 +1193,38 @@ pub struct LeftSlot {
     /// last reported (Review 1 M6).
     pub used_tokens: Option<u64>,
     pub left_at: pill_proto::Millis,
+    /// The thread's session (`SessionRotation::session_generation`) it was
+    /// left in, or the one that is as good for it: a session started since by
+    /// a move to another harness alone, with no rotation done, counts it on
+    /// (`Runner::rotation_answered`). Behind the thread's own, a rotation or a
+    /// clear was done elsewhere since ([`rotated_since`]).
+    pub session_generation: u64,
+}
+
+/// What a resume of a slot left before a rotation done since is refused with.
+pub const ROTATED_SINCE: &str = "rotated since";
+
+/// Whether the thread's session, `session_generation` now, was rotated or
+/// cleared since `left` was left: its native session is from before, so
+/// neither it nor what it still runs is taken up again.
+pub fn rotated_since(left: &LeftSlot, session_generation: u64) -> bool {
+    left.session_generation != session_generation
 }
 
 /// Why a native resume of a slot is not even offered (NH-3), if it is not:
-/// another node, an edit since, more than a short detour, or a target
+/// another node, an edit since, a rotation done since, more than a short detour, or a target
 /// window it does not fit with headroom. The node checks again against its
 /// own checkpoint before it takes it.
 #[allow(clippy::too_many_arguments)]
-pub fn delta_refusal(left: &LeftSlot, node: &pill_proto::NodeId, version: u32, now: pill_proto::Millis, delta: &Delta, used: Option<u64>, caps: &TargetCaps) -> Option<&'static str> {
+pub fn delta_refusal(left: &LeftSlot, node: &pill_proto::NodeId, version: u32, session_generation: u64, now: pill_proto::Millis, delta: &Delta, used: Option<u64>, caps: &TargetCaps) -> Option<&'static str> {
     if &left.node != node {
         return Some("another node");
     }
     if left.version != version {
         return Some("edited since");
+    }
+    if rotated_since(left, session_generation) {
+        return Some(ROTATED_SINCE);
     }
     if delta.turns > pill_proto::wire::DELTA_MOST_TURNS {
         return Some("too many turns since");
@@ -1788,6 +1807,21 @@ mod tests {
         // A window far too small for anything: still a packet, within it.
         let tiny = at(&pieces, BUDGET_FLOOR);
         assert!(tiny.tokens <= BUDGET_FLOOR && !tiny.earlier.is_empty());
+    }
+
+    /// A slot left in one session of its thread's is resumed natively only
+    /// while that is the thread's session still: rotated or cleared since in
+    /// another harness, however short the detour, it is not.
+    #[test]
+    fn a_slot_left_before_a_rotation_is_not_resumed() {
+        let node: pill_proto::NodeId = pill_proto::IdGen::new().id(1);
+        let left = LeftSlot { node: node.clone(), harness: "claude-code".into(), version: 1, through_seq: 3, used_tokens: Some(5_000), left_at: 1_000, session_generation: 4 };
+        let caps = TargetCaps { context_window: 200_000, ..TargetCaps::default() };
+        let refused = |generation: u64| delta_refusal(&left, &node, 1, generation, 2_000, &Delta::default(), left.used_tokens, &caps);
+        assert_eq!(refused(4), None, "the same session");
+        for generation in [3, 5, 6] {
+            assert_eq!(refused(generation), Some(ROTATED_SINCE), "session {generation}");
+        }
     }
 
     /// After its target refused a larger one, a handoff starts a tier

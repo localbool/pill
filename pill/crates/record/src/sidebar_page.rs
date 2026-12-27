@@ -419,9 +419,14 @@ pub(crate) fn node_owners(conn: &Connection, node: &NodeId) -> R<Vec<MemberId>> 
 /// Agent-Managed server), but for the sandbox or server it lives on: the
 /// action is a program outside it, so its owner approves each one himself
 /// ([`on_its_own`]). A helper is held as the thread it helps is, unless the
-/// hub placed it on its own node ([`containment::kept_with_helped`]).
+/// hub placed it on its own node ([`containment::kept_with_helped`]). Held
+/// besides as it was when the hub took its publish ([`Shown::KeptOff`]),
+/// wherever it is by now: the hub checks a View before it is told here.
 pub(crate) fn publisher_owns(ctx: &Ctx, actor: &Actor, node: &NodeId) -> R<bool> {
     let conn = ctx.conn;
+    if matches!(&ctx.shown, Shown::KeptOff { on } if on.as_ref() != Some(node)) {
+        return Ok(false);
+    }
     if let Actor::Thread { thread } = actor {
         let Some(row) = ctx::get::<Thread>(conn, thread.as_str())? else { return Ok(false) };
         if !on_its_own(ctx, &row, node)? && containment::kept_with_helped(ctx, &row)?.is_some() {
@@ -438,6 +443,22 @@ pub(crate) fn publisher_owns(ctx: &Ctx, actor: &Actor, node: &NodeId) -> R<bool>
         return Ok(false);
     }
     Ok(node_owners(conn, node)?.contains(&member))
+}
+
+/// How a View `thread` publishes now is held, for the hub to keep with it
+/// while it checks it ([`Shown::KeptOff`]): none for a thread on the bare
+/// machine, by [`publisher_owns`]'s own reading. A thread not there is held as
+/// one kept off every machine.
+pub(crate) fn publisher_kept_off(ctx: &Ctx, thread: &ThreadId) -> R<Option<Shown>> {
+    let Some(row) = ctx::get::<Thread>(ctx.conn, thread.as_str())? else { return Ok(Some(Shown::KeptOff { on: None })) };
+    if containment::kept_with_helped(ctx, &row)?.is_none() {
+        return Ok(None);
+    }
+    let on = match &row.node {
+        Some(node) if on_its_own(ctx, &row, node)? => Some(node.clone()),
+        _ => None,
+    };
+    Ok(Some(Shown::KeptOff { on }))
 }
 
 /// Whether `node` is the sandbox or Agent-Managed server `row` lives on, and
@@ -471,9 +492,10 @@ fn on_its_own(ctx: &Ctx, row: &Thread, node: &NodeId) -> R<bool> {
 /// never does), nor in an Isolated VM: its row still names it until the
 /// record takes a turn's placing elsewhere, so it may be there no longer.
 /// Nor while a turn of it runs in a cloud sandbox of its own, or what the
-/// last one left there may ([`containment::left_off_machines`]).
+/// last one left there, or in an Isolated VM, may
+/// ([`containment::left_off_machines`], [`containment::left_in_vm`]).
 fn stays_on(ctx: &Ctx, row: &Thread, node: &NodeId) -> R<bool> {
-    Ok(row.node.as_ref() == Some(node) && !targets::moving_off(ctx, row)? && !targets::in_isolated_vm(ctx, row)? && !containment::left_off_machines(row))
+    Ok(row.node.as_ref() == Some(node) && !targets::moving_off(ctx, row)? && !targets::in_isolated_vm(ctx, row)? && !containment::left_off_machines(row) && !containment::left_in_vm(row))
 }
 
 /// The member a publish speaks for: the member's own; a thread's, the

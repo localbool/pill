@@ -690,7 +690,17 @@ struct Shared {
     /// and the kept reply pictures of threads dropped before it was said,
     /// let go once it is.
     uploads: Mutex<KeptUploads>,
+    /// The turn each thread was last to be started on whose every frame found
+    /// its connection gone ([`Transcripts::start_never_left`]).
+    unsent: Mutex<HashMap<ThreadId, String>>,
     counts: Counts,
+}
+
+/// A frame that starts a turn ([`Transcripts::send_start_on`]).
+struct StartSent {
+    thread: ThreadId,
+    turn: String,
+    first: bool,
 }
 
 /// Whether a piece is the agent's own words or doing: its model has
@@ -731,6 +741,22 @@ fn let_go_kept(uploads: PathBuf, atts: Vec<String>) {
 }
 
 impl Shared {
+    fn unsent(&self) -> std::sync::MutexGuard<'_, HashMap<ThreadId, String>> {
+        self.unsent.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `start`'s frame was put on its connection (`left`), or found it gone.
+    /// One that left clears what was noted, whichever came first; one that
+    /// did not is noted only where none before it may have.
+    fn start_sent(&self, start: StartSent, left: bool) {
+        let mut unsent = self.unsent();
+        if left {
+            unsent.remove(&start.thread);
+        } else if start.first && !self.is_forgotten(&start.thread) {
+            unsent.insert(start.thread, start.turn);
+        }
+    }
+
     /// Lets go of a dropped thread's kept reply pictures: now when where
     /// they are kept is known, else once it is.
     fn let_go_kept(&self, atts: Vec<String>) {
@@ -792,6 +818,7 @@ impl Shared {
         self.threads().remove(thread);
         self.runs().remove(thread);
         self.output_awaited().remove(thread);
+        self.unsent().remove(thread);
         self.asks().retain(|_, open| open.thread != *thread);
     }
 
@@ -861,7 +888,8 @@ enum Write {
     LeftSlot { thread: ThreadId, slot: Option<String>, left: Option<crate::handoff::LeftSlot> },
     /// A frame for a node, sent once everything before it is on disk: on
     /// connection `on` alone, where it names one.
-    Send { node: NodeId, on: Option<u64>, frame: String },
+    /// `start`: the turn it starts ([`Transcripts::send_start_on`]).
+    Send { node: NodeId, on: Option<u64>, frame: String, start: Option<StartSent> },
     Flush(oneshot::Sender<()>),
     /// Drops a thread's transcript whole ([`Transcripts::forget`]).
     Forget(ThreadId),
@@ -1517,7 +1545,7 @@ CREATE TABLE IF NOT EXISTS handoff_projections (\
 CREATE TABLE IF NOT EXISTS handoff_left_slots (\
     thread TEXT NOT NULL, slot TEXT NOT NULL, node TEXT NOT NULL, harness TEXT NOT NULL,\
     version INTEGER NOT NULL, through_seq INTEGER NOT NULL, used_tokens INTEGER, left_at INTEGER NOT NULL,\
-    PRIMARY KEY (thread, slot)) WITHOUT ROWID;";
+    session_generation INTEGER, PRIMARY KEY (thread, slot)) WITHOUT ROWID;";
 
 /// Which threads called a retention-bound integration in their current
 /// session (`thread_retention`: what the hub stamps on their record
@@ -2366,8 +2394,21 @@ fn make_schema(conn: &Connection) -> Result<(), String> {
             conn.execute_batch(&format!("ALTER TABLE thread ADD COLUMN {column} {kind}")).map_err(|err| err.to_string())?;
         }
     }
+    add_left_generation(conn).map_err(|err| err.to_string())?;
     add_told_seq(conn).map_err(|err| err.to_string())?;
     add_last_line_at(conn).map_err(|err| err.to_string())
+}
+
+/// A store made before a left slot kept the session it was left in
+/// ([`crate::handoff::LeftSlot::session_generation`]) gains it, unsaid for
+/// every slot it holds ([`Transcripts::left_slots`]). Nullable, so an older
+/// hub, which does not say it, still keeps its own.
+fn add_left_generation(conn: &Connection) -> rusqlite::Result<()> {
+    let has: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('handoff_left_slots') WHERE name = 'session_generation'", [], |row| row.get::<_, i64>(0))? > 0;
+    if has {
+        return Ok(());
+    }
+    conn.execute_batch("ALTER TABLE handoff_left_slots ADD COLUMN session_generation INTEGER")
 }
 
 /// The columns of `thread` added after it was first made, as a store made
@@ -2923,6 +2964,7 @@ impl Transcripts {
             output_awaited: Mutex::default(),
             retention: Mutex::new(retention),
             uploads: Mutex::new(KeptUploads::default()),
+            unsent: Mutex::default(),
             counts: Counts::default(),
         });
         for thread in &held_again {
@@ -3245,7 +3287,7 @@ impl Transcripts {
     /// disk. Frames sent this way reach the node in the order given.
     pub fn send_after(&self, node: &NodeId, frame: &HubFrame) {
         if let Ok(frame) = serde_json::to_string(frame) {
-            let _ = self.inner.tx.send(Write::Send { node: node.clone(), on: None, frame });
+            let _ = self.inner.tx.send(Write::Send { node: node.clone(), on: None, frame, start: None });
         }
     }
 
@@ -3254,8 +3296,29 @@ impl Transcripts {
     /// took its place meanwhile. For what is made again for each connection.
     pub fn send_after_on(&self, node: &NodeId, conn: u64, frame: &HubFrame) {
         if let Ok(frame) = serde_json::to_string(frame) {
-            let _ = self.inner.tx.send(Write::Send { node: node.clone(), on: Some(conn), frame });
+            let _ = self.inner.tx.send(Write::Send { node: node.clone(), on: Some(conn), frame, start: None });
         }
+    }
+
+    /// [`Transcripts::send_after_on`], for the frame that starts `thread`'s
+    /// turn, `turn` naming it (`{turn}:{message}`): one that finds that
+    /// connection gone is noted as never having left the hub
+    /// ([`Transcripts::start_never_left`]). `first`: nothing sent for that
+    /// name before may have.
+    pub fn send_start_on(&self, node: &NodeId, conn: u64, frame: &HubFrame, thread: &ThreadId, turn: &str, first: bool) {
+        if let Ok(frame) = serde_json::to_string(frame) {
+            let start = StartSent { thread: thread.clone(), turn: turn.to_owned(), first };
+            let _ = self.inner.tx.send(Write::Send { node: node.clone(), on: Some(conn), frame, start: Some(start) });
+        }
+    }
+
+    /// Whether every frame sent for `thread`'s turn as `turn` is known to have
+    /// found its connection gone, so no node was ever given it. In memory
+    /// alone, and only once the writer came to each: false wherever a node may
+    /// have it (one put on a connection that then broke, or a hub started
+    /// again).
+    pub fn start_never_left(&self, thread: &ThreadId, turn: &str) -> bool {
+        self.inner.shared.unsent().get(thread).is_some_and(|unsent| unsent == turn)
     }
 
     fn apply(view: &mut ThreadView, change: &Meta) {
@@ -4112,10 +4175,12 @@ impl Transcripts {
     }
 
     /// Every slot left by a handoff the store keeps (NH-3), by thread and
-    /// slot: read once, as the hub starts.
+    /// slot: read once, as the hub starts. One an older hub kept, which did not
+    /// say the session it was left in, is passed over: whether the thread was
+    /// rotated since is not known, so it is resumed no more.
     pub fn left_slots(&self) -> Result<std::collections::HashMap<ThreadId, std::collections::HashMap<String, crate::handoff::LeftSlot>>, String> {
         self.with_reader(|conn| {
-            let mut stmt = conn.prepare_cached("SELECT thread, slot, node, harness, version, through_seq, used_tokens, left_at FROM handoff_left_slots").map_err(|err| err.to_string())?;
+            let mut stmt = conn.prepare_cached("SELECT thread, slot, node, harness, version, through_seq, used_tokens, left_at, session_generation FROM handoff_left_slots WHERE session_generation IS NOT NULL").map_err(|err| err.to_string())?;
             let rows = stmt
                 .query_map([], |row| {
                     Ok((
@@ -4127,12 +4192,13 @@ impl Transcripts {
                         row.get::<_, i64>(5)?,
                         row.get::<_, Option<i64>>(6)?,
                         row.get::<_, i64>(7)?,
+                        row.get::<_, i64>(8)?,
                     ))
                 })
                 .map_err(|err| err.to_string())?;
             let mut out: std::collections::HashMap<ThreadId, std::collections::HashMap<String, crate::handoff::LeftSlot>> = std::collections::HashMap::new();
             for row in rows {
-                let (thread, slot, node, harness, version, through_seq, used_tokens, left_at) = row.map_err(|err| err.to_string())?;
+                let (thread, slot, node, harness, version, through_seq, used_tokens, left_at, session_generation) = row.map_err(|err| err.to_string())?;
                 let (Ok(thread), Ok(node)) = (ThreadId::parse(&thread), node.parse::<pill_proto::NodeId>()) else { continue };
                 let left = crate::handoff::LeftSlot {
                     node,
@@ -4141,6 +4207,7 @@ impl Transcripts {
                     through_seq: through_seq.max(0) as u64,
                     used_tokens: used_tokens.map(|used| used.max(0) as u64),
                     left_at,
+                    session_generation: session_generation.max(0) as u64,
                 };
                 out.entry(thread).or_default().insert(slot, left);
             }
@@ -5916,7 +5983,7 @@ impl Writer {
                 Write::LeftSlot { thread, slot, left } => match (slot, left) {
                     (Some(slot), Some(left)) => {
                         self.conn
-                            .prepare_cached("INSERT OR REPLACE INTO handoff_left_slots (thread, slot, node, harness, version, through_seq, used_tokens, left_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")?
+                            .prepare_cached("INSERT OR REPLACE INTO handoff_left_slots (thread, slot, node, harness, version, through_seq, used_tokens, left_at, session_generation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")?
                             .execute(params![
                                 thread.as_str(),
                                 slot,
@@ -5925,7 +5992,8 @@ impl Writer {
                                 left.version,
                                 left.through_seq.min(i64::MAX as u64) as i64,
                                 left.used_tokens.map(|used| used.min(i64::MAX as u64) as i64),
-                                left.left_at
+                                left.left_at,
+                                left.session_generation.min(i64::MAX as u64) as i64
                             ])?;
                     }
                     (Some(slot), None) => {
@@ -7054,11 +7122,14 @@ impl Writer {
                 Write::Meta { done: Some(done), .. } | Write::Flush(done) => {
                     let _ = done.send(());
                 }
-                Write::Send { node, on, frame } => {
-                    match on {
+                Write::Send { node, on, frame, start } => {
+                    let left = match on {
                         Some(conn) => self.outbox.send_text_on(&node, conn, frame),
                         None => self.outbox.send_text(&node, frame),
                     };
+                    if let Some(start) = start {
+                        self.shared.start_sent(start, left);
+                    }
                 }
                 Write::ForkChunk { dest, done: Some(done), .. } => {
                     let copied = forks.remove(&dest).unwrap_or_else(|| Err("the transcript store could not write the copy".to_owned()));
@@ -12076,6 +12147,80 @@ mod tests {
         drop(store);
         let (store, _out, _marks) = self::store(&dir, &node);
         assert_eq!(sent(&store, &inside), Some(node.clone()), "kept in an upgraded store too");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A slot left by a handoff is kept across a restart with the session it
+    /// was left in; one an older hub kept, which did not say it, is passed
+    /// over, and an older hub's own write to an upgraded store still goes in.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_left_slot_is_kept_with_its_session_and_an_older_hubs_is_passed_over() {
+        let dir = scratch("left-slots");
+        let mut ids = IdGen::new();
+        let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
+        let left = crate::handoff::LeftSlot { node: node.clone(), harness: "claude-code".into(), version: 2, through_seq: 9, used_tokens: Some(5_000), left_at: 1_000, session_generation: 3 };
+        let kept = |store: &Transcripts| store.left_slots().unwrap().remove(&thread).and_then(|mut slots| slots.remove("fg:claude-code"));
+        let (store, _out, _marks) = self::store(&dir, &node);
+        store.keep_left_slot(&thread, Some("fg:claude-code"), Some(left.clone()));
+        store.flush().await;
+        drop(store);
+        let (store, _out, _marks) = self::store(&dir, &node);
+        assert_eq!(kept(&store), Some(left.clone()));
+        store.flush().await;
+        drop(store);
+        // As an older hub left it, opened twice: the column is added once.
+        Connection::open(dir.join("transcripts.db")).unwrap().execute_batch("ALTER TABLE handoff_left_slots DROP COLUMN session_generation").unwrap();
+        for _ in 0..2 {
+            let (store, _out, _marks) = self::store(&dir, &node);
+            assert_eq!(kept(&store), None, "its session is not known");
+            store.flush().await;
+        }
+        // An older hub put back, then this one again.
+        let conn = Connection::open(dir.join("transcripts.db")).unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO handoff_left_slots (thread, slot, node, harness, version, through_seq, used_tokens, left_at) VALUES (?1, 'fg:claude-code', ?2, 'claude-code', 2, 9, 5000, 1000)",
+            params![thread.as_str(), node.as_str()],
+        )
+        .unwrap();
+        drop(conn);
+        let (store, _out, _marks) = self::store(&dir, &node);
+        assert_eq!(kept(&store), None);
+        store.keep_left_slot(&thread, Some("fg:claude-code"), Some(left.clone()));
+        store.flush().await;
+        assert_eq!(kept(&store), Some(left), "kept anew in an upgraded store");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A turn's start is known never to have left only while every frame sent
+    /// for it found its connection gone: one put on a line may have reached
+    /// its node, whatever came of the others, and so may one of a first the
+    /// hub is not sure of.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_start_is_known_never_to_have_left_only_where_no_line_took_it() {
+        let dir = scratch("never-left");
+        let mut ids = IdGen::new();
+        let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
+        let (store, _out, _marks) = self::store(&dir, &node);
+        let frame = HubFrame::Interrupt(pill_proto::wire::ThreadOrder { id: "a-start".into(), thread: thread.clone() });
+        // The node's line is connection 1; 7 is gone.
+        for (sends, never_left) in [
+            (&[(7, true)][..], true),
+            (&[(7, true), (7, true)], true),
+            (&[(7, true), (1, true)], false),
+            (&[(7, true), (1, true), (7, false)], false),
+            (&[(1, true), (7, false)], false),
+            (&[(7, false)], false),
+        ] {
+            let turn = format!("turn:{sends:?}");
+            for (conn, first) in sends {
+                store.send_start_on(&node, *conn, &frame, &thread, &turn, *first);
+            }
+            store.flush().await;
+            assert_eq!(store.start_never_left(&thread, &turn), never_left, "{sends:?}");
+            assert!(!store.start_never_left(&thread, "another"), "{sends:?}");
+        }
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }

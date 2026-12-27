@@ -11,7 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use pill_proto::transcript::EntryBody;
 use pill_proto::vm::{Isolation, VmDriverKind, VmNetwork, VmReport, VmSettings};
 use pill_proto::wire::{
-    Applied, EntryFrame, NodeFrame, PreviewMade, PreviewsMade, Steer, TurnMark, TurnOutcome, ATTACHMENT_NOTES_FEATURE, CROSS_HARNESS_HANDOFF_FEATURE, HUB_COMPACT_FEATURE, NATIVE_PDF_FEATURE, PREVIEWS_MADE_FEATURE, PROJECT_MENTIONS_FEATURE, STEER_ONLY_RUNNING_FEATURE, THREAD_ENTRY_FEATURE, WIRE_VERSION,
+    Applied, EntryFrame, NodeFrame, PreviewMade, PreviewsMade, Steer, TurnMark, TurnOutcome, ATTACHMENT_NOTES_FEATURE, CROSS_HARNESS_HANDOFF_FEATURE, HUB_COMPACT_FEATURE, NATIVE_PDF_FEATURE, PREVIEWS_MADE_FEATURE, PROJECT_MENTIONS_FEATURE, DRAINING_SLOTS_FEATURE, SESSION_ROTATION_FEATURE, STEER_ONLY_RUNNING_FEATURE, THREAD_ENTRY_FEATURE, WIRE_VERSION,
 };
 use pill_proto::{Envelope, Output, TurnMention};
 use serde_json::json;
@@ -1016,5 +1016,98 @@ async fn a_folder_that_failed_without_a_version_stays_failed_until_a_later_word(
     }
     world.tell(says(&world, conn, "ready", 3, 3, 22)).await;
     assert_eq!(world.folder().await.state, SourceState::Ready);
+    world.end().await;
+}
+
+/// A turn that takes up a slot still draining starts no session, so its frame
+/// sent again is told nothing of the rotation pending, which waits. Where that
+/// frame is known never to have left the hub, its line gone as it was handed,
+/// what is sent on the next one starts its harness afresh (the slot is not
+/// taken up any more): it is told the rotation's note, and ends it. Where the
+/// line before had it, its node may have taken it: nothing is told, and the
+/// rotation is owed still.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_to_take_up_a_draining_slot_starts_afresh_only_where_its_frame_never_left() {
+    let rotates: Vec<&str> = READS.iter().copied().chain([SESSION_ROTATION_FEATURE, DRAINING_SLOTS_FEATURE]).collect();
+    for left in [false, true] {
+        let world = World::start_on(&format!("take-up-left-{left}"), "mock").await;
+        world.command("other-harness", "harness.add", json!({ "name": "b-harness", "version": "1" })).await;
+        let (mut old, go) = world.dial_into_the_window(&rotates).await;
+        world.up(&go).await;
+        world.ran(&mut old).await;
+        world.command("away", "thread.handoff", json!({ "thread": world.thread, "model": "m-1", "harness": "b-harness" })).await;
+        world.command("go-on", "thread.send", json!({ "thread": world.thread, "text": "Go on in b" })).await;
+        let away = old.made_and_handed().await;
+        assert!(away.handoff.as_ref().is_some_and(|handoff| handoff.drains), "the premise: its slot drains: {:?}", away.handoff);
+        old.begin(&away, 4).await;
+        old.piece(5, Some(EntryBody::Text { text: "Done in b.".into() }), None).await;
+        old.piece(6, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false })).await;
+        world.row_is("its turn in b over", |row| row.turn.is_none() && row.rotation.session_generation == 1).await;
+        world.hub.settle().await;
+        world.command("rotate", "thread.rotate", json!({ "thread": world.thread, "handoff": "Export half done." })).await;
+        world.command("back", "thread.handoff", json!({ "thread": world.thread, "model": "m-1", "harness": "mock" })).await;
+        world.hub.settle().await;
+
+        let send = world.command("back-to-it", "thread.send", json!({ "thread": world.thread, "text": "Back to it" }));
+        let (mut line, go) = if left {
+            send.await;
+            let first = old.turn().await;
+            assert!(first.handoff.as_ref().is_some_and(|handoff| handoff.delta.is_some()), "the premise: taken up again: {:?}", first.handoff);
+            assert!(!first.message.context.as_deref().unwrap_or_default().contains("Export half done."), "told no note");
+            world.dial_into_the_window(&rotates).await
+        } else {
+            let on = world.stopped_at("dispatch:linked", send).await;
+            let (mut line, go) = world.dial_into_the_window(&rotates).await;
+            on.notify_one();
+            line.hears_nothing("made for the line before").await;
+            // Known never to have left only once the writer came to it.
+            world.hub.transcripts.flush().await;
+            (line, go)
+        };
+        world.up(&go).await;
+        let back = line.made_and_handed().await;
+        assert_eq!(back.message.text, "Back to it");
+        assert!(back.handoff.as_ref().is_some_and(|handoff| handoff.delta.is_none()), "its slot is taken up no more: {:?}", back.handoff);
+        let told = back.message.context.as_deref().unwrap_or_default().contains("Export half done.");
+        assert_eq!(told, !left, "left {left}: {:?}", back.message.context);
+        line.begin(&back, 7).await;
+        world.shows_open(true).await;
+        world.hub.settle().await;
+        let row = world.row().await;
+        assert_eq!((row.rotation.session_generation, row.rotation.is_pending()), if left { (1, true) } else { (2, false) }, "left {left}: {:?}", row.rotation);
+        world.end().await;
+    }
+}
+
+/// A compaction the hub sends into a thread's Isolated VM says it is there, as
+/// any turn sent there does, where nothing did before (a store from before it
+/// was kept).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_compaction_sent_to_a_vm_is_noted_as_sent_there() {
+    let world = World::start_on("compact-in-vm", "claude-code").await;
+    let vm: Vec<&str> = READS.iter().copied().chain([HUB_COMPACT_FEATURE, "microvm", "microvm_network"]).collect();
+    let (mut line, go) = world.dial_into_the_window(&vm).await;
+    world.up(&go).await;
+    let node = world.node.clone();
+    let until = tokio::time::Instant::now() + SOON;
+    loop {
+        let id = node.clone();
+        let row = world.hub.record.read(move |store| store.find::<pill_proto::Node>(id.as_str())).await.unwrap().unwrap();
+        if row.microvm.is_some_and(|vm| vm.available) {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < until, "its VM is in the record");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let sent_to_vm = || world.hub.transcripts.view(&world.thread).and_then(|view| view.sent_to_vm).map(|node| *node);
+    world.command("target", "thread.set_target", json!({ "thread": world.thread, "target": format!("vm:{node}") })).await;
+    world.ran(&mut line).await;
+    assert_eq!(sent_to_vm(), Some(node.clone()), "the premise: its turn was sent there");
+    world.hub.transcripts.set(&world.thread, Meta::SentToVm(None));
+    world.command("compact", "thread.compact", json!({ "thread": world.thread })).await;
+    world.command("next", "thread.send", json!({ "thread": world.thread, "text": "Where were we?" })).await;
+    let compact = line.turn().await;
+    assert!(compact.compact.is_some() && compact.isolated.is_some(), "a compaction first, in the VM: {:?}", compact.message);
+    assert_eq!(sent_to_vm(), Some(node));
     world.end().await;
 }

@@ -592,6 +592,21 @@ fn waits_for_a_routine(row: &Thread, pending: &PendingSessionRotation, by: &Acto
     !pending.include_recent && pending.by == RotationBy::Routine && !routines_only
 }
 
+/// Whether a turn for a message from `by` that starts its harness afresh
+/// anyway takes the rotation `row` has pending ([`subsumed_for`]): not where
+/// none is, nor a routine's clear it must leave for a routine's own message.
+pub fn takes_pending(row: &Thread, by: &Actor) -> bool {
+    row.rotation.rotation_pending.as_ref().is_some_and(|pending| !waits_for_a_routine(row, pending, by))
+}
+
+/// Whether a fresh start that ended session `generation` of `row`, as `row`
+/// stands before the record is told ([`started`]), did no rotation: it told
+/// none (`stamp`, [`Subsumed::stamp`]), and one pending stays so. A stamp not
+/// known, or a session ended already, is never taken for that.
+pub fn takes_none(row: &Thread, generation: u64, stamp: Option<u64>) -> bool {
+    stamp == Some(0) && row.rotation.session_generation == generation && row.rotation.rotation_pending.as_ref().is_none_or(|pending| pending.newer_than(stamp))
+}
+
 /// The fresh session a thread's turn was sent and its node has not yet
 /// answered: the frame (`{turn}:{message}`) whose `StartTurn` asks for it,
 /// the session it ends and the brief it was told. Kept by the runner in
@@ -616,7 +631,8 @@ pub struct FreshSent {
     /// A turn that took up a slot still draining (a handoff back to a harness
     /// whose background work goes on): its live session goes on, so it starts
     /// none, and the rotation stays pending, told nothing. The same frame
-    /// sent again starts none either.
+    /// sent again starts none either, unless none of it ever left the hub
+    /// ([`crate::transcripts::Transcripts::start_never_left`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reclaimed: bool,
     /// The pending rotation's stamp as the brief (or a subsumed start's
@@ -1068,6 +1084,38 @@ mod tests {
         let mut before = serde_json::to_value(&sent).unwrap();
         before.as_object_mut().unwrap().remove("reclaimed");
         assert!(!serde_json::from_value::<FreshSent>(before).unwrap().reclaimed, "one kept before this was");
+    }
+
+    /// A turn that starts its harness afresh takes the rotation pending but
+    /// for a routine's clear it must leave for a routine's own message, as it
+    /// is told none of it ([`subsumed_for`]).
+    #[test]
+    fn a_fresh_start_takes_the_rotation_pending_but_a_routines_clear() {
+        let mut row = thread();
+        assert!(!takes_pending(&row, &member()), "none is pending");
+        for (by, include_recent, members) in [(RotationBy::Member, true, true), (RotationBy::Member, false, true), (RotationBy::Routine, true, true), (RotationBy::Routine, false, false)] {
+            row.rotation.rotation_pending = Some(PendingSessionRotation::asked(T0, None, by, include_recent, 7));
+            assert_eq!(takes_pending(&row, &member()), members, "{by:?}, carrying the conversation: {include_recent}");
+            assert_eq!(subsumed_for(&row, "m1", &member(), None, true, true).stamp, Some(if members { 7 } else { 0 }), "{by:?}, {include_recent}: told as it takes it");
+            assert!(takes_pending(&row, &routine()), "{by:?}, {include_recent}: a routine's message takes any");
+        }
+    }
+
+    /// A fresh start that told no rotation did none only while the one pending
+    /// stays so: never where what it told is not known, nor for a row from
+    /// before stamps were kept, whose rotation it ends.
+    #[test]
+    fn a_fresh_start_did_no_rotation_only_where_none_ends_with_it() {
+        let mut row = thread();
+        row.rotation.session_generation = 2;
+        assert!(takes_none(&row, 2, Some(0)));
+        assert!(!takes_none(&row, 2, None), "not known what it told");
+        assert!(!takes_none(&row, 1, Some(0)), "a session over already");
+        row.rotation.rotation_pending = Some(PendingSessionRotation::asked(T0, None, RotationBy::Agent, true, 7));
+        assert!(takes_none(&row, 2, Some(0)), "asked for after what it told: still owed");
+        assert!(!takes_none(&row, 2, Some(7)), "told it");
+        row.rotation.rotation_pending = Some(PendingSessionRotation::asked(T0, None, RotationBy::Agent, true, 0));
+        assert!(!takes_none(&row, 2, Some(0)), "from before stamps: ended by it");
     }
 
     /// RB-1: a brief made now is stamped with the rotation as it stands; the

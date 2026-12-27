@@ -6248,6 +6248,111 @@ async fn a_turn_a_sandbox_begins_after_its_thread_moved_runs_no_views_action() {
     assert!(past(&said), "{said:?}");
 }
 
+/// A machine asks to give a task to a helper a live sandbox link still runs:
+/// refused before anything of it is written, so the helper stays held as left
+/// in its sandbox (`Thread::turn_off_machines`), which only a run on a machine
+/// ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_gives_no_task_to_a_helper_a_sandboxs_link_still_runs() {
+    let mut m = setup_many("sandbox-helper-elsewhere", &[("Lab Sandbox", PRIVATE)]).await;
+    let mac: NodeId = IdGen::new().id(1);
+    let key = "the-key-the-mac-was-given";
+    m.member.done("node.pair", json!({ "id": mac, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(key) }));
+    let (mut node, _) = common::StandIn::welcomed(&format!("ws://{}", m.hub.node_address()), mac.as_str(), key).await;
+    wait_for("the Mac, connected", || m.hub.nodes.outbox().connected(&mac)).await;
+    let helper = thread_at(&mut m, "Helps", "sandbox:auto");
+    m.member.done("thread.send", json!({ "thread": helper, "text": "Go" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let seq = start_turn(&mut conn, &helper).await;
+    turn_placed(&m.hub, &helper).await;
+    let last = end_turn(&mut conn, &helper, seq).await;
+    m.member.at_rest(helper.as_str(), last - 1, WITHIN);
+
+    // The thread it helps runs on the Mac.
+    let parent = thread_at(&mut m, "Moved to the Mac", &format!("node:{mac}"));
+    m.member.done("thread.send", json!({ "thread": parent, "text": "Go on" }));
+    let turn = node.until("the parent's turn", |f| if let HubFrame::StartTurn(t) = f { Some(t.clone()) } else { None }).await;
+    node.applied(&turn.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&parent, 1, started()))).await;
+    wait_for("the parent's turn, open", || m.hub.transcripts.view(&parent).is_some_and(|v| v.turn_open)).await;
+    change_row(&m.hub, &helper, &format!("json_set(body, '$.parent', json('{{\"thread\":\"{parent}\",\"as\":\"helper\"}}'))"));
+    m.hub.settle().await;
+    let link = m.hub.sandbox_links.live(&helper).expect("its link, connected");
+    assert_eq!(m.hub.transcripts.view(&helper).and_then(|v| v.runner()), Some(link), "the premise: its sandbox runs it");
+    let before = row_of(&m.hub, &helper).await;
+    assert!(before.turn_off_machines.is_some() && before.turn.is_none(), "the premise: idle, left in its sandbox: {before:?}");
+
+    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Helps".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+    node.send(&NodeFrame::Helper(asked)).await;
+    let refused = node.until("the refusal", |f| if let HubFrame::HelperRefused(r) = f { Some(r.clone()) } else { None }).await;
+    assert_eq!((&refused.helper, refused.reason.as_str()), (&helper, "that thread lives on another machine"));
+    m.hub.settle().await;
+    let after = row_of(&m.hub, &helper).await;
+    assert_eq!((after.rev, &after.turn_off_machines, after.state), (before.rev, &before.turn_off_machines, before.state), "nothing written: {after:?}");
+}
+
+/// A View a sandbox's turn publishes is checked before the record is told of
+/// it (its file read here, held open): the thread placed on the machine
+/// meanwhile, its action there waits for that machine's owner all the same,
+/// and that machine is asked nothing of it. The same over the sandbox's link
+/// and by the hub's socket.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_view_published_from_a_sandbox_approves_nothing_on_the_machine_its_thread_is_placed_on_meanwhile() {
+    const PAGE: &str = "<!doctype html><html><head><style>.u-page{padding:16px;color:var(--u-text)}</style></head>\
+<body><main class=\"u-page\"><h2>Release board</h2></main><script>pill.ready();</script></body></html>";
+    for over_the_link in [true, false] {
+        let mut m = setup_many(&format!("sandbox-view-moved-{over_the_link}"), &[("Lab Sandbox", PRIVATE)]).await;
+        let mac: NodeId = IdGen::new().id(1);
+        let key = "the-key-the-mac-was-given";
+        m.member.done("node.pair", json!({ "id": mac, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(key) }));
+        let (mut node, _) = common::StandIn::welcomed(&format!("ws://{}", m.hub.node_address()), mac.as_str(), key).await;
+        wait_for("the Mac, connected", || m.hub.nodes.outbox().connected(&mac)).await;
+        let project = m.member.created("project.create", json!({ "name": "Site" }));
+        let thread = ThreadId::parse(&m.member.created("thread.create", json!({ "project": project, "title": "Builds the board", "harness": "a-harness" }))).unwrap();
+        m.member.done("thread.set_target", json!({ "thread": thread, "target": "sandbox:auto" }));
+        m.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+        let mut conn = m.provs[0].sandboxd.next().await;
+        start_turn(&mut conn, &thread).await;
+        let turn = turn_placed(&m.hub, &thread).await.turn.expect("its turn");
+
+        let args = json!({ "slug": "board", "title": "Board", "path": "dist/index.html", "actions": [{ "name": "prs", "script": "#!/bin/sh\ncat\n", "target_node": mac }] });
+        let by_socket = if over_the_link {
+            conn.send(&NodeFrame::ToolCall(pill_proto::wire::ToolCallFrame { call: "c-view".into(), thread: thread.clone(), tool: "sidebar_page_upsert".into(), arguments: args, at: now_ms() })).await;
+            None
+        } else {
+            let socket = m.hub.config.socket.clone();
+            let token = m.hub.tokens.for_thread(&thread, pill_hub::Clock::now(m.clock.as_ref())).unwrap();
+            Some(tokio::task::spawn_blocking(move || {
+                let mut client = Client::connect(&socket, json!({ "kind": "thread", "token": token }));
+                wait_token_good(&mut client);
+                client.cmd("sidebar_page.upsert", args)
+            }))
+        };
+        let order = conn.until("the View's file, read in its sandbox", file_read_of).await;
+
+        // Set to the Mac and said to run there while its file is read.
+        m.member.done("thread.set_target", json!({ "thread": thread, "target": format!("node:{mac}") }));
+        let start = pill_proto::command::TurnStart { thread: thread.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false };
+        m.hub.record.hub(format!("on-the-mac-{thread}"), Command::HubTurnStarted(start)).await.unwrap();
+        let (by, on) = (pill_proto::Actor::Thread { thread: thread.clone() }, mac.clone());
+        assert!(m.hub.record.read(move |s| s.sidebar_page_publisher_owns(&by, &on)).await.unwrap(), "the premise: judged by where it is now, it would approve its own");
+
+        conn.send(&piece_for(&order, PAGE.as_bytes(), None)).await;
+        match by_socket {
+            Some(sent) => drop(sent.await.unwrap().expect("published")),
+            None => {
+                let result = conn.until("the call's result", |f| if let HubFrame::ToolResult(r) = f { Some(r.clone()) } else { None }).await;
+                assert_eq!((result.call.as_str(), result.error.as_deref()), ("c-view", None), "{result:?}");
+            }
+        }
+        let page = m.hub.record.read(|s| s.all::<pill_proto::SidebarPage>()).await.unwrap().into_iter().find(|page| page.slug == "board").expect("published");
+        assert_eq!(page.actions.iter().map(|action| (action.name.as_str(), action.target_node.as_ref())).collect::<Vec<_>>(), [("prs", Some(&mac))]);
+        assert!(page.approved.is_empty(), "over its link {over_the_link}: {:?}", page.approved);
+        let asked = tokio::time::timeout(Duration::from_millis(400), node.until("no check on the Mac", |f| serde_json::to_string(f).unwrap().contains("prs").then_some(()))).await;
+        assert!(asked.is_err(), "over its link {over_the_link}: the Mac was asked of its action");
+    }
+}
+
 /// The same, its work come to straddle a sealed wall meanwhile: the record
 /// refuses it its sandbox, so its turn ends and is stopped on the link,
 /// never left running where nothing may know of it. The sandbox the turn

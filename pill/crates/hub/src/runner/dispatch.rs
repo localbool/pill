@@ -1089,8 +1089,11 @@ pub(super) enum Refusal {
     /// A real refusal: a notice says why, and the message waits, refused,
     /// until something changes.
     Told,
-    /// A start the hub's own stop cut short: nothing failed, so nothing is
-    /// said, and the message runs once the thread is taken up again.
+    /// A start that did not fail, so nothing is said: one the hub's own stop
+    /// cut short, whose message runs once the thread is taken up again; or one
+    /// refused as its thread was moved off the cloud sandbox it was being
+    /// placed in ([`Runner::place_moved_off`]), whose message, refused by
+    /// nothing, is placed again at once where the thread runs now.
     Quiet,
 }
 
@@ -4014,7 +4017,14 @@ impl Runner {
         // ask and the send again.
         let frame = sent_value(row.turn.as_ref(), &message.id);
         let kept = self.fresh_sent.get(thread).filter(|sent| sent.frame == frame).cloned().or_else(|| view_now.rotation_sent.clone().filter(|sent| sent.frame == frame));
-        let first_sent = kept.is_none() && !handed;
+        // One known never to have left the hub (its connection was gone each
+        // time) is a first send as well: its node knows nothing of it. So one
+        // that was to take up a slot still draining, which marks it as
+        // starting no session, starts afresh now if that slot is not to be
+        // taken up any more. Where its node may have it, it stays marked.
+        let never_left = handed && self.transcripts.start_never_left(thread, &frame);
+        let kept = kept.filter(|sent| !(sent.reclaimed && never_left));
+        let first_sent = kept.is_none() && (!handed || never_left);
         let rotated = if !starts_fresh && speaks.session_rotation {
             crate::session_rotation::fresh_or_resent(&row, &frame, &message.by, kept.as_ref(), first_sent)
         } else {
@@ -4453,7 +4463,7 @@ impl Runner {
                     let covered = if view_now.ended_seq > 0 && !view_now.turn_open { view_now.ended_seq.min(last) } else { last };
                     let resume = self.nh3_fill(&mut compiled.payload, &row, speaks.draining_slots, covered, view_now.context_used, shrinks);
                     if let Some(version) = resume {
-                        let resumed = Box::pin(self.delta_resume(thread, &node, &compiled.payload.to_slot, version, last, &row.versions, &handoff_caps, row.rotation.is_pending())).await;
+                        let resumed = Box::pin(self.delta_resume(thread, &node, &compiled.payload.to_slot, version, last, &row.versions, &handoff_caps, row.rotation.session_generation, crate::session_rotation::takes_pending(&row, &message.by))).await;
                         if let Some((_, Some(live))) = &resumed {
                             (reclaimed, subsumed, taken_up) = (true, None, Some(*live));
                         }
@@ -4587,7 +4597,7 @@ impl Runner {
         // its lease draining first, in place: the process there may still
         // finish work as its own harness. Elsewhere, the thread's token.
         let token = if speaks.draining_slots {
-            match self.slot_token(thread, &node, handoff.as_mut().map(|((payload, _), _)| payload), &auth_harness) {
+            match self.slot_token(thread, &node, handoff.as_mut().map(|((payload, _), _)| payload), &auth_harness, row.rotation.session_generation) {
                 Ok(lease) => lease,
                 // Never the thread's own token in its place (Review 1 M2):
                 // that one is a caller of the hub's tools, and every slot's
@@ -4857,7 +4867,7 @@ impl Runner {
         if let Some(sent) = &fresh_sent {
             self.transcripts.set(thread, Meta::RotationSent(Some(sent.clone())));
         }
-        self.transcripts.send_after_on(&node, connection, &HubFrame::StartTurn(start));
+        self.transcripts.send_start_on(&node, connection, &HubFrame::StartTurn(start), thread, &frame, first_sent);
         self.chunked.preps.hop(thread, Hop::Sent);
         // Sent in a fresh session: the context the old one had in use is
         // no longer the thread's (#52276).
@@ -5521,7 +5531,8 @@ impl Runner {
         self.fail_turn(thread, message, why).await;
     }
 
-    /// A turn placed in a cloud sandbox its thread was moved off meanwhile
+    /// A turn placed in a cloud sandbox its thread was moved off meanwhile, to
+    /// a machine or another provider's sandbox
     /// ([`pill_record::MOVED_OFF_SANDBOX`]), nothing of it sent: it ends
     /// Interrupted, with no notice and its message not refused
     /// ([`Refusal::Quiet`]), so the thread asks for a turn again as that end
@@ -5665,8 +5676,9 @@ impl Runner {
     /// demoted (Review 1 M3): a process on the thread's own token (warm from
     /// before) is never left draining unleased. Refused (an ended thread, a
     /// stale generation): the turn is not sent at all (Review 1 M2).
+    /// `session_generation`: the thread's now, kept with the slot it leaves.
     #[inline(never)]
-    pub(super) fn slot_token(&mut self, thread: &ThreadId, node: &NodeId, handoff: Option<&mut pill_proto::wire::HandoffPayload>, harness: &str) -> Result<String, String> {
+    pub(super) fn slot_token(&mut self, thread: &ThreadId, node: &NodeId, handoff: Option<&mut pill_proto::wire::HandoffPayload>, harness: &str, session_generation: u64) -> Result<String, String> {
         let generation = handoff.as_ref().map(|payload| payload.generation);
         if let Some(payload) = handoff {
             let leaves = payload.from_slot.clone().filter(|from| *from != payload.to_slot);
@@ -5685,6 +5697,7 @@ impl Runner {
                     through_seq: payload.through_seq,
                     used_tokens: payload.from_used_tokens,
                     left_at: self.clock.now(),
+                    session_generation,
                 };
                 self.transcripts.keep_left_slot(thread, Some(&from_slot), Some(left.clone()));
                 self.left_slots.entry(thread.clone()).or_default().insert(from_slot, left);
@@ -5702,6 +5715,19 @@ impl Runner {
             self.ask_again(thread);
         }
         Ok(lease)
+    }
+
+    /// `thread`'s session `from` ended as a turn started another harness
+    /// afresh, telling and taking no rotation: a slot left in it is as good to
+    /// go back to as before, so it is kept with the session after it. One left
+    /// before a rotation or a clear was done keeps the session it was left in,
+    /// and is resumed no more ([`crate::handoff::rotated_since`]).
+    fn left_slots_go_on(&mut self, thread: &ThreadId, from: u64) {
+        let Some(slots) = self.left_slots.get_mut(thread) else { return };
+        for (slot, left) in slots.iter_mut().filter(|(_, left)| left.session_generation == from) {
+            left.session_generation = from + 1;
+            self.transcripts.keep_left_slot(thread, Some(slot), Some(left.clone()));
+        }
     }
 
     /// No resume of `thread`'s slot `slot` is weighed any more (NH-3).
@@ -5805,12 +5831,18 @@ impl Runner {
     /// whole conversation alone.
     ///
     /// With it, the session it takes up again where that slot still drains
-    /// ([`LiveSlot`]). With a rotation pending (`rotates`) only such a one is:
-    /// what it runs in the background is never cut off for a rotation, which
-    /// waits. Any other was left before the fresh session asked for since, so
-    /// it is not resumed: the thread starts afresh, as asked.
+    /// ([`LiveSlot`]). With a rotation pending that this turn takes
+    /// (`rotates`, [`crate::session_rotation::takes_pending`]) only such a one
+    /// is: what it runs in the background is never cut off for a rotation,
+    /// which waits. Any other was left before the fresh session asked for
+    /// since, so it is not resumed: the thread starts afresh, as asked.
+    ///
+    /// Neither is once a rotation or a clear was done elsewhere since it was
+    /// left ([`crate::handoff::rotated_since`], `session_generation` the
+    /// thread's now): nothing waits any more, and its session holds what the
+    /// thread's fresh one was started without.
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn delta_resume(&self, thread: &ThreadId, node: &NodeId, to_slot: &str, version: u32, last: u64, versions: &[pill_proto::ThreadVersion], caps: &crate::handoff::TargetCaps, rotates: bool) -> Option<(pill_proto::wire::DeltaResume, Option<LiveSlot>)> {
+    pub(super) async fn delta_resume(&self, thread: &ThreadId, node: &NodeId, to_slot: &str, version: u32, last: u64, versions: &[pill_proto::ThreadVersion], caps: &crate::handoff::TargetCaps, session_generation: u64, rotates: bool) -> Option<(pill_proto::wire::DeltaResume, Option<LiveSlot>)> {
         let left = self.left_slots.get(thread)?.get(to_slot)?.clone();
         // A slot still draining there is taken up again live, never started
         // beside itself: what came since is all it is told, however long the
@@ -5824,7 +5856,9 @@ impl Runner {
         // A live slot's detour is never bounded by turns or time (its
         // session runs on), but always by its window (Review 1 P2-5c).
         let budget = crate::handoff::resume_window(caps);
-        let refused = if live {
+        let refused = if crate::handoff::rotated_since(&left, session_generation) {
+            Some(crate::handoff::ROTATED_SINCE)
+        } else if live {
             if &left.node != node || left.version != version {
                 Some("another node or version")
             } else if left.used_tokens.unwrap_or(0).saturating_add(delta.tokens) > budget {
@@ -5833,7 +5867,7 @@ impl Runner {
                 None
             }
         } else {
-            crate::handoff::delta_refusal(&left, node, version, self.clock.now(), &delta, left.used_tokens, caps)
+            crate::handoff::delta_refusal(&left, node, version, session_generation, self.clock.now(), &delta, left.used_tokens, caps)
         };
         if let Some(why) = refused {
             eprintln!("pill-hub: thread {thread}'s slot {to_slot} is not resumed natively ({why}): it is given the whole conversation");
@@ -6726,7 +6760,16 @@ impl Runner {
             ),
         };
         if let Some(generation) = generation {
-            crate::session_rotation::started(&self.record, thread, generation, stamp, Some(frame)).await;
+            // A move to another harness starts a session there, counted as any
+            // is, though no rotation was done by it: read before it is noted,
+            // the one pending (if any) being none it told or took.
+            let moved_alone = subsumed && self.thread(thread).await.is_some_and(|row| crate::session_rotation::takes_none(&row, generation, stamp));
+            crate::session_rotation::started(&self.record, thread, generation, stamp, Some(frame.clone())).await;
+            // Only once the record says that very start is the session now:
+            // anything else leaves the slots as they were left, refused.
+            if moved_alone && self.thread(thread).await.is_some_and(|row| row.rotation.session_generation == generation + 1 && row.rotation.started_by.as_ref() == Some(&frame)) {
+                self.left_slots_go_on(thread, generation);
+            }
         }
     }
 
@@ -7924,7 +7967,7 @@ impl Runner {
             }
         };
         let token = if speaks.draining_slots {
-            match self.slot_token(thread, &node, None, &harness) {
+            match self.slot_token(thread, &node, None, &harness, row.rotation.session_generation) {
                 Ok(lease) => lease,
                 Err(why) => {
                     gave_up(self, why);
@@ -7994,6 +8037,8 @@ impl Runner {
             self.compact_asked.remove(thread);
         }
         self.later(Duration::from_millis(self.config.compact_deadline_ms), Msg::CompactDue { thread: thread.clone(), message });
+        // On disk before the frame goes, as any turn's is.
+        self.note_sent_to_vm(thread, start.isolated.is_some().then_some(&node));
         self.transcripts.send_after_on(&node, connection, &HubFrame::StartTurn(start));
         true
     }
