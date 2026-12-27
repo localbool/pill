@@ -504,7 +504,7 @@ test("Back is to where the page was left though its rows come in after it: Voice
 
 test("a page read to its foot once and opened again is at its top, and Back to it is too, not to where it was the time before", opts, async () => {
   try {
-    for (const [frame, path, title, row] of [["desktop", "places", "Places", rowOf("Providers and")], ["desktop", "models", "Models", rowOf("Antigravity")], ["iPad", "models", "Models", rowOf("Antigravity")], ["iPad", "general", "General", rowOf("Snooze intervals")], ["phone", "models", "Models", rowOf("Antigravity")]]) {
+    for (const [frame, path, title, row] of [["desktop", "places", "Places", `document.querySelector('.pls-nodes li.ndr button.pnm-in')`], ["desktop", "models", "Models", rowOf("Antigravity")], ["iPad", "models", "Models", rowOf("Antigravity")], ["iPad", "general", "General", rowOf("Snooze intervals")], ["phone", "models", "Models", rowOf("Antigravity")]]) {
       const what = `${frame}: ${title}`;
       await frameAs(frame, "skills");
       await open(path, title);
