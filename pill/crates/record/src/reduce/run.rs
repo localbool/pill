@@ -674,6 +674,10 @@ fn create_thread_minted(
         }
         None => None,
     };
+    let sandbox_image = match a.sandbox_image.as_deref() {
+        Some(asked) => super::places::named_image(asked, "sandbox_image")?,
+        None => None,
+    };
     if a.anywhere && (a.place.is_some() || a.target.is_some()) {
         return invalid("`anywhere` runs the discussion where the project's tasks run: leave out `place` and `target` with it");
     }
@@ -957,6 +961,7 @@ fn create_thread_minted(
         turn_in_sandbox: false,
         placed_by: None,
         sandbox_provider: None,
+        sandbox_image,
         turn_sandbox_provider: None,
         turn_sandbox_workspace: None,
         turn_in_vm: false,
@@ -1397,6 +1402,7 @@ pub(crate) fn discussion_create(ctx: &mut Ctx, a: &DiscussionCreate) -> R<Output
             claim_item: None,
             claim_lease_ms: None,
             expected_holder_role: None,
+            sandbox_image: None,
             first_message: None,
             speed: None,
             source: None,
@@ -1434,9 +1440,11 @@ fn named_by(actor: &Actor, title: &str) -> NamedBy {
 }
 
 /// A title from a first message: its first line, cut at a word to at
-/// most sixty characters.
+/// most sixty characters. A long paste's words are read with no mark around
+/// them.
 pub(crate) fn title_from(text: &str) -> String {
-    let line = text
+    let words = pill_proto::attach::strip_paste_marks(text);
+    let line = words
         .lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
@@ -4633,9 +4641,10 @@ pub(crate) fn whats_new_seen(ctx: &mut Ctx, a: &MemberWhatsNewSeen) -> R<Output>
 /// dropped: left out is unfolded), an order names each entry once with the
 /// rest following in the default order, the starred models are the whole
 /// list, and each switch (the hide-settled ones, `hide_settled_outcomes`,
-/// `hide_settled_threads`, `hide_settled_discussions`, and the sidebar
-/// section ones, `show_waiting_section`, `hide_working_section`,
-/// `hide_snoozed_threads`) is kept only when on.
+/// `hide_settled_threads`, `hide_settled_discussions`, the sidebar section
+/// ones, `show_waiting_section`, `hide_working_section`,
+/// `hide_snoozed_threads`, and a thread's `answers_only`) is kept only when
+/// on.
 /// Nothing changed, nothing is written; with nothing else kept, turning the
 /// last switch off leaves no `ui_prefs`.
 pub(crate) fn set_ui_prefs(ctx: &mut Ctx, a: &pill_proto::ui_prefs::MemberSetUiPrefs) -> R<Output> {
@@ -7303,6 +7312,7 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
         turn_in_sandbox: false,
         placed_by: None,
         sandbox_provider: None,
+        sandbox_image: None,
         turn_sandbox_provider: None,
         turn_sandbox_workspace: None,
         turn_in_vm: false,
@@ -11121,6 +11131,8 @@ pub(crate) fn thread_fork(ctx: &mut Ctx, a: &ThreadFork) -> R<Output> {
         turn_in_sandbox: false,
         placed_by: None,
         sandbox_provider: None,
+        // One made for it starts from what its source's did.
+        sandbox_image: source.sandbox_image.clone(),
         turn_sandbox_provider: None,
         turn_sandbox_workspace: None,
         turn_in_vm: false,

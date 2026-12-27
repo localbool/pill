@@ -898,8 +898,12 @@ describe("the wiring, read from its source", () => {
     assert.doesNotMatch(rules, /\.te-rj\{[^}]*display:none/);
     // M7: no drawer-only copies of the side region's shared mode rules. A drawer rule by its mode (itm_01MAES0Y: Dark's
     // lifted tone, the edge it drops) sets only `background` and `border-inline-start`, never place, size or layer.
-    assert.doesNotMatch(rules, /\.lnp\.te-assets\[data-mode=/);
-    const byMode = [...rules.matchAll(/([^{}]*\.lnp\.te-assets[^{}]*data-mode[^{}]*)\{([^}]*)\}/g)];
+    // High Contrast's frame (itm_01MAQD3Y) is a line and the box that holds it, and nothing else.
+    const BY_MODE = /([^{}]*\.lnp\.te-assets[^{}]*data-mode[^{}]*)\{([^}]*)\}/g;
+    const hc = rules.match(/@media \(forced-colors:active\)\{\n[\s\S]*?\n\}/)[0], usual = rules.replace(hc, "");
+    for (const [, sel, body] of hc.matchAll(BY_MODE)) assert.match(body, /^box-sizing:border-box;border(?:-inline-start)?:1px solid CanvasText(?:;border-bottom:0)?$/, sel.trim());
+    assert.doesNotMatch(usual, /\.lnp\.te-assets\[data-mode=/);
+    const byMode = [...usual.matchAll(BY_MODE)];
     assert.ok(byMode.length >= 2, "the drawer's tone rules by mode stand");
     for (const [, sel, body] of byMode) {
       const props = body.split(";").filter(Boolean).map((d) => d.split(":")[0].trim());
@@ -934,7 +938,7 @@ describe("the wiring, read from its source", () => {
     const over = (fg, f, bg) => fg.map((v, i) => v * f + bg[i] * (1 - f));
     const rules = css.replace(/\/\*[\s\S]*?\*\//g, "");
     // Its fill is `--control`, as Jump to latest's just under it: Dark's from the boards, Light's from app.css, which sets
-    // it a step down from the ground (`--u-control` is the ground itself there).
+    // it a step down from the ground.
     const hexIn = (text, re) => { const m = text.match(re); assert.ok(m, String(re)); return [1, 3, 5].map((i) => parseInt(m[1].slice(i, i + 2), 16)); };
     assert.match(read("design/board9c.css"), /\.pd,\.pd\[data-mode="ink"\]\{\s*[^}]*--control:var\(--pd-ink-3\)/);
     const fills = { Dark: hexIn(read("design/board9c.css"), /--pd-ink-3:(#[0-9a-f]{6})/i), Light: hexIn(read("design/app.css"), /\.bd \.scr\.pd\[data-mode=paper\]\{--control:(#[0-9a-f]{6})\}/i) };
@@ -953,7 +957,8 @@ describe("the wiring, read from its source", () => {
         assert.ok(ratio(over(ink, 0.8, under), under) >= 4.5, `${mode}: the lines on the ${f * 100}% fill`);
       }
       // The Outline's floating card, the reader's row (9%) under its number and its token.
-      const card = hex(role(block, "control"));
+      const control = role(block, "control");
+      const card = hex(role(block, control) ?? control);
       const row = over(ink, 0.09, card);
       assert.ok(ratio(quiet, card) >= 4.5, `${mode}: the Outline's second ink ${ratio(quiet, card).toFixed(2)}:1`);
       assert.ok(ratio(ink, row) >= 4.5, `${mode}: the reader's row`);
@@ -1152,6 +1157,16 @@ describe("the wiring, read from its source", () => {
     assert.match(of('.th>.te-ol[data-mode="over"]'), /border-inline-start:1px solid CanvasText$/);
     assert.match(of('.th>.te-ol[data-mode="sheet"]'), /border:1px solid CanvasText;border-bottom:0$/);
     assert.match(of(".th>.te-ol>.u-grab"), /forced-color-adjust:none;background:CanvasText$/, "over the kit's own on a phone (unified.css, under html[data-u-at])");
+    // itm_01MAQD3Y: the drawer's and its grip the same; beside the pane it keeps the panel's own line.
+    for (const mode of ["over", "sheet"]) assert.equal(of(`.th>.lnp.te-assets[data-mode="${mode}"]`), of(`.th>.te-ol[data-mode="${mode}"]`), `the drawer, ${mode}: framed as the Outline`);
+    assert.equal(of('.te-assets[data-mode="sheet"] .te-in::before'), of(".th>.te-ol>.u-grab"));
+    // Its list's scroll bar the Outline's, in the 8px the rows leave at the end: nothing moves as it comes and goes.
+    const BAR = '.te-assets[data-mode="sheet"] .te-bd';
+    assert.match(hc, /\n  @supports selector\(::-webkit-scrollbar\)\{\n    \.te-assets\[data-mode="sheet"\] \.te-bd\{/);
+    assert.equal(of(BAR), "scrollbar-gutter:stable;scrollbar-color:auto;padding-inline-end:0;forced-color-adjust:none");
+    assert.equal(of(`${BAR}>*`), of(".th>.te-ol .te-ol-list>*"));
+    assert.deepEqual(["", "-button", "-track", "-thumb"].map((p) => of(`${BAR}::-webkit-scrollbar${p}`)), ["width:8px", "display:none", "background:none", "border:2px solid transparent;border-radius:999px;background:CanvasText content-box"]);
+    assert.match(rules, /\n\.te-bd\{padding-block:2px 16px;padding-inline:8px\}/, "the 8px the bar takes");
     // The capsule: every part of the mark in the ink of the button's own words, and still (a background an animation holds is
     // forced to the page's own there, and the part is gone); a step with nowhere to go in the system's grey, once.
     assert.equal(of(".te-rows::before,.te-rows::after,.te-now,.te-rows[data-none]>.te-now"), "background:ButtonText;animation:none!important");
@@ -1206,6 +1221,10 @@ describe("the wiring, read from its source", () => {
     assert.equal(of(".te-assets .te-q"), "--text:FieldText;--ground:Field;forced-color-adjust:none;background:Field;color:FieldText;caret-color:FieldText;box-shadow:inset 0 0 0 1px ButtonBorder");
     assert.equal(of(".te-assets .te-q::placeholder"), "color:GrayText");
     assert.equal(of(".te-assets .te-q:focus-visible"), "box-shadow:inset 0 0 0 2px Highlight");
+    // Its glass and its files' marks whole, in the ink beside them. The glass raised: whole, it no longer paints over the
+    // field that follows it, whose fill is its own there.
+    assert.equal(of(".te-assets .te-qw>.te-qi"), "z-index:1;forced-color-adjust:none;color:FieldText;opacity:1");
+    assert.equal(of(".th>.te-assets .te-rb>.te-ri"), "color:inherit;opacity:1");
     // Another row lit, the reader's own steps back: no fill, a line.
     const BACK = '.th>.te-ol .te-list:has(.te-row[data-lit]) .te-row[aria-current="location"]:not([data-lit])';
     assert.equal(of(BACK), "color:CanvasText");

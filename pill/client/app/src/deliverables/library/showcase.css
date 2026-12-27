@@ -4,14 +4,17 @@
 .dlx-show{--_pad:clamp(12px,6.4cqi,18px);--_added:light-dark(#1E7A43,#3DB06C);--_removed:light-dark(#B42D4B,#EB5A78);
   --_foot:linear-gradient(#000 calc(100% - clamp(48px,30cqb,60px)),rgb(0 0 0/.25) calc(100% - 34px),transparent calc(100% - 10px)); /* taste-skill-ignore: an alpha mask that ends what runs on past the tile, faint by the plate and never cut through a line, not a decorative gradient */
   position:relative;container-type:size;aspect-ratio:4/3;overflow:hidden;border-radius:var(--u-r-window);background:var(--u-panel);color:var(--u-text);font:500 11px/16px var(--u-sans);text-align:start;user-select:none;-webkit-user-select:none}
+.dlx-show{--_paper:var(--u-control)}
+/* A sheet or a window lies over the tile: in Light the page's own tone, as the control there is a step darker than the tile. */
+html[data-mode=paper] .dlx-show{--_paper:var(--u-ground)}
 .dlx-show>*{pointer-events:none}
 .dlx-show img{display:block;border:0;-webkit-user-drag:none}
 @keyframes sp-in{from{opacity:0}}
 @media (prefers-reduced-motion:no-preference){.dlx-show>[data-fresh]{animation:sp-in var(--u-move) var(--u-ease)}}
-.sp{position:absolute;inset:0}
+.dlx-show>.sp{position:absolute;inset:0}
 
 /* ---- Words: a sheet of paper, its title and its first lines, more sheets under it the longer it is. */
-.sp-prose{--_sheet:var(--u-control);--_ink:var(--u-text);--_ink-2:var(--u-text-2);--_top:clamp(14px,8cqi,22px);position:absolute;inset:var(--_top) clamp(14px,9.5cqi,28px) 0;color:var(--_ink)}
+.sp-prose{--_sheet:var(--_paper);--_ink:var(--u-text);--_ink-2:var(--u-text-2);--_top:clamp(14px,8cqi,22px);position:absolute;inset:var(--_top) clamp(14px,9.5cqi,28px) 0;color:var(--_ink)}
 .sp-prose[data-paper=page]{--_sheet:#fff;--_ink:#121311;--_ink-2:#5a5c54}
 .sp-sheet{position:relative;display:flex;flex-direction:column;box-sizing:border-box;height:100%;overflow:hidden;padding:clamp(13px,7cqi,20px) clamp(13px,7.2cqi,20px) 0;border-radius:8px 8px 0 0;background:var(--_sheet);transition:transform var(--u-move) var(--u-ease)}
 .sp-under{position:absolute;inset:-5px 7px auto;height:16px;border-radius:7px 7px 0 0;background:color-mix(in srgb,var(--_sheet) 58%,var(--u-panel));transition:transform var(--u-move) var(--u-ease)}
@@ -129,8 +132,8 @@ html[data-mode=paper] .sp-picture[data-mat=ink]{background:#1d1e1b}
 .sp-strip>img{width:100%;aspect-ratio:var(--ratio);object-fit:cover;border-radius:3px;background:#fff}
 
 /* ---- A web page: itself in its window, under its own name. */
-.sp-site{position:absolute;inset:clamp(12px,6.4cqi,18px) clamp(12px,6.4cqi,18px) 0;display:grid;grid-template-rows:clamp(22px,10.4cqi,26px) minmax(0,1fr);overflow:hidden;border-radius:10px 10px 0 0;background:var(--u-control);transition:transform var(--u-move) var(--u-ease)}
-.sp-address{display:grid;place-items:center;min-width:0;padding:0 12%;background:color-mix(in srgb,var(--u-text) 9%,var(--u-control))}
+.sp-site{position:absolute;inset:clamp(12px,6.4cqi,18px) clamp(12px,6.4cqi,18px) 0;display:grid;grid-template-rows:clamp(22px,10.4cqi,26px) minmax(0,1fr);overflow:hidden;border-radius:10px 10px 0 0;background:var(--_paper);transition:transform var(--u-move) var(--u-ease)}
+.sp-address{display:grid;place-items:center;min-width:0;padding:0 12%;background:color-mix(in srgb,var(--u-text) 9%,var(--_paper))}
 .sp-address>span{max-width:100%;overflow:hidden;color:color-mix(in srgb,var(--u-text-2) 70%,var(--u-text));font:500 10.5px/16px var(--u-sans);text-overflow:ellipsis;white-space:nowrap}
 .sp-site>img{width:100%;height:100%;object-fit:cover;object-position:top;background:#fff}
 .sp-said{display:grid;align-content:start;gap:7px;padding:clamp(12px,6.4cqi,18px) var(--_pad) 0}

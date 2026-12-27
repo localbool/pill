@@ -903,3 +903,79 @@ fn a_passed_checks_account_is_kept_in_the_same_write() {
         assert_eq!(profile(&w, &home).account_label, after, "{state:?} {label:?}");
     }
 }
+
+/// A sign-in that may have been replaced, its machine gone quiet before it
+/// said so: not checked yet, under nobody's name, in one write. Nothing is
+/// found of it, so no failure is counted and no incident opened; said again
+/// it changes nothing, and a profile moved since is left as it is.
+#[test]
+fn a_profile_not_known_any_more_is_not_checked_yet_and_names_nobody() {
+    let mut w = World::new();
+    let mac = machine(&mut w, "Mac", 1);
+    let studio = machine(&mut w, "Studio", 2);
+    let connection = uber_on(&mut w, &mac);
+    let home = uber_profile(&mut w, "Home", None);
+    let here = IntegrationCheckedAt::of(w.store.find::<IntegrationConnectionRow>(connection.as_str()).unwrap().as_ref(), &profile(&w, &home));
+    let elsewhere = IntegrationCheckedAt { node: Some(studio), ..here.clone() };
+    let with = |state: ProfileAuthState, label: Option<&str>, at: &IntegrationCheckedAt| {
+        Command::HubIntegrationProfileChecked(IntegrationProfileChecked { account_label: label.map(str::to_owned), checked_at: Some(at.clone()), ..IntegrationProfileChecked::found(home.clone(), state, None) })
+    };
+    w.hub(with(ProfileAuthState::Ok, Some("old@example.com"), &here)).unwrap();
+    w.pass(1_000);
+    // Failing for now, too: what is let go of is more than its state.
+    checked(&mut w, &home, ProfileAuthState::Unreachable, Some("timed out"), true);
+    let before = profile(&w, &home);
+    assert_eq!((before.auth_state, before.account_label.as_str(), before.health_consecutive_failures), (ProfileAuthState::Ok, "old@example.com", 1));
+    assert!(before.last_health_error.is_some());
+
+    // Moved meanwhile: what was asked was asked of the place it left.
+    let moved = w.hub(with(ProfileAuthState::Unchecked, Some(""), &elsewhere)).unwrap();
+    assert!(matches!(moved.output, Output::Skipped { .. }), "{:?}", moved.output);
+    assert_eq!(profile(&w, &home), before);
+
+    w.hub(with(ProfileAuthState::Unchecked, Some(""), &here)).unwrap();
+    let row = profile(&w, &home);
+    assert_eq!((row.auth_state, row.account_label.as_str(), row.auth_reason.clone()), (ProfileAuthState::Unchecked, "", None));
+    assert_eq!((row.health_consecutive_failures, row.last_health_error.clone(), row.health_incident_epoch), (0, None, before.health_incident_epoch));
+    assert_eq!((row.last_tested_at, row.health_last_ok_at), (before.last_tested_at, before.health_last_ok_at), "no test ran");
+    // Again: nothing to do. A label alone is still kept, and none leaves it.
+    w.pass(1_000);
+    for label in [Some(""), None] {
+        let again = w.hub(with(ProfileAuthState::Unchecked, label, &here)).unwrap();
+        assert!(matches!(again.output, Output::Skipped { .. }), "{:?}", again.output);
+    }
+    w.hub(with(ProfileAuthState::Unchecked, Some("new@example.com"), &here)).unwrap();
+    w.hub(with(ProfileAuthState::Unchecked, None, &here)).unwrap();
+    assert_eq!(profile(&w, &home).account_label, "new@example.com");
+    // The next check that passes finds it good as ever.
+    w.hub(with(ProfileAuthState::Ok, None, &here)).unwrap();
+    assert_eq!(profile(&w, &home).auth_state, ProfileAuthState::Ok);
+}
+
+/// What was asked before a newer check, and never answered, says nothing of
+/// the sign-in that check found: whether the profile had been tested before
+/// it was asked, or never.
+#[test]
+fn an_answer_never_given_does_not_undo_a_check_made_since() {
+    let mut w = World::new();
+    let home = uber(&mut w);
+    let asked = |w: &World| profile(w, &home).last_tested_at.unwrap_or(0);
+    let not_known = |last_tested: Millis| Command::HubIntegrationProfileChecked(IntegrationProfileChecked { account_label: Some(String::new()), last_tested: Some(last_tested), ..IntegrationProfileChecked::found(home.clone(), ProfileAuthState::Unchecked, None) });
+    let signed_in = |label: &str| Command::HubIntegrationProfileChecked(IntegrationProfileChecked { account_label: Some(label.into()), ..IntegrationProfileChecked::found(home.clone(), ProfileAuthState::Ok, None) });
+    assert_eq!(asked(&w), 0, "never tested");
+    for label in ["first@example.com", "second@example.com"] {
+        let before = asked(&w);
+        w.pass(1_000);
+        w.hub(signed_in(label)).unwrap();
+        let kept = profile(&w, &home);
+        let late = w.hub(not_known(before)).unwrap();
+        assert!(matches!(late.output, Output::Skipped { .. }), "{:?}", late.output);
+        assert_eq!(profile(&w, &home), kept);
+    }
+    // Nothing since: it is not known any more.
+    let before = asked(&w);
+    w.pass(1_000);
+    w.hub(not_known(before)).unwrap();
+    let row = profile(&w, &home);
+    assert_eq!((row.auth_state, row.account_label.as_str()), (ProfileAuthState::Unchecked, ""));
+}

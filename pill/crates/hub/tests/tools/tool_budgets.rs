@@ -494,8 +494,10 @@ mod budget {
         // Appearance Wave A1 (2026-12-25): `appearance`, its fonts and a
         // theme's whole palette (`AppearancePrefsPatch`), +2_792 B, sent only
         // by a hub that offers it (`Catalog::without_appearance`). Was 3072
-        // (3043).
-        ("member_set_ui_prefs", 5888), // 5835
+        // (3043). Since the Discussions redesign
+        // (itm_01MAN74PGXM2KX29RNV06MJ1VA) also `answers_only`. Was 5888
+        // (5835).
+        ("member_set_ui_prefs", 6080), // 6011
         // Routines S1 (2026-12-09, Boat): a routine's programs (a watcher,
         // a gate, a script action, where each runs and an event's filter)
         // are its new shape, said flat (`RoutineScript`, `RoutineRunsOn`).
@@ -525,7 +527,8 @@ mod budget {
         // 2176) fit 2 KB since, and are off the list. Its size is no
         // matter to Pi, which never registers it eagerly (`PI_EAGER_SKIP`):
         // it may get shorter.
-        ("thread_create", 3136), // 3101
+        // Its sandbox's template (`sandbox_image`): was 3136 (3101).
+        ("thread_create", 3264), // 3210
         ("wait_add", 4544), // 4509
         ("rule_add", 4352), // 4333
         // HM-3 Step 4 (2026-12-10, Boat): a role's `auto_dispatch`. Was
@@ -613,7 +616,9 @@ mod budget {
         ("account_add", 2304), // 2262
         // Contact Wikis S1a (2026-12-14, boat.dev): `contact`, a contact's
         // wiki instead of a project's (its id's pattern alone, no words).
-        ("wiki_write", 2176), // 2113
+        // Hill-Climb 16B+17 (2026-12-26): `expected_version` said once and
+        // shorter. Was 2176 (2121).
+        ("wiki_write", 2112), // 2111
         ("node_vm_configure", 2176), // 2174
         ("git_account_add", 2112), // 2088
         ("place_update", 2112), // 2112
@@ -657,7 +662,8 @@ mod budget {
         // `max_sandboxes` and `max_threads` alongside main's per-provider
         // sizing fields (`max_size`, `max_vcpu`, `max_ram_gb`); lazy tool,
         // never core. Measured 2228 B on boat.dev.
-        ("sandbox_provider_update", 2240), // 2228
+        // Its default template (`default_image`): was 2240 (2228).
+        ("sandbox_provider_update", 2368),
     ];
 }
 

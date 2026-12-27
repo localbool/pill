@@ -1153,11 +1153,13 @@ pub struct ItemFile {
     /// Left out: outcome's, owing or caller thread's.
     #[serde(default)]
     pub project: Option<ProjectId>,
-    /// Left out, unfiled in the project.
+    /// Optional: omit if no open outcome fits (never stall direct work waiting
+    /// for a new outcome).
     #[serde(default)]
     pub outcome: Option<OutcomeId>,
-    /// With no outcome: the thread that owes it (outside any project, or a
-    /// discussion with no outcome).
+    /// With no outcome: the thread that owes it.
+    ///
+    /// One outside any project, or a discussion with no outcome.
     #[serde(default)]
     pub thread: Option<ThreadId>,
     pub title: String,
@@ -1197,14 +1199,15 @@ pub struct ItemFile {
     /// The most times it may run (each round, and each helper run on it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runs: Option<u32>,
-    /// Where the task must run: the thread that claims it is started there.
+    /// Where it must run: its claimer's thread starts there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<PlaceId>,
     /// Absolute/`~/` host paths read via hub (<=32, none in `~/.pill`, so no
     /// thread's own folder); relative paths use `touches`.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
-    /// The repository its work is in, one of its project's (`owner/name`).
+    /// Its work's repository, one of its project's (`owner/name`).
+    ///
     /// An outcome names none: each of its items says its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
@@ -1214,7 +1217,8 @@ pub struct ItemFile {
     /// Lanes, for the project's WIP limits.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub lanes: Vec<String>,
-    /// Relative repo files or folders 5+ levels deep, for overlaps.
+    /// Relative repo files or folders 5+ levels deep (never bare `src/` or
+    /// `test/`), for overlaps; omit if not known yet.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub touches: Vec<String>,
     /// Where its thread runs, this task alone, ahead of its role's
@@ -3731,14 +3735,21 @@ pub struct ThreadCreate {
     /// characters on one line. Checked as `thread.register` checks it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub short_desc: Option<String>,
-    /// With `short_desc`: files or leaf folders it changes (at most 12, 120
-    /// chars each).
+    /// With `short_desc`: files or folders 4+ levels deep (max 12, 120
+    /// chars).
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub focus_paths: Vec<String>,
     /// Where it runs: `sandbox:<id>`, `vm:<node>` or `node:<node>`. Default:
     /// its role's, else its project's, else the workspace's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<crate::targets::ExecTarget>,
+    /// Sandbox template (`t3os`).
+    ///
+    /// What the cloud sandbox made for it starts from. With several
+    /// providers to choose from, one that offers it is chosen. Left out (or
+    /// `default`): its provider's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_image: Option<String>,
     /// Files and folders it may read on any node (absolute or `~/...`, at
     /// most 32). Default: its starter's.
     ///
@@ -3805,7 +3816,7 @@ pub struct ThreadRegister {
     /// the answer says so.
     #[schemars(length(max = 180))]
     pub short_desc: String,
-    /// Files or leaf folders it changes (≤12, ≤120 characters each). Left
+    /// Files or folders 4+ levels deep (≤12, ≤120 characters each). Left
     /// out, kept; `[]` clears (read-only work); a list replaces.
     ///
     /// A file (`src/main.rs`, `Cargo.toml`) or a relative folder at least 4
@@ -4101,11 +4112,11 @@ pub struct ThreadAskPeer {
     /// The thread asked.
     pub thread: ThreadId,
     pub text: String,
-    /// The asking turn waits for the answer, up to `wait` milliseconds.
+    /// The asking turn waits for the answer, up to `wait` ms.
     #[serde(default, deserialize_with = "null_as_default")]
     pub blocking: bool,
-    /// Milliseconds a blocking question waits, any length; left out, until
-    /// it is answered, comes back, or the turn ends.
+    /// Milliseconds a blocking question waits; left out, until it is
+    /// answered, comes back, or the turn ends.
     #[serde(default)]
     pub wait: Option<Millis>,
 }
@@ -6582,6 +6593,12 @@ pub struct SandboxProviderUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub allow_macos: Option<bool>,
+    /// A template it offers; "": its own.
+    ///
+    /// What its Linux sandboxes, a thread's or a heavy job's, start from
+    /// when none is asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_image: Option<String>,
 }
 
 impl SandboxProviderUpdate {
@@ -8473,7 +8490,7 @@ commands! {
     "member.seen" => MemberSeen(MemberSeen), Member, None, "Mark a list (the Inbox, `needs_you`) read up to a revision, for every device of the member's. `what_changed` is a legacy wire key no screen writes.";
     "member.whats_new_seen" => MemberWhatsNewSeen(MemberWhatsNewSeen), Member, None, "Mark the What's New of a release dismissed, for every device of the member's: the member's own mark, never another's. A release version (semver); the mark only moves forward, an older release is skipped.";
     "member.mark_in_app_read" => MemberMarkInAppRead(MemberMarkInAppRead), Member, None, "Mark the member's In-app chat with his assistant read up to a time, for every device of his: his unread count and badge clear everywhere and the chat's notifications leave his other devices. His own mark, never another's; it only moves forward.";
-    "member.set_ui_prefs" => MemberSetUiPrefs(crate::ui_prefs::MemberSetUiPrefs), Member, None, "Change the member's own UI preferences, for every device of his, never another member's: Search's category order and folding, the sidebar's section order and folding, starred models, whether Settled outcomes, threads and discussions are hidden (Search still finds them), and which sidebar sections show (Waiting, Working, Snoozed). A patch: a field left out stays as it was.\n\nFolding merges by key; an order names each entry once, the rest following in the default order; starred models are the whole list (at most 100). `appearance` is how the app looks to him (theme, accent, fonts, code line wrap, terminal colors and at most 16 themes of his own): a patch itself, where `null` goes back to the default.";
+    "member.set_ui_prefs" => MemberSetUiPrefs(crate::ui_prefs::MemberSetUiPrefs), Member, None, "Change the member's own UI preferences, for every device of his, never another member's: Search's category order and folding, the sidebar's section order and folding, starred models, whether Settled outcomes, threads and discussions are hidden (Search still finds them), which sidebar sections show (Waiting, Working, Snoozed), and answers only in threads. A patch: a field left out stays.\n\nFolding merges by key; an order names each entry once, the rest following in the default order; starred models are the whole list (at most 100). `appearance` is how the app looks to him (theme, accent, fonts, code line wrap, terminal colors and at most 16 themes of his own): a patch itself, where `null` goes back to the default.";
     "member.set_notification_prefs" => MemberSetNotificationPrefs(crate::notifications::MemberSetNotificationPrefs), Member, None, "Change the member's own notification choices, for every device of his, never another member's: `enabled`, `categories`, `quiet_hours`, `suppress_when_focused_elsewhere` (quiet while another device is in use), `badge_source`, `preview_privacy`, `sound`, `category_sounds`, and per-device and per-project overrides (`null` lets one go). A patch: a field left out stays as it was.\n\nCategories `inbox_notices`, `inbox_asks_blocking`, `thread_done`, `discussion_done` (discussions listed under the member's Discussions, Hive's he took up included) and `agent_pings` are on unless chosen off; `inbox_asks_nonblocking`, `agent_activity` (discussions still under the project's Agent Activity, told quietly once settled) and `task_done` are off unless chosen on. `in_app_assistant` (the assistant's In-app messages) is on by default and Home's alone, never a project's; `quiet_hours.allow_in_app_assistant` lets it through quiet hours.";
     "device.pair" => DevicePair(DevicePair), Member, None, "Pair a device as the member's own: its name and `public_key` (`sha256:` and the digest of its token, in hex).";
     "device.rename" => DeviceRename(DeviceRename), Member, None, "Rename a device.";
@@ -10457,6 +10474,12 @@ mod tests {
         let said = spec.args["properties"]["focus_paths"]["description"].as_str().unwrap_or_default();
         let first = said.split("\n\n").next().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(first.contains("Left out, kept; `[]` clears (read-only work); a list replaces."), "{first}");
+        // Hill-Climb Wave 17: how deep a folder is, said as
+        // `thread_create` says it.
+        assert!(first.starts_with("Files or folders 4+ levels deep ("), "{first}");
+        let create = registry().into_iter().find(|spec| spec.name == "thread.create").expect("thread.create");
+        let said = create.args["properties"]["focus_paths"]["description"].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(said, "With `short_desc`: files or folders 4+ levels deep (max 12, 120 chars).");
         // Its first paragraph is all a model is shown, at most 160
         // characters of it (the hub's `FIELD_DESCRIPTION_CHARS`).
         assert!(first.chars().count() <= 160, "{} characters: {first}", first.chars().count());

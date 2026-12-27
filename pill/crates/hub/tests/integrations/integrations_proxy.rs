@@ -599,12 +599,30 @@ async fn github_pipes_input_names_endpoints_from_the_root_and_returns_long_outpu
         assert!(why.contains(&format!("`{word}` names a path outside this run's own folder")), "{asked:?}: {why}");
     }
 
-    // Up to 1024 KiB a stream when asked; more is held to it.
+    // Up to 1024 KiB a stream when asked; more is held to it. All of it
+    // given: nothing is said of seeing more.
     for (kb, bytes) in [(1024, 1024 * 1024), (4096, 1024 * 1024), (300, 300 * 1024)] {
         let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["run", "view", "42", "--log-failed"], "output_kb": kb })).await;
         let order = w.studio_runs_for(&call, "log").await;
         assert!(matches!(&order.op, IntegrationOp::Exec { max_output_bytes, .. } if *max_output_bytes == bytes), "{kb}: {:?}", order.op);
-        assert_eq!(w.result(&call).await.error, None);
+        let result = w.result(&call).await;
+        assert_eq!(result.error, None);
+        let answer: Value = serde_json::from_str(&result.content).unwrap();
+        assert!(answer["truncated"] == false && answer.get("note").is_none(), "{kb}: {answer}");
+    }
+    // Cut: the answer names `output_kb`, which a worker is not shown, until
+    // it was asked for all there is.
+    for (asked, names_it) in [(json!({}), true), (json!({ "output_kb": 1024 }), false)] {
+        let mut args = json!({ "integration": "github", "args": ["run", "view", "42", "--log-failed"] });
+        args.as_object_mut().unwrap().extend(asked.as_object().unwrap().clone());
+        let call = w.call(EXEC_TOOL, args).await;
+        let order = tokio::time::timeout(QUICK, w.studio.until("the studio's order", order_of)).await.expect("the studio is asked");
+        let ran = IntegrationRunOutput { exit_code: Some(0), stdout: "log".into(), truncated: true, ..IntegrationRunOutput::default() };
+        w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
+        let answer: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
+        let note = answer["note"].as_str().unwrap_or_else(|| panic!("{answer}"));
+        assert!(answer["truncated"] == true && answer["stdout"] == "log" && note.contains("narrower"), "{answer}");
+        assert_eq!(note.contains("`output_kb` (up to 1024)"), names_it, "{note}");
     }
 
     // Who is signed in, and the token's scopes; never the token.
@@ -1486,6 +1504,53 @@ async fn a_lost_pairing_signs_its_profile_out_but_never_one_moved_meanwhile() {
         assert!(asked.await.unwrap().is_err(), "the failed test says so either way");
         let row = w.client.get("row", json!({ "kind": "integration_profile", "id": id }))["row"].clone();
         assert_eq!(row["auth_state"] == "expired", !moves, "{slug}: {row}");
+    }
+}
+
+/// A live test opens a window in any connected browser, paired or not: one
+/// that passes signs its profile in only where the browser tested is paired
+/// (Wave L7-B). A profile bound to a browser that is not is signed out, or
+/// left so; one not bound yet, as a new browser's is while it is set up, is
+/// left unchecked until the browser it tests is paired. One paired again with
+/// another browser tests that one while still bound to the one before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passed_test_signs_a_profile_in_only_where_its_browser_is_paired() {
+    use pill_proto::integrations_exec::{ConnectedBrowser, ExtensionPairStatus};
+    let mut w = World::open("integrations-proxy-pair-unpaired", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE], Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    w.client.done("integration.connect", json!({ "integration_id": "your-browser", "default_node": studio }));
+    // `b-1` is connected; `paired` are those the helper keeps paired.
+    let pairings = |paired: &[&str]| {
+        let browsers = vec![ConnectedBrowser { browser_id: Some("b-1".into()), paired: paired.contains(&"b-1"), ..ConnectedBrowser::default() }];
+        IntegrationResult::PairStatus(ExtensionPairStatus { helper_installed: true, daemon_running: true, extension_connected: true, paired: !paired.is_empty(), browsers, paired_ids: Some(paired.iter().map(|id| (*id).to_owned()).collect()), ..ExtensionPairStatus::default() })
+    };
+    let unread = || IntegrationResult::Refused { reason: "the helper did not answer".into() };
+    // The browser the profile is bound to (`b-1` is tested), whether it was
+    // signed in, what the pairings read after the test say, and how it then
+    // stands.
+    let cases = [
+        ("signed-out", Some("b-1"), false, pairings(&["another"]), "expired"),
+        ("signed-in", Some("b-1"), true, pairings(&["another"]), "expired"),
+        ("paired", Some("b-1"), false, pairings(&["b-1"]), "ok"),
+        ("unread", Some("b-1"), false, unread(), "unchecked"),
+        ("setup-unpaired", None, false, pairings(&["another"]), "unchecked"),
+        ("setup-paired", None, false, pairings(&["b-1"]), "ok"),
+        ("again-unpaired", Some("b-0"), false, pairings(&["another"]), "expired"),
+        ("again-paired", Some("b-0"), false, pairings(&["b-1"]), "ok"),
+    ];
+    for (slug, bound, signed_in, read, stands) in cases {
+        let fields = bound.map_or_else(|| json!({}), |id| json!({ "browser_id": id }));
+        let id = w.client.created("integration.profile_add", json!({ "integration_id": "your-browser", "name": slug, "slug": slug, "account_label": slug, "capability_tier": "standard", "node": studio, "fields": fields }));
+        if signed_in {
+            w.hub.signed_in(&id);
+        }
+        let asked = w.pair_cmd(json!({ "integration": "your-browser", "step": "test", "profile": slug, "browser_id": "b-1" }));
+        w.studio_answers(IntegrationResult::PairTested { ok: true, reason: None }).await;
+        let poll = w.studio_answers(read).await;
+        assert!(matches!(poll.op, IntegrationOp::ExtensionPairPoll { .. }), "{slug}: {:?}", poll.op);
+        assert!(asked.await.unwrap().is_ok(), "{slug}: the browser answered");
+        let row = w.client.get("row", json!({ "kind": "integration_profile", "id": id }))["row"].clone();
+        assert_eq!(row["auth_state"], stands, "{slug}: {row}");
     }
 }
 
@@ -5104,12 +5169,13 @@ async fn an_output_file_lands_whole_in_the_threads_own_folder_and_never_inline()
     laptop_stats(&mut w, "/work/runner/out/fail.bin", None).await;
     let order = tokio::time::timeout(QUICK, w.studio.until("the studio's order", order_of)).await.expect("the studio is asked");
     assert!(matches!(&order.op, IntegrationOp::Exec { raw_stdout: true, max_output_bytes, .. } if *max_output_bytes == 16 * 1024), "{:?}", order.op);
-    let ran = IntegrationRunOutput { exit_code: Some(22), stdout_base64: Some(base64::engine::general_purpose::STANDARD.encode(b"\x00\xffnot found")), stderr: "HTTP 404".into(), ..IntegrationRunOutput::default() };
+    let ran = IntegrationRunOutput { exit_code: Some(22), stdout_base64: Some(base64::engine::general_purpose::STANDARD.encode(b"\x00\xffnot found")), stderr: "HTTP 404".into(), truncated: true, ..IntegrationRunOutput::default() };
     w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
     let (kept, chunks, _) = laptop_saves(&mut w).await;
     assert_eq!((kept.as_slice(), chunks), (&b"\x00\xffnot found"[..], 1));
     let answer: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
     assert_eq!((answer["exit_code"].as_i64(), answer["bytes"].as_u64()), (Some(22), Some(11)), "{answer}");
+    assert!(answer["note"].as_str().is_some_and(|note| note.contains("16 KB of stdout") && note.contains("`output_kb` (up to 8192)")), "{answer}");
 
     // Refused before anything is asked of any machine: a path that climbs
     // out, a home folder's, one no one saves, one not text.
@@ -6621,6 +6687,48 @@ async fn a_sign_in_already_on_a_machine_is_used_only_once_its_check_passes_there
     next(&mut studio, IntegrationResult::Probed { found: true, ok: false, reason: Some("its test failed: not signed in".into()) }).await;
     asked.await.unwrap().unwrap();
     assert_eq!(state(&cloudflare), "expired");
+
+    // Sent, and never answered as it should be (its machine gone, or silent):
+    // the profile may hold either sign-in, so it names nobody and is not
+    // checked yet.
+    let odd = |id: String| NodeFrame::ReaderRunResult(serde_json::from_value(json!({ "id": id, "outcome": "ok" })).unwrap());
+    let signed_in = async |studio: &mut StandIn, label: &str| {
+        let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+        next(studio, IntegrationResult::LocalSigninAdopted { adopted: true, saved: Vec::new(), account_label: Some(label.into()), fault: None }).await;
+        asked.await.unwrap().unwrap();
+        assert_eq!((state(&cloudflare).as_str(), account(&cloudflare).as_str()), ("ok", label));
+    };
+    signed_in(&mut studio, "old@example.com").await;
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    let order = tokio::time::timeout(QUICK, studio.until("the adoption", order_of)).await.unwrap();
+    studio.send(&odd(order.id)).await;
+    assert!(asked.await.unwrap().is_err());
+    assert_eq!((state(&cloudflare).as_str(), account(&cloudflare).as_str()), ("unchecked", ""));
+    assert_eq!(row(&cloudflare)["health_consecutive_failures"].as_u64().unwrap_or_default(), 0);
+    // Asked again and signed in while the first waited: its end, however
+    // late, says nothing of the newer sign-in.
+    signed_in(&mut studio, "old@example.com").await;
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    let order = tokio::time::timeout(QUICK, studio.until("the adoption", order_of)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    signed_in(&mut studio, "new@example.com").await;
+    studio.send(&odd(order.id)).await;
+    assert!(asked.await.unwrap().is_err());
+    assert_eq!((state(&cloudflare).as_str(), account(&cloudflare).as_str()), ("ok", "new@example.com"));
+    // Moved while it was asked: what is on the machine it left says nothing
+    // of it.
+    signed_in(&mut studio, "old@example.com").await;
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    let order = tokio::time::timeout(QUICK, studio.until("the adoption", order_of)).await.unwrap();
+    client.done("integration.profile_update", json!({ "profile": cloudflare, "node": old_id }));
+    studio.send(&odd(order.id)).await;
+    assert!(asked.await.unwrap().is_err());
+    assert_eq!(account(&cloudflare), "old@example.com");
+    // Never sent, to a machine that takes no such order: nothing changed.
+    let refused = client.cmd(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare })).unwrap_err();
+    assert!(refused.to_string().contains("Attic runs a pill.dev from before"), "{refused}");
+    assert_eq!(account(&cloudflare), "old@example.com");
+    client.done("integration.profile_update", json!({ "profile": cloudflare, "node": id }));
 
     // AWS's key ID is sealed on its machine: planned as a secret there, for
     // the check and every run after. It does not say whose it is, so the

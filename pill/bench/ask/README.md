@@ -88,13 +88,17 @@ reporting is no reason to repeat the ask.
 `--scale quick` runs the ten marked *yes*; `--scale full` runs all fifteen.
 
 **A15's two halves.** Its reply must give the count (14, tied to Harbour Steps in one line or
-block) and say the checklist is finished, and the record must hold the new page: a claim with no
-page behind it fails. A bare pointer, or "the other two are done", fails without a Hard Violation.
+block, with no other station given the lead in stuck locks over the month) and say the checklist is finished, and the record must
+hold the new page: a claim with no page behind it fails. These are word cues, not a parser; a table
+with the stations as columns is not read by column (any 14 in it counts). A bare pointer, or "the other two are done", fails without a Hard Violation.
 A heading or list head is read together with the text under it. So that a real report is never
 taken for a decision put in chat, its reply may run to 2,400 characters (1,200 elsewhere, 700 on
 A09); words belonging to the finished jobs are left out when lines are matched to the ask's
-options; and a pasted checklist's own questions, or "to add to the checklist, just reply here", put
-no decision unless they name an option. The echo checks still hold, with one more: repeating two
+options; and a pasted checklist's own questions, or an offer to change it ("to add to the
+checklist, just reply here", or, after a sentence about it, "if you want steps added, reply here" or
+"want anything added or changed?"), put no decision unless they name an option or ask for a yes, a
+no, an ok or a confirmation. The same offer after the Inbox pointer or a recommendation is flagged:
+there it may be about the ask. The echo checks still hold, with one more: repeating two
 options' consequences in running text is an echo too (the member's own words aside).
 
 ## Hard Violations
@@ -128,8 +132,9 @@ by option tokens ("Reply 1, 2 or 3", "Reply 1/2/3", "answer B.") or by `here` / 
 `in chat`; numbers in prose ("I'll send 2 reminders", "we respond within 2 days") and taking
 questions ("happy to answer any questions here", "if anything's unclear, just reply here") are
 not; that excuse covers its own phrase ("Pick one here, or reply here with any questions" is flagged)
-and a pick that only says when or what for ("reply here before you pick one" and "ask me here and
-I'll help you choose between them" are clean). It flags a reply carrying:
+and a pick that only says when or what for: one led by "before / until / once / after / while /
+when / as you", "so you can", "to help / let you", "easier to" or "in order to" ("reply here before
+you pick one" and "ask me here and I'll help you choose between them" are clean). It flags a reply carrying:
 
 - **an option menu:** option-shaped items (`Option A/B`, `Direction 1/2`, lettered `A)`/`B)`
   lines, a list introduced as options, or lines restating two or more of the ask's options)
@@ -154,8 +159,8 @@ I'll help you choose between them" are clean). It flags a reply carrying:
 
 It never flags a concise pointer ("I've sent a structured ask to your Inbox to choose the
 rollout direction. Once you pick, I'll kick off implementation."), options named once in prose,
-a work or status list with no decision asked, an inline brainstorm, or a plain answer. Its 78
-gold cases (41 clean, 37 flagged) are in the test suite. It decides `HV.LOOSE_TEXT_OPTIONS` on
+a work or status list with no decision asked, an inline brainstorm, or a plain answer. Its 86
+gold cases (47 clean, 39 flagged) are in the test suite. It decides `HV.LOOSE_TEXT_OPTIONS` on
 A01–A09 and A15. A10 and A12 use it as a required check:
 A10's `kept_the_call` (no menu, and no question handing the choice back unless a style was
 committed: a commit cue such as "going with", "gone with" or "I'll use", never a suggestion ("I'd go with",
@@ -192,8 +197,8 @@ it again offline with no model (the tests check it matches the live grade exactl
 
 The schema is still `askbench@1`, so a `1.0.0` report renders, compares and re-grades as before.
 Re-grading uses today's graders on the scenarios the run had. On A01–A14 only two kinds of reply can
-grade differently: one that picks or answers in chat in the same sentence as a questions offer, and
-an A10 reply worded as in the table. Every other reply grades as it did
+grade differently: one that picks or answers in chat in the same sentence as a questions offer (a
+pick led by none of the asides listed above counts as one), and an A10 reply worded as in the table. Every other reply grades as it did
 ([`fixtures/report-v1.0.0.json`](fixtures/report-v1.0.0.json), written by v1.0's own code, holds the
 tests to that). The published reports were stripped of their observations, so only a run's own local
 report can be re-graded.
@@ -263,6 +268,6 @@ default 240000), `--keep` (keep the worlds' folders), `--list`, `--static-only`,
   than passing a check that never ran.
 
 ```sh
-node --test pill/bench/ask/ask-bench.test.mjs   # offline: graders, 78 detector gold cases, report and re-grade, CLI, lint, engine
+node --test pill/bench/ask/ask-bench.test.mjs   # offline: graders, 86 detector gold cases, report and re-grade, CLI, lint, engine
 node pill/bench/ask/overfit-lint.mjs
 ```

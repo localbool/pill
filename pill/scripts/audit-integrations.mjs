@@ -649,7 +649,8 @@ function appdropScrubbed(patterns, sample) {
 // A hosted server whose Read-only grant must never write: its documented
 // address, read_only and standard offered (read_only first), Read-only held
 // by `enforcement`, and, where scopes hold it, exactly `readOnlyScopes` at
-// Read-only with none of `writeScopes`.
+// Read-only with none of `writeScopes`. Its triggers, if any, only ever poll
+// one of its tools that reads (`mcp_poll`).
 function hostedReadOnly(m, err, name, url, enforcement, readOnlyScopes, writeScopes) {
   if (m.tier !== 'official_remote_mcp' || m.install?.strategy !== 'remote_mcp' || m.runtime?.mode !== 'remote_mcp') err(`${name} is its own hosted MCP: tier official_remote_mcp, install.strategy and runtime.mode remote_mcp`);
   if (m.runtime?.remote_mcp_url !== url) err(`${name} runs at ${url}, the address its documentation names and its metadata's resource`);
@@ -661,7 +662,8 @@ function hostedReadOnly(m, err, name, url, enforcement, readOnlyScopes, writeSco
   const atReadOnly = Array.isArray(scopes) ? scopes : scopes?.read_only;
   if (readOnlyScopes && !deepEqual(atReadOnly, readOnlyScopes)) err(`${name}'s Read-only asks for ${JSON.stringify(readOnlyScopes)} alone: auth.remote_mcp_oauth.scopes.read_only`);
   for (const scope of writeScopes) if ((atReadOnly ?? []).includes(scope)) err(`${name}'s Read-only never asks for ${scope}`);
-  if (m.triggers?.length) err(`${name} has no triggers: nothing listens or polls`);
+  for (const t of m.triggers ?? []) if (t.kind !== 'mcp_poll') err(`${name} runs no program and takes no webhook: trigger ${t.id} is of kind mcp_poll, never ${t.kind}`);
+  for (const why of toolTriggerProblems(m)) err(`${name}: ${why}`);
 }
 
 // Recruiting and HR hosted servers (workable/AUDIT.md, deel/AUDIT.md):
@@ -955,6 +957,9 @@ const POLICIES = {
   },
   'dev.pill.better-stack': (m, err) => {
     if (m.tier !== 'official_remote_mcp') err('Better Stack is an Official Remote MCP');
+    // Its list tools (incidents, monitors) answer in a Markdown table, no JSON: only the tools that read one record do
+    // (AUDIT.md, "Triggers").
+    for (const t of m.triggers ?? []) if (!['incident', 'monitor'].includes(t.tool_name) || t.items_path !== 'data.attributes') err(`Better Stack trigger ${t.id} reads one record: tool_name incident or monitor, items_path "data.attributes"`);
   },
   'dev.pill.notion': (m, err) => {
     if (m.tier !== 'official_remote_mcp') err('Notion is an Official Remote MCP');
@@ -1034,6 +1039,9 @@ const POLICIES = {
     if (region?.type !== 'select' || region?.default !== 'global' || !deepEqual(regions, ELEVENLABS_REGIONS)) err(`ElevenLabs picks its server from a region select, global by default: ${JSON.stringify(ELEVENLABS_REGIONS)}`);
     const oauth = m.auth?.remote_mcp_oauth ?? {};
     if (oauth.registration !== 'cimd' || oauth.cimd_url !== 'https://pill.dev/oauth/client.json' || oauth.redirect_uri !== 'http://127.0.0.1:51180/') err('ElevenLabs signs in with Pill\'s client document and its one redirect: registration cimd, cimd_url https://pill.dev/oauth/client.json, redirect_uri http://127.0.0.1:51180/');
+    // Its tokens name this audience and what was granted, seen signed in 2026-12-26.
+    if (!deepEqual(oauth.token_audiences, ['elevenlabs-api'])) err('ElevenLabs mints its tokens for one name of its own: token_audiences ["elevenlabs-api"], and no other');
+    if (oauth.require_granted_scope !== true) err('ElevenLabs says what it granted: require_granted_scope true');
     // Exact, so no webhook, workspace member or group scope is ever asked for.
     if (!deepEqual(oauth.scopes?.standard, [...ELEVENLABS_READS, ...ELEVENLABS_WRITES])) err(`ElevenLabs's Standard asks for ${JSON.stringify([...ELEVENLABS_READS, ...ELEVENLABS_WRITES])} alone, never webhooks, members or groups`);
     if (!deepEqual(m.permissions?.network, ELEVENLABS_HOSTS)) err(`ElevenLabs reaches each region's server and sign-in hosts alone: permissions.network ${JSON.stringify(ELEVENLABS_HOSTS)}`);
@@ -1150,6 +1158,11 @@ const POLICIES = {
     // No Telegram app's ID or hash is ever written here: a node holds Pill's, and a pasted session comes with the member's.
     if (/"(?:api_id|api_hash|TELEGRAM_API_ID|TELEGRAM_API_HASH)"\s*:/.test(JSON.stringify(m)) || ways.some((w) => [...(w.fields ?? []), ...(w.secrets ?? [])].some((i) => i.default !== undefined)) || ways.some((w) => w.preset)) err('Telegram\'s manifest holds no API ID or hash: no preset, default or variable names one');
     if (!deepEqual(m.runtime?.capability_tiers, ['standard'])) err('Telegram cannot enforce read_only (its tools send, delete and change groups): capability_tiers ["standard"]');
+    // Its errors come back as ordinary words (isError false), and so does a page with nothing in it.
+    for (const t of m.triggers ?? []) {
+      if (!['list_messages', 'list_chats'].includes(t.tool_name)) err(`Telegram trigger ${t.id} calls list_messages or list_chats, the two audited`);
+      if (!t.error_text_match?.includes('An error occurred') || !t.empty_text_match?.length) err(`Telegram trigger ${t.id} says how a failure and an empty page read: error_text_match "An error occurred", and empty_text_match`);
+    }
     // python-dotenv 1.2.2 is upstream telegram-mcp's own floor (1.2.0 and later honour
     // PYTHON_DOTENV_DISABLED); cryptography before 50 is what OSV flags (pulled in by
     // mcp through pyjwt[crypto]), as for InBody.
@@ -1201,6 +1214,12 @@ const POLICIES = {
     const options = ['--transport', '--transpor', '--transpo', '--transp', '--trans', '--tran', '--tra', '--tr', '--t', '--host', '--hos', '--ho', '--port', '--por', '--po', '--path', '--pat', '--pa', '--p'];
     for (const flag of options) if (!flags.has(flag)) err(`Flighty must block ${flag} on every run (argparse reads it as --transport, --host, --port or --path)`);
     if (!deepEqual(m.runtime?.capability_tiers, ['read_only'])) err('Flighty refuses every write before any request: capability_tiers ["read_only"]');
+    // A private API with undocumented limits: asked every two minutes at most, and only while someone waits on it, else
+    // every ten.
+    for (const t of m.triggers ?? []) {
+      if (t.tool_name !== 'list_flights') err(`Flighty trigger ${t.id} calls list_flights: poll_flight answers a list of wrapped records in no set order`);
+      if (!(t.poll_interval_secs >= (t.subscription_only ? 120 : 600))) err(`Flighty trigger ${t.id} polls too often: 120 s at least for a live subscription, 600 s for a routine`);
+    }
     // Two ways in, each proved by a real read-only sync of the account
     // (bodyless, 0 flights fine, 401 fails), held to writes being off.
     const ways = m.auth?.providers ?? [];
@@ -2291,7 +2310,6 @@ function checkAdapters(m, err) {
     if (adapter.mode === 'read_write' && write && !Object.hasOwn(ops, write.name)) err(`${field}.ops has \`${write.name}\`: a read_write adapter writes`);
     if (adapter.refresh !== undefined && adapter.refresh !== null) {
       const refresh = isObject(adapter.refresh) ? adapter.refresh : {};
-      if (mode === 'remote_mcp') err(`${field}.refresh: a remote MCP server has no trigger to refresh by`);
       if ((refresh.stream ?? null) === null && (refresh.poll ?? null) === null) err(`${field}.refresh names a \`stream\`, a \`poll\` or both`);
       for (const want of ['stream', 'poll']) {
         const id = refresh[want];
@@ -2299,7 +2317,7 @@ function checkAdapters(m, err) {
         const t = (m.triggers ?? []).find((x) => x.id === id);
         if (!t) err(`${field}.refresh.${want} \`${id}\` is no trigger of this integration`);
         else if (t.subscription_only) err(`${field}.refresh.${want} \`${id}\` is only for a live subscription`);
-        else if (t.kind !== want) err(`${field}.refresh.${want} \`${id}\` is a ${t.kind} trigger`);
+        else if (t.kind !== want && !(want === 'poll' && t.kind === 'mcp_poll')) err(`${field}.refresh.${want} \`${id}\` is a ${t.kind} trigger`);
       }
     }
     for (const [name, op] of Object.entries(ops)) {
@@ -2386,6 +2404,124 @@ function triggersPolicyProblems(m) {
   return out;
 }
 
+// A tool's name that says it changes something, or runs what it is given (the Rust validator's `writes_by_name`, word for
+// word: crates/plugin/src/integration.rs). `TOOL_EITHER` counts only where the name does not begin with a word that reads.
+const TOOL_READS = new Set(['get', 'list', 'read', 'search', 'find', 'show', 'describe', 'fetch', 'query', 'count', 'check', 'view', 'poll', 'browse', 'lookup', 'retrieve', 'export', 'summarize', 'inspect', 'monitor', 'watch', 'diff', 'compare', 'whoami']);
+const TOOL_WRITES = new Set(['send', 'create', 'update', 'delete', 'remove', 'write', 'patch', 'put', 'exec', 'execute', 'mutate', 'mutation', 'insert', 'upsert', 'upload', 'publish', 'deploy', 'invite', 'destroy', 'drop', 'purge', 'grant', 'revoke', 'approve', 'reject', 'pay', 'refund', 'transfer', 'acknowledge', 'escalate', 'resolve', 'rename', 'terminate', 'overwrite']);
+const TOOL_EITHER = new Set(['post', 'run', 'edit', 'set', 'add', 'mark', 'start', 'stop', 'cancel', 'close', 'open', 'reply', 'forward', 'archive', 'unarchive', 'move', 'copy', 'join', 'leave', 'pin', 'unpin', 'merge', 'submit', 'trigger', 'enable', 'disable', 'subscribe', 'unsubscribe', 'book', 'order', 'buy', 'call', 'restart', 'reset', 'apply', 'import']);
+
+function writesByName(tool) {
+  const words = tool.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const reads = TOOL_READS.has(words[0]);
+  return words.some((w) => TOOL_WRITES.has(w) || (!reads && TOOL_EITHER.has(w)));
+}
+
+const TOOL_FIELDS = ['tool_name', 'server_id', 'tool_args', 'empty_text_match', 'error_text_match', 'error_field'];
+
+/** Every text in a trigger's `tool_args`, however deep; `names` gathers the arguments' own names. */
+function toolTexts(value, names = [], out = []) {
+  if (typeof value === 'string') out.push(value);
+  else if (Array.isArray(value)) for (const item of value) toolTexts(item, names, out);
+  else if (isObject(value)) for (const [name, item] of Object.entries(value)) { names.push(name); toolTexts(item, names, out); }
+  return out;
+}
+
+// A trigger is of a kind its runtime can run, and an `mcp_poll` calls only a tool that reads, on a server the manifest
+// names, with parameters it declares (the Rust validator's `check_mcp_poll` and `check_tool_params_used`).
+function toolTriggerProblems(m) {
+  const out = [];
+  const mode = m.runtime?.mode;
+  const lists = [m.auth, ...(m.auth?.providers ?? [])].map((way) => way?.remote_mcp_api_key?.read_only_tools).filter((tools) => tools?.length);
+  const servers = m.runtime?.remote_mcp_servers ?? [];
+  for (const t of m.triggers ?? []) {
+    const at = `trigger ${t.id}`;
+    if (t.kind !== 'mcp_poll') {
+      if (mode === 'stdio_mcp' || mode === 'remote_mcp') out.push(`${at}: an MCP server runs no command: its triggers are of kind mcp_poll`);
+      for (const field of TOOL_FIELDS) if (t[field] !== undefined) out.push(`${at}: ${field} is an mcp_poll trigger's alone`);
+      continue;
+    }
+    if (m.retention) out.push(`${at}: retention does not purge what an mcp_poll trigger keeps yet`);
+    if (mode === 'cli') out.push(`${at}: kind mcp_poll calls an MCP server's tool, and runtime.mode is cli`);
+    if (t.command_args?.length || t.empty_exit) out.push(`${at}: an mcp_poll trigger takes no command_args or empty_exit`);
+    if (!t.tool_name) out.push(`${at}: an mcp_poll trigger needs tool_name`);
+    else if (lists.length && !lists.every((tools) => tools.includes(t.tool_name))) out.push(`${at}: tool_name ${t.tool_name} is not among read_only_tools: a trigger calls only what reads`);
+    else if (!lists.length && writesByName(t.tool_name)) out.push(`${at}: tool_name ${t.tool_name} reads as one that changes something: a trigger calls only a tool that reads`);
+    if (servers.length ? !servers.some((s) => s.id === t.server_id) : t.server_id !== undefined) out.push(`${at}: server_id names one of runtime.remote_mcp_servers, and only where there are several`);
+    if (!t.cursor_field && !t.dedupe_key && !t.diff_fields?.length) out.push(`${at}: an mcp_poll trigger needs cursor_field, dedupe_key or diff_fields`);
+    const names = [];
+    const texts = toolTexts(t.tool_args ?? {}, names);
+    const used = new Set();
+    for (const text of texts) {
+      const found = [...text.matchAll(/\{param:([^}]*)\}/g)].map((hit) => hit[1]);
+      if (found.length && text.includes('{cursor}')) out.push(`${at}: ${JSON.stringify(text)} fills both {cursor} and a parameter`);
+      for (const name of found) {
+        used.add(name);
+        const spec = t.params?.[name];
+        if (!spec) out.push(`${at}: tool_args fill {param:${name}}, which params does not declare`);
+        else if (spec.type === 'string' && !spec.pattern && text !== `{param:${name}}`) out.push(`${at}: {param:${name}} is part of a longer text: it needs a pattern`);
+      }
+    }
+    if (names.some((name) => name.includes('{param:') || name.includes('{cursor}'))) out.push(`${at}: an argument's name is never filled, only its value`);
+    if (texts.some((text) => text.includes('{cursor}')) && !t.cursor_field) out.push(`${at}: tool_args read {cursor}, and no cursor_field says where it comes from`);
+    for (const [name, spec] of Object.entries(t.params ?? {})) {
+      if (!used.has(name)) out.push(`${at}: param ${name} fills nothing in tool_args`);
+      if (spec.flag !== undefined) out.push(`${at}: param ${name} names a flag, and a tool has none`);
+    }
+  }
+  return out;
+}
+
+const GROWTHBOOK_POLLED = [
+  '/api/v1/experiments?limit=50&sortBy=dateCreated&sortOrder=desc',
+  '/api/v1/experiments/{param:experiment}',
+  '/api/v2/features/{param:flag}',
+  '/api/v2/feature-revisions?featureId={param:flag}&status=draft,pending-review,changes-requested,approved,published,discarded&archived=true&limit=100',
+];
+
+// The tools a trigger of each may poll, as its AUDIT.md (Triggers) read them: by name, by argument and by the shape of
+// the answer. `holds` says what else that audit rests on. None (`tools: []`): why nothing there can be polled yet.
+const AUDITED_POLLS = {
+  'dev.pill.linear': { tools: ['list_issues', 'get_issue', 'list_comments'] },
+  'dev.pill.sentry': { tools: ['search_issues', 'get_issue_details'] },
+  'dev.pill.jira': { tools: ['searchJiraIssuesUsingJql'], holds: (t) => t.items_path === 'issues.nodes' || 'reads its issues at items_path "issues.nodes"' },
+  // One tool reads all of Stripe: only its event list is polled.
+  'dev.pill.stripe': { tools: ['stripe_api_read'], holds: (t) => t.tool_args?.stripe_api_operation_id === 'GetEvents' || 'reads the event list alone: tool_args.stripe_api_operation_id "GetEvents"' },
+  'dev.pill.todoist': { tools: ['find-activity'] },
+  // get_simulator names a simulator, which may count as using it: a poll must keep none running (and billed).
+  'dev.pill.run-cloud': { tools: ['get_xcode_build', 'list_xcode_builds', 'list_simulators'] },
+  // Slack answers with one text for all the messages, so there is no list of them to read.
+  'dev.pill.slack': { tools: ['slack_read_channel', 'slack_read_thread'], holds: (t) => (deepEqual(t.diff_fields, ['messages']) && !t.items_path) || 'watches the one text Slack answers with: diff_fields ["messages"], no items_path' },
+  'dev.pill.whoop': { tools: ['get_recovery_collection', 'get_sleep_collection', 'get_workout_collection'], holds: (t) => t.poll_interval_secs >= 900 || 'polls every 900 s at most: WHOOP scores a few things a day' },
+  // Its errors come back as ordinary answers, and it reads a private API whose limits nobody knows.
+  'dev.pill.inbody': { tools: ['list_scans'], holds: (t) => (t.error_field === 'message' && t.poll_interval_secs >= 21600) || 'says how a failure reads (error_field "message") and polls every 21600 s at most' },
+  'dev.pill.nextcloud-talk': { tools: ['talk_get_messages', 'talk_list_conversations'] },
+  'dev.pill.datadog': { tools: [], why: 'its tools answer in tagged tables, not JSON' },
+  'dev.pill.confluence': { tools: [], why: 'its search says when a page was edited only in words ("about 4 hours ago")' },
+  // Never its SQL or its logs. Advisors run on the member's database, and what one could not read is no change.
+  'dev.pill.supabase': {
+    tools: ['get_project', 'list_branches', 'list_edge_functions', 'list_migrations', 'get_issues'],
+    holds: (t) => t.tool_name !== 'get_issues' || (t.poll_interval_secs >= 3600 && !t.diff_fields?.length && t.dedupe_key === 'id+severity+affected_count') || 'reads the advisors every 3600 s at most, told apart by dedupe_key "id+severity+affected_count" and never as a state: a check that could not run lists no issues',
+  },
+  'dev.pill.neon': { tools: ['list_operations', 'list_branches', 'list_incidents'] },
+  // One tool sends a GET to any path of the API: only these four, whole, are polled.
+  'dev.pill.growthbook': { tools: ['growthbook_api_read'], holds: (t) => GROWTHBOOK_POLLED.includes(t.tool_args?.path) || `reads one of the audited paths alone: ${GROWTHBOOK_POLLED.join(', ')}` },
+  // Reading an approval request can apply it (its get-approval-requests says so).
+  'dev.pill.launchdarkly': { tools: [], why: 'no source shows its tools\' answers' },
+  'dev.pill.statsig': { tools: [], why: 'no source shows where a list is in its tools\' answers' },
+  'dev.pill.elevenlabs': { tools: [], why: 'no source shows its agent tools\' arguments and answers' },
+  'dev.pill.splunk': { tools: [], why: 'no source shows the arguments and the answer of its fired alerts' },
+};
+
+function auditedPollProblems(m) {
+  const audited = AUDITED_POLLS[m.id];
+  if (!audited) return [];
+  return (m.triggers ?? []).flatMap((t) => {
+    if (!audited.tools.includes(t.tool_name)) return [`trigger ${t.id} polls ${t.tool_name}, which AUDIT.md does not audit: ${audited.tools.join(', ') || `none can be polled yet, as ${audited.why}`}`];
+    const held = audited.holds?.(t) ?? true;
+    return held === true ? [] : [`trigger ${t.id} ${held}`];
+  });
+}
+
 /** How many of the manifests offer triggers, have none on purpose, or have not said, and which those are. */
 function triggerCoverage(list) {
   const by = { declared: [], none: [], unsaid: [] };
@@ -2452,7 +2588,9 @@ function checkPackage(dir, folder, manifest, schema, requireIcons) {
     if (typeof program !== 'string') continue;
     if (programNames(program).some((n) => SHELLS.has(n) || LAUNCHERS.has(n))) err(`${where} ${program} is a shell or launcher`);
   }
-  for (const t of manifest.triggers ?? []) if (!['poll', 'stream'].includes(t.kind)) err(`trigger ${t.id} is ${t.kind}: only poll or stream (never a webhook)`);
+  for (const t of manifest.triggers ?? []) if (!['poll', 'stream', 'mcp_poll'].includes(t.kind)) err(`trigger ${t.id} is ${t.kind}: only poll, stream or mcp_poll (never a webhook)`);
+  for (const why of toolTriggerProblems(manifest)) err(why);
+  for (const why of auditedPollProblems(manifest)) err(why);
   for (const why of triggersPolicyProblems(manifest)) err(why);
   if (manifest.permissions?.public_webhook === true) err('permissions.public_webhook is true');
   for (const why of remoteKeyProblems(manifest, audit)) err(why);
@@ -4958,13 +5096,17 @@ async function selfTest() {
       ['with another client document', 'client document', (m) => { m.auth.remote_mcp_oauth.cimd_url = 'https://example.com/client.json'; }],
       ['with another redirect', 'client document', (m) => { m.auth.remote_mcp_oauth.redirect_uri = 'http://127.0.0.1:51122/'; }],
       ['holding Read-only by annotations', 'Read-only is held by', (m) => { m.auth.remote_mcp_oauth.read_only_enforcement = 'tool_annotations'; }],
+      ['without its token audience', 'token_audiences', (m) => { delete m.auth.remote_mcp_oauth.token_audiences; }],
+      ['with its token audience in another case', 'token_audiences', (m) => { m.auth.remote_mcp_oauth.token_audiences = ['ElevenLabs-API']; }],
+      ['with a second token audience', 'token_audiences', (m) => { m.auth.remote_mcp_oauth.token_audiences.push('https://api.us.elevenlabs.io/'); }],
+      ['taking a grant that is not said', 'require_granted_scope', (m) => { delete m.auth.remote_mcp_oauth.require_granted_scope; }],
       ['Read-only spending credits', 'never asks for text_to_speech', (m) => { m.auth.remote_mcp_oauth.scopes.read_only.push('text_to_speech'); }],
       ['Read-only changing agents', 'never asks for convai_write', (m) => { m.auth.remote_mcp_oauth.scopes.read_only.push('convai_write'); }],
       ['Standard inviting members', 'never webhooks, members or groups', (m) => { m.auth.remote_mcp_oauth.scopes.standard.push('workspace_members_invite'); }],
       ['Standard writing webhooks', 'never webhooks, members or groups', (m) => { m.auth.remote_mcp_oauth.scopes.standard.push('webhooks_write'); }],
       ['with an Admin level', 'capability_tiers', (m) => { m.runtime.capability_tiers.push('admin'); }],
       ['reaching another host', 'permissions.network', (m) => { m.permissions.network.push('example.com'); }],
-      ['with a trigger', 'no triggers', (m) => { m.triggers = [{ id: 'conversations.new' }]; }],
+      ['with a trigger that runs a command', 'never poll', (m) => { m.triggers = [{ kind: 'poll', id: 'conversations.new', command_args: ['x'] }]; }],
     ]) {
       const m = copy();
       weaken(m);
@@ -5373,6 +5515,93 @@ async function selfTest() {
     ]) ok(triggersPolicyProblems(m).some((why) => why.includes(words)), `triggers_policy: ${what} is caught`);
     const by = triggerCoverage([{ folder: 'a', manifest: { triggers: [poll] } }, { folder: 'b', manifest: { triggers_policy: 'none' } }, { folder: 'c', manifest: { triggers: [] } }]);
     ok(deepEqual(by, { declared: ['a'], none: ['b'], unsaid: ['c'] }), 'trigger coverage counts each manifest once');
+    // `mcp_poll`: a kind for each runtime, a tool that reads, a server and parameters the manifest names.
+    const ask = { kind: 'mcp_poll', id: 'a.b', tool_name: 'list_items', dedupe_key: 'id', tool_args: { q: '{param:q}' }, params: { q: { type: 'string', description: 'x' } } };
+    const asks = (mode, over = {}, more = {}) => toolTriggerProblems({ runtime: { mode, ...more.runtime }, auth: more.auth, triggers: [{ ...ask, ...over }] });
+    for (const mode of ['stdio_mcp', 'remote_mcp']) ok(asks(mode).length === 0, `an mcp_poll on ${mode} passes: ${asks(mode).join('; ')}`);
+    ok(toolTriggerProblems({ runtime: { mode: 'cli' }, triggers: [{ ...poll, command_args: ['x'] }] }).length === 0, 'a poll on a cli passes');
+    for (const [what, got, words] of [
+      ['on a cli', asks('cli'), 'runtime.mode is cli'],
+      ['beside retention', toolTriggerProblems({ retention: { purge_on_disconnect: true }, runtime: { mode: 'remote_mcp' }, triggers: [ask] }), 'does not purge'],
+      ['a poll on an MCP server', toolTriggerProblems({ runtime: { mode: 'remote_mcp' }, triggers: [poll] }), 'runs no command'],
+      ['a tool field on a poll', toolTriggerProblems({ runtime: { mode: 'cli' }, triggers: [{ ...poll, tool_name: 'x' }] }), "mcp_poll trigger's alone"],
+      ['a command', asks('stdio_mcp', { command_args: ['x'] }), 'takes no command_args'],
+      ['no tool', asks('stdio_mcp', { tool_name: undefined }), 'needs tool_name'],
+      ['a tool that writes', asks('stdio_mcp', { tool_name: 'send_message' }), 'changes something'],
+      ['a tool that writes, in camel case', asks('stdio_mcp', { tool_name: 'getAndDeleteItem' }), 'changes something'],
+      ['a tool off the read-only list', asks('remote_mcp', {}, { auth: { remote_mcp_api_key: { read_only_tools: ['get_item'] } } }), 'not among read_only_tools'],
+      ['a server where there is one', asks('remote_mcp', { server_id: 'mail' }), 'server_id names one'],
+      ['no server of a bundle', asks('remote_mcp', {}, { runtime: { remote_mcp_servers: [{ id: 'mail' }] } }), 'server_id names one'],
+      ['nothing to know an event by', asks('stdio_mcp', { dedupe_key: undefined }), 'needs cursor_field, dedupe_key or diff_fields'],
+      ['an undeclared parameter', asks('stdio_mcp', { params: {} }), 'does not declare'],
+      ['an unused parameter', asks('stdio_mcp', { tool_args: {} }), 'fills nothing'],
+      ['a loose string within a text', asks('stdio_mcp', { tool_args: { q: 'from:{param:q}' } }), 'needs a pattern'],
+      ['a filled name', asks('stdio_mcp', { tool_args: { q: '{param:q}', '{param:q}': 1 } }), "argument's name"],
+      ['a cursor from nowhere', asks('stdio_mcp', { tool_args: { q: '{param:q}', after: '{cursor}' } }), 'no cursor_field'],
+      ['a cursor beside a parameter', asks('stdio_mcp', { cursor_field: 'at', tool_args: { q: '{param:q} {cursor}' } }), 'fills both'],
+    ]) ok(got.some((why) => why.includes(words)), `mcp_poll: ${what} is caught (${got.join('; ')})`);
+    ok(asks('remote_mcp', { server_id: 'mail' }, { runtime: { remote_mcp_servers: [{ id: 'mail' }] } }).length === 0, 'an mcp_poll of one server of a bundle passes');
+    ok(asks('remote_mcp', { tool_name: 'run_report' }, { auth: { remote_mcp_api_key: { read_only_tools: ['run_report'] } } }).length === 0, 'the manifest\'s own read-only list outranks a name');
+    for (const [folder, id, mutate, words] of [
+      ['telegram', 'dev.pill.telegram', (t) => { delete t.error_text_match; }, 'how a failure and an empty page read'],
+      ['telegram', 'dev.pill.telegram', (t) => { t.tool_name = 'get_me'; }, 'the two audited'],
+      ['flighty', 'dev.pill.flighty', (t) => { t.poll_interval_secs = 30; }, 'polls too often'],
+      ['flighty', 'dev.pill.flighty', (t) => { t.tool_name = 'poll_flight'; }, 'in no set order'],
+      ['better-stack', 'dev.pill.better-stack', (t) => { t.tool_name = 'incidents'; }, 'reads one record'],
+    ]) {
+      const m = JSON.parse(readFileSync(join(ROOT, folder, 'pill-plugin.json'), 'utf8'));
+      const errs = (x) => { const got = []; POLICIES[id](x, (why) => got.push(why)); return got; };
+      ok(errs(m).length === 0 && toolTriggerProblems(m).length === 0, `${folder}'s shipped triggers pass (${[...errs(m), ...toolTriggerProblems(m)].join('; ')})`);
+      for (const t of m.triggers) mutate(t);
+      ok(errs(m).some((why) => why.includes(words)), `${folder}'s rule catches it: ${words}`);
+    }
+    // Hosted servers held to Read-only: a trigger of theirs polls a tool that reads, and is nothing else.
+    const read = (folder) => JSON.parse(readFileSync(join(ROOT, folder, 'pill-plugin.json'), 'utf8'));
+    const policy = (m) => { const got = []; POLICIES[m.id](m, (why) => got.push(why)); return got; };
+    for (const folder of ['linear', 'sentry', 'stripe', 'todoist', 'datadog', 'posthog', 'neon', 'supabase']) {
+      ok(policy(read(folder)).length === 0, `${folder} passes as shipped (${policy(read(folder)).join('; ')})`);
+      const polled = { ...read(folder), triggers: [ask] };
+      ok(policy(polled).length === 0, `${folder} may poll a tool that reads (${policy(polled).join('; ')})`);
+      for (const [what, trigger, words] of [
+        ['a poll of a command', { ...poll, command_args: ['x'] }, 'never poll'],
+        ['a stream', { ...poll, kind: 'stream', command_args: ['x'] }, 'never stream'],
+        ['a webhook', { ...poll, kind: 'webhook' }, 'never webhook'],
+        ['a tool that writes', { ...ask, tool_name: 'create_item' }, 'changes something'],
+        ['a command beside the tool', { ...ask, command_args: ['x'] }, 'takes no command_args'],
+        ['a loose string within a text', { ...ask, tool_args: { q: 'from:{param:q}' } }, 'needs a pattern'],
+      ]) ok(policy({ ...read(folder), triggers: [trigger] }).some((why) => why.includes(words)), `${folder}: ${what} is caught`);
+    }
+    // Each polls only what its AUDIT.md read.
+    for (const [id, audited] of Object.entries(AUDITED_POLLS)) {
+      const m = read(id.slice('dev.pill.'.length));
+      ok(m.id === id && auditedPollProblems(m).length === 0, `${id}'s triggers poll what was audited (${auditedPollProblems(m).join('; ')})`);
+      ok(Boolean(m.triggers?.length) === Boolean(audited.tools.length), `${id} has triggers just where a tool was audited`);
+      ok(auditedPollProblems({ id, triggers: [ask] }).some((why) => why.includes('does not audit')), `${id}: another tool is caught`);
+    }
+    for (const [id, tools] of Object.entries({
+      supabase: ['execute_sql', 'query_logs', 'get_logs', 'show_query'],
+      neon: ['run_sql', 'run_sql_transaction', 'explain_sql_statement', 'query_logs', 'query_loki_logs', 'call_api'],
+      launchdarkly: ['get-approval-requests'],
+      statsig: ['api_read', 'log_read'],
+      splunk: ['splunk_run_query', 'splunk_run_saved_search', 'splunk_submit_query'],
+    })) ok(tools.every((tool_name) => auditedPollProblems({ id: `dev.pill.${id}`, triggers: [{ ...ask, tool_name }] }).length === 1), `${id}: what runs a query it is given, or acts when read, is never polled`);
+    ok(auditedPollProblems({ id: 'dev.pill.run-cloud', triggers: [{ ...ask, tool_name: 'keep_simulator_alive' }, { ...ask, tool_name: 'get_simulator' }] }).length === 2, 'Run Cloud is never polled in a way that keeps a simulator');
+    for (const [folder, mutate, words] of [
+      ['stripe', (t) => { t.tool_args.stripe_api_operation_id = 'GetCustomers'; }, 'the event list alone'],
+      ['jira', (t) => { t.items_path = 'data'; }, 'issues.nodes'],
+      ['slack', (t) => { t.items_path = 'messages'; }, 'the one text'],
+      ['whoop', (t) => { t.poll_interval_secs = 60; }, 'every 900 s'],
+      ['inbody', (t) => { delete t.error_field; }, 'how a failure reads'],
+      ['inbody', (t) => { t.poll_interval_secs = 3600; }, 'every 21600 s'],
+      ['growthbook', (t) => { t.tool_args.path = '/api/v1/members'; }, 'audited paths alone'],
+      ['growthbook', (t) => { t.tool_args.path = '/api/v1/{param:flag}'; }, 'audited paths alone'],
+      ['supabase', (t) => { t.poll_interval_secs = 60; }, 'every 3600 s'],
+      ['supabase', (t) => { t.diff_fields = ['severity']; }, 'never as a state'],
+    ]) {
+      const m = read(folder);
+      for (const t of m.triggers) mutate(t);
+      ok(auditedPollProblems(m).some((why) => why.includes(words)), `${folder}'s audit catches it: ${words}`);
+    }
     const uber = JSON.parse(readFileSync(join(ROOT, 'uber', 'pill-plugin.json'), 'utf8'));
     const uberErrors = (m) => { const out = []; POLICIES['dev.pill.uber'](m, (why) => out.push(why)); return out; };
     ok(uberErrors(uber).length === 0, `the shipped Uber manifest keeps its rule: ${uberErrors(uber).join('; ')}`);
@@ -5671,7 +5900,6 @@ async function selfTest() {
       ['effect_override on list', cliBase, (m) => { work(m).ops.list.effect_override = 'costly'; }, '`list` only reads'],
       ['requires_ask on list', cliBase, (m) => { work(m).ops.list.requires_ask = true; }, '`list` only reads'],
       ['an unknown effect', cliBase, (m) => { work(m).ops.set_state.effect_override = 'loud'; }, 'loud'],
-      ['refresh on a remote MCP server', mcpBase, (m) => { m.runtime.mode = 'remote_mcp'; }, 'a remote MCP server has no trigger to refresh by'],
       ['refresh naming a missing trigger', cliBase, (m) => { work(m).refresh.poll = 'deploys.gone'; }, '`deploys.gone` is no trigger of this integration'],
       ['refresh naming a trigger of the other kind', cliBase, (m) => { work(m).refresh = { stream: 'deploys.failed' }; }, '`deploys.failed` is a poll trigger'],
       ['refresh naming nothing', cliBase, (m) => { work(m).refresh = {}; }, 'names a `stream`, a `poll` or both'],

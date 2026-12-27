@@ -802,7 +802,7 @@ pub async fn take_from(node: &Arc<Node>, frame: HubFrame, raw: String, session: 
     }
     // One caught on another machine, for a sign-in's program on this one.
     if let HubFrame::OauthCaptureDeliver(order) = frame {
-        crate::oauth_capture::deliver(order);
+        crate::oauth_capture::deliver(node, order);
         return;
     }
     if let HubFrame::LookAround(order) = frame {
@@ -2907,6 +2907,22 @@ async fn end_all_processes(node: &Arc<Node>, row: &ThreadRow) -> anyhow::Result<
     Ok(())
 }
 
+/// [`end_if_live`] for a process whose background work (`held`) ends with
+/// it: what that work was is read before the end, as nothing lists it after,
+/// and said as the note the turn is told
+/// ([`crate::handoff::ended_work_note`]). None said where nothing was ended,
+/// or it held none.
+async fn end_with_its_work<F, Fut>(live: bool, held: impl FnOnce() -> Vec<pill_proto::wire::DrainedTask>, end: F) -> anyhow::Result<(Option<bool>, Option<String>)>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<bool>>,
+{
+    let held = if live { held() } else { Vec::new() };
+    let ended = end_if_live(live, end).await?;
+    let note = if ended == Some(true) { crate::handoff::ended_work_note(&held) } else { None };
+    Ok((ended, note))
+}
+
 /// Threads whose harness process still lists skills taken away or misses
 /// skills given since: a restart owed to their next turn.
 static SKILLS_OWED: std::sync::Mutex<Option<HashSet<ThreadId>>> = std::sync::Mutex::new(None);
@@ -3578,27 +3594,29 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
     // process on a rotated-out lease is ended rather than run again.
     //
     // An Antigravity process whose leased token its Cloud Code proxy takes
-    // no more (taken back, its drain lapsed or let go: looked at once this
-    // turn's grant is published above) has every call refused `410`: the
-    // background work it holds can never run again, so only a turn still
-    // running in it keeps it ([`crate::grants::dead_proxied_lease`]).
+    // no more (taken back, its drain lapsed or let go), or takes for too
+    // short a time to carry this turn (its account rotated out, its drain
+    // soon over), looked at once this turn's grant is published above, has
+    // its calls refused `410` now or in the middle of the turn: the
+    // background work it holds ends then too, so only a turn still running
+    // in it keeps it ([`crate::grants::spent_proxied_lease`]).
     //
-    // Logged only with what the look decides (`End` or `Busy` below): a dead
+    // Logged only with what the look decides (`End` or `Busy` below): a spent
     // lease's end is logged only where a live process is ended; where a turn
-    // still running keeps the process, `Busy` says so (`dead_lease`).
-    let dead_lease = !running_again && mode == crate::grants::RunAuth::Account && crate::grants::dead_proxied_lease(&node.shared.config.paths(), &row.chat, &row.harness);
+    // still running keeps the process, `Busy` says so (`spent_lease`).
+    let spent_lease = !running_again && mode == crate::grants::RunAuth::Account && crate::grants::spent_proxied_lease(&node.shared.config.paths(), &row.chat, &row.harness);
     let stale = look_before_turn(
         || {
-            let busy = || crate::grants::busy_for_turn(dead_lease, || node.engine.holds_work(&row.chat), || node.engine.turn_running(&row.chat));
+            let busy = || crate::grants::busy_for_turn(spent_lease, || node.engine.holds_work(&row.chat), || node.engine.turn_running(&row.chat));
             crate::grants::before_turn(&node.shared.config.paths(), &node.shared.settings(), &row.chat, &row.harness, mode, running_again, busy)
         },
-        || only_turn_keeps(running_again, asks_rotation, dead_lease, node.engine.turn_running(&row.chat), || node.engine.holds_work(&row.chat)),
+        || only_turn_keeps(running_again, asks_rotation, spent_lease, node.engine.turn_running(&row.chat), || node.engine.holds_work(&row.chat)),
         {
             let (chat, settling) = (row.chat.as_str(), &mut stopped);
             move || async move {
                 // A turn still running after the wait: the process kept as
                 // busy says so itself.
-                settle_ended_turn(node, chat, settling, dead_lease, None, None).await;
+                settle_ended_turn(node, chat, settling, spent_lease, None, None).await;
                 !settling.is_stopped()
             }
         },
@@ -3610,14 +3628,19 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
         // started on.
         crate::grants::Stale::End(_) if rotating => {}
         crate::grants::Stale::End(_) => {
-            // Read before the end: background work a dead lease no longer
-            // keeps is what that end lets go of.
-            let holds_work = dead_lease && node.engine.holds_work(&row.chat);
-            if let Some(ended) = end_if_live(node.engine.has_process(&row.chat), || node.engine.end_processes(&row.chat)).await? {
-                if dead_lease {
-                    tracing::info!(thread = %row.thread, harness = %row.harness, ended, dead_lease, holds_work, "the harness's process ran on a lease its Cloud Code proxy refuses for good (background work no longer keeps it): started again on the sign-in held now");
+            // Background work a spent lease no longer keeps is what that end
+            // lets go of: the turn is told what it was, below.
+            let holds_work = spent_lease && node.engine.holds_work(&row.chat);
+            let held = || if holds_work { node.engine.draining_work(&row.chat) } else { Vec::new() };
+            let (ended, lost) = end_with_its_work(node.engine.has_process(&row.chat), held, || node.engine.end_processes(&row.chat)).await?;
+            if let Some(note) = lost {
+                node.store().note_ended_work(&row.thread, &note)?;
+            }
+            if let Some(ended) = ended {
+                if spent_lease {
+                    tracing::info!(thread = %row.thread, harness = %row.harness, ended, spent_lease, holds_work, "the harness's process ran on a lease its Cloud Code proxy refuses, or soon will (background work no longer keeps it): started again on the sign-in held now");
                 } else {
-                    tracing::info!(thread = %row.thread, ended, dead_lease, "the harness's process is started again on the sign-in held now");
+                    tracing::info!(thread = %row.thread, ended, spent_lease, "the harness's process is started again on the sign-in held now");
                 }
             }
             // Noted as the next process starts (`grants::bind_run_grant`,
@@ -3626,13 +3649,13 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
             crate::grants::forget_started(&row.chat);
         }
         crate::grants::Stale::Busy(_) => {
-            // A dead lease is kept only by a turn still running in it:
+            // A spent lease is kept only by a turn still running in it:
             // `asks_rotation` tells one a rotation found still running (not
             // waited for here) from one the settle here ran out of time on.
-            if dead_lease {
-                tracing::info!(thread = %row.thread, harness = %row.harness, dead_lease, asks_rotation, "the harness's process ran on a lease its Cloud Code proxy refuses for good but a turn still runs in it: kept, and looked at again at its next turn");
+            if spent_lease {
+                tracing::info!(thread = %row.thread, harness = %row.harness, spent_lease, asks_rotation, "the harness's process ran on a lease its Cloud Code proxy refuses, or soon will, but a turn still runs in it: kept, and looked at again at its next turn");
             } else {
-                tracing::info!(thread = %row.thread, harness = %row.harness, dead_lease, asks_rotation, "the harness's process was started on an earlier sign-in but holds live work (background work, subagents or a turn it began itself): kept, and looked at again at its next turn");
+                tracing::info!(thread = %row.thread, harness = %row.harness, spent_lease, asks_rotation, "the harness's process was started on an earlier sign-in but holds live work (background work, subagents or a turn it began itself): kept, and looked at again at its next turn");
             }
         }
     }
@@ -3655,12 +3678,26 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
             crate::signin::verify_granted_lane(&settings, &paths, &row.harness, &noted.token_digest).await.map_err(|why| anyhow::anyhow!("the harness's sign-in was not the hub's: {why}"))?;
         }
     }
+    // Background work that ended with the thread's process, before this turn
+    // or an earlier one never told of it: said before all else, as the
+    // session still shows it running. Never with a compaction, which is told
+    // nothing, nor a frame the engine was given before: kept for the next
+    // turn. Forgotten only once this one is given.
+    let ended_work = if is_compaction || running_again || given_before { None } else { node.store().ended_work(&row.thread)? };
+    let message = match &ended_work {
+        Some(note) => MessageRow { prompt: crate::handoff::with_ended_work(Some(note), &message.prompt), ..message },
+        None => message,
+    };
     // From here what made the turn owed the note is written over (its
     // message kept, so the next is no thread's first; the harness it moved
     // to): a turn that ends before it is given, by an error or a stop, owes
     // it to the next ([`LazyNoteUnsettled`]).
     let mut lazy_note = LazyNoteUnsettled { store: node.store(), thread: row.thread.clone(), plan: lazy_note_plan, message: message.id.clone() };
     node.store().add_message(&row.thread, &message)?;
+    if known && ended_work.is_some() {
+        // Noted before, without it: a later look at it reads what it is given.
+        node.store().set_message_prompt(&row.thread, &message.id, &message.prompt)?;
+    }
     if !drained.is_empty() {
         node.store().clear_drain_reports(&row.thread, &drained)?;
     }
@@ -3846,7 +3883,7 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
         // old session's plan, and noted as this turn's once it is given.
         // One that fell back to the old session keeps the plan it had.
         let plan = told_if_any(lazy_note_due(node.store(), &row.harness, &row.thread, &message.id, true));
-        let prompt = prompt_of(order.rotation_brief.as_deref(), plan.tells());
+        let prompt = crate::handoff::with_ended_work(ended_work.as_deref(), &prompt_of(order.rotation_brief.as_deref(), plan.tells()));
         node.store().set_message_prompt(&row.thread, &message.id, &prompt)?;
         lazy_note.replan(plan);
         MessageRow { prompt, ..message }
@@ -3882,6 +3919,11 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
         } else if looked {
             crate::checkpoints::turn_not_begun(&row);
         }
+    }
+    if let (Some(told), Ok(GiveOutcome::Given)) = (&ended_work, &given)
+        && let Err(err) = node.store().clear_ended_work(&row.thread, told)
+    {
+        tracing::warn!(thread = %row.thread, error = %err, "the background work a turn was told ended is still noted: its next turn is told again");
     }
     // Told its most used tools with this message: noted only once it was
     // given, so the next turn is not told again until the note is taken
@@ -4733,7 +4775,7 @@ const TURN_SETTLE: Duration = Duration::from_secs(2);
 /// at once, can arrive while the last still reads as running. Woken by the
 /// engine's own state changes; a stop of this turn ends the wait.
 /// `ignore_holds_work`: waited for though the chat holds background work (a
-/// process on a dead lease, which that work no longer keeps).
+/// process on a spent lease, which that work no longer keeps).
 /// `said_ended`: only that gap is waited out, never a turn the node still
 /// holds open for this thread ([`turn_said_open`]: one truly running).
 /// `timed_out` is logged should the turn run on (none: the caller says so
@@ -4795,7 +4837,7 @@ async fn settle_while(mut waits: impl FnMut() -> bool, mut changed: tokio::sync:
 
 /// Whether [`settle_ended_turn`] waits on: a turn still reads as running,
 /// and the chat holds no background work (`holds_work`, asked only while a
-/// turn runs), unless `ignore_holds_work` (a process on a dead lease, which
+/// turn runs), unless `ignore_holds_work` (a process on a spent lease, which
 /// that work no longer keeps).
 fn settle_waits(turn_running: bool, ignore_holds_work: bool, holds_work: impl FnOnce() -> bool) -> bool {
     turn_running && (ignore_holds_work || !holds_work())
@@ -4804,10 +4846,10 @@ fn settle_waits(turn_running: bool, ignore_holds_work: bool, holds_work: impl Fn
 /// Whether the one thing keeping a thread's process busy before its turn is
 /// a turn the engine already said ended ([`look_before_turn`]'s
 /// `only_turn_keeps`): a turn reads as running and no background work keeps
-/// it (none held, or its lease is dead, `dead_lease`). Never for the same
+/// it (none held, or its lease is spent, `spent_lease`). Never for the same
 /// turn asked for again, nor a rotation (settled for as its turn started).
-fn only_turn_keeps(running_again: bool, asks_rotation: bool, dead_lease: bool, turn_running: bool, holds_work: impl FnOnce() -> bool) -> bool {
-    !running_again && !asks_rotation && turn_running && (dead_lease || !holds_work())
+fn only_turn_keeps(running_again: bool, asks_rotation: bool, spent_lease: bool, turn_running: bool, holds_work: impl FnOnce() -> bool) -> bool {
+    !running_again && !asks_rotation && turn_running && (spent_lease || !holds_work())
 }
 
 /// [`crate::grants::before_turn`]'s word on a thread's process (`look`),
@@ -6520,6 +6562,49 @@ mod tests {
         let again = tokio::time::Instant::now();
         assert_eq!(settle_while(|| false, changed, &mut stopped, TURN_SETTLE).await, Settle::Settled);
         assert_eq!(again.elapsed(), Duration::ZERO);
+    }
+
+    /// A process ended with the background work it held: read before the end
+    /// (nothing lists it after), the turn's prompt names it, and keeps
+    /// naming it until a turn is given it. A process that held none, or was
+    /// not there to end, leaves the prompt as it was; an end that failed
+    /// says nothing, as the work may still run.
+    #[tokio::test]
+    async fn a_turn_on_a_process_ended_with_its_work_is_told_what_ended() {
+        use pill_proto::wire::DrainedTask;
+        let running = std::sync::Mutex::new(vec![DrainedTask { id: "b1".into(), label: "cargo build --release".into() }]);
+        let held = || running.lock().unwrap().clone();
+        let ends = || async {
+            running.lock().unwrap().clear();
+            Ok(true)
+        };
+        let failed = end_with_its_work(true, held, || async { anyhow::bail!("not ended") }).await;
+        assert!(failed.is_err());
+        assert_eq!(end_with_its_work(false, || panic!("not asked"), || async { Ok(true) }).await.unwrap(), (None, None));
+        let (ended, note) = end_with_its_work(true, held, ends).await.unwrap();
+        assert_eq!(ended, Some(true));
+        let note = note.expect("what ended");
+        assert!(note.contains("b1 · cargo build --release"), "{note}");
+        // It holds none now: nothing is said, and the prompt is as it was.
+        assert_eq!(end_with_its_work(true, held, ends).await.unwrap(), (Some(true), None));
+
+        let dir = std::env::temp_dir().join(format!("pill-ended-work-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = crate::store::Store::open(&dir.join("node.sqlite3")).unwrap();
+        let (thread, other): (ThreadId, ThreadId) = (pill_proto::IdGen::new().id(1), pill_proto::IdGen::new().id(2));
+        let prompt = |thread: &ThreadId| crate::handoff::with_ended_work(store.ended_work(thread).unwrap().as_deref(), "Go on");
+        assert_eq!(prompt(&thread), "Go on");
+        store.note_ended_work(&thread, &note).unwrap();
+        assert_eq!(prompt(&thread), format!("{note}\n\nGo on"));
+        assert_eq!(prompt(&other), "Go on", "the thread's own alone");
+        // More ended since that turn was told: the next is told it all.
+        store.note_ended_work(&thread, "more").unwrap();
+        store.clear_ended_work(&thread, &note).unwrap();
+        assert_eq!(prompt(&thread), format!("{note}\n\nmore\n\nGo on"));
+        store.clear_ended_work(&thread, &store.ended_work(&thread).unwrap().unwrap()).unwrap();
+        assert_eq!(prompt(&thread), "Go on", "told once");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `settle_ended_turn` waits only while a turn reads as running: through

@@ -44,7 +44,8 @@
 
 /* Windows' High Contrast: the older field pills as the kit's fields are there (unified.css): the system's field colours by
    the tokens each screen's fill reads, and one inset hairline on the pill, the field inside it bare. A diff's "Line"
-   (`.rbk-line`) is a label over a boxed field of its own, no pill; the cite box's comment (`.slr`) has a border already. */
+   (`.rbk-line`) is a label over a boxed field of its own, no pill; the cite box's comment (`.slr`) has a border already.
+   The caret is said too: it is inherited as the screen resolved it (`.scr`), in Pill's ink, whatever `--text` is here. */
 @media (forced-colors: active) {
   :is(.fld, .srch):not(:where(.rbk-line > .fld)) {
     --step: Field;
@@ -64,6 +65,7 @@
     --u-rule: ButtonBorder;
     forced-color-adjust: none;
     color: FieldText;
+    caret-color: FieldText;
     box-shadow: inset 0 0 0 1px var(--u-rule);
   }
   .slr > .fld {

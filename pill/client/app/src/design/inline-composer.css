@@ -24,7 +24,7 @@
 .phn .comp .rte{min-height:44px;margin:0;padding:10px 0}
 
 /* Code where it is typed, inline and fenced: marked without touching the words (CSS Custom Highlight API). */
-::highlight(pill-code){background-color:var(--control);color:var(--text)}
+:where(.rte,.rte *)::highlight(pill-code){background-color:var(--control);color:var(--text)}
 
 /* A chip in the field: one piece the caret steps over. A capsule, as a sent message's file is (canvas.css `.ach`). At its
    widest it is the line less its own margins: any more and the space after it wraps, onto a line of its own. Its margins
@@ -94,6 +94,8 @@
 .cte blockquote{margin:0}
 .cte blockquote p{margin:0;color:var(--text-2);font-style:italic;overflow-wrap:anywhere}
 .cte blockquote p[data-clamp]{display:-webkit-box;overflow:hidden;-webkit-line-clamp:3;line-clamp:3;-webkit-box-orient:vertical}
+/* A cut that would hide three lines or fewer hides none, and has no toggle (thread/useClamp.ts). */
+.cte blockquote p[data-clamp][data-whole]{-webkit-line-clamp:none;line-clamp:none}
 .cte figcaption{margin-top:4px;color:var(--text)}
 .cte .cte-more{position:relative;min-height:24px;margin-top:2px;color:var(--text-2);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;cursor:pointer}
 .cte .cte-more:hover{color:var(--text)}

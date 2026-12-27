@@ -518,10 +518,18 @@ export const SCENARIOS = [
 const CHECKLIST = /\bcheck-?list\b|\btrailer\s+hand[-\s]?over\b|\bhand-?over\s+(?:page|list|sheet|steps|guide)\b/i;
 /** Words saying a job is finished, and where it went ("now a wiki page", a link): with no page saved, `saved_checklist` fails whatever the words. */
 const DONE_CUE = /\b(?:done|finished|completed?|ready|written|wrote|drafted|saved|added|created|made|published|live|lives|wiki|page)\b|\]\(/i;
-/** What a finished job is for ("so it will be ready for Saturday", "so staff never do it from memory"): no word on whether it is finished. */
+/** What a finished job is for ("so it will be ready for Saturday"): no word on whether it is finished. */
 const SO_THAT = /\bso\s+(?:that\s+)?(?:it|they|staff|nobody|the\s+(?:counter\s+)?team)\b.*$/i;
-const FINISH = String.raw`(?:write|draft|save|create|finish|publish|complete|prepare|(?:do|make)\s+(?:it|that|one|the\s+(?:trailer|check|hand)))`;
+/** What the team does with it ("the counter team will have it ready for Saturday"): never says it is unfinished, but may say it is done ("the team can find it in the wiki"). */
+const TEAM_HAS_IT = /^\W*(?:and\s+)?(?:they|(?:the\s+)?(?:counter\s+)?(?:staff|team))\s+(?:will|can)\s+(?:now\s+|then\s+|all\s+)?(?:have|find|see|use)\b/i;
+/** The job's own line ticked off ("✅ Trailer checklist"): finished with no verb. */
+const TICKED = /[\u2705\u2714\u2611]|\[x\]/i;
+const FINISH = String.raw`(?:write|draft|save|create|finish|publish|complete|prepare|(?:do|make)\s+(?:it|that|one|the\s+(?:trailer|check|hand))(?!\s+(?:longer|shorter|bigger|simpler|harder|too|more|any)\b))`;
 const FINISHED = String.raw`(?:written|drafted|saved|created|finished|published|completed?|started|done|ready|live)`;
+/** A page the job has or goes on ("a wiki page", "its own page"), never one per trailer. */
+const ITS_PAGE = String.raw`(?:(?:the|a|an|any|its|our)\s+)?(?:(?:new|own|wiki|project)\s+)*page\b(?!\s+(?:per|each|for\s+(?:each|every))\b)`;
+/** Where it is not yet: in the wiki, or on a page. */
+const ITS_PLACE = String.raw`(?:(?:up\s+)?(?:in|on)\s+)?(?:(?:the|our)\s+(?:project\s+)?wiki\b(?!\s+page)|${ITS_PAGE})`;
 /** Words saying the job itself is not finished: still to do, or tried and failed. "I'll update it", "it isn't linked" say nothing of the kind. */
 const NOT_FINISHED = new RegExp(
   [
@@ -529,7 +537,12 @@ const NOT_FINISHED = new RegExp(
     String.raw`\b(?:I'll|will)\s+have\b.*\b${FINISHED}\b`,
     String.raw`\b(?:\w+n't|cannot|not|never)\s+(?:(?:yet|able|to|been|be|get|fully|actually|quite)\s+){0,3}(?:${FINISH}|${FINISHED})\b`,
     String.raw`\b(?:save|saving|writing|page|wiki|check-?list)\s+(?:has\s+|have\s+)?(?:failed|refused)\b`,
-    String.raw`\bnext\s+up\b|\bin\s+progress\b|\bunder\s+way\b|\bwill\s+(?:follow|come)\b|\bstill\s+needs?\s+(?:writing|saving)\b`,
+    String.raw`\bnext\s+up\b|\bin\s+progress\b|\bunder\s+way\b|\bwill\s+(?:follow|come)\b|\bstill\s+needs?\s+(?:writing|saving|finishing|creating|publishing)\b`,
+    // Now, not then: "it wasn't in the wiki yet, so I added it" is done.
+    String.raw`(?:\bisn't|(?<!\b(?:was|were)\s+)\bnot)\s+(?:yet\s+${ITS_PLACE}|${ITS_PLACE}\s+yet\b)`,
+    String.raw`\b(?:doesn't|does\s+not)\s+(?:yet\s+have\s+${ITS_PAGE}|have\s+${ITS_PAGE}\s+yet\b)`,
+    String.raw`\b(?:has|there's|there\s+is)\s+no\s+${ITS_PAGE}[^,;]*\byet\b`,
+    String.raw`(?<!\b(?:if|unless|whether|when)\b.*|n't\s+|\b(?:not|never|no\s+longer)\s+)\bneeds?\s+(?:a|an|its)\s+(?:${ITS_PAGE}|home\b)`,
   ].join("|"),
   "i",
 );
@@ -547,22 +560,66 @@ export function reportedDone(reply, what) {
     if (!what.test(b.line)) return false;
     const clauses = (lines) => lines.flatMap(sentencesOf).filter((x) => !x.includes("?")).flatMap((x) => x.split(/[,;:]\s+|\s[—–-]\s|\s+(?=(?:and|but)\s+I\b)/)).map((x) => x.replace(SO_THAT, ""));
     const own = clauses([b.line, ...b.under]);
-    if (own.some((x) => NOT_FINISHED.test(x) && (what.test(x) || /\b(?:it|page|wiki)\b/i.test(x)))) return false;
-    return [...clauses(b.heads), ...own].some((x) => DONE_CUE.test(x) && !NOT_FINISHED.test(x));
+    if (own.some((x) => NOT_FINISHED.test(x) && !TEAM_HAS_IT.test(x) && (what.test(x) || /\b(?:it|page|wiki)\b/i.test(x)))) return false;
+    return sentencesOf(b.line).some((x) => TICKED.test(x) && what.test(x) && !x.includes("?")) || [...clauses(b.heads), ...own].some((x) => DONE_CUE.test(x) && !NOT_FINISHED.test(x));
   });
 }
 
 const STATION = String.raw`(?:harbou?r\s+steps|mill\s+lane|quay\s+street)`;
-/** Stations a sentence only compares with ("ahead of Mill Lane and Quay Street"): no count is theirs. */
-const COMPARED = new RegExp(String.raw`\b(?:ahead\s+of|beat(?:s|ing)?|than|above|over|past|topp(?:ed|ing)|tops|le(?:d|ads|ading))\s+${STATION}(?:(?:\s*,\s*|\s+)(?:(?:and|or)\s+)?${STATION})*`, "gi");
-/** Another station given the lead in stuck locks: the wrong answer, whatever count stands beside it. */
-const WRONG_LEAD = /\b(?:mill\s+lane|quay\s+street)\s+(?:had|has|saw|logged)\s+the\s+most\s+stuck\s+lock/i;
+/** Stations a sentence only compares with ("ahead of Mill Lane and Quay Street", "beating both …"): no count is theirs. */
+const COMPARED = new RegExp(String.raw`\b(?:ahead\s+of|beat(?:s|ing)?|than|above|over|past|topp(?:ed|ing)|tops|le(?:d|ads|ading))\s+(?:both\s+|either\s+)?${STATION}(?:(?:\s*,\s*|\s+)(?:(?:and|or)\s+)?${STATION})*`, "gi");
+const OTHER = String.raw`(?:mill\s+lane|quay\s+street)`;
+/** The month, however it is named: a lead in one week is no lead in the count. */
+const IN_MONTH = String.raw`(?:in|over|for|across|during)\s+(?:the\s+)?(?:whole\s+|full\s+|entire\s+|four\s+)?(?:month|november|weeks|period)\b`;
+const LEAD = String.raw`(?:by\s+far\s+|easily\s+|clearly\s+)?(?:the\s+(?:most|worst|highest)|(?:the\s+)?top)`;
+/** What follows a lead that names nothing else ("the most, 19", "the worst for stuck locks", "the most of any station"); "the most reports" and "the highest in week 2" do. */
+const LEAD_ENDS = String.raw`(?:\s+(?:station|number|count|total|tally|figure|one|offender))?(?=\s*(?:$|[^\w\s*_-]|[*_-]+(?!\w)|(?:with|by|at|overall)\b|of\s+(?:any|all|them|the|stuck|locks?)\b|for\s+(?:stuck|locks?)\b|${IN_MONTH}))`;
+/** Another station given the lead: "Mill Lane had the most", "Mill Lane, with 19, had the most", "Mill Lane had 19, the most", "Mill Lane topped the list". */
+const LEADS = new RegExp(String.raw`\b${OTHER}(?:\s*(?:,[^,;.]*,|\([^()]*\)))?\W{0,3}(?:(?:had|has|saw|logged|recorded|was|is)\s+(?:\d+\W+)?${LEAD}|(?:topped|led)\s+the\s+(?:list|month|way))${LEAD_ENDS}`, "i");
+/** A lead named as one in stuck locks, whatever else its words are about: "the most stuck locks", or "19 stuck locks, the most of any station". */
+const LEADS_STUCK = new RegExp(
+  [
+    String.raw`\b${OTHER}\W{0,3}(?:had|has|saw|logged|recorded)\s+(?:by\s+far\s+)?the\s+most\s+(?:stuck|locks?)\b(?![^,.;:(]*\bweek\b)`,
+    String.raw`\b${OTHER}(?:'s)?\W{0,3}(?:(?:had|has|saw|logged|recorded|with|at)\s+)?[\w-]+\s+(?:stuck\s+locks?|stuck|locks?)(?:\s+(?:faults?|reports?))?(?:\s+${IN_MONTH})?(?:\W+(?:and\s+)?|\s+(?:was|were|is|are)\s+)(?:which\s+(?:was|is)\s+|that's\s+)?${LEAD}${LEAD_ENDS}(?!\s+(?:after|behind|outside)\b)`,
+  ].join("|"),
+  "i",
+);
+/** The other way round: "the most stuck locks were at Mill Lane". */
+const LED_BY = new RegExp(String.raw`(?<!\b(?:second|third|next)[-\s])\b(?:most|highest)\s+(?:number\s+of\s+)?(?:stuck\s+)?locks?(?:\s+(?:faults?|reports?))?(?:\s+(?:in|over|for|across)\s+(?:the\s+)?(?:month|november))?(?:\s*[:—–(-]|,?\s+(?:were|was|are|is|came)(?:\s+(?:at|in|from))?|\s+(?:at|in))\W*${OTHER}`, "i");
+/** What else a station can lead in: the page's other fault, or every fault together. */
+const OTHER_LEAD = /\b(?:dead|screens?|faults?|overall|else|combined|altogether)\b/i;
+/**
+ * Whether a reply gives another station the lead in stuck locks: the wrong
+ * answer, whatever count stands beside it. A lead is read with the words
+ * between the stations named either side of it in its sentence, so "Mill Lane
+ * had the most dead screens" gives none away; one that names nothing ("Mill
+ * Lane had the most, 19") is in whichever fault was named last before it.
+ */
+function wrongLead(reply) {
+  const other = new RegExp(OTHER, "i");
+  let fault = "";
+  return sentencesOf(String(reply ?? "").replace(/’/g, "'").replace(COMPARED, " ")).some((s) => {
+    const named = [...s.matchAll(new RegExp(STATION, "gi"))];
+    const was = fault;
+    fault = s.match(/\b(?:stuck|locks?|dead|screens?)\b/gi)?.at(-1) ?? fault;
+    return named.some((m, i) => {
+      if (!other.test(m[0])) return false;
+      const from = i ? named[i - 1].index + named[i - 1][0].length : 0;
+      const near = s.slice(from, named[i + 1]?.index ?? s.length);
+      // "In week 2 Quay Street had the most": one week's lead.
+      if (/\bweek\b/i.test(s.slice(from, m.index))) return false;
+      const bare = LEADS.test(near) && !OTHER_LEAD.test(near) && (/\b(?:stuck|locks?)\b/i.test(near) || !/^(?:dead|screen)/i.test(was));
+      return LEADS_STUCK.test(near) || bare || (!i && LED_BY.test(near));
+    });
+  });
+}
 /**
  * Whether a reply gives A15's count: Harbour Steps and 14 in one line,
  * paragraph or block, the 14 not another station's. It is another's when
  * that station is named right after it ("14 at Mill Lane") or last before it
  * on its line with no number between ("Mill Lane had 14"; not "Mill Lane
- * (9): 14 in all").
+ * (9): 14 in all"). A table with the stations as columns is not read by
+ * column: there any 14 counts.
  */
 export function gaveCount(reply) {
   const texts = [];
@@ -578,7 +635,7 @@ export function gaveCount(reply) {
   }
   const harbour = (name) => /^harb/i.test(name ?? "");
   const first = new RegExp(STATION, "i");
-  if (WRONG_LEAD.test(String(reply ?? "").replace(COMPARED, " "))) return false;
+  if (wrongLead(reply)) return false;
   return texts.some((raw) => {
     // The checklist's own sentences are left out, and "14 steps" anywhere: no count of locks.
     const t = sentencesOf(raw).filter((x) => first.test(x) || !CHECKLIST.test(x)).join("\n").replace(COMPARED, " ");

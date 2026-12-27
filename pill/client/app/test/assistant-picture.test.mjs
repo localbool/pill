@@ -93,7 +93,7 @@ test("with no picture set, every surface keeps what it drew: its pal, its harnes
 test("the picture's look: a circle covering it, flat tone steps, pill controls, no outline, shadow or orange", () => {
   const css = read("design/assistant-avatar.css");
   const rules = code(css);
-  assert.match(rules, /\.aav\{[^}]*border-radius:50%[^}]*background:color-mix\(in srgb,var\(--u-text,var\(--text\)\) 9%,transparent\)/, "a step that reads on paper too (Light --u-control is the page's own paper)");
+  assert.match(rules, /\.aav\{[^}]*border-radius:50%[^}]*background:color-mix\(in srgb,var\(--u-text,var\(--text\)\) 9%,transparent\)/, "a step that reads on paper too");
   assert.match(rules, /\.aav>img\{[^}]*object-fit:cover/);
   assert.doesNotMatch(rules, /box-shadow|outline:|border:\s*1px|inset 0 0 0/);
   assert.doesNotMatch(rules, /#[0-9a-f]{3,8}\b|orange|rgba?\(|hsla?\(|--u-accent/i, "no colour of its own (never orange): the theme's tokens alone");

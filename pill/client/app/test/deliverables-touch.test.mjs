@@ -472,9 +472,11 @@ describe("a finger's press on a workbook's filter and its notes is 44 by 44 (#29
     assert.match(coarse, /\.dlv-slide-markers \.dlv-marker\{z-index:auto\}/);
     // The sheet's heads stay over a marker scrolled under them; the grid's layers stay inside it (the Notes sheet, 3,
     // lies over the whole grid).
-    assert.match(coarse, /\.dlv-grid-wrap\{isolation:isolate\}/);
-    assert.match(coarse, /\.dlv-grid th,\.dlv-grid tbody th\{z-index:3\}/);
-    assert.match(coarse, /\.dlv-grid \.dlv-corner\{z-index:4\}/);
+    assert.match(css, /\n\.dlv-grid\{isolation:isolate;/);
+    assert.match(css, /\n\.dlv-grid th\{position:sticky;top:0;z-index:5;/);
+    assert.match(css, /\n\.dlv-grid tbody th\{left:0;top:auto;z-index:4\}/);
+    assert.match(css, /\n\.dlv-grid \.dlv-corner\{left:0;z-index:6\}/);
+    assert.doesNotMatch(coarse, /\.dlv-grid[^{}]*(?:th|\.dlv-corner)\{z-index/, "a finger's heads are layered as a mouse's");
     // The cell's words clip in their own box once the cell no longer clips.
     assert.match(css, /\n\.dlv-grid \.dlv-cell-v\{display:block;overflow:hidden;text-overflow:ellipsis;white-space:inherit\}/);
   });

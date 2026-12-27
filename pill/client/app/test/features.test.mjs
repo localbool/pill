@@ -9,7 +9,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { FEATURES_RS, hubTable, saidAt } from "./product-features.mjs";
-import { loadMany } from "./ts.mjs";
+import { MODEL_STUBS, loadMany } from "./ts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const source = (path) => readFileSync(resolve(HERE, "../src", path), "utf8");
@@ -31,7 +31,7 @@ test("the ids are the hub's own, one for one and in its order", () => {
   assert.equal(F.FEATURE_PREFIX, /pub const FEATURE_PREFIX: &str = "([^"]+)";/.exec(FEATURES_RS)?.[1]);
 });
 
-test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, SMS from my number (a security fix's switch), sign-in with a pasted code, Telegram's sign-in in the app, media renders, folder access, the whole Deliverables list, secret leases, the pull request card, the composer's superpowers and the rebuilt setup guide are on every hub; an answer changed from its row in the Inbox, limits on cloud sandboxes, pill.link cards, the Views' switcher, data age, preview and shapes, the Terminal, password manager sync, the Vault password, agents' own credentials in Vault, the hosting CLIs' browser sign-in, outward drafts, a machine's disk cleanup, Settings' Advanced parts, a Settings search handed to an agent, a picture's Compare slider, the stepper through a thread's files, live subscriptions to integrations, Routines' new parts, what a dismissal's note carries, the update controls, the redesigned Roles and the Deliverables Library's grid are lived with on Redpill; every other part is unfinished", () => {
+test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, SMS from my number (a security fix's switch), sign-in with a pasted code, Telegram's sign-in in the app, media renders, folder access, the whole Deliverables list, secret leases, the pull request card, the composer's superpowers and the rebuilt setup guide are on every hub; an answer changed from its row in the Inbox, limits on cloud sandboxes, pill.link cards, the Views' switcher, data age, preview and shapes, the Terminal, password manager sync, the Vault password, agents' own credentials in Vault, the hosting CLIs' browser sign-in, outward drafts, a machine's disk cleanup, Settings' Advanced parts, a Settings search handed to an agent, a picture's Compare slider, the stepper through a thread's files, live subscriptions to integrations, Routines' new parts, what a dismissal's note carries, the update controls, the redesigned Roles, the Deliverables Library's grid, Answers only and Word tracked changes and margin comments review are lived with on Redpill; every other part is unfinished", () => {
   const table = hubTable();
   assert.deepEqual(table.filter((f) => f.stage !== "Hidden"), [
     { id: "inbox_history", stage: "Stable" },
@@ -62,6 +62,7 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "outward_email_cal_drafts", stage: "Redpill" },
     { id: "integration_subscriptions", stage: "Redpill" },
     { id: "composer_superpowers", stage: "Stable" },
+    { id: "sent_paste_chips", stage: "Redpill" },
     { id: "routines_ux_v2", stage: "Redpill" },
     { id: "composer_ux_v2", stage: "Redpill" },
     { id: "onboarding_flow", stage: "Stable" },
@@ -73,11 +74,13 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "update_controls_v2", stage: "Redpill" },
     { id: "roles_ux_v2", stage: "Redpill" },
     { id: "deliverables_library_v2", stage: "Redpill" },
+    { id: "discussions_answers_only", stage: "Redpill" },
+    { id: "docx_track_changes_ui", stage: "Redpill" },
   ]);
   // What a hub of each track says of cards, and how the app reads it.
   assert.equal(F.hasFeatureIn({ features: [...WIRE, ...saidAt("Stable", "Redpill")] }, "pill_link_cards"), true, "a Redpill hub");
   assert.equal(F.hasFeatureIn({ features: [...WIRE, ...saidAt("Stable")] }, "pill_link_cards"), false, "a Stable hub");
-  for (const id of ["terminal", "web_deploy_release", "answered_ask_parts"]) assert.ok(table.some((f) => f.id === id), id);
+  for (const id of ["terminal", "web_deploy_release", "answered_ask_parts", "integration_mcp_triggers"]) assert.ok(table.some((f) => f.id === id), id);
 });
 
 test("a part is on only where the hub said it: never before a welcome, on an older hub, or for another's name", () => {
@@ -99,6 +102,58 @@ test("hasFeature reads the line's status as it is now", () => {
   globalThis.__features.status = { features: WIRE };
   assert.equal(F.hasFeature("inbox_history"), false, "moved to a hub that does not say it");
   globalThis.__features.status = null;
+});
+
+test("the Terminal is the workspace's owner's alone, as the hub holds it: gone for anyone else, and while who they are is not read yet", async () => {
+  const [me, setMe] = createSignal(undefined);
+  const [line, setLine] = createSignal(null);
+  globalThis.__me = { me, line, asked: [] };
+  const [model, , { terminalAway, terminalOffered }, dock] = await loadMany(["model", "features", "terminal/offered", "shell/dock"], {
+    ...MODEL_STUBS,
+    "./sync": "const status = () => globalThis.__me.line(), useRow = (kind, key) => (globalThis.__me.asked.push([kind, key]), globalThis.__me.me), useRows = () => () => [], useRowsOf = () => () => [];",
+  });
+  const at = { kind: "terminal" };
+  const now = () => [terminalOffered(), !terminalAway(at), dock.morePlaces().some((p) => p.label === "Terminal")];
+  const ALL = [true, true, true];
+  const NONE = [false, false, false];
+  const set = (fn) => (fn(), flush());
+  // The app's own model says who they are (Solid as node is given it: what it reads is read as asked).
+  const solid = await import("solid-js");
+  solid.createRoot(() => model.makeModel());
+  const [kind, key] = globalThis.__me.asked.find(([k]) => k === "member");
+  assert.equal(kind, "member");
+  assert.equal(key(), null, "no line yet");
+  set(() => setLine({ member: "mem_1", features: ["feat:terminal"] }));
+  assert.equal(key(), "mem_1", "the member signed in");
+
+  for (const [name, row, want] of [
+    ["not read yet", undefined, NONE],
+    ["none there", null, NONE],
+    ["a member", { role: "member", revoked: false }, NONE],
+    ["an owner revoked", { role: "owner", revoked: true }, NONE],
+    ["the owner", { role: "owner", revoked: false }, ALL],
+    ["the owner, as a row that leaves out what is false", { role: "owner" }, ALL],
+  ]) {
+    set(() => setMe(row));
+    assert.deepEqual(now(), want, name);
+    assert.equal(terminalAway({ kind: "files" }), false, name);
+  }
+  // Theirs only where the hub offers it.
+  set(() => setLine({ member: "mem_1", features: [] }));
+  assert.deepEqual(now(), NONE, "the owner, on a hub that does not offer it");
+
+  // Followed as it changes, with no reload: read, then taken away, then given back.
+  set(() => (setLine({ member: "mem_1", features: ["feat:terminal"] }), setMe(undefined)));
+  const seen = [];
+  const stop = createRoot((dispose) => {
+    createEffect(terminalOffered, (on) => void seen.push(on));
+    return dispose;
+  });
+  flush();
+  for (const row of [{ role: "owner" }, { role: "member" }, { role: "owner" }, { role: "owner", revoked: true }]) set(() => setMe(row));
+  assert.deepEqual(seen, [false, true, false, true, false]);
+  stop();
+  delete globalThis.__me;
 });
 
 test("The composer's citations, a finger's button for them and its expanded draft each wait for the hub's word; the rest of it does not", () => {
@@ -443,4 +498,19 @@ test("Routines: All projects, Duplicate, the one-shot Test run, the next runs an
   assert.equal((runs.match(/hasFeature\(/g) ?? []).length, 4);
   assert.equal((acts.match(/hasFeature\(/g) ?? []).length, 2);
   for (const file of ["RoutineList.tsx", "RunLedger.tsx", "RoutineParts.tsx", "SchedulePicker.tsx", "standing.ts", "schedule.ts", "target.ts", "testRun.ts"]) assert.doesNotMatch(source(`runs/${file}`), /hasFeature|routines_ux_v2/, file);
+});
+
+test("Answers only: its item in More, the member's choice and the folding each wait for the hub's word", () => {
+  const thread = source("thread/Thread.tsx");
+  assert.match(thread, /const offersAnswers = createMemo\(\(\) => hasFeature\("discussions_answers_only"\)\);/);
+  // Unsaid, the member's row is not read for it, and what is wanted is everything: nothing folds.
+  assert.match(thread, /const mine = useRow\("member", \(\) => \(offersAnswers\(\) \? str\(status\(\)\?\.member\) \|\| null : null\)\);/);
+  assert.match(thread, /const wantsAnswers = createMemo\(\(\) => offersAnswers\(\) && resolveMemberUiPrefs\(mine\(\) \?\? null\)\.answersOnly\);/);
+  assert.match(thread, /<Show when=\{offersAnswers\(\)\}>\s*<MenuCheckboxItem [^>]*value="answers"/);
+  assert.equal(thread.match(/value="answers"/g)?.length, 1);
+  // Kept for every device by the hub, never on this one alone.
+  assert.match(thread, /send\("member\.set_ui_prefs", \{ answers_only: on \}\)/);
+  assert.doesNotMatch(thread + source("thread/reading.ts"), /pill\.thread\.answers/);
+  // The helpers' rows are read for the folding only while something may fold.
+  assert.match(thread, /const helperRows = useRowsOf\("thread", \(\) => \(foldsWork\(\) \?/);
 });

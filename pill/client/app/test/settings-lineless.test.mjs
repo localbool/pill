@@ -972,7 +972,7 @@ test("a long choice that cannot be pressed keeps its tone under the pointer; a p
   assert.match(ends, /\.us-row\.us-long:not\(:disabled, \[aria-disabled="true"\]\):hover > \.us-row-e \{\s*background: var\(--u-control\);/);
   assert.doesNotMatch(ends, /\.us-long:hover/);
   const phone = code(source("design/settings-surfaces.css"));
-  assert.match(phone, /@media \(hover: hover\) \{\s*html\[data-u-at="phone"\] \.pjp \.pjs2 > button\.pjr:not\(:disabled\):hover \{\s*background: color-mix\(in srgb, var\(--u-control\) 60%, var\(--u-panel\)\);/);
+  assert.match(phone, /@media \(hover: hover\) \{\s*html\[data-u-at="phone"\] \.pjp \.pjs2 > button\.pjr:not\(:disabled\):hover \{\s*background: color-mix\(in srgb, var\(--u-text\) 4%, var\(--u-panel\)\);/);
 });
 
 /** Every surface of the phone's Settings that stands on another one, and the outermost ones' edges. */

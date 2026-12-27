@@ -85,7 +85,7 @@
      gives it), or a chosen view, a bar's track and the dock's switch would be the panel's colour on the panel. */
   --u-surf: var(--u-panel);
   --u-step: var(--u-control);
-  --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
+  --u-hover: color-mix(in srgb, var(--u-text) 4%, transparent);
 }
 /* The library stands the sheet's host on the keys with its own reading (`--keyboard-inset`, written on the host by
    @ui-sdk/core keyboard.js), from the window's height and the visual viewport alone. Where the window is as short as
@@ -375,10 +375,12 @@ html:not([data-u-kb="native"], [data-u-kb-bar="native"]) [popover][data-keyboard
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* On a row lit by the pointer or the keys, and on the shut chip, the fill under it is the chip's own tone: a step on. */
+/* On a row lit by the pointer or the keys, and on the shut chip, the fill under it is the chip's own tone: a step on,
+   its words in the text's own ink (the quiet one falls under 4.5:1 there). */
 html[data-u-at="desk"] .u-mp-row:is(:hover, :has(:focus-visible), .u-mp-pt, .u-mp-kb) .u-mp-src,
 .u-mp-chip-src {
   background: color-mix(in srgb, var(--u-text) 10%, var(--u-step));
+  color: var(--u-text);
 }
 /* On the shut chip it is whole until the line has no room; then the words two keys share give way, never what tells them
    apart (`ChipSource`). */
@@ -747,7 +749,7 @@ html[data-u-at="desk"] .u-mp-row:is(:hover, :has(:focus-visible), .u-mp-pt, .u-m
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.u-mp-2 > svg + svg {
+.u-mp-2 > svg:is(svg):where(:not(:first-child)) {
   margin-inline-start: -6px;
 }
 @media (hover: hover) {

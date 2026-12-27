@@ -16,6 +16,7 @@ use rusqlite::types::Value as Sql;
 use rusqlite::OptionalExtension;
 use serde_json::json;
 
+use crate::check_in::readable;
 use crate::ctx::{self, Ctx, Moved, PendingUnblockWake, R};
 use crate::derive;
 use crate::may;
@@ -1211,6 +1212,13 @@ fn reopen_item_inner(ctx: &mut Ctx, item: &mut Item, why: &str, tell_hive: bool)
 
 /// Resolves the open waits of an item that `matches` picks.
 pub(crate) fn resolve_waits(ctx: &mut Ctx, item: &str, how: &str, matches: &dyn Fn(&WaitOn) -> bool) -> R<()> {
+    resolve_waits_told(ctx, item, how, matches, None)
+}
+
+/// [`resolve_waits`], where this change told `told` already of what
+/// resolves them (an ask's answer): the item's own thread told so is not
+/// told again that the wait resolved ([`item_heard_by`]).
+fn resolve_waits_told(ctx: &mut Ctx, item: &str, how: &str, matches: &dyn Fn(&WaitOn) -> bool, told: Option<&ThreadId>) -> R<()> {
     let Some(mut row) = ctx.get::<Item>(item)? else {
         return Ok(());
     };
@@ -1241,10 +1249,42 @@ pub(crate) fn resolve_waits(ctx: &mut Ctx, item: &str, how: &str, matches: &dyn 
         // released, a member); else as whoever did.
         if !(ready && hives_to_place(&row)) && row.state == ItemState::Open && !pending_by_rule(ctx, &row)? {
             let why = format!("A wait resolved: {}", row.title);
-            with_acting_for(ctx, row.from_routine.clone(), |ctx| tell_hive_of_item(ctx, &row, &why))?;
+            with_acting_for(ctx, row.from_routine.clone(), |ctx| match told {
+                // Its to place all the same, as when it is told of it.
+                Some(told) if item_heard_by(ctx, &row, &why, told)? => reserve_for_worker(ctx, &row.id, told),
+                _ => tell_hive_of_item(ctx, &row, &why),
+            })?;
         }
     }
     Ok(())
+}
+
+/// Whether [`tell_hive_of_item`] would tell `why` to `told`, and `told` is
+/// `item`'s own thread: its hidden worker, or the one that holds its claim.
+/// Finds who would hear it as [`tell_hive_lines_in`] does: the scope's
+/// worker, else the item's owner, else, with no room for a fresh worker,
+/// the project's check-in. Whoever changes who hears a line there changes it
+/// here too. Read as whoever acts now (`ctx.acting_for`).
+fn item_heard_by(ctx: &Ctx, item: &Item, why: &str, told: &ThreadId) -> R<bool> {
+    let Some(project) = hive_told_of(ctx, item)? else {
+        return Ok(false);
+    };
+    let holds = item.claim.as_ref().is_some_and(|claim| claim.thread == *told);
+    let own = ReactionScope::Item { item: item.id.clone() };
+    if !holds && ctx.get::<Thread>(told.as_str())?.as_ref().and_then(worker_scope).as_ref() != Some(&own) {
+        return Ok(false);
+    }
+    let mut hears = told_check_in(ctx, &project, &own, why)?;
+    if hears.is_none() {
+        hears = owning_coordinator(ctx, &project, &own, why, None)?;
+    }
+    if hears.is_none() {
+        let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
+        if !scoped_room_for(ctx, &project, mark.as_ref())? {
+            hears = told_check_in(ctx, &project, &ReactionScope::Project { project: project.clone() }, why)?;
+        }
+    }
+    Ok(hears.is_some_and(|row| row.id == *told))
 }
 
 /// An open item nobody holds by name and no thread has claimed: Hive's to
@@ -2410,6 +2450,12 @@ fn ask_for_gate(ask: &Ask, gate: &str) -> bool {
     }
 }
 
+/// [`ask_for_gate`], or may come to be: an approval of that action counts
+/// though it is asked only after another part's answer. For an open ask.
+pub(crate) fn may_ask_for_gate(ask: &Ask, gate: &str) -> bool {
+    ask_for_gate(ask, gate) || (!ask.has_gate() && ask.parts.iter().any(|p| matches!(&p.spec, PartSpec::Approve { action, .. } if action == gate)))
+}
+
 /// Of the answered asks about `item` for `gate` that have a part that acts,
 /// the newest: by when its latest acting part was answered, then by its
 /// revision, then its id. Only it decides the gate, so an older yes never
@@ -2597,6 +2643,26 @@ fn plan_gate_lift_by(ctx: &Ctx, item: &Item, things: &[ThingId], claimant: Optio
 /// by `rules` ([`plan_gate_lift_by`]).
 pub(crate) fn gates_would_lift(ctx: &Ctx, item: &Item, rules: &mut Option<Vec<Rule>>) -> R<bool> {
     Ok(plan_gate_lift_by(ctx, item, &things_acted_on(ctx, &item.id)?, None, rules)?.is_some())
+}
+
+/// The gates of the open `item` that nothing lifts now as `claimant` claims
+/// it, each once, in the item's order: those that keep [`lift_every_gate`]
+/// from lifting them all. Each is judged alone ([`plan_gate_lift`]), so one
+/// an approval would lift is left out. Nothing is written.
+pub(crate) fn unlifted_gates(ctx: &Ctx, item: &Item, claimant: &ThreadId) -> R<Vec<String>> {
+    let things = things_acted_on(ctx, &item.id)?;
+    let mut alone = item.clone();
+    let mut left: Vec<String> = Vec::new();
+    for gate in &item.gate {
+        if left.contains(gate) {
+            continue;
+        }
+        alone.gate = vec![gate.clone()];
+        if plan_gate_lift(ctx, &alone, &things, Some(claimant))?.is_none() {
+            left.push(gate.clone());
+        }
+    }
+    Ok(left)
 }
 
 /// Takes every gate off an open item as it is claimed or started, or none
@@ -3155,10 +3221,15 @@ fn actor_sees_ask(ctx: &Ctx, ask: &Ask) -> R<bool> {
 /// [`ask_reaches`] for which waiters each name reaches.
 ///
 /// The thread that asked, told the answer itself in the same change
-/// (`reduce::ask::tell_asker`), has its wakes fired with no message more;
-/// every other thread hears its wakes once, however many fired.
+/// (`reduce::ask::tell_asker`), has its wakes fired with no message more,
+/// nor is it told that its item's wait on the answer resolved; every other
+/// thread hears its wakes once, however many fired. A hidden worker
+/// archived since it asked was told in the worker that took its place
+/// ([`tell_ask_thread`], `Ctx::askers_told`).
 fn ask_answered_wakes(ctx: &mut Ctx, ask: &Ask) -> R<()> {
-    let told = if crate::reduce::ask::asker_is_told(ctx, ask) { ask.thread.as_ref() } else { None };
+    let asker = ask.thread.as_ref().filter(|_| crate::reduce::ask::asker_is_told(ctx, ask));
+    let told = asker.map(|asker| ctx.askers_told.iter().rev().find(|(from, _)| from == asker).map_or(asker, |(_, to)| to).clone());
+    let told = told.as_ref();
     let mut deliveries = Vec::new();
     fire_ask_answered(ctx, ask, ASK_ANSWERED, false, told, &mut deliveries)?;
     fire_ask_answered(ctx, ask, &format!("{ASK_ANSWERED}:{}", ask.id), true, told, &mut deliveries)?;
@@ -3171,7 +3242,7 @@ fn ask_answered_wakes(ctx: &mut Ctx, ask: &Ask) -> R<()> {
 /// never fires twice: not on a replay, a later optional part, another
 /// ask's answer, or the sweep. What the wakes' threads are told is added
 /// to `deliveries`, for [`deliver_thread_wakes`]; `told` is the thread
-/// told the answer already ([`fire_wake_into`]).
+/// told the answer already ([`fire_wake_into`], [`resolve_waits_told`]).
 fn fire_ask_answered(
     ctx: &mut Ctx,
     ask: &Ask,
@@ -3208,11 +3279,12 @@ fn fire_ask_answered(
             continue;
         };
         if ask_reaches(ctx, ask, named, &WakeTarget::Item { item })? {
-            resolve_waits(
+            resolve_waits_told(
                 ctx,
                 &waiter,
                 "arrived",
                 &|on| matches!(on, WaitOn::Event { pattern } if pattern == name),
+                told,
             )?;
         }
     }
@@ -6657,6 +6729,10 @@ pub struct SandboxWaiter {
     pub thread: ThreadId,
     /// The providers its sandbox may be at, in the order they are tried.
     pub providers: Vec<SandboxProviderId>,
+    /// The template its sandbox starts from, where it names one: a new one
+    /// is made only where it is offered, when any of `providers` does
+    /// ([`pill_proto::places::offering_template`]).
+    pub image: Option<String>,
     /// Said to run next.
     pub run_next: bool,
     /// A person waits on it.
@@ -6688,7 +6764,7 @@ pub(crate) fn sandbox_waiters(ctx: &Ctx) -> R<Vec<SandboxWaiter>> {
         };
         let providers = cloud_sandbox_providers(ctx, &at)?;
         if !providers.is_empty() && matches!(try_start(ctx, &at, None)?, Start::Go(..)) {
-            waiters.push(SandboxWaiter { thread: thread.clone(), providers, run_next: entry.run_next.is_some(), person_waiting: entry.person_waiting });
+            waiters.push(SandboxWaiter { thread: thread.clone(), providers, image: at.sandbox_image.clone(), run_next: entry.run_next.is_some(), person_waiting: entry.person_waiting });
         }
     }
     Ok(waiters)
@@ -8188,6 +8264,8 @@ fn tell_hive_lines(ctx: &mut Ctx, project: &ProjectId, about: RowRef, lines: &[&
 }
 
 /// [`tell_hive_lines`] in a `scope` its caller names ([`tell_hive_in_scope`]).
+/// Who hears it is read ahead by [`item_heard_by`], in this same order: keep
+/// the two in step.
 fn tell_hive_lines_in(ctx: &mut Ctx, project: &ProjectId, about: RowRef, scope: ReactionScope, lines: &[&str], but: Option<&ThreadId>) -> R<(ThreadId, bool)> {
     let why = lines.first().copied().unwrap_or_default();
     let mut lines: Vec<&str> = lines.to_vec();
@@ -8344,7 +8422,7 @@ fn fold_into(ctx: &mut Ctx, row: &Thread, lines: &[&str], react: &str, mark: Opt
 /// fill already ([`may_be_told`], [`may_fold`]), one that does not see the
 /// item, the thread acting itself, nor `but`. Never for an agent's question
 /// (a check-in answers those) nor on a routine's run's behalf, whose word
-/// waits apart ([`scope_separates_marks`]); nor one whose own doing is a
+/// waits apart ([`same_mark`]); nor one whose own doing is a
 /// routine's run's (`routine::thread_mark`): it would place what is
 /// nobody's run's as that run's (invariant 9).
 fn owning_coordinator(ctx: &Ctx, project: &ProjectId, scope: &ReactionScope, why: &str, but: Option<&ThreadId>) -> R<Option<Thread>> {
@@ -8692,45 +8770,38 @@ fn waits(row: &Thread, message: &QueuedMessage) -> bool {
     row.may_take() != Some(message.id.as_str())
 }
 
-/// Whether a hidden worker hears work of many items, so keeps each
-/// routine's run's word apart from the rest (HM-9 R2): the project's own
+/// Whether a worker of `scope` hears work of many items: the project's
 /// check-in (its scope the whole project: its schedule's digest, what is
 /// ready, a merge's drain, stalled claims) and an outcome's worker (every
-/// item of that outcome, whoever's doing readied it). An item's worker
-/// hears one item: a routine's line there makes it all that run's.
-fn separates_marks(thread: &Thread) -> bool {
-    worker_scope(thread).as_ref().is_some_and(scope_separates_marks)
-}
-
-/// Whether a worker of `scope` hears work of many items, so keeps each
-/// routine's run's word apart from the rest ([`separates_marks`]): the
-/// project's check-in and an outcome's worker. There a routine's run's
-/// turn is told to act on what it names alone ([`ROUTINE_REACT_LINE`]);
-/// an item's worker hears one item, and keeps [`REACT_LINE`] and
-/// [`DISPATCH_LINE`].
+/// item of that outcome, whoever's doing readied it). There a routine's
+/// run's turn is told to act on what it names alone
+/// ([`ROUTINE_REACT_LINE`], HM-9 R2); an item's worker hears one item, and
+/// keeps [`REACT_LINE`] and [`DISPATCH_LINE`]. It says only which standing
+/// line a turn ends with: a routine's run's word waits apart on every
+/// thread ([`same_mark`]).
 fn scope_separates_marks(scope: &ReactionScope) -> bool {
     matches!(scope, ReactionScope::Project { .. } | ReactionScope::Outcome { .. })
 }
 
-/// Whether a told message waiting in `row`'s queue may carry what is told
-/// now, done on behalf of routine `mark` (or of none): on a project's
-/// check-in or an outcome's worker ([`separates_marks`]) only one of the
-/// same mark, so a routine's word never makes other items' work that
-/// routine's run (nor a person's or the hub's word a routine's turn's),
-/// each turn running as what it carries; on an item's worker any (the line
-/// makes it the routine's, [`told_carrying`]).
-fn same_mark(row: &Thread, waiting: &QueuedMessage, mark: Option<&RoutineId>) -> bool {
-    !separates_marks(row) || waiting.from_routine.as_ref() == mark
+/// Whether a told message waiting in a thread's queue may carry what is
+/// told now, done on behalf of routine `mark` (or of none): only one of the
+/// same mark, whatever the thread. So a routine's word never makes other
+/// work that routine's run, never takes a member's direct instruction off
+/// the message that carries it, and never waits in a person's, the hub's or
+/// another routine's turn: each turn runs as what it carries (invariant 9).
+/// The one exception: word that an ask's answer no longer holds
+/// ([`correct_told`]).
+fn same_mark(waiting: &QueuedMessage, mark: Option<&RoutineId>) -> bool {
+    waiting.from_routine.as_ref() == mark
 }
 
 /// The newest told message still waiting in a thread's queue that more
 /// may be told into ([`told_anyway`]): the hub's, told in the app (a told
 /// message never came on a channel), not the one its running turn
-/// took, and on a project's check-in or an outcome's worker, marked as
-/// what is told now is ([`same_mark`]). Never what it was told of the items
-/// it owns, which waits apart ([`tell_owner`]).
+/// took, and marked as what is told now is ([`same_mark`]). Never what it
+/// was told of the items it owns, which waits apart ([`tell_owner`]).
 fn told_open_for(row: &Thread, mark: Option<&RoutineId>) -> Option<usize> {
-    told_open_where(row, |waiting| same_mark(row, waiting, mark) && !is_owner_message(waiting))
+    told_open_where(row, |waiting| same_mark(waiting, mark) && !is_owner_message(waiting))
 }
 
 /// [`told_open_for`], whatever routine's run what waits is: for saying
@@ -8774,24 +8845,33 @@ fn told_waiting(row: &Thread) -> impl Iterator<Item = &QueuedMessage> {
 /// The told messages waiting in `row`'s queue that what is told now, on
 /// behalf of routine `mark` (or of none), may join ([`same_mark`]).
 fn told_waiting_for<'a>(row: &'a Thread, mark: Option<&'a RoutineId>) -> impl Iterator<Item = &'a QueuedMessage> {
-    told_waiting(row).filter(move |m| same_mark(row, m, mark))
+    told_waiting(row).filter(move |m| same_mark(m, mark))
 }
 
-/// Whether what waits in a check-in's queue for its next turn already says
-/// what to do with what it is told: a check-in's or a reaction's standing
-/// line. A dispatch's says only to place ready work, so a reaction told
-/// into one still gets its own. On a project's check-in or an outcome's
-/// worker only what waits marked as what is told now counts
-/// ([`same_mark`]): what is told apart from it is a turn apart, and says
-/// what to do with itself.
+/// Whether the message that what is told now joins ([`told_open_for`])
+/// already says what to do with what it tells: a check-in's or a
+/// reaction's standing line. A dispatch's says only to place ready work, so
+/// a reaction told into one still gets its own. Any other message that
+/// waits is a turn apart, and says what to do with itself alone: one of
+/// another mark ([`same_mark`]), or an older one of the same mark, left
+/// behind by an answer that had to wait after it ([`last_told_of`]).
 fn instructed_for(row: &Thread, mark: Option<&RoutineId>) -> bool {
-    told_waiting_for(row, mark).any(|m| m.text.lines().filter_map(|l| l.strip_prefix("- ")).any(instructs))
+    told_open_for(row, mark).is_some_and(|at| tells_line(&row.queued[at], instructs))
 }
 
-/// Whether what waits for the next turn, as [`instructed_for`] reads it,
-/// says to place ready work already ([`DISPATCH_LINE`]).
+/// Whether the message that what is told now joins, as [`instructed_for`]
+/// reads it, says to place ready work already ([`DISPATCH_LINE`]).
 fn dispatch_told_for(row: &Thread, mark: Option<&RoutineId>) -> bool {
-    told_waiting_for(row, mark).any(|m| m.text.lines().any(|l| l.strip_prefix("- ") == Some(DISPATCH_LINE)))
+    told_open_for(row, mark).is_some_and(|at| tells_line(&row.queued[at], is_dispatch))
+}
+
+/// Whether one of the lines a message tells is one that `is` picks.
+fn tells_line(message: &QueuedMessage, is: fn(&str) -> bool) -> bool {
+    message.text.lines().filter_map(|l| l.strip_prefix("- ")).any(is)
+}
+
+fn is_dispatch(line: &str) -> bool {
+    line == DISPATCH_LINE
 }
 
 /// Whether a told line says what to do with what else is told: a
@@ -8952,11 +9032,14 @@ pub(crate) fn notify_lease_lapsed(ctx: &mut Ctx, item: &Item, thread: &ThreadId)
 }
 
 /// What a Hive check-in is told (and what any thread is told of the answers
-/// to its asks) waits in its queue as one message, a line for each: until
-/// its next turn takes it, a new line joins that message wherever it waits
-/// in the queue, even behind other messages queued since, so what one
-/// thread is told comes to it in one turn. A thread is not told of what it
-/// did itself.
+/// to its asks) waits in its queue as one message for each routine's run it
+/// was told as, and one for nobody's ([`same_mark`]), a line for each thing
+/// told: until a turn takes it, a new line joins the newest message of its
+/// own mark wherever that waits in the queue, even behind other messages
+/// queued since, so what one thread is told as one run comes to it in one
+/// turn. Only word that an ask's answer no longer holds joins the message
+/// that tells the answer whatever its mark ([`correct_told`]). A thread is
+/// not told of what it did itself.
 ///
 /// A thread whose turn runs now is not made to wait for its end: what it
 /// is told is steered into that turn, durably ([`crate::reduce::run::steer_running`]).
@@ -8991,8 +9074,21 @@ pub(crate) fn queue_told_all_with_attachments(ctx: &mut Ctx, thread: &ThreadId, 
 /// project that may run work again is told: an archived project, one gone,
 /// or one with no Hive role has no Hive to tell, and nothing opens. A paused or stopped
 /// project, or a paused hub, holds the worker's turn until it runs again,
-/// as it holds every thread's, so the answer waits for it there.
-pub(crate) fn tell_ask_thread(ctx: &mut Ctx, thread: &ThreadId, lines: &[&str], attachments: &[AttachmentMeta], came: &str, approving: bool) -> R<()> {
+/// as it holds every thread's, so the answer waits for it there. Which
+/// worker heard it in an archived one's place is kept
+/// (`Ctx::askers_told`). That worker is told as the hub: a member's direct
+/// word is his to the thread that asked, never carried on to another.
+///
+/// `asks` are the titles of the asks told of: what is told now never waits
+/// ahead of what it was told of them before, an answer or that one no longer
+/// holds ([`last_told_of`]), so the thread hears what stands last. That an
+/// answer no longer holds is told by [`correct_told`] first, and here only
+/// where no answer waits. Any other archived thread is told nothing, unless
+/// what waits in its queue says that an answer to one of them no longer
+/// holds: restored, it would wait for the next answer for good, so that is
+/// told it too, as the hub's word.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tell_ask_thread(ctx: &mut Ctx, thread: &ThreadId, asks: &[&str], lines: &[&str], attachments: &[AttachmentMeta], came: &str, approving: bool) -> R<()> {
     if lines.is_empty() || ctx.actor.thread() == Some(thread) {
         return Ok(());
     }
@@ -9005,11 +9101,14 @@ pub(crate) fn tell_ask_thread(ctx: &mut Ctx, thread: &ThreadId, lines: &[&str], 
         // word to the thread that asked: the turn it wakes acts on it
         // (never a contact's thread, nor one a routine opened,
         // `direct::of_message`).
-        if approving && matches!(ctx.actor, Actor::Member { .. }) && row.state != ThreadState::Archived {
-            let directed = crate::reduce::direct::of_message(&row, &ctx.actor.clone(), ctx.local_key);
-            return told_carrying(ctx, thread, lines, true, attachments, directed);
-        }
-        return queue_told_all_with_attachments(ctx, thread, lines, attachments);
+        let directed = if approving && matches!(ctx.actor, Actor::Member { .. }) && row.state != ThreadState::Archived {
+            crate::reduce::direct::of_message(&row, &ctx.actor.clone(), ctx.local_key)
+        } else {
+            None
+        };
+        let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
+        let from = last_told_of(&row, asks).filter(|_| row.state != ThreadState::Archived || undone_waits(&row, asks));
+        return told_carrying_marked(ctx, thread, lines, true, attachments, directed, mark, from);
     }
     let Some(scope) = worker_scope(&row) else {
         return Ok(());
@@ -9036,19 +9135,123 @@ pub(crate) fn tell_ask_thread(ctx: &mut Ctx, thread: &ThreadId, lines: &[&str], 
     let routine_turn = mark.is_some() && scope_separates_marks(&scope);
     if matches!(scope, ReactionScope::Project { .. }) {
         if let Some(live) = told_check_in(ctx, &project.id, &scope, all[0])? {
+            // Kept behind what it was told of the ask before, it is a
+            // message of its own, and says itself what to do with it.
+            let from = last_told_of(&live, asks);
+            let apart = told_open_for(&live, mark.as_ref()).is_some_and(|at| Some(at) < from);
             if routine_turn {
-                if !instructed_for(&live, mark.as_ref()) {
+                if apart || !instructed_for(&live, mark.as_ref()) {
                     all.push(ROUTINE_REACT_LINE);
                 }
-            } else if !(instructed_for(&live, mark.as_ref()) || dispatch_told_for(&live, mark.as_ref())) {
+            } else if apart || !(instructed_for(&live, mark.as_ref()) || dispatch_told_for(&live, mark.as_ref())) {
                 all.push(DISPATCH_LINE);
             }
-            return told(ctx, &live.id, &all, false, attachments);
+            // The live check-in answering itself is told nothing ([`told`]).
+            if ctx.actor.thread() == Some(&live.id) {
+                return Ok(());
+            }
+            ctx.askers_told.push((thread.clone(), live.id.clone()));
+            return told_carrying_marked(ctx, &live.id, &all, false, attachments, None, mark, from);
         }
     }
     all.push(if routine_turn { ROUTINE_REACT_LINE } else { DISPATCH_LINE });
-    open_check_in_for_with_attachments(ctx, &project, scope, &all, attachments)?;
+    let fresh = open_check_in_for_with_attachments(ctx, &project, scope, &all, attachments)?;
+    ctx.askers_told.push((thread.clone(), fresh));
     Ok(())
+}
+
+/// Tells the thread that asked that answers it was told no longer hold
+/// (`line`: one taken back, or one a later answer undid), in every message
+/// that still waits to tell it an answer to that ask (`title`): no turn of
+/// it ever acts on an answer undone, to hear so only in a turn after.
+/// Whether any waited, and so was told; where none did, a turn took the
+/// answer already, and `line` is the caller's to tell ([`tell_ask_thread`]).
+///
+/// The one told line that joins a message of another mark ([`same_mark`]),
+/// failing closed (invariant 9): the message is a routine's run's from here
+/// if either was, and carries no member's direct word, whoever took the
+/// answer back. The word goes off a message the running turn may be taking,
+/// or one put back after its turn failed, too, though neither is ever
+/// joined; and though the thread itself undid the answer, which it is not
+/// told. A hidden worker archived since it asked was told in a live one
+/// ([`told_in_place_of`]), and is corrected there (`came`, as there).
+///
+/// An archived thread keeps its queue, and takes it up once restored: what
+/// waits there is corrected all the same. For a hidden worker that says
+/// nothing of whether a live one was told, so it never counts as told.
+///
+/// The message is known by the words that tell the answer
+/// (`reduce::ask::tells_answer`): of two asks one thread raised under one
+/// title, the answers to both are taken as undone.
+pub(crate) fn correct_told(ctx: &mut Ctx, thread: &ThreadId, title: &str, line: &str, came: &str) -> R<bool> {
+    let Some(row) = ctx.get::<Thread>(thread.as_str())? else {
+        return Ok(false);
+    };
+    let elsewhere = (row.state == ThreadState::Archived && row.origin.is_hidden_hub()).then(|| told_in_place_of(ctx, &row)).transpose()?;
+    let told_here = correct_waiting(ctx, row, &|text| crate::reduce::ask::tells_answer(text, title), line)?;
+    let Some(live) = elsewhere else {
+        return Ok(told_here);
+    };
+    let earlier = format!("for an earlier check-in ({thread}): ");
+    let line = format!("{came} {earlier}{line}");
+    let mut told = false;
+    for worker in live {
+        told |= correct_waiting(ctx, worker, &|text| text.contains(&earlier) && crate::reduce::ask::tells_answer(text, title), &line)?;
+    }
+    Ok(told)
+}
+
+/// [`correct_told`] for the messages waiting in one thread's queue that
+/// `tells` picks by their words, archived or not. Whether `line` joined any:
+/// none of an archived project's, whose threads are told nothing more, though
+/// the member's word goes off there too.
+fn correct_waiting(ctx: &mut Ctx, mut row: Thread, tells: &dyn Fn(&str) -> bool, line: &str) -> R<bool> {
+    let told_more = ctx.actor.thread() != Some(&row.id) && !project_archived(ctx, &row)?;
+    let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
+    let local_key = crate::reduce::direct::by_local_key(ctx)?;
+    let (mut joined, mut changed) = (false, false);
+    for at in 0..row.queued.len() {
+        let message = &row.queued[at];
+        if !told_by_hub(message) || !tells(&message.text) {
+            continue;
+        }
+        let joins = told_more && waits(&row, message) && !message.id.starts_with(crate::reduce::run::FAILED);
+        let message = &mut row.queued[at];
+        changed |= message.directed_by.take().is_some();
+        if joins {
+            message.text.push_str(&format!("\n- {line}"));
+            message.from_routine = message.from_routine.take().or_else(|| mark.clone());
+            message.local_key |= local_key;
+            joined = true;
+        }
+    }
+    if joined || changed {
+        crate::reduce::run::put_queue_changed(ctx, &mut row)?;
+    }
+    Ok(joined)
+}
+
+/// Whether a queued message is the hub's own word to its thread: told, or
+/// told into a turn that ended or failed before it was read, and put back.
+fn told_by_hub(message: &QueuedMessage) -> bool {
+    use crate::reduce::run::{FAILED, FOLDED};
+    matches!(message.by, Actor::Hub) && message.via.is_none() && [TOLD, FOLDED, FAILED].iter().any(|start| message.id.starts_with(start))
+}
+
+/// Where in `row`'s queue the last message waits that tells it an answer to
+/// one of `asks` (their titles), or that one no longer holds: what it is
+/// told of them after joins no message ahead of that one, or it would hear
+/// the older last.
+fn last_told_of(row: &Thread, asks: &[&str]) -> Option<usize> {
+    use crate::reduce::ask::{tells_answer, undoes_answer};
+    let tells = |m: &QueuedMessage| told_by_hub(m) && asks.iter().any(|title| tells_answer(&m.text, title) || undoes_answer(&m.text, title));
+    row.queued.iter().rposition(tells)
+}
+
+/// Whether a message waits in `row`'s queue that tells it that an answer to
+/// one of `asks` (their titles) no longer holds.
+fn undone_waits(row: &Thread, asks: &[&str]) -> bool {
+    row.queued.iter().any(|m| told_by_hub(m) && asks.iter().any(|title| crate::reduce::ask::undoes_answer(&m.text, title)))
 }
 
 /// The live hidden Hive worker a message an agent writes to an archived
@@ -9135,7 +9338,7 @@ fn told_anyway(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], may_steer: bool,
 /// stays only when that one carries the same member's (fail closed).
 fn told_carrying(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], may_steer: bool, attachments: &[AttachmentMeta], directed: Option<DirectAuth>) -> R<()> {
     let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
-    told_carrying_marked(ctx, thread, whys, may_steer, attachments, directed, mark)
+    told_carrying_marked(ctx, thread, whys, may_steer, attachments, directed, mark, None)
 }
 
 /// [`told`], as routine `mark`'s run's doing (or no routine's), whoever
@@ -9150,14 +9353,16 @@ fn told_with_mark(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], attachments: 
         return Ok(());
     }
     let before = std::mem::replace(&mut ctx.acting_for, mark.clone());
-    let done = told_carrying_marked(ctx, thread, whys, false, attachments, directed, mark);
+    let done = told_carrying_marked(ctx, thread, whys, false, attachments, directed, mark, None);
     ctx.acting_for = before;
     done
 }
 
-/// [`told_carrying`], marked `mark`.
+/// [`told_carrying`], marked `mark`, joined to no message ahead of `from` in
+/// the thread's queue ([`last_told_of`]; none: any). An archived thread is
+/// told only what follows a message that waits there (`from`).
 #[allow(clippy::too_many_arguments)]
-fn told_carrying_marked(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], may_steer: bool, attachments: &[AttachmentMeta], directed: Option<DirectAuth>, mark: Option<RoutineId>) -> R<()> {
+fn told_carrying_marked(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], may_steer: bool, attachments: &[AttachmentMeta], directed: Option<DirectAuth>, mark: Option<RoutineId>, from: Option<usize>) -> R<()> {
     if whys.is_empty() {
         return Ok(());
     }
@@ -9165,7 +9370,7 @@ fn told_carrying_marked(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], may_ste
         return Ok(());
     };
     // Nor of an archived project: its threads are told nothing more.
-    if row.state == ThreadState::Archived || project_archived(ctx, &row)? {
+    if (row.state == ThreadState::Archived && from.is_none()) || project_archived(ctx, &row)? {
         return Ok(());
     }
     let lines: String = whys.iter().map(|why| format!("\n- {why}")).collect();
@@ -9202,18 +9407,19 @@ fn told_carrying_marked(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], may_ste
     }
     // The message a running turn took, until its node has it, is never
     // joined. Any other told message still waiting is (HM-1), the newest
-    // of them, however many messages were queued behind it since (a board
-    // watch's wake, a peer's message): one told message, never a stack of
-    // them.
+    // of its mark, however many messages were queued behind it since (a
+    // board watch's wake, a peer's message): one told message for each
+    // routine's run, and one for nobody's, never a stack of either.
     // Joined only to one told the same way: in the app (a told message
     // never came on a channel).
-    // On a project's check-in or an outcome's worker, joined only to one
-    // of the same routine's run (or of none): a routine's word never makes
-    // other items' work its run, nor waits in a person's or the hub's turn.
+    // Joined only to one of the same routine's run, or of none
+    // ([`same_mark`]): what it joins keeps its mark as it is. (Word that an
+    // answer no longer holds is the one exception: [`correct_told`].)
+    // Nor to one ahead of `from`, where what it follows waits.
     // Told on the doing of someone who showed the hub's local key alone, it
     // is no better than what they send themselves.
     let local_key = crate::reduce::direct::by_local_key(ctx)?;
-    match told_open_for(&row, mark.as_ref()) {
+    match told_open_for(&row, mark.as_ref()).filter(|at| Some(*at) >= from) {
         Some(at) => {
             let message = &mut row.queued[at];
             message.text.push_str(&lines);
@@ -9222,10 +9428,6 @@ fn told_carrying_marked(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], may_ste
                 if !message.attachments.iter().any(|kept| kept.id == att.id) {
                     message.attachments.push(att.clone());
                 }
-            }
-            // A line on a routine's run's doing makes all of it that run's.
-            if message.from_routine.is_none() {
-                message.from_routine = mark;
             }
             message.directed_by = if message.from_routine.is_none() { crate::reduce::direct::joined([message.directed_by.as_ref(), directed.as_ref()].into_iter()) } else { None };
             crate::reduce::run::put_queue_changed(ctx, &mut row)?;
@@ -9469,6 +9671,7 @@ fn open_hub_thread(
         turn_in_sandbox: false,
         placed_by: None,
         sandbox_provider: None,
+        sandbox_image: None,
         turn_sandbox_provider: None,
         turn_sandbox_workspace: None,
         turn_in_vm: false,
@@ -9524,7 +9727,9 @@ pub const CHECK_IN: &str = HIVE_CHECK_IN;
 /// owner asks in plain words with options and a recommendation;
 /// ship what is ready (commitments and member discussions too, unfiled or
 /// recurring needs captured, work already running never as a commitment, a
-/// settled named discussion's member messages read, one at work left);
+/// settled named discussion's member messages read, its last reply and the
+/// items it closed trusted rather than audited in the repository, one at
+/// work left);
 /// recover stuck work, healthy claims left alone, a nudge never repeated,
 /// a stalled or split outcome settled on one keeper that is moving; fill
 /// free role capacity in one batch, small fixes to the same files as one
@@ -9541,7 +9746,7 @@ pub const CHECK_IN: &str = HIVE_CHECK_IN;
 /// and asked. It ends the turn when nothing needs it, so a check-in that
 /// finds nothing costs little. Said as a condition: under "What
 /// happened:" a bare statement would read as the hub's finding.
-pub const CHECK_IN_LINE: &str = "Check-in: as this project's manager, move work; don't audit it. Read further only to settle a specific decision. (1) answer or route what waits on Hive (asks `for_hive`, peer questions), refreshing each ask under Asks to refresh against project and outside state (a helper if deep): leave a valid one, `ask_withdraw` a stale one and tell its thread if it waits on it, `ask_update` changed facts or options (if gated, withdraw and re-raise; one the record raised or a card share is only left or withdrawn), raising an ask for every owner decision or action, never parked on them, in plain words with concrete options, tradeoffs and a recommendation; (2) ship what's ready within the rules, else hand it to its role (whatever the rules' cadences make due, commitments and member discussions), capturing unfiled or recurring needs as items, routines or commitments (never a commitment for work already running); read member messages (`thread_member_messages`) only for a discussion named here and not marked `at work` (unmarked ones have settled; a marked one only if stuck or overdue) or on a Horizon check; (3) recover stuck work (Failed/Needs recovery/Stuck): nudge or reclaim stalled and warm claims, unblock items whose blocker cleared, stop or redirect off-course threads; leave healthy claims within their timer and never re-nudge a nudged claim; when coordination stalls or splits, settle one keeper that is moving (`outcome_hand_over`); (4) fill free role capacity (`at_once`) with ready items by priority in one batch, small fixes to the same files as one item, skipping only conflicts and items a rule holds; route every item held for Hive (to a role, a spec or audit item, an owner ask, or closed); respect lane WIP limits (start nothing new in a full lane); (5) failed routines: fix and re-enable each, turn it off, or ask; unhealthy connections: repair, disable, or ask when a sign-in or credential is needed; (6) close outcomes once verified done, else file what's missing; (7) prune stale and duplicate items; (8) if Friction or repeated cycles show a systemic speed, throughput or token bottleneck no efficiency mark covers: mark it, dispatch a diagnosis thread for a >=20% win or a cleared stall, and ask with concrete tasks (declined if refused), never lowering quality, skipping required checks, or changing models or priorities; record every missing workflow step or process gap via `rule_add` now, even while asking; (9) on a Horizon check, sweep outcomes, rules, wiki, member discussions and Memory for untracked overdue or unprepared obligations, filing or asking. Never do deep work here (specs, audits, code review): dispatch it. Leaving capacity idle beside ready work needs a named reason and a recheck condition; caution alone is not one. End by recording what you did, held (why, until what) and asked. If nothing needs you, end the turn.";
+pub const CHECK_IN_LINE: &str = "Check-in: as this project's manager, move work; don't audit it. Read further only to settle a specific decision. (1) answer or route what waits on Hive (asks `for_hive`, peer questions), refreshing each ask under Asks to refresh against project and outside state (a helper if deep): leave a valid one, `ask_withdraw` a stale one and tell its thread if it waits on it, `ask_update` changed facts or options (if gated, withdraw and re-raise; one the record raised or a card share is only left or withdrawn), raising an ask for every owner decision or action, never parked on them, in plain words with options, tradeoffs and a recommendation; (2) ship what's ready within the rules, else hand it to its role (whatever the rules' cadences make due, commitments and member discussions), capturing unfiled or recurring needs as items, routines or commitments (no commitment for work already running); read member messages (`thread_member_messages`) only for a discussion named here and not marked `at work` (unmarked ones have settled: trust `last_reply` and closed items, no shell, git or repo audit; a marked one only if stuck or overdue) or on a Horizon check; (3) recover stuck work (Failed/Needs recovery/Stuck): nudge or reclaim stalled and warm claims, unblock items whose blocker cleared, stop or redirect off-course threads; leave healthy claims within their timer, never nudging one twice; when coordination stalls or splits, settle one keeper that is moving (`outcome_hand_over`); (4) fill free role capacity (`at_once`) with ready items by priority in one batch, small fixes to the same files as one item, skipping only conflicts and items a rule holds; route every item held for Hive (to a role, a spec or audit item, an owner ask, or closed); start nothing new in a full lane; (5) failed routines: fix and re-enable, turn off, or ask; unhealthy connections: repair, disable, or ask when a sign-in or credential is needed; (6) close outcomes once verified done, else file what's missing; (7) prune stale or duplicate items; (8) if Friction or repeated cycles show a systemic speed, throughput or token bottleneck no efficiency mark covers: mark it, dispatch a diagnosis thread for a >=20% win or a cleared stall, and ask with concrete tasks (declined if refused), never lowering quality, skipping required checks, or changing models or priorities; record every missing workflow step or process gap via `rule_add` now, even while asking; (9) on a Horizon check, sweep outcomes, rules, wiki, member discussions and Memory for untracked overdue or unprepared obligations, filing or asking. Never do deep work here (specs, audits, code review): dispatch it. Idle capacity beside ready work needs a named reason and a recheck condition; caution alone is not one. End by recording what you did, held (why, until what) and asked. If nothing needs you, end the turn.";
 
 /// How every check-in's line starts, whatever its wording.
 const CHECK_IN_HEAD: &str = "Check-in: ";
@@ -9695,7 +9900,7 @@ fn active_check_in_with(ctx: &Ctx, project: &ProjectId) -> R<Option<(&'static st
 /// no standing line (carried from a failed worker) was not told to place
 /// any.
 fn clean_instructed(check_in: &Thread) -> bool {
-    !check_in.queued.is_empty() && told_open_for(check_in, None).is_some() && (instructed_for(check_in, None) || dispatch_told_for(check_in, None))
+    told_open_for(check_in, None).is_some() && told_waiting_for(check_in, None).any(|m| tells_line(m, instructs) || tells_line(m, is_dispatch))
 }
 
 /// Whether a hidden worker at rest ended its last turn failed: what it is
@@ -9834,9 +10039,6 @@ pub(crate) fn open_check_in_for_with_attachments(ctx: &mut Ctx, project: &Projec
         },
     };
     let whole = matches!(scope, ReactionScope::Project { .. });
-    // Carried lines of another mark wait apart, a turn of their own, where
-    // the worker keeps marks apart ([`separates_marks`]).
-    let apart = scope_separates_marks(&scope);
     let standing_scope = scope.clone();
     let opener_mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
     let opener_told_as = (opener_mark.clone(), crate::reduce::direct::by_local_key(ctx)?);
@@ -9890,14 +10092,11 @@ pub(crate) fn open_check_in_for_with_attachments(ctx: &mut Ctx, project: &Projec
         told(ctx, &thread, &[line], false, attachments)?;
     }
     // What was carried as another routine's run (or as none, under a
-    // routine's opener) is told as that run. On the project's check-in or
-    // an outcome's worker ([`separates_marks`]) it waits apart, for a turn
-    // of its own: opened told what to do, that turn is told its own
-    // standing line ([`react_line`]); opened told nothing (a message
+    // routine's opener) is told as that run, and waits apart, for a turn of
+    // its own ([`same_mark`]): opened told what to do, that turn is told its
+    // own standing line ([`react_line`]); opened told nothing (a message
     // rerouted to it, which is its turn), it is told none, as a carried
-    // line never is. On an item's worker it joins the opener's message, as
-    // any line there does ([`same_mark`]): a routine's run's line makes all
-    // of it that run's, and none of no routine's ever unmarks it.
+    // line never is.
     // Told on as the hub, and not as its opener, so each is the local key's
     // only where it was: an opener whose own turn goes back to that key
     // (`direct::by_local_key` reads the thread that acts, too) marks nothing
@@ -9906,7 +10105,7 @@ pub(crate) fn open_check_in_for_with_attachments(ctx: &mut Ctx, project: &Projec
     // joins it.
     for ((mark, local_key), line) in &other {
         let mut whys: Vec<&str> = vec![line.as_str()];
-        if apart && told_by_opener {
+        if told_by_opener {
             let row: Thread = ctx.need(thread.as_str())?;
             if !instructed_for(&row, mark.as_ref()) {
                 whys.push(react_line(&standing_scope, mark.as_ref()));
@@ -9925,11 +10124,12 @@ pub(crate) fn open_check_in_for_with_attachments(ctx: &mut Ctx, project: &Projec
 /// Files an answer handed a thread, taken out of what still waits to tell
 /// it (an answer taken back, or a branch closed): never delivered once the
 /// answer no longer stands. A file another of its asks' answers still
-/// hands it stays. A hidden worker archived since it asked was never told:
-/// what it was told went to a live worker of its scope ([`tell_ask_thread`]),
-/// the project's current check-in or the item's or outcome's live workers,
-/// so the files come out of what waits there, unless an answer to another
-/// ask in the project still hands them.
+/// hands it stays. A hidden worker archived since it asked keeps what it was
+/// told before, for when it is restored; what came after went to a live
+/// worker of its scope ([`tell_ask_thread`]), the project's current check-in
+/// or the item's or outcome's live workers. So the files come out of what
+/// waits in any of them, unless an answer to another ask in the project
+/// still hands them.
 pub(crate) fn drop_told_attachments(ctx: &mut Ctx, thread: &ThreadId, ids: &[AttachmentId]) -> R<()> {
     if ids.is_empty() {
         return Ok(());
@@ -9938,32 +10138,39 @@ pub(crate) fn drop_told_attachments(ctx: &mut Ctx, thread: &ThreadId, ids: &[Att
         return Ok(());
     };
     if row.state == ThreadState::Archived && row.origin.is_hidden_hub() {
-        let (Some(scope), Some(project)) = (worker_scope(&row), row.project.clone()) else {
+        let Some(project) = row.project.clone() else {
             return Ok(());
         };
-        // Where [`tell_ask_thread`] told it: a worker of its own scope's
-        // while that was still this project's work, or of this project's
-        // own scope since its item or outcome moved away
-        // ([`scope_for_project`]). Both are searched, each worker once:
-        // [`scope_workers`] reads only this project's threads either way.
-        let mapped = scope_for_project(ctx, scope.clone(), &project)?;
         let standing = standing_files(ctx, "json_extract(body, '$.project') = ?", project.as_str())?;
-        let mut live = scope_workers(ctx, &project, &scope)?;
-        if mapped != scope {
-            live.extend(scope_workers(ctx, &project, &mapped)?);
-        }
-        let mut stripped: Vec<ThreadId> = Vec::with_capacity(live.len());
-        for worker in live {
-            if stripped.contains(&worker.id) {
-                continue;
-            }
-            stripped.push(worker.id.clone());
+        for worker in told_in_place_of(ctx, &row)? {
             strip_told_attachments(ctx, worker, ids, &standing)?;
         }
-        return Ok(());
+        return strip_told_attachments(ctx, row, ids, &standing);
     }
     let standing = standing_files(ctx, "thread = ?", thread.as_str())?;
     strip_told_attachments(ctx, row, ids, &standing)
+}
+
+/// The live workers that may have been told what an archived hidden worker
+/// (`row`) was to hear of its asks ([`tell_ask_thread`]): those of its own
+/// scope, while that was still this project's work, or of this project's own
+/// scope since its item or outcome moved away ([`scope_for_project`]). Both
+/// are searched, each worker once: [`scope_workers`] reads only this
+/// project's threads either way.
+fn told_in_place_of(ctx: &Ctx, row: &Thread) -> R<Vec<Thread>> {
+    let (Some(scope), Some(project)) = (worker_scope(row), row.project.clone()) else {
+        return Ok(Vec::new());
+    };
+    let mapped = scope_for_project(ctx, scope.clone(), &project)?;
+    let mut live = scope_workers(ctx, &project, &scope)?;
+    if mapped != scope {
+        for worker in scope_workers(ctx, &project, &mapped)? {
+            if !live.iter().any(|t| t.id == worker.id) {
+                live.push(worker);
+            }
+        }
+    }
+    Ok(live)
 }
 
 /// The files the answers of some asks (`which`, one `?` for `key`), or the
@@ -11727,7 +11934,7 @@ pub(crate) fn role_room(ctx: &Ctx, role: &Role) -> R<(bool, String)> {
 /// One tick weighs a few projects at most ([`CheckInSweep::most`]): the
 /// rest wait for the next, which goes on from there, so every project comes
 /// up in turn and none holds the record's writer for all of them.
-fn check_in_with_hives(ctx: &mut Ctx, sweep: &mut CheckInSweep) -> R<()> {
+pub(crate) fn check_in_with_hives(ctx: &mut Ctx, sweep: &mut CheckInSweep) -> R<()> {
     // Nothing runs without the hub: a check-in would only wait.
     if ctx
         .get::<Workspace>(WORKSPACE_KEY)?
@@ -12358,16 +12565,14 @@ pub(crate) fn waits_to_be_told_text(ctx: &Ctx, thread: &ThreadId, text: &str) ->
 }
 
 /// Whether a thread waits to be told this line already: it is in a told
-/// message no turn has taken yet; on a project's check-in or an outcome's
-/// worker ([`separates_marks`]), one marked
-/// `mark` (what is told now, [`same_mark`]), so a line waiting in a
-/// routine's run's turn never keeps it from the project's own, nor the
-/// reverse.
+/// message no turn has taken yet, one marked `mark` (what is told now,
+/// [`same_mark`]), so a line waiting in a routine's run's turn never keeps
+/// it from anyone else's, nor the reverse.
 fn waits_to_be_told_for(ctx: &Ctx, thread: &ThreadId, line: &str, mark: Option<&RoutineId>) -> R<bool> {
     let said = format!("- {line}");
     Ok(ctx.get::<Thread>(thread.as_str())?.is_some_and(|t| {
         t.queued.iter().any(|m| {
-            matches!(m.by, Actor::Hub) && m.id.starts_with(TOLD) && same_mark(&t, m, mark) && m.text.lines().any(|l| l == said)
+            matches!(m.by, Actor::Hub) && m.id.starts_with(TOLD) && same_mark(m, mark) && m.text.lines().any(|l| l == said)
         })
     }))
 }
@@ -12546,33 +12751,137 @@ pub(crate) fn written_floor(ctx: &Ctx, since: Millis) -> R<i64> {
     Ok(crate::check_in::rev_at_or_before(ctx.conn, since)?.map_or(-1, |rev| i64::try_from(rev).unwrap_or(i64::MAX)))
 }
 
+/// The condition of [`turn_ended_since`], its five parameters in order.
+const TURN_ENDED_SINCE: &str = "project = ? AND rev > ? AND IFNULL(json_extract(body, '$.last_turn.at'), 0) > ? \
+     AND NOT (json_extract(body, '$.origin.kind') = 'hub' AND (IFNULL(json_extract(body, '$.origin.hidden'), 0) = 1 \
+     OR json_extract(body, '$.origin.why') = ?)) AND id <> ?";
+
+fn turn_ended_params(ctx: &Ctx, project: &ProjectId, since: Millis, wiki_last: Option<&ThreadId>) -> R<Vec<Sql>> {
+    Ok(vec![
+        Sql::Text(project.to_string()),
+        Sql::Integer(written_floor(ctx, since)?),
+        Sql::Integer(since),
+        Sql::Text(WIKI_REVIEW_WHY.to_owned()),
+        Sql::Text(wiki_last.map(ToString::to_string).unwrap_or_default()),
+    ])
+}
+
 /// Whether any of a project's threads ended a turn after `since`, the
 /// hub's own check-ins and workers and its Wiki reviews (`wiki_last`: the
 /// thread the last one went to) aside: neither wakes the other. Only an
 /// ended turn counts: a turn still running is open work if it is anyone's
 /// but a member talking with Hive, and that one is no work of Hive's until
 /// it ends. Counted by the threads' columns alone, among those written
-/// since.
-pub(crate) fn discussion_activity_since(ctx: &Ctx, project: &ProjectId, since: Millis, wiki_last: Option<&ThreadId>) -> R<bool> {
-    Ok(ctx.count(
-        RowKind::Thread,
-        "project = ? AND rev > ? AND IFNULL(json_extract(body, '$.last_turn.at'), 0) > ? \
-         AND NOT (json_extract(body, '$.origin.kind') = 'hub' AND (IFNULL(json_extract(body, '$.origin.hidden'), 0) = 1 \
-         OR json_extract(body, '$.origin.why') = ?)) AND id <> ?",
-        &[
-            Sql::Text(project.to_string()),
-            Sql::Integer(written_floor(ctx, since)?),
-            Sql::Integer(since),
-            Sql::Text(WIKI_REVIEW_WHY.to_owned()),
-            Sql::Text(wiki_last.map(ToString::to_string).unwrap_or_default()),
-        ],
-    )? > 0)
+/// since. What a Wiki review goes by: a worker's run may be worth a page.
+pub(crate) fn turn_ended_since(ctx: &Ctx, project: &ProjectId, since: Millis, wiki_last: Option<&ThreadId>) -> R<bool> {
+    Ok(ctx.count(RowKind::Thread, TURN_ENDED_SINCE, &turn_ended_params(ctx, project, since, wiki_last)?)? > 0)
 }
 
-/// Whether an outcome of the project is ready to close that was not yet
-/// when the last periodic check-in opened (`since_rev`; none: any is): it
-/// wakes Hive once, not each check-in while the owner decides.
-pub(crate) fn outcome_ready_since(ctx: &Ctx, project: &ProjectId, since_rev: Option<Revision>) -> R<bool> {
+/// [`turn_ended_since`] as a check-in goes by it: whether a discussion ran.
+/// A worker that settled cleanly ([`settled_worker`]) is no discussion, nor
+/// is a Project setup discussion no person has written in yet
+/// (`reduce::project::untouched_setup`) whose turn completed: the turn a
+/// new project opens with is the hub's, not a member's. One that failed or
+/// was cut short is still Hive's to look into.
+///
+/// The tick asks this of every project passed over, again and again, so the
+/// threads that count for nothing are left out in SQL ([`settled_in_sql`]),
+/// no row of theirs read. Any left is read by itself, and one that does not
+/// read (or whose helper does not) counts as a discussion that ran: it
+/// never holds the tick up.
+pub(crate) fn discussion_activity_since(ctx: &Ctx, project: &ProjectId, since: Millis, wiki_last: Option<&ThreadId>) -> R<bool> {
+    let hive = may::project_role(ctx, project, ProjectRole::Hive)?.map(|role| role.id);
+    let mut params = turn_ended_params(ctx, project, since, wiki_last)?;
+    params.extend(hive.as_ref().map(|hive| Sql::Text(hive.to_string())));
+    for id in ctx.keys(RowKind::Thread, &discussion_ran_sql(hive.is_some()), &params)? {
+        let settled = match readable(ctx.get::<Thread>(&id))? {
+            Some(Some(thread)) => readable(settled_worker(ctx, &thread, hive.as_ref()))?.unwrap_or(false),
+            Some(None) => true,
+            None => false,
+        };
+        if !settled {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The condition of [`discussion_activity_since`]: [`TURN_ENDED_SINCE`]'s
+/// five parameters, then, in a project with a Hive role (`hive`), that role.
+fn discussion_ran_sql(hive: bool) -> String {
+    let mut cond = format!(
+        "{TURN_ENDED_SINCE} AND NOT (json_extract(body, '$.last_turn.how') IS 'completed' \
+         AND IFNULL(json_extract(body, '$.project_setup'), 0) = 1 \
+         AND json_extract(body, '$.last_member_at') IS NULL AND json_extract(body, '$.joined_at') IS NULL)"
+    );
+    if hive {
+        cond.push_str(&format!(" AND NOT ({})", settled_in_sql()));
+    }
+    cond
+}
+
+/// The workers [`settled_worker`] says are settled, as a condition on the
+/// threads' table, the Hive role bound to its one `?`: all of them but one
+/// with a helper not archived, whose own work only [`settled_worker`]
+/// weighs. Never one it does not say is.
+fn settled_in_sql() -> String {
+    let thread = crate::schema::table(RowKind::Thread);
+    let (item, job, id) = (crate::schema::table(RowKind::Item), crate::schema::table(RowKind::Job), format!("{thread}.id"));
+    format!(
+        "role IS NOT NULL AND role <> ? AND state NOT IN ('running', 'queued') \
+         AND json_extract(body, '$.last_turn.how') IS 'completed' \
+         AND IFNULL(json_array_length(body, '$.queued'), 0) = 0 \
+         AND IFNULL(json_extract(body, '$.holds_work'), 0) = 0 \
+         AND IFNULL(json_array_length(body, '$.waits_on_helpers'), 0) = 0 \
+         AND json_extract(body, '$.waiting_on') IS NULL \
+         AND NOT EXISTS (SELECT 1 FROM {item} WHERE gone = 0 AND {claimed}) \
+         AND NOT EXISTS (SELECT 1 FROM {item} WHERE gone = 0 AND {owed}) \
+         AND NOT EXISTS (SELECT 1 FROM {job} WHERE gone = 0 AND {live}) \
+         AND NOT EXISTS (SELECT 1 FROM {thread} AS helper WHERE gone = 0 AND {helper})",
+        claimed = crate::store::OWED_ITEMS_CLAIMED_BY.replace('?', &id),
+        owed = OWED_ITEMS_OF_THREAD.replace('?', &id),
+        live = crate::check_in_ops::live_job_of_thread_sql().replace("?1", &id),
+        // `+` takes the column's TEXT affinity off the id. Compared with a
+        // TEXT column, the parent's `json_extract` (which has none) would be
+        // converted first, and SQLite then passes over the index on it
+        // (`r_thread_j3`) and reads every thread for each settled worker.
+        helper = crate::reduce::check_ins::HELPER_LIVE.replace('?', &format!("+{id}")),
+    )
+}
+
+/// The items one thread owes that are still owed (`ItemState::owed`), by
+/// the `thread` index.
+const OWED_ITEMS_OF_THREAD: &str = "thread = ? AND state IN ('open', 'later')";
+
+/// Whether `thread` is a worker whose run is over with nothing left of it:
+/// in a role that is not the project's Hive (`hive`), its last turn
+/// completed, nothing of it at work (`check_in_ops::thread_active_work`: a
+/// turn, a job, a helper), no message waiting, and no item claimed or owed
+/// by it that is open or put off until later. No check-in is opened for
+/// it, though a member wrote in it: one that opens for anything else still
+/// names it (`check_in::member_discussions`), so what a member asked there
+/// is not lost. One that failed, was cut short or left an item is not
+/// settled: Hive looks into those. A thread with no role is a discussion
+/// with Hive, and so is any in a project with no Hive role.
+/// [`settled_in_sql`] says the same of a thread not read.
+pub(crate) fn settled_worker(ctx: &Ctx, thread: &Thread, hive: Option<&RoleId>) -> R<bool> {
+    let worker = hive.is_some() && thread.role.is_some() && thread.role.as_ref() != hive;
+    if !worker
+        || !thread.queued.is_empty()
+        || !thread.last_turn.as_ref().is_some_and(|turn| turn.how == HowEnded::Completed)
+        || crate::check_in_ops::thread_active_work(ctx, thread)?.is_some()
+    {
+        return Ok(false);
+    }
+    let id = thread.id.to_string();
+    Ok(ctx.count(RowKind::Item, crate::store::OWED_ITEMS_CLAIMED_BY, &[Sql::Text(id.clone())])? == 0
+        && ctx.count(RowKind::Item, OWED_ITEMS_OF_THREAD, &[Sql::Text(id)])? == 0)
+}
+
+/// The project's outcomes ready to close that were not yet when the last
+/// periodic check-in opened (`since_rev`; none: any that is): each wakes
+/// Hive once, not each check-in while the owner decides.
+pub(crate) fn outcomes_ready_since(ctx: &Ctx, project: &ProjectId, since_rev: Option<Revision>) -> R<Vec<crate::check_in::ReadyOutcome>> {
     // Nothing can have come ready unless an open outcome was written, or an
     // item settled, since: two indexed counts before any outcome is walked.
     if let Some(since) = since_rev {
@@ -12580,12 +12889,17 @@ pub(crate) fn outcome_ready_since(ctx: &Ctx, project: &ProjectId, since_rev: Opt
         let written = ctx.count(RowKind::Outcome, "project = ? AND state = 'open' AND rev > ?", &[of.clone(), rev.clone()])? > 0
             || ctx.count(RowKind::Item, "project = ? AND state IN ('closed', 'dropped') AND rev > ?", &[of, rev])? > 0;
         if !written {
-            return Ok(false);
+            return Ok(Vec::new());
         }
     }
     // As the check-in it wakes is told them: by the project's work's sight.
     let mut work = crate::check_in::BehindSight::new(project, None);
-    Ok(!crate::check_in::ready_outcomes(ctx, project, since_rev, &mut work)?.is_empty())
+    crate::check_in::ready_outcomes(ctx, project, since_rev, &mut work)
+}
+
+/// Whether [`outcomes_ready_since`] has any.
+pub(crate) fn outcome_ready_since(ctx: &Ctx, project: &ProjectId, since_rev: Option<Revision>) -> R<bool> {
+    Ok(!outcomes_ready_since(ctx, project, since_rev)?.is_empty())
 }
 
 /// Whether a project with its check-in due is active enough to be woken
@@ -14947,6 +15261,7 @@ pub(crate) struct Mark {
     moved: BTreeSet<String>,
     unblock_wakes: usize,
     project_check_in_told: usize,
+    askers_told: usize,
 }
 
 const MARK: &str = "pill_auto_dispatch";
@@ -14961,6 +15276,7 @@ impl Mark {
             moved: ctx.behind_moves.keys().cloned().collect(),
             unblock_wakes: ctx.pending_unblock_wakes.len(),
             project_check_in_told: ctx.project_check_in_told.len(),
+            askers_told: ctx.askers_told.len(),
         })
     }
 
@@ -14977,6 +15293,7 @@ impl Mark {
         ctx.behind_moves.retain(|id, _| self.moved.contains(id));
         ctx.pending_unblock_wakes.truncate(self.unblock_wakes);
         ctx.project_check_in_told.truncate(self.project_check_in_told);
+        ctx.askers_told.truncate(self.askers_told);
         Ok(())
     }
 }
@@ -15080,6 +15397,7 @@ pub(crate) fn try_start_worker(ctx: &mut Ctx, item: &Item, role: &Role, trigger:
         claim_item: Some(item.id.clone()),
         claim_lease_ms: lease,
         expected_holder_role: Some(role.id.clone()),
+        sandbox_image: None,
         first_message: None,
         speed: None,
         source: None,
@@ -16021,19 +16339,23 @@ pub(crate) fn keeper_of(ctx: &Ctx, outcome: &OutcomeId) -> R<Option<ThreadId>> {
 /// other discussion (HM-1). Not told when a Hive thread of the project did
 /// it itself, mid-turn: it knows, as a thread is never told of what it did.
 pub(crate) fn tell_hive_of_item(ctx: &mut Ctx, item: &Item, why: &str) -> R<()> {
+    if let Some(project) = hive_told_of(ctx, item)? {
+        tell_hive(ctx, &project, ctx::row_ref(item), why)?;
+    }
+    Ok(())
+}
+
+/// The project whose Hive [`tell_hive_of_item`] tells of `item`, if any.
+fn hive_told_of(ctx: &Ctx, item: &Item) -> R<Option<ProjectId>> {
     let (Some(project), Some(_)) = (item.project.clone(), item.outcome.as_ref()) else {
-        return Ok(());
+        return Ok(None);
     };
     // An archived project, one gone, or one with no Hive role has no Hive
     // to tell: nothing is queued nor opened for it (as [`tell_ask_thread`]).
     if ctx.get::<Project>(project.as_str())?.is_none_or(|p| p.state == ProjectState::Archived) || may::project_role(ctx, &project, ProjectRole::Hive)?.is_none() {
-        return Ok(());
+        return Ok(None);
     }
-    if hive_acting(ctx, &project)? {
-        return Ok(());
-    }
-    tell_hive(ctx, &project, ctx::row_ref(item), why)?;
-    Ok(())
+    Ok((!hive_acting(ctx, &project)?).then_some(project))
 }
 
 /// A keeper archived or removed is forgotten by the outcomes it kept: each
@@ -16568,6 +16890,7 @@ mod reserved_event_tests {
             claim_item: None,
             claim_lease_ms: None,
             expected_holder_role: None,
+            sandbox_image: None,
             first_message: None,
             speed: None,
             source: None,
@@ -17498,7 +17821,7 @@ mod writer_stall_plan_tests {
     }
 
     /// A varied workspace, written as the record keeps its rows: threads of
-    /// three roles in every state, some gone; hub workers (of an item's
+    /// eight projects and three roles in every state, some gone; hub workers (of an item's
     /// scope, an outcome's, hidden) and member threads; no turn yet, a
     /// failed one or a done one; helpers and hand-offs, some several levels
     /// down and some pointing forward, as a record from before may keep
@@ -17506,7 +17829,7 @@ mod writer_stall_plan_tests {
     /// threads.
     fn seed(conn: &Connection) {
         let mut thread = conn
-            .prepare("INSERT INTO r_thread (id, rev, created_rev, gone, body, project, state, role) VALUES (?1, 1, 1, ?2, ?3, 'prj_01JD0000000000000000000001', ?4, ?5)")
+            .prepare("INSERT INTO r_thread (id, rev, created_rev, gone, body, project, state, role) VALUES (?1, 1, 1, ?2, ?3, ?4, ?5, ?6)")
             .unwrap();
         for n in 0..THREADS {
             let id = thread_id(n);
@@ -17541,16 +17864,19 @@ mod writer_stall_plan_tests {
             // role's threads fall in every state and each role has hub
             // workers asleep or warm to count.
             let role: Option<&str> = (n % 17 != 0).then(|| ROLES[(n / STATES.len()) % ROLES.len()]);
-            thread.execute(rusqlite::params![id, gone, body.to_string(), STATES[n % STATES.len()], role]).unwrap();
+            let project = format!("prj_01JD000000000000000000000{}", n % 8);
+            thread.execute(rusqlite::params![id, gone, body.to_string(), project, STATES[n % STATES.len()], role]).unwrap();
         }
         let mut item = conn
-            .prepare("INSERT INTO r_item (id, rev, created_rev, gone, body, project, state, holder_kind, claim_thread) VALUES (?1, 1, 1, ?2, '{}', 'prj_01JD0000000000000000000001', ?3, 'agent', ?4)")
+            .prepare("INSERT INTO r_item (id, rev, created_rev, gone, body, project, state, holder_kind, claim_thread, thread) VALUES (?1, 1, 1, ?2, '{}', 'prj_01JD0000000000000000000001', ?3, 'agent', ?4, ?5)")
             .unwrap();
         for k in 0..ITEMS {
             // Many items to the first 400 threads: a thread holds several.
             let claim: Option<String> = (k % 3 != 0).then(|| thread_id((k * 13) % 400));
+            // Some owed by a thread, as a worker's own work is.
+            let owed_by: Option<String> = (k % 5 == 0).then(|| thread_id((k * 17) % THREADS));
             let state = if k % 4 == 0 { "closed" } else { "open" };
-            item.execute(rusqlite::params![format!("itm_01JD00000000000000000{k:05}"), i64::from(k % 29 == 0), state, claim]).unwrap();
+            item.execute(rusqlite::params![format!("itm_01JD00000000000000000{k:05}"), i64::from(k % 29 == 0), state, claim, owed_by]).unwrap();
         }
         // What brings an idle helper back (`#42904`): jobs, wakes and asks,
         // nearly all of them long done, as a busy record keeps them.
@@ -17677,6 +18003,21 @@ mod writer_stall_plan_tests {
             "thread board watch {when} reads through r_board_watch_i1: {all}"
         );
         assert!(!steps.iter().any(|s| s.starts_with("SCAN r_board_watch")), "thread board watch {when} scans: {all}");
+
+        // Whether a discussion ran, asked of every project the tick passes
+        // over: each settled worker's helpers through the index on a
+        // thread's parent, never every thread of the workspace for each.
+        let sql = format!("SELECT id FROM r_thread WHERE gone = 0 AND ({})", super::discussion_ran_sql(true));
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let params = rusqlite::params!["prj_01JD0000000000000000000001", 0, 0, super::WIKI_REVIEW_WHY, "", ROLES[0]];
+        let steps: Vec<String> = stmt.query_map(params, |row| row.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
+        let all = steps.join("; ");
+        eprintln!("discussion activity {when}: {all}");
+        assert!(
+            steps.iter().any(|s| s.starts_with("SEARCH helper USING INDEX r_thread_j3 (<expr>=? AND <expr>=?)")),
+            "discussion activity {when} finds a worker's helpers by their parent: {all}"
+        );
+        assert!(!steps.iter().any(|s| s.starts_with("SCAN")), "discussion activity {when} scans: {all}");
     }
 
     #[test]
@@ -19522,7 +19863,7 @@ mod unblock_flush_tests {
                         ctx.acting_for = Some(routine.clone());
                     }
                     let at = ctx.events.len();
-                    super::tell_ask_thread(ctx, &asker, &["Which venue? The big one"], &[], "An answer came", false)?;
+                    super::tell_ask_thread(ctx, &asker, &[], &["Which venue? The big one"], &[], "An answer came", false)?;
                     ctx.acting_for = None;
                     let made: Vec<ThreadId> = ctx.events[at..].iter().filter(|e| e.kind == EventKind::ThreadCreated).map(|e| e.row.id.parse().unwrap()).collect();
                     assert_eq!(made.len(), 1, "marked {marked}: a fresh worker: {:?}", &ctx.events[at..]);
@@ -19585,6 +19926,135 @@ mod unblock_flush_tests {
             assert_eq!(marks("Word of the key's"), [(None, true)], "{told:?}");
             assert_eq!(marks("Earlier word"), [(Some(routine), key_was)], "{told:?}");
         }
+    }
+
+    /// An item's fresh worker, opened over one whose turn failed: what that
+    /// one was told as another's run waits apart from what the opener says,
+    /// each its own turn that says what to do with itself. So the member's
+    /// answer to an archived worker's ask ([`super::tell_ask_thread`]) never
+    /// becomes a routine's turn by what is carried beside it, nor a
+    /// routine's word nobody's.
+    #[test]
+    fn what_a_failed_items_worker_was_told_waits_apart_from_its_openers_word() {
+        for carried_marked in [true, false] {
+            let mut s = Scene::new();
+            let routine = s.routine();
+            let item = s.ready("Print the invites");
+            let project = s.project.clone();
+            let mark = |marked: bool| marked.then(|| routine.clone());
+            let told = s
+                .store
+                .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                    let row: Project = ctx.need(project.as_str())?;
+                    let scope = ReactionScope::Item { item: item.clone() };
+                    let asker = super::open_check_in_for(ctx, &row, scope.clone(), &["Asked"])?;
+                    let mut asker: Thread = ctx.need(asker.as_str())?;
+                    asker.state = ThreadState::Archived;
+                    ctx.put(&mut asker)?;
+                    ctx.acting_for = mark(carried_marked);
+                    let gone = super::open_check_in_for(ctx, &row, scope, &["Earlier word"])?;
+                    let mut gone: Thread = ctx.need(gone.as_str())?;
+                    gone.state = ThreadState::Asleep;
+                    gone.last_turn = Some(serde_json::from_value(json!({ "turn": "trn_01JD00000000000000000000ZZ", "how": "failed", "at": NOW })).unwrap());
+                    ctx.put(&mut gone)?;
+                    ctx.acting_for = mark(!carried_marked);
+                    super::tell_ask_thread(ctx, &asker.id, &[], &["Ship it now"], &[], "An answer came", true)?;
+                    ctx.acting_for = None;
+                    let (from, fresh) = ctx.askers_told.last().cloned().expect("who heard it is kept");
+                    assert_eq!(from, asker.id);
+                    assert_ne!(fresh, gone.id, "a fresh worker");
+                    Ok(ctx.need::<Thread>(fresh.as_str())?.queued)
+                })
+                .unwrap();
+            assert_eq!(told.len(), 2, "carried marked {carried_marked}: {told:?}");
+            for (words, marked, lacks) in [("Ship it now", !carried_marked, "Earlier word"), ("Earlier word", carried_marked, "Ship it now")] {
+                let message = told.iter().find(|m| m.text.contains(words)).unwrap_or_else(|| panic!("{words}: {told:?}"));
+                assert_eq!(message.from_routine, mark(marked), "carried marked {carried_marked}: {message:?}");
+                assert!(!message.text.contains(lacks), "carried marked {carried_marked}: {}", message.text);
+                let last = message.text.lines().last().and_then(|l| l.strip_prefix("- "));
+                assert!(last == Some(super::DISPATCH_LINE) || last == Some(super::REACT_LINE), "says what to do with itself: {}", message.text);
+            }
+        }
+    }
+
+    /// The thread that asked undoes its own answer (the owner's assistant
+    /// thread may): it is told nothing of it, but what waits to tell it that
+    /// answer carries the member's word no more. A message that tells an
+    /// answer to another ask, or one the running turn is taking, is never
+    /// joined; the word goes off the one taken all the same
+    /// ([`super::correct_told`]).
+    #[test]
+    fn an_answer_undone_takes_the_members_word_off_what_tells_it_whoever_undid_it() {
+        const UNDONE: &str = "It no longer holds";
+        for (own, taking) in [(false, false), (true, false), (false, true)] {
+            let case = format!("its own doing {own}, being taken {taking}");
+            let mut s = Scene::new();
+            let project = s.project.clone();
+            let thread: ThreadId = s.made(None, "thread.create", json!({ "project": project, "title": "Press kit" })).parse().unwrap();
+            let member = s.member.clone();
+            let queued = s
+                .store
+                .with_ctx(member, NOW + HOUR, |ctx| {
+                    super::tell_ask_thread(ctx, &thread, &["Ship  it?"], &["The member answered your ask \u{201c}Ship  it?\u{201d}:\n  - Go: yes"], &[], "An answer came", true)?;
+                    let mut row: Thread = ctx.need(thread.as_str())?;
+                    assert!(row.queued.len() == 1 && row.queued[0].directed_by.is_some(), "{case}: the premise: {:?}", row.queued);
+                    assert!(!super::correct_told(ctx, &thread, "Ship", UNDONE, "")?, "{case}: another ask's");
+                    assert_eq!(ctx.need::<Thread>(thread.as_str())?.queued, row.queued, "{case}: another ask's: left as it was");
+                    if taking {
+                        row.state = ThreadState::Running;
+                        row.turn = Some("trn_01JD00000000000000000000ZZ".parse().unwrap());
+                        row.turn_message = Some(row.queued[0].id.clone());
+                        ctx.put(&mut row)?;
+                    }
+                    if own {
+                        ctx.actor = Actor::Thread { thread: thread.clone() };
+                    }
+                    assert_eq!(super::correct_told(ctx, &thread, "Ship it?", UNDONE, "")?, !own && !taking, "{case}");
+                    Ok(ctx.need::<Thread>(thread.as_str())?.queued)
+                })
+                .unwrap();
+            assert_eq!(queued.len(), 1, "{case}: {queued:?}");
+            assert_eq!(queued[0].directed_by, None, "{case}: {queued:?}");
+            assert_eq!(queued[0].text.ends_with(&format!("\n- {UNDONE}")), !own && !taking, "{case}: {}", queued[0].text);
+        }
+    }
+
+    /// An answer given anew waits after the word that the one before it was
+    /// taken back, so two messages of nobody's run wait in the check-in that
+    /// asked: a reaction told next joins the newer, which says nothing of
+    /// what to do, and so ends with its standing line though the older has
+    /// one ([`super::instructed_for`]). Told into again, it says so once.
+    #[test]
+    fn a_reaction_says_what_to_do_in_the_message_it_joins() {
+        let mut s = Scene::new();
+        let routine = s.routine();
+        let project = s.project.clone();
+        let (before, after) = s
+            .store
+            .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                let whole = RowRef { kind: RowKind::Project, id: project.to_string() };
+                let scope = ReactionScope::Project { project: project.clone() };
+                let asker = super::tell_hive_in_scope(ctx, &project, whole.clone(), scope.clone(), "Earlier word", None)?;
+                ctx.acting_for = Some(routine.clone());
+                super::tell_ask_thread(ctx, &asker, &["Ship it?"], &["The member took back an answer to your ask \u{201c}Ship it?\u{201d}, which is open again:"], &[], "", false)?;
+                ctx.acting_for = None;
+                super::tell_ask_thread(ctx, &asker, &["Ship it?"], &["The member answered your ask \u{201c}Ship it?\u{201d}:\n  - Go: yes"], &[], "", false)?;
+                let before = ctx.need::<Thread>(asker.as_str())?.queued;
+                for why in ["Closed: Print the flyers", "Closed: Book the venue"] {
+                    assert_eq!(super::tell_hive_in_scope(ctx, &project, whole.clone(), scope.clone(), why, None)?, asker, "the premise: the same check-in");
+                }
+                Ok((before, ctx.need::<Thread>(asker.as_str())?.queued))
+            })
+            .unwrap();
+        let marks = |queued: &[QueuedMessage]| queued.iter().map(|m| m.from_routine.clone()).collect::<Vec<_>>();
+        assert_eq!(marks(&before), [None, Some(routine), None], "the premise: {before:?}");
+        assert!(before[0].text.contains(super::REACT_LINE) && !before[2].text.contains(super::REACT_LINE), "the premise: {before:?}");
+        assert_eq!(after[..2], before[..2], "what waits ahead is as it was");
+        assert_eq!(after.len(), 3, "{after:?}");
+        for why in ["Closed: Print the flyers", "Closed: Book the venue"] {
+            assert!(after[2].text.contains(why), "{}", after[2].text);
+        }
+        assert_eq!(after[2].text.matches(super::REACT_LINE).count(), 1, "{}", after[2].text);
     }
 
     /// What [`Scene::flush_into_worker`] brought.
@@ -20031,15 +20501,18 @@ mod unblock_flush_tests {
         let a = s.ready("Print the invites");
         let b = s.ready("Book the venue");
         let (wake_a, wake_b) = (s.pending(&a), s.pending(&b));
-        let project = s.project.clone();
+        let (project, hive) = (s.project.clone(), s.hive.clone());
         s.store
             .with_ctx(Actor::Hub, NOW, |ctx| {
                 ctx.pending_unblock_wakes.push(wake_a.clone());
                 ctx.project_check_in_told.push(project.clone());
+                ctx.askers_told.push((hive.clone(), hive.clone()));
                 let mark = Mark::take(ctx)?;
                 ctx.pending_unblock_wakes.push(wake_b.clone());
                 ctx.project_check_in_told.push(project.clone());
+                ctx.askers_told.push((hive.clone(), hive.clone()));
                 mark.undo(ctx)?;
+                assert_eq!(ctx.askers_told.len(), 1);
                 assert_eq!(ctx.pending_unblock_wakes.len(), 1);
                 assert_eq!(ctx.pending_unblock_wakes[0].item, a);
                 assert_eq!(ctx.project_check_in_told, vec![project.clone()]);

@@ -18,7 +18,7 @@
 use std::time::Duration;
 
 use pill_proto::integrations_exec::{local_signin_account, local_signin_attempt_ok, IntegrationOp, IntegrationResult, IntegrationRunSpec, LocalSigninFault, LocalSigninSource, LOCAL_SIGNIN_ADOPT_PRODUCT_FEATURE as FEATURE};
-use pill_proto::{Actor, Applied, Output, ProfileAuthState, Rejected};
+use pill_proto::{Actor, Applied, Command, IntegrationProfileChecked, Output, ProfileAuthState, Rejected};
 use serde_json::Value;
 
 use super::{checked, checked_as, checked_ok, health, kind, opt_text, owner_only, plan_probe, probe, signed_in_again, target_of, Entry, Target, ANSWER_GRACE, EXEC_TIMEOUT_DEFAULT_MS, LOCAL_SIGNIN_CANCEL_COMMAND as CANCEL, LOCAL_SIGNIN_DETECT_COMMAND as DETECT, PAIR_STEP_MS};
@@ -186,8 +186,19 @@ async fn adopt(way: &WayIn, actor: &Actor, args: &Value) -> Result<Output, Rejec
     let target = target_of(way, args, true).await?;
     let source = source_of(&target.entry, args.get("source")).map_err(Rejected::invalid)?;
     let op = plan_adopt(&target, source, attempt_of(args)?.unwrap_or_default()).map_err(Rejected::invalid)?;
+    // Refused before it is sent (a machine away, or from before): nothing of
+    // the profile was touched.
+    let files = way.files().ok_or_else(|| Rejected::Failed { error: "the hub is still starting: retry".into() })?;
+    files.integration_ready(&target.node, &op).map_err(|error| Rejected::Failed { error })?;
     // The read, then the check, each bounded on the machine.
-    let (saved, account_label, fault) = match ask(way, &target.node, op, EXEC_TIMEOUT_DEFAULT_MS + PAIR_STEP_MS).await? {
+    let answered = match files.integration_for_profile(&target.node, target.planned(), op, Duration::from_millis(EXEC_TIMEOUT_DEFAULT_MS + PAIR_STEP_MS) + ANSWER_GRACE).await {
+        Ok(answered) => answered,
+        Err(error) => {
+            not_known(way, &target).await;
+            return Err(Rejected::Failed { error });
+        }
+    };
+    let (saved, account_label, fault) = match answered {
         IntegrationResult::LocalSigninAdopted { adopted: true, saved, account_label, .. } => (saved, account_label, None),
         IntegrationResult::LocalSigninAdopted { fault, .. } => (Vec::new(), None, Some(fault.unwrap_or(LocalSigninFault::Unknown))),
         IntegrationResult::Refused { reason } => return Err(Rejected::Failed { error: reason }),
@@ -209,6 +220,20 @@ async fn adopt(way: &WayIn, actor: &Actor, args: &Value) -> Result<Output, Rejec
     Ok(Output::IntegrationLocalSigninAdopted { ok: false, saved_keys: Vec::new(), account_label: None, error: Some(error) })
 }
 
+/// A machine asked to use its sign-in, and gone or silent before it said how
+/// that went: the profile may have the new one by now, or the one before. It
+/// is not checked yet, and names nobody, until a check says. One moved to
+/// another machine or way in meanwhile, or checked since it was asked (the
+/// owner may have signed in another way while this waited), is left as it is.
+async fn not_known(way: &WayIn, target: &Target) {
+    let (Some(row), Some(at)) = (&target.row, &target.at) else { return };
+    let checked = IntegrationProfileChecked { account_label: Some(String::new()), checked_at: Some(at.clone()), last_tested: Some(row.last_tested_at.unwrap_or(0)), ..IntegrationProfileChecked::found(row.id.clone(), ProfileAuthState::Unchecked, None) };
+    let id = way.command_id("integration-signin-unknown", row.id.as_str());
+    if let Err(err) = way.record.hub(id, Command::HubIntegrationProfileChecked(checked)).await {
+        eprintln!("pill-hub: profile {}'s sign-in, not known any more, could not be kept so: {err}", row.id);
+    }
+}
+
 /// How a profile stands after a sign-in that was not used, `why` kept as
 /// what its check said. One that read signed in keeps the sign-in it had,
 /// and is checked with that, so it stays so only on a check of its own. Any
@@ -222,7 +247,7 @@ async fn not_adopted(way: &WayIn, actor: &Actor, target: &Target, fault: LocalSi
     // A check that runs nothing (Tailscale's) proves nothing.
     let own = usable.then(|| plan_probe(&target.entry, target.row.as_ref(), EXEC_TIMEOUT_DEFAULT_MS).ok()).flatten().filter(|op| matches!(op, IntegrationOp::Probe { run, .. } if !run.argv.is_empty()));
     if let Some(op) = own {
-        let found = probe(way, actor, &target.node, op).await.unwrap_or_else(|reason| IntegrationResult::Refused { reason });
+        let found = probe(way, actor, &target.node, target.planned(), op).await.unwrap_or_else(|reason| IntegrationResult::Refused { reason });
         return checked(way, target, &found).await;
     }
     let broken = |state, transient| health::Found::Broken { state, transient, reason: why.to_owned() };

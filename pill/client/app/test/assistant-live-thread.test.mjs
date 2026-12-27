@@ -1,7 +1,10 @@
 // A contact's chat on their page (assistant/Approved.tsx `Thread`) kept current while it is open (M6), by its rules
 // alone (assistant/logic.ts): what moves it (`contactThreadStamp`), and how a new read of its newest messages is put in
 // the page (`withLatest`), and earlier ones in a page that moved meanwhile (`withEarlier`), so that nothing read is lost,
-// said twice or skipped. On a real hub: sender-name-browser.test.mjs.
+// said twice or skipped, and nothing gone from the hub stays. Then which conversations a move is in (`movedRoots`), what
+// an answer that read only those says (`threadFromAnswer`'s `only`), and when it is read, a read that failed among them
+// (`liveReads`), and read further back where more came in than a live read holds (`latestUnskipped`). On a real hub:
+// sender-name-browser.test.mjs.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -111,4 +114,455 @@ test("the owner's own assistant thread is his, tagged or not; and no one else's"
   assert.match(L.contactThreadStamp([own], OWNER, "messages", "thr_own"), /^thr_own:/);
   assert.equal(L.contactThreadStamp([own], OWNER, "agent", "thr_own"), "");
   assert.equal(L.contactThreadStamp([own], NOOR, "messages", null), "");
+});
+
+// ------------------------------------------------------------------------------- gone from what was just read
+
+const send = (seq, at, text) => ({ seq, at, channel: "iMessage", contact: NOOR, messages: [text] });
+
+test("a message gone from what was just read goes; older pages read in, and what the read does not reach, stay", () => {
+  const first = read(thread("a", 101, 110, { more: true, sent: [send(1, 1025, "Sent early"), send(2, 1085, "Sent late")] }));
+  const page = L.withEarlier(first, read(thread("a", 91, 100, { more: true, sent: [send(0, 955, "Sent before")] })), first.cursors);
+  // Read again from 106 on: 107 is gone, and the late send with it.
+  const now = L.withLatest(page, read(thread("a", 106, 111, { more: true, said: (seq) => seq !== 107, sent: [] })));
+  assert.deepEqual(texts(now).filter((t) => t.startsWith("a ")), [...range("a", 91, 106), ...range("a", 108, 111)]);
+  assert.deepEqual(texts(now).filter((t) => t.startsWith("Sent")), ["Sent before", "Sent early"], "sends by the time the read goes back to");
+  assert.deepEqual([now.more, now.cursors], [true, { a: 91 }]);
+  // At the read's very edge: its first piece, and a send of that moment.
+  const edge = L.withLatest(read(thread("a", 101, 110, { more: true, sent: [send(1, 1059, "Before"), send(2, 1060, "At")] })), read(thread("a", 106, 110, { more: true, said: (seq) => seq > 106 })));
+  assert.deepEqual(texts(edge), [...range("a", 101, 105), "Before", ...range("a", 107, 110)]);
+});
+
+test("a thread read to its start holds all there is of it: everything else of it goes, and Earlier messages with it", () => {
+  const page = read(thread("a", 101, 105, { more: true, sent: [send(1, 1025, "Sent")] }), thread("b", 1, 2));
+  const now = L.withLatest(page, read(thread("a", 104, 105), thread("b", 1, 2)));
+  assert.deepEqual(texts(now), ["b 1", "b 2", "a 104", "a 105"]);
+  assert.deepEqual([now.more, now.cursors, now.newest], [false, {}, { a: 105, b: 2 }]);
+  // Nothing left in it at all, then something new from its first number: not taken for a skip.
+  const empty = L.withLatest(now, read(thread("a", 1, 0), thread("b", 1, 2)));
+  assert.deepEqual([texts(empty), empty.newest], [["b 1", "b 2"], { b: 2 }]);
+});
+
+test("a thread no longer theirs goes with its messages, its sends and its place; a read that says no time leaves its sends", () => {
+  const page = read(thread("a", 101, 102, { more: true }), thread("b", 301, 302, { more: true, sent: [send(9, 3015, "On b")] }));
+  const now = L.withLatest(page, read(thread("a", 101, 102, { more: true })));
+  assert.deepEqual([texts(now), now.cursors, now.newest, now.threads.map((t) => t.id)], [["a 101", "a 102"], { a: 101 }, { a: 102 }, ["a"]]);
+  const untimed = read({ ...thread("a", 101, 102, { more: true }), pieces: [{ seq: 101, entry: null }] });
+  assert.deepEqual(untimed.covers, { a: { seq: 101, sentAt: null } });
+  assert.ok(texts(L.withLatest(read(thread("a", 101, 102, { more: true, sent: [send(1, 1015, "Kept")] })), untimed)).includes("Kept"));
+});
+
+// ------------------------------------------------------------------------------- only what moved
+
+test("read for one thread alone: the others are as they were, never by the sends the hub lists of them all the same", () => {
+  const page = read(thread("a", 101, 103, { more: true, sent: [send(5, 1025, "On a")] }), thread("b", 301, 303, { more: true, sent: [send(6, 3025, "On b")] }));
+  // As the hub answers `before: { a }` (assistant.rs): b with no pieces, no more, and every send it ever made.
+  const answer = { contact: NOOR, view: "messages", threads: [thread("a", 103, 104, { more: true }), thread("b", 1, 0, { oldest_seq: null, running: true, sent: [send(2, 15, "Long ago on b"), send(6, 3025, "On b")] })] };
+  const latest = L.threadFromAnswer(answer, "messages", L.LIVE_LIMIT, { contact: NOOR, owner: false }, ["a"]);
+  assert.deepEqual([texts(latest), latest.cursors, latest.newest, Object.keys(latest.covers)], [["a 103", "a 104"], { a: 103 }, { a: 104 }, ["a"]]);
+  const now = L.withLatest(page, latest);
+  assert.deepEqual(texts(now), ["a 101", "a 102", "On a", "a 103", "a 104", "b 301", "b 302", "On b", "b 303"]);
+  assert.deepEqual([now.cursors, now.newest], [{ a: 101, b: 301 }, { a: 104, b: 303 }]);
+  assert.equal(now.threads.find((t) => t.id === "b").running, true, "how each is now is taken all the same");
+  // With their agent too, whose answer gives no sends.
+  const agent = L.threadFromAnswer({ threads: answer.threads.map(({ sent, ...t }) => t) }, "agent", 50, { contact: NOOR, owner: false }, ["a"]);
+  assert.deepEqual([Object.keys(agent.covers), agent.covers.a.sentAt], [["a"], null]);
+});
+
+test("more came in than one live read holds: what it skips is still to be read, and nothing before it goes", () => {
+  assert.ok(L.LIVE_LIMIT >= 40 && L.LIVE_LIMIT <= 50 && L.THREAD_LIMIT === 200);
+  const page = read(thread("a", 1, 100), thread("b", 1, 3));
+  const answer = { threads: [thread("a", 201, 250, { more: true }), thread("b", 1, 0, { oldest_seq: null })] };
+  const late = L.withLatest(page, L.threadFromAnswer(answer, "messages", L.LIVE_LIMIT, { contact: NOOR, owner: false }, ["a"]));
+  assert.deepEqual([late.more, late.cursors, late.messages.length], [true, { a: 201 }, 153]);
+  const filled = L.withEarlier(late, read(thread("a", 1, 200)), late.cursors);
+  assert.deepEqual([texts(filled).filter((t) => t.startsWith("a")), filled.more], [range("a", 1, 250), false]);
+});
+
+test("which conversations a move is in: its own, or for a helper the one it comes of; all of them where that is not known", () => {
+  const moves = (...threads) => L.contactThreadMoves(threads, NOOR, "messages");
+  const a = row("thr_a");
+  const b = row("thr_b");
+  const helper = row("thr_h", { parent: { thread: "thr_a" }, origin: { kind: "member" } });
+  // Tagged for them, as the hub makes one: still no conversation of its own, whatever its tag.
+  const under = row("thr_h2", { origin: { kind: "thread", thread: "thr_h" }, assistant: tag(NOOR) });
+  const lost = row("thr_x", { parent: { thread: "thr_gone" }, assistant: tag(NOOR) });
+  const was = moves(a, b, helper, under, lost);
+  assert.deepEqual(was.map((m) => [m.id, m.root]), [["thr_a", "thr_a"], ["thr_b", "thr_b"], ["thr_h", "thr_a"], ["thr_h2", "thr_a"], ["thr_x", null]]);
+  const roots = (now) => {
+    const r = L.movedRoots(was, now);
+    return r && [...r].sort();
+  };
+  const at = { last_at: 101 };
+  assert.deepEqual(roots(was), []);
+  assert.deepEqual(roots(moves({ ...a, ...at }, b, helper, under, lost)), ["thr_a"]);
+  assert.deepEqual(roots(moves(a, b, helper, { ...under, ...at }, lost)), ["thr_a"], "a helper's helper");
+  assert.deepEqual(roots(moves({ ...a, ...at }, { ...b, ...at }, { ...helper, ...at }, under, lost)), ["thr_a", "thr_b"]);
+  assert.equal(roots(moves(a, b, helper, under, { ...lost, ...at })), null, "what began it is not held");
+  assert.equal(roots(moves(a, b, helper, under, lost, row("thr_c"))), null, "one begun");
+  assert.equal(roots(moves(a, helper, under, lost)), null, "one gone");
+  assert.equal(roots(moves(a, row("thr_c"), helper, under, lost)), null, "one for another");
+  // A loop has no way up; the owner's own thread is his, whatever began it.
+  assert.deepEqual(moves(row("thr_a", { parent: { thread: "thr_h" } }), helper).map((m) => m.root), [null, null]);
+  assert.deepEqual(L.contactThreadMoves([row("thr_own", { parent: { thread: "thr_z" }, origin: { kind: "member" } })], OWNER, "messages", "thr_own").map((m) => m.root), ["thr_own"]);
+  assert.equal(L.stampOf(was), L.contactThreadStamp([a, b, helper, under, lost], NOOR, "messages"));
+});
+
+// ------------------------------------------------------------------------------- when it is read
+
+/** `liveReads` on a clock of the test's own: each read asked, answered as the test says. */
+function reader(t, { online = true } = {}) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const on = { online, asked: [], took: [], failed: 0 };
+  const waiting = [];
+  const live = L.liveReads({
+    read: (only) => (on.asked.push(only), new Promise((yes, no) => waiting.push({ yes, no }))),
+    took: (page) => on.took.push(page),
+    failed: () => on.failed++,
+    online: () => on.online,
+  });
+  const settle = () => new Promise((r) => setImmediate(r));
+  return {
+    live, on,
+    after: (ms) => t.mock.timers.tick(ms),
+    answer: (page = "page") => (waiting.shift().yes(page), settle()),
+    fail: () => (waiting.shift().no(new Error("no")), settle()),
+  };
+}
+const RETRIES = [1_000, 2_000, 4_000, 8_000];
+
+test("as it opens it is read whole at once; then what moved alone, once for what moves together, one read at a time", async (t) => {
+  const r = reader(t);
+  r.live.open();
+  assert.deepEqual(r.on.asked, [null]);
+  await r.answer("first");
+  r.live.moved(new Set(["a"]));
+  r.live.moved(new Set(["b"]));
+  r.after(L.LIVE_MS - 1);
+  assert.equal(r.on.asked.length, 1);
+  r.after(1);
+  assert.deepEqual(r.on.asked[1], ["a", "b"]);
+  // Meanwhile: added up for the next, which waits for this one.
+  r.live.moved(new Set(["c"]));
+  r.live.moved(new Set(["a"]));
+  r.after(10_000);
+  assert.equal(r.on.asked.length, 2);
+  await r.answer("second");
+  r.after(L.LIVE_MS);
+  assert.deepEqual(r.on.asked[2], ["c", "a"]);
+  // One begun among them: all, whatever else moves before or after.
+  r.live.moved(new Set(["a"]));
+  r.live.moved(null);
+  r.live.moved(new Set(["b"]));
+  await r.answer("third");
+  r.after(L.LIVE_MS);
+  assert.deepEqual([r.on.asked[3], r.on.asked.length], [null, 4]);
+  await r.answer("fourth");
+  r.after(60_000);
+  assert.deepEqual([r.on.took, r.on.asked.length, r.on.failed], [["first", "second", "third", "fourth"], 4, 0], "nothing moved: nothing read");
+});
+
+test("a read that failed is asked again of every thread, ever further apart, a few times; one that comes through ends it", async (t) => {
+  assert.deepEqual(L.LIVE_RETRY_MS, RETRIES);
+  const r = reader(t);
+  r.live.open();
+  await r.answer();
+  r.live.moved(new Set(["a"]));
+  r.after(L.LIVE_MS);
+  for (const [i, wait] of RETRIES.entries()) {
+    await r.fail();
+    r.after(wait - 1);
+    assert.equal(r.on.asked.length, 2 + i, `not before ${wait}ms`);
+    r.after(1);
+    assert.deepEqual([r.on.asked.length, r.on.asked.at(-1)], [3 + i, null]);
+  }
+  await r.fail();
+  r.after(600_000);
+  assert.deepEqual([r.on.asked.length, r.on.failed], [6, 5], "then no more by itself");
+  // The next move has tries of its own, and still asks for all of them: what failed is owed.
+  r.live.moved(new Set(["b"]));
+  r.after(L.LIVE_MS);
+  assert.equal(r.on.asked.at(-1), null);
+  await r.fail();
+  r.after(RETRIES[0]);
+  assert.equal(r.on.asked.length, 8);
+  await r.answer();
+  r.after(600_000);
+  assert.equal(r.on.asked.length, 8);
+  // From the start again, the next time one fails.
+  r.live.moved(new Set(["b"]));
+  r.after(L.LIVE_MS);
+  assert.deepEqual(r.on.asked.at(-1), ["b"]);
+  await r.fail();
+  r.after(RETRIES[0]);
+  assert.equal(r.on.asked.length, 10);
+});
+
+test("something moved while a read failed: read for it soon, not at the next try; the first read is asked again too", async (t) => {
+  const r = reader(t);
+  r.live.open();
+  await r.fail();
+  r.after(RETRIES[0]);
+  assert.equal(r.on.asked.length, 2, "the first read");
+  r.live.moved(new Set(["a"]));
+  await r.fail();
+  r.after(L.LIVE_MS);
+  assert.deepEqual([r.on.asked.length, r.on.asked[2]], [3, null]);
+  await r.fail();
+  // Waiting for a try as one moves: that read is the try.
+  r.live.moved(new Set(["a"]));
+  r.after(L.LIVE_MS);
+  assert.equal(r.on.asked.length, 4);
+  await r.answer();
+  r.after(600_000);
+  assert.equal(r.on.asked.length, 4);
+});
+
+test("never asked again while the line is down; as it is back, at once where a read failed, and only there", async (t) => {
+  const r = reader(t);
+  r.live.open();
+  await r.answer();
+  r.live.lineBack();
+  r.after(600_000);
+  assert.equal(r.on.asked.length, 1, "nothing failed");
+  r.on.online = false;
+  r.live.moved(new Set(["a"]));
+  r.after(L.LIVE_MS);
+  await r.fail();
+  r.after(600_000);
+  assert.equal(r.on.asked.length, 2, "down: no try");
+  r.on.online = true;
+  r.live.lineBack();
+  r.after(L.LIVE_MS);
+  assert.deepEqual([r.on.asked.length, r.on.asked[2]], [3, null]);
+  // Down again between a failure and its try; back, with every try to come.
+  await r.fail();
+  r.on.online = false;
+  r.after(600_000);
+  assert.equal(r.on.asked.length, 3);
+  r.on.online = true;
+  r.live.lineBack();
+  r.after(L.LIVE_MS);
+  for (const wait of RETRIES) {
+    await r.fail();
+    r.after(wait);
+  }
+  assert.equal(r.on.asked.length, 8);
+});
+
+test("another chat opened, or this one left: what was under way is dropped, its tries too", async (t) => {
+  const r = reader(t);
+  r.live.open();
+  const first = r.live.opening();
+  r.live.moved(new Set(["a"]));
+  r.live.open();
+  assert.notEqual(r.live.opening(), first);
+  await r.answer("old");
+  assert.deepEqual([r.on.took, r.on.asked], [[], [null, null]]);
+  await r.fail();
+  r.live.close();
+  r.live.lineBack();
+  r.after(600_000);
+  assert.deepEqual([r.on.asked.length, r.on.failed], [2, 1]);
+});
+
+// ------------------------------------------------------------------------------- more came in than a live read holds
+
+/**
+ * An open chat as Approved.tsx keeps it, on a hub that answers as assistant.rs does: `limit` pieces of each thread
+ * asked for, and of the others none, with every send they ever made. `fails`: which reads are refused.
+ */
+function openChat(t, names) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const hub = Object.fromEntries(names.map((id) => [id, { pieces: [], sent: [] }]));
+  let clock = 0;
+  const on = { page: null, asked: [], online: true, fails: () => false, slow: null };
+  const add = (id, entry) => hub[id].pieces.push({ seq: hub[id].pieces.length + 1, at: ++clock, entry });
+  const answer = ({ before, limit }) => ({
+    contact: NOOR, view: "messages",
+    threads: Object.entries(hub).map(([id, { pieces, sent }], i) => {
+      const got = !before || id in before ? pieces.slice(-limit) : [];
+      const more = got.length >= limit;
+      return { thread: id, origin: "channel", line: "iMessage", state: "asleep", current: true, created_rev: 10 + i, last_line: String(pieces.length), pieces: got, more, oldest_seq: got[0]?.seq ?? null, sent: sent.filter((x) => !more || x.at >= got[0].at) };
+    }),
+  });
+  const read = async (only, limit) => {
+    const ask = { only, limit };
+    on.asked.push(ask);
+    if (on.fails(ask)) throw new Error("the line dropped");
+    const got = answer({ limit, ...(only ? { before: Object.fromEntries(only.map((id) => [id, Number.MAX_SAFE_INTEGER])) } : {}) });
+    if (on.slow) await on.slow;
+    return L.threadFromAnswer(got, "messages", limit, { contact: NOOR, owner: false }, only ?? undefined);
+  };
+  const put = (p) => void (on.page = on.page ? L.withLatest(on.page, p) : p);
+  const live = L.liveReads({
+    read: (only) => {
+      if (!on.page) return read(null, L.THREAD_LIMIT);
+      const mine = live.opening();
+      return L.latestUnskipped({ only, read, held: () => (mine === live.opening() ? on.page : null), put });
+    },
+    took: put,
+    failed: () => {},
+    online: () => on.online,
+  });
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  };
+  return {
+    on, live, settle, read,
+    begin: (id) => (hub[id] = { pieces: [], sent: [] }),
+    says: (id, text) => add(id, { kind: "message", from: { kind: "contact", contact: NOOR }, via: "iMessage", text }),
+    works: (id, n) => { for (let i = 0; i < n; i++) add(id, { kind: "text", text: "..." }); },
+    sends: (id, text) => hub[id].sent.push(send(1_000 + clock, ++clock, text)),
+    /** Time goes by, and whatever is read in it is answered. */
+    after: async (ms) => (t.mock.timers.tick(ms), settle()),
+    shown: () => texts(on.page),
+    asks: () => on.asked.splice(0).map(({ only, limit }) => [only, limit]),
+  };
+}
+const opened = async (t, ...names) => {
+  const c = openChat(t, names);
+  for (const id of names) c.says(id, `${id} first`);
+  c.live.open();
+  await c.settle();
+  assert.deepEqual([c.asks(), c.shown()], [[[null, 200]], names.map((id) => `${id} first`)]);
+  return c;
+};
+
+test("51 to 199 pieces came in while a read failed: the next one through goes back to all of them, once", async (t) => {
+  for (const n of [51, 120, 199]) {
+    await t.test(`${n} pieces`, async (t) => {
+      const c = await opened(t, "a");
+      c.on.fails = () => true;
+      c.says("a", "Are you there?");
+      c.live.moved(new Set(["a"]));
+      await c.after(L.LIVE_MS);
+      c.sends("a", "On my way");
+      c.works("a", n - 1);
+      c.on.fails = () => false;
+      c.asks();
+      await c.after(RETRIES[0]);
+      assert.deepEqual(c.shown(), ["a first", "Are you there?", "On my way"]);
+      assert.deepEqual([c.on.page.more, c.on.page.cursors, c.on.page.newest], [false, {}, { a: n + 1 }]);
+      assert.deepEqual(c.asks(), [[null, 50], [["a"], 200]]);
+      await c.after(600_000);
+      assert.deepEqual(c.asks(), [], "nothing more to read");
+    });
+  }
+});
+
+test("as many came in while the line was down and no read had failed: the same, of the thread that moved", async (t) => {
+  for (const n of [50, 51, 199]) {
+    await t.test(`${n} pieces`, async (t) => {
+      const c = await opened(t, "a", "b");
+      c.on.online = false;
+      c.says("a", "Are you there?");
+      c.works("a", n - 1);
+      c.on.online = true;
+      c.live.lineBack();
+      await c.after(600_000);
+      assert.deepEqual(c.asks(), [], "nothing was owed");
+      c.live.moved(new Set(["a"]));
+      await c.after(L.LIVE_MS);
+      assert.deepEqual(c.shown(), ["a first", "b first", "Are you there?"]);
+      // Fifty reach back to what was read before: a live read is enough.
+      assert.deepEqual(c.asks(), n === 50 ? [[["a"], 50]] : [[["a"], 50], [["a"], 200]]);
+      assert.deepEqual(c.on.page.cursors, {});
+    });
+  }
+});
+
+test("one thread skips and another does not: the other's is shown at once, and stays if the fuller read fails; the next try finds the same skipped", async (t) => {
+  const c = await opened(t, "a", "b");
+  c.says("a", "Are you there?");
+  c.works("a", 120);
+  c.says("b", "And me?");
+  let answered;
+  c.on.fails = ({ limit }) => limit === 200;
+  c.live.moved(new Set(["a", "b"]));
+  await c.after(L.LIVE_MS);
+  assert.deepEqual(c.shown(), ["a first", "b first", "And me?"]);
+  assert.deepEqual([c.on.page.newest, c.on.page.cursors, c.on.page.more], [{ a: 1, b: 2 }, {}, false], "its place in the skipped one is as it was");
+  assert.equal(c.on.page.threads.find((x) => x.id === "a").last_line, "122", "how it is now is said all the same");
+  assert.deepEqual(c.asks(), [[["a", "b"], 50], [["a"], 200]]);
+  c.on.fails = () => false;
+  // Held on its way: what moves meanwhile waits for it, as for any read.
+  c.on.slow = new Promise((ok) => (answered = ok));
+  await c.after(RETRIES[0]);
+  c.live.moved(new Set(["b"]));
+  await c.after(10_000);
+  assert.deepEqual(c.asks(), [[null, 50]]);
+  answered();
+  await c.settle();
+  assert.deepEqual(c.shown(), ["a first", "b first", "Are you there?", "And me?"]);
+  assert.deepEqual([c.on.page.newest, c.on.page.cursors], [{ a: 122, b: 2 }, {}]);
+  await c.after(L.LIVE_MS);
+  assert.deepEqual(c.asks(), [[["a"], 200], [["b"], 50]]);
+});
+
+test("the line drops between a live read and the fuller one: it is read as the line comes back", async (t) => {
+  const c = await opened(t, "a");
+  c.says("a", "Are you there?");
+  c.works("a", 60);
+  c.on.fails = ({ limit }) => limit === 200 && !(c.on.online = false);
+  c.live.moved(new Set(["a"]));
+  await c.after(L.LIVE_MS);
+  await c.after(600_000);
+  assert.deepEqual([c.asks(), c.shown()], [[[["a"], 50], [["a"], 200]], ["a first"]]);
+  c.on.fails = () => false;
+  c.on.online = true;
+  c.live.lineBack();
+  await c.after(L.LIVE_MS);
+  assert.deepEqual([c.asks(), c.shown()], [[[null, 50], [["a"], 200]], ["a first", "Are you there?"]]);
+});
+
+test("more than 200 came in: read back once and no further; the rest is behind Earlier messages", async (t) => {
+  const c = await opened(t, "a");
+  c.says("a", "Are you there?");
+  c.works("a", 300);
+  c.says("a", "Hello?");
+  c.live.moved(new Set(["a"]));
+  await c.after(L.LIVE_MS);
+  await c.after(600_000);
+  assert.deepEqual(c.asks(), [[["a"], 50], [["a"], 200]]);
+  assert.deepEqual([c.shown(), c.on.page.more, c.on.page.cursors], [["a first", "Hello?"], true, { a: 104 }]);
+  // The next one in is read as ever, and the place Earlier messages goes on from stays.
+  c.says("a", "Never mind");
+  c.live.moved(new Set(["a"]));
+  await c.after(L.LIVE_MS);
+  assert.deepEqual([c.asks(), c.shown().at(-1), c.on.page.cursors], [[[["a"], 50]], "Never mind", { a: 104 }]);
+});
+
+test("a conversation begun meanwhile is read from as far back; one read empty before, too", async (t) => {
+  const c = openChat(t, ["a", "empty"]);
+  c.says("a", "a first");
+  c.live.open();
+  await c.settle();
+  c.asks();
+  c.begin("c");
+  for (const id of ["c", "empty"]) {
+    c.says(id, `${id} begins`);
+    c.works(id, 120);
+  }
+  c.live.moved(null);
+  await c.after(L.LIVE_MS);
+  assert.deepEqual([c.shown(), c.on.page.cursors], [["a first", "c begins", "empty begins"], {}]);
+  assert.deepEqual(c.asks(), [[null, 50], [["empty", "c"], 200]]);
+});
+
+test("another chat opened before a live read is answered: nothing more is read of the one before, nor put in this one", async (t) => {
+  const c = await opened(t, "a");
+  c.says("a", "Are you there?");
+  c.works("a", 120);
+  let answered;
+  c.on.slow = new Promise((ok) => (answered = ok));
+  c.live.moved(new Set(["a"]));
+  await c.after(L.LIVE_MS);
+  // The next one's own first read, never answered here.
+  c.on.slow = new Promise(() => {});
+  c.on.page = null;
+  c.live.open();
+  answered();
+  await c.settle();
+  assert.deepEqual([c.asks(), c.on.page], [[[["a"], 50], [null, 200]], null]);
 });

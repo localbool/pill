@@ -743,6 +743,35 @@ fn unplaced(named: &NamedPlace, runner_is_sandbox: bool, runner: &NodeId) -> Opt
     }
 }
 
+/// What a node job given no secrets prints, cut as it comes: each stream's
+/// [`Redactor`], which cuts links' keys and a sandbox's own token from
+/// whatever a job prints.
+struct Plain {
+    stdout: Redactor,
+    stderr: Redactor,
+}
+
+/// Has a node job's redactors go on from what is kept of its output: as the
+/// hub that stopped left it, a key cut inside of is dropped to its end. Only
+/// after a hub that stopped in order ([`Jobs::flush_all_output`]): what one
+/// that crashed held is lost, and what a key it held goes on with is told
+/// for one no more.
+fn go_on(chunks: &VecDeque<Chunk>, stdout: &mut Redactor, stderr: &mut Redactor) {
+    for (stream, redactor) in [(JobStream::Stdout, stdout), (JobStream::Stderr, stderr)] {
+        // The end of its last line, as much as may matter.
+        let (mut last, mut held) = (Vec::new(), 0);
+        for chunk in chunks.iter().rev().filter(|chunk| chunk.stream == stream) {
+            last.push(chunk.text.as_str());
+            held += chunk.text.len();
+            if held >= 4096 || chunk.text.contains('\n') {
+                break;
+            }
+        }
+        last.reverse();
+        redactor.go_on(&last.concat());
+    }
+}
+
 /// What a node job given secrets prints, redacted as it comes: each
 /// stream's [`Redactor`] (a secret split across two pieces held back until
 /// it is whole), and the secrets themselves for why it failed. `blind`:
@@ -899,6 +928,8 @@ struct Out {
     saved: Saved,
     /// For a node job given secrets: what it prints is redacted first.
     scrub: Option<Box<Scrub>>,
+    /// For a node job given none, once it printed.
+    plain: Option<Box<Plain>>,
     /// For a sandbox job: where in Git its folder was packed from, once
     /// known ([`Jobs::set_git`]).
     git: Option<pill_proto::sandbox_jobs::PackGit>,
@@ -2084,12 +2115,27 @@ fn image_warning(provider: &str, asked: Option<&str>, said: Option<&str>, reason
     let wanted = asked.map(str::trim).filter(|i| !i.is_empty() && !i.eq_ignore_ascii_case(pill_proto::sandbox_jobs::SANDBOX_IMAGE_DEFAULT))?;
     let shown = |text: &str| hide(&hide(text).chars().filter(|c| !c.is_control()).collect::<String>());
     match said {
-        Some(said) if said != wanted => Some(format!("sandbox: warning: {} has no `{}` base; it started from `{}` instead\n", shown(provider), shown(wanted), shown(said))),
+        Some(said) if !pill_proto::places::started_from(wanted, said) => Some(format!("sandbox: warning: {} has no `{}` base; it started from `{}` instead\n", shown(provider), shown(wanted), shown(said))),
         None if reason != PlacementReason::Primary && reason != PlacementReason::Pinned => {
             Some(format!("sandbox: warning: `{}` was asked for and {} did not say it has that base; it may have started from its default\n", shown(wanted), shown(provider)))
         }
         _ => None,
     }
+}
+
+/// What a sandbox job that names no base is told when the first provider
+/// in its order would have started it from the member's default template
+/// there (`first`: its name and that template) and the one it went to
+/// (`provider`) starts from another base: `asked` of it, or `said` by it.
+/// None where the two are alike. Shown and hidden as [`image_warning`]'s.
+fn default_image_warning(first: (&str, &str), provider: &str, asked: &str, said: Option<&str>, hide: impl Fn(&str) -> String) -> Option<String> {
+    let shown = |text: &str| hide(&hide(text).chars().filter(|c| !c.is_control()).collect::<String>());
+    let (name, template) = first;
+    let started = said.unwrap_or(asked);
+    if pill_proto::places::started_from(template, started) {
+        return None;
+    }
+    Some(format!("sandbox: warning: `{}` is the default template on {}; {} started from `{}` instead\n", shown(template), shown(name), shown(provider), shown(started)))
 }
 
 /// Why a job naming the sandbox `sandbox` on `provider` is refused, if it
@@ -3353,7 +3399,9 @@ impl Jobs {
         out.node = node;
         if let Some(scrub) = scrub {
             if out.scrub.is_none() {
-                out.scrub = Some(Box::new(scrub));
+                let mut scrub = Box::new(scrub);
+                go_on(&out.chunks, &mut scrub.stdout, &mut scrub.stderr);
+                out.scrub = Some(scrub);
             }
         }
     }
@@ -3418,8 +3466,11 @@ impl Jobs {
     /// none at all too, before its end goes to the record (the caller
     /// writes it after), so a job the record says ended has its output on
     /// disk. A second caller (two ends at once: the node's, and the hub
-    /// failing it) waits for the first one's write before it returns.
+    /// failing it) waits for the first one's write before it returns. What
+    /// was held back of what a node job printed is shown first, however it
+    /// ended ([`Jobs::flush_scrubbed`]).
     async fn finish(&self, job: &JobId) {
+        self.flush_scrubbed(job);
         match self.ended(job) {
             Some(Ending { snap, done }) => {
                 let _finishing = Finishing { jobs: self, job: job.clone(), done };
@@ -4100,10 +4151,16 @@ impl Jobs {
 
     /// What every open job printed and the disk does not have yet, written
     /// now: as the hub drains, once it took in what its nodes said, so a hub
-    /// that starts again goes on from exactly what was read before.
+    /// that starts again goes on from exactly what was read before. What was
+    /// held back of a node job's output is written too, as no node says it
+    /// again: but for a key or a secret that is not all there, cut as far as
+    /// it came ([`Redactor::unfinished`]).
     pub async fn flush_all_output(&self) {
         let open: Vec<JobId> = self.inner().jobs.iter().filter(|(_, out)| !out.ended).map(|(job, _)| job.clone()).collect();
         for job in open {
+            for (stream, rest) in self.unfinished(&job) {
+                self.printed(&job, stream, rest);
+            }
             self.flush_output(&job).await;
         }
     }
@@ -4754,6 +4811,8 @@ impl Jobs {
             running_within: setup.running_within,
             read_most: crate::sandboxes::READ_MOST,
             closed_inbound: provider.closed_inbound(),
+            // Its sandbox is made already.
+            default_image: None,
             pull_to: asked.pull.is_some().then(|| pulled_on_hub(setup, &row.id)),
             pull_spool: asked.pull.is_some().then(|| self.pull_spool(setup, &row.id, group, pull_held)),
             shape: Default::default(),
@@ -5255,7 +5314,6 @@ impl Jobs {
                 }
             }
             JobOutKind::Ended { exit_code, stopped } => {
-                self.flush_scrubbed(&job);
                 self.finish(&job).await;
                 let state = match (stopped, exit_code) {
                     (true, _) => JobState::Stopped,
@@ -5270,7 +5328,6 @@ impl Jobs {
                 self.state(&job, state, exit_code, reason).await;
             }
             JobOutKind::Failed { reason } => {
-                self.flush_scrubbed(&job);
                 let reason = self.scrubbed_reason(&job, reason);
                 self.finish(&job).await;
                 self.state(&job, JobState::Failed, None, Some(reason)).await;
@@ -5278,28 +5335,34 @@ impl Jobs {
         }
     }
 
-    /// What may be shown of `text` a node job printed on `stream`: as it
-    /// is for a job given no secrets; for one given some, redacted, with
-    /// the end of a secret that may follow held back (`last` gives the
-    /// rest). None when nothing may be shown yet.
+    /// What may be shown of `text` a node job printed on `stream`: with
+    /// every link's key and a sandbox's own token cut, and, for a job given
+    /// secrets, each of them, the end of one that may still be on its way
+    /// held back (`last` gives the rest). None when nothing may be shown yet.
     fn scrubbed(&self, job: &JobId, stream: JobStream, text: &str, last: bool) -> Option<String> {
         let mut inner = self.inner();
-        let scrub = inner.jobs.get_mut(job).and_then(|out| out.scrub.as_mut());
-        let Some(scrub) = scrub else {
-            return (!text.is_empty()).then(|| text.to_owned());
+        let out = inner.jobs.get_mut(job)?;
+        let (stdout, stderr) = match &mut out.scrub {
+            Some(scrub) if scrub.blind => return None,
+            Some(scrub) => (&mut scrub.stdout, &mut scrub.stderr),
+            None => {
+                let plain = out.plain.get_or_insert_with(|| {
+                    let mut plain = Box::new(Plain { stdout: Redactor::new(&[]), stderr: Redactor::new(&[]) });
+                    go_on(&out.chunks, &mut plain.stdout, &mut plain.stderr);
+                    plain
+                });
+                (&mut plain.stdout, &mut plain.stderr)
+            }
         };
-        if scrub.blind {
-            return None;
-        }
-        let redactor = if stream == JobStream::Stdout { &mut scrub.stdout } else { &mut scrub.stderr };
+        let redactor = if stream == JobStream::Stdout { stdout } else { stderr };
         let shown = redactor.push(text.as_bytes(), last);
         (!shown.is_empty()).then_some(shown)
     }
 
-    /// A node job given secrets ended: what each stream held back is
-    /// shown, redacted, before its end.
+    /// A node job ended: what each stream held back is shown, redacted,
+    /// before its end. Nothing for a sandbox job, whose runner did so.
     fn flush_scrubbed(&self, job: &JobId) {
-        if !self.inner().jobs.get(job).is_some_and(|out| out.scrub.is_some()) {
+        if !self.inner().jobs.get(job).is_some_and(|out| out.scrub.is_some() || out.plain.is_some()) {
             return;
         }
         for stream in [JobStream::Stdout, JobStream::Stderr] {
@@ -5309,12 +5372,27 @@ impl Jobs {
         }
     }
 
-    /// Why a node job given secrets failed, with every secret redacted.
+    /// What each stream of a node job holds back, as it may be shown with
+    /// the job still printing; nothing for a sandbox job, which is read
+    /// again in its sandbox.
+    fn unfinished(&self, job: &JobId) -> Vec<(JobStream, String)> {
+        let mut inner = self.inner();
+        let Some(out) = inner.jobs.get_mut(job) else { return Vec::new() };
+        let (stdout, stderr) = match (&mut out.scrub, &mut out.plain) {
+            (Some(scrub), _) if scrub.blind => return Vec::new(),
+            (Some(scrub), _) => (&mut scrub.stdout, &mut scrub.stderr),
+            (None, Some(plain)) => (&mut plain.stdout, &mut plain.stderr),
+            (None, None) => return Vec::new(),
+        };
+        [(JobStream::Stdout, stdout.unfinished()), (JobStream::Stderr, stderr.unfinished())].into_iter().filter(|(_, rest)| !rest.is_empty()).collect()
+    }
+
+    /// Why a node job failed, redacted as what it prints is.
     fn scrubbed_reason(&self, job: &JobId, reason: String) -> String {
         match self.inner().jobs.get(job).and_then(|out| out.scrub.as_ref()) {
             Some(scrub) if scrub.blind => "It failed on its machine (why is not shown: after the hub restarted, its secrets could not be read again, or one was set again since it was asked for)".to_owned(),
-            Some(scrub) => crate::sandboxes::redact(&reason, &scrub.hidden.iter().map(String::as_str).collect::<Vec<_>>()),
-            None => reason,
+            Some(scrub) => pill_proto::link_tokens::redact_with(&reason, &scrub.hidden),
+            None => pill_proto::link_tokens::redact(&reason),
         }
     }
 
@@ -5675,7 +5753,7 @@ impl Jobs {
             // for that tree and its command, where it takes one, ends it
             // here: nothing is asked of any provider, nothing runs.
             if let Some(path) = &folder {
-                if let Some(end) = self.receipt_check(row, asked, &group, path, &hide, stop, verified).await {
+                if let Some(end) = self.receipt_check(row, asked, &candidates, &group, path, &hide, stop, verified).await {
                     break 'job end;
                 }
             }
@@ -5992,6 +6070,8 @@ impl Jobs {
                     running_within: setup.running_within,
                     read_most: crate::sandboxes::READ_MOST,
                     closed_inbound: provider.closed_inbound(),
+                    // As it was when the job's receipt was keyed.
+                    default_image: provider.default_base().map(str::to_owned),
                     pull_to: asked.pull.is_some().then(|| pulled_on_hub(&setup, &row.id)),
                     pull_spool: asked.pull.is_some().then(|| self.pull_spool(&setup, &row.id, &group, &pull_held)),
                     shape,
@@ -6115,8 +6195,16 @@ impl Jobs {
                         setup.sandboxes.forget_lists(provider);
                         // A base asked for and not the one it started from: said
                         // plainly, never left to a build failing later.
-                        if let Some(warning) = image_warning(&provider.name, asked.image.as_deref(), image.as_deref(), grant.reason, hide) {
+                        if let Some(warning) = image_warning(&provider.name, Some(run.effective_image()), image.as_deref(), grant.reason, hide) {
                             printed(JobStream::Stderr, warning);
+                        }
+                        // It named none, and went past the provider whose
+                        // default template it would have had.
+                        if let Some(first) = candidates.first().filter(|first| first.id != provider.id && asked.takes_default_image()) {
+                            let warning = first.default_base().and_then(|template| default_image_warning((first.name.as_str(), template), &provider.name, run.effective_image(), image.as_deref(), hide));
+                            if let Some(warning) = warning {
+                                printed(JobStream::Stderr, warning);
+                            }
                         }
                         // Its secrets, last: a provider that made no sandbox
                         // spent no lease, and an unlock may have ended while
@@ -6813,7 +6901,7 @@ impl Jobs {
     /// it shows of the reused run is redacted again with this job's own
     /// hidden values (`hide`).
     #[allow(clippy::too_many_arguments)]
-    async fn receipt_check(&self, row: &Job, asked: &JobSandbox, scope: &str, path: &Path, hide: &(dyn Fn(&str) -> String + Sync), stop: &watch::Receiver<bool>, verified: &mut Verified) -> Option<JobEnd> {
+    async fn receipt_check(&self, row: &Job, asked: &JobSandbox, candidates: &[SandboxProvider], scope: &str, path: &Path, hide: &(dyn Fn(&str) -> String + Sync), stop: &watch::Receiver<bool>, verified: &mut Verified) -> Option<JobEnd> {
         let store = self.output_store.get().cloned()?;
         let secrets = !row.secrets.is_empty();
         if !asked.receipts(secrets) {
@@ -6828,7 +6916,7 @@ impl Jobs {
             }
             Err(_) => return None,
         };
-        let key = crate::job_receipts::ReceiptKey { scope: scope.to_owned(), tree, command: crate::job_receipts::kept_command(&pill_proto::sandbox_jobs::normalized_command(&row.command)), env: asked.receipt_env() };
+        let key = crate::job_receipts::ReceiptKey { scope: scope.to_owned(), tree, command: crate::job_receipts::kept_command(&pill_proto::sandbox_jobs::normalized_command(&row.command)), env: asked.receipt_env_on(candidates) };
         verified.key = Some(key.clone());
         if !asked.reuses(secrets) || row.from_routine.is_some() {
             return None;
@@ -8182,6 +8270,80 @@ mod tests {
         jobs.start(plain.clone()).await;
         jobs.out(&w.node, said(&plain, JobOutKind::Printed { stream: JobStream::Stdout, text: "plain words".into() })).await;
         assert!(jobs.read(&plain, &OutputQuery::from_after(0)).unwrap().to_string().contains("plain words"));
+    }
+
+    /// A node job given no secrets that prints a sandbox's own token, or a
+    /// preview's key, parted over two pieces: neither is kept in memory nor
+    /// on disk, nor said in its end's tail, and all else is, to the last
+    /// byte, however the job ended.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_node_job_given_no_secrets_never_keeps_a_token_it_prints() {
+        let mut w = World::new("job-box-token").await;
+        let jobs = w.kept_jobs();
+        let node = w.node.clone();
+        let printed = [
+            printed_on(JobStream::Stdout, "HOME=/root\nASCII_TOKEN=opaque-"),
+            printed_on(JobStream::Stderr, "open https://h/f?_tok"),
+            printed_on(JobStream::Stdout, "t0ken-0123\nLANG=C\nnot ended"),
+            printed_on(JobStream::Stderr, "en=k3y-0123&x=1"),
+        ];
+        let failed = JobOutKind::Failed { reason: "it said ASCII_TOKEN=opaque-t0ken-0123".into() };
+        for end in [Some(JobOutKind::Ended { exit_code: Some(1), stopped: false }), Some(failed), None] {
+            let job = w.job().await;
+            jobs.start(job.clone()).await;
+            says(&jobs, &node, &job, vec![JobOutKind::Started]).await;
+            says(&jobs, &node, &job, printed.to_vec()).await;
+            assert!(all_text(&jobs, &job).starts_with("HOME=/root\n"), "shown as it comes");
+            match end {
+                Some(end) => says(&jobs, &node, &job, vec![end]).await,
+                None => jobs.fail(&job, None, "Its machine is away").await,
+            }
+            let (_, tail) = jobs.end_summary(&job, true).await;
+            let disk = JobOutputStore::open(&w.output_path()).unwrap().load(job.as_str()).unwrap().unwrap();
+            let disk: String = disk.chunks.iter().map(|c| c.text.as_str()).collect();
+            let row = serde_json::to_string(&w.row(&job).await).unwrap();
+            for text in [&all_text(&jobs, &job), &disk, &tail.unwrap(), &row] {
+                for part in ["opaque", "t0ken", "k3y", "0123"] {
+                    assert!(!text.contains(part), "{part}: {text}");
+                }
+            }
+            for part in ["ASCII_TOKEN=[redacted]\nLANG=C\nnot ended", "https://h/f?_token=[redacted]&x=1"] {
+                assert!(disk.contains(part), "{part}: {disk}");
+            }
+        }
+    }
+
+    /// A hub that stops in order keeps the last word a node job printed,
+    /// and none of a key it had half of; the next one goes on from there,
+    /// and shows none of the other half. With secrets or without.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_drain_keeps_a_node_jobs_last_word_and_no_half_of_a_key() {
+        let mut w = World::new("job-drain-held").await;
+        let node = w.node.clone();
+        let keys = w.keys();
+        let env = [pill_proto::wire::JOB_ENV_FEATURE.to_owned()];
+        for secrets in [false, true] {
+            let first = w.kept_jobs();
+            first.use_keys(keys.clone());
+            first.note_features(&node, &env);
+            let job = if secrets { w.job_given(None, json!({ "GH_TOKEN": "github-token" })).await } else { w.job().await };
+            first.start(job.clone()).await;
+            says(&first, &node, &job, vec![JobOutKind::Started, printed_on(JobStream::Stdout, "Serving on http://localhost:3000"), printed_on(JobStream::Stderr, "env ASCII_TOKEN=opaque-")]).await;
+            first.flush_all_output().await;
+            let disk = || -> Vec<(JobStream, String)> { JobOutputStore::open(&w.output_path()).unwrap().load(job.as_str()).unwrap().unwrap().chunks.into_iter().map(|c| (c.stream, c.text)).collect() };
+            let of = |all: &[(JobStream, String)], stream: JobStream| -> String { all.iter().filter(|(s, _)| *s == stream).map(|(_, text)| text.as_str()).collect() };
+            let kept = disk();
+            assert_eq!((of(&kept, JobStream::Stdout).as_str(), of(&kept, JobStream::Stderr).as_str()), ("Serving on http://localhost:3000", "env ASCII_TOKEN=[redacted]"));
+            drop(first);
+            let again = w.kept_jobs();
+            again.use_keys(keys.clone());
+            again.note_features(&node, &env);
+            again.sweep().await;
+            again.reconnected(&node, vec![job.clone()], again.hello_mark()).await;
+            says(&again, &node, &job, vec![printed_on(JobStream::Stdout, " (press q)\n"), printed_on(JobStream::Stderr, "t0ken-"), printed_on(JobStream::Stderr, "0123\nLANG=C\n"), JobOutKind::Ended { exit_code: Some(0), stopped: false }]).await;
+            let kept = disk();
+            assert_eq!((of(&kept, JobStream::Stdout).as_str(), of(&kept, JobStream::Stderr).as_str()), ("Serving on http://localhost:3000 (press q)\n", "env ASCII_TOKEN=[redacted]\nLANG=C\n"), "secrets: {secrets}");
+        }
     }
 
     /// F3 and F4 (NI-W4): a node job's secret lease is spent only once its
@@ -12456,6 +12618,12 @@ esac
             let reads: std::sync::Weak<dyn NodeReads> = weak;
             jobs.use_reads(reads);
             (jobs, dirs.try_into().unwrap(), machine)
+        }
+
+        /// `provider`'s default template set (`""` clears it).
+        async fn default_image(&mut self, provider: &pill_proto::SandboxProviderId, image: &str) {
+            let set: Command = serde_json::from_value(json!({ "name": "sandbox_provider.update", "args": { "provider": provider, "default_image": image } })).unwrap();
+            self.member(set).await;
         }
 
         async fn provider_id(&self, name: &'static str) -> pill_proto::SandboxProviderId {
@@ -18606,6 +18774,114 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         }
     }
 
+    #[cfg(unix)]
+    /// A provider's default template is what a job that names no base
+    /// starts from there; one it names wins, and one started without is
+    /// warned of either way.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_naming_no_base_starts_from_its_providers_default_template() {
+        let mut w = World::new("sandbox-default-image").await;
+        let (jobs, plugin, _) = w.sandboxed().await;
+        let provider = w.provider_id("Mock").await;
+        w.default_image(&provider, "t3os").await;
+        for (sandbox, started, image, warned) in [
+            (json!({ "upload": false }), "t3os", "t3os", false),
+            (json!({ "upload": false, "image": "minimal" }), "minimal", "minimal", false),
+            (json!({ "upload": false }), "agent-browser", "t3os", true),
+        ] {
+            std::fs::write(plugin.join("image"), started).unwrap();
+            let job = w.sandbox_job("echo ran", sandbox).await;
+            jobs.start(job.clone()).await;
+            let row = w.ended(&job).await;
+            let text = all_text(&jobs, &job);
+            assert_eq!(row.state, JobState::Done, "{text}");
+            let with = lines(&plugin.join("created-with")).pop().unwrap();
+            assert!(with.starts_with(&format!("--image {image} ")), "{with}");
+            assert_eq!(text.contains("sandbox: warning: Mock has no `t3os` base; it started from `agent-browser` instead"), warned, "{text}");
+        }
+    }
+
+    #[cfg(unix)]
+    /// A base one provider does not have is another's to try: said, and
+    /// never counted against the one that lacks it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_base_a_provider_lacks_is_the_next_ones_to_try() {
+        for (code, message) in [("unsupported", "no such template"), ("invalid_input", "pill-rust is no template")] {
+            let mut w = World::new(&format!("sandbox-image-lacked-{code}")).await;
+            let (jobs, primary, secondary, _) = w.two_providers().await;
+            create_fails(&primary, code, message);
+            let job = w.sandbox_job("echo ran", json!({ "upload": false, "image": "pill-rust" })).await;
+            jobs.start(job.clone()).await;
+            let row = w.ended(&job).await;
+            let text = all_text(&jobs, &job);
+            assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{code}: {text}");
+            assert!(text.contains("failing over to Secondary\n"), "{code}: {text}");
+            assert_eq!(lines(&secondary.join("made")).len(), 1, "{code}");
+        }
+        // Another fault in what was asked is not, though a base was asked.
+        let mut w = World::new("sandbox-image-other-fault").await;
+        let (jobs, primary, secondary, _) = w.two_providers().await;
+        create_fails(&primary, "invalid_input", "no such project");
+        let job = w.sandbox_job("echo ran", json!({ "upload": false, "image": "pill-rust" })).await;
+        jobs.start(job.clone()).await;
+        let row = w.ended(&job).await;
+        assert_eq!(row.state, JobState::Failed, "{:?}", row.log);
+        assert!(!all_text(&jobs, &job).contains("failing over") && lines(&secondary.join("made")).is_empty());
+    }
+
+    #[cfg(unix)]
+    /// A job that names no base and goes past the provider whose default
+    /// template it would have had is told which base it got instead.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_past_its_first_providers_default_template_is_told_so() {
+        const WARNED: &str = "sandbox: warning: `t3os` is the default template on Primary; Secondary started from `default` instead\n";
+        for (there, warned) in [("", true), ("t3os", false)] {
+            let mut w = World::new(&format!("sandbox-default-past-{warned}")).await;
+            let (jobs, primary, _, _) = w.two_providers().await;
+            let (first, second) = (w.provider_id("Primary").await, w.provider_id("Secondary").await);
+            w.default_image(&first, "t3os").await;
+            w.default_image(&second, there).await;
+            create_fails(&primary, "unavailable", "down for now");
+            let job = w.sandbox_job("echo ran", json!({ "upload": false })).await;
+            jobs.start(job.clone()).await;
+            let row = w.ended(&job).await;
+            let text = all_text(&jobs, &job);
+            assert_eq!(row.state, JobState::Done, "{text}");
+            assert_eq!(text.contains(WARNED), warned, "{there:?}: {text}");
+        }
+        let plain = |text: &str| text.to_owned();
+        assert_eq!(default_image_warning(("A", "t3os"), "B", "default", Some("t3os@v2"), plain), None, "the same template, however it came to it");
+        let hide = |text: &str| crate::sandboxes::redact(text, &["SECRET-1234"]);
+        let line = default_image_warning(("SECRET-1234", "t3os"), "B\u{7}", "default", Some("SEC\u{1b}RET-1234"), hide).unwrap();
+        assert!(!line.contains("1234") && !line.trim_end().chars().any(char::is_control), "{line:?}");
+    }
+
+    #[cfg(unix)]
+    /// A receipt is for the template its run started from: a default set,
+    /// changed or cleared since runs the command again, and each default's
+    /// own green run is taken again under it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_receipt_is_never_reused_across_default_templates() {
+        let mut w = World::new("receipt-default-image").await;
+        let (jobs, plugin, machine) = w.sandboxed().await;
+        jobs.use_output_store(&w.output_path()).unwrap();
+        let folder = machine.folder.clone();
+        std::fs::write(folder.join("lib.rs"), "fn a() {}\n").unwrap();
+        let thread = w.thread_in(None).await;
+        let provider = w.provider_id("Mock").await;
+        let made = || lines(&plugin.join("made")).len();
+        for (default, total, reused) in [("", 1, false), ("t3os", 2, false), ("t3os", 2, true), ("minimal", 3, false), ("", 3, true), ("t3os", 3, true)] {
+            w.default_image(&provider, default).await;
+            let (row, text) = w.sandbox_run(&jobs, &folder, &thread, "cat lib.rs", json!({})).await;
+            assert_eq!((row.state, made()), (JobState::Done, total), "{default:?}: {text}");
+            assert_eq!(text.contains("verified: reused"), reused, "{default:?}: {text}");
+        }
+    }
+
     /// Which base a job is warned of, as a rule alone: none asked for
     /// (none, blank, or the default, however spaced) is never warned of,
     /// whatever its provider said or why it went there; one asked for is
@@ -19941,6 +20217,36 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert_eq!((second.state, second.exit_code), (JobState::Failed, Some(3)), "it ran again: {text}");
         assert!(!text.contains("verified: reused"), "{text}");
         assert_eq!(lines(&plugin.join("made")).len(), 2);
+    }
+
+    #[cfg(unix)]
+    /// A sandbox job that prints a sandbox's own token (a file it read), in
+    /// two looks, and fails: the token is in nothing kept of it. Not in its
+    /// output in memory or on disk, a read of it, the tail its failure is
+    /// told with, its row, nor its receipt.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sandbox_jobs_token_is_in_nothing_kept_of_it() {
+        let mut w = World::new("sandbox-token-kept").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        jobs.use_output_store(&w.output_path()).unwrap();
+        let folder = machine.folder.clone();
+        let token = "0paque-t0ken-0123456789";
+        std::fs::write(folder.join("env.txt"), format!("HOME=/root\nASCII_TOKEN={token}\nLANG=C\n")).unwrap();
+        let thread = w.thread_in(None).await;
+        let (row, text) = w.sandbox_run(&jobs, &folder, &thread, "head -c 30 env.txt; sleep 1; tail -c +31 env.txt; exit 3", json!({})).await;
+        assert_eq!((row.state, row.exit_code), (JobState::Failed, Some(3)), "{text}");
+        let said = "HOME=/root\nASCII_TOKEN=[redacted]\nLANG=C\n";
+        let disk: String = JobOutputStore::open(&w.output_path()).unwrap().load(row.id.as_str()).unwrap().unwrap().chunks.iter().map(|c| c.text.as_str()).collect();
+        let (_, tail) = jobs.end_summary(&row.id, true).await;
+        let receipt = receipt_of(&jobs, &row.id).await.expect("a failed run leaves one").summary_tail;
+        for kept in [&text, &disk, &tail.unwrap(), &receipt] {
+            assert!(kept.contains(said), "{kept}");
+        }
+        let all = format!("{text}{disk}{receipt}{}", serde_json::to_string(&row).unwrap());
+        for part in [token, "0paque", "t0ken", "0123"] {
+            assert!(!all.contains(part), "{part}: {all}");
+        }
     }
 
     #[cfg(unix)]

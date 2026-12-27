@@ -1120,6 +1120,7 @@ async fn traded(way: &WayIn, id: &str, flow: &CliFlow, returned: &str, finishing
         resource: String::new(),
         token_audiences: Vec::new(),
         allow_issuer_subdomain_audiences: false,
+        allow_named_audiences: false,
         registered_redirect: None,
         registered_scopes: Vec::new(),
         bundle_resources: Vec::new(),
@@ -1442,11 +1443,12 @@ pub fn wrong_region(returned: &str, token_url: &str, why: String) -> String {
 
 /// Hands the machine that keeps a profile its sign-in's `payload`
 /// ([`handed_over`]), as the profile's secrets, whole in one order: never
-/// logged, never in an error.
-async fn deliver(way: &WayIn, spot: &Spot, payload: &BTreeMap<String, String>) -> Result<(), String> {
+/// logged, never in an error. `profile`: the one it is for, by its id.
+async fn deliver(way: &WayIn, spot: &Spot, profile: &str, payload: &BTreeMap<String, String>) -> Result<(), String> {
     let files = way.files().ok_or("the hub is still starting: retry")?;
     let op = IntegrationOp::ProfileSecretSet { integration_id: spot.integration.clone(), profile: spot.slug.clone(), secrets: SecretMap(payload.clone()) };
-    match files.integration(&spot.node, op, DELIVER_WITHIN).await {
+    let profile: IntegrationProfileId = profile.parse().map_err(|_| "the sign-in names no profile")?;
+    match files.integration_for_profile(&spot.node, Some(&profile), op, DELIVER_WITHIN).await {
         Ok(IntegrationResult::SecretsSaved { .. }) => Ok(()),
         Ok(IntegrationResult::Refused { reason }) => Err(format!("the machine did not keep the sign-in: {reason}")),
         Ok(_) => Err("the machine answered something else".into()),
@@ -1462,7 +1464,7 @@ async fn hand_over(way: &WayIn, key: &str, to: &Handing, payload: &BTreeMap<Stri
     let lock = flows.ledger.at(&to.spot);
     let _one = lock.lock().await;
     flows.ledger.change(&way.keys, way.clock.now(), |all| to.entries().iter().for_each(|one| handed::note(all, one)))?;
-    deliver(way, &to.spot, payload).await?;
+    deliver(way, &to.spot, &to.profile, payload).await?;
     let kept = flows.ledger.change(&way.keys, way.clock.now(), |all| all.iter_mut().filter(|kept| kept.place.spot() == to.spot && payload.contains_key(&kept.place.env)).for_each(|kept| kept.owed = false));
     if let Err(err) = kept {
         eprintln!("pill-hub: a sign-in handed over could not be noted: {err}");
@@ -1492,7 +1494,7 @@ enum Gave {
 async fn take_back(way: &WayIn, spot: &Spot, envs: &[String]) -> Gave {
     let Some(files) = way.files() else { return Gave::Away };
     let op = IntegrationOp::ProfileSecretClear { integration_id: spot.integration.clone(), profile: spot.slug.clone(), keys: envs.to_vec() };
-    match files.integration(&spot.node, op, DELIVER_WITHIN).await {
+    match files.integration_for_profile(&spot.node, None, op, DELIVER_WITHIN).await {
         Ok(IntegrationResult::SecretsCleared { .. }) => Gave::Back,
         Ok(IntegrationResult::Refused { reason }) => Gave::Refused(reason),
         Ok(_) => Gave::Refused("it answered something else".into()),

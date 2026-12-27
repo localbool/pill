@@ -61,9 +61,10 @@ export const press = (app, sel) => app.run(`(() => { const b = document.querySel
 /** Types as a keyboard does, into whatever has the focus. */
 export const type = (app, text) => app.send("Input.insertText", { text });
 export async function key(app, name) {
-  const code = { Enter: 13, Escape: 27, Tab: 9 }[name];
-  const at = { key: name, code: name, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, ...(name === "Enter" ? { text: "\r" } : {}) };
-  await app.send("Input.dispatchKeyEvent", { type: name === "Enter" ? "keyDown" : "rawKeyDown", ...at });
+  const code = { Enter: 13, Escape: 27, Tab: 9, Space: 32, PageUp: 33, PageDown: 34, End: 35, Home: 36, ArrowUp: 38, ArrowDown: 40 }[name];
+  const text = { Enter: "\r", Space: " " }[name];
+  const at = { key: name === "Space" ? " " : name, code: name, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, ...(text ? { text } : {}) };
+  await app.send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", ...at });
   await app.send("Input.dispatchKeyEvent", { type: "keyUp", ...at });
 }
 
@@ -94,3 +95,28 @@ export const REFUSAL = "The hub is updating. Try again in a moment.";
 export const refuseNext = `(() => { window.__answer = () => { window.__answer = null; return Promise.resolve({ ok: false, reason: ${J(REFUSAL)} }); }; return true; })()`;
 /** The next name goes to the hub, but what the hub answers is held until `__say()`: what the name changes lands first. */
 export const holdNext = `(() => { window.__answer = () => { window.__answer = null; const { answer } = __pill.the().send('assistant.contact.update', __sent.pop()); return new Promise((ok) => (window.__say = () => (answer.then(ok), true))); }; return true; })()`;
+
+/**
+ * What the Assistant's chat asks the hub for, kept in `__reads`: the next `__fail` reads refused, as a line that drops
+ * them does; the messages saying `__gone` left out of what the hub answers. `__line(false)`: the page told that its line
+ * is down, whatever the engine says of it, until `__line(true)`.
+ */
+export const READS = `(() => {
+  const p = __pill.the();
+  Object.assign(window, { __reads: [], __fail: 0, __gone: null });
+  const read = p.read.bind(p);
+  p.read = async (name, args) => {
+    if (name !== 'assistant.contact.thread') return read(name, args);
+    __reads.push(JSON.parse(JSON.stringify(args)));
+    if (__fail > 0) { __fail--; throw new Error('the line dropped'); }
+    const got = await read(name, args);
+    if (__gone) for (const t of got.threads) t.pieces = t.pieces.filter((x) => x.entry?.text !== __gone);
+    return got;
+  };
+  let up = true;
+  const told = [...p.statusListeners];
+  p.statusListeners.clear();
+  for (const f of told) p.statusListeners.add((s) => f(up ? s : { ...s, line: 'offline' }));
+  window.__line = (on) => { up = on; for (const f of [...p.statusListeners]) f(p.status); return true; };
+  return true;
+})()`;

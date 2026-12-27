@@ -5,7 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -97,6 +97,37 @@ test("Base 1: Light sets every colour role Dark sets, with the spec's values", (
   assert.equal(light.get("--u-fault"), "#c0182a");
   assert.equal(light.get("--u-line"), "#d6d6d0");
   assert.equal(light.get("--u-ground"), "var(--u-paper)");
+  assert.equal(light.get("--u-control"), "var(--u-float)", "a step past the panel, never the page's own colour");
+});
+
+test("a panel's row pointed at is the text's own tone, on every panel; the answer bars' field and buttons in Light are the ground", () => {
+  const tidy = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s*([{};:,>])\s*/g, "$1").replace(/\s+/g, " ");
+  const sheets = new Map(readdirSync(SRC, { recursive: true }).filter((f) => f.endsWith(".css")).map((f) => [f, tidy(readFileSync(resolve(SRC, f), "utf8"))]));
+  assert.equal(defines(block(".u-on-panel")).get("--u-hover"), "color-mix(in srgb, var(--u-text) 4%, transparent)");
+  // A share of the control over the panel is 1.05:1: nothing seen.
+  assert.deepEqual([...sheets].filter(([, s]) => /var\(--u-control\) 60%/.test(s)).map(([f]) => f), []);
+  const light = ':is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) ';
+  const has = (f, rule) => assert.ok(sheets.get(f).includes(tidy(light + rule)), `${f}: ${rule}`);
+  has("asks/ask-view.css", ".akv .akb .akf-r{background:var(--u-ground)}");
+  has("asks/ask-view.css", ".akv :is(.akb,.akn-foot){background:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--step:var(--u-ground)}");
+  has("asks/ask-view.css", ".akn-foot{--u-step:var(--u-ground)}");
+  has("design/asks-focus.css", ".akb-acts>.akb-cm{background:var(--u-ground)}");
+  assert.match(sheets.get("design/secret.css"), /\.um-secret-bar\{background:color-mix\(in srgb,var\(--u-text\) 9%,var\(--u-ground\)\);--step:var\(--u-ground\);--u-step:var\(--u-ground\);\}/);
+  // A file's preview lays its sheet or window over the tile, a panel: in Light on the page's tone, never the control's.
+  const showcase = sheets.get("deliverables/library/showcase.css");
+  assert.match(showcase, /html\[data-mode=paper\] \.dlx-show\{--_paper:var\(--u-ground\)\}/);
+  assert.equal(showcase.match(/var\(--u-control\)/g).length, 1, "said once, for Dark");
+  // Quiet words and a placeholder on a control's tone read at 4.5:1 up to 5% of the text over it: a field in focus is 8% on
+  // the page and 4% on a panel, in both modes, and a tag on a control says its words in the text's own ink.
+  for (const [f, box] of [["deliverables/pullRequest/pr-card.css", ".fpr-compose"], ["design/vault-password.css", ".vpf-box"]]) {
+    const focus = [...sheets.get(f).matchAll(/([^{}]*):focus-within\{background:color-mix\(in srgb,var\(--u-text\) (\d+)%,var\(--u-step\)\);?\}/g)].map((m) => [m[1].trim(), m[2]]);
+    assert.deepEqual(focus.filter(([sel]) => sel.endsWith(box)), [[box, "8"], [`.u-on-panel ${box}`, "4"]], f);
+  }
+  assert.match(sheets.get("kit/model-picker.css"), /\.u-mp-chip-src\{background:color-mix\(in srgb,var\(--u-text\) 10%,var\(--u-step\)\);color:var\(--u-text\);?\}/);
+  assert.match(sheets.get("design/ni-p3-asks.css"), /\.nip-cred \.nip-cred-via\{color:var\(--u-text\);?\}/);
+  // A Light-only step mixed from a control is past it, never the float's own tone, which a control is now.
+  assert.ok(sheets.get("design/composer-superpowers.css").includes('html[data-mode="paper"] .snp-sheet.u-sheet-in{--snp-lit:color-mix(in srgb,var(--u-text) 5%,var(--u-control))}'), "a snippet's card pointed at");
+  assert.ok(sheets.get("design/asks-fixes.css").includes(tidy(".aop .aop-o:is(:hover,:has(>input:checked)) .aop-r{background:color-mix(in srgb,var(--u-text) 8%,var(--step))}")), "Recommended on a lit option: past the option's own fill");
 });
 
 test("Base 1: the frame (.pd) says its own mode, as the root does: Light, Dark under a Light root, and what is drawn from the roles drawn again there", () => {

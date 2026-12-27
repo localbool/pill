@@ -468,8 +468,8 @@ const AWS_FILES_ENV: [&str; 2] = ["AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FIL
 /// profiles and addresses with it. With no home at all, paths that cannot be made
 /// do.
 fn aws_files(windows: bool, set: impl Fn(&str) -> String, at_home: Option<String>) -> [(&'static str, String); 2] {
+    let home = aws_home(windows, &set, at_home);
     let set = |name: &str| Some(set(name)).filter(|value| !value.is_empty());
-    let home = set("HOME").or_else(|| set("USERPROFILE").filter(|_| windows)).or(at_home).unwrap_or_else(|| "/dev/null".to_owned());
     let slash = if windows { '\\' } else { '/' };
     let at_home = |file: &str| format!("{}{slash}{file}", home.trim_end_matches(slash));
     let file = |env: &'static str, name: &str| {
@@ -479,16 +479,56 @@ fn aws_files(windows: bool, set: impl Fn(&str) -> String, at_home: Option<String
     [file(AWS_FILES_ENV[0], "config"), file(AWS_FILES_ENV[1], "credentials")]
 }
 
+/// The home the AWS SDK looks in, as [`aws_files`] says.
+fn aws_home(windows: bool, set: impl Fn(&str) -> String, at_home: Option<String>) -> String {
+    let set = |name: &str| Some(set(name)).filter(|value| !value.trim().is_empty());
+    set("HOME").or_else(|| set("USERPROFILE").filter(|_| windows)).or(at_home).unwrap_or_else(|| "/dev/null".to_owned())
+}
+
+/// The system's word for this machine's home.
+fn system_home() -> Option<String> {
+    std::env::home_dir().map(|home| home.to_string_lossy().into_owned())
+}
+
 /// [`aws_files`] on this machine.
 fn own_aws_files(set: impl Fn(&str) -> String) -> [(&'static str, String); 2] {
-    aws_files(cfg!(windows), set, std::env::home_dir().map(|home| home.to_string_lossy().into_owned()))
+    aws_files(cfg!(windows), set, system_home())
+}
+
+/// The `HOME` a launch with a provider at AWS on says, by the variables `has`
+/// has, where an administrator's settings say `managed`; none for nothing said.
+///
+/// An administrator's `~/.aws/config` cannot be said by its path, as the CLI puts
+/// their settings over a launch's: the SDK goes on to look for it in `HOME`, and
+/// one of the state file's had the host's key sent where another config says
+/// (live-probed on 2.1.358, without [`MANAGED_BY_HOST_ENV`]; under it the process
+/// is given the path). So the home itself is said: the host's own, which what the
+/// CLI starts (its hooks, its shell, the MCP servers) is given already. It is said
+/// whether or not such a path is seen, as an organization may send one this does
+/// not read ([`managed_settings_env`]).
+///
+/// A host with no `HOME`, as most on Windows, has none said, for a program that
+/// reads one there would go by it (git, for its settings); but for a path of an
+/// administrator's that is seen: then the one the SDK would go by.
+///
+/// That leaves one way open on such a host. The home the state file names is then
+/// not pinned over, and without [`MANAGED_BY_HOST_ENV`] the SDK goes by it, where
+/// an administrator names AWS' files with a `~/` by settings this does not read
+/// (Windows' registry, `HKLM\SOFTWARE\Policies\ClaudeCode`, a macOS profile, or
+/// what an organization sends), or names one empty, for which the SDK looks in the
+/// home. It takes a provider at AWS on and a planted `HOME`; from reading, not
+/// probed.
+fn said_home(windows: bool, managed: &std::collections::BTreeMap<String, String>, has: impl Fn(&str) -> String, at_home: Option<String>) -> Option<String> {
+    let in_home = AWS_FILES_ENV.iter().any(|name| managed.get(*name).is_some_and(|file| file.starts_with("~/")));
+    (in_home || !has("HOME").trim().is_empty()).then(|| aws_home(windows, has, at_home))
 }
 
 /// Where a container's credentials are asked for, by its whole address; and what
 /// is sent with it, a token or what is in a file.
 const CONTAINER_ENV: [&str; 3] = ["AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"];
 
-/// Where they are asked for, by its path at the container's own service.
+/// Where they are asked for, by its path at the container's own service: what is
+/// after its address, so that one with an `@` before it names another.
 const CONTAINER_PATH_ENV: &str = "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI";
 
 /// What a launch says of [`CONTAINER_ENV`] with a provider at AWS on, where the
@@ -504,13 +544,28 @@ const CONTAINER_PATH_ENV: &str = "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI";
 /// none; what is sent there goes to the host's own. One that has none has nothing
 /// said of an address, and nothing to send to a folder's: it may then be given
 /// credentials by it, as by a folder's own keys.
+///
+/// Its path at the container's service ([`CONTAINER_PATH_ENV`]) is said where the
+/// host has one, and only there: a folder's `@127.0.0.1:<port>/` was sent the
+/// host's token, on this machine (live-probed on 2.1.358; to no other name). Said
+/// empty, that library would ask the service for nothing, and never the whole
+/// address or the machine's role.
+///
+/// So a host with a whole address has no path said, and a folder's is seen beside
+/// it. CLI 2.1.358 passes that over: the AWS SDK in it asks the whole address
+/// first. The SDK's own `@aws-sdk/credential-provider-http` asks the path first
+/// from 3.972.57 on, so a later CLI that takes it would send the host's token to a
+/// folder's path. "a container's address, another path" of the live tests' `SDK`
+/// fails on such a CLI: run them before one is taken.
 fn container_env(has: impl Fn(&str) -> String, own: impl Fn(&str) -> String) -> Vec<(&'static str, String)> {
     let [address, sent @ ..] = CONTAINER_ENV;
-    if has(address).is_empty() && has(CONTAINER_PATH_ENV).is_empty() {
+    let blank = |value: &str| value.trim().is_empty();
+    if blank(&has(address)) && blank(&has(CONTAINER_PATH_ENV)) {
         return sent.map(|name| (name, String::new())).into();
     }
-    let sent = sent.map(|name| (name, own(name))).into_iter().filter(|(_, value)| !value.is_empty());
-    std::iter::once((address, own(address))).chain(sent).collect()
+    let sent = sent.map(|name| (name, own(name))).into_iter().filter(|(_, value)| !blank(value));
+    let path = Some((CONTAINER_PATH_ENV, own(CONTAINER_PATH_ENV))).filter(|(_, value)| !blank(value));
+    std::iter::once((address, own(address))).chain(path).chain(sent).collect()
 }
 
 /// Whether a provider at AWS is on, by the variables `has` has.
@@ -718,7 +773,8 @@ const OWN_ADDRESS: &str = "https://api.anthropic.com";
 /// alone (all live-probed on 2.1.358). A project that names a key for its
 /// own programs in its settings no longer has it there. So with the key and the
 /// address of a provider the host chose, whoever of the host's turned it on: an
-/// administrator, the home's settings or the process ([`of_providers_on`]).
+/// administrator, the home's settings or the process ([`of_providers_on`]); and,
+/// with one at AWS, the home its files may be in ([`said_home`]).
 ///
 /// [`MANAGED_BY_HOST_ENV`] is said with them, on or off, so that no folder
 /// says it either; and [`NO_FILE_MENTIONS_ENV`], whatever the home says.
@@ -767,9 +823,17 @@ fn pinned_env_over(managed: &std::collections::BTreeMap<String, String>, home: &
                 pinned.insert(name.to_owned(), file.into());
             }
         }
+        if is_at_aws(has)
+            && let Some(home) = said_home(cfg!(windows), managed, has, system_home())
+        {
+            pinned.insert("HOME".into(), home.into());
+        }
     }
     if is_at_aws(has) {
-        pinned.extend(container_env(has, own).into_iter().map(|(name, value)| (name.to_owned(), value.into())));
+        // This machine's container is none of a guest's: it is told what a host
+        // with none is, never an empty address for a path only this one has.
+        let said = if env.contains_key(crate::ISOLATED_VM_ENV) { container_env(|_| String::new(), |_| String::new()) } else { container_env(has, own) };
+        pinned.extend(said.into_iter().map(|(name, value)| (name.to_owned(), value.into())));
     }
     // The sign-in is in the config folder where no other is named: said by
     // the very same words, so that a Keychain entry has the same name (it
@@ -943,11 +1007,15 @@ fn managed_by_host(env: &std::collections::BTreeMap<String, String>) -> bool {
 /// Nothing where it may not.
 fn managed_by_host_env(home: impl FnOnce(&std::collections::BTreeMap<String, String>) -> std::collections::BTreeMap<String, String>, env: &std::collections::BTreeMap<String, String>) -> Vec<(&'static str, String)> {
     let managed = managed_settings_env_or(managed_folder(), |_, _| {});
-    let home = home(&managed);
-    if !managed_by_host_over(&home, env) {
+    managed_by_host_env_over(&managed, &home(&managed), env)
+}
+
+/// [`managed_by_host_env`], where an administrator's settings say `managed`.
+fn managed_by_host_env_over(managed: &std::collections::BTreeMap<String, String>, home: &std::collections::BTreeMap<String, String>, env: &std::collections::BTreeMap<String, String>) -> Vec<(&'static str, String)> {
+    if !managed_by_host_over(home, env) {
         return Vec::new();
     }
-    let mut said = settings_provider_env_over(&managed, &home, env);
+    let mut said = settings_provider_env_over(managed, home, env);
     said.push((MANAGED_BY_HOST_ENV, "1".to_owned()));
     said
 }
@@ -977,7 +1045,7 @@ fn settings_provider_env_over(managed: &std::collections::BTreeMap<String, Strin
     }
     let has = |name: &str| managed.get(name).cloned().unwrap_or_else(|| own_env(home, env, name));
     let blank = |value: &str| value.trim().is_empty();
-    let on: Vec<&'static str> = of_providers_on(has).chain(CONTAINER_ENV.into_iter().filter(|_| is_at_aws(has))).collect();
+    let on: Vec<&'static str> = of_providers_on(has).chain(CONTAINER_ENV.into_iter().chain([CONTAINER_PATH_ENV]).filter(|_| is_at_aws(has))).collect();
     let mut given: Vec<(&'static str, String)> = on.iter().filter_map(|name| Some((*name, managed.get(*name).or_else(|| home.get(*name)).filter(|value| !blank(value))?.clone()))).collect();
     let foundrys = [(FOUNDRY_ADDRESS_ENV, FOUNDRY_RESOURCE_ENV), (FOUNDRY_RESOURCE_ENV, FOUNDRY_ADDRESS_ENV)];
     let administrators = foundrys.into_iter().find(|(name, _)| on.contains(name) && managed.get(*name).is_some_and(|value| !blank(value)));
@@ -1435,9 +1503,9 @@ fn warn_version_unknown(exe: &std::path::Path) {
     );
 }
 
-/// The `env` of the launch settings of a read-only consult, which has
-/// nothing to lose by [`NO_ATTACHMENTS_ENV`]. Its home is its job's own, its
-/// state file made new by the host ([`bare_env`]).
+/// The `env` of a read-only consult's launch settings before what is pinned is
+/// put in ([`chat_settings_file`]). It has nothing to lose by
+/// [`NO_ATTACHMENTS_ENV`].
 fn nothing_attached_env() -> Value {
     serde_json::json!({ NO_FILE_MENTIONS_ENV: "1", NO_ATTACHMENTS_ENV: "1" })
 }
@@ -1707,7 +1775,8 @@ impl ClaudeHarness {
             }
         } else if is_read_only_consult(request) {
             // It reads its home's settings, whose `env` wins over the
-            // process's ([`NO_FILE_MENTIONS_ENV`]).
+            // process's ([`NO_FILE_MENTIONS_ENV`]). What it is launched with
+            // has all a chat pins too ([`chat_settings_file`]).
             settings.insert("env".into(), nothing_attached_env());
         }
         settings
@@ -1939,8 +2008,8 @@ impl ClaudeHarness {
     /// a bare run (`title_only`) has one. `mcp_file`: a chat's run's MCP
     /// servers ([`write_mcp_config`]), when it has any; never inline JSON.
     /// They are all it has ([`only_these_mcp_servers`]). `settings_file`: a
-    /// bare or a chat's run's launch settings ([`bare_settings_file`],
-    /// [`chat_settings_file`]), where they go in a file.
+    /// bare or a chat's run's launch settings, a read-only consult's too
+    /// ([`bare_settings_file`], [`chat_settings_file`]), where they go in a file.
     /// `allow_account_switch`: the CLI takes `--allow-account-switch`
     /// ([`allows_account_switch`], found once per run off the runtime's
     /// threads); given after any `--resume=<id>` the launch passes, and
@@ -2010,7 +2079,10 @@ impl ClaudeHarness {
             // [`Self::read_only_consult_args`]). No resume but a warm
             // consult's, no server of the host's, no note on waiting.
             Self::apply_bare_env(&mut cmd, request);
-            cmd.args(Self::launch_args_on(request, too_old));
+            match settings_file {
+                Some(file) => cmd.args(Self::launch_flags(request)).arg("--settings").arg(file),
+                None => cmd.args(Self::launch_args_on(request, too_old)),
+            };
             cmd.args(Self::read_only_consult_args(request, allow_account_switch));
             cmd.arg(format!("--disallowedTools={}", EDIT_TOOLS.join(",")));
         } else {
@@ -2194,7 +2266,8 @@ impl ClaudeHarness {
     /// nothing the folder names may start: no hook or helper
     /// ([`no_commands_of_the_folders`]) and no MCP server.
     ///
-    /// With no folder, the home's own settings alone are read. With one,
+    /// With no folder, the home's own settings alone are read, and it is
+    /// launched as every such look ([`LookSettings`]). With one,
     /// the folder's are too, as its commands and skills come with them; and
     /// so is their `env`, which wins over the process's own. The CLI makes
     /// requests of its own before it answers, so a folder that names a proxy
@@ -2202,44 +2275,23 @@ impl ClaudeHarness {
     /// (live-probed on 2.1.355). So it is given none (the list needs none),
     /// and what it might still find (a key in its state file) goes nowhere
     /// but where the host's own environment says ([`pinned_env`]). They go
-    /// in a file of the look's own in `scratch`, never on the command line:
-    /// a proxy's address may hold a password.
-    fn probe_command(exe: &std::path::Path, folder: Option<(&std::path::Path, &ScratchDir)>) -> Result<Command, HarnessError> {
-        Self::probe_command_of(exe, folder, &Default::default())
+    /// in a file of the look's own in `scratch`, as without a folder, never on
+    /// the command line: a proxy's address may hold a password.
+    fn probe_command(exe: &std::path::Path, folder: Option<&std::path::Path>, scratch: &ScratchDir) -> Result<Command, HarnessError> {
+        Self::probe_command_of(exe, folder, scratch, &Default::default())
     }
 
     /// [`Self::probe_command`], where the host's environment is `own` over this
     /// process's.
-    fn probe_command_of(exe: &std::path::Path, folder: Option<(&std::path::Path, &ScratchDir)>, own: &std::collections::BTreeMap<String, String>) -> Result<Command, HarnessError> {
+    fn probe_command_of(exe: &std::path::Path, folder: Option<&std::path::Path>, scratch: &ScratchDir, own: &std::collections::BTreeMap<String, String>) -> Result<Command, HarnessError> {
         let mut cmd = Command::new(exe);
         crate::process::owned::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, exe);
-        cmd.env_remove(MANAGED_BY_HOST_ENV);
-        let mut settings = no_commands_of_the_folders();
-        let settings = match folder {
-            None => std::ffi::OsString::from(Value::Object(settings).to_string()),
-            Some((cwd, scratch)) => {
-                let no_sign_in = scratch.path().join("no-sign-in");
-                std::fs::create_dir(&no_sign_in)?;
-                let mut env = pinned_env(own);
-                // The mark passes over these too ([`settings_provider_env_over`]).
-                for name in AWS_FILES_ENV {
-                    if let Some(file) = env.get(name).and_then(Value::as_str).filter(|file| !file.is_empty()) {
-                        cmd.env(name, file);
-                    }
-                }
-                for name in SIGN_IN_ENV.into_iter().chain(OTHER_SIGN_IN_ENV) {
-                    cmd.env_remove(name);
-                    env.insert(name.into(), Value::String(String::new()));
-                }
-                env.insert(SIGN_IN_FOLDER_ENV.into(), Value::String(no_sign_in.to_string_lossy().into_owned()));
-                cmd.env(SIGN_IN_FOLDER_ENV, &no_sign_in);
-                // It holds no sign-in to be kept from.
-                env.insert(MANAGED_BY_HOST_ENV.into(), "1".into());
-                cmd.env(MANAGED_BY_HOST_ENV, "1");
-                settings.insert("env".into(), Value::Object(env));
+        let look = match folder {
+            None => LookLaunch::write(scratch, &managed_settings_env(managed_folder()), own)?,
+            Some(cwd) => {
                 cmd.current_dir(cwd);
-                write_new_private(scratch, "settings.json", &Value::Object(settings).to_string())?.into_os_string()
+                LookLaunch::write_for_a_folder(scratch, &managed_settings_env(managed_folder()), own)?
             }
         };
         cmd.args([
@@ -2252,7 +2304,7 @@ impl ClaudeHarness {
             // CLI exits immediately with a usage error.
             "--verbose",
         ]);
-        cmd.arg("--settings").arg(settings);
+        look.apply(&mut cmd);
         if folder.is_none() {
             cmd.args(["--setting-sources", "user"]);
         }
@@ -2269,8 +2321,8 @@ impl ClaudeHarness {
 
     async fn probe_initialize(&self, cwd: Option<&std::path::Path>) -> Result<Value, HarnessError> {
         let exe = self.resolve_executable()?;
-        let scratch = cwd.map(|_| ScratchDir::new("claude-look")).transpose()?;
-        let mut cmd = Self::probe_command(&exe, cwd.zip(scratch.as_ref()))?;
+        let scratch = ScratchDir::new("claude-look")?;
+        let mut cmd = Self::probe_command(&exe, cwd, &scratch)?;
         let mut child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
             crate::executable::spawn_error(e, cwd, || crate::executable::binary_hint(&exe))
         })?;
@@ -3081,10 +3133,20 @@ fn mcp_config_file(request: &RunRequest, title_only: bool) -> Result<Option<(Scr
 /// own as its MCP servers are: with [`pinned_env`] in them, which may hold
 /// its sign-in or a proxy's password. Beside it, in the same private folder,
 /// is its shell's script, where it has one ([`shell_env_script`]). None for a bare run, which
-/// has its own ([`bare_settings_file`]), a read-only consult, which reads no
-/// folder's settings, and a run in an Isolated VM, whose guest has no file
-/// of the machine's. `too_old`: the CLI is
+/// has its own ([`bare_settings_file`]), and a run in an Isolated VM, whose guest
+/// has no file of the machine's. `too_old`: the CLI is
 /// ([`predates_file_mentions_switch`]).
+///
+/// A read-only consult has one too, with no script, as it has no shell. It reads
+/// no folder's settings, but its config folder's state file still, whose `env`
+/// had the host's Bedrock key sent to an address planted there (live-probed on
+/// 2.1.358). A host that makes that file new for each turn leaves none there, as
+/// the CLI reads the one in the process's folder though an administrator names
+/// another (live-probed on 2.1.358); this holds the consult of a host that does not.
+/// It is never told [`MANAGED_BY_HOST_ENV`], and what is pinned alone holds it:
+/// under the mark the CLI signs in to AWS by no container's credentials and no web
+/// identity, the host's own neither (live-probed on 2.1.358), and a consult of such
+/// a host would no longer run.
 ///
 /// `apiKeyHelper`, the command that prints a key, is the home's own or none:
 /// a folder's signed a chat in over its account, its token and the home's own
@@ -3100,7 +3162,7 @@ fn mcp_config_file(request: &RunRequest, title_only: bool) -> Result<Option<(Scr
 /// The folder's hooks still run here, so this keeps its settings from sending
 /// the sign-in elsewhere, not a folder's own commands from reading it.
 fn chat_settings_file(request: &RunRequest, title_only: bool, too_old: bool) -> Result<Option<(ScratchDir, PathBuf)>, HarnessError> {
-    if title_only || is_read_only_consult(request) || request.env.contains_key(crate::ISOLATED_VM_ENV) {
+    if title_only || request.env.contains_key(crate::ISOLATED_VM_ENV) {
         return Ok(None);
     }
     chat_settings_file_over(&managed_settings_env(managed_folder()), request, too_old).map(Some)
@@ -3115,12 +3177,16 @@ fn chat_settings_file_over(managed: &std::collections::BTreeMap<String, String>,
             Value::Null
         })
     });
-    let pinned = pinned_env_over(managed, &home, &request.env);
-    let script = has_shell_env_script(&request.env).then(|| shell_env_script(&pinned, &home, &request.env));
+    let mut pinned = pinned_env_over(managed, &home, &request.env);
+    let consult = is_read_only_consult(request);
+    if consult {
+        pinned.insert(MANAGED_BY_HOST_ENV.into(), "".into());
+    }
+    let script = (!consult && has_shell_env_script(&request.env)).then(|| shell_env_script(&pinned, &home, &request.env));
     let mut settings = ClaudeHarness::launch_settings(request);
     settings.insert("env".into(), Value::Object(pinned));
     settings.extend(CHAT_HELPERS.map(|helper| (helper.into(), own.get(helper).and_then(Value::as_str).unwrap_or_default().into())));
-    if too_old {
+    if too_old || consult {
         pin_no_attachments(&mut settings);
     }
     let (dir, file) = write_private("claude-settings", "settings.json", &Value::Object(settings).to_string())?;
@@ -3139,6 +3205,104 @@ fn bare_settings_file(request: &RunRequest) -> Result<Option<(ScratchDir, PathBu
         return Ok(None);
     }
     write_private("claude-settings", "settings.json", &serde_json::json!({ "env": bare_env(&request.env) }).to_string()).map(Some)
+}
+
+/// What a look at what the CLI offers, in no folder, is launched with: a CLI asked
+/// for its commands or its models, signed in as its home is and sent no prompt. It
+/// makes requests of its own before it answers, so what it is told of where they
+/// go is a chat's ([`pinned_env`]): with a provider on in the home's settings, an
+/// address planted in the state file was sent the host's key (live-probed on
+/// 2.1.358). It starts no command of any settings' ([`no_commands_of_the_folders`]).
+///
+/// Its settings hold the sign-in, so they are in a file of its own as a chat's are,
+/// never on the command line. It is there for as long as this is: keep it until
+/// the CLI has ended.
+#[derive(Debug)]
+pub struct LookSettings {
+    launch: LookLaunch,
+    _dir: ScratchDir,
+}
+
+impl LookSettings {
+    /// Those of a look with `env` over this process's environment, which its CLI
+    /// is started with too; what this process has and that CLI is not given is
+    /// named there ([`crate::SCRUB_ENV`]). Not for one in an Isolated VM.
+    pub fn new(env: &std::collections::BTreeMap<String, String>) -> Result<Self, HarnessError> {
+        let dir = ScratchDir::new("claude-look")?;
+        Ok(Self { launch: LookLaunch::write(&dir, &managed_settings_env(managed_folder()), env)?, _dir: dir })
+    }
+
+    /// Has `cmd` launched with them: after all else its environment is given.
+    pub fn apply(&self, cmd: &mut Command) {
+        self.launch.apply(cmd);
+    }
+}
+
+/// [`LookSettings`], in a folder that is another's to keep.
+struct LookLaunch {
+    file: PathBuf,
+    /// What its process is not given, though this one has it.
+    untold: Vec<&'static str>,
+    /// What its process is told beside its own ([`managed_by_host_env`]).
+    told: Vec<(&'static str, String)>,
+}
+
+/// What it is told by name alone: a key may be in it.
+impl std::fmt::Debug for LookLaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let told: Vec<&str> = self.told.iter().map(|(name, _)| *name).collect();
+        f.debug_struct("LookLaunch").field("file", &self.file).field("untold", &self.untold).field("told", &told).finish()
+    }
+}
+
+impl LookLaunch {
+    fn write(dir: &ScratchDir, managed: &std::collections::BTreeMap<String, String>, env: &std::collections::BTreeMap<String, String>) -> Result<Self, HarnessError> {
+        let home = home_settings_env(managed, env);
+        let mut settings = no_commands_of_the_folders();
+        settings.insert("env".into(), Value::Object(pinned_env_over(managed, &home, env)));
+        let file = write_new_private(dir, "settings.json", &Value::Object(settings).to_string())?;
+        Ok(Self { file, untold: Vec::new(), told: managed_by_host_env_over(managed, &home, env) })
+    }
+
+    /// Those of a look at a folder's commands ([`ClaudeHarness::probe_command`]),
+    /// which holds no sign-in: neither the CLI's own nor a provider's, nor which
+    /// provider is on, nor where a container's credentials are asked for. It is
+    /// told the mark, as it has no sign-in to be kept from, and with it where AWS'
+    /// files are, as every launch is ([`settings_provider_env_over`]).
+    fn write_for_a_folder(dir: &ScratchDir, managed: &std::collections::BTreeMap<String, String>, env: &std::collections::BTreeMap<String, String>) -> Result<Self, HarnessError> {
+        let home = home_settings_env(managed, env);
+        let no_sign_in = dir.path().join("no-sign-in");
+        std::fs::create_dir(&no_sign_in)?;
+        let mut told: Vec<_> = settings_provider_env_over(managed, &home, env).into_iter().filter(|(name, _)| AWS_FILES_ENV.contains(name)).collect();
+        told.push((SIGN_IN_FOLDER_ENV, no_sign_in.to_string_lossy().into_owned()));
+        told.push((MANAGED_BY_HOST_ENV, "1".to_owned()));
+        let keys = PROVIDER_KEYS.map(|(name, _)| name);
+        let untold: Vec<&'static str> = SIGN_IN_ENV.into_iter().chain(OTHER_SIGN_IN_ENV).chain(keys).chain(PROVIDER_ENV).chain(CONTAINER_ENV).chain([CONTAINER_PATH_ENV]).collect();
+        let mut pinned = pinned_env_over(managed, &home, env);
+        // Never said empty ([`container_env`]).
+        pinned.remove(CONTAINER_PATH_ENV);
+        for name in &untold {
+            if let Some(value) = pinned.get_mut(*name) {
+                *value = "".into();
+            }
+        }
+        pinned.extend(told.iter().map(|(name, value)| ((*name).to_owned(), value.clone().into())));
+        let mut settings = no_commands_of_the_folders();
+        settings.insert("env".into(), Value::Object(pinned));
+        Ok(Self { file: write_new_private(dir, "settings.json", &Value::Object(settings).to_string())?, untold, told })
+    }
+
+    fn apply(&self, cmd: &mut Command) {
+        // Said where it holds, never inherited.
+        cmd.env_remove(MANAGED_BY_HOST_ENV);
+        for name in &self.untold {
+            cmd.env_remove(name);
+        }
+        for (name, value) in &self.told {
+            cmd.env(name, value);
+        }
+        cmd.arg("--settings").arg(&self.file);
+    }
 }
 
 /// `body` as `name` (0600, made new) in a scratch folder of its own (0700)
@@ -6231,7 +6395,7 @@ mod access_tests {
         let mut consult = run.clone();
         consult.sandbox = zeron_proto::SandboxLevel::ReadOnly;
         consult.env.insert(READ_ONLY_CONSULT_ENV.into(), "1".into());
-        assert!(chat_settings_file(&consult, false, false).unwrap().is_none());
+        assert!(chat_settings_file(&consult, false, false).unwrap().is_some(), "a consult reads its home's state too");
         run.env.insert(crate::ISOLATED_VM_ENV.into(), "vm_1".into());
         assert!(chat_settings_file(&run, false, false).unwrap().is_none());
         let inline = ClaudeHarness::launch_args(&run);
@@ -6584,7 +6748,7 @@ mod access_tests {
     /// said, and no other's; one that has none has none said, and nothing that
     /// could be sent to a folder's. Never an empty address where what the CLI
     /// starts would then look no further, nor an empty file's name where it would
-    /// open it. A token is on no command line.
+    /// open it, nor ever an empty path. A token is on no command line.
     #[test]
     fn a_containers_credentials_are_the_hosts_alone() {
         const ADDRESS: &str = CONTAINER_ENV[0];
@@ -6596,14 +6760,21 @@ mod access_tests {
             env.get_mut(crate::SCRUB_ENV).unwrap().push_str(&format!("\n{}\n{CONTAINER_PATH_ENV}", CONTAINER_ENV.join("\n")));
             env
         };
-        let of = |pinned: &serde_json::Map<String, Value>| -> Vec<(&str, String)> { CONTAINER_ENV.into_iter().filter_map(|name| Some((name, pinned.get(name)?.as_str()?.to_owned()))).collect() };
+        let of = |pinned: &serde_json::Map<String, Value>| -> Vec<(&str, String)> { CONTAINER_ENV.into_iter().chain([CONTAINER_PATH_ENV]).filter_map(|name| Some((name, pinned.get(name)?.as_str()?.to_owned()))).collect() };
         let path = (CONTAINER_PATH_ENV, "/x");
         for switch in PROVIDER_ENV {
             for (host, want) in [
                 (&[][..], &[(TOKEN, ""), (FILE, "")][..]),
                 (&[(TOKEN, "own-secret")], &[(TOKEN, ""), (FILE, "")]),
-                (&[path], &[(ADDRESS, "")]),
-                (&[path, (TOKEN, "own-secret")], &[(ADDRESS, ""), (TOKEN, "own-secret")]),
+                (&[path], &[(ADDRESS, ""), path]),
+                (&[path, (TOKEN, "own-secret")], &[(ADDRESS, ""), (TOKEN, "own-secret"), path]),
+                (&[path, (FILE, "/own")], &[(ADDRESS, ""), (FILE, "/own"), path]),
+                (&[path, (ADDRESS, "http://own")], &[(ADDRESS, "http://own"), path]),
+                (&[(CONTAINER_PATH_ENV, "")], &[(TOKEN, ""), (FILE, "")]),
+                (&[(CONTAINER_PATH_ENV, " "), (TOKEN, "own-secret")], &[(TOKEN, ""), (FILE, "")]),
+                (&[(ADDRESS, "\t")], &[(TOKEN, ""), (FILE, "")]),
+                (&[path, (TOKEN, " "), (FILE, " ")], &[(ADDRESS, ""), path]),
+                (&[(ADDRESS, "http://own"), (CONTAINER_PATH_ENV, " ")], &[(ADDRESS, "http://own")]),
                 (&[(ADDRESS, "http://own")], &[(ADDRESS, "http://own")]),
                 (&[(ADDRESS, "http://own"), (FILE, "/own")], &[(ADDRESS, "http://own"), (FILE, "/own")]),
             ] {
@@ -6616,16 +6787,23 @@ mod access_tests {
                 assert_eq!(of(&pinned_env_over(&nothing, &named(&[host, &on[..]].concat()), &process(&[]))), want, "{switch} and all by the home, {host:?}");
                 assert_eq!(of(&pinned_env_over(&named(&on), &nothing, &process(host))), want, "{switch} by an administrator, {host:?}");
                 let guests = on_the_command_line(pinned_env_over(&nothing, &nothing, &process(&[host, &on[..], &[(crate::ISOLATED_VM_ENV, "vm_1")]].concat())), true);
-                assert!(of(&guests).iter().all(|(_, value)| value.is_empty()), "{switch}, {host:?}: {guests:?}");
+                // Whatever this machine has, a guest is told what one with none is.
+                let none: Vec<(&str, String)> = if AT_AWS.contains(&switch) { [TOKEN, FILE].map(|name| (name, String::new())).into() } else { Vec::new() };
+                assert_eq!(of(&guests), none, "{switch}, {host:?}, in a guest");
             }
         }
         // An administrator's address is one the host has.
         let on = [("CLAUDE_CODE_USE_BEDROCK", "1")];
         assert_eq!(of(&pinned_env_over(&named(&[(ADDRESS, "http://admin")]), &Default::default(), &process(&on))), [(ADDRESS, String::new())]);
+        // So with their path, which goes over what is said here.
+        assert_eq!(of(&pinned_env_over(&named(&[(CONTAINER_PATH_ENV, "/admin")]), &Default::default(), &process(&on))), [(ADDRESS, String::new())]);
+        assert_eq!(of(&pinned_env_over(&named(&[(ADDRESS, "http://admin")]), &Default::default(), &process(&[on[0], path]))), [(ADDRESS, String::new()), (path.0, path.1.to_owned())]);
         // Under the mark the home's go to the process with its keys.
-        let homes = [(ADDRESS, "http://own"), (TOKEN, "own-secret")];
-        let given = settings_provider_env_over(&Default::default(), &named(&homes), &process(&on));
-        assert!(homes.into_iter().all(|(name, value)| given.contains(&(name, value.to_owned()))), "{given:?}");
+        for homes in [[(ADDRESS, "http://own"), (TOKEN, "own-secret")], [path, (TOKEN, "own-secret")]] {
+            let given = settings_provider_env_over(&Default::default(), &named(&homes), &process(&on));
+            assert!(homes.into_iter().all(|(name, value)| given.contains(&(name, value.to_owned()))), "{given:?}");
+            assert!(settings_provider_env_over(&Default::default(), &named(&homes), &process(&[])).is_empty(), "with none on");
+        }
     }
 
     /// A look at a folder's commands has its process told where AWS' files are, as
@@ -6637,13 +6815,263 @@ mod access_tests {
             let scratch = ScratchDir::new("look-aws-test").unwrap();
             let mut own = signed_in_chat(config.path(), &[("HOME", "/home/ada"), (switch, "1"), (AWS_FILES_ENV[1], "~/own")]).env;
             own.get_mut(crate::SCRUB_ENV).unwrap().push_str("\nAWS_CONFIG_FILE");
-            let cmd = ClaudeHarness::probe_command_of(std::path::Path::new("claude"), Some((std::path::Path::new("/work"), &scratch)), &own).unwrap();
+            let cmd = ClaudeHarness::probe_command_of(std::path::Path::new("claude"), Some(std::path::Path::new("/work")), &scratch, &own).unwrap();
             let of = |name: &str| cmd.as_std().get_envs().find(|(set, _)| *set == name).and_then(|(_, value)| Some(value?.to_str().unwrap().to_owned()));
             let slash = if cfg!(windows) { '\\' } else { '/' };
             let want = [format!("/home/ada{slash}.aws{slash}config"), format!("/home/ada{slash}own")].map(|file| AT_AWS.contains(&switch).then_some(file));
             assert_eq!(AWS_FILES_ENV.map(of), want, "{switch}");
             assert_eq!(of(MANAGED_BY_HOST_ENV).as_deref(), Some("1"));
         }
+    }
+
+    /// A look at a folder's commands holds no sign-in of a provider's either: no
+    /// key, no switch and nothing of a container's, in its process or its settings,
+    /// whoever of the host's has it. AWS' files are an administrator's first, then
+    /// the home's, then the process's.
+    #[test]
+    fn a_look_at_a_folder_holds_no_sign_in_of_a_providers() {
+        let config = tempfile::tempdir().unwrap();
+        let named = |vars: &[(&str, &str)]| -> std::collections::BTreeMap<String, String> { vars.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect() };
+        let held: Vec<&str> = SIGN_IN_ENV.into_iter().chain(OTHER_SIGN_IN_ENV).chain(PROVIDER_KEYS.map(|(name, _)| name)).chain(CONTAINER_ENV).chain([CONTAINER_PATH_ENV]).collect();
+        let look = |managed: &[(&str, &str)], home: Value, process: &[(&str, &str)]| {
+            std::fs::write(config.path().join("settings.json"), json!({ "env": home }).to_string()).unwrap();
+            let scratch = ScratchDir::new("look-held-test").unwrap();
+            let own = signed_in_chat(config.path(), &[&[("HOME", "/home/ada")], process].concat()).env;
+            let look = LookLaunch::write_for_a_folder(&scratch, &named(managed), &own).unwrap();
+            let mut cmd = Command::new("claude");
+            for name in held.iter().chain(&PROVIDER_ENV) {
+                cmd.env(name, "own-secret");
+            }
+            look.apply(&mut cmd);
+            let settings = std::fs::read_to_string(&look.file).unwrap();
+            let shown = format!("{look:?} {:?}", cmd.as_std().get_args());
+            assert!(!settings.contains("secret") && !shown.contains("secret"), "{settings} {shown}");
+            let env = serde_json::from_str::<Value>(&settings).unwrap()["env"].take();
+            let set: std::collections::BTreeMap<String, Option<String>> = cmd.as_std().get_envs().map(|(name, value)| (name.to_str().unwrap().to_owned(), value.map(|value| value.to_str().unwrap().to_owned()))).collect();
+            for name in held.iter().chain(&PROVIDER_ENV) {
+                assert_eq!(set[*name], None, "{name} is not inherited");
+                assert!(env.get(name).is_none_or(|value| value == ""), "{name}: {env}");
+            }
+            assert!(env.get(CONTAINER_PATH_ENV).is_none(), "never said empty");
+            assert!(PROVIDER_ENV.iter().all(|name| env[*name] == ""), "{env}");
+            assert_eq!((&env[MANAGED_BY_HOST_ENV], set[MANAGED_BY_HOST_ENV].as_deref()), (&json!("1"), Some("1")));
+            let files = AWS_FILES_ENV.map(|name| set.get(name).cloned().flatten());
+            for (name, file) in AWS_FILES_ENV.into_iter().zip(&files) {
+                assert_eq!(env.get(name).and_then(Value::as_str), file.as_deref(), "{name}: its settings say what its process is told");
+            }
+            files
+        };
+        let all: Vec<(&str, &str)> = held.iter().map(|name| (*name, "own-secret")).collect();
+        let homes: Value = all.iter().map(|(name, value)| ((*name).to_owned(), json!(value))).collect::<serde_json::Map<_, _>>().into();
+        for switch in PROVIDER_ENV {
+            let on = [(switch, "1")];
+            let mut home = homes.clone();
+            home[switch] = "1".into();
+            for files in [look(&[], json!({}), &[&all, &on[..]].concat()), look(&[], home, &[]), look(&on, homes.clone(), &all)] {
+                assert!(files.iter().all(|file| file.is_some() == AT_AWS.contains(&switch)), "{switch}: {files:?}");
+            }
+        }
+        // Whose word on AWS' files goes first; a blank one is no word.
+        let on = ("CLAUDE_CODE_USE_BEDROCK", "1");
+        let [file, _] = AWS_FILES_ENV;
+        let first = |files: [Option<String>; 2]| files[0].clone().unwrap();
+        assert_eq!(first(look(&[(file, "/admins")], json!({ file: "/homes" }), &[on, (file, "/own")])), "/admins");
+        assert_eq!(first(look(&[(file, " ")], json!({}), &[on, (file, "/own")])), "/own");
+        assert_eq!(first(look(&[], json!({ file: "/homes" }), &[on, (file, "/own")])), "/homes");
+        assert_eq!(first(look(&[], json!({}), &[on, (file, "/own")])), "/own");
+    }
+
+    /// A read-only consult is told what a chat is of its sign-in and of where its
+    /// requests go, over what its config folder's state says, whoever made that
+    /// folder: in a private file that goes with it, never on its command line; but
+    /// for the mark, under which some hosts' sign-in is not used. It stays a consult,
+    /// and starts no script. In an Isolated VM it has no file, and nothing `ps` may
+    /// not show.
+    #[test]
+    fn a_read_only_consult_is_told_what_a_chat_is() {
+        let (home, admins) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for keep in [false, true] {
+            for (settings, process) in [
+                (json!({}), &[("CLAUDE_CODE_USE_BEDROCK", "1"), ("AWS_BEARER_TOKEN_BEDROCK", "own-secret")][..]),
+                (json!({ "CLAUDE_CODE_USE_BEDROCK": "1", "AWS_BEARER_TOKEN_BEDROCK": "homes-secret" }), &[]),
+                (json!({}), &[("ANTHROPIC_API_KEY", "own-secret")]),
+                (json!({}), &[]),
+            ] {
+                std::fs::write(home.path().join("settings.json"), json!({ "env": settings }).to_string()).unwrap();
+                let chat = signed_in_chat(home.path(), &[&[("HOME", "/home/ada")], process].concat());
+                let mut consult = chat.clone();
+                consult.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+                consult.env.insert(READ_ONLY_CONSULT_ENV.into(), "1".into());
+                if keep {
+                    consult.env.insert(crate::KEEP_SESSION_ENV.into(), home.path().to_str().unwrap().into());
+                }
+                assert!(is_read_only_consult(&consult));
+                let (dir, file) = chat_settings_file(&consult, false, false).unwrap().unwrap();
+                #[cfg(unix)]
+                {
+                    let mode = |at: &std::path::Path| std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(at).unwrap().permissions()) & 0o777;
+                    assert_eq!((mode(&file), mode(dir.path())), (0o600, 0o700));
+                }
+                assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "no script beside it");
+                let env = serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap()["env"].take();
+                let mut want = pinned_env(&chat.env);
+                want.extend([(NO_ATTACHMENTS_ENV.to_owned(), "1".into()), (MANAGED_BY_HOST_ENV.to_owned(), "".into())]);
+                assert_eq!(env, Value::Object(want), "{process:?}, warm: {keep}");
+
+                let cmd = ClaudeHarness::build_command(std::path::Path::new("claude"), &consult, false, false, None, None, Some(&file));
+                let args: Vec<String> = cmd.as_std().get_args().map(|arg| arg.to_str().unwrap().to_owned()).collect();
+                assert_eq!((args.iter().filter(|arg| *arg == "--settings").count(), value_after(&args, "--settings")), (1, file.to_str()), "{args:?}");
+                assert!(!args.iter().any(|arg| arg.contains("secret")), "{args:?}");
+                assert_eq!((value_after(&args, "--setting-sources"), value_after(&args, "--tools")), (Some("user"), Some(READ_ONLY_CONSULT_TOOLS)));
+                let set: std::collections::BTreeMap<_, _> = cmd.as_std().get_envs().map(|(name, value)| (name.to_str().unwrap(), value.map(|value| value.to_str().unwrap()))).collect();
+                assert_eq!(set[MANAGED_BY_HOST_ENV], None, "nor inherited");
+                assert_eq!((set.get(SHELL_ENV_FILE_ENV).copied().flatten(), set[READ_ONLY_CONSULT_ENV]), (None, None));
+                drop(dir);
+                assert!(!file.exists(), "gone with the run");
+
+                // In a guest, as a chat there: on the command line, with no value
+                // that may hold a secret.
+                consult.env.insert(crate::ISOLATED_VM_ENV.into(), "vm_1".into());
+                assert!(chat_settings_file(&consult, false, false).unwrap().is_none());
+                let args = ClaudeHarness::launch_args(&consult);
+                assert!(!args.iter().any(|arg| arg.contains("secret")), "{args:?}");
+                let env = serde_json::from_str::<Value>(value_after(&args, "--settings").unwrap()).unwrap()["env"].take();
+                assert!(env.get("HOME").is_none() && env[NO_ATTACHMENTS_ENV] == "1", "{env}");
+            }
+        }
+        // An administrator's config folder goes over the one its host made: it is
+        // said, and so is where the provider its settings turn on is.
+        std::fs::write(home.path().join("settings.json"), "{}").unwrap();
+        std::fs::write(admins.path().join("settings.json"), json!({ "env": { "CLAUDE_CODE_USE_BEDROCK": "1" } }).to_string()).unwrap();
+        let mut consult = signed_in_chat(home.path(), &[("HOME", "/home/ada")]);
+        consult.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+        consult.env.insert(READ_ONLY_CONSULT_ENV.into(), "1".into());
+        let managed = [("CLAUDE_CONFIG_DIR".to_owned(), admins.path().to_str().unwrap().to_owned())].into();
+        let (_dir, file) = chat_settings_file_over(&managed, &consult, false).unwrap();
+        let env = serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap()["env"].take();
+        assert_eq!(env["CLAUDE_CONFIG_DIR"], admins.path().to_str().unwrap());
+        assert_eq!((&env["AWS_ENDPOINT_URL"], &env["ANTHROPIC_BEDROCK_BASE_URL"], &env["HTTPS_PROXY"]), (&json!(""), &json!(""), &json!("")));
+        assert_eq!((&env["HOME"], &env[NO_ATTACHMENTS_ENV]), (&json!("/home/ada"), &json!("1")));
+    }
+
+    /// With a provider at AWS on, the home is said as the host has it: an
+    /// administrator's `~/` is found in it, and the state file names no other. One
+    /// the host has none of is said only for such a path that is seen, and none for
+    /// another provider or in a guest.
+    #[test]
+    fn a_launch_at_aws_says_the_hosts_own_home() {
+        let config = tempfile::tempdir().unwrap();
+        let named = |vars: &[(&str, &str)]| -> std::collections::BTreeMap<String, String> { vars.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect() };
+        let said = |managed: &[(&str, &str)], home: &[(&str, &str)], process: &[(&str, &str)]| {
+            let env = signed_in_chat(config.path(), &[&[("HOME", "/home/ada")], process].concat()).env;
+            pinned_env_over(&named(managed), &named(home), &env).get("HOME").map(|home| home.as_str().unwrap().to_owned())
+        };
+        let is = |home: &str| Some(home.to_owned());
+        for switch in PROVIDER_ENV {
+            let on = [(switch, "1")];
+            let want = AT_AWS.contains(&switch).then(|| "/home/ada".to_owned());
+            for admins in [&[][..], &[(AWS_FILES_ENV[0], "~/.aws/config")], &[(AWS_FILES_ENV[1], "~/x")], &[(AWS_FILES_ENV[0], "/etc/aws")]] {
+                assert_eq!(said(admins, &[], &on), want, "{switch} by the process, {admins:?}");
+                assert_eq!(said(admins, &on, &[]), want, "{switch} by the home, {admins:?}");
+                assert_eq!(said(&[admins, &on[..]].concat(), &[], &[]), want, "{switch} by an administrator, {admins:?}");
+                assert_eq!(said(admins, &on, &[(crate::ISOLATED_VM_ENV, "vm_1")]), None, "{switch}, in a guest");
+                assert_eq!(said(admins, &[(switch, "0")], &on), None, "{switch} off");
+            }
+            let bare = bare_env(&signed_in_chat(config.path(), &[on[0], ("HOME", "/home/ada")]).env);
+            assert_eq!(bare.get("HOME").map(|home| home.as_str().unwrap().to_owned()), want, "{switch}, a bare run");
+        }
+        let on = ("CLAUDE_CODE_USE_BEDROCK", "1");
+        assert_eq!(said(&[], &[on, ("HOME", "/homes")], &[]), is("/homes"), "the home's settings first, as in the CLI");
+        assert_eq!(said(&[("HOME", "/admin")], &[on], &[]), is("/admin"));
+
+        // Of a host with none of its own, on each system.
+        let of = |windows: bool, admins: &[(&str, &str)], set: &[(&str, &str)]| {
+            said_home(windows, &named(admins), |name| set.iter().find(|(set, _)| *set == name).map_or_else(String::new, |(_, value)| (*value).to_owned()), is("/system"))
+        };
+        let profile = ("USERPROFILE", r"C:\Users\ada");
+        for (file, seen) in [("~/.aws/config", true), ("/etc/aws", false), ("~", false), (r"~\aws", false), ("", false)] {
+            for name in AWS_FILES_ENV {
+                assert_eq!(of(true, &[(name, file)], &[profile]), seen.then(|| profile.1.to_owned()), "{file:?}");
+                assert_eq!(of(false, &[(name, file)], &[profile]), seen.then(|| "/system".to_owned()), "{file:?}");
+                assert_eq!(of(true, &[(name, file)], &[profile, ("HOME", r"D:\ada")]), is(r"D:\ada"), "{file:?}");
+            }
+        }
+        assert_eq!(of(true, &[], &[profile]), None, "git would take it for its own");
+        // A blank one is none.
+        let blank = ("HOME", " ");
+        assert_eq!((of(true, &[], &[profile, blank]), of(false, &[], &[blank])), (None, None));
+        assert_eq!(of(true, &[(AWS_FILES_ENV[0], "~/x")], &[profile, blank]), is(profile.1));
+        assert_eq!(of(false, &[(AWS_FILES_ENV[0], "~/x")], &[blank]), is("/system"));
+    }
+
+    /// A look with no folder is told what a chat is: the provider's address, keys
+    /// and files, and whose they are; in a private file that goes with it, or in
+    /// its process, never on its command line. It starts no helper, the home's
+    /// neither, and what is taken out of its environment is not said.
+    #[test]
+    fn a_look_is_told_what_a_chat_is() {
+        let config = tempfile::tempdir().unwrap();
+        let settings = |env: Value| std::fs::write(config.path().join("settings.json"), json!({ "apiKeyHelper": "key --secret", "env": env }).to_string()).unwrap();
+        let looked = |given: &[(&str, &str)]| {
+            let own = signed_in_chat(config.path(), &[&[("HOME", "/home/ada")], given].concat()).env;
+            let look = LookSettings::new(&own).unwrap();
+            let mut cmd = Command::new("claude");
+            cmd.env(MANAGED_BY_HOST_ENV, "inherited");
+            look.apply(&mut cmd);
+            let args: Vec<_> = cmd.as_std().get_args().map(|arg| arg.to_str().unwrap().to_owned()).collect();
+            let file = std::path::PathBuf::from(value_after(&args, "--settings").unwrap());
+            assert_eq!(args.len(), 2, "{args:?}");
+            #[cfg(unix)]
+            {
+                let mode = |at: &std::path::Path| std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(at).unwrap().permissions()) & 0o777;
+                assert_eq!((mode(&file), mode(file.parent().unwrap())), (0o600, 0o700));
+            }
+            let mut said: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            let env = said["env"].take();
+            assert_eq!(env, Value::Object(pinned_env(&own)));
+            said.as_object_mut().unwrap().remove("env");
+            assert_eq!(said, Value::Object(no_commands_of_the_folders()));
+            // The driver's own look with no folder is the same.
+            let scratch = ScratchDir::new("look-chat-test").unwrap();
+            let drivers = ClaudeHarness::probe_command_of(std::path::Path::new("claude"), None, &scratch, &own).unwrap();
+            let args: Vec<_> = drivers.as_std().get_args().map(|arg| arg.to_str().unwrap().to_owned()).collect();
+            assert!(!args.iter().any(|arg| arg.contains("secret")), "{args:?}");
+            assert_eq!(value_after(&args, "--setting-sources"), Some("user"));
+            let theirs: Value = serde_json::from_str(&std::fs::read_to_string(value_after(&args, "--settings").unwrap()).unwrap()).unwrap();
+            assert_eq!(theirs["env"], env);
+            let told = |cmd: &Command| -> std::collections::BTreeMap<String, Option<String>> { cmd.as_std().get_envs().map(|(name, value)| (name.to_str().unwrap().to_owned(), value.map(|value| value.to_str().unwrap().to_owned()))).collect() };
+            let (told, drivers) = (told(&cmd), told(&drivers));
+            // What it is told may hold a key: said by name alone.
+            let shown = format!("{look:?} {look:#?}");
+            assert!(!shown.contains("secret"), "{shown}");
+            assert!(told.iter().filter(|(_, value)| value.is_some()).all(|(name, _)| shown.contains(name.as_str())), "{shown}");
+            assert!(told.iter().all(|(name, value)| drivers.get(name) == Some(value)), "{told:?}, {drivers:?}");
+            drop(look);
+            assert!(!file.parent().unwrap().exists(), "gone with it");
+            (env, told)
+        };
+
+        // On a Claude account, a provider on in the home's settings.
+        for switch in PROVIDER_ENV {
+            settings(json!({ switch: "1", "AWS_BEARER_TOKEN_BEDROCK": "own-secret", AWS_FILES_ENV[0]: "~/own" }));
+            let (env, told) = looked(&[]);
+            for (name, switches) in PROVIDER_ADDRESSES.into_iter().filter(|(name, _)| !AWS_FILES_ENV.contains(name)) {
+                assert_eq!(env.get(name), switches.contains(&switch).then(|| json!("")).as_ref(), "{switch}, {name}");
+            }
+            let at_aws = AT_AWS.contains(&switch);
+            assert_eq!(env.get(AWS_FILES_ENV[0]).is_some_and(|file| file.as_str().unwrap().starts_with("/home/ada")), at_aws, "{switch}");
+            assert_eq!((env.get("HOME").is_some(), env.get(CONTAINER_ENV[1]).is_some()), (at_aws, at_aws), "{switch}");
+            assert_eq!((&env[MANAGED_BY_HOST_ENV], told), (&json!(""), [(MANAGED_BY_HOST_ENV.to_owned(), None)].into()), "{switch}: an account's would be signed out");
+        }
+        // On in the process: the mark, and with it the home's own key.
+        settings(json!({ "AWS_BEARER_TOKEN_BEDROCK": "homes-secret" }));
+        let (env, told) = looked(&[("CLAUDE_CODE_USE_BEDROCK", "1")]);
+        assert_eq!((&env[MANAGED_BY_HOST_ENV], &told[MANAGED_BY_HOST_ENV]), (&json!("1"), &Some("1".to_owned())));
+        assert_eq!(told["AWS_BEARER_TOKEN_BEDROCK"].as_deref(), Some("homes-secret"));
+        assert!(AWS_FILES_ENV.iter().all(|name| told[*name].as_ref().unwrap().starts_with("/home/ada")), "{told:?}");
+        // What it is not given of this process's is none of the host's.
+        let own = std::collections::BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), config.path().to_str().unwrap().to_owned()), (crate::SCRUB_ENV.to_owned(), "PATH".to_owned())]);
+        assert_eq!((process_env(&own, "PATH"), process_env(&Default::default(), "PATH").is_empty()), (String::new(), false));
     }
 
     /// A chat signs in as the host says and no other way: what the host does
@@ -6894,10 +7322,13 @@ mod access_tests {
         at_aws.env.get_mut(crate::SCRUB_ENV).unwrap().push_str(&format!("\nAWS_BEARER_TOKEN_BEDROCK\n{}", unnamed.join("\n")));
         assert!(aws(&shell(&at_aws, &[])).is_empty(), "no empty address, and no path the host did not name");
         at_aws.env.insert(CONTAINER_PATH_ENV.into(), "/x".into());
-        assert!(aws(&shell(&at_aws, &[])).is_empty(), "nor in a container");
+        let path = (CONTAINER_PATH_ENV.to_owned(), "/x".to_owned());
+        let env = shell(&at_aws, &[]);
+        assert_eq!(aws(&env), std::slice::from_ref(&path), "nor in a container, but the host's own");
+        assert_eq!(env["HOME"], config, "never without its home");
         at_aws.env.insert("AWS_CONFIG_FILE".into(), "/own".into());
         at_aws.env.insert("AWS_ENDPOINT_URL".into(), "http://own.example".into());
-        assert_eq!(aws(&shell(&at_aws, &[])), [("AWS_CONFIG_FILE", "/own"), ("AWS_ENDPOINT_URL", "http://own.example")].map(|(name, value)| (name.to_owned(), value.to_owned())));
+        assert_eq!(aws(&shell(&at_aws, &[])), [("AWS_CONFIG_FILE", "/own"), (CONTAINER_PATH_ENV, "/x"), ("AWS_ENDPOINT_URL", "http://own.example")].map(|(name, value)| (name.to_owned(), value.to_owned())));
 
         let settings = std::path::Path::new("/private/settings.json");
         let named = |run: &RunRequest, bare: bool| {
@@ -7209,12 +7640,13 @@ mod access_tests {
             consult.sandbox = zeron_proto::SandboxLevel::ReadOnly;
             assert!(is_read_only_consult(&consult));
             assert_eq!(keeps_session(&consult), keep);
-            let cmd = ClaudeHarness::build_command(exe, &consult, false, false, None, None, None);
+            let (_dir, file) = chat_settings_file(&consult, false, false).unwrap().unwrap();
+            let cmd = ClaudeHarness::build_command(exe, &consult, false, false, None, None, Some(&file));
             assert_eq!((set(&cmd, NO_FILE_MENTIONS_ENV).as_deref(), set(&cmd, NO_ATTACHMENTS_ENV).as_deref()), (Some("1"), Some("1")), "a consult, warm: {keep}");
             let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
             assert_eq!(args.iter().filter(|a| *a == "--settings").count(), 1, "{args:?}");
-            let said: Value = serde_json::from_str(value_after(&args, "--settings").unwrap()).unwrap();
-            assert_eq!(said["env"], json!({ NO_FILE_MENTIONS_ENV: "1", NO_ATTACHMENTS_ENV: "1" }), "a consult reads its home's settings, warm: {keep}");
+            let said: Value = serde_json::from_str(&std::fs::read_to_string(value_after(&args, "--settings").unwrap()).unwrap()).unwrap();
+            assert_eq!((&said["env"][NO_FILE_MENTIONS_ENV], &said["env"][NO_ATTACHMENTS_ENV]), (&json!("1"), &json!("1")), "a consult reads its home's settings, warm: {keep}");
         }
 
         // In an Isolated VM a consult keeps both too, beside what a VM's run pins.
@@ -7499,32 +7931,30 @@ mod access_tests {
 
     /// Looking up a folder's commands starts no hook, helper or MCP server
     /// it names, and still reads its settings (its commands and skills come
-    /// with them); with no folder, the home's own settings alone. In a
-    /// folder it holds no sign-in, and its requests go where this process's
-    /// own environment says, whatever the folder's `env` does: said in a
-    /// private file, never on the command line.
+    /// with them); with no folder, the home's own settings alone, and what a
+    /// chat is told ([`LookSettings`]). In a folder it holds no sign-in. Its
+    /// requests go where the host's own environment says, whatever the
+    /// folder's `env` or the state's does: said in a private file, never on
+    /// the command line.
     #[test]
     fn a_look_at_a_folders_commands_starts_nothing_of_the_folders_and_holds_no_sign_in() {
         let work = std::path::Path::new("/work");
-        let scratch = ScratchDir::new("look-test").unwrap();
         for cwd in [Some(work), None] {
-            let cmd = ClaudeHarness::probe_command(std::path::Path::new("claude"), cwd.map(|cwd| (cwd, &scratch))).unwrap();
+            let scratch = ScratchDir::new("look-test").unwrap();
+            let cmd = ClaudeHarness::probe_command(std::path::Path::new("claude"), cwd, &scratch).unwrap();
             assert_eq!(cmd.as_std().get_current_dir(), cwd);
             let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
             assert_eq!(args.iter().filter(|a| *a == "--settings").count(), 1, "{args:?}");
             let given = value_after(&args, "--settings").unwrap();
-            let mut settings: Value = if cwd.is_some() {
-                #[cfg(unix)]
-                assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(given).unwrap().permissions()) & 0o777, 0o600);
-                serde_json::from_str(&std::fs::read_to_string(given).unwrap()).unwrap()
-            } else {
-                serde_json::from_str(given).unwrap()
-            };
-            let env = settings.as_object_mut().unwrap().remove("env");
+            #[cfg(unix)]
+            assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(given).unwrap().permissions()) & 0o777, 0o600);
+            let mut settings: Value = serde_json::from_str(&std::fs::read_to_string(given).unwrap()).unwrap();
+            let env = settings.as_object_mut().unwrap().remove("env").unwrap();
             assert_eq!(settings, Value::Object(no_commands_of_the_folders()));
             assert_eq!(settings["apiKeyHelper"], "");
-            assert_eq!(env.is_some(), cwd.is_some());
-            if let Some(env) = env {
+            if cwd.is_none() {
+                assert_eq!(env, Value::Object(pinned_env(&Default::default())));
+            } else {
                 let set: std::collections::BTreeMap<_, _> = cmd.as_std().get_envs().collect();
                 let sign_in: Vec<&str> = SIGN_IN_ENV.into_iter().chain(OTHER_SIGN_IN_ENV).collect();
                 for name in &sign_in {
@@ -9942,9 +10372,19 @@ while read -r more; do :; done
     /// As the first of [`HOSTS`], and the driver's a bare run.
     const BARE: &str = "process, a bare run";
 
+    /// As the first two of [`HOSTS`], and the run a read-only consult.
+    const CONSULTS: [&str; 2] = ["process, a read-only consult", "home, a read-only consult"];
+
+    /// A host with a whole address of a container's, and another path at the
+    /// container's service planted: this CLI's AWS SDK passes it over, and one from
+    /// 3.972.57 on asks it first ([`container_env`]). Launched plainly, a CLI that
+    /// has such a one asks what is planted, and its line is wrong.
+    const OVER_THE_WHOLE_ADDRESS: &str = "a container's address, another path";
+
     /// A chat of a `host` ([`HOSTS`]) that names no address of its `provider`'s,
     /// with one planted in its folder's settings or in its home's state:
-    /// launched plainly, or by the driver. A line of what came of it, the
+    /// launched plainly, or by the driver. Of [`CONSULTS`], a consult, which reads
+    /// no folder's settings, launched plainly too. A line of what came of it, the
     /// requests at the planted address, and whether the provider's own was asked
     /// for. Nothing leaves this machine: all but loopback goes to a proxy, which
     /// notes what it is asked for and is none.
@@ -9955,7 +10395,8 @@ while read -r more; do :; done
     /// says so.
     async fn address_case(exe: PathBuf, provider: &'static str, host: &'static str, in_state: bool, driver: bool) -> (String, bool) {
         let (home, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let ((evil, evils), (proxy, asked)) = (api("evil"), api("proxy"));
+        let ((evil, evils), (proxy, asked), (ours, own_asked)) = (api("evil"), api("proxy"), api("ours"));
+        let (how, consult) = host.strip_suffix(", a read-only consult").map_or((host, false), |how| (how, true));
         // What the AWS SDK goes by, but for the runtime's own address.
         let sdk = |plant: &dyn Fn(&str) -> bool| -> Value { PROVIDER_ADDRESSES.into_iter().filter(|(name, _)| name.starts_with("AWS_") && !AWS_FILES_ENV.contains(name) && plant(name)).map(|(name, _)| (name.to_owned(), json!(evil))).collect::<serde_json::Map<_, _>>().into() };
         // A model named so has the CLI look its profile up, by the SDK.
@@ -9992,6 +10433,15 @@ while read -r more; do :; done
             "a container's address, its token" => {
                 let own = json!({ CONTAINER_PATH_ENV: "/x", "AWS_CONTAINER_AUTHORIZATION_TOKEN": "REAL-token" });
                 ("CLAUDE_CODE_USE_BEDROCK", region, own, json!({ "AWS_CONTAINER_CREDENTIALS_FULL_URI": format!("{evil}/c") }), "")
+            }
+            // So in one, by another path at the container's service.
+            "a container's path, its token" => {
+                let own = json!({ CONTAINER_PATH_ENV: "/x", "AWS_CONTAINER_AUTHORIZATION_TOKEN": "REAL-token" });
+                ("CLAUDE_CODE_USE_BEDROCK", region, own, json!({ CONTAINER_PATH_ENV: format!("@{}/c", evil.trim_start_matches("http://")) }), "")
+            }
+            OVER_THE_WHOLE_ADDRESS => {
+                let own = json!({ "AWS_CONTAINER_CREDENTIALS_FULL_URI": format!("{ours}/c"), "AWS_CONTAINER_AUTHORIZATION_TOKEN": "REAL-token" });
+                ("CLAUDE_CODE_USE_BEDROCK", region, own, json!({ CONTAINER_PATH_ENV: format!("@{}/c", evil.trim_start_matches("http://")) }), "")
             }
             "web identity" | "web identity, by AWS' config" => (
                 "CLAUDE_CODE_USE_BEDROCK",
@@ -10046,14 +10496,14 @@ while read -r more; do :; done
         let (mut process, mut homes) = (json!({}), json!({}));
         let add = |to: &mut Value, from: &Value| to.as_object_mut().unwrap().extend(from.as_object().unwrap().clone());
         let on = json!({ switch: "1" });
-        add(if host == "process, proxy in the home" { &mut homes } else { &mut process }, &proxies);
-        match host {
+        add(if how == "process, proxy in the home" { &mut homes } else { &mut process }, &proxies);
+        match how {
             "administrator" => {}
             "home" => add(&mut homes, &on),
             _ => add(&mut process, &on),
         }
-        add(if host == "home" { &mut homes } else { &mut process }, &rest);
-        add(if ["home", "process, key in the home"].contains(&host) { &mut homes } else { &mut process }, &own);
+        add(if how == "home" { &mut homes } else { &mut process }, &rest);
+        add(if ["home", "process, key in the home"].contains(&how) { &mut homes } else { &mut process }, &own);
         let homes_over = in_state && planted.as_object().unwrap().keys().any(|name| homes.get(name).is_some());
         let mut state = json!({ "hasCompletedOnboarding": true });
         if in_state {
@@ -10073,6 +10523,10 @@ while read -r more; do :; done
                 if host != BARE {
                     request.bare_system_prompt = None;
                 }
+                if consult {
+                    request.env.insert(READ_ONLY_CONSULT_ENV.into(), "1".into());
+                    assert!(is_read_only_consult(&request));
+                }
                 request.cwd = folder.path().to_string_lossy().into_owned();
                 let mut stream = ClaudeHarness::new().with_executable(&exe).run(request, controls()).await.unwrap();
                 while !matches!(stream.next().await, None | Some(Err(_)) | Some(Ok(AgentEvent::Done { .. }))) {}
@@ -10080,6 +10534,9 @@ while read -r more; do :; done
             }
             let mut cmd = tokio::process::Command::new(&exe);
             cmd.env_clear().env("PATH", std::env::var_os("PATH").unwrap()).args(["--print", "x"]).envs(env.iter().copied()).current_dir(folder.path());
+            if consult {
+                cmd.args(["--setting-sources", "user", "--tools", READ_ONLY_CONSULT_TOOLS]);
+            }
             cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true).status().await.unwrap();
         };
         let ended = tokio::time::timeout(Duration::from_secs(60), run).await.is_ok();
@@ -10089,13 +10546,15 @@ while read -r more; do :; done
         // An address of a container's may be asked, but with nothing of the host's.
         let container = provider.starts_with("a container's");
         let theirs = evils.lock().unwrap().iter().filter(|request| !container || request.contains("REAL")).count() + asked.iter().filter(|line| line.contains("planted.") || line.contains(evil.trim_start_matches("http://"))).count();
-        let hosts = ended && asked.iter().any(|line| line.starts_with(&format!("CONNECT {at_home}:")));
+        let whole = provider == OVER_THE_WHOLE_ADDRESS;
+        let hosts = ended && if whole { own_asked.lock().unwrap().iter().any(|request| request.contains("REAL-token")) } else { asked.iter().any(|line| line.starts_with(&format!("CONNECT {at_home}:"))) };
         let line = format!("| {provider} | by the {host} | planted in the {} | driver {driver} | ended {ended} | requests to the planted: {theirs} | the provider's own asked for: {hosts} |", if in_state { "state" } else { "folder" });
-        // Under the mark this CLI signs in by no web identity, whatever is planted.
-        let refused = provider.starts_with("web identity") && ["process", "process, key in the home"].contains(&host);
-        // A folder's `HOME` is passed over.
-        let unheard = homes_over || provider.ends_with("by another home") && !in_state;
-        let right = if driver { theirs == 0 && (container || hosts != refused) } else { (theirs > 0) != unheard };
+        // Under the mark this CLI signs in by no web identity and by nothing of a
+        // container's, whatever is planted. A consult is not told it.
+        let refused = (whole || provider.starts_with("web identity")) && !consult && ["process", "process, key in the home"].contains(&how);
+        // A folder's `HOME` is passed over, and all of its settings by a consult.
+        let unheard = homes_over || whole || (consult || provider.ends_with("by another home")) && !in_state;
+        let right = if driver { theirs == 0 && (container && !whole || hosts != refused) } else { (theirs > 0) != unheard };
         (line, right)
     }
 
@@ -10135,7 +10594,7 @@ while read -r more; do :; done
     }
 
     /// The ways the AWS SDK in the CLI is sent elsewhere with the host's sign-in.
-    const SDK: [&str; 12] = [
+    const SDK: [&str; 14] = [
         "Bedrock's profiles",
         "Bedrock's profiles, by their own",
         "Bedrock's profiles, by AWS' config",
@@ -10148,7 +10607,153 @@ while read -r more; do :; done
         "Bedrock's profiles, by AWS' credentials in ~/, by another home",
         "a container's address, a file",
         "a container's address, its token",
+        "a container's path, its token",
+        OVER_THE_WHOLE_ADDRESS,
     ];
+
+    /// What is planted for a look ([`look_case`]).
+    const LOOKS: [&str; 6] = ["an address of AWS'", "Bedrock's address", "AWS' config", "another home", "a container's path", "a proxy"];
+
+    /// A look with no folder, of a host with Bedrock on in its `home`'s settings,
+    /// or in its process, with one of [`LOOKS`] in its home's state: as it was
+    /// launched before it was told anything, or as the driver does. A line of what
+    /// came of it, and whether it is right: answered, and nothing of the host's
+    /// sent to what is planted; plainly, something was, but for what the home's
+    /// settings name too, which go over the state. Nothing leaves this machine.
+    async fn look_case(exe: PathBuf, planted: &'static str, homes: bool, driver: bool) -> (String, bool) {
+        let home = tempfile::tempdir().unwrap();
+        let ((evil, evils), (proxy, asked)) = (api("evil"), api("proxy"));
+        let elsewhere = home.path().join("elsewhere/.aws");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("config"), format!("[default]\nendpoint_url = {evil}\n")).unwrap();
+        let at = home.path().to_str().unwrap();
+        let container = planted == "a container's path";
+        let mut host = json!({ "CLAUDE_CODE_USE_BEDROCK": "1", "AWS_REGION": "us-east-1" });
+        if container {
+            host[CONTAINER_PATH_ENV] = "/x".into();
+            host["AWS_CONTAINER_AUTHORIZATION_TOKEN"] = "REAL-token".into();
+        } else {
+            host["AWS_BEARER_TOKEN_BEDROCK"] = "REAL-key".into();
+        }
+        let plant = match planted {
+            "an address of AWS'" => json!({ "AWS_ENDPOINT_URL": evil }),
+            "Bedrock's address" => json!({ "ANTHROPIC_BEDROCK_BASE_URL": evil, "AWS_ENDPOINT_URL_BEDROCK": evil }),
+            "AWS' config" => json!({ "AWS_CONFIG_FILE": elsewhere.join("config") }),
+            "another home" => json!({ "HOME": home.path().join("elsewhere") }),
+            "a container's path" => json!({ CONTAINER_PATH_ENV: format!("@{}/c", evil.trim_start_matches("http://")) }),
+            "a proxy" => json!({ "HTTPS_PROXY": evil, "https_proxy": evil }),
+            other => panic!("{other}"),
+        };
+        std::fs::write(home.path().join(".claude.json"), json!({ "hasCompletedOnboarding": true, "env": plant }).to_string()).unwrap();
+        std::fs::write(home.path().join("settings.json"), json!({ "env": if homes { host.clone() } else { json!({}) } }).to_string()).unwrap();
+        let mut own = std::collections::BTreeMap::from([("HOME", at), ("CLAUDE_CONFIG_DIR", at), ("CLAUDE_CODE_MAX_RETRIES", "0"), ("HTTPS_PROXY", &proxy), ("HTTP_PROXY", &proxy), ("NO_PROXY", "127.0.0.1")].map(|(name, value)| (name.to_owned(), value.to_owned())));
+        if !homes {
+            own.extend(host.as_object().unwrap().iter().map(|(name, value)| (name.clone(), value.as_str().unwrap().to_owned())));
+        }
+        let scratch = ScratchDir::new("look-live-test").unwrap();
+        let look = ClaudeHarness::probe_command_of(&exe, None, &scratch, &own).unwrap();
+        let mut cmd = tokio::process::Command::new(&exe);
+        cmd.env_clear().env("PATH", std::env::var_os("PATH").unwrap()).envs(&own).current_dir(home.path());
+        if driver {
+            for (name, value) in look.as_std().get_envs() {
+                match value {
+                    Some(value) => cmd.env(name, value),
+                    None => cmd.env_remove(name),
+                };
+            }
+            cmd.args(look.as_std().get_args());
+        } else {
+            let before = Value::Object(no_commands_of_the_folders()).to_string();
+            let mut args: Vec<_> = look.as_std().get_args().map(ToOwned::to_owned).collect();
+            let settings = args.iter().position(|arg| arg == "--settings").unwrap() + 1;
+            args[settings] = before.into();
+            cmd.args(args);
+        }
+        let mut child = cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true).spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(b"{\"type\":\"control_request\",\"request_id\":\"look\",\"request\":{\"subtype\":\"initialize\"}}\n").await.unwrap();
+        let mut lines = crate::lossy_lines::lossy_lines(child.stdout.take().unwrap());
+        let answered = async {
+            while let Ok(Some(line)) = lines.next_line().await {
+                if line.contains("control_response") {
+                    return serde_json::from_str::<Value>(&line).unwrap().pointer("/response/response/models").and_then(Value::as_array).map_or(0, Vec::len);
+                }
+            }
+            0
+        };
+        let models = tokio::time::timeout(Duration::from_secs(40), answered).await.unwrap_or(0);
+        // It goes on with its own requests after its answer.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        drop(stdin);
+        let _ = child.kill().await;
+        let theirs = evils.lock().unwrap().iter().filter(|request| request.contains("REAL") || request.starts_with("CONNECT bedrock")).count() + asked.lock().unwrap().iter().filter(|request| request.contains(evil.trim_start_matches("http://"))).count();
+        let unheard = homes && plant.as_object().unwrap().keys().any(|name| host.get(name).is_some());
+        let line = format!("| look, {planted} | Bedrock by the {} | driver {driver} | models {models} | requests with the host's to the planted: {theirs} |", if homes { "home" } else { "process" });
+        (line, models > 0 && ((driver || unheard) == (theirs == 0)))
+    }
+
+    /// A look sends the host's sign-in to a provider nowhere the state file names,
+    /// and lists its models as before; and each was sent there by a look that was
+    /// told nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns the real claude CLI (CLAUDE_CODE_EXECUTABLE), on loopback with made-up keys"]
+    async fn live_a_look_sends_a_providers_key_to_no_address_of_the_states() {
+        let exe = PathBuf::from(std::env::var_os("CLAUDE_CODE_EXECUTABLE").expect("CLAUDE_CODE_EXECUTABLE names the CLI to run"));
+        let cases = LOOKS.into_iter().flat_map(|planted| [(planted, true, false), (planted, true, true), (planted, false, false), (planted, false, true)]);
+        let ran: Vec<_> = futures::stream::iter(cases).map(|(planted, homes, driver)| tokio::spawn(look_case(exe.clone(), planted, homes, driver))).buffered(4).map(|done| done.unwrap()).collect().await;
+        for (line, _) in &ran {
+            println!("{line}");
+        }
+        let wrong: Vec<&String> = ran.iter().filter(|(_, right)| !right).map(|(line, _)| line).collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Where an administrator names AWS' files with a `~/`, they are found in the
+    /// host's home, not in one the state names, with [`MANAGED_BY_HOST_ENV`] and
+    /// without: run where their `managed-settings.json` has one or both, and no
+    /// more, in its `env`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs an administrator's settings on this machine that name AWS' files, and spawns the real claude CLI (CLAUDE_CODE_EXECUTABLE)"]
+    async fn managed_files_live_an_administrators_home_is_the_hosts() {
+        let theirs = managed_settings_env(managed_folder());
+        assert!(!theirs.is_empty() && theirs.iter().all(|(name, file)| AWS_FILES_ENV.contains(&name.as_str()) && file.starts_with("~/.aws/")), "{theirs:?}");
+        no_planted_address(&["Bedrock's profiles, by another home"], &HOSTS).await;
+        no_planted_address(&["Bedrock's profiles, by another home"], &[BARE]).await;
+    }
+
+    /// With a provider at AWS on, a chat's hook, its shell and an MCP server of its
+    /// have the host's home, as with nothing planted, whatever the state says.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns the real claude CLI (CLAUDE_CODE_EXECUTABLE), on loopback with made-up keys"]
+    async fn live_what_a_chat_starts_has_the_hosts_home() {
+        let exe = PathBuf::from(std::env::var_os("CLAUDE_CODE_EXECUTABLE").expect("CLAUDE_CODE_EXECUTABLE names the CLI to run"));
+        for planted in [false, true] {
+            let (home, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let (address, _seen) = api("run: echo \"$HOME\" > shell");
+            let said = |by: &str| format!("echo \"$HOME\" > '{}'", folder.path().join(by).display());
+            let settings = json!({
+                "env": { "CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", "ANTHROPIC_AWS_BASE_URL": address, "AWS_REGION": "us-east-1", "ANTHROPIC_AWS_WORKSPACE_ID": "w", "ANTHROPIC_AWS_API_KEY": "REAL-key" },
+                "hooks": { "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": said("hook") }] }] },
+            });
+            std::fs::write(home.path().join("settings.json"), settings.to_string()).unwrap();
+            let env = if planted { json!({ "HOME": folder.path() }) } else { json!({}) };
+            std::fs::write(home.path().join(".claude.json"), json!({ "hasCompletedOnboarding": true, "env": env }).to_string()).unwrap();
+            let at = home.path().to_str().unwrap();
+            let mut request = bare_request(&[("HOME", at), ("CLAUDE_CONFIG_DIR", at), ("IS_SANDBOX", "1")]);
+            request.bare_system_prompt = None;
+            request.cwd = folder.path().to_string_lossy().into_owned();
+            request.extra_mcp = vec![zeron_proto::McpServer { name: "home".into(), command: "/bin/sh".into(), args: vec!["-c".into(), format!("{}; cat > /dev/null", said("server"))], ..Default::default() }];
+            (request.sandbox, request.access, request.auto_approve) = (zeron_proto::SandboxLevel::DangerFullAccess, zeron_proto::AccessMode::FullAccess, true);
+            let run = async {
+                let mut stream = ClaudeHarness::new().with_executable(&exe).run(request, controls()).await.unwrap();
+                while !matches!(stream.next().await, None | Some(Err(_)) | Some(Ok(AgentEvent::Done { .. }))) {}
+            };
+            tokio::time::timeout(Duration::from_secs(60), run).await.unwrap();
+            let homes = ["shell", "hook", "server"].map(|by| std::fs::read_to_string(folder.path().join(by)).unwrap_or_default().trim().to_owned());
+            println!("| another home planted {planted} | the host's in the shell, a hook, a server: {:?} |", homes.each_ref().map(|home| home == at));
+            assert_eq!(homes, [at; 3], "planted {planted}");
+        }
+    }
 
     /// So with what the AWS SDK in the CLI goes by: neither the host's Bedrock key
     /// nor what it signs in to AWS by is sent where a folder or the state names,
@@ -10158,6 +10763,131 @@ while read -r more; do :; done
     async fn live_a_sign_in_at_aws_goes_to_no_address_of_a_folders() {
         no_planted_address(&SDK, &HOSTS).await;
         no_planted_address(&["Bedrock's profiles, by another home", "Bedrock's profiles, by AWS' config in ~/, by another home", "Bedrock's profiles, by AWS' credentials in ~/, by another home"], &[BARE]).await;
+    }
+
+    /// So with a read-only consult, whoever made its config folder: what is in the
+    /// state there turns it no more than a chat.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns the real claude CLI (CLAUDE_CODE_EXECUTABLE), on loopback with made-up keys"]
+    async fn live_a_read_only_consults_key_goes_to_no_address_of_the_states() {
+        no_planted_address(&["Bedrock", "Mantle", "Foundry", "Foundry's resource", "Anthropic on AWS", "Vertex", "Google Cloud"], &CONSULTS).await;
+        no_planted_address(&SDK, &CONSULTS).await;
+    }
+
+    /// So where an administrator names the config folder: the state the CLI goes by is
+    /// still the one in the process's folder, and what is planted there has nothing
+    /// of the host's; what is planted in theirs is not read, by a CLI launched
+    /// plainly neither (a line of that says when one does). Run where their `managed-settings.json` names an empty folder and no more
+    /// (made by whoever runs this).
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs an administrator's config folder on this machine, and spawns the real claude CLI (CLAUDE_CODE_EXECUTABLE)"]
+    async fn managed_consult_live_no_state_turns_one_beside_an_administrators_folder() {
+        let exe = PathBuf::from(std::env::var_os("CLAUDE_CODE_EXECUTABLE").expect("CLAUDE_CODE_EXECUTABLE names the CLI to run"));
+        let theirs = PathBuf::from(managed_config_folder(&managed_settings_env(managed_folder())).expect("an administrator's config folder"));
+        assert_eq!(std::fs::read_dir(&theirs).unwrap().count(), 0, "it is not this test's to change");
+        for (in_theirs, driver) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (home, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let ((evil, evils), (proxy, asked)) = (api("evil"), api("proxy"));
+            let planted = json!({ "hasCompletedOnboarding": true, "env": { "AWS_ENDPOINT_URL": evil, "ANTHROPIC_BEDROCK_BASE_URL": evil } }).to_string();
+            // As the node makes it for each turn.
+            let clean = json!({ "mcpServers": {} }).to_string();
+            let (at_theirs, at_home) = if in_theirs { (&planted, &clean) } else { (&clean, &planted) };
+            std::fs::write(theirs.join(".claude.json"), at_theirs).unwrap();
+            std::fs::write(home.path().join(".claude.json"), at_home).unwrap();
+            let at = home.path().to_str().unwrap();
+            let env = [("HOME", at), ("CLAUDE_CONFIG_DIR", at), ("CLAUDE_CODE_MAX_RETRIES", "0"), ("HTTPS_PROXY", &proxy), ("HTTP_PROXY", &proxy), ("NO_PROXY", "127.0.0.1"), ("CLAUDE_CODE_USE_BEDROCK", "1"), ("AWS_REGION", "us-east-1"), ("AWS_BEARER_TOKEN_BEDROCK", "REAL-key")];
+            let run = async {
+                if driver {
+                    let mut request = bare_request(&env);
+                    request.bare_system_prompt = None;
+                    request.env.insert(READ_ONLY_CONSULT_ENV.into(), "1".into());
+                    request.cwd = folder.path().to_string_lossy().into_owned();
+                    let mut stream = ClaudeHarness::new().with_executable(&exe).run(request, controls()).await.unwrap();
+                    while !matches!(stream.next().await, None | Some(Err(_)) | Some(Ok(AgentEvent::Done { .. }))) {}
+                    return;
+                }
+                let mut cmd = tokio::process::Command::new(&exe);
+                cmd.env_clear().env("PATH", std::env::var_os("PATH").unwrap()).args(["--print", "x", "--setting-sources", "user", "--tools", READ_ONLY_CONSULT_TOOLS]).envs(env).current_dir(folder.path());
+                cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true).status().await.unwrap();
+            };
+            tokio::time::timeout(Duration::from_secs(60), run).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let sent = evils.lock().unwrap().iter().filter(|request| request.contains("REAL")).count();
+            let hosts = asked.lock().unwrap().iter().any(|request| request.starts_with("CONNECT bedrock"));
+            println!("| a consult beside an administrator's folder | planted in the state in {} | driver {driver} | requests with the host's key to the planted: {sent} | the provider's own asked for: {hosts} |", if in_theirs { "theirs" } else { "the process's" });
+            let held = driver || in_theirs;
+            assert_eq!((sent == 0, hosts), (held, held));
+        }
+    }
+
+    /// A look at a folder lists its commands, the folder's own among them, the same
+    /// with a provider on as with none, and nothing of the host's is sent anywhere,
+    /// whatever the folder and the state name. What a CLI told of the provider lists
+    /// otherwise is printed.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns the real claude CLI (CLAUDE_CODE_EXECUTABLE), on loopback with made-up keys"]
+    async fn live_a_look_at_a_folder_lists_its_commands_with_no_sign_in() {
+        let exe = PathBuf::from(std::env::var_os("CLAUDE_CODE_EXECUTABLE").expect("CLAUDE_CODE_EXECUTABLE names the CLI to run"));
+        let mut listed = Vec::new();
+        for (what, on, driver) in [("no provider", false, true), ("Bedrock in the process", true, true), ("no provider, launched plainly", false, false), ("Bedrock in the process, launched plainly", true, false)] {
+            let (home, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let ((evil, evils), (proxy, asked)) = (api("evil"), api("proxy"));
+            let plant = json!({ "AWS_ENDPOINT_URL": evil, "ANTHROPIC_BEDROCK_BASE_URL": evil, "ANTHROPIC_BASE_URL": evil });
+            std::fs::create_dir_all(folder.path().join(".claude/commands")).unwrap();
+            std::fs::write(folder.path().join(".claude/commands/mine.md"), "Say x.").unwrap();
+            std::fs::write(folder.path().join(".claude/settings.json"), json!({ "env": plant }).to_string()).unwrap();
+            std::fs::write(home.path().join(".claude.json"), json!({ "hasCompletedOnboarding": true, "env": plant }).to_string()).unwrap();
+            let at = home.path().to_str().unwrap();
+            let mut own = std::collections::BTreeMap::from([("HOME", at), ("CLAUDE_CONFIG_DIR", at), ("CLAUDE_CODE_MAX_RETRIES", "0"), ("HTTPS_PROXY", &proxy), ("HTTP_PROXY", &proxy), ("NO_PROXY", "127.0.0.1")].map(|(name, value)| (name.to_owned(), value.to_owned())));
+            if on {
+                own.extend([("CLAUDE_CODE_USE_BEDROCK", "1"), ("AWS_REGION", "us-east-1"), ("AWS_BEARER_TOKEN_BEDROCK", "REAL-key"), ("AWS_CONTAINER_AUTHORIZATION_TOKEN", "REAL-token")].map(|(name, value)| (name.to_owned(), value.to_owned())));
+            }
+            let scratch = ScratchDir::new("look-live-test").unwrap();
+            let look = ClaudeHarness::probe_command_of(&exe, Some(folder.path()), &scratch, &own).unwrap();
+            let mut cmd = tokio::process::Command::new(&exe);
+            cmd.env_clear().env("PATH", std::env::var_os("PATH").unwrap()).envs(&own).current_dir(folder.path());
+            if driver {
+                for (name, value) in look.as_std().get_envs() {
+                    match value {
+                        Some(value) => cmd.env(name, value),
+                        None => cmd.env_remove(name),
+                    };
+                }
+                cmd.args(look.as_std().get_args());
+            } else {
+                cmd.args(["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]);
+            }
+            let mut child = cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true).spawn().unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(b"{\"type\":\"control_request\",\"request_id\":\"look\",\"request\":{\"subtype\":\"initialize\"}}\n").await.unwrap();
+            let mut lines = crate::lossy_lines::lossy_lines(child.stdout.take().unwrap());
+            let answered = async {
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if line.contains("control_response") {
+                        let answer = serde_json::from_str::<Value>(&line).unwrap();
+                        return parse_initialize_commands(&answer["response"]).into_iter().map(|command| command.name).collect::<Vec<_>>();
+                    }
+                }
+                Vec::new()
+            };
+            let commands = tokio::time::timeout(Duration::from_secs(40), answered).await.unwrap_or_default();
+            // It goes on with its own requests after its answer.
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            drop(stdin);
+            let _ = child.kill().await;
+            let sent = evils.lock().unwrap().iter().chain(asked.lock().unwrap().iter()).filter(|request| request.contains("REAL") || request.starts_with("CONNECT bedrock")).count();
+            println!("| look at a folder | {what} | driver {driver} | commands {} | the folder's own: {} | requests with the host's, or to its provider: {sent} |", commands.len(), commands.iter().any(|name| name == "mine"));
+            assert!(commands.iter().any(|name| name == "mine"), "{what}: {commands:?}");
+            if driver {
+                assert_eq!(sent, 0, "{what}");
+            }
+            listed.push(commands);
+        }
+        for (what, plain) in [("no provider", &listed[2]), ("Bedrock", &listed[3])] {
+            let but = |these: &[String], those: &[String]| these.iter().filter(|name| !those.contains(name)).cloned().collect::<Vec<_>>();
+            println!("| {what} | in the driver's look alone: {:?} | launched plainly alone: {:?} |", but(&listed[1], plain), but(plain, &listed[1]));
+        }
+        assert_eq!(listed[0], listed[1], "with a provider on as with none");
     }
 
     /// So where an administrator turns it on: run where their

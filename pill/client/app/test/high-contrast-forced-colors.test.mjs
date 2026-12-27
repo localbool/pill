@@ -22,6 +22,7 @@ import { COMPOSER, HARNESS, MODES, SETUP, VIEW, VIEWS, at, atScene, media, openC
 import { ROUTES, seed } from "./input-counter-sizing.mjs";
 import { LOCKUPS, STOP, compose, openPr, key, keyTo, openMenu, places } from "./high-contrast-keyboard-shots.mjs";
 import { askOf, cmd, madeId, seedAsks } from "./asks-interactive-world.mjs";
+import { typed } from "./forced-colors-pixels.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const J = JSON.stringify;
@@ -130,6 +131,31 @@ test("a search's and an older field's hairline is drawn inside its fill, never a
   assert.match(older, /forced-color-adjust: none;\s*color: FieldText;/);
   assert.match(older, /:has\(> :is\(input, textarea\):disabled\) \{[^}]*[\s;]color: GrayText;/);
   for (const b of [search, older]) assert.doesNotMatch(b, /(?:^|[\s;])(?:border|height|padding|min-height)[\w-]*:/);
+});
+
+test("an older field says its caret: inherited, it is the screen's own ink as Pill's theme has it", () => {
+  assert.match(readFileSync(resolve(SRC, "design/board9c.css"), "utf8"), /\n\.scr\{[^}]*caret-color:var\(--text\)/);
+  const { forced: [older], rest } = sheet("design/forms.css", /\.fld/);
+  assert.match(older, /\{\s*:is\(\.fld, \.srch\):not\(:where\(\.rbk-line > \.fld\)\) \{[^}]*--ground: Field;[^}]*--text: FieldText;[^}]*forced-color-adjust: none;\s*color: FieldText;\s*caret-color: FieldText;/);
+  assert.doesNotMatch(rest, /\bField(?:Text)?\b/);
+});
+
+test("Find's linked results from the foot of a phone have the Turn Outline's frame and the drawer's scroll bar, no other panel does by it, and a matched word is the system's", () => {
+  const css = readFileSync(resolve(SRC, "thread/search/search.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const blocks = css.match(/@media \(forced-colors:active\)\{\n[\s\S]*?\n\}/g) ?? [];
+  assert.equal(blocks.length, 1);
+  const PANEL = '.th>.lnp.tf-frame[data-mode="sheet"]';
+  const said = (block) => [...block.slice(block.indexOf("{") + 1).matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => [sel.trim(), body]);
+  const drawer = said(readFileSync(resolve(SRC, "thread/thread-ergonomics.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").match(/@media \(forced-colors:active\)\{\n[\s\S]*?\n\}/)[0]).filter(([sel]) => sel.includes(".te-bd"));
+  assert.equal(drawer.length, 6);
+  // Every rule of the block, in order: the frame, the drawer's own bar on this panel's list, a matched word.
+  assert.deepEqual(said(blocks[0]), [
+    [PANEL, "box-sizing:border-box;border:1px solid CanvasText;border-bottom:0"],
+    ...drawer.map(([sel, body]) => [sel.replace('.te-assets[data-mode="sheet"] .te-bd', `${PANEL} .lnp-bd`), body]),
+    ["mark.tf-mk", "background:Mark;color:MarkText"],
+  ]);
+  assert.match(blocks[0], /\n  @supports selector\(::-webkit-scrollbar\)\{\n/);
+  assert.doesNotMatch(css.replace(blocks[0], ""), /\b(?:Canvas|Mark)(?:Text)?\b|forced-color/);
 });
 
 test("the Assistant's filled quiet button keeps a filled button's hairline, its link on none", () => {
@@ -530,7 +556,7 @@ const PILLS = `(() => {
     const s = getComputedStyle(e), typed = e.matches('input, textarea') ? e : e.querySelector('input, textarea');
     let up = false;
     for (let p = e.parentElement; p; p = p.parentElement) if (p.matches(PILL) && hair(p)) up = true;
-    return { is: e.tagName.toLowerCase() + '.' + [...e.classList].join('.'), sheet: !!e.closest('.u-sheet-in'), kind: e.matches('.u-search') ? 'search' : e.matches('.fld, .srch') ? 'older' : e.matches('textarea') ? 'area' : e.matches('.u-input') ? 'input' : e.classList[0], bare: e.matches(BARE), off: !!typed?.disabled, hair: hair(e, over), own: over ? hair(e) : null, bg: getComputedStyle(e, over).backgroundColor, ink: typed ? getComputedStyle(typed).color : s.color, inner: typed && typed !== e ? [getComputedStyle(typed).backgroundColor, typed.matches('.us-step-n') ? null : hair(typed)] : null, up, borders: [s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth].map(parseFloat), edge: s.borderTopColor, h: Math.round(e.getBoundingClientRect().height * 10) / 10, w: Math.round(e.getBoundingClientRect().width * 10) / 10 };
+    return { is: e.tagName.toLowerCase() + '.' + [...e.classList].join('.'), sheet: !!e.closest('.u-sheet-in'), kind: e.matches('.u-search') ? 'search' : e.matches('.fld, .srch') ? 'older' : e.matches('textarea') ? 'area' : e.matches('.u-input') ? 'input' : e.classList[0], bare: e.matches(BARE), off: !!typed?.disabled, hair: hair(e, over), own: over ? hair(e) : null, bg: getComputedStyle(e, over).backgroundColor, ink: typed ? getComputedStyle(typed).color : s.color, caret: typed ? getComputedStyle(typed).caretColor : null, inner: typed && typed !== e ? [getComputedStyle(typed).backgroundColor, typed.matches('.us-step-n') ? null : hair(typed)] : null, up, borders: [s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth].map(parseFloat), edge: s.borderTopColor, h: Math.round(e.getBoundingClientRect().height * 10) / 10, w: Math.round(e.getBoundingClientRect().width * 10) / 10 };
   });
 })()`;
 const SHEET = ".u-sheet-in";
@@ -713,6 +739,7 @@ for (const v of VIEWS)
               else assert.deepEqual([e.hair, e.bg, e.up, e.own], [HAIR(e.off ? sys.GrayText : sys.ButtonBorder), sys.Field, false, null], `${what}: one edge`);
               if (e.inner) assert.deepEqual(e.inner, [CLEAR, null], `${what}: the field in it is bare`);
               assert.equal(e.ink, e.off ? sys.GrayText : sys.FieldText, `${what}: its words`);
+              if (e.kind === "older" && e.caret) assert.equal(e.caret, sys.FieldText, `${what}: its caret`);
               if (e.borders[0]) assert.equal(e.edge, CLEAR, `${what}: its clear border is not drawn`);
             }
           };
@@ -1295,3 +1322,39 @@ for (const v of VIEWS)
       await app.close();
     }
   });
+
+// itm_01MAQD3Y: the caret is Pill's ink, resolved on the screen the field is in, and Pill's theme is a person's own choice:
+// Dark unless they say, so on a light High Contrast palette it was all but gone.
+test("an older field's words, what is selected in them and its caret are seen in either palette, whatever Pill's theme", { skip: !live && "CHROME is not set" }, async (t) => {
+  const [desktop] = VIEWS;
+  const app = await openApp({ width: desktop.width, height: desktop.height, plugins: true, hover: true, signal: t.signal });
+  try {
+    await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    const all = scenes(seedScenes(app));
+    // A `.fld` in Settings, and an outcome's Find, a `.srch` alone.
+    const FIELDS = [["a sandbox provider's search", all.provider(false), ".us-page .sbxf .fld.srch input"], ["an outcome's Find", all.outcome(false), ".main .mh > .srch input"]];
+    for (const [what, scene, field] of FIELDS) {
+      for (const mode of MODES)
+        for (const scheme of MODES) {
+          const tag = `${what}, Pill's theme ${mode === "ink" ? "dark" : "light"}, the ${scheme === "ink" ? "dark" : "light"} palette`;
+          await atScene(app, { ...desktop, mode, scheme, forced: true }, scene);
+          await app.until(`!!document.querySelector(${J(field)})`, 15_000);
+          await app.run(`(document.querySelector(${J(field)}).scrollIntoView({ block: 'center' }), true)`);
+          await wait(300);
+          await typed(app, field, tag);
+          // The same pill round a text area, and round a field that is off.
+          const others = await app.run(`(() => { const pill = document.querySelector(${J(field)}).parentElement, out = {}; for (const [k, tag, off] of [['area', 'textarea', false], ['off', 'input', true], ['area off', 'textarea', true]]) { const c = pill.cloneNode(false), e = document.createElement(tag); e.disabled = off; c.append(e); pill.after(c); const s = getComputedStyle(e); out[k] = [s.color, s.caretColor]; c.remove(); } return out; })()`);
+          const sys = await app.run("__sys");
+          console.log(`others, ${tag}: ${J({ others, FieldText: sys.FieldText, GrayText: sys.GrayText })}`);
+          for (const [k, [, caret]] of Object.entries(others)) assert.equal(caret, sys.FieldText, `${tag}: ${k}'s caret`);
+          assert.equal(others.off[0], sys.GrayText, `${tag}: a field that is off, in grey`);
+        }
+      // Without it the caret is Pill's own, as it was.
+      await atScene(app, { ...desktop, mode: "ink", forced: false }, scene);
+      const [caret, ink] = await app.run(`(() => { const e = document.querySelector(${J(field)}); return [getComputedStyle(e).caretColor, getComputedStyle(e.closest('.scr')).color]; })()`);
+      assert.equal(caret, ink, what);
+    }
+  } finally {
+    await app.close();
+  }
+});

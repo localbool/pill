@@ -66,7 +66,7 @@ test("2. a kit control on the list's and the page's panel steps off the panel, a
   const panel = sheet.slice(sheet.indexOf(".alp,.adp{"), sheet.indexOf("}", sheet.indexOf(".alp,.adp{")));
   assert.match(panel, /--u-surf:var\(--u-panel\)/);
   // Step 4, P2-2: kit and legacy step are one tone, so a Sel, a chip and a kit button on one ledger never differ (Paper's
-  // --control #DEDED9 included; --u-control would be #F4F4F1, lighter than the panel).
+  // --control #DEDED9 included).
   assert.match(panel, /--step:var\(--control\)/);
   assert.match(panel, /--u-step:var\(--control\)/);
   assert.match(panel, /--u-hover:color-mix\(in srgb,var\(--control\) 60%,transparent\)/);

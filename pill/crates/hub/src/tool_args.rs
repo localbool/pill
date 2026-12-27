@@ -399,6 +399,72 @@ fn item_schema<'a>(branch: &'a Value, index: usize, out: &mut Vec<&'a Value>) {
     }
 }
 
+/// The most bytes [`kinds_at`]'s words take, each in backticks.
+const KINDS_SAID: usize = 320;
+
+/// The words `field` takes at `at` in a tool's arguments
+/// (`parts[0]`, empty at their top), each in backticks, where the schema holds
+/// it to two or more: what tells a union's kinds apart, whether each kind is
+/// a branch of its own (`oneOf`) or all are said flat, as one `enum`
+/// (`ask_raise`'s `parts`). As the schema lists them, as many as fit
+/// [`KINDS_SAID`], then `+N more`. None where the schema does not say
+/// (`ask_raise`'s `blocks`, an open branch).
+pub(crate) fn kinds_at(schema: &Value, at: &str, field: &str) -> Vec<String> {
+    let mut branches = branches_of(schema, &[schema]);
+    for step in at.split(['.', '[']).filter(|step| !step.is_empty()) {
+        let mut inner = Vec::new();
+        for branch in &branches {
+            match step.strip_suffix(']') {
+                Some(index) => index.parse().into_iter().for_each(|index| item_schema(branch, index, &mut inner)),
+                None => property_schema(branch, step, &mut inner),
+            }
+        }
+        branches = branches_of(schema, &inner);
+    }
+    let mut kinds: Vec<&str> = Vec::new();
+    for branch in &branches {
+        let mut held = Vec::new();
+        property_schema(branch, field, &mut held);
+        let words = branches_of(schema, &held).into_iter().flat_map(|one| one.get("const").into_iter().chain(one.get("enum").and_then(Value::as_array).into_iter().flatten()));
+        for word in words.filter_map(Value::as_str) {
+            if !kinds.contains(&word) {
+                kinds.push(word);
+            }
+        }
+    }
+    if kinds.len() < 2 {
+        return Vec::new();
+    }
+    let (mut said, mut used) = (Vec::new(), 0);
+    for word in &kinds {
+        used += word.len() + 4;
+        if used > KINDS_SAID {
+            said.push(format!("+{} more", kinds.len() - said.len()));
+            break;
+        }
+        said.push(format!("`{word}`"));
+    }
+    said
+}
+
+/// The value sent at `at` in a call's arguments, `at` as [`kinds_at`] reads
+/// it. None where they hold nothing there, or hold it as JSON text.
+pub(crate) fn sent_at<'a>(sent: &'a Value, at: &str) -> Option<&'a Value> {
+    at.split(['.', '[']).filter(|step| !step.is_empty()).try_fold(sent, |value, step| match step.strip_suffix(']') {
+        Some(index) => value.get(index.parse::<usize>().ok()?),
+        None => value.get(step),
+    })
+}
+
+/// The branches `schemas` stand for together ([`leaves`]).
+fn branches_of<'a>(root: &'a Value, schemas: &[&'a Value]) -> Vec<&'a Value> {
+    let mut out = Vec::new();
+    for schema in schemas {
+        leaves(schema, root, &mut out, &mut Vec::new(), 0);
+    }
+    out
+}
+
 // ------------------------------------------- where an argument went wrong
 //
 // Serde's own error names what is wrong but not where: `missing field
@@ -1988,6 +2054,56 @@ mod tests {
             assert!(said.starts_with(at) && !said.contains("single value"), "{args}: {said}");
         }
         assert!(from_args::<Asked>(json!({ "parent": null, "labels": ["a"] })).is_ok());
+    }
+
+    /// Hill-Climb Wave 16B: the kinds a union tells apart are read from the
+    /// schema a thread is served, at the place a refusal names; a field held
+    /// to no words, a path the schema does not have and an open branch give
+    /// none; and they are capped, saying how many are left.
+    #[test]
+    fn wave_16b_the_kinds_of_a_union_are_read_from_the_schema() {
+        let ask = crate::tools::offered(None).into_iter().map(|(tool, _)| tool).find(|tool| tool.name == "ask_raise").expect("ask_raise").input;
+        for (at, some) in [("parts[0]", ["`text`", "`choice`"]), ("parts[3]", ["`text`", "`approve`"]), ("attachments[1]", ["`file`", "`link`"])] {
+            let kinds = kinds_at(&ask, at, "kind");
+            for one in some {
+                assert!(kinds.iter().any(|kind| kind == one), "{at}: {one} in {kinds:?}");
+            }
+            assert!(kinds.join(", ").len() <= KINDS_SAID + 16, "{at}: {kinds:?}");
+        }
+        for (at, field) in [("", "title"), ("", "kind"), ("parts", "kind"), ("parts[0]", "question"), ("nowhere[0]", "kind"), ("parts[x]", "kind"), ("parts[0].nowhere", "kind"), ("blocks[0]", "kind"), ("parts[0].blocks[0]", "kind")] {
+            assert_eq!(kinds_at(&ask, at, field), Vec::<String>::new(), "{at} {field}");
+        }
+        // One kind alone is no choice.
+        let one = json!({ "properties": { "a": { "type": "object", "properties": { "kind": { "const": "x" } } } } });
+        assert!(kinds_at(&one, "a", "kind").is_empty());
+        // Through `$ref`, `const` and `enum` alike, each said once.
+        let two = json!({
+            "properties": { "a": { "$ref": "#/$defs/A" } },
+            "$defs": { "A": { "oneOf": [
+                { "type": "object", "properties": { "kind": { "const": "x" } } },
+                { "type": "object", "properties": { "kind": { "enum": ["y", "x"] } } },
+                true,
+            ] } }
+        });
+        assert_eq!(kinds_at(&two, "a", "kind"), ["`x`", "`y`"]);
+        let many = json!({ "oneOf": (0..100).map(|n| json!({ "type": "object", "properties": { "kind": { "const": format!("kind_{n:03}") } } })).collect::<Vec<_>>() });
+        let said = kinds_at(&many, "", "kind");
+        let shown = said.len() - 1;
+        assert_eq!(said.last().unwrap(), &format!("+{} more", 100 - shown));
+        assert!(shown > 5 && said.join(", ").len() <= KINDS_SAID + 16, "{said:?}");
+    }
+
+    /// What was sent at a place a refusal names, and nothing where the
+    /// arguments do not reach it.
+    #[test]
+    fn what_was_sent_is_found_by_its_path() {
+        let sent = json!({ "parts": [{ "of": { "rule": "r" } }, 7], "text": "[{}]" });
+        assert_eq!(sent_at(&sent, ""), Some(&sent));
+        assert_eq!(sent_at(&sent, "parts[0].of"), Some(&json!({ "rule": "r" })));
+        assert_eq!(sent_at(&sent, "parts[1]"), Some(&json!(7)));
+        for nowhere in ["parts[2]", "parts[x]", "parts.of", "gone", "text[0]", "parts[0].of.rule.deeper"] {
+            assert_eq!(sent_at(&sent, nowhere), None, "{nowhere}");
+        }
     }
 
     /// B114: an `ask_raise` refused for its arguments says where in them

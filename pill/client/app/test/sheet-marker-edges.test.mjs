@@ -209,8 +209,8 @@ test("M2: column A's number under a finger: its marker's touch area starts at th
   const col = coarse.indexOf("\n  .dlv-grid tbody th+td.is-num.has-note{padding-left:44px}");
   const colRtl = coarse.indexOf("\n  :where([dir=rtl]) .dlv-grid tbody th+td.is-num.has-note{padding-left:39px}");
   assert.ok(col > coarse.indexOf("\n  .dlv-grid td.is-num.has-note{padding-left:39px}") && colRtl > col, "column A's 44px over a number's 39, right to left's 39 over it");
-  // The row head still lies over a marker (z-index 3 over 2): the area stays clear of it instead.
-  assert.match(coarse, /\.dlv-grid th,\.dlv-grid tbody th\{z-index:3\}/);
+  // The row head still lies over a marker (z-index 4 over 2): the area stays clear of it instead.
+  assert.match(CSS, /\.dlv-grid tbody th\{left:0;top:auto;z-index:4\}/);
 });
 
 test("M1: a number stands on the right edge only when it has no alignment of its own, or right; any cell aligned right does", async () => {

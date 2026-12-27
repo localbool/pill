@@ -1850,6 +1850,19 @@ fn setup_thread_of<'a>(events: &'a [pill_proto::Event], project: &str) -> Option
     events.iter().find(|event| event.kind == pill_proto::EventKind::ProjectCreated && event.row.id == project).and_then(|event| event.detail["setup_thread"].as_str())
 }
 
+/// What an `item_file` asked to claim in the same step is answered of it,
+/// as the record holds the item after (its `item.filed` event says no
+/// claim, and a retry given back makes no event at all): `claimed`, and the
+/// claim itself when it is `claimant`'s. One that joined or gave way to
+/// open work is not claimed, and says so.
+fn say_claim(answer: &mut Value, claim: Option<&pill_proto::Claim>, claimant: &str) {
+    let held = claim.filter(|claim| claim.thread.as_str() == claimant);
+    answer["claimed"] = json!(held.is_some());
+    if let Some(claim) = held {
+        answer["claim"] = json!({ "thread": claim.thread, "epoch": claim.epoch, "lease_until": claim.lease_until });
+    }
+}
+
 /// Whether a `job_start` asks to wait for its job's end.
 fn job_waits(arguments: &Value) -> bool {
     arguments.get("wait_ms").and_then(Value::as_u64).is_some_and(|ms| ms > 0)
@@ -5145,12 +5158,15 @@ impl ArgsWrong {
 /// its schema in view), the tool's whole input schema last, on a line of
 /// its own. A refusal said as JSON (a deliverable tool's `{"code": …}`) is
 /// left whole, so it still reads as JSON: the schema line alone follows it.
-pub fn argument_hint(why: &str, tool: &ToolSpec, wrong: ArgsWrong, unseen: bool) -> String {
+/// A field missing is told, before the call line, what may stand in its
+/// place ([`missing_hint`]), read from what was `sent`.
+pub fn argument_hint(why: &str, tool: &ToolSpec, wrong: ArgsWrong, unseen: bool, sent: &Value) -> String {
     let mut said = why.to_owned();
     if wrong == ArgsWrong::None {
         return said;
     }
     if wrong == ArgsWrong::Shape && serde_json::from_str::<Value>(why).is_err() {
+        said.push_str(&missing_hint(why, tool, sent));
         said.push('\n');
         said.push_str(&expected_line(tool));
     }
@@ -5158,6 +5174,68 @@ pub fn argument_hint(why: &str, tool: &ToolSpec, wrong: ArgsWrong, unseen: bool)
         said.push_str(&format!("\nThe input schema of `{}`: {}", tool.name, without_refs(&tool.input)));
     }
     said
+}
+
+/// What `record_rows` is asked for as a `collection` that a tool of its own
+/// reads instead (Hill-Climb Wave 22B).
+const COLLECTIONS_OF_A_TOOL: &[(&str, &str)] = &[("providers", "providers_list"), ("accounts", "accounts_list")];
+
+/// What a `record_rows` call whose arguments could not be read is told when
+/// its `collection` is one of [`COLLECTIONS_OF_A_TOOL`]: the tool that reads
+/// it, in place of every collection there is. Only a tool in `among`, the
+/// caller's own; none for any other call.
+fn collection_of_a_tool(tool: &str, arguments: &Value, wrong: ArgsWrong, among: &[ToolSpec]) -> Option<String> {
+    if tool != "record_rows" || wrong != ArgsWrong::Shape {
+        return None;
+    }
+    let asked = arguments.get("collection")?.as_str()?;
+    let (_, reads) = COLLECTIONS_OF_A_TOOL.iter().find(|(collection, _)| *collection == asked)?;
+    among.iter().any(|spec| spec.name == *reads).then(|| format!("the arguments of `record_rows`: `{asked}` is no `record_rows` collection: read it with `{reads}`"))
+}
+
+/// What a call refused for a missing field is told of it, a line each: the
+/// keys it sent at its top that the tool's schema does not name (their names
+/// alone, never a value; what each may have meant is not guessed), and the
+/// words the field takes where the schema holds it to some, as it does what
+/// tells a union's kinds apart ([`crate::tool_args::kinds_at`]: `parts[0]:
+/// missing field `kind``). Those words only where what was sent there lacks
+/// the field: serde loses its place inside a tagged union, so a `kind`
+/// missing from `parts[0].of` is said of `parts[0]`, which has its own.
+/// Nothing for any other error, or one that says more than the field.
+fn missing_hint(why: &str, tool: &ToolSpec, sent: &Value) -> String {
+    let Some((at, field)) = why.lines().next().and_then(missing_field) else { return String::new() };
+    let mut said = String::new();
+    let named = tool.input.get("properties").and_then(Value::as_object);
+    if let (Some(sent), Some(named)) = (sent.as_object(), named) {
+        // A command's idempotency key is read off any call, and few
+        // schemas say it.
+        let unknown: Vec<&str> = sent.keys().map(String::as_str).filter(|key| !named.contains_key(*key) && *key != IDEMPOTENCY_KEY).collect();
+        if !unknown.is_empty() {
+            said.push_str(&format!("\nNot in its schema: {}", pill_proto::tool_run::keys_listed(unknown)));
+        }
+    }
+    if crate::tool_args::sent_at(sent, &at).and_then(Value::as_object).is_some_and(|there| !there.contains_key(field)) {
+        let kinds = crate::tool_args::kinds_at(&tool.input, &at, field);
+        if !kinds.is_empty() {
+            said.push_str(&format!("\n`{field}` is one of: {}", kinds.join(", ")));
+        }
+    }
+    said
+}
+
+/// The field a refusal's first line ends by saying is missing, and where in
+/// the arguments (`parts[0].blocks[1]`, empty at their top): each step the
+/// words before it name (`parts[0]: spec: missing field `kind``), back to the
+/// first that is no path (the tool's or the command's name).
+fn missing_field(line: &str) -> Option<(String, &str)> {
+    let (before, field) = line.strip_suffix('`')?.rsplit_once("missing field `")?;
+    if field.is_empty() || field.contains('`') {
+        return None;
+    }
+    let is_path = |step: &&str| !step.is_empty() && step.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '[' | ']'));
+    let mut steps: Vec<&str> = before.trim_end().trim_end_matches(':').rsplit(": ").take_while(is_path).collect();
+    steps.reverse();
+    Some((steps.join("."), field))
 }
 
 /// One hit of a `tool_find` answer at `level`: a tool of the caller's core
@@ -5546,6 +5624,12 @@ const LOOKUP_VERBS_NOT_ROWS: &[(&str, &[&str])] = &[("node", &["read", "open"])]
 /// The names a model reaches for to read a project's check-in ledger.
 const CHECK_IN_LEDGER_NAMES: &[&str] = &["project_get_check_in_ledger", "get_check_in_ledger", "project_check_in_ledger"];
 
+/// The names a model reaches for to read what was said in a thread, matched
+/// whole ([`lookup_hint`]): its messages are Memory's to read
+/// (`recall_read`), never its row's. Any other name of a thread's
+/// (`thread_get`, `thread_list`) reads its rows ([`LOOKUP_NOUNS`]).
+const THREAD_TRANSCRIPT_NAMES: &[&str] = &["thread_read", "thread_messages", "thread_transcript", "thread_history", "thread_tail"];
+
 /// The names a model reaches for to read how a job it started is doing,
 /// matched whole (never by the `job_` noun, whose nearest names by letters
 /// are tools that change things: `job_start`, `job_stop`), and the one tool
@@ -5636,6 +5720,17 @@ fn lookup_hint(name: &str, among: &[ToolSpec], caller: &AssistantCaller) -> Opti
     if CHECK_IN_LEDGER_NAMES.contains(&name.as_str()) && has("project_check_in_state") {
         let write = if has("project_set_check_in_ledger") { " (`project_set_check_in_ledger` writes it)" } else { "" };
         return Some(format!("read the check-in ledger with `project_check_in_state`{write}"));
+    }
+    // What was said in a thread, before its nouns: a thread's row holds none
+    // of it.
+    if THREAD_TRANSCRIPT_NAMES.contains(&name.as_str()) {
+        let row = format!("`record_rows` with `collection: \"threads\"` and `id: \"{}...\"`", ThreadId::PREFIX);
+        return match (has("recall_read"), has("record_rows")) {
+            (true, true) => Some(format!("read a thread's messages with `recall_read` (`thread`, and optional `limit`, `from_seq`, `to_seq`), its metadata with {row}")),
+            (true, false) => Some("read a thread's messages with `recall_read` (`thread`, and optional `limit`, `from_seq`, `to_seq`)".to_owned()),
+            (false, true) => Some(format!("use {row}, for its metadata only (no messages)")),
+            (false, false) => None,
+        };
     }
     if !has("record_rows") {
         return None;
@@ -7018,8 +7113,12 @@ impl Tools {
     /// caller, what its channels do and whether it may run any command-line
     /// integration ([`CLI_INTEGRATIONS_LISTED`]), never of which: the same
     /// from the first it may run to the last, whatever is connected, checked
-    /// or removed between, and as its turn is placed
-    /// (`integrations::effective_runtime_for_opening`).
+    /// or removed between. The same as its turn is placed too
+    /// (`integrations::effective_runtime_for_opening`), save for a thread
+    /// with no target and no place that names its machine: where it runs is
+    /// not known until its first turn is placed, and that turn's opening is
+    /// made before then and this list after, so the two may be listed a turn
+    /// before the opening names what they run.
     async fn raw_list_for(&self, thread: &ThreadId) -> (String, Vec<ToolSpec>) {
         // Read once for the whole list, on the record's short readers
         // ([`list_facts`]: every read by key, its line and the small channel,
@@ -7918,8 +8017,9 @@ impl Tools {
             Some(held) => held,
             None => self.held_for_on_heap(&frame.thread, &caller, is).await,
         };
+        let why = collection_of_a_tool(&frame.tool, &frame.arguments, wrong, &held).unwrap_or(why);
         match held.iter().find(|tool| tool.name == frame.tool) {
-            Some(tool) => (content, Some(argument_hint(&why, tool, wrong, unseen))),
+            Some(tool) => (content, Some(argument_hint(&why, tool, wrong, unseen, &frame.arguments))),
             None => (content, Some(why)),
         }
     }
@@ -8433,6 +8533,15 @@ impl Tools {
                         pill_proto::Output::Created { row } if frame.tool == "project_create" => {
                             if let Some(setup) = setup_thread_of(&applied.events, &row.id) {
                                 answer["setup_thread"] = json!(setup);
+                            }
+                        }
+                        // Filed with `claim`: whether it is claimed for the
+                        // thread asked, so nobody claims it again to be sure.
+                        pill_proto::Output::Filed { item, .. } if frame.tool == "item_file" && !frame.arguments["claim"].is_null() => {
+                            let claimant = frame.arguments["claim"]["thread"].as_str().unwrap_or(frame.thread.as_str());
+                            let id = item.clone();
+                            if let Ok(Some(row)) = Box::pin(self.way.record.read(move |store| store.find::<pill_proto::Item>(id.as_str()))).await {
+                                say_claim(&mut answer, row.claim.as_ref(), claimant);
                             }
                         }
                         _ => {}
@@ -9120,6 +9229,43 @@ fn split_images(tool: &str, content: &mut String) -> Vec<ToolResultImage> {
 mod tests {
     use super::*;
 
+    /// A hub whose tool list is still being made (its first thread starts)
+    /// keeps no other hub of the process from what it offers: what they
+    /// share ([`crate::runner::prompt::offered_by`]) is never held meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hub_making_its_tools_holds_up_no_other_hub() {
+        use std::sync::mpsc;
+        let dir = std::env::temp_dir().join(format!("pill-hub-offered-by-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let of = hub.tools.clone();
+        let (begun, making) = mpsc::channel::<()>();
+        let (finish, finished) = mpsc::channel::<()>();
+        let finished = Mutex::new(finished);
+        let slow = Tools::lazy(of.way.clone(), of.transcripts.clone(), of.outbox.clone(), of.past.clone(), of.decider.clone(), move || {
+            let _ = begun.send(());
+            let _ = finished.lock().unwrap().recv();
+            Catalog::build(None)
+        }, of.surfaces);
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let first = std::thread::spawn({ let (slow, thread) = (slow.clone(), thread.clone()); move || crate::runner::prompt::offered_by(&slow, &thread) });
+        making.recv_timeout(std::time::Duration::from_secs(60)).expect("the first look makes the list");
+        let (say, said) = mpsc::channel();
+        let second = std::thread::spawn(move || { let _ = say.send(Arc::strong_count(&crate::runner::prompt::offered_by(&of, &thread))); });
+        let answered = said.recv_timeout(std::time::Duration::from_secs(60));
+        assert!(!slow.catalog_is_made(), "the first is still at it");
+        finish.send(()).unwrap();
+        first.join().unwrap();
+        second.join().unwrap();
+        assert!(answered.is_ok(), "the second hub waited for the first one's list");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// VP-1: a hub with no Vault password lists its tools without a word of
     /// it; one with it, `ask_raise`'s part and the link's `mode`. Nothing
     /// else of any tool differs, and what a call is read against never does.
@@ -9766,6 +9912,19 @@ mod tests {
         assert_eq!(answer_note("ask_update", &raised(&ask)), None);
         assert_eq!(answer_note("ask_raise", &pill_proto::Output::Done), None);
         assert_eq!(answer_note("item_file", &pill_proto::Output::Done), None);
+        // Filed with `claim`: claimed for the thread asked, or said not to be
+        // (it joined open work, or another holds that).
+        let (mine, theirs) = ("thr_01JD0000000000000000000011", "thr_01JD0000000000000000000012");
+        let claim: pill_proto::Claim = serde_json::from_value(json!({ "thread": mine, "lease_until": 1_800_000, "epoch": 7 })).unwrap();
+        for (claim, claimant, said) in [
+            (Some(&claim), mine, json!({ "claimed": true, "claim": { "thread": mine, "epoch": 7, "lease_until": 1_800_000 } })),
+            (Some(&claim), theirs, json!({ "claimed": false })),
+            (None, mine, json!({ "claimed": false })),
+        ] {
+            let mut answer = json!({});
+            say_claim(&mut answer, claim, claimant);
+            assert_eq!(answer, said);
+        }
         for words in ["Sent to Inbox", "1-2 short sentences pointing to Inbox", "do not restate options"] {
             assert!(ASK_RAISED_NOTE.contains(words), "{words}");
         }
@@ -14241,12 +14400,12 @@ mod tests {
         let history = all.iter().find(|tool| tool.name == "wiki_history").unwrap();
         let shape = "the arguments of `wiki_history`: missing field `slug`";
         assert_eq!(ArgsWrong::of_text(shape), ArgsWrong::Shape);
-        let seen = argument_hint(shape, history, ArgsWrong::Shape, false);
+        let seen = argument_hint(shape, history, ArgsWrong::Shape, false, &json!({}));
         let (why, line) = seen.split_once('\n').unwrap();
         assert_eq!(why, shape);
         assert!(line.starts_with("Expected: wiki_history(") && line.contains("slug") && line.len() <= EXPECTED_MOST, "{line}");
         assert!(!seen.contains("The input schema of"), "{seen}");
-        let unseen = argument_hint(shape, history, ArgsWrong::Shape, true);
+        let unseen = argument_hint(shape, history, ArgsWrong::Shape, true, &json!({}));
         assert!(unseen.contains("\nExpected: wiki_history("), "{unseen}");
         let (_, told) = unseen.split_once("\nThe input schema of").unwrap();
         let schema: Value = serde_json::from_str(told.split_once(": ").unwrap().1).unwrap();
@@ -14254,13 +14413,13 @@ mod tests {
         // A refusal of what was asked: no line; its schema still, unseen.
         let chosen = "only a member or the hub may choose an id for a new row";
         assert_eq!(ArgsWrong::of_text(chosen), ArgsWrong::Refused);
-        assert_eq!(argument_hint(chosen, history, ArgsWrong::Refused, false), chosen);
-        let refused = argument_hint(chosen, history, ArgsWrong::Refused, true);
+        assert_eq!(argument_hint(chosen, history, ArgsWrong::Refused, false, &json!({ "page": 1 })), chosen);
+        let refused = argument_hint(chosen, history, ArgsWrong::Refused, true, &json!({}));
         assert!(!refused.contains("Expected:") && refused.starts_with(&format!("{chosen}\nThe input schema of `wiki_history`: {{")), "{refused}");
-        assert_eq!(argument_hint(shape, history, ArgsWrong::None, true), shape);
+        assert_eq!(argument_hint(shape, history, ArgsWrong::None, true, &json!({})), shape);
         let refusal = r#"{"code":"invalid_arguments","message":"`patches` names at least one edit"}"#;
-        assert_eq!(argument_hint(refusal, history, ArgsWrong::Shape, false), refusal);
-        assert!(serde_json::from_str::<Value>(argument_hint(refusal, history, ArgsWrong::Shape, true).split("\nThe input schema of").next().unwrap()).is_ok());
+        assert_eq!(argument_hint(refusal, history, ArgsWrong::Shape, false, &json!({ "page": 1 })), refusal);
+        assert!(serde_json::from_str::<Value>(argument_hint(refusal, history, ArgsWrong::Shape, true, &json!({})).split("\nThe input schema of").next().unwrap()).is_ok());
         assert_eq!((ArgsWrong::shape_if(true), ArgsWrong::shape_if(false)), (ArgsWrong::Shape, ArgsWrong::None));
         for tool in &all {
             assert!(expected_line(tool).len() <= EXPECTED_MOST, "`{}`: {}", tool.name, expected_line(tool));
@@ -14274,6 +14433,85 @@ mod tests {
         let line = expected_line(&wide);
         assert!(line.len() <= EXPECTED_MOST && line.len() > EXPECTED_MOST - 8 && line.ends_with('…'), "{} B: {line}", line.len());
         assert!(line.chars().filter(|c| *c == '日').count() > 80, "{line}");
+    }
+
+    /// Hill-Climb Wave 16B: a call refused for a missing field is told the
+    /// keys it sent that the tool's schema does not name (sorted, capped,
+    /// their names alone) and, where the field tells a union's kinds apart,
+    /// those kinds; before the call line, and nothing is read as anything
+    /// else. Any other refusal is told as before.
+    #[test]
+    fn wave_16b_a_missing_field_is_told_the_unknown_keys_and_the_kinds() {
+        let all = all_registered();
+        let tool = |name: &str| all.iter().find(|tool| tool.name == name).unwrap_or_else(|| panic!("`{name}`"));
+        let told = |name: &str, why: &str, sent: Value| argument_hint(why, tool(name), ArgsWrong::Shape, false, &sent);
+        // Run #18: `board_label` sent a message's number as `message`.
+        let why = "`board.label`: missing field `seq`";
+        let said = told("board_label", why, json!({ "message": 41_207, "set": { "status": "ready" } }));
+        assert!(said.starts_with(&format!("{why}\nNot in its schema: `message`\nExpected: board_label(")), "{said}");
+        assert!(!said.contains("41207") && !said.contains("ready"), "no value is said: {said}");
+        // Run #20: `thread_ask_peer` sent its words as `question`.
+        let said = told("thread_ask_peer", "`thread.ask_peer`: missing field `text`", json!({ "thread": "thr_x", "question": "Which port?" }));
+        assert!(said.contains("missing field `text`\nNot in its schema: `question`\nExpected: thread_ask_peer("), "{said}");
+        assert!(!said.contains("Which port"), "{said}");
+        // Another case of a field is not the field.
+        let said = told("thread_send", "`thread.send`: missing field `thread`", json!({ "Recipient": "a", "Message": "b" }));
+        assert!(said.contains("\nNot in its schema: `Message`, `Recipient`\n"), "{said}");
+        // Capped, and a key that is no plain name made one.
+        let many: serde_json::Map<String, Value> = (0..9).map(|n| (format!("k{n}`\n{}", "x".repeat(60)), json!("a secret"))).collect();
+        let said = told("board_label", why, Value::Object(many));
+        let line = said.lines().nth(1).unwrap();
+        assert!(line.starts_with("Not in its schema: `k0??xx") && line.ends_with(" +3 more") && line.len() < 260, "{line}");
+        assert!(!said.contains("a secret"), "{said}");
+        // Nothing unknown sent, an idempotency key alone, or no object: the
+        // call line alone.
+        for sent in [json!({}), json!({ "set": {} }), json!({ "idempotency_key": "k" }), Value::Null, json!("text")] {
+            assert_eq!(told("board_label", why, sent.clone()), format!("{why}\n{}", expected_line(tool("board_label"))), "{sent}");
+        }
+        // A union's kinds, where the refusal says it, and none where the
+        // schema leaves them out or the field takes any words.
+        for (at, kind) in [("parts[0]", "`choice`"), ("attachments[2]", "`picture`")] {
+            let sent = json!({ "title": "T", "parts": [{ "question": "When?" }], "attachments": [{ "kind": "link", "at": "a" }, { "kind": "link", "at": "b" }, { "at": "c.png" }] });
+            let said = told("ask_raise", &format!("`ask.raise`: {at}: missing field `kind`"), sent);
+            let line = said.lines().find(|line| line.starts_with("`kind` is one of: ")).unwrap_or_else(|| panic!("{at}: {said}"));
+            assert!(line.contains(kind) && line.len() < 400, "{at}: {line}");
+            assert!(!said.contains("Not in its schema"), "{said}");
+        }
+        for why in ["`ask.raise`: missing field `title`", "`ask.raise`: parts[0].blocks[1]: missing field `kind`"] {
+            assert_eq!(told("ask_raise", why, json!({ "parts": [{ "kind": "text", "blocks": [{ "kind": "quote" }, {}] }] })), format!("{why}\n{}", expected_line(tool("ask_raise"))));
+        }
+        // As the hub itself refuses each: a `kind` missing from an object
+        // inside a union is said of the union, which has its own, so its
+        // kinds are not the missing one's and none are told; missing from
+        // the union itself, they are. Not sent there as an object (JSON
+        // text, a list too short): none.
+        let refused = |name: &str, command: &str, sent: Value| {
+            let why = format!("`{command}`: {}", crate::tool_args::command(command, sent.clone()).expect_err("refused"));
+            assert!(why.ends_with("missing field `kind`"), "{why}");
+            let said = told(name, &why, sent);
+            assert!(said.starts_with(&format!("{why}\n")) && said.contains(&format!("\nExpected: {name}(")), "{said}");
+            said
+        };
+        let rule = "rul_01M9EP1RB5S2JDN5RBGCR35HKM";
+        let nested = refused("ask_raise", "ask.raise", json!({ "title": "Change a rule?", "parts": [{ "kind": "change", "of": { "rule": rule }, "before": "a", "after": "b" }] }));
+        assert!(!nested.contains("is one of"), "{nested}");
+        let does = |does: Value| json!({ "scope": { "kind": "project", "project": "prj_01M9EP1RB5S2JDN5RBGCR35HKM" }, "name": "Daily", "when": { "kind": "manual" }, "does": does });
+        let nested = refused("routine_propose", "routine.propose", does(json!({ "kind": "turn", "text": "Look.", "to": { "thread": "thr_01M9EP1RB5S2JDN5RBGCR35HKM" } })));
+        assert!(!nested.contains("is one of"), "{nested}");
+        let own = refused("ask_raise", "ask.raise", json!({ "title": "When?", "parts": [{ "question": "When?" }] }));
+        assert!(own.contains("\n`kind` is one of: ") && own.contains("`choice`"), "{own}");
+        for sent in [json!({ "parts": "[{\"question\": \"When?\"}]" }), json!({ "parts": [] }), Value::Null] {
+            assert!(!told("ask_raise", "`ask.raise`: parts[0]: missing field `kind`", sent.clone()).contains("is one of"), "{sent}");
+        }
+        // Wrong some other way, or a refusal that says its own way out: as
+        // before.
+        for why in ["the arguments of `board_label`: seq: invalid type: string", "the arguments of `files_grep`: missing field `query`; `pattern` is no argument of `files_grep`"] {
+            assert_eq!(told("board_label", why, json!({ "message": 1 })), format!("{why}\n{}", expected_line(tool("board_label"))), "{why}");
+        }
+        assert_eq!(missing_field("`ask.raise`: parts[0]: spec: missing field `kind`"), Some(("parts[0].spec".to_owned(), "kind")));
+        assert_eq!(missing_field("missing field `kind`"), Some((String::new(), "kind")));
+        assert_eq!(missing_field("the arguments of `x`: missing field `a`"), Some((String::new(), "a")));
+        assert_eq!(missing_field("`a` is missing"), None);
     }
 
     /// PB-4B M5: what `tool_find` says of how many it answers is what it
@@ -14426,6 +14664,28 @@ mod tests {
         }
     }
 
+    /// Wave 22B: `record_rows` asked for what a tool of its own reads names
+    /// that tool in place of every collection, only to a caller that holds
+    /// it, and only where the arguments could not be read.
+    #[test]
+    fn a_collection_a_tool_reads_is_answered_with_that_tool() {
+        let hive = held_to(every(), &AssistantCaller::Hive);
+        for (collection, reads) in COLLECTIONS_OF_A_TOOL {
+            let asked = json!({ "collection": collection });
+            assert!(serde_json::from_value::<pill_proto::reads::RowCollection>(json!(collection)).is_err(), "{collection}");
+            let told = collection_of_a_tool("record_rows", &asked, ArgsWrong::Shape, &hive).unwrap();
+            assert!(told.contains(&format!("read it with `{reads}`")) && !told.contains("unknown variant"), "{told}");
+            assert_eq!(ArgsWrong::of_text(&told), ArgsWrong::Shape);
+            let without: Vec<ToolSpec> = hive.iter().filter(|tool| tool.name != *reads).cloned().collect();
+            assert_eq!(collection_of_a_tool("record_rows", &asked, ArgsWrong::Shape, &without), None);
+            assert_eq!(collection_of_a_tool("record_rows", &asked, ArgsWrong::Refused, &hive), None);
+            assert_eq!(collection_of_a_tool("items_closed", &asked, ArgsWrong::Shape, &hive), None);
+        }
+        for asked in [json!({ "collection": "bogus" }), json!({ "collection": 5 }), json!({}), Value::Null] {
+            assert_eq!(collection_of_a_tool("record_rows", &asked, ArgsWrong::Shape, &hive), None, "{asked}");
+        }
+    }
+
     /// A name reaching to look rows up (`item_get`, `items_open`,
     /// `record_read`) is pointed at `record_rows` with its collection, and
     /// one for the check-in ledger at `project_check_in_state`: only ever
@@ -14443,7 +14703,6 @@ mod tests {
                 ("items_list", "items", None),
                 ("item_show", "items", Some("itm_")),
                 ("thread_get", "threads", Some("thr_")),
-                ("thread_read", "threads", Some("thr_")),
                 ("ask_read", "asks", Some("ask_")),
                 ("Outcome.Get", "outcomes", Some("out_")),
                 ("roles-list", "roles", None),
@@ -14623,6 +14882,42 @@ mod tests {
             let without: Vec<ToolSpec> = held.iter().filter(|spec| spec.name != "job_output").cloned().collect();
             for asked in JOB_STATUS_NAMES {
                 assert_eq!(lookup_hint(asked, &without, &caller), None, "{asked}");
+            }
+        }
+    }
+
+    /// Hill-Climb Wave 16B: a name reaching for what was said in a thread is
+    /// pointed at `recall_read`, by arguments its schema has, and at
+    /// `record_rows` for the thread's metadata; with no `recall_read` held,
+    /// at `record_rows` for its metadata only. A thread's other names read
+    /// its rows as before.
+    #[test]
+    fn wave_16b_a_threads_messages_are_read_with_recall_read() {
+        for caller in [AssistantCaller::Hive, WORKER, AssistantCaller::Work, AssistantCaller::Owner] {
+            let held = held_to(every(), &caller);
+            let less = |gone: &[&str]| -> Vec<ToolSpec> { held.iter().filter(|tool| !gone.contains(&tool.name.as_str())).cloned().collect() };
+            let recall = held.iter().find(|tool| tool.name == "recall_read").unwrap_or_else(|| panic!("{caller:?} holds recall_read"));
+            for asked in THREAD_TRANSCRIPT_NAMES.iter().copied().chain(["Thread.Tail", "thread-read"]) {
+                let said = lookup_hint(asked, &held, &caller).unwrap_or_else(|| panic!("{asked}"));
+                assert!(said.starts_with("read a thread's messages with `recall_read` (") && said.contains("metadata with `record_rows` with `collection: \"threads\"` and `id: \"thr_...\"`"), "{asked}: {said}");
+                // Every argument it names is one of the tool's own.
+                let (args, _) = said.split_once("`recall_read` (").unwrap().1.split_once(')').unwrap();
+                let args: Vec<&str> = args.split('`').skip(1).step_by(2).collect();
+                assert_eq!(args, ["thread", "limit", "from_seq", "to_seq"]);
+                for arg in args {
+                    assert!(recall.input["properties"].get(arg).is_some(), "`{arg}` is no argument of `recall_read`: {}", recall.input);
+                }
+                let refused = not_one_of(asked, &held, &caller);
+                assert!(refused.matches("`recall_read`").count() == 1 && refused.matches("`record_rows`").count() == 1, "{refused}");
+                let said = lookup_hint(asked, &less(&["recall_read"]), &caller).unwrap();
+                assert!(said.contains("`record_rows`") && said.contains("metadata only") && !said.contains("recall_read"), "{asked}: {said}");
+                let said = lookup_hint(asked, &less(&["record_rows"]), &caller).unwrap();
+                assert!(said.contains("`recall_read`") && !said.contains("record_rows"), "{asked}: {said}");
+                assert_eq!(lookup_hint(asked, &less(&["recall_read", "record_rows"]), &caller), None, "{asked}");
+            }
+            for asked in ["thread_get", "thread_list", "threads_list", "thread_show"] {
+                let said = lookup_hint(asked, &held, &caller).unwrap_or_else(|| panic!("{asked}"));
+                assert!(said.starts_with("use `record_rows` with `collection: \"threads\"`") && !said.contains("recall_read"), "{asked}: {said}");
             }
         }
     }

@@ -242,7 +242,7 @@ const TABLE: readonly Preset[] = [
 /** The tones that follow by rule in every preset: a control, the menu's cursor, the primary button. */
 const whole = (p: Said, shade: Shade): PaletteMode => ({
   ...p,
-  control: shade === "dark" ? p.float : p.ground,
+  control: p.float,
   control_g: p.panel,
   float_step: shade === "dark" ? p.panel : p.ground,
   button: p.text,
@@ -335,8 +335,9 @@ export function wholeCustom(c: CustomThemePalette, shade: Shade, base: Palette =
   const ground = up(c.ground) ?? b.ground;
   const panel = up(c.panel) ?? b.panel;
   const control = up(c.control) ?? b.control;
-  // As a preset's: Dark's control is its float; Light's control is its paper, and its float a step past the panel.
-  const float = up(c.float) ?? (shade === "dark" && control !== ground ? control : stepFrom(panel, shade, 1.08));
+  // As a preset's, the float is the control's tone; where that is all but the page's or the panel's own, so a menu in it
+  // would not be seen, a step past the panel.
+  const float = up(c.float) ?? ([ground, panel].every((s) => contrast(control, s) >= 1.05) ? control : stepFrom(panel, shade, 1.08));
   const surfaces: Hex[] = [ground, panel, control, float];
   const text = readable(up(c.text) ?? b.text, shade, [ground, panel], 3);
   const muted = up(c.text_muted) ?? b.text_muted;

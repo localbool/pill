@@ -21,7 +21,7 @@ use pill_proto::ask::HOST_FILE_PART;
 use pill_proto::node_files::HostRead;
 use pill_proto::wire::{Carries, HarnessSignInAction, HarnessSignInOrder, HarnessUpdatesAction, HarnessUpdatesOrder, HARNESS_SIGN_IN_ERROR, HARNESS_UPDATE_ERROR};
 use pill_proto::wire::{ChangesFrame, ChangesScope, ConnectionCheckFrame, ConnectionCheckOrder, FindFiles, ForgeFrame, ForgeOrder, HubFrame, ListFolder, ListVolumes, NodeFrame, ReadChanges, ReadFile, ReadRewind, RecentFiles, RevealFile, RewindFrame, RewindOrder};
-use pill_proto::{Actor, Item, NodeFindArgs, NodeId, NodeListArgs, NodeReadArgs, NodeRecentArgs, NodeRevealArgs, NodeVolumesArgs, Place, Project, ProjectId, Thread, ThreadId, ThreadState};
+use pill_proto::{Actor, IntegrationProfileId, Item, NodeFindArgs, NodeId, NodeListArgs, NodeReadArgs, NodeRecentArgs, NodeRevealArgs, NodeVolumesArgs, Place, Project, ProjectId, Thread, ThreadId, ThreadState};
 use pill_record::SqliteStore;
 use serde_json::{json, Value};
 use pill_sync::Read;
@@ -218,6 +218,17 @@ pub struct Files {
     /// that ends ([`Files::connection_ended`]); any other waits on through
     /// a reconnect, its node holding its answer for the newer connection.
     waiting: Mutex<HashMap<(NodeId, String), Waiter>>,
+    /// Each profile being wiped off a node now, by the node, its integration
+    /// and its slug ([`Files::wipe_turn`]): it ends as its turn is dropped.
+    wiping: Mutex<HashMap<ProfileOnNode, tokio::sync::watch::Receiver<()>>>,
+    /// Each removed profile whose folder and secrets its node has not said are
+    /// gone, by which removal it was: a node addresses both by the slug, so a
+    /// profile added since under it is kept from them until they are
+    /// ([`Files::ensure_profile_clean`]). Kept while the node is away, for
+    /// they are still on it.
+    unwiped: Mutex<HashMap<ProfileOnNode, u64>>,
+    /// The last removal's number.
+    removals: AtomicU64,
     /// Jobs run on nodes, and what they print (`crate::jobs`).
     jobs: std::sync::OnceLock<Arc<crate::jobs::Jobs>>,
     /// The way in: where the hub keeps files, and whose a thread's are
@@ -286,8 +297,9 @@ pub struct Files {
     oauth_capture: Mutex<HashMap<NodeId, bool>>,
     /// Whether each node hands a sign-in's return to the program that waits
     /// for it there ([`pill_proto::wire::OAUTH_CALLBACK_DELIVER_FEATURE`]),
-    /// a cloud sandbox's included.
-    oauth_deliver: Mutex<HashMap<NodeId, bool>>,
+    /// a cloud sandbox's included; and whether it says what came of it
+    /// ([`pill_proto::wire::OAUTH_CALLBACK_ACK_FEATURE`]).
+    oauth_deliver: Mutex<HashMap<NodeId, (bool, bool)>>,
     /// Which nodes said they run integrations they keep for threads
     /// elsewhere ([`pill_proto::integrations_exec::INTEGRATION_EXEC_FEATURE`]),
     /// as each last said.
@@ -332,6 +344,9 @@ pub struct Files {
     /// Whether each node said it lists what a checkpoint keeps
     /// ([`pill_proto::wire::GIT_CHECKPOINT_BRANCHES_FEATURE`]).
     git_checkpoint_branches: Mutex<HashMap<NodeId, bool>>,
+    /// Whether each node said it takes a bridge of several packs
+    /// ([`pill_proto::wire::GIT_BRIDGE_MULTIPACK_FEATURE`]).
+    git_bridge_multipack: Mutex<HashMap<NodeId, bool>>,
     /// Which nodes said they check a stdio MCP server's sign-in themselves
     /// ([`pill_proto::integrations_exec::INTEGRATION_MCP_PROBE_FEATURE`]).
     integration_mcp_probe: Mutex<HashMap<NodeId, bool>>,
@@ -521,6 +536,9 @@ impl Files {
             nonce: order_nonce(),
             next: AtomicU64::new(1),
             waiting: Mutex::new(HashMap::new()),
+            wiping: Mutex::new(HashMap::new()),
+            unwiped: Mutex::new(HashMap::new()),
+            removals: AtomicU64::new(0),
             jobs: std::sync::OnceLock::new(),
             way: std::sync::OnceLock::new(),
             hub_data_walls: std::sync::OnceLock::new(),
@@ -549,6 +567,7 @@ impl Files {
             git_handoff: Mutex::new(HashMap::new()),
             git_fetch_refs: Mutex::new(HashMap::new()),
             git_checkpoint_branches: Mutex::new(HashMap::new()),
+            git_bridge_multipack: Mutex::new(HashMap::new()),
             integration_mcp_probe: Mutex::new(HashMap::new()),
             integration_mcp_json_probe: Mutex::new(HashMap::new()),
             integration_custom_plugins: Mutex::new(HashMap::new()),
@@ -982,7 +1001,7 @@ impl Files {
         self.files_reveal.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), reveal);
         let catches = !sandbox && features.iter().any(|feature| feature == pill_proto::wire::OAUTH_CAPTURE_FEATURE);
         self.oauth_capture.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), catches);
-        let delivers = features.iter().any(|feature| feature == pill_proto::wire::OAUTH_CALLBACK_DELIVER_FEATURE);
+        let delivers = [pill_proto::wire::OAUTH_CALLBACK_DELIVER_FEATURE, pill_proto::wire::OAUTH_CALLBACK_ACK_FEATURE].map(|of| features.iter().any(|feature| feature == of)).into();
         self.oauth_deliver.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), delivers);
         // A sandbox's link saves nothing on the owner's machines, as it
         // reveals nothing there.
@@ -1029,6 +1048,8 @@ impl Files {
         self.git_fetch_refs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), fetch_refs);
         let checkpoint_branches = handoffs && features.iter().any(|feature| feature == pill_proto::wire::GIT_CHECKPOINT_BRANCHES_FEATURE);
         self.git_checkpoint_branches.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), checkpoint_branches);
+        let bridge_multipack = handoffs && features.iter().any(|feature| feature == pill_proto::wire::GIT_BRIDGE_MULTIPACK_FEATURE);
+        self.git_bridge_multipack.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), bridge_multipack);
         let mcp_probes = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_MCP_PROBE_FEATURE);
         self.integration_mcp_probe.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), mcp_probes);
         let mcp_json_probes = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_MCP_JSON_PROBE_FEATURE);
@@ -1147,6 +1168,7 @@ impl Files {
         drop_from(&self.git_handoff, node);
         drop_from(&self.git_fetch_refs, node);
         drop_from(&self.git_checkpoint_branches, node);
+        drop_from(&self.git_bridge_multipack, node);
         drop_from(&self.integration_mcp_probe, node);
         drop_from(&self.integration_mcp_json_probe, node);
         drop_from(&self.integration_custom_plugins, node);
@@ -1224,6 +1246,7 @@ impl Files {
             || has(&self.git_handoff, node)
             || has(&self.git_fetch_refs, node)
             || has(&self.git_checkpoint_branches, node)
+            || has(&self.git_bridge_multipack, node)
             || has(&self.integration_owner_step_stream, node)
             || has(&self.integration_owner_step_input, node)
             || has(&self.integration_exec_stdin, node)
@@ -1379,13 +1402,19 @@ impl Files {
     /// Whether `node`, connected now, hands a sign-in's return to its own
     /// program that waits for it.
     pub(crate) fn takes_oauth_return(&self, node: &NodeId) -> bool {
-        self.oauth_deliver.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false) && self.outbox.connected(node)
+        self.oauth_deliver.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).is_some_and(|(takes, _)| *takes) && self.outbox.connected(node)
+    }
+
+    /// Whether `node` says what came of a return it was given to hand on.
+    pub(crate) fn acks_oauth_return(&self, node: &NodeId) -> bool {
+        self.oauth_deliver.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).is_some_and(|(_, acks)| *acks)
     }
 
     /// A frame of [`crate::oauth_capture`]'s, to `node`: lost where it is
-    /// away. An order is given again as it connects.
-    pub(crate) fn send_oauth_capture(&self, node: &NodeId, frame: &HubFrame) {
-        self.outbox.send(node, frame);
+    /// away, which is then said (`false`). An order is given again as it
+    /// connects; a return handed on is not.
+    pub(crate) fn send_oauth_capture(&self, node: &NodeId, frame: &HubFrame) -> bool {
+        self.outbox.send(node, frame)
     }
 
     /// Refused at once for a node that does not show paths (a headless
@@ -3869,6 +3898,15 @@ impl Files {
         self.takes_git_handoff(node) && self.git_checkpoint_branches.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
+    /// Whether `node` is connected now and said, at its last welcome, that
+    /// it takes a bridge of several packs
+    /// ([`pill_proto::wire::GIT_BRIDGE_MULTIPACK_FEATURE`]), beside branch
+    /// handoffs. One without it is sent a single pack of at most
+    /// [`pill_proto::wire::GIT_HANDOFF_BRIDGE_MOST`].
+    pub fn takes_git_bridge_multipack(&self, node: &NodeId) -> bool {
+        self.takes_git_handoff(node) && self.git_bridge_multipack.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
     /// The name a node goes by, for what is said to a thread.
     pub(crate) fn node_name(&self, node: &NodeId) -> String {
         self.name_of(node)
@@ -4165,14 +4203,162 @@ impl Files {
         self.integration_local_permission.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
+    fn wiping(&self) -> std::sync::MutexGuard<'_, HashMap<ProfileOnNode, tokio::sync::watch::Receiver<()>>> {
+        self.wiping.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn unwiped(&self) -> std::sync::MutexGuard<'_, HashMap<ProfileOnNode, u64>> {
+        self.unwiped.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The turn of a wipe of a profile's slug on a node: one at a time, and
+    /// until it is dropped no order that reads or writes that profile there is
+    /// sent ([`Files::integration_checked`]), nor is its MCP server among what
+    /// the node may start ([`Files::wipe_pending`]). A removal takes it before
+    /// the record says the profile is gone, so nothing of a profile added
+    /// since can reach the node first. An order sent before is not waited
+    /// for: the wipe ends what it runs.
+    pub(crate) async fn wipe_turn(self: &Arc<Self>, key: &ProfileOnNode) -> OwnedWipeTurn {
+        let over = self.wipe_slot(key).await;
+        WipeTurn { files: self.clone(), key: key.clone(), _over: over }
+    }
+
+    /// Waits until no wipe of `key` is under way, and is the next.
+    async fn wipe_slot(&self, key: &ProfileOnNode) -> tokio::sync::watch::Sender<()> {
+        loop {
+            {
+                let mut wiping = self.wiping();
+                if !wiping.contains_key(key) {
+                    let (over, until) = tokio::sync::watch::channel(());
+                    wiping.insert(key.clone(), until);
+                    return over;
+                }
+            }
+            self.wiped(key).await;
+        }
+    }
+
+    /// Waits while the profile is being wiped, if it is.
+    async fn wiped(&self, key: &ProfileOnNode) {
+        loop {
+            let Some(mut until) = self.wiping().get(key).cloned() else { return };
+            // Nothing is ever sent on it: it ends with its turn.
+            while until.changed().await.is_ok() {}
+        }
+    }
+
+    /// A profile was removed, and what it kept on its node is not wiped yet:
+    /// which removal this is. Its turn is held.
+    pub(crate) fn mark_unwiped(&self, key: &ProfileOnNode) -> u64 {
+        let removal = self.removals.fetch_add(1, Ordering::Relaxed) + 1;
+        self.unwiped().insert(key.clone(), removal);
+        removal
+    }
+
+    /// The removal whose files may still be there, if any.
+    pub(crate) fn unwiped_since(&self, key: &ProfileOnNode) -> Option<u64> {
+        self.unwiped().get(key).copied()
+    }
+
+    /// The node said that `removal`'s files are gone: not so of a later one's.
+    /// Its turn is held, and what waits for it is told as that ends.
+    pub(crate) fn clear_unwiped(&self, key: &ProfileOnNode, removal: u64) -> bool {
+        let mut unwiped = self.unwiped();
+        let same = unwiped.get(key) == Some(&removal);
+        if same {
+            unwiped.remove(key);
+        }
+        same
+    }
+
+    /// Whether a removed profile's sign-in may still be under this slug there.
+    pub(crate) fn wipe_pending(&self, key: &ProfileOnNode) -> bool {
+        self.wiping().contains_key(key) || self.unwiped().contains_key(key)
+    }
+
+    /// Whether that is so of any profile of `integration` there: asked before
+    /// the record is read for which one.
+    pub(crate) fn wipes_pending_of(&self, node: &NodeId, integration: &str) -> bool {
+        let of = |key: &ProfileOnNode| key.0 == *node && key.1 == integration;
+        self.wiping().keys().any(of) || self.unwiped().keys().any(of)
+    }
+
+    /// Before anything of a profile starts on its node: what one removed from
+    /// under its slug left there is wiped first, now where it was not yet.
+    /// Whether it was by this. An error where it could not be: nothing of the
+    /// profile may start, for it would start signed in as the one removed.
+    pub(crate) async fn ensure_profile_clean(&self, key: &ProfileOnNode) -> Result<bool, IntegrationCallError> {
+        use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, PAIR_STEP_MS};
+        self.wiped(key).await;
+        if self.unwiped_since(key).is_none() {
+            return Ok(false);
+        }
+        let _turn = WipeTurn { files: self, key: key.clone(), _over: self.wipe_slot(key).await };
+        let Some(removal) = self.unwiped_since(key) else { return Ok(false) };
+        let (node, integration, profile) = key;
+        let op = IntegrationOp::ProfileWipe { integration_id: integration.clone(), profile: profile.clone() };
+        let not_clean = |why: &str| IntegrationCallError::Other(format!("a removed profile's sign-in is still on {}, under this profile's name, and could not be cleared yet: {why}", self.name_of(node)));
+        match self.integration_asked(node, op, Duration::from_millis(PAIR_STEP_MS), false).await? {
+            IntegrationResult::ProfileWiped { .. } => {
+                self.clear_unwiped(key, removal);
+                Ok(true)
+            }
+            IntegrationResult::Refused { reason } => Err(not_clean(&reason)),
+            _ => Err(not_clean("the machine answered something else")),
+        }
+    }
+
+    /// Whether an order of a profile may go to its node now, `planned` for that
+    /// very profile, or for none (a connection's own use, a setup before there
+    /// is one). What a removed one left there under its slug is wiped first
+    /// ([`Files::ensure_profile_clean`]); then the record must hold the profile
+    /// still ([`crate::integrations::profile_still_on`]), whether or not a wipe
+    /// was pending: an order of a removed one's, sent after its wipe, would
+    /// put back what was wiped, for the next of that name to find. But for one
+    /// that only clears, locks or looks.
+    async fn may_go(&self, key: &ProfileOnNode, planned: Option<&IntegrationProfileId>, op: &pill_proto::integrations_exec::IntegrationOp) -> Result<(), IntegrationCallError> {
+        use pill_proto::integrations_exec::IntegrationOp;
+        let keeps_nothing = matches!(op, IntegrationOp::ProfileSecretClear { .. } | IntegrationOp::ProfileSecretsStatus { .. } | IntegrationOp::ExtensionPairCancel { .. } | IntegrationOp::ExtensionPairRevoke { .. } | IntegrationOp::VaultLock { .. });
+        // A run is let go to where its profile was before it moved: its own
+        // sign-in is there still, and stops a metered session begun there.
+        let moved_too = matches!(op, IntegrationOp::Exec { .. });
+        loop {
+            if self.wipe_pending(key) {
+                self.ensure_profile_clean(key).await?;
+            }
+            if let Some(way) = self.way.get().and_then(std::sync::Weak::upgrade).filter(|_| !keeps_nothing) {
+                let (of, planned) = (key.clone(), planned.cloned());
+                match way.record.read(move |store| crate::integrations::profile_still_on(store, &of, planned.as_ref(), moved_too)).await {
+                    Ok(true) => {}
+                    Ok(false) => return Err(IntegrationCallError::Other("that profile was removed, or moved to another machine".into())),
+                    Err(err) => return Err(IntegrationCallError::Other(format!("whether that profile was removed could not be read: {err}"))),
+                }
+            }
+            // Removed as the record was read: looked at again.
+            if !self.wipe_pending(key) {
+                return Ok(());
+            }
+        }
+    }
+
     /// An integration run on the node that keeps it, or a step of an
     /// extension's setup there, waited for at most `wait`. Refused at once
     /// for a node that is away or does not run them. The order's id is the
     /// hub's own; nothing secret is in it. Why it failed, in words; see
     /// [`Files::integration_checked`] to tell a machine away or silent from
     /// the rest.
+    ///
+    /// One of a profile goes by [`Files::integration_for_profile`] instead.
     pub async fn integration(&self, node: &NodeId, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, String> {
         self.integration_checked(node, op, wait).await.map_err(IntegrationCallError::into_message)
+    }
+
+    /// [`Files::integration`] of an order that reads or writes what a profile
+    /// keeps there: `profile` is the very one it was planned for, none where it
+    /// was for none. Refused once that one is removed, whoever has its slug by
+    /// then ([`Files::may_go`]).
+    pub async fn integration_for_profile(&self, node: &NodeId, profile: Option<&IntegrationProfileId>, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, String> {
+        self.integration_checked_for_profile(node, profile, op, wait).await.map_err(IntegrationCallError::into_message)
     }
 
     /// Whether `node` is there and may be sent `op` now: what
@@ -4190,6 +4376,20 @@ impl Files {
     /// nothing the call itself did), or anything else (a machine from
     /// before, a refusal, an unexpected answer).
     pub(crate) async fn integration_checked(&self, node: &NodeId, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
+        // Said by whoever plans it, or a removed profile's could not be told.
+        debug_assert!(op.profile_scope().is_none() || self.way.get().is_none(), "an order of a profile says which: `integration_for_profile`");
+        self.integration_checked_for_profile(node, None, op, wait).await
+    }
+
+    /// [`Files::integration_checked`], as [`Files::integration_for_profile`].
+    pub(crate) async fn integration_checked_for_profile(&self, node: &NodeId, profile: Option<&IntegrationProfileId>, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
+        // After a wipe of its profile's slug there, never beside it, nor on
+        // what a removed one left. No turn is held while it runs: a removal
+        // ends it.
+        let key = op.profile_scope().map(|(integration, slug)| (node.clone(), integration.to_owned(), slug.to_owned()));
+        if let Some(key) = key {
+            Box::pin(self.may_go(&key, profile, &op)).await?;
+        }
         self.integration_asked(node, op, wait, false).await
     }
 
@@ -4200,6 +4400,7 @@ impl Files {
         self.integration_asked(node, op, wait, true).await
     }
 
+    /// Either, past any wipe of its profile: a wipe itself too.
     async fn integration_asked(&self, node: &NodeId, mut op: pill_proto::integrations_exec::IntegrationOp, wait: Duration, on_connection: bool) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
         if !self.outbox.connected(node) {
             return Err(IntegrationCallError::Transport(away(&self.name_of(node))));
@@ -6158,6 +6359,36 @@ fn confinement_tier(features: &[String]) -> Option<&'static str> {
     }
 }
 
+/// A profile where it is kept: the node, its integration and its slug.
+pub(crate) type ProfileOnNode = (NodeId, String, String);
+
+/// A wipe's turn ([`Files::wipe_turn`]), over once dropped.
+pub(crate) struct WipeTurn<F: std::ops::Deref<Target = Files>> {
+    files: F,
+    key: ProfileOnNode,
+    /// Dropped after `key` is let go of, which wakes whatever waits for it.
+    _over: tokio::sync::watch::Sender<()>,
+}
+
+/// One that outlives the call it was taken in: a removal's, held from before
+/// the record is told until its machine has answered.
+pub(crate) type OwnedWipeTurn = WipeTurn<Arc<Files>>;
+
+impl<F: std::ops::Deref<Target = Files>> Drop for WipeTurn<F> {
+    fn drop(&mut self) {
+        self.files.wiping().remove(&self.key);
+        // Clean, or never removed after all: an MCP server left out of what
+        // the node may start meanwhile is among it again.
+        if self.files.unwiped_since(&self.key).is_none() {
+            if let Some(way) = self.files.way.get().and_then(std::sync::Weak::upgrade) {
+                if let Some(mcp) = way.mcp.get() {
+                    mcp.refresh_soon();
+                }
+            }
+        }
+    }
+}
+
 /// Why an integration call did not run ([`Files::integration_checked`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum IntegrationCallError {
@@ -6452,6 +6683,7 @@ mod tests {
                     claim_item: None,
                     claim_lease_ms: None,
                     expected_holder_role: None,
+                    sandbox_image: None,
                     first_message: None,
                     speed: None,
                     source: None,
@@ -6566,6 +6798,7 @@ mod tests {
                 claim_item: None,
                 claim_lease_ms: None,
                 expected_holder_role: None,
+                sandbox_image: None,
                 first_message: None,
                 speed: None,
                 source: None,
@@ -6641,6 +6874,7 @@ mod tests {
                     claim_item: None,
                     claim_lease_ms: None,
                     expected_holder_role: None,
+                    sandbox_image: None,
                     first_message: None,
                     speed: None,
                     source: None,
@@ -7089,7 +7323,7 @@ mod waiting_tests {
     /// let go with the node.
     #[test]
     fn a_nodes_git_fetch_refs_is_taken_beside_handoffs_and_let_go_with_it() {
-        use pill_proto::wire::{GIT_CHECKPOINT_BRANCHES_FEATURE, GIT_FETCH_REFS_FEATURE, GIT_HANDOFF_FEATURE};
+        use pill_proto::wire::{GIT_BRIDGE_MULTIPACK_FEATURE, GIT_CHECKPOINT_BRANCHES_FEATURE, GIT_FETCH_REFS_FEATURE, GIT_HANDOFF_FEATURE};
         let dir = std::env::temp_dir().join(format!("pill-files-fetch-refs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -7118,6 +7352,12 @@ mod waiting_tests {
         assert!(!files.takes_git_checkpoint_branches(&node), "never without handoffs");
         files.note_features(&node, &said(&[GIT_HANDOFF_FEATURE, GIT_CHECKPOINT_BRANCHES_FEATURE]), true);
         assert!(files.takes_git_checkpoint_branches(&node));
+        // And `git_bridge_multipack`.
+        assert!(!files.takes_git_bridge_multipack(&node), "a node from before it");
+        files.note_features(&node, &said(&[GIT_BRIDGE_MULTIPACK_FEATURE]), false);
+        assert!(!files.takes_git_bridge_multipack(&node), "never without handoffs");
+        files.note_features(&node, &said(&[GIT_HANDOFF_FEATURE, GIT_BRIDGE_MULTIPACK_FEATURE]), false);
+        assert!(files.takes_git_bridge_multipack(&node));
         files.forget_node(&node);
         assert!(!files.holds(&node), "let go with the node");
         let _ = std::fs::remove_dir_all(&dir);
@@ -8705,8 +8945,8 @@ pub fn isolate_home_gate(op: &pill_proto::integrations_exec::IntegrationOp, isol
 /// ([`pill_proto::integrations_exec::IntegrationOp::needs_owner_step_terminal_feature`]).
 pub fn owner_step_terminal_gate(op: &pill_proto::integrations_exec::IntegrationOp, terminal: bool, machine: &str) -> Result<(), String> {
     // Plain words the setup sheet shows as they are: never "pill.dev",
-    // which it reads as code and replaces with its own "The window was
-    // closed before you signed in", the very words this is here to replace.
+    // which it reads as code and replaces with its own "Uber's sign-in
+    // could not finish", which says nothing of the update this asks for.
     if op.needs_owner_step_terminal_feature() && !terminal {
         return Err(format!("{machine} runs a Pill from before sign-ins that open their own window: update Pill on that machine, then try again"));
     }
@@ -9149,7 +9389,7 @@ mod integration_gate_tests {
     /// runs at a terminal (Uber's `uber login`), one-shot or live, goes only
     /// to a node that says `integration_owner_step_terminal`; one from
     /// before is told to update, never sent one to run on pipes and fail as
-    /// "the window was closed".
+    /// a sign-in that "could not finish".
     #[test]
     fn a_sign_in_at_a_terminal_is_never_sent_to_a_node_that_cannot_open_one() {
         use pill_proto::integrations_exec::OwnerStep;

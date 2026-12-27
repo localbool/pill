@@ -61,6 +61,20 @@ describe("the rules", () => {
     for (const k of ["PageUp", "ArrowUp", "Home"]) assert.equal(S.upKey(k), true, k);
     for (const k of ["PageDown", "ArrowDown", "End", " ", "a"]) assert.equal(S.upKey(k), false, k);
   });
+  test("the keys that scroll it: none a field takes for its caret, no Space that presses a button, none already taken", () => {
+    const on = (is = "", extra = {}) => ({ isContentEditable: false, closest: (sel) => (is && sel.split(",").includes(is) ? {} : null), ...extra });
+    const does = (key, target, defaultPrevented = false) => S.scrollKey({ key, target, defaultPrevented });
+    const pages = ["PageUp", "PageDown"];
+    const caret = ["ArrowUp", "ArrowDown", "Home", "End", " "];
+    for (const k of [...pages, ...caret]) {
+      assert.equal(does(k, on()), true, `on the transcript: ${k}`);
+      assert.equal(does(k, null), true, `on nothing: ${k}`);
+      assert.equal(does(k, on(), true), false, `taken: ${k}`);
+      for (const field of [on("input"), on("textarea"), on("select"), on("", { isContentEditable: true })]) assert.equal(does(k, field), pages.includes(k), `typed: ${k}`);
+      for (const press of ["button", "a[href]", "summary", "[role=button]"]) assert.equal(does(k, on(press)), k !== " ", `${press}: ${k}`);
+    }
+    for (const k of ["a", "Enter", "Escape", "Tab", "ArrowLeft", "ArrowRight", "Shift"]) assert.equal(does(k, on()), false, k);
+  });
 });
 
 describe("scrolled by hand, or only tapped (n2)", () => {
@@ -95,6 +109,39 @@ describe("scrolled by hand, or only tapped (n2)", () => {
     h.hand(405);
     h.clear(405);
     assert.equal(h.scrolled(100), false);
+  });
+  test("the scrollbar held is a hand for as long as it is, however long it rests first; past 8px, as any", () => {
+    const { h, clock } = at();
+    h.hold(1000);
+    clock.t += 10 * S.HAND_SCROLL_MS;
+    assert.deepEqual([h.scrolled(1006), h.scrolled(992), h.scrolled(991)], [false, false, true]);
+    clock.t += 10 * S.HAND_SCROLL_MS;
+    assert.equal(h.letGo(991), true);
+    // Let go of: what moves the transcript later is nobody's.
+    clock.t += S.HAND_SCROLL_MS + 1;
+    assert.deepEqual([h.scrolled(700), h.letGo(700)], [false, false]);
+  });
+  test("let go of before its scroll is said, or a page still sliding from a press beside the thumb: its own", () => {
+    const quick = at().h;
+    quick.hold(1000);
+    assert.equal(quick.letGo(900), true, "read as it is let go of");
+    const slide = at();
+    slide.h.hold(1000);
+    assert.equal(slide.h.letGo(1000), false);
+    slide.clock.t += 100;
+    assert.deepEqual([slide.h.scrolled(994), slide.h.scrolled(940)], [false, true]);
+    // A press that moved nothing, and the shell's move well after it.
+    const still = at();
+    still.h.hold(1000);
+    still.h.letGo(1000);
+    still.clock.t += S.HAND_SCROLL_MS + 1;
+    assert.equal(still.h.scrolled(700), false);
+  });
+  test("a field opened or closed, or Find's jump, lets go of the scrollbar too", () => {
+    const { h } = at();
+    h.hold(1000);
+    h.clear(1000);
+    assert.deepEqual([h.scrolled(500), h.letGo(500)], [false, false]);
   });
 });
 

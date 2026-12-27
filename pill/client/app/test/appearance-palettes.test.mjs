@@ -42,6 +42,33 @@ test("every pair the app draws: 4.5:1 or more in every palette, 7:1 in High Cont
   assert.deepEqual(low, []);
 });
 
+test("a control is the float's tone in Dark and Light: a step past the panel, never the page, and its words read on it", () => {
+  each((p, m, _shade, at) => {
+    assert.equal(m.control, m.float, at);
+    assert.ok(contrast(m.control, m.panel) >= 1.08 && contrast(m.control, m.ground) > contrast(m.panel, m.ground), `${at}: past the panel`);
+    for (const k of ["text", "text_muted", "fault"]) assert.ok(contrast(m[k], m.control) >= 4.5, `${at}: ${k} ${contrast(m[k], m.control).toFixed(2)}`);
+    // A row pointed at on a panel, 4% of the text over it (`--u-hover`): it shows, and its quiet words read.
+    const hover = C.mix(m.panel, m.text, 0.04);
+    assert.ok(contrast(hover, m.panel) >= 1.05 && contrast(m.text_muted, hover) >= 4.5, `${at}: hover ${contrast(hover, m.panel).toFixed(3)}`);
+  });
+});
+
+test("a member's theme that says no float takes the control's tone for it, in either mode, unless that is the page's or the panel's", () => {
+  const of = (shade, control) => {
+    const [ground, panel, text, text_muted] = shade === "dark" ? ["#101010", "#1C1C1C", "#EEEEEE", "#AAAAAA"] : ["#FFFFFF", "#EEEEEE", "#111111", "#555555"];
+    return P.wholeCustom({ ground, panel, control: control ?? panel, text, text_muted }, shade);
+  };
+  assert.equal(of("dark", "#282828").float, "#282828");
+  assert.equal(of("light", "#DDDDDD").float, "#DDDDDD");
+  // All but the page's own tone, or the panel's, is no step either: its menus would not be seen on it.
+  const near = P.wholeCustom({ ground: "#F4F4F1", panel: "#E7E7E2", control: "#F4F4F0", text: "#121311", text_muted: "#5A5C54" }, "light");
+  assert.ok(contrast(near.float, near.ground) >= 1.2 && contrast(near.float, near.panel) >= 1.08, near.float);
+  const flat = P.wholeCustom({ ground: "#101010", panel: "#1C1C1C", control: "#1D1D1D", text: "#EEEEEE", text_muted: "#AAAAAA" }, "dark");
+  assert.ok(contrast(flat.float, flat.panel) >= 1.08, flat.float);
+  // A Light theme kept from when a control was the page's own colour: its menus still stand off the panel.
+  for (const m of [of("light", "#FFFFFF"), of("light"), of("dark", "#101010"), of("dark")]) assert.ok(contrast(m.float, m.panel) >= 1.08 && m.float !== m.ground, JSON.stringify(m.float));
+});
+
 test("the surfaces are steps that can be seen", () => {
   each((_p, m, _s, at) => {
     const dl = (a, b) => Math.abs(C.oklch(a)[0] - C.oklch(b)[0]) * 100;

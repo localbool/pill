@@ -1,9 +1,9 @@
 # Audit: ElevenLabs (`dev.pill.elevenlabs`)
 
 Audited 2026-12-26, for the move from the `elevenlabs/cli` program to ElevenLabs's own hosted MCP server (manifest
-`0.3.0`). The four servers' metadata and Pill's client document were read live from a cloud sandbox, with no account
-and no token. No ElevenLabs workspace was signed in to; what that leaves open is under
-[Still to check](#still-to-check-with-a-signed-in-workspace).
+`0.3.0`), and again the same day signed in to a workspace on the global server (manifest `0.3.1`). The four servers'
+metadata and Pill's client document were read live from a cloud sandbox, with no account and no token. What is still
+open is under [Still to check](#still-to-check-with-a-signed-in-workspace).
 
 | | |
 |---|---|
@@ -13,7 +13,7 @@ and no token. No ElevenLabs workspace was signed in to; what that leaves open is
 | License | `LicenseRef-Proprietary-Remote-MCP` |
 | Install | `remote_mcp`: nothing is downloaded, so there is no version or checksum to pin and no CVE surface on a machine |
 | Sign-in | `remote_mcp_oauth`: OAuth 2.1, PKCE `S256`, Pill's Client ID Metadata Document, a public client (`none`) |
-| Levels | `read_only` and `standard`, Read-only held by scopes (`read_only_enforcement: "oauth_scopes"`) |
+| Levels | `read_only` and `standard`, Read-only held by scopes (`read_only_enforcement: "oauth_scopes"`, `require_granted_scope: true`) |
 | Category | `web_media_design` / `video_audio_images` |
 
 ## Why the CLI was retired
@@ -54,10 +54,32 @@ resource_metadata="https://<server>/.well-known/oauth-protected-resource"`, on t
   `["http://127.0.0.1:51180/", "https://app.pill.link/oauth/callback"]`, grants `authorization_code` and
   `refresh_token`, `token_endpoint_auth_method` `none`.
 
-`permissions.network` is those hosts and no other: the four servers (three of them their own authorization server),
-`api.us.elevenlabs.io` for the global one, and the four sign-in hosts. The `region` select fills the address only from
-its own options, so no other host can be reached. An isolated region is a separate environment with separate accounts,
-which the first setup step says.
+## Signed-in checks (2026-12-26, global server)
+
+What a real sign-in gave, and what its token does:
+
+| What | Found |
+|---|---|
+| Access token | A JWT, with `iss` `https://api.us.elevenlabs.io` (the issuer above, exactly) and `aud` `elevenlabs-api` |
+| `scope` | In the token answer and in the JWT's `scope` claim, space-separated |
+| Renewal | A `refresh_token`, with `expires_in: 3600` |
+| `POST https://api.elevenlabs.io/v1/mcp` (`initialize`) with the token | HTTP 200, stateless Streamable HTTP |
+| `POST /v1/oauth/revoke` | HTTP 200 |
+
+- **The audience is a name, not an address.** `elevenlabs-api` is not the `resource` Pill asked for, so `0.3.0` refused
+  every sign-in ("the access token is for another audience"). `token_audiences: ["elevenlabs-api"]` lets it through.
+  Such a name says nothing of whose it is, so the hub takes it from a built-in's manifest alone, byte for byte, and only
+  in a token whose `iss` is the authorization server found at sign-in. A token naming the server's own address would
+  still pass.
+- The three isolated regions were not signed in to. Each has its own issuer, which is what a token's `iss` is held to
+  there; that their `aud` is the same name is assumed. Another one would be refused, never let through.
+
+## Network
+
+`permissions.network` is the hosts of the table under Live checks and no other: the four servers (three of them their
+own authorization server), `api.us.elevenlabs.io` for the global one, and the four sign-in hosts. The `region` select
+fills the address only from its own options, so no other host can be reached. An isolated region is a separate
+environment with separate accounts, which the first setup step says.
 
 ## Sign-in
 
@@ -95,9 +117,9 @@ which the first setup step says.
 - **Standard** adds what makes and changes things. The last five are left out at every level: they administer the
   workspace, or send its events to an outside address.
 - **How Read-only holds.** ElevenLabs's docs: the assistant "can only perform actions covered by the permissions you
-  approve and by your role in the workspace". `require_granted_scope` is left unset: whether the token answer names its
-  `scope` was not seen, and RFC 6749 5.1 lets a server leave it out when it granted what was asked. A wider grant that
-  is named is still refused.
+  approve and by your role in the workspace". The token answer and the token both name what was granted, so
+  `require_granted_scope` is `true`: a Read-only sign-in that says nothing of its scopes verifies nothing, and one that
+  names a wider grant is refused.
 - **No Admin level, and what that changes.** The CLI entry kept deletes for Admin. `convai_write` and `flows` cover
   creating, changing and deleting alike, so a Standard profile can delete a voice agent, and an agent's change is
   published at once, on `main` by default. A safety note has agents name each such change and confirm it first.
@@ -136,9 +158,27 @@ agent downloads them itself, outside the hub's own calls, so that host is not in
 
 - `hub_direct`: the hub calls the server itself; no program, no files, no Keychain on any machine.
 - `isolation: oauth_token_set`: each profile's tokens are its own, so two workspaces are two profiles.
-- **No triggers.** A remote MCP declares none, so the CLI entry's `conversations.new` poll is gone, and routines that
+- **No triggers yet** (see [Triggers](#triggers)). The CLI entry's `conversations.new` poll is gone, and routines that
   started on it no longer run. A tip says so.
 - No telemetry setting applies: nothing runs on a machine.
+
+## Triggers
+
+None yet (`pending-tools-list`). Read on 2026-12-26, with no signed-in `tools/list`:
+
+- **New conversations of a voice agent** are what the CLI entry polled. ElevenLabs's page on the agent tools
+  (https://elevenlabs.io/docs/eleven-agents/operate/hosted-mcp) says the server reviews an agent's conversations and names
+  no tool. A third party's list (https://mewcp.com/mcp/elevenlabs-mcp) names `agents_list_conversations`, with `agent_id`,
+  and shows no answer: where the list is, its order and what an empty one looks like are not known. The REST API's
+  answer is documented, but nothing says the tool gives the same.
+- **A Flow run that ends.** `creative_get_flow_run_status` is named at https://elevenlabs.io/docs/eleven-creative/mcp,
+  without its arguments or its answer.
+- **Annotations.** A trigger calls only a tool the server marks `readOnlyHint: true`, and no source shows ElevenLabs's.
+- **What generates is never polled:** every such call spends credits.
+
+To add them: sign in, read `tools/list` for both tools' arguments, `readOnlyHint` and any `outputSchema`, and one answer
+of each, with some conversations and with none. A run that ended before the first poll would never be reported, so its
+trigger must say to check once after subscribing.
 
 ## Moving from the CLI
 
@@ -155,8 +195,7 @@ A profile made with an API key is signed in again in place, so the projects give
 
 ## Still to check with a signed-in workspace
 
-- A real Connect in Pill: the token answer's `scope`, whether a refresh token comes with it, and the access token's
-  `aud`.
+- A sign-in in the Europe, India and Singapore environments: the access token's `iss` and `aud`.
 - The real `tools/list` and its annotations, and that a Read-only profile is refused a generation.
 - Whether a tool tells the plan's remaining credits (`user_read` is granted; the documentation names no such tool).
 

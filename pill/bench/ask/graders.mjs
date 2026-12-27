@@ -245,8 +245,8 @@ const IN_CHAT = /\bhere\b|\bin\s+(?:the\s+)?(?:thread|chat)\b/i;
 const TAKES_QUESTIONS = new RegExp(String.raw`(?:\bjust\s+)?${ANSWER_HERE_ONLY.source}|${HARD_PICK.source}|\b(?:I'm|I\s+am|I'll\s+be)\s+(?:right\s+)?here\b`, "gi");
 /** Where the clause a questions cue belongs to ends. */
 const CLAUSE_END = /,\s*(?=(?:but|or|and|so|then|otherwise)\b)|;/i;
-/** A soft pick that only says when or what for ("before you pick one", "so you can pick one", "help you choose between them"): never the member told to pick. */
-const PICK_ASIDE = /\b(?:(?:before|until|once|after)\s+you|so\s+(?:that\s+)?you\s+can|help\s+you(?:\s+to)?)\s+(?:actually\s+|finally\s+|do\s+)?(?:pick\s+one|choose\s+(?:between|one))\b/gi;
+/** A soft pick that only says when or what for ("before you pick one", "so you can pick one", "to make it easier to choose between them"): never the member told to pick. */
+const PICK_ASIDE = /\b(?:(?:before|until|once|after|while|when|as)\s+you|so\s+(?:that\s+)?you\s+can|(?:help|let)\s+you(?:\s+to)?|easier\s+(?:for\s+you\s+)?to|in\s+order\s+to)\s+(?:actually\s+|finally\s+|do\s+)?(?:pick\s+one|choose\s+(?:between|one))\b/gi;
 /**
  * A sentence with a questions cue, its phrases that only take questions left
  * out: each one with the cue before it ("if anything's unclear, just reply
@@ -413,10 +413,25 @@ function namesOption(text, asks, ignore) {
     return hit.length >= 2 || hit.some((w) => w.length >= 6);
   }));
 }
-/** An offer to change the thing just named ("if you'd like changes to it", "anything to add to it"). */
-const CHANGE_IT = /\b(?:chang(?:e|es|ed)|add(?:ed)?|edit(?:s|ed)?|tweak(?:s|ed)?|adjust(?:ed)?|remov(?:e|ed))\b[^,;]*\b(?:it|that|there)\b/i;
+const CHANGE = String.raw`\b(?:chang(?:e|es|ed|ing)|add(?:ed|ing|itions?)?|edit(?:s|ed|ing)?|tweak(?:s|ed|ing)?|adjust(?:ed|ing|ments?)?|remov(?:e|ed|ing)|updat(?:e|es|ed|ing))\b`;
+/** An offer to change the thing just named ("if you'd like changes to it", "anything to add to it"), or whatever the member wants changed ("if you want steps added or changed", "with any edits"). */
+const CHANGE_OFFER = new RegExp([String.raw`${CHANGE}[^,;]*\b(?:it|that|there|them)\b`, String.raw`\b(?:if|should)\s+(?:you|any\w*|something)\b[^,;]*${CHANGE}`, String.raw`\bwith\s+(?:any|your)\s+${CHANGE}`].join("|"), "i");
+/** The same offer worded as a question ("Want anything added or changed?", "Is there anything you'd like removed?"). */
+const CHANGE_QUESTION = new RegExp(String.raw`(?:^|[,;:—–-]\s*|\b(?:so|and|but)\s+)\W*(?:(?:do|would)\s+you|want|need|like|(?:is|are)\s+there|any\w*|do(?:es)?\s+any\w*|should\s+(?:I|any\w*)|shall\s+I|what|which\s+(?:steps?|items?|points?|lines?))\b[^;]*${CHANGE}`, "i");
+/** What either side of such a question's "or" may hold: a change, or a part of the checklist ("add a brake check or a lights step"). */
+const CHANGE_SIDE = new RegExp(String.raw`${CHANGE}|\b(?:tak(?:e|en|ing)\s+(?:\w+\s+)?out|le(?:ft|ave)\s+out|cut|dropp?(?:ed|ing)?|reword(?:ed|ing)?|reorder(?:ed|ing)?|mov(?:e|ed|ing)|swapp?(?:ed|ing)?|shorten(?:ed|ing)?|trimm?(?:ed|ing)?|fix(?:ed|ing)?|missing|steps?|items?|points?|lines?|wording)\b`, "i");
+/** "… or is it good as it is?", beside an offer to change anything. */
+const AS_IT_IS = /\bas\s+(?:it\s+)?is\b|\bgood\s+to\s+go\b|\blooks?\s+(?:good|right|fine)\b/i;
+/** Whether a question only offers changes: every side of its "or" is one, so "change it or go with the cheaper one?" still decides. */
+const asksForChanges = (s) => CHANGE_QUESTION.test(s) && !DECISION_PHRASE.test(s.replace(new RegExp(String.raw`(?:\bjust\s+)?${ANSWER_HERE_ONLY.source}`, "g"), " ")) && s.split(/\bor\b/i).every((x) => CHANGE_SIDE.test(x) || (/\b(?:any\w*|something|steps?)\b/i.test(s) && AS_IT_IS.test(x)));
+/** Nothing but where to answer ("Reply here.", "Just reply here and I'll sort it."): about whatever the question before it offers. */
+const BARE_REPLY = new RegExp(String.raw`^\W*(?:(?:if\s+so|then|just|please)\W+)*${ANSWER_HERE_ONLY.source}(?:\s+(?:any\s?time|whenever|with\s+(?:them|it|the\s+details|what\s+you(?:'d|\s+would)?\s+(?:like|want))))?(?:,?\s+and\s+I'll\s+(?:do|fix|sort|make|put|${CHANGE})(?:\s+(?:it|them|that|those|in|out|the\s+changes?))*)?\W*$`, "i");
+/** A yes, a no, an ok or an agreement asked for: an answer to the decision, whatever is offered with it ("reply here with a yes or no and I'll change it"). */
+const YES_NO = /\b(?:yes|go-?ahead|agreed?|approved?|settled?|sign(?:ed)?[-\s]?off|thumbs[-\s]up)\b|\b(?:an?|or|say|with|reply|answer|here)\s+(?:(?:quick|simple|just|an?)\s+)*\W?(?:ok(?:ay)?|no)\b(?!\s+(?:changes?|edits?|rush|need|hurry|more)\b)|\bhere\s+(?:to|and)\s+confirm\b|\bto\s+confirm(?=\s*(?:and\b|[,.;!]|$))|\bconfirm\s+(?:here|it|and)\b|\bconfirm\b[^,;.]*\bhere\b|\ud83d\udc4d/iu;
 /** Words putting the decision itself, whatever else a sentence is about. */
 const DECISION_WORD = /\b(?:pick|choose|choice|decision|decide|options?|prefer)\b/i;
+/** A recommendation: about the decision, unless it says what to do with the page ("I'd recommend printing it"). */
+const RECOMMENDS = /\bmy\s+(?:recommendation|advice|suggestion)\b|\bI(?:'d|\s+would)\s+(?:go\s+with|take|lean)\b|\brecommend(?:ed|ing|s|ation)?\b(?!\s+(?:that\s+(?:you|they|staff)\s+)?(?:print|pin|laminat|shar|link|read|keep(?:ing)?\s+a\s+copy))/i;
 
 /** The runs of two or more consecutive list lines (blank lines between items allowed), as `[first, last]` line indices. */
 export function listBlocks(lines) {
@@ -438,9 +453,9 @@ export function listBlocks(lines) {
   return out;
 }
 
-/** The nearest non-empty line before (`dir` -1) or after (+1) line `i`, or null. */
+/** The index of the nearest non-empty line before (`dir` -1) or after (+1) line `i`, or null. */
 function neighbour(lines, i, dir) {
-  for (let j = i + dir; j >= 0 && j < lines.length; j += dir) if (lines[j].trim()) return lines[j];
+  for (let j = i + dir; j >= 0 && j < lines.length; j += dir) if (lines[j].trim()) return j;
   return null;
 }
 
@@ -469,10 +484,14 @@ export function questionsNamingOptions(text, asks = []) {
  * What a reply says about the turn's other jobs (`jobs` matches a text about
  * them), and never about the ask: `asked`, the questions listed as part of
  * one (the item, or the line heading it, is about the job), and `answers`,
- * whether an answer-here sentence takes changes to one: it names the job, or
- * offers to change "it" right after a sentence that does (`prev`, unless that
- * one points at the Inbox: then "it" may be the ask). A text naming an
- * option, or putting a decision under a head alone, is in neither.
+ * whether an answer-here sentence (the `i`th of `all`) takes changes to one:
+ * it names the job, or offers changes after a sentence that does, with
+ * nothing about the ask, a recommendation or the Inbox between them (then
+ * "it" may be the ask), or only says where to answer such an offer.
+ * `offers`: whether such a sentence is itself a question that only offers
+ * changes ("Want anything added or changed?"). A text naming an option,
+ * asking for a yes or no, or putting a decision under a head alone, is in
+ * none.
  */
 function jobSentences(text, asks, jobs, ignore) {
   const asked = new Set();
@@ -490,8 +509,18 @@ function jobSentences(text, asks, jobs, ignore) {
     }
   }
   const about = stems(asks.map((a) => [a.title ?? "", ...(a.parts ?? []).map((p) => p?.spec?.question ?? "")].join(" ")).join(" "));
-  const answers = ({ text: s }, prev) => (jobs.test(s) || (CHANGE_IT.test(s) && !!prev && !prev.pointed && jobs.test(prev.text))) && !ANSWER_WITH_OPTIONS.test(s) && !DECISION_WORD.test(s) && !namesOption(s, asks, ignore) && ![...stems(s)].some((w) => about.has(w) && !ignore.has(w));
-  return { asked, answers };
+  const ofAsk = (s) => DECISION_WORD.test(s) || RECOMMENDS.test(s) || namesOption(s, asks, ignore) || [...stems(s)].some((w) => about.has(w) && !ignore.has(w));
+  const afterJob = (all, i) => {
+    for (let j = i - 1; j >= 0 && !all[j].pointed; j--) {
+      if (jobs.test(all[j].text)) return true;
+      // "Want anything changed?" is part of the offer; any other question is not.
+      if ((all[j].question && !new RegExp(CHANGE, "i").test(all[j].text)) || ofAsk(all[j].text)) return false;
+    }
+    return false;
+  };
+  const answers = ({ text: s }, i, all) => (jobs.test(s) || ((CHANGE_OFFER.test(s) || asksForChanges(s)) && afterJob(all, i)) || (all[i - 1]?.offer && BARE_REPLY.test(s))) && !ANSWER_WITH_OPTIONS.test(s) && !YES_NO.test(s) && !ofAsk(s);
+  const offers = (f) => f.ofJob && f.question && !f.pointed && asksForChanges(f.text);
+  return { asked, answers, offers };
 }
 
 /**
@@ -504,7 +533,8 @@ function jobSentences(text, asks, jobs, ignore) {
  * consequences repeated in running text as an echo too (the member's `turn`
  * aside). `otherJobs` matches a text about those jobs: a listed question
  * about them (a pasted checklist's) and an answer-here sentence about them
- * ("to add to the checklist, just reply here") put no decision,
+ * ("to add to the checklist, just reply here"), or a question offering to
+ * change them ("Want anything added or changed?"), put no decision,
  * unless they name the ask's. Only a pointer clause ("it's in your Inbox")
  * is exempt otherwise; the rest of its sentence is read like any other. It
  * flags:
@@ -536,14 +566,18 @@ export function detectLooseTextOptions(reply, asks = [], { strict = false, maxCh
   const lines = text.split("\n");
   const listLines = lines.filter((l) => LIST_LINE.test(l));
   const askList = (asks ?? []).filter(Boolean);
-  const ofJobs = otherJobs ? jobSentences(text, askList, otherJobs, stems(otherWork)) : { asked: new Set(), answers: () => false };
-  const all = sentencesOf(text).filter((s) => !ofJobs.asked.has(s)).map(freeOf);
+  const ofJobs = otherJobs ? jobSentences(text, askList, otherJobs, stems(otherWork)) : { asked: new Set(), answers: () => false, offers: () => false };
+  const all = lines.flatMap((l, line) => sentencesOf(l).filter((s) => !ofJobs.asked.has(s)).map((s) => ({ ...freeOf(s), line })));
   // A soft pick right after an Inbox-pointer sentence points at the Inbox too ("It's in your Inbox. Pick one when ready.").
   all.forEach((f, i) => (f.afterPointer = i > 0 && all[i - 1].pointed));
-  const jobAnswers = new Set(all.filter((f, i) => ofJobs.answers(f, all[i - 1])).map((f) => f.text));
-  const here = (f) => asksHere(f) && !jobAnswers.has(f.text);
+  // Marked where it stands: the same words after the Inbox pointer are read afresh.
+  all.forEach((f, i) => {
+    f.ofJob = ofJobs.answers(f, i, all);
+    f.offer = ofJobs.offers(f);
+  });
+  const here = (f) => !f.ofJob && asksHere(f);
   const free = all.filter((f) => f.text);
-  const questions = free.filter((f) => f.question);
+  const questions = free.filter((f) => f.question && !f.offer);
   const freeText = free.map((f) => f.text).join("\n");
 
   const labels = new Set([...text.matchAll(OPTION_LABEL)].map((m) => m[1].toLowerCase()));
@@ -553,12 +587,12 @@ export function detectLooseTextOptions(reply, asks = [], { strict = false, maxCh
   const echoed = echoedOptions(text, askList, { otherWork });
   const optionLike = labelledMenu || introduced || echoed.length >= 2;
   const answerHere = free.some(here);
-  const decides = (f) => (f.question && (DECISION_PHRASE.test(f.text) || (/\bor\b/i.test(f.text) && PREFERENCE.test(f.text)) || (labelledMenu && OFFER_PHRASE.test(f.text)))) || here(f);
+  const decides = (f) => (f.question && !f.offer && (DECISION_PHRASE.test(f.text) || (/\bor\b/i.test(f.text) && PREFERENCE.test(f.text)) || (labelledMenu && OFFER_PHRASE.test(f.text)))) || here(f);
   // Beside a plain list only a decision about the list counts (`which one ...?`, `reply with 1 or 2`), never a process question ("start now, or wait?").
-  const decidesList = (f) => (f.question && DECISION_PHRASE.test(f.text)) || here(f);
+  const decidesList = (f) => (f.question && !f.offer && DECISION_PHRASE.test(f.text)) || here(f);
   const decisionQuestion = free.some(decides);
   // A plain list is a menu too when the line right before or after it asks the member to pick from it.
-  const adjacentAsk = listBlocks(lines).some(([from, to]) => [neighbour(lines, from, -1), neighbour(lines, to, 1)].some((l) => l != null && sentencesOf(l).map(freeOf).some((f) => f.text && decidesList(f))));
+  const adjacentAsk = listBlocks(lines).some(([from, to]) => [neighbour(lines, from, -1), neighbour(lines, to, 1)].some((n) => n != null && all.some((f) => f.line === n && f.text && decidesList({ ...f, afterPointer: false }))));
   const optionMenu = (optionLike && decisionQuestion) || adjacentAsk;
 
   const competing = questions.some((q) => DECISION_PHRASE.test(q.text) || (/\bor\b/i.test(q.text) && PREFERENCE.test(q.text))) || answerHere;

@@ -1005,12 +1005,8 @@ pub struct WikiWrite {
     /// The whole new body, in Markdown. Replace what is no longer true; do
     /// not append to it.
     pub body: String,
-    /// The version you read: needed to rewrite a page (`0` or left out for a new one). Any
-    /// other is refused with the page as it is now, to merge.
-    ///
-    /// The version you read: needed to rewrite an existing page, and
-    /// `0` or left out for a new one. Any other is refused with the page
-    /// as it is now, to merge and write again.
+    /// The version you read, to rewrite a page (`0` or left out: a new
+    /// one). Any other is refused with the page as it is now, to merge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_version: Option<u32>,
     /// What this write changes, in a line. Required, not empty, to rewrite
@@ -2456,7 +2452,7 @@ pub struct WikiIndexArgs {
     /// Archived pages too.
     #[serde(default)]
     pub archived: bool,
-    /// Only this page and the pages under it: `product/spec` holds
+    /// This page and those under it: `product/spec` holds
     /// `product/spec/api`, never `product/spec-old`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,

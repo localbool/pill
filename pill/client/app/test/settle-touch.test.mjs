@@ -1636,6 +1636,54 @@ test("the desktop Inbox, a project with no icon: its letter's tile, an answer's 
   }
 });
 
+/**
+ * A swiped ask's row: its box, Snooze's button and its pill as drawn (`::before`), the clock's and the tick's middles, and
+ * how much of Snooze's height a finger reaches (what answers at its middle column, a pixel at a time).
+ */
+const snoozeNow = (li) => `(() => {
+  const l = ${li}, b = [...l.querySelectorAll(':scope > .ra button')].find((x) => x.checkVisibility()), ap = l.querySelector(':scope > .apr');
+  const r1 = (n) => Math.round(n * 10) / 10, mid = (e) => { const r = e.getBoundingClientRect(); return r1(r.top + r.height / 2); };
+  const row = l.getBoundingClientRect(), r = b.getBoundingClientRect(), p = getComputedStyle(b, '::before'), h = parseFloat(p.height), y = r.top + parseFloat(p.top) + (parseFloat((p.translate.split(' ')[1] ?? '0')) / 100) * h;
+  let reach = 0;
+  for (let at = Math.ceil(row.top); at < row.bottom; at++) if (b.contains(document.elementFromPoint(r.left + r.width / 2, at))) reach++;
+  return { label: b.getAttribute('aria-label'), row: r1(row.height), button: [r1(r.top - row.top), r1(r.height), r1(r.width)], pill: { h: r1(h), over: r1(y - row.top), under: r1(row.bottom - y - h), mid: r1(y + h / 2) }, clock: mid(b.querySelector('svg')), tick: mid(ap.querySelector('svg')), chip: mid(l.querySelector(':is(:scope > .ar .rt, .akr-ch-p)')), reach };
+})()`;
+
+// The wide row is 48px, its tick at its middle: Snooze, a tap's 44 from the row's top, once stood 2px over it.
+for (const [what, width, height] of [["desktop", 1440, 900], ["a landscape tablet", 1194, 834], ["a portrait tablet", 834, 1194]]) {
+  test(`the Inbox on ${what}, a row swiped: Snooze's pill is 36px on the tick's own line, a finger's 44px or more to press`, async (t) => {
+    const app = await openAppWithRoom({ width, height, signal: t.signal });
+    try {
+      await touchOnly(app);
+      const ask = await waitedAsk(app);
+      const li = `document.querySelector('.main.akn ul.akrl > li.akr[data-ask-id="${ask.id}"]')`;
+      for (const mode of ["ink", "paper"]) {
+        await inMode(app, mode);
+        await app.run(`__pill.go({ project: ${J(ask.project)}, screen: { kind: "needs" } })`);
+        await app.until(`!!${li}?.querySelector(':is(:scope > .ar .rt, .akr-ch-p)')`, 20_000);
+        await app.run(reveal(li));
+        await sleep(600);
+        const left = await app.run(`(${li}).getBoundingClientRect().left`);
+        await swipeAt(app, li, left + 220, -110);
+        const m = await app.run(snoozeNow(li));
+        console.log(`snooze ${what} ${mode} ${J(m)}`);
+        await picture(app, `9-${width}-${mode}-snooze`);
+        await picture(app, `9-zoom-${width}-${mode}-snooze`, await app.run(around(li, 8)));
+        const end = await app.run(`(() => { const r = (${li}).getBoundingClientRect(); return { x: r.right - 200, y: r.top - 4, width: 208, height: r.height + 8 }; })()`);
+        await picture(app, `9-close-${width}-${mode}-snooze`, end, 3);
+        const at = `${what} ${mode}: ${J(m)}`;
+        assert.ok(/^Snooze/.test(m.label) && m.pill.h === 36, `36px as drawn, ${at}`);
+        assert.ok(Math.abs(m.pill.mid - m.tick) <= 1 && Math.abs(m.clock - m.tick) <= 1, `on the tick's line, ${at}`);
+        assert.ok(m.reach >= 44 && m.button[2] >= 44, `a finger's room, ${at}`);
+        if (what === "desktop") assert.ok(Math.abs(m.pill.over - m.pill.under) <= 1, `at the row's middle, ${at}`);
+        await shutRow(app);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+}
+
 // The same letter on a row under a finger: swiped either way it once kept its tile's resting colour, 1.04:1 on the lit row.
 for (const [what, width, height] of [["desktop", 1440, 900], ["tablet", 834, 1194], ["phone", 390, 844]]) {
   test(`the Inbox by finger, a project with no icon: its letter's tile stands off a swiped row, either way, on a ${what === "desktop" ? "desktop's width" : what}, in Ink and Paper; back as it was once shut`, async (t) => {

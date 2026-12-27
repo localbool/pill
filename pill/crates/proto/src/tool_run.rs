@@ -256,14 +256,19 @@ fn args_in(tail: &str) -> Option<Value> {
 const KEYS_SAID: usize = 6;
 const KEY_CHARS: usize = 32;
 
-/// The keys `arguments` came with, as a refusal says them: sorted, the
-/// first [`KEYS_SAID`], each cut to [`KEY_CHARS`] and any character but
-/// `[A-Za-z0-9_.-]` said as `?`. Never a value.
+/// The keys `arguments` came with, as a refusal says them ([`keys_listed`]).
 fn keys_said(arguments: &Value) -> String {
-    let mut keys: Vec<&str> = arguments.as_object().map(|object| object.keys().map(String::as_str).collect()).unwrap_or_default();
+    let keys: Vec<&str> = arguments.as_object().map(|object| object.keys().map(String::as_str).collect()).unwrap_or_default();
     if keys.is_empty() {
         return "got no keys".to_owned();
     }
+    format!("got keys {}", keys_listed(keys))
+}
+
+/// Keys a caller sent, as a refusal says them: sorted, the first
+/// [`KEYS_SAID`], each cut to [`KEY_CHARS`] and any character but
+/// `[A-Za-z0-9_.-]` said as `?`. Never a value.
+pub fn keys_listed(mut keys: Vec<&str>) -> String {
     keys.sort_unstable();
     let plain = |c: char| if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') { c } else { '?' };
     let said: Vec<String> = keys.iter().take(KEYS_SAID).map(|key| format!("`{}`", key.chars().take(KEY_CHARS).map(plain).collect::<String>())).collect();
@@ -271,7 +276,7 @@ fn keys_said(arguments: &Value) -> String {
         0 => String::new(),
         more => format!(" +{more} more"),
     };
-    format!("got keys {}{more}", said.join(", "))
+    format!("{}{more}", said.join(", "))
 }
 
 /// The tool a call with no `name` seems to mean, to show it the call's

@@ -206,10 +206,11 @@ export function customHostOf(m: RawManifest): boolean {
   return ways.some((w) => w?.remote_mcp_api_key?.allow_custom_host === true);
 }
 
+/** What a routine can wait on as it is: not one kept for live subscriptions, nor one that runs only for one thing named to it. */
 function triggersOf(m: RawManifest): Trigger[] {
   return (m.triggers ?? [])
     .filter((t) => !t.subscription_only)
-    .map((t) => ({ id: t.id, name: t.name, how: t.kind === "stream" ? "stream" : "poll", every: t.kind === "stream" ? undefined : Number(t.poll_interval_secs ?? 30), ...(Object.values(t.params ?? {}).some((p) => p.required) ? { asks: true } : {}) }));
+    .map((t) => ({ id: t.id, name: t.name, how: t.kind === "stream" ? "stream" : "poll", every: t.kind === "stream" ? undefined : Number(t.poll_interval_secs ?? 30), ...(Object.values(t.params ?? {}).some((p) => p.required) ? { asks: true } : {}), ...(t.kind === "mcp_poll" ? { tool: true } : {}) }));
 }
 
 /**
@@ -304,9 +305,9 @@ const heldBack = new Map<string, Entry | undefined>();
 /** The entries `namedEntry` gives for ones not in the catalog: they have no page. */
 const pageless = new WeakSet<object>();
 /**
- * An integration's entry for what already names it (an access request), one held back from the catalog too: connected
- * before it was, it still runs, and the member must read which one is asked for. Never for a list, a search or a link:
- * a held-back entry has no page (`settingsPathOf`).
+ * An integration's entry for what already names it (an access request, a profile to sign in again), one held back from
+ * the catalog too: connected before it was, it still runs, and the member must read which one it is and keep it signed
+ * in. Never for a list, a search or a link: a held-back entry has no page (`settingsPathOf`).
  */
 export function namedEntry(cat: readonly Entry[], id: string | undefined): Entry | undefined {
   const e = entryOf(cat, id);

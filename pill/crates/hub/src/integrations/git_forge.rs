@@ -1793,7 +1793,7 @@ async fn token_of(way: &WayIn, forges: &crate::git::Forges, usable: &Usable, acc
     let name_of = |node: &NodeId| way.keys.nodes().into_iter().find(|p| p.id == *node).map(|p| p.name.trim().to_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| node.to_string());
     let forge_kept = pill_proto::integrations_exec::GIT_TOKEN_SECRETS.iter().any(|(id, _)| *id == profile.integration_id);
     if let Some(node) = usable.node.as_ref().filter(|_| forge_kept) {
-        match forges.profile_token(node, &name_of(node), &profile.integration_id, &profile.slug, &usable.host, crate::git::TOKEN_WAIT).await {
+        match forges.profile_token(node, &name_of(node), &profile.id, &profile.integration_id, &profile.slug, &usable.host, crate::git::TOKEN_WAIT).await {
             Ok(token) => return Ok(token),
             Err(reason) => why.push(reason),
         }

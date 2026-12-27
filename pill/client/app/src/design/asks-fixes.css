@@ -49,9 +49,10 @@
 .aop .aop-l>b{font:var(--u-t-ui);overflow-wrap:anywhere}
 .aop .aop-o>input:checked~:where(.aop-t) .aop-l>b{font:var(--u-t-name)}
 /* The asker's recommendation, named on its row whether it is picked or not: a filled tag, as the board's options have,
-   one step off the row under it so it reads on a picked or hovered row too. */
+   one step off the row under it, and on a picked or hovered row a step past that row's own fill, never the card's tone
+   showing through it. */
 .aop .aop-r{display:inline-block;padding:0 8px;border-radius:var(--u-r-pill);background:var(--step);font:var(--u-t-small);line-height:20px;color:var(--u-text);white-space:nowrap}
-.aop .aop-o:is(:hover,:has(>input:checked)) .aop-r{background:var(--surf)}
+.aop .aop-o:is(:hover,:has(>input:checked)) .aop-r{background:color-mix(in srgb,var(--u-text) 8%,var(--step))}
 .aop .aop-c{font:var(--u-t-ui);color:var(--u-text-2);text-wrap:pretty;overflow-wrap:anywhere}
 /* Answer in words, in Quick view: its field under its row, where the option's words start. */
 .aop .aop-f{display:grid;margin:4px 0 4px 40px;min-width:0}

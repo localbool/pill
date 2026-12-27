@@ -293,7 +293,7 @@ test("Wiki 3: each callout has its own outline icon, the kind's name first, flat
   // A title of its own keeps the name's voice: the words root under it is held above the column's own rules.
   has(rule(wikiCss, ".wk .wk-cot .wk-cotw.wk-md.pz-w"), "font", "inherit");
   // A callout is a panel: what rests on it takes the panel's step, frames inside it included.
-  assert.match(wikiCss, /\n\.wk \.wk-co\{--u-surf:var\(--u-panel\);--u-step:var\(--u-control\);--u-hover:color-mix\(in srgb,var\(--u-control\) 60%,transparent\)\}/);
+  assert.match(wikiCss, /\n\.wk \.wk-co\{--u-surf:var\(--u-panel\);--u-step:var\(--u-control\);--u-hover:color-mix\(in srgb,var\(--u-text\) 4%,transparent\)\}/);
   // A picture's offline tile too (#42493).
   has(rule(wikiCss, ".wk .wk-co .wk-md.pz-w [data-markdown=code-block],.wk .wk-co .wk-md .limg-b,.wk .wk-co .wk-mmd-x,.wk .wk-co .wk-md .limg-err"), "background", "var(--u-step)");
   assert.match(rule(wikiCss, ".wk .wk-co .wk-co"), /--u-step:var\(--u-panel\);background:var\(--u-control\)/);

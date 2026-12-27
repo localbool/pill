@@ -941,8 +941,8 @@ async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, R
     let scopes = scopes_to_request(&manifest_scopes, found.challenge.as_ref(), &found.protected);
     let plan = plan_client(&client, &found.server).map_err(|why| failed(why, &hidden))?;
     // Its `token_audiences`, and whether one counts on a subdomain of the
-    // issuer's host: an integration Pill ships alone.
-    let (audiences, subdomains) = (client.token_audiences.clone(), client.allow_issuer_subdomain_audiences);
+    // issuer's host or as a name: an integration Pill ships alone.
+    let (audiences, subdomains, named) = (client.token_audiences.clone(), client.allow_issuer_subdomain_audiences, client.allow_named_audiences);
     let mut registered_redirect = None;
     let mut registered_scopes: Vec<String> = Vec::new();
     let mut reused_client = false;
@@ -983,7 +983,7 @@ async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, R
             registered_redirect = Some(redirect.clone());
             registered_scopes = chosen.registered_scopes;
             reused_client = chosen.reused;
-            TokenClient::from_authorization_server(&found.server, chosen.client_id, chosen.client_secret, chosen.method, audiences, subdomains)
+            TokenClient::from_authorization_server(&found.server, chosen.client_id, chosen.client_secret, chosen.method, audiences, subdomains, named)
         }
         ClientPlan::Cimd { client_id } => {
             // A Client ID Metadata Document's client sends the browser to
@@ -997,9 +997,9 @@ async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, R
             let (resolved, resolved_mode) = cimd_redirect(&transport, client_id, &redirect, mode, pinned).await.map_err(|why| failed(why, &hidden))?;
             redirect = resolved;
             mode = resolved_mode;
-            TokenClient::from_plan(&found.server, &plan, audiences, subdomains).map_err(|why| failed(why, &hidden))?
+            TokenClient::from_plan(&found.server, &plan, audiences, subdomains, named).map_err(|why| failed(why, &hidden))?
         }
-        plan => TokenClient::from_plan(&found.server, plan, audiences, subdomains).map_err(|why| failed(why, &hidden))?,
+        plan => TokenClient::from_plan(&found.server, plan, audiences, subdomains, named).map_err(|why| failed(why, &hidden))?,
     };
     let started = start_authorization_with_params(&found.server, &token_client.client_id, &redirect, &scopes, &found.resource, &client.extra_params).map_err(|why| failed(why, &hidden))?;
     let flow_id = random_id()?;
@@ -1274,7 +1274,7 @@ async fn trade(way: &WayIn, flow: &Flow, returned: &str) -> Result<Traded, Rejec
     let probe_transport = way.remote_mcp_oauth.probe_transport(&way.trusted).map_err(|why| Rejected::Failed { error: why })?;
     let tokens: Tokens = exchange_code(&transport, &flow.token_client, &code, &flow.start.verifier, &flow.start.redirect_uri, &flow.start.resource).await.map_err(|why| failed(why, &hidden))?;
     hidden.extend([Some(tokens.access_token.clone()), tokens.refresh_token.clone()].into_iter().flatten());
-    verify_token_audience(&tokens.access_token, &flow.start.resource, &flow.issuer, &flow.token_client.token_audiences, flow.token_client.allow_issuer_subdomain_audiences).map_err(|why| failed(why, &hidden))?;
+    verify_token_audience(&tokens.access_token, &flow.start.resource, &flow.issuer, &flow.token_client.token_audiences, flow.token_client.allow_issuer_subdomain_audiences, flow.token_client.allow_named_audiences).map_err(|why| failed(why, &hidden))?;
     held_to_level(flow, &tokens.scope)?;
     let now = way.clock.now();
     let kept = RemoteMcpTokens {
@@ -1292,6 +1292,7 @@ async fn trade(way: &WayIn, flow: &Flow, returned: &str) -> Result<Traded, Rejec
         resource: flow.start.resource.clone(),
         token_audiences: flow.token_client.token_audiences.clone(),
         allow_issuer_subdomain_audiences: flow.token_client.allow_issuer_subdomain_audiences,
+        allow_named_audiences: flow.token_client.allow_named_audiences,
         registered_redirect: flow.registered_redirect.clone(),
         registered_scopes: flow.registered_scopes.clone(),
         bundle_resources: flow.bundle_resources.clone(),
@@ -1501,20 +1502,21 @@ pub(crate) fn lowered_since(started: CapabilityTier, level: CapabilityTier, tier
 /// which nothing uses or shows any more. The hub alone calls a hosted server
 /// (`hub_direct`), so nothing of this sign-in is on a machine. Only once the
 /// sign-in is kept and marked, so one that fails or is called off loses
-/// nothing; best effort, in a task of its own.
+/// nothing; best effort, in a task of its own. The sign-in is good whatever
+/// comes of it, and there is mostly nothing there to wipe: one that fails is
+/// logged alone, never told to the owner's assistant.
 async fn wipe_machine(way: &WayIn, profile: &pill_proto::IntegrationProfileId) {
     let wanted = profile.clone();
-    let target = way
-        .record
-        .read(move |store| match store.find::<IntegrationProfileRow>(wanted.as_str())? {
-            Some(row) => crate::integrations::wipe_target(store, &row),
-            None => Ok(None),
-        })
-        .await;
-    match target {
+    match way.record.read(move |store| left_on_machine(store, &wanted)).await {
         Ok(target) => crate::integrations::spawn_wipe_profiles(way, target.into_iter().collect()),
         Err(err) => eprintln!("pill-hub: profile {profile}'s machine could not be read, so it was not wiped: {err}"),
     }
+}
+
+/// What [`wipe_machine`] has to wipe.
+pub(crate) fn left_on_machine(store: &pill_record::SqliteStore, profile: &pill_proto::IntegrationProfileId) -> Result<Option<crate::integrations::WipeTarget>, pill_record::StoreError> {
+    let Some(row) = store.find::<IntegrationProfileRow>(profile.as_str())? else { return Ok(None) };
+    Ok(crate::integrations::wipe_target(store, &row)?.map(crate::integrations::WipeTarget::without_assistant_alert))
 }
 
 /// What a profile's values become as its sign-in is kept, where an earlier
@@ -2516,7 +2518,7 @@ pub(crate) mod tests {
             bundle_urls: Vec::new(),
             bundle_resources: Vec::new(),
             start,
-            token_client: TokenClient::from_authorization_server(&server, "pill", Some("client-secret-value".into()), TokenEndpointAuthMethod::ClientSecretPost, Vec::new(), false),
+            token_client: TokenClient::from_authorization_server(&server, "pill", Some("client-secret-value".into()), TokenEndpointAuthMethod::ClientSecretPost, Vec::new(), false, false),
             issuer: server.issuer.clone(),
             requested_scopes: vec!["read".into()],
             auth: RemoteMcpAuth { signs_in: true, enforcement: Default::default(), read_only_scopes: vec!["read".into()], require_granted_scope: false, api_key: None },
@@ -2785,6 +2787,7 @@ pub(crate) mod tests {
             resource: "https://mcp.docusign.com/mcp".into(),
             token_audiences: Vec::new(),
             allow_issuer_subdomain_audiences: false,
+            allow_named_audiences: false,
             registered_redirect: None,
             registered_scopes: Vec::new(),
             bundle_resources: Vec::new(),
@@ -2847,6 +2850,7 @@ pub(crate) mod tests {
             resource: "https://mcp.example.com/mcp".into(),
             token_audiences: Vec::new(),
             allow_issuer_subdomain_audiences: false,
+            allow_named_audiences: false,
             registered_redirect: Some(redirect.into()),
             registered_scopes: vec!["read".into()],
             bundle_resources: Vec::new(),
@@ -3295,7 +3299,7 @@ pub(crate) mod tests {
     /// `start` makes it: the plan's token client, the resolved redirect.
     fn cimd_start(redirect: &str) -> (AuthorizationStart, TokenClient) {
         let plan = ClientPlan::Cimd { client_id: CIMD.into() };
-        let token_client = TokenClient::from_plan(&cimd_server(), &plan, Vec::new(), false).unwrap();
+        let token_client = TokenClient::from_plan(&cimd_server(), &plan, Vec::new(), false, false).unwrap();
         let started = start_authorization(&cimd_server(), &token_client.client_id, redirect, &["read".into()], "https://mcp.example.com/mcp").unwrap();
         (started, token_client)
     }

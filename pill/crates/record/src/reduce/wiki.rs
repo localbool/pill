@@ -634,7 +634,11 @@ pub(crate) fn write(ctx: &mut Ctx, a: &WikiWrite) -> R<Output> {
                 _ => return no(conflict(&page)),
             }
             let Some(change) = change else {
-                return invalid("say what this write changes: `change_summary`");
+                // A `summary` sent is never read as what the write changes.
+                return invalid(match given {
+                    Some(_) => "say what this write changes: `change_summary` is required too (`summary` is the page's index line)",
+                    None => "say what this write changes: `change_summary`",
+                });
             };
             // What the write would make, checked before anyone is asked: a
             // bad title is refused at once, and a write that changes
@@ -2339,7 +2343,7 @@ fn worth_a_review(ctx: &Ctx, project: &ProjectId, sched: &WikiReviewSchedule) ->
     let last = sched.last_thread.as_ref();
     Ok(crate::hub::has_open_work_beside(ctx, project, &|t| crate::hub::is_check_in(t) || crate::hub::is_wiki_review(t, last))?
         || crate::hub::routine_activity_since(ctx, project, since)?
-        || crate::hub::discussion_activity_since(ctx, project, since, last)?)
+        || crate::hub::turn_ended_since(ctx, project, since, last)?)
 }
 
 /// The most flagged pages a review's message lists, the most paths and

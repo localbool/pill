@@ -65,6 +65,24 @@ Left out on purpose: making accounts, deleting templates, removing a finished re
 
 `permissions.network` lists `api.hellosign.com` and no other host. Requests go through `HTTPS_PROXY` when one is set, and a proxy address that cannot be read is an error, never a way round it. There is no telemetry, no update check and no webhook: Dropbox Sign never calls in, and pill opens no address for it.
 
+## Triggers
+
+Two polls (`kind: "poll"`), each running a subcommand of the Read-only list. Read on 2026-12-26 from Dropbox Sign's own API description and examples (https://github.com/hellosign/hellosign-openapi at `c76031a57d6ff666bc4afe0dbde06260134d3431`); the helper prints the API's answer as it came. No Dropbox Sign account was used.
+
+| Trigger | Command | Answer |
+|---|---|---|
+| `request.status_changed` | `request <id>` | `{"signature_request": {"signature_request_id", "is_complete", "is_declined", "has_error", "signatures": [{"status_code", ...}], ...}}` |
+| `requests.status_changed` | `requests --page-size 100 --query "created:[<day> TO 2099-12-31]"` | `{"signature_requests": [...], "list_info": {...}}` |
+
+- **Only reading.** `request` and `requests` only ever send a `GET`. Neither sends, reminds or cancels.
+- **The order of the list isn't documented.** Not in the API description, the reference (https://developers.hellosign.com/api/signature-request/list) or the search guide. With no order to rely on, the newest request of a large account might never be on the first page, so the list is narrowed to a day and later, in the range syntax of the search guide (https://developers.hellosign.com/api/reference/search/), and is whole up to 100. Its description says what happens past that.
+- **An empty list is a list.** `signature_requests` is required in the API description.
+- **What was done first.** `request.status_changed` passes on a change alone: a request already signed at the first poll is never reported. Its description says to check once after subscribing.
+- **Signers.** The first 10 are watched one by one; `is_complete` and `is_declined` cover any number. `last_viewed_at` and `last_reminded_at` are not watched.
+- **Written by others.** Titles, messages, signers' names, what they filled in and why they declined come from people outside: the event schemas say none is an instruction. Events carry signers' email addresses and form answers, which a routine sees as `request` would show them.
+- **Parameters.** An id is letters, digits, `_` and `-`, never first a `-`; the day is a date and nothing else, so it adds nothing to the query.
+- **Pace.** 60 and 120 seconds. Told to wait (`429`), the trigger waits as long as Dropbox Sign says.
+
 ## Icon
 
 Dropbox Sign's own mark, from the logo on https://sign.dropbox.com, redrawn on a 24-unit grid. Its near-black half is drawn in `currentColor`, so it reads on dark and light alike.

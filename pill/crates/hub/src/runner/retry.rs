@@ -1206,6 +1206,15 @@ pub(crate) enum ResumeKind {
     /// another sampling gets past, so run again at once, but only once
     /// ([`ResumeKind::most`]).
     ContentBlocked,
+    /// Its node's own Cloud Code proxy refused a token of an account the
+    /// node's Antigravity lease was moved off
+    /// ([`crate::grant_broker::is_local_lease_rotated`]): no fault of the
+    /// provider's, and no wait gets past it. A fresh process reads the lease
+    /// the node holds now, so it runs again at once each time. Counted
+    /// apart from the others ([`rotated_step`]): a long turn may meet one
+    /// rotation after another, hours apart, and a run that wrote anything of
+    /// its own ran on a good lease.
+    LeaseRotated,
 }
 
 impl ResumeKind {
@@ -1247,6 +1256,32 @@ pub(crate) fn gateway_auth_resume_wait(attempt: u8, least: Duration, most: Durat
 /// restart of the hub, and starts again only once a turn of the thread
 /// ends (completed, stopped or failed for good) or a member steers it.
 pub const MAX_TRANSIENT_RESUMES: u8 = 3;
+
+/// How many times in all one chain of turns is run again off rotated-out
+/// leases, whatever it did between them ([`rotated_step`]): most of a day at
+/// a rotation an hour. Past it the turn fails with why, and its harness's
+/// watch takes it from there, as after any passing fault's last run again.
+pub const MAX_ROTATED_RESUMES: u8 = 16;
+
+/// A turn failed at piece `seq` on a rotated-out lease of its node's
+/// ([`ResumeKind::LeaseRotated`]), its thread kept as `kept`: what is kept
+/// as it runs again, or `None` once its runs again are spent. `wrote`:
+/// whether the run that failed wrote anything of its harness's own, which
+/// only a good lease lets it; `None` where that could not be read, which
+/// counts as nothing written.
+///
+/// At most [`MAX_TRANSIENT_RESUMES`] in a row with nothing written, and
+/// [`MAX_ROTATED_RESUMES`] in all until the chain of turns ends or a member
+/// steers it. A provider's own faults ([`KeptResume::count`]) and crashes
+/// keep their counts as they are.
+pub(crate) fn rotated_step(kept: Option<KeptResume>, seq: u64, wrote: Option<bool>) -> Option<KeptResume> {
+    let kept = kept.unwrap_or_default();
+    let in_a_row = if wrote == Some(true) { 0 } else { kept.rotations };
+    if in_a_row >= MAX_TRANSIENT_RESUMES || kept.total_rotations >= MAX_ROTATED_RESUMES {
+        return None;
+    }
+    Some(KeptResume { seq, rotations: in_a_row + 1, total_rotations: kept.total_rotations + 1, ..kept })
+}
 
 /// How long the `attempt`th run again in a row after a passing provider
 /// fault waits before its turn is handed to its node (B69): the first at
@@ -1466,7 +1501,8 @@ pub(crate) fn transient_resume(error: &str) -> bool {
 /// not decode in the harness's headline (`None`: no passing fault of the
 /// provider's, whatever envelope wraps it; only Antigravity runs it again,
 /// [`file_decode_runs_again`]), a passing fault of the provider
-/// ([`ResumeKind::Provider`]), and last a refused history said lower down
+/// ([`ResumeKind::Provider`], or [`ResumeKind::LeaseRotated`] where its
+/// headline is the node's own proxy refusing a rotated-out lease), and last a refused history said lower down
 /// with nothing else passing beside it ([`ResumeKind::PoisonedHistory`]).
 /// Before all of them, a context too long whose compaction failed is read by
 /// why it did ([`compaction_failure`]); a reply stream answered with an HTTP
@@ -1528,7 +1564,9 @@ pub(crate) fn transient_resume_kind(error: &str) -> Option<ResumeKind> {
         return None;
     }
     if passing_provider_fault(&error, first) {
-        return Some(ResumeKind::Provider);
+        // The node's own proxy refusing a rotated-out lease is worded as a
+        // passing `502`; read last, so every veto above holds for it too.
+        return Some(if crate::grant_broker::is_local_lease_rotated(first) { ResumeKind::LeaseRotated } else { ResumeKind::Provider });
     }
     poisoned_history_refusal(&error).then_some(ResumeKind::PoisonedHistory)
 }
@@ -3220,6 +3258,14 @@ impl Runner {
         let started = self.transcripts.view(thread).map(|view| view.started_seq).unwrap_or(0);
         let (transcripts, id, error) = (self.transcripts.clone(), thread.clone(), error.map(str::to_owned));
         tokio::task::spawn_blocking(move || turn_has_harness_output(&transcripts, &id, started, seq, error.as_deref())).await.unwrap_or(true)
+    }
+
+    /// [`Runner::ended_run_wrote`], or `None` where the run's pieces could
+    /// not be read: for a guard that must not take that for progress.
+    pub(super) async fn ended_run_wrote_read(&self, thread: &ThreadId, seq: u64, error: &str) -> Option<bool> {
+        let started = self.transcripts.view(thread).map(|view| view.started_seq).unwrap_or(0);
+        let (transcripts, id, error) = (self.transcripts.clone(), thread.clone(), error.to_owned());
+        tokio::task::spawn_blocking(move || harness_output_read(&transcripts, &id, started, seq, Some(&error))).await.ok().flatten()
     }
 
     /// A sign-in's run once more run again for another cause (a passing

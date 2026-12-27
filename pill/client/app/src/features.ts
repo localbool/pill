@@ -50,10 +50,12 @@ export const PRODUCT_FEATURE_IDS = [
   "media_renders",
   "outward_email_cal_drafts",
   "integration_subscriptions",
+  "integration_mcp_triggers",
   "web_deploy_release",
   "synced_snippets",
   "synced_drafts",
   "composer_superpowers",
+  "sent_paste_chips",
   "stock_view_updates",
   "routines_ux_v2",
   "composer_ux_v2",
@@ -73,6 +75,8 @@ export const PRODUCT_FEATURE_IDS = [
   "update_controls_v2",
   "roles_ux_v2",
   "deliverables_library_v2",
+  "discussions_answers_only",
+  "docx_track_changes_ui",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];

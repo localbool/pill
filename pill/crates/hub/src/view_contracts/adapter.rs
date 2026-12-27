@@ -75,7 +75,7 @@ pub type Running = Pin<Box<dyn Future<Output = Result<AdapterOutput, ExecFailure
 #[derive(Clone, Debug, PartialEq)]
 pub enum AdapterCall {
     /// A run of the integration's program on its hosting machine.
-    Cli { integration: String, host: NodeId, run: Box<IntegrationRunSpec>, writes: bool, conflict: Option<AdapterConflictMatch> },
+    Cli { integration: String, profile: Option<IntegrationProfileId>, host: NodeId, run: Box<IntegrationRunSpec>, writes: bool, conflict: Option<AdapterConflictMatch> },
     /// A call of one MCP tool: a `stdio_mcp` server's on its hosting
     /// machine (`host`), a `remote_mcp` one's by the hub (`host` none), at
     /// the View's own `tier`, its input schema pinned.
@@ -192,11 +192,11 @@ impl AdapterExecutor for LiveExecutor {
             let writes = call.writes();
             let lost = if writes { ExecFailure::Ambiguous } else { ExecFailure::NotRun };
             match call {
-                AdapterCall::Cli { host, run, conflict, .. } => {
+                AdapterCall::Cli { profile, host, run, conflict, .. } => {
                     let files = files.ok_or(ExecFailure::NotRun)?;
                     let op = IntegrationOp::Exec { run: *run, timeout_ms: ADAPTER_TIMEOUT_MS, max_output_bytes: ADAPTER_OUTPUT_MOST, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
                     let started = std::time::Instant::now();
-                    let answered = files.integration(&host, op, Duration::from_millis(ADAPTER_TIMEOUT_MS) + crate::integrations::ANSWER_GRACE).await;
+                    let answered = files.integration_for_profile(&host, profile.as_ref(), op, Duration::from_millis(ADAPTER_TIMEOUT_MS) + crate::integrations::ANSWER_GRACE).await;
                     match answered {
                         // A provider's own error envelope on a clean exit,
                         // where the adapter names one.
@@ -718,7 +718,7 @@ pub fn plan_call(option: &IntegrationOption, op: &ContractOp, inputs: &Map<Strin
             run.proxied = true;
             crate::integrations::proxied_path_check_for_os(&run, option.host_os.as_deref()).map_err(|_| ViewContractErrorCode::Invalid)?;
             run.env_defaults.insert("DO_NOT_TRACK".into(), "1".into());
-            Ok(AdapterCall::Cli { integration: entry.id.clone(), host, run: Box::new(run), writes, conflict })
+            Ok(AdapterCall::Cli { integration: entry.id.clone(), profile: option.profile.as_ref().map(|row| row.id.clone()), host, run: Box::new(run), writes, conflict })
         }
         ContractAdapterOp::Mcp { server, tool, args, tool_schema_sha256, .. } => {
             // As its runtime runs it: a `stdio_mcp` server on its machine,

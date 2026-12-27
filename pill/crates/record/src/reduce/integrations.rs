@@ -402,10 +402,10 @@ pub(crate) fn update(ctx: &mut Ctx, a: &IntegrationUpdate) -> R<Output> {
 }
 
 /// A profile moved to another machine or way in, its sign-in no longer
-/// where it runs: not checked yet ([`ProfileAuthState::Unchecked`]), with
-/// no reason kept, and its run of failures and last error of its old place
-/// let go (its incidents are kept as counted, never moved back). Whether it
-/// changed.
+/// where it runs, or one whose sign-in may have been replaced unseen: not
+/// checked yet ([`ProfileAuthState::Unchecked`]), with no reason kept, and
+/// its run of failures and last error from before let go (its incidents are
+/// kept as counted, never moved back). Whether it changed.
 fn unchecked_again(row: &mut IntegrationProfileRow) -> bool {
     let changed = row.auth_state != ProfileAuthState::Unchecked || row.auth_reason.is_some() || row.health_consecutive_failures != 0 || row.last_health_error.is_some();
     row.auth_state = ProfileAuthState::Unchecked;
@@ -778,9 +778,34 @@ pub(crate) fn profile_checked(ctx: &mut Ctx, a: &IntegrationProfileChecked) -> R
             return skipped("it moved to another machine or way in while it was checked");
         }
     }
+    // Tested since it began: an answer never given is not news of a sign-in
+    // made and checked after it was asked for.
+    if a.last_tested.is_some_and(|last| row.last_tested_at.unwrap_or(0) != last) {
+        return skipped("it was checked again since");
+    }
     let passed = a.auth_state == ProfileAuthState::Ok;
-    let label = a.account_label.as_deref().map(str::trim).filter(|label| passed && *label != row.account_label).map(str::to_owned);
+    let unchecked = a.auth_state == ProfileAuthState::Unchecked;
+    let label = a.account_label.as_deref().map(str::trim).filter(|label| (passed || unchecked) && *label != row.account_label).map(str::to_owned);
     let reason = a.reason.as_deref().map(str::trim).filter(|r| !r.is_empty()).map(health_words);
+    // Not known any more, with nothing found of it: no check failed, so none
+    // is counted and no incident is opened. (One not checked for a reason, a
+    // permission macOS has not asked for, is a finding, kept as any below.)
+    if unchecked && reason.is_none() {
+        let named = label.is_some();
+        if let Some(label) = label {
+            row.account_label = label;
+        }
+        if !unchecked_again(&mut row) && !named {
+            return skipped("it was not checked yet already");
+        }
+        ctx.put(&mut row)?;
+        ctx.emit(
+            EventKind::IntegrationProfileChecked,
+            ctx::row_ref(&row),
+            json!({ "profile": row.id, "auth_state": row.auth_state, "reason": row.auth_reason, "failures": row.health_consecutive_failures, "incident": row.health_incident_epoch }),
+        );
+        return Ok(Output::Done);
+    }
     let found = health_found(&row, a.auth_state, a.transient);
     // Each check is when it was last tested (Wave B), even one that finds
     // it as it was; the same check at the same moment changes nothing but

@@ -885,7 +885,7 @@ pub async fn resolve_cli_tokens(seeds: &mut [Seed], forges: &crate::git::Forges,
                 let got = if most.is_zero() {
                     Err(format!("there was no time left to ask {name} for a token for {}", ask.host))
                 } else {
-                    forges.profile_token(&ask.node, &name, &ask.integration_id, &ask.slug, &ask.host, most.min(crate::git::TOKEN_WAIT)).await
+                    forges.profile_token(&ask.node, &name, &ask.profile, &ask.integration_id, &ask.slug, &ask.host, most.min(crate::git::TOKEN_WAIT)).await
                 };
                 profiles_asked.insert(ask.profile.clone(), got.clone());
                 got
@@ -4553,6 +4553,7 @@ esac
             capabilities: Default::default(),
             resources: Default::default(),
             sizing: Default::default(),
+            default_image: None,
         }
     }
 

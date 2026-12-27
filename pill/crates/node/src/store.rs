@@ -1828,6 +1828,31 @@ impl Store {
         Ok(())
     }
 
+    /// Notes what the thread's next turn is told of background work that
+    /// ended with its harness's process
+    /// ([`crate::handoff::ended_work_note`]), after what it is owed already:
+    /// kept until a turn is given it ([`Store::clear_ended_work`]), so one
+    /// that never begins, or that is told nothing (a compaction), leaves it
+    /// to the next.
+    pub fn note_ended_work(&self, thread: &ThreadId, note: &str) -> anyhow::Result<()> {
+        self.db().execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = value || char(10) || char(10) || ?2",
+            params![format!("{ENDED_WORK_META}{}", thread.as_str()), note],
+        )?;
+        Ok(())
+    }
+
+    /// What the thread's next turn is owed of [`Store::note_ended_work`].
+    pub fn ended_work(&self, thread: &ThreadId) -> anyhow::Result<Option<String>> {
+        self.meta(&format!("{ENDED_WORK_META}{}", thread.as_str()))
+    }
+
+    /// The thread's turn was given `told`: forgotten, only as it was told.
+    pub fn clear_ended_work(&self, thread: &ThreadId, told: &str) -> anyhow::Result<()> {
+        self.db().execute("DELETE FROM meta WHERE key = ?1 AND value = ?2", params![format!("{ENDED_WORK_META}{}", thread.as_str()), told])?;
+        Ok(())
+    }
+
     /// Keep, for the node's next start, the threads whose background agents
     /// this stop cuts ([`InterruptedBackground`]): in place of any kept
     /// before, none when `cut` is empty.
@@ -2463,6 +2488,7 @@ impl Store {
         // What is kept of the thread under its id beside the rows: its API
         // models ([`crate::node::Shared::api_models`]).
         tx.execute("DELETE FROM meta WHERE key = ?1", [format!("{API_MODELS_META}{}", thread.as_str())])?;
+        tx.execute("DELETE FROM meta WHERE key = ?1", [format!("{ENDED_WORK_META}{}", thread.as_str())])?;
         tx.commit()?;
         // Still under `db`: no look at the row can put the folder back.
         self.folders_mut().remove(thread);
@@ -4403,6 +4429,10 @@ fn checkpoint_now(db: &Connection) {
 /// The `meta` key a thread's API models are kept under, before its id
 /// ([`crate::node::Shared::api_models`]): let go with the thread.
 pub const API_MODELS_META: &str = "api_models:";
+
+/// Where the store keeps, by thread, what its next turn is owed of ended
+/// background work ([`Store::note_ended_work`]).
+const ENDED_WORK_META: &str = "ended_work:";
 
 /// `PRAGMA wal_checkpoint(TRUNCATE)` with no wait on a busy file: whether
 /// it was busy, the log's frames, and those folded back.

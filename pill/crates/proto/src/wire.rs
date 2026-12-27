@@ -307,6 +307,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     INTEGRATION_TRIGGERS_FEATURE,
     INTEGRATION_TRIGGER_V2_FEATURE,
     INTEGRATION_TRIGGER_SHARED_FEATURE,
+    INTEGRATION_MCP_TRIGGERS_FEATURE,
     JOB_ENV_FEATURE,
     HARNESS_WARM_FEATURE,
     CREATE_BASE_FEATURE,
@@ -316,6 +317,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     GIT_HANDOFF_FEATURE,
     GIT_FETCH_REFS_FEATURE,
     GIT_CHECKPOINT_BRANCHES_FEATURE,
+    GIT_BRIDGE_MULTIPACK_FEATURE,
     CROSS_HARNESS_HANDOFF_FEATURE,
     DRAINING_SLOTS_FEATURE,
     crate::integrations_exec::INTEGRATION_MCP_PROBE_FEATURE,
@@ -350,6 +352,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_LOCAL_PERMISSION_NATIVE_FEATURE,
     crate::integrations_exec::INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE,
     OAUTH_CALLBACK_DELIVER_FEATURE,
+    OAUTH_CALLBACK_ACK_FEATURE,
     crate::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE,
     crate::integrations_exec::INTEGRATION_OAUTH_DEVICE_FEATURE,
 ];
@@ -646,6 +649,12 @@ pub const OAUTH_CAPTURE_FEATURE: &str = "oauth_capture";
 /// sent one, and nothing is caught for its sign-ins.
 pub const OAUTH_CALLBACK_DELIVER_FEATURE: &str = "oauth_callback_deliver";
 
+/// `oauth_callback_ack`: the node says what came of each return it was given
+/// to hand on ([`NodeFrame::OauthCaptureDelivered`]). Every node does. From
+/// one without it the hub hears nothing, and takes a return sent for one
+/// handed on.
+pub const OAUTH_CALLBACK_ACK_FEATURE: &str = "oauth_callback_ack";
+
 /// Features a node says only when its machine can ([`FILES_REVEAL_FEATURE`],
 /// [`OAUTH_CAPTURE_FEATURE`],
 /// and [`crate::integrations_exec::INTEGRATION_SANDBOX_FEATURE`] with
@@ -737,6 +746,17 @@ pub const INTEGRATION_TRIGGER_V2_FEATURE: &str = "integration_trigger_v2";
 /// without it would lose events without a word, so each routine's trigger
 /// runs there by itself, and no thread's subscription does.
 pub const INTEGRATION_TRIGGER_SHARED_FEATURE: &str = "integration_trigger_shared";
+
+/// The feature that says a node runs an integration's `mcp_poll` trigger: a
+/// tool that only reads, called every interval on the integration's own
+/// `stdio_mcp` server ([`IntegrationTriggerRun::mcp`]). A node without it
+/// could not read the frame at all (its `kind` names nothing it knows), so
+/// it is never sent one: the trigger waits, saying to update that machine.
+///
+/// A hub says it too, as the product feature `feat:integration_mcp_triggers`
+/// ([`crate::features`]): whether it runs any, on a node or (a `remote_mcp`
+/// server's) by itself.
+pub const INTEGRATION_MCP_TRIGGERS_FEATURE: &str = "integration_mcp_triggers";
 
 /// The capability that says a node runs Sidebar Pages' actions
 /// ([`HubFrame::PageActionRun`], answered by [`NodeFrame::PageActionResult`]).
@@ -1060,6 +1080,10 @@ pub enum NodeFrame {
     /// The one return a [`HubFrame::OauthCapture`] waited for, under its
     /// id: the listener is closed already.
     OauthCaptureCaught(OauthCaptureCaughtFrame),
+    /// What came of a [`HubFrame::OauthCaptureDeliver`], once, under its
+    /// session's id. A node says it where it says
+    /// [`OAUTH_CALLBACK_ACK_FEATURE`]; a hub from before passes it over.
+    OauthCaptureDelivered(OauthCaptureDeliveredFrame),
     /// The answer to [`HubFrame::RevealFile`]: the path shown, or why not.
     FileRevealed(FileRevealed),
     /// The answer to [`HubFrame::FileStat`].
@@ -2398,7 +2422,8 @@ pub enum HubFrame {
     /// The return caught on a machine the member browses on, for a live
     /// sign-in this node runs: one `GET`, to the loopback address that
     /// sign-in's own program printed, once. The node holds it to what it
-    /// read itself and to nothing the hub says. Only to a node that says
+    /// read itself and to nothing the hub says. Answered by
+    /// [`NodeFrame::OauthCaptureDelivered`]. Only to a node that says
     /// [`OAUTH_CALLBACK_DELIVER_FEATURE`].
     OauthCaptureDeliver(OauthCaptureDeliver),
     /// Show a path in the desktop's file manager on the node's machine,
@@ -7031,6 +7056,31 @@ impl std::fmt::Debug for OauthCaptureDeliver {
     }
 }
 
+/// Nothing listened at the program's address any more
+/// ([`OauthCaptureDeliveredFrame::reason`]).
+pub const OAUTH_DELIVERY_NOT_LISTENING: &str = "not_listening";
+/// The program did not take the request, or answered it with an error.
+pub const OAUTH_DELIVERY_REFUSED: &str = "refused";
+/// No sign-in there waits for that return: it ended, had one already, or
+/// its program listens elsewhere now.
+pub const OAUTH_DELIVERY_NOT_WAITING: &str = "not_waiting";
+
+/// What came of one return handed to a program
+/// ([`NodeFrame::OauthCaptureDelivered`]). Why not is one of a few words,
+/// never a sentence: nothing of the return, nor of what the program
+/// answered, can be in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OauthCaptureDeliveredFrame {
+    /// The [`OauthCaptureDeliver`]'s: the live sign-in's session id.
+    pub id: String,
+    /// Its program took it.
+    pub ok: bool,
+    /// Why not: [`OAUTH_DELIVERY_NOT_LISTENING`], [`OAUTH_DELIVERY_REFUSED`]
+    /// or [`OAUTH_DELIVERY_NOT_WAITING`]; open, for a newer node's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// A plain-HTTP loopback address's host, port and path; none for any other
 /// address, or one with a user, a query or a fragment.
 pub fn oauth_loopback_of(redirect_uri: &str) -> Option<(String, u16, String)> {
@@ -7781,6 +7831,11 @@ pub struct IntegrationTriggerRun {
     /// take, nothing is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub adopt: Vec<TriggerStateFrom>,
+    /// An `mcp_poll`'s: the tool it calls and how its answer reads. `run` is
+    /// then the server's own, as a session of it is hosted, with no words of
+    /// a trigger's in `argv`. Left out for every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<crate::integrations_exec::McpPollRun>,
 }
 
 /// Whose kept state a trigger goes on from ([`IntegrationTriggerRun::adopt`]):
@@ -7806,6 +7861,12 @@ impl IntegrationTriggerRun {
     /// sent it.
     pub fn needs_trigger_shared_feature(&self) -> bool {
         self.shared || self.require_jid_resolve || !self.adopt.is_empty()
+    }
+
+    /// Whether only a node with [`INTEGRATION_MCP_TRIGGERS_FEATURE`] may be
+    /// sent it.
+    pub fn needs_mcp_triggers_feature(&self) -> bool {
+        self.kind == crate::routine_script::TriggerRunKind::McpPoll || self.mcp.is_some()
     }
 
     /// Whether only a node with [`INTEGRATION_TRIGGER_V2_FEATURE`] may be
@@ -8190,10 +8251,26 @@ pub const GIT_CHECKPOINT_BRANCHES_MOST: usize = 16;
 /// ([`GitCheckpointBranchesResult::omitted`]).
 pub const GIT_CHECKPOINT_OMITTED_MOST: usize = 256;
 
+/// `git_bridge_multipack`: the node takes a bridge of several packs
+/// ([`GitBridge::extra_packs`]), each staged file of kind
+/// [`GitStageKind::BridgePack`] up to [`GIT_HANDOFF_BRIDGE_SINGLE_MOST`]. A
+/// node without it is sent one pack of at most [`GIT_HANDOFF_BRIDGE_MOST`]
+/// alone, and the hub says to update it for more.
+pub const GIT_BRIDGE_MULTIPACK_FEATURE: &str = "git_bridge_multipack";
+
 /// The largest handoff bundle: 32 MiB.
 pub const GIT_HANDOFF_BUNDLE_MOST: u64 = 32 << 20;
-/// The largest bridge pack the hub sends a shallow receiver: 128 MiB.
+/// The largest bridge the hub sends in one pack: 128 MiB. Past it, a node
+/// with [`GIT_BRIDGE_MULTIPACK_FEATURE`] is sent several, split at this size.
 pub const GIT_HANDOFF_BRIDGE_MOST: u64 = 128 << 20;
+/// The largest staged [`GitStageKind::BridgePack`] file a node with
+/// [`GIT_BRIDGE_MULTIPACK_FEATURE`] takes: 512 MiB. A pack passes
+/// [`GIT_HANDOFF_BRIDGE_MOST`] only when one object in it does.
+pub const GIT_HANDOFF_BRIDGE_SINGLE_MOST: u64 = 512 << 20;
+/// The most bytes all the packs of one [`GitBridge`] take: 1 GiB.
+pub const GIT_HANDOFF_BRIDGE_TOTAL_MOST: u64 = 1024 << 20;
+/// The most packs in one [`GitBridge`], its first counted.
+pub const GIT_HANDOFF_BRIDGE_PACKS_MOST: usize = 32;
 /// A bundle (or pack) this small rides inline in its order or answer;
 /// larger ones go in pieces of at most [`ATTACHMENT_PIECE_MOST`].
 pub const GIT_HANDOFF_INLINE_MOST: u64 = 512 << 10;
@@ -8425,7 +8502,15 @@ pub struct GitPayload {
 /// missing history and how its shallow boundary moves.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GitBridge {
+    /// The pack that holds every commit of the bridge.
     pub pack: GitPayload,
+    /// The packs of what those commits name that `pack` has no room for,
+    /// at most [`GIT_HANDOFF_BRIDGE_PACKS_MOST`] with it: all installed
+    /// before `pack`, the last first, so an install that ends midway leaves
+    /// no commit without its files. Sent only to a node with
+    /// [`GIT_BRIDGE_MULTIPACK_FEATURE`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_packs: Vec<GitPayload>,
     #[serde(default)]
     pub new_shallow_roots: Vec<String>,
     #[serde(default)]
@@ -8830,7 +8915,7 @@ mod git_handoff_wire_tests {
                 folder: None,
                 branch: "feat/x".into(),
                 bundle: GitPayload { base64: Some("YWJj".into()), token: None, sha256: "b".repeat(64) },
-                bridge: Some(GitBridge { pack: GitPayload { base64: None, token: Some("t".into()), sha256: "c".repeat(64) }, new_shallow_roots: vec!["a".repeat(40)], drop_shallow_roots: vec![] }),
+                bridge: Some(GitBridge { pack: GitPayload { base64: None, token: Some("t".into()), sha256: "c".repeat(64) }, extra_packs: vec![], new_shallow_roots: vec!["a".repeat(40)], drop_shallow_roots: vec![] }),
                 target_ref: "refs/pill/handoffs/feat/x".into(),
                 expected_commit: "d".repeat(40),
                 checkout: false,
@@ -8875,6 +8960,24 @@ mod git_handoff_wire_tests {
         let NodeFrame::GitBundleBaseChecked(old) = serde_json::from_value::<NodeFrame>(answered).unwrap() else { panic!("a base check's answer") };
         assert!(old.missing_prerequisites.is_empty() && !old.prerequisites_checked && old.has_base);
         assert!(WIRE_FEATURES.contains(&GIT_HANDOFF_FEATURE) && known_features().contains(&GIT_HANDOFF_FEATURE));
+    }
+
+    /// A bridge of one pack reads as it did before there were more; those
+    /// after the first come in order, and only a node that says it takes
+    /// them is sent any.
+    #[test]
+    fn a_bridges_extra_packs_are_left_out_when_there_are_none() {
+        let payload = |token: &str, digit: &str| GitPayload { base64: None, token: Some(token.into()), sha256: digit.repeat(64) };
+        let one = GitBridge { pack: payload("t", "c"), extra_packs: vec![], new_shallow_roots: vec!["a".repeat(40)], drop_shallow_roots: vec![] };
+        let said = serde_json::to_value(&one).unwrap();
+        assert_eq!(said, serde_json::json!({ "pack": { "token": "t", "sha256": "c".repeat(64) }, "new_shallow_roots": ["a".repeat(40)], "drop_shallow_roots": [] }));
+        assert_eq!(serde_json::from_value::<GitBridge>(said).unwrap(), one);
+        let several = GitBridge { extra_packs: vec![payload("u", "d"), payload("v", "e")], ..one };
+        let said = serde_json::to_value(&several).unwrap();
+        assert_eq!((said["extra_packs"][0]["token"].as_str(), said["extra_packs"][1]["token"].as_str()), (Some("u"), Some("v")));
+        assert_eq!(serde_json::from_value::<GitBridge>(said).unwrap(), several);
+        assert!(WIRE_FEATURES.contains(&GIT_BRIDGE_MULTIPACK_FEATURE) && known_features().contains(&GIT_BRIDGE_MULTIPACK_FEATURE));
+        const { assert!(GIT_HANDOFF_BRIDGE_MOST < GIT_HANDOFF_BRIDGE_SINGLE_MOST && GIT_HANDOFF_BRIDGE_SINGLE_MOST < GIT_HANDOFF_BRIDGE_TOTAL_MOST) };
     }
 
     /// The commit an export names is left out when there is none, so an
@@ -10219,6 +10322,7 @@ mod tests {
             }),
             NodeFrame::OauthCaptureState(OauthCaptureStateFrame { id: "oc".into(), state: OAUTH_CAPTURE_LISTENING.into(), bound_port: Some(51180), detail: None }),
             NodeFrame::OauthCaptureCaught(OauthCaptureCaughtFrame { id: "oc".into(), query: "code=c&state=s".into() }),
+            NodeFrame::OauthCaptureDelivered(OauthCaptureDeliveredFrame { id: "ostep_a".into(), ok: false, reason: Some(OAUTH_DELIVERY_REFUSED.into()) }),
             NodeFrame::HarnessUpdatesState(HarnessUpdatesState {
                 id: "hu".into(),
                 harness: "codex".into(),
@@ -10729,6 +10833,14 @@ mod tests {
         // Handed on by every node, a sandbox's too.
         assert_eq!(OAUTH_CALLBACK_DELIVER_FEATURE, "oauth_callback_deliver");
         assert!(WIRE_FEATURES.contains(&OAUTH_CALLBACK_DELIVER_FEATURE) && !HOST_FEATURES.contains(&OAUTH_CALLBACK_DELIVER_FEATURE));
+        // What came of it is said by every node, and passed over by a hub
+        // from before.
+        assert_eq!(OAUTH_CALLBACK_ACK_FEATURE, "oauth_callback_ack");
+        assert!(WIRE_FEATURES.contains(&OAUTH_CALLBACK_ACK_FEATURE) && !HOST_FEATURES.contains(&OAUTH_CALLBACK_ACK_FEATURE));
+        let delivered = |ok, reason: Option<&str>| serde_json::to_string(&NodeFrame::OauthCaptureDelivered(OauthCaptureDeliveredFrame { id: "ostep_a".into(), ok, reason: reason.map(Into::into) })).unwrap();
+        assert_eq!(delivered(true, None), r#"{"frame":"oauth_capture_delivered","id":"ostep_a","ok":true}"#);
+        assert_eq!(delivered(false, Some(OAUTH_DELIVERY_NOT_LISTENING)), r#"{"frame":"oauth_capture_delivered","id":"ostep_a","ok":false,"reason":"not_listening"}"#);
+        assert!(matches!(serde_json::from_str::<Before>(&delivered(true, None)).unwrap(), Before::Unknown));
     }
 
     #[test]
@@ -12125,6 +12237,7 @@ mod tests {
                 require_jid_resolve: false,
                 keep_fields: Vec::new(),
                 adopt: Vec::new(),
+                mcp: None,
             }),
         };
         let json = round_trip_hub(HubFrame::RoutineWatchSync(RoutineWatchSync { watches: vec![spec.clone()] }));
@@ -12164,6 +12277,7 @@ mod tests {
             require_jid_resolve: false,
             keep_fields: Vec::new(),
             adopt: Vec::new(),
+            mcp: None,
         };
         let json = serde_json::to_value(&run).unwrap();
         assert_eq!(json["empty_exit"], serde_json::json!({ "code": 1, "stderr_contains": "No result found" }), "{json}");
@@ -12240,6 +12354,31 @@ mod tests {
             assert!(scoped.needs_trigger_v2_feature(), "{scoped:?}");
             assert_eq!(serde_json::from_value::<IntegrationTriggerRun>(serde_json::to_value(&scoped).unwrap()).unwrap(), scoped);
         }
+    }
+
+    /// A trigger that calls a tool goes only to a node that says it runs one:
+    /// an older node could not even read its `kind`. Every other trigger's
+    /// frame says nothing of tools.
+    #[test]
+    fn a_tools_poll_is_said_only_to_a_node_that_runs_one() {
+        use crate::integrations_exec::McpPollRun;
+        assert!(WIRE_FEATURES.contains(&INTEGRATION_MCP_TRIGGERS_FEATURE));
+        assert_eq!(crate::features::PRODUCT_FEATURES.iter().find(|f| f.id == INTEGRATION_MCP_TRIGGERS_FEATURE).map(|f| f.stage), Some(crate::features::FeatureStage::Hidden));
+        let plain: IntegrationTriggerRun = serde_json::from_value(serde_json::json!({
+            "run": { "integration_id": "telegram", "profile": "me", "program": "telegram-mcp" },
+            "integration_id": "telegram", "profile_id": "me", "trigger_id": "messages.new", "kind": "poll"
+        }))
+        .unwrap();
+        assert!(!plain.needs_mcp_triggers_feature() && serde_json::to_value(&plain).unwrap().get("mcp").is_none());
+        let call = McpPollRun { tool_name: "list_messages".into(), tool_args: serde_json::json!({ "chat_id": "{param:chat}", "limit": 50 }).as_object().unwrap().clone(), empty_text_match: vec!["No messages".into()], ..McpPollRun::default() };
+        let run = IntegrationTriggerRun { kind: crate::routine_script::TriggerRunKind::McpPoll, mcp: Some(call), ..plain };
+        assert!(run.needs_mcp_triggers_feature());
+        let said = serde_json::to_value(&run).unwrap();
+        assert_eq!((&said["kind"], &said["mcp"]["tool_name"]), (&serde_json::json!("mcp_poll"), &serde_json::json!("list_messages")));
+        for quiet in ["server_id", "error_text_match", "error_field", "named_read_only"] {
+            assert!(said["mcp"].get(quiet).is_none(), "{quiet}: {said}");
+        }
+        assert_eq!(serde_json::from_value::<IntegrationTriggerRun>(said).unwrap(), run);
     }
 
     #[test]

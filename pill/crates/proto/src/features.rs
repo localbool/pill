@@ -209,6 +209,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // them (`integration_subscribe`, `integration_unsubscribe`,
     // `integration_subscriptions`) nor any trigger in `integration_catalog`.
     redpill("integration_subscriptions", "A thread's live subscriptions to its integrations' events"),
+    // A hub that does not say it runs no `mcp_poll` trigger, names none in
+    // `integration_catalog` or on an integration's page, and refuses one to
+    // a routine (`crate::wire::INTEGRATION_MCP_TRIGGERS_FEATURE`). Hidden
+    // until one has run against each kind of server it is shipped for.
+    hidden("integration_mcp_triggers", "Triggers that poll a read-only tool of an integration's MCP server"),
     hidden("web_deploy_release", "A web deploy's release card: staging to production, and rollback (NI-W1)"),
     // Its agents' tools wait for it too: a hub that does not say it offers
     // neither `snippet_save` nor `snippet_remove`, and refuses a thread
@@ -216,6 +221,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     hidden("synced_snippets", "Cross-device composer snippets stored on the hub and usable by agents (C12)"),
     hidden("synced_drafts", "Cross-device unsent composer drafts synced across your devices (C13)"),
     stable("composer_superpowers", "The composer's `/` popover, prompt snippets and smart paste (N14)"),
+    // The hub reads a sent paste's marks whatever is said here
+    // ([`crate::attach::sent_pastes`]); one from before shows them in a
+    // title or a last line, so the app writes them only where said.
+    redpill("sent_paste_chips", "A long paste kept as its chip in the message once sent"),
     // The hub answers `view_offer.updates` and `view_offer.update` whatever is
     // said here; one from before refuses them, so the app asks only where said.
     hidden("stock_view_updates", "A built-in View's newer version, offered on its screen and in All views"),
@@ -275,6 +284,14 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub answers everything it reads whatever is said here: unsaid, the
     // app keeps to the list, and opens no file to draw it.
     redpill("deliverables_library_v2", "The Deliverables Library as a grid, each file shown by what is in it, and the choice of grid or list"),
+    // The choice is the member's own (`ui_prefs.answers_only`), which the
+    // hub takes whatever is said here: unsaid, the app neither offers it,
+    // reads it nor folds a thing.
+    redpill("discussions_answers_only", "Answers only: a thread's finished replies with their work folded to one line"),
+    // The hub and its agents' tools read and write a Word file's tracked
+    // changes and margin comments whatever is said here: unsaid, the app
+    // draws neither on the page, and says both are kept as they are.
+    redpill("docx_track_changes_ui", "A Word file's tracked changes and margin comments, reviewed in the app"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -449,6 +466,15 @@ mod tests {
         assert!(!offers("0.1.1", None) && offers("0.1.1", Some("settings_search_ask_agent")));
     }
 
+    /// A long paste goes marked only to a hub that says it reads the marks.
+    #[test]
+    fn a_sent_pastes_chip_is_offered_by_a_redpill_build_and_no_public_one() {
+        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:sent_paste_chips");
+        assert!(offers("0.1.1-redpill.50", None) && !offers("0.1.1-redpill.50", Some("-sent_paste_chips")));
+        assert!(!offers("0.1.1", None) && offers("0.1.1", Some("sent_paste_chips")));
+        assert!(!offers("0.1.1", Some("composer_superpowers")), "never by the composer's word");
+    }
+
     /// Lived with on Redpill and approved: a public build offers each as a
     /// Redpill one does, and `-<id>` turns off that one and no other.
     #[test]
@@ -572,6 +598,16 @@ mod tests {
         for public in ["0.1.1", "1.0.0", "0.1.0-0123456789ab"] {
             assert!(!offers(public, None) && offers(public, Some("inbox_row_chooser")), "{public}");
         }
+    }
+
+    /// Signed off for Redpill: offered on Redpill builds, and on public builds only when named.
+    #[test]
+    fn docx_track_changes_ui_is_offered_on_redpill_and_not_stable() {
+        let feature = PRODUCT_FEATURES.iter().find(|feature| feature.id == "docx_track_changes_ui").expect("in the table");
+        assert_eq!(feature.stage, FeatureStage::Redpill);
+        let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:docx_track_changes_ui");
+        assert!(says(Redpill, None) && !says(Redpill, Some("-docx_track_changes_ui")));
+        assert!(!says(Stable, None) && says(Stable, Some("docx_track_changes_ui")) && says(Stable, Some("redpill")));
     }
 
     #[test]

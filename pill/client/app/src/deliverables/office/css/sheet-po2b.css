@@ -55,7 +55,7 @@
 @media (hover:none){
   .dlv-filter-pop .dlv-filter-item,.dlv-filter-pop.pksh .dlv-filter-item{padding-inline:0}
   .dlv-filter-item:has(>:focus-visible){background:none}
-  .dlv-filter-item>:focus-visible+span{margin:-7px -8px;padding:7px 8px;border-radius:var(--u-r-window);background:var(--dlv-over)}
+  .dlv-filter-item>:where([type=checkbox]):focus-visible+span{margin:-7px -8px;padding:7px 8px;border-radius:var(--u-r-window);background:var(--dlv-over)}
 }
 .dlv-filter-pop.pksh .dlv-filter-actions>.dlv-btn{flex:1 1 0}
 .dlv-grid td.has-list{padding-inline-end:24px}
@@ -91,7 +91,7 @@
   .dlv-fill-handle{inline-size:11px;block-size:11px;inset-block-end:-6px;inset-inline-end:-6px}
   .dlv-list-btn::after,.dlv-fill-handle::after{content:"";position:absolute;inset:50% auto auto 50%;inline-size:44px;block-size:44px;transform:translate(-50%,-50%)}
   /* The header row of a filtered sheet is a finger tall, so a filter button's touch area never reaches row 1. 45px:
-     the collapsed border takes 1px of the row, so the cell's own box (the button's, and its touch area's) is 44 whole
+     the line the head draws below itself takes 1px of the row, so the cell's own box (the button's, and its touch area's) is 44 whole
      (#29302: 44 by 43 at 44px). The sheet says it is filtered (`data-has-filter`, SpreadsheetEditor.tsx): a
      `:has(th.has-filter)` left of a bare `th` re-ran for every node a streaming reply appended (css-has-perf.test.mjs);
      `thead tr th` keeps its weight. */

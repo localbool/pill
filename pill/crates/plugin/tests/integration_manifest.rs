@@ -1067,7 +1067,7 @@ fn a_remote_mcp_is_hub_direct_and_runs_nothing_locally() {
         (&["runtime", "execution_locality"], json!("any_node"), "set execution_locality hub_direct"),
         (&["runtime", "remote_mcp_url"], json!("http://mcp.notion.com/mcp"), "https://"),
         (&["auth", "flow"], json!("device_code"), "remote_mcp_oauth, api_key_guided or none"),
-        (&["triggers"], json!([{ "id": "pages.new", "name": "New page", "kind": "stream", "command_args": ["watch"] }]), "has no triggers"),
+        (&["triggers"], json!([{ "id": "pages.new", "name": "New page", "kind": "stream", "command_args": ["watch"] }]), "an MCP server runs no command"),
         (&["install"], json!({ "strategy": "npm", "version": "1.0.0", "package_spec": "notion-mcp" }), "installs nothing"),
     ];
     for (path, value, words) in cases {
@@ -8345,8 +8345,8 @@ fn zendesk_alone_names_its_scopes_in_the_token_request_and_never_reads_its_own_e
 
 /// Dropbox Sign runs as Pill's own REST helper on the member's API key: one
 /// fixed host, a Read-only level held by an allowlist of the subcommands
-/// that only read (the key itself reaches the whole account), and no
-/// webhook, trigger or long run.
+/// that only read (the key itself reaches the whole account), polls that
+/// run those alone, and no webhook or long run.
 #[test]
 fn dropbox_sign_reads_by_allowlist_sends_at_standard_and_reaches_one_host() {
     let sign = track4("dropbox-sign");
@@ -8365,8 +8365,12 @@ fn dropbox_sign_reads_by_allowlist_sends_at_standard_and_reaches_one_host() {
     assert_eq!((key.env.as_str(), key.required), ("DROPBOX_SIGN_API_KEY", true));
     assert_eq!(sign.auth.test_args, strings(&["check"]));
     assert_eq!(sign.permissions.network, strings(&["api.hellosign.com"]), "the API's host alone");
-    assert!(sign.triggers.is_empty(), "nothing polls, nothing listens");
     let (read_only, standard) = (integ::CapabilityTier::ReadOnly, integ::CapabilityTier::Standard);
+    assert_eq!(sign.triggers.iter().map(|t| t.command_args[0].as_str()).collect::<Vec<_>>(), ["request", "requests"], "each looks something up");
+    for trigger in &sign.triggers {
+        assert_eq!(trigger.kind, TriggerKind::Poll, "{}: nothing listens", trigger.id);
+        assert!(sign.runtime.tier_allows(read_only, &trigger.command_args), "{}: at Read-only", trigger.id);
+    }
     for call in [&["check"][..], &["account"], &["requests", "--page", "2"], &["request", "r1"], &["download", "r1", "--out", "a.pdf"], &["templates"], &["template", "t1"], &["template-download", "t1", "--out", "t.pdf"], &["team"]] {
         assert!(sign.runtime.tier_allows(read_only, &strings(call)), "{call:?} reads");
         assert!(sign.runtime.tier_allows(standard, &strings(call)), "{call:?} at Standard");
@@ -8671,8 +8675,14 @@ fn calendars_and_contacts_render_their_config_per_way_with_no_secret_and_no_inje
     for host in ["icloud.com.evil.example", "evilicloud.com", "apple.com", "www.fastmail.com", "evil.googleusercontent.com"] {
         assert!(!reached(host), "{host}");
     }
-    let note = dav.setup_note.as_deref().unwrap();
-    assert!(!note.contains(".vdirsyncer") && !note.contains("password.fetch"), "no config by hand: {note}");
+    // Each way says its own setup, so no line stands over them all; that a
+    // browser opens twice is said on Google's way alone.
+    assert_eq!(dav.setup_note, None);
+    for way in &dav.auth.providers {
+        let said = serde_json::to_string(way).unwrap();
+        assert_eq!(said.contains("A browser opens twice on the machine this runs on: approve Calendar, then Contacts."), way.id == "google", "{}", way.id);
+        assert!(!said.contains(".vdirsyncer") && !said.contains("password.fetch"), "no config by hand: {said}");
+    }
 }
 
 /// Email: Himalaya v3 reads the profile's own config on macOS and Linux
@@ -9332,7 +9342,8 @@ fn linear_sentry_and_supabase_sign_in_to_their_vendors_hosted_servers() {
         assert!(!runtime.capability_tiers.contains(&Admin), "{folder}");
         assert!(runtime.command.is_none() && m.binary_name.is_none(), "{folder}: no program");
         assert_eq!(m.upstream_repo.as_deref(), source, "{folder}: its server's source, where its vendor publishes it");
-        assert!(m.triggers.is_empty() && m.provides.is_empty() && m.adapters.is_empty(), "{folder}: no poll and no CLI adapter left");
+        only_polls_tools(folder, m, true);
+        assert!(m.provides.is_empty() && m.adapters.is_empty(), "{folder}: no CLI adapter left");
         assert_eq!(m.remote_mcp_url(None, &BTreeMap::new()).unwrap(), url, "{folder}");
         assert_eq!(m.permissions.network, strings(network), "{folder}: its server and its authorization server alone");
 
@@ -9423,6 +9434,18 @@ fn a_kept_profiles_ports_stay_and_a_secrets_name_never_does() {
 /// sits in Everyday & Personal but is a public places API under a key.)
 const PERSONAL: [&str; 11] = ["emails", "vdirsyncer", "wacli", "imessage", "slack", "whoop", "inbody", "uber", "bitwarden", "openbao", "stripe-link"];
 
+/// A hosted server's triggers, there being any just where `some`: each polls
+/// one of its tools (`mcp_poll`) and runs no command, so none is a CLI's left
+/// over, a stream or a webhook (`mcp_triggers_w2b.rs` and `mcp_triggers_w3g5.rs` hold what each polls).
+fn only_polls_tools(folder: &str, manifest: &IntegrationManifest, some: bool) {
+    assert_eq!(!manifest.triggers.is_empty(), some, "{folder}: triggers");
+    for trigger in &manifest.triggers {
+        assert_eq!(trigger.kind, TriggerKind::McpPoll, "{folder}: {}", trigger.id);
+        assert!(trigger.command_args.is_empty() && trigger.empty_exit.is_none() && trigger.tool_name.is_some(), "{folder}: {} calls a tool and runs nothing", trigger.id);
+    }
+    assert_eq!(raw_manifest(folder)["permissions"]["public_webhook"], Value::Null, "{folder}: no webhook");
+}
+
 /// CLIs under a pasted key until 0.3.0, their vendors' own hosted servers
 /// since (`waves/active` #57531): nothing runs on a machine, no key is kept,
 /// and each one's Read-only is held as its audit says. PostHog's came with
@@ -9448,7 +9471,8 @@ fn the_five_moved_to_hosted_servers_sign_in_with_oauth_and_run_nothing() {
         assert_eq!((runtime.mode, runtime.execution_locality), (integ::RuntimeMode::RemoteMcp, integ::ExecutionLocality::HubDirect), "{folder}");
         assert_eq!(raw_manifest(folder)["runtime"]["remote_mcp_url"], json!(url), "{folder}");
         assert_eq!(runtime.capability_tiers, vec![integ::CapabilityTier::ReadOnly, integ::CapabilityTier::Standard], "{folder}");
-        assert!(manifest.binary_name.is_none() && runtime.command.is_none() && manifest.triggers.is_empty(), "{folder}: no program and no trigger");
+        assert!(manifest.binary_name.is_none() && runtime.command.is_none(), "{folder}: no program");
+        only_polls_tools(folder, manifest, matches!(folder, "neon" | "stripe" | "todoist"));
         assert_eq!(manifest.auth.flow, Some(integ::AuthFlow::RemoteMcpOauth), "{folder}");
         assert!(manifest.secret_envs().is_empty() && manifest.auth.secrets.is_empty(), "{folder}: no key is asked for");
         assert!(manifest.permissions.network.iter().all(|host| !host.contains('*')), "{folder}: each host named whole");
@@ -10169,7 +10193,8 @@ fn jira_and_confluence_are_atlassians_hosted_server() {
         writes.as_array_mut().unwrap().push(json!(format!("write:{folder}:agent-interface")));
         assert_eq!(shipped_raw(folder)["auth"]["remote_mcp_oauth"]["scopes"], json!({ "read_only": reads, "standard": writes }), "{folder}: its own product's scopes, never to delete or manage");
 
-        assert!(manifest.binary_name.is_none() && manifest.upstream_repo.is_none() && runtime.command.is_none() && manifest.triggers.is_empty(), "{folder}: no CLI left");
+        assert!(manifest.binary_name.is_none() && manifest.upstream_repo.is_none() && runtime.command.is_none(), "{folder}: no CLI left");
+        only_polls_tools(folder, manifest, folder == "jira");
         assert!(runtime.blocked_flags.is_empty() && runtime.blocked_subcommands.is_empty() && runtime.tier_runtime.is_none(), "{folder}: no CLI left");
     }
 }

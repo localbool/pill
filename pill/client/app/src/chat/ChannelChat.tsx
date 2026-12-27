@@ -27,7 +27,7 @@ import { detailBack } from "../shell/wideBack";
 import { liveNames, placeLabel } from "../shell/backLabel";
 import { link, status, the, usePage, useRow, useRows, useThread, warm } from "../sync";
 import { hubExhaustion } from "../paging";
-import { FOOT_PX, PAGE_SETTLE_MS, handScroll, keepScroll, rowsLanded } from "./chatScroll";
+import { FOOT_PX, PAGE_SETTLE_MS, handScroll, keepScroll, rowsLanded, scrollKey } from "./chatScroll";
 import type { Keeper } from "./chatScroll";
 import { Ic, Stamp, fullTime, str } from "../ui";
 import { read } from "../thread/blocks";
@@ -797,7 +797,7 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
   // At its foot as the field opened, and not scrolled by hand since: put back there. The field brought into sight, and its
   // own height going, leave the chat short of it by a line or two (more than `FOOT_PX` for a header cut by the top).
   let fromFoot = false;
-  // By hand: a finger or a wheel that moved it, never a tap that rolled (`handScroll`).
+  // By hand: a finger, a wheel, a key or the scrollbar that moved it, never a tap that rolled (`handScroll`).
   const hands = handScroll();
   const place = () => (trx?.scrollTop ?? 0) - (keeper?.written() ?? 0);
   const byHand = () => {
@@ -805,6 +805,28 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
   };
   const byScroll = () => {
     if (hands.scrolled(place())) fromFoot = false;
+  };
+  const byKey = (e: KeyboardEvent) => {
+    if (scrollKey(e)) byHand();
+  };
+  // The mouse on the scrollbar: a press on the transcript itself, never on what is in it. Chrome may say nothing as the
+  // thumb is let go of, so the next move with the button up ends it too. A finger's press comes again as a mouse's.
+  let dragging = false;
+  let finger = false;
+  const letGo = () => {
+    if (!dragging) return;
+    dragging = false;
+    if (hands.letGo(place())) fromFoot = false;
+  };
+  const takeHold = (e: MouseEvent) => {
+    if ("pointerType" in e) finger = e.pointerType === "touch";
+    if (finger) return letGo();
+    if (e.button !== 0 || e.target !== trx) return;
+    dragging = true;
+    hands.hold(place());
+  };
+  const stillHeld = (e: MouseEvent) => {
+    if ((e.buttons & 1) === 0) letGo();
   };
   let listening: AbortController | undefined;
   onCleanup(() => listening?.abort());
@@ -862,6 +884,12 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
     const { signal } = (listening = new AbortController());
     for (const move of ["touchmove", "wheel"]) el.addEventListener(move, byHand, { passive: true, signal });
     el.addEventListener("scroll", byScroll, { passive: true, signal });
+    el.addEventListener("keydown", byKey, { signal });
+    for (const press of ["pointerdown", "mousedown"] as const) el.addEventListener(press, takeHold, { passive: true, signal });
+    for (const end of ["pointerup", "mouseup", "pointercancel"]) window.addEventListener(end, letGo, { capture: true, passive: true, signal });
+    window.addEventListener("mousemove", stillHeld, { capture: true, passive: true, signal });
+    // The window's own, never a field's inside it (which a capture would hear).
+    window.addEventListener("blur", letGo, { signal });
     hands.clear(place());
   };
   onCleanup(() => keeper?.dispose());

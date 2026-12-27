@@ -10,7 +10,7 @@ import { LISTS } from "@pill/sync";
 import type { Row } from "@pill/sync";
 import { read as hubRead, send, the, usePage, useRow, useRows, useRowsLoaded } from "../sync";
 
-import { humanError, threadFromAnswer, tierOf } from "./logic";
+import { THREAD_LIMIT, humanError, threadFromAnswer, tierOf } from "./logic";
 import type { ContactThread, ThreadMessage, ThreadPage } from "./logic";
 export type { ContactThread, ThreadMessage, ThreadPage };
 
@@ -239,12 +239,19 @@ export async function readAttachment(request: string, message: string, part: num
 
 /**
  * A contact's full thread, newest last: with the person, or with their agent. `before`: Earlier messages, from each
- * thread's own cursor (`ThreadPage.cursors`), so one thread's numbers never stand for another's.
+ * thread's own cursor (`ThreadPage.cursors`), so one thread's numbers never stand for another's. `limit`: how much of
+ * each thread.
  */
-export async function readThread(contact: string, view: "messages" | "agent", before?: Record<string, number>, owner = false): Promise<ThreadPage> {
+export async function readThread(contact: string, view: "messages" | "agent", before?: Record<string, number>, owner = false, limit = THREAD_LIMIT): Promise<ThreadPage> {
   const f = fixture();
   if (f) return structuredClone(f.threads[`${contact}:${view}`] ?? { messages: [], more: false });
-  const earlier = before && Object.keys(before).length > 0 ? { before } : {};
-  const got = await hubRead<Record<string, unknown>>("assistant.contact.thread", { contact, view, ...earlier, limit: 200 });
-  return threadFromAnswer(got, view, 200, { contact, owner });
+  const only = Object.keys(before ?? {});
+  const got = await hubRead<Record<string, unknown>>("assistant.contact.thread", { contact, view, ...(only.length ? { before } : {}), limit });
+  return threadFromAnswer(got, view, limit, { contact, owner }, only.length ? only : undefined);
+}
+
+/** The newest of a contact's full thread, to put in what is on screen (`withLatest`): of the threads in `only`, or all (null). */
+export function readLatest(contact: string, view: "messages" | "agent", only: readonly string[] | null, owner: boolean, limit: number): Promise<ThreadPage> {
+  // The hub reads only the threads a cursor is given for: one past any piece's number reads from the newest.
+  return readThread(contact, view, Object.fromEntries((only ?? []).map((id) => [id, Number.MAX_SAFE_INTEGER])), owner, limit);
 }

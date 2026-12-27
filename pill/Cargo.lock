@@ -2506,6 +2506,7 @@ dependencies = [
  "pill-record",
  "pill-release",
  "pill-sync",
+ "pill-trigger-engine",
  "pill-vault-sync",
  "pill-watchdog",
  "pill-workspace-hack",
@@ -2943,6 +2944,19 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.24.0",
  "ulid",
+]
+
+[[package]]
+name = "pill-trigger-engine"
+version = "1.0.1"
+dependencies = [
+ "pill-platform",
+ "pill-proto",
+ "regex",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
 ]
 
 [[package]]

@@ -317,7 +317,7 @@ impl Relay {
         let options = HubOptions {
             handshake_timeout: unauth,
             max_message: limits.before,
-            user_agent: Some(crate::release::release_user_agent(crate::config::VERSION)),
+            user_agent: Some(crate::release::outbound_user_agent()),
             cards: true,
             downloads: true,
             ..HubOptions::default()
@@ -859,7 +859,10 @@ mod tests {
         let identity = Arc::new(HubIdentity::generate());
         for relay in [Relay::new(Some(identity.clone()), Duration::from_secs(5), 4), Relay::new(None, Duration::from_secs(5), 4)] {
             let agent = relay.options.user_agent.clone().expect("a user agent");
-            assert_eq!(agent, crate::release::release_user_agent(crate::config::VERSION));
+            assert_eq!(agent, crate::release::outbound_user_agent());
+            if env!("PILL_BUILD_VERSION_SET").is_empty() {
+                assert_eq!(agent, crate::release::DEV_USER_AGENT, "built from source");
+            }
             assert!(agent == "pill-hub" || agent.starts_with("pill-hub/"), "{agent}");
             assert!(!agent.contains('+'), "no build metadata: {agent}");
             assert!(!agent.contains(&identity.hub_id().to_string()), "never the hub's id: {agent}");

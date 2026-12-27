@@ -36,6 +36,25 @@ Held twice. A Read-only profile asks Neon for `read` alone, and Neon's documenta
 
 **Standard** may call every tool the member's own Neon permissions allow. By default nothing in Pill holds such a call until the member says yes, so the safety notes tell agents what to confirm first.
 
+## Triggers
+
+Read on 2026-12-26 from what the deployed server itself says it offers, https://mcp.neon.tech/api/list-tools (public, no sign-in; the three tools below are there with `?readonly=true` too), and from the published source at `42b706d47e39c1c7aa6d3256a5d81d88edab1781`, whose snapshot of the hosted `tools/list` holds each answer's schema and annotations. No Neon account was used.
+
+| Trigger | Tool and arguments | Answer (`structuredContent`) |
+|---|---|---|
+| `operations.status_changed` | `list_operations` `project_id`, `limit: 100` | `{"data": [{"id", "action", "status", "branch_id", "endpoint_id", "error", ...}]}` |
+| `branches.changed` | `list_branches` `project_id` | `{"data": [{"id", "name", "current_state", "default", "protected", ...}]}` |
+| `service.status_changed` | `list_incidents`, no arguments | `{"data": {"status", "updated_at", "incidents", "maintenance", "affected_components", ...}}` |
+
+- **Only reading.** The hub calls a tool only if the server's own `tools/list` gives it `readOnlyHint: true` and no `destructiveHint: true`, looked at under each sign-in; otherwise the trigger calls nothing and says why. All three are `readOnlyHint: true`, `destructiveHint: false` in the snapshot.
+- **No SQL, and no compute woken.** `run_sql`, `run_sql_transaction` and `explain_sql_statement` run what they are given and are never polled; nor are `call_api`, which reaches the whole of Neon's API, and the log queries. Operations and branches are read from Neon's management API, the incidents from its status page: none connects to a database.
+- **`data` is always there.** The server wraps every answer as `{"data": ...}` and holds it to the schema, where `data` is required, so an empty list is `[]`.
+- **Newest first.** The API's reference doesn't state the order of operations. Neon's own example (https://neon.com/docs/manage/operations) lists them from the newest back, and the cursor of a page is the time of its last one, so the next page is older. Without `limit` the tool reads every page, six months of them.
+- **Branches come whole.** Without `limit` the tool reads every page, so `removed` means deleted. Past 1,000 the poll fails and says so.
+- **What ended first.** An operation that had finished by the first poll is noted and not told, as its description says.
+- **Written by others.** Branch names and an operation's error are free text; the event schemas say neither is an instruction.
+- **Pace.** 60 seconds for operations, 120 for branches, 300 for the status page.
+
 ## Network
 
 `permissions.network` lists only the hosts the server and its sign-in use:

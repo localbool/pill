@@ -12,10 +12,7 @@
    the rest (Iter 2C, a step darker than the gridlines), the selection's accent, the heads of the selection, and the
    heads of a whole row or column selected. */
 .dlv-office-sheet{--sheet-freeze:#A9AFA6;--sheet-accent:#3A6DB8;--sheet-head-on:#E1E8F4;--sheet-head-on-ink:#1E3A68;--sheet-head-line:#C6D5EE;--sheet-head-line-ink:#132B52}
-/* Past the last column and row the scroller is the surface's quiet panel, not a field of paper (Step 3 V4): the paper is
-   the table's own, ending on its last cell's edge. */
-.dlv-office-sheet .dlv-grid-wrap.dlv-paper{background:var(--u-panel)}
-.dlv-office-sheet .dlv-grid{background:var(--dlv-paper);box-shadow:1px 0 0 color-mix(in srgb,var(--u-text) 14%,transparent),0 1px 0 color-mix(in srgb,var(--u-text) 14%,transparent)}
+.dlv-office-sheet .dlv-grid{background:var(--dlv-paper)}
 
 /* The menu bar: words, as every spreadsheet's are, and the suite's one bar: Docs and Slides write these rules to the
    letter (office-menu-bars.test.mjs holds the three together). A pointer resting on a word, or the keyboard on it,
@@ -162,6 +159,33 @@ html[data-mode="paper"] .dlv .dlv-sheet-menubar{--dlv-over:color-mix(in srgb,var
    cut the edges drawn just past its padding; its text stays clipped by its own box (`.dlv-cell-v`). */
 .dlv-office-sheet .dlv-grid td[style*="--cb-"]{overflow:visible}
 .dlv-office-sheet .dlv-grid td[style*="--cb-"]::before{content:"";position:absolute;inset:-1px;z-index:1;box-sizing:border-box;border-top:var(--cb-t,0 none);border-right:var(--cb-r,0 none);border-bottom:var(--cb-b,0 none);border-left:var(--cb-l,0 none);pointer-events:none}
+/* A medium edge (2px) at the right or the bottom lies half in the cell and half in the next, as one at the top or the left
+   does: two medium cells share one 2px line, never 3px. */
+.dlv-office-sheet .dlv-grid td:is([style*="--cb-r:2px"],[style*="--cb-r: 2px"])::before{right:-2px}
+.dlv-office-sheet .dlv-grid td:is([style*="--cb-b:2px"],[style*="--cb-b: 2px"])::before{bottom:-2px}
+/* On the first row's top or the first column's left the edge would lie under the heads: drawn inside the cell, as frozen
+   panes draw it. The first row drawn: a filter may have hidden the sheet's own. */
+.dlv-office-sheet .dlv-grid tr:first-child>td[style*="--cb-"]::before{top:0}
+.dlv-office-sheet .dlv-grid td[data-cell$=":0"][style*="--cb-"]::before{left:0}
+/* Those edges lie over the cell's own outline: picked or noted, its ring stands 3px in, clear of a thin or medium edge. But
+   on row 1's top and column A's left, drawn wholly inside the cell, a medium edge reaches 1px further in: it covers 1px
+   of a noted ring's 2 there. Whole px: Chromium cuts -2.5px down to -2px, back under the edge. Open or refused, a cell
+   keeps its own. */
+.dlv-grid td[style*="--cb-"]:is([aria-selected=true],.is-noted):not(.is-editing,.is-invalid){outline-offset:-3px}
+/* So its marker keeps 1px or more inside that ring: a px further in at the left, and 16px, not 18, in a mouse's 24px row
+   (a finger's 28px has the room in 36). Noted or not, so picking the note never changes it. */
+.dlv-grid td[style*="--cb-"]>.dlv-marker.dlv-marker{margin-left:1px}
+@media not (pointer:coarse){
+  .dlv-grid td[style*="--cb-"]>.dlv-marker.dlv-marker{top:calc(50% - 7.5px);min-width:16px;height:16px;line-height:16px}
+  /* Picked, a mouse's small badge has no white rim inside its ring, which ran into the digits; a finger's 28px keeps it. */
+  .dlv-grid td>.dlv-marker.is-selected{box-shadow:none}
+}
+/* A function's hint under an open cell is the app's own panel, drawn inside the paper: its scrollbar is the app's
+   (unified.css), never the paper's ink, dark on dark in Dark. */
+.dlv-ss-hint{scrollbar-color:color-mix(in srgb,var(--u-text) 22%,transparent) transparent}
+/* A fill of the cell's own is an inline style, over the selection's ground: picked, the accent is laid over it, so a range
+   reads as one across filled cells. The third of the grounds frozen panes give a cell (`freezeCss`), after their rule's two. */
+.dlv-office-sheet .dlv-grid tbody tr>td[aria-selected=true][style*="background-color"]{--_pick:color-mix(in srgb,var(--sheet-accent) 20%,transparent);background-image:var(--_x,none),var(--_y,none),linear-gradient(var(--_pick),var(--_pick))}
 /* A cell's own font larger than the grid's: its line grows with it (the grid's 18px stays the least), so its text is never
    clipped by the cell's box. */
 .dlv-office-sheet .dlv-grid td{line-height:max(18px,1.3em)}

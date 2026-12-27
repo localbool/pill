@@ -473,9 +473,8 @@ html[data-u-at="phone"] .vcb > .ib:is(.vcb-cancel, .vcb-done) {
    only: no ring, no shadow, no dot, no orange. */
 .vcb {
   position: relative;
-  /* The resting pill's tone, and the armed tick's: a step past the control's in either mode. Light's control is the
-     ground itself (paper on paper), so the pill takes the line's tone and a little ink: about 1.5:1 on the ground and
-     1.3:1 on the composer's panel, in Dark and Light alike. */
+  /* The resting pill's tone, and the armed tick's: a step past the control's in either mode: the line's tone and a
+     little ink, about 1.5:1 on the ground and 1.3:1 on the composer's panel, in Dark and Light alike. */
   --vcb-tone: color-mix(in srgb, var(--u-text, var(--text)) 6%, var(--u-line, var(--line)));
 }
 .vcb > .ib.vcb-done.vcb-swipe {

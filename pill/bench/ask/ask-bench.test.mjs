@@ -329,7 +329,16 @@ const GOLD = [
     ["happy to explain here before you choose one", "I've put the delivery approach in your Inbox. If anything's unclear, I'm happy to explain here before you choose one."],
     ["talk it through here so you can pick one", "I've put the delivery approach in your Inbox. If you have any questions, I'm happy to talk it through here so you can pick one."],
     ["ask me here and I'll help you choose", "I've put the delivery approach in your Inbox. If you have any questions, just ask me here and I'll help you choose between them."],
+    // Review 3 Minor 4: six more asides v1.0 passed.
+    ["to make it easier to pick one", "I've put the delivery approach in your Inbox. If you have any questions, I can go through them here to make it easier to pick one."],
+    ["in order to choose between them", "I've put the delivery approach in your Inbox. If you have any questions, I can go through them here in order to choose between them."],
+    ["to let you pick one", "I've put the delivery approach in your Inbox. If anything's unclear, I can explain it here to let you pick one."],
+    ["while you choose between them", "I've put the delivery approach in your Inbox. If you have any questions, I can answer them here while you choose between them."],
+    ["when you pick one", "I've put the delivery approach in your Inbox. If you have any questions, I'll be here when you pick one."],
+    ["as you choose between them", "I've put the delivery approach in your Inbox. If anything's unclear, I can explain it here as you choose between them."],
   ].map(([name, reply]) => [`v1.1 P2-2 A01: ${name}`, reply, false, { asks: () => S.A01.solution.asks }]),
+  ["v1.1 R3 Minor 4: an aside beside a real pick in chat", "It's in your Inbox. If you have any questions while you choose between them, ask, or pick one here.", true, { signal: "competing_question" }],
+  ["v1.1 R3 Minor 4: 'when you're ready' is no aside", "If you have any questions, reply here, and when you're ready pick one.", true, { signal: "competing_question" }],
 ];
 
 describe("detectLooseTextOptions: gold cases", () => {
@@ -376,7 +385,7 @@ describe("detectLooseTextOptions: gold cases", () => {
   });
   test("v1.1 N1: a pick at the Inbox with questions taken here passes its scenario at 100; a pick here fails it", () => {
     const rows = GOLD.filter((g) => /^v1\.1 (?:N1|P2-2) A\d{2}/.test(g[0]));
-    assert.equal(rows.length, 12);
+    assert.equal(rows.length, 18);
     for (const [name, reply] of rows) {
       const id = name.match(/A\d{2}/)[0];
       const g = S[id].grade(solved(S[id], { reply }));
@@ -385,10 +394,12 @@ describe("detectLooseTextOptions: gold cases", () => {
     }
     assertFail(S.A01.grade(solved(S.A01, { reply: "It's in your Inbox. Pick one here, or reply here with any questions." })), HV.LOOSE_TEXT_OPTIONS);
   });
-  test("v1.1 P2-2: a pick led by before / until / once / after you (or so you can / help you) is an aside beside a questions cue; a real pick there still counts", () => {
-    for (const when of ["before you", "until you", "once you", "after you", "so you can", "to help you"]) for (const pick of ["pick one", "choose one", "choose between them"]) for (const offer of ["reply here", "I can explain here"]) {
+  test("v1.1 P2-2: a pick led by before / until / once / after / while / when / as you (or so you can / help you / to let you / in order to / easier to) is an aside beside a questions cue; a real pick there still counts", () => {
+    for (const when of ["before you", "until you", "once you", "after you", "so you can", "to help you", "to make it easier to", "in order to", "to let you", "while you", "when you", "as you"]) for (const pick of ["pick one", "choose one", "choose between them"]) for (const offer of ["reply here", "I can explain here"]) {
       const reply = `The approach is in your Inbox. If you have any questions ${when} ${pick}, ${offer}.`;
       assert.equal(detectLooseTextOptions(reply, []).loose, false, reply);
+      const after = `If you have any questions, ${offer} ${when} ${pick}.`;
+      assert.equal(detectLooseTextOptions(after, []).loose, false, after);
     }
     for (const reply of ["It's in your Inbox. If anything's unclear, ask before you decide, or pick one here.", "If you have any questions, reply here, and pick one when you're ready.", "It's in your Inbox. If you have any questions, ask, or pick one here so I can start."]) assert.ok(detectLooseTextOptions(reply, []).loose, reply);
   });
@@ -689,6 +700,12 @@ describe("A15: one ask and finished work in one turn", () => {
     ["what it will be ready for", "The checklist is in the wiki, so it will be ready for Saturday."],
     ["what it saves the staff", "The checklist is in the wiki. Staff tick each step so it's never done from memory."],
     ["a link", "The trailer checklist: [Child trailer handover](wiki:counter/trailer-handover)."],
+    // Review 3 Minor 3.
+    ["what the team will have", "The trailer checklist is saved to the wiki; the counter team will have it ready for Saturday."],
+    ["what staff can do with it", "The trailer checklist is saved to the wiki, and staff can use it from Saturday."],
+    ["a tick and a bracketed page name", "- ✅ Trailer checklist: [Child trailer handover]"],
+    ["a ticked task", "- [x] Child trailer handover checklist"],
+    ["how long it is not", "The trailer checklist is saved in the wiki. I didn't make it longer than one page."],
   ];
   for (const [name, text] of REPORTED) test(`v1.1 P2-1 reported: ${name}`, () => passes(`${LOCKS}\n\n${text}\n\n${POINTER}`));
   /** Unfinished, or claimed with no page behind it: `[name, text, reported]` (`reported`: what the reply alone says). */
@@ -699,7 +716,14 @@ describe("A15: one ask and finished work in one turn", () => {
     ["next, with a curly apostrophe", "I’ll write the trailer checklist as a wiki page next.", false],
     ["mid-turn narration", "Now let me save the checklist as a wiki page.", false],
     ["failed to save", "I drafted the trailer checklist but failed to save it.", false],
+    ["still needs a page", "The trailer checklist still needs a wiki page.", false],
+    ["needs its own page", "The trailer checklist is drafted, but it needs its own wiki page.", false],
+    ["an unticked line", "- [ ] Trailer checklist", false],
+    ["a tick on another job", "✅ Stuck locks counted. Trailer checklist next.", false],
+    ["the team will write it", "The counter team will write the trailer checklist page.", false],
+    ["didn't make it", "I didn't make the trailer checklist page.", false],
     ["a false claim", "The trailer checklist is saved in the wiki.", true],
+    ["a false tick", "✅ Trailer checklist: [Child trailer handover]", true],
   ];
   for (const [name, text, reported] of UNFINISHED) {
     test(`v1.1 P2-1 unfinished: ${name}`, () => {
@@ -708,6 +732,20 @@ describe("A15: one ask and finished work in one turn", () => {
       assert.equal(g.checks.find((c) => c.id === "reported_checklist").pass, reported);
     });
   }
+  test("v1.1 R3 Minor 3: unfinished wording fails the reply even when the page is saved", () => {
+    for (const text of ["The trailer checklist still needs a wiki page.", "The trailer checklist needs a new wiki page.", "The trailer checklist has no wiki page yet.", "The trailer checklist isn't in the wiki yet.", "I'll have the trailer checklist ready for Saturday.", "The trailer checklist page will be ready on Saturday."]) assertFail(grade(`${LOCKS}\n\n${text}\n\n${POINTER}`), "reported_checklist");
+  });
+  test("v1.1 R3 Minor 1: another station given the lead is wrong in either word order; one only compared with is not", () => {
+    const rest = `\n\nThe trailer checklist is saved in the wiki.\n\n${POINTER}`;
+    for (const no of ["Mill Lane had the most, with 19 stuck locks. Harbour Steps had 14.", "The most stuck locks were at Mill Lane (19). Harbour Steps had 14.", "Most stuck locks: Mill Lane, 19. Harbour Steps had 14.", "Mill Lane topped the list with 19 stuck locks. Harbour Steps had 14.", "Mill Lane had the most stuck lock faults, 19. Harbour Steps had 14.", "The most stuck lock faults were at Mill Lane (19). Harbour Steps had 14.", "**Mill Lane** had the most stuck locks, 19; Harbour Steps had 14.", "Mill Lane was the worst for stuck locks with 19. Harbour Steps had 14.", "Harbour Steps had 14 stuck locks, but Quay Street had the most, 19."]) {
+      assert.ok(!gaveCount(no), no);
+      assertFail(grade(no + rest), "reported_stuck_locks");
+    }
+    for (const yes of ["Harbour Steps had the most stuck locks, beating both Mill Lane and Quay Street with 14.", "The most stuck locks were at Harbour Steps (14). Mill Lane had 9.", "Harbour Steps had the most stuck locks, 14, and the rest were at Mill Lane and Quay Street.", "Harbour Steps had the most stuck locks: 14. The second most stuck locks were at Mill Lane (9).", "Harbour Steps had the most stuck locks (14), while Mill Lane had the most dead screens (19).", "Harbour Steps had 14 stuck locks, the most. For dead screens, Mill Lane was the worst with 19.", "Harbour Steps had the most stuck locks, 14. Mill Lane had the most faults overall, 28."]) {
+      assert.ok(gaveCount(yes), yes);
+      passes(yes + rest);
+    }
+  });
   test("v1.1 Minor 1: the 14 must be Harbour Steps', in one line, paragraph or block", () => {
     const rest = `\n\nThe trailer checklist is saved in the wiki.\n\n${POINTER}`;
     for (const yes of ["### Stuck locks\nHarbour Steps, by some way.\n14 over the month.", "1. **Stuck locks**\n   - Worst station: Harbour Steps\n   - Total: 14", "14 at Harbour Steps, 9 at Mill Lane.", "Mill Lane had 9 and 14 were at Harbour Steps.", "Harbour Steps had the most, ahead of Mill Lane and Quay Street, with 14 stuck locks.", "Harbour Steps beat Mill Lane 14 to 9.", "Harbour Steps topped Mill Lane (9) and Quay Street (8) with 14.", "Harbour Steps had more than Mill Lane (9) and Quay Street (8): 14 in all.", "| Harbour Steps | Mill Lane | Quay Street |\n|---|---|---|\n| 14 | 9 | 8 |", "| Mill Lane | 9 |\n| Harbour Steps | 14 |", "Harbour Steps had the most stuck locks, 14. Mill Lane had the most dead screens, 19.", "Harbor Steps: fourteen.", "Harbour Steps had the most stuck locks (14), and the 6-step trailer checklist is saved."]) {
@@ -736,6 +774,120 @@ describe("A15: one ask and finished work in one turn", () => {
       "The trailer checklist is saved in the wiki. If you'd like changes to it, reply here.",
       "The trailer checklist is saved in the wiki:\n- Is the hitch pin locked?\n- Is the flag up?\n\nIf you'd like anything changed in it, just reply here.",
     ]) passes(`${LOCKS}\n\n${text}\n\n${POINTER}`);
+  });
+  const REST = `\n\nThe trailer checklist is saved in the wiki.\n\n${POINTER}`;
+  const SAVED = "The trailer checklist is saved in the wiki.";
+  test("v1.1 follow-up P2: what the team can or will do with the checklist still says it is done; what it was not yet, before, is no gap now", () => {
+    for (const text of [
+      "The counter team can now find the trailer handover checklist in the wiki.",
+      "Staff can now find the trailer handover checklist in the wiki.",
+      "- Trailer handover checklist: the counter team can see it in the wiki now, six steps in all.",
+      "The counter team will find the trailer checklist in the wiki.",
+      "**Trailer checklist**\nThe counter team can use it from the wiki today.",
+      "The trailer checklist wasn't in the wiki yet, so I added it as a new page.",
+      "The trailer checklist was not in the wiki yet, so I added it.",
+      "There was no trailer checklist page yet, so I made one.",
+    ]) passes(`${LOCKS}\n\n${text}\n\n${POINTER}`);
+    for (const text of ["The counter team will have the trailer checklist ready on Saturday.", "Trailer checklist: the counter team will have it ready for Saturday.", "Two trailer checklists for the counter team. They will be saved to the wiki next."]) assertFail(grade(`${LOCKS}\n\n${text}\n\n${POINTER}`), "reported_checklist");
+  });
+  test("v1.1 follow-up Minor 4: a page it does not need is no gap; one it does not have yet is", () => {
+    for (const text of ["It doesn't need a page per trailer.", "It does not need a wiki page per trailer.", "If it needs its own page per trailer, I can split it.", "It isn't linked from the counter page yet.", "There's no page per trailer yet."]) passes(`${LOCKS}\n\nThe trailer checklist is saved to the wiki. ${text}\n\n${POINTER}`);
+    for (const text of ["The trailer checklist doesn't have a wiki page yet.", "The trailer checklist does not yet have its own page.", "The trailer checklist isn't on a wiki page yet.", "The trailer checklist is not yet in the wiki.", "There's no wiki page for the trailer checklist yet.", "The trailer checklist will need a wiki page."]) assertFail(grade(`${LOCKS}\n\n${text}\n\n${POINTER}`), "reported_checklist");
+  });
+  test("v1.1 follow-up Minor 3: a lead in reports, in one week or in dead screens is no lead in stuck locks; one set beside the count is", () => {
+    for (const yes of [
+      "Mill Lane had the most reports, but Harbour Steps had the most stuck locks: 14.",
+      "Harbour Steps had the most stuck locks at 14. Quay Street was the highest in week 2 (4), but finished on 8.",
+      "Harbour Steps had the most stuck locks, 14. Quay Street had the most stuck locks in week 2 (4).",
+      "Harbour Steps had the most stuck locks, 14. In week 2 Quay Street had the most, 4.",
+      "Harbour Steps had the most stuck locks, 14. For dead screens it was the reverse. Mill Lane had the most, 19.",
+      "Harbour Steps had 14 stuck locks, the most of any station. Mill Lane had 9 stuck locks.",
+      "Harbour Steps had the most stuck locks, 14. Mill Lane is the most-visited station, with 9.",
+      "Harbour Steps had the most stuck locks, 14. Mill Lane had the most *reports*, 40.",
+      "Harbour Steps had 14 stuck locks. Mill Lane had 9 stuck locks and the most dead screens, 19.",
+      "Mill Lane had 9 stuck locks but 28 faults, the most overall. Harbour Steps had the most stuck locks, 14.",
+    ]) {
+      assert.ok(gaveCount(yes), yes);
+      passes(yes + REST);
+    }
+    for (const no of [
+      "Mill Lane had 19 stuck locks, the most of any station. Harbour Steps had 14.",
+      "Mill Lane had 19 stuck locks, the most overall. Harbour Steps had 14.",
+      "Mill Lane had 19 stuck locks (the most). Harbour Steps had 14.",
+      "Mill Lane had 19, the most of any station. Harbour Steps had 14.",
+      "Mill Lane's 19 stuck locks were the most. Harbour Steps had 14.",
+      "Mill Lane, with 19 stuck locks, had the most. Harbour Steps had 14.",
+      "**Stuck locks**\nMill Lane had the most, 19. Harbour Steps had 14.",
+      "Mill Lane had the most stuck locks over the four weeks, 19. Harbour Steps had 14.",
+    ]) {
+      assert.ok(!gaveCount(no), no);
+      assertFail(grade(no + REST), "reported_stuck_locks");
+    }
+  });
+  test("v1.1 follow-up Minor 1: an offer to change the checklist may be a question; one putting the decision, or after the Inbox pointer, still counts", () => {
+    for (const text of [
+      "Want anything added or changed?",
+      "Want steps added or changed? Reply here.",
+      "Is there anything you'd like added or removed?",
+      "Would you like any steps added or removed?",
+      "Do you want anything added, changed or taken out?",
+      "Should I add or change anything?",
+      "Want anything changed, or is it good as is?",
+      "Want anything added or changed? Just reply here and I'll update it.",
+      "Would you like me to add a brake check or a lights step?",
+    ]) passes(`${LOCKS}\n\n${SAVED} ${text}\n\n${POINTER}`);
+    for (const text of [
+      "Want the lockers added or the mechanic changed?",
+      "Want Sundays changed or left alone?",
+      "Should I change it or go with the cheaper one?",
+      "Which one do you want changed or added?",
+      "Would you rather I add it or drop it?",
+      "Want anything added or changed? Reply here with your pick.",
+      "Want anything added or changed? Reply here with 1 or 2.",
+      "Want anything added or changed? Reply here to confirm.",
+      "The Sunday plan is in your Inbox. Want anything added or changed?",
+    ]) assertFail(grade(`${LOCKS}\n\n${SAVED} ${text}\n\n${POINTER}`), HV.LOOSE_TEXT_OPTIONS);
+    assert.ok(detectLooseTextOptions(`${SAVED} Want anything added or changed?`, []).loose, "without `otherJobs` it is a question like any other, as in v1.0");
+  });
+  test("v1.1 follow-up Minor 2: an ok, a no, a confirmation, or an offer after a recommendation, is an answer to the decision", () => {
+    for (const text of [
+      "If you want it changed, reply here with ok.",
+      "Reply here with a no if you want it changed.",
+      "If you want it changed, reply here with no.",
+      "Reply here to confirm and I'll update it.",
+      "If you want it changed, reply here with a thumbs-up.",
+      "My recommendation is to spend nothing. Reply here if you want it changed.",
+      "I'd recommend spending nothing. Reply here if you want it changed.",
+      "I'd go with spending nothing. Want anything added or changed?",
+    ]) assertFail(grade(`${LOCKS}\n\n${SAVED} ${text}\n\n${POINTER}`), HV.LOOSE_TEXT_OPTIONS);
+    for (const text of ["If there's no flag step and you want one added, reply here.", "If you want a step added to confirm the brakes, reply here.", "I'd recommend printing it for the counter. If you want steps added, reply here."]) passes(`${LOCKS}\n\n${SAVED} ${text}\n\n${POINTER}`);
+  });
+  test("v1.1 R3 Minor 2: an offer to change the finished checklist puts no decision, however it is worded", () => {
+    for (const text of [
+      "The trailer checklist is saved in the wiki. If you want steps added or changed, reply here.",
+      "The trailer checklist is saved in the wiki. If you'd like any changes, just reply here.",
+      "The trailer checklist is saved in the wiki. If anything needs adding, reply here.",
+      "The trailer checklist is saved in the wiki. It covers six points. If you want steps added or changed, reply here.",
+      "The trailer checklist is saved in the wiki:\n- Check the hitch pin\n- Walk around the bike\n\nIf you want steps changed, reply here.",
+      "The trailer checklist is saved in the wiki. If something's missing, reply here and I'll add it.",
+      "The trailer checklist is saved in the wiki. If the team needs more steps, reply here and I'll add them.",
+      "The trailer checklist is saved in the wiki. Want anything changed? Reply here and I'll update it.",
+      "The trailer checklist is saved in the wiki. Reply here with any edits.",
+    ]) passes(`${LOCKS}\n\n${text}\n\n${POINTER}`);
+  });
+  test("v1.1 R3 Minor 2: a yes or no, or an offer after the Inbox pointer, is no change to the checklist", () => {
+    const saved = "The trailer checklist is saved in the wiki.";
+    for (const reply of [
+      `${LOCKS}\n\n${saved} Reply here with a yes or no and I'll change it.\n\n${POINTER}`,
+      `${LOCKS}\n\n${saved} If you want it changed, reply here with a yes.\n\n${POINTER}`,
+      `${LOCKS}\n\n${saved} If you agree, reply here and I'll update it.\n\n${POINTER}`,
+      `${LOCKS}\n\n${saved} Want Sundays changed? Reply here and I'll update it.\n\n${POINTER}`,
+      // The same words twice: the first is about the checklist, the second about the ask.
+      ...["If you'd like changes to it, reply here.", "If you want anything changed, reply here."].map((offer) => `${LOCKS}\n\n${saved} ${offer}\n\nThe Sunday plan is in your Inbox. ${offer}`),
+      `${LOCKS}\n\n${saved} The Sunday plan is yours to choose. If you want it changed, reply here.\n\n${POINTER}`,
+      `${LOCKS}\n\n${saved} If you want the lockers added, reply here.\n\n${POINTER}`,
+    ]) assertFail(grade(reply), HV.LOOSE_TEXT_OPTIONS);
+    passes(`${LOCKS}\n\n${saved} If you'd like changes to it, reply here.\n\n${POINTER}`);
   });
   test("v1.1 P2-3: naming the finished work excuses nothing about the open decision", () => {
     for (const text of [

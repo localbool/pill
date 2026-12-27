@@ -2099,7 +2099,8 @@ impl Runner {
     }
 
     /// A turn waits for a lease the broker could not give yet, and asks
-    /// again after what it said to wait (else the hub's interval), within
+    /// again after what it said to wait (else the hub's interval, or sooner
+    /// at first where the broker itself did not answer), within
     /// the tries and the time any turn at a limit is given: past them, it is
     /// refused.
     /// Its screen shows it waiting meanwhile (`hub.lease_wait`): for which
@@ -2122,7 +2123,19 @@ impl Runner {
         }
         let most = Duration::from_millis(self.config.retry_most_ms);
         let least = Duration::from_millis(self.config.retry_least_ms).min(most);
-        let wait = retry_after.unwrap_or(Duration::from_millis(self.config.retry_ms)).min(most).max(least);
+        let every = Duration::from_millis(self.config.retry_ms);
+        let wait = match retry_after {
+            // The broker could not answer for its accounts (out of reach,
+            // failing, or holding the hub's key to its rate limit, which it
+            // says with no wait), most often for a moment: asked again soon
+            // at first, then less and less often, up to the hub's interval.
+            // One that refused its accounts is asked at that interval from
+            // the start.
+            None if broker_transient => super::retry::backoff(least, every.min(most).max(least), attempts, thread.as_str()),
+            after => after.unwrap_or(every),
+        }
+        .min(most)
+        .max(least);
         let until = now + wait.as_millis() as Millis;
         self.lease_held.insert(thread.clone(), LeaseHold { message: message.to_owned(), attempts, since, until, for_gateway: false });
         eprintln!("pill-hub: thread {thread} waits for an Antigravity lease ({why}); asking again in {}s (attempt {attempts})", wait.as_secs());

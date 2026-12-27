@@ -21,7 +21,7 @@ import { ASSISTANT_NAME, Ic, str } from "../ui";
 import { Menu } from "../kit/Menu";
 import { go, hashOf, openChat, openThread } from "../route";
 import { contactWiki, wikiPlace } from "../wiki/scope";
-import { read, useRows } from "../sync";
+import { read, status, useRows } from "../sync";
 import { onHubSwitch } from "../shell/hubSwitch";
 import { useChats } from "../shell/Sidebar";
 import { StyleField } from "../chat/StyleField";
@@ -29,10 +29,10 @@ import { cardsOnHub } from "../chat/cardsData";
 import { DEFAULT_STYLE, ownOn, presetName, styleFor, styleOf } from "../chat/chat";
 import type { Style } from "../chat/chat";
 import { current, refocus, useAs } from "./Assistant";
-import { act, auditOf, readThread, useWikiDocs } from "./data";
+import { act, auditOf, readLatest, readThread, useWikiDocs, usingFixture } from "./data";
 import type { AssistantData, ContactThread, ThreadMessage, ThreadPage } from "./data";
-import { HANDLE_FIELD, PUBLIC_CARDS_NAME, TIER_NAME, accessArg, capsOf, channelKind, clockOf, contactThreadStamp, dayHeading, dayMonth, docsLine, handleRefusal, hiveMindOf, hiveMindWords, lineIcon, memberWikis, memberWikisLine, normalHandle, privacyNote, pressSaver, privateOf, publicCardsArgs, publicCardsNote, publicCardsOffered, publicCardsOn, removeWords, capsSaver, seedFineTune, tierOf, when, wikiModeOf, withEarlier, withLatest } from "./logic";
-import type { CapKey, CapValue, Caps, CapsSaver, Choice, Tier } from "./logic";
+import { HANDLE_FIELD, PUBLIC_CARDS_NAME, TIER_NAME, accessArg, capsOf, channelKind, clockOf, contactThreadMoves, dayHeading, dayMonth, docsLine, handleRefusal, hiveMindOf, hiveMindWords, latestUnskipped, lineIcon, liveReads, memberWikis, memberWikisLine, movedRoots, normalHandle, privacyNote, pressSaver, privateOf, publicCardsArgs, publicCardsNote, publicCardsOffered, publicCardsOn, removeWords, capsSaver, seedFineTune, stampOf, tierOf, when, wikiModeOf, withEarlier, withLatest } from "./logic";
+import type { CapKey, CapValue, Caps, CapsSaver, Choice, LiveReads, ThreadMove, Tier } from "./logic";
 import { AccessChoice, Badge, Changes, DoNow, GROUP_CHAT, NO_CHAT, NameInPlace, PEOPLE_HINT, Pic, Sel, WhereItRuns, groupLine, memberShown, nameShown, openChatName, say } from "./parts";
 import { hasFeature } from "../features";
 import { offline, useSelfOnly } from "./Lines";
@@ -1045,9 +1045,6 @@ function AddYourLine(): JSX.Element {
   );
 }
 
-/** How long (ms) after one of a contact's threads moves their chat is read again: what comes together is read once. */
-const LIVE_MS = 250;
-
 /**
  * A contact's chat, by day, each run of messages under who sent it; searched in place. Only what was said on a channel,
  * both ways: what the thread did to get there is the full thread's, a button away. On the owner's own line, his
@@ -1071,72 +1068,62 @@ function Thread(props: { contact: string; name: string; owner: boolean; line: st
   // Through a memo: the contact's row changes with every name given in it, its id never. The chat is read whole, and a
   // name being typed let go, as another contact or view opens, never as this one's row changes.
   const opened = createMemo(() => `${props.contact}:${view()}`);
-  // Read again as its threads move (`contactThreadStamp`): what came in is put in the page, everything else as it was, a
-  // name being typed and the earlier messages read in among it. One read at a time, the next `LIVE_MS` after a move: a
-  // thread at work moves about once a second, and a slow read is never dropped for the next one.
-  const moves = createMemo(() => contactThreadStamp(ctx.d.threads(), props.contact, view(), props.owner ? str(ctx.d.workspace()?.assistant_thread) || null : null));
-  // Which opening this is: an answer to an earlier one is dropped.
-  let opening = 0;
+  // Read again as its threads move (`contactThreadMoves`), those that moved alone: what came in is put in the page,
+  // everything else as it was, a name being typed and the earlier messages read in among it.
+  const moves = createMemo(() => contactThreadMoves(ctx.d.threads(), props.contact, view(), props.owner ? str(ctx.d.workspace()?.assistant_thread) || null : null), {
+    equals: (a, b) => stampOf(a) === stampOf(b),
+  });
+  const online = createMemo(() => usingFixture() || status()?.line === "open");
+  const live: LiveReads = liveReads<ThreadPage>({
+    read: (only) =>
+      untrack(() => {
+        const held = page();
+        if (!held) return readThread(props.contact, view(), undefined, props.owner);
+        const [mine, contact, at, owner] = [live.opening(), props.contact, view(), props.owner];
+        // One the page does not list yet is not read by its name alone: all of them are.
+        const listed = new Set((held.threads ?? []).map((t) => t.id));
+        return latestUnskipped({
+          only: only?.length && only.every((id) => listed.has(id)) ? only : null,
+          read: (ids, limit) => readLatest(contact, at, ids, owner, limit),
+          held: () => (mine === live.opening() ? untrack(page) : null),
+          put: (p) => setPage((cur) => cur && withLatest(cur, p)),
+        });
+      }),
+    took: (p) => {
+      setFailed("");
+      setPage((cur) => (cur ? withLatest(cur, p) : p));
+    },
+    // Said only where there is nothing to show: what was read stays.
+    failed: (e) => void (untrack(page) || setFailed(e instanceof Error ? e.message : String(e))),
+    online: () => untrack(online),
+  });
+  onCleanup(live.close);
   let openedAt: string | null = null;
-  let reading = false;
-  let moved = false;
-  let soon: ReturnType<typeof setTimeout> | undefined;
-  const readNow = () => {
-    const mine = opening;
-    reading = true;
-    moved = false;
-    void untrack(() => readThread(props.contact, view(), undefined, props.owner))
-      .then(
-        (p) => {
-          if (mine !== opening) return;
-          setFailed("");
-          setPage((cur) => (cur ? withLatest(cur, p) : p));
-        },
-        // Said only where there is nothing to show: what was read stays, and the next move reads again.
-        (e: unknown) => {
-          if (mine === opening) setFailed(e instanceof Error ? e.message : String(e));
-        },
-      )
-      .finally(() => {
-        if (mine !== opening) return;
-        reading = false;
-        if (moved) readSoon();
-      });
-  };
-  const readSoon = () => {
-    moved = true;
-    if (reading || soon !== undefined) return;
-    soon = setTimeout(() => {
-      soon = undefined;
-      readNow();
-    }, LIVE_MS);
-  };
-  const letGo = () => {
-    opening++;
-    clearTimeout(soon);
-    soon = undefined;
-  };
-  onCleanup(letGo);
+  let movedFrom: readonly ThreadMove[] = [];
   createEffect(
-    () => ({ at: opened(), moves: moves() }),
-    ({ at }) => {
-      if (at === openedAt) return readSoon();
+    () => ({ at: opened(), now: moves() }),
+    ({ at, now }) => {
+      const was = movedFrom;
+      movedFrom = now;
+      if (at === openedAt) return live.moved(movedRoots(was, now));
       openedAt = at;
-      letGo();
       naming.close();
       setPage(null);
       setFailed("");
-      readNow();
+      live.open();
     },
   );
+  createEffect(online, (on) => {
+    if (on) live.lineBack();
+  });
   const more = async () => {
     const p = page();
     if (!p?.messages.length || !p.cursors || Object.keys(p.cursors).length === 0) return;
-    const mine = opening;
+    const mine = live.opening();
     const asked = p.cursors;
     const older = await readThread(props.contact, view(), asked, props.owner).catch(() => null);
     // The page may have moved on meanwhile (a message came in): these go in it as it is now.
-    if (older && mine === opening) setPage((cur) => (cur ? withEarlier(cur, older, asked) : older));
+    if (older && mine === live.opening()) setPage((cur) => (cur ? withEarlier(cur, older, asked) : older));
   };
   const first = () => (props.group ? props.name : props.name.split(" ")[0]!.replace(/'s$/, ""));
   // In a group, who wrote it, told apart now from the group's people and every contact: naming someone shows on

@@ -1778,6 +1778,13 @@ pub struct PageReadArgs {
     /// Left out: the newest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<u32>,
+    // Hill-Climb Wave 22B: a thread's window on the content, from this line
+    // (1-based), this many lines. No doc comments: the tool's description
+    // says them, and the schema has no room. A member's read ignores both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_lines: Option<u32>,
 }
 
 /// One thread, for the reads about a thread.
@@ -2415,7 +2422,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "board.read",
-            description: "Read a project's agent board: a channel (`dev/hub`): a summary per thread; `thread`: one; `threads`: up to 12; a subtree (`dev/`) or `all`: every message. `latest_only`: newest reply. Find words: `board_search`; counts: `board_stats`.\n\nRead a project's agent board. A channel (`dev/hub`) gives one summary per thread (its root, reply count and last reply); `thread` gives one whole thread with its lease and schedules; `threads` (up to 12 seqs, any in each thread; not with `thread`, `channel`, `all` or `wait`) gives a summary of each in the order asked, `missing` the seqs that name no thread you may read and, on `after`, `unchanged` those with nothing new; `latest_only` gives one thread's newest matching reply alone, or each of `threads` with its root as a header beside its last reply; a subtree (`dev/`) or `all` gives every message in seq order (the firehose). Filters combine: `by` handle, `labels` (`key`, `key=value`, `key=a|b`; matched on the message or its thread's root), `text`, `re` (a thread), `mentions`, `after`/`before` a seq (both: a range, only the seqs strictly between, `after` below `before`), `limit` (15; at most 500; `more` says there are others). With `wait` (seconds, at most 300; not with `before`) it returns as soon as something newer than `after` matches. Every answer ends with `next`: the command to run to keep reading.",
+            description: "Read a project's agent board: a channel (`dev/hub`): a summary per thread; `thread`: one; `threads`: up to 12; a subtree (`dev/`) or `all`: every message. `latest_only` (with `thread`/`threads`): newest reply. Find words: `board_search`; counts: `board_stats`.\n\nRead a project's agent board. A channel (`dev/hub`) gives one summary per thread (its root, reply count and last reply); `thread` gives one whole thread with its lease and schedules; `threads` (up to 12 seqs, any in each thread; not with `thread`, `channel`, `all` or `wait`) gives a summary of each in the order asked, `missing` the seqs that name no thread you may read and, on `after`, `unchanged` those with nothing new; `latest_only` gives one thread's newest matching reply alone, or each of `threads` with its root as a header beside its last reply; a subtree (`dev/`) or `all` gives every message in seq order (the firehose). Filters combine: `by` handle, `labels` (`key`, `key=value`, `key=a|b`; matched on the message or its thread's root), `text`, `re` (a thread), `mentions`, `after`/`before` a seq (both: a range, only the seqs strictly between, `after` below `before`), `limit` (15; at most 500; `more` says there are others). With `wait` (seconds, at most 300; not with `before`) it returns as soon as something newer than `after` matches. Every answer ends with `next`: the command to run to keep reading.",
             args: schema_of::<BoardReadArgs>(),
         },
         ReadSpec {
@@ -2882,7 +2889,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: THREAD_MEMBER_MESSAGES_READ,
-            description: "Read a page of the member's own past messages in a thread you see, newest page first, each oldest first: `{ messages: [{ seq, at, text }], has_more, next_before, first_message_seq }`; page back with `before` set to `next_before`. The member is the one whose turn you run for, else the workspace's owner.",
+            description: "Read a page of the member's own past messages in a thread you see, newest page first, each oldest first: `{ messages: [{ seq, at, text }], has_more, next_before, first_message_seq }`; page back with `before` set to `next_before`. The newest page also says how the thread settled: `last_turn` and `last_reply`. The member is the one whose turn you run for, else the workspace's owner.",
             args: schema_of::<ThreadMemberMessagesArgs>(),
         },
         ReadSpec {
@@ -2937,7 +2944,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "page.read",
-            description: "Read a page: its row (title, kind, versions, sign-off), the content of a version, the newest when none is named, and its notes. A thread reads the pages of the projects it may see (in a sealed compartment, only that compartment's; outside every sealed compartment, none of a sealed one's) and of the threads it may see; a page of no project and no thread only outside every sealed compartment.",
+            description: "Read a page: its row, a version's content and its notes. A thread's long page is cut at a line: `from_line` reads on from `next_line`, `max_lines` gives that many whole. A thread reads the pages of projects and threads it may see, never across a sealed compartment.",
             args: schema_of::<PageReadArgs>(),
         },
         ReadSpec {
@@ -3167,6 +3174,8 @@ mod tests {
         assert_eq!(canonical, aliased);
         assert_eq!(aliased.page.as_str(), page);
         assert_eq!(serde_json::to_value(&aliased).unwrap(), serde_json::json!({ "page": page, "version": 2 }));
+        let window: PageReadArgs = serde_json::from_value(serde_json::json!({ "page": page, "from_line": 40, "max_lines": 20 })).expect("a window");
+        assert_eq!((aliased.from_line, aliased.max_lines, window.from_line, window.max_lines), (None, None, Some(40), Some(20)));
         assert!(serde_json::from_value::<PageReadArgs>(serde_json::json!({ "page": page, "id": page })).is_err(), "both keys at once are refused");
 
         for (name, key) in [("job.output", "job"), ("page.read", "page")] {
@@ -3295,6 +3304,8 @@ mod tests {
         // A `before` page comes oldest first, as every shape answers it.
         assert!(said("before").contains("oldest first, newest last") && !said("before").contains("newest first"), "{}", said("before"));
         assert!(said("wait").contains("not with `before`"), "{}", said("wait"));
+        // Hill-Climb Wave 17: `latest_only` reads one `thread`, or `threads`.
+        assert!(read.description.contains("`latest_only` (with `thread`/`threads`): newest reply."), "{}", read.description);
     }
 
     #[test]

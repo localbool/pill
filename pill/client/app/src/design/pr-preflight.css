@@ -12,8 +12,11 @@
   .nip[data-category=pull_request]>*{--fpp-kw:76px}
 }
 /* On a card that already stands on the panel (a thread's ask, the phone's Inbox), the live card steps up once more: the
-   floating tone, its chips back on the panel's. */
-.nip-inl .fpp-live.dlc[data-pr=true]{--u-surf:var(--u-control);--u-step:var(--u-panel);--u-hover:var(--u-panel);background:var(--u-control)}
+   floating tone, its chips back on the panel's. A file's letter takes less of its hue there: at 20% it falls under 4.5:1. */
+.nip-inl .fpp-live.dlc[data-pr=true]{--fpr-ft:16%;--u-surf:var(--u-control);--u-step:var(--u-panel);--u-hover:var(--u-panel);background:var(--u-control)}
+/* Its base's half, where it has no hue, is mixed over the page's tone, all but this card's own: there it is a tile, as
+   Checks and Reviews are. */
+.nip-inl .fpp-live .fpr-cap:is([data-tone=blocked],[data-tone=waiting],[data-tone=closed])>.fpr-to{background:var(--u-step)}
 .fpp-acts{display:grid;gap:12px;min-width:0}
 .fpp-wait{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
 .fpp-wait>.fpr-decline{margin-inline-start:0}

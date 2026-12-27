@@ -8,7 +8,10 @@
 /* Back names where it lands (a thread's title can be long): one line, cut with an ellipsis. */
 .bd .akv-nav .akv-bkw{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bd .akv-nav .akv-bk:hover{color:var(--u-text)}
-.bd .akv-nav .akv-bk:focus-visible{outline:2px solid var(--u-text);outline-offset:2px;border-radius:6px}
+.bd .akv-nav .akv-bk:focus-visible{outline:2px solid var(--u-text);outline-offset:2px;border-radius:var(--u-r-pill)}
+
+/* A narrow pop-out's title with no Back before it starts where the words under it do, never at the window's edge. */
+.bd .app.r27.popout.phn>.main.akv>.pgh>.akv-t:first-child{margin-inline-start:var(--pgx)}
 
 /* The ask's gap, one number: the phone's foot spacer gives it back (asks-focus.css, `--_akv-gap`). */
 .bd .akv-a{--_akv-gap:24px;display:grid;gap:var(--_akv-gap);min-width:0}
@@ -199,10 +202,11 @@
    composer is. On a question's card its tone is the control's (`--u-control-g` there, asks-focus.css). */
 .bd .akv .akf-r{padding-inline-end:4px;border-radius:var(--u-r-window);background:var(--u-control-g)}
 .bd .akv .akb .akf-r{background:var(--u-panel)}
-:is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akv .akb .akf-r{background:var(--u-control)}
+:is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akv .akb .akf-r{background:var(--u-ground)}
 /* Light keeps Dark's four steps (ground, question, tray, field): Dark's tray (the control) is a step up from a question's
-   panel, but Light's control is the ground itself, so there the tray is a step past the panel and its field the control. */
-:is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akv :is(.akb,.akn-foot){background:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--step:var(--u-control)}
+   panel. In Light the tray is a step past the panel, all but the control's own tone, so its field and buttons are the
+   ground: the one place the page's colour fills a control. */
+:is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akv :is(.akb,.akn-foot){background:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--step:var(--u-ground)}
 
 /* ---- The script approval card (N4): every program readable word for word, 28px between sections ---- */
 .bd .akv-sc{display:grid;gap:28px;min-width:0}
@@ -235,11 +239,10 @@
 /* No line round it (rul_01MACWFTBZBF11Q0BDW97AMY11): the pin is a panel, one tone up from the pane, its bar and foot on
    that tone, and the file is a well of the ground set 4px in, so a page as white as the pane still has an edge. What
    rests on the panel takes the panel's steps (as the kit's `.u-on-panel`); the file inside keeps the ground's. */
-.akp-file[data-placement="panel"]{--_well-r:calc(var(--u-r-panel) - 4px);--u-surf:var(--u-panel);--u-step:var(--u-control);--u-hover:color-mix(in srgb,var(--u-control) 60%,transparent)}
+.akp-file[data-placement="panel"]{--_well-r:calc(var(--u-r-panel) - 4px);--u-surf:var(--u-panel);--u-step:var(--u-control);--u-hover:color-mix(in srgb,var(--u-text) 4%,transparent)}
 .akp-file[data-placement="panel"] :is(.dlv,.dlv-state-shell,.dlv-bar,.dlv-foot){background:var(--u-panel)}
 .akp-file[data-placement="panel"] :is(.dlv-bar,.dlv-row,.dlv-foot){--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-control))}
-/* In Light the panel's control tone is lighter than the panel: a step mixed from it lands on the panel's own tone, and a
-   control the keys or a pointer are on showed nothing. */
+/* In Light its steps are mixed from the panel, each past a control at rest there. */
 html[data-mode="paper"] .akp-file[data-placement="panel"] :is(.dlv-bar,.dlv-row,.dlv-foot){--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-panel));--dlv-on:color-mix(in srgb,var(--u-text) 15%,var(--u-panel))}
 .akp-file[data-placement="panel"] :is(.dlv-bar,.dlv-row>*,.dlv-foot){border-color:transparent}
 /* The bar's glyphs show the keys on them, as its tools do (deliverables.css): that step, and one more when pressed or open. */
@@ -350,7 +353,7 @@ html[data-u-at="phone"] .akp-req-acts>.btn{flex:1 1 0}
    pane's foot, its buttons in the middle of the column. Over the file while the page scrolls (its scrollbars too); at the
    page's end it ends the pane. */
 .akn-foot{position:sticky;bottom:0;z-index:3;box-sizing:border-box;min-width:0;padding:12px 24px 16px;border-radius:var(--u-r-panel) var(--u-r-panel) 0 0;background:var(--u-control);--step:var(--u-panel);--u-step:var(--u-panel)}
-:is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akn-foot{--u-step:var(--u-control)}
+:is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akn-foot{--u-step:var(--u-ground)}
 .bd .phn .akv .akn-foot{bottom:-16px;margin-inline:calc(-1 * var(--phx,16px));margin-bottom:-16px;padding:10px 16px max(12px,var(--u-safe-b,0px))}
 .akn-focus .akpin{margin-block:0}
 /* Notice Focus's files (`NoticeFile`, NoticeView.tsx): each its cue over the file, as an ask's pin is. A notice of

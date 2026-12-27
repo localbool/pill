@@ -868,6 +868,14 @@ export interface ThreadPage {
   cursors?: Record<string, number>;
   /** The newest piece read of each thread, said here or not: what tells a page read later from one that skips some. */
   newest?: Record<string, number>;
+  /** What this read holds of each thread it read, whole: a message not in it there is gone. A thread not read has none. */
+  covers?: Record<string, ThreadCover>;
+}
+/** From where on a read holds everything of a thread (0: from its start): its pieces by number, its sends by time. */
+export interface ThreadCover {
+  seq: number;
+  /** Null where the read does not say. */
+  sentAt: number | null;
 }
 
 /** One of a contact's threads with the Assistant, as its list shows it. */
@@ -952,11 +960,26 @@ export function withEarlier(page: ThreadPage, older: ThreadPage, asked?: Readonl
   };
 }
 
+const SENT = ":sent";
+/** The thread a message is of, its own or one of its sends. */
+const threadOf = (m: ThreadMessage) => (m.thread?.endsWith(SENT) ? m.thread.slice(0, -SENT.length) : m.thread);
+
+/** Whether a message read before is gone: from a thread no longer theirs, or from what `latest` holds whole without it. */
+function goneFrom(m: ThreadMessage, latest: ThreadPage, listed: ReadonlySet<string> | null): boolean {
+  const id = threadOf(m);
+  if (!id) return false;
+  if (listed && !listed.has(id)) return true;
+  const cover = latest.covers?.[id];
+  if (!cover) return false;
+  return id !== m.thread ? cover.sentAt !== null && m.at >= cover.sentAt : m.seq >= cover.seq;
+}
+
 /**
  * A page with its threads' newest messages, just read, put in: every earlier one read in stays, each once (as just read),
- * in the order they were said, and the threads as they are now. Earlier messages goes on from where each thread had got
- * to, never again for one read to its start; a thread new to the page starts at its own cursor, and so does one the new
- * read does not reach back into (a device long asleep): what came between is then still to be read, never skipped.
+ * in the order they were said, and the threads as they are now. One gone from what was just read (`covers`) goes, and so
+ * do those of a thread no longer theirs. Earlier messages goes on from where each thread had got to, never again for one
+ * read to its start; a thread new to the page starts at its own cursor, and so does one the new read does not reach back
+ * into (`skippedThreads`): what came between is then still to be read, never skipped.
  */
 export function withLatest(current: ThreadPage, latest: ThreadPage): ThreadPage {
   // One the same as before stays the very message it was, so its line is not drawn again.
@@ -965,17 +988,59 @@ export function withLatest(current: ThreadPage, latest: ThreadPage): ThreadPage 
     const was = held.get(messageKey(m));
     return was && JSON.stringify(was) === JSON.stringify(m) ? was : m;
   });
-  const messages = mergedMessages(fresh, current.messages);
+  const listed = latest.cursors && latest.threads ? new Set(latest.threads.map((t) => t.id)) : null;
+  // What was just read is put first, so the same message in both is kept as it is now, whatever `goneFrom` says of it.
+  const messages = mergedMessages(fresh, current.messages.filter((m) => !goneFrom(m, latest, listed)));
   const threads = latest.threads ?? current.threads;
   // A flat list (no threads named) says no cursor: where it stands is as it was.
   if (!latest.cursors) return { ...current, messages, ...(threads ? { threads } : {}) };
   const known = new Set([...(current.threads ?? []).map((t) => t.id), ...Object.keys(current.cursors ?? {}), ...Object.keys(current.newest ?? {})]);
   const cursors: Record<string, number> = { ...current.cursors };
-  for (const [id, seq] of Object.entries(latest.cursors)) {
-    const skips = !!current.newest && seq > (current.newest[id] ?? 0) + 1;
-    if (!known.has(id) || skips) cursors[id] = seq;
+  const skipped = new Set(skippedThreads(current, latest));
+  for (const [id, seq] of Object.entries(latest.cursors)) if (!known.has(id) || skipped.has(id)) cursors[id] = seq;
+  const newest: Record<string, number> = { ...current.newest, ...latest.newest };
+  // Read to its start just now: nothing earlier is left of it, nor anything it no longer holds.
+  for (const [id, cover] of Object.entries(latest.covers ?? {})) {
+    if (cover.seq > 0) continue;
+    delete cursors[id];
+    if (latest.newest?.[id] === undefined) delete newest[id];
   }
-  return { ...current, messages, more: Object.keys(cursors).length > 0, cursors, newest: { ...current.newest, ...latest.newest }, ...(threads ? { threads } : {}) };
+  if (listed) for (const held of [cursors, newest]) for (const id of Object.keys(held)) if (!listed.has(id)) delete held[id];
+  return { ...current, messages, more: Object.keys(cursors).length > 0, cursors, newest, ...(threads ? { threads } : {}) };
+}
+
+/**
+ * The threads `latest` does not reach back in to what `current` has of them, so that some of what came in between is in
+ * neither. One begun since, not read to its start, is one: `current` has nothing of it.
+ */
+export function skippedThreads(current: ThreadPage, latest: ThreadPage): string[] {
+  const { newest } = current;
+  if (!newest) return [];
+  return Object.entries(latest.cursors ?? {}).flatMap(([id, seq]) => (seq > (newest[id] ?? 0) + 1 ? [id] : []));
+}
+
+/** A read with nothing of these threads but how they are now (`threads`): put in a page, it leaves its place in them. */
+function withoutThreads(page: ThreadPage, ids: readonly string[]): ThreadPage {
+  const rest = <T>(of: Record<string, T> | undefined) => Object.fromEntries(Object.entries(of ?? {}).filter(([id]) => !ids.includes(id)));
+  const cursors = rest(page.cursors);
+  const messages = page.messages.filter((m) => !ids.includes(threadOf(m) ?? ""));
+  return { ...page, messages, more: Object.keys(cursors).length > 0, cursors, newest: rest(page.newest), covers: rest(page.covers) };
+}
+
+/**
+ * The newest of a chat's threads (`only`, or all: null), to put in the page `held` now: `LIVE_LIMIT` of each, and where
+ * that skips some of what came in (a thread at work writes that many in a few seconds, and a read may fail or the line
+ * drop for as long), `THREAD_LIMIT` of those threads instead, read once. The others are `put` in the page meanwhile, and
+ * stay there if that read fails; the page's place in the skipped ones is as it was, so the next read finds them skipped
+ * again. `held`: null once another chat is open.
+ */
+export async function latestUnskipped(o: { only: readonly string[] | null; read: (only: readonly string[] | null, limit: number) => Promise<ThreadPage>; held: () => ThreadPage | null; put: (page: ThreadPage) => void }): Promise<ThreadPage> {
+  const latest = await o.read(o.only, LIVE_LIMIT);
+  const held = o.held();
+  const skipped = held ? skippedThreads(held, latest) : [];
+  if (!skipped.length) return latest;
+  o.put(withoutThreads(latest, skipped));
+  return o.read(skipped, THREAD_LIMIT);
 }
 
 /**
@@ -986,29 +1051,190 @@ export function withLatest(current: ThreadPage, latest: ThreadPage): ThreadPage 
  * contact's own row (a member named) moves nothing here. A thread listed twice counts once.
  */
 export function contactThreadStamp(threads: readonly Bag[], contact: string, view: "messages" | "agent", own?: string | null): string {
+  return stampOf(contactThreadMoves(threads, contact, view, own));
+}
+
+/** One of the threads that move a contact's chat: its stamp, and the conversation the hub reads it in. */
+export interface ThreadMove {
+  id: string;
+  stamp: string;
+  /** Itself, or for one a conversation began, however far down, that conversation. Null where what began it is not held. */
+  root: string | null;
+}
+/** Those threads as one value (`contactThreadStamp`). */
+export const stampOf = (moves: readonly ThreadMove[]): string => moves.map((m) => m.stamp).join("\n");
+
+/** `contactThreadStamp`, thread by thread, in the order of their ids. */
+export function contactThreadMoves(threads: readonly Bag[], contact: string, view: "messages" | "agent", own?: string | null): ThreadMove[] {
   const agent = view === "agent";
   const rows = new Map<string, Bag>();
   for (const t of threads) if (s(t.id) && s((t.origin as Bag | undefined)?.kind) !== "routine") rows.set(s(t.id), t);
   const theirs = new Set<string>();
   const under = new Map<string, string[]>();
+  const starterOf = (t: Bag) => s((t.parent as Bag | null | undefined)?.thread) || (s((t.origin as Bag | undefined)?.kind) === "thread" ? s((t.origin as Bag).thread) : "");
   for (const [id, t] of rows) {
     const origin = (t.origin ?? {}) as Bag;
     const tag = t.assistant as Bag | null | undefined;
     const mine = !agent && !!own && id === own;
     if (mine || (tag ? s(tag.contact_id) === contact && (tag.agent === true) === agent : !agent && s(origin.kind) === "channel" && s(origin.contact) === contact)) theirs.add(id);
-    const starter = s((t.parent as Bag | null | undefined)?.thread) || (s(origin.kind) === "thread" ? s(origin.thread) : "");
+    const starter = starterOf(t);
     if (starter && !mine && !t.project && tag?.agent !== true) under.set(starter, [...(under.get(starter) ?? []), id]);
   }
   // What they began, and those began in turn: each once, so a loop ends.
   if (!agent) for (const id of theirs) for (const kid of under.get(id) ?? []) theirs.add(kid);
+  // The hub lists no thread that another began, tagged for them or not, but the owner's own: it is read in the one it
+  // comes of. One whose way up is not held, or goes round, has none.
+  const rootOf = (id: string): string | null => {
+    const been = new Set<string>();
+    for (let at = id; !been.has(at); ) {
+      been.add(at);
+      const t = rows.get(at);
+      if (!t) return null;
+      const starter = !agent && !!own && at === own ? "" : starterOf(t);
+      if (!starter) return theirs.has(at) ? at : null;
+      at = starter;
+    }
+    return null;
+  };
   return [...theirs]
     .sort()
     .map((id) => {
       const t = rows.get(id)!;
       const running = s(t.state) === "running" || (!!t.turn && s(t.state) !== "queued");
-      return [id, num(t.rev), num(t.last_at), num(t.last_seq), s(t.state), running ? 1 : 0].join(":");
-    })
-    .join("\n");
+      return { id, stamp: [id, num(t.rev), num(t.last_at), num(t.last_seq), s(t.state), running ? 1 : 0].join(":"), root: rootOf(id) };
+    });
+}
+
+/**
+ * The conversations to read again as a contact's threads moved from `was` to `now`; null for all of them: a thread came
+ * or went, or one moved whose conversation is not known.
+ */
+export function movedRoots(was: readonly ThreadMove[], now: readonly ThreadMove[]): ReadonlySet<string> | null {
+  const before = new Map(was.map((m) => [m.id, m.stamp]));
+  if (before.size !== now.length || now.some((m) => !before.has(m.id))) return null;
+  const roots = new Set<string>();
+  for (const m of now) {
+    if (before.get(m.id) === m.stamp) continue;
+    if (m.root === null) return null;
+    roots.add(m.root);
+  }
+  return roots;
+}
+
+/** How many pieces of each thread are read as a chat opens, and for Earlier messages; and as it is read again while open. */
+export const THREAD_LIMIT = 200;
+export const LIVE_LIMIT = 50;
+/** How long (ms) after one of a contact's threads moves their chat is read again: what comes together is read once. */
+export const LIVE_MS = 250;
+/** How long (ms) after each failed read in a row the chat is read again; after the last, only a move or the line back reads. */
+export const LIVE_RETRY_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000];
+
+/** When a contact's open chat is read (`liveReads`). */
+export interface LiveReads {
+  /** Another chat: read at once. What was under way for the one before is dropped. */
+  open(): void;
+  /** Its threads moved: read again, `LIVE_MS` on, these conversations (`movedRoots`), or all of them (null). */
+  moved(roots: ReadonlySet<string> | null): void;
+  /** The line is open again: read again where the last read failed. */
+  lineBack(): void;
+  /** Which opening this is: what was asked in an earlier one is dropped. */
+  opening(): number;
+  close(): void;
+}
+
+/**
+ * Reads a contact's open chat: as it opens, and again as its threads move. One read at a time, the next `LIVE_MS` after a
+ * move: a thread at work moves about once a second, and a slow read is never dropped for the next one. What moves
+ * meanwhile is added up. A read that failed is asked again of every thread, a few times ever further apart
+ * (`LIVE_RETRY_MS`) and never while the line is down (`online`), then as the line comes back.
+ */
+export function liveReads<P>(o: { read: (only: readonly string[] | null) => Promise<P>; took: (page: P) => void; failed: (e: unknown) => void; online: () => boolean }): LiveReads {
+  let opening = 0;
+  let reading = false;
+  // What the next read is for: these conversations, or all of them (null).
+  let due: Set<string> | null = null;
+  let moved = false;
+  let owed = false;
+  let tries = 0;
+  let soon: ReturnType<typeof setTimeout> | undefined;
+  let again: ReturnType<typeof setTimeout> | undefined;
+  const still = () => {
+    clearTimeout(soon);
+    clearTimeout(again);
+    soon = again = undefined;
+  };
+  const readSoon = () => {
+    if (reading || soon !== undefined) return;
+    still();
+    soon = setTimeout(readNow, LIVE_MS);
+  };
+  const retry = () => {
+    const wait = LIVE_RETRY_MS[tries];
+    if (wait === undefined || !o.online()) return;
+    tries++;
+    again = setTimeout(() => {
+      again = undefined;
+      // The line went meanwhile: read as it comes back (`lineBack`).
+      if (o.online()) readNow();
+    }, wait);
+  };
+  const readNow = () => {
+    still();
+    const mine = opening;
+    const only = due && [...due];
+    due = new Set();
+    moved = false;
+    reading = true;
+    o.read(only)
+      .then(
+        (page) => {
+          if (mine !== opening) return;
+          owed = false;
+          tries = 0;
+          o.took(page);
+        },
+        (e: unknown) => {
+          if (mine !== opening) return;
+          owed = true;
+          due = null;
+          o.failed(e);
+        },
+      )
+      .finally(() => {
+        if (mine !== opening) return;
+        reading = false;
+        if (moved) readSoon();
+        else if (owed) retry();
+      });
+  };
+  const close = () => {
+    opening++;
+    still();
+    reading = moved = owed = false;
+    tries = 0;
+    due = null;
+  };
+  return {
+    open() {
+      close();
+      readNow();
+    },
+    moved(roots) {
+      if (roots === null) due = null;
+      else if (due) for (const id of roots) due.add(id);
+      moved = true;
+      // Something new to read: it has its own tries.
+      tries = 0;
+      readSoon();
+    },
+    lineBack() {
+      if (!owed) return;
+      tries = 0;
+      readSoon();
+    },
+    opening: () => opening,
+    close,
+  };
 }
 
 const FROM: readonly string[] = ["them", "you", "assistant", "their_agent", "your_agent"];
@@ -1073,10 +1299,24 @@ function pieceMessage(p: Bag, agent: boolean): ThreadMessage | null {
 }
 
 /**
- * The hub's `assistant.contact.thread` answer as one page, newest last. The hub gives each of the contact's threads
- * with its transcript `pieces`; a flat `messages` list (as the stand-in gives) is read as it is.
+ * What an answer holds whole of a thread it read (`has`: it has older pieces still, `oldest` its first here). Its sends
+ * come from its first piece's time on, or every one of them where there are no older pieces.
  */
-export function threadFromAnswer(got: unknown, view: "messages" | "agent", limit = 200, who?: ChatWho): ThreadPage {
+function coverOf(t: Bag, pieces: readonly Bag[], has: boolean, oldest: unknown): ThreadCover | null {
+  const sent = Array.isArray(t.sent);
+  if (!has) return { seq: 0, sentAt: sent ? 0 : null };
+  if (oldest === undefined || oldest === null) return null;
+  const at = pieces[0]?.at;
+  return { seq: num(oldest), sentAt: sent && typeof at === "number" ? at : null };
+}
+
+/**
+ * The hub's `assistant.contact.thread` answer as one page, newest last. The hub gives each of the contact's threads
+ * with its transcript `pieces`; a flat `messages` list (as the stand-in gives) is read as it is. `only`: the threads it
+ * was asked to read, where not all. It lists the others too, with no pieces and every send they ever made: of those only
+ * how they are now (`threads`) is taken.
+ */
+export function threadFromAnswer(got: unknown, view: "messages" | "agent", limit = THREAD_LIMIT, who?: ChatWho, only?: readonly string[]): ThreadPage {
   const g = (got && typeof got === "object" ? got : {}) as Bag;
   const agent = view === "agent";
   // The chat: what was said on a channel, both ways, where the hub gives what each thread sent. Never the thread's
@@ -1088,9 +1328,11 @@ export function threadFromAnswer(got: unknown, view: "messages" | "agent", limit
     let more = false;
     const cursors: Record<string, number> = {};
     const newest: Record<string, number> = {};
+    const covers: Record<string, ThreadCover> = {};
     for (const t of g.threads as Bag[]) {
       if (s(t.origin) === "routine") continue;
       const id = s(t.thread ?? t.id);
+      if (only && !only.includes(id)) continue;
       const pieces = Array.isArray(t.pieces) ? (t.pieces as Bag[]) : [];
       const has = typeof t.more === "boolean" ? t.more : pieces.length >= limit;
       const oldest = t.oldest_seq ?? pieces[0]?.seq;
@@ -1099,6 +1341,8 @@ export function threadFromAnswer(got: unknown, view: "messages" | "agent", limit
         cursors[id] = num(oldest);
       }
       if (id && pieces.length) newest[id] = num(pieces[pieces.length - 1]!.seq);
+      const cover = id ? coverOf(t, pieces, has, oldest) : null;
+      if (cover) covers[id] = cover;
       for (const p of pieces) {
         const m = saidOnChannel(p, person);
         if (m) out.push(id ? { ...m, thread: id } : m);
@@ -1106,20 +1350,22 @@ export function threadFromAnswer(got: unknown, view: "messages" | "agent", limit
       // A send is an event, numbered apart from the transcript's pieces: kept apart by its own key.
       for (const x of Array.isArray(t.sent) ? (t.sent as Bag[]) : []) {
         const m = sentMessage(x, person);
-        if (m) out.push({ ...m, thread: `${id}:sent` });
+        if (m) out.push({ ...m, thread: `${id}${SENT}` });
       }
     }
     out.sort((a, b) => a.at - b.at || (a.thread ?? "").localeCompare(b.thread ?? "") || a.seq - b.seq);
-    return { messages: out, more, threads: contactThreads(g.threads), cursors, newest };
+    return { messages: out, more, threads: contactThreads(g.threads), cursors, newest, covers };
   }
   if (Array.isArray(g.threads)) {
     const out: ThreadMessage[] = [];
     let more = false;
     const cursors: Record<string, number> = {};
     const newest: Record<string, number> = {};
+    const covers: Record<string, ThreadCover> = {};
     for (const t of g.threads as Bag[]) {
       if (s(t.origin) === "routine") continue;
       const id = s(t.thread ?? t.id);
+      if (only && !only.includes(id)) continue;
       const pieces = Array.isArray(t.pieces) ? (t.pieces as Bag[]) : [];
       const has = typeof t.more === "boolean" ? t.more : pieces.length >= limit;
       const oldest = t.oldest_seq ?? pieces[0]?.seq;
@@ -1128,13 +1374,15 @@ export function threadFromAnswer(got: unknown, view: "messages" | "agent", limit
         cursors[id] = num(oldest);
       }
       if (id && pieces.length) newest[id] = num(pieces[pieces.length - 1]!.seq);
+      const cover = id ? coverOf(t, pieces, has, oldest) : null;
+      if (cover) covers[id] = cover;
       for (const p of pieces) {
         const m = pieceMessage(p, agent);
         if (m) out.push(id ? { ...m, thread: id } : m);
       }
     }
     out.sort((a, b) => a.at - b.at || (a.thread ?? "").localeCompare(b.thread ?? "") || a.seq - b.seq);
-    return { messages: out, more, threads: contactThreads(g.threads), cursors, newest };
+    return { messages: out, more, threads: contactThreads(g.threads), cursors, newest, covers };
   }
   const list = (Array.isArray(g.messages) ? g.messages : Array.isArray(g.pieces) ? g.pieces : []) as Bag[];
   const messages = list

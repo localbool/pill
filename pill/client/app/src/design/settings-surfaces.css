@@ -64,7 +64,7 @@ html[data-u-at="phone"] .us-page .popts.sub {
   --u-surf: var(--u-panel);
   --u-control-g: var(--u-control);
   --u-step: var(--u-control);
-  --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
+  --u-hover: color-mix(in srgb, var(--u-text) 4%, transparent);
   --surf: var(--u-panel);
   --step: var(--u-control);
   --ctl: var(--u-control);
@@ -76,7 +76,7 @@ html[data-u-at="phone"] .us-page .popts.sub {
 }
 /* In a confirm the sheet is the surface: what stops stands on its edges. Auto-settle's Amount and Unit the same, on the
    edges its title, its refusal and Save stand on. */
-html[data-u-at="phone"] .u-confirm .us-rows.us-stops,
+html[data-u-at="phone"] :is(.u-confirm, .pcf) .us-rows.us-stops,
 html[data-u-at="phone"] .u-sheet-b > .us-rows.us-checks,
 html[data-u-at="phone"] .us-sheet .us-rows {
   padding: 0;
@@ -123,7 +123,7 @@ html[data-u-at="phone"] .us-page .upu .upg {
   padding: 14px 16px 16px;
 }
 html[data-u-at="phone"] .us-page .upu .upg .pfm {
-  background: var(--u-control);
+  background: color-mix(in srgb, var(--u-text) 14%, transparent);
 }
 /* What's new's parts: each a panel that opens in place; one inside another is a row of it. */
 html[data-u-at="phone"] .us-page .pfn-g {
@@ -150,7 +150,7 @@ html[data-u-at="phone"] .pjp :is(.pjs2, .adv-b) > .pjr {
   --u-surf: var(--u-panel);
   --u-control-g: var(--u-control);
   --u-step: var(--u-control);
-  --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
+  --u-hover: color-mix(in srgb, var(--u-text) 4%, transparent);
   --surf: var(--u-panel);
   --step: var(--u-control);
   --ctl: var(--u-control);
@@ -173,7 +173,7 @@ html[data-u-at="phone"] .pjp :is(.pjs2, .adv-b) > .pjr:not(:has(+ .pjr)) {
 /* A phone-wide window with a mouse: a row that opens still answers the pointer, on its panel. */
 @media (hover: hover) {
   html[data-u-at="phone"] .pjp .pjs2 > button.pjr:not(:disabled):hover {
-    background: color-mix(in srgb, var(--u-control) 60%, var(--u-panel));
+    background: color-mix(in srgb, var(--u-text) 4%, var(--u-panel));
   }
 }
 

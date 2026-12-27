@@ -1955,7 +1955,7 @@ pub struct BoardListChannels {
 pub struct BoardReadArgs {
     #[serde(default)]
     pub project: Option<ProjectId>,
-    /// `dev/hub` or its id (thread summaries), `dev/` (a subtree, each message) or `*`.
+    /// `dev/hub` or its id, `dev/` (a subtree) or `*`.
     #[serde(default)]
     pub channel: Option<String>,
     /// A thread, by any seq in it.

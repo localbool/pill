@@ -177,7 +177,29 @@ async fn a_tiered_worker_finds_runs_and_calls_its_other_tools_as_a_direct_call_w
     let project = w.project.clone();
     let filed = call(&mut w, "run-2", &tid, TOOL_RUN, json!({ "name": "item_file", "args": { "project": project, "title": "Found on the way" } })).await.unwrap();
     assert_eq!(filed["output"]["kind"], "filed", "{filed}");
+    assert!(filed.get("claimed").is_none() && filed.get("claim").is_none(), "it asked for no claim: {filed}");
     let item = filed["output"]["item"].as_str().unwrap().to_owned();
+    // Filed and claimed in one step: the answer says so, either way it is
+    // called, so it is never claimed again to be sure.
+    for (id, tool, args) in [
+        ("file-claim-1", "item_file", json!({ "title": "Mine at once", "claim": {} })),
+        ("file-claim-2", TOOL_RUN, json!({ "name": "item_file", "args": { "title": "Mine too", "claim": { "lease": 600_000 } } })),
+    ] {
+        let mine = call(&mut w, id, &tid, tool, args).await.unwrap();
+        assert_eq!((&mine["output"]["how"], &mine["claimed"], &mine["claim"]["thread"]), (&json!("new"), &json!(true), &json!(thread)), "{mine}");
+        assert!(mine["claim"]["epoch"].as_u64().is_some_and(|epoch| epoch > 0) && mine["claim"]["lease_until"].as_i64().is_some_and(|until| until > 0), "{mine}");
+        // Its blind retry, under another call's id, is the item kept: no
+        // event says it is claimed, the answer still does.
+        let args = if tool == TOOL_RUN { json!({ "name": "item_file", "args": { "title": "Mine too", "claim": { "lease": 600_000 } } }) } else { json!({ "title": "Mine at once", "claim": {} }) };
+        let again = call(&mut w, &format!("{id}-again"), &tid, tool, args).await.unwrap();
+        assert_eq!((&again["output"]["item"], &again["claimed"], &again["claim"]), (&mine["output"]["item"], &json!(true), &mine["claim"]), "{again}");
+    }
+    // One that joins open work on the same thing claims nothing, and says so.
+    let about = |claim: Value| json!({ "title": "Print the press kit", "things": [{ "key": "press-kit" }], "claim": claim });
+    let kept = call(&mut w, "file-about", &tid, "item_file", about(Value::Null)).await.unwrap();
+    let joined = call(&mut w, "file-joins", &tid, "item_file", about(json!({}))).await.unwrap();
+    assert_eq!((&joined["output"]["how"], &joined["output"]["item"], &joined["claimed"]), (&json!("merged"), &kept["output"]["item"], &json!(false)), "{joined}");
+    assert!(joined.get("claim").is_none() && kept.get("claimed").is_none(), "{joined} {kept}");
     let events = w.member.events();
     let cause = format!("tool:{tid}:run-2");
     let made: Vec<&Value> = events.iter().filter(|event| event["cause"]["id"] == cause.as_str()).collect();
@@ -258,6 +280,31 @@ async fn a_tiered_worker_finds_runs_and_calls_its_other_tools_as_a_direct_call_w
     let missing = call(&mut w, "shape-unlisted", &tid, "item_file", json!({})).await.unwrap_err();
     let (said, schema) = missing.rsplit_once("\nThe input schema of `item_file`: ").unwrap_or_else(|| panic!("{missing}"));
     assert!(said.contains("\nExpected: item_file(") && serde_json::from_str::<Value>(schema).is_ok(), "{missing}");
+    // Hill-Climb Wave 16B: a field missing beside a key the tool does not
+    // have names both, and nothing is done: a board message's number sent as
+    // `message`, and a peer's question sent as `question`.
+    let peer = worker_thread(&mut w, "The peer").await;
+    for (at, tool, arguments, wants, sent) in [
+        ("label-message", "board_label", json!({ "message": 1, "set": { "status": "ready" } }), "seq", "message"),
+        ("ask-question", "thread_ask_peer", json!({ "thread": peer, "question": "Which port is it on?" }), "text", "question"),
+    ] {
+        let refused = call(&mut w, at, &tid, tool, arguments).await.unwrap_err();
+        assert!(refused.lines().next().is_some_and(|first| first.ends_with(&format!("missing field `{wants}`"))), "{refused}");
+        assert!(refused.contains(&format!("\nNot in its schema: `{sent}`\nExpected: {tool}(")), "{refused}");
+        assert!(!refused.contains("Which port"), "{refused}");
+        let cause = format!("tool:{tid}:{at}");
+        assert!(!w.member.events().iter().any(|event| event["cause"]["id"] == cause.as_str()), "{tool}: a call refused does nothing");
+    }
+    // A part with no `kind`: the kinds there are.
+    let refused = call(&mut w, "part-kind", &tid, "ask_raise", json!({ "title": "Which port?", "parts": [{ "question": "Which?" }] })).await.unwrap_err();
+    let kinds = refused.lines().find(|line| line.starts_with("`kind` is one of: ")).unwrap_or_else(|| panic!("{refused}"));
+    assert!(kinds.contains("`choice`") && kinds.contains("`text`"), "{refused}");
+    // A part with its own, and none on what it changes: said of the part, so
+    // the part's kinds are not told as the missing one's.
+    let nested = json!({ "title": "Change a rule?", "parts": [{ "kind": "change", "of": { "rule": "rul_01JD0000000000000000000001" }, "before": "a", "after": "b" }] });
+    let refused = call(&mut w, "nested-kind", &tid, "ask_raise", nested).await.unwrap_err();
+    assert!(refused.lines().next().is_some_and(|first| first.ends_with("parts[0]: missing field `kind`")), "{refused}");
+    assert!(!refused.contains("is one of") && refused.contains("\nExpected: ask_raise("), "{refused}");
     // (b) Read whole and refused for what it asked (an id a thread may not
     // choose): no line. `job_start`'s id alone is let go of, said so, and
     // the job run (Hill-Climb Wave 5C).

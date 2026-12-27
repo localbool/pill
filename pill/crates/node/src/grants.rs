@@ -3275,23 +3275,43 @@ pub fn before_turn(paths: &Paths, settings: &Settings, chat: &str, harness: &str
 /// sign-in, one it renews, one not known, or nothing noted), or a token
 /// still taken.
 pub fn dead_proxied_lease(paths: &Paths, chat: &str, harness: &str) -> bool {
+    proxied_token(paths, chat, harness).is_some_and(|token| !antigravity_ccpa_proxy::accepts_digest(paths, &token))
+}
+
+/// Whether the thread's Antigravity process may take no further turn on the
+/// leased token it was started on: its lease is dead ([`dead_proxied_lease`]),
+/// or its account was rotated out and drains for too short a time to carry a
+/// turn, both told in one look ([`antigravity_ccpa_proxy::is_spent_digest`]). A drain is never
+/// renewed, so a turn begun on one (often one that waits on a job or a timer
+/// for many minutes) fails `410` ROTATED once it lapses, and that failure
+/// ends the process and the background work it holds all the same: it is
+/// ended before the turn instead, and the turn is told what ended with it
+/// ([`crate::handoff::ended_work_note`]). One draining for longer is kept for its
+/// background work, and looked at again at its next turn.
+pub fn spent_proxied_lease(paths: &Paths, chat: &str, harness: &str) -> bool {
+    proxied_token(paths, chat, harness).is_some_and(|token| antigravity_ccpa_proxy::is_spent_digest(paths, &token))
+}
+
+/// The digest of the leased token the thread's Antigravity process was
+/// started on, where the folder's Cloud Code proxy serves it. None for any
+/// other harness, a proxy not running, or a process not started on a lease.
+fn proxied_token(paths: &Paths, chat: &str, harness: &str) -> Option<String> {
     if !is_antigravity(harness) || !antigravity_ccpa_proxy::is_active(paths) {
-        return false;
+        return None;
     }
-    // Read out first: the proxy's lease is never locked under STARTED_ON.
-    let token = match STARTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(chat) {
-        Some(SignedIn::Leased { account, token, .. }) if is_leased_account(account) => token.clone(),
-        _ => return false,
-    };
-    !antigravity_ccpa_proxy::accepts_digest(paths, &token)
+    // Read out: the proxy's lease is never locked under STARTED_ON.
+    match STARTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(chat) {
+        Some(SignedIn::Leased { account, token, .. }) if is_leased_account(account) => Some(token.clone()),
+        _ => None,
+    }
 }
 
 /// What [`before_turn`]'s `busy` says of a thread's process: a turn still
 /// running in it, or background work it holds. Not that work where its
-/// lease is dead ([`dead_proxied_lease`]): every call of it is refused, so
-/// only a turn still running keeps it.
-pub fn busy_for_turn(dead_lease: bool, holds_work: impl FnOnce() -> bool, turn_running: impl FnOnce() -> bool) -> bool {
-    if dead_lease { turn_running() } else { holds_work() || turn_running() }
+/// lease is spent ([`spent_proxied_lease`]): it cannot outlast that lease,
+/// so only a turn still running keeps it.
+pub fn busy_for_turn(spent_lease: bool, holds_work: impl FnOnce() -> bool, turn_running: impl FnOnce() -> bool) -> bool {
+    if spent_lease { turn_running() } else { holds_work() || turn_running() }
 }
 
 /// Whether `harness`'s settings give it an account of its own: only such a
@@ -7849,6 +7869,60 @@ mod proxied_tests {
         assert!(busy_for_turn(false, || true, || false) && busy_for_turn(false, || false, || true) && !busy_for_turn(false, || false, || false));
         assert!(!busy_for_turn(true, || true, || false) && busy_for_turn(true, || true, || true));
         forget_started(&on_a);
+    }
+
+    /// A process whose account was rotated out, its drain too short to carry
+    /// a turn, is ended before the turn whatever background work it holds,
+    /// so the turn never fails ROTATED half way; one draining for longer is
+    /// kept for that work. A turn still running in it, or the same turn
+    /// asked for again, keeps it. The new process is only ever the new
+    /// account's: the old one's token is never served by the new lease.
+    #[test]
+    fn a_process_on_a_drain_too_short_for_a_turn_is_ended_before_it() {
+        use std::sync::atomic::Ordering::SeqCst;
+        const MINUTE: i64 = 60_000;
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let (_proxy, clock, start) = proxied_on_clock(&paths);
+        let (a, b) = (account(), account());
+        let on_a = running_on_until(&paths, &settings, &a, "tok-a", 1, start + 60 * MINUTE);
+        let look = |holds_work: bool, turn_running: bool, running_again: bool| {
+            let spent = !running_again && spent_proxied_lease(&paths, &on_a, "antigravity");
+            before_turn(&paths, &settings, &on_a, "antigravity", RunAuth::Account, running_again, || busy_for_turn(spent, || holds_work, || turn_running))
+        };
+
+        // The lease held now, however near its lapse: the hub renews it.
+        clock.store(start + 55 * MINUTE, SeqCst);
+        assert!(!spent_proxied_lease(&paths, &on_a, "antigravity"));
+        assert_eq!(look(true, false, false), Stale::Kept);
+        clock.store(start, SeqCst);
+
+        // Rotated out with an hour left: its background work keeps it.
+        apply(&paths, &settings, &lease(2, &b, "tok-b", Some(start + 120 * MINUTE))).unwrap();
+        assert!(!spent_proxied_lease(&paths, &on_a, "antigravity"));
+        assert!(matches!(look(true, false, false), Stale::Busy(_)));
+
+        // Ten minutes left, as after a renewal onto another account: still
+        // served, yet ended before the turn, for the account held now.
+        clock.store(start + 50 * MINUTE, SeqCst);
+        assert!(antigravity_ccpa_proxy::accepts_draining(&paths, "tok-a") && !dead_proxied_lease(&paths, &on_a, "antigravity"));
+        assert!(spent_proxied_lease(&paths, &on_a, "antigravity"));
+        for other in ["claude-code", "opencode", "codex", "muse"] {
+            assert!(!spent_proxied_lease(&paths, &on_a, other), "{other}");
+        }
+        assert!(matches!(look(true, false, false), Stale::End(SignedIn::Leased { account, .. }) if account == b));
+        assert!(!antigravity_ccpa_proxy::accepts(&paths, "tok-a"), "never served by the new account's lease");
+        assert!(matches!(look(true, true, false), Stale::Busy(_)), "a turn runs in it");
+        assert_eq!(look(true, true, true), Stale::Kept, "the same turn asked for again");
+
+        // Lapsed: spent as ever. A process on the lease held now never is.
+        clock.store(start + 60 * MINUTE, SeqCst);
+        assert!(spent_proxied_lease(&paths, &on_a, "antigravity"));
+        let on_b = chat();
+        started_on(&on_b, SignedIn::Leased { account: b, token: digest_of("tok-b"), proxied: true });
+        assert!(!spent_proxied_lease(&paths, &on_b, "antigravity"));
+        forget_started(&on_a);
+        forget_started(&on_b);
     }
 }
 

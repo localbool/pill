@@ -40,9 +40,19 @@ Statsig's two scopes split reading from writing, so Read-only is held by Statsig
 
 - **Where it runs.** `hub_direct`: the hub calls Statsig itself. No program runs on any node, and nothing listens.
 - **Data.** Whatever an agent reads or writes goes through Statsig's servers. A `tips` entry and the first safety note say so.
-- **Webhooks.** None: Statsig's webhooks aren't used, a remote MCP has no `triggers`, and nothing public listens.
+- **Webhooks.** None: Statsig's webhooks aren't used, and nothing public listens.
 - **Telemetry.** None of Pill's. The hub only calls `api.statsig.com`.
 - **Updates.** `no_auto_update: true`. There is nothing to update locally.
+
+## Triggers
+
+None yet (`pending-tools-list`). Read on 2026-12-26, with no Statsig account:
+
+- **The tools are there.** Statsig documents `gate_read`, `experiment_read`, `dynamic_config_read` and `log_read` as read-only, each with its actions and arguments (https://docs.statsig.com/integrations/mcp/tool-reference): `get_list_of_experiments`, `get_gate_details_by_id` and `get_audit_logs` would do.
+- **Their answers aren't.** That page says to read `structuredContent` and shows none. Statsig's announcement (https://www.statsig.com/blog/introducing-statsig-mcp-v3) says every tool returns `data` and `warnings`, and pagination where it applies, but not whether `data` is the list itself or the whole answer of the Console API, which has a `data` of its own. The path to the items would be a guess.
+- **Other tools must not be polled.** `api_read` runs an operation named by a handle that expires, and `query_logs_explorer` runs the query it is given.
+
+To add them: sign in, read `tools/list` for `readOnlyHint` and any `outputSchema`, and one answer of `experiment_read` and of `log_read` `get_audit_logs`, with some and with none.
 
 ## Open-source alternatives considered
 

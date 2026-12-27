@@ -15,6 +15,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
+import { HC, contrast, near, pixels, rgb, typed } from "./forced-colors-pixels.mjs";
 import { FACTS, MARK, PLACE, PROMPTS, PNG_BASE64, checkGrid, checkMark, checkPainted, checkRest, checkRtl, hop, paintedMark, seedLongThread, seedPrompts } from "./thread-ergonomics-shots.mjs";
 import { TALL_ASK, newThread, told } from "./deliverables-inline-seed.mjs";
 
@@ -1322,14 +1323,6 @@ test("P1-1: a computer use preview in its Tile form holds the end gutter; the ra
 
 // ------------------------------------------------------------------------------------------ Windows' High Contrast
 
-/** In the page: `__sys` the system's colours in this palette, `__hc(el, pseudo)` how a part is painted. A fill that is not
- * drawn reads the one way (`CLEAR`): forced colours keep its alpha, 0, and say it in the page's colour, white in a light one. */
-const HC = `(() => {
-  const sys = (c) => { const e = document.createElement('i'); e.style.cssText = 'forced-color-adjust:none;color:' + c; document.body.append(e); const v = getComputedStyle(e).color; e.remove(); return v; };
-  globalThis.__hc = (e, pseudo) => { if (typeof e === 'string') e = document.querySelector(e); if (!e) return null; const s = getComputedStyle(e, pseudo); return { bg: s.backgroundColor.replace(/^rgba\\(\\d+, \\d+, \\d+, 0\\)$/, 'rgba(0, 0, 0, 0)'), ink: s.color, shadow: s.boxShadow, outline: s.outlineStyle, opacity: s.opacity }; };
-  globalThis.__edge = (sel) => { const s = getComputedStyle(document.querySelector(sel)); return ['Top', 'Right', 'Bottom', 'Left'].map((k) => (parseFloat(s['border' + k + 'Width']) ? s['border' + k + 'Color'] : null)); };
-  return globalThis.__sys = Object.fromEntries(['Canvas', 'CanvasText', 'ButtonFace', 'ButtonText', 'ButtonBorder', 'Highlight', 'HighlightText', 'GrayText', 'Field', 'FieldText'].map((c) => [c, sys(c)]));
-})()`;
 const CLEAR = "rgba(0, 0, 0, 0)";
 const ring = (...of) => of.map(([c, px]) => `${c} 0px 0px 0px ${px}px inset`).join(", ");
 const forced = (app, scheme) => app.send("Emulation.setEmulatedMedia", { features: scheme ? [{ name: "forced-colors", value: "active" }, { name: "prefers-color-scheme", value: scheme }] : [] });
@@ -1338,45 +1331,6 @@ const keyFocus = async (app, sel) => {
   assert.ok(await app.run(`(() => { const e = document.querySelector(${J(sel)}); e?.focus({ preventScroll: true, focusVisible: true }); return !!e && document.activeElement === e && e.matches(':focus-visible'); })()`), `the focus on ${sel}`);
   await sleep(200);
 };
-const contrast = (a, b) => {
-  const lum = (c) => { const [r, g, b_] = c.map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b_; };
-  const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
-  return (x + 0.05) / (y + 0.05);
-};
-/**
- * The screen's own pixels. `at`: name to a point's expression ([x, y] in the page). `words`: name to an element's: the tone
- * its words stand on (`on`, a corner of their box) and the one furthest from it in that box (`ink`).
- */
-async function pixels(app, { at = {}, words = {} }) {
-  const spots = await app.run(`(() => { const box = (e) => { const g = document.createRange(); g.selectNodeContents(e); const o = e.getBoundingClientRect(), b = e instanceof SVGElement ? o : g.getBoundingClientRect(); return [Math.max(b.left, o.left), b.top, Math.min(b.right, o.right), b.bottom]; }; return { at: { ${Object.entries(at).map(([k, v]) => `${J(k)}: ${v}`).join(", ")} }, words: { ${Object.entries(words).map(([k, v]) => `${J(k)}: box(${v})`).join(", ")} }, w: innerWidth }; })()`);
-  const shot = await app.send("Page.captureScreenshot", { format: "png" });
-  const read = await app.run(`(async () => {
-    const spots = ${J(spots)};
-    const img = await createImageBitmap(new Blob([Uint8Array.from(atob(${J(shot.data)}), (c) => c.charCodeAt(0))], { type: 'image/png' }));
-    const pen = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }).getContext('2d', { willReadFrequently: true });
-    pen.drawImage(img, 0, 0);
-    const k = img.width / spots.w, px = (x, y) => [...pen.getImageData(Math.floor(x * k), Math.floor(y * k), 1, 1).data].slice(0, 3);
-    const words = Object.fromEntries(Object.entries(spots.words).map(([name, [l, t, r, b]]) => {
-      const seen = new Map();
-      for (let y = t; y < b; y += 1 / k) for (let x = l; x < r; x += 1 / k) { const c = px(x, y); seen.set(c.join(), c); }
-      return [name, { on: px(l + 0.5, t + 0.5), all: [...seen.values()] }];
-    }));
-    return { at: Object.fromEntries(Object.entries(spots.at).map(([name, [x, y]]) => [name, px(x, y)])), words };
-  })()`);
-  for (const w of Object.values(read.words)) {
-    w.ink = w.all.reduce((best, c) => (contrast(c, w.on) > contrast(best, w.on) ? c : best), w.on);
-    delete w.all;
-  }
-  return read;
-}
-/** `rgb(…)` as the three numbers the screen has for it on `ground`: the system's `Highlight` may let some of it through. */
-const rgb = (c, ground) => {
-  const [r, g, b, a = 1] = c.match(/[\d.]+/g).map(Number);
-  if (a === 1) return [r, g, b];
-  assert.ok(ground, `${c} lets its ground through: say which`);
-  return rgb(ground).map((v, i) => Math.round([r, g, b][i] * a + v * (1 - a)));
-};
-const near = (a, b, by = 24) => a.every((v, i) => Math.abs(v - b[i]) <= by);
 /**
  * A focus ring as the screen has it, all the way round its shape (`sel`'s own `::before`, or `sel` itself: a capsule or a
  * disc). `whole`: how much of the ring's 2px is in its own colour (over the page's own `ground`), walked along their middle; 1 is unbroken. `over`: how
@@ -1441,6 +1395,55 @@ function legible(what, w, fill, least = 4.5) {
   assert.ok(contrast(w.ink, w.on) >= least, `${what}: ${contrast(w.ink, w.on).toFixed(2)}:1, needs ${least}: ${J(w)}`);
 }
 
+/**
+ * A panel's frame as the screen has it (`sel`, `over` the pane or a `sheet` from the foot): each side it has, walked along
+ * its middle, `whole` when unbroken, and `clear` when nothing of the panel stands against it: 3px in, and 2px at the end
+ * side, where the list's scroll bar begins at 3.
+ */
+async function frameOf(app, sel, mode, sys) {
+  const b = await app.run(`(() => { const b = document.querySelector(${J(sel)}).getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom }; })()`);
+  const walk = (from, to, at) => Array.from({ length: 200 }, (_, i) => at(from + ((to - from) * (i + 0.5)) / 200));
+  // Clear of a sheet's round corners (20px).
+  const top = b.t + (mode === "sheet" ? 24 : 0);
+  const sides = { start: (d) => walk(top, b.b, (y) => [b.l + d, y]) };
+  if (mode === "sheet") Object.assign(sides, { end: (d) => walk(top, b.b, (y) => [b.r - d, y]), top: (d) => walk(b.l + 24, b.r - 24, (x) => [x, b.t + d]) });
+  const share = async (points, colour) => Object.values((await pixels(app, { at: Object.fromEntries(points.map((p, i) => [`p${i}`, J(p)])) })).at).filter((c) => near(c, rgb(colour))).length / points.length;
+  const out = {};
+  for (const [side, at] of Object.entries(sides)) out[side] = { whole: await share(at(0.5), sys.CanvasText), clear: await share(at(side === "end" ? 2 : 3), sys.Canvas) };
+  return out;
+}
+/**
+ * The scroll bar of a sheet's list (`list`, in the sheet `sel`), read off the screen: a solid 4px, 2px clear of the sheet's
+ * line, and one run of it down the list, as long as what shows is of the whole: no box round it, no arrows at its ends.
+ */
+async function barOf(app, sel, list, sys, what) {
+  const g = await app.run(`(() => { const p = document.querySelector(${J(sel)}).getBoundingClientRect(), l = document.querySelector(${J(`${sel} ${list}`)}), b = l.getBoundingClientRect(); return { r: p.right, t: b.top, b: b.bottom, h: l.clientHeight, all: l.scrollHeight, top: l.scrollTop, gutter: l.offsetWidth - l.clientWidth }; })()`);
+  assert.ok(g.all > g.h + 20, `${what}: its list scrolls: ${J(g)}`);
+  assert.equal(g.gutter, 8, `${what}: ${J(g)}`);
+  const long = (g.h * g.h) / g.all, mid = g.t + ((g.h - long) * g.top) / (g.all - g.h) + long / 2;
+  const read = async (points) => Object.values((await pixels(app, { at: Object.fromEntries(points.map((p, i) => [`p${i}`, J(p)])) })).at).map((c) => (near(c, rgb(sys.CanvasText)) ? "ink" : near(c, rgb(sys.Canvas)) ? "clear" : J(c)));
+  const across = await read([0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5].map((d) => [g.r - d, mid]));
+  assert.deepEqual(across, ["ink", "clear", "clear", "ink", "ink", "ink", "ink", "clear", "clear"], `${what}: 4px of bar, 2px clear of the line`);
+  const down = await read(Array.from({ length: 400 }, (_, i) => [g.r - 5, g.t + ((g.b - g.t) * (i + 0.5)) / 400]));
+  const runs = down.filter((c, i) => c === "ink" && down[i - 1] !== "ink").length, share = down.filter((c) => c === "ink").length / down.length;
+  console.log(`the scroll bar, ${what}: ${J({ ...g, across, runs, share, want: (long - 4) / g.h })}`);
+  // Its two round ends may each fall between two pixels.
+  assert.ok(runs === 1 && down.filter((c) => c !== "ink" && c !== "clear").length <= 4, `${what}: one bar and nothing else: ${J({ runs, down: [...new Set(down)] })}`);
+  assert.ok(Math.abs(share - (long - 4) / g.h) < 0.03, `${what}: as long as what shows: ${share}`);
+}
+/** A matched word on its fill, both the system's own, read off the screen. */
+async function markOf(app, sel, sys, what) {
+  const b = await app.run(`(() => { const e = document.querySelector(${J(sel)}), b = e.getBoundingClientRect(), s = getComputedStyle(e); return { l: b.left, t: b.top, r: b.right, b: b.bottom, bg: s.backgroundColor, ink: s.color }; })()`);
+  assert.deepEqual([b.bg, b.ink], [sys.Mark, sys.MarkText], what);
+  const points = [];
+  for (let y = b.t + 3; y < b.b - 2; y += 0.5) for (let x = b.l + 1.5; x < b.r - 1.5; x += 0.5) points.push([x, y]);
+  const all = Object.values((await pixels(app, { at: Object.fromEntries(points.map((p, i) => [`p${i}`, J(p)])) })).at);
+  const fill = rgb(sys.Mark), ink = all.reduce((best, c) => (contrast(c, fill) > contrast(best, fill) ? c : best), fill);
+  console.log(`a matched word, ${what}: ${J({ fill, ink, contrast: Number(contrast(ink, fill).toFixed(2)) })}`);
+  assert.ok(all.filter((c) => near(c, fill)).length > all.length / 4, `${what}: its fill is drawn`);
+  assert.ok(contrast(ink, fill) >= 4.5, `${what}: read on it: ${contrast(ink, fill).toFixed(2)}:1`);
+}
+
 // itm_01MAH273 and #56821: fills are flattened there and shadows dropped, so the capsule and the Outline had no edge, and the
 // chosen kind, the focus, the lit row and the reader's looked like any other. In both of its palettes, by the styles and by
 // the pixels.
@@ -1480,62 +1483,27 @@ test("Windows High Contrast: the capsule and the Outline have an edge; one row a
     // Pill's own theme beside the system's palette, alike and not: the one must never show through in the other.
     for (const theme of ["light", "dark"]) {
       await themed(theme);
-      await typed(Q, `${what}, Pill's theme ${theme}`);
+      await typed(app, Q, `the search field, ${what}, Pill's theme ${theme}`, `!!document.querySelector('.th > .te-assets .te-rb')`);
     }
+  };
+  /**
+   * The drawer's glass and its files' marks: whole, in the ink of the words by each, and seen on what they stand on. By
+   * pixels: a glass at full strength goes under the field's fill unless it is raised, and its style says nothing of it.
+   */
+  const marks = async (sys, what) => {
+    const A = ".th > .te-assets", [GLASS, MARK_, NAME] = [`${A} .te-qi`, `${A} .te-rb > .te-ri`, `${A} .te-rb .te-rn`];
+    const [glass, mark, name] = [await paint(GLASS), await paint(MARK_), await paint(NAME)];
+    assert.deepEqual([glass.ink, glass.opacity], [sys.FieldText, "1"], `${what}: the glass`);
+    assert.deepEqual([mark.ink, mark.opacity], [name.ink, "1"], `${what}: a file's mark, as its name`);
+    const got = (await pixels(app, { words: { glass: q(GLASS), ...Object.fromEntries((await app.run(`[...document.querySelectorAll(${J(MARK_)})].map((e, i) => { const b = e.getBoundingClientRect(), l = e.closest('.te-bd').getBoundingClientRect(); return b.top >= l.top && b.bottom <= l.bottom ? i : -1; })`)).filter((i) => i >= 0).map((i) => [`file ${i}`, `document.querySelectorAll(${J(MARK_)})[${i}]`])) } })).words;
+    console.log(`the drawer's marks, ${what}: ${J(Object.fromEntries(Object.entries(got).map(([k, w]) => [k, Number(contrast(w.ink, w.on).toFixed(2))])))}`);
+    assert.ok(Object.keys(got).length >= 4, `${what}: files are drawn: ${J(Object.keys(got))}`);
+    for (const [k, w] of Object.entries(got)) legible(`${what}: ${k}`, w, rgb(k === "glass" ? sys.Field : sys.Canvas), 7);
   };
   /** Pill's theme taken on in the page as another window's choice is (theme.ts, `storage`). */
   const themed = async (theme) => {
     await app.run(`(dispatchEvent(new StorageEvent('storage', { key: 'pill.theme', newValue: ${J(theme)}, storageArea: localStorage })), true)`);
     await app.until(`document.documentElement.dataset.mode === ${J(theme === "light" ? "paper" : "ink")} && document.querySelector('.th').closest('.scr').dataset.mode === document.documentElement.dataset.mode`, 3_000);
-  };
-  /**
-   * What is typed in `sel`, selected, and the caret in it: each read off the screen, on a run of spaces between two letters.
-   * By pixels, since the styles of `::selection` say Pill's colour while the browser paints the field's own.
-   */
-  const typed = async (sel, what) => {
-    const sys = await app.run(HC);
-    const gap = 12, value = `H${" ".repeat(gap)}H`;
-    const [x, y] = await app.run(mid(sel));
-    await mouse("mousePressed", x, y, { button: "left", buttons: 1, clickCount: 1 });
-    await mouse("mouseReleased", x, y, { button: "left", clickCount: 1 });
-    await app.until(`document.activeElement === ${q(sel)}`, 3_000);
-    await app.send("Input.insertText", { text: value });
-    await sleep(400);
-    // Where the letters and the spaces stand: the words begin at the field's inline padding.
-    const at = await app.run(`(() => { const e = ${q(sel)}, b = e.getBoundingClientRect(), s = getComputedStyle(e), pen = document.createElement('canvas').getContext('2d'); pen.font = s.font; pen.letterSpacing = s.letterSpacing === 'normal' ? '0px' : s.letterSpacing; const w = (t) => pen.measureText(t).width, x = b.left + parseFloat(s.paddingLeft); return { value: e.value, caret: s.caretColor, x, y: (b.top + b.bottom) / 2, off: b.right - 40, letter: w('H'), to: w('H' + ' '.repeat(${gap})), mid: w('H' + ' '.repeat(${gap / 2})) }; })()`);
-    assert.equal(at.value, value, what);
-    assert.ok(at.to - at.letter > 20, `${what}: room between the letters: ${J(at)}`);
-    const read = async (points) => Object.values((await pixels(app, { at: Object.fromEntries(points.map((p, i) => [`p${i}`, J(p)])) })).at);
-    const furthest = (all, from) => all.reduce((best, c) => (contrast(c, from) > contrast(best, from) ? c : best), from);
-
-    await app.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2, commands: ["selectAll"] });
-    await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 });
-    assert.deepEqual(await app.run(`[${q(sel)}.selectionStart, ${q(sel)}.selectionEnd]`), [0, value.length], `${what}: all of it selected`);
-    await sleep(150);
-    const spaces = Array.from({ length: 13 }, (_, i) => [at.x + at.letter + 3 + ((at.to - at.letter - 6) * i) / 12, at.y]);
-    const letter = Array.from({ length: Math.ceil(at.letter * 2) * 17 }, (_, i) => [at.x + (i % Math.ceil(at.letter * 2)) / 2, at.y - 4 + Math.floor(i / Math.ceil(at.letter * 2)) / 2]);
-    const [ground, ...rest] = await read([[at.off, at.y], ...spaces, ...letter]);
-    assert.ok(near(ground, rgb(sys.Field)), `${what}: the field's own ground: ${J(ground)}`);
-    const lit = rest.slice(0, spaces.length), ink = furthest(rest.slice(spaces.length), lit[0]);
-    const least = Math.min(...lit.map((c) => contrast(c, ground)));
-
-    // The caret between the spaces, over more than one blink.
-    await app.run(`(${q(sel)}.setSelectionRange(${1 + gap / 2}, ${1 + gap / 2}), true)`);
-    const across = Array.from({ length: 17 }, (_, i) => [at.x + at.mid - 4 + i / 2, at.y]);
-    const seen = [];
-    for (let i = 0; i < 8; i++) {
-      seen.push(...(await read(across)));
-      await sleep(130);
-    }
-    const caret = furthest(seen, ground);
-    console.log(`typed in the search field, ${what}: ${J({ ground, selected: lit[0], ink, caret, contrast: { selected: least, ink: contrast(ink, lit[0]), caret: contrast(caret, ground) } })}`);
-    assert.ok(least >= 4.5, `${what}: what is selected is seen on the field: ${least.toFixed(2)}:1, ${J([lit[0], ground])}`);
-    assert.ok(contrast(ink, lit[0]) >= 4.5, `${what}: and read: ${J([ink, lit[0]])}`);
-    assert.equal(at.caret, sys.FieldText, `${what}: the caret in the field's own ink`);
-    assert.ok(contrast(caret, ground) >= 4.5, `${what}: and seen: ${J([caret, ground])}`);
-    await app.run(`(() => { const e = ${q(sel)}; e.value = ''; e.dispatchEvent(new InputEvent('input', { bubbles: true })); e.blur(); return true; })()`);
-    await app.until(`!!document.querySelector('.th > .te-assets .te-rb')`, 3_000);
-    await mouse("mouseMoved", 5, 5);
   };
   try {
     await app.listen();
@@ -1718,6 +1686,13 @@ test("Windows High Contrast: the capsule and the Outline have an edge; one row a
       assert.equal((await paint(DON)).shadow, INSIDE);
       await keyFocus(app, DOFF);
       assert.equal((await paint(DOFF)).shadow, FOCUS);
+      await marks(sys, `${scheme}, a mouse`);
+      // Pointed at, a row lifts its mark's own dimness: not here, where it has none.
+      const [rx, ry] = await app.run(mid(".th > .te-assets .te-rb"));
+      await mouse("mouseMoved", rx, ry);
+      await sleep(300);
+      assert.equal((await paint(".th > .te-assets .te-rb > .te-ri")).opacity, "1", "a mark, its row pointed at");
+      await mouse("mouseMoved", 5, 5);
       await field(sys, `${scheme}, a mouse`, 32);
       await app.run(`document.querySelector('.thh .te-ab').click()`);
       await app.until(`!document.querySelector('.th > .te-assets')`, 5_000);
@@ -1780,14 +1755,95 @@ test("Windows High Contrast: the capsule and the Outline have an edge; one row a
         await app.run(`document.querySelector('.thh .te-ab').click()`);
         await app.until(`document.querySelector('.th > .te-assets')?.dataset.mode === ${J(mode)} && document.querySelector('.th > .te-assets').getAnimations().every((a) => a.playState === 'finished')`, 5_000);
         await sleep(500);
+        const A = ".th > .te-assets", GRIP = `${A} .te-in`;
+        assert.deepEqual(await app.run(`__edge(${J(A)})`), edges.map((e) => (e ? sys.CanvasText : null)), "the drawer's frame, as the Outline's");
+        const frame = await frameOf(app, A, mode, sys);
+        console.log(`the drawer's frame, ${scheme}, ${mode}: ${J(frame)}`);
+        for (const [side, f] of Object.entries(frame)) assert.ok(f.whole === 1 && f.clear >= 0.95, `the drawer's ${side}: ${J(frame)}`);
+        const inside = await app.run(FACTS);
+        assert.ok(inside.assets.left >= 0 && inside.assets.right <= inside.vw && !inside.overflowX, `within the screen: ${J([inside.assets.left, inside.assets.right, inside.vw])}`);
+        if (mode === "sheet") {
+          assert.equal((await paint(GRIP, "::before")).bg, sys.CanvasText, "the drawer's grip");
+          const grip = (await pixels(app, { at: { on: mid(GRIP, "(b.left + b.right) / 2", "b.top + 10"), by: mid(GRIP, "(b.left + b.right) / 2 + 24", "b.top + 10") } })).at;
+          assert.ok(contrast(grip.on, grip.by) >= 7, `the drawer's grip is seen: ${J(grip)}`);
+        }
+        await marks(sys, `${scheme}, a finger, ${mode}`);
         await field(sys, `${scheme}, a finger, ${mode}`, 40);
         await app.run(`document.querySelector('.th > .te-assets .te-x').click()`);
         await app.until(`!document.querySelector('.th > .te-assets')`, 5_000);
       }
     }
 
+    step("Find's linked results: over the pane a line of their own, from the foot a frame open there, and neither changed without High Contrast");
+    // The last a narrow window under a mouse, whose own scroll bar is a box with arrows.
+    for (const [mode, width, height, mobile, edges, finger] of [["over", 834, 1194, false, [0, 0, 0, 1], true], ["sheet", 390, 844, true, [1, 1, 0, 1], true], ["sheet", 560, 700, false, [1, 1, 0, 1], false]]) {
+      const A = ".th > .te-assets", F = ".th > .lnp.tf-frame", by = `${mode} at ${width}, ${finger ? "a finger" : "a mouse"}`;
+      await forced(app, null);
+      await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile });
+      await app.send("Emulation.setTouchEmulationEnabled", finger ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
+      await reload(app);
+      await openThread(app, w.project, w.thread);
+      await app.run(HC);
+      await app.run(`document.querySelector('.thh .te-ab').click()`);
+      await app.until(`document.querySelector('.th > .te-assets')?.dataset.mode === ${J(mode)}`, 5_000);
+      assert.deepEqual(await app.run(`__edge('.th > .te-assets')`), Array(4).fill(null), `${mode}: the drawer has no frame`);
+      const dim = await app.run(`['.te-qi', '.te-rb > .te-ri'].map((s) => { const e = getComputedStyle(document.querySelector('.th > .te-assets ' + s)); return [e.opacity, e.zIndex]; })`);
+      assert.deepEqual(dim, [["0.55", "auto"], ["0.6", "auto"]], `${mode}: its glass and marks stay quiet`);
+      if (mode === "sheet") {
+        for (const scheme of ["dark", "light"]) {
+          await forced(app, scheme);
+          await mouse("mouseMoved", 5, 5);
+          await app.run(`(document.activeElement?.blur?.(), true)`);
+          await sleep(500);
+          const sys = await app.run(HC), frame = await frameOf(app, A, mode, sys);
+          for (const [side, f] of Object.entries(frame)) assert.ok(f.whole === 1 && f.clear >= 0.95, `the drawer's ${side}, ${scheme}, ${by}: ${J(frame)}`);
+          await barOf(app, A, ".te-bd", sys, `the drawer, ${scheme}, ${by}`);
+        }
+        // Filtered short, its bar goes and no row moves.
+        const jump = () => app.run(`(() => { const l = document.querySelector('${A} .te-bd'), b = l.querySelector('.te-rj').getBoundingClientRect(); return { x: [b.left, b.right], rows: l.querySelectorAll('.te-rb').length, scrolls: l.scrollHeight > l.clientHeight + 1 }; })()`);
+        const full = await jump();
+        await app.run(`(document.querySelector('${A} .te-q').focus(), true)`);
+        await app.send("Input.insertText", { text: "plan" });
+        await app.until(`document.querySelectorAll('${A} .te-rb').length < ${full.rows}`, 3_000);
+        await sleep(200);
+        const short = await jump();
+        assert.deepEqual([full.scrolls, short.scrolls, short.x], [true, false, full.x], `${by}: ${J({ full, short })}`);
+        await forced(app, null);
+      }
+      await app.run(`document.querySelector('.th > .te-assets .te-x').click()`);
+      await app.until(`!document.querySelector('.th > .te-assets')`, 5_000);
+      await app.run(`(document.querySelector('.th .tf-open').click(), true)`);
+      await app.until(`!!document.querySelector('.th .tf-in')`, 5_000);
+      await app.run(`(document.querySelector('.th .tf-in').focus(), true)`);
+      await app.send("Input.insertText", { text: "the" });
+      await app.run(`(() => { const b = document.querySelector('.th .tf-opts .tf-t[aria-pressed]'); if (b.getAttribute('aria-pressed') !== 'true') b.click(); return true; })()`);
+      await app.until(`${q(F)}?.dataset.mode === ${J(mode)} && !!${q(`${F} .tf-ph`)} && ${q(F)}.getAnimations().every((a) => a.playState === 'finished')`, 20_000);
+      // Every match, not the first four alone: more than the sheet holds.
+      await app.until(`!!${q(`${F} .tf-pt-more`)}`, 10_000);
+      await app.run(`(${q(`${F} .tf-pt-more`)}.click(), true)`);
+      await app.until(`!${q(`${F} .tf-pt-more`)}`, 5_000);
+      await mouse("mouseMoved", 5, 5);
+      await sleep(600);
+      const box = () => app.run(`(() => { const b = ${q(F)}.getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; })()`);
+      const [bare, size] = [await app.run(`__edge(${J(F)})`), await box()];
+      assert.deepEqual(bare.map((e) => !!e), mode === "over" ? [false, false, false, true] : Array(4).fill(false), `${mode}: without High Contrast: ${J(bare)}`);
+      for (const scheme of ["dark", "light"]) {
+        await forced(app, scheme);
+        await sleep(400);
+        const sys = await app.run(HC);
+        assert.deepEqual((await app.run(`__edge(${J(F)})`)).map((e) => !!e), edges.map(Boolean), `${scheme}, ${mode}: Find's results' frame`);
+        const frame = await frameOf(app, F, mode, sys);
+        console.log(`Find's results' frame, ${scheme}, ${mode}: ${J(frame)}`);
+        for (const [side, f] of Object.entries(frame)) assert.ok(f.whole === 1 && f.clear >= 0.95, `Find's results' ${side}: ${J(frame)}`);
+        if (mode === "sheet") await barOf(app, F, ".lnp-bd", sys, `Find's results, ${scheme}, ${by}`);
+        await markOf(app, `${F} mark.tf-mk`, sys, `${scheme}, ${by}`);
+        assert.deepEqual(await box(), size, `${scheme}, ${mode}: nothing moves`);
+      }
+    }
+
     // On its side with the sidebar folded: the capsule at a finger's size, whose ring stands in from its box.
     await forced(app, null);
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     await app.send("Emulation.setDeviceMetricsOverride", { width: 1194, height: 834, deviceScaleFactor: 0, mobile: false });
     await app.run(`(localStorage.setItem("pill.sidebar.collapsed.v1", "1"), true)`);
     await reload(app);

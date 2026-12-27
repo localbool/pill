@@ -392,6 +392,10 @@ struct Leased {
     /// ([`LeaseRequest::confirm_only`]): an account switched off or set
     /// aside in pill-router is never run on for longer.
     confirmed_until: Millis,
+    /// Handed to turns until then (with [`Self::confirmed_until`]) though it
+    /// has less left than a lease is reused with: the broker could not be
+    /// reached to lease another ([`KEPT_LEAST_MS`]). 0: not kept so.
+    short_until: Millis,
     /// The broker refused it when last asked (none of its accounts could be
     /// leased for it, its pool or the key's budget at a limit, the account
     /// set aside): never handed to a turn again, confirmed or not, until a
@@ -425,6 +429,12 @@ fn spoiled_due(leased: &Leased, last_turn: Millis, now: Millis) -> bool {
 /// turn [`crate::grant_broker::CONFIRM_WITHIN`] at most once in this long.
 /// A refusal of the account is never waited out on it.
 pub const UNCONFIRMED_GRACE_MS: Millis = 120_000;
+/// The least a node's lease must have left to be handed to turns while the
+/// broker cannot be reached to lease another: less than a lease is reused
+/// with otherwise ([`REUSE_LEFT_MS`]), as a lease still good for a while
+/// serves a turn better than a wait on a broker that does not answer. The
+/// upkeep renews one nearer its lapse than this ([`RENEW_AHEAD_MS`]).
+pub const KEPT_LEAST_MS: Millis = RENEW_AHEAD_MS;
 /// How long past [`Leased::confirmed_until`] a turn being handed its grant
 /// still takes the node's lease as it is: the runner confirmed it before
 /// ([`Grants::lease_needed`]), and one that crossed the line in between
@@ -1330,7 +1340,14 @@ impl Grants {
     /// [`Grants::reusable_unconfirmed`], and confirmed lately
     /// ([`Leased::confirmed_until`]).
     fn reusable(sent: &Sent, request: &LeaseRequest, now: Millis) -> bool {
-        Self::reusable_unconfirmed(sent, request, now) && sent.leased.as_ref().is_some_and(|leased| now <= leased.confirmed_until)
+        sent.leased.as_ref().is_some_and(|leased| now <= leased.confirmed_until && (Self::reusable_unconfirmed(sent, request, now) || (Self::suits(leased, request) && now <= leased.short_until)))
+    }
+
+    /// Whether a node's lease is one a turn asking `request` may run on,
+    /// whatever time it has left: not spoiled or refused, and of the broker,
+    /// model and accounts asked.
+    fn suits(leased: &Leased, request: &LeaseRequest) -> bool {
+        !leased.refused && !leased.spoiled && leased.source == request.source && leased.model == request.model && !request.exclude_accounts.contains(&leased.lease.account_id)
     }
 
     /// Whether a node's lease would do for a turn asking `request` at `now`
@@ -1339,11 +1356,7 @@ impl Grants {
     fn reusable_unconfirmed(sent: &Sent, request: &LeaseRequest, now: Millis) -> bool {
         let Some(leased) = &sent.leased else { return false };
         let left = leased.expires_at - now;
-        !leased.refused
-            && !leased.spoiled
-            && leased.source == request.source
-            && leased.model == request.model
-            && !request.exclude_accounts.contains(&leased.lease.account_id)
+        Self::suits(leased, request)
             && (left >= REUSE_LEFT_MS || (now - leased.fetched_at <= FRESH_MS && left >= LEAST_LEFT_MS))
     }
 
@@ -1355,8 +1368,9 @@ impl Grants {
         self.lease_needed_on(node, turn, source, now)
     }
 
-    /// The broker could not be reached to confirm the lease `node` holds:
-    /// where it would still do for `request` and is of the broker the hub
+    /// The broker could not be reached to confirm the lease `node` holds, or
+    /// to lease another in place of one with little left: where it suits
+    /// `request`, has [`KEPT_LEAST_MS`] left and is of the broker the hub
     /// has now, it is handed on unconfirmed for [`UNCONFIRMED_GRACE_MS`].
     fn keep_unconfirmed(&self, node: &NodeId, request: &LeaseRequest, now: Millis) -> bool {
         let mut out = lock(&self.out);
@@ -1365,9 +1379,13 @@ impl Grants {
         if !self.still_current(&request.source) {
             return false;
         }
-        let Some(sent) = out.get_mut(&(node.clone(), "antigravity".to_owned())).filter(|sent| Self::reusable_unconfirmed(sent, request, now)) else { return false };
-        let Some(leased) = sent.leased.as_mut() else { return false };
+        let Some(sent) = out.get_mut(&(node.clone(), "antigravity".to_owned())) else { return false };
+        let short = !Self::reusable_unconfirmed(sent, request, now);
+        let Some(leased) = sent.leased.as_mut().filter(|leased| Self::suits(leased, request) && leased.expires_at - now >= KEPT_LEAST_MS) else { return false };
         leased.confirmed_until = now + UNCONFIRMED_GRACE_MS;
+        if short {
+            leased.short_until = leased.confirmed_until;
+        }
         sent.last_turn = now;
         true
     }
@@ -1387,6 +1405,7 @@ impl Grants {
         if !leased.spoiled && leased.source == request.source && leased.model == request.model && !request.exclude_accounts.contains(&leased.lease.account_id) {
             leased.refused = true;
             leased.confirmed_until = 0;
+            leased.short_until = 0;
         }
     }
 
@@ -1412,8 +1431,9 @@ impl Grants {
     /// again), or why there is none.
     ///
     /// Where the broker could not be reached to confirm the lease the node
-    /// holds (`broker_transient`), and that lease would still do and is of
-    /// the broker the hub has now, it is handed on as it is for
+    /// holds, or to lease another in its place (`broker_transient`), and
+    /// that lease would still do ([`KEPT_LEAST_MS`] left) and is of the
+    /// broker the hub has now, it is handed on as it is for
     /// [`UNCONFIRMED_GRACE_MS`] ([`LeaseTaken::KeptUnconfirmed`]). Never on
     /// a refusal of the accounts (503, any 429 but the key's rate limit), a
     /// spoiled lease, or one of a broker changed since. A refusal of the
@@ -1477,6 +1497,7 @@ impl Grants {
             renew_after: 0,
             renew_failures: 0,
             confirmed_until: now + CONFIRM_FOR_MS,
+            short_until: 0,
             refused: false,
         };
         let noted = LedgerEntry { lease: leased.lease.clone(), node: node.clone(), model: leased.model.clone(), session: leased.session.clone(), source: leased.source, fetched_at: now, expires_at };
@@ -1527,7 +1548,10 @@ impl Grants {
         if !self.still_current(&leased.source) {
             return Err(stale_lease());
         }
-        let grant = crate::grant_broker::grant_of(&leased.lease, sent.version, now)?;
+        // One kept though it has little left ([`Leased::short_until`]) is
+        // made as it was when leased (its lapse is the lease's own).
+        let made_at = if now <= leased.short_until.saturating_add(CONFIRM_SLACK_MS) { leased.fetched_at } else { now };
+        let grant = crate::grant_broker::grant_of(&leased.lease, sent.version, made_at)?;
         sent.last_turn = now;
         drop(out);
         if let Some(thread) = turn.thread {
@@ -1572,12 +1596,8 @@ impl Grants {
     /// of the broker first.
     fn usable_now(sent: &Sent, request: &LeaseRequest, now: Millis) -> bool {
         let Some(leased) = &sent.leased else { return false };
-        !leased.refused
-            && !leased.spoiled
-            && leased.source == request.source
-            && leased.model == request.model
-            && !request.exclude_accounts.contains(&leased.lease.account_id)
-            && leased.expires_at - now >= LEAST_LEFT_MS
+        Self::suits(leased, request)
+            && (leased.expires_at - now >= LEAST_LEFT_MS || now <= leased.short_until.saturating_add(CONFIRM_SLACK_MS))
             && now <= leased.confirmed_until.saturating_add(CONFIRM_SLACK_MS)
     }
 
@@ -2660,6 +2680,7 @@ impl Grants {
             renew_after: 0,
             renew_failures: 0,
             confirmed_until: now + CONFIRM_FOR_MS,
+            short_until: 0,
             refused: false,
         };
         let noted = LedgerEntry { lease: leased.lease.clone(), node: node.clone(), model: leased.model.clone(), session: leased.session.clone(), source: leased.source, fetched_at: now, expires_at };
@@ -3078,9 +3099,9 @@ impl Grants {
         }
         let sent = out.get_mut(&key)?;
         // Leased anew, spoiled or let go meanwhile: left as it is. Only its
-        // confirmation (`confirmed_until`, `refused`) may have moved, which
-        // this answer, newer, settles.
-        let unchanged = sent.leased.as_ref().is_some_and(|now_out| Leased { confirmed_until: was.confirmed_until, refused: was.refused, ..now_out.clone() } == *was);
+        // confirmation (`confirmed_until`, `short_until`, `refused`) may have
+        // moved, which this answer, newer, settles.
+        let unchanged = sent.leased.as_ref().is_some_and(|now_out| Leased { confirmed_until: was.confirmed_until, short_until: was.short_until, refused: was.refused, ..now_out.clone() } == *was);
         if !unchanged {
             return None;
         }
@@ -3090,6 +3111,7 @@ impl Grants {
             // leases it to the node.
             if let Some(leased) = sent.leased.as_mut() {
                 leased.confirmed_until = leased.confirmed_until.max(now + CONFIRM_FOR_MS);
+                leased.short_until = 0;
                 leased.refused = false;
             }
             return None;
@@ -3115,6 +3137,7 @@ impl Grants {
             leased.lease = lease;
             leased.expires_at = expires_at;
             leased.confirmed_until = leased.confirmed_until.max(now + CONFIRM_FOR_MS);
+            leased.short_until = 0;
             leased.refused = false;
             leased.renew_after = 0;
             leased.renew_failures = 0;
@@ -3145,6 +3168,7 @@ impl Grants {
             renew_after: 0,
             renew_failures: 0,
             confirmed_until: now + CONFIRM_FOR_MS,
+            short_until: 0,
             refused: false,
         };
         // Known by its token as any lease handed to a node, so a turn that
@@ -5555,6 +5579,84 @@ pub(crate) mod tests {
         excluded.exclude_accounts = vec!["ag-1".into()];
         assert!(grants.lease_taken(&node(), &excluded, down(), at).is_err(), "excluded");
         assert_eq!(grants.lease_taken(&node(), &request, down(), at), Ok(LeaseTaken::KeptUnconfirmed));
+    }
+
+    /// A lease with less left than one is reused with is handed on while the
+    /// broker cannot be reached to lease another, so a turn never waits on a
+    /// broker's outage with a good lease on its node: for the grace alone,
+    /// down to [`KEPT_LEAST_MS`], and never once the broker refused the
+    /// accounts.
+    #[tokio::test]
+    async fn a_short_but_good_lease_is_kept_while_the_broker_cannot_answer() {
+        const MINUTE: Millis = 60_000;
+        let router = Router::start(vec![leased_answer("ag-1", "ya29.one", NOW + HOUR)]).await;
+        let grants = router.grants(None, None);
+        let first = granted_on_lease(&grants, &node(), turn(THREAD, "m1"), NOW).await;
+        let needed = |at: Millis| grants.lease_needed(&node(), "antigravity", &Routing::default(), &[], &turn(THREAD, "m2"), at);
+        // Twenty minutes left: another is asked for, and cannot be had.
+        let at = NOW + HOUR - 20 * MINUTE;
+        let request = needed(at).expect("another lease");
+        assert!(!request.confirm_only);
+        assert_eq!(grants.lease_taken(&node(), &request, unanswered(), at), Ok(LeaseTaken::KeptUnconfirmed));
+        assert_eq!(needed(at + UNCONFIRMED_GRACE_MS), None, "kept for the grace");
+        let kept = granted_on_lease(&grants, &node(), turn(THREAD, "m2"), at + UNCONFIRMED_GRACE_MS).await;
+        assert_eq!(kept, first, "the node's own, its lapse unchanged");
+        assert_eq!(leases(&router).len(), 1, "never asked inline");
+        assert!(needed(at + UNCONFIRMED_GRACE_MS + 1).is_some(), "asked for again past it");
+
+        // Refused by the broker: its window ends, and no outage reopens it.
+        let none = Err(LeaseError::Retryable { retry_after: None, message: "no eligible account".into(), no_eligible: true, broker_transient: false });
+        assert!(grants.lease_taken(&node(), &request, none, at).is_err());
+        assert!(needed(at).is_some());
+        assert!(grants.lease_taken(&node(), &request, unanswered(), at).is_err(), "refused");
+
+        // Too little left: never kept.
+        let router = Router::start(vec![leased_answer("ag-1", "ya29.one", NOW + HOUR)]).await;
+        let grants = router.grants(None, None);
+        granted_on_lease(&grants, &node(), turn(THREAD, "m1"), NOW).await;
+        assert!(grants.lease_taken(&node(), &request, unanswered(), NOW + HOUR - KEPT_LEAST_MS + 1).is_err());
+    }
+
+    /// A renewal under way as the node's lease is kept short (the broker did
+    /// not answer a turn's own ask meanwhile) is taken all the same: being
+    /// kept is no change of the lease. An answer taken of it (another token,
+    /// the same one for longer or no longer) or a refusal ends its being
+    /// kept.
+    #[tokio::test]
+    async fn a_renewal_is_taken_though_the_lease_was_kept_short_meanwhile() {
+        // Too little left to be reused, yet enough for the broker's same
+        // token to be taken again.
+        let at = NOW + HOUR - (LEAST_LEFT_MS + REUSE_LEFT_MS) / 2;
+        let of = |grants: &Grants| lock(&grants.out).get(&(node(), "antigravity".to_owned())).and_then(|sent| sent.leased.clone()).expect("a lease out");
+        let cases = [
+            ("another account", leased_answer("ag-2", "ya29.two", at + HOUR), true),
+            ("the same token, for longer", leased_answer("ag-1", "ya29.one", at + HOUR), true),
+            ("the same token, no longer", leased_answer("ag-1", "ya29.one", NOW + HOUR), false),
+        ];
+        for (case, answer, granted) in cases {
+            let router = Router::start(vec![leased_answer("ag-1", "ya29.one", NOW + HOUR)]).await;
+            let grants = router.grants(None, None);
+            granted_on_lease(&grants, &node(), turn(THREAD, "m1"), NOW).await;
+            assert!(grants.node_up(&node(), NOW).grant.is_some(), "connected");
+            // The upkeep read the lease, and asks; meanwhile it is kept.
+            let was = of(&grants);
+            let request = grants.lease_needed(&node(), "antigravity", &Routing::default(), &[], &turn(THREAD, "m2"), at).expect("another lease");
+            assert_eq!(grants.lease_taken(&node(), &request, unanswered(), at), Ok(LeaseTaken::KeptUnconfirmed), "{case}");
+            assert_eq!(of(&grants).short_until, at + UNCONFIRMED_GRACE_MS, "{case}");
+            router.answer(vec![answer]);
+            let renewed = grants.lease_again(&node(), &was, at).await;
+            assert_eq!(renewed.is_some(), granted, "{case}: {renewed:?}");
+            assert_eq!(of(&grants).short_until, 0, "{case}: kept so no longer");
+        }
+
+        // Refused: kept so no longer either.
+        let router = Router::start(vec![leased_answer("ag-1", "ya29.one", NOW + HOUR)]).await;
+        let grants = router.grants(None, None);
+        granted_on_lease(&grants, &node(), turn(THREAD, "m1"), NOW).await;
+        let request = grants.lease_needed(&node(), "antigravity", &Routing::default(), &[], &turn(THREAD, "m2"), at).expect("another lease");
+        assert_eq!(grants.lease_taken(&node(), &request, unanswered(), at), Ok(LeaseTaken::KeptUnconfirmed));
+        assert!(grants.lease_taken(&node(), &request, Err(LeaseError::permanent("refused")), at).is_err());
+        assert_eq!((of(&grants).refused, of(&grants).short_until), (true, 0));
     }
 
     /// A confirmation that moves the node to another account (its own

@@ -58,6 +58,14 @@ fn a_rewrite_needs_a_change_summary_and_a_new_page_does_not() {
         let no = w.refused(World::agent(&a), Command::WikiWrite(WikiWrite { change_summary: change.into(), ..write(&p, "ports", "Which port is which", "Hub 7001.", Some(1)) }));
         assert!(no.to_string().contains("say what this write changes: `change_summary`"), "{change:?}: {no}");
     }
+    // Hill-Climb Wave 16B: with a `summary` sent, told that it is another
+    // field, and it is never read as what the write changes; with none (or a
+    // blank one), the words as they were.
+    for (summary, told) in [(Some("Which port is which"), true), (Some("  "), false), (None, false)] {
+        let no = w.refused(World::agent(&a), Command::WikiWrite(WikiWrite { change_summary: String::new(), summary: summary.map(str::to_owned), ..write(&p, "ports", "Which port is which", "Hub 7001.", Some(1)) }));
+        let said = "say what this write changes: `change_summary`";
+        assert_eq!(no.to_string(), if told { format!("{said} is required too (`summary` is the page's index line)") } else { said.to_owned() }, "{summary:?}");
+    }
     assert_eq!(page(&w, &p, "ports").version, 1, "nothing was written");
     let rewrote = w.ok(World::agent(&a), Command::WikiWrite(WikiWrite { change_summary: "Hub moved to 7001".into(), ..write(&p, "ports", "Which port is which", "Hub 7001.", Some(1)) }));
     assert_eq!(version_of(&rewrote), 2);

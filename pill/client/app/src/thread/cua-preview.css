@@ -204,9 +204,8 @@
 .lsp-live-wrap[data-device],.lsp-live-wrap[data-device]>.lsp-frame{background:none}
 .cua-pic[data-device]>img{transition:opacity var(--u-fast,120ms) linear}
 :is(.lsp-stage,.cua-pic):has(>.lsp-live-wrap[data-device][data-streaming]) .cua-img{opacity:0}
-/* Its sound, the enlarged view's pill: an icon and one word. The view stands on the ground, where Light's `--u-control`
-   is the ground itself: on (pressed) is a full step of the text's own tone past the pills at rest, in either mode, and
-   short of Take over's solid. */
+/* Its sound, the enlarged view's pill: an icon and one word. The view stands on the ground: on (pressed) is a full step of
+   the text's own tone past the pills at rest, in either mode, and short of Take over's solid. */
 .lsp-big .btn.lsp-audio{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:var(--u-r-pill,999px)}
 .lsp-big .btn.lsp-audio>.ic{flex:none}
 .lsp-big .btn.lsp-audio[aria-pressed="true"]{background:color-mix(in srgb,var(--u-text,var(--text)) 20%,var(--u-ground,var(--ground)));color:var(--u-text,var(--text))}

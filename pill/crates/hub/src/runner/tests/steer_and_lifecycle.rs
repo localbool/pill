@@ -1783,6 +1783,15 @@ fn a_turn_whose_only_words_were_its_streamed_error_wrote_nothing() {
     // B96's refusal the same way.
     let refusal = "Antigravity ended the turn on a provider error: Request contains an invalid argument.";
     assert!(!harness_wrote(&[start(1), words(2, 2, "Request contains an invalid argument."), end(3)], 3, Some(refusal)));
+    // Its node refusing a rotated-out lease, streamed bare and said by the
+    // error in another envelope: nothing written, once or twice. Beside a
+    // word of its own, or on another error, it wrote.
+    let rotated = "\u{26a0} request failed (code 502): Antigravity leased grant rotated on node.";
+    let wrapped = format!("Antigravity ended the turn on a provider error: HTTP 410 UNAVAILABLE \u{2014} {rotated}\nError 410, Message: {rotated}, Status: UNAVAILABLE");
+    assert!(!harness_wrote(&[start(1), words(2, 2, rotated), end(3)], 3, Some(&wrapped)));
+    assert!(!harness_wrote(&[start(1), words(2, 2, rotated), words(3, 3, &format!("\n{rotated}")), end(4)], 4, Some(&wrapped)));
+    assert!(harness_wrote(&[start(1), words(2, 2, &format!("Standing by.{rotated}")), end(3)], 3, Some(&wrapped)));
+    assert!(harness_wrote(&[start(1), words(2, 2, rotated), end(3)], 3, Some("stream error: unexpected EOF")));
     // Read without its error, or with an error in other words: it wrote.
     assert!(harness_wrote(&streamed, 4, None));
     assert!(harness_wrote(&streamed, 4, Some("stream error: unexpected EOF")));
@@ -2570,6 +2579,7 @@ fn a_project_thread_is_told_its_roles_the_rules_page_the_playbooks_and_the_node_
         claim_item: None,
         claim_lease_ms: None,
         expected_holder_role: None,
+        sandbox_image: None,
         first_message: None,
         speed: None,
         source: None,
@@ -2720,6 +2730,7 @@ fn the_built_in_rules_are_outside_the_budget_of_words() {
         claim_item: None,
         claim_lease_ms: None,
         expected_holder_role: None,
+        sandbox_image: None,
         first_message: None,
         speed: None,
         source: None,

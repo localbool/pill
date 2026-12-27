@@ -112,10 +112,9 @@ pub struct Releases {
     /// Plain `http://` allowed (`PILL_RELEASE_ALLOW_HTTP=1`, a mirror on the
     /// local network), read once when made.
     allow_http: bool,
-    /// The `User-Agent` every release fetch sends: the release this hub was
-    /// built as ([`crate::config::VERSION`], which never names the commit),
-    /// through [`release_user_agent`] too. Never the running version, which
-    /// may carry the commit or anything `PILL_APP_VERSION` says.
+    /// The `User-Agent` every release fetch sends ([`outbound_user_agent`]).
+    /// Never the running version, which may carry the commit or anything
+    /// `PILL_APP_VERSION` says.
     user_agent: String,
     trust: Mutex<TrustState>,
     client: OnceCell<Result<crate::decisions::Https, String>>,
@@ -217,7 +216,7 @@ impl Releases {
             github,
             running: release_version(running),
             allow_http: std::env::var("PILL_RELEASE_ALLOW_HTTP").ok().as_deref() == Some("1"),
-            user_agent: release_user_agent(crate::config::VERSION),
+            user_agent: outbound_user_agent(),
             trust: Mutex::new(trust),
             client: OnceCell::new(),
             files: Mutex::default(),
@@ -1029,16 +1028,14 @@ pub fn release_version(built: &str) -> String {
     built.to_owned()
 }
 
-/// The `User-Agent` a hub sends where releases are published:
-/// `pill-hub/<version>`, the release alone. Build metadata (`+…`) is
-/// dropped, and so is a commit in the pre-release (12 or more hex digits,
-/// either case, `git describe`'s `g` before them or not) with everything
-/// after it, a `.dirty` behind it too. A
-/// pre-release that names no such commit (`-dirty`, `-abc1234`) is kept as
-/// it is: it cannot be told from a release's own. A version that is no
-/// release's sends `pill-hub` alone. The hub passes it
-/// [`crate::config::VERSION`], which names no commit; this is the second
-/// safeguard.
+/// The `User-Agent` of a release: `pill-hub/<version>`, the release alone.
+/// Build metadata (`+…`) is dropped, and so is a commit in the pre-release
+/// (12 or more hex digits, either case, `git describe`'s `g` before them or
+/// not) with everything after it, a `.dirty` behind it too. A pre-release
+/// that names no such commit (`-dirty`, `-abc1234`) is kept as it is: it
+/// cannot be told from a release's own. A version that is no release's sends
+/// `pill-hub` alone. The hub passes it [`crate::config::VERSION`], which
+/// names no commit; this is the second safeguard.
 pub fn release_user_agent(version: &str) -> String {
     let normal = release_version(version);
     let release = normal.split_once('+').map_or(normal.as_str(), |(release, _)| release).trim();
@@ -1056,6 +1053,30 @@ pub fn release_user_agent(version: &str) -> String {
         format!("pill-hub/{release}")
     } else {
         "pill-hub".to_owned()
+    }
+}
+
+/// The `User-Agent` of a hub that is no release: one built from source
+/// without `PILL_BUILD_VERSION`, or one run for a demo or a test. `0.1.0` is
+/// the version `releases.pill.dev` and `pill.link` leave out of their counts.
+pub const DEV_USER_AGENT: &str = "pill-hub/0.1.0";
+
+/// The `User-Agent` this hub sends to `releases.pill.dev` and `pill.link`
+/// (the relay and pushes): the release it was built as
+/// ([`crate::config::VERSION`], which never names the commit), or
+/// [`DEV_USER_AGENT`] when it is no release.
+pub fn outbound_user_agent() -> String {
+    outbound_user_agent_for(crate::config::VERSION, !env!("PILL_BUILD_VERSION_SET").is_empty(), crate::socket::seats_open())
+}
+
+/// [`outbound_user_agent`] of a build of `version`: `stamped` when
+/// `PILL_BUILD_VERSION` gave it, `demo_seats` when the hub runs with
+/// `PILL_HUB_DEMO_SEATS=1`.
+pub fn outbound_user_agent_for(version: &str, stamped: bool, demo_seats: bool) -> String {
+    if !stamped || demo_seats {
+        DEV_USER_AGENT.to_owned()
+    } else {
+        release_user_agent(version)
     }
 }
 
@@ -1225,12 +1246,16 @@ mod tests {
             assert_eq!(got, agent, "{version:?}");
             assert!(hyper::header::HeaderValue::from_str(&got).is_ok(), "{got:?}");
         }
-        // The hub sends the release it was built as, never the version it
-        // runs (which may name the commit, or be anything
-        // `PILL_APP_VERSION` says).
+        // The hub sends what it was built as, never the version it runs
+        // (which may name the commit, or be anything `PILL_APP_VERSION`
+        // says).
         let data = scratch("user-agent");
-        let built = release_user_agent(crate::config::VERSION);
-        assert!(built.starts_with("pill-hub/"), "{built}");
+        let built = outbound_user_agent();
+        if env!("PILL_BUILD_VERSION_SET").is_empty() {
+            assert_eq!(built, "pill-hub/0.1.0", "built from source");
+        } else if !crate::socket::seats_open() {
+            assert_eq!(built, release_user_agent(crate::config::VERSION), "a release");
+        }
         for running in ["0.1.0-ABCDEF123456", "0.1.0-abc1234", "0.2.0-host-7", "0.4.0-1a2b3c4d5e6f"] {
             let releases = Releases::new(&data, running);
             assert_eq!(releases.user_agent, built, "{running}");
@@ -1238,11 +1263,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    #[test]
+    fn only_a_stamped_hub_without_demo_seats_names_its_release() {
+        for (version, stamped, demo_seats, agent) in [
+            // Built from source: whatever the crate's version says.
+            ("1.0.1", false, false, "pill-hub/0.1.0"),
+            ("1.0.2-redpill.3", false, false, "pill-hub/0.1.0"),
+            ("1.0.1", false, true, "pill-hub/0.1.0"),
+            // A release.
+            ("1.0.1", true, false, "pill-hub/1.0.1"),
+            ("1.0.2-redpill.3", true, false, "pill-hub/1.0.2-redpill.3"),
+            ("1.0.1+84ecce2ba9ab", true, false, "pill-hub/1.0.1"),
+            ("1.0.2-redpill.3+84ecce2ba9ab.dirty", true, false, "pill-hub/1.0.2-redpill.3"),
+            ("0.1.0", true, false, "pill-hub/0.1.0"),
+            // A release run for a demo or a test.
+            ("1.0.1", true, true, "pill-hub/0.1.0"),
+            ("1.0.2-redpill.3", true, true, "pill-hub/0.1.0"),
+        ] {
+            assert_eq!(outbound_user_agent_for(version, stamped, demo_seats), agent, "{version:?} stamped={stamped} demo_seats={demo_seats}");
+        }
+    }
+
     #[tokio::test]
     async fn a_release_check_sends_the_release_user_agent_and_nothing_that_names_the_hub() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         // (running, the User-Agent set on it if any, what is sent, commits never sent)
-        let built = release_user_agent(crate::config::VERSION);
+        let built = outbound_user_agent();
         let cases: [(&str, Option<String>, String, &[&str]); 2] = [
             ("0.2.0-1a2b3c4d5e6f", None, built.clone(), &["1a2b3c4d5e6f"]),
             ("0.1.0", Some(release_user_agent("0.1.1-redpill.2+84ecce2ba9ab")), "pill-hub/0.1.1-redpill.2".to_owned(), &["84ecce2ba9ab"]),

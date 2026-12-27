@@ -155,7 +155,7 @@ enum As {
 /// seat is held back by nothing there. It is read from the hub's own
 /// environment, never from a request, nothing Pill ships sets it, and a hub
 /// that has it set says so in its log as it starts to listen.
-fn seats_open() -> bool {
+pub(crate) fn seats_open() -> bool {
     std::env::var("PILL_HUB_DEMO_SEATS").is_ok_and(|v| v == "1")
 }
 
