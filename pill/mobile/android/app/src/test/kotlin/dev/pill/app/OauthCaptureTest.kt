@@ -371,7 +371,7 @@ class OauthCaptureTest {
             "X-Content-Type-Options: nosniff",
             "Connection: close",
             "Content-Length: ${body.toByteArray().size}",
-            "Content-Security-Policy: default-src 'none'; script-src 'sha256-GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            "Content-Security-Policy: default-src 'none'; script-src 'sha256-JVgBvf/txvxtn0ROWp9MAGvuA9VtP+9LSYJmGJ9Xkqk='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         )) {
             assertTrue(header, header in headers)
         }
@@ -433,7 +433,7 @@ class OauthCaptureTest {
             assertTrue(body.endsWith(SCRUBBED))
         }
         for (header in listOf(
-            "Content-Security-Policy: default-src 'none'; script-src 'sha256-GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            "Content-Security-Policy: default-src 'none'; script-src 'sha256-JVgBvf/txvxtn0ROWp9MAGvuA9VtP+9LSYJmGJ9Xkqk='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             "Cache-Control: no-store", "Referrer-Policy: no-referrer", "X-Content-Type-Options: nosniff", "Content-Length: ${body.toByteArray().size}",
         )) assertTrue(header, header in headers)
         for (sent in listOf(STATE, "a%2Fb", "code=", "state=", "x+y", "unsafe-inline")) assertFalse(sent, sent in response)
@@ -504,6 +504,6 @@ class OauthCaptureTest {
         const val PATH = "/oauth/callback"
         const val GOOD = "$PATH?code=a%2Fb&state=$STATE&scope=x+y"
         /** How each page a browser may be left on ends: the one script it runs. */
-        const val SCRUBBED = """</main><script>try{history.replaceState(null,"",location.pathname)}catch(e){}</script></body></html>"""
+        const val SCRUBBED = """</main><script>try{history.replaceState(null,"",location.pathname.replace(/^\/+/,"/"))}catch(e){}</script></body></html>"""
     }
 }

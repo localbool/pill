@@ -132,8 +132,8 @@ test("the page the browser is left on is the desktop's, with its headers and lim
     return found[0];
   };
   const STYLE = "+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc=";
-  const SCRIPT = "GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw=";
-  const SCRUB = 'try{history.replaceState(null,"",location.pathname)}catch(e){}';
+  const SCRIPT = "JVgBvf/txvxtn0ROWp9MAGvuA9VtP+9LSYJmGJ9Xkqk=";
+  const SCRUB = 'try{history.replaceState(null,"",location.pathname.replace(/^\\/+/,"/"))}catch(e){}';
   assert.equal(sha256(style), STYLE, "desktop: the style is the one pinned");
   assert.equal(one(rust, /const PAGE_STYLE_SHA256: &str = "([^"]+)";/, "desktop: the style's pin"), STYLE);
   assert.equal(sha256(one(swift, /static let pageStyle = "([^"]*)"/, "iOS: the style")), one(swift, /static let pageStyleSha256 = "([^"]+)"/, "iOS: its pin"));

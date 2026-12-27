@@ -173,7 +173,7 @@ https://:project.pages.dev/*
 # --check compares them with the page itself. Both addresses are named, as for /sandbox/frame.
 /oauth/callback.html
   ! Content-Security-Policy
-  Content-Security-Policy: default-src 'none'; script-src 'sha256-EPzktzIsQfZBlnRNhe46HdYnDWpSMPdMyWw4VpgEH7g='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+  Content-Security-Policy: default-src 'none'; script-src 'sha256-vUmR7wlSgw0yTNA4FQNdgXAUn0+QH0rBaDxNnjny3r4='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
   Cache-Control: no-store, no-cache, must-revalidate
   Pragma: no-cache
   Connection-Allowlist: ()
@@ -181,7 +181,7 @@ https://:project.pages.dev/*
   Permissions-Policy: camera=(), geolocation=(), microphone=()
 /oauth/callback
   ! Content-Security-Policy
-  Content-Security-Policy: default-src 'none'; script-src 'sha256-EPzktzIsQfZBlnRNhe46HdYnDWpSMPdMyWw4VpgEH7g='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+  Content-Security-Policy: default-src 'none'; script-src 'sha256-vUmR7wlSgw0yTNA4FQNdgXAUn0+QH0rBaDxNnjny3r4='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
   Cache-Control: no-store, no-cache, must-revalidate
   Pragma: no-cache
   Connection-Allowlist: ()

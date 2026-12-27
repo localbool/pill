@@ -879,12 +879,13 @@ const PAGE_STYLE_SHA256: &str = "+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc=";
 /// What the page runs, and all it runs: it takes the query, the code and the
 /// `state` in it, off the address bar and the tab's current history entry. The
 /// browser's own history on disk may still have the address as it first came.
-/// It reads and sends nothing.
-const SCRUB_URL_SCRIPT: &str = "try{history.replaceState(null,\"\",location.pathname)}catch(e){}";
+/// A path that begins `//` keeps one: as it is, the browser would read a host
+/// in it and refuse. It reads and sends nothing.
+const SCRUB_URL_SCRIPT: &str = "try{history.replaceState(null,\"\",location.pathname.replace(/^\\/+/,\"/\"))}catch(e){}";
 
 /// `SCRUB_URL_SCRIPT`'s SHA-256, in base64: the one script the policy lets
 /// the page run, held to it as the style's is.
-const SCRUB_URL_SCRIPT_SHA256: &str = "GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw=";
+const SCRUB_URL_SCRIPT_SHA256: &str = "JVgBvf/txvxtn0ROWp9MAGvuA9VtP+9LSYJmGJ9Xkqk=";
 
 /// The brand's wordmark, as drawn in `client/app/src/usage/pill-dev-wordmark-on-*.svg`
 /// (the two differ in the text's colour alone, taken from the page here).
@@ -1158,6 +1159,7 @@ mod tests {
                 (format!("HEAD {good} HTTP/1.1\r\n{own}\r\n"), 405),
                 (format!("GET /favicon.ico HTTP/1.1\r\n{own}\r\n"), 404),
                 (format!("GET {PATH}/?state={STATE} HTTP/1.1\r\n{own}\r\n"), 404),
+                (format!("GET /{good} HTTP/1.1\r\n{own}\r\n"), 404),
                 (format!("GET http://127.0.0.1:{port}{good} HTTP/1.1\r\n{own}\r\n"), 400),
                 (format!("GET {good} HTTP/1.1\r\n\r\n"), 400),
                 (format!("GET {good} HTTP/1.1\r\nHost: evil.example:{port}\r\n\r\n"), 400),
@@ -1688,7 +1690,7 @@ mod tests {
             for loads in ["http", "src=", "href", "url(", "@import", STATE] {
                 assert!(!body.contains(loads), "{loads}");
             }
-            assert!(SCRUB_URL_SCRIPT.contains("history.replaceState(null,\"\",location.pathname)"));
+            assert!(SCRUB_URL_SCRIPT.contains("history.replaceState(null,\"\",location.pathname.replace(/^\\/+/,\"/\"))"));
             assert!(body.ends_with(&format!("</main><script>{SCRUB_URL_SCRIPT}</script></body></html>")) && body.matches("<script").count() == 1, "no script but the one pinned");
         }
         // In Chinese it is the same page, with its own words and the script they are in.

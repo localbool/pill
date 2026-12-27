@@ -36,11 +36,11 @@ async function until(pred, label) {
 }
 
 /** The page's script on `search`: what it showed, said and did, in order. */
-function opened(search, { opener = true, channel = true } = {}) {
+function opened(search, { opener = true, channel = true, pathname = "/oauth/callback", replaceState } = {}) {
   const did = [];
   const el = {};
   const document = { title: "Sign-in failed", querySelector: (q) => (el[q] ??= { textContent: "" }) };
-  const location = { search, pathname: "/oauth/callback", origin: ORIGIN };
+  const location = { search, pathname, origin: ORIGIN };
   const timers = [];
   const window = { location, close: () => did.push(["close"]), opener: opener ? { postMessage: (data, to) => did.push(["opener", { ...data }, to]) } : null };
   class BroadcastChannel {
@@ -55,7 +55,7 @@ function opened(search, { opener = true, channel = true } = {}) {
       did.push(["channel closed"]);
     }
   }
-  const history = { replaceState: (state, title, to) => did.push(["address", state, title, to]) };
+  const history = { replaceState: replaceState ?? ((state, title, to) => did.push(["address", state, title, to])) };
   vm.runInNewContext(SCRIPT, { window, document, location, history, BroadcastChannel, setTimeout: (fn, ms) => timers.push([fn, ms]) }, { timeout: 1000 });
   return { did, title: document.title, h1: el.h1?.textContent, p: el.p?.textContent, timers };
 }
@@ -100,6 +100,22 @@ test("the code leaves the address first, then goes to this origin alone, and the
     const kept = opened(none);
     assert.deepEqual([kept.did.length, kept.title], [1, "Sign-in failed"]);
   }
+});
+
+test("an address that begins with more than one slash is scrubbed too, and one that cannot be never stops the return", () => {
+  const query = "code=c&state=s";
+  const message = { type: "pill-oauth-callback", query };
+  const handed = [["channel", "pill:oauth-callback", message], ["channel closed"], ["opener", message, ORIGIN]];
+  // As it is, `//oauth/callback` names a host: a browser refuses to put another origin in the address, and throws.
+  for (const pathname of ["//oauth/callback", "///oauth/callback"]) {
+    const page = opened(`?${query}`, { pathname });
+    assert.deepEqual(page.did, [["address", null, "", "/oauth/callback"], ...handed], pathname);
+    page.timers[0][0]();
+    assert.deepEqual([page.title, page.did.at(-1)], ["Sign-in received", ["close"]], pathname);
+  }
+  const refused = opened(`?${query}`, { replaceState: () => { throw new Error("SecurityError"); } });
+  assert.deepEqual([refused.title, refused.did], ["Sign-in received", handed]);
+  assert.equal(refused.timers.length, 1, "and it still closes itself");
 });
 
 test("the page, its policy, the module and the hub name one address, channel, message and limit", () => {

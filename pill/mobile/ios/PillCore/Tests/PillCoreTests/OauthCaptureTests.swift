@@ -42,10 +42,10 @@ private func assertRefusal(_ response: String, file: StaticString = #filePath, l
         XCTAssertFalse(response.contains("Allow:"), file: file, line: line)
         XCTAssertTrue(body.contains("<title>Sign-in failed</title>"), file: file, line: line)
         XCTAssertTrue(body.contains("<h1>Sign-in failed</h1><p>You can close this tab and try again in Pill.</p>"), file: file, line: line)
-        XCTAssertTrue(body.hasSuffix(#"</main><script>try{history.replaceState(null,"",location.pathname)}catch(e){}</script></body></html>"#), file: file, line: line)
+        XCTAssertTrue(body.hasSuffix(#"</main><script>try{history.replaceState(null,"",location.pathname.replace(/^\/+/,"/"))}catch(e){}</script></body></html>"#), file: file, line: line)
     }
     for header in [
-        "Content-Security-Policy: default-src 'none'; script-src 'sha256-GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "Content-Security-Policy: default-src 'none'; script-src 'sha256-JVgBvf/txvxtn0ROWp9MAGvuA9VtP+9LSYJmGJ9Xkqk='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         "Cache-Control: no-store", "Referrer-Policy: no-referrer", "X-Content-Type-Options: nosniff", "Content-Length: \(body.utf8.count)",
     ] {
         XCTAssertTrue(head.contains(header), header, file: file, line: line)
@@ -128,7 +128,7 @@ final class OauthCaptureRulesTests: XCTestCase {
             "X-Content-Type-Options: nosniff",
             "Connection: close",
             "Content-Length: \(body.utf8.count)",
-            "Content-Security-Policy: default-src 'none'; script-src 'sha256-GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            "Content-Security-Policy: default-src 'none'; script-src 'sha256-JVgBvf/txvxtn0ROWp9MAGvuA9VtP+9LSYJmGJ9Xkqk='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         ] {
             XCTAssertTrue(head.contains(header), header)
         }
@@ -139,7 +139,7 @@ final class OauthCaptureRulesTests: XCTestCase {
         XCTAssertFalse(body.contains("style=") || body.contains("onload"))
         XCTAssertEqual(try pinned("style", in: body), OauthHTTP.pageStyleSha256)
         XCTAssertEqual(try pinned("script", in: body), OauthHTTP.scrubUrlScriptSha256)
-        XCTAssertTrue(body.hasSuffix(#"</main><script>try{history.replaceState(null,"",location.pathname)}catch(e){}</script></body></html>"#))
+        XCTAssertTrue(body.hasSuffix(#"</main><script>try{history.replaceState(null,"",location.pathname.replace(/^\/+/,"/"))}catch(e){}</script></body></html>"#))
     }
 
     /// The SHA-256 of what the page's one `tag` holds, in base64, as the policy pins it: a browser drops any that differs.

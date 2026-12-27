@@ -820,7 +820,7 @@ pub fn state_of(query: &str) -> Option<String> {
 /// `BroadcastChannel`) and closes the page where it may. Pinned by its hash in
 /// the page's CSP ([`callback_headers`]), never `'unsafe-inline'`. The sheet
 /// opens the vendor's page with `noopener`, so there is no opener to tell.
-const CALLBACK_SCRIPT: &str = "(function(){try{history.replaceState(null,\"\",location.pathname)}catch(e){}try{var c=new BroadcastChannel(\"pill-remote-mcp-oauth\");c.postMessage({type:\"callback\"});c.close()}catch(e){}setTimeout(function(){try{window.close()}catch(e){}},600)})();";
+const CALLBACK_SCRIPT: &str = "(function(){try{history.replaceState(null,\"\",location.pathname.replace(/^\\/+/,\"/\"))}catch(e){}try{var c=new BroadcastChannel(\"pill-remote-mcp-oauth\");c.postMessage({type:\"callback\"});c.close()}catch(e){}setTimeout(function(){try{window.close()}catch(e){}},600)})();";
 
 /// The page the callback answers a browser's return with, as every part of
 /// Pill does ([`pill_proto::oauth_page`]): no code, no state and nothing it
@@ -3369,7 +3369,7 @@ pub(crate) mod tests {
         ] {
             assert_eq!(callback_answer(registry, asked), (400, refused.clone()), "{asked}");
         }
-        assert!(refused.contains("<title>Sign-in failed</title>") && refused.contains("history.replaceState(null,\"\",location.pathname)"), "{refused}");
+        assert!(refused.contains("<title>Sign-in failed</title>") && refused.contains("history.replaceState(null,\"\",location.pathname.replace(/^\\/+/,\"/\"))"), "{refused}");
         assert!(!refused.contains("BroadcastChannel") && !refused.contains("window.close") && refused.matches("<script").count() == 1, "{refused}");
         assert_eq!(callback_csp_for(400), policy(&refused), "its own script and style, and no other");
         assert_ne!(callback_csp_for(400), callback_csp_for(200));

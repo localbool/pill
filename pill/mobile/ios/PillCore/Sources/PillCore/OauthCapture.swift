@@ -274,11 +274,11 @@ enum OauthHTTP {
     /// `pageStyle`'s SHA-256, in base64: the one style the policy lets the page have. The tests hold it to the style.
     static let pageStyleSha256 = "+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc="
     /// What the page runs, and all it runs: it takes the query, the code and the `state` in it, off the address bar and the
-    /// tab's current history entry. The browser's own history on disk may still have the address as it first came. It reads
-    /// and sends nothing.
-    static let scrubUrlScript = #"try{history.replaceState(null,"",location.pathname)}catch(e){}"#
+    /// tab's current history entry. The browser's own history on disk may still have the address as it first came. A path
+    /// that begins `//` keeps one: as it is, the browser would read a host in it and refuse. It reads and sends nothing.
+    static let scrubUrlScript = #"try{history.replaceState(null,"",location.pathname.replace(/^\/+/,"/"))}catch(e){}"#
     /// `scrubUrlScript`'s SHA-256, in base64: the one script the policy lets the page run, held to it as the style's is.
-    static let scrubUrlScriptSha256 = "GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw="
+    static let scrubUrlScriptSha256 = "JVgBvf/txvxtn0ROWp9MAGvuA9VtP+9LSYJmGJ9Xkqk="
     static let wordmark = ##"<svg viewBox="0 4 679.71 252" role="img" aria-label="pill.dev"><circle cx="56" cy="144" r="42" fill="none" stroke="currentColor" stroke-width="28"/><line x1="14" y1="102" x2="14" y2="200" stroke="currentColor" stroke-width="28"/><circle cx="14" cy="102" r="14" fill="currentColor"/><line x1="14" y1="200" x2="14" y2="242" stroke="#FF4019" stroke-width="28"/><circle cx="14" cy="242" r="14" fill="#FF4019"/><line x1="140.01" y1="102" x2="140.01" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><circle cx="140.01" cy="56.64" r="14" fill="currentColor"/><line x1="185.97" y1="18" x2="185.97" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><line x1="231.93" y1="18" x2="231.93" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><circle cx="279.33" cy="186" r="14" fill="currentColor"/><circle cx="371.78" cy="144" r="42" fill="none" stroke="currentColor" stroke-width="28"/><line x1="413.78" y1="18" x2="413.78" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><path d="M541.58 144 A42 42 0 1 0 524.27 177.98" fill="none" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><line x1="457.58" y1="144" x2="541.58" y2="144" stroke="currentColor" stroke-width="28" stroke-linecap="butt"/><polyline points="583.95,102 624.83,186 665.71,102" fill="none" stroke="currentColor" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
 
     /// The page the browser is left on: the code is only received here, the hub has yet to exchange it. It says nothing
