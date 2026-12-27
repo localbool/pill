@@ -51,7 +51,7 @@ Personio lists 16 read tools (employees, own profile, employments, attribute sch
 ## Runtime review
 
 - **Where it runs.** `hub_direct`: the hub calls Personio itself. No program runs on any node.
-- **Webhooks.** None. No triggers yet (Triggers, below).
+- **Webhooks.** None, and no triggers (Triggers, below).
 - **Telemetry.** None of Pill's.
 
 ## Open-source alternatives considered
@@ -60,7 +60,11 @@ Personio publishes no open-source MCP server. Community servers use company API 
 
 ## Triggers
 
-None yet. Personio names settings (`Read absences`) and says each matches one in Personio, not a tool (https://support.personio.de/hc/en-us/articles/41119490489757). It also asks that scheduled reads use its API instead and may slow scripted use, so ask whether a trigger belongs here at all. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
+None, on purpose: `triggers_policy: "none"`, `triggers_none_reason: "no_upstream_read_api"`. Looked at on 2026-12-26.
+
+- **Personio asks for its API instead.** It directs scheduled reads to its REST API and may slow scripted use of the MCP server (https://support.personio.de/hc/en-us/articles/41119490489757). A trigger is a scheduled read, and this integration reaches the MCP server alone.
+- **No tool to poll is documented.** The same page names settings (`Read absences`) and says each matches one in Personio, not a tool.
+- Look again if Personio allows scheduled reads over MCP.
 
 ## Re-audit
 

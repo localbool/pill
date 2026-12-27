@@ -90,6 +90,8 @@
       "read_only_enforcement": "tool_annotations"
     }
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "no_upstream_read_api",
   "agent_hints": {
     "summary_line": "Personio (hosted): employees, employments, compensation, absences, reviews, feedback and applicants.",
     "recommend_when": "Use for HR records in Personio: employees and employments, departments, teams and workplaces, absences and balances, performance reviews and feedback, positions and applicants. Not for HiBob, payroll providers (Deel, Remote.com) or recruiting-only tools.",

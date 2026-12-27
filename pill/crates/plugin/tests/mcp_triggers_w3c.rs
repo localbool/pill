@@ -213,7 +213,7 @@ const RUNS_OTHERS: [(&str, &str); 6] = [
 ];
 
 /// Those whose tool, arguments or answer only a signed-in session shows.
-const WAIT_FOR_A_SIGN_IN: [&str; 22] = [
+const WAIT_FOR_A_SIGN_IN: [&str; 21] = [
     "amplitude",
     "ashby",
     "attio",
@@ -231,7 +231,6 @@ const WAIT_FOR_A_SIGN_IN: [&str; 22] = [
     "monarch",
     "paypal",
     "pendo",
-    "personio",
     "pylon",
     "remote-com",
     "workable",

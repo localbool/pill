@@ -46,9 +46,9 @@ Locked notes: Notes doesn't return the body of a password-protected note to Appl
 
 ## Triggers
 
-None yet. A poll of `memo notes` for new and changed notes is held back.
+None, on purpose: `triggers_policy: "none"`, `triggers_none_reason: "no_upstream_read_api"`. `memo` 0.7.1 gives a poll of `memo notes` nothing it could read for new and changed notes.
 
 - **It prints no JSON.** `memo` 0.7.1 has no option for it: a listing is numbered lines of text (`1. Folder - Title`), and `--view N` is Markdown. A poll reads JSON alone.
 - **Nothing in it tells notes apart or says one changed.** The number is a note's place in the listing, which moves as notes come and go, and there is no id and no date.
 - **A refusal would read as every note deleted**, since a denied Automation permission prints an empty library and exits 0 (Runtime review).
-- It waits for an upstream that prints each note's id and modification date as JSON.
+- Look again if a later `memo` prints each note's id and modification date as JSON, and fails when Automation is denied.

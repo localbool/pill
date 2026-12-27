@@ -7054,7 +7054,7 @@
             "no_upstream_read_api",
             "sensitive_or_owner_opt_out"
           ],
-          "description": "Why it has no triggers, with `triggers_policy` `none` alone: a local tool that keeps nothing between runs; reference reading; it only acts and has nothing to read back; its upstream offers no way to read what is new; it must not be watched (a password vault, or the owner ruled it out)."
+          "description": "Why it has no triggers, with `triggers_policy` `none` alone: a local tool or action utility with no server-side stream of events to follow (a file converter, a linter, a browser an agent drives); reference reading; it only acts and has nothing to read back; its upstream offers no way to read what is new; it must not be watched (a password vault, or the owner ruled it out)."
         },
         "agent_hints": {
           "$ref": "#/$defs/agent_hints"

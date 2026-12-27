@@ -59,6 +59,10 @@ In a clean cloud sandbox (2026-12-19), with no Pill guard in the way, `MLFLOW_TR
   - Admin (unlisted) also runs deletes, restores, `experiments update` and `experiments create -l`. Agents are told to ask the member first; that is an instruction to them, not a gate.
 - `permissions.network`: none of MLflow's own; the member's tracking server is theirs to name.
 
+## Triggers
+
+None yet. It cannot run as a trigger does: Pill runs a trigger confined to the hosts its manifest names, behind a proxy that dials public addresses on ports 80 and 443 alone. MLflow has no fixed host to name: its store is a local `mlflow.db`, or a tracking server at whatever address and port the member gives.
+
 ## Working folder (`runtime.run_folder`: `thread_or_profile`)
 
 With no tracking server set, MLflow keeps its store (`mlflow.db`, `mlruns/`) where it starts. That was an empty folder deleted with each run: `experiments create` exited 0 and the experiment was gone. It now starts in the thread's folder on the thread's own machine, as the field's hint has always said. A call from elsewhere starts in `work/` in the profile's folder, which its sandbox may write already, so its store is kept too. The two are never one: a run on this machine, which is not confined, does not open a store a confined one wrote (its `artifact_location` could name any folder).

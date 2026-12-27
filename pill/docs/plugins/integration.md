@@ -3008,10 +3008,13 @@ A manifest says outright whether it offers triggers:
 | `triggers_policy` | Needs |
 | --- | --- |
 | `"enabled"` | At least one entry in `triggers`. |
-| `"none"` | No `triggers`, and `triggers_none_reason`: `"stateless_local_tool"` (keeps nothing between runs), `"reference_lookup"` (reference reading; nothing in it happens to the member), `"write_only_action"` (it only acts, with nothing to read back) `"no_upstream_read_api"` (its upstream offers no way to read what is new) or `"sensitive_or_owner_opt_out"` (it must not be watched: a password vault, or the owner ruled it out). |
+| `"none"` | No `triggers`, and `triggers_none_reason`: `"stateless_local_tool"` (a local tool or action utility with no server-side stream of events to follow: a file converter, a linter, a browser an agent drives; the files or sign-ins it works with may persist), `"reference_lookup"` (reference reading; nothing in it happens to the member), `"write_only_action"` (it only acts, with nothing to read back), `"no_upstream_read_api"` (its upstream offers no way to read what is new) or `"sensitive_or_owner_opt_out"` (it must not be watched: a password vault, or the owner ruled it out). |
 
-`scripts/audit-integrations.mjs` refuses one that contradicts itself, and
-reports the built-ins that have neither triggers nor a reason.
+`scripts/audit-integrations.mjs` refuses one that contradicts itself, and a
+built-in that says neither. The built-ins still waiting on a trigger are named
+in its `PENDING_TRIGGER_ALLOWLIST`, and each says why under `## Triggers` in
+its `AUDIT.md`. That list only shrinks: one that now declares triggers or
+`"none"`, or is gone, has to come off it.
 
 ### Routines: the trigger and gate JSON shapes
 

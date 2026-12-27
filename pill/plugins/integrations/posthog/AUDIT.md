@@ -56,6 +56,15 @@ So Pill sends the header with every MCP request (opening the session, listing, c
 | `mcp.posthog.com` | the MCP server and its RFC 9728 metadata |
 | `oauth.posthog.com` | the authorization server: metadata, registration, authorize, token |
 
+## Triggers
+
+None yet.
+
+- **There is no tool of its own to poll.** At Read-only the server lists `exec-read` alone, which runs whichever PostHog read it is handed (Levels, above). A trigger polls a named tool that reads one thing.
+- **Its answers have not been read.** The signed-in `tools/list` and the shape of an `exec-read` answer need a PostHog account (Known gaps, below).
+
+To add one: sign in, read `tools/list`, and read one `exec-read` answer to see whether it is JSON whose items have an id.
+
 ## Privacy and safety
 
 - **Where it runs.** `hub_direct`: the hub calls PostHog itself. No program runs on any node and nothing listens.

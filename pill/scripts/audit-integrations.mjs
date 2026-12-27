@@ -2391,8 +2391,35 @@ function triggerStand(m) {
   return m?.triggers_policy === 'none' ? 'none' : 'unsaid';
 }
 
+// The built-ins still waiting on a trigger, sorted: each was looked at, and its AUDIT.md says under "## Triggers" what it
+// waits for (a run confined to public hosts, or a signed-in tools/list and one answer). This list only shrinks: a new
+// built-in says where it stands in its manifest, and one that has since said, or is gone, comes off.
+const PENDING_TRIGGER_ALLOWLIST = [
+  'amazon-sp', 'amplitude', 'asana', 'ashby', 'attio', 'box', 'brex', 'buffer', 'cal-com', 'canny', 'close-crm',
+  'confluence', 'datadog', 'docker', 'dovetail', 'dropbox', 'elevenlabs', 'fastmail', 'fathom', 'fireflies',
+  'frame-io', 'front', 'gcp', 'granola', 'gusto', 'helm', 'help-scout', 'hibob', 'honeycomb', 'hospitable',
+  'hubspot', 'incident-io', 'klaviyo', 'kubectl', 'launchdarkly', 'mercury', 'microsoft-sentinel', 'miro',
+  'mixpanel', 'mlflow', 'monarch', 'paypal', 'pendo', 'posthog', 'productboard', 'proxmox', 'pylon', 'readwise',
+  'remote-com', 'runway', 'shiphero', 'shippo', 'splunk', 'statsig', 'transistor', 'typefully', 'vanta', 'webflow',
+  'workable', 'xero', 'zoho-books', 'zoho-crm', 'zoho-desk', 'zoho-mail', 'zoho-projects', 'zoho-workdrive', 'zoom',
+];
+
+/** What is wrong with one built-in's silence on triggers, or with its place on the pending list. */
+function pendingTriggerProblems(folder, manifest, audit, pending = PENDING_TRIGGER_ALLOWLIST) {
+  const stand = triggerStand(manifest);
+  const listed = pending.includes(folder);
+  if (stand !== 'unsaid') return listed ? [`it now ${stand === 'declared' ? 'declares triggers' : 'says triggers_policy "none"'}: remove ${folder} from PENDING_TRIGGER_ALLOWLIST`] : [];
+  if (!listed) return ['it says nothing of triggers: declare triggers or triggers_policy "none" with triggers_none_reason'];
+  return /^## Triggers[ \t]*\r?$/m.test(audit ?? '') ? [] : ['it is in PENDING_TRIGGER_ALLOWLIST, and its AUDIT.md has no "## Triggers" heading that says what it waits for'];
+}
+
+/** An invalid entry for each pending folder that is no built-in any more, so every report and the exit code hold it. */
+function gonePendingEntries(folders, pending = PENDING_TRIGGER_ALLOWLIST) {
+  return pending.filter((folder) => !folders.includes(folder)).map((folder) => ({ folder, manifest: {}, errors: [`there is no such built-in: remove ${folder} from PENDING_TRIGGER_ALLOWLIST`], warnings: [] }));
+}
+
 // `triggers_policy` says what `triggers` does (the Rust validator's `check_triggers_policy`). One that says nothing is
-// reported, never refused, until every built-in has said (`triggerCoverage`).
+// `pendingTriggerProblems`' to judge.
 function triggersPolicyProblems(m) {
   const out = [];
   const { triggers_policy: policy, triggers_none_reason: reason } = m;
@@ -2644,7 +2671,7 @@ function auditedPollProblems(m) {
   });
 }
 
-/** How many of the manifests offer triggers, have none on purpose, or have not said, and which those are. */
+/** Which of the manifests offer triggers, have none on purpose, or have not said. */
 function triggerCoverage(list) {
   const by = { declared: [], none: [], unsaid: [] };
   for (const { folder, manifest } of list) by[triggerStand(manifest)].push(folder);
@@ -2652,7 +2679,7 @@ function triggerCoverage(list) {
 }
 
 function triggerCoverageLine(by) {
-  return `triggers: ${by.declared.length} declare some, ${by.none.length} have none on purpose, ${by.unsaid.length} have not said (triggers, or triggers_policy "none" with a reason)`;
+  return `triggers: ${by.declared.length} declare some, ${by.none.length} have none on purpose, ${by.unsaid.length} pending (each AUDIT.md says why)`;
 }
 
 function checkPackage(dir, folder, manifest, schema, requireIcons) {
@@ -2715,6 +2742,7 @@ function checkPackage(dir, folder, manifest, schema, requireIcons) {
   for (const why of auditedPollProblems(manifest)) err(why);
   for (const why of triggerHowProblems(manifest)) err(why);
   for (const why of triggersPolicyProblems(manifest)) err(why);
+  for (const why of pendingTriggerProblems(folder, manifest, audit)) err(why);
   if (manifest.permissions?.public_webhook === true) err('permissions.public_webhook is true');
   for (const why of remoteKeyProblems(manifest, audit)) err(why);
   for (const why of remoteHeaderProblems(manifest, audit)) err(why);
@@ -5641,7 +5669,7 @@ async function selfTest() {
     weakened('a trigger that reads every field', asks((t) => { delete t.field_allowlist; }));
     weakened('a trigger of the envelope', asks((t) => { delete t.items_path; }));
   }
-  // `triggers_policy`: consistent with `triggers`, a reason only with none, and one that says nothing only counted.
+  // `triggers_policy`: consistent with `triggers`, and a reason only with none.
   {
     const poll = { kind: 'poll', id: 'a.b' };
     ok(triggersPolicyProblems({}).length === 0 && triggersPolicyProblems({ triggers: [poll] }).length === 0, 'a manifest that says no triggers_policy passes');
@@ -5657,6 +5685,31 @@ async function selfTest() {
     ]) ok(triggersPolicyProblems(m).some((why) => why.includes(words)), `triggers_policy: ${what} is caught`);
     const by = triggerCoverage([{ folder: 'a', manifest: { triggers: [poll] } }, { folder: 'b', manifest: { triggers_policy: 'none' } }, { folder: 'c', manifest: { triggers: [] } }]);
     ok(deepEqual(by, { declared: ['a'], none: ['b'], unsaid: ['c'] }), 'trigger coverage counts each manifest once');
+    // The pending list only shrinks, and each on it says why in its AUDIT.md.
+    const none = { triggers_policy: 'none', triggers_none_reason: 'reference_lookup' };
+    const why = '# x: audit\n\n## Triggers\n\nNone yet.\n';
+    const pending = (folder, m, audit = why) => pendingTriggerProblems(folder, m, audit, ['waits']);
+    ok(pending('waits', {}).length === 0 && pending('waits', { triggers: [] }).length === 0, 'a pending built-in whose AUDIT.md has ## Triggers passes');
+    ok(pending('other', { triggers: [poll] }).length === 0 && pending('other', none).length === 0, 'a built-in that says where it stands on triggers needs no place on the pending list');
+    for (const [what, found, words] of [
+      ['a new built-in that says nothing', pending('new', {}), 'declare triggers or triggers_policy "none" with triggers_none_reason'],
+      ['a new built-in with no triggers in its list', pending('new', { triggers: [] }), 'declare triggers or triggers_policy "none" with triggers_none_reason'],
+      ['one that now declares triggers', pending('waits', { triggers: [poll] }), 'now declares triggers: remove waits from PENDING_TRIGGER_ALLOWLIST'],
+      ['one that now has none on purpose', pending('waits', none), 'now says triggers_policy "none": remove waits from PENDING_TRIGGER_ALLOWLIST'],
+      ['one with no ## Triggers', pending('waits', {}, '# x: audit\n\n### Triggers\n\nSee ## Triggers.\n'), 'no "## Triggers" heading'],
+      ['one with no AUDIT.md', pending('waits', {}, null), 'no "## Triggers" heading'],
+    ]) ok(found.length === 1 && found[0].includes(words), `pending triggers: ${what} is caught (${found.join('; ')})`);
+    const gone = gonePendingEntries(['here'], ['gone', 'here']);
+    ok(gone.length === 1 && gone[0].folder === 'gone' && gone[0].errors[0].includes('remove gone from PENDING_TRIGGER_ALLOWLIST'), 'pending triggers: one that is no built-in is caught');
+    ok(exitCode(summarize(gone), { offline: true }) === 1 && gonePendingEntries(['here'], ['here']).length === 0, 'pending triggers: one that is no built-in fails the audit, and one that is does not');
+    ok(PENDING_TRIGGER_ALLOWLIST.every((folder, i, all) => !i || all[i - 1] < folder), 'PENDING_TRIGGER_ALLOWLIST is sorted and names each once');
+    // `checkPackage` asks: a shipped manifest that stops saying is refused.
+    const quiet = JSON.parse(readFileSync(join(ROOT, 'linear', 'pill-plugin.json'), 'utf8'));
+    const says = () => checkPackage(join(ROOT, 'linear'), 'linear', quiet, JSON.parse(readFileSync(SCHEMA_PATH, 'utf8')), false).errors;
+    ok(says().length === 0, `the shipped linear passes (${says().join('; ')})`);
+    delete quiet.triggers;
+    delete quiet.triggers_policy;
+    ok(says().some((e) => e.includes('it says nothing of triggers')), 'the audit refuses a built-in that says nothing of triggers');
     // `mcp_poll`: a kind for each runtime, a tool that reads, a server and parameters the manifest names.
     const ask = { kind: 'mcp_poll', id: 'a.b', tool_name: 'list_items', dedupe_key: 'id', tool_args: { q: '{param:q}' }, params: { q: { type: 'string', description: 'x' } } };
     const asks = (mode, over = {}, more = {}) => toolTriggerProblems({ runtime: { mode, ...more.runtime }, auth: more.auth, triggers: [{ ...ask, ...over }] });
@@ -6526,6 +6579,7 @@ for (const folder of folders) {
   if (shown && shownNames.has(shown)) entry.errors.push(`its name ${JSON.stringify(entry.manifest.display_name ?? entry.manifest.name)} is also ${shownNames.get(shown)}'s`);
   shownNames.set(shown, folder);
 }
+if (!opts.only) entries.push(...gonePendingEntries(folders));
 
 // Built-ins that run the same installed program share it on a node: one
 // link per program name (`<data>/integrations/bin/<program>`), so their
@@ -6614,9 +6668,7 @@ for (const e of entries) {
 }
 if (!opts.offline) console.log(`\n${provenanceLine(entries)}`);
 const s = summarize(entries);
-const coverage = triggerCoverage(entries);
-console.log(`\n${triggerCoverageLine(coverage)}`);
-if (coverage.unsaid.length) console.log(`        ~ warning: not said yet: ${coverage.unsaid.join(', ')}`);
+console.log(`\n${triggerCoverageLine(triggerCoverage(entries))}`);
 console.log(`${entries.length} integrations, ${s.invalid} invalid${opts.offline ? ' (offline)' : `, ${s.updates} with updates, ${s.vulnerable} with advisories, ${s.lookupFailed} with failed advisory lookups`}`);
 
 if (opts.json) writeFileSync(opts.json, jsonReport(entries));
