@@ -173,20 +173,19 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
 - **Remote relay (`pill.link`).** Off until you turn it on: in the app, or in the terminal. There,
   setting up for the first time with `Start Pill` turns it on, which that screen says before you press
   it ("Reach it through pill.link, encrypted"); its Advanced settings have the ways that do not use it.
-  If you turn on the `pill.link` relay for remote web or mobile access, your hub keeps one outbound WebSocket connection open to `pill.link`, or to
-  a relay address of your own. That connection, and each push notification below, sends the same
-  release-only `User-Agent` as update checks (`pill-hub/<version>`: no commit hash or hub ID).
-  Everything between your screens and your hub is encrypted end to end
-  with keys the relay never sees, so the relay cannot read your workspaces, messages, keys or
-  pairing secrets. When enabled, `pill.link` records connection events (a hub or screen connecting
-  or leaving, a pairing link opened, and a periodic heartbeat while connected) with their duration,
-  client count, coarse traffic size, country and the hub's release channel (`stable` or `redpill`,
-  read from that `User-Agent`), under a keyed hash of the hub's relay ID that stays the same for
-  that hub. It never stores the ID itself, the version or the `User-Agent` itself, IP addresses or
-  anything you send. A development build's own connection, heartbeat and tunnel events are not
-  counted at all (a pairing link opened for one still is). Individual event rows are kept for about
-  90 days and daily active cohort pairs are archived for aggregate retention (see
-  `https://pill.dev/privacy/`).
+  If you turn on the `pill.link` relay for remote web or mobile access, your hub keeps one outbound
+  WebSocket connection open to `pill.link`, or to a relay address of your own. That connection, and
+  each push notification below, sends the same release-only `User-Agent` as update checks
+  (`pill-hub/<version>`: no commit hash or hub ID). Everything between your screens and your hub is
+  encrypted end to end with keys the relay never sees, so the relay cannot read your workspaces,
+  messages, keys or pairing secrets. When enabled, `pill.link` records connection events (a hub or
+  screen connecting or leaving, a pairing link opened, and a periodic heartbeat while connected) with
+  their duration, client count, coarse traffic size, country and the hub's release channel (`stable` or
+  `redpill`, read from that `User-Agent`), under a keyed hash of the hub's relay ID that stays the same
+  for that hub. It never stores the ID itself, the version or the `User-Agent` itself, IP addresses or
+  anything you send. A development build's own connection, heartbeat and tunnel events are not counted
+  at all (a pairing link opened for one still is). Individual event rows are kept for about 90 days and
+  daily active cohort pairs are archived for aggregate retention (see `https://pill.dev/privacy/`).
 - **External agents (`pill/agent-skill/pill-agent.mjs`).** The client an agent of yours outside Pill
   runs on its own machine connects only to the hub or relay its pairing link names, through the
   proxy that machine sets, if any.
