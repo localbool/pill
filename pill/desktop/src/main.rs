@@ -51,6 +51,8 @@ mod page_server;
 mod permissions;
 mod port;
 mod script;
+#[cfg(any(windows, test))]
+mod shipped;
 mod single_instance;
 #[cfg(any(windows, test))]
 mod swap_dir;
@@ -325,17 +327,33 @@ fn came_up(shell: &Shell) {
     shell.updater.start();
 }
 
-/// As Pill ends, with its hub stopped and the single-instance lock let go: a
+/// As Pill ends, with its hub stopped: lets the single-instance lock go, and a
 /// staged update goes in, and Pill opens again when the quit was for that. Added
 /// to the applications menu and not opened from there yet, it opens from there,
-/// once the update is in: one restart does both.
+/// once the update is in: one restart does both. On Windows the lock goes over
+/// to the helper that puts the update in, and is never free between.
 fn hand_over(shell: &Shell) {
+    #[cfg(windows)]
+    {
+        let instance = take_instance(shell);
+        if let Some(helper) = shell.updater.quitting(true) {
+            if let Err(err) = win_swap::lend(helper, instance.as_ref()) {
+                hub::say(&shell.data, &format!("shell update: not put in: its helper was not told to go on: {err}"));
+                if let Some(target) = update::swap_target().filter(|_| shell.updater.reopens()) {
+                    let _ = update::relaunch(&target);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    drop(take_instance(shell));
     #[cfg(target_os = "linux")]
     if let Some(appimage) = &shell.appimage {
         let reopens = appimage.reopens(shell.updater.reopens());
         let swap = shell.updater.quitting(!reopens);
         return appimage.quitting(reopens, swap.map(|helper| helper.id()));
     }
+    #[cfg(not(windows))]
     drop(shell.updater.quitting(true));
 }
 
@@ -471,8 +489,9 @@ fn settle_after_probation(app: AppHandle, target: PathBuf) {
 }
 
 /// Puts the old shell back and starts it in place of this one. This copy
-/// stops its hub and lets the single-instance lock go first, so the old
-/// shell (whatever its version) starts as the one copy and its own hub.
+/// stops its hub and lets the single-instance lock go first (on Windows to the
+/// helper that puts the old one back), so the old shell (whatever its version)
+/// starts as the one copy and its own hub.
 /// `finish`, from a start that failed, ends that start once the page saying
 /// Pill could not start is shown (or this copy exits).
 fn put_back(app: &AppHandle, target: &std::path::Path, finish: Option<FinishBoot>) {
@@ -480,7 +499,12 @@ fn put_back(app: &AppHandle, target: &std::path::Path, finish: Option<FinishBoot
     if shell.quitting.load(Ordering::SeqCst) {
         return;
     }
-    let relaunched = update::settle(target, false).and_then(|()| {
+    // Asked once: the helper that opened this copy could not.
+    #[cfg(windows)]
+    let asked = if win_swap::gave_up() { Err("it could not be put back a moment ago".to_owned()) } else { update::settle(target, false) };
+    #[cfg(not(windows))]
+    let asked = update::settle(target, false);
+    let relaunched = asked.and_then(|()| {
         // The version before keeps its token with the page, and writes it
         // there only when nothing is: this one's entry has none to give it.
         // Only at the hub's own address: the app's own page is at another.
@@ -493,14 +517,14 @@ fn put_back(app: &AppHandle, target: &std::path::Path, finish: Option<FinishBoot
         shell.updater.stand_down();
         begin_shutdown(&shell);
         stop_hub(&shell);
-        release_instance(&shell);
-        update::reopen(&shell.data, target)
+        update::reopen(&shell.data, target, take_instance(&shell))
     });
     match relaunched {
         Ok(()) => {
             tray::quitting(app);
             shell.quitting.store(true, Ordering::SeqCst);
-            hub::say(&shell.data, "the previous version is back");
+            // On Windows it is back once this copy has ended, and its helper says so.
+            hub::say(&shell.data, if cfg!(windows) { "the previous version is being put back" } else { "the previous version is back" });
             app.exit(0);
         }
         Err(err) => {
@@ -551,7 +575,7 @@ fn begin_shutdown(shell: &Shell) {
 
 /// Stops the hub, holding `shell.hub` while it drains (up to `hub::DRAIN_FOR`):
 /// a `put_back` and a quit at the same time are serialized here, so neither
-/// lets the single-instance lock go (`release_instance`, after this) before
+/// lets the single-instance lock go (`take_instance`, after this) before
 /// the hub has finished draining.
 fn stop_hub(shell: &Shell) {
     let mut hub = shell.hub.lock().unwrap_or_else(|e| e.into_inner());
@@ -561,12 +585,10 @@ fn stop_hub(shell: &Shell) {
     drop(hub);
 }
 
-/// Lets the single-instance lock go: `desktop-instance.json` removed, then the lock.
-fn release_instance(shell: &Shell) {
-    let guard = shell.instance.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(guard) = guard {
-        guard.release();
-    }
+/// The single-instance lock, no longer this copy's to hold: once it is dropped
+/// `desktop-instance.json` is removed, then the lock let go.
+fn take_instance(shell: &Shell) -> Option<single_instance::Guard> {
+    shell.instance.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 /// What another copy of Pill being opened brings forward.
@@ -1062,7 +1084,18 @@ fn main() {
             }
             return;
         }
-        single_instance::Outcome::Primary(guard) => *instance.lock().unwrap_or_else(|e| e.into_inner()) = Some(guard),
+        single_instance::Outcome::Primary(guard) => {
+            // An update that was cut short is undone before anything of this copy starts, by a helper that opens Pill again.
+            #[cfg(windows)]
+            let guard = match &data {
+                Ok(data) => match win_swap::at_start(data, guard) {
+                    Some(guard) => guard,
+                    None => return,
+                },
+                Err(_) => guard,
+            };
+            *instance.lock().unwrap_or_else(|e| e.into_inner()) = Some(guard);
+        }
         single_instance::Outcome::Unavailable => {}
     }
     app.run(move |app, event| match event {
@@ -1100,7 +1133,6 @@ fn main() {
                 stop_hub(&shell);
                 // What came on disk while the hub drained.
                 downloads::finish_quitting();
-                release_instance(&shell);
                 hand_over(&shell);
             }
             // Setup never ran: the lock taken before it is let go here.

@@ -16,6 +16,11 @@
 //!   window forward and says `OK`, or says `EXITING` while it stops (the hub
 //!   drains for up to 30 s), and the second waits for the lock and starts in
 //!   its place. Anything else on the port is closed unanswered.
+//! - On Windows the helper that puts an update in holds the lock while it does
+//!   (`win_swap`): the copy that ends hands it over without ever letting it go
+//!   ([`Guard::lend`]), so no copy opened meanwhile starts on half an app. One
+//!   that is opened asks the helper, as it would a running copy, and Pill
+//!   opens once the update is in.
 //! - A lock that cannot be taken for any reason but another copy holding it
 //!   (a read-only or exotic file system) lets the shell start anyway.
 //!
@@ -122,6 +127,15 @@ impl Guard {
         self.release_inner();
     }
 
+    /// The same lock, held by the process `to` as well: it stays taken until
+    /// both have let it go. Answers the handle's value there.
+    #[cfg(windows)]
+    pub fn lend(&self, to: &std::process::Child) -> io::Result<u64> {
+        use std::os::windows::io::AsRawHandle;
+        let inner = self.inner.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        crate::win_os::duplicate_into(inner.lock.as_raw_handle(), to.as_raw_handle())
+    }
+
     fn release_inner(&mut self) {
         let Some(mut inner) = self.inner.take() else { return };
         if let Some(listener) = inner.listener.as_mut() {
@@ -210,6 +224,31 @@ pub fn acquire_with(data: &Path, options: Options, on_activate: impl Fn() + Send
             return Outcome::Secondary { activated: false };
         }
         std::thread::sleep(BACKOFF);
+    }
+}
+
+/// Holds the lock another process [lent](Guard::lend) this one as the one
+/// copy does: `on_activate` runs when a copy is opened meanwhile.
+#[cfg(windows)]
+pub fn take_over(data: &Path, lock: File, on_activate: impl Fn() + Send + Sync + 'static) -> Guard {
+    become_primary(lock, data.join(META_FILE), Arc::new(on_activate))
+}
+
+/// Takes the lock if no copy holds it `within` that long, asking none to show
+/// itself. None when one does, or it cannot be locked.
+#[cfg(windows)]
+pub fn take_quietly(data: &Path, within: Duration, on_activate: impl Fn() + Send + Sync + 'static) -> Option<Guard> {
+    let until = Instant::now() + within;
+    loop {
+        match try_lock(&data.join(LOCK_FILE)) {
+            TryLock::Acquired(lock) => return Some(take_over(data, lock, on_activate)),
+            TryLock::Held if Instant::now() < until => std::thread::sleep(BACKOFF),
+            TryLock::Held => return None,
+            TryLock::Failed(err) => {
+                crate::hub::say(data, &format!("{LOCK_FILE} cannot be locked: {err}"));
+                return None;
+            }
+        }
     }
 }
 
@@ -503,6 +542,36 @@ fn try_lock(_path: &Path) -> TryLock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lock goes over to another process with no moment when it is free, and a copy opened while that one holds it is
+    /// heard by whoever took it over.
+    #[cfg(windows)]
+    #[test]
+    fn a_lent_lock_is_held_until_both_let_it_go() {
+        let dir = std::env::temp_dir().join(format!("pill-lent-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let held = || matches!(try_lock(&dir.join(LOCK_FILE)), TryLock::Held);
+        let guard = take_quietly(&dir, Duration::ZERO, || {}).unwrap();
+        assert!(held() && take_quietly(&dir, Duration::from_millis(60), || {}).is_none());
+        let mut other = std::process::Command::new("cmd.exe").args(["/c", "ping -n 60 127.0.0.1 >nul"]).spawn().unwrap();
+        assert_ne!(guard.lend(&other).unwrap(), 0);
+        guard.release();
+        assert!(held(), "the other process holds it");
+        other.kill().unwrap();
+        other.wait().unwrap();
+        let TryLock::Acquired(lock) = try_lock(&dir.join(LOCK_FILE)) else { panic!("free once it ended") };
+        let asked = Arc::new(AtomicBool::new(false));
+        let guard = {
+            let asked = asked.clone();
+            take_over(&dir, lock, move || asked.store(true, Ordering::SeqCst))
+        };
+        assert!(matches!(acquire(&dir, || {}), Outcome::Secondary { activated: true }));
+        assert!(asked.load(Ordering::SeqCst));
+        drop(guard);
+        assert!(!held());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use std::sync::atomic::AtomicUsize;
 
     /// The same test binary, run again as another copy of the shell (`child`).

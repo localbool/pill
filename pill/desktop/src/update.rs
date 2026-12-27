@@ -62,9 +62,10 @@ use crate::notify::MAIN;
 /// `PILL_DESKTOP_RELEASES_BASE`, as this is compiled, names another, for a
 /// test of the updater alone (`pill/scripts/build-windows-desktop.sh`):
 /// nothing at run time does, and what is there is held to the same keys.
+/// `build.rs` refuses it but in a build said to be one for a test.
 pub const RELEASES_BASE: &str = match option_env!("PILL_DESKTOP_RELEASES_BASE") {
-    Some(base) => base,
-    None => "https://releases.pill.dev",
+    Some(base) if !base.is_empty() => base,
+    _ => "https://releases.pill.dev",
 };
 /// The channel the shell follows until told another.
 pub const DEFAULT_CHANNEL: &str = pill_release::keys::STABLE_CHANNEL;
@@ -309,6 +310,12 @@ fn disk_full(said: &str) -> bool {
     full.iter().any(|code| said.ends_with(&format!("(os error {code})")))
 }
 
+/// Whether `base` is plain http to a port of this machine's own, by its host
+/// as a request reads it: never one that only starts like it.
+fn on_this_machine(base: &str) -> bool {
+    Url::parse(base).is_ok_and(|url| url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "localhost")) && url.port().is_some() && url.username().is_empty() && url.password().is_none())
+}
+
 /// Where releases are had from: the pinned roots over https alone. A test
 /// serves its own on loopback, signed with the test keys.
 #[derive(Clone, Default)]
@@ -324,7 +331,7 @@ impl Source {
         #[cfg(not(test))]
         let only = true;
         // A test build's releases, on this machine.
-        only && !RELEASES_BASE.starts_with("http://127.0.0.1:") && !RELEASES_BASE.starts_with("http://localhost:")
+        only && !on_this_machine(RELEASES_BASE)
     }
 
     fn channel_url(&self, channel: &str) -> String {
@@ -643,13 +650,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl UpdaterService {
     pub fn new(data: &Path) -> Arc<UpdaterService> {
-        let target = swap_target();
-        // What ran still when an update before this one let go of it.
-        #[cfg(windows)]
-        if let Some(target) = &target {
-            crate::swap_dir::sweep(target, &old_of(target));
-        }
-        Arc::new(UpdaterService::of(data, current(), target, Source::default(), std::env::var("PILL_RELEASE_CHANNEL").ok().as_deref()))
+        Arc::new(UpdaterService::of(data, current(), swap_target(), Source::default(), std::env::var("PILL_RELEASE_CHANNEL").ok().as_deref()))
     }
 
     /// One that asks no server, for the tests of what shares its file (`appimage`).
@@ -1720,12 +1721,15 @@ pub fn settle(target: &Path, came_up: bool) -> Result<(), String> {
 
 /// Opens the version [`settle`] put back at `target`, in place of this one:
 /// on Windows a helper puts it back first, once this process has ended.
-pub fn reopen(data: &Path, target: &Path) -> Result<(), String> {
+/// `instance`, this copy's hold on being the one, goes to that helper, else
+/// is let go before the other opens.
+pub fn reopen(data: &Path, target: &Path, instance: Option<crate::single_instance::Guard>) -> Result<(), String> {
     #[cfg(windows)]
     if crate::swap_dir::put_back_asked(&old_of(target)) {
-        return crate::win_swap::put_back_after(data, target).map(|_| ()).map_err(|e| format!("{}: {e}", target.display()));
+        return crate::win_swap::put_back_after(data, target, instance).map_err(|e| format!("{}: {e}", target.display()));
     }
     let _ = data;
+    drop(instance);
     relaunch(target)
 }
 
@@ -3578,6 +3582,16 @@ pub(crate) mod tests {
         assert_eq!(source.channel_url("stable"), "https://releases.pill.dev/channels/stable.json");
         let failure = source.get("http://127.0.0.1:1/channels/stable.json", 10).unwrap_err();
         assert!(failure.said.contains("is not https"), "{}", failure.said);
+    }
+
+    #[test]
+    fn only_a_port_of_this_machine_is_had_over_http() {
+        for base in ["http://127.0.0.1:8899", "http://localhost:1/feed"] {
+            assert!(on_this_machine(base), "{base}");
+        }
+        for base in ["https://releases.pill.dev", "https://127.0.0.1:8899", "http://127.0.0.1", "http://127.0.0.1:80@example.com", "http://localhost:80@example.com/", "http://localhost:1.example.com", "http://u@127.0.0.1:1", "http://127.0.0.1.example.com:1", ""] {
+            assert!(!on_this_machine(base), "{base}");
+        }
     }
 
     #[test]

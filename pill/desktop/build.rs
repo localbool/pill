@@ -18,6 +18,15 @@
 // AppImage to a Linux desktop's menu (`appimage::capability`, granted only
 // while Pill runs from one). No other page gets IPC.
 fn main() {
+    // An app that looks elsewhere for its updates is for a test of them, and
+    // is said to be: no other build is made with it set by mistake.
+    for name in ["PILL_DESKTOP_RELEASES_BASE", "PILL_DESKTOP_TEST_BUILD"] {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    let set = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    if let Some(base) = set("PILL_DESKTOP_RELEASES_BASE").filter(|_| set("PILL_DESKTOP_TEST_BUILD").as_deref() != Some("1")) {
+        panic!("PILL_DESKTOP_RELEASES_BASE is {base}: an app that looks for its updates there is for a test alone, never a release. PILL_DESKTOP_TEST_BUILD=1 says this is one");
+    }
     // A build with Rust's static C runtime (`-C target-feature=+crt-static`)
     // links the whole of it, UCRT included: tauri-build's own static
     // vcruntime (which keeps the UCRT a DLL) would leave neither UCRT linked.

@@ -3,35 +3,42 @@
 //! it is tested on every system.
 //!
 //! Windows cannot rename a folder with a running program in it, and the
-//! installer's folder (`%LOCALAPPDATA%\Pill`) is also where `install.ps1`
-//! keeps the command line's (`%LOCALAPPDATA%\pill`: one folder, case aside).
-//! So the app is not swapped as one folder: what the installer put there
-//! ([`owned`]) is moved out, entry by entry, and the installer run into the
-//! folder it left; anything else in it is never touched. A program that still
-//! runs (the gateway outlives the hub) may be renamed, never removed, so
-//! nothing is removed in place either: it is moved to a [`bin_of`] and removed
-//! from there, then or at a later start ([`sweep`]).
+//! installer's folder is not Pill's alone: `%LOCALAPPDATA%\Pill` is also
+//! where `install.ps1` keeps the command line's (`%LOCALAPPDATA%\pill`: one
+//! folder, case aside), and a person may have had the installer use a folder
+//! with programs of theirs in it. So the app is not swapped as one folder:
+//! each file the version there says is its own ([`shipped`]) is moved out,
+//! and the installer run into the folder it left. Anything else, beside them
+//! or in the same folders, is never touched. A program that still runs (the
+//! gateway outlives the hub) may be renamed, never removed, so nothing is
+//! removed from the app's folder in place either: it is moved to a
+//! [`bin_of`] and removed from there, then or at a later start ([`sweep`]).
 //!
 //! The version before waits in `old` ([`crate::update::old_of`]): its files in
-//! `files/`, and in `journal.json` how far the swap has come ([`Phase`]),
-//! written before each step. A swap cut short (Windows ends every program
-//! when a person shuts it down, which is also how they quit Pill) is undone
-//! by [`restore`] from whatever phase it was in, as often as it is itself cut
-//! short.
+//! `files/`, under the paths they had, and in `journal.json` how far the swap
+//! has come ([`Phase`]), written before each step. A swap cut short (Windows
+//! ends every program when a person shuts it down, which is also how they
+//! quit Pill) is undone by [`restore`] from whatever phase it was in, as often
+//! as it is itself cut short. The app's program is the last to leave and the
+//! first to come back, so there is nearly always one to open, which has the
+//! rest put right ([`standing`]).
+//!
+//! `old` and the bin are beside the app's folder, which another account may
+//! write to: they are this user's alone, and a link or junction in the place
+//! of either, or of a folder of the app's, is never followed.
+//!
+//! All of it is for whoever holds the single-instance lock: the app at its
+//! start, or the helper.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::shipped::{self, Shipped};
+
 /// The app's own program, as the installer names it (`mainBinaryName`).
 pub const MAIN_PROGRAM: &str = "Pill.exe";
-/// What a new version must have put in place to be one.
-const NEEDED: [&str; 4] = [MAIN_PROGRAM, "pill-hub.exe", "pill-node.exe", "pill-watchdog.exe"];
-/// The installer's folders (`tauri.windows.conf.json`'s resources). `bin` and
-/// `share` beside them are `install.ps1`'s.
-const FOLDERS: [&str; 3] = ["app", "plugins", "notices"];
 
 const JOURNAL: &str = "journal.json";
 const FILES: &str = "files";
@@ -42,7 +49,7 @@ const PUT_BACK: &str = "put-back";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
-    /// Entries move, one way or the other: each is whole in the app's folder
+    /// Files move, one way or the other: each is whole in the app's folder
     /// or in `files/`, and all of them are the version before's.
     Moving,
     /// The version before is all in `files/`; the installer may have run.
@@ -58,11 +65,18 @@ pub struct Journal {
     pub phase: Phase,
     /// The version in `files/`.
     pub version: String,
+    /// The one that goes in.
+    pub to: String,
 }
 
 /// The swap's journal, when there is one: none, and nothing in `old` counts.
+/// One in a folder another account may write to is none.
 pub fn journal(old: &Path) -> Option<Journal> {
-    serde_json::from_slice(&std::fs::read(old.join(JOURNAL)).ok()?).ok()
+    let at = old.join(JOURNAL);
+    if !own_dir(old) || !std::fs::symlink_metadata(&at).ok()?.is_file() {
+        return None;
+    }
+    serde_json::from_slice(&std::fs::read(at).ok()?).ok()
 }
 
 /// Whether the version in the app's folder is new and the one before still kept.
@@ -74,11 +88,50 @@ fn said<T>(at: &Path, done: std::io::Result<T>) -> Result<T, String> {
     done.map_err(|err| format!("{}: {err}", at.display()))
 }
 
+/// Whether anything is at `path`, a link to nothing too.
+fn there(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// Whether a name is a link: on Windows a junction and whatever else takes
+/// who opens it elsewhere.
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    if crate::win_os::is_reparse_point(meta) {
+        return true;
+    }
+    meta.file_type().is_symlink()
+}
+
+/// Whether `path` is a folder itself, no link to one.
+pub fn real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !is_link(&meta))
+}
+
+/// Whether `path` is a folder itself that no other account may write to.
+fn own_dir(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use pill_platform::storage::{OsStorage, PrivateStorage};
+        if OsStorage.check_private(path).is_err() {
+            return false;
+        }
+    }
+    real_dir(path)
+}
+
+/// `path` as a folder of this user's alone, made when it is not there: a link
+/// in its place, or another account's folder, is refused.
+fn make_own_dir(path: &Path) -> Result<(), String> {
+    crate::files_native::ensure_private_dir(path).ok().filter(|()| own_dir(path)).ok_or_else(|| format!("{} is not a folder of this user's alone", path.display()))
+}
+
 /// On the disk before the step it is about: the next start reads it.
-fn write_journal(old: &Path, phase: Phase, version: &str) -> Result<(), String> {
+fn write_journal(old: &Path, phase: Phase, version: &str, to: &str) -> Result<(), String> {
     let (at, part) = (old.join(JOURNAL), old.join("journal.part"));
-    let bytes = serde_json::to_vec(&Journal { phase, version: version.to_owned() }).map_err(|err| err.to_string())?;
-    let written = std::fs::File::create(&part).and_then(|mut file| {
+    let bytes = serde_json::to_vec(&Journal { phase, version: version.to_owned(), to: to.to_owned() }).map_err(|err| err.to_string())?;
+    // A new file each time, never one that is there, nor through a link.
+    let written = crate::update::create_private(&part).and_then(|mut file| {
         std::io::Write::write_all(&mut file, &bytes)?;
         file.sync_all()
     });
@@ -86,34 +139,30 @@ fn write_journal(old: &Path, phase: Phase, version: &str) -> Result<(), String> 
     said(&at, rename(&part, &at))
 }
 
-/// Whether the installer put the entry `name` in the app's folder: a program
-/// or library at its top, or one of [`FOLDERS`].
-fn owned(name: &str, is_dir: bool) -> bool {
-    let name = name.to_ascii_lowercase();
-    if is_dir {
-        FOLDERS.contains(&name.as_str())
-    } else {
-        name.ends_with(".exe") || name.ends_with(".dll")
+/// The files under `dir`, by their paths in it, and its folders, those within
+/// others first. A link is one of the files: never looked behind.
+fn under(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+    fn walk(top: &Path, at: &Path, files: &mut Vec<PathBuf>, folders: &mut Vec<PathBuf>) -> Result<(), String> {
+        let dir = top.join(at);
+        for entry in said(&dir, std::fs::read_dir(&dir))? {
+            let path = at.join(said(&dir, entry)?.file_name());
+            if real_dir(&top.join(&path)) {
+                walk(top, &path, files, folders)?;
+                folders.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+        Ok(())
     }
-}
-
-fn entries(dir: &Path) -> Result<Vec<(OsString, PathBuf, bool)>, String> {
-    let read = said(dir, std::fs::read_dir(dir))?;
-    read.map(|entry| {
-        let entry = said(dir, entry)?;
-        let is_dir = said(&entry.path(), entry.file_type())?.is_dir();
-        Ok((entry.file_name(), entry.path(), is_dir))
-    })
-    .collect()
-}
-
-fn owned_in(target: &Path) -> Result<Vec<(OsString, PathBuf)>, String> {
-    Ok(entries(target)?.into_iter().filter(|(name, _, is_dir)| name.to_str().is_some_and(|name| owned(name, *is_dir))).map(|(name, path, _)| (name, path)).collect())
+    let (mut files, mut folders) = (Vec::new(), Vec::new());
+    walk(dir, Path::new(""), &mut files, &mut folders)?;
+    Ok((files, folders))
 }
 
 /// `std::fs::rename`, tried again for a few seconds: a virus scanner or the
 /// indexer holds a file it has just seen for a moment.
-fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut left = if cfg!(windows) { 50 } else { 0 };
     loop {
         match std::fs::rename(from, to) {
@@ -126,8 +175,17 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-fn remove(path: &Path) -> std::io::Result<()> {
-    if std::fs::symlink_metadata(path)?.is_dir() {
+/// Removes what is at `path`: a link itself, never what it leads to.
+pub(crate) fn remove(path: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    // Windows has links that are folders, which only `remove_dir` takes away.
+    #[cfg(windows)]
+    if is_link(&meta) {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+        return if meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0 { std::fs::remove_dir(path) } else { std::fs::remove_file(path) };
+    }
+    if meta.is_dir() {
         std::fs::remove_dir_all(path)
     } else {
         std::fs::remove_file(path)
@@ -143,68 +201,127 @@ pub fn bin_of(target: &Path) -> PathBuf {
 
 /// Takes `path` out of its place, and removes it if it can be.
 fn discard(path: &Path, bin: &Path) -> Result<(), String> {
-    said(bin, std::fs::create_dir_all(bin))?;
+    make_own_dir(bin)?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let gone = (0u32..).map(|n| bin.join(format!("{n}-{name}"))).find(|at| std::fs::symlink_metadata(at).is_err()).expect("a free name");
+    let gone = (0u32..).map(|n| bin.join(format!("{n}-{name}"))).find(|at| !there(at)).expect("a free name");
     said(path, rename(path, &gone))?;
     let _ = remove(&gone);
     Ok(())
 }
 
 /// Removes what earlier swaps let go of, but what still runs; and an `old`
-/// with no journal, which a swap that ended left some of.
+/// with no journal, which a swap that ended left some of. Never what is not
+/// this user's alone, which no swap made.
 pub fn sweep(target: &Path, old: &Path) {
     let bin = bin_of(target);
-    if journal(old).is_none() && old.is_dir() {
+    if own_dir(old) && journal(old).is_none() {
         let _ = empty(old, &bin);
     }
-    for (_, path, _) in entries(&bin).unwrap_or_default() {
-        let _ = remove(&path);
+    if own_dir(&bin) {
+        for entry in std::fs::read_dir(&bin).into_iter().flatten().flatten() {
+            let _ = remove(&entry.path());
+        }
+        let _ = std::fs::remove_dir(&bin);
     }
-    let _ = std::fs::remove_dir(&bin);
 }
 
 /// Lets go of `old`, its journal first: from then on nothing in it counts.
 fn empty(old: &Path, bin: &Path) -> Result<(), String> {
+    if !own_dir(old) {
+        return Err(format!("{} is not a folder of this user's alone", old.display()));
+    }
     match std::fs::remove_file(old.join(JOURNAL)) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {err}", old.display())),
         _ => {}
     }
-    for dir in [old.join(FILES), old.to_path_buf()] {
-        for (_, path, _) in entries(&dir).unwrap_or_default() {
-            if path != old.join(FILES) {
-                discard(&path, bin)?;
-            }
+    let (files, folders) = under(old)?;
+    for file in files {
+        let at = old.join(file);
+        if remove(&at).is_err() {
+            discard(&at, bin)?;
         }
-        let _ = std::fs::remove_dir(&dir);
     }
+    for folder in folders {
+        let _ = std::fs::remove_dir(old.join(folder));
+    }
+    let _ = std::fs::remove_dir(old);
     let _ = std::fs::remove_dir(bin);
     Ok(())
 }
 
-/// Puts a new version in `target`'s place: the one there (`version`) moved to
-/// `old`, then `install` run, which fills `target`. Where any of it fails the
+/// Fails when a folder of the app's that is there is a link: what is in it is
+/// somewhere else, and not the installer's.
+fn no_links(target: &Path, lists: &[&Shipped]) -> Result<(), String> {
+    if there(target) && !real_dir(target) {
+        return Err(format!("{} is a link", target.display()));
+    }
+    for folder in lists.iter().flat_map(|list| list.folders()) {
+        let at = target.join(folder);
+        if there(&at) && !real_dir(&at) {
+            return Err(format!("{} is a link, or no folder", at.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Removes the folders of the app's that are left empty: one that holds a
+/// file of the person's stays.
+fn drop_folders(target: &Path, lists: &[&Shipped]) {
+    for list in lists {
+        for folder in list.folders() {
+            let _ = std::fs::remove_dir(target.join(folder));
+        }
+    }
+}
+
+/// Puts the version `to` in the place of `version`, in `target`: the files of
+/// the one there moved to `old`, then `install` run, which fills `target`.
+/// It is in once every file on its own list is. Where any of it fails the
 /// version before is put back, and why is said. Never while one is kept
 /// already: it is the one to go back to.
-pub fn swap(target: &Path, old: &Path, version: &str, install: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+pub fn swap(target: &Path, old: &Path, version: &str, to: &str, install: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     if journal(old).is_some() {
         return Err("an earlier update has not settled".into());
     }
+    let mine = shipped::read(target)?;
+    no_links(target, &[&mine])?;
     sweep(target, old);
+    // Whatever is there still would be put back as this version's.
+    if there(old) {
+        return Err(format!("{} could not be cleared of what an earlier update left", old.display()));
+    }
+    // Asked before anything is moved: putting back needs it.
+    if there(&bin_of(target)) && !own_dir(&bin_of(target)) {
+        return Err(format!("{} is not a folder of this user's alone", bin_of(target).display()));
+    }
+    make_own_dir(old)?;
     let done = (|| {
-        said(old, std::fs::create_dir_all(old.join(FILES)))?;
-        write_journal(old, Phase::Moving, version)?;
-        for (name, path) in owned_in(target)? {
-            said(&path, rename(&path, &old.join(FILES).join(name)))?;
-        }
-        write_journal(old, Phase::Installing, version)?;
-        install()?;
-        for name in NEEDED {
-            if !target.join(name).is_file() {
-                return Err(format!("the installer put no {name} in place"));
+        write_journal(old, Phase::Moving, version, to)?;
+        let mut files: Vec<&Path> = mine.files.iter().map(|(file, _)| file.as_path()).collect();
+        files.sort_by_key(|file| *file == Path::new(MAIN_PROGRAM));
+        for file in files {
+            let (from, kept) = (target.join(file), old.join(FILES).join(file));
+            // One a virus scanner took, say: the new version brings its own.
+            if there(&from) {
+                let folder = kept.parent().expect("under old");
+                said(folder, std::fs::create_dir_all(folder))?;
+                said(&from, rename(&from, &kept))?;
             }
         }
-        write_journal(old, Phase::Swapped, version)
+        drop_folders(target, &[&mine]);
+        // An installer a person stopped may have left its own.
+        let part = target.join(shipped::PART);
+        if there(&part) {
+            discard(&part, &bin_of(target))?;
+        }
+        write_journal(old, Phase::Installing, version, to)?;
+        install()?;
+        let new = shipped::read(target).map_err(|why| format!("the installer put no version in place: {why}"))?;
+        if new.version != to {
+            return Err(format!("the installer put {} in place", new.version));
+        }
+        new.whole(target).map_err(|why| format!("the installer left some of it out: {why}"))?;
+        write_journal(old, Phase::Swapped, version, to)
     })();
     done.map_err(|why: String| match restore(target, old) {
         Ok(_) => why,
@@ -216,20 +333,38 @@ pub fn swap(target: &Path, old: &Path, version: &str, install: impl FnOnce() -> 
 /// taken out and the ones before moved back. The version that is back; none
 /// when there was no swap to undo.
 pub fn restore(target: &Path, old: &Path) -> Result<Option<String>, String> {
-    let Some(Journal { phase, version }) = journal(old) else { return Ok(None) };
-    let bin = bin_of(target);
+    let Some(Journal { phase, version, to }) = journal(old) else { return Ok(None) };
+    let (bin, kept) = (bin_of(target), old.join(FILES));
     said(target, std::fs::create_dir_all(target))?;
+    // The installer's own, as far as it came, and the names of the version
+    // before: every file of that one is in `files/`, so what has them now is
+    // the new one's.
+    let lists: Vec<Shipped> = [shipped::read_as(target, shipped::PART), shipped::read(target), shipped::read(&kept)].into_iter().flatten().collect();
+    let lists: Vec<&Shipped> = lists.iter().collect();
+    no_links(target, &lists)?;
     if phase != Phase::Moving {
-        // Every entry of the version before is in `files/`: what the
-        // installer's names are on now is the new one's.
-        write_journal(old, Phase::Clearing, &version)?;
-        for (_, path) in owned_in(target)? {
-            discard(&path, &bin)?;
+        write_journal(old, Phase::Clearing, &version, &to)?;
+        // The lists last: cut short, this is taken up again by them.
+        let is_list = |file: &Path| file == Path::new(shipped::LIST) || file == Path::new(shipped::PART);
+        let files = lists.iter().flat_map(|list| &list.files).map(|(file, _)| file.as_path()).filter(|file| !is_list(file));
+        for file in files.chain([Path::new(shipped::LIST), Path::new(shipped::PART)]) {
+            let at = target.join(file);
+            if there(&at) {
+                discard(&at, &bin)?;
+            }
         }
-        write_journal(old, Phase::Moving, &version)?;
+        drop_folders(target, &lists);
+        write_journal(old, Phase::Moving, &version, &to)?;
     }
-    for (name, path, _) in entries(&old.join(FILES))? {
-        said(&path, rename(&path, &target.join(name)))?;
+    if there(&kept) {
+        let (mut files, _) = under(&kept)?;
+        files.sort_by_key(|file| file != Path::new(MAIN_PROGRAM));
+        for file in files {
+            let (from, back) = (kept.join(&file), target.join(&file));
+            let folder = back.parent().expect("under target");
+            said(folder, std::fs::create_dir_all(folder))?;
+            said(&from, rename(&from, &back))?;
+        }
     }
     empty(old, &bin)?;
     Ok(Some(version))
@@ -240,19 +375,71 @@ pub fn keep(target: &Path, old: &Path) -> Result<(), String> {
     empty(old, &bin_of(target))
 }
 
+/// Where a swap stands, as the app starts or its helper does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// There is none to finish.
+    Settled,
+    /// The new version is in, and is to prove itself.
+    Probation,
+    /// It was cut short, or the new version asked to be taken out: it is to
+    /// be undone ([`restore`]).
+    Unsettled,
+}
+
+/// Where the swap at `target` stands. What a person has installed there since
+/// is theirs to keep, whichever version it is: once all of it is in, and it is
+/// not the one the swap put there, the version kept is let go of. A new
+/// version whose helper ended just after its installer goes on probation.
+pub fn standing(target: &Path, old: &Path) -> Result<Standing, String> {
+    let Some(Journal { phase, version, to }) = journal(old) else { return Ok(Standing::Settled) };
+    let whole = shipped::read(target).ok().filter(|list| list.whole(target).is_ok()).map(|list| list.version);
+    match whole {
+        Some(there) if there != to => {
+            keep(target, old)?;
+            Ok(Standing::Settled)
+        }
+        Some(_) if phase == Phase::Installing => {
+            write_journal(old, Phase::Swapped, &version, &to)?;
+            Ok(Standing::Probation)
+        }
+        _ if phase == Phase::Swapped && !put_back_asked(old) => Ok(Standing::Probation),
+        _ => Ok(Standing::Unsettled),
+    }
+}
+
 /// The new version did not come up: it is to be taken out once it has ended.
 pub fn ask_put_back(old: &Path) -> Result<(), String> {
-    said(old, std::fs::write(old.join(PUT_BACK), b""))
+    if !own_dir(old) {
+        return Err(format!("{} is not a folder of this user's alone", old.display()));
+    }
+    let at = old.join(PUT_BACK);
+    said(&at, crate::update::create_private(&at).map(drop))
 }
 
 pub fn put_back_asked(old: &Path) -> bool {
-    on_probation(old) && old.join(PUT_BACK).exists()
+    on_probation(old) && there(&old.join(PUT_BACK))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    /// What is in the folder and is not the installer's: the command line's,
+    /// which shares it, and programs and files a person had there before,
+    /// beside Pill's and within its own folders.
+    const THEIRS: [(&str, &str); 9] = [
+        ("bin/pill.exe", "cli"),
+        ("share/pill/app/index.html", "cli"),
+        ("manifest_seq", "7"),
+        ("ffmpeg.exe", "theirs"),
+        ("helper.dll", "theirs"),
+        ("plugins/theirs.txt", "theirs"),
+        ("app/theirs.txt", "theirs"),
+        ("app/assets/theirs/deep.js", "theirs"),
+        ("notices/theirs/LICENSE", "theirs"),
+    ];
 
     struct Scratch(PathBuf);
     impl Scratch {
@@ -262,8 +449,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let scratch = Scratch(dir);
             lay(&scratch.target(), "1", "old-only.dll");
-            // The command line's, which shares the folder.
-            for (file, text) in [("bin/pill.exe", "cli"), ("share/pill/app/index.html", "cli"), ("manifest_seq", "7")] {
+            for (file, text) in THEIRS {
                 put(&scratch.target().join(file), text);
             }
             scratch
@@ -275,7 +461,23 @@ mod tests {
             crate::update::old_of(&self.target())
         }
         fn swap(&self, install: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
-            swap(&self.target(), &self.old(), "1.0.0", install)
+            swap(&self.target(), &self.old(), "1", "2", install)
+        }
+        /// Swapped for version 2, on probation.
+        fn swapped(name: &str) -> Scratch {
+            let s = Scratch::new(name);
+            s.swap(|| {
+                lay(&s.target(), "2", "new-only.dll");
+                Ok(())
+            })
+            .unwrap();
+            s
+        }
+        /// Every one of [`THEIRS`], as it was.
+        fn theirs_stay(&self) {
+            for (file, text) in THEIRS {
+                assert_eq!(std::fs::read_to_string(self.target().join(file)).ok().as_deref(), Some(text), "{file}");
+            }
         }
         /// Every file under the app's folder, and what it says.
         fn holds(&self) -> BTreeMap<String, String> {
@@ -294,7 +496,8 @@ mod tests {
             out
         }
         fn nothing_left_beside(&self) {
-            assert_eq!(entries(&self.0).unwrap().len(), 1, "{:?}", entries(&self.0));
+            let beside: Vec<_> = std::fs::read_dir(&self.0).unwrap().flatten().map(|entry| entry.file_name()).collect();
+            assert_eq!(beside.len(), 1, "{beside:?}");
         }
     }
     impl Drop for Scratch {
@@ -309,18 +512,32 @@ mod tests {
     }
 
     /// The installer's files of `version`, one of them that version's alone.
+    fn named(version: &str, only: &str) -> Vec<String> {
+        let mut all: Vec<String> = ["Pill.exe", "pill-hub.exe", "pill-node.exe", "pill-watchdog.exe", "uninstall.exe", "krun.dll", "app/index.html", "plugins/linq/pill-plugin.json", "notices/LICENSE", only].map(Into::into).into();
+        all.push(format!("app/assets/{version}.js"));
+        all
+    }
+
+    /// Puts them in `target`, the list among them.
     fn lay(target: &Path, version: &str, only: &str) {
-        for file in ["Pill.exe", "pill-hub.exe", "pill-node.exe", "pill-watchdog.exe", "uninstall.exe", "krun.dll", "app/index.html", "notices/LICENSE", only] {
-            put(&target.join(file), version);
+        let mut files = serde_json::Map::new();
+        for file in named(version, only) {
+            put(&target.join(&file), version);
+            // As the build does: the uninstaller's size is not known.
+            files.insert(file.clone(), if file == "uninstall.exe" { serde_json::Value::Null } else { version.len().into() });
         }
-        put(&target.join(format!("app/assets/{version}.js")), version);
+        files.insert(shipped::LIST.into(), serde_json::Value::Null);
+        put(&target.join(shipped::LIST), &serde_json::json!({ "version": version, "files": files }).to_string());
     }
 
     #[test]
     fn a_new_version_goes_in_whole_and_the_one_before_goes_once_it_came_up() {
         let s = Scratch::new("in");
         s.swap(|| {
-            assert!(!s.target().join("Pill.exe").exists() && !s.target().join("app").exists(), "the installer finds none of the version before");
+            for file in named("1", "old-only.dll") {
+                assert!(!s.target().join(&file).exists(), "the installer finds none of the version before: {file}");
+            }
+            assert!(!s.target().join("plugins/linq").exists(), "nor a folder left empty");
             lay(&s.target(), "2", "new-only.dll");
             Ok(())
         })
@@ -328,11 +545,13 @@ mod tests {
         let now = s.holds();
         assert_eq!((now["Pill.exe"].as_str(), now["app/index.html"].as_str(), now["new-only.dll"].as_str()), ("2", "2", "2"));
         assert!(!now.contains_key("old-only.dll") && !now.contains_key("app/assets/1.js"), "nothing of the version before is mixed in: {now:?}");
-        assert_eq!((now["bin/pill.exe"].as_str(), now["share/pill/app/index.html"].as_str(), now["manifest_seq"].as_str()), ("cli", "cli", "7"), "the command line's is not touched");
+        s.theirs_stay();
         assert!(on_probation(&s.old()));
+        assert_eq!(standing(&s.target(), &s.old()).unwrap(), Standing::Probation);
         assert_eq!(s.swap(|| panic!("never over the one to go back to")).unwrap_err(), "an earlier update has not settled");
         keep(&s.target(), &s.old()).unwrap();
         assert!(!on_probation(&s.old()));
+        assert_eq!(standing(&s.target(), &s.old()).unwrap(), Standing::Settled);
         assert_eq!(s.holds(), now);
         s.nothing_left_beside();
     }
@@ -346,62 +565,103 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        // What the command line put there meanwhile stays.
+        // What the command line, or the person, put there meanwhile stays.
         put(&s.target().join("manifest_seq"), "8");
+        put(&s.target().join("app/later.txt"), "theirs");
         assert!(!put_back_asked(&s.old()));
         ask_put_back(&s.old()).unwrap();
+        ask_put_back(&s.old()).unwrap();
         assert!(put_back_asked(&s.old()));
-        assert_eq!(restore(&s.target(), &s.old()).unwrap().as_deref(), Some("1.0.0"));
+        assert_eq!(standing(&s.target(), &s.old()).unwrap(), Standing::Unsettled);
+        assert_eq!(restore(&s.target(), &s.old()).unwrap().as_deref(), Some("1"));
         let mut want = before;
         want.insert("manifest_seq".into(), "8".into());
+        want.insert("app/later.txt".into(), "theirs".into());
         assert_eq!(s.holds(), want);
         s.nothing_left_beside();
         assert_eq!(restore(&s.target(), &s.old()).unwrap(), None, "nothing to undo");
     }
 
+    /// NSIS, silent, leaves out a file it cannot write and ends with 0: every file on the new version's list is looked for.
     #[test]
-    fn an_installer_that_fails_or_leaves_a_program_out_changes_nothing() {
+    fn an_installer_that_fails_or_leaves_anything_out_changes_nothing() {
         let s = Scratch::new("fails");
         let before = s.holds();
-        let half = || {
-            put(&s.target().join("Pill.exe"), "2");
-            put(&s.target().join("app/index.html"), "2");
+        let tried = |install: &dyn Fn() -> Result<(), String>, why: &str| {
+            assert_eq!(s.swap(install).unwrap_err(), why);
+            assert_eq!(s.holds(), before, "{why}");
+            s.nothing_left_beside();
         };
-        let failed = s.swap(|| {
-            half();
-            Err("it ended with 2".into())
-        });
-        assert_eq!(failed.unwrap_err(), "it ended with 2");
-        assert_eq!(s.holds(), before);
-        let short = s.swap(|| {
-            half();
-            Ok(())
-        });
-        assert_eq!(short.unwrap_err(), "the installer put no pill-hub.exe in place");
+        let all = || lay(&s.target(), "2", "new-only.dll");
+        // Cut off with its first list and a few files written.
+        let some = || {
+            all();
+            std::fs::rename(s.target().join(shipped::LIST), s.target().join(shipped::PART)).unwrap();
+            std::fs::remove_file(s.target().join("pill-hub.exe")).unwrap();
+        };
+        tried(
+            &|| {
+                some();
+                Err("it ended with 2".into())
+            },
+            "it ended with 2",
+        );
+        for file in named("2", "new-only.dll") {
+            let name = PathBuf::from_iter(file.split('/'));
+            tried(
+                &|| {
+                    all();
+                    std::fs::remove_file(s.target().join(&file)).unwrap();
+                    Ok(())
+                },
+                &format!("the installer left some of it out: no {}", name.display()),
+            );
+        }
+        tried(
+            &|| {
+                all();
+                put(&s.target().join("krun.dll"), "half of it");
+                Ok(())
+            },
+            "the installer left some of it out: krun.dll of 10 bytes, not 1",
+        );
+        tried(
+            &|| {
+                lay(&s.target(), "3", "new-only.dll");
+                Ok(())
+            },
+            "the installer put 3 in place",
+        );
+        assert!(s.swap(|| Ok(())).unwrap_err().starts_with("the installer put no version in place"));
         assert_eq!(s.holds(), before);
         s.nothing_left_beside();
     }
 
-    /// Cut short after any number of its steps, by the end of Windows' session, a swap is undone at the next sign-in; and
+    /// Cut short after any number of its steps, by the end of Windows' session, a swap is undone at the next start; and
     /// so is one whose undoing was cut short.
     #[test]
     fn a_swap_cut_short_anywhere_is_undone() {
-        let names = |s: &Scratch| owned_in(&s.target()).unwrap();
-        let count = names(&Scratch::new("cut-count")).len();
+        let names = |version: &str, only: &str| -> Vec<String> { named(version, only).into_iter().chain([shipped::LIST.to_owned()]).collect() };
+        let count = names("1", "old-only.dll").len();
         for moved in 0..=count {
             let s = Scratch::new("cut-moving");
             let before = s.holds();
-            std::fs::create_dir_all(s.old().join(FILES)).unwrap();
-            write_journal(&s.old(), Phase::Moving, "1.0.0").unwrap();
-            for (name, path) in names(&s).into_iter().take(moved) {
-                std::fs::rename(path, s.old().join(FILES).join(name)).unwrap();
+            make_own_dir(&s.old()).unwrap();
+            write_journal(&s.old(), Phase::Moving, "1", "2").unwrap();
+            for file in names("1", "old-only.dll").iter().take(moved) {
+                let kept = s.old().join(FILES).join(file);
+                std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+                std::fs::rename(s.target().join(file), kept).unwrap();
             }
-            assert!(!on_probation(&s.old()));
-            assert_eq!(restore(&s.target(), &s.old()).unwrap().as_deref(), Some("1.0.0"));
+            // None moved: the version before is whole, and there is nothing to undo.
+            let want = if moved == 0 { Standing::Settled } else { Standing::Unsettled };
+            assert_eq!(standing(&s.target(), &s.old()).unwrap(), want, "{moved} moved");
+            restore(&s.target(), &s.old()).unwrap();
             assert_eq!(s.holds(), before, "cut short with {moved} moved");
             s.nothing_left_beside();
         }
-        for cleared in 0..=count {
+        let count = names("2", "new-only.dll").len();
+        for (cleared, list) in (0..=count).flat_map(|n| [(n, shipped::LIST), (n, shipped::PART)]) {
             let s = Scratch::new("cut-clearing");
             let before = s.holds();
             s.swap(|| {
@@ -409,20 +669,69 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-            write_journal(&s.old(), if cleared == 0 { Phase::Installing } else { Phase::Clearing }, "1.0.0").unwrap();
-            for (_, path) in names(&s).into_iter().take(cleared) {
-                remove(&path).unwrap();
+            write_journal(&s.old(), Phase::Clearing, "1", "2").unwrap();
+            for file in names("2", "new-only.dll").iter().take(cleared) {
+                std::fs::remove_file(s.target().join(file)).unwrap();
             }
+            if cleared < count {
+                std::fs::rename(s.target().join(shipped::LIST), s.target().join(list)).unwrap();
+            }
+            assert_eq!(standing(&s.target(), &s.old()).unwrap(), Standing::Unsettled);
             restore(&s.target(), &s.old()).unwrap();
             assert_eq!(s.holds(), before, "cut short with {cleared} taken out");
             s.nothing_left_beside();
         }
     }
 
+    /// The helper ended while the installer ran, or just after: what is in place decides.
+    #[test]
+    fn an_installation_cut_short_is_judged_by_what_is_in_place() {
+        // The new version, whole: on probation, as if the helper had said so.
+        let s = Scratch::swapped("cut-installed");
+        write_journal(&s.old(), Phase::Installing, "1", "2").unwrap();
+        assert_eq!(standing(&s.target(), &s.old()).unwrap(), Standing::Probation);
+        assert!(on_probation(&s.old()));
+        // Not whole: undone.
+        let s = Scratch::swapped("cut-installing");
+        write_journal(&s.old(), Phase::Installing, "1", "2").unwrap();
+        std::fs::remove_file(s.target().join("krun.dll")).unwrap();
+        assert_eq!(standing(&s.target(), &s.old()).unwrap(), Standing::Unsettled);
+        // Nothing of either in place: the version before comes back.
+        std::fs::remove_dir_all(s.target()).unwrap();
+        assert_eq!(standing(&s.target(), &s.old()).unwrap(), Standing::Unsettled);
+        assert_eq!(restore(&s.target(), &s.old()).unwrap().as_deref(), Some("1"));
+        assert_eq!(std::fs::read_to_string(s.target().join("Pill.exe")).unwrap(), "1");
+    }
+
+    /// A person who installs a version by hand over a swap that was cut short keeps it, newer or older than the ones it was
+    /// between, and it is never put back to the one before.
+    #[test]
+    fn a_version_installed_by_hand_since_is_kept() {
+        for phase in [Phase::Moving, Phase::Installing, Phase::Swapped, Phase::Clearing] {
+            for (version, asked) in [("3", false), ("3", true), ("0.9", false), ("1", false)] {
+                let s = Scratch::swapped("by-hand");
+                if asked {
+                    ask_put_back(&s.old()).unwrap();
+                }
+                write_journal(&s.old(), phase, "1", "2").unwrap();
+                lay(&s.target(), version, "by-hand.dll");
+                let now = s.holds();
+                assert_eq!(standing(&s.target(), &s.old()).unwrap(), Standing::Settled, "{phase:?} {version}");
+                assert_eq!(restore(&s.target(), &s.old()).unwrap(), None);
+                assert_eq!(s.holds(), now, "{phase:?} {version}");
+                s.nothing_left_beside();
+            }
+        }
+    }
+
     #[test]
     fn what_a_swap_left_behind_is_swept_and_never_one_that_counts() {
         let s = Scratch::new("sweep");
+        for dir in [s.old(), bin_of(&s.target())] {
+            make_own_dir(&dir).unwrap();
+        }
         put(&s.old().join(FILES).join("pill-gateway.exe"), "it ran still");
+        put(&s.old().join(FILES).join("app/assets/1.js"), "and this");
         put(&bin_of(&s.target()).join("0-pill-gateway.exe"), "so did this");
         sweep(&s.target(), &s.old());
         s.nothing_left_beside();
@@ -435,22 +744,64 @@ mod tests {
         assert!(on_probation(&s.old()) && s.old().join(FILES).join("Pill.exe").exists());
     }
 
+    /// Makes `link` lead to the folder `to`.
+    fn link_dir(to: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, link).unwrap();
+        #[cfg(windows)]
+        crate::win_os::make_junction(link, to);
+    }
+
+    /// A folder elsewhere, that a link planted in the place of one of Pill's leads to: nothing in it is moved or removed.
     #[test]
-    fn the_installers_files_are_told_from_the_command_lines() {
-        for (name, is_dir) in [("Pill.exe", false), ("pill-hub.exe", false), ("KRUN.DLL", false), ("uninstall.exe", false), ("app", true), ("Plugins", true), ("notices", true)] {
-            assert!(owned(name, is_dir), "{name}");
+    fn a_link_in_the_place_of_a_folder_is_never_followed() {
+        let elsewhere = |s: &Scratch| {
+            let dir = std::env::temp_dir().join(format!("{}-elsewhere", s.0.file_name().unwrap().to_string_lossy()));
+            let _ = std::fs::remove_dir_all(&dir);
+            for file in ["journal.json", "files/Pill.exe", "index.html", "keep.txt"] {
+                put(&dir.join(file), "elsewhere");
+            }
+            Scratch(dir)
+        };
+        let whole = |dir: &Scratch| ["journal.json", "files/Pill.exe", "index.html", "keep.txt"].iter().all(|file| std::fs::read_to_string(dir.0.join(file)).ok().as_deref() == Some("elsewhere"));
+        type Place = fn(&Scratch) -> PathBuf;
+        let places: [(&str, Place); 3] = [("old", |s| s.old()), ("bin", |s| bin_of(&s.target())), ("app", |s| s.target().join("app"))];
+        for (what, place) in places {
+            let s = Scratch::new(&format!("link-{what}"));
+            let other = elsewhere(&s);
+            if what == "app" {
+                std::fs::remove_dir_all(place(&s)).unwrap();
+            }
+            link_dir(&other.0, &place(&s));
+            let before = s.holds();
+            sweep(&s.target(), &s.old());
+            assert_eq!(journal(&s.old()), None);
+            let swapped = s.swap(|| {
+                lay(&s.target(), "2", "new-only.dll");
+                Err("stopped".into())
+            });
+            assert!(swapped.is_err(), "{what}");
+            assert!(whole(&other), "{what}: what the link leads to is as it was");
+            assert!(std::fs::symlink_metadata(place(&s)).unwrap().file_type().is_symlink(), "{what}: and the link");
+            assert_eq!(s.holds(), before, "{what}: refused before anything is moved");
+            assert!(standing(&s.target(), &s.old()).is_ok());
+            remove(&place(&s)).unwrap();
+            assert!(whole(&other), "{what}: a link is removed itself");
         }
-        for (name, is_dir) in [("bin", true), ("share", true), ("manifest_seq", false), ("app", false), ("tools.exe", true), ("notes.txt", false)] {
-            assert!(!owned(name, is_dir), "{name}");
-        }
-        // Every folder and file the bundle puts beside Pill.exe is one of them.
+        // One within what is let go of goes itself.
+        let s = Scratch::swapped("link-within");
+        let other = elsewhere(&s);
+        link_dir(&other.0, &s.old().join(FILES).join("planted"));
+        keep(&s.target(), &s.old()).unwrap();
+        assert!(whole(&other));
+        s.nothing_left_beside();
+    }
+
+    /// Every file the bundle's configuration puts beside the program is one a list may name.
+    #[test]
+    fn the_program_is_named_as_the_bundle_names_it() {
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.windows.conf.json")).unwrap();
         assert_eq!(format!("{}.exe", conf["mainBinaryName"].as_str().unwrap()), MAIN_PROGRAM);
-        for to in conf["bundle"]["resources"].as_object().unwrap().values() {
-            let to = to.as_str().unwrap();
-            let (top, is_dir) = to.split_once('/').map_or((to, false), |(top, _)| (top, true));
-            assert!(owned(top, is_dir), "{to}");
-        }
     }
 
     /// A program that still runs can be moved out of the way, not removed: the swap goes on around it, and it goes later.
@@ -459,6 +810,7 @@ mod tests {
     fn a_program_that_still_runs_is_moved_out_of_the_way() {
         let s = Scratch::new("runs");
         let gateway = s.target().join("pill-gateway.exe");
+        lay(&s.target(), "1", "pill-gateway.exe");
         std::fs::copy(PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32\\ping.exe"), &gateway).unwrap();
         let mut runs = std::process::Command::new(&gateway).args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
         s.swap(|| {
