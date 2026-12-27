@@ -478,6 +478,7 @@ impl Relay {
                 attempt = HubConnection::connect_with(&origin, identity.clone(), self.options.clone()) => attempt,
                 _ = stop.changed() => return,
             };
+            let reached = attempt.is_ok();
             match attempt {
                 Ok(mut connection) => {
                     let since = Instant::now();
@@ -543,8 +544,16 @@ impl Relay {
                         }
                     }
                     let why = connection.disconnect();
-                    if why.as_ref().is_some_and(|d| d.code == pill_link_protocol::close::REPLACED) {
-                        replaced = if since.elapsed() >= self.options.replaced_reset_after { 1 } else { replaced.saturating_add(1) };
+                    let taken = why.as_ref().is_some_and(|d| d.code == pill_link_protocol::close::REPLACED);
+                    replaced = if !taken {
+                        0
+                    } else if since.elapsed() >= self.options.replaced_reset_after {
+                        1
+                    } else {
+                        replaced.saturating_add(1)
+                    };
+                    eprintln!("{}", dropped_line(why.as_ref(), since.elapsed(), replaced));
+                    if taken {
                         let said = "another process with this hub's key took its place at the relay".to_owned();
                         if replaced >= most_replaced {
                             self.set(RelayState::Replaced, Some(&origin), Some(said));
@@ -560,7 +569,6 @@ impl Relay {
                         }
                         continue;
                     }
-                    replaced = 0;
                     if since.elapsed() > Duration::from_secs(60) {
                         backoff = BACKOFF_FIRST;
                     }
@@ -578,8 +586,12 @@ impl Relay {
             // lost the relay together do not all dial at one moment.
             let half = backoff / 2;
             let jitter = Duration::from_millis(u64::from(rand_u16()) % (half.as_millis() as u64).max(1));
+            let wait = half + jitter;
+            if !reached {
+                eprintln!("{}", unreached_line(last_error.as_deref().unwrap_or_default(), wait));
+            }
             tokio::select! {
-                _ = tokio::time::sleep(half + jitter) => {}
+                _ = tokio::time::sleep(wait) => {}
                 _ = stop.changed() => return,
             }
             backoff = (backoff * 2).min(BACKOFF_MOST);
@@ -647,6 +659,31 @@ pub async fn serve_card(cards: Arc<Cards>, card: pill_link_client::CardRequest) 
         }
     }
     reply.finish();
+}
+
+/// The most characters of what a relay or the network said that go on the
+/// hub's log.
+const SAID_MOST: usize = 200;
+
+/// What a relay or the network said, for the hub's log: quoted, on one line
+/// whatever it holds, at most [`SAID_MOST`] characters of it.
+fn quoted(said: &str) -> String {
+    format!("{:?}", said.chars().take(SAID_MOST).collect::<String>())
+}
+
+/// What the hub's log says of a relay connection that ended by itself (one
+/// the hub let go of is not said): never the relay's address, the hub's id
+/// or anything of its key. `streak` is how many times running another
+/// process took the hub's place.
+fn dropped_line(why: Option<&pill_link_client::Disconnect>, uptime: Duration, streak: u32) -> String {
+    let (code, reason) = why.map_or(("none".to_owned(), ""), |d| (d.code.to_string(), d.reason.as_str()));
+    format!("pill-hub: the relay connection ended: code={code} reason={} uptime_ms={} replaced_streak={streak}", quoted(reason), uptime.as_millis())
+}
+
+/// What the hub's log says of a relay it could not connect to, tried again
+/// after `wait`.
+fn unreached_line(error: &str, wait: Duration) -> String {
+    format!("pill-hub: the relay was not reached: error={} backoff_ms={}", quoted(error), wait.as_millis())
 }
 
 /// What the relay wants now: an origin, and which turn on of the relay
@@ -957,6 +994,19 @@ mod tests {
         assert_eq!(UNAUTH_TUNNEL_TIMEOUT, Duration::from_secs(15));
         assert_eq!(unauth_limit(None), UNAUTH_TUNNEL_LIMIT);
         assert_eq!((unauth_limit(Some(0)), unauth_limit(Some(64)), unauth_limit(Some(u64::MAX))), (1, 64, UNAUTH_TUNNEL_LIMIT_MOST));
+    }
+
+    /// A relay's own words reach the hub's log on one line, quoted and cut.
+    #[test]
+    fn the_log_says_why_the_relay_went_on_one_line() {
+        let gone = pill_link_client::Disconnect { code: 4013, reason: "taken\npill-hub: made up \"line\"\u{1b}[31m".into() };
+        assert_eq!(
+            dropped_line(Some(&gone), Duration::from_millis(1_234), 2),
+            r#"pill-hub: the relay connection ended: code=4013 reason="taken\npill-hub: made up \"line\"\u{1b}[31m" uptime_ms=1234 replaced_streak=2"#
+        );
+        assert_eq!(dropped_line(None, Duration::ZERO, 0), r#"pill-hub: the relay connection ended: code=none reason="" uptime_ms=0 replaced_streak=0"#);
+        assert_eq!(unreached_line("timed out: connecting to the relay", Duration::from_millis(250)), r#"pill-hub: the relay was not reached: error="timed out: connecting to the relay" backoff_ms=250"#);
+        assert_eq!(quoted(&"é".repeat(1_000)).chars().count(), SAID_MOST + 2);
     }
 
     #[test]

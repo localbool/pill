@@ -2731,7 +2731,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "files.download_link",
-            description: "A temporary public link to one file (to 2 GiB, streamed) for curl, Run Cloud or CI: a `path` where this thread runs (or on `node`), or a kept `attachment`. One download within 5 minutes by default. Needs pill.link on.",
+            description: "A temporary public link to one file (to 2 GiB) for curl, Run Cloud or CI: a `path` (here or on `node`) or a kept `attachment`. One download in 5 minutes by default; `max_downloads` 2-5 lets a large one resume (HTTP `Range`, `curl -C -`) within `ttl_seconds`. Needs pill.link on.",
             args: schema_of::<DownloadLinkArgs>(),
         },
         ReadSpec {
@@ -3118,6 +3118,22 @@ pub fn read_names() -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `files.download_link` says how a large file's download is resumed (a
+    /// link of 2 to 5 takes `Range`, until its time is over), beside its
+    /// default of one.
+    #[test]
+    fn a_download_links_description_says_how_a_large_file_resumes() {
+        let specs = reads();
+        let spec = specs.iter().find(|spec| spec.name == DOWNLOAD_LINK_READ).expect("listed");
+        for said in ["public link", "One download in 5 minutes by default", "`max_downloads` 2-5 lets a large one resume", "HTTP `Range`", "`curl -C -`", "within `ttl_seconds`"] {
+            assert!(spec.description.contains(said), "{said}: {}", spec.description);
+        }
+        // The hub's cap (`tools::TOOL_DESCRIPTION_CHARS`): all of it listed.
+        assert!(spec.description.chars().count() <= 400, "{}", spec.description.len());
+        assert_eq!(DownloadLinkArgs::default().uses(), Ok(1), "one-shot unless asked");
+        assert_eq!(DOWNLOAD_LINK_USES_MOST, 5);
+    }
 
     /// `sandboxes_list` takes its own keys alone: a guessed filter
     /// (`thread`, `query`, `id`) is refused, naming it and the keys it

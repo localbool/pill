@@ -22,7 +22,12 @@
 //! [`KEPT_CHUNK`]s, a file on a machine (or a thread's cloud sandbox) in
 //! [`NODE_PIECE`]s through its [`PieceReader`] (which holds a thread's
 //! read to its walls piece by piece), each handed to the relay's stream,
-//! which waits for the relay's credit, as the caller reads.
+//! which waits for the relay's credit, as the caller reads. The next piece
+//! is asked for while one is sent, so at most two are held for a download.
+//!
+//! A download cut off after its head went out is said on the hub's log
+//! ([`Sending::cut_off`]): why, how far it got and how long it took, never
+//! which link or file.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -46,6 +51,8 @@ pub const MAX_GRANTS: usize = 256;
 pub const KEPT_CHUNK: usize = 64 << 10;
 /// What a file on a machine is read in: a node's largest piece.
 pub const NODE_PIECE: u64 = 1 << 20;
+/// How long after a piece failed mid-download it is asked for once more.
+const PIECE_RETRY_WAIT: Duration = Duration::from_millis(250);
 /// The longest URL segment naming the file (pill-link's asset segment).
 const SEGMENT_MOST: usize = 128;
 /// The longest file name a link is given, in characters.
@@ -539,6 +546,53 @@ async fn send_head(reply: &mut CardReply, cleared: &mut watch::Receiver<u64>, he
     }
 }
 
+/// A download whose head went out: what the hub's log says of it should it
+/// be cut off.
+struct Sending {
+    /// `kept` or `pieces` ([`DownloadSource`]).
+    source: &'static str,
+    /// The `content-length` its head said.
+    declared: u64,
+    /// What the relay's stream took of it: whole reads (a [`KEPT_CHUNK`] or
+    /// a [`NODE_PIECE`]), so one cut off part way is not counted.
+    sent: u64,
+    /// When its head had gone out.
+    since: Instant,
+}
+
+impl Sending {
+    fn new(source: &'static str, declared: u64) -> Sending {
+        Sending { source, declared, sent: 0, since: Instant::now() }
+    }
+
+    /// Cuts it off, and says so on the hub's log, as the hub's other lines
+    /// are (it keeps no `tracing` subscriber). Only words of the hub's own
+    /// and numbers can be in it: never the link's token or address, the
+    /// file's name or path, or what a machine or the relay answered.
+    fn cut_off(&self, reply: CardReply, reason: &'static str) {
+        let Sending { source, declared, sent, since } = self;
+        eprintln!("pill-hub: a download was cut off: reason={reason:?} source={source} bytes_sent={sent} declared_len={declared} elapsed_ms={}", since.elapsed().as_millis());
+        reply.abort(reason);
+    }
+}
+
+/// Why a piece that failed cuts its download off, in the hub's own words:
+/// what the read said is matched against what the hub says itself, never
+/// passed on (a machine's own words may name the file).
+fn unread(why: &str) -> &'static str {
+    use crate::files::{FILE_CHANGED, MACHINE_DID_NOT_ANSWER, MACHINE_WENT_AWAY};
+    [FILE_CHANGED, MACHINE_DID_NOT_ANSWER, MACHINE_WENT_AWAY].into_iter().find(|said| *said == why).unwrap_or("read failed")
+}
+
+/// Why a download whose stream takes no more is cut off: the relay ended it
+/// (its caller went, a limit), or gave no room for the next frame in time.
+fn unsent(err: &pill_link_client::ClientError) -> &'static str {
+    match err {
+        pill_link_client::ClientError::Timeout(_) => "the relay gave no room in time",
+        _ => "the download's stream ended",
+    }
+}
+
 /// A kept file, opened as `attachment.file` opens it, its range streamed
 /// in [`KEPT_CHUNK`]s.
 #[allow(clippy::too_many_arguments)]
@@ -559,33 +613,32 @@ async fn stream_kept(served: Arc<Served>, mut claim: Claim, mut cleared: watch::
         return reply.abort(why);
     }
     claim.sent = true;
+    let mut sending = Sending::new("kept", len);
     let mut body = file.take(len);
     let mut buf = vec![0u8; KEPT_CHUNK];
-    let mut sent = 0u64;
-    while sent < len {
+    while sending.sent < len {
         let n = match unless_cleared(&mut cleared, body.read(&mut buf)).await {
-            None => return reply.abort("access changed"),
-            Some(Err(_)) => return reply.abort("read failed"),
-            Some(Ok(0)) => break,
+            None => return sending.cut_off(reply, "access changed"),
+            Some(Err(_)) => return sending.cut_off(reply, "read failed"),
+            Some(Ok(0)) => return sending.cut_off(reply, crate::files::FILE_CHANGED),
             Some(Ok(n)) => n,
         };
         match unless_cleared(&mut cleared, reply.body(&buf[..n])).await {
-            None => return reply.abort("access changed"),
-            // The relay ended the stream (the caller went, a limit).
-            Some(Err(_)) => return reply.abort("the download's stream ended"),
-            Some(Ok(())) => sent += n as u64,
+            None => return sending.cut_off(reply, "access changed"),
+            Some(Err(err)) => return sending.cut_off(reply, unsent(&err)),
+            Some(Ok(())) => sending.sent += n as u64,
         }
-    }
-    if sent < len {
-        return reply.abort("the file changed while it was read");
     }
     drop(claim);
     reply.finish();
 }
 
 /// A file on a machine: its first piece read before anything is said (a
-/// machine away is a 502, never a cut-off 200), then each next piece
-/// streamed as it comes.
+/// machine away is a 502, never a cut-off 200), then each piece sent while
+/// the next is read, at most two in memory. One that fails mid-download is
+/// asked for once more ([`PIECE_RETRY_WAIT`]), while its caller is there and
+/// the links stand; never once the file was seen to change (a piece that
+/// comes empty, or [`crate::files::FILE_CHANGED`]).
 async fn stream_pieces(served: Arc<Served>, mut claim: Claim, mut cleared: watch::Receiver<u64>, mut reply: CardReply, reader: Arc<dyn PieceReader>, (status, start, len): (u16, u64, u64), deadline: tokio::time::Instant) {
     let mut piece = if len == 0 {
         Vec::new()
@@ -601,27 +654,53 @@ async fn stream_pieces(served: Arc<Served>, mut claim: Claim, mut cleared: watch
         return reply.abort(why);
     }
     claim.sent = true;
+    let mut sending = Sending::new("pieces", len);
     let end = start + len;
     let mut cursor = start;
     while cursor < end {
-        let take = piece.len().min(usize::try_from(end - cursor).unwrap_or(usize::MAX));
-        match unless_cleared(&mut cleared, reply.body(&piece[..take])).await {
-            None => return reply.abort("access changed"),
-            Some(Err(_)) => return reply.abort("the download's stream ended"),
-            Some(Ok(())) => cursor += take as u64,
+        let this = std::mem::take(&mut piece);
+        let take = this.len().min(usize::try_from(end - cursor).unwrap_or(usize::MAX));
+        cursor += take as u64;
+        let ask = || reader.piece(cursor, (end - cursor).min(NODE_PIECE));
+        // The stream's end ends both, the read of the next piece dropped
+        // where it is; that read failing does not end this piece's sending.
+        let (stream, sent) = (&mut reply, &mut sending.sent);
+        let both = futures_util::future::try_join(
+            async move {
+                stream.body(&this[..take]).await?;
+                *sent += take as u64;
+                // Let go once sent, not once the next has come.
+                drop(this);
+                Ok::<(), pill_link_client::ClientError>(())
+            },
+            async { Ok(if cursor < end { Some(ask().await) } else { None }) },
+        );
+        let mut next = match unless_cleared(&mut cleared, both).await {
+            None => return sending.cut_off(reply, "access changed"),
+            Some(Err(err)) => return sending.cut_off(reply, unsent(&err)),
+            Some(Ok(((), None))) => break,
+            Some(Ok(((), Some(next)))) => next,
+        };
+        // A file seen to change is not read again: it may be back at its
+        // size by then, its new bytes after its old ones.
+        if next.as_ref().is_err_and(|why| why != crate::files::FILE_CHANGED) {
+            let again = async {
+                if !reply.is_closed() {
+                    tokio::time::sleep(PIECE_RETRY_WAIT).await;
+                }
+                if reply.is_closed() { None } else { Some(ask().await) }
+            };
+            next = match unless_cleared(&mut cleared, again).await {
+                None => return sending.cut_off(reply, "access changed"),
+                Some(None) => return sending.cut_off(reply, "the download's stream ended"),
+                Some(Some(next)) => next,
+            };
         }
-        if cursor >= end {
-            break;
-        }
-        // The piece sent is let go before the next is read: one piece in
-        // memory at a time.
-        drop(std::mem::take(&mut piece));
-        piece = match unless_cleared(&mut cleared, reader.piece(cursor, (end - cursor).min(NODE_PIECE))).await {
-            None => return reply.abort("access changed"),
-            Some(Ok(bytes)) if !bytes.is_empty() => bytes,
-            // Gone, refused, away or shorter than it was: cut off, never
-            // passed off as whole.
-            Some(_) => return reply.abort("read failed"),
+        // Cut off, never passed off as whole.
+        piece = match next {
+            Ok(bytes) if !bytes.is_empty() => bytes,
+            Ok(_) => return sending.cut_off(reply, crate::files::FILE_CHANGED),
+            Err(why) => return sending.cut_off(reply, unread(&why)),
         };
     }
     drop(claim);
@@ -816,6 +895,21 @@ mod tests {
 
     fn spec(name: &str, uses: u32) -> DownloadSpec {
         DownloadSpec { source: DownloadSource::Pieces(Arc::new(Nothing)), size: 10, media_type: "application/zip".into(), filename: name.into(), etag: None, ttl: Duration::from_secs(300), max_downloads: uses }
+    }
+
+    /// The log's reasons are the hub's own words: a machine's, which may
+    /// name the file, are never among them.
+    #[test]
+    fn a_cut_off_downloads_reason_is_the_hubs_own_words() {
+        use crate::files::{FILE_CHANGED, MACHINE_DID_NOT_ANSWER, MACHINE_WENT_AWAY};
+        for said in [FILE_CHANGED, MACHINE_DID_NOT_ANSWER, MACHINE_WENT_AWAY] {
+            assert_eq!(unread(said), said);
+        }
+        for said in ["", "/srv/private/a.zip: no such file", "the machine went away: /srv/private/a.zip"] {
+            assert_eq!(unread(said), "read failed", "{said}");
+        }
+        assert_eq!(unsent(&pill_link_client::ClientError::Timeout("waiting for the relay to grant room")), "the relay gave no room in time");
+        assert_eq!(unsent(&pill_link_client::ClientError::Closed { code: 4012, reason: "the stream ended".into() }), "the download's stream ended");
     }
 
     #[test]
