@@ -70,12 +70,16 @@ fn is_jar(program: &str) -> bool {
 }
 
 /// What a release is when a node installs it as the one file it is, never
-/// unpacked, or `None` for an archive (`pill-node`'s
-/// `stage_release_within`). A JAR the manifest pins no path in an archive
-/// for is the release itself, though it starts as a zip does; one that
+/// unpacked, or `None` for one it unpacks (`pill-node`'s
+/// `stage_release_within`): an archive, or any release the manifest pins a
+/// path in, which fails to unpack if it is no archive. A JAR with no path
+/// pinned is the release itself, though it starts as a zip does; one that
 /// starts otherwise is refused. Either is held to a file's cap.
 fn bare_release(bytes: &[u8], asset_path: Option<&str>, program: &str, limits: ArchiveLimits) -> Result<Option<&'static str>, String> {
-    let jar = asset_path.is_none() && is_jar(program);
+    if asset_path.is_some() {
+        return Ok(None);
+    }
+    let jar = is_jar(program);
     if !jar && archive_kind(bytes).is_some() {
         return Ok(None);
     }
@@ -231,6 +235,36 @@ fn a_bare_jar_is_one_file_and_an_archive_is_unpacked() {
     for (max_entry_bytes, max_total_bytes, fits) in [(size, size, true), (size - 1, size, false), (size, size - 1, false)] {
         let limits = ArchiveLimits { max_entry_bytes, max_total_bytes, ..NODE_LIMITS };
         assert_eq!(bare_release(zip, None, jar, limits).is_ok(), fits);
+    }
+}
+
+/// A bare program that is no JAR is held to a file's cap and the whole's,
+/// whichever is less, as a node holds it.
+#[test]
+fn a_bare_program_is_held_to_a_files_cap() {
+    let elf = b"\x7fELF a program";
+    let size = elf.len() as u64;
+    for (max_entry_bytes, max_total_bytes, fits) in [(size, size, true), (size - 1, size, false), (size, size - 1, false)] {
+        let limits = ArchiveLimits { max_entry_bytes, max_total_bytes, ..NODE_LIMITS };
+        let said = bare_release(elf, None, "tool", limits);
+        if fits {
+            assert_eq!(said, Ok(Some("a bare program")));
+        } else {
+            assert!(said.unwrap_err().contains("a node installs as one file"));
+        }
+    }
+}
+
+/// A release the manifest pins a path in is always unpacked, as a node
+/// unpacks it: one that is no archive never passes as a bare program (or
+/// JAR), so the sweep refuses it as "not an archive".
+#[test]
+fn a_pinned_path_in_no_archive_is_refused() {
+    for bytes in [&b"\x7fELF a program"[..], b"#!/bin/sh\n", b""] {
+        assert_eq!(archive_kind(bytes), None);
+        for (asset, program) in [("bin/tool", "tool"), ("lib/tool.jar", "tool.jar")] {
+            assert_eq!(bare_release(bytes, Some(asset), program, NODE_LIMITS), Ok(None), "{asset}");
+        }
     }
 }
 
