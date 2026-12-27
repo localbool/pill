@@ -536,8 +536,8 @@ keychain_has() { # service [account]
 # helpers with the licence and notice files package.sh packs beside them
 # (libkrun's helper, library, LICENSE-libkrun and NOTICE-libkrun where
 # libkrun runs: Linux, Apple silicon; Virtualization.framework's on every
-# Mac; pill-vm-net and LICENSES-pill-vm-net.txt everywhere but Windows).
-# Paths under <top>, one per line; none for another OS (Windows).
+# Mac; on Windows libkrun's two DLLs beside the helper; pill-vm-net and
+# LICENSES-pill-vm-net.txt everywhere). Paths under <top>, one per line.
 tarball_helpers() { # top (pill-v<version>-<os>-<arch>)
   case "$1" in
     *-linux-*) printf '%s\n' cua/cua-driver pill-vm-krun pill-vm-net lib/libkrun.so.1 \
@@ -555,15 +555,25 @@ windows_files() { # version
   printf '%s\n' "pill-v$1-windows-x86_64.tar.gz" "pill-desktop-v$1-windows-x86_64.exe"
 }
 
+# Whether a file's name is one of Windows' files, in any case: what tells them
+# from the rest must not turn on how one is written.
+is_windows_file() { # name
+  case "$(printf %s "$1" | tr '[:upper:]' '[:lower:]')" in *windows*) return 0 ;; esac
+  return 1
+}
+
 # Fails unless <dir>'s Windows files are exactly a release's two, each the
 # bytes its build summed (<sums>, build-release.sh's), and nothing in them
-# needs a C runtime DLL. Where the app it installs looks for its updates is
-# said when it is not the live site (a build for a test).
-check_windows_dist() { # dir version sums
-  local dir="$1" v="$2" sums="$3" f want base
+# needs a C runtime DLL: in the installer too, unpacked where 7z is; where it
+# is not, that is the build's to have checked (build-windows-desktop.sh
+# unpacks it), and the sums say it is that build's. The app it installs looks
+# for its updates at the live site, unless this is a dry run (<dry> 1), which
+# may be for a test of them: that is said.
+check_windows_dist() { # dir version sums dry
+  local dir="$1" v="$2" sums="$3" dry="$4" f want base inside
   [ -f "$sums" ] || fail "no pill-v$v-windows-x86_64.sums beside the Windows files: nothing says what was built"
-  for f in "$dir"/*-windows-*; do
-    [ -f "$f" ] || continue
+  for f in "$dir"/*; do
+    is_windows_file "$(basename "$f")" || continue
     windows_files "$v" | grep -qxF "$(basename "$f")" || fail "$(basename "$f") is not one of v$v's Windows files"
   done
   while IFS= read -r f; do
@@ -574,7 +584,17 @@ check_windows_dist() { # dir version sums
   done <<<"$(windows_files "$v")"
   python3 -I "$here/check-windows-crt.py" "$dir/pill-v$v-windows-x86_64.tar.gz" "$dir/pill-desktop-v$v-windows-x86_64.exe" >&2 \
     || fail "a Windows program of v$v needs a C runtime DLL, or could not be read (above)"
+  if command -v 7z >/dev/null 2>&1; then
+    inside="$(mktemp -d "${TMPDIR:-/tmp}/pill-windows-inside.XXXXXX")" || fail "no folder to unpack the Windows installer in"
+    7z x -y -bd -o"$inside" "$dir/pill-desktop-v$v-windows-x86_64.exe" >/dev/null && [ -f "$inside/Pill.exe" ] \
+      && python3 -I "$here/check-windows-crt.py" "$inside" >&2 \
+      || { rm -rf "$inside"; fail "a program in v$v's Windows installer needs a C runtime DLL, or could not be read (above)"; }
+    rm -rf "$inside"
+  else
+    say "notice: no 7z here: what is in v$v's Windows installer was checked by its build alone, whose it is by its SHA-256"
+  fi
   base="$(sed -n 's/^# updates from //p' "$sums")"
+  [ "$base" = https://releases.pill.dev ] || [ "$dry" = 1 ] || fail "this Windows app looks for its updates at ${base:-an unknown address}: for a test, never a release"
   [ "$base" = https://releases.pill.dev ] || say "warning: this Windows app looks for its updates at ${base:-an unknown address}: for a test, never a release"
 }
 
@@ -583,7 +603,7 @@ check_windows_dist() { # dir version sums
 check_windows_manifest() { # manifest dir version include
   local f kind got want
   if [ "$4" != 1 ]; then
-    jq -e 'all(.artifacts[]; .os != "windows")' "$1" >/dev/null || fail "the manifest names a Windows file, and --include-windows was not given"
+    jq -e 'all(.artifacts[]; (.os + " " + .name | ascii_downcase | contains("windows")) | not)' "$1" >/dev/null || fail "the manifest names a Windows file, and --include-windows was not given"
     return 0
   fi
   while IFS= read -r f; do
@@ -1379,7 +1399,7 @@ if [ "$step" = windows ] || [ "$step" = windows-all ]; then
   rm -rf "$out/windows" "$out/windows.tar.gz" "$out/windows.tar.gz.sha256"
   mkdir -p "$out/ship/dist"
   # A release's app looks for its updates at the live site alone.
-  unset PILL_DESKTOP_RELEASES_BASE
+  unset PILL_DESKTOP_RELEASES_BASE PILL_DESKTOP_TEST_BUILD
   PILL_RELEASE_MODE="$mode" bash scripts/build-release.sh --app-dist client/app/dist "$ver" windows "$out/windows"
   tar -czf "$out/windows.tar.gz" -C "$out/windows/dist" .
   (cd "$out" && sha256sum windows.tar.gz > windows.tar.gz.sha256)
@@ -2407,7 +2427,7 @@ else
     case "$(basename "$f")" in SHA256SUMS|manifest.json*|release-notes.md) continue ;; esac
     # Windows' files go in when they are asked for, and only then.
     if [ "$include_windows" = 0 ]; then
-      case "$(basename "$f")" in *-windows-*) say "notice: $(basename "$f") in --dist is left out (no --include-windows)"; continue ;; esac
+      if is_windows_file "$(basename "$f")"; then say "notice: $(basename "$f") in --dist is left out (no --include-windows)"; continue; fi
     fi
     # Packed again below, from a checked tarball's own web app.
     case "$(basename "$f")" in pill-web-ui-v*.zip) continue ;; esac
@@ -2460,7 +2480,7 @@ done
 if [ "$include_windows" = 1 ]; then
   sums="pill-v$version-windows-x86_64.sums"
   [ ! -f "$work/dist/$sums" ] || mv "$work/dist/$sums" "$work/$sums"
-  check_windows_dist "$work/dist" "$version" "$work/$sums"
+  check_windows_dist "$work/dist" "$version" "$work/$sums" "$dry"
   echo "windows:   $(windows_files "$version" | paste -sd' ' -): as their build summed them, no C runtime DLL needed"
 fi
 found=0

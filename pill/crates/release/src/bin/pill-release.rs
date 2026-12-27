@@ -547,12 +547,14 @@ fn classify(name: &str, version: &str) -> Option<(String, String, String)> {
     let v = format!("-v{version}-");
     let (prefix, rest) = name.split_once(&v)?;
     let (target, ext) = rest.split_once('.')?;
-    let (os, arch) = target.split_once('-')?;
+    // Written one way: what holds Windows' files back goes by the name.
+    let (os, arch) = target.split_once('-').filter(|(os, _)| !os.contains(|c: char| c.is_ascii_uppercase()))?;
     let kind = match (prefix, ext) {
         ("pill", "tar.gz") | ("pill", "zip") => "cli",
         // Windows' is its installer, which an installed Pill updates itself
         // with (`pill/desktop/src/win_swap.rs`) and a person installs it by.
-        ("pill-desktop", "tar.gz") | ("pill-desktop", "exe") => "desktop",
+        ("pill-desktop", "tar.gz") => "desktop",
+        ("pill-desktop", "exe") if os == "windows" => "desktop",
         // The Isolated VM's guest image (`pill-node vm image install
         // --release`), and where its kernel's and packages' sources are.
         ("pill-vm-image", "tar.gz") => "vm-image",
@@ -1685,7 +1687,7 @@ mod tests {
         // Windows' installer is what its app updates itself with; no other `.exe` is a release's.
         assert_eq!(kind("pill-desktop-v1.2.3-windows-x86_64.exe").as_deref(), Some("desktop windows x86_64"));
         assert_eq!(kind("pill-v1.2.3-windows-x86_64.tar.gz").as_deref(), Some("cli windows x86_64"));
-        for name in ["pill-v1.2.3-windows-x86_64.exe", "Pill-v1.2.3-windows-x86_64.exe", "pill-v1.2.3-windows-x86_64.sums"] {
+        for name in ["pill-v1.2.3-windows-x86_64.exe", "Pill-v1.2.3-windows-x86_64.exe", "pill-v1.2.3-windows-x86_64.sums", "pill-desktop-v1.2.3-linux-x86_64.exe", "pill-desktop-v1.2.3-Windows-x86_64.exe", "pill-v1.2.3-WINDOWS-x86_64.tar.gz"] {
             assert_eq!(kind(name), None, "{name}");
         }
         // Another version's, and a kind of file no release has, are not taken.

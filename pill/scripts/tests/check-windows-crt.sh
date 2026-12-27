@@ -27,7 +27,8 @@ pe "$tmp/good.exe" KERNEL32.dll api-ms-win-core-synch-l1-2-0.dll --delay krun.dl
 exits "system DLLs alone" 0 "$tmp/good.exe"
 pe "$tmp/old.exe" KERNEL32.dll msvcrt.dll
 exits "Windows' own msvcrt.dll" 0 "$tmp/old.exe"
-for dll in msvcr120.dll VCRUNTIME140.dll vcruntime140_1.dll MSVCP140.dll ucrtbase.dll api-ms-win-crt-runtime-l1-1-0.dll CONCRT140.dll vcomp140.dll; do
+for dll in msvcr120.dll VCRUNTIME140.dll vcruntime140_1.dll MSVCP140.dll ucrtbase.dll api-ms-win-crt-runtime-l1-1-0.dll CONCRT140.dll vcomp140.dll \
+  vccorlib140.dll mfc140u.dll MFCM140.dll atl110.dll msvcrtd.dll ext-ms-win-crt-foo-l1-1-0.dll libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll; do
   pe "$tmp/bad.exe" KERNEL32.dll "$dll"
   exits "$dll at load" 1 "$tmp/bad.exe"
   says "  ... named" "bad.exe: needs the C runtime's DLLs ($dll)"
@@ -63,6 +64,49 @@ exits "a placeholder" 1 "$tmp/placeholder.exe"
 says "  ... said" "not a PE file"
 head -c 700 "$tmp/good.exe" >"$tmp/short.exe"
 exits "a file cut short" 1 "$tmp/short.exe"
+# Cut where an entry of each table should be: a table with no end is not one that ended.
+pe "$tmp/many.exe" KERNEL32.dll USER32.dll --delay krun.dll
+python3 -I - "$tmp/many.exe" "$tmp" <<'PY'
+import sys
+b = open(sys.argv[1], "rb").read()
+names = [b.index(n) for n in (b"KERNEL32.dll", b"USER32.dll", b"krun.dll")]
+# The tables, then the names: the names moved up into the header's empty room, and the file ended inside a table.
+room, moved = 0x300, b
+for i, (at, n) in enumerate(zip(names, (b"KERNEL32.dll", b"USER32.dll", b"krun.dll"))):
+    moved = moved[: room + 32 * i] + n + b"\0" + moved[room + 32 * i + len(n) + 1 :]
+load, delay = 0x400, 0x400 + 60
+import struct
+rva = lambda raw: 0x1000 + raw - 0x400
+fix = bytearray(moved)
+# The section made to begin at the file's start, so an address in the header reads.
+sect = fix.index(b".rdata")
+struct.pack_into("<IIII", fix, sect + 8, 0x10000, 0x1000 - 0x400, 0x10000, 0)
+for i in range(2):
+    struct.pack_into("<I", fix, load + 20 * i + 12, rva(room + 32 * i))
+struct.pack_into("<I", fix, delay + 4, rva(room + 64))
+open(sys.argv[2] + "/whole-again.exe", "wb").write(fix)
+open(sys.argv[2] + "/endless-delay.exe", "wb").write(fix[: delay + 32])
+nodelay = bytearray(fix)
+opt = 64 + 24
+struct.pack_into("<II", nodelay, opt + 112 + 8 * 13, 0, 0)
+open(sys.argv[2] + "/endless-load.exe", "wb").write(nodelay[: load + 40])
+PY
+exits "a file with both tables whole" 0 "$tmp/whole-again.exe"
+for which in load delay; do
+  exits "a $which table the file ends within" 1 "$tmp/endless-$which.exe"
+  says "  ... said" "an import table with no end"
+done
+rm -rf "$tmp/linked"; mkdir -p "$tmp/linked/real"; cp "$tmp/good.exe" "$tmp/linked/pill.exe"
+exits "a folder of plain files" 0 "$tmp/linked"
+for link in more.dll folder; do
+  case "$link" in folder) ln -s real "$tmp/linked/folder" ;; *) ln -s pill.exe "$tmp/linked/$link" ;; esac
+  exits "a link in a folder ($link)" 1 "$tmp/linked"
+  says "  ... named" "$link: is a link, or no plain file"
+  tar -czf "$tmp/linked.tar.gz" -C "$tmp" linked
+  exits "  ... and in a tarball" 1 "$tmp/linked.tar.gz"
+  says "  ... named" "linked/$link: is a link, or no plain file"
+  rm "$tmp/linked/$link"
+done
 pe "$tmp/nothing.exe"
 exits "one that names no DLL" 1 "$tmp/nothing.exe"
 exits "no path" 1

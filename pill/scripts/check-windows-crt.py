@@ -9,13 +9,18 @@ VCRUNTIME140.dll does not start there (0xC0000135). So everything shipped for
 Windows links the C runtime in (+crt-static), and this reads each PE file's
 import tables, load-time and delay-loaded, and fails on a CRT DLL in either.
 
+The same for MinGW's runtime DLLs, which Windows has none of, and the C++
+libraries that come with Visual Studio (MFC, ATL, OpenMP, ConcRT, C++/CX).
+
 Nor may there be a Linux program, or one of those Pill leaves to the person or to
 upstream to give (an agent's CLI, claude or codex; bwrap; GStreamer): the licence
 notices shipped beside the rest say nothing of them.
 
 <path> is a file, a folder (every PE file under it) or a .tar.gz (every PE file
 in it, read without unpacking). A path that holds no PE file fails, and so does
-a file whose tables name no DLL at all: a check that read nothing passes nothing.
+a file whose tables name no DLL at all, or go on past its end: a check that read
+nothing passes nothing. In a folder or a .tar.gz a link fails too: Windows gets
+plain files and folders alone, and what a link leads to would not be read.
 
 Reads the files itself, so it runs wherever Python does. --readobj also has
 `llvm-readobj --coff-imports` read each one, and fails where the two disagree
@@ -30,8 +35,12 @@ import sys
 import tarfile
 import tempfile
 
-# msvcrt.dll, with no number, is Windows' own, on every one.
-CRT = re.compile(r"^(vcruntime|msvcp|msvcr[0-9]|ucrtbase|concrt|vcomp|api-ms-win-crt-)", re.I)
+# msvcrt.dll, with no number, is Windows' own, on every one; msvcrtd.dll is not.
+CRT = re.compile(
+    r"^(vcruntime|vccorlib|vcamp|vcomp|msvcp|msvcr[0-9]|msvcrtd|ucrtbase|concrt|mfcm?[0-9]|atl[0-9]|(api|ext)-ms-win-crt-"
+    r"|libgcc_s|libstdc\+\+|libwinpthread|libgomp|libssp|libc\+\+|libunwind)",
+    re.I,
+)
 NEVER = re.compile(r"^(claude|codex|bwrap|bubblewrap|(lib)?gst(reamer)?)([-_.0-9]|$)", re.I)
 PROGRAM = (".exe", ".dll")
 
@@ -83,19 +92,23 @@ def imports(b):
             at = offset(rva)
             return b[at : b.index(b"\0", at)].decode("ascii")
 
-        load, delay = set(), set()
-        if directory(1):
-            at = offset(directory(1))
-            while any(b[at : at + 20]):
-                load.add(name(u32(b, at + 12)))
-                at += 20
-        if directory(13):
-            at = offset(directory(13))
-            while any(b[at : at + 32]):
-                rva = u32(b, at + 4)
-                # An old linker's table holds addresses, not offsets from the base.
-                delay.add(name(rva if u32(b, at) & 1 else rva - base))
-                at += 32
+        def entries(i, size):
+            """Directory i's entries, to the empty one that ends it."""
+            if not directory(i):
+                return
+            at = offset(directory(i))
+            while True:
+                # A slice past the end is empty, and would pass for that one.
+                if at + size > len(b):
+                    raise NotRead("an import table with no end")
+                if not any(b[at : at + size]):
+                    return
+                yield at
+                at += size
+
+        load = {name(u32(b, at + 12)) for at in entries(1, 20)}
+        # An old linker's table holds addresses, not offsets from the base.
+        delay = {name(u32(b, at + 4) if u32(b, at) & 1 else u32(b, at + 4) - base) for at in entries(13, 32)}
         return load, delay
     except (struct.error, IndexError, ValueError) as err:
         raise NotRead(f"its import tables cannot be read ({err})") from err
@@ -113,13 +126,16 @@ def said_by_readobj(readobj, path):
 
 
 def programs(path):
-    """(name, bytes) of every PE file at `path`."""
+    """(name, bytes) of every PE file at `path`; bytes None for what is no plain file or folder."""
     if os.path.isdir(path):
         for top, dirs, files in os.walk(path):
             dirs.sort()
-            for file in sorted(files):
+            for file in sorted(dirs + files):
                 at = os.path.join(top, file)
-                if os.path.islink(at):
+                if os.path.islink(at) or not (os.path.isdir(at) or os.path.isfile(at)):
+                    yield os.path.relpath(at, path), None
+                    continue
+                if os.path.isdir(at):
                     continue
                 with open(at, "rb") as f:
                     if file.lower().endswith(PROGRAM) or f.read(4).startswith((b"MZ", b"\x7fELF")):
@@ -128,7 +144,10 @@ def programs(path):
     elif path.endswith(".tar.gz"):
         with tarfile.open(path, "r:gz") as tar:
             for member in tar:
+                if member.isdir():
+                    continue
                 if not member.isreg():
+                    yield member.name, None
                     continue
                 data = tar.extractfile(member).read()
                 if member.name.lower().endswith(PROGRAM) or data.startswith((b"MZ", b"\x7fELF")):
@@ -158,6 +177,9 @@ def main(args):
         found = 0
         try:
             for name, data in programs(path):
+                if data is None:
+                    wrong(name, "is a link, or no plain file")
+                    continue
                 found += 1
                 if NEVER.match(os.path.basename(name)):
                     wrong(name, "is a program Pill never ships")

@@ -927,6 +927,16 @@ holds "  ... Windows its libkrun's two DLLs beside the helper" \
 # --------------------------------------------- --include-windows, --feed-out
 # The two Windows files, in a --dist beside Linux's: programs a PE reader
 # takes (fake-pe.py), and the sums their build writes.
+# 7z, "unpacking" what $INSIDE names; none of it when that is not set.
+mkdir -p "$tmp/7z" "$tmp/inside"
+cat >"$tmp/7z/7z" <<'STUB'
+#!/usr/bin/env bash
+for a in "$@"; do case "$a" in -o*) mkdir -p "${a#-o}" && cp -R "$INSIDE/." "${a#-o}" ;; esac; done
+STUB
+chmod +x "$tmp/7z/7z"
+export INSIDE="$tmp/inside"
+for f in Pill pill-node; do python3 -I "$here/tests/fake-pe.py" "$tmp/inside/$f.exe" KERNEL32.dll; done
+PATH="$tmp/7z:$PATH"
 windist() { # dir [missing] [crt-dll]
   local d="$1" v=0.1.1-redpill.2 top f
   top="pill-v$v-windows-x86_64"
@@ -971,6 +981,18 @@ check "  ... and its programs" jq -e 'any(.artifacts[]; .os == "windows" and .ar
 check "  ... the sums are no release file" test ! -e "$tmp/winfeed/v0.1.1-redpill.2/pill-v0.1.1-redpill.2-windows-x86_64.sums"
 exits "--feed-out never writes into a folder with files in it" 2 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows --feed-out "$tmp/winfeed"
 exits "--feed-out needs --dry-run" 2 run "${winargs[@]}" --dist "$dist" --feed-out "$tmp/winfeed2"
+python3 -I "$here/tests/fake-pe.py" "$tmp/inside/pill-node.exe" KERNEL32.dll VCRUNTIME140.dll
+exits "a program in the installer that needs the C runtime's is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+says "  ... naming it" "$tmp/err" "pill-node.exe: needs the C runtime's DLLs (VCRUNTIME140.dll)"
+rm "$tmp/inside/Pill.exe" "$tmp/inside/pill-node.exe"
+exits "an installer 7z finds no app in is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+for f in Pill pill-node; do python3 -I "$here/tests/fake-pe.py" "$tmp/inside/$f.exe" KERNEL32.dll; done
+cp "$tmp/windist/pill-v0.1.1-redpill.2-windows-x86_64.tar.gz" "$tmp/windist/pill-v0.1.1-redpill.2-Windows-x86_64.tar.gz"
+exits "a Windows file by another case is no way in" 0 run "${winargs[@]}" --dist "$tmp/windist" --dry-run
+says "  ... left out as the others" "$tmp/err" "pill-v0.1.1-redpill.2-Windows-x86_64.tar.gz in --dist is left out (no --include-windows)"
+exits "  ... and refused beside them" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+says "  ... by its name" "$tmp/err" "pill-v0.1.1-redpill.2-Windows-x86_64.tar.gz is not one of"
+windist "$tmp/windist"
 printf 'x' >>"$tmp/windist/pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe"
 exits "an installer that is not the one summed is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
 says "  ... naming it" "$tmp/err" "pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe is not the one its build summed"
@@ -990,6 +1012,18 @@ done
 windist "$tmp/windist"; winsums "$tmp/windist" http://127.0.0.1:8899
 exits "an app built to look elsewhere for updates is taken for a test" 0 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
 says "  ... and said" "$tmp/err" "looks for its updates at http://127.0.0.1:8899"
+# What a publish would do, were Windows ever let through to one.
+check_dist_of() { # dry
+  (cd "$tmp" && bash -c '. "$1"; check_windows_dist "$2" 0.1.1-redpill.2 "$2/pill-v0.1.1-redpill.2-windows-x86_64.sums" "$3"' _ "$script" "$tmp/winonly" "$1")
+}
+rm -rf "$tmp/winonly"; mkdir "$tmp/winonly"
+cp "$tmp/windist/"*-windows-x86_64.tar.gz "$tmp/windist/"*-windows-x86_64.exe "$tmp/winonly/"
+winsums "$tmp/winonly" http://127.0.0.1:8899
+exits "  ... never when it is no dry run" 1 check_dist_of 0
+says "  ... said" "$tmp/err" "looks for its updates at http://127.0.0.1:8899: for a test, never a release"
+exits "  ... as it is in one" 0 check_dist_of 1
+winsums "$tmp/winonly" https://releases.pill.dev
+exits "  ... one that looks at the live site passes both" 0 check_dist_of 0
 exits "--print-job --include-windows" 0 run "${winargs[@]}" --allow-dirty --print-job --include-windows
 says "  ... a job of its own for Windows" "$tmp/out" "build_script windows-all"
 says "  ... shipped by a dry run alone" "$tmp/out" "--include-windows --dry-run --feed-out"
