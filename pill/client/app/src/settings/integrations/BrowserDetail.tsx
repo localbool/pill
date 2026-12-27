@@ -17,7 +17,7 @@ import { LDanger, LPage, LRow, LRows, LSection } from "../DetailParts";
 import type { GoTo } from "../areaPage";
 import { asSentence, plainWords } from "../../shell/refusals";
 import { browserIdOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftSays, noteTested, pairPoll, pairStep, profilesOf, testProfiles, useCatalog, useMachines } from "./api";
-import { OTHER_BROWSERS, STATUS_WORD, accessAcross, accessKeyAcross, accessLevelSays, backendName, browsersIn, checkedAt, checkedSays, combinedHealth, entryOf, health, healthAcross, machineIn, machineName, namedApart, osWord, policyFor, profileMachine, said, shownProfileName, shownProfiles, unifiedChildrenOf, statusShort, withReason } from "./catalog";
+import { OTHER_BROWSERS, STATUS_WORD, accessAcross, accessKeyAcross, accessLevelSays, backendName, checkedAt, checkedSays, combinedHealth, entryOf, health, healthAcross, machineIn, machineName, namedApart, osWord, policyFor, profileMachine, said, shownProfileName, shownProfiles, unifiedChildrenOf, statusShort, withReason } from "./catalog";
 import type { ConnectionRow, Entry, Health, ProfileRow } from "./types";
 import { openSetup } from "./launch";
 import { AccessRows } from "./AccessRows";
@@ -95,9 +95,12 @@ export interface Gone {
 export const leftAcross = (gone: readonly Gone[], named = gone.length > 1): string =>
   [...new Set(gone.map((g) => (g.one && named ? g.left.replace(/\b[Ii]ts sign-in\b/, () => `${g.names}'s sign-in`) : g.left)))].join("");
 
-/** Disconnect before it is pressed: what goes, where, and what stops with it. `names`: "" where no browser is there yet. */
+/**
+ * Disconnect before it is pressed: what goes, where, and what stops with it. `names`: the browsers, else Your Browser
+ * itself. `host`: "" where it is on no machine. `extension`: a browser is paired, so one has the extension.
+ */
 export const disconnectSays = (names: string, host: string, extension: boolean): string =>
-  `This disconnects ${names || browsersIn(OTHER_BROWSERS)} on ${host}, and stops any work agents have open there.${extension ? " The extension stays in each browser until you remove it there." : ""}`;
+  `This disconnects ${names}${host ? ` on ${host}` : ""}, and stops any work agents have open there.${extension ? " The extension stays in each browser until you remove it there." : ""}`;
 
 /** Disconnect stopped part way: how things stand (`lead`), why (`why`), and the press that finishes it (`ok`). */
 export interface Stopped {
@@ -236,7 +239,11 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
   /** What went before it stopped, kept while the confirm is open: a second refusal, or the end, says it too. */
   let gone: Gone[] = [];
   const [busy, setBusy] = createSignal(false);
-  const host = () => said(names(), "machines") || "this machine";
+  /** The browsers' machines; with none paired and no Dia, the connection's own. */
+  const host = () => {
+    const at = props.sides.find((s) => s.k.default_node_id)?.k.default_node_id;
+    return said(names(), "machines") || (at ? machineIn(machines(), at) : "");
+  };
   const wakes = () => props.sides.flatMap((s) => wokenNames(wakesOf(routines(), s.e, places())));
   const groups = () => stopsWith([...new Set(props.sides.flatMap((s) => placesUsing(places(), rows.policies(), s.e.id, s.ps).map((pl) => pl.name)))], wakes());
   const leave = async () => {
@@ -339,16 +346,19 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
       <LDanger
         label={`Disconnect ${e().name}`}
         onPress={() => {
-          setWhy("");
-          setStopped(null);
-          gone = [];
+          // Cancelled and opened again while it runs: it is the same disconnect, and its end still says what was left.
+          if (!busy()) {
+            setWhy("");
+            setStopped(null);
+            gone = [];
+          }
           setAsking(true);
         }}
       />
       <Confirm
         open={asking()}
         title={`Disconnect ${e().name}?`}
-        lead={stopped()?.lead ?? disconnectSays(browsersSay(props.sides), host(), !!pair())}
+        lead={stopped()?.lead ?? disconnectSays(browsersSay(props.sides) || e().name, host(), !!pair()?.ps.length)}
         ok={stopped()?.ok ?? "Disconnect"}
         danger
         busy={busy()}

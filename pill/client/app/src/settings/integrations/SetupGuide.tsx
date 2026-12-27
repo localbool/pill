@@ -116,6 +116,23 @@ export function guideLink(e: Pick<Entry, "setupUrl"> & Branded, formLinks: reado
 export const stepSays = (s: { text: string; copy?: string }): { text: string; copy?: string } =>
   s.copy && /\{[^{}]*\}/.test(s.copy) ? { text: s.text.replace(/:\s*$/, ", shown when you connect.") } : { text: s.text, copy: s.copy };
 
+/** A value's words, each with the spaces before it: a command wraps between them. */
+export const wordsOf = (v: string): string[] => v.match(/\s*\S+|\s+$/g) ?? [];
+
+/** A value to copy, a name with a hyphen in it whole on its line: "tesseract-ocr" never parts at its hyphen. */
+function Value(props: { text: string }): JSX.Element {
+  return (
+    <For each={wordsOf(props.text)}>
+      {(w) => (
+        <Show when={/\S-\S/.test(w)} fallback={w}>
+          {/^\s*/.exec(w)![0]}
+          <span class="um-int-setup-guide-w">{w.trimStart()}</span>
+        </Show>
+      )}
+    </For>
+  );
+}
+
 /** The guide, or nothing where it has nothing to say. `formLinks`: the pages the form under it links to. `brief`: its line alone. */
 export function SetupGuide(props: { entry: Guided; formLinks?: readonly string[]; brief?: boolean }): JSX.Element {
   // On a hub that catches returns, in its words: nothing is carried back by hand.
@@ -150,7 +167,9 @@ export function SetupGuide(props: { entry: Guided; formLinks?: readonly string[]
                           <Show when={stepSays(s).copy}>
                             {(v) => (
                               <span class="um-int-setup-guide-v">
-                                <code dir="ltr">{v()}</code>
+                                <code dir="ltr">
+                                  <Value text={v()} />
+                                </code>
                                 <CopyButton text={v} label="Copy" />
                               </span>
                             )}

@@ -58,7 +58,7 @@ async function shot(app, name, tag, { scope = ".u-sheet", must = [], never = [],
   if (bad.length) missed.push(`${name}-${tag}: ${bad.join("; ")}`);
 }
 const TOO_SOON = ["Getting a code", "Generating QR code", "Scan with", "Waiting for you", "Testing the", "Asking for a code"];
-const SETUP = (name) => ({ must: [`Setting up ${name}`, "First-time setup on", "may take a few minutes."], never: TOO_SOON });
+const SETUP = (name) => ({ must: [`Setting up ${name}`, "This may take a few minutes on"], never: TOO_SOON });
 
 /** Right to left, and with reduced motion: what the track does then, and a picture of each. */
 async function otherWays(app, tag, finger) {

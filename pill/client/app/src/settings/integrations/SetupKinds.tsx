@@ -2876,7 +2876,7 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
         setNotInstalled(true);
         setProbeError("");
         // Installed a moment ago and still not found: said once, never checked again in a loop.
-        if (o.afterInstall) x.to("failed", `${name} was installed, but still could not be found on ${x.hostName()}.`);
+        if (o.afterInstall) x.to("failed", `The tool for ${name} was installed, but still could not be found on ${x.hostName()}.`);
         return;
       }
       setNotInstalled(false);

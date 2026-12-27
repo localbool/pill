@@ -373,7 +373,7 @@ test("#25712 P1-1 C: a retry after a failed install keeps its check, and still m
     assert.equal(r.probes.length, 2, "the check after the install is not dropped by the stage turning idle");
     r.probes[1].done(NOT_THERE);
     await r.settle();
-    const still = "Dia Browser was installed, but still could not be found on MacBook.";
+    const still = "The tool for Dia Browser was installed, but still could not be found on MacBook.";
     assert.deepEqual(r.stages.at(-1), ["failed", still]);
     assert.equal(r.stages.filter(([, w]) => w === still).length, 1, "said once");
     await r.heartbeat();

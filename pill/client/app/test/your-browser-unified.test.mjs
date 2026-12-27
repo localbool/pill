@@ -54,6 +54,8 @@ const A = await loadTsx(`${DIR}/Area`, { "./catalog": C });
 const D = await loadTsx(`${DIR}/Detail`, { "./catalog": C });
 const BD = await loadTsx(`${DIR}/BrowserDetail`, { "./catalog": C, "./Detail": D, "../../shell/refusals": await load("shell/refusals") });
 
+const P = await loadTsx(`${DIR}/Profile`, { "./catalog": C });
+
 const MAC = { id: "nod_mac", name: "Mac Studio", os: "macOS", connected: true, heard: true, hub: true, screen: true, sandboxes: true };
 const LINUX = { id: "nod_lin", name: "Linux box", os: "Linux", connected: true, heard: true, hub: false, screen: true, sandboxes: true };
 const STORES = YB.setup.extension_pair.stores;
@@ -495,7 +497,11 @@ test("a browser's name is said as it is, whatever is in it", () => {
 test("Disconnect before the press says what it will do, and always names something", () => {
   assert.equal(BD.disconnectSays("Dia", "Mac Studio and MacBook", false), "This disconnects Dia on Mac Studio and MacBook, and stops any work agents have open there.");
   assert.equal(BD.disconnectSays("Chrome and Dia", "Mac Studio", true), "This disconnects Chrome and Dia on Mac Studio, and stops any work agents have open there. The extension stays in each browser until you remove it there.");
-  assert.match(BD.disconnectSays("", "this machine", true), /^This disconnects other browsers on this machine, /, "nothing paired and no Dia");
+  // Nothing paired and no Dia: Your Browser itself, on its connection's own machine, and no extension to speak of.
+  assert.equal(BD.disconnectSays("Your Browser", "Mac Studio", false), "This disconnects Your Browser on Mac Studio, and stops any work agents have open there.");
+  assert.equal(BD.disconnectSays("Your Browser", "", false), "This disconnects Your Browser, and stops any work agents have open there.", "on no machine: none is made up");
+  const page = source(`${DIR}/BrowserDetail.tsx`);
+  assert.match(page, /disconnectSays\(browsersSay\(props\.sides\) \|\| e\(\)\.name, host\(\), !!pair\(\)\?\.ps\.length\)/);
 });
 
 test("Your Browser with none paired yet is \"Other browsers\" on its Runs on, small inside a sentence", () => {
@@ -529,6 +535,32 @@ test("Dia's consent says what its manifest does: change one, and the other is re
 test("Dia's profile page says Dia by one name, however its row was named", () => {
   const page = source(`${DIR}/Profile.tsx`);
   assert.match(page, /const name = p \? shownProfileName\(entry\(\)!\.id, p\) : "";\s*return p && name !== p\.name \? \{ \.\.\.p, name \} : p;/);
+});
+
+test("Dia's Account is left out where it says the page's title and Machine row again, and kept where it says more", () => {
+  const says = (e, name, account_label, machine = "Mac Studio", loaded = true) => P.accountSays(e, { name, account_label }, machine, loaded);
+  assert.equal(says(DIA, "Dia", "Dia on Mac Studio"), "");
+  assert.equal(says(DIA, "Dia", "Dia Browser on Mac Studio"), "", "as its older sheet named it");
+  assert.equal(says(DIA, "Dia", "Dia on MacBook"), "Dia on MacBook", "another machine's name is not the Machine row's");
+  assert.equal(says(DIA, "Work", "Dia on Mac Studio"), "Dia on Mac Studio", "a name the member gave: the title does not say Dia");
+  assert.equal(says(DIA, "Dia", "Dia on Mac Studio", ""), "Dia on Mac Studio", "no Machine row to say it");
+  assert.equal(says(DIA, "Dia", "Dia on Mac Studio", "", false), "", "its machines not read yet: it waits, never comes and goes");
+  assert.equal(says(C.entryOf(CAT, "github"), "Work", "octo@example.com", "", false), "octo@example.com");
+  assert.equal(says(DIA, "Dia", undefined), "");
+  assert.equal(says(C.entryOf(CAT, "github"), "Work", "octo@example.com"), "octo@example.com");
+});
+
+test("a command's words wrap between them, a name with a hyphen whole, and copy as they are", async () => {
+  const { wordsOf } = await loadTsx(`${DIR}/SetupGuide`, { "./catalog": C });
+  const steps = C.entryOf(CAT, "ocrmypdf").setupStepItems.flatMap((s) => s.copy ?? []);
+  assert.ok(steps.some((v) => /\btesseract-ocr\b/.test(v)));
+  for (const v of [...steps, " a  b-c ", "https://example.com/a-b", ""]) assert.equal(wordsOf(v).join(""), v, "every letter and space between");
+  assert.deepEqual(wordsOf("sudo apt install tesseract-ocr"), ["sudo", " apt", " install", " tesseract-ocr"]);
+});
+
+test("Your Browser's setup note says only what its page's intro does not", () => {
+  assert.equal(YB.setupNote, "Pick a browser to pair its extension or allow local access.");
+  assert.match(BUNDLED_MANIFESTS.find((x) => x.id === "dev.pill.your-browser").about, /window of their own/);
 });
 
 test("access across both: one level said once; at two levels, which browser has which; Dia before profiles counts as Dia (M3)", () => {
@@ -569,8 +601,13 @@ test("access to Dia on one of two Macs says which; on both, Dia once: on its pag
     assert.equal(says(named(["d2"])), "Dia on MacBook, standard");
     assert.equal(says(named()), "No access");
   }
-  // At two levels each says its own.
-  assert.equal(page(named(["d1"], ["d2", "read_only"])), "Dia on Mac Studio, standard; Dia on MacBook, read-only");
+  // At two levels each says its own, in a project's row as on the page.
+  for (const says of [page, row]) assert.equal(says(named(["d1"], ["d2", "read_only"])), "Dia on Mac Studio, standard; Dia on MacBook, read-only");
+  // With no machine to tell them by, and for every other integration, how many.
+  assert.equal(C.accessSays(named(["d1"], ["d2", "read_only"]), profiles), "2 profiles");
+  // Two levels go under the row's name, where they wrap whole; one stays at its end.
+  assert.deepEqual(C.accessInRow(row(named(["d1"], ["d2", "read_only"]))), { line: "Dia on Mac Studio, standard; Dia on MacBook, read-only" });
+  assert.deepEqual([C.accessInRow("Dia, standard"), C.accessInRow("No access")], [{ value: "Dia, standard" }, { value: "No access" }]);
   // With a browser of Your Browser's beside it, and on the only Mac there is, as before.
   const chrome = { place: { kind: "home" }, integration_id: "your-browser", all_profiles: false, profiles: [{ profile: "p1", max_capability_tier: "standard" }] };
   assert.equal(C.accessAcross([{ e: YB, policy: chrome, profiles: sidesOf()[0].ps, on }, { e: DIA, policy: named(["d2"]), profiles, on }]), "Chrome and Dia on MacBook, standard");

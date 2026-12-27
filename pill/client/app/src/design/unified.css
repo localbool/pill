@@ -3521,6 +3521,12 @@ html[data-u-at="phone"] .u-confirm > .u-sheet-f {
 .u-confirm .u-sheet-b > .u-sheet-d + .u-note.fault {
   margin-top: 12px;
 }
+/* "Nothing uses it now." between the two, the same 12px over it and under it: the kit's reset takes the padding it has on
+   a page. The phone's own rule outranks that reset and keeps its 12 (settings2.css). */
+html:not([data-u-at="phone"]) .u-confirm .u-sheet-b > .us-none,
+html:not([data-u-at="phone"]) .u-confirm .u-sheet-b > .us-none + .u-note.fault {
+  margin-top: 12px;
+}
 .u-confirm .u-sheet-b > .u-note.fault > .u-ic {
   flex: none;
   margin-top: 3px;

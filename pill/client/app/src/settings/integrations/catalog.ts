@@ -1241,7 +1241,8 @@ export function accessOf(policy: AccessPolicyRow | undefined, profiles: readonly
 
 /**
  * How a place may use it, in words: "Every profile, read-only", "Work and Personal, standard", "No access". `on`: a
- * profile's machine, by name, where two may share a name (`accessNames`).
+ * profile's machine, by name, where two may share a name (`accessNames`); profiles at different levels then each say
+ * their own (`byLevel`), as Your Browser's page does, where any other integration's are counted.
  */
 export function accessSays(policy: AccessPolicyRow | undefined, profiles: readonly ProfileRow[], on?: (p: ProfileRow) => string): string {
   if (!policy || (!policy.all_profiles && !(policy.profiles ?? []).length)) return "No access";
@@ -1249,7 +1250,9 @@ export function accessSays(policy: AccessPolicyRow | undefined, profiles: readon
   if (policy.all_profiles) return `Every profile, ${lowLevel(policy.max_capability_tier ?? "standard")}`;
   const a = accessOf(policy, profiles);
   if (!a.length) return "No access";
-  return a.every((x) => x.level === a[0]!.level) ? `${said(on ? [...new Set(accessNames(a, profiles, on))] : a.map((x) => x.p.name), "profiles")}, ${lowLevel(a[0]!.level)}` : count(a.length, "profile");
+  if (!on) return a.every((x) => x.level === a[0]!.level) ? `${said(a.map((x) => x.p.name), "profiles")}, ${lowLevel(a[0]!.level)}` : count(a.length, "profile");
+  const names = accessNames(a, profiles, on);
+  return byLevel(a.map((x, i) => ({ name: names[i]!, level: x.level })));
 }
 
 /**
@@ -1486,6 +1489,17 @@ function accessNames(may: ReadonlyArray<{ p: ProfileRow; level: Level }>, profil
 }
 
 /**
+ * Profiles by name, each level once: "Dia, standard"; at two levels which has which ("Brave and Chrome, standard; Dia,
+ * read-only"). More than two levels, or one name at two of them, would not say which is which: how many (Review 1 M3).
+ */
+function byLevel(may: ReadonlyArray<{ name: string; level: Level }>): string {
+  const levels = [...new Set(may.map((a) => a.level))];
+  const at = levels.map((lv) => [...new Set(may.filter((a) => a.level === lv).map((a) => a.name))]);
+  if (levels.length > 2 || new Set(at.flat()).size < at.flat().length) return count(may.length, "profile");
+  return levels.map((lv, i) => `${said(at[i]!, "profiles")}, ${lowLevel(lv)}`).join("; ");
+}
+
+/**
  * A place's access across several backends, in `accessSays`'s own words: "Every profile, standard" only where every one
  * of them gives the whole of itself at that level; else the profiles it may use ("Chrome and Brave, standard"), or how
  * many where they differ. One with no profile row counts by its own name (a Dia from before profiles: "Dia"; Your
@@ -1502,18 +1516,16 @@ export function accessAcross(parts: ReadonlyArray<{ e: Pick<Entry, "id" | "name"
     return has.map((a, i) => ({ name: names[i]!, level: a.level }));
   });
   if (!may.length) return "No access";
-  const once = (names: readonly string[]) => [...new Set(names)];
+  const says = byLevel(may);
   // "other browsers" keeps its small letter but where it starts the words.
-  const start = (says: string) => (says.startsWith(browsersIn(OTHER_BROWSERS)) ? cap(says) : says);
-  if (may.every((a) => a.level === may[0]!.level)) return start(`${said(once(may.map((a) => a.name)), "profiles")}, ${lowLevel(may[0]!.level)}`);
-  // Browsers at different levels (Chrome at Standard, Dia at Read-only): which has which, each level once, its
-  // browsers named ("Brave and Chrome, standard; Dia, read-only"); more than two levels, how many (Review 1 M3).
-  const levels = [...new Set(may.map((a) => a.level))];
-  // One name at two levels (Dia on two Macs) would not say which is which: how many too.
-  const at = levels.map((lv) => once(may.filter((a) => a.level === lv).map((a) => a.name)));
-  if (levels.length > 2 || once(at.flat()).length < at.flat().length) return count(may.length, "profile");
-  return start(levels.map((lv, i) => `${said(at[i]!, "profiles")}, ${lowLevel(lv)}`).join("; "));
+  return says.startsWith(browsersIn(OTHER_BROWSERS)) ? cap(says) : says;
 }
+
+/**
+ * Access as a row says it: at the row's end, or under its name where it says two levels ("Dia on Mac Studio, standard;
+ * Dia on MacBook, read-only"). A row's end is one line, cut short on a phone and a tablet, which would hide the second.
+ */
+export const accessInRow = (says: string): { line?: string; value?: string } => (says.includes("; ") ? { line: says } : { value: says });
 
 /**
  * What a place may do across several backends, as one value (`accessKey`): two places are alike only where they are on
