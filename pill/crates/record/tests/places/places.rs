@@ -855,6 +855,44 @@ fn a_member_revokes_only_their_own_devices() {
     assert!(w.store.find::<Device>(phone.as_str()).unwrap().unwrap().revoked);
 }
 
+/// When a device was last seen moves on, never back; a connect or a leave
+/// (`force`) always moves its row and the revision with it, so every screen
+/// is sent it; and only the hub says it, of a device that has its access.
+#[test]
+fn when_a_device_was_last_seen_only_moves_on() {
+    let mut w = World::new();
+    let phone: DeviceId = made(&w.ok(w.member(), Command::DevicePair(DevicePair { id: None, name: "Phone".into(), public_key: digest(0x99) })));
+    let row = |w: &World| w.store.find::<Device>(phone.as_str()).unwrap().unwrap();
+    let seen = |at: Millis, force: bool| Command::HubDeviceSeen(DeviceSeen { device: phone.clone(), at, force });
+    assert_eq!((row(&w).last_seen, row(&w).connected), (None, false), "never seen yet");
+
+    let first = w.hub(seen(1_000, false)).unwrap();
+    assert_eq!(first.events.iter().map(|e| (e.kind, e.detail.clone())).collect::<Vec<_>>(), [(EventKind::DeviceSeen, serde_json::json!({}))], "it says only that the row moved");
+    assert_eq!((row(&w).last_seen, row(&w).rev), (Some(1_000), first.revision));
+    // The same time again, or an earlier one, changes nothing.
+    for at in [1_000, 400] {
+        assert!(matches!(w.hub(seen(at, false)).unwrap().output, Output::Skipped { .. }), "{at}");
+    }
+    assert_eq!((row(&w).last_seen, row(&w).rev), (Some(1_000), first.revision));
+    // A connect or a leave is told all the same, its time never back.
+    let left = w.hub(seen(400, true)).unwrap();
+    assert!(left.revision > first.revision);
+    assert_eq!((row(&w).last_seen, row(&w).rev, row(&w).connected), (Some(1_000), left.revision, false));
+    w.hub(seen(2_000, false)).unwrap();
+    assert_eq!(row(&w).last_seen, Some(2_000));
+
+    // Only the hub says it.
+    let refused = w.refused(w.member(), seen(3_000, true));
+    assert!(matches!(refused, Rejected::HubOnly { .. }), "{refused:?}");
+    // A device signed out, or none at all, is left as it is.
+    w.ok(w.member(), Command::DeviceRevoke(OnDevice { device: phone.clone() }));
+    let revoked = row(&w);
+    assert!(matches!(w.hub(seen(9_000, true)).unwrap().output, Output::Skipped { .. }));
+    assert_eq!((row(&w).last_seen, row(&w).rev), (Some(2_000), revoked.rev));
+    let nobody = Command::HubDeviceSeen(DeviceSeen { device: IdGen::new().id(w.now), at: 1, force: true });
+    assert!(matches!(w.hub(nobody).unwrap().output, Output::Skipped { .. }));
+}
+
 /// A provider is changed in place: its name, its key's name and whether
 /// heavy jobs go to it; its id stays.
 #[test]

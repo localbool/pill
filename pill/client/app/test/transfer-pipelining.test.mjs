@@ -379,14 +379,15 @@ const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\
 
 test("the app's other uploads say which way their line goes, as the composer's do", () => {
   const asks = code(source("asks/fileUploads.ts"));
-  for (const flag of [/relay: mayCrossRelay/, /binary: lineTakesBytes/, /direct: directUpload\(\)/, /pipelined: hubPipelinesUploads/]) assert.match(asks, flag, `asks: ${flag}`);
+  for (const flag of [/relay: mayCrossRelay/, /binary: lineTakesBytes/, /direct: directUpload\(\)/, /pipelined: hubPipelinesUploads/, /slow: isSlowRelay/]) assert.match(asks, flag, `asks: ${flag}`);
   const wiki = code(source("wiki/assetUpload.ts"));
-  for (const flag of [/relay: via\.relay/, /binary: via\.binary/, /pipelined: via\.pipelined/, /direct: via\.direct\(\)/, /binary: lineTakesBytes/, /pipelined: hubPipelinesUploads/, /direct: directUpload/]) {
+  for (const flag of [/relay: via\.relay/, /binary: via\.binary/, /pipelined: via\.pipelined/, /direct: via\.direct\(\)/, /binary: lineTakesBytes/, /pipelined: hubPipelinesUploads/, /direct: directUpload/, /slow: via\.slow/, /slow: isSlowRelay/]) {
     assert.match(wiki, flag, `wiki: ${flag}`);
   }
   const bridge = code(source("deliverables/hubBridge.ts"));
   const save = bridge.slice(bridge.indexOf("export function deliverableSaveSink"));
-  for (const flag of [/relay: mayCrossRelay/, /binary: lineTakesBytes/, /pipelined: hubPipelinesUploads/, /direct: directUpload\(\)/]) assert.match(save, flag, `save: ${flag}`);
+  for (const flag of [/relay: mayCrossRelay/, /binary: lineTakesBytes/, /pipelined: hubPipelinesUploads/, /direct: directUpload\(\)/, /slow: isSlowRelay/]) assert.match(save, flag, `save: ${flag}`);
+  for (const path of ["thread/uploadSend.ts", "deliverables/notes/noteAttachRegistry.tsx", "chat/InAppChat.tsx"]) assert.match(code(source(path)), /slow: isSlowRelay/, path);
 });
 
 test("kept files an ask shows or downloads are read for the line they are on (readKept: relay, wide, binary)", () => {

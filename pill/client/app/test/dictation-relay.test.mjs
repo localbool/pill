@@ -260,7 +260,7 @@ async function recordOn(line, bytes) {
     close = async () => {};
   });
   const R = await load("dictation/record", {
-    "../sync": "const { hubSaidFeatures, hubTakesRecordings, link, mayCrossRelay, status, the } = globalThis.__line;",
+    "../sync": "const { hubSaidFeatures, hubTakesRecordings, link, mayCrossRelay, status, the } = globalThis.__line, isSlowRelay = () => false;",
     "../files/stream": "const relayFragment = () => 0;",
     "./pcm-worklet.ts?worker&url": 'const workletUrl = "/assets/w.js";',
   });

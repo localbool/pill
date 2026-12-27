@@ -4,7 +4,8 @@
 //! record: what passes through here lives in memory for as long as a line
 //! watches it.
 //!
-//! - **Asks** (`open`, `list`, `subscribe`, `status`, `close`) go to the
+//! - **Asks** (`open`, `list`, `subscribe`, `status`, `close`, and a
+//!   machine's `clipboard`, from a node that says it reads one) go to the
 //!   terminal's node under a `req` of the hub's own and are answered when
 //!   it answers. A node that never said [`TERMINAL_PTY_FEATURE`] is never
 //!   sent one: the member is told to update it. A list of every machine's
@@ -50,8 +51,8 @@ use std::time::Duration;
 
 use pill_proto::client::{FeedFrame, Wanted};
 use pill_proto::terminal::{
-    HubTerminalFrame, NodeTerminalFrame, TerminalAck, TerminalEventFrame, TerminalEventKind, TerminalListed, TerminalNodeNote, TerminalOpenReq, TerminalOpened, TerminalReply, TerminalSessionInfo,
-    TerminalStatusGot, TerminalSubscribed, TERMINAL_INPUT_SEQ_ZERO, TERMINAL_LIST_WAIT_MS, TERMINAL_MACHINE_OFFLINE, TERMINAL_NODE_TOO_OLD, TERMINAL_PTY_FEATURE, TERMINAL_REPLAY_BYTES,
+    HubTerminalFrame, NodeTerminalFrame, TerminalAck, TerminalClipboardGot, TerminalEventFrame, TerminalEventKind, TerminalListed, TerminalNodeNote, TerminalOpenReq, TerminalOpened, TerminalReply, TerminalSessionInfo,
+    TerminalStatusGot, TerminalSubscribed, TERMINAL_CLIPBOARD_FEATURE, TERMINAL_CLIPBOARD_NODE_TOO_OLD, TERMINAL_CLIPBOARD_WAIT_MS, TERMINAL_INPUT_SEQ_ZERO, TERMINAL_LIST_WAIT_MS, TERMINAL_MACHINE_OFFLINE, TERMINAL_NODE_TOO_OLD, TERMINAL_PTY_FEATURE, TERMINAL_REPLAY_BYTES,
 };
 use pill_proto::wire::HubFrame;
 use pill_proto::NodeId;
@@ -62,6 +63,11 @@ use crate::outbox::Outbox;
 
 /// How long the hub waits for a node's answer to a terminal's ask.
 const ANSWER: Duration = Duration::from_secs(20);
+
+/// How long the hub waits for a node's clipboard: the node's own bound on
+/// reading it ([`TERMINAL_CLIPBOARD_WAIT_MS`]), and the way there and back
+/// of up to 1 MiB.
+const CLIPBOARD_ANSWER: Duration = Duration::from_millis(TERMINAL_CLIPBOARD_WAIT_MS + 7_000);
 
 /// How long a node may go without saying what it holds and still be taken
 /// to hold an open shell: a connected one from the first ask it left
@@ -145,6 +151,8 @@ impl ToLines for crate::clients::Lines {
 #[derive(Clone, Copy, Debug)]
 struct Said {
     pty: bool,
+    /// It reads its machine's clipboard ([`TERMINAL_CLIPBOARD_FEATURE`]).
+    clipboard: bool,
     /// When the first ask of whether it holds an open shell that it has not
     /// answered since was sent ([`Terminals::open_shell`]); None: it
     /// answered the last.
@@ -172,6 +180,7 @@ enum Expect {
     Subscribe(String),
     Status(String),
     Close(String),
+    Clipboard,
 }
 
 impl Expect {
@@ -182,6 +191,7 @@ impl Expect {
             (_, TerminalReply::Failed { .. } | TerminalReply::Unknown) => true,
             (Expect::Open, TerminalReply::Session { .. }) => true,
             (Expect::List, TerminalReply::Sessions { .. }) => true,
+            (Expect::Clipboard, TerminalReply::Clipboard { .. }) => true,
             (Expect::Subscribe(id), TerminalReply::Subscribed { session, .. }) => &session.id == id,
             (Expect::Status(id) | Expect::Close(id), TerminalReply::Session { session }) => &session.id == id,
             _ => false,
@@ -293,10 +303,11 @@ impl Terminals {
     /// A node or sandbox link was welcomed, saying `features`. Its viewers
     /// (from before it went away) are told it is back.
     pub fn node_up(&self, node: &NodeId, features: &[String]) {
-        let pty = features.iter().any(|feature| feature == TERMINAL_PTY_FEATURE);
+        let says = |what: &str| features.iter().any(|feature| feature == what);
+        let (pty, clipboard) = (says(TERMINAL_PTY_FEATURE), says(TERMINAL_CLIPBOARD_FEATURE));
         let lines = {
             let mut state = locked(&self.state);
-            state.nodes.insert(node.clone(), Said { pty, unheard_since: None });
+            state.nodes.insert(node.clone(), Said { pty, clipboard, unheard_since: None });
             Self::lines_of_node(&mut state, node)
         };
         self.say_node_state(node, lines, true);
@@ -801,6 +812,20 @@ impl Terminals {
         self.ready(&node)?;
         let answer = self.ask(&node, Expect::Status(terminal_id.clone()), |req| HubTerminalFrame::Status { req, terminal_id }, ANSWER).await?;
         Ok(FeedFrame::TerminalStatus(TerminalStatusGot { req, session: session_of(&node, answer.reply)? }))
+    }
+
+    /// The text on a machine's clipboard, read by its node because the owner
+    /// asked: kept nowhere here. A node from before it is never asked.
+    pub async fn clipboard(&self, req: u64, node: NodeId) -> Result<FeedFrame, String> {
+        self.ready(&node)?;
+        if !locked(&self.state).nodes.get(&node).is_some_and(|said| said.clipboard) {
+            return Err(TERMINAL_CLIPBOARD_NODE_TOO_OLD.into());
+        }
+        let answer = self.ask(&node, Expect::Clipboard, |req| HubTerminalFrame::ClipboardRead { req }, CLIPBOARD_ANSWER).await?;
+        match answer.reply {
+            TerminalReply::Clipboard { text } => Ok(FeedFrame::TerminalClipboard(TerminalClipboardGot { req, text: text.0 })),
+            _ => Err("The machine answered something else".into()),
+        }
     }
 
     /// Ends a terminal's shell: its viewers are sent its exit by its node,

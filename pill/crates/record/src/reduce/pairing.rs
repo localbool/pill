@@ -299,6 +299,7 @@ pub(crate) fn pair_device(ctx: &mut Ctx, id: DeviceId, name: &str, public_key: &
         os: short(about.os),
         client: short(about.client),
         last_seen: None,
+        connected: false,
         revoked: false,
         push: None,
         rev: Revision::ZERO,
@@ -427,6 +428,25 @@ pub(crate) fn device_rename(ctx: &mut Ctx, a: &DeviceRename) -> R<Output> {
         ctx::row_ref(&row),
         json!({ "name": row.name }),
     );
+    Ok(Output::Done)
+}
+
+/// A device was connected at `a.at`: when it was last seen moves on, never
+/// back. Its event says only that the row moved: the workspace's revision,
+/// which every screen is sent changes by, moves with an event alone.
+pub(crate) fn hub_device_seen(ctx: &mut Ctx, a: &DeviceSeen) -> R<Output> {
+    let Some(mut row) = ctx.get::<Device>(a.device.as_str())?.filter(|row| !row.revoked) else {
+        return Ok(Output::Skipped { reason: "it is no device signed in".into() });
+    };
+    let next = row.last_seen.map_or(a.at, |prev| prev.max(a.at));
+    if !a.force && row.last_seen == Some(next) {
+        return Ok(Output::Skipped { reason: "it was seen then, or later, already".into() });
+    }
+    row.last_seen = Some(next);
+    // Laid over the row by the hub as it is read, and never kept.
+    row.connected = false;
+    ctx.put(&mut row)?;
+    ctx.emit(EventKind::DeviceSeen, ctx::row_ref(&row), json!({}));
     Ok(Output::Done)
 }
 

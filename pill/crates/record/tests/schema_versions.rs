@@ -786,6 +786,28 @@ fn history_kept_whole_is_never_compacted() {
     assert!(pill_record::HISTORY_KEPT.contains(&EventKind::AccountResetSpent));
 }
 
+/// When a device was paired, and each name it had, outlast the word of its
+/// use written every few minutes: that is cut to its newest, they are not.
+#[test]
+fn a_devices_pairing_and_names_outlast_its_use() {
+    let mut w = World::new();
+    let member = w.member();
+    let device: DeviceId = made(&w.ok(member.clone(), Command::DevicePair(DevicePair { id: None, name: "Phone".into(), public_key: format!("sha256:{}", "77".repeat(32)) })));
+    w.ok(member, Command::DeviceRename(DeviceRename { device: device.clone(), name: "Work phone".into() }));
+    for _ in 0..200 {
+        w.pass(5 * MINUTE);
+        let at = w.now;
+        w.hub(Command::HubDeviceSeen(DeviceSeen { device: device.clone(), at, force: false })).unwrap();
+    }
+    w.pass(40 * DAY);
+    let retention = Retention { history_for: Some(14 * DAY), history_per_row: 64, ..Retention::default() };
+    while w.store.prune(&retention, w.now).unwrap().full(retention.at_most) {}
+    let row = RowRef::new(RowKind::Device, device.as_str());
+    let left = |kind: EventKind| w.store.events_of(&row, kind).unwrap().len();
+    assert_eq!(left(EventKind::DeviceSeen), 64, "its use, cut to the newest");
+    assert_eq!((left(EventKind::DevicePaired), left(EventKind::DeviceRenamed)), (1, 1));
+}
+
 /// A record of schema 6 whose nodes carry their own skills and MCP servers
 /// in their JSON (`r_node`, as `node.set_skills` and `node.set_mcp_servers`
 /// wrote them, with fields of shapes older and newer than this build's) is

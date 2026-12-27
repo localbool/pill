@@ -818,7 +818,7 @@ test("the worker's answers are sandboxed as a page; a page it runs but does not 
 const SVG_MOST = 2 * MiB;
 const [HB, LB, OFFERED] = await loadMany(["deliverables/hubBridge", "deliverables/localBytes", "deliverables/archive/offered"], {
   "../sync":
-    "const read = (...a) => globalThis.__hb.read(...a); const send = () => ({ answer: Promise.reject(new Error('no line')) }); const status = () => globalThis.__hb.status; const the = () => ({ files: (ask) => globalThis.__hb.files(ask) }); const link = () => 0; const lineTakesBytes = () => true; const mayCrossRelay = () => true;",
+    "const read = (...a) => globalThis.__hb.read(...a); const send = () => ({ answer: Promise.reject(new Error('no line')) }); const status = () => globalThis.__hb.status; const the = () => ({ files: (ask) => globalThis.__hb.files(ask) }); const link = () => 0; const lineTakesBytes = () => true; const mayCrossRelay = () => true; const isSlowRelay = () => globalThis.__hb.slow === true;",
   "../attach/transfer": "const uploadFile = () => Promise.reject(new Error('no upload')); class ReadStopped extends Error { constructor() { super('Stopped reading'); this.name = 'ReadStopped'; } }",
   "../files/threadFile":
     "const readKept = async (thread, attachment) => (globalThis.__hb.calls.push(['kept', thread, attachment]), { blob: new Blob(['kept']) }); const readWholeBlob = async (thread, path, opts) => (globalThis.__hb.calls.push(['whole', thread, path]), { blob: new Blob(['node']) });",
@@ -842,6 +842,17 @@ function hubWorld(bytes) {
   };
   return asks;
 }
+
+test("a deliverable read by range asks 126 KiB blocks on a slow line through a relay, 510 KiB on any other", async () => {
+  for (const [slow, block] of [[true, 126 * 1024], [false, BLOCK]]) {
+    const asks = hubWorld(file(3 * BLOCK));
+    globalThis.__hb.slow = slow;
+    const range = HB.rangeSourceOf({ kind: "kept", attachment: "att_1", thread: null }, "application/pdf");
+    await range.probe();
+    range.close();
+    assert.deepEqual(asks, [["attachment.file", 0, block]]);
+  }
+});
 
 test("over pill.link a deliverable's video plays from a stream address after one block; let go, it unregisters", async () => {
   const bytes = file(200 * BLOCK);

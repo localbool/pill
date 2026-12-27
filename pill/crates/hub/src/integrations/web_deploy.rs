@@ -1557,7 +1557,7 @@ async fn run_for_owner(way: &WayIn, integration: &str, profile: Option<&str>, ar
         oauth_pkce::ensure_fresh(way, &entry, row, &node).await?;
     }
     let files = way.files().ok_or("the hub is still starting: retry")?;
-    let op = IntegrationOp::Exec { run: planned, timeout_ms: RUN_MS, max_output_bytes: EXEC_OUTPUT_DEFAULT, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+    let op = IntegrationOp::Exec { run: planned, timeout_ms: RUN_MS, max_output_bytes: EXEC_OUTPUT_DEFAULT, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
     // Away before it was sent: not run. Silent once sent: nobody knows.
     if !files.node_online(&node) {
         return Err(RunError::NotRun(format!("{} is away", files.name_of(&node))));

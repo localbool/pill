@@ -15,7 +15,7 @@ import { loadMany } from "./ts.mjs";
 const [T, G, X, R] = await loadMany(["deliverables/adapters/tabular", "deliverables/adapters/gridEdit", "deliverables/adapters/textEdit", "deliverables/adapters/routing"]);
 /** What `hubBridge` reaches past the deliverables layer, stood in for (as `deliverables-step4c.test.mjs` does). */
 const STUBS = {
-  "../sync": "const read = () => Promise.reject(new Error('no line')); const send = () => ({ answer: Promise.reject(new Error('no line')) }); const status = () => null; const the = () => null; const mayCrossRelay = () => false; const lineTakesBytes = () => false; const link = () => null;",
+  "../sync": "const read = () => Promise.reject(new Error('no line')); const send = () => ({ answer: Promise.reject(new Error('no line')) }); const status = () => null; const the = () => null; const mayCrossRelay = () => false; const isSlowRelay = () => false; const lineTakesBytes = () => false; const link = () => null;",
   "../attach/transfer": "const uploadFile = () => Promise.reject(new Error('no upload'));",
   "../files/threadFile": "const readKept = () => Promise.reject(new Error('no read')); const readWholeBlob = () => Promise.reject(new Error('no read'));",
   "../md/imageRef": "const SVG_MOST = 2 * 1024 * 1024;",

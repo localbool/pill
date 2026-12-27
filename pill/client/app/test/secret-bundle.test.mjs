@@ -43,6 +43,8 @@ test("the form's modules take the sync package's modules one by one, never the w
   for (const f of readdirSync(dir).filter((f) => /\.tsx?$/.test(f))) {
     const text = readFileSync(join(dir, f), "utf8");
     assert.ok(!/from "@pill\/sync"/.test(text), `${f} imports the whole sync package`);
-    for (const m of text.matchAll(/from "(\.\.\/[^"]+)"/g)) assert.ok(["../home/relayLink", "../design/sprite.svg?raw", "../design/unified.css", "../design/vault.css", "../design/vault-password.css", "../design/card-share.css", "../design/no-focus-outline.css", "../design/pill-dev-lockup-on-dark.svg?raw", "../design/pill-dev-lockup-on-light.svg?raw"].includes(m[1]), `${f} imports ${m[1]} from the app`);
+    for (const m of text.matchAll(/from "(\.\.\/[^"]+)"/g)) assert.ok(["../home/relayLink", "../asks/currency", "../design/sprite.svg?raw", "../design/unified.css", "../design/vault.css", "../design/vault-password.css", "../design/card-share.css", "../design/no-focus-outline.css", "../design/pill-dev-lockup-on-dark.svg?raw", "../design/pill-dev-lockup-on-light.svg?raw"].includes(m[1]), `${f} imports ${m[1]} from the app`);
   }
+  // The amount's decimals are the hub's own table, taken from the app's one copy: it brings nothing else with it.
+  assert.ok(!/^\s*(import|export .* from)\b|\bimport\(/m.test(readFileSync(join(APP, "src/asks/currency.ts"), "utf8")), "asks/currency.ts imports nothing");
 });

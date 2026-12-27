@@ -287,6 +287,14 @@ pub trait Devices: Send + Sync + 'static {
         let _ = (member, push);
     }
 
+    /// A device's line had something from it: the device is in use now. Said
+    /// at most once every [`crate::Config::seen_every`] for a line, and never
+    /// for its hello, which [`Devices::who`] is asked of. Never waits. A hub
+    /// that keeps no such time lets it go.
+    fn seen(&self, device: &str) {
+        let _ = device;
+    }
+
     /// What a device's line says of its notifications: whether it is in
     /// use (`focus`, and an unfocus when the line closes), and its push
     /// registration (`register_push`, `unregister_push`). `device` is the

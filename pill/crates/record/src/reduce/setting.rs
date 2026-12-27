@@ -224,10 +224,10 @@ pub(crate) fn hive_may_start(ctx: &Ctx, ask: &Ask, hive: &ThreadId, job: &JobSta
         return Ok(false);
     };
     // A Hive moved into an Isolated VM (its own target, or its role's)
-    // since it was asked starts nothing that touches a machine: its start
-    // would be refused (`job::check`). A cloud sandbox job touching no
-    // machine it still starts.
-    if job.sandbox.as_ref().is_none_or(JobSandbox::on_machine) && super::targets::in_isolated_vm(ctx, &hive_row)? {
+    // since it was asked, or whose last turn was left in one, starts nothing
+    // that touches a machine: its start would be refused (`job::check`). A
+    // cloud sandbox job touching no machine it still starts.
+    if job.sandbox.as_ref().is_none_or(JobSandbox::on_machine) && (super::targets::in_isolated_vm(ctx, &hive_row)? || super::containment::left_in_vm(&hive_row)) {
         return Ok(false);
     }
     // Nor does one kept in a cloud sandbox say yes for a machine it may not
@@ -1241,6 +1241,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubPairingRequested(_)
         | Command::HubReviewPairing(_)
         | Command::HubPairingEnded(_)
+        | Command::HubDeviceSeen(_)
         | Command::HubConnectionFound(_)
         | Command::HubNodeReported(_)
         | Command::HubNodeVmReported(_)

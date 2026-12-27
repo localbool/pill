@@ -70,7 +70,7 @@ brew install --cask pill-tech/tap/pill
 
 **[Download Pill for Linux](https://github.com/pill-tech/pill/releases/latest)** from the latest release,
 for `x86_64` and `ARM64`. In the folder you downloaded it to, set `v` to its version (for example
-`v=1.0.1`), then:
+`v=1.0.2`), then:
 
 | Package | Install the downloaded file |
 | --- | --- |
@@ -249,8 +249,9 @@ XXE before reading it, inspects sheets, paragraphs and slides by stable ids, tak
 checked operations that rewrite only the XML they target while copying everything else (charts,
 macros, masters, media) byte for byte, and computes a semantic diff between revisions.
 Anything it does not edit is shown read-only and kept as it was, never silently changed. In Word
-(`.docx`) documents, agents can also propose, accept and reject native tracked changes, and add,
-reply to, resolve and delete margin comments.
+(`.docx`) documents, people and agents can both accept and reject native tracked changes, make
+tracked edits of their own, and add, reply to, resolve and delete margin comments. In the editor,
+tracked changes show as All, Simple or Clean markup, filter by author, and undo like any other edit.
 
 **Files** ([`pill/crates/files`](pill/crates/files)) takes the same care with everything else on
 disk. It is one view of every folder on every machine you connect:
@@ -287,7 +288,7 @@ Four more pieces ship today:
 ## Integrations and plugins
 
 A project's tools live outside Pill: its repository, its tracker, its storefront, its mailbox. To
-reach them, Pill ships an audited, opt-in catalog of **240 built-in integrations**
+reach them, Pill ships an audited, opt-in catalog of **246 built-in integrations**
 ([`pill/plugins/integrations`](pill/plugins/integrations)). Nothing installs, runs or connects until
 you turn one on, and each one is granted per project.
 
@@ -303,8 +304,8 @@ you turn one on, and each one is granted per project.
 | Software & Cloud | GitHub, GitLab, AWS, Azure, Google Cloud, Cloudflare, Vercel, Docker, Better Stack |
 
 Audited is meant literally: every integration has an `AUDIT.md` beside its manifest and records
-its upstream source and license. Of the 240, 115 are open-source CLIs, 25 are open-source local
-MCP servers and 100 are services' official hosted MCP servers. Where a hosted MCP server asks you
+its upstream source and license. Of the 246, 120 are open-source CLIs, 25 are open-source local
+MCP servers and 101 are services' official hosted MCP servers. Where a hosted MCP server asks you
 to sign in, you do it in your browser, and the hub runs that sign-in itself and keeps the token, so
 no program runs on a machine for it. Local installs pin an exact version and check every downloaded
 release archive against its SHA-256. Upstream telemetry opt-outs are set, and self-update commands
@@ -380,7 +381,7 @@ on each machine you connect does the work.
 | **Office** (`pill-office`) | [`pill/crates/office`](pill/crates/office) | The built-in Office engine: safe, semantic `.xlsx`, `.docx` and `.pptx` validation, inspection, patching and diffing in pure Rust. |
 | **Office in the browser** (`pill-office-wasm`) | [`pill/crates/office-wasm`](pill/crates/office-wasm) | The Office engine as single-threaded WebAssembly, for the editors in the web client: no server, no container, no Docker. |
 | **PDF in the browser** (`pill-pdf-wasm`) | [`pill/crates/pdf-wasm`](pill/crates/pdf-wasm) | The PDF engine (Darkline's pure-Rust `reader-ops`) as single-threaded WebAssembly for the web client. A Cargo workspace of its own, kept out of `pill/Cargo.toml`. |
-| **Plugins and CLI** (`pill-plugin`) | [`pill/crates/plugin`](pill/crates/plugin), [`pill/plugins`](pill/plugins) | The plugin runtime and conformance test, the `pill` CLI, the 240 built-in integrations, and the built-in channels (iMessage through Sendblue, Linq or Photon, WhatsApp, Telegram) with templates for channels and integrations. |
+| **Plugins and CLI** (`pill-plugin`) | [`pill/crates/plugin`](pill/crates/plugin), [`pill/plugins`](pill/plugins) | The plugin runtime and conformance test, the `pill` CLI, the 246 built-in integrations, and the built-in channels (iMessage through Sendblue, Linq or Photon, WhatsApp, Telegram) with templates for channels and integrations. |
 | **Sandbox SDK** (`pill-sandbox-sdk`) | [`pill/crates/sandbox-sdk`](pill/crates/sandbox-sdk) | The Pill Sandbox Plugin API (v1 to v1.3) as types and helpers: what a provider's plugin is built on. v1.2 adds sizes and GPUs; v1.3 adds Apple Silicon macOS Sandboxes. |
 | **Sandboxes** (`pill-sandbox-*`) | [`pill/crates/sandbox-boat`](pill/crates/sandbox-boat) and the other `pill/crates/sandbox-*` | The nine built-in sandbox providers ([boat.dev](https://boat.dev), [instabox.sh](https://instabox.sh), [daytona.io](https://daytona.io), [e2b.dev](https://e2b.dev), [boxd.sh](https://boxd.sh), [sprites.dev](https://sprites.dev), [modal.com](https://modal.com), [blaxel.ai](https://blaxel.ai), [morph.so](https://morph.so)), each a plugin on the same protocol as a custom one. instabox.sh and daytona.io also run macOS Sandboxes. |
 | **Git confine** (`pill-git-confine`) | [`pill/crates/git-confine`](pill/crates/git-confine) | Runs Git in a folder someone else may write without reading that repository's own config. |

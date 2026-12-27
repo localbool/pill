@@ -41,9 +41,39 @@
     "mode": "cli",
     "command": "notesmd-cli",
     "blocked_subcommands": [["open"], ["o"], ["daily"], ["d"]],
+    "blocked_flags": [
+      { "subcommand": ["frontmatter"], "flag": "-e", "tier": "read_only" },
+      { "subcommand": ["frontmatter"], "flag": "--edit", "tier": "read_only" },
+      { "subcommand": ["frontmatter"], "flag": "-d", "tier": "read_only" },
+      { "subcommand": ["frontmatter"], "flag": "--delete", "tier": "read_only" },
+      { "subcommand": ["fm"], "flag": "-e", "tier": "read_only" },
+      { "subcommand": ["fm"], "flag": "--edit", "tier": "read_only" },
+      { "subcommand": ["fm"], "flag": "-d", "tier": "read_only" },
+      { "subcommand": ["fm"], "flag": "--delete", "tier": "read_only" },
+      { "subcommand": ["search-content"], "flag": "-e", "tier": "read_only" },
+      { "subcommand": ["search-content"], "flag": "--editor", "tier": "read_only" },
+      { "subcommand": ["sc"], "flag": "-e", "tier": "read_only" },
+      { "subcommand": ["sc"], "flag": "--editor", "tier": "read_only" }
+    ],
     "os_support": ["macos", "linux"],
     "execution_locality": "any_node",
-    "capability_tiers": ["read_only", "standard"]
+    "capability_tiers": ["read_only", "standard"],
+    "tier_subcommands": {
+      "read_only": [
+        ["list"],
+        ["ls"],
+        ["list-vaults"],
+        ["lv"],
+        ["print"],
+        ["p"],
+        ["print-default"],
+        ["pd"],
+        ["search-content"],
+        ["sc"],
+        ["frontmatter"],
+        ["fm"]
+      ]
+    }
   },
   "profiles": {
     "multi_profile": false,
@@ -65,6 +95,7 @@
       "notesmd-cli print \"Projects/Plan\""
     ],
     "safety_notes": [
+      "Read-only lists vaults and notes, prints and searches them, and shows a note's frontmatter (`frontmatter NOTE --print`). Creating, moving, deleting and editing, `search` (it opens the note it finds) and changing vaults need Standard.",
       "create, move and delete change vault files: confirm moves and deletes first.",
       "On macOS, add-vault and remove-vault edit the Obsidian app's own vault list: confirm first.",
       "open and daily, with their aliases o and d (both launch Obsidian through an obsidian:// link), are blocked."

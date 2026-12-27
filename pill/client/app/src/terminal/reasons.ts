@@ -6,6 +6,10 @@ export const NODE_TOO_OLD = "Update this machine's Pill Node";
 export const NOT_FOUND = "Terminal not found";
 export const OWNER_ONLY = "Only the workspace's owner";
 const NO_ANSWER = "did not answer";
+/** Why a machine's clipboard was not read (`TERMINAL_CLIPBOARD_*`): nothing on it, none there to read, more than 1 MiB. */
+export const CLIPBOARD_EMPTY = "clipboard is empty";
+export const CLIPBOARD_UNAVAILABLE = "clipboard is unavailable";
+export const CLIPBOARD_TOO_LARGE = "clipboard holds more than 1 MB";
 
 /** `TERMINAL_GONE` of `@pill/sync` (`client.ts`): what it lets a terminal go for. Any other refusal it asks again after. */
 export const GONE: readonly string[] = [NOT_FOUND, OWNER_ONLY, NODE_TOO_OLD];
@@ -32,6 +36,9 @@ const WORDS: readonly (readonly [string, string])[] = [
   ["went away", "Offline"],
   ["the line dropped", "Offline"],
   [NO_ANSWER, "No answer"],
+  [CLIPBOARD_EMPTY, "Clipboard empty"],
+  [CLIPBOARD_UNAVAILABLE, "Clipboard unavailable"],
+  [CLIPBOARD_TOO_LARGE, "Clipboard over 1 MB"],
 ];
 
 /** The token for a reason; `other` for one with none of its own (a folder that is not there says so itself). */

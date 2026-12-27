@@ -2706,6 +2706,11 @@ html[data-u-at="phone"] .us-sec > .um-int-setup-guide + .um-int-setup-guide {
   font-variant-ligatures: none;
   overflow-wrap: anywhere;
 }
+/* A name with a hyphen goes to the next line whole; one longer than a line still wraps inside itself. */
+.um-int-setup-guide-w {
+  display: inline-block;
+  max-width: 100%;
+}
 /* A way out, as the toggle beside it is drawn. */
 .um-int-setup-guide-l {
   display: inline-flex;

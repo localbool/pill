@@ -1482,7 +1482,7 @@ test("Project settings: Can notify you and Allow agent pings go to project.set_n
 test("Notifications pages: the member's own devices only; no Clear on this device; a project that can't notify shows no overrides", () => {
   const page = source("settings/Notifications.tsx");
   assert.match(page, /function ownDevices\(devices: Row\[\]\): Row\[\] \{\n  const me = status\(\)\?\.member;\n  if \(!me\) return \[\];/);
-  assert.match(page, /const list = ownDevices\(devices\(\)\);/);
+  assert.match(page, /sortDevices\(ownDevices\(devices\(\)\), self\(\), activityKept\(\)\)/);
   assert.match(page, /ownDevices\(devices\(\)\)\.find\(\(d\) => d\.id === props\.id\)/);
   assert.doesNotMatch(page, /members\(\)\[0\]/, "never another member's row");
   assert.match(page, /<Show when=\{push\(\)\?\.provider && !isSelf\(\)\}>/);

@@ -373,7 +373,7 @@ test("#25712 P1-1 C: a retry after a failed install keeps its check, and still m
     assert.equal(r.probes.length, 2, "the check after the install is not dropped by the stage turning idle");
     r.probes[1].done(NOT_THERE);
     await r.settle();
-    const still = "Dia Browser was installed, but still could not be found on MacBook.";
+    const still = "The tool for Dia Browser was installed, but still could not be found on MacBook.";
     assert.deepEqual(r.stages.at(-1), ["failed", still]);
     assert.equal(r.stages.filter(([, w]) => w === still).length, 1, "said once");
     await r.heartbeat();
@@ -3171,7 +3171,7 @@ test("Read-only is put in words only where something holds it to reading", () =>
   const holds = ({ way, runtime }) =>
     runtime.mode !== "cli" || !!runtime.tier_subcommands?.read_only || !!runtime.tier_runtime?.read_only || !!way.oauth?.scopes || (way.secrets ?? []).some((s) => s.permissions?.read_only);
   const loose = WAYS.filter((w) => w.tiers.includes("read_only") && w.tiers.includes("admin") && !holds(w));
-  assert.deepEqual([...new Set(loose.map((w) => w.at.split(" ")[0]))], ["agent-browser", "alibaba-cloud", "docker", "helm", "opentofu", "resend", "wp-cli"]);
+  assert.deepEqual([...new Set(loose.map((w) => w.at.split(" ")[0]))], ["agent-browser", "alibaba-cloud", "resend"]);
   for (const { at, way } of loose) assert.equal(way.permissions?.read_only, undefined, `${at}: nothing holds Read-only to these words`);
   // Held by its key alone, which Pill cannot check: it says what a key that is not read-only lets it do.
   const byKey = WAYS.filter(({ tiers, way, runtime }) => tiers.includes("read_only") && tiers.includes("admin") && runtime.mode === "cli" && !runtime.tier_subcommands?.read_only && !runtime.tier_runtime?.read_only && way.permissions?.read_only);

@@ -63,7 +63,8 @@
       ["tunnels", "diag"],
       ["tunnels", "ready"],
       ["tunnels", "tail"],
-      ["access"]
+      ["access"],
+      ["workers", "types"]
     ],
     "blocked_flags": [
       { "flag": "--temporary-account" },
@@ -72,6 +73,16 @@
     ],
     "blocked_arg_substrings": [":file"],
     "block_dotted_flags": true,
+    "allow_input_files": true,
+    "blocked_input_files": [
+      "cloudflare.config.ts",
+      "cloudflare.config.mts",
+      "cloudflare.config.cts",
+      "cloudflare.config.js",
+      "cloudflare.config.mjs",
+      "cloudflare.config.cjs",
+      "/package.json"
+    ],
     "os_support": ["macos", "linux"],
     "execution_locality": "any_node",
     "requires_socket_gate": false,
@@ -387,6 +398,9 @@
       "Destructive: zones delete, dns records delete / bulk-apply / import, workers delete, r2 buckets delete, r2 objects delete / bulk-delete, d1 delete, kv namespaces delete, pages delete, and any delete command. Confirm first.",
       "Production changes: cf deploy, workers deployments create, workers triggers deploy, pages deploy and cache purge change live traffic.",
       "cf build, cf deploy and cf init run the project's own build tooling and package installs in the working directory.",
+      "Each run starts in an empty folder: give it a finished build with input_files, [\".cloudflare/output\"] or [{\"from\": \"<dir>/.cloudflare/output\", \"to\": \".cloudflare/output\"}], and run cf deploy --prebuilt or cf workers versions create --prebuilt. Build it first in the project's own folder, where its config names the Worker: npx cf build, or for static files npx cf deploy <dir> --dry-run.",
+      "A static folder alone (input_files [\"site\"], cf deploy site) deploys to a Worker named after the run's random folder: only for a throwaway one. wrangler.toml and wrangler.jsonc may be given, but this cf deploys from neither until the project is migrated, and cf pages deploy always fails: deploy the prebuilt output instead.",
+      "cf runs cloudflare.config.ts and the project's own packages as code holding this profile's sign-in, so input_files never takes cloudflare.config.{ts,mts,cts,js,mjs,cjs} or a package.json at the top, and cf workers types is blocked: run those in the project's own folder.",
       "--dry-run validates a call and shows what it would do without running it. --local runs a short-lived Miniflare instance on this node; without either, every command acts on the live account.",
       "Never pass --temporary-account, in any form: it creates a throwaway Cloudflare account instead of using this profile's sign-in.",
       "Give a flag its value in the call: any argument holding :file (--name:file <path>) is refused.",

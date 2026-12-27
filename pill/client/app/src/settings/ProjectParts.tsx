@@ -55,7 +55,7 @@ import { lastOn, moved, placesList, unplacedNodes } from "./projectPlaces";
 import { integrationRows, useCatalog, useMachines } from "./integrations/api";
 import { ActiveLinks, PUBLIC_LINKS_HINT, PUBLIC_LINKS_NAME } from "../chat/SharedLinks";
 import { cardsOnHub } from "../chat/cardsData";
-import { accessSays, entryOf, machineName, policyFor, profileMachine, withReason, accessAcross, shownAs, shownProfiles, unifiedIds } from "./integrations/catalog";
+import { accessSays, entryOf, machineName, policyFor, profileMachine, withReason, accessAcross, accessInRow, shownAs, shownProfiles, unifiedIds } from "./integrations/catalog";
 import type { Entry, ProfileRow } from "./integrations/types";
 import { openIntegrations } from "./integrations/launch";
 import { gitLeft, gitState } from "./integrations/Area";
@@ -377,7 +377,7 @@ export function ProjectIntegrations(props: { project: Row }): JSX.Element {
         {/* Each integration's row: its access here. Which account a project uses belongs in its wiki and rules. */}
         <For each={shownInt()} keyed={(x) => x.e.id}>
           {(x) => (
-            <LRow name={x().e.name} value={x().says} onOpen={() => openIntegrations(x().e.id)} detailKey={`int:${x().e.id}`} />
+            <LRow name={x().e.name} line={accessInRow(x().says).line} value={accessInRow(x().says).value} onOpen={() => openIntegrations(x().e.id)} detailKey={`int:${x().e.id}`} />
           )}
         </For>
         <For each={mineGit()} keyed={(g) => str(g.id)}>

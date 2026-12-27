@@ -685,6 +685,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::HubPairingRequested(a) => places::pairing_requested(ctx, a),
         C::HubReviewPairing(a) => places::review_pairing(ctx, a),
         C::HubPairingEnded(a) => places::pairing_ended(ctx, a),
+        C::HubDeviceSeen(a) => pairing::hub_device_seen(ctx, a),
         C::HubConnectionFound(a) => places::connection_found(ctx, a),
         C::HubNodeReported(a) => places::node_reported(ctx, a),
         C::HubSandboxCounted(a) => places::sandbox_counted(ctx, a),

@@ -9,6 +9,7 @@ import LocalAuthentication
 import PillCore
 import SafariServices
 import UIKit
+import UniformTypeIdentifiers
 import UserNotifications
 import WebKit
 #if canImport(WidgetKit)
@@ -47,6 +48,8 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "appUrlOpen", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setAppearance", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setSelectionActions", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "clipboardWrite", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "clipboardRead", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "fileSaveFromUrl", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "fileSaveBegin", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "fileSaveChunk", returnType: CAPPluginReturnPromise),
@@ -1108,6 +1111,42 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         DispatchQueue.main.async {
             (self.bridge?.viewController as? MainViewController)?.applyAppearance(mode: mode, followsSystem: followsSystem)
             call.resolve([:])
+        }
+    }
+
+    // MARK: - Clipboard
+
+    /// Puts text on the device's clipboard. The web view's own refuses a write once the page has waited for anything
+    /// (a machine's clipboard, over the hub). Never logged: it may be a password. `sensitive`: kept to this device, never
+    /// handed on to the member's others (Universal Clipboard).
+    @objc func clipboardWrite(_ call: CAPPluginCall) {
+        guard let text = call.getString("text"), !text.isEmpty else {
+            call.reject("text must be words to copy")
+            return
+        }
+        let sensitive = call.getBool("sensitive") ?? false
+        DispatchQueue.main.async {
+            if sensitive {
+                UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: text]], options: [.localOnly: true])
+            } else {
+                UIPasteboard.general.string = text
+            }
+            call.resolve(["ok": true])
+        }
+    }
+
+    /// The text on the device's clipboard, for a press of the member's own (Paste): `ok` with it, `empty` with none on
+    /// it, `blocked` where there is some and iOS gave none: it asks them itself over another app's words, and they said
+    /// no. Whether there is any is asked first, which iOS answers without asking them.
+    @objc func clipboardRead(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            let board = UIPasteboard.general
+            let holds = board.hasStrings
+            guard let text = board.string else {
+                call.resolve(["status": holds ? "blocked" : "empty"])
+                return
+            }
+            call.resolve(text.isEmpty ? ["status": "empty"] : ["status": "ok", "text": text])
         }
     }
 

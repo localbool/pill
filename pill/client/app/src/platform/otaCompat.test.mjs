@@ -63,6 +63,8 @@ const ANSWERS = {
   otaApplyStaged: { applied: true },
   otaConfirmBoot: { confirmed: true },
   otaRollbackToBundled: { rolledBack: true },
+  clipboardWrite: { ok: true },
+  clipboardRead: { status: "ok", text: "words" },
 };
 ANSWERS.otaCheckNow = ANSWERS.otaGetState;
 
@@ -153,6 +155,8 @@ const FALLBACK = {
   otaCheckNow: [async (b) => (await b.otaCheckNow()).staged?.version, STAGED.version],
   otaApplyStaged: [(b) => b.otaApplyStaged(), { applied: false }],
   otaRollbackToBundled: [(b) => b.otaRollbackToBundled(), { rolledBack: false }],
+  clipboardWrite: [async (b) => (await b.clipboard?.write("words", true)) ?? null, null],
+  clipboardRead: [async (b) => (await b.clipboard?.read()) ?? null, null],
 };
 /** `fallback_safe`, and called by nothing in the web app: a case is needed as soon as one is. */
 const UNUSED = ["oauthAuthSessionStart"];

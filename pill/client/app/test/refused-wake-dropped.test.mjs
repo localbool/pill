@@ -15,7 +15,7 @@ const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 // One stand-in for the app's line, for asks/* and deliverables/* alike: every command sent, its answer held.
 globalThis.__sent = [];
 const SYNC =
-  "const read = () => Promise.reject(new Error('no line')); const link = () => 1; const status = () => ({}); const lineTakesBytes = () => false; const mayCrossRelay = () => true; const the = () => ({ row: () => null, watchRow: () => () => undefined });" +
+  "const read = () => Promise.reject(new Error('no line')); const link = () => 1; const status = () => ({}); const lineTakesBytes = () => false; const mayCrossRelay = () => true; const isSlowRelay = () => false; const the = () => ({ row: () => null, watchRow: () => () => undefined });" +
   " const send = (name, args) => { let res; const answer = new Promise((r) => (res = r)); const id = 'cmd_rw' + (globalThis.__sent.length + 1); globalThis.__sent.push({ id, name, args, res }); return { id, answer }; };";
 const [pending, askRow, felt, row, withdraw, bridge] = await loadMany(
   ["thread/pending", "asks/askRow", "asks/answerFelt", "asks/sendRow", "asks/withdrawAsk", "deliverables/hubBridge"],

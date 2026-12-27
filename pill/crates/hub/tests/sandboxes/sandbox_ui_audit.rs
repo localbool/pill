@@ -263,6 +263,7 @@ impl Conn {
                 exit_code: None,
                 created_at: 1,
                 host_replies: true,
+                clipboard_read: false,
             };
             return self.send(&NodeFrame::Terminal(NodeTerminalFrame::Reply { req, reply: TerminalReply::Session { session } })).await;
         }

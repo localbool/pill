@@ -218,6 +218,10 @@ event_kinds! {
     DeviceRenamed => "device.renamed",
     /// Its access is gone: the hub ends its lines.
     DeviceRevoked => "device.revoked",
+    /// It connected, left, or is still in use: the time on its row moved
+    /// on. Said so every screen is sent the row; nothing announces it, and
+    /// no routine runs on it.
+    DeviceSeen => "device.seen",
 
     ProjectCreated => "project.created",
     ProjectRenamed => "project.renamed",

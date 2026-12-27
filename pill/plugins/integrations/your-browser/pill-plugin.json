@@ -17,7 +17,7 @@
   },
   "tags": ["browser", "logged-in", "extension", "automation", "forms", "screenshots", "tabs", "website", "logins", "cookies", "bsk", "browserskill", "chrome", "edge", "microsoft", "accounts", "dia", "brave", "arc", "vivaldi", "opera", "chromium", "helium", "comet"],
   "setup_url": "https://github.com/Tencent/BrowserSkill#quick-start",
-  "setup_note": "Pick a browser to pair its extension or allow local access. Agents work in a window of their own you can watch or close.",
+  "setup_note": "Pick a browser to pair its extension or allow local access.",
   "category": "web_media_design",
   "subcategory": "web",
   "tier": "open_source_cli",

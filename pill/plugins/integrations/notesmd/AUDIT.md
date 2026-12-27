@@ -46,3 +46,23 @@ Single profile. NotesMD finds vaults through `os.UserConfigDir()` (`pkg/config/c
 ## Advisories
 
 OSV query for `Go:github.com/Yakitrak/notesmd-cli@0.3.9` on 2026-12-13: no known vulnerabilities.
+
+## Read-only (2026-12-27)
+
+Before this, a profile kept at Read-only ran anything not blocked: there is no sign-in here for a vendor to hold to reading. A Read-only grant on a Standard or Admin profile ran nothing at all. Both now run the list, and only the list. It is matched word for word from the call's first word, so flags go after the subcommand.
+
+12 commands: `list`, `ls`, `list-vaults`, `lv`, `print`, `p`, `print-default`, `pd`, `search-content`, `sc`, `frontmatter`, `fm`.
+
+Read from the source at tag `v0.3.9` and run on 2026-12-27 with the pinned linux_amd64 binary. After every listed command the vault and NotesMD's own settings were the same, and nothing was opened.
+
+Left out:
+
+- **What writes.** `create` (`c`), `move` (`m`), `delete`, `add-vault` (`av`), `remove-vault` (`rv`), `set-default-vault` (`sd`) and `set-default`.
+- **`search` (`s`).** It opens the note it finds in Obsidian or `$EDITOR`, and has no way not to.
+
+Blocked at Read-only, on commands that are listed:
+
+- `-e`, `--edit`, `-d` and `--delete` on `frontmatter` and `fm`: they rewrite the note. `--print` still runs. `-e` and `-d` are refused inside any one-dash word, so a vault is given as `--vault Notes`, not `-vNotes`.
+- `-e` and `--editor` on `search-content` and `sc`. On a terminal, `search-content` opens a lone match, in `$EDITOR` with these. An agent's run has no terminal, so it prints the matches, with or without `--no-interactive`.
+
+Still open: `--vault` takes any folder's full path, so Read-only lists files and reads `.md` files wherever the machine's user can.

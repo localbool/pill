@@ -120,6 +120,13 @@ pub(crate) fn left_in_vm(row: &Thread) -> bool {
     row.turn_placed_in_vm.is_some()
 }
 
+/// Whether the caller is a thread [`left_in_vm`]. One the record does not
+/// have is refused as not there, as `targets::actor_vm` does.
+pub(crate) fn actor_left_in_vm(ctx: &Ctx) -> R<bool> {
+    let Actor::Thread { thread } = &ctx.actor else { return Ok(false) };
+    Ok(left_in_vm(&ctx.need::<Thread>(thread.as_str())?))
+}
+
 /// Whether `turn` of `row` is the one running now, or the one just over whose
 /// harness still works where it ran (`Thread::holds_work`), as `ctx.rs` keeps
 /// where a turn was placed.
@@ -160,8 +167,11 @@ pub(crate) fn kept_with_helped(ctx: &Ctx, row: &Thread) -> R<Option<Kept>> {
 /// machine, or may: `row`, or a thread it helps as [`kept_with_helped`] walks
 /// them, is in an Isolated VM or a cloud sandbox, may have left something in
 /// one, or lives on a provider's pool sandbox or an Agent-Managed server. By
-/// where they are, never by a sandbox one is only set to run in next: what a
-/// parent still on its machine starts is on that machine.
+/// where they are, never by a cloud sandbox one is only set to run in next:
+/// what a parent still on its machine starts is on that machine. An Isolated
+/// VM one is set to run in next counts as one it is in, though its turn is on
+/// the machine still (`targets::in_isolated_vm`, by `targets::placed_in_vm`):
+/// that fails closed.
 pub(crate) fn starts_off_machines(ctx: &Ctx, row: &Thread) -> R<bool> {
     let at = |row: &Thread| -> R<Option<Kept>> {
         let in_vm = left_in_vm(row) || super::targets::in_isolated_vm(ctx, row)?;

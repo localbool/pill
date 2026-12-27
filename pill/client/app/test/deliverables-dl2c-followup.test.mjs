@@ -24,7 +24,7 @@ const src = (p) => readFileSync(resolve(SRC, p), "utf8");
 
 const STUBS = {
   "../sync":
-    "const read = (...a) => globalThis.__dl.read(...a); const send = () => ({ answer: Promise.reject(new Error('no line')) }); const status = () => ({ activeRouteKind: 'relay', activeRouteId: 'r', routes: [{ id: 'r', kind: 'relay', url: 'relay:x' }] }); const link = () => 1; const lineTakesBytes = () => false; const mayCrossRelay = () => true; const the = () => ({ files: (ask) => globalThis.__dl.files(ask) });",
+    "const read = (...a) => globalThis.__dl.read(...a); const send = () => ({ answer: Promise.reject(new Error('no line')) }); const status = () => ({ activeRouteKind: 'relay', activeRouteId: 'r', routes: [{ id: 'r', kind: 'relay', url: 'relay:x' }] }); const link = () => 1; const lineTakesBytes = () => false; const mayCrossRelay = () => true; const isSlowRelay = () => false; const the = () => ({ files: (ask) => globalThis.__dl.files(ask) });",
   "../attach/transfer": "const uploadFile = () => Promise.reject(new Error('no upload')); const bytesOfBase64 = () => new Uint8Array(0); class ReadStopped extends Error { constructor() { super('Stopped reading'); this.name = 'ReadStopped'; } }",
   "../md/imageRef": "const SVG_MOST = 4 << 20;",
   "../files/threadFile":

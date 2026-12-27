@@ -530,13 +530,13 @@ async function program(app, tag, mode, offered) {
   await press(app, "/^(Connect|Continue to) /");
   if (!(await waitsFor(app, "__oac.install.length === 1"))) throw new Error("the install was not asked for");
   const EARLY = ["Waiting for sign-in", "Waiting for Google", "Not working?", "Paste the link", COPY, "Signing in"];
-  await shot(app, "setup-quick", tag, { chip: "", paste: false, says: ["Setting up…"], buttons: ["Stop waiting"], without: ["Finish", "Not working?", "Open the page again"] }, [...EARLY, "First-time setup"]);
+  await shot(app, "setup-quick", tag, { chip: "", paste: false, says: ["Setting up…"], buttons: ["Stop waiting"], without: ["Finish", "Not working?", "Open the page again"] }, [...EARLY, "may take a few minutes"]);
   await app.run("(__oac.slowly.splice(0).forEach((f) => f()), true)");
-  await shot(app, "setup-slow", tag, { chip: "", paste: false, says: ["Setting up Google Analytics", "First-time setup on", "may take a few minutes."], buttons: ["Stop waiting"], without: ["Finish", "Not working?", "Open the page again"] }, EARLY);
+  await shot(app, "setup-slow", tag, { chip: "", paste: false, says: ["Setting up Google Analytics", "This may take a few minutes on"], buttons: ["Stop waiting"], without: ["Finish", "Not working?", "Open the page again"] }, EARLY);
   const s = await app.run("({ starts: __oac.starts.length, begun: __oac.cmds.filter(([n]) => n === 'integration.remote_mcp_oauth_start').length, pages: __oac.windows.length, waits: document.querySelectorAll('.u-sheet .u-setup').length })");
   check(`setup-${tag}`, "nothing is listened for, begun or opened meanwhile, and one wait is drawn", s.starts === 0 && s.begun === 0 && s.pages === 0 && s.waits === 1, s);
   await app.run("(__oac.install.splice(0).forEach((f) => f()), true)");
-  await shot(app, "setup-done", tag, { says: ["Waiting for sign-in"], buttons: ["Stop waiting"] }, ["Setting up", "First-time setup"]);
+  await shot(app, "setup-done", tag, { says: ["Waiting for sign-in"], buttons: ["Stop waiting"] }, ["Setting up", "may take a few minutes"]);
   await press(app, "/^Stop waiting$/");
 }
 

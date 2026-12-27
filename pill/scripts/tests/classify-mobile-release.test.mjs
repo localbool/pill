@@ -211,12 +211,14 @@ test("a file moved out of an app, deleted from it, or oddly named still counts",
   assert.deepEqual(repo(t).since({ [odd]: "x" }).changed_native_paths, [odd]);
 });
 
-test("ota-compat.json: a version that rises needs a new app; words, or a floor let down, do not", (t) => {
+test("ota-compat.json: another oldest app, or a version taken back, needs a new app; a version begun, or words, do not", (t) => {
   for (const [text, want, why] of [
     [compat("1.0.3"), "native_required", /min_native_version rises from 1\.0\.2 to 1\.0\.3, current_native_version rises from 1\.0\.2 to 1\.0\.3/],
-    [compat("1.0.2", "1.0.10"), "native_required", /: current_native_version rises from 1\.0\.2 to 1\.0\.10/],
+    [compat("1.0.2", "1.0.10"), "ota_only", /: current_native_version rises from 1\.0\.2 to 1\.0\.10: a version begun, which alone needs no new app/],
     [compat("1.0.2", "1.0.2", "other words"), "no_mobile_changes", /nothing/],
-    [compat("1.0.1", "1.0.2"), "no_mobile_changes", /nothing/],
+    [compat("1.0.1", "1.0.2"), "native_required", /: min_native_version goes back from 1\.0\.2 to 1\.0\.1$/m],
+    [compat("1.0.1", "1.0.3"), "native_required", /min_native_version goes back from 1\.0\.2 to 1\.0\.1, current_native_version rises/],
+    [compat("1.0.1", "1.0.1"), "native_required", /current_native_version goes back from 1\.0\.2 to 1\.0\.1/],
     ["{", "native_required", /not valid, in head/],
     [compat("1.0"), "native_required", /not valid, in head/],
     [null, "native_required", /not there, or not valid, in head/],
@@ -240,6 +242,11 @@ test("bridge-contract.json: a method or an event added, changed or removed needs
     [JSON.stringify({ ...JSON.parse(contract()), methods: { other: later } }), "native_required", /method vaultGet removed, method other added/],
     [JSON.stringify(JSON.parse(contract()), null, 4), "no_mobile_changes", /nothing/],
     ["[]", "native_required", /not valid, in head/],
+    // What is said of the whole bridge.
+    [JSON.stringify({ ...JSON.parse(contract()), plugin: "PillNative2" }), "native_required", /bridge-contract\.json: plugin changed from "PillNative" to "PillNative2"/],
+    [JSON.stringify({ ...JSON.parse(contract()), schema_version: 2 }), "native_required", /: schema_version changed from 1 to 2/],
+    [JSON.stringify({ ...JSON.parse(contract()), plugin: undefined }), "native_required", /: plugin removed/],
+    [JSON.stringify({ ...JSON.parse(contract({ newThing: later })), more: 1 }), "native_required", /: more added, method newThing added/],
   ]) {
     const c = repo(t).since({ [CONTRACT]: text });
     assert.equal(c.classification, want, text);
@@ -272,17 +279,74 @@ test("what looks wrong is said first, however much else changed", (t) => {
   assert.match(said.at(-2), /and \d+ more/);
 });
 
-test("the apps that are out are held to what base says of them", (t) => {
-  const shells = (list) => JSON.stringify({ schema_version: 1, shells: list });
+const SHELL = { commit: "ab".repeat(20), ios: { methods: ["vaultGet", "shareOut"], events: ["resume"] }, android: { methods: ["vaultGet"], events: ["resume"] } };
+const shells = (list) => JSON.stringify({ schema_version: 1, shells: list });
+
+test("a store build of a stable release now and then, for its web UI alone, needs no new dogfood app", (t) => {
   const r = repo(t);
-  const base = r.commit({ [SHELLS]: shells({ "1.0.2": { ios: 1 } }) });
-  const added = r.between(r.base, base);
-  assert.deepEqual([added.classification, added.reasons], ["no_mobile_changes", ["nothing of the apps or their web UI changed"]], "written down, and no app changed");
-  const since = (files) => r.between(base, r.commit(files)).reasons.join("\n");
-  assert.match(since({ [SHELLS]: shells({ "1.0.2": { ios: 2 } }) }), /native-shells\.json: 1\.0\.2 is not as base has it/);
-  assert.match(since({ [SHELLS]: shells({}) }), /1\.0\.2 is not as base has it/);
+  const base = r.commit({ [SHELLS]: shells({ "1.0.1": { ...SHELL, ios: { ...SHELL.ios, methods: ["vaultGet"] } }, "1.0.2": SHELL }) });
+  const kept = JSON.parse(readFileSync(join(r.root, SHELLS), "utf8")).shells;
+  // From base each time.
+  const since = (files) => {
+    r.git("checkout", "-q", "-f", base);
+    return r.between(base, r.commit(files));
+  };
+  const next = { [COMPAT]: compat("1.0.2", "1.0.3") };
+  // The same bridge, in another order, from another commit.
+  const same = { commit: "cd".repeat(20), ios: { methods: ["shareOut", "vaultGet"], events: ["resume"] }, android: SHELL.android };
+  const written = { ...next, [SHELLS]: shells({ ...kept, "1.0.3": same }) };
+  for (const [files, web] of [[next, 0], [written, 0], [{ ...written, "pill/client/app/src/main.tsx": "b\n" }, 1]]) {
+    const c = since(files);
+    assert.deepEqual([c.classification, c.native_required, c.changed_native_paths, c.current_native_version], ["ota_only", false, [], "1.0.3"], c.reasons.join("\n"));
+    assert.deepEqual([c.recommended_actions.redpill_dogfood_native_binary, c.recommended_actions.stable_store_native_binary], [false, false]);
+    // Whether the web UI holds anything new is its own question.
+    assert.deepEqual([c.ota_bundle_required, c.foss_store_update_required, c.changed_web_paths.length], [Boolean(web), Boolean(web), web]);
+  }
+  const { reasons } = since(written);
+  assert.deepEqual(reasons, [`${SHELLS}: 1.0.3 added with 1.0.2's bridge: a version begun, which alone needs no new app`, `${COMPAT}: current_native_version rises from 1.0.2 to 1.0.3: a version begun, which alone needs no new app`]);
+  // Its entry on its own, once the version was begun.
+  r.git("checkout", "-q", "-f", base);
+  const begun = r.commit(next);
+  assert.equal(r.between(begun, r.commit(written)).classification, "ota_only");
+
+  const more = (platform, kind) => ({ ...same, [platform]: { ...same[platform], [kind]: [...same[platform][kind], "newThing"] } });
+  for (const [files, why] of [
+    // An oldest app raised or let down with it.
+    [{ ...written, [COMPAT]: compat("1.0.3") }, /ota-compat\.json: min_native_version rises from 1\.0\.2 to 1\.0\.3/],
+    [{ ...written, [COMPAT]: compat("1.0.1", "1.0.3") }, /ota-compat\.json: min_native_version goes back/],
+    // Another bridge than the last app's: more of it, less, or an older one's.
+    ...[more("ios", "methods"), more("android", "events"), { ...same, ios: { ...same.ios, methods: ["shareOut"] } }, kept["1.0.1"]].map((entry) => [{ ...written, [SHELLS]: shells({ ...kept, "1.0.3": entry }) }, /native-shells\.json: 1\.0\.3 added with another bridge than 1\.0\.2's/]),
+    // One of two that are added, and one put in below.
+    [{ [COMPAT]: compat("1.0.2", "1.0.4"), [SHELLS]: shells({ ...kept, "1.0.3": same, "1.0.4": more("ios", "events") }) }, /1\.0\.4 added with another bridge than 1\.0\.2's/],
+    [{ [SHELLS]: shells({ ...kept, "1.0.0": SHELL }) }, /1\.0\.0 added below 1\.0\.2/],
+    // What is out never changes, and a list that is wrong says nothing.
+    [{ ...written, [SHELLS]: shells({ ...kept, "1.0.2": { ...SHELL, commit: "ef".repeat(20) }, "1.0.3": same }) }, /native-shells\.json: 1\.0\.2, an app that is out, changed/],
+    [{ ...written, [SHELLS]: shells({ "1.0.2": SHELL, "1.0.3": same }) }, /native-shells\.json: 1\.0\.1, an app that is out, removed/],
+    [{ [SHELLS]: shells({ ...kept, "1.0.3": same }) }, /native-shells\.json: is not there, or not valid, in head/],
+    [{ ...next, [SHELLS]: shells({ ...kept, "1.0.3": { ios: SHELL.ios } }) }, /not valid, in head/],
+    [{ ...next, [SHELLS]: null }, /native-shells\.json: is not there/],
+    // Anything native beside it.
+    [{ ...written, "pill/mobile/ios/a.swift": "b\n" }, /ios\/a\.swift: the iOS app/],
+    [{ ...written, [CONTRACT]: contract({ newThing: { ...METHOD, introduced_in: "1.0.3" } }) }, /method newThing added/],
+    [{ ...written, "pill/mobile/capacitor.config.ts": "x" }, /the Capacitor shell/],
+  ]) {
+    const c = since(files);
+    assert.deepEqual([c.classification, c.native_required, c.recommended_actions.redpill_dogfood_native_binary], ["native_required", true, true], String(why));
+    assert.match(c.reasons.join("\n"), why);
+  }
+  // Its words alone are nothing.
+  assert.equal(since({ [SHELLS]: JSON.stringify({ schema_version: 1, notes: "other words", shells: kept }) }).classification, "no_mobile_changes");
+});
+
+test("the apps that are out are held to what base says of them", (t) => {
+  const r = repo(t);
+  const base = r.commit({ [SHELLS]: shells({ "1.0.2": SHELL }) });
+  assert.match(r.between(r.base, base).reasons.join("\n"), /native-shells\.json: is new, with nothing to compare it to/);
+  const since = (files) => r.between(base, r.commit(files)).reasons;
+  assert.match(since({ [SHELLS]: shells({ "1.0.2": { ...SHELL, commit: "cd".repeat(20) } }) })[0], /native-shells\.json: 1\.0\.2 is not as base has it: an app that is out never changes, so put it back/);
+  assert.match(since({ [SHELLS]: shells({}) })[0], /1\.0\.2 is not as base has it/);
   // The next version begun: the last is kept, or said not to be.
-  assert.doesNotMatch(since({ [SHELLS]: shells({ "1.0.2": { ios: 1 } }), [COMPAT]: compat("1.0.2", "1.0.3") }), /native-shells/);
+  assert.doesNotMatch(since({ [SHELLS]: shells({ "1.0.2": SHELL }), [COMPAT]: compat("1.0.2", "1.0.3") }).join("\n"), /native-shells/);
   assert.match(repo(t).since({ [COMPAT]: compat("1.0.2", "1.0.3") }).reasons[0], /native-shells\.json: no 1\.0\.2, which base's app was at/);
 });
 

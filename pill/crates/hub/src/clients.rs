@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pill_proto::wire::{ActionDetail, EntryFrame};
-use pill_proto::{AnyRow, Applied, Change, Device, DeviceId, Envelope, Member, ProjectId, Rejected, Revision, SyncCollection, ThreadId};
+use pill_proto::{AnyRow, Applied, Change, Device, DeviceId, Envelope, Member, Millis, ProjectId, Rejected, Revision, SyncCollection, ThreadId};
 use pill_record::RecordStore;
 use pill_sync::needs::{Commands, Devices, Fut, Listening, Needs, Pieces, Rows, Since, Who, Whole};
 use pill_sync::Feed;
@@ -98,6 +98,12 @@ pub struct RecordRows {
 pub const TERMINAL_OWNER_ONLY: &str = "Only the workspace's owner opens a terminal on a machine";
 
 impl RecordRows {
+    /// A row as a client is to see it: with what the hub holds of it live
+    /// laid over it, a thread's last line and whether a device is connected.
+    fn current(&self, row: AnyRow) -> AnyRow {
+        self.way.lines.current(self.transcripts.current(row))
+    }
+
     /// Refused unless `member` is the workspace's owner, not revoked.
     async fn owner_only(&self, member: &pill_proto::MemberId) -> Result<(), String> {
         let id = member.clone();
@@ -134,7 +140,7 @@ impl Rows for RecordRows {
                 Ok((rev, rows))
             });
             let (rev, rows) = read.await.map_err(|err| err.to_string())?;
-            Ok(Whole { rev, rows: rows.into_iter().map(|row| self.transcripts.current(row)).collect() })
+            Ok(Whole { rev, rows: rows.into_iter().map(|row| self.current(row)).collect() })
         })
     }
 
@@ -158,7 +164,7 @@ impl Rows for RecordRows {
             let changes = changes
                 .into_iter()
                 .map(|change| match change {
-                    Change::Put { row } => Change::Put { row: self.transcripts.current(row) },
+                    Change::Put { row } => Change::Put { row: self.current(row) },
                     gone => gone,
                 })
                 .collect();
@@ -555,6 +561,12 @@ impl Rows for RecordRows {
                 self.owner_only(&member).await?;
                 self.files.terminals().status(req, node, terminal_id).await
             }),
+            // A machine's clipboard: asked for by the owner alone, and read
+            // by its node only while its remote commands are on.
+            Wanted::TerminalClipboardRead { node } => Box::pin(async move {
+                self.owner_only(&member).await?;
+                self.files.terminals().clipboard(req, node).await
+            }),
             Wanted::TerminalClose { node, terminal_id } => Box::pin(async move {
                 self.owner_only(&member).await?;
                 self.files.terminals().close(req, node, terminal_id).await
@@ -833,6 +845,9 @@ pub struct Lines {
     /// The hub's notifications, once started: told what a device's line
     /// says of them (in use, push registration).
     notifications: Arc<std::sync::OnceLock<Arc<crate::notifications::Notifications>>>,
+    /// The record, from the hub's start on: when each device was last seen
+    /// is kept there ([`Lines::keep_seen`]).
+    record: Arc<std::sync::OnceLock<Record>>,
     /// Tests' stand-in lines while no feed is up: each its member, its
     /// device and the notification frames it was sent.
     #[cfg(test)]
@@ -851,10 +866,62 @@ struct StandIn {
 /// to close it before its task is ended.
 const CUT_AFTER: Duration = Duration::from_secs(1);
 
+/// How often, at most, a device that stays connected has its time written
+/// to the record: the time a hub that stops without a word forgets of it.
+const DEVICE_SEEN_PERSIST_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
 #[derive(Default)]
 struct Open {
     next: u64,
     lines: HashMap<u64, (Option<DeviceId>, Option<AbortHandle>)>,
+    /// When each device that had a line since the hub started was last seen.
+    seen: HashMap<DeviceId, SeenDevice>,
+    /// Makes the id of each write of a device's time.
+    ids: pill_proto::IdGen,
+}
+
+/// When a device was last seen, and when that was last written.
+#[derive(Clone, Copy)]
+struct SeenDevice {
+    at: Millis,
+    persisted_at: Option<Millis>,
+}
+
+impl Open {
+    /// Whether `device` has a line open. Read off the lines themselves, so
+    /// however one ends (closed, cut, its task aborted) it is never counted
+    /// after.
+    fn connected(&self, device: &DeviceId) -> bool {
+        self.lines.values().any(|(of, _)| of.as_ref() == Some(device))
+    }
+
+    /// `device` was seen at `now`: what to write of it, if it is time to.
+    /// `force`: it connected or left just now, always written.
+    fn seen(&mut self, device: &DeviceId, now: Millis, force: bool) -> Option<SeenWrite> {
+        let seen = self.seen.entry(device.clone()).or_insert(SeenDevice { at: now, persisted_at: None });
+        seen.at = seen.at.max(now);
+        let due = seen.persisted_at.is_none_or(|last| now.saturating_sub(last) >= DEVICE_SEEN_PERSIST_INTERVAL.as_millis() as Millis);
+        if !force && !due {
+            return None;
+        }
+        seen.persisted_at = Some(now);
+        let seen = pill_proto::command::DeviceSeen { device: device.clone(), at: seen.at, force };
+        Some(SeenWrite { id: format!("device-seen:{}", self.ids.ulid(now)), seen })
+    }
+
+    /// Lets `line` go, giving its task, and what to write where it was the
+    /// last line of its device.
+    fn remove(&mut self, line: u64, now: Millis) -> (Option<AbortHandle>, Option<SeenWrite>) {
+        let Some((device, task)) = self.lines.remove(&line) else { return (None, None) };
+        let left = device.filter(|device| !self.connected(device));
+        (task, left.and_then(|device| self.seen(&device, now, true)))
+    }
+}
+
+/// One write of when a device was last seen, by its command's id.
+struct SeenWrite {
+    id: String,
+    seen: pill_proto::command::DeviceSeen,
 }
 
 impl Lines {
@@ -969,16 +1036,127 @@ impl Lines {
     }
 
     fn closed(&self, line: u64) {
-        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).lines.remove(&line);
+        let now = self.now();
+        let (_, left) = self.held().remove(line, now);
+        self.write_seen(left);
     }
 
-    /// The line the calling task serves belongs to `device`.
+    /// The line the calling task serves belongs to `device`, which is
+    /// connected from now on: before its welcome, so what it is first told
+    /// has it so.
     fn of(&self, device: &DeviceId) {
         let Ok(line) = LINE.try_with(|line| *line) else { return };
-        let mut open = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = open.lines.get_mut(&line) {
+        self.belongs(line, device);
+    }
+
+    fn belongs(&self, line: u64, device: &DeviceId) {
+        let now = self.now();
+        let came = {
+            let mut open = self.held();
+            let first = !open.connected(device);
+            let Some(entry) = open.lines.get_mut(&line) else { return };
             entry.0 = Some(device.clone());
+            open.seen(device, now, first)
+        };
+        self.write_seen(came);
+    }
+
+    /// `device` is in use now, over a line it has open: its time moves on
+    /// here, and in the record every [`DEVICE_SEEN_PERSIST_INTERVAL`] at
+    /// most. A device with no line open is left as it is.
+    pub fn touch(&self, device: &DeviceId) {
+        let now = self.now();
+        let active = {
+            let mut open = self.held();
+            if !open.connected(device) {
+                return;
+            }
+            open.seen(device, now, false)
+        };
+        self.write_seen(active);
+    }
+
+    /// Keeps when each device was last seen in `record`, from now on.
+    pub fn keep_seen(&self, record: Record) {
+        let _ = self.record.set(record);
+    }
+
+    /// Says again of every device that was ever seen how it stands. A screen
+    /// keeps the rows it was sent, a device's `connected` among them, and
+    /// coming back is sent only what the record changed since: a leave that
+    /// was never written (the hub killed, or stopped before a slow line
+    /// ended; the record frozen for a move's copy) would have it show a
+    /// device that is gone as active now, for good. Each one's row moves
+    /// with the time it has, never a later one than it was seen at.
+    pub async fn say_again(&self) {
+        let Some(record) = self.record.get() else { return };
+        let devices = match record.read(|store| store.all::<Device>()).await {
+            Ok(devices) => devices,
+            Err(err) => return eprintln!("pill-hub: which devices are connected was not said again: {err}"),
+        };
+        for device in devices.into_iter().filter(|device| !device.revoked) {
+            let Some(at) = device.last_seen.max(self.standing(&device.id).1) else { continue };
+            let id = format!("device-seen:{}", self.held().ids.ulid(record.now()));
+            self.write_seen(Some(SeenWrite { id, seen: pill_proto::command::DeviceSeen { device: device.id, at, force: true } }));
         }
+    }
+
+    /// [`Lines::say_again`] each time the record takes writes again after a
+    /// freeze, which refused those of whoever came or left meanwhile. Ends
+    /// with the record, or once this copy is demoted.
+    pub async fn say_again_as_it_thaws(self) {
+        let Some(mut thaws) = self.record.get().map(Record::each_thaw) else { return };
+        while thaws.next().await {
+            self.say_again().await;
+        }
+    }
+
+    /// Hands a device's time to the record's writer, waiting for nothing.
+    /// Always after the lines it speaks of changed here, so whoever reads
+    /// the row it moves is told how the device stands by then ([`Lines::current`]).
+    /// Never on a hub a move left behind, whose record takes no more.
+    fn write_seen(&self, write: Option<SeenWrite>) {
+        let (Some(SeenWrite { id, seen }), Some(record)) = (write, self.record.get()) else { return };
+        if !record.is_demoted() {
+            record.hub_detached(id, pill_proto::Command::HubDeviceSeen(seen), "when a device was last seen could not be kept");
+        }
+    }
+
+    /// The time as the record goes by it.
+    fn now(&self) -> Millis {
+        self.record.get().map_or_else(crate::now_ms, Record::now)
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Open> {
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A row as a reader is to see it: a device's says whether it is
+    /// connected now, and when it was last seen where that is newer than
+    /// the record's. Any other row is as it was.
+    pub fn current(&self, row: AnyRow) -> AnyRow {
+        match row {
+            AnyRow::Device(device) => AnyRow::Device(self.current_device(device)),
+            other => other,
+        }
+    }
+
+    /// [`Lines::current`] of a device's row. One revoked is as the record
+    /// has it, never connected, though its line may take a moment to close.
+    pub fn current_device(&self, mut device: Device) -> Device {
+        if !device.revoked {
+            let (connected, seen) = self.standing(&device.id);
+            device.connected = connected;
+            device.last_seen = device.last_seen.max(seen);
+        }
+        device
+    }
+
+    /// Whether `device` has a line open now, and when it was last seen since
+    /// the hub started.
+    pub fn standing(&self, device: &DeviceId) -> (bool, Option<Millis>) {
+        let open = self.held();
+        (open.connected(device), open.seen.get(device).map(|seen| seen.at))
     }
 
     /// Closes every line of a device, saying why: the feed sends each
@@ -994,13 +1172,15 @@ impl Lines {
         }
         let count = lines.len();
         let told = self.feed.get().map(|feed| feed.revoke(device.as_str(), reason));
-        let inner = self.inner.clone();
+        let all = self.clone();
         let end = move || {
-            let mut open = inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            for line in &lines {
-                if let Some((_, Some(task))) = open.lines.remove(line) {
+            for line in lines {
+                let now = all.now();
+                let (task, left) = all.held().remove(line, now);
+                if let Some(task) = task {
                     task.abort();
                 }
+                all.write_seen(left);
             }
         };
         match (told, tokio::runtime::Handle::try_current()) {
@@ -1140,10 +1320,23 @@ impl Devices for PairedDevices {
         self.way.oauth_capture.greet(member, push);
     }
 
+    fn seen(&self, device: &str) {
+        if let Ok(device) = DeviceId::parse(device) {
+            self.way.lines.touch(&device);
+        }
+    }
+
     /// What a device's line says of its notifications goes to the hub's
     /// notifications, which keep it (a push token sealed, never in the
     /// record); a hub that has not started them lets it go.
     fn notifications(&self, member: pill_proto::MemberId, device: Option<String>, line: u64, frame: pill_sync::DeviceNotice) -> Fut<'_, ()> {
+        // Come back to: its time moves on at once, however lately its line
+        // said anything.
+        if let (pill_sync::DeviceNotice::Focus(focus), Some(Ok(device))) = (&frame, device.as_deref().map(DeviceId::parse)) {
+            if focus.focused {
+                self.way.lines.touch(&device);
+            }
+        }
         Box::pin(async move {
             if let Some(notifications) = self.way.lines.notifications() {
                 notifications.device_notice(member, device, line, frame).await;
@@ -1482,6 +1675,19 @@ impl Drop for Answered {
     }
 }
 
+/// Lets a line go when dropped: however its task ends (served to its end,
+/// aborted, or a panic in it), its device is never left connected.
+struct Closing {
+    lines: Lines,
+    line: u64,
+}
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        self.lines.closed(self.line);
+    }
+}
+
 /// Serves one client's line on the feed: the same for a socket the hub
 /// accepted and a stream through the relay. `remote` is where it comes
 /// from, when the hub can tell (a stream through the relay has none: its
@@ -1491,10 +1697,10 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let line = lines.open();
-    let closing = lines.clone();
+    let closing = Closing { lines: lines.clone(), line };
     let serving = LINE.scope(line, async move {
+        let _closing = closing;
         feed.serve(io).await;
-        closing.closed(line);
     });
     let task = match remote {
         Some(remote) => tokio::spawn(REMOTE.scope(remote, serving)),
@@ -1903,6 +2109,7 @@ mod who_tests {
             os: String::new(),
             client: String::new(),
             last_seen: None,
+            connected: false,
             revoked,
             push: None,
             rev: Revision::ZERO,
@@ -2249,5 +2456,116 @@ mod pairing_id_tests {
         assert!(a.as_str() < request && request < b.as_str(), "a pairing request's id between the hub's: {a}, {}, {b}", waiting.request);
         assert_eq!(waiting.request.made_at(), before, "made at the hub's clock: {}", waiting.request);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod device_seen_tests {
+    use super::{Closing, Lines, Open, DEVICE_SEEN_PERSIST_INTERVAL};
+    use pill_proto::{DeviceId, IdGen, Millis};
+
+    const EVERY: Millis = DEVICE_SEEN_PERSIST_INTERVAL.as_millis() as Millis;
+
+    fn on(open: &mut Open, line: u64, device: &DeviceId) {
+        open.lines.insert(line, (Some(device.clone()), None));
+    }
+
+    /// While a device stays connected its time moves on in memory at once,
+    /// and is written once every [`DEVICE_SEEN_PERSIST_INTERVAL`] at most;
+    /// never back, whatever the clock does.
+    #[test]
+    fn a_device_in_use_is_written_once_every_five_minutes() {
+        let (mut open, phone) = (Open::default(), IdGen::new().id::<DeviceId>(1));
+        on(&mut open, 1, &phone);
+        let came = open.seen(&phone, 1_000, true).expect("a connect is written");
+        assert_eq!((came.seen.at, came.seen.force), (1_000, true));
+        assert!(open.seen(&phone, 1_000 + EVERY - 1, false).is_none());
+        assert_eq!(open.seen[&phone].at, 1_000 + EVERY - 1, "but known here");
+        assert!(open.seen(&phone, 500, false).is_none());
+        assert_eq!(open.seen[&phone].at, 1_000 + EVERY - 1, "never back");
+        let active = open.seen(&phone, 1_000 + EVERY, false).expect("five minutes on");
+        assert_eq!((active.seen.at, active.seen.force), (1_000 + EVERY, false));
+        assert!(open.seen(&phone, 1_001 + EVERY, false).is_none());
+        assert_ne!(came.id, active.id, "each write is its own command");
+    }
+
+    /// A device with several lines leaves with the last of them alone, and
+    /// a line let go twice (cut, then its task's own end) leaves once.
+    #[test]
+    fn a_device_leaves_with_its_last_line() {
+        let mut ids = IdGen::new();
+        let (mut open, phone, desk): (Open, DeviceId, DeviceId) = (Open::default(), ids.id(1), ids.id(1));
+        on(&mut open, 1, &phone);
+        on(&mut open, 2, &phone);
+        on(&mut open, 3, &desk);
+        assert!(open.remove(1, 10).1.is_none() && open.connected(&phone));
+        let left = open.remove(2, 20).1.expect("its last line");
+        assert_eq!((left.seen.device, left.seen.at, left.seen.force), (phone.clone(), 20, true));
+        assert!(!open.connected(&phone) && open.connected(&desk));
+        assert!(open.remove(2, 30).1.is_none(), "let go already");
+        // A line that never said who it is leaves nobody.
+        open.lines.insert(4, (None, None));
+        assert!(open.remove(4, 40).1.is_none());
+    }
+
+    /// A device cut is no longer connected, and one with no line is not
+    /// moved on by a late word of it.
+    #[test]
+    fn a_device_cut_is_gone_and_a_late_word_of_it_changes_nothing() {
+        let (lines, phone) = (Lines::default(), IdGen::new().id::<DeviceId>(1));
+        lines.touch(&phone);
+        assert_eq!(lines.standing(&phone), (false, None));
+        let (one, two) = (lines.open(), lines.open());
+        lines.belongs(one, &phone);
+        lines.belongs(two, &phone);
+        assert!(lines.standing(&phone).0);
+        assert_eq!(lines.cut(&phone, "its access was revoked"), 2);
+        let (connected, at) = lines.standing(&phone);
+        assert!(!connected && at.is_some());
+        lines.touch(&phone);
+        assert_eq!(lines.standing(&phone), (false, at));
+    }
+
+    /// A line whose task panics, or is ended before it says anything, lets
+    /// its device go as one served to its end does.
+    #[tokio::test]
+    async fn a_line_whose_task_dies_leaves_no_device_connected() {
+        let (lines, phone) = (Lines::default(), IdGen::new().id::<DeviceId>(1));
+        let closing = |lines: &Lines| {
+            let line = lines.open();
+            lines.belongs(line, &phone);
+            Closing { lines: lines.clone(), line }
+        };
+        let held = closing(&lines);
+        assert!(lines.standing(&phone).0);
+        let died = tokio::spawn(async move {
+            let _closing = held;
+            panic!("a line's task");
+        });
+        assert!(died.await.unwrap_err().is_panic());
+        assert!(!lines.standing(&phone).0);
+        let held = closing(&lines);
+        let ended = tokio::spawn(async move {
+            let _closing = held;
+            std::future::pending::<()>().await;
+        });
+        ended.abort();
+        assert!(ended.await.unwrap_err().is_cancelled());
+        assert_eq!((lines.standing(&phone).0, lines.count()), (false, 0));
+    }
+
+    /// A row of a device signed out is as the record has it, whatever its
+    /// line still says in the moment before it is cut.
+    #[test]
+    fn a_revoked_device_is_told_as_the_record_has_it() {
+        let (lines, phone) = (Lines::default(), IdGen::new().id::<DeviceId>(1));
+        lines.belongs(lines.open(), &phone);
+        let row = |revoked: bool| {
+            let row = serde_json::json!({ "id": phone, "name": "Phone", "public_key": "sha256:00", "last_seen": 5, "revoked": revoked, "rev": 1, "created_rev": 1 });
+            lines.current_device(serde_json::from_value(row).unwrap())
+        };
+        let (held, gone) = (row(false), row(true));
+        assert!(held.connected && held.last_seen > Some(5));
+        assert_eq!((gone.connected, gone.last_seen), (false, Some(5)));
     }
 }

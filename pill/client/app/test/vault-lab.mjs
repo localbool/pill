@@ -83,6 +83,7 @@ const STUBS = {
     globalThis.__vaultLine = () => (w().offline = false, setLine((n) => n + 1));
     export const hydrator = { get: () => null, put: () => {}, has: () => false };
     export const mayCrossRelay = () => true;
+    export const isSlowRelay = () => false;
     export const pairedRelay = () => null;
     export const workingSetActive = () => false;
     export const useHealth = () => () => w().health ?? null;

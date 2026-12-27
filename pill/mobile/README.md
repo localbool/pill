@@ -50,7 +50,7 @@ Android for Google Play: `scripts/build-android.sh --bundle` (or `PILL_ANDROID_F
 with `bundlePlayRelease` (R8-minified; signed with the `PILL_ANDROID_KEYSTORE*` variables, unsigned without them). Every
 build then runs `scripts/check-elf-alignment.sh`, which fails it unless each 64-bit native library is aligned for 16 KB
 pages. `PILL_ANDROID_VERSION_CODE` and `PILL_ANDROID_VERSION_NAME` set the version (default 1 and 1.0, but for a
-dogfood build, below);
+build that ships, below);
 the name is one to three numbers with an optional semver suffix, as `1.2.0` or `1.2.0-beta.1`. `--tag mobile-v1.2.0`
 (or `--tag HEAD`, the tag on this commit) works both out from a release tag, always the same way
 (`scripts/android-version.sh`); a variable that is set wins over it, and with no `--tag` no tag is read.
@@ -93,20 +93,23 @@ takes that one again. A newer app from the store always starts on its own UI.
   `scripts/check-foss-apk.sh` fails a build that names an updater's class or address.
 - Every built app is read for it: `verify_ota_channel` in `build-ios-ipa.sh` (`--verify-ipa` too), and
   `scripts/check-ota-channel.sh <apk|aab> <stable|redpill>`.
-- **Dogfood versions:** `--ota-channel redpill` builds are `ota-compat.json`'s `current_native_version` unless told another,
-  and refuse one below `min_native_version`, which would never be offered an update (so do store builds). iOS's build
-  number is then the time in UTC and Android's version code the minutes since 1970, so a rebuild is always newer; neither
-  may be 1 or less. `build-ios-ipa.sh` prints the `.ipa`'s own version and build number for the install page's
+- **Versions that ship:** a build for phones is `ota-compat.json`'s `current_native_version` and refuses any other, a
+  pre-release of it too. It also stops unless `native-shells.json` has that version with the bridge the checkout builds. That
+  is every iOS build (dogfood, ad hoc and App Store alike: all are signed), and on Android `redpill`, an App Bundle and a
+  signed `play` APK. Dogfood counts as shipped: its phones take in-app updates as any other's do. foss and local Android
+  builds (debug, or `--release` with no keystore) are any version. A stable Android build refuses a
+  `PILL_ANDROID_VERSION_NAME` with no code or tag beside it: its version code would be 1.
+- **Dogfood build numbers:** with `--ota-channel redpill`, iOS's build number is the time in UTC and Android's version code
+  the minutes since 1970, so a rebuild is always newer; neither may be 1 or less. `build-ios-ipa.sh` prints the `.ipa`'s own version and build number for the install page's
   `manifest.plist`.
 - The web build must say its version (`PILL_APP_VERSION` when `pill/client/app` is built): with none the app cannot tell
-  what is newer, and takes nothing. The build scripts refuse one that ships (App Store, App Bundle, signed APK, `redpill`)
-  and warn for a local one.
+  what is newer, and takes nothing. The build scripts refuse one that ships, as above, and warn for a local one.
 
 ### A web UI newer than its app
 
 Every release's web UI runs in apps installed long before it, down to `min_native_version` in `ota-compat.json`: that is
-signed into the manifest (`pill-redpill-release` and `pill-release-sign` take it from the release's commit and refuse a lower
-one), and an older app is offered nothing. `1.0.0` is the first dogfood apps that take updates, which say `1.0`.
+signed into the manifest (`pill-redpill-release`, `pill-release-sign` and `pill-release sign` take it from the release's
+commit and refuse a lower one), and an older app is offered nothing. `1.0.0` is the first dogfood apps that take updates, which say `1.0`.
 `bridge-contract.json` lists the bridge, and
 `node pill/scripts/check-mobile-ota-compat.mjs` (in `npm test` here, CI and every release) holds both apps and the web
 client to it.
@@ -122,14 +125,27 @@ Adding or changing a method or an event of `PillNative`:
 4. If it cannot, raise `min_native_version` to that version. Phones on older apps then keep the UI they have until they
    update from the store.
 
-When an app version ships, add its bridge to `native-shells.json`, with the commit it was built from. The check reads the web
-client's every use of the plugin, and one it does not understand (the plugin taken apart, kept in a field, handed to a function
-elsewhere) fails it: call the plugin plainly.
+Beginning a new app version, before its first build for phones, dogfood too, whether or not native code changed (a store
+build for the web UI alone needs one as well):
+
+1. Raise `current_native_version` in `ota-compat.json`. Leave `min_native_version`, unless the web client needs the new app.
+2. Add the version to `native-shells.json`, below the others: every method and event `bridge-contract.json` gives each
+   platform (the last entry's again when neither changed), and as `commit` the last commit that changed native code. It must
+   be on `main`: a branch's commit is gone once it is squashed or rebased.
+3. Add its hash to `kept` in `scripts/ota-compat-guard.test.mjs`, which holds each entry as it is ("the apps that are out are
+   kept as they were built" prints it when it fails).
+4. `node pill/scripts/check-mobile-ota-compat.mjs --ships <version>`: what the build scripts ask before they build one.
+
+Once a version is on a phone, never edit its entry.
+
+The check reads the web client's every use of the plugin, and one it does not understand (the plugin taken apart, kept in a
+field, handed to a function elsewhere) fails it: call the plugin plainly.
 
 An argument or an answer changed under an old name is not seen by the check: give it a new name, or raise the floor.
 
 `node pill/scripts/classify-mobile-release.mjs --base <ref> --head <ref>` says whether what changed between two commits
-needs a new app (`native_required`) or is reached by the web UI update alone (`ota_only`).
+needs a new app (`native_required`) or is reached by the web UI update alone (`ota_only`). A version begun with the bridge
+the last one had, as the store builds of `stable` for its web UI alone are, is `ota_only`: dogfood needs no new app for it.
 
 ## `pill.push.v1`
 
@@ -290,6 +306,8 @@ Both apps register one Capacitor plugin, `PillNative`, with the same methods; th
 | `qrScan` | `{}` | `{ text: string \| null }` (null when cancelled); rejects `DENIED` (Android `PERMISSION_DENIED`), `UNAVAILABLE` or `BUSY` |
 | `hapticsImpact` | `{ style: "light" \| "medium" \| "heavy" }` | `{}` |
 | `hapticsNotify` | `{ type: "success" \| "warning" \| "error" }` | `{}` |
+| `clipboardWrite` | `{ text, sensitive? }` | `{ ok }` (the text on the device's clipboard, past the web view's own rule that a write follows the tap at once. `sensitive`: iOS keeps it off the member's other devices, Android 13+ never shows it in its own notice of a copy. Never logged) |
+| `clipboardRead` | `{}` | `{ status: "ok", text }`, `{ status: "empty" }` (no text on it: a copied picture has none, and is never opened for some) or `{ status: "blocked" }` (the device, or the member it asked, gave none). Called only for a press of the member's own; iOS asks them itself first |
 | `hapticsSelection` | `{}` | `{}` (a selection tick: iOS `UISelectionFeedbackGenerator`, Android `CLOCK_TICK` on the web view. Capacitor calls plugin methods off the main thread, so the view haptics (and every iOS one) are posted to main; Android plays its `Vibrator` haptics (impacts and `warning`, API 29+) right where they are called, with no hop; iOS keeps its generators made and prepared, warmed on load and on return to the front) |
 | `shareOut` | `{ title?, text?, url? }` | `{ completed: boolean }` (iOS shares `url` only when it is an `http` or `https` address; rejects with nothing to share: iOS `BAD_VALUE`; iOS also rejects `UNAVAILABLE` with no view in a window to present from, and `BUSY` while another of the app's sheets (a share, a saved file's or the scanner) is up or on its way, or when the system drops the present) |
 | `getPendingShare` | `{}` | `{ share: { title?, text?, url?, destination?, batchId?, files?: [{ id, name, mime, size }] } \| null }` (the metadata taken once; `destination` `{ kind: "assistant" }` or `{ kind: "project", id, name? }`; staged files stay until `shareFileRelease`) |

@@ -4,6 +4,8 @@ import android.app.Activity
 import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -13,6 +15,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.net.Uri
@@ -1520,6 +1523,54 @@ class PillNativePlugin : Plugin() {
             call.resolve(JSObject())
         }
     }
+
+    // ---------------------------------------------------------------------------------------------- clipboard
+
+    /**
+     * Puts text on the device's clipboard. The web view's own refuses a write once the page has waited for anything (a
+     * machine's clipboard, over the hub). Never logged: it may be a password. `sensitive`: Android 13's own word on what
+     * was copied never shows it.
+     */
+    @PluginMethod
+    fun clipboardWrite(call: PluginCall) {
+        val text = call.getString("text")
+        if (text.isNullOrEmpty()) return call.reject("text must be words to copy")
+        val clip = ClipData.newPlainText("", text)
+        if (call.getBoolean("sensitive", false) == true && Build.VERSION.SDK_INT >= 33) {
+            clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
+        }
+        bridge.executeOnMainThread {
+            // Too large for a Binder transaction, or a device that refuses it: said, never thrown.
+            val ok = runCatching { clipboard()?.setPrimaryClip(clip) }.getOrNull() != null
+            call.resolve(JSObject().put("ok", ok))
+        }
+    }
+
+    /**
+     * The text on the device's clipboard, for a press of the member's own (Paste): `ok` with it, `empty` with none on it,
+     * `blocked` where the device gave none (an app without the focus is told of nothing, as if it were empty). Its words
+     * alone: a copied picture has none, and is never opened for some (`coerceToText` reads its provider, on this thread,
+     * or gives its `content://` address).
+     */
+    @PluginMethod
+    fun clipboardRead(call: PluginCall) {
+        bridge.executeOnMainThread {
+            val said = JSObject()
+            runCatching {
+                val board = clipboard() ?: return@runCatching said.put("status", "blocked")
+                val clip = board.primaryClip
+                val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+                when {
+                    !text.isNullOrEmpty() -> said.put("status", "ok").put("text", text)
+                    clip == null && (board.hasPrimaryClip() || activity?.hasWindowFocus() != true) -> said.put("status", "blocked")
+                    else -> said.put("status", "empty")
+                }
+            }.onFailure { said.put("status", "blocked") }
+            call.resolve(said)
+        }
+    }
+
+    private fun clipboard(): ClipboardManager? = context.getSystemService(ClipboardManager::class.java)
 
     // ------------------------------------------------------------------------------------------ selected words
 

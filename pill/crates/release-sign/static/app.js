@@ -216,6 +216,7 @@ function release() {
   // before anything is signed.
   const oldest = new URLSearchParams(location.search).get("min_native_version");
   let now = null;
+  let next = 0;
 
   const signed = (step, by) => {
     const chip = $(step).querySelector(".chip");
@@ -223,7 +224,61 @@ function release() {
     chip.textContent = chip.title = by ? `Signed by ${by}` : "";
   };
 
-  const mb = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
+  // Bytes in the unit that `of`, the most there will be, reads best in.
+  const units = [[1e9, "GB", 2], [1e6, "MB", 1], [1e3, "KB", 0], [0, "B", 0]];
+  const unit = (of) => units.find(([least]) => of >= least);
+  const amount = (bytes, [least, , digits]) => (bytes / (least || 1)).toFixed(digits);
+  const size = (bytes) => `${amount(bytes, unit(bytes))} ${unit(bytes)[1]}`;
+  const clock = (secs) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+  const span = (secs) => {
+    if (secs < 60) return `${secs}s`;
+    const mins = Math.round(secs / 60);
+    return mins < 60 ? `${mins}m` : `${Math.floor(mins / 60)}h ${mins % 60}m`;
+  };
+
+  // Said once: a text written again as it was would be read out again.
+  const put = (at, text) => {
+    if (at.textContent !== text) at.textContent = text;
+  };
+
+  // Shows how far the step at `id` is, or nothing when it is not running.
+  const track = (id, progress) => {
+    $(id).hidden = $(`${id}-count`).hidden = !progress;
+    if (!progress) return;
+    const at = (part) => $(id).querySelector(part);
+    const { phase, percent, files_done, files_total, bytes_done, bytes_total, rate_bps, eta_secs, stalled_secs, current_file } = progress;
+    put(at(".phase b"), progress.label);
+    put($(`${id}-count`), `${progress.phase_index}/${progress.phase_total}`);
+    put(at(".amount"), percent === null ? clock(progress.elapsed_secs) : `${percent}%`);
+    if (percent === null) at(".meter").removeAttribute("value");
+    // By the byte: a hundredth of a release is seconds of standing still.
+    else at(".meter").value = bytes_total ? Math.min(100, (100 * bytes_done) / bytes_total) : percent;
+    const much = [];
+    const pace = [];
+    if (files_done !== null) much.push(`${files_total === null ? files_done : `${files_done} / ${files_total}`} ${phase === "upload" ? "steps" : "files"}`);
+    if (bytes_done !== null) much.push(bytes_total === null ? size(bytes_done) : `${amount(bytes_done, unit(bytes_total))} / ${size(bytes_total)}`);
+    if (rate_bps !== null) pace.push(`${size(rate_bps)}/s`);
+    if (eta_secs !== null) pace.push(`~${span(eta_secs)} left`);
+    at(".much").replaceChildren(...much.map((text) => make("span", text)));
+    at(".pace").replaceChildren(...pace.map((text) => make("span", text)));
+    at(".metrics").hidden = !much.length;
+    put(at("code"), current_file ?? "");
+    at("code").title = current_file ?? "";
+    if (stalled_secs === null) still(id, "");
+    else still(id, "Stalled", ` · ${stalled_secs < 60 ? `${stalled_secs}s` : clock(stalled_secs)}`);
+    at(".file").hidden = !current_file;
+  };
+
+  // Says, in the place of the speed, why nothing moves. Only why is read out,
+  // not each second of it.
+  const still = (id, why, since = "") => {
+    const chip = $(id).querySelector(".stalled");
+    put(chip.querySelector("[role]"), why);
+    put(chip.querySelector(".amount"), since);
+    chip.hidden = !why;
+    $(id).querySelector(".pace").hidden = !!why;
+    if (why) chip.parentElement.hidden = false;
+  };
 
   const facts = (summary) => {
     $("facts").hidden = !summary;
@@ -235,11 +290,11 @@ function release() {
     $("oldest-app").textContent = summary.min_native_version ?? "Any";
     $("expires").textContent = new Date(summary.expires_at * 1000).toLocaleDateString(undefined, { dateStyle: "medium" });
     const { files } = summary;
-    $("files").querySelector("b").textContent = `${files.length} files, ${mb(files.reduce((sum, file) => sum + file.size, 0))}`;
+    $("files").querySelector("b").textContent = `${files.length} files, ${size(files.reduce((sum, file) => sum + file.size, 0))}`;
     $("files").querySelector("ul").replaceChildren(
       ...files.map((file) => {
         const item = make("li", "");
-        item.append(make("span", file.name), make("span", mb(file.size)));
+        item.append(make("span", file.name), make("span", size(file.size)));
         return item;
       }),
     );
@@ -274,9 +329,12 @@ function release() {
     now = said;
     const stage = said.stage;
     const working = stage === "checking" || stage === "publishing";
-    $("stage").textContent = stages[stage];
-    $("step").textContent = said.step ?? "";
-    $("step").hidden = !said.step;
+    const percent = working ? said.progress.percent : null;
+    $("stage").hidden = false;
+    put($("stage").querySelector("[role]"), stages[stage]);
+    put($("stage").querySelector(".amount"), percent === null ? "" : ` · ${percent}%`);
+    track("checking", stage === "checking" ? said.progress : null);
+    track("publishing", stage === "publishing" ? said.progress : null);
     if (stage !== "publishing" && stage !== "published" && !(stage === "failed" && said.kept)) {
       facts(said.summary);
       signed("manifest", said.signed_by?.manifest);
@@ -292,11 +350,16 @@ function release() {
     $("sign-manifest").disabled = stage !== "sign_manifest";
     $("sign-whats-new").disabled = stage !== "sign_whats_new";
     $("go").disabled = $("dry").disabled = stage !== "signed";
-    $("go").parentElement.hidden = stage !== "signed" && stage !== "publishing";
-    for (const id of ["prepare", "sign-manifest", "sign-whats-new", "dry"]) busy($(id), false);
-    busy($("go"), stage === "publishing");
+    $("go").parentElement.hidden = stage !== "signed";
+    for (const id of ["prepare", "sign-manifest", "sign-whats-new", "dry", "go"]) busy($(id), false);
     if (stage === "failed") fault(new Error(said.kept ? `${said.error}\nSigned files kept in ${said.kept}` : said.error));
-    if (working) setTimeout(follow, 1500);
+    if (working) later(500);
+  };
+
+  // Asks again in a while: once, however often it is said.
+  const later = (ms) => {
+    clearTimeout(next);
+    next = setTimeout(follow, ms);
   };
 
   const follow = async () => {
@@ -310,8 +373,14 @@ function release() {
       if (now.session !== session) return;
       // A tablet that slept or lost the network asks again; a release that
       // is gone is not there to ask for.
-      if (!error.status) return void setTimeout(follow, 3000);
-      $("step").hidden = true;
+      if (!error.status) {
+        for (const id of ["checking", "publishing"]) if (!$(id).hidden) still(id, "Reconnecting");
+        return later(3000);
+      }
+      // Where it is now is not known: what it was last is not said.
+      $("stage").hidden = true;
+      track("checking", null);
+      track("publishing", null);
       $("prepare").parentElement.hidden = $("prepare").disabled = false;
       busy($("go"), false);
       fault(error);
@@ -338,7 +407,7 @@ function release() {
       show(await post(path("publish"), { session: now.session, dry_run: false }));
     } catch (error) {
       // It may have begun all the same, its answer lost on the way here.
-      if (!error.status || error.status === 409) setTimeout(follow, 1500);
+      if (!error.status || error.status === 409) later(500);
       throw error;
     }
   });

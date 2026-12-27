@@ -15,7 +15,7 @@ import { load } from "./ts.mjs";
 // `sync.ts` starts the engine: the upload's own `send` is given here, and the line always may cross a relay, in base64,
 // to a hub that takes pieces one at a time, with no way straight to it.
 const A = await load("wiki/assetUpload", {
-  "../sync": "const send = null; const mayCrossRelay = () => true; const lineTakesBytes = () => false;",
+  "../sync": "const send = null; const mayCrossRelay = () => true; const isSlowRelay = () => false; const lineTakesBytes = () => false;",
   "../files/stream": "const directUpload = () => undefined; const hubPipelinesUploads = () => false; const relayFragment = () => 0;",
 });
 const T = await load("attach/transfer");

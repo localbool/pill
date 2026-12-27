@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { COMPAT, CONTRACT, SHELLS, androidBridge, check, compareVersions, iosBridge, webBridge } from "../../scripts/check-mobile-ota-compat.mjs";
+import { COMPAT, CONTRACT, SHELLS, androidBridge, check, compareVersions, iosBridge, shipsProblems, webBridge } from "../../scripts/check-mobile-ota-compat.mjs";
 import { kotlinCode } from "./kotlin-source.mjs";
 
 const ROOT = resolve(import.meta.dirname, "../../..");
@@ -60,7 +60,18 @@ test("this checkout passes, by hand and as the release scripts ask it", () => {
   assert.match(said.stdout, /^mobile OTA: \d+ native methods and \d+ events /);
   const floor = spawnSync(process.execPath, [TOOL, "--print-min-native-version"], { encoding: "utf8" });
   assert.deepEqual([floor.status, floor.stdout], [0, `${JSON.parse(readFileSync(join(ROOT, COMPAT), "utf8")).min_native_version}\n`]);
-  assert.equal(spawnSync(process.execPath, [TOOL, "--rot"]).status, 2);
+  const now = JSON.parse(readFileSync(join(ROOT, COMPAT), "utf8")).current_native_version;
+  const ships = spawnSync(process.execPath, [TOOL, "--ships", now], { encoding: "utf8" });
+  // A version begun is written down before it ships, and none ships before.
+  if (Object.hasOwn(JSON.parse(readFileSync(join(ROOT, SHELLS), "utf8")).shells, now)) {
+    assert.deepEqual([ships.status, ships.stderr], [0, ""]);
+    assert.ok(ships.stdout.startsWith(`mobile app ${now}: `));
+  } else {
+    assert.deepEqual([ships.status, ships.stdout], [1, ""]);
+    assert.equal(ships.stderr.trim().split("\n").length, 1, ships.stderr);
+    assert.ok(ships.stderr.includes(`native-shells.json: no ${now}, the app being built: add its bridge`), ships.stderr);
+  }
+  for (const args of [["--rot"], ["--ships"], ["--ships", ""], ["--ships", now, "--print-min-native-version"]]) assert.equal(spawnSync(process.execPath, [TOOL, ...args]).status, 2, args.join(" "));
 });
 
 test("the copy the cases below change passes unchanged", (t) => {
@@ -147,32 +158,72 @@ test("every way the web app reaches the plugin is read", () => {
   assert.match(uses("const o = cap.registerPlugin(PILL + NATIVE);")[2].join(), /not a plain string/);
 });
 
-/** A method both apps have from 1.0.3, and the web app calls. */
+test("the plugin is the `this` of its own methods alone", (t) => {
+  const f = (body) => `function f(plugin: PillNativePlugin | null, m: string) { ${body} }\nf(x, "a");`;
+  const uses = (code) => {
+    const { methods, problems: wrong } = webBridge("x.ts", code);
+    return [[...methods].sort(), wrong];
+  };
+  for (const code of [
+    f("plugin![m].call(plugin, {});"), f("plugin?.[m]?.call(plugin, {});"), f("plugin!.a.call(plugin);"), f("(plugin!.a as () => void).call(plugin);"), f("return ((plugin?.[m])!).call(plugin);"),
+    f("const fn = plugin?.[m]; if (typeof fn !== 'function') return null; return (fn as (a: Record<string, unknown>) => unknown).call(plugin, {});"),
+    f("const fn = plugin?.a;\n  if (!fn) return;\n  fn.call(plugin)"), f("const fn = plugin!.a as () => void; fn!.call(plugin);"), f("const fn = plugin!.a; const go = fn; go.call(plugin);"),
+    // One name, called as often as it likes, whatever is asked of it between.
+    f("const fn = plugin!.a; fn.call(plugin); fn.call(plugin, {});"), f("const fn = plugin?.a; fn?.call(plugin); if (fn) { (fn as () => void).call(plugin); } return typeof fn;"),
+    f("const fn = plugin!.a; const go = fn; go.call(plugin); fn!.call(plugin);"), f("const fn = plugin!.a; if (m) { fn.call(plugin); } else { fn.call(plugin, {}); }"),
+  ]) assert.deepEqual(uses(code), [["a"], []], code);
+  for (const code of [
+    "helper.call(plugin);", "helper?.call(plugin);", "o.helper.call(plugin, {});", "o[m].call(plugin);", "this.helper.call(plugin);", "helper().call(plugin);", "(helper as any).call(plugin);", "(x ? plugin!.a : helper).call(plugin);", "(plugin!.a, helper).call(plugin);",
+    "(function (this: any) { this.newThing(); }).call(plugin);", "(() => {}).call(plugin);", "Function.prototype.call.call(plugin);", "plugin!.a.bind.call(plugin);", "plugin!.a().call(plugin);", "plugin!.call(plugin);", "helper['call'](plugin);",
+    // A name that was given something else, or may have been.
+    "const fn = helper; fn.call(plugin);", "let fn = plugin!.a; fn = helper; fn.call(plugin);", "let fn = plugin!.a; fn.call(plugin);", "const fn = plugin!.a ?? helper; fn.call(plugin);", "const fn = plugin ? helper : plugin; fn.call(plugin);",
+    "const fn = plugin!.a; run((fn) => { fn.call(plugin); });", "const fn = plugin!.a; run((fn: any, y: number) => fn.call(plugin));", "const fn = plugin!.a; { const fn = helper; fn.call(plugin); }", "const fn = plugin!.a; { const { fn } = o; fn.call(plugin); }", "const fn = plugin!.a; try { x(); } catch (fn) { fn.call(plugin); }",
+    // One of two, by what is so as it runs: the first looks like all of it.
+    "const fn = plugin?.a ? wrapA : fallback; fn.call(plugin);", "const fn = (plugin!.a as any) ? evil : other; fn.call(plugin);", "const fn = plugin!.a\n  ? wrapA\n  : fallback;\n  fn.call(plugin);", "const fn = plugin!.a as any ? evil : other; fn.call(plugin);",
+    // Named again further down: a function and a `var` are there from the start of what they are in.
+    "const fn = plugin!.a; { fn.call(plugin); function fn(this: any) { this.newThing(); } }", "const fn = plugin!.a; run(() => { fn.call(plugin); var fn = helper; });", "const fn = plugin!.a; run(() => { fn.call(plugin); var fn; });",
+    "const fn = plugin!.a; run(() => { fn.call(plugin); async function* fn() {} });", "const fn = plugin!.a; { fn.call(plugin); class fn {} }", "const fn = plugin!.a; { fn.call(plugin); const { a: fn } = o; }", "const fn = plugin!.a; fn.call(plugin); { fn.call(plugin); function fn() {} }",
+    // A parameter that may be left out, a default, and an arrow's one name.
+    "const fn = plugin!.a; run((fn?: any) => fn.call(plugin));", "const fn = plugin!.a; run((x: any, fn?) => fn.call(plugin));", "const fn = plugin!.a; run((fn = helper) => fn.call(plugin));", "const fn = plugin!.a; const go = fn => fn.call(plugin);", "const fn = plugin!.a; run(({ fn }: any) => fn.call(plugin));", "const fn = plugin!.a; for (const fn of list) fn.call(plugin);",
+    // Of a loop's own, and over with it.
+    "for (const fn = plugin!.a; ; ) { break; } fn.call(plugin);",
+    "fn.call(plugin); const fn = plugin!.a;", "{ const fn = plugin!.a; } fn.call(plugin);",
+  ]) assert.match(uses(f(code))[1].join("\n"), /x\.ts: hands the plugin `plugin` to `call`|x\.ts: hands the plugin `plugin` to a function/, code);
+  // And in the bridge itself.
+  assert.match(problems(t, { [NATIVE]: one("  let widgetsCleared = false;", "  let widgetsCleared = false;\n  helper.call(plugin);") }).join("\n"), /native\.ts: hands the plugin `plugin` to `call`/);
+});
+
+const CURRENT = JSON.parse(readFileSync(join(ROOT, COMPAT), "utf8")).current_native_version;
+const CURRENT_RE = CURRENT.replaceAll(".", "\\.");
+const NEXT = "9.0.0";
+const NEXT2 = "9.1.0";
+
+/** A method both apps have from `NEXT`, and the web app calls. */
 const newer = (safe, more = {}) => ({
   [SWIFT]: inSwift("newThing"),
   [KOTLIN]: inKotlin("newThing"),
   [NATIVE]: inWeb('async newThing() { return (await call("newThing")) !== null; },'),
-  [CONTRACT]: json((c) => (c.methods.newThing = { platforms: ["ios", "android"], introduced_in: "1.0.3", fallback_safe: safe, required_args: [] })),
-  [COMPAT]: json((c) => (c.current_native_version = "1.0.3")),
+  [CONTRACT]: json((c) => (c.methods.newThing = { platforms: ["ios", "android"], introduced_in: NEXT, fallback_safe: safe, required_args: [] })),
+  [COMPAT]: json((c) => (c.current_native_version = NEXT)),
   ...more,
 });
 
 test("a method newer than the oldest app needs a fallback, or the oldest app raised", (t) => {
   const found = problems(t, newer(false));
   assert.equal(found.length, 1, found.join("\n"));
-  assert.match(found[0], /native\.ts: calls newThing, which apps before 1\.0\.3 lack, and updates are offered from 1\.0\.0\. Either .*fallback_safe: true.* or raise min_native_version .* to 1\.0\.3/);
+  assert.match(found[0], /native\.ts: calls newThing, which apps before 9\.0\.0 lack, and updates are offered from 1\.0\.0\. Either .*fallback_safe: true.* or raise min_native_version .* to 9\.0\.0/);
   assert.deepEqual(problems(t, newer(true)), []);
-  const raised = json((c) => (c.min_native_version = c.current_native_version = "1.0.3"));
+  const raised = json((c) => (c.min_native_version = c.current_native_version = NEXT));
   assert.deepEqual(problems(t, newer(false, { [COMPAT]: raised })), []);
   // Not called: nothing in the web app needs it.
   const { [NATIVE]: _, ...unused } = newer(false);
   assert.deepEqual(problems(t, unused), []);
   // An event is held to the same.
-  const event = json((c) => Object.assign(c.events.resume, { introduced_in: "1.0.3", fallback_safe: false }));
+  const event = json((c) => Object.assign(c.events.resume, { introduced_in: NEXT, fallback_safe: false }));
   // One app's version of it alone, where they differ.
-  const one_ = newer(false, { [CONTRACT]: json((c) => (c.methods.newThing = { platforms: ["ios", "android"], introduced_in: { ios: "1.0.3", android: "1.0.4" }, fallback_safe: false, required_args: [] })) });
-  assert.match(problems(t, { ...one_, [COMPAT]: json((c) => Object.assign(c, { min_native_version: "1.0.3", current_native_version: "1.0.4" })) }).join("\n"), /calls newThing, which android apps before 1\.0\.4 lack, and updates are offered from 1\.0\.3\..* to 1\.0\.4/);
-  assert.match(problems(t, { [CONTRACT]: event, [COMPAT]: json((c) => (c.current_native_version = "1.0.3")) }).join("\n"), /listens for resume, which apps before 1\.0\.3 lack/);
+  const one_ = newer(false, { [CONTRACT]: json((c) => (c.methods.newThing = { platforms: ["ios", "android"], introduced_in: { ios: NEXT, android: NEXT2 }, fallback_safe: false, required_args: [] })) });
+  assert.match(problems(t, { ...one_, [COMPAT]: json((c) => Object.assign(c, { min_native_version: NEXT, current_native_version: NEXT2 })) }).join("\n"), /calls newThing, which android apps before 9\.1\.0 lack, and updates are offered from 9\.0\.0\..* to 9\.1\.0/);
+  assert.match(problems(t, { [CONTRACT]: event, [COMPAT]: json((c) => (c.current_native_version = NEXT)) }).join("\n"), /listens for resume, which apps before 9\.0\.0 lack/);
 });
 
 test("a method one app alone has needs a fallback for the other", (t) => {
@@ -187,7 +238,7 @@ test("a wrong registry stops it before the bridge is read", (t) => {
     [(c) => (c.min_native_version = "01.0.2"), /min_native_version is "01\.0\.2"/],
     [(c) => delete c.current_native_version, /current_native_version is undefined/],
     [(c) => (c.min_native_version = "0.9.9"), /min_native_version 0\.9\.9 is below 1\.0\.0, the oldest app .*native-shells\.json lists/],
-    [(c) => (c.min_native_version = "1.0.10"), /current_native_version 1\.0\.2 is below min_native_version 1\.0\.10/],
+    [(c) => (c.min_native_version = "9.9.9"), new RegExp(`current_native_version ${CURRENT_RE} is below min_native_version 9\\.9\\.9`)],
     [(c) => (c.min_version = "1.0.2"), /unknown field `min_version`/],
   ]) assert.match(problems(t, { [COMPAT]: json(change) }).join("\n"), why);
   for (const [change, why] of [
@@ -196,11 +247,11 @@ test("a wrong registry stops it before the bridge is read", (t) => {
     [(c) => (c.methods = {}), /methods lists none/],
     [(c) => (c.methods.vaultGet.platforms = ["ios", "web"]), /methods\.vaultGet: platforms is/],
     [(c) => (c.methods.vaultGet.platforms = []), /methods\.vaultGet: platforms is/],
-    [(c) => (c.methods.vaultGet.introduced_in = "1.0.3"), /introduced_in 1\.0\.3 is above current_native_version 1\.0\.2: raise/],
+    [(c) => (c.methods.vaultGet.introduced_in = NEXT), new RegExp(`introduced_in 9\\.0\\.0 is above current_native_version ${CURRENT_RE}: raise`)],
     [(c) => (c.methods.vaultGet.introduced_in = "soon"), /introduced_in is "soon"/],
     [(c) => (c.methods.vaultGet.introduced_in = { ios: "1.0.0" }), /introduced_in names ios, and platforms is \["ios","android"\]/],
     [(c) => (c.methods.hubBridgeInfo.introduced_in = { ios: "1.0.0", android: "1.0.0" }), /introduced_in names ios, android, and platforms is \["android"\]/],
-    [(c) => (c.methods.vaultGet.introduced_in = { ios: "1.0.0", android: "1.0.3" }), /introduced_in 1\.0\.3 is above current_native_version 1\.0\.2/],
+    [(c) => (c.methods.vaultGet.introduced_in = { ios: "1.0.0", android: NEXT }), new RegExp(`introduced_in 9\\.0\\.0 is above current_native_version ${CURRENT_RE}`)],
     [(c) => (c.methods.vaultGet.introduced_in = { ios: "1.0.0", android: null }), /introduced_in is null, not a version/],
     [(c) => delete c.methods.vaultGet.fallback_safe, /methods\.vaultGet: fallback_safe is neither/],
     [(c) => (c.methods.vaultGet.fallback_safe = "yes"), /methods\.vaultGet: fallback_safe is neither/],
@@ -212,8 +263,8 @@ test("a wrong registry stops it before the bridge is read", (t) => {
     [(c) => (c.schema_version = 2), /native-shells\.json: schema_version is 2/],
     [(c) => (c.shells = {}), /shells lists none/],
     [(c) => (c.shells["1.0"] = c.shells["1.0.0"]), /1\.0 is not a version/],
-    [(c) => (c.shells["1.0.3"] = c.shells["1.0.2"]), /1\.0\.3 is above current_native_version 1\.0\.2/],
-    [(c) => (c.shells["1.0.2"].commit = "cb947829"), /1\.0\.2: commit is not the whole commit/],
+    [(c) => (c.shells[NEXT] = c.shells["1.0.2"]), new RegExp(`9\\.0\\.0 is above current_native_version ${CURRENT_RE}`)],
+    [(c) => (c.shells["1.0.2"].commit = "cb947829"), /1\.0\.2: commit is not a whole commit/],
     [(c) => delete c.shells["1.0.2"].ios, /1\.0\.2\.ios\.methods is not a list[\s\S]*1\.0\.2\.ios\.events is not a list/],
     [(c) => (c.shells["1.0.2"].android.events = []), /1\.0\.2\.android\.events is not a list/],
     [(c) => c.shells["1.0.2"].ios.methods.push("vaultGet"), /1\.0\.2\.ios\.methods is not a list/],
@@ -229,11 +280,11 @@ test("a wrong registry stops it before the bridge is read", (t) => {
 });
 
 test("nothing new is said to be in an app that is out", (t) => {
-  const entry = (more) => ({ platforms: ["ios", "android"], introduced_in: "1.0.3", fallback_safe: false, required_args: [], ...more });
+  const entry = (more) => ({ platforms: ["ios", "android"], introduced_in: NEXT, fallback_safe: false, required_args: [], ...more });
   const added = (more) => newer(false, { [CONTRACT]: json((c) => (c.methods.newThing = entry(more))) });
   // In both apps, in the contract and called: only the version is made up, and every check of the bridge passes on it.
   for (const since of ["1.0.0", "1.0.1", "1.0.2"]) {
-    for (const [COMPAT_, edit] of [[COMPAT, json((c) => (c.current_native_version = "1.0.3"))], [COMPAT, null]]) {
+    for (const [COMPAT_, edit] of [[COMPAT, json((c) => (c.current_native_version = NEXT))], [COMPAT, null]]) {
       const edits = added({ introduced_in: since });
       if (edit) edits[COMPAT_] = edit;
       else delete edits[COMPAT_];
@@ -247,12 +298,59 @@ test("nothing new is said to be in an app that is out", (t) => {
   const both = (introduced_in) => ({
     [SWIFT]: inSwift("hubBridgeInfo"),
     [CONTRACT]: json((c) => Object.assign(c.methods.hubBridgeInfo, { platforms: ["ios", "android"], introduced_in })),
-    [COMPAT]: json((c) => (c.current_native_version = "1.0.3")),
+    [COMPAT]: json((c) => (c.current_native_version = NEXT)),
   });
   assert.match(problems(t, both("1.0.0")).join("\n"), /methods\.hubBridgeInfo says introduced_in 1\.0\.0 on ios, but the ios app 1\.0\.0 went out without it/);
   assert.doesNotMatch(problems(t, both("1.0.0")).join("\n"), /on android/);
-  assert.deepEqual(problems(t, both({ ios: "1.0.3", android: "1.0.0" })), []);
-  assert.deepEqual(problems(t, both("1.0.3")), [], "later than it was is no danger");
+  assert.deepEqual(problems(t, both({ ios: NEXT, android: "1.0.0" })), []);
+  assert.deepEqual(problems(t, both(NEXT)), [], "later than it was is no danger");
+});
+
+test("an app ships only at the current version, its bridge written down as it is built", (t) => {
+  const [now, next] = [JSON.parse(readFileSync(join(ROOT, COMPAT), "utf8")).current_native_version, "8.0.0"];
+  // The bridge the contract gives each app: an entry as it is to be written, whether this checkout's version has one yet or not.
+  const built = () => {
+    const contract = JSON.parse(readFileSync(join(ROOT, CONTRACT), "utf8"));
+    const names = (kind, platform) => Object.keys(contract[kind]).filter((n) => contract[kind][n].platforms.includes(platform));
+    return { commit: "ab".repeat(20), ...Object.fromEntries(["ios", "android"].map((p) => [p, { methods: names("methods", p), events: names("events", p) }])) };
+  };
+  const ships = (version, edits = {}) => {
+    const root = tree(t, edits);
+    const shells = JSON.parse(readFileSync(join(root, SHELLS), "utf8"));
+    if (!edits[SHELLS]) writeFileSync(join(root, SHELLS), JSON.stringify({ ...shells, shells: { ...shells.shells, [now]: shells.shells[now] ?? built() } }));
+    return check(root, { ships: version }).problems;
+  };
+  assert.deepEqual(ships(now), []);
+  for (const v of ["1.0", next, "0.9.9", `${now}-rc.1`, "constructor"]) assert.ok(ships(v).join("\n").includes(`ota-compat.json: current_native_version is ${now}, and the app being built is `), v);
+  // The next one, begun with a method both apps have, and written down as `entry` says.
+  const begun = (entry) => ({
+    [SWIFT]: inSwift("newThing"),
+    [KOTLIN]: inKotlin("newThing"),
+    [CONTRACT]: json((c) => (c.methods.newThing = { platforms: ["ios", "android"], introduced_in: next, fallback_safe: true, required_args: [] })),
+    [COMPAT]: json((c) => (c.current_native_version = next)),
+    ...(entry && { [SHELLS]: json((c) => entry((c.shells[next] = built()))) }),
+  });
+  const withNew = (s) => [s.ios, s.android].forEach((p) => p.methods.push("newThing"));
+  assert.deepEqual(ships(next, begun(withNew)), []);
+  assert.match(ships(next, begun(null)).join("\n"), /native-shells\.json: no 8\.0\.0, the app being built: add its bridge/);
+  assert.ok(ships(now, begun(withNew)).join("\n").includes(`current_native_version is ${next}, and the app being built is ${now}`));
+  // What the last one had, copied, without what is new; and more than the app has.
+  assert.match(ships(next, begun(() => {}))[0], /^pill\/mobile\/native-shells\.json: 8\.0\.0\.ios\.methods lacks newThing, which the app being built has/);
+  assert.match(ships(next, begun(() => {})).join("\n"), /newThing says introduced_in 8\.0\.0 on ios, but the ios app 8\.0\.0 went out without it/);
+  assert.match(ships(next, begun((s) => (withNew(s), s.android.events.push("old")))).join("\n"), /8\.0\.0\.android\.events has old, which the app being built does not/);
+  assert.match(ships(next, begun((s) => (withNew(s), s.ios.methods.push("hubBridgeInfo")))).join("\n"), /8\.0\.0\.ios\.methods has hubBridgeInfo/);
+  // One the contract says is newer than the entry that lacks it is no app of this version.
+  assert.match(shipsProblems("1.0.2", { shells: { "1.0.2": { ios: { methods: ["a"], events: ["e"] }, android: { methods: ["a"], events: ["e"] } } } }, { methods: { a: { platforms: ["ios", "android"] }, b: { platforms: ["android"] } }, events: { e: { platforms: ["ios", "android"] } } }, { current_native_version: "1.0.2" }).join("\n"), /^pill\/mobile\/native-shells\.json: 1\.0\.2\.android\.methods lacks b, which the app being built has \(pill\/mobile\/bridge-contract\.json\)$/);
+  // The apps themselves are read too, and a wrong registry stops it.
+  assert.match(ships(now, { [SWIFT]: inSwift("newThing") }).join("\n"), /no method newThing, which .*\.swift has/);
+  assert.match(ships(now, { [KOTLIN]: inKotlin("newThing") }).join("\n"), /no method newThing, which .*\.kt has/);
+  assert.match(ships(now, { [SHELLS]: json((c) => (c.shells = {})) }).join("\n"), /shells lists none/);
+  // So is the shell around them: where it loads the web client from, and what else is built in.
+  assert.match(ships(now, { [CONFIG]: one('hostname: "localhost"', 'hostname: "localhost",\n    url: "https://example.com"') }).join("\n"), /server\.url loads the web client from elsewhere/);
+  assert.match(ships(now, { [PACKAGE]: json((p) => (p.dependencies["@capacitor/camera"] = "9.0.0")) }).join("\n"), /@capacitor\/camera is a native dependency/);
+  // By hand: 1, and nothing said to be good.
+  const r = spawnSync(process.execPath, [TOOL, "--root", tree(t, begun(null)), "--ships", next], { encoding: "utf8" });
+  assert.deepEqual([r.status, r.stdout], [1, ""]);
 });
 
 test("the apps that are out are kept as they were built", () => {

@@ -1,14 +1,18 @@
-// Pictures of Your Browser's follow-ups (itm_01MAGFSHY1TSQS9TD1BRST01GJ), in the real app against its own hub, for the UI
+// Pictures of Your Browser's follow-ups (itm_01MAGFSHY1TSQS9TD1BRST01GJ, itm_01MAVJTPRFAQ89Z9H4KWJA1N0G), in the real app against its own hub, for the UI
 // quality gate (engineering/ui-quality-gate): desktop 1440x900 (a mouse), tablet 834x1194 and phone 390x844 (a finger),
 // each in Ink (dark) and Paper (light). Not a test: it says what it could not reach, and exits 1 for it.
 //
 //   offer            the page before anything is connected: Dia's setup under Your Browser's; offer-steps: its steps open
 //   tool-missing     Dia connected and well, its tool gone since: Tool for Dia, Not installed; Install & check
 //   installing       that tool on its way; installing-slow: the wait every slow install turns to
-//   tool-imessage    the same words for iMessage, whose tool is not there yet
+//   tool-imessage    the same words for iMessage, whose tool is not there yet; still-missing: installed, and not found
 //   away             Chrome closed on one Mac, Dia's Mac away: Affects names both, Machines both
 //   two-macs         Dia on two Macs, one no longer allowed: its machine named; confirm-two-macs: Disconnect, before it
 //   runs-on-bare     Your Browser with no browser paired yet beside Dia: Other browsers in Runs on; access-bare: in Access
+//   project-levels   a project given Dia on two Macs at two levels: each Mac named whole in its Integrations row;
+//   access-levels    and in Your Browser's Access
+//   confirm-bare     Disconnect with nothing paired and no Dia: Your Browser, its machine, no extension; refused-bare: refused
+//   confirm-shared   another integration's Disconnect with nothing using it; refused-shared: refused
 //   stopped          Disconnect refused for Dia after Chrome's went through
 //   dia-profile      a Dia named after its machine: Dia in its title; dia-profile-remove: and in its Remove
 //   page-ocrmypdf / page-flighty   their Setup; connect-flighty: the same note in Flighty's sheet
@@ -48,6 +52,7 @@ const cmd = (hub, name, args) => {
   return a;
 };
 const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
+const projectOf = (hub) => rows(hub, "project").find((p) => !p.archived);
 const connect = (hub, id, node) => cmd(hub, "integration.connect", { integration_id: id, default_node: node.id });
 const dia = (hub, node, name = "Dia", slug = "dia") => cmd(hub, "integration.profile_add", { integration_id: "dia", name, slug, account_label: `Dia on ${node.name}`, node: node.id, capability_tier: "standard" });
 const chrome = (hub, node) => cmd(hub, "integration.profile_add", { integration_id: "your-browser", name: "Chrome", account_label: `Chrome on ${node.name}`, node: node.id, capability_tier: "standard", fields: { browser_id: "chrome-shot", browser_app: "Google Chrome", browser_name: "Chrome" } });
@@ -152,6 +157,8 @@ await scene({
     await settings(app, "iMessage", "imessage");
     await app.run(`(__pill.integrations.openSetup({ integration: "imessage" }), true)`);
     await shot(app, "tool-imessage", tag, `/Tool for iMessage/.test(${DIALOG}) && /Install & check/.test(${DIALOG})`);
+    await pressed(app, ".um-int-sheet .u-sheet-f", /^Install & check$/);
+    await shot(app, "still-missing", tag, `/The tool for iMessage was installed, but still could not be found on Studio server\\./.test(${DIALOG})`);
     await closeSheet(app);
   },
 });
@@ -166,6 +173,7 @@ await scene({
   draw: async (app, tag) => {
     await settings(app, "Dia", "dia", "dia");
     await app.until(`!!document.querySelector('section[data-sec-name="Access"]')`, 15_000);
+    if (/Dia on Studio server/.test(await app.run(`document.querySelector('.us-page').innerText`))) missed.push(`dia-profile-${tag}: Account says the title and the Machine row again`);
     await shot(app, "dia-profile", tag, `(() => { const t = document.querySelector('.us-page #us-t'); const r = t?.getBoundingClientRect(); return t?.textContent.trim() === 'Dia' && r.top >= 0 && r.bottom <= innerHeight; })()`);
     await app.run(`([...document.querySelectorAll('.us-page button')].find((b) => /^Remove/.test(b.textContent.trim()))?.scrollIntoView({ block: 'end' }), true)`);
     await shot(app, "dia-profile-remove", tag, `/Remove Dia/.test(document.querySelector('.us-page')?.innerText ?? '')`);
@@ -188,7 +196,7 @@ await scene({
     await pressed(app, ".um-int-sheet .u-sheet-f", /^Install & check$/);
     await shot(app, "installing", tag, `/Installing the tool for Dia on Studio server\\./.test(${SHEET}?.innerText ?? '') && !document.querySelector('.u-setup')`);
     await app.run(`globalThis.__slowNow()`);
-    await shot(app, "installing-slow", tag, `/Setting up Dia/.test(document.querySelector('.um-int-sheet .u-setup')?.innerText ?? '')`);
+    await shot(app, "installing-slow", tag, `/Setting up Dia\\s+This may take a few minutes on Studio\\sserver\\./.test(document.querySelector('.um-int-sheet .u-setup')?.innerText ?? '')`);
   },
 });
 
@@ -221,12 +229,47 @@ await scene({
     dia(hub, studio);
     dia(hub, second, "Dia", "dia-2");
     signIn(hub, (p) => p.node_id === studio.id);
+    const at = (node) => rows(hub, "integration_profile").find((p) => p.integration_id === "dia" && p.node_id === node.id).id;
+    cmd(hub, "integration.set_access", { place: { kind: "project", project: projectOf(hub).id }, integration_id: "dia", all_profiles: false, max_capability_tier: "standard", profiles: [{ profile: at(studio), max_capability_tier: "standard" }, { profile: at(second), max_capability_tier: "read_only" }] });
   },
   draw: async (app, tag) => {
     await settings(app, "Your Browser", "your-browser");
     await shot(app, "two-macs", tag, `/Affects\\s+Dia on Second Mac/.test(${SEC("Health")})`);
     await pressed(app, ".us-page", /^Disconnect Your Browser$/);
     await shot(app, "confirm-two-macs", tag, `/This disconnects Dia on/.test(${DIALOG})`);
+    await pressed(app, "[role=dialog], [role=alertdialog]", /^Cancel$/);
+    await app.run(`(__pill.go({ project: null, screen: ${J({ kind: "settings-page", area: "projects", path: [projectOf(app.hub).id] })} }), true)`);
+    await app.until(`!!document.querySelector('section[data-sec-name="Integrations"]')`, 20_000);
+    await toMiddle(app, 'section[data-sec-name="Integrations"]');
+    const LEVELS = "Dia on Studio server, standard; Dia on Second Mac, read-only";
+    /** Said whole: no element holding it is cut short. */
+    const whole = (sec) => `(() => { const el = [...document.querySelectorAll('section[data-sec-name="${sec}"] span')].filter((x) => x.textContent === ${J(LEVELS)}); return el.length > 0 && el.every((x) => x.scrollWidth <= x.clientWidth || getComputedStyle(x).display === 'inline'); })()`;
+    await shot(app, "project-levels", tag, whole("Integrations"));
+    await settings(app, "Your Browser", "your-browser");
+    await app.until(`!!document.querySelector('section[data-sec-name="Access"]')`, 15_000);
+    await toMiddle(app, 'section[data-sec-name="Access"]');
+    await shot(app, "access-levels", tag, whole("Access"));
+  },
+});
+
+// Nothing paired and no Dia; and another integration nothing uses. Each Disconnect is refused, so both modes find it.
+await scene({
+  seed: (hub, studio) => {
+    connect(hub, "your-browser", studio);
+    connect(hub, "ocrmypdf", studio);
+  },
+  draw: async (app, tag) => {
+    for (const [id, title, state, says] of [["your-browser", "Your Browser", "bare", /This disconnects Your Browser on Studio server, /], ["ocrmypdf", "Searchable PDFs", "shared", /Searchable PDFs/]]) {
+      const k = rows(app.hub, "integration_connection").find((x) => x.integration_id === id);
+      await app.run(`(globalThis.__wbRefuse["integration.disconnect"] = { connection: ${J(k.id)} }, true)`);
+      await settings(app, title, id);
+      await pressed(app, ".us-page", new RegExp(`^(Disconnect|Remove) ${title}$`));
+      await shot(app, `confirm-${state}`, tag, `new RegExp(${J(says.source)}).test(${DIALOG}) && /Nothing uses it now/.test(${DIALOG}) && !/The extension stays/.test(${DIALOG})`);
+      await pressed(app, "[role=dialog], [role=alertdialog]", /^(Disconnect|Remove)$/);
+      await shot(app, `refused-${state}`, tag, `/Nothing uses it now/.test(${DIALOG}) && /The hub refused it/.test(${DIALOG})`);
+      await pressed(app, "[role=dialog], [role=alertdialog]", /^Cancel$/);
+      await app.until(`!${DIALOG}`, 10_000);
+    }
   },
 });
 

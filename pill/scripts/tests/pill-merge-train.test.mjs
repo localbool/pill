@@ -717,6 +717,7 @@ test("planVerification: what the web app does in an older mobile app is run agai
   const planned = (files, fs = fakeFs(tree)) => planVerification(files, fs).filter((s) => s.name === guard || s.name === older);
   for (const file of [
     `${pkg}/src/platform/native.ts`, `${pkg}/src/platform/index.ts`, `${pkg}/src/platform/New.ts`, `${pkg}/src/files/relayStream.ts`, `${pkg}/src/shell/mobileOtaBoot.ts`, `${pkg}/src/shell/mobileOtaLogic.ts`,
+    "pill/client/sync/src/plainWay.ts",
     `${pkg}/${path}`, `${pkg}/test/ts.mjs`, `${pkg}/tools/list-unit-tests.mjs`, `${pkg}/tools/run-directly.mjs`,
     "pill/mobile/bridge-contract.json", "pill/mobile/ota-compat.json", "pill/mobile/native-shells.json", "pill/mobile/scripts/swift-source.mjs", "pill/mobile/scripts/kotlin-source.mjs", MOBILE_OTA_COMPAT,
   ]) {
@@ -726,13 +727,27 @@ test("planVerification: what the web app does in an older mobile app is run agai
     assert.deepEqual([step.cwd, step.cmd, step.pkg, step.keys], [pkg, `node --test ${path}`, pkg, [`js:${pkg}`]], file);
     assert.ok(step.prepPkgs.includes(pkg), file);
   }
-  for (const file of [`${pkg}/src/platform/platform.test.mjs`, `${pkg}/src/thread/x.tsx`, "pill/mobile/README.md", "pill/mobile/ios/a.swift"]) assert.ok(!planned([file]).some((s) => s.name === older), file);
+  for (const file of [`${pkg}/src/platform/platform.test.mjs`, `${pkg}/src/thread/x.tsx`, "pill/client/sync/src/client.ts", "pill/client/sync/src/plainWay.test.ts", "pill/mobile/README.md", "pill/mobile/ios/a.swift"]) assert.ok(!planned([file]).some((s) => s.name === older), file);
   // Every file the guard and the test read these by is one of those above.
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
   const guardSrc = readFileSync(resolve(root, MOBILE_OTA_COMPAT), "utf8");
   const imports = [...guardSrc.matchAll(/^import .* from "(\.[^"]+)";$/gm)].map((m) => resolve(root, dirname(MOBILE_OTA_COMPAT), m[1]).slice(root.length + 1));
   assert.ok(imports.length >= 4, imports.join());
   for (const file of imports) assert.match(file, MOBILE_OLD_APP.by, file);
+  // And every module the test loads the web app by, with all they load in turn.
+  const loaded = new Set();
+  const load = (at) => {
+    if (loaded.has(at)) return;
+    loaded.add(at);
+    for (const [, spec] of readFileSync(resolve(root, at), "utf8").matchAll(/^(?:import|export)\s+(?!type\b)[^;"]*?from "(\.[^"]+)";/gm)) {
+      const path = resolve(root, dirname(at), spec.replace(/\.js$/, "")).slice(root.length + 1);
+      load([`${path}.ts`, `${path}/index.ts`].find((p) => existsSync(resolve(root, p))) ?? assert.fail(`${at}: ${spec}`));
+    }
+  };
+  const [, list] = /await loadMany\(\[([^\]]+)\]/.exec(readFileSync(resolve(root, pkg, path), "utf8"));
+  for (const [, name] of list.matchAll(/"([^"]+)"/g)) load(`${pkg}/src/${name}.ts`);
+  assert.ok(loaded.has("pill/client/sync/src/plainWay.ts") && loaded.size >= 10, [...loaded].join());
+  for (const file of loaded) assert.match(file, MOBILE_OLD_APP.by, file);
   assert.deepEqual(planned([`${pkg}/src/platform/native.ts`], fakeFs({ [`${pkg}/package.json`]: "{}" })), [], "a tree without either");
 });
 

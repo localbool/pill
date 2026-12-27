@@ -511,6 +511,18 @@ export interface PlatformBridge {
   };
 
   /**
+   * The device's clipboard, by the app itself (iOS and Android): the web view's own is refused after a wait, or asks each
+   * time. Left out in a browser and the desktop app, whose page has its own (`clipboard.ts`).
+   */
+  clipboard?: {
+    /** Whether the text is on it now; null where the app is too old to say. `sensitive`: never shown by the system. */
+    write(text: string, sensitive?: boolean): Promise<boolean | null>;
+    /** The text on it, or why there is none: no text there, or the device (or the member, asked by it) refused. Null where
+     *  the app is too old to have one. */
+    read(): Promise<{ status: "ok"; text: string } | { status: "empty" } | { status: "blocked" } | null>;
+  };
+
+  /**
    * The app came back to the foreground (a tab shown again, on the web), and how (`ResumeInfo`): a listener that takes
    * nothing hears every one.
    */

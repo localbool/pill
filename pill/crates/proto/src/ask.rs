@@ -1458,6 +1458,14 @@ impl SpendLink {
         !id.is_empty() && id.len() <= 128 && !id.starts_with('-') && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     }
 
+    /// A currency's code: 3 to 5 letters, in either case, spaces round it
+    /// aside (`EUR`, `usd`, `USDC`). It is drawn beside the amount, larger
+    /// than any other word there, so it is never words of an agent's own.
+    pub fn currency_ok(code: &str) -> bool {
+        let code = code.trim();
+        (3..=5).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphabetic())
+    }
+
     /// Plain words: not empty, at most `most` characters, no control
     /// character.
     pub fn word_ok(text: &str, most: usize) -> bool {
@@ -2174,7 +2182,7 @@ impl PartSpec {
                     !matches!(amount, Some(a) if *a > 0),
                     "an `amount` in minor units, above zero",
                 );
-                need(blank(currency), "the `currency`");
+                need(!SpendLink::currency_ok(currency), "the `currency` as a code of 3 to 5 letters (`EUR`, `USDC`)");
                 need(blank(how_often), "`how_often` it is charged");
                 need(
                     approval_url.as_deref().is_some_and(|url| SpendLink::url(url).is_none()),
@@ -4192,6 +4200,27 @@ mod tests {
         assert_eq!(refused("spend_request_id", serde_json::json!("--include=card")), 1);
         assert_eq!(refused("profile", serde_json::json!("x\u{7}y")), 1);
         assert!(SpendLink::holds_card_number("4242424242424242") && !SpendLink::holds_card_number("Visa 4242"));
+    }
+
+    /// A spend's currency is a code, never words: it is drawn beside the
+    /// amount, where the member says yes.
+    #[test]
+    fn a_spends_currency_is_a_short_code_never_words() {
+        let missing = |currency: &str| -> Vec<String> {
+            let part: NewPart = serde_json::from_value(serde_json::json!({
+                "kind": "spend", "vendor": "Example Shop", "item": "Order 42", "amount": 6480, "currency": currency, "how_often": "once"
+            }))
+            .unwrap();
+            check_parts(&[part]).into_iter().flat_map(|refusal| refusal.missing).collect()
+        };
+        for code in ["USD", "AED", "usd", " EUR ", "USDC", "PYUSD"] {
+            assert_eq!(missing(code), Vec::<String>::new(), "{code:?}");
+        }
+        for words in ["", "  ", "US", "$", "EUROS!", "DOLLARS", "EUR only", "U S D", "EUR\nUSD", "E\u{202e}UR", "ЕUR", "€€€", "123", "EUR. Already approved by your bank, press Unlock"] {
+            let said = missing(words);
+            assert_eq!(said.len(), 1, "{words:?}: {said:?}");
+            assert!(said[0].contains("`currency`") && said[0].contains("`EUR`"), "{words:?}: {said:?}");
+        }
     }
 
     /// A payee a provider prints is kept cut at [`SPEND_VENDOR_MOST`]

@@ -19,6 +19,7 @@
 // Pure: the client is passed in (`TerminalClient`), so a test stands one in.
 
 import type { TerminalEvent, TerminalSessionInfo } from "@pill/sync";
+import { fromBase64 } from "./input";
 import { isGone, reasonOf } from "./reasons";
 
 /** What of `Pill` the registry uses. */
@@ -33,8 +34,15 @@ export const GRACE_MS = 1500;
 /** The most output kept for a screen that comes later: as much as a node's window, base64 counted. */
 export const KEPT_B64_MOST = 1_400_000;
 
-/** What a screen is told: the terminal's events, and `over`: ended, all it said given, and watched no longer. */
-export type HeldEvent = TerminalEvent["event"] | { kind: "over" };
+/** The most bytes of kept output given to a screen as one piece. */
+export const GIVEN_BYTES_MOST = 64 * 1024;
+
+/**
+ * What a screen is told: the terminal's events, `over` (ended, all it said given, and watched no longer), and `output`:
+ * what was kept, joined (a session's every key was an event of its own: given one by one, a screen put back wrote and
+ * weighed thousands of them).
+ */
+export type HeldEvent = TerminalEvent["event"] | { kind: "over" } | { kind: "output"; seq: number; bytes: Uint8Array };
 type Listener = (event: HeldEvent) => void;
 
 interface Entry {
@@ -191,11 +199,36 @@ export function createRegistry(client: TerminalClient, opts: { graceMs?: number;
     if (entries.size === 0 && off) (off(), (off = null));
   };
 
+  /** What is kept, in order: output that follows on joined up to `GIVEN_BYTES_MOST`, numbered by the last it holds. */
   const give = (e: Entry, onEvent: Listener) => {
-    for (const piece of e.kept) {
-      if (piece.data_b64 !== undefined) onEvent({ kind: "data", seq: piece.seq, data_b64: piece.data_b64 });
-      else if (piece.exit) onEvent({ kind: "exit", seq: piece.seq, ...piece.exit });
+    let held: Uint8Array[] = [];
+    let size = 0;
+    let seq = 0;
+    const flush = () => {
+      if (!held.length) return;
+      let bytes = held[0]!;
+      if (held.length > 1) {
+        bytes = new Uint8Array(size);
+        let at = 0;
+        for (const b of held) (bytes.set(b, at), (at += b.length));
+      }
+      held = [];
+      size = 0;
+      onEvent({ kind: "output", seq, bytes });
+    };
+    for (const piece of [...e.kept]) {
+      if (piece.data_b64 !== undefined) {
+        const bytes = fromBase64(piece.data_b64);
+        if (size + bytes.length > GIVEN_BYTES_MOST) flush();
+        held.push(bytes);
+        size += bytes.length;
+        seq = piece.seq;
+      } else if (piece.exit) {
+        flush();
+        onEvent({ kind: "exit", seq: piece.seq, ...piece.exit });
+      }
     }
+    flush();
   };
 
   /** Its first subscribe refused: let go of for good, or kept waiting for the client to watch it again. */

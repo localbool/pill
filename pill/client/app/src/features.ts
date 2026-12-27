@@ -85,6 +85,7 @@ export const PRODUCT_FEATURE_IDS = [
   "discussions_answers_only",
   "docx_track_changes_ui",
   "sidebar_view_badges",
+  "device_last_active",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];

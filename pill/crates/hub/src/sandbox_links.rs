@@ -9063,6 +9063,7 @@ esac
                 exit_code: exited.then_some(0),
                 created_at: 1,
                 host_replies: true,
+                clipboard_read: false,
             }
         }
 

@@ -12,7 +12,9 @@
 //!
 //! 1. A thread that runs in an Isolated VM runs nothing on a machine
 //!    (`job::ISOLATED`, checked first by `job::check`), nor does a caller
-//!    in one start a remote command for a thread it answers for.
+//!    in one start a remote command for a thread it answers for. One whose
+//!    last turn ran in one is held the same until its next is placed outside
+//!    (`containment::left_in_vm`), but for being moved by another.
 //! 2. A contact's conversation, and a thread that only reads, run no
 //!    command on another machine, and start and move no thread there; one
 //!    that only reads is still started there, or moved, by another.
@@ -272,14 +274,30 @@ pub(crate) fn check_exec_target(ctx: &Ctx, caller: &Thread, target: Option<&Thre
     Ok(row)
 }
 
+/// Why a thread whose last turn ran in its Isolated VM puts no thread on a
+/// machine, the VM's own included, though it is set to run elsewhere since:
+/// what may be left of that turn still calls the hub as it
+/// (`containment::left_in_vm`).
+const LEFT_MOVES_NOTHING: &str = "This thread's last turn ran in its Isolated VM: until its next turn starts outside that VM, it starts and moves no threads on any machine outside it";
+
 /// The walls of [`check_exec_target`] that no machine's name tells apart: an
 /// Isolated VM, a contact's conversation or a thread that only reads. The
 /// same for a machine named and for whichever the hub picks.
+///
+/// A thread left in a VM (`containment::left_in_vm`) runs no command and moves
+/// no thread, itself included, and none is run for it. Another on the bare
+/// machine may still move it: only a turn placed outside lets go of it, and
+/// that is where such a move leads.
 fn caller_walls(ctx: &Ctx, caller: &Thread, target: Option<&Thread>, exec: Exec) -> R<()> {
     let target = target.filter(|t| t.id != caller.id);
     for row in std::iter::once(caller).chain(target) {
         if super::targets::in_isolated_vm(ctx, row)? {
             return not_allowed(if exec == Exec::Command { super::job::ISOLATED } else { super::targets::VM_CONFINED });
+        }
+    }
+    for row in std::iter::once(caller).chain(target.filter(|_| exec == Exec::Command)) {
+        if super::containment::left_in_vm(row) {
+            return not_allowed(if exec == Exec::Command { super::job::LEFT_IN_VM } else { LEFT_MOVES_NOTHING });
         }
     }
     for row in std::iter::once(caller).chain(target) {
@@ -463,9 +481,14 @@ fn machines_reaching(ctx: &Ctx, thread: &Thread) -> R<Vec<Node>> {
 /// refused when every machine it could be sent to is another's with its
 /// remote commands off; else the hub sends it only to one that takes it
 /// (`pill_hub::targets::exec_withheld`), and it waits while that one is
-/// paused or off.
+/// paused or off. A caller left in an Isolated VM (`containment::left_in_vm`)
+/// puts one on no machine at all, the VM's own among them, which is its own
+/// by its row: no crossing says so.
 pub(crate) fn check_move(ctx: &Ctx, before: Option<&Thread>, after: &Thread) -> R<()> {
     let Some(caller) = caller_row(ctx)? else { return Ok(()) };
+    if super::containment::left_in_vm(&caller) && lands(ctx, after)? != Lands::Away {
+        return not_allowed(LEFT_MOVES_NOTHING);
+    }
     match crossing(ctx, &caller, before, after)? {
         None => Ok(()),
         Some(Onto::Machine(dest)) => check_exec_target(ctx, &caller, before, &dest, Exec::Thread).map(|_| ()),
@@ -582,8 +605,13 @@ pub(crate) fn check_discussion(ctx: &Ctx, after: &Thread) -> R<()> {
 /// A machine a thread names for a task it files or dispatches
 /// (`node:<machine>`), held to the same gate when it is not its own: the
 /// worker the hub starts there is work it puts there. A task asks nothing of
-/// the member, so a thread whose approvals ask everything names none.
+/// the member, so a thread whose approvals ask everything names none. Nor does
+/// one held to an Isolated VM (`targets::caller_in_vm`), its own machine
+/// neither.
 pub(crate) fn check_task_machine(ctx: &Ctx, by: &Thread, dest: &NodeId) -> R<()> {
+    if super::targets::caller_in_vm(ctx, by)? {
+        return not_allowed(super::targets::VM_CONFINED);
+    }
     if home_node(ctx, by)?.as_ref() == Some(dest) {
         return Ok(());
     }
@@ -594,6 +622,10 @@ pub(crate) fn check_task_machine(ctx: &Ctx, by: &Thread, dest: &NodeId) -> R<()>
     Ok(())
 }
 
+/// Why a task's worker is not started on a machine while the thread whose word
+/// it is was left in an Isolated VM ([`check_start`]).
+const LEFT_TASK: &str = "the thread that placed this task was last in its Isolated VM: until that thread's next turn starts outside that VM, its tasks start on no machine outside one";
+
 /// What a thread whose approvals ask everything is told when a task it
 /// files, hands on or dispatches would run on another machine.
 const TASK_ASKS: &str = "this task would run on another machine, and approvals here ask the member before that: start its worker with `thread_create` (with `claim_item`), which asks him, or leave the machine out";
@@ -603,7 +635,9 @@ const TASK_ASKS: &str = "this task would run on another machine, and approvals h
 /// worker would run on that place's machine (`target`: the task's own, which
 /// wins over a place's), that machine held to [`check_task_machine`].
 /// Nothing to hold for the member or the hub; a thread in an Isolated VM
-/// files work for one, wherever the place is (`targets::confine_work`).
+/// files work for one, wherever the place is (`targets::confine_work`). One
+/// left in a VM names no machine's place: a task already filed, which a place
+/// it needs is added to, is pinned to no VM by that.
 pub(crate) fn check_task_place(ctx: &Ctx, place: &PlaceId, target: Option<&pill_proto::targets::ExecTarget>) -> R<()> {
     place_reached(ctx, place)?;
     let Some(by) = caller_row(ctx)? else { return Ok(()) };
@@ -653,11 +687,16 @@ pub(crate) fn told_of(ctx: &Ctx, target: &pill_proto::targets::ExecTarget) -> R<
 /// another machine than that thread's that takes no work from other places,
 /// or on any other machine where that thread's approvals ask everything
 /// first: a start asks nothing of the member. A thread that is gone is read
-/// as one from elsewhere. What it names was held to its reach as it was
-/// named ([`check_task_machine`], [`check_task_place`]); what the project
-/// sets is the member's.
+/// as one from elsewhere. One left in an Isolated VM starts none on any
+/// machine, however the task came to be its word (reclaimed, or given a place
+/// it needs, as well as filed or handed on). What it names was held to its
+/// reach as it was named ([`check_task_machine`], [`check_task_place`]);
+/// what the project sets is the member's.
 pub(crate) fn check_start(ctx: &Ctx, by: &ThreadId, worker: &Thread) -> R<()> {
     let from = ctx.get::<Thread>(by.as_str())?;
+    if from.as_ref().is_some_and(super::containment::left_in_vm) && lands(ctx, worker)? != Lands::Away {
+        return not_allowed(LEFT_TASK);
+    }
     if !takes_it_there(ctx, from.as_ref(), worker)? {
         return Ok(());
     }

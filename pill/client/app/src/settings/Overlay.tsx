@@ -15,6 +15,7 @@ import { Ic } from "../ui";
 import { AFTER_MS } from "../kit/say";
 import { useLeaving } from "../kit/leaving";
 import { focusNow, holdUndo } from "../shell/focusBack";
+import { since } from "./since";
 
 // An id for a part's title, unique in the page (its own count: no import of Form.tsx, which kit/Sheet's import of
 // `refocus` here would make a cycle of).
@@ -436,14 +437,7 @@ export function clock(s: number): string {
   return v >= 3600 ? `${Math.floor(v / 3600)}:${pad(Math.floor((v % 3600) / 60))}:${pad(v % 60)}` : `${Math.floor(v / 60)}:${pad(v % 60)}`;
 }
 
-/** How long ago, to the second while it is recent: `2 s ago`, `4 min ago`, `3 h ago`. */
-export function since(at: number, now: number): string {
-  const s = Math.max(0, Math.round((now - at) / 1000));
-  if (s < 60) return `${s} s ago`;
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  if (s < 86_400) return `${Math.round(s / 3600)} h ago`;
-  return `${Math.round(s / 86_400)} d ago`;
-}
+export { since };
 
 export const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 

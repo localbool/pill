@@ -73,7 +73,7 @@ test("Wave E2 Step 4 (P2-1): a negation before an id is kept; never turned into 
 test("Wave E2 Step 4 (M7): the hub's conflict refusals, in plain words, are still told as a conflict", async () => {
   // As deliverables-dl2c-followup.test.mjs loads it: stand-ins for what needs a page or a line.
   const [B] = await loadMany(["deliverables/hubBridge"], {
-    "../sync": "const read = () => Promise.reject(new Error('no line')); const send = () => ({ answer: Promise.reject(new Error('no line')) }); const status = () => ({ activeRouteKind: 'relay', activeRouteId: 'r', routes: [] }); const link = () => 1; const lineTakesBytes = () => false; const mayCrossRelay = () => true;",
+    "../sync": "const read = () => Promise.reject(new Error('no line')); const send = () => ({ answer: Promise.reject(new Error('no line')) }); const status = () => ({ activeRouteKind: 'relay', activeRouteId: 'r', routes: [] }); const link = () => 1; const lineTakesBytes = () => false; const mayCrossRelay = () => true; const isSlowRelay = () => false;",
     "../attach/transfer": "const uploadFile = () => Promise.reject(new Error('no upload'));",
     "../md/imageRef": "const SVG_MOST = 4 << 20;",
     "../files/threadFile": "const readKept = async () => { throw new Error('no file'); }; const readWholeBlob = async () => { throw new Error('no file'); };",

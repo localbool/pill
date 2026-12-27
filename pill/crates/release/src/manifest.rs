@@ -253,11 +253,33 @@ pub fn tarball_name(version: &str, os: &str, arch: &str) -> String {
 pub const WEB_UI_KIND: &str = "web-ui";
 
 /// Whether `text` is an iOS or Android app's version as a manifest names one:
-/// `MAJOR.MINOR.PATCH`, digits alone, each part within u64. No `v`, `-pre`,
-/// `+build` or space, which [`crate::version::Version::parse`] takes and the
-/// apps do not.
+/// `MAJOR.MINOR.PATCH`, digits alone, each part within u64 and with no leading
+/// zero (`01.0.2`). No `v`, `-pre`, `+build` or space either: all of which
+/// [`crate::version::Version::parse`] takes, and the apps, or the scripts that
+/// read `ota-compat.json`, do not.
 pub fn is_native_version(text: &str) -> bool {
-    text.bytes().all(|b| b.is_ascii_digit() || b == b'.') && crate::version::Version::parse(text).is_ok()
+    text.split('.').all(|part| part.bytes().all(|b| b.is_ascii_digit()) && (part.len() == 1 || !part.starts_with('0'))) && crate::version::Version::parse(text).is_ok()
+}
+
+/// The file of a release's commit that says which apps its web UI runs in.
+pub const OTA_COMPAT: &str = "pill/mobile/ota-compat.json";
+
+/// The oldest app a release's web UI is signed for: what `compat`, `whose`
+/// [`OTA_COMPAT`] (`the commit's`, say), names as its `min_native_version`,
+/// or a later one asked for (`wanted`, an [`is_native_version`]). One below it
+/// is refused: phones would be offered screens that call what their app lacks.
+pub fn native_floor(compat: &[u8], whose: &str, wanted: Option<&str>) -> Result<String, String> {
+    let said: serde_json::Value = serde_json::from_slice(compat).map_err(|err| format!("{whose} {OTA_COMPAT}: {err}"))?;
+    if said["schema_version"] != 1 {
+        return Err(format!("{whose} {OTA_COMPAT} is of schema {}, not 1", said["schema_version"]));
+    }
+    let floor = said["min_native_version"].as_str().filter(|v| is_native_version(v)).ok_or_else(|| format!("{whose} {OTA_COMPAT} says no min_native_version (X.Y.Z)"))?;
+    let Some(wanted) = wanted else { return Ok(floor.to_owned()) };
+    let parse = |text: &str| crate::version::Version::parse(text).map_err(|err| err.to_string());
+    if parse(wanted)? < parse(floor)? {
+        return Err(format!("the oldest app asked for, {wanted}, is below {floor}, which {whose} {OTA_COMPAT} says its web UI needs"));
+    }
+    Ok(wanted.to_owned())
 }
 
 /// The name of a release's web UI bundle (`pill/scripts/pack-web-ui.py`).
@@ -310,6 +332,35 @@ mod tests {
         assert!(text.lines().any(|l| l == "  \"version\": \"0.2.0\","));
         assert!(text.lines().any(|l| l == "  \"manifest_seq\": 3,"));
         assert!(text.lines().any(|l| l == "  \"expires_at\": 1802592000,"));
+    }
+
+    #[test]
+    fn the_oldest_app_is_the_files_or_a_later_one_and_never_an_earlier() {
+        let floor = |compat: &str, wanted| native_floor(compat.as_bytes(), "this", wanted);
+        let compat = r#"{"schema_version":1,"min_native_version":"1.0.10","current_native_version":"1.0.10"}"#;
+        assert_eq!(floor(compat, None).as_deref(), Ok("1.0.10"));
+        for later in ["1.0.10", "1.0.11", "1.1.0", "2.0.0"] {
+            assert_eq!(floor(compat, Some(later)).as_deref(), Ok(later));
+        }
+        // As numbers: 1.0.9 is below 1.0.10.
+        for earlier in ["1.0.9", "1.0.0", "0.99.99"] {
+            let err = floor(compat, Some(earlier)).unwrap_err();
+            assert!(err.contains(&format!("{earlier}, is below 1.0.10, which this {OTA_COMPAT}")), "{err}");
+        }
+        for (bad, why) in [
+            ("{", OTA_COMPAT),
+            ("{}", "schema null"),
+            (r#"{"schema_version":2,"min_native_version":"1.0.2"}"#, "schema 2"),
+            (r#"{"schema_version":1}"#, "no min_native_version"),
+            (r#"{"schema_version":1,"min_native_version":"1.0"}"#, "no min_native_version"),
+            (r#"{"schema_version":1,"min_native_version":"v1.0.2"}"#, "no min_native_version"),
+            (r#"{"schema_version":1,"min_native_version":"01.0.2"}"#, "no min_native_version"),
+        ] {
+            for wanted in [None, Some("9.0.0")] {
+                let err = floor(bad, wanted).unwrap_err();
+                assert!(err.contains(why), "{bad}: {err}");
+            }
+        }
     }
 
     #[test]
@@ -375,7 +426,7 @@ mod tests {
 
     #[test]
     fn a_min_native_version_that_is_no_version_is_refused() {
-        for bad in ["", "1", "1.0", "1.0.x", "1.0.1-", "latest", "1.0.1.2", "1..1", ".1.0", " 1.0.1", "1.0.1 ", "1.0.1\n", "v1.0.1", "1.0.1-rc.1", "1.0.1+abc", "1.0.18446744073709551616", "1.0.\u{661}"] {
+        for bad in ["", "1", "1.0", "1.0.x", "1.0.1-", "latest", "1.0.1.2", "1..1", ".1.0", " 1.0.1", "1.0.1 ", "1.0.1\n", "v1.0.1", "1.0.1-rc.1", "1.0.1+abc", "1.0.18446744073709551616", "1.0.\u{661}", "01.0.2", "1.00.2", "1.0.02", "00.0.1"] {
             let mut m = sample();
             m.min_native_version = Some(bad.into());
             let err = Manifest::parse(m.render().as_bytes()).unwrap_err();

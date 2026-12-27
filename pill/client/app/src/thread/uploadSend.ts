@@ -10,7 +10,7 @@
 //   kept (its `dispatch`, made by the composer at Send, reading nothing of the screen after), and what Edit gives back.
 
 import { createSignal } from "solid-js";
-import { lineTakesBytes, mayCrossRelay, send } from "../sync";
+import { isSlowRelay, lineTakesBytes, mayCrossRelay, send } from "../sync";
 import { directUpload, hubPipelinesUploads, relayFragment } from "../files/stream";
 import { plainReason } from "../attach/format";
 import type { InlineCarried, PendingNote, PendingRef } from "../attach/format";
@@ -242,11 +242,11 @@ export class UploadHandle {
   private run(file: File): Promise<Resolved> {
     this.set.state("uploading");
     const mime = file.type || "application/octet-stream";
-    // Any size: whole up to 4 MiB (512 KiB through a relay), else a piece at a time (`transfer.ts`), at most three
+    // Any size: whole up to 4 MiB (512 KiB through a relay, 128 KiB on a slow line), else a piece at a time (`transfer.ts`), at most three
     // uploads at once, the rest waiting. A large one says how far it is. Whether it crosses a relay is asked again before
     // each piece (`relay: mayCrossRelay`), so a line that moves is followed.
     const relay = mayCrossRelay();
-    const pieces = file.size > pieceBytes(relay);
+    const pieces = file.size > pieceBytes(relay, false, isSlowRelay());
     const direct = directUpload();
     // Straight to the hub whole (`putWhole`) tells nothing until it is kept: no measure until a piece is answered.
     const whole = !relay && file.size > DIRECT_UPLOAD_MIN && !!(typeof direct.origin === "function" ? direct.origin() : direct.origin);
@@ -261,6 +261,7 @@ export class UploadHandle {
         direct,
         pipelined: hubPipelinesUploads,
         fragment: relayFragment,
+        slow: isSlowRelay,
         onProgress: pieces ? (sent) => !this.aborted && this.set.pct(Math.min(99, Math.floor((sent / file.size) * 100))) : undefined,
       }),
     ).then(

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use pill_proto::client::{FeedFrame, Wanted};
 use pill_proto::terminal::{
-    HubTerminalFrame, NodeTerminalFrame, TerminalEventKind, TerminalOpenReq, TerminalReply, TerminalSessionInfo, TERMINAL_MACHINE_OFFLINE, TERMINAL_NODE_TOO_OLD, TERMINAL_PTY_FEATURE,
+    HubTerminalFrame, NodeTerminalFrame, TerminalEventKind, TerminalOpenReq, TerminalReply, TerminalSessionInfo, TERMINAL_CLIPBOARD_EMPTY, TERMINAL_CLIPBOARD_FEATURE, TERMINAL_CLIPBOARD_NODE_TOO_OLD, TERMINAL_MACHINE_OFFLINE, TERMINAL_NODE_TOO_OLD, TERMINAL_PTY_FEATURE,
 };
 use pill_proto::wire::HubFrame;
 use pill_proto::NodeId;
@@ -123,6 +123,7 @@ fn session(node: &NodeId, id: &str) -> TerminalSessionInfo {
         exit_code: None,
         created_at: 1,
         host_replies: true,
+        clipboard_read: false,
     }
 }
 
@@ -176,7 +177,7 @@ fn none_sent(rx: &mut Receiver<Out>) -> bool {
 
 fn req_of(order: &HubTerminalFrame) -> u64 {
     match order {
-        HubTerminalFrame::Open { req, .. } | HubTerminalFrame::List { req } | HubTerminalFrame::Subscribe { req, .. } | HubTerminalFrame::Close { req, .. } | HubTerminalFrame::Status { req, .. } => *req,
+        HubTerminalFrame::Open { req, .. } | HubTerminalFrame::List { req } | HubTerminalFrame::Subscribe { req, .. } | HubTerminalFrame::Close { req, .. } | HubTerminalFrame::Status { req, .. } | HubTerminalFrame::ClipboardRead { req } => *req,
         other => panic!("{other:?} asks nothing"),
     }
 }
@@ -788,4 +789,48 @@ async fn an_open_shell_is_its_nodes_word_and_silence_counts_only_so_long() {
     };
     assert_eq!(tokio::join!(terminals.open_shell(&studio), goes).0, Shells::Away);
     assert!(!terminals.may_hold_shell(&studio));
+}
+
+/// A machine's clipboard is asked only of a node that says it reads one (one
+/// that has terminals alone is told so by a reason of the clipboard's own,
+/// one that has neither by the terminal's), answered to the ask alone (never
+/// pushed to a line that watches), and a node's refusal is passed on in its
+/// own words.
+#[tokio::test]
+async fn a_clipboard_is_asked_of_a_node_that_reads_one_and_answered_to_the_ask_alone() {
+    let (old, new, away) = (node(1), node(2), node(3));
+    let (terminals, lines, mut sent) = router(&[(old.clone(), true), (new.clone(), true)]);
+    assert_eq!(terminals.clipboard(1, old.clone()).await.unwrap_err(), TERMINAL_CLIPBOARD_NODE_TOO_OLD);
+    // Clients tell an old node by how the terminal's own reason begins.
+    assert!(TERMINAL_CLIPBOARD_NODE_TOO_OLD.starts_with("Update this machine's Pill Node") && TERMINAL_NODE_TOO_OLD.starts_with("Update this machine's Pill Node"));
+    terminals.node_up(&old, &[]);
+    assert_eq!(terminals.clipboard(1, old.clone()).await.unwrap_err(), TERMINAL_NODE_TOO_OLD);
+    terminals.node_up(&old, &[TERMINAL_PTY_FEATURE.to_owned()]);
+    assert!(none_sent(&mut sent[0]), "a node from before it was asked");
+    assert_eq!(terminals.clipboard(2, away).await.unwrap_err(), TERMINAL_MACHINE_OFFLINE);
+
+    terminals.node_up(&new, &[TERMINAL_PTY_FEATURE.to_owned(), TERMINAL_CLIPBOARD_FEATURE.to_owned()]);
+    subscribe(&terminals, &mut sent[1], &new, 1, "t1", None, vec![], || {}).await;
+    let asked = terminals.clipboard(3, new.clone());
+    let answer = async {
+        let order = next(&mut sent[1]).await;
+        assert!(matches!(order, HubTerminalFrame::ClipboardRead { .. }), "{order:?}");
+        let clipboard = |text: &str| TerminalReply::Clipboard { text: pill_proto::terminal::ClipboardText(text.into()) };
+        // Another node's word, and an answer of another kind, are none to it.
+        reply(&terminals, &old, req_of(&order), clipboard("another's"));
+        reply(&terminals, &new, req_of(&order), TerminalReply::Sessions { sessions: vec![] });
+        reply(&terminals, &new, req_of(&order), clipboard("one\ntwo"));
+    };
+    let (got, ()) = tokio::join!(asked, answer);
+    let FeedFrame::TerminalClipboard(got) = got.unwrap() else { panic!() };
+    assert_eq!((got.req, got.text.as_str()), (3, "one\ntwo"));
+    assert!(lines.seqs(1).is_empty(), "a clipboard was pushed to a line");
+
+    let asked = terminals.clipboard(4, new.clone());
+    let answer = async {
+        let order = next(&mut sent[1]).await;
+        reply(&terminals, &new, req_of(&order), TerminalReply::Failed { error: TERMINAL_CLIPBOARD_EMPTY.into() });
+    };
+    let (got, ()) = tokio::join!(asked, answer);
+    assert_eq!(got.unwrap_err(), TERMINAL_CLIPBOARD_EMPTY);
 }

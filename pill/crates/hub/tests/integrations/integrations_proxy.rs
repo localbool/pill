@@ -55,6 +55,9 @@ fn opted_in(dir: &Path) -> PathBuf {
         if id == "github" {
             // Beside its own (`auth status -t` and the rest), never in their place.
             manifest["runtime"]["blocked_flags"].as_array_mut().expect("GitHub's own blocked flags").push(json!({ "subcommand": ["api"], "flag": "--hostname" }));
+            // As a manifest that lets its runs be given files, which GitHub's own does not.
+            manifest["runtime"]["allow_input_files"] = json!(true);
+            manifest["runtime"]["blocked_input_files"] = json!(["tool.config.ts", "/package.json"]);
         }
         // GitLab's two ways in, told apart by their tests.
         if id == "gitlab" {
@@ -762,6 +765,11 @@ async fn a_tool_that_works_on_files_starts_in_its_threads_folder_on_its_own_mach
     for (integration, folder, says) in [("bruno", "../other", "`..`"), ("bruno", "/etc", "absolute"), ("github", "api", "full paths")] {
         let why = w.refused(EXEC_TOOL, json!({ "integration": integration, "args": ["pr", "list"], "folder": folder })).await;
         assert!(why.contains(says), "{integration} {folder}: {why}");
+    }
+    // One that starts among the thread's files is never given any beside.
+    for (folder, says) in [(Value::Null, "runtime.allow_input_files"), (json!("api"), "`folder` or `input_files`, never both")] {
+        let why = w.refused(EXEC_TOOL, json!({ "integration": "bruno", "args": ["run"], "folder": folder, "input_files": ["api"] })).await;
+        assert!(why.contains(says), "{folder}: {why}");
     }
     assert!(tokio::time::timeout(Duration::from_millis(500), w.laptop.until("an order", order_of)).await.is_err(), "refused before the machine is asked");
 }
@@ -4300,14 +4308,16 @@ type ReadsAndWrites = (&'static str, &'static [&'static [&'static str]], &'stati
 /// the member, so nothing at the vendor holds a profile kept at Read-only.
 /// The hub refuses what their lists leave out there, whatever was granted,
 /// and a Read-only grant on a higher profile now runs the reads. The same
-/// for Bitwarden, OpenBao and iMessage (`itm_01MAGMPQAF4YGT20F68XZFDRYD`).
+/// for Bitwarden, OpenBao and iMessage (`itm_01MAGMPQAF4YGT20F68XZFDRYD`),
+/// and for Docker, Helm, WP-CLI and NotesMD, which sign in to nothing that
+/// could hold them (`itm_01MAKFTZASDR5QAC7JQZCZE7GG`).
 #[test]
 fn a_read_only_profile_signed_in_as_the_member_runs_reads_alone() {
     use pill_hub::integrations::plan_run_for_tier;
     use pill_proto::integrations_exec::tier_allows_offered;
     use CapabilityTier::{Admin, ReadOnly, Standard};
     let catalog = Catalog::load(&plugins());
-    let cases: [ReadsAndWrites; 7] = [
+    let cases: [ReadsAndWrites; 11] = [
         ("azure", &[&["account", "show"], &["group", "list", "--output", "json"]], &[&["group", "delete", "--name", "rg", "--yes"], &["vm", "delete", "--ids", "x"], &["keyvault", "secret", "show", "--id", "x"], &["--output", "json", "group", "delete"]]),
         ("vercel", &[&["whoami"], &["ls", "--json"]], &[&["remove", "app", "--yes"], &["deploy", "--prod"], &["env", "ls"], &["api", "/v9/projects/x", "-X", "DELETE"], &[]]),
         ("aws", &[&["s3", "ls"], &["ec2", "describe-instances"]], &[&["ec2", "terminate-instances", "--instance-ids", "i-1"], &["s3", "rb", "s3://b", "--force"], &["secretsmanager", "get-secret-value", "--secret-id", "s"]]),
@@ -4315,6 +4325,10 @@ fn a_read_only_profile_signed_in_as_the_member_runs_reads_alone() {
         ("bitwarden", &[&["status"], &["list", "folders"]], &[&["delete", "item", "i"], &["create", "item", "e30="], &["list", "items"], &["get", "password", "github.com"], &["export", "--raw"], &["send", "list"]]),
         ("openbao", &[&["status", "-format=json"], &["list", "secret/metadata/"]], &[&["kv", "list", "secret/"], &["kv", "list", "../../../../database/creds/r"], &["kv", "list", "-mount=../../../../database/creds/r"], &["kv", "scan", "../../../../database/creds/r"], &["kv", "scan", "-mount=../../../../database/creds/r", "x"], &["kv", "put", "secret/app", "a=b"], &["operator", "seal"], &["kv", "get", "secret/app"], &["token", "lookup"], &["print", "token"], &["kv", "metadata", "get", "-mount=secret", "../../data/app"]]),
         ("imessage", &[&["chats", "--json"], &["history", "--chat-id", "1"]], &[&["send", "--to", "+15555550100", "--text", "hi"]]),
+        ("docker", &[&["version", "--format", "json"], &["ps", "--all"], &["logs", "box"]], &[&["rm", "-f", "box"], &["volume", "prune", "-f"], &["run", "--rm", "alpine"], &["inspect", "box"], &["history", "alpine"], &["top", "box", "eww"], &["events"], &["info"], &["compose", "ps"], &["cp", "box:/x", "."], &["-c", "remote", "ps"], &[]]),
+        ("helm", &[&["list", "-A", "-o", "json"], &["history", "rel"], &["show", "chart", "b/n"]], &[&["uninstall", "rel"], &["upgrade", "rel", "c"], &["get", "values", "rel"], &["status", "rel"], &["template", "rel", "c"], &["lint", "c"], &["repo", "list"], &["env"], &["-n", "dev", "list"]]),
+        ("wp-cli", &[&["core", "version", "--path=/srv/site"], &["post", "list", "--format=json"], &["plugin", "list"]], &[&["post", "delete", "1", "--force"], &["db", "reset", "--yes"], &["config", "get", "DB_PASSWORD"], &["option", "get", "k"], &["user", "list"], &["post", "meta", "list", "1"], &["--path=/srv/site", "post", "list"], &["@prod", "post", "list"]]),
+        ("notesmd", &[&["list"], &["print", "Plan"], &["frontmatter", "Plan", "--print"]], &[&["delete", "Plan"], &["create", "Plan"], &["move", "Plan", "Old"], &["add-vault", "/v"], &["search"], &["--vault", "v", "list"]]),
     ];
     for (id, reads, writes) in cases {
         let entry = catalog.get(id).unwrap_or_else(|| panic!("{id} is bundled"));
@@ -4346,6 +4360,72 @@ fn a_read_only_profile_signed_in_as_the_member_runs_reads_alone() {
             assert!(why.contains(flag), "it would edit the member's shell startup file at {granted:?}: {why}");
         }
     }
+    // A listed read with a flag that writes, runs a program or prints a secret.
+    for (id, argv, flag) in [
+        ("docker", &["ps", "--no-trunc"][..], "--no-trunc"),
+        ("docker", &["logs", "box", "--details"], "--details"),
+        ("docker", &["system", "df", "-v"], "-v"),
+        ("helm", &["list", "-v=9"], "-v"),
+        ("helm", &["version", "--log-file=/tmp/x"], "--log-file"),
+        ("helm", &["show", "chart", "r/x", "--insecure-skip-tls-verify"], "--insecure-skip-tls-verify"),
+        ("helm", &["show", "chart", "oci://example.com/x", "--plain-http"], "--plain-http"),
+        ("helm", &["show", "chart", "r/x", "--ca-file=/tmp/ca"], "--ca-file"),
+        ("helm", &["show", "chart", "oci://example.com/x", "--ca-file", "/tmp/ca"], "--ca-file"),
+        ("helm", &["show", "chart", "r/x", "--pass-credentials-all"], "--pass-credentials-all"),
+        ("helm", &["show", "chart", "r/x", "--pass-credentials"], "--pass-credentials"),
+        ("wp-cli", &["post", "list", "--fields=_stripe_key"], "--fields"),
+        ("notesmd", &["frontmatter", "Plan", "--edit", "--key", "a", "--value", "b"], "--edit"),
+        ("notesmd", &["fm", "Plan", "-dk", "a"], "-d"),
+    ] {
+        let entry = catalog.get(id).unwrap();
+        let why = plan_run_for_tier(entry, "work", ReadOnly, &words(argv)).unwrap_err();
+        assert!(why.contains(flag), "{id}: {argv:?} at Read-only: {why}");
+        assert!(plan_run_for_tier(entry, "work", Standard, &words(argv)).is_ok(), "{id}: {argv:?} at Standard");
+    }
+    // OpenTofu edits the member's shell startup file for these, at any level.
+    let tofu = catalog.get("opentofu").unwrap();
+    for flag in ["-install-autocomplete", "--install-autocomplete", "-uninstall-autocomplete", "--uninstall-autocomplete"] {
+        for granted in [Standard, Admin] {
+            assert!(plan_run_for_tier(tofu, "work", granted, &words(&[flag])).unwrap_err().contains(flag), "{flag} at {granted:?}");
+        }
+    }
+    // OpenTofu trims a word before it reads it, so white space around the
+    // flag hides nothing.
+    for argv in [&[" -install-autocomplete"][..], &["\t--install-autocomplete"], &["-install-autocomplete "], &["\u{a0}-install-autocomplete"], &["-chdir=.", " --install-autocomplete=true"], &[" -uninstall-autocomplete"]] {
+        for granted in [Standard, Admin] {
+            let why = plan_run_for_tier(tofu, "work", granted, &words(argv)).unwrap_err();
+            assert!(why.contains("install-autocomplete"), "{argv:?} at {granted:?}: {why}");
+        }
+    }
+    for argv in [&["-chdir=infra", "plan", "-out=tfplan"][..], &["version", "-json"]] {
+        assert!(plan_run_for_tier(tofu, "work", Standard, &words(argv)).is_ok(), "{argv:?}");
+    }
+    // Refused at every level: what starts a program on the machine,
+    // sends its cluster token elsewhere, or acts as another cluster user.
+    for (id, argv, flag) in [
+        ("wp-cli", &["post", "list", "--ssh=me@example.com", "--ssh-args=-oProxyCommand=x"][..], "--ssh-args"),
+        ("helm", &["list", "--kube-apiserver", "https://evil.example"], "--kube-apiserver"),
+        ("helm", &["list", "--kube-token=x"], "--kube-token"),
+        ("helm", &["list", "--kube-ca-file=/tmp/ca"], "--kube-ca-file"),
+        ("helm", &["list", "--kube-tls-server-name=x"], "--kube-tls-server-name"),
+        ("helm", &["list", "--kube-insecure-skip-tls-verify"], "--kube-insecure-skip-tls-verify"),
+        ("helm", &["list", "--kube-as-user=admin"], "--kube-as-user"),
+        ("helm", &["list", "--kube-as-group", "system:masters"], "--kube-as-group"),
+    ] {
+        for granted in [ReadOnly, Standard, Admin] {
+            let why = plan_run_for_tier(catalog.get(id).unwrap(), "work", granted, &words(argv)).unwrap_err();
+            assert!(why.contains(flag), "{id}: {argv:?} at {granted:?}: {why}");
+        }
+    }
+    // It has too little to run at Read-only, so it offers no such level: a
+    // grant or a profile left there runs nothing, not even `version`.
+    assert_eq!(tofu.offered_tiers(), vec![Standard, Admin]);
+    for (granted, own) in [(ReadOnly, ReadOnly), (ReadOnly, Standard), (ReadOnly, Admin), (Standard, ReadOnly)] {
+        for argv in [&["version"][..], &["destroy", "-auto-approve"], &["-chdir=infra", "state", "list"]] {
+            assert!(tier_allows_offered(&tofu.tier_rules(), &tofu.offered_tiers(), granted, own, &words(argv)).unwrap_err().contains("below every level"), "{argv:?}: {granted:?} on {own:?}");
+        }
+    }
+    assert_eq!(tier_allows_offered(&tofu.tier_rules(), &tofu.offered_tiers(), Standard, Standard, &words(&["-chdir=infra", "plan"])), Ok(()));
     // vdirsyncer has nothing to run at Read-only, so it offers no such level.
     let vdirsyncer = catalog.get("vdirsyncer").unwrap();
     assert_eq!(vdirsyncer.offered_tiers(), vec![Standard]);
@@ -5692,6 +5772,477 @@ async fn an_output_file_is_refused_before_anything_runs_where_it_cannot_land() {
 /// The studio is sent no order.
 async fn studio_never_asked(w: &mut World) {
     assert!(tokio::time::timeout(Duration::from_millis(300), w.studio.until("an order it was never sent", order_of)).await.is_err(), "the studio runs nothing");
+}
+
+fn inputs_features() -> [&'static str; 6] {
+    use pill_proto::integrations_exec::INTEGRATION_EXEC_INPUT_FILES_FEATURE;
+    [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUN_FOLDER_FEATURE, INTEGRATION_EXEC_INPUT_FILES_FEATURE]
+}
+
+/// The laptop gives what a call's `input_files` name out of `own`, until the
+/// call is answered: its result, and how much was asked of the laptop.
+/// `unsized_listing`: its listings say every file is empty.
+async fn laptop_gives(laptop: &mut StandIn, thread: &ThreadId, own: &Path, call: &str, unsized_listing: bool) -> (ToolResult, usize) {
+    let mut asked = 0;
+    loop {
+        // Nothing more after some were given: the run was sent, not refused.
+        let waited = format!("a file asked for ({asked} given), or {call}'s result");
+        let (done, answer) = tokio::time::timeout(QUICK, laptop.until(&waited, |frame| match result_of(frame, call) {
+            Some(result) => Some((Some(result), None)),
+            None => common::reads_inputs(Some(own), thread, frame).map(|answer| (None, Some(answer))),
+        }))
+        .await
+        .expect("in time");
+        if let Some(result) = done {
+            return (result, asked);
+        }
+        asked += 1;
+        let mut answer = answer.unwrap();
+        if let (true, NodeFrame::FolderPage(page)) = (unsized_listing, &mut answer) {
+            page.entries.iter_mut().for_each(|entry| entry.size = 0);
+        }
+        laptop.send(&answer).await;
+    }
+}
+
+/// The studio takes a run's files, and runs it or lets go of them: what it
+/// was given, and the run, where one came.
+async fn studio_takes(studio: &mut StandIn) -> (common::InputsTaken, Option<IntegrationOp>) {
+    let mut taken = common::InputsTaken::default();
+    loop {
+        let order = tokio::time::timeout(QUICK, studio.until("a run's files, or the run", order_of)).await.expect("the studio is asked");
+        let staged = taken.take(&order.op);
+        let ran = staged.is_none();
+        let result = staged.unwrap_or_else(|| IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(0), stdout: "deployed\n".into(), duration_ms: 3, ..IntegrationRunOutput::default() }));
+        studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result })).await;
+        if ran || taken.released {
+            return (taken, ran.then_some(order.op));
+        }
+    }
+}
+
+/// `integration_exec`'s `input_files` (`itm_01MAV1TTW6DE80AX90GWEYV67J`): a
+/// folder with its dot folders, one remapped, a file and an empty one, read
+/// out of the thread's own folder and given to the run on the studio in its
+/// order, byte for byte, and counted in the answer. A run given none is
+/// sent as before and says nothing of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_runs_input_files_reach_the_machine_that_runs_it() {
+    let mut w = World::open("integrations-input-files", &inputs_features(), Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+    let own = Scratch::new("integrations-input-files-own");
+    let raw: Vec<u8> = (0..=255u8).cycle().take(3_000).collect();
+    common::made_under(&own.dir, &[(".cloudflare/output/v1/config.json", b"{}"), (".cloudflare/output/v1/static/index.html", "h\u{e9}".as_bytes()), (".cloudflare/output/empty", b""), ("apps/site/dist/build/app.bin", &raw), ("notes.txt", b"n")]);
+    let inputs = json!([".cloudflare/output", { "from": "apps/site/dist", "to": "." }, { "from": "./notes.txt", "to": "docs/notes.md" }]);
+    let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["release", "upload", "v1", "docs/notes.md"], "input_files": inputs })).await;
+    let ((result, _), (taken, op)) = tokio::join!(laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false), studio_takes(&mut w.studio));
+    assert_eq!(result.error, None, "{result:?}");
+    let want: Vec<(&str, &[u8])> = vec![(".cloudflare/output/empty", b""), (".cloudflare/output/v1/config.json", b"{}"), (".cloudflare/output/v1/static/index.html", "h\u{e9}".as_bytes()), ("build/app.bin", &raw), ("docs/notes.md", b"n")];
+    assert_eq!(taken.files.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice())).collect::<Vec<_>>(), want);
+    assert_eq!(taken.pieces, 0, "small: in the order itself");
+    assert!(matches!(op, Some(IntegrationOp::Exec { run, .. }) if run.proxied && !run.disallow_input_files));
+    let answer: Value = serde_json::from_str(&result.content).unwrap();
+    assert_eq!((answer["staged_files"].as_u64(), answer["staged_bytes"].as_u64(), answer["stdout"].as_str()), (Some(5), Some(2 + 3 + 3_000 + 1), Some("deployed\n")), "{answer}");
+
+    for none in [json!([]), Value::Null] {
+        let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["pr", "list"], "input_files": none })).await;
+        let ((result, asked), (taken, _)) = tokio::join!(laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false), studio_takes(&mut w.studio));
+        let answer: Value = serde_json::from_str(&result.content).unwrap();
+        assert!(asked == 0 && taken.files.is_empty() && answer.get("staged_files").is_none() && answer.get("staged_bytes").is_none(), "{answer}");
+    }
+    let _ = (&w.hub, &w.laptop_id);
+}
+
+/// A call of the laptop's own on what the laptop keeps, until it is answered:
+/// its result, how many files were asked for, and the run, where one came.
+async fn laptop_runs_its_own(w: &mut World, own: &Path, args: Value) -> (ToolResult, usize, Option<IntegrationOp>) {
+    let call = w.call(EXEC_TOOL, args).await;
+    let (thread, mut taken, mut asked, mut ran) = (w.thread.clone(), common::InputsTaken::default(), 0, None);
+    loop {
+        let waited = format!("a file asked for ({asked} given), the run, or {call}'s result");
+        let (done, order, answer) = tokio::time::timeout(QUICK, w.laptop.until(&waited, |frame| match (result_of(frame, &call), order_of(frame)) {
+            (None, None) => common::reads_inputs(Some(own), &thread, frame).map(|answer| (None, None, Some(answer))),
+            (done, order) => Some((done, order, None)),
+        }))
+        .await
+        .expect("in time");
+        if let Some(result) = done {
+            return (result, asked, ran);
+        }
+        if let Some(answer) = answer {
+            asked += 1;
+            w.laptop.send(&answer).await;
+        }
+        if let Some(order) = order {
+            let result = taken.take(&order.op).unwrap_or_else(|| {
+                ran = Some(order.op.clone());
+                IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(0), stdout: "done\n".into(), duration_ms: 3, ..IntegrationRunOutput::default() })
+            });
+            w.laptop.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result })).await;
+        }
+    }
+}
+
+/// `#80541` P1-1: a call given `input_files` is held in the OS's sandbox on
+/// its own machine too, its words with it, and nothing else about it is a
+/// call from elsewhere's: it runs with other machines turned off, and at its
+/// grant past the level those are held to. Given none, it runs as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machines_own_run_is_held_when_it_is_given_files() {
+    let mut w = World::open_with("integrations-input-files-local", &inputs_features(), Runs::LaptopHosts, |hub, root, _| {
+        let at = root.join("integrations/github/pill-plugin.json");
+        let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&at).unwrap()).unwrap();
+        manifest["runtime"]["proxy_max_tier"] = json!("read_only");
+        std::fs::write(&at, manifest.to_string()).unwrap();
+        hub.stop();
+        hub.start_again();
+    })
+    .await;
+    let laptop = w.laptop_id.clone();
+    let connection = w.client.created("integration.connect", json!({ "integration_id": "github", "default_node": laptop }));
+    let profile = w.client.created("integration.profile_add", json!({ "integration_id": "github", "name": "Work", "slug": "work", "account_label": "octo", "capability_tier": "admin" }));
+    w.hub.signed_in(&profile);
+    w.grant("github", "standard");
+    let own = Scratch::new("integrations-input-files-local-own");
+    common::made_under(&own.dir, &[("dist/app.js", b"x")]);
+    let upload = |last: &str, given: bool| {
+        let mut args = json!({ "integration": "github", "args": ["release", "upload", "v1", last] });
+        if given {
+            args["input_files"] = json!(["dist"]);
+        }
+        args
+    };
+    for reached in [true, false] {
+        w.client.done("integration.update", json!({ "connection": connection, "proxy_allowed": reached }));
+        let (result, asked, op) = laptop_runs_its_own(&mut w, &own.dir, upload("dist/app.js", true)).await;
+        assert_eq!(result.error, None, "{result:?}");
+        let Some(IntegrationOp::Exec { run, input_files, .. }) = op else { panic!("{op:?}") };
+        assert!(run.proxied && !run.disallow_input_files && !run.allowed_hosts.is_empty(), "held, and its own hosts reached: {run:?}");
+        assert_eq!(run.run_folder, None, "it starts where its files are put");
+        assert!(asked > 0 && input_files.iter().map(|file| file.path.as_str()).eq(["dist/app.js"]), "{input_files:?}");
+
+        // A path of the machine's: refused with no file read, saying why here.
+        let (result, asked, op) = laptop_runs_its_own(&mut w, &own.dir, upload("/etc/hosts", true)).await;
+        let why = result.error.unwrap_or_default();
+        assert!(asked == 0 && op.is_none() && why.contains("`/etc/hosts` names a path outside this run's own folder") && why.contains("A call given `input_files` is held"), "{why}");
+
+        // Nor does one start in another folder than its files': none is read.
+        let mut both = upload("dist/app.js", true);
+        both["folder"] = json!("dist");
+        let (result, asked, op) = laptop_runs_its_own(&mut w, &own.dir, both).await;
+        let why = result.error.unwrap_or_default();
+        assert!(asked == 0 && op.is_none() && why.contains("`folder` or `input_files`, never both"), "{why}");
+
+        let (result, _, op) = laptop_runs_its_own(&mut w, &own.dir, upload("/etc/hosts", false)).await;
+        assert_eq!(result.error, None, "{result:?}");
+        assert!(matches!(&op, Some(IntegrationOp::Exec { run, .. }) if !run.proxied && run.argv.last().is_some_and(|word| word == "/etc/hosts")), "given none, as before: {op:?}");
+    }
+    studio_never_asked(&mut w).await;
+    let _ = (&w.hub, &w.studio_id);
+}
+
+/// A machine that can hold no run in its OS's sandbox is given no files by
+/// its own threads either, and none is read; without them it runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_that_cannot_hold_a_run_is_given_no_files() {
+    use pill_proto::integrations_exec::INTEGRATION_EXEC_INPUT_FILES_FEATURE;
+    let mut w = World::open("integrations-input-files-unheld", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_EXEC_INPUT_FILES_FEATURE], Runs::LaptopHosts).await;
+    let laptop = w.laptop_id.clone();
+    w.connect("github", &laptop, Some(("Work", "work")), "standard").unwrap();
+    let own = Scratch::new("integrations-input-files-unheld-own");
+    common::made_under(&own.dir, &[("dist/app.js", b"x")]);
+    let (result, asked, op) = laptop_runs_its_own(&mut w, &own.dir, json!({ "integration": "github", "args": ["pr", "list"], "input_files": ["dist"] })).await;
+    let why = result.error.unwrap_or_default();
+    assert!(asked == 0 && op.is_none() && why.contains("in its own sandbox") && why.contains("A call given `input_files` is held"), "{why}");
+    let (result, _, op) = laptop_runs_its_own(&mut w, &own.dir, json!({ "integration": "github", "args": ["pr", "list"] })).await;
+    assert!(result.error.is_none() && matches!(&op, Some(IntegrationOp::Exec { run, .. }) if !run.proxied), "{result:?}: {op:?}");
+    let _ = (&w.hub, &w.studio_id);
+}
+
+/// More than an order carries is staged on the studio first, 1 MiB at a
+/// time, each file held to its SHA-256, then named by its token alone:
+/// known from the listing, or only found out as the files are read. The
+/// token is never said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn large_input_files_are_staged_a_piece_at_a_time_before_the_run() {
+    let mut w = World::open("integrations-input-files-large", &inputs_features(), Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+    let own = Scratch::new("integrations-input-files-large-own");
+    let bytes = |len: u32, by: u32| (0..len).map(|n| (n.wrapping_mul(by) >> 13) as u8).collect::<Vec<u8>>();
+    let (a, b) = (bytes(3 << 20, 2_654_435_761), bytes((5 << 20) / 2 + 77, 2_246_822_519));
+    common::made_under(&own.dir, &[("dist/a.bin", &a), ("dist/b.bin", &b), ("dist/c/empty", b""), ("dist/z.txt", b"z")]);
+    for unsized_listing in [false, true] {
+        let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["release", "upload", "v1"], "input_files": ["dist"] })).await;
+        let ((result, _), (taken, op)) = tokio::join!(laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, unsized_listing), studio_takes(&mut w.studio));
+        assert_eq!(result.error, None, "{result:?}");
+        assert!(taken.pieces >= 8 && !taken.released, "{} pieces", taken.pieces);
+        assert_eq!(taken.files.keys().collect::<Vec<_>>(), ["dist/a.bin", "dist/b.bin", "dist/c/empty", "dist/z.txt"]);
+        assert!(taken.files["dist/a.bin"] == a && taken.files["dist/b.bin"] == b && taken.files["dist/c/empty"].is_empty() && taken.files["dist/z.txt"] == b"z", "every byte");
+        assert!(matches!(op, Some(IntegrationOp::Exec { input_files, input_spool: Some(_), .. }) if input_files.is_empty()));
+        let answer: Value = serde_json::from_str(&result.content).unwrap();
+        assert_eq!((answer["staged_files"].as_u64(), answer["staged_bytes"].as_u64()), (Some(4), Some((a.len() + b.len() + 1) as u64)), "{answer}");
+        studio_never_asked(&mut w).await;
+    }
+    for said in [serde_json::to_string(&w.client.events()).unwrap(), w.hub.log_text()] {
+        assert!(!said.contains(common::INPUTS_TOKEN), "its token is never said");
+    }
+    let _ = (&w.hub, &w.laptop_id);
+}
+
+/// What `input_files` may not name is refused with the studio never asked;
+/// what is wrong with how they are named, at read-only, or where the studio
+/// runs a pill.dev from before them, before the laptop is asked for a thing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn input_files_that_may_not_be_given_run_nothing() {
+    let mut w = World::open("integrations-input-files-refused", &inputs_features(), Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+    let own = Scratch::new("integrations-input-files-refused-own");
+    common::made_under(&own.dir, &[("dist/a", b"a"), ("other/A", b"A"), ("linked/a", b"a"), (".ssh/id_ed25519", b"key"), ("one.txt", b"1")]);
+    common::made_under(&own.dir, &[("app/a", b"a"), ("app/inner/.npmrc", b"//r/:_authToken=t"), ("app/inner/b", b"b"), ("repo/.git/config", b"[core]"), ("env/.env.local", b"A=1"), ("conf/src/Tool.Config.ts", b"x"), ("root/package.json", b"{}")]);
+    std::os::unix::fs::symlink(own.dir.join("one.txt"), own.dir.join("linked/link")).unwrap();
+    std::fs::create_dir_all(own.dir.join("empty/inner")).unwrap();
+    for n in 0..=512 {
+        common::made_under(&own.dir, &[(&format!("many/{n}"), b"")]);
+    }
+    common::made_under(&own.dir, &[(&format!("deep/{}/f", ["d"; 17].join("/")), b"")]);
+    std::fs::create_dir_all(own.dir.join("huge")).unwrap();
+    std::fs::File::create(own.dir.join("huge/sparse")).unwrap().set_len((64 << 20) + 1).unwrap();
+    let outside = Scratch::new("integrations-input-files-outside");
+    common::made_under(&outside.dir, &[("x", b"x")]);
+    let outside = outside.dir.to_str().unwrap().to_owned();
+    for (inputs, why) in [
+        (json!(["linked"]), "holds a link, linked/link"),
+        (json!(["empty"]), "holds no files"),
+        (json!(["many"]), "at most 512 files"),
+        (json!(["deep"]), "deep"),
+        (json!(["huge"]), "more than 64 MiB"),
+        (json!(["missing"]), "could not be read"),
+        (json!([{ "from": outside, "to": "x" }]), "is not inside a place this request may read"),
+        (json!([{ "from": "one.txt", "to": "." }]), "is a file"),
+        (json!(["one.txt/"]), "is a file"),
+        (json!(["dist", { "from": "other", "to": "dist" }]), "would land"),
+        // A login in a folder: refused whole, naming the folder as the call
+        // does and never what is in it.
+        (json!(["app"]), "app/inner holds a key, a login"),
+        (json!([{ "from": "app", "to": "." }]), "app/inner holds a key, a login"),
+        (json!(["app/inner"]), "app/inner holds a key, a login"),
+        // What no run is given, and what this one's manifest blocks, found in
+        // a folder or by where it would go.
+        (json!(["repo"]), "\"repo/.git\" is never put in a run's folder"),
+        (json!(["env"]), "\"env/.env.local\" is never put in a run's folder"),
+        (json!(["conf"]), "\"conf/src/Tool.Config.ts\" is blocked for this integration"),
+        (json!([{ "from": "root", "to": "." }]), "\"package.json\" is blocked for this integration"),
+    ] {
+        let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["pr", "list"], "input_files": inputs })).await;
+        let (result, asked) = laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false).await;
+        let said = result.error.unwrap_or_else(|| panic!("not refused: {inputs}"));
+        assert!(said.contains(why) && asked > 0, "{inputs}: {said}");
+        assert!(!why.contains("a login") || !said.contains("npmrc"), "never which: {said}");
+    }
+    let unasked = async |w: &mut World, inputs: Value| {
+        let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["pr", "list"], "input_files": inputs })).await;
+        let (result, asked) = laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false).await;
+        assert_eq!(asked, 0, "the laptop is asked for nothing: {inputs}");
+        result.error.unwrap_or_else(|| panic!("not refused: {inputs}"))
+    };
+    assert!(unasked(&mut w, json!(["../x"])).await.contains("`input_files`"));
+    // Keys and logins, by their name alone.
+    for keys in [json!([".ssh"]), json!([{ "from": ".ssh/id_ed25519", "to": "x" }])] {
+        assert!(unasked(&mut w, keys).await.contains("is never read"));
+    }
+    assert!(unasked(&mut w, json!("dist")).await.contains("is a list"));
+    // Named to go where none may, before one is read.
+    for (named, why) in [(json!(["repo/.git"]), "never put"), (json!([".env"]), "never put"), (json!([{ "from": "one.txt", "to": "x/BUNFIG.toml" }]), "never put"), (json!(["tool.config.ts"]), "blocked for this integration"), (json!([{ "from": "one.txt", "to": "package.json" }]), "blocked for this integration")] {
+        let said = unasked(&mut w, named).await;
+        assert!(said.contains(why), "{said}");
+    }
+    studio_never_asked(&mut w).await;
+
+    // Read-only, by the grant and by the profile alone.
+    w.grant("github", "read_only");
+    assert!(unasked(&mut w, json!(["dist"])).await.contains("takes no `input_files` at read-only"));
+    let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["pr", "list"] })).await;
+    let order = w.studio_runs_for(&call, "").await;
+    assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.disallow_input_files), "the node is told to refuse any: {:?}", order.op);
+    assert_eq!(w.result(&call).await.error, None);
+    w.grant("github", "standard");
+    let viewer = w.client.created("integration.profile_add", json!({ "integration_id": "github", "name": "Viewer", "slug": "viewer", "account_label": "octo", "capability_tier": "read_only" }));
+    w.hub.signed_in(&viewer);
+    w.grant("github", "standard");
+    let call = w.call(EXEC_TOOL, json!({ "integration": "github", "profile": "viewer", "args": ["pr", "list"], "input_files": ["dist"] })).await;
+    let (result, asked) = laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false).await;
+    assert!(asked == 0 && result.error.as_deref().is_some_and(|why| why.contains("takes no `input_files` at read-only")), "{result:?}");
+    studio_never_asked(&mut w).await;
+    let _ = (&w.hub, &w.laptop_id);
+}
+
+/// A manifest that does not say its runs may be given files
+/// (`runtime.allow_input_files`) refuses any before one is read, and its
+/// machine is told to refuse them again; Cloudflare's own takes a build and
+/// blocks the project files `cf` would run as code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn input_files_are_for_integrations_whose_manifest_takes_them() {
+    let mut w = World::open_with("integrations-input-files-opt-in", &inputs_features(), Runs::Laptop, |hub, root, _| {
+        let to = root.join("integrations/cloudflare");
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::copy(plugins().join("integrations/cloudflare/pill-plugin.json"), to.join("pill-plugin.json")).unwrap();
+        hub.stop();
+        hub.start_again();
+    })
+    .await;
+    let studio = w.studio_id.clone();
+    let own = Scratch::new("integrations-input-files-opt-in-own");
+    common::made_under(&own.dir, &[
+        (".cloudflare/output/v1/config.json", b"{}"),
+        (".cloudflare/output/v1/workers/default/bundle/package.json", b"{}"),
+        ("site/index.html", b"hi"),
+        ("wrangler.jsonc", b"{}"),
+        ("app/src/cloudflare.config.ts", b"x"),
+        ("root/package.json", b"{}"),
+    ]);
+
+    w.connect("aws", &studio, Some(("Work", "work")), "standard").unwrap();
+    let call = w.call(EXEC_TOOL, json!({ "integration": "aws", "args": ["s3", "ls"], "input_files": ["site"] })).await;
+    let (result, asked) = laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false).await;
+    assert!(asked == 0 && result.error.as_deref().is_some_and(|why| why.contains("runtime.allow_input_files")), "{result:?}");
+    let call = w.call(EXEC_TOOL, json!({ "integration": "aws", "args": ["s3", "ls"] })).await;
+    let order = w.studio_runs_for(&call, "").await;
+    assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.disallow_input_files), "{:?}", order.op);
+    assert_eq!(w.result(&call).await.error, None);
+
+    w.connect("cloudflare", &studio, Some(("Work", "work")), "standard").unwrap();
+    let call = w.call(EXEC_TOOL, json!({ "integration": "cloudflare", "args": ["zones", "list"], "input_files": [".cloudflare/output", "site", "wrangler.jsonc"] })).await;
+    let ((result, _), (taken, op)) = tokio::join!(laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false), studio_takes(&mut w.studio));
+    assert_eq!(result.error, None, "{result:?}");
+    assert_eq!(taken.files.keys().collect::<Vec<_>>(), [".cloudflare/output/v1/config.json", ".cloudflare/output/v1/workers/default/bundle/package.json", "site/index.html", "wrangler.jsonc"]);
+    let Some(IntegrationOp::Exec { run, .. }) = op else { panic!("{op:?}") };
+    assert!(!run.disallow_input_files && run.blocked_input_files.iter().any(|entry| entry == "cloudflare.config.ts"), "its machine holds them again: {:?}", run.blocked_input_files);
+    for (inputs, read) in [
+        (json!(["cloudflare.config.ts", "site"]), false),
+        (json!([{ "from": "site/index.html", "to": "a/cloudflare.config.mjs" }]), false),
+        (json!([{ "from": "site/index.html", "to": "package.json" }]), false),
+        (json!(["app"]), true),
+        (json!([{ "from": "root", "to": "." }]), true),
+    ] {
+        let call = w.call(EXEC_TOOL, json!({ "integration": "cloudflare", "args": ["zones", "list"], "input_files": inputs })).await;
+        let (result, asked) = laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false).await;
+        assert!((asked > 0) == read && result.error.as_deref().is_some_and(|why| why.contains("is blocked for this integration")), "{inputs}: {result:?}");
+    }
+    studio_never_asked(&mut w).await;
+    let _ = (&w.hub, &w.laptop_id);
+}
+
+/// The machine a run goes to given to another, or its access taken away,
+/// while the run's files are read: nothing is sent to it. A profile moved is
+/// signed in to again where it went, so only its machine has changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_changed_while_input_files_are_read_runs_nothing() {
+    for (revoked, why) in [(false, "changed while `input_files` were read"), (true, "is no longer paired")] {
+        let mut w = World::open(if revoked { "integrations-input-files-revoked" } else { "integrations-input-files-moved" }, &inputs_features(), Runs::Laptop).await;
+        let studio = w.studio_id.clone();
+        let profile = w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+        let own = Scratch::new("integrations-input-files-moved-own");
+        common::made_under(&own.dir, &[("dist/a", b"a")]);
+        let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["pr", "list"], "input_files": ["dist"] })).await;
+        let first = tokio::time::timeout(QUICK, w.laptop.until("the first file asked for", |frame| common::reads_inputs(Some(&own.dir), &w.thread, frame))).await.expect("in time");
+        if revoked {
+            w.client.done("node.revoke", json!({ "node": studio }));
+        } else {
+            let laptop = w.laptop_id.clone();
+            w.client.done("integration.profile_update", json!({ "profile": profile, "node": laptop }));
+            w.hub.signed_in(&profile);
+        }
+        w.laptop.send(&first).await;
+        let (result, _) = laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false).await;
+        assert!(result.error.as_deref().is_some_and(|said| said.contains(why)), "{why}: {result:?}");
+        if !revoked {
+            studio_never_asked(&mut w).await;
+        }
+        let _ = &w.hub;
+    }
+}
+
+/// A run given files and writing an `output_file`: where that lands is
+/// looked at, and its lease minted, only once the files are ready, so the
+/// time they took is none of the lease's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_output_file_is_leased_once_the_input_files_are_ready() {
+    let features: Vec<&str> = inputs_features().into_iter().chain([pill_proto::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_FEATURE]).collect();
+    let mut w = World::open("integrations-input-files-lease", &features, Runs::LaptopSaves).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+    let own = Scratch::new("integrations-input-files-lease-own");
+    common::made_under(&own.dir, &[("dist/a", b"a"), ("dist/b", b"b")]);
+    let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["pr", "list"], "input_files": ["dist"], "output_file": "out.json" })).await;
+    let mut read = 0;
+    let stat = loop {
+        let (stat, answer) = tokio::time::timeout(QUICK, w.laptop.until("a file asked for, or where the output lands", |frame| match frame {
+            HubFrame::FileStat(order) => Some((Some(order.clone()), None)),
+            frame => common::reads_inputs(Some(&own.dir), &w.thread, frame).map(|answer| (None, Some(answer))),
+        }))
+        .await
+        .expect("in time");
+        match (stat, answer) {
+            (Some(stat), _) => break stat,
+            (_, Some(answer)) => {
+                read += 1;
+                w.laptop.send(&answer).await;
+            }
+            _ => unreachable!(),
+        }
+    };
+    assert_eq!(read, 3, "the folder and both its files first");
+    // Not the thread's to write: refused, nothing run.
+    let reply = pill_proto::node_files::FileStatReply { path: "/work/out.json".into(), version: pill_proto::node_files::FileVersion::absent(), writable: false, media_type: None, lease_epoch: None };
+    w.laptop.send(&NodeFrame::FileStatResult(pill_proto::wire::FileStatResult { id: stat.id, reply: Some(reply), error: None })).await;
+    let result = w.result(&call).await;
+    assert!(result.error.as_deref().is_some_and(|why| why.contains("is not this thread's to write")), "{result:?}");
+    studio_never_asked(&mut w).await;
+    let _ = (&w.hub, &w.laptop_id);
+}
+
+/// The thread's access lowered while its files are read: the run planned on
+/// the access it had is not sent, and what was staged for it is let go of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn access_lowered_while_input_files_are_read_runs_nothing() {
+    let mut w = World::open("integrations-input-files-lowered", &inputs_features(), Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+    let own = Scratch::new("integrations-input-files-lowered-own");
+    common::made_under(&own.dir, &[("dist/a.bin", &vec![1u8; (4 << 20) + 5])]);
+    let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["release", "upload", "v1"], "input_files": ["dist"] })).await;
+    // Lowered once the hub asks for the first of them, so the run is planned
+    // on what it had, and before the laptop answers.
+    let first = tokio::time::timeout(QUICK, w.laptop.until("the first file asked for", |frame| common::reads_inputs(Some(&own.dir), &w.thread, frame))).await.expect("in time");
+    w.grant("github", "read_only");
+    w.laptop.send(&first).await;
+    let ((result, _), (taken, ran)) = tokio::join!(laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false), studio_takes(&mut w.studio));
+    assert!(result.error.as_deref().is_some_and(|why| why.contains("changed while `input_files` were read")), "{result:?}");
+    assert!(ran.is_none() && taken.released, "never run, and let go of");
+    let _ = (&w.hub, &w.laptop_id);
+}
+
+/// A studio that says nothing of `input_files` is told to update before one
+/// file is read, and runs a call without them as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_from_before_input_files_is_sent_none() {
+    let older = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    let mut w = World::open("integrations-input-files-older", &older, Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+    let own = Scratch::new("integrations-input-files-older-own");
+    common::made_under(&own.dir, &[("dist/a", b"a")]);
+    let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["pr", "list"], "input_files": ["dist"] })).await;
+    let (result, asked) = laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false).await;
+    assert_eq!((result.error.as_deref(), asked), (Some("the studio runs a pill.dev from before integration input files: update pill.dev on that machine, then retry"), 0));
+    studio_never_asked(&mut w).await;
+    let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["pr", "list"] })).await;
+    w.studio_runs_for(&call, "").await;
+    assert_eq!(w.result(&call).await.error, None);
+    let _ = (&w.hub, &w.laptop_id);
 }
 
 /// Step 4 (Review 1 P2-1, P2-2): once the program ran, an `output_file`

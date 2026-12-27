@@ -9,7 +9,7 @@ import type { Accessor } from "solid-js";
 import { caughtUps, link, onIntegrationLiveUrl, onIntegrationPip, readIntegrationSession, status, stopIntegrationSession, the, useRowsLoaded } from "../sync";
 import { getPlatform } from "../platform";
 import { toast } from "../kit/Toast";
-import { STRIP_MOST, calmAfterPip, type Calm, capFrames, addGap, embedParams, freshRead, gapCovered, nextRefresh, refusedProvider, runCloudEmbedParams, shortGap, gapLimit, gapReadWait, goneIds, hasSeqGap, inReturn, nextGapPace, nextLiveUrl, pageSignal, tailGap, readPlan, wakePlan, liveSessions, mergeFrames, nextPip, nextTick, pendingIds, safeLiveUrl, shownFrame } from "./liveSession";
+import { STRIP_MOST, calmAfterPip, type Calm, capFrames, addGap, embedParams, freshRead, gapCovered, nextRefresh, refusedProvider, runCloudEmbedParams, shortGap, gapLimit, gapReadWait, goneIds, hasSeqGap, inReturn, lacksLiveView, liveRetryWait, staleEarly, EARLY_LIVE_MS, nextGapPace, nextLiveUrl, pageSignal, tailGap, readPlan, wakePlan, liveSessions, mergeFrames, nextPip, nextTick, pendingIds, safeLiveUrl, shownFrame } from "./liveSession";
 import type { AwayState, EmbedOpts, FreshRead, Gap, GapPace, LiveProvider, PageSignal, PipFrame, RefreshTally, SessionRow, ShownFrame } from "./liveSession";
 
 /** A stand-in world for the tests and the screenshots: its rows and frames, and what was sent. */
@@ -59,6 +59,10 @@ export function harnessEmbedUrl(raw: string | undefined, opts: EmbedOpts): strin
 
 /** The sessions' rows, the hub's or the stand-in's. */
 export function useSessionRows(): Accessor<SessionRow[]> {
+  // From the app's start (the chrome's pill reads the rows), and again on an engine started anew: a live view comes once,
+  // as its session starts, often before anything draws the session.
+  hearFrames();
+  createEffect(link, () => hearFrames());
   const { rows, loaded } = useRowsLoaded("integration_session", () => ({ kind: "integration_session" }));
   const all = createMemo(() => fixture()?.rows ?? (rows() as unknown as SessionRow[]));
   // A session the hub let go (`Gone`) takes its frames with it: only once the rows have loaded, so a view of them
@@ -204,6 +208,9 @@ let heardOff: (() => void) | undefined;
  * `live_url`): a bearer address, in memory alone, let go with the session. Never written anywhere.
  */
 const liveUrls = new Map<string, { seq: number; url: string }>();
+/** Of those, the ones heard before a row named their session, and when: let go if none does (`staleEarly`). */
+const early = new Map<string, number>();
+let earlySweep: ReturnType<typeof setTimeout> | undefined;
 export const [liveMoved, setLiveMoved] = createSignal(0, { ownedWrite: true });
 /** The stand-in's live views a session said ended (`ios-simulator:session-ended`): framed no more. */
 export const deadFixtureViews = new Set<string>();
@@ -267,8 +274,23 @@ export function viewerEnded(session: string): void {
   askFreshViewer(session, "ended");
 }
 
+/** Lets go of the live views no row came for, and looks again when the next one is due. */
+function sweepEarly(): void {
+  clearTimeout(earlySweep);
+  earlySweep = undefined;
+  const now = Date.now();
+  for (const id of staleEarly(early, now)) {
+    early.delete(id);
+    if (liveUrls.delete(id)) setLiveMoved((n) => n + 1);
+  }
+  const oldest = early.values().next().value;
+  if (oldest !== undefined) earlySweep = setTimeout(sweepEarly, Math.max(0, oldest + EARLY_LIVE_MS - now));
+}
+
 function keepLiveUrl(session: string, seq: unknown, url: unknown, read = false): void {
-  if (namedLoaded && !named.has(session)) return;
+  // A read that answers once its session is gone never brings it back. One the line brings may come before the row does.
+  const unnamed = !named.has(session);
+  if (read && namedLoaded && unnamed) return;
   // A read is what the hub holds now: it wins over a newer number heard before a restart of the hub's.
   // The very address its viewer said is over is never taken again; a new one is, and ends that.
   if (typeof url === "string" && deadUrls.get(session) === url) return;
@@ -277,6 +299,11 @@ function keepLiveUrl(session: string, seq: unknown, url: unknown, read = false):
   deadUrls.delete(session);
   liveUrls.set(session, next);
   setLiveMoved((n) => n + 1);
+  if (!unnamed) return;
+  // The newest last.
+  early.delete(session);
+  early.set(session, Date.now());
+  sweepEarly();
 }
 
 /** A session's whole live view while the hub holds one, else none. */
@@ -304,7 +331,14 @@ export function hearRefusal(): void {
 }
 
 function forgetGone(ids: readonly string[], loaded: boolean): void {
-  if (!loaded) return;
+  // A live view heard before its session's row: the session's own from here, let go with it.
+  for (const id of ids) early.delete(id);
+  if (!loaded) {
+    // Not all of them yet (a catch-up on its way): none is gone, but one drawn already is named, so what is read or
+    // heard of it is kept.
+    for (const id of ids) named.add(id);
+    return;
+  }
   let moved = false;
   for (const id of goneIds(named, ids, loaded)) {
     moved = heard.delete(id) || moved;
@@ -448,6 +482,39 @@ function lineCaughtUp(): boolean {
   return s?.line === "open" && s.caughtUp === true;
 }
 
+/** Whether the page is shown now. */
+const shownNow = () => typeof document === "undefined" || document.visibilityState !== "hidden";
+
+/** Hears the page and the app go and come back (`PageSignal`), until its owner goes. */
+function onPageSignal(on: (signal: PageSignal) => void): void {
+  if (typeof document === "undefined") return;
+  const look = () => on(document.visibilityState === "hidden" ? "hidden" : "shown");
+  const hide = () => on("hidden");
+  const shown = (e: PageTransitionEvent) => void (e.persisted && on("restored"));
+  const focus = () => on("focus");
+  document.addEventListener("visibilitychange", look);
+  const win = typeof window === "undefined" ? null : window;
+  win?.addEventListener("pagehide", hide);
+  win?.addEventListener("pageshow", shown);
+  win?.addEventListener("focus", focus);
+  // The app's own return, on the iOS and Android apps alone: a browser's, a PWA's and the desktop app's is the page's
+  // own `visibilitychange`, heard above.
+  let offResume: (() => void) | undefined;
+  try {
+    const p = getPlatform();
+    if (p.kind === "ios" || p.kind === "android") offResume = p.onResume(() => on("resumed"));
+  } catch {
+    // No bridge here: the page's own signals alone.
+  }
+  onCleanup(() => {
+    document.removeEventListener("visibilitychange", look);
+    win?.removeEventListener("pagehide", hide);
+    win?.removeEventListener("pageshow", shown);
+    win?.removeEventListener("focus", focus);
+    offResume?.();
+  });
+}
+
 /**
  * Reads a session's frames again (`fresh`) for what the line missed. The strip's 40: at each catch-up after the first
  * this view saw (`caughtUps`: the line opened again and is ready; one while the page is hidden, a native shell's
@@ -461,15 +528,17 @@ function lineCaughtUp(): boolean {
  * nothing (`wakePlan`); a read already on its way is joined (`readPlan`), never doubled; the engine started anew is heard
  * again first. A preview tile's own (`limit` 1, its strip closed): its catch-ups and returns read the hub's newest alone
  * (a last frame the line dropped shows), never a gap's hole, and never move the gaps' pace (the strip's alone).
+ * `lacking`: the session has no live view and should (`useLiveViewRetry`): no read a moment before answers a wake then.
  */
-export function useFramesOnWake(session: Accessor<string | null>, limit = STRIP_MOST): void {
+export function useFramesOnWake(session: Accessor<string | null>, limit = STRIP_MOST, lacking?: Accessor<boolean>): void {
   let gone = false;
   /** The strip's 40: it reads gaps' holes. A tile's newest alone reads none (the strip reads its 40 as it opens). */
   const strip = limit >= STRIP_MOST;
   onCleanup(() => void (gone = true));
+  const lastRead = (id: string) => (lacking && untrack(lacking) ? undefined : readAt.get(id));
   const again = (caughtUp: boolean) => {
     const id = untrack(session);
-    if (!id || wakePlan(caughtUp, readAt.get(id), limit, untrack(link), Date.now()) !== "read") return;
+    if (!id || wakePlan(caughtUp, lastRead(id), limit, untrack(link), Date.now()) !== "read") return;
     hearFrames();
     void hydrateFrames(id, limit, true);
   };
@@ -512,7 +581,7 @@ export function useFramesOnWake(session: Accessor<string | null>, limit = STRIP_
    * the hole when a read on this line ended a moment ago (`wakePlan`).
    */
   const probe = (id: string) => {
-    const plan = wakePlan(lineCaughtUp(), readAt.get(id), 1, untrack(link), Date.now());
+    const plan = wakePlan(lineCaughtUp(), lastRead(id), 1, untrack(link), Date.now());
     if (plan === "wait") return;
     if (plan === "skip") return fill(false);
     hearFrames();
@@ -522,7 +591,6 @@ export function useFramesOnWake(session: Accessor<string | null>, limit = STRIP_
       if (!gone && untrack(session) === id) fill(false);
     });
   };
-  const shownNow = () => typeof document === "undefined" || document.visibilityState !== "hidden";
   createEffect(caughtUps, (_, was) => {
     if (was === undefined) return;
     // A native shell's wake in the back (`pillsyncwake`) or a hidden tab's redial: read once the page is shown. Within a
@@ -562,31 +630,76 @@ export function useFramesOnWake(session: Accessor<string | null>, limit = STRIP_
     // resume said first, the page shown as its drain lands), at once (`fill`).
     else if (gapped.has(id) && signal === "shown") fill(true);
   };
-  const look = () => on(document.visibilityState === "hidden" ? "hidden" : "shown");
-  const hide = () => on("hidden");
-  const shown = (e: PageTransitionEvent) => void (e.persisted && on("restored"));
-  const focus = () => on("focus");
-  document.addEventListener("visibilitychange", look);
-  const win = typeof window === "undefined" ? null : window;
-  win?.addEventListener("pagehide", hide);
-  win?.addEventListener("pageshow", shown);
-  win?.addEventListener("focus", focus);
-  // The app's own return, on the iOS and Android apps alone: a browser's, a PWA's and the desktop app's is the page's
-  // own `visibilitychange`, heard above.
-  let offResume: (() => void) | undefined;
-  try {
-    const p = getPlatform();
-    if (p.kind === "ios" || p.kind === "android") offResume = p.onResume(() => on("resumed"));
-  } catch {
-    // No bridge here: the page's own signals alone.
-  }
-  onCleanup(() => {
-    document.removeEventListener("visibilitychange", look);
-    win?.removeEventListener("pagehide", hide);
-    win?.removeEventListener("pageshow", shown);
-    win?.removeEventListener("focus", focus);
-    offResume?.();
+  onPageSignal(on);
+}
+
+/**
+ * Reads a session again while it runs with no live view here (`lacksLiveView`): its first read failed on a slow line, or
+ * came before the hub had the view. `LIVE_RETRY_MS` apart, each wait from the last read's end, then no more; begun anew
+ * at each catch-up, and over as the view comes, the session ends or another is shown, or the preview goes. Never in the
+ * back: a hide ends the waits, a catch-up heard there begins none, and the page or the app coming back begins them anew,
+ * after the wake's own read (`useFramesOnWake`). Whether the view is lacking now.
+ */
+export function useLiveViewRetry(session: Accessor<SessionRow | null>): Accessor<boolean> {
+  const lacking = createMemo(() => {
+    liveMoved();
+    const s = session();
+    return !fixture() && lacksLiveView(s, !!s && liveUrls.has(s.id), !!s && deadUrls.has(s.id));
   });
+  // Keyed on the session and the line's catch-up alone: a heartbeat of its row never starts the waits anew.
+  const key = createMemo(() => (lacking() ? `${caughtUps()}|${session()!.id}` : null));
+  let run = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
+    run++;
+    clearTimeout(timer);
+  };
+  /** When the app last said it is back: the page counts as shown for `RETURN_JOIN_MS`, its own `shown` often late. */
+  let resumedAt: number | null = null;
+  const inFront = () => shownNow() || inReturn(resumedAt, Date.now());
+  /** Whether the waits may run: from the page or the app coming to the front to its next hide. */
+  let front = inFront();
+  /** The session lacking its view now, if any. */
+  let id: string | null = null;
+  const begin = () => {
+    stop();
+    if (id === null || !front) return;
+    const of = id;
+    const mine = run;
+    const arm = (tries: number) => {
+      const wait = liveRetryWait(tries);
+      if (mine !== run || wait === null) return;
+      timer = setTimeout(() => {
+        // Still hidden past the app's return: the page's own showing begins them anew.
+        if (!inFront()) return void (front = false);
+        // The line down, or catching up: its catch-up reads, and begins the waits anew.
+        if (!lineCaughtUp()) return;
+        hearFrames();
+        void hydrateFrames(of, 1, true).then(() => arm(tries + 1));
+      }, wait);
+    };
+    // After the read the preview or the wake makes at this same moment. A task of its own, not a microtask: a browser
+    // runs those between two listeners of one event, before the wake's has asked for its read.
+    timer = setTimeout(() => void Promise.resolve(reading.get(of)?.run).then(() => arm(0)), 0);
+  };
+  createEffect(key, (k) => {
+    id = k === null ? null : k.slice(k.indexOf("|") + 1);
+    begin();
+  });
+  onPageSignal((signal) => {
+    if (signal === "hidden") {
+      front = false;
+      resumedAt = null;
+      return stop();
+    }
+    if (signal === "resumed") resumedAt = Date.now();
+    // Two signals of one return begin them once.
+    if (front || !inFront()) return;
+    front = true;
+    begin();
+  });
+  onCleanup(stop);
+  return lacking;
 }
 
 /** Whether a session's strip has read the hub's own frames: kept current with the frames. */

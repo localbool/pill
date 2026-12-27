@@ -272,8 +272,10 @@ pub struct Handoff {
 }
 
 impl Handoff {
-    /// As a tool answers with it.
-    pub fn json(&self) -> Value {
+    /// As a tool answers with it: the thread that published it named only
+    /// when the caller sees it (`source_thread_seen`, as [`Seen`] has it),
+    /// else null.
+    pub fn json(&self, source_thread_seen: bool) -> Value {
         json!({
             "handoff": self.id,
             "repo": self.repo,
@@ -286,7 +288,7 @@ impl Handoff {
             "files_changed": self.files,
             "dirty": self.dirty,
             "bundle_bytes": self.bundle_bytes,
-            "source_thread": self.source_thread,
+            "source_thread": source_thread_seen.then_some(&self.source_thread),
             "item": self.item,
             "note": self.note,
             "created_at": self.created_at,
@@ -1130,9 +1132,9 @@ pub struct PushRecord {
     /// moves on, replaces or deletes a branch other than a `wip/<slug>`
     /// whose last push was not `Some(false)` (`line_of`).
     pub any_branch: Option<bool>,
-    /// Whether the caller it was read for sees its pusher (`live_push`):
-    /// only then does a refusal name `thread`. Never kept in the ledger, so
-    /// false as read from it.
+    /// Whether the caller it was read for is known to see its pusher
+    /// (`live_push`, `sighted`): only then does a refusal name `thread`.
+    /// Never kept in the ledger, so false as read from it.
     pub pusher_seen: bool,
 }
 
@@ -2539,15 +2541,53 @@ pub(crate) enum ItemStanding {
     Unknown,
 }
 
-/// Whether the thread `caller` sees the thread `other`, as its reads have it
-/// ([`crate::reads::sight_among_bounded`]): not one across a sealed wall, a
-/// conversation of the assistant's held from it, nor one no longer there.
+/// Those of `others` the thread `caller` sees, as its reads have it
+/// ([`crate::reads::sight_among_bounded`], read once for them all): not one
+/// across a sealed wall, a conversation of the assistant's held from it, nor
+/// one no longer there.
+fn threads_seen(store: &pill_record::SqliteStore, caller: &ThreadId, others: BTreeSet<ThreadId>) -> Result<BTreeSet<ThreadId>, pill_record::StoreError> {
+    let Some(row) = store.find::<pill_proto::Thread>(caller.as_str())? else { return Ok(BTreeSet::new()) };
+    let sight = crate::reads::sight_among_bounded(store, &row, others.iter().cloned())?;
+    Ok(others.into_iter().filter(|other| sight.sees_thread_id(other)).collect())
+}
+
+/// [`threads_seen`] of one, itself always.
 fn sees_thread(store: &pill_record::SqliteStore, caller: &ThreadId, other: &ThreadId) -> Result<bool, pill_record::StoreError> {
-    if caller == other {
-        return Ok(true);
+    Ok(caller == other || !threads_seen(store, caller, BTreeSet::from([other.clone()]))?.is_empty())
+}
+
+/// Which threads an answer or a refusal may name to the thread `caller`:
+/// itself, and those of the ones asked about it sees.
+struct Seen {
+    caller: ThreadId,
+    others: BTreeSet<ThreadId>,
+}
+
+impl Seen {
+    /// Asks `remotes` once for all of `threads` but the caller itself, and
+    /// not at all when there is no other. A failed read (logged) is no
+    /// thread seen, never a call's failure: nor is what is no thread's id.
+    async fn of<'a>(remotes: &dyn Remotes, caller: &ThreadId, threads: impl IntoIterator<Item = &'a str>) -> Seen {
+        let asked: BTreeSet<ThreadId> = threads.into_iter().filter(|thread| *thread != caller.as_str()).filter_map(|thread| ThreadId::parse(thread).ok()).collect();
+        let others = if asked.is_empty() {
+            asked
+        } else {
+            remotes.threads_seen(asked).await.unwrap_or_else(|why| {
+                eprintln!("pill-hub: the threads {caller} sees could not be read, so a branch handoff's answer names none: {why}");
+                BTreeSet::new()
+            })
+        };
+        Seen { caller: caller.clone(), others }
     }
-    let Some(row) = store.find::<pill_proto::Thread>(caller.as_str())? else { return Ok(false) };
-    Ok(crate::reads::sight_among_bounded(store, &row, [other.clone()])?.sees_thread_id(other))
+
+    fn has(&self, thread: &str) -> bool {
+        thread == self.caller.as_str() || self.others.iter().any(|seen| seen.as_str() == thread)
+    }
+
+    /// `handoff` as a tool answers with it.
+    fn json(&self, handoff: &Handoff) -> Value {
+        handoff.json(self.has(&handoff.source_thread))
+    }
 }
 
 /// Where `item` stands for `caller`, a thread of `project` that does not
@@ -3112,12 +3152,12 @@ pub(crate) trait Remotes: Send + Sync {
         Box::pin(async { Ok(Vec::new()) })
     }
 
-    /// Whether the calling thread sees `pusher`, the thread a ledger row of
-    /// one of these repositories names, so a refusal may name it: in the
-    /// hub, [`sees_thread`]. Not unless said so.
-    fn sees_pusher<'a>(&'a self, pusher: &'a str) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>> {
-        let _ = pusher;
-        Box::pin(async { Ok(false) })
+    /// Those of `threads` (none the calling thread itself) it sees, so an
+    /// answer or a refusal may name them ([`Seen`]): in the hub,
+    /// [`threads_seen`]. None unless said so.
+    fn threads_seen<'a>(&'a self, threads: BTreeSet<ThreadId>) -> Pin<Box<dyn Future<Output = Result<BTreeSet<ThreadId>, String>> + Send + 'a>> {
+        let _ = threads;
+        Box::pin(async { Ok(BTreeSet::new()) })
     }
 
     /// Whether a local `origin` (a path, a `file://` address) is one this
@@ -3200,11 +3240,10 @@ impl Remotes for WayRemotes<'_> {
         Box::pin(repo_urls(self.way, &self.project, &self.thread, self.write))
     }
 
-    fn sees_pusher<'b>(&'b self, pusher: &'b str) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'b>> {
+    fn threads_seen<'b>(&'b self, threads: BTreeSet<ThreadId>) -> Pin<Box<dyn Future<Output = Result<BTreeSet<ThreadId>, String>> + Send + 'b>> {
         Box::pin(async move {
-            let Ok(pusher) = ThreadId::parse(pusher) else { return Ok(false) };
             let caller = self.thread.clone();
-            self.way.record.read(move |store| sees_thread(store, &caller, &pusher)).await.map_err(|e| e.to_string())
+            self.way.record.read(move |store| threads_seen(store, &caller, threads)).await.map_err(|e| e.to_string())
         })
     }
 }
@@ -3521,7 +3560,8 @@ pub(crate) async fn publish_with(flow: &Flow<'_>, args: &Value, id: String) -> R
     };
     let (store, kept, path) = (flow.store.clone(), handoff.clone(), incoming.0.clone());
     blocking(move || store.insert(&kept, &path)).await?;
-    let mut out = handoff.json();
+    // Its own.
+    let mut out = handoff.json(true);
     let warnings: Vec<String> = handoff.dirty.then(|| "the working tree has uncommitted changes: they are not in the handoff".to_owned()).into_iter().chain(origin_warning).collect();
     if !warnings.is_empty() {
         out["warning"] = json!(warnings.join("; "));
@@ -4066,7 +4106,7 @@ pub(crate) async fn fetch_with(flow: &Flow<'_>, args: &Value) -> Result<Value, S
         format!("the handoff's base {from} is on a branch beside this checkout's history, and a bridge joining the two would carry more than {most} commits, the most the hub sends: it came cut off at a shallow root, the two histories not joined; `git diff {from}..{to}` works; for `git merge-base`, `--remerge-diff` or a rebase onto this checkout, {once}run git_fetch with unshallow: true first (or `git rebase --onto HEAD {from} {target}`)")
     });
     let applied = delivered.applied;
-    let mut out = handoff.json();
+    let mut out = Seen::of(flow.remotes, &flow.thread, [handoff.source_thread.as_str()]).await.json(&handoff);
     out["ref"] = json!(applied.target_ref);
     out["checked_out"] = json!(applied.checked_out);
     out["bridged"] = json!(applied.bridged);
@@ -4475,13 +4515,14 @@ fn take_stacked(store: &Store, git: &Git, cache: &Path, handoff: &Handoff, bundl
 }
 
 /// The handoffs `handoff` was stacked on, put on origin with it by `tool`,
-/// as its answer says them (`stacked_on`) and the hub's log: the push
-/// ledger names the one handoff alone.
-fn say_stacked(tool: &str, handoff: &Handoff, stacked: &[Handoff], out: &mut Value) {
+/// as its answer says them (`stacked_on`, each one's thread only when
+/// `seen`, else null) and the hub's log: the push ledger names the one
+/// handoff alone.
+fn say_stacked(tool: &str, handoff: &Handoff, stacked: &[Handoff], seen: &Seen, out: &mut Value) {
     if stacked.is_empty() {
         return;
     }
-    out["stacked_on"] = stacked.iter().map(|h| json!({ "handoff": h.id, "commit": h.commit, "branch": h.branch, "source_thread": h.source_thread, "auto": h.auto })).collect();
+    out["stacked_on"] = stacked.iter().map(|h| json!({ "handoff": h.id, "commit": h.commit, "branch": h.branch, "source_thread": seen.has(&h.source_thread).then_some(&h.source_thread), "auto": h.auto })).collect();
     let ids: Vec<&str> = stacked.iter().map(|h| h.id.as_str()).collect();
     eprintln!("pill-hub: {tool} put handoff {} on origin with those it is stacked on: {}", handoff.id, ids.join(", "));
 }
@@ -4619,9 +4660,33 @@ async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Str
     let who = caller(way, thread, false).await?;
     let store = store_of(way)?;
     let filter = filter_of(args)?;
-    let (project, now) = (who.project.to_string(), now_of(way));
+    let remotes = WayRemotes { way, project: who.project.clone(), thread: thread.clone(), write: false };
+    list_with(store, &who.project, thread, &remotes, filter, now_of(way)).await
+}
+
+/// [`LIST`]'s answer to `caller`, a thread of `project`: each handoff's
+/// thread named only when the caller sees it ([`Seen`]). Narrowed to a
+/// `thread` it does not see, the answer is that of one that published
+/// nothing: never whether it is there, nor what it did.
+async fn list_with(store: Arc<Store>, project: &ProjectId, caller: &ThreadId, remotes: &dyn Remotes, filter: Filter, now: i64) -> Result<Value, String> {
+    let narrowed = match &filter.thread {
+        Some(only) => {
+            let seen = Seen::of(remotes, caller, [only.as_str()]).await;
+            if !seen.has(only) {
+                return Ok(list_page(Vec::new()));
+            }
+            Some(seen)
+        }
+        None => None,
+    };
+    let project = project.to_string();
     let found = blocking(move || store.list(&project, &filter, now)).await?;
-    Ok(list_page(found.iter().map(Handoff::json).collect()))
+    // Narrowed to one thread, every row is its.
+    let seen = match narrowed {
+        Some(seen) => seen,
+        None => Seen::of(remotes, caller, found.iter().map(|handoff| handoff.source_thread.as_str())).await,
+    };
+    Ok(list_page(found.iter().map(|handoff| seen.json(handoff)).collect()))
 }
 
 /// What a cut [`LIST`] answer says beside its list: fixed, naming only
@@ -4917,17 +4982,35 @@ fn line_of(flow: &Flow<'_>, repo: &str, target: &PushTarget, prior: &PushRecord)
 /// row, not a deletion), whoever made it, for a caller held to wip and its
 /// own branches: what every gate of its push, replace or deletion stands
 /// on, read once each time it is checked, so no two of them see the ledger
-/// apart. None, unread, for any other caller: none of them asks it. Whether
-/// the caller sees who pushed it is read with it
-/// ([`PushRecord::pusher_seen`]), for what a refusal says.
+/// apart. None, unread, for any other caller: none of them asks it. Its
+/// pusher is seen only when the caller's own ([`PushRecord::pusher_seen`]):
+/// another's is looked up once a refusal is to say it ([`naming_pusher`]).
 async fn live_push(flow: &Flow<'_>, repo: &str, target: &PushTarget) -> Result<Option<PushRecord>, String> {
     if flow.policy != PushPolicy::WipOnly {
         return Ok(None);
     }
     let (store, project, repo, at) = (flow.store.clone(), flow.project.to_string(), repo.to_owned(), target.remote_ref());
     let Some(mut prior) = blocking(move || store.last_push(&project, &repo, &at)).await?.filter(|prior| prior.new != ZERO_OID) else { return Ok(None) };
-    prior.pusher_seen = prior.thread == flow.thread.as_str() || flow.remotes.sees_pusher(&prior.thread).await?;
+    prior.pusher_seen = prior.thread == flow.thread.as_str();
     Ok(Some(prior))
+}
+
+/// `prior`, with whether the caller sees who pushed it looked up
+/// ([`PushRecord::pusher_seen`]).
+async fn sighted(flow: &Flow<'_>, prior: PushRecord) -> PushRecord {
+    let pusher_seen = prior.pusher_seen || Seen::of(flow.remotes, &flow.thread, [prior.thread.as_str()]).await.has(&prior.thread);
+    PushRecord { pusher_seen, ..prior }
+}
+
+/// What `gate` makes of `live` ([`live_push`]), a refusal naming who pushed
+/// it when the caller sees them. Looked up only once it is refused: a push
+/// or a deletion that passes reads nothing more of the record, and none is
+/// refused for a sight that cannot be read.
+async fn naming_pusher<T>(flow: &Flow<'_>, live: Option<&PushRecord>, gate: impl Fn(Option<&PushRecord>) -> Result<T, String>) -> Result<T, String> {
+    match (gate(live), live) {
+        (Err(_), Some(prior)) if !prior.pusher_seen => gate(Some(&sighted(flow, prior.clone()).await)),
+        (passed, _) => passed,
+    }
 }
 
 /// Refused when `target` is a branch another line of work pushed (`live`,
@@ -4992,7 +5075,8 @@ fn own_last_item(flow: &Flow<'_>, live: Option<&PushRecord>) -> Option<String> {
 
 /// [`replaceable`], the branch's live push read now ([`live_push`]).
 async fn owned_live(flow: &Flow<'_>, repo: &str, target: &PushTarget, expected: Option<&str>) -> Result<Option<PushRecord>, String> {
-    replaceable(flow, repo, target, expected, live_push(flow, repo, target).await?.as_ref())
+    let live = live_push(flow, repo, target).await?;
+    naming_pusher(flow, live.as_ref(), |live| replaceable(flow, repo, target, expected, live)).await
 }
 
 /// For a caller held to wip and its own branches, what a replace or a
@@ -5153,19 +5237,25 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
         Some(lease) => replaceable(flow, &handoff.repo, &target, Some(lease), live),
         None => owned(flow, &handoff.repo, &target, live),
     };
-    stands_on(live_push(flow, &handoff.repo, &target).await?.as_ref())?;
+    naming_pusher(flow, live_push(flow, &handoff.repo, &target).await?.as_ref(), stands_on).await?;
     let Origin { remote, push, token_note, .. } = flow.remotes.remote(handoff.origin_url.as_deref()).await?;
     if remote.auth.is_none() && !remote.allow_local {
         return Err(no_key_reason(token_note.as_deref()));
     }
     let cache = flow.store.cache_path(&handoff.project, &remote.url);
     let lock = cache_lock(&cache);
-    let _held = lock.lock().await;
+    let held = lock.lock().await;
     // The ledger as it is now, read once: a branch seen gone meanwhile
     // (`git_remote_refs` keeps one without the cache lock) is gone for all
     // that follows, or for none of it.
     let live = live_push(flow, &handoff.repo, &target).await?;
-    let built_on = stands_on(live.as_ref())?;
+    // What a push must be built on is judged in the cache, where who made it
+    // cannot be looked up: that is read now. A replace's refusals there
+    // never name them.
+    let built_on = match naming_pusher(flow, live.as_ref(), stands_on).await? {
+        Some(prior) if lease.is_none() => Some(sighted(flow, prior).await),
+        prior => prior,
+    };
     // Holding no claim, it moves on its own last push of the branch (a
     // relay once its item closed): kept for the item that push was for.
     let relayed = own_last_item(flow, live.as_ref());
@@ -5280,7 +5370,9 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
         blocking(move || store.record_push(&kept)).await?;
         ledger_id = Some(record.id);
     }
-    let mut out = handoff.json();
+    drop(held);
+    let seen = Seen::of(flow.remotes, &flow.thread, std::iter::once(&handoff).chain(&stacked).map(|h| h.source_thread.as_str())).await;
+    let mut out = seen.json(&handoff);
     out["remote_branch"] = json!(target.branch);
     out["remote_ref"] = json!(remote_ref);
     out["old"] = json!(pushed.old);
@@ -5288,7 +5380,7 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
     out["pushed"] = json!(pushed.pushed);
     out["forced"] = json!(lease.is_some());
     out["ledger_id"] = json!(ledger_id);
-    say_stacked(PUSH, &handoff, &stacked, &mut out);
+    say_stacked(PUSH, &handoff, &stacked, &seen, &mut out);
     Ok(out)
 }
 
@@ -5781,7 +5873,7 @@ pub(crate) async fn tag_with(flow: &Flow<'_>, args: &Value) -> Result<Value, Str
     };
     let bundle = handoff.as_ref().map(|h| (flow.store.bundle_path(&h.project, &h.id), h.clone()));
     let lock = cache_lock(&cache);
-    let _held = lock.lock().await;
+    let held = lock.lock().await;
     let (named, at) = (tag.clone(), commit.clone());
     let (store, now) = (flow.store.clone(), flow.now);
     let (pushed, stacked) = blocking(move || {
@@ -5814,6 +5906,7 @@ pub(crate) async fn tag_with(flow: &Flow<'_>, args: &Value) -> Result<Value, Str
         pushed
     })
     .await?;
+    drop(held);
     let mut out = json!({
         "repo": git_url_without_credentials(&repo),
         "tag": pushed.tag,
@@ -5824,7 +5917,8 @@ pub(crate) async fn tag_with(flow: &Flow<'_>, args: &Value) -> Result<Value, Str
         "pushed": true,
     });
     if let Some(handoff) = &handoff {
-        say_stacked(GIT_TAG, handoff, &stacked, &mut out);
+        let seen = Seen::of(flow.remotes, &flow.thread, stacked.iter().map(|h| h.source_thread.as_str())).await;
+        say_stacked(GIT_TAG, handoff, &stacked, &seen, &mut out);
     }
     Ok(out)
 }

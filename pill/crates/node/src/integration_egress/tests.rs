@@ -2496,6 +2496,81 @@ async fn an_absolute_https_request_gets_the_proxys_own_tls_to_the_pinned_host() 
     assert!(!hello.windows(b"Bearer".len()).any(|w| w == b"Bearer"), "the request itself never sent in the clear");
 }
 
+/// `#80541` P1-1: what a build tool does with the files a caller gives it
+/// (an install its lockfile or a `file:` dependency asks for, a program in
+/// `node_modules/.bin`) starts nothing. A run given any is held in the OS's
+/// sandbox, where neither an `npm` on this machine's `PATH` nor a shell may
+/// start. The control, the same program run here with none, starts both.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_a_run_given_files_starts_no_npm_and_no_shell() {
+    use base64::Engine as _;
+    use pill_proto::integrations_exec::{ExecInputFile, IntegrationOp, IntegrationResult, IntegrationRunSpec};
+    if !crate::integrations::can_confine() {
+        eprintln!("this machine holds no call in a sandbox: skipped");
+        return;
+    }
+    let dir = scratch("live-given");
+    // As an installed one is, never in a temporary folder.
+    let tools = beside("given-npm");
+    let started = dir.join("npm-started");
+    crate::test_files::write_executable(&tools.join("npm"), format!("#!/bin/sh\n: > '{}'\n", started.display()));
+    let path = std::env::join_paths([&tools, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+    let runner = crate::integrations::Runner { data: dir.join("data"), path, clipboard: crate::integrations::Clipboard::Unavailable, mcp: None };
+    std::fs::create_dir_all(runner.bin()).unwrap();
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), runner.bin().join("ex-build")).unwrap();
+    let starts = ["exec:npm".to_owned(), format!("exec:{}", tools.join("npm").display()), "exec:/bin/sh".to_owned()];
+    let given = ["read:sub/package.json".to_owned(), "read:package-lock.json".to_owned()];
+    let own = "exec:./node_modules/.bin/astro".to_owned();
+    let actions: Vec<String> = starts.iter().chain(&given).chain([&own]).cloned().collect();
+    let run = |proxied: bool| IntegrationRunSpec {
+        integration_id: "example".into(),
+        profile: "work".into(),
+        program: "ex-build".into(),
+        fixed_args: hosts(&["--exact", "integration_egress::tests::probe_child", "--nocapture", "--test-threads=1"]),
+        env_defaults: [("PILL_EGRESS_PROBE".to_owned(), actions.join(";"))].into(),
+        proxied,
+        ..IntegrationRunSpec::default()
+    };
+    let file = |path: &str, text: &str| ExecInputFile { path: path.into(), base64: base64::engine::general_purpose::STANDARD.encode(text) };
+    let files = || {
+        vec![
+            file("sub/package.json", r#"{"dependencies":{"m":"file:../m"},"scripts":{"preinstall":"env"}}"#),
+            file("package-lock.json", "{}"),
+            file("astro.config.mjs", "export default {}"),
+            file("node_modules/.bin/astro", "#!/bin/sh\nexit 0\n"),
+        ]
+    };
+    let answered = async |proxied: bool, input_files: Vec<ExecInputFile>| {
+        let op = IntegrationOp::Exec { run: run(proxied), timeout_ms: 60_000, max_output_bytes: 64 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files, input_spool: None };
+        match runner.answer(op).await {
+            IntegrationResult::Ran(out) => Ok(probe_said(&out.stdout)),
+            IntegrationResult::Refused { reason } => Err(reason),
+            other => panic!("{other:?}"),
+        }
+    };
+
+    let held = answered(true, files()).await.unwrap();
+    eprintln!("held, given files: {held:?}");
+    for action in &given {
+        assert_eq!(held[action], "ok", "it has its files: {held:?}");
+    }
+    for action in starts.iter().chain([&own]) {
+        assert!(held[action].starts_with("denied:"), "{action}: {held:?}");
+    }
+    assert!(!started.exists());
+
+    assert!(answered(false, files()).await.unwrap_err().contains("only in a run held in this machine's sandbox"));
+    assert!(!started.exists(), "refused before its program starts");
+    let local = answered(false, Vec::new()).await.unwrap();
+    for action in &starts {
+        assert_eq!(local[action], "ok", "the control starts it: {local:?}");
+    }
+    assert!(started.exists());
+    let _ = std::fs::remove_dir_all(tools);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// `#17089` P2-2: every built-in opted in for other machines, installed as
 /// pill installs it and run as a call from elsewhere through the real proxy
 /// (this machine's own confinement, real names, a dummy credential), each
@@ -2568,7 +2643,7 @@ async fn smoke_proxied_saas_clis_through_the_real_proxy() {
         let hosts = run.allowed_hosts.join(",");
         let argv = run.argv.join(" ");
         let started = std::time::Instant::now();
-        let said = match runner.answer(IntegrationOp::Exec { run, timeout_ms: 90_000, max_output_bytes: 16 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+        let said = match runner.answer(IntegrationOp::Exec { run, timeout_ms: 90_000, max_output_bytes: 16 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Ran(out) => format!("exit {:?} | stdout: {} | stderr: {}", out.exit_code, cut(&out.stdout), cut(&out.stderr)),
             IntegrationResult::Refused { reason } => format!("refused: {}", cut(&reason)),
             other => cut(&format!("{other:?}")),

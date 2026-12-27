@@ -1924,6 +1924,13 @@ export class Engine {
         if (req !== undefined) this.post({ op: "reply", req, value: frame.session as unknown as Json });
         break;
       }
+      case "terminal_clipboard": {
+        // Handed to whoever asked, never kept.
+        const req = this.requests.get(frame.req);
+        this.requests.delete(frame.req);
+        if (req !== undefined) this.post({ op: "reply", req, value: frame.text });
+        break;
+      }
       case "terminal_listed": {
         const req = this.requests.get(frame.req);
         this.requests.delete(frame.req);

@@ -68,15 +68,21 @@ The runner refuses these flags when a caller passes them, before anything starts
 - `--kubeconfig` (global)
 - `--repository-config` (global)
 - `--registry-config` (global)
+- `--kube-apiserver`, `--kube-token`, `--kube-ca-file`, `--kube-tls-server-name`, `--kube-insecure-skip-tls-verify`, `--kube-as-user`, `--kube-as-group` (global)
+- `-v`, `--v`, `--vmodule`, `--debug`, `--log-file`, `--log-dir`, `--repository-cache`, `--content-cache`, `--insecure-skip-tls-verify`, `--plain-http`, `--ca-file`, `--pass-credentials-all`, `--pass-credentials` (Read-only alone; see Read-only)
 
-Verified against Helm 4.3.3 (`helm --help`, `pkg/cli/environment.go`, `pkg/cmd/flags.go`): `--kubeconfig`, `--repository-config` and `--registry-config` are global with no short form; `--post-renderer` / `--post-renderer-args` exist on `install`, `template` and `upgrade` only, and are blocked everywhere. In Helm 4, `--post-renderer` names a postrenderer-type plugin (plugins run code), not an executable path. `--kubeconfig` is blocked so a caller cannot point Helm at a kubeconfig whose `exec:` credential plugin runs a program; the node's default kubeconfig (`KUBECONFIG` or `~/.kube/config`) still applies. Residual: `--kube-apiserver`, `--kube-token`, `--kube-ca-file`, `--kube-insecure-skip-tls-verify` and a chart pull's `--insecure-skip-tls-verify` / `--plain-http` are not blocked; they carry no pill secret.
+Verified against Helm 4.3.3 (`helm --help`, `pkg/cli/environment.go`, `pkg/cmd/flags.go`): `--kubeconfig`, `--repository-config` and `--registry-config` are global with no short form; `--post-renderer` / `--post-renderer-args` exist on `install`, `template` and `upgrade` only, and are blocked everywhere. In Helm 4, `--post-renderer` names a postrenderer-type plugin (plugins run code), not an executable path. `--kubeconfig` is blocked so a caller cannot point Helm at a kubeconfig whose `exec:` credential plugin runs a program; the node's default kubeconfig (`KUBECONFIG` or `~/.kube/config`) still applies.
+
+The `--kube-` connection flags are blocked at every level, as `kubectl`'s are (2026-12-27). `helm list --kube-apiserver` sent the kubeconfig's own token to the server named, with `--kube-insecure-skip-tls-verify` or with a `--kube-ca-file` of the caller's; `--kube-tls-server-name` loosens the same check, and `--kube-token` signs in as someone else. `--kube-as-user` and `--kube-as-group` act as another user where the cluster lets the member do so. `kubectl` leaves its own two to Admin; Helm's Standard and Admin otherwise do the same, and its permission list says so, so here they are blocked at every level. The machine's kubeconfig decides the cluster, and `--kube-context` picks among its own. Cost: a member who gave a server, a token or another user on the command line adds a context instead.
+
+Still open at Standard and Admin: a chart download's `--insecure-skip-tls-verify`, `--ca-file` and `--plain-http`. They can hand a saved repository or registry password to a server standing in for the real one, or send it unencrypted. `--pass-credentials-all` is open there too, and carries only a username and password given in the same call: for a saved repository Helm goes by the saved entry, and with the flag another host its index named was sent none.
 
 ## Calls from elsewhere (re-audit, 2026-12-16)
 
 Verdict: **KEEP**. Reason: `works against each member's own cluster API and chart repos: no permissions.network can name them; kubeconfig exec: plugins run code`.
 
 - **Bar 1, egress.** `permissions.network` is absent (see Notes): a cluster's API server is any host, often a private address, and chart repositories and OCI registries are any host. Under egress confinement a call from elsewhere reaches none of them, so `install`, `upgrade`, `list`, `status`, `repo update` and remote `pull` all fail. Listing hosts would only allow the few a manifest can guess, and a wildcard broad enough to work (`*`) is exactly what bar 1 forbids.
-- **Bar 3, local code.** A kubeconfig's `users[].exec` runs a credential plugin (`kubelogin`, `aws`, `gke-gcloud-auth-plugin`): refused at exec when called from elsewhere, but the cluster model depends on it. Helm 4 plugins include in-process Wasm plugins as well as subprocess plugins, so an installed plugin is code that runs; `plugin install|add|update|up` stay blocked, and `--post-renderer*` too. Residual flags `--kube-apiserver`, `--kube-token`, `--kube-insecure-skip-tls-verify`, `--plain-http` carry a caller's own values, and egress denies the hosts they name.
+- **Bar 3, local code.** A kubeconfig's `users[].exec` runs a credential plugin (`kubelogin`, `aws`, `gke-gcloud-auth-plugin`): refused at exec when called from elsewhere, but the cluster model depends on it. Helm 4 plugins include in-process Wasm plugins as well as subprocess plugins, so an installed plugin is code that runs; `plugin install|add|update|up` stay blocked, and `--post-renderer*` too. `--kube-apiserver`, `--kube-token` and `--kube-insecure-skip-tls-verify` are blocked for every caller (see Blocked flags), and egress denies any host `--plain-http` would reach.
 - **Bar 2.** `auth.flow` is `none`; Helm holds no Pill secret. `registry login` / `repo add --password` write a caller's own credentials into the profile's Helm config, which later runs reuse.
 - Helm is a local infra tool that depends on the member's kubeconfig and chart sources, which this audit keeps. Nothing new is blocked.
 - **Bar 4, smoke (once promotable).** `helm show chart oci://registry-1.docker.io/bitnamicharts/nginx` against a public OCI registry, if that host were ever allowed. Today it is refused at egress.
@@ -93,3 +99,34 @@ The verdicts above were written when an integration was reached from other machi
 On Linux every run's `HOME` is its profile's, so Helm looked for `~/.kube/config` there, found none and tried `localhost:8080`. The node now sets `KUBECONFIG` on a Linux machine's own runs: its own `KUBECONFIG` where it has one (full paths alone), else the person's `~/.kube/config`. It is said whether or not the file is there, so a kubeconfig a call from elsewhere left in the profile's `home` (its `exec:` names a program to run) is never read by a run nothing confines. A call from elsewhere is given none, as before. The node's own short list names the two integrations this is for: no manifest can ask for it. On macOS nothing changes: `HOME` is the person's there, `~/.kube/config` is found from it, and the node's own `KUBECONFIG` is not passed on.
 
 Still open: a kubeconfig whose `exec:` plugin has a sign-in of its own (`aws eks get-token`, `gke-gcloud-auth-plugin`) runs that plugin with the profile's `HOME` on Linux, where it finds no `~/.aws` or `~/.config/gcloud`.
+
+## Read-only (2026-12-27)
+
+Before this, a profile kept at Read-only ran anything not blocked: there is no sign-in here for a vendor to hold to reading. A Read-only grant on a Standard or Admin profile ran nothing at all. Both now run the list, and only the list. It is matched word for word from the call's first word, so flags go after the subcommand.
+
+20 commands: `version`, `list`, `ls`, `history`, `hist`, `search repo`, `search hub`, `show chart`, `show readme`, `show crds`, `inspect chart`, `inspect readme`, `inspect crds`, `verify`, `dependency list`, `dependency ls`, `dep list`, `dep ls`, `plugin list`, `plugin ls`.
+
+Run on 2026-12-27 with the pinned 4.3.3 against a live Kubernetes 1.31 cluster (k3s), with a release whose values, Secret and notes held a marked password. The cluster was the same after every listed command, and none printed the password.
+
+Left out:
+
+- **What prints a release's values.** `get` in every form. `status` prints the chart's notes, and with `-o json` the values and manifest too. `get metadata` is safe, but `list` and `history` say the same.
+- **`template`.** `--output-dir` writes files, and `--dry-run=server` lets a chart read the cluster's Secrets with `lookup`.
+- **`lint`.** A chart's own template can print any file named by `--set-file` or `-f`: it printed one.
+- **`repo list`.** It prints each repository's address as added, a password typed into it included. `search repo` names the repositories without it.
+- **`env`.** It prints `HELM_KUBETOKEN`.
+- **What writes.** `install`, `upgrade`, `rollback`, `uninstall`, `test` (it starts pods), `create`, `package`, `pull`, `push`, `dependency build` and `update`, `repo add`, `index`, `remove` and `update`, `registry login` and `logout`, and the other `plugin` commands. `show values` and `show all` print a chart's default values.
+
+Blocked at Read-only, on every listed command, beside the `--kube-` flags above:
+
+- `-v`, `--v` and `--vmodule`: hidden flags of the logging library. `list -v=9` logged the cluster's answer, the stored release with its password in it.
+- `--log-file` and `--log-dir`: hidden too. `--log-file` added its lines to a file that was already there.
+- `--debug`: it logs a chart's address, a password in it included.
+- `--repository-cache` and `--content-cache`: `show` writes the chart it downloads there.
+- `--insecure-skip-tls-verify` and `--plain-http`: `show` signs in to a repository or a registry with its saved password. `show chart --insecure-skip-tls-verify` sent one to a server whose certificate it could not check, and `show chart oci://… --plain-http` sent one unencrypted.
+- `--ca-file`: it names the certificates to trust. `show chart --ca-file` sent the saved password of a repository, and of an `oci://` registry, to a server standing in for the real one. A repository saved with a `--ca-file` of its own goes by that one and still works. A registry with a private certificate authority must be trusted by the machine itself to be read at Read-only.
+- `--pass-credentials-all` and `--pass-credentials`, one flag under two names: no read needs a password sent on to another host.
+
+`-v` is refused inside any one-dash word, so a namespace is given as `-n dev`, not `-ndev`.
+
+Still open: a password typed into a repository's address is printed when a chart's download fails (`repo add --username --password` keeps it out). `show readme` and `show crds` on a folder follow its links, so a link there to another file prints that file.

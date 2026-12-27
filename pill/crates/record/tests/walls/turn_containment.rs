@@ -10,6 +10,7 @@ use crate::common;
 
 use common::*;
 use pill_proto::command::*;
+use pill_proto::targets::VM_CONFINED;
 use pill_proto::*;
 use pill_record::Kept;
 
@@ -20,7 +21,30 @@ struct Lab {
 }
 
 fn lab() -> Lab {
-    let mut w = World::new();
+    lab_in(World::new())
+}
+
+/// [`lab`], its record in a file of its own, for a row written there as an
+/// older hub left it ([`unsay`]).
+fn lab_on_disk(name: &str) -> (Lab, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("pill-turn-containment-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    (lab_in(World::with(pill_record::SqliteStore::open(&path).unwrap())), path)
+}
+
+/// `fields` taken off `thread`'s row, as a hub from before they were kept
+/// left it.
+fn unsay(path: &std::path::Path, thread: &ThreadId, fields: &[&str]) {
+    let raw = rusqlite::Connection::open(path).unwrap();
+    for field in fields {
+        let written = raw.execute(&format!("UPDATE r_thread SET body = json_remove(body, '$.{field}') WHERE id = ?1"), [thread.as_str()]).unwrap();
+        assert_eq!(written, 1);
+    }
+}
+
+fn lab_in(mut w: World) -> Lab {
     let mac: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "MacBook Pro".into(), public_key: format!("sha256:{}", "01".repeat(32)) })));
     let report = pill_proto::vm::VmReport { available: true, reason: None, driver: pill_proto::vm::VmDriverKind::VirtualizationFramework, settings: pill_proto::vm::VmSettings::default(), active: Vec::new() };
     w.hub(Command::HubNodeVmReported(NodeVmReported { node: mac.clone(), report })).unwrap();
@@ -88,8 +112,46 @@ impl Lab {
 
     /// The hub says the running turn is on the machine, in its VM or not.
     fn on_mac(&mut self, thread: &ThreadId, in_vm: bool) {
-        let start = TurnStart { node: Some(self.mac.clone()), in_vm, ..self.start(thread) };
+        self.on_node(thread, &self.mac.clone(), in_vm);
+    }
+
+    fn on_node(&mut self, thread: &ThreadId, node: &NodeId, in_vm: bool) {
+        let start = TurnStart { node: Some(node.clone()), in_vm, ..self.start(thread) };
         self.w.hub(Command::HubTurnStarted(start)).unwrap();
+    }
+
+    /// A second machine, which takes remote commands.
+    fn studio(&mut self) -> NodeId {
+        let studio: NodeId = made(&self.w.ok(self.w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "02".repeat(32)) })));
+        for node in [&studio, &self.mac.clone()] {
+            self.w.ok(self.w.member(), Command::NodeRemoteCommandsConfigure(NodeRemoteCommandsConfigure { node: node.clone(), enabled: true }));
+        }
+        studio
+    }
+
+    /// `thread`'s turn run in the machine's VM and over, the thread set to run
+    /// on `then` since: left in the VM.
+    fn leaves_in_vm(&mut self, thread: &ThreadId, then: &NodeId) {
+        self.set(thread, Some(self.vm()));
+        self.wanted(thread);
+        self.on_mac(thread, true);
+        self.ends(thread);
+        self.set(thread, Some(ExecTarget::Node { node: then.clone() }));
+        let row = self.row(thread);
+        assert!(!row.turn_in_vm && !row.holds_work && row.turn_placed_in_vm.is_some(), "the premise: only where it was last placed says the VM: {row:?}");
+    }
+
+    /// `job` started by `by`: taken, or asked of someone.
+    fn goes_ahead(&mut self, by: Actor, job: Command, what: &str) {
+        let said = self.w.send(by, job);
+        assert!(matches!(said.as_ref().map(|a| &a.output), Ok(Output::Created { .. } | Output::Raised { .. })), "{what}: {said:?}");
+    }
+
+    fn not_allowed(&mut self, by: Actor, command: Command, what: &str) -> String {
+        match self.w.refused(by, command) {
+            Rejected::NotAllowed { reason } => reason,
+            other => panic!("{what}: {other:?}"),
+        }
     }
 
     /// The hub says the running turn is in the lab's cloud sandbox.
@@ -120,6 +182,15 @@ impl Lab {
         self.w.store.all::<Thread>().unwrap().into_iter().find(|t| !before.contains(&t.id)).expect("a helper").id
     }
 }
+
+/// A job for `thread`, on its own machine or on `node`.
+fn job_on(thread: &ThreadId, node: Option<&NodeId>) -> Command {
+    Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: node.cloned(), folder: None })
+}
+
+const LEFT_IN_VM: &str = "This thread's last turn ran in its Isolated VM: until its next turn starts outside that VM, commands for it, or that it starts, run on no machine outside it";
+const ITS_THREAD_LEFT_IN_VM: &str = "The last turn of the thread this command is for ran in its Isolated VM: until that thread's next turn starts outside that VM, commands for it run on no machine outside it";
+const LEFT_MOVES_NOTHING: &str = "This thread's last turn ran in its Isolated VM: until its next turn starts outside that VM, it starts and moves no threads on any machine outside it";
 
 /// A second sandbox provider of the workspace's.
 fn other_cloud(lab: &mut Lab) -> SandboxProviderId {
@@ -498,7 +569,6 @@ fn a_helper_is_held_beside_its_parents_work_past_its_parents_turn() {
 /// on the machine, starts one there.
 #[test]
 fn a_turn_in_a_vm_puts_no_work_outside_it_whatever_its_target_becomes() {
-    use pill_proto::targets::VM_CONFINED;
     let mut lab = lab();
     lab.w.ok(lab.w.member(), Command::NodeRemoteCommandsConfigure(NodeRemoteCommandsConfigure { node: lab.mac.clone(), enabled: true }));
     let web = lab.w.project("Web");
@@ -712,8 +782,8 @@ fn a_row_from_before_the_last_vm_turn_was_kept_says_none() {
 }
 
 /// No job runs on the machine for an idle thread its last turn's background
-/// work alone holds in a VM: it is told so, and that it ends with that work.
-/// One whose turn is in the VM, one set to run there, and one a thread in a VM
+/// work alone holds in a VM: it is told so, and what lets go of it. That work
+/// over, what is left of that turn holds it there still. One whose turn is in the VM, one set to run there, and one a thread in a VM
 /// asks for, are told what they always were.
 #[test]
 fn a_job_refused_for_work_left_in_a_vm_says_it_is_that_work() {
@@ -735,15 +805,384 @@ fn a_job_refused_for_work_left_in_a_vm_says_it_is_that_work() {
     assert!(lab.row(&t).turn_in_vm && lab.row(&t).holds_work, "the premise: only its work is");
     for by in [member.clone(), me] {
         let said = why(&mut lab, by);
-        assert!(said.contains("Background work") && said.contains("until it finishes"), "{said}");
+        assert!(said.contains("Background work") && said.contains("until it finishes") && said.contains("next turn starts outside"), "{said}");
     }
     lab.set(&t, Some(lab.vm()));
     assert_eq!(why(&mut lab, member.clone()), always, "set to run in the VM");
     lab.set(&t, Some(lab.on()));
     lab.works(&t, false, None);
-    if let Err(refused) = lab.w.send(member, job.clone()) {
-        assert!(!refused.to_string().contains("Isolated VM"), "its work over: {refused}");
+    assert_eq!(why(&mut lab, member.clone()), LEFT_IN_VM, "its work over");
+    lab.wanted(&t);
+    lab.on_mac(&t, false);
+    lab.goes_ahead(member, job.clone(), "a turn of it on the machine");
+}
+
+/// An idle thread whose last turn ran in a VM, set to run on a machine since,
+/// has no command run for it on any: neither its own, nor another that takes
+/// remote commands, whoever starts it, until a turn of it is placed outside
+/// the VM. A cloud sandbox job touching no machine is no such command.
+#[test]
+fn a_thread_left_in_a_vm_runs_no_command_on_any_machine_until_a_turn_is_placed_outside() {
+    for to_studio in [false, true] {
+        let mut lab = lab();
+        let (mac, studio) = (lab.mac.clone(), lab.studio());
+        let then = if to_studio { &studio } else { &mac };
+        let t = lab.thread(None);
+        lab.leaves_in_vm(&t, then);
+        let jobs = [("local", job_on(&t, None)), ("on the VM's host", job_on(&t, Some(&mac))), ("on another machine", job_on(&t, Some(&studio)))];
+        let held = |lab: &mut Lab, when: &str| {
+            for by in [lab.w.member(), World::agent(&t)] {
+                for (what, job) in &jobs {
+                    assert_eq!(lab.not_allowed(by.clone(), job.clone(), what), LEFT_IN_VM, "{when}, {what}, by {by:?}");
+                }
+            }
+        };
+        held(&mut lab, "idle");
+        let Command::JobStart(cloud) = job_on(&t, None) else { unreachable!() };
+        let cloud = Command::JobStart(JobStart { sandbox: Some(JobSandbox { upload: false, ..JobSandbox::default() }), ..cloud });
+        if let Err(refused) = lab.w.send(lab.w.member(), cloud) {
+            assert!(!refused.to_string().contains("Isolated VM"), "touching no machine: {refused}");
+        }
+        lab.wanted(&t);
+        held(&mut lab, "its next turn not placed yet");
+        lab.ends(&t);
+        held(&mut lab, "that turn over, placed nowhere");
+
+        lab.wanted(&t);
+        lab.on_node(&t, then, false);
+        for by in [lab.w.member(), World::agent(&t)] {
+            for (what, job) in &jobs {
+                lab.goes_ahead(by.clone(), job.clone(), what);
+            }
+        }
+        lab.ends(&t);
+        lab.goes_ahead(lab.w.member(), job_on(&t, Some(if to_studio { &mac } else { &studio })), "and between turns");
     }
+}
+
+/// A Hive left in a VM runs no command on a machine for a worker outside it,
+/// and starts and moves no thread on another machine, itself included. One on
+/// the bare machine, as the member, runs none for a worker left in a VM, but
+/// either moves it onto a machine: the turn placed there is what lets go of it.
+#[test]
+fn a_caller_left_in_a_vm_puts_nothing_on_another_machine_and_one_outside_moves_whom_it_left() {
+    let mut lab = lab();
+    let (mac, studio) = (lab.mac.clone(), lab.studio());
+    let web = lab.w.project("Web");
+    let hive = lab.w.hive(&web);
+    let workhorse = lab.w.project_role(&web, ProjectRole::Workhorse);
+    let worker = lab.w.thread(Some(&web), "Builds it");
+    lab.set(&worker, Some(ExecTarget::Node { node: studio.clone() }));
+    lab.wanted(&worker);
+    lab.on_node(&worker, &studio, false);
+    lab.ends(&worker);
+    let to = |thread: &ThreadId, node: &NodeId| Command::ThreadSetTarget(ThreadSetTarget { thread: thread.clone(), target: Some(ExecTarget::Node { node: node.clone() }), continue_with: None });
+    let there = Command::ThreadCreate(ThreadCreate { role: Some(workhorse), target: Some(ExecTarget::Node { node: studio.clone() }), ..new_thread(Some(&web), "Print quotes") });
+
+    lab.leaves_in_vm(&hive, &mac);
+    let me = World::agent(&hive);
+    for (what, node) in [("on the worker's machine", None), ("on another", Some(&mac))] {
+        assert_eq!(lab.not_allowed(me.clone(), job_on(&worker, node), what), LEFT_IN_VM, "{what}");
+    }
+    for (what, command) in [("a thread there", there.clone()), ("its worker moved", to(&worker, &mac)), ("itself moved", to(&hive, &studio))] {
+        assert_eq!(lab.not_allowed(me.clone(), command, what), VM_CONFINED, "{what}");
+    }
+
+    // Its next turn on the machine: it does each.
+    lab.wanted(&hive);
+    lab.on_mac(&hive, false);
+    lab.goes_ahead(me.clone(), job_on(&worker, None), "for its worker");
+    lab.goes_ahead(me.clone(), there, "a thread there");
+
+    // Its worker left in the VM: no command for it, but moved out by it, or
+    // by the member.
+    for by in [me.clone(), lab.w.member()] {
+        lab.leaves_in_vm(&worker, &mac);
+        for (what, node) in [("on its machine", None), ("on another", Some(&studio))] {
+            assert_eq!(lab.not_allowed(me.clone(), job_on(&worker, node), what), ITS_THREAD_LEFT_IN_VM, "{what}");
+        }
+        lab.w.ok(by.clone(), to(&worker, &studio));
+        assert_eq!(lab.not_allowed(me.clone(), job_on(&worker, None), "moved"), ITS_THREAD_LEFT_IN_VM, "moved, no turn of it there yet");
+        lab.wanted(&worker);
+        lab.on_node(&worker, &studio, false);
+        assert!(lab.row(&worker).turn_placed_in_vm.is_none(), "moved by {by:?}");
+        lab.goes_ahead(me.clone(), job_on(&worker, None), "a turn of it there");
+        lab.ends(&worker);
+    }
+}
+
+/// A project whose work runs on `on`, its Hive left in the machine's VM and set
+/// to run on the machine itself since, and its workers' role.
+fn left_hive(lab: &mut Lab, on: &NodeId) -> (ProjectId, ThreadId, RoleId) {
+    let mac = lab.mac.clone();
+    let web = lab.w.project("Web");
+    lab.w.ok(lab.w.member(), Command::ProjectSetTarget(ProjectSetTarget { project: web.clone(), target: Some(ExecTarget::Node { node: on.clone() }) }));
+    let hive = lab.w.hive(&web);
+    lab.leaves_in_vm(&hive, &mac);
+    let workhorse = lab.w.project_role(&web, ProjectRole::Workhorse);
+    (web, hive, workhorse)
+}
+
+fn place_of(lab: &Lab, node: &NodeId) -> PlaceId {
+    lab.w.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(node)).expect("the machine's place").id
+}
+
+fn threads(lab: &Lab) -> Vec<ThreadId> {
+    lab.w.store.all::<Thread>().unwrap().into_iter().map(|t| t.id).collect()
+}
+
+/// Every thread made since `before` runs in the machine's VM.
+fn all_in_the_vm(lab: &Lab, before: &[ThreadId], what: &str) {
+    for made in threads(lab).into_iter().filter(|t| !before.contains(t)) {
+        assert_eq!((lab.row(&made).target, lab.kept(&made)), (Some(lab.vm()), Some(Kept::Vm)), "{what}: {:?}", lab.row(&made));
+    }
+}
+
+/// A thread left in a VM starts none outside it, on that VM's own machine no
+/// more than on another: one it names is refused, and one it would inherit,
+/// from its project or a discussion's target, runs in the VM. It names no
+/// folder of that machine for one there, which would be shared into the VM, nor
+/// pins itself to the machine. A helper its harness starts is in the VM too.
+#[test]
+fn a_thread_left_in_a_vm_starts_no_thread_on_any_machine_its_own_included() {
+    for to_studio in [false, true] {
+        let mut lab = lab();
+        let (mac, studio) = (lab.mac.clone(), lab.studio());
+        let on = if to_studio { studio.clone() } else { mac.clone() };
+        let (web, hive, workhorse) = left_hive(&mut lab, &on);
+        let me = World::agent(&hive);
+        let create = |target: Option<ExecTarget>| ThreadCreate { role: Some(workhorse.clone()), target, ..new_thread(Some(&web), "Print quotes") };
+        let before = threads(&lab);
+        for named in [ExecTarget::Node { node: mac.clone() }, ExecTarget::Node { node: studio.clone() }, ExecTarget::SandboxAuto] {
+            assert_eq!(lab.not_allowed(me.clone(), Command::ThreadCreate(create(Some(named.clone()))), "named"), VM_CONFINED, "{named:?}");
+        }
+        for place in [&mac, &studio] {
+            let there = ThreadCreate { place: Some(place_of(&lab, place)), ..create(None) };
+            let _ = lab.w.send(me.clone(), Command::ThreadCreate(there));
+            all_in_the_vm(&lab, &before, "at a machine's place");
+        }
+        let inherited: ThreadId = made(&lab.w.ok(me.clone(), Command::ThreadCreate(create(None))));
+        assert_eq!(lab.row(&inherited).target, Some(lab.vm()), "inherited, its project on {on}");
+        let folder = ThreadCreate { folder: Some("/srv/private".into()), ..create(None) };
+        assert!(lab.not_allowed(me.clone(), Command::ThreadCreate(folder), "a folder").contains("runs isolated"));
+
+        let other = lab.w.project("Books");
+        lab.w.ok(lab.w.member(), Command::ProjectSetDiscussionTarget(ProjectSetDiscussionTarget { project: other.clone(), target: Some(ExecTarget::Node { node: on.clone() }) }));
+        let open = DiscussionCreate { project: other, title: "Run this".into(), first_message: "ls".into(), mentions: Vec::new(), from_thread: None };
+        lab.w.ok(me.clone(), Command::DiscussionCreate(open));
+        all_in_the_vm(&lab, &before, "threads and a discussion");
+
+        let pin = Command::ThreadPinPlace(ThreadPinPlace { thread: hive.clone(), place: Some(place_of(&lab, &mac)) });
+        assert_eq!(lab.not_allowed(me.clone(), pin, "pinned to the machine it is set to"), LEFT_MOVES_NOTHING);
+
+        // Its next turn wanted, and not placed yet: held still, and so is a
+        // helper its harness starts.
+        lab.wanted(&hive);
+        assert_eq!(lab.not_allowed(me.clone(), Command::ThreadCreate(create(Some(lab.on()))), "wanted"), VM_CONFINED);
+        let helps = lab.helper_of(&hive);
+        assert_eq!((lab.row(&helps).target, lab.kept(&helps)), (Some(lab.vm()), Some(Kept::Vm)), "its helper");
+
+        // Placed on the machine: each as from any thread there.
+        lab.on_mac(&hive, false);
+        let there: ThreadId = made(&lab.w.ok(me.clone(), Command::ThreadCreate(create(Some(lab.on())))));
+        assert_eq!((lab.row(&there).target, lab.kept(&there)), (Some(lab.on()), None));
+        let inherited: ThreadId = made(&lab.w.ok(me, Command::ThreadCreate(create(None))));
+        assert_eq!((lab.row(&inherited).target, lab.kept(&inherited)), (None, None));
+    }
+}
+
+/// Nor does it by a task: one it files for a machine, or a machine's place, is
+/// refused, and one naming neither is pinned to its VM, whatever its worker's
+/// project runs on. It dispatches, hands on, moves and adds a machine's place
+/// to none that would run outside a VM.
+#[test]
+fn a_thread_left_in_a_vm_puts_no_task_on_any_machine() {
+    for to_studio in [false, true] {
+        let mut lab = lab();
+        let (mac, studio) = (lab.mac.clone(), lab.studio());
+        let on = if to_studio { studio.clone() } else { mac.clone() };
+        let (web, hive, workhorse) = left_hive(&mut lab, &on);
+        let me = World::agent(&hive);
+        let ship = lab.w.outcome(&web, "Ship");
+        let role = Holder::Agent { role: Some(workhorse.clone()) };
+        let file = |title: &str| ItemFile { project: Some(web.clone()), holder: Some(role.clone()), auto_dispatch: Some(true), ..item_under(&ship, title) };
+        let wait = |on: WaitOn| NewWait { on, stuck_after: None, when: None, on_skip: Default::default() };
+        let needs = |place: PlaceId| WaitOn::Needs { of: Needs::Place { place } };
+
+        // The member's own, not started: for it to put somewhere.
+        let (plain, _) = lab.w.file(lab.w.member(), ItemFile { auto_dispatch: Some(false), ..file("Plain") });
+        let before = threads(&lab);
+        for node in [&mac, &studio] {
+            let place = place_of(&lab, node);
+            let named = ItemFile { target: Some(ExecTarget::Node { node: node.clone() }), ..file("Named") };
+            let at = ItemFile { place: Some(place.clone()), ..file("At its place") };
+            let needing = ItemFile { waits_on: vec![wait(needs(place.clone()))], ..file("Needs its place") };
+            for command in [named, at, needing] {
+                let what = command.title.clone();
+                assert_eq!(lab.not_allowed(me.clone(), Command::ItemFile(command), &what), VM_CONFINED, "{what}, {node}");
+            }
+            let add = Command::ItemWait(ItemWait { item: plain.clone(), on: vec![wait(needs(place))], replace: false });
+            assert_eq!(lab.not_allowed(me.clone(), add, "a place added"), VM_CONFINED, "{node}");
+        }
+        let (unnamed, _) = lab.w.file(me.clone(), file("Names none"));
+        assert_eq!(lab.w.item(&unnamed).target, Some(lab.vm()), "pinned to its VM, its project on {on}");
+        all_in_the_vm(&lab, &before, "filed");
+
+        // Dispatched, at a target named or none; handed on; moved.
+        let batch = |action: BatchAction, target: Option<ExecTarget>, auto: Option<bool>| {
+            Command::ItemBatch(ItemBatch { retention_sources: Default::default(), project: Some(web.clone()), action, items: vec![plain.clone()], role: Some(workhorse.clone()), lease_ms: None, reason: None, recheck_condition: None, auto_dispatch: auto, note: None, prompt: None, target })
+        };
+        let hold = |auto: Option<bool>| Command::ItemHold(ItemHold { retention_sources: Default::default(), item: plain.clone(), holder: role.clone(), note: None, epoch: None, auto_dispatch: auto, target: None, clear_target: false, handoff: None, handoff_post: None });
+        let books = lab.w.project("Books");
+        lab.w.ok(lab.w.member(), Command::ProjectSetTarget(ProjectSetTarget { project: books.clone(), target: Some(ExecTarget::Node { node: on.clone() }) }));
+        let moves = [
+            ("dispatched", batch(BatchAction::Dispatch, None, None)),
+            ("dispatched there", batch(BatchAction::Dispatch, Some(ExecTarget::Node { node: on.clone() }), None)),
+            ("held in a batch", batch(BatchAction::Hold, None, Some(true))),
+            ("handed on", hold(Some(true))),
+            ("handed back", hold(None)),
+            ("moved", Command::ItemMove(ItemMove { item: plain.clone(), outcome: None, project: Some(books), rank: None })),
+        ];
+        for (what, command) in moves {
+            match lab.w.send(me.clone(), command) {
+                Err(refused) => assert!(refused.to_string().contains(VM_CONFINED), "{what}: {refused}"),
+                Ok(Applied { output: Output::Batched { results, .. }, .. }) => {
+                    assert!(!results[0].ok && results[0].error.as_deref().is_some_and(|why| why.contains(VM_CONFINED)), "{what}: {results:?}");
+                }
+                Ok(applied) => panic!("{what}: taken: {:?}", applied.output),
+            }
+        }
+        all_in_the_vm(&lab, &before, "dispatched, handed on or moved");
+        assert_eq!((lab.w.item(&plain).claim, lab.w.item(&plain).project), (None, Some(web.clone())));
+
+        // A turn of it on the machine: its worker starts where the project says.
+        lab.wanted(&hive);
+        lab.on_mac(&hive, false);
+        let before = threads(&lab);
+        lab.w.ok(me, batch(BatchAction::Dispatch, None, None));
+        let started: Vec<ThreadId> = threads(&lab).into_iter().filter(|t| !before.contains(t)).collect();
+        assert_eq!(started.len(), 1);
+        assert_eq!((lab.row(&started[0]).target, lab.kept(&started[0])), (None, None));
+    }
+}
+
+/// A task a thread placed while on the machine, ready only once that thread was
+/// left in a VM, starts no worker on a machine on that thread's word: it is
+/// turned off, for the member or a Hive outside the VM to hand on.
+#[test]
+fn a_task_of_a_thread_left_in_a_vm_since_waits_for_another_word() {
+    let mut lab = lab();
+    let (mac, studio) = (lab.mac.clone(), lab.studio());
+    let web = lab.w.project("Web");
+    lab.w.ok(lab.w.member(), Command::ProjectSetTarget(ProjectSetTarget { project: web.clone(), target: Some(ExecTarget::Node { node: studio }) }));
+    let hive = lab.w.hive(&web);
+    lab.set(&hive, Some(lab.on()));
+    lab.wanted(&hive);
+    lab.on_mac(&hive, false);
+    let ship = lab.w.outcome(&web, "Ship");
+    let role = Holder::Agent { role: Some(lab.w.project_role(&web, ProjectRole::Workhorse)) };
+    let file = |title: &str| ItemFile { project: Some(web.clone()), ..item_under(&ship, title) };
+    let (first, _) = lab.w.file(lab.w.member(), file("Draft it"));
+    let after = WaitOn::Item { item: first.clone() };
+    let waits = NewWait { on: after, stuck_after: None, when: None, on_skip: Default::default() };
+    let (then, _) = lab.w.file(World::agent(&hive), ItemFile { holder: Some(role.clone()), auto_dispatch: Some(true), waits_on: vec![waits], ..file("Lay it out") });
+    assert!(lab.w.item(&then).auto_dispatch && lab.w.item(&then).target.is_none(), "the premise");
+    lab.ends(&hive);
+    lab.leaves_in_vm(&hive, &mac);
+
+    let before = threads(&lab);
+    lab.w.close(&first, "Drafted.");
+    // Its Hive is told why, in a check-in of its own; no worker is made.
+    let made: Vec<Thread> = threads(&lab).into_iter().filter(|t| !before.contains(t)).map(|t| lab.row(&t)).collect();
+    let hives = lab.w.project_role(&web, ProjectRole::Hive);
+    assert!(made.iter().all(|t| t.role.as_ref() == Some(&hives)), "none started: {made:?}");
+    assert!(made.iter().flat_map(|t| &t.queued).any(|m| m.text.contains("was last in its Isolated VM")), "its Hive told why: {made:?}");
+    assert!(!lab.w.item(&then).auto_dispatch && lab.w.item(&then).claim.is_none(), "turned off: {:?}", lab.w.item(&then));
+
+    lab.w.ok(lab.w.member(), Command::ItemHold(ItemHold { retention_sources: Default::default(), item: then.clone(), holder: role, note: None, epoch: None, auto_dispatch: Some(true), target: None, clear_target: false, handoff: None, handoff_post: None }));
+    let worker = lab.w.item(&then).claim.expect("started on the member's word").thread;
+    assert_eq!((lab.row(&worker).target, lab.kept(&worker)), (None, None));
+}
+
+/// A turn an older hub placed in a VM, running still as this one takes the
+/// record over: its row says the turn is there, and not which it was. That is
+/// kept as the turn ends, or as its work there does, so it is held as any
+/// thread left in a VM until its next turn is placed outside.
+#[test]
+fn a_vm_turn_from_before_it_was_kept_which_it_was_is_held_past_its_end() {
+    let (mut lab, path) = lab_on_disk("upgraded");
+    let mac = lab.mac.clone();
+    // How its turn goes: over; over, its work there after it; the same, with
+    // nothing on its row naming a turn.
+    for (what, works, named) in [("over", false, true), ("its work over after it", true, true), ("no turn named", true, false)] {
+        let t = lab.thread(Some(lab.vm()));
+        lab.wanted(&t);
+        lab.on_mac(&t, true);
+        let ran = lab.row(&t).turn;
+        unsay(&path, &t, &["turn_placed_in_vm"]);
+        let row = lab.row(&t);
+        assert!(row.turn_in_vm && row.turn_placed_in_vm.is_none(), "{what}, the premise: {row:?}");
+        lab.set(&t, Some(lab.on()));
+        if works {
+            lab.works(&t, true, None);
+        }
+        lab.ends(&t);
+        if works {
+            assert!(lab.row(&t).turn_in_vm && lab.row(&t).turn_placed_in_vm.is_none(), "{what}, the premise: at work there still");
+            if !named {
+                unsay(&path, &t, &["turn", "last_turn"]);
+            }
+            lab.works(&t, false, None);
+        }
+        let row = lab.row(&t);
+        assert!(!row.turn_in_vm && row.turn_placed_in_vm.is_some(), "{what}: {row:?}");
+        assert!(!named || row.turn_placed_in_vm == ran, "{what}: the turn that ran there: {row:?}");
+        assert_eq!(lab.with_helped(&t), Some(Kept::Vm), "{what}");
+        assert_eq!(lab.not_allowed(lab.w.member(), job_on(&t, Some(&mac)), what), LEFT_IN_VM, "{what}");
+        lab.wanted(&t);
+        assert_eq!(lab.with_helped(&t), Some(Kept::Vm), "{what}: its next not placed yet");
+        lab.on_mac(&t, false);
+        assert_eq!((lab.row(&t).turn_placed_in_vm, lab.with_helped(&t)), (None, None), "{what}: placed on the machine");
+        lab.ends(&t);
+        assert_eq!((lab.row(&t).turn_placed_in_vm, lab.with_helped(&t)), (None, None), "{what}: and between turns");
+    }
+}
+
+/// Only a turn that was in a VM is ever said to have been: a turn placed, or
+/// begun by its node, outside one, over a row an older hub wrote included,
+/// leaves nothing of the kind as it ends.
+#[test]
+fn a_turn_outside_a_vm_is_never_said_to_have_been_in_one() {
+    let (mut lab, path) = lab_on_disk("outside");
+    let t = lab.thread(None);
+    for begun in [false, true] {
+        if begun {
+            lab.begun(&t, false);
+        } else {
+            lab.wanted(&t);
+            lab.on_mac(&t, false);
+        }
+        assert_eq!(lab.row(&t).turn_placed_in_vm, None, "begun by its node: {begun}");
+        lab.ends(&t);
+        assert_eq!(lab.row(&t).turn_placed_in_vm, None, "over, begun by its node: {begun}");
+    }
+
+    // An older hub's turn in the VM, its work there still as the next turn is
+    // placed on the machine: neither that turn nor the work's end says it.
+    let t = lab.thread(Some(lab.vm()));
+    lab.wanted(&t);
+    lab.on_mac(&t, true);
+    lab.works(&t, true, None);
+    unsay(&path, &t, &["turn_placed_in_vm"]);
+    lab.set(&t, Some(lab.on()));
+    lab.ends(&t);
+    lab.wanted(&t);
+    assert!(lab.row(&t).turn_in_vm, "the premise: held there until it is placed");
+    lab.on_mac(&t, false);
+    lab.works(&t, false, None);
+    lab.ends(&t);
+    let row = lab.row(&t);
+    assert_eq!((row.turn_in_vm, row.turn_placed_in_vm), (false, None));
 }
 
 /// A turn let in for one provider's sandbox and set to run in another's before

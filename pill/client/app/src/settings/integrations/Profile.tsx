@@ -28,7 +28,7 @@ import { gitLabel, gitRows } from "../Git";
 import { hasFeature } from "../../features";
 import { plainWords } from "../../shell/refusals";
 import { browserAppOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftSays, pairPoll, profileBySlug, profilesOf, profileUpdate, removeProfile, testProfiles, useCatalog, useMachines, useRules } from "./api";
-import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, shownProfileName, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, ago, hostedByHub, hubName, profileLevel, profileLocked } from "./catalog";
+import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, shownProfileName, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, backendName, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, ago, hostedByHub, hubName, profileLevel, profileLocked } from "./catalog";
 import type { ConnectionRow, Entry, GitProfileConfig, Level, Machine, ProfileRow, RawWay, StatusWord, Fact } from "./types";
 import { storeNamed } from "./browserPick";
 import { openIntegrations, openSetup } from "./launch";
@@ -166,6 +166,17 @@ export function machineFacts(e: Pick<Entry, "tier"> & Partial<Pick<Entry, "raw">
   if (!m && !loaded) return [];
   const away = !!m && m.heard !== false && !m.connected;
   return [{ name: "Machine", value: machineName(machines, at) }, ...(away && m.seen ? [{ name: "Last seen", value: cap(ago(m.seen, now)) }] : [])];
+}
+
+/**
+ * The account a profile signs in as, or "" where its label only says again what the page's title and Machine row do: a
+ * Dia is "Dia on Studio server" ("Dia Browser on …" from its older sheet), titled Dia, its Machine Studio server.
+ * `loaded`: the machines have come; until then such a label waits, so its row never comes and goes.
+ */
+export function accountSays(e: Pick<Entry, "id" | "name">, p: Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label">>, machine: string | undefined, loaded = true): string {
+  const label = p.account_label ?? "";
+  const titles = p.name === backendName(e) ? [p.name, e.name] : [p.name];
+  return titles.some((t) => (machine ? label === `${t} on ${machine}` : !loaded && label.startsWith(`${t} on `))) ? "" : label;
 }
 
 /** Assistant auto re-sign-in on a profile's page: on for the whole integration, for this profile alone, or off. */
@@ -352,6 +363,8 @@ function SignIn(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
     if (pair()) return undefined;
     return { label: "Test connection", busy: testing() ? "Testing" : undefined, onPress: () => void test() };
   };
+  const where = () => machineFacts(props.entry, props.k, props.p, machines(), machines.loaded());
+  const account = () => accountSays(props.entry, props.p, where().find((f) => f.name === "Machine")?.value, machines.loaded());
   const testToo = () => authStateOf(props.p) === "unchecked" && !!s().fix && !pair();
   const checked = () => checkedSays(lastTested(`${props.entry.id}/${props.p.id}`, checkedAt(props.p)));
   const err = () => (errorSaysMore(props.p) ? healthError(props.p) : "");
@@ -363,9 +376,7 @@ function SignIn(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
         <Show
           when={pair()}
           fallback={
-            <Show when={props.p.account_label}>
-              <LRow name="Account" value={props.p.account_label} />
-            </Show>
+            <Show when={account()}>{(a) => <LRow name="Account" value={a()} />}</Show>
           }
         >
           <LRow name={props.entry.setup.extension_pair?.stores_label ?? "Browser"} value={browser()} />
@@ -387,7 +398,7 @@ function SignIn(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
             ) : undefined
           }
         />
-        <FactRows facts={machineFacts(props.entry, props.k, props.p, machines(), machines.loaded())} />
+        <FactRows facts={where()} />
         <LRow name="Last checked" value={testing() ? undefined : checked()} />
         <Show when={!testing() && err()}>
           {(e) => (

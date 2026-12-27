@@ -117,7 +117,7 @@ case "$1 $2" in
   "auth token") echo test-token ;;
   "release upload") cp "$4" "$5" '{d}/up/' ;;
   "release edit") while [ -e '{d}/gh/edit-waits' ]; do sleep 0.05; done; [ ! -e '{d}/gh/edit-fails' ] || {{ echo "HTTP 500" >&2; exit 1; }} ;;
-  "attestation verify") [ ! -e '{d}/gh/unattested' ] || {{ echo "no attestation" >&2; exit 1; }} ;;
+  "attestation verify") while [ -e '{d}/gh/attestation-waits' ]; do sleep 0.05; done; [ ! -e '{d}/gh/unattested' ] || {{ echo "no attestation" >&2; exit 1; }} ;;
   "api repos/pill-tech/pill") echo main ;;
   "api repos/pill-tech/pill/commits/tags/v1.2.3")
     if [ -e '{d}/gh/tag' ]; then cat '{d}/gh/tag'; else echo "gh: No commit found (HTTP 422)" >&2; exit 1; fi ;;
@@ -139,7 +139,9 @@ esac
     // for on stdin, and comes as `<dir>/gh/faults/<file>` says, a line for
     // each try: `<bytes> <exit> <http>`, that much more of it and no further;
     // `junk …`, that much of something else; `tells`, a 404 that says the token
-    // too; or `hang`. With no line left, all the rest of it.
+    // too; `held`, its first 4 bytes, then the rest once
+    // `<dir>/gh/download-waits` is gone; or `hang`. With no line left, all the
+    // rest of it.
     script(
         &dir.join("bin/curl"),
         &format!(
@@ -169,6 +171,10 @@ if [ -s "$faults" ]; then
   case "$a" in
     hang) exec sleep 60 ;;
     tells) printf '%s\n' "$asked" >&2; printf 404; exit 22 ;;
+    held)
+      head -c 4 "$1" >"$to"
+      while [ -e '{d}/gh/download-waits' ]; do sleep 0.05; done
+      tail -c +5 "$1" >>"$to"; b=0; c=200 ;;
     junk) head -c "$b" /dev/zero >>"$to"; a=$b; b=$c; c=$e ;;
     *) tail -c +$((from + 1)) "$1" | head -c "$a" >>"$to" ;;
   esac
@@ -179,7 +185,7 @@ tail -c +$((from + 1)) "$1" >>"$to"; printf %s "$http"
 "#
         ),
     );
-    script(&dir.join("bin/aws"), &format!("#!/bin/sh\necho \"aws $*\" >>'{d}/calls'\n"));
+    script(&dir.join("bin/aws"), &format!("#!/bin/sh\necho \"aws $*\" >>'{d}/calls'\nif [ -e '{d}/aws' ]; then . '{d}/aws'; fi\n"));
     // pill-release finds gh and aws as it does on a server: on PATH.
     script(&dir.join("bin/pill-release"), &format!("#!/bin/sh\nPATH='{d}/bin':\"$PATH\" exec '{}' \"$@\"\n", pill_release()));
     let root = root_with(&test::webauthn_primary());
@@ -239,6 +245,20 @@ impl Site {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("still {over}");
+    }
+
+    /// The progress of `session`, once it is as `wanted`.
+    async fn progress(&self, session: &Value, wanted: impl Fn(&Value) -> bool) -> Value {
+        let mut last = Value::Null;
+        for _ in 0..600 {
+            last = self.release("prepare", json!({ "session": session })).await.1;
+            if last["progress"].is_object() && wanted(&last["progress"]) {
+                assert_eq!(last["step"], last["progress"]["label"], "{last}");
+                return last["progress"].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("never so: {last}");
     }
 
     fn calls(&self) -> String {
@@ -534,6 +554,77 @@ fn set_view(gh: &Path, key: &str, value: Value) {
     let mut view: Value = serde_json::from_slice(&std::fs::read(gh.join("view")).unwrap()).unwrap();
     view[key] = value;
     std::fs::write(gh.join("view"), view.to_string()).unwrap();
+}
+
+/// A program held up at each part of a release that takes long, and what the
+/// page is told meanwhile.
+#[tokio::test]
+async fn how_far_a_release_is_is_told_while_it_is_checked_and_published() {
+    let site = site("progress");
+    let (gh, key) = (site.dir.join("gh"), test::webauthn_primary());
+    let size = |name: &str| std::fs::metadata(gh.join("dist").join(name)).unwrap().len();
+    let total: u64 = ["SHA256SUMS", DMG, TAR].iter().map(|name| size(name)).sum();
+    // All there but for the end of the disk image.
+    let there = total - size(DMG) + 4;
+
+    faults(&site, DMG, &["held"]);
+    let (downloading, attesting) = (gh.join("download-waits"), gh.join("attestation-waits"));
+    std::fs::write(&downloading, "").unwrap();
+    std::fs::write(&attesting, "").unwrap();
+    let said = site.release("prepare", json!({})).await.1;
+    let first = &said["progress"];
+    assert_eq!((&said["step"], &first["phase"], &first["phase_index"], &first["phase_total"], &first["percent"]), (&json!("Checking draft"), &json!("draft"), &json!(1), &json!(5), &Value::Null), "{said}");
+    let session = said["session"].clone();
+    let now = site.progress(&session, |p| p["phase"] == "download" && p["bytes_done"] == there).await;
+    assert_eq!((&now["label"], &now["phase_index"], &now["percent"]), (&json!("Downloading files"), &json!(3), &json!(there * 100 / total)), "{now}");
+    assert_eq!((&now["files_done"], &now["files_total"], &now["bytes_total"], &now["current_file"], &now["stalled_secs"]), (&json!(2), &json!(3), &json!(total), &json!(DMG), &Value::Null), "{now}");
+    std::fs::remove_file(&downloading).unwrap();
+    // The sums' provenance is asked for first, then each file's.
+    let now = site.progress(&session, |p| p["phase"] == "verify" && p["files_total"] == 3).await;
+    assert_eq!((&now["label"], &now["phase_index"], &now["percent"], &now["files_done"], &now["current_file"], &now["bytes_total"]), (&json!("Verifying files"), &json!(5), &json!(0), &json!(0), &json!("SHA256SUMS"), &Value::Null), "{now}");
+    std::fs::remove_file(&attesting).unwrap();
+    let mut said = site.wait(&session, "checking").await;
+    for what in ["sign-manifest", "sign-whats-new"] {
+        assert!(said.get("progress").is_none() && said.get("step").is_none(), "{said}");
+        said = site.release(what, json!({ "session": session, "assertion": tap(&key, UP_UV, &said["ask"]["challenge"]) })).await.1;
+    }
+
+    // Published: checked again, then each step; `aws` says how far it is.
+    let waits = gh.join("edit-waits");
+    for path in [&attesting, &waits] {
+        std::fs::write(path, "").unwrap();
+    }
+    let held = site.dir.join("aws-waits");
+    std::fs::write(&held, "").unwrap();
+    std::fs::write(site.dir.join("aws"), format!("case \"$3\" in *.dmg)\n  printf 'Completed 5 Bytes/31 Bytes (1 KiB/s) with 1 file(s) remaining\\r'\n  while [ -e '{}' ]; do sleep 0.05; done ;;\nesac\n", held.display())).unwrap();
+    let said = site.release("publish", json!({ "session": session, "dry_run": false })).await.1;
+    assert_eq!((&said["stage"], &said["step"], &said["progress"]["phase_index"], &said["progress"]["phase_total"]), (&json!("publishing"), &json!("Verifying files"), &json!(1), &json!(2)), "{said}");
+    let now = site.progress(&session, |p| p["files_total"] == 3).await;
+    assert_eq!((&now["phase"], &now["files_done"], &now["current_file"]), (&json!("verify"), &json!(0), &json!("SHA256SUMS")), "{now}");
+    std::fs::remove_file(&attesting).unwrap();
+    let now = site.progress(&session, |p| p["current_file"] == "Publish GitHub release").await;
+    assert_eq!((&now["phase"], &now["label"], &now["phase_index"], &now["files_done"], &now["bytes_done"], &now["percent"]), (&json!("upload"), &json!("Uploading files"), &json!(2), &json!(1), &json!(0), &json!(0)), "{now}");
+    std::fs::remove_file(&waits).unwrap();
+    let now = site.progress(&session, |p| p["bytes_done"] == 5).await;
+    let uploaded = now["bytes_total"].as_u64().unwrap();
+    assert!(uploaded > total, "and the manifest, the What's New and the channel's: {now}");
+    assert_eq!((&now["files_done"], &now["current_file"], &now["percent"]), (&json!(2), &json!(DMG), &json!(500 / uploaded)), "{now}");
+    std::fs::remove_file(&held).unwrap();
+    let said = site.wait(&session, "publishing").await;
+    assert_eq!(said["stage"], "published", "{said}");
+    assert!(said.get("progress").is_none(), "{said}");
+}
+
+#[tokio::test]
+async fn an_upload_that_fails_is_said_with_what_aws_said_of_it_alone() {
+    let site = site("progress-fails");
+    let session = site.signed(&test::webauthn_primary()).await;
+    std::fs::write(site.dir.join("aws"), "printf 'Completed 5 Bytes/31 Bytes (1 KiB/s) with 1 file(s) remaining\\r'\necho 'upload failed: refused' >&2\nexit 1\n").unwrap();
+    site.release("publish", json!({ "session": session, "dry_run": false })).await;
+    let said = site.wait(&session, "publishing").await;
+    let error = said["error"].as_str().unwrap_or_default();
+    assert!(said["stage"] == "failed" && error.contains("upload failed: refused") && error.contains("aws s3 cp"), "{said}");
+    assert!(!error.contains("PILL_PROGRESS") && !error.contains("Completed"), "{said}");
 }
 
 /// The provenance bundle CI attaches is in no `SHA256SUMS`, and is no

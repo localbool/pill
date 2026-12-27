@@ -194,7 +194,7 @@ impl AdapterExecutor for LiveExecutor {
             match call {
                 AdapterCall::Cli { profile, host, run, conflict, .. } => {
                     let files = files.ok_or(ExecFailure::NotRun)?;
-                    let op = IntegrationOp::Exec { run: *run, timeout_ms: ADAPTER_TIMEOUT_MS, max_output_bytes: ADAPTER_OUTPUT_MOST, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+                    let op = IntegrationOp::Exec { run: *run, timeout_ms: ADAPTER_TIMEOUT_MS, max_output_bytes: ADAPTER_OUTPUT_MOST, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
                     let started = std::time::Instant::now();
                     let answered = files.integration_for_profile(&host, profile.as_ref(), op, Duration::from_millis(ADAPTER_TIMEOUT_MS) + crate::integrations::ANSWER_GRACE).await;
                     match answered {

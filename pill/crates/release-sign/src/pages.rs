@@ -64,6 +64,19 @@ fn step(id: &str, number: u8, name: &str, state: &str, actions: &str, body: &str
     )
 }
 
+/// How far a step is, while it runs: the script fills it (`track`). Only
+/// its phase is read out as it changes.
+fn progress(id: &str) -> String {
+    format!(
+        r#"<div class="body progress" id="{id}" hidden>
+<p class="phase"><b role="status" id="{id}-phase"></b><span class="amount"></span></p>
+<progress class="meter" max="100" aria-labelledby="{id}-phase"></progress>
+<p class="metrics"><span class="much"></span><span class="pace"></span><span class="chip stalled" hidden><span role="status"></span><span class="amount"></span></span></p>
+<p class="file"><code></code></p>
+</div>"#
+    )
+}
+
 fn fault() -> String {
     format!(r#"<p class="fault" id="fault" role="alert" hidden>{}<span></span></p>"#, icon("fault"))
 }
@@ -178,21 +191,21 @@ pub fn release(app: &App, version: &str) -> String {
         down = icon("down"),
     );
     let steps = [
-        step("check", 1, "Check", r#"<p id="step" role="status" hidden></p>"#, r#"<button class="pri" id="prepare">Check release</button>"#, &facts),
+        step("check", 1, "Check", r#"<span class="count" id="checking-count" hidden></span>"#, r#"<button class="pri" id="prepare">Check release</button>"#, &format!("{}\n{facts}", progress("checking"))),
         step("manifest", 2, "Manifest", signed, r#"<button class="pri" id="sign-manifest" disabled>Sign with YubiKey</button>"#, ""),
         step("whats-new", 3, "What's New", signed, r#"<button class="pri" id="sign-whats-new" disabled>Sign with YubiKey</button>"#, ""),
         step(
             "publish",
             4,
             "Publish",
-            "",
+            r#"<span class="count" id="publishing-count" hidden></span>"#,
             &format!(r#"<button id="dry" disabled>Dry run</button><button class="pri" id="go" disabled>Publish v{version}</button>"#),
-            r#"<pre class="body" id="plan" tabindex="0" hidden></pre>"#,
+            &format!("{}\n<pre class=\"body\" id=\"plan\" tabindex=\"0\" hidden></pre>", progress("publishing")),
         ),
     ]
     .concat();
     let body = format!(
-        r#"<div class="title"><h1>v{version}</h1><span class="chip" id="stage" role="status">Not checked</span></div>
+        r#"<div class="title"><h1>v{version}</h1><span class="chip" id="stage"><span role="status">Not checked</span><span class="amount"></span></span></div>
 <ol class="steps" role="list">
 {steps}
 </ol>
@@ -221,7 +234,9 @@ mod tests {
         for inline in [concat!("<scr", "ipt>"), concat!("<sty", "le>"), concat!(" sty", "le="), concat!(" oncl", "ick=")] {
             assert!(!source.contains(inline), "{inline}");
         }
-        for never in [".innerHTML", "eval(", "insertAdjacentHTML", "document.write"] {
+        // Nor a style set by the script, which the page's policy refuses in an
+        // attribute.
+        for never in [".innerHTML", "eval(", "insertAdjacentHTML", "document.write", ".style", "\"style\"", "setProperty", "cssText"] {
             assert!(!super::JS.contains(never), "{never}");
         }
     }

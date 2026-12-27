@@ -529,7 +529,7 @@ impl Machine {
                 let answer = match frame {
                     HubFrame::ListFolder(order) => {
                         note("list");
-                        NodeFrame::FolderPage(FolderPage { id: order.id, path: order.path, entries: Vec::new(), after: None, error: None, node: None, failure: Default::default(), truncated: None, folders_only: None })
+                        NodeFrame::FolderPage(FolderPage { id: order.id, path: order.path, entries: Vec::new(), after: None, error: None, node: None, failure: Default::default(), truncated: None, folders_only: None, withheld: false })
                     }
                     HubFrame::ReadFile(order) => {
                         note("read");

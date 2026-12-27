@@ -696,6 +696,22 @@ other out, so Pill never offers or copies such a sign-in. That covers Cloudflare
 sign-ins and the one `railway login` gives now: sign in to those the usual way, and your own CLI's stays
 yours alone.
 
+## The Terminal, and a machine's clipboard
+
+A terminal is a real shell on one of your machines, for the workspace's owner alone, and typed in only
+while that machine's **remote commands** are on.
+
+- **Get clipboard** reads the text on that machine's clipboard, only as you press it. The hub asks for the
+  owner alone; the machine refuses while its remote commands are off, and a cloud sandbox has none to
+  give. The machine's own tool is started by its arguments with no shell (`pbpaste`; `wl-paste`, `xclip`
+  or `xsel`; `Get-Clipboard`), killed after 3 seconds, and more than 1 MiB is refused whole.
+- What was on it goes to the device that asked and is kept nowhere on the way: not in the record, not in
+  a log. The screen says how much was copied, never what.
+- **Nothing a program prints can ask for a clipboard.** A program may put text on this device's (OSC 52),
+  only from the terminal on screen that the keyboard is in; its question for what is there is answered by
+  nobody, and a copy in output drawn again is not made again. In the phone apps both kinds of copy stay on
+  this device: iOS keeps them off your other ones, and Android 13 and later never shows them.
+
 ## Looking for past sessions
 
 To offer your past sessions to Memory, a machine's node counts the files in each harness's own folder
@@ -835,6 +851,22 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   request body from its standard input would otherwise act on words no Read-only subcommand list
   ever saw. Only a CLI whose manifest says its Read-only subcommands read their input as data
   (`runtime.allow_read_only_stdin`: Betterleaks scans or scrubs it) takes it at Read-only.
+- **Files given to it.** A call may put files of its own thread's in the folder its program starts
+  in (`input_files`) only where the integration's manifest says so (`runtime.allow_input_files`:
+  Cloudflare alone among the built-ins), above Read-only, and never beside a secret lease or a call
+  that waits on a member's approval, which are given for the call's words. A tool's own
+  configuration read from there could undo what its manifest blocks, or run code beside its
+  credentials: so no run is given `.git`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `bunfig.toml`,
+  `.env`, `.env.*` or `.envrc`, nor what its manifest blocks (`runtime.blocked_input_files`:
+  Cloudflare's `cloudflare.config.*` and a top-level `package.json`). No list of names covers all
+  that a build tool runs as code (`cf deploy` installs what a given lockfile names), so every call
+  given files is held as this section says, one from a thread on the machine that keeps the
+  integration too: its own folder, the network its manifest names, and no shell, `npm` or other
+  program of the machine's. Its own interpreter still starts (Node, for `cf`). The machine refuses
+  files for a run not held so, and one that cannot hold a run is given none. A call there given no
+  files is not held: it runs as that machine's user, on what that user can read. The files are read
+  held to the thread's own folders, refused on the hub before one is read and again on the machine
+  that runs it, never executable, and gone when the run ends.
 - **What is left.** Said plainly:
   - Inside a tunnel's TLS the proxy sees nothing. A request whose `Host` names another site of the
     same CDN than its `server_name` does is the CDN's to refuse.

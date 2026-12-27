@@ -7,7 +7,9 @@
 // WAV (a local model, chat audio), what the mic hears is streamed to the hub
 // as it is heard, through an audio worklet (`pcm.ts`):
 // nothing is left to decode or send whole once the member stops, and a
-// recording of any length crosses a pill.link relay. Anywhere else, the
+// recording of any length crosses a pill.link relay. On a slow line through
+// one (`isSlowRelay`), 256 kb/s of PCM would never keep up: there, where the
+// hub reads what a browser records (`hubConverts`), and anywhere else, the
 // browser's recorder records, and the recording goes once they stop: whole
 // where it is short, else in pieces (`send.ts`).
 
@@ -15,11 +17,11 @@ import { createSignal, untrack } from "solid-js";
 import type { Pill, Row } from "@pill/sync";
 import type { DictationResult } from "@pill/sync";
 import { relayFragment } from "../files/stream";
-import { hubSaidFeatures, hubTakesRecordings, link, mayCrossRelay, status, the } from "../sync";
+import { hubSaidFeatures, hubTakesRecordings, isSlowRelay, link, mayCrossRelay, status, the } from "../sync";
 import { WORKLET, startCapture } from "./capture";
 import type { AudioContextLike, CaptureDeps, WorkletNodeLike } from "./capture";
 import { DICTATION_STREAM_SECONDS_OLDER } from "../../../sync/src/dictation.js";
-import { PCM_MOST, PCM_RATE, hubTakesStreams, mayStream, streamId, toBase64 } from "./pcm";
+import { PCM_MOST, PCM_RATE, hubConverts, hubTakesStreams, mayStream, streamId, toBase64 } from "./pcm";
 import type { PieceHub } from "./pcm";
 import workletUrl from "./pcm-worklet.ts?worker&url";
 import { demoLevel, openMeter } from "./meter";
@@ -109,6 +111,22 @@ export function pickType(can: (t: string) => boolean): string {
   return TYPES.find((t) => can(t)) ?? "";
 }
 
+/** What speech is recorded at on a slow line through a relay, in bits a second: clear to a speech model, 180 KB a minute. */
+export const SLOW_SPEECH_BITS = 24_000;
+
+/** A recorder of `stream` as `type` ("": the browser's own), at `SLOW_SPEECH_BITS` when `slow`, where the browser takes a rate. */
+export function openRecorder(Recorder: new (stream: MediaStream, options?: MediaRecorderOptions) => MediaRecorder, stream: MediaStream, type: string, slow: boolean): MediaRecorder {
+  const as = type ? { mimeType: type } : undefined;
+  if (slow) {
+    try {
+      return new Recorder(stream, { ...as, audioBitsPerSecond: SLOW_SPEECH_BITS });
+    } catch {
+      // Not at that rate: at the browser's own.
+    }
+  }
+  return new Recorder(stream, as);
+}
+
 /** Whether the dictation row says speech can be written down. */
 export function configured(row: Row | null | undefined): boolean {
   const t = (row?.transcription as Row | undefined) ?? {};
@@ -129,11 +147,16 @@ const STATUS_WAIT_MS = 1_000;
 /** How long a recording made waits for the line, and for the same, before it is said not to have gone: it is kept. */
 const SEND_STATUS_WAIT_MS = 20_000;
 
-/** Whether an older hub on the line now takes streamed recordings, as it said; a read that failed is asked again next time. */
-let streamsAt: { pill: Pill; link: number; streams: Promise<boolean | null> } | null = null;
+/** What the hub on the line now said of how it takes speech: whether an older one takes streamed recordings, and whether it converts them. */
+interface HubSaid {
+  streams: boolean;
+  converts: boolean;
+}
+/** Asked once a line; a read that failed is asked again next time. `now`: what it said, once it has. */
+let saidAt: { pill: Pill; link: number; said: Promise<HubSaid | null>; now?: HubSaid | null } | null = null;
 
 /** Null where none answered. */
-function hubStreams(): Promise<boolean | null> {
+function hubStatus(): Promise<HubSaid | null> {
   let pill: Pill;
   try {
     pill = the();
@@ -141,22 +164,38 @@ function hubStreams(): Promise<boolean | null> {
     return Promise.resolve(null);
   }
   const at = untrack(link);
-  if (!streamsAt || streamsAt.pill !== pill || streamsAt.link !== at) {
-    const streams = pill.dictationStatus().then(hubTakesStreams, () => null);
-    const asked = { pill, link: at, streams };
-    streamsAt = asked;
-    void streams.then((said) => {
-      if (said === null && streamsAt === asked) streamsAt = null;
+  if (!saidAt || saidAt.pill !== pill || saidAt.link !== at) {
+    const said = pill.dictationStatus().then(
+      (s): HubSaid => ({ streams: hubTakesStreams(s), converts: hubConverts(s) }),
+      () => null,
+    );
+    const asked: NonNullable<typeof saidAt> = { pill, link: at, said };
+    saidAt = asked;
+    void said.then((now) => {
+      asked.now = now;
+      if (now === null && saidAt === asked) saidAt = null;
     });
   }
-  return streamsAt.streams;
+  return saidAt.said;
+}
+
+/**
+ * Whether the hub makes a WAV of what a browser records, as it said within `most` ms: false where it did not say. What
+ * `dictation_chunked_audio` takes, it may still have no `ffmpeg` to read.
+ */
+async function converts(most: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), most)));
+  const said = await Promise.race([hubStatus(), late]);
+  clearTimeout(timer);
+  return said?.converts === true;
 }
 
 /** How the hub takes a recording: known from its welcome, or asked of an older one; `unknown` where neither came. */
 function hubTakes(): Promise<HubTakes> {
   if (hubTakesRecordings()) return Promise.resolve("recorded");
   // Read once it answered: welcomed meanwhile (the line was coming back), it may have said it after all.
-  return hubStreams().then((streams) => takesOf({ welcomed: untrack(hubSaidFeatures), recordings: hubTakesRecordings(), streams }));
+  return hubStatus().then((said) => takesOf({ welcomed: untrack(hubSaidFeatures), recordings: hubTakesRecordings(), streams: said && said.streams }));
 }
 
 /** `hubTakes` for a recording about to go, once the line is there to take it: waited for a while. */
@@ -223,7 +262,7 @@ const session = createSession(
     can: () => typeof MediaRecorder !== "undefined" && !!navigator.mediaDevices?.getUserMedia,
     getStream: () => navigator.mediaDevices.getUserMedia({ audio: true }),
     type: () => pickType((t) => MediaRecorder.isTypeSupported(t)),
-    recorder: (stream, type) => new MediaRecorder(stream as MediaStream, type ? { mimeType: type } : undefined) as unknown as RecorderLike,
+    recorder: (stream, type) => openRecorder(MediaRecorder, stream as MediaStream, type, isSlowRelay()) as unknown as RecorderLike,
     // Whole where it is short, else in pieces, however long and whatever the line (`send.ts`).
     send: async (chunks, type, ctx, signal) => {
       const recorded = type || "audio/webm";
@@ -233,6 +272,10 @@ const session = createSession(
         get most() {
           return messageMost();
         },
+        get lowBandwidth() {
+          return isSlowRelay();
+        },
+        converts: () => converts(SEND_STATUS_WAIT_MS),
         takes: () => takesNow(signal ? () => signal.aborted : undefined),
         hub: pieceHub(ctx),
         whole: (bytes, mime) => sendWhole(bytes, mime, ctx),
@@ -242,7 +285,8 @@ const session = createSession(
     },
     // Streamed as it is heard: only for a WAV (a cloud transcriptions endpoint takes the recording as recorded), where
     // the hub says it takes it and the browser has an audio worklet. Anything else records as before, and so does a hub
-    // that has said nothing yet: a recording is never held to an older hub's ten minutes on a guess.
+    // that has said nothing yet: a recording is never held to an older hub's ten minutes on a guess. A slow line through a
+    // relay records too, a tenth of the bytes, but only where the hub said it can read that.
     capture: async (stream, ctx) => {
       const g = globalThis as unknown as Record<string, unknown>;
       const Context = (g.AudioContext ?? g.webkitAudioContext) as AudioContextClass | undefined;
@@ -250,6 +294,7 @@ const session = createSession(
       if (!mayStream({ wav: asWav, worklet, hub: true })) return null;
       const takes = await knownTakes(hubTakes, STATUS_WAIT_MS);
       if (!mayStream({ wav: asWav, worklet, hub: takes === "recorded" || takes === "pcm" })) return null;
+      if (takes === "recorded" && isSlowRelay() && (await converts(STATUS_WAIT_MS))) return null;
       return startCapture(stream, captureDeps(Context!, ctx, takes));
     },
     // Never awaited: an older hub, or none, is passed over.
@@ -286,7 +331,14 @@ export function toggle(who: string, row: Row | null | undefined, onText: (text: 
   if (phase() === "idle") {
     asWav = wantsWav(row);
     // Asked while the browser asks for the microphone, so the press waits on neither.
-    if (configured(row)) void hubTakes();
+    if (configured(row)) {
+      void hubTakes();
+      if (asWav && isSlowRelay()) {
+        // A hub that had no converter may have installed one since.
+        if (saidAt?.now?.converts === false) saidAt = null;
+        void hubStatus();
+      }
+    }
   }
   return session.toggle(who, configured(row), onText, onSetup, ctx);
 }

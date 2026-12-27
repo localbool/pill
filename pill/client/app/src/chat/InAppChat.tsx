@@ -16,7 +16,7 @@ import type { JSX } from "@solidjs/web";
 import mascot from "../design/pill-dev-mascot-small.svg?url";
 import { go, goBack, openThread, phone, previousPlace } from "../route";
 import { backLabelFor, liveNames } from "../shell/backLabel";
-import { send } from "../sync";
+import { isSlowRelay, mayCrossRelay, send } from "../sync";
 import { useModel } from "../model";
 import { ASSISTANT_NAME, Ic, str } from "../ui";
 import { Btn, IconBtn } from "../kit/Button";
@@ -276,7 +276,11 @@ export function InAppChat(): JSX.Element {
         setFiles((fs) => fs.map((f) => (f.key === key ? { ...f, id: `att_stand_in_${key}`, up: false } : f)));
         continue;
       }
-      void uploadFile((n, args) => send(n, args).answer as Promise<{ ok: boolean; output?: unknown; reason?: unknown }>, file, file.name || "File", file.type || "application/octet-stream")
+      void uploadFile((n, args) => send(n, args).answer as Promise<{ ok: boolean; output?: unknown; reason?: unknown }>, file, file.name || "File", file.type || "application/octet-stream", {
+        // Relay pieces on a slow line alone: on any other it goes as it always has here.
+        relay: () => isSlowRelay() && mayCrossRelay(),
+        slow: isSlowRelay,
+      })
         .then((kept) => setFiles((fs) => fs.map((f) => (f.key === key ? { ...f, id: kept.id, name: kept.name, media_type: kept.mime, up: false } : f))))
         .catch((e: unknown) => {
           setFiles((fs) => fs.filter((f) => f.key !== key));

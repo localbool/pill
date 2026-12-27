@@ -45,7 +45,9 @@
     "otaCheckNow": {"platforms": ["ios", "android"], "introduced_in": "1.0.0", "fallback_safe": true, "required_args": []},
     "otaApplyStaged": {"platforms": ["ios", "android"], "introduced_in": "1.0.0", "fallback_safe": true, "required_args": []},
     "otaConfirmBoot": {"platforms": ["ios", "android"], "introduced_in": "1.0.0", "fallback_safe": false, "required_args": []},
-    "otaRollbackToBundled": {"platforms": ["ios", "android"], "introduced_in": "1.0.0", "fallback_safe": true, "required_args": []}
+    "otaRollbackToBundled": {"platforms": ["ios", "android"], "introduced_in": "1.0.0", "fallback_safe": true, "required_args": []},
+    "clipboardWrite": {"platforms": ["ios", "android"], "introduced_in": "1.0.3", "fallback_safe": true, "required_args": ["text"]},
+    "clipboardRead": {"platforms": ["ios", "android"], "introduced_in": "1.0.3", "fallback_safe": true, "required_args": []}
   },
   "events": {
     "appUrlOpen": {"platforms": ["ios", "android"], "introduced_in": "1.0.0", "fallback_safe": true},

@@ -781,6 +781,22 @@ export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePl
           },
         }
       : {}),
+    // As the menu above: an app from before these refuses them, and the page's own clipboard is asked.
+    ...(typeof plugin?.clipboardWrite === "function" && typeof plugin.clipboardRead === "function"
+      ? {
+          clipboard: {
+            async write(text: string, sensitive = false) {
+              const out = await call("clipboardWrite", { text, sensitive });
+              return out ? out.ok === true : null;
+            },
+            async read() {
+              const got = await call("clipboardRead");
+              if (got?.status === "blocked" || got?.status === "empty") return { status: got.status };
+              return typeof got?.text === "string" ? { status: "ok", text: got.text } : null;
+            },
+          },
+        }
+      : {}),
     // `call` answers null where the app has no such method (one from before it): no catcher, never an error.
     async oauthCaptureStart(req) {
       const got = await call("oauthCaptureStart", { ...req });

@@ -1009,6 +1009,39 @@ async fn a_helpers_leave_is_judged_while_every_shared_reader_is_held() {
     stopped(hub, dir).await;
 }
 
+/// Whether a helper given leave runs on the bare machine ([`asks::runs_bare`]):
+/// one of the thread that asked, neither of them in an Isolated VM or left in
+/// one. Any other, and one that cannot be read, is taken for one that does
+/// not, so nothing lets go of the VM it last ran in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_helper_runs_on_the_bare_machine_only_where_the_record_says_so() {
+    let (hub, owner, dir) = hub_that_runs("runs-bare").await;
+    let (helper, parent, other) = (resting_thread(&hub, &owner, "Helps").await, resting_thread(&hub, &owner, "Leads").await, resting_thread(&hub, &owner, "Another").await);
+    hub.settle().await;
+    let raw = rusqlite::Connection::open(crate::Config::at(&dir).record_path()).unwrap();
+    raw.busy_timeout(SOON).unwrap();
+    let patch = |thread: &ThreadId, with: serde_json::Value| assert_eq!(raw.execute("UPDATE r_thread SET body = json_patch(body, ?1) WHERE id = ?2", [with.to_string().as_str(), thread.as_str()]).unwrap(), 1);
+    let bare = |under: &ThreadId| {
+        let (record, helper, under) = (hub.record.clone(), helper.clone(), under.clone());
+        async move { asks::runs_bare(&record, &helper, &under).await }
+    };
+    assert!(!bare(&parent).await, "no helper of its");
+    patch(&helper, serde_json::json!({ "parent": { "thread": parent, "as": "helper" } }));
+    assert!(bare(&parent).await, "its helper, both on the machine");
+    assert!(!bare(&other).await, "another's");
+    let turn = "trn_01JD0000000000000000000001";
+    for (what, thread) in [("itself left in a VM", &helper), ("whom it helps left in one", &parent)] {
+        patch(thread, serde_json::json!({ "turn_placed_in_vm": turn }));
+        assert!(!bare(&parent).await, "{what}");
+        patch(thread, serde_json::json!({ "turn_placed_in_vm": null }));
+        assert!(bare(&parent).await, "{what}, and let go of");
+    }
+    assert_eq!(raw.execute("UPDATE r_thread SET body = '{}' WHERE id = ?1", [helper.as_str()]).unwrap(), 1);
+    assert!(!bare(&parent).await, "a helper that cannot be read");
+    drop(raw);
+    stopped(hub, dir).await;
+}
+
 /// What one thread's turn needs of the record, slow to be read, holds up
 /// that turn alone: the loop takes its other messages, and other threads'
 /// turns are prepared, handed and taken meanwhile. Read, it is handed once.

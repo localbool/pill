@@ -8,6 +8,7 @@ import { Ic } from "../../ui";
 import { LRow, LRows } from "../DetailParts";
 import { LWords } from "../Form";
 import type { PlaceRef } from "./AccessSheet";
+import { accessInRow } from "./catalog";
 
 /** Fewer places than this are all shown; fewer alike than `ALIKE` are never put together. */
 const MANY = 7;
@@ -68,7 +69,8 @@ export function AccessRows(props: {
     <LRow
       name={p.x.pl.name}
       class={p.under ? "um-int-acc-u" : undefined}
-      value={p.x.says}
+      line={accessInRow(p.x.says).line}
+      value={accessInRow(p.x.says).value}
       label={`${props.of} in ${p.x.pl.name}`}
       data={{ "data-acc-place": p.x.pl.key }}
       onOpen={() => {
@@ -85,9 +87,9 @@ export function AccessRows(props: {
       <Show when={g().same.length}>
         <li>
           <button type="button" class="us-row um-int-acc-g" aria-expanded={open() ? "true" : "false"} onClick={() => setOpen(!open())}>
-            <LWords name={whoWords(g().same, g().apart.length > 0)} />
+            <LWords name={whoWords(g().same, g().apart.length > 0)} line={accessInRow(g().says).line} />
             <span class="us-row-e">
-              <span class="us-row-v">{g().says}</span>
+              <span class="us-row-v">{accessInRow(g().says).value}</span>
               <Ic i="i-down" class="ic s" />
             </span>
           </button>

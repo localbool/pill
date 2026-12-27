@@ -1991,3 +1991,100 @@ pub async fn said_gone(hub: &pill_hub::Hub, node: &NodeId) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
+
+/// What a machine answers to an order for a run's `input_files`: a page of a
+/// folder or a piece of a file, read off the disk by the node's own code,
+/// held to what the hub sent with it (its places, the threads it may see)
+/// and, for a path that is not absolute, to `own`, the folder that machine
+/// gave the thread. None for any other order. The hub never asks for more
+/// than the thread itself may read there.
+pub fn reads_inputs(own: Option<&Path>, thread: &ThreadId, frame: &HubFrame) -> Option<NodeFrame> {
+    let held = |unrestricted: bool, of: &Option<ThreadId>, allowed: &Option<Vec<String>>| {
+        assert!(!unrestricted, "never any file of the machine: {frame:?}");
+        assert_eq!(of.as_ref(), Some(thread));
+        assert_eq!(allowed.as_deref(), Some(&[thread.to_string()][..]), "held to the threads it sees");
+        pill_files::Walls::of(Path::new("/no-such-node-data"), allowed.as_deref().unwrap_or_default())
+    };
+    let placed = |path: &str| match own {
+        Some(own) if !path.starts_with('/') => own.join(path).to_string_lossy().into_owned(),
+        _ => path.to_owned(),
+    };
+    match frame {
+        HubFrame::ListFolder(order) => {
+            let walls = held(order.unrestricted, &order.thread, &order.allowed_threads);
+            let asked = pill_proto::wire::ListFolder { path: placed(&order.path), ..order.clone() };
+            Some(NodeFrame::FolderPage(pill_files::list_in_walled(&asked, own, None, Some(&walls))))
+        }
+        HubFrame::ReadFile(order) => {
+            let walls = held(order.unrestricted, &order.thread, &order.allowed_threads);
+            let asked = pill_proto::wire::ReadFile { path: placed(&order.path), ..order.clone() };
+            Some(NodeFrame::FilePiece(pill_files::read_in_walled(&asked, own, None, Some(&walls))))
+        }
+        _ => None,
+    }
+}
+
+/// The token every run's files are staged under by [`InputsTaken`].
+pub const INPUTS_TOKEN: &str = "00112233445566778899aabbccddeeff";
+
+/// The files a stand-in machine is given for a run, as its order carries
+/// them or staged first.
+#[derive(Default)]
+pub struct InputsTaken {
+    pub files: std::collections::BTreeMap<String, Vec<u8>>,
+    /// Those that came whole, held to their SHA-256.
+    whole: std::collections::BTreeSet<String>,
+    pub pieces: usize,
+    pub released: bool,
+}
+
+impl InputsTaken {
+    /// The answer to an order that stages a piece or lets go of them; none
+    /// for any other.
+    pub fn take(&mut self, op: &pill_proto::integrations_exec::IntegrationOp) -> Option<pill_proto::integrations_exec::IntegrationResult> {
+        use base64::Engine as _;
+        use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, EXEC_INPUT_PIECE_MOST};
+        use sha2::Digest as _;
+        match op {
+            IntegrationOp::StageInputPiece { token, path, offset, base64, last, sha256 } => {
+                assert_eq!(token.as_deref(), (self.pieces > 0).then_some(INPUTS_TOKEN));
+                self.pieces += 1;
+                let piece = base64::engine::general_purpose::STANDARD.decode(base64).unwrap();
+                assert!(piece.len() <= EXEC_INPUT_PIECE_MOST && !self.whole.contains(path));
+                let file = self.files.entry(path.clone()).or_default();
+                assert_eq!(*offset, file.len() as u64, "{path}: each piece in turn");
+                file.extend(piece);
+                let sha: String = sha2::Sha256::digest(&*file).iter().map(|b| format!("{b:02x}")).collect();
+                assert_eq!(sha256.as_deref(), last.then_some(sha.as_str()), "{path}");
+                if *last {
+                    self.whole.insert(path.clone());
+                }
+                Some(IntegrationResult::InputStaged { token: INPUTS_TOKEN.into(), bytes: self.files.values().map(|file| file.len() as u64).sum() })
+            }
+            IntegrationOp::ReleaseInputSpool { token } => {
+                assert_eq!(token, INPUTS_TOKEN);
+                self.released = true;
+                Some(IntegrationResult::InputReleased)
+            }
+            IntegrationOp::Exec { input_files, input_spool, .. } => {
+                assert_eq!(input_spool.as_deref(), (self.pieces > 0).then_some(INPUTS_TOKEN));
+                assert_eq!(self.whole.len(), self.files.len(), "every file whole before the run");
+                assert!(input_files.is_empty() || self.pieces == 0, "in the order or staged, never both");
+                for file in input_files {
+                    self.files.insert(file.path.clone(), base64::engine::general_purpose::STANDARD.decode(&file.base64).unwrap());
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Files made under `root`, folders and all.
+pub fn made_under(root: &Path, files: &[(&str, &[u8])]) {
+    for (path, bytes) in files {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, bytes).unwrap();
+    }
+}

@@ -3,7 +3,7 @@
 //   and a paste holds no mark of its own (against xterm.js itself: `terminal-replay.test.mjs`);
 // - a program's copy (OSC 52): written, never read back;
 // - input: numbered from 1 by a viewer, never 0, each piece at most 64 KiB of base64; a size sent only when it changed
-//   and can be drawn; Ctrl and Alt fold a touch key;
+//   and can be drawn (a finger's keys: `terminal-keys.test.mjs`);
 // - theme: Dark and Light from the brand's palette, every text colour 4.5:1 on its ground, no orange;
 // - labels: tokens, never a sentence;
 // - the registry (N2): one subscribe per terminal however many screens hold it, a later screen given what was kept,
@@ -37,10 +37,10 @@ const { DISCONNECTED, LostSandboxes, awayWords, nodesAway, readSandboxes, sandbo
 const { LateFit, MISSED_MS, Watch, exitOf, paneAfter, paneOf: paneFor, paneRefused } = await load("pane.ts");
 const { createCloser, createSlots, doneWithin, oneAtATime } = await load("screen.ts");
 const { SessionList } = await load("sessionList.ts");
-const { INPUT_BYTES_MOST, ViewerInput, inputPieces, sizeToSend, textBytes, toBase64, fromBase64, withModifiers, arrowKey } = await load("input.ts");
+const { INPUT_BYTES_MOST, ViewerInput, inputPieces, sizeToSend, textBytes, toBase64, fromBase64 } = await load("input.ts");
 const { termColors, termGround, contrast, TEXT_COLORS, fontStep } = await load("theme.ts");
 const { labelOf, placeOf, programOf, wordsOf } = await load("labels.ts");
-const { createRegistry } = await load("registry.ts");
+const { GIVEN_BYTES_MOST, createRegistry } = await load("registry.ts");
 
 const ST = "\x1b\\";
 const ANSWERS = ["\x1b[?1;2c", "\x1b[?62;22c", "\x1b[>0;276;0c", `\x1bP!|00000000${ST}`, "\x1b[0n", "\x1b[?2026;2$y", "\x1b[4;2$y", `\x1bP1$r2 q${ST}`, `\x1bP0$r${ST}`, "\x1b]10;rgb:f4f4/f4f4/f1f1\x07", `\x1b]11;rgb:1d1d/1e1e/1b1b${ST}`, "\x1b]12;rgb:0/0/0\x07", "\x1b]4;1;rgb:ff/00/00\x07", "\x1b]52;c;c2VjcmV0\x07", "\x1b]52;c;\x07"];
@@ -124,6 +124,7 @@ test("reasons: each is drawn as a token, by the words Wave 1 refuses with; one w
   const proto = readFileSync(resolve(SRC, "../../../../crates/proto/src/terminal.rs"), "utf8");
   const said = (name) => proto.match(new RegExp(`pub const ${name}: &str = "([^"]*)"`))[1];
   assert.equal(wordOf(said("TERMINAL_NODE_TOO_OLD"), ""), "Update needed");
+  assert.equal(wordOf(said("TERMINAL_CLIPBOARD_NODE_TOO_OLD"), ""), "Update needed");
   assert.equal(wordOf(said("TERMINAL_REMOTE_OFF"), ""), "Remote commands off");
   assert.equal(wordOf(said("TERMINAL_NOT_FOUND"), ""), "Closed");
   assert.equal(wordOf(said("TERMINAL_MACHINE_OFFLINE"), ""), "Offline");
@@ -265,6 +266,10 @@ test("a pane's tools: one that leaves takes back only its own, in whichever orde
   slots.put(0, b, false);
   assert.equal(slots.at(0), null);
   assert.equal(slots.at(1), null);
+  // By a terminal's own key too, one kept off screen beside the one shown.
+  slots.put("n/t1", a, true);
+  slots.put("n/t2", b, true);
+  assert.deepEqual([slots.at("n/t1"), slots.at("n/t2")], [a, b]);
 });
 
 /** A closer whose machine answers when the test says so. */
@@ -307,6 +312,20 @@ test("close: an idle one closes once its machine says so; one it can't speak for
   assert.deepEqual(log.closed, ["a", "b", "d"], "already gone: its tab goes");
   await closer.want(T("e", { exited: true }));
   assert.equal(log.closed.at(-1), "e");
+});
+
+test("restart: one asked about and let go of (`closed`) as it goes ahead leaves the next one free to ask", async () => {
+  const { closer, waits, log } = closing();
+  for (const id of ["a", "b"]) {
+    const done = closer.want(T(id));
+    waits.shift().yes(T(id, { busy: true }));
+    await done;
+    assert.equal(log.asked?.t.id, id, `${id} is asked about`);
+    closer.yes();
+    closer.closed(T(id));
+    assert.equal(log.asked, null);
+  }
+  assert.deepEqual(log.closed, ["a", "b"]);
 });
 
 test("close: a question cancelled stays so, whatever comes back later; another tab's close goes on", async () => {
@@ -670,25 +689,6 @@ test("resize: sent only when columns or rows changed, and never for a pane that 
   assert.equal(sizeToSend(null, { cols: 80, rows: 0 }), null);
 });
 
-test("touch keys: Ctrl folds a letter to its control character, Alt leads with Escape", () => {
-  assert.equal(withModifiers("c", { ctrl: true, alt: false }), "\x03");
-  assert.equal(withModifiers("C", { ctrl: true, alt: false }), "\x03");
-  assert.equal(withModifiers("[", { ctrl: true, alt: false }), "\x1b");
-  assert.equal(withModifiers("b", { ctrl: false, alt: true }), "\x1bb");
-  assert.equal(withModifiers("x", { ctrl: true, alt: true }), "\x1b\x18");
-  assert.equal(withModifiers("ab", { ctrl: true, alt: false }), "ab");
-  assert.equal(withModifiers("/", { ctrl: true, alt: false }), "\x1f", "Ctrl+/ undoes in a shell and in emacs");
-});
-
-test("touch keys: an arrow alone, in application mode, and with Ctrl or Alt held as a hardware keyboard says it", () => {
-  const none = { ctrl: false, alt: false };
-  assert.deepEqual(["Up", "Down", "Right", "Left"].map((k) => arrowKey(k, false, none)), ["\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D"]);
-  assert.equal(arrowKey("Up", true, none), "\x1bOA");
-  assert.deepEqual(["Up", "Down", "Right", "Left"].map((k) => arrowKey(k, true, { ctrl: true, alt: false })), ["\x1b[1;5A", "\x1b[1;5B", "\x1b[1;5C", "\x1b[1;5D"]);
-  assert.equal(arrowKey("Left", false, { ctrl: false, alt: true }), "\x1b[1;3D");
-  assert.equal(arrowKey("Left", false, { ctrl: true, alt: true }), "\x1b[1;7D");
-});
-
 test("theme: Dark on Ink 2, Light on Paper 2, every text colour 4.5:1 or more, no orange", () => {
   const dark = termColors("ink");
   const light = termColors("paper");
@@ -761,11 +761,11 @@ test("registry: two screens of one terminal are one subscribe; the later is give
   const hb = reg.hold("n1", "t1", (e) => b.push(e));
   assert.deepEqual(c.asked, [["subscribe", "n1", "t1", undefined]], "one subscribe");
   assert.equal(hb.first, false, "the later screen's `ready` is an earlier subscribe's");
-  assert.deepEqual(b.map((e) => e.seq), [1, 2], "the later screen given what was kept");
+  assert.deepEqual(b.map((e) => [e.kind, e.seq, Buffer.from(e.bytes).toString()]), [["output", 2, "hi!"]], "the later screen given what was kept, as one piece numbered by its last");
   assert.deepEqual(a.map((e) => e.seq), [1, 2], "a repeated seq passed over");
   c.say("n1", "t1", { kind: "data", seq: 3, data_b64: "eA==" });
   assert.equal(a.length, 3);
-  assert.equal(b.length, 3);
+  assert.equal(b.length, 2);
   assert.equal(reg.refs("n1", "t1"), 2);
   ha.release();
   ha.release();
@@ -809,8 +809,28 @@ test("registry: output kept is bounded; the oldest goes first", () => {
   reg.hold("n", "t", () => {});
   for (let i = 1; i <= 5; i++) c.say("n", "t", { kind: "data", seq: i, data_b64: "AAAA" });
   const later = [];
-  reg.hold("n", "t", (e) => later.push(e.seq));
-  assert.deepEqual(later, [4, 5]);
+  reg.hold("n", "t", (e) => later.push([e.seq, e.bytes.length]));
+  assert.deepEqual(later, [[5, 6]], "the last two of five, joined");
+});
+
+test("registry: a long session's every key is given back as a few pieces of 64 KiB at most, its exit in its place, not a byte lost", () => {
+  const c = fakeClient();
+  const reg = createRegistry(c);
+  reg.hold("n", "t", () => {});
+  let sent = "";
+  const say = (seq, text) => ((sent += text), c.say("n", "t", { kind: "data", seq, data_b64: Buffer.from(text).toString("base64") }));
+  for (let i = 1; i <= 5000; i++) say(i, String.fromCharCode(97 + (i % 26)));
+  for (let i = 5001; i <= 5010; i++) say(i, "x".repeat(20_000));
+  c.say("n", "t", { kind: "exit", seq: 5011, exit_code: 0 });
+  const got = [];
+  reg.hold("n", "t", (e) => got.push(e));
+  const pieces = got.filter((e) => e.kind === "output");
+  assert.ok(pieces.length <= 6, `${pieces.length} pieces of 5010`);
+  assert.ok(pieces.every((e) => e.bytes.length <= GIVEN_BYTES_MOST));
+  assert.equal(Buffer.concat(pieces.map((e) => e.bytes)).toString(), sent);
+  assert.equal(got.at(-1).kind, "exit");
+  assert.equal(pieces.at(-1).seq, 5010);
+  assert.deepEqual(pieces.map((e) => e.seq), pieces.map((e) => e.seq).sort((x, y) => x - y));
 });
 
 /** As `fakeClient`, its subscribes refused or answered as the test says. */
@@ -1076,7 +1096,7 @@ test("registry (M4): one that ended on a screen keeps its output, tab to tab and
     await sleep(20);
     const again = [];
     reg.hold("n", "t", (e) => again.push(e.kind));
-    assert.equal(again[0], "data", `${end.kind}: read again`);
+    assert.equal(again[0], "output", `${end.kind}: read again`);
     assert.equal(c.asked.filter(([k]) => k === "subscribe").length, 1, "nothing left to ask its machine");
     assert.equal(c.asked.filter(([k]) => k === "unsubscribe").length, 1, "and it is watched no longer");
     reg.drop("n", "t");
@@ -1108,7 +1128,7 @@ test("registry (P2-1): an ended one is unsubscribed after its exit, never ahead 
   const again = [];
   const h = reg.hold("n", "t", (e) => again.push(e.kind));
   assert.deepEqual([h.resuming, h.catchingUp, h.waiting], [false, false, false]);
-  assert.deepEqual(again, ["data", "exit"]);
+  assert.deepEqual(again, ["output", "exit"]);
   assert.deepEqual([(await h.ready).exited, (await h.ready).exit_code], [true, 3]);
   reg.drop("n", "t");
 });
@@ -1158,8 +1178,8 @@ test("registry (R2): a lag behind an ended one's end takes nothing of what is ke
   c.say("n", "t", { kind: "lagged", earliest_seq: 9 });
   assert.equal(seen.at(-1), "over", "its screen is not reset");
   const again = [];
-  const later = reg.hold("n", "t", (e) => again.push(e.seq));
-  assert.deepEqual([again, later.catchingUp], [[1, 2, 3, 4], false], "whole, to read");
+  const later = reg.hold("n", "t", (e) => again.push([e.seq, e.bytes.length]));
+  assert.deepEqual([again, later.catchingUp], [[[4, 4]], false], "whole, to read");
   reg.drop("n", "t");
   // Ahead of its end, its window comes again: only then is it over.
   const d = fakeClient();

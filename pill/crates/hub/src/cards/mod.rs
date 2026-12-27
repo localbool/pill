@@ -2171,10 +2171,11 @@ async fn keep_voided_always(way: &WayIn, voided: Vec<(AskId, ThreadId)>) {
 /// *Decline*, or no answer any more (taken back), where this ask's yes let
 /// the link out ([`store::Approval::opened_at`]), never on one that opened
 /// nothing. The card's public link, if it has one, is off from here on, and
-/// the card is in Pill alone. Every other approval about it is spent with
-/// it, but where its link was off already: there, only what was asked by the
-/// time he said so. A link the member said yes to later stays out: after *Keep in-app
-/// only*, or after the yes a *Decline* or an undo takes back. An *Always*
+/// the card is in Pill alone. Every other approval about it that was asked by
+/// the time he said so is spent with it; one asked since, as a try that comes
+/// late finds, waits still, answered or not ([`waits_for_public`]). A link the
+/// member said yes to later stays out once that yes is used: after *Keep
+/// in-app only*, or after the yes a *Decline* or an undo takes back. An *Always*
 /// that is his answer no more takes the blanket approval it turned on with
 /// it ([`always_back`]). Either of the two that fails never keeps the other
 /// from being done.
@@ -2257,10 +2258,12 @@ async fn take_in(way: &WayIn, cards: &Cards, id: &CardId, ask: &AskId, keeps: bo
                 // about the card since he spoke is not this answer's to end.
                 _ => return store.say_kept(&id, said, &ask).map(|voided| (false, voided)),
             };
-            let voided = store.unspent_about(&id)?;
+            // Nor here, where this try comes late: a yes to what was asked
+            // since is not used yet, and still opens the link.
+            let voided = store.unspent_by(&id, said)?;
             let read = out.version;
             let card = Card { visibility: CardVisibility::InAppOnly, password_epoch: out.password_epoch.saturating_add(1), version: read.saturating_add(1), updated_at: now, ..out };
-            let word = store::Word { approval: Some(&ask), again: true, ..store::Word::default() };
+            let word = store::Word { approval: Some(&ask), again: true, kept_at: Some(said), ..store::Word::default() };
             store.put_over(&card, Some(read), None, word).map(|_| (true, voided)).map_err(|why| why.to_string())
         })
         .await??;
@@ -2289,6 +2292,20 @@ async fn already_kept(way: &WayIn, cards: &Cards, caller: &Caller, card: &Card, 
         return Err(format!("{ask} opens nothing any more: the member kept {} in Pill, so its public link is off. Nothing was changed. To put it out, call again without `approval` and with `visibility: public_link`: the member is asked anew", card.id));
     }
     Ok(None)
+}
+
+/// Refuses a change of a card the member kept in Pill that names an approval
+/// asked since, not used yet, and does not say to put the card out: asked
+/// while its link was still out ([`take_in`] came late), it would change the
+/// card in Pill and pass that approval over in silence.
+async fn waits_for_public(cards: &Cards, caller: &Caller, card: &CardId, approval: Option<&AskId>) -> Result<(), String> {
+    let Some(ask) = approval else { return Ok(()) };
+    let (key, about, thread) = (ask.clone(), card.clone(), caller.thread.clone());
+    let waits = cards.blocking(move |store| Ok::<_, String>(store.kept_in(&about)? && store.unspent_about(&about)?.contains(&(key, thread)))).await??;
+    if waits {
+        return Err(format!("{ask} is not used yet: the member kept {card} in Pill before you asked it, so its public link is off. Nothing was changed. To put it out on the answer to {ask}, make the same call with `visibility: public_link` too"));
+    }
+    Ok(())
 }
 
 /// What the id of the command that turns blanket approval on for an
@@ -2880,6 +2897,8 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
         }
     } else if already.is_some() {
         note = Some(KEPT_IN_NOTE);
+    } else if !public_after && a.visibility.is_none() {
+        waits_for_public(cards, caller, &card.id, a.approval.as_ref()).await?;
     }
     if publishing && !stay_in_app {
         // A link put out again is a new link: a new token, and every

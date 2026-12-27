@@ -12,7 +12,8 @@
 //   is never taken away (it is the one way trusted before the hub's key is known);
 // - `pinned`: the way the person chose to keep the line on, or null to let the best that answers win;
 // - `keys`: the hub's keys as its welcome said them (`hub`: its `hpk_…` key, `e2e`: its Ed25519 key), given back
-//   to the sync client at each start so every way is checked against them from the first dial.
+//   to the sync client at each start so every way is checked against them from the first dial;
+// - `lowBandwidth`: a slow line spared always (`on`) or never (`off`); left out, as the line is found.
 //
 // Version 1's `hubKey` is the relay's Ed25519 key a pill.link pairing named, and stays that: the welcome's keys go
 // under `keys`.
@@ -50,6 +51,7 @@ export interface HubConfig extends Config {
   routes: SavedRoute[];
   pinned: string | null;
   keys: { hub?: string; e2e?: string };
+  lowBandwidth?: "on" | "off";
 }
 
 /** A way's kind in words. */
@@ -169,7 +171,7 @@ export function migrate(raw: unknown): HubConfig | null {
     ...(isE2eKey(keysIn.e2e) ? { e2e: keysIn.e2e } : {}),
   };
   const pinned = str(c.pinned);
-  return {
+  const out = {
     ...(c as object),
     ...base,
     v,
@@ -178,6 +180,8 @@ export function migrate(raw: unknown): HubConfig | null {
     pinned: routes.some((r) => r.id === pinned && r.on) ? pinned : null,
     keys,
   } as HubConfig;
+  if (out.lowBandwidth !== "on" && out.lowBandwidth !== "off") delete out.lowBandwidth;
+  return out;
 }
 
 /** The ways the sync client races, in the person's order (each its place as `rank`): those on. */

@@ -1880,12 +1880,18 @@ pub fn wait_for(tool: &str, arguments: &Value, wait: Duration) -> Duration {
 /// the hub's own wait for the machine that runs it past that. Its output
 /// written to a file (`output_file`, up to 64 MiB) goes through the hub a
 /// piece at a time once the program has ended: [`SAVE_TO_FOLDER_WAIT`] more.
+/// So do the files it is given (`input_files`, up to 64 MiB) before it
+/// starts: as long again, which the hub holds them to
+/// ([`pill_proto::integrations_exec::EXEC_INPUT_STAGE_MOST_MS`]).
 fn integration_within(arguments: &Value) -> Duration {
-    use pill_proto::integrations_exec::{EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS};
+    use pill_proto::integrations_exec::{EXEC_INPUT_STAGE_MOST_MS, EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS};
     let ms = arguments.get("timeout_s").and_then(Value::as_u64).map_or(EXEC_TIMEOUT_DEFAULT_MS, |secs| secs.saturating_mul(1_000).clamp(1_000, EXEC_TIMEOUT_MOST_MS));
     // Absent or `null` is none, as the hub reads it.
     let saves = if arguments.get("output_file").is_some_and(|path| !path.is_null()) { SAVE_TO_FOLDER_WAIT } else { Duration::ZERO };
-    Duration::from_millis(ms) + Duration::from_secs(15) + saves
+    // An empty list is none too.
+    let given = arguments.get("input_files").and_then(Value::as_array).is_some_and(|files| !files.is_empty());
+    let stages = if given { Duration::from_millis(EXEC_INPUT_STAGE_MOST_MS) } else { Duration::ZERO };
+    Duration::from_millis(ms) + Duration::from_secs(15) + saves + stages
 }
 
 /// The least a `channel_send` is waited for: [`CHANNEL_SEND_WAIT`], and
@@ -3249,8 +3255,9 @@ mod tests {
     }
 
     /// An integration's run whose output goes to a file is waited for as
-    /// long as the file may take to land once it has ended, by its own name
-    /// or through `tool_run`; any other as long as it always was.
+    /// long as the file may take to land once it has ended, one given files
+    /// as long as they may take to be staged before it starts, by its own
+    /// name or through `tool_run`; any other as long as it always was.
     #[test]
     fn an_integrations_output_file_is_waited_for_past_its_run() {
         let settings = Duration::from_millis(DEFAULT_WAIT_MS);
@@ -3262,6 +3269,10 @@ mod tests {
             (json!({ "output_file": "out/guide.json" }), 120 + 15 + 600),
             (json!({ "output_file": "out/guide.json", "timeout_s": 600 }), 600 + 15 + 600),
             (json!({ "output_file": "out/guide.json", "timeout_s": 9_999 }), 600 + 15 + 600),
+            (json!({ "input_files": null }), 120 + 15),
+            (json!({ "input_files": [] }), 120 + 15),
+            (json!({ "input_files": ["dist"] }), 120 + 15 + 600),
+            (json!({ "input_files": [{ "from": "a/dist", "to": "dist" }], "output_file": "out/x", "timeout_s": 600 }), 600 + 15 + 600 + 600),
         ] {
             assert_eq!(integration_within(&args), secs(held), "{args}");
             let within = secs(held) + LONG_POLL_GRACE;
@@ -3270,7 +3281,7 @@ mod tests {
         }
         assert_eq!(wait_for("integration_exec", &json!({ "output_file": "x" }), secs(3_000)), secs(3_000), "a longer setting still wins");
         // Under what the engine gives any tool ([`RECALL_ASK_WAIT`]).
-        assert!(integration_within(&json!({ "output_file": "x", "timeout_s": 600 })) + LONG_POLL_GRACE < RECALL_ASK_WAIT);
+        assert!(integration_within(&json!({ "output_file": "x", "input_files": ["a"], "timeout_s": 600 })) + LONG_POLL_GRACE < RECALL_ASK_WAIT);
     }
 
     /// Native MCP pictures: a hub's answer with `images` reaches the

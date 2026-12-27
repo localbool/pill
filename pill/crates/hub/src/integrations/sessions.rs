@@ -529,6 +529,9 @@ pub struct Sessions {
     woken: tokio::sync::Notify,
     ids: Mutex<IdGen>,
     next: AtomicU64,
+    /// Tests' own count of the live views sent to the screens.
+    #[cfg(test)]
+    sent_views: Mutex<Vec<IntegrationSessionLiveUrlEvent>>,
 }
 
 /// A stop that did not go through: how many tries, not before when, and
@@ -538,6 +541,24 @@ struct Retry {
     tries: u32,
     next_at: Millis,
     since: Millis,
+}
+
+/// A new session's live view, held before its row is written
+/// ([`Sessions::started_with_view`]): let go, and wiped, unless the row was
+/// kept.
+struct SeededView<'a> {
+    sessions: &'a Sessions,
+    id: IntegrationSessionId,
+    kept: bool,
+}
+
+impl Drop for SeededView<'_> {
+    fn drop(&mut self) {
+        if !self.kept {
+            // Wiped as it drops ([`Zeroizing`]).
+            self.sessions.live().remove(&self.id);
+        }
+    }
 }
 
 /// Holds a session's one stop under way; let go as it ends.
@@ -583,6 +604,8 @@ impl Sessions {
             woken: tokio::sync::Notify::new(),
             ids: Mutex::new(IdGen::new()),
             next: AtomicU64::new(0),
+            #[cfg(test)]
+            sent_views: Mutex::default(),
         })
     }
 
@@ -701,34 +724,41 @@ impl Sessions {
     /// alone, a vault none. A page a cloud browser reads can never pass off
     /// a simulator's viewer (one an attacker holds) as the browser's.
     async fn live_view(&self, row: &IntegrationSessionRow, raw: Option<&str>) -> bool {
-        let accept: fn(&str) -> Option<String> = match row.kind {
-            IntegrationSessionKind::RunCloudIos | IntegrationSessionKind::RunCloudAndroid => run_cloud_viewer_url,
-            IntegrationSessionKind::BrowserUseCloud => browser_use_viewer_url,
-            IntegrationSessionKind::VaultUnlock => return false,
-        };
-        let Some(url) = raw.and_then(accept).map(Zeroizing::new) else { return false };
+        let Some(url) = raw.and_then(|raw| viewer_of(row.kind, raw)) else { return false };
         // `row` was read before whatever was waited on since: one that ended
         // meanwhile is never given a live view again.
         if !self.still_active(&row.id).await {
             return false;
         }
-        let event = {
-            let mut live = self.live();
-            let entry = live.entry(row.id.clone()).or_default();
-            if entry.live_view_url.as_ref() == Some(&url) {
-                return false;
-            }
-            // Seeded from the clock, so a hub started anew never counts under
-            // what a screen heard from it before.
-            let now = u64::try_from(self.clock.now()).unwrap_or(0);
-            entry.live_view_seq = entry.live_view_seq.saturating_add(1).max(now);
-            entry.live_view_url = Some(url.clone());
-            IntegrationSessionLiveUrlEvent { session_id: row.id.clone(), thread_id: row.thread_id.clone(), seq: entry.live_view_seq, live_url: url.as_str().to_owned() }
-        };
+        let Some(seq) = self.hold_view(&row.id, &url) else { return false };
+        self.send_view(&row.id, row.thread_id.as_ref(), seq, url.as_str().to_owned());
+        true
+    }
+
+    /// Holds a session's live view, in memory alone: its new number, or
+    /// none for the one held already.
+    fn hold_view(&self, id: &IntegrationSessionId, url: &Zeroizing<String>) -> Option<u64> {
+        let mut live = self.live();
+        let entry = live.entry(id.clone()).or_default();
+        if entry.live_view_url.as_ref() == Some(url) {
+            return None;
+        }
+        // Seeded from the clock, so a hub started anew never counts under
+        // what a screen heard from it before.
+        let now = u64::try_from(self.clock.now()).unwrap_or(0);
+        entry.live_view_seq = entry.live_view_seq.saturating_add(1).max(now);
+        entry.live_view_url = Some(url.clone());
+        Some(entry.live_view_seq)
+    }
+
+    /// Sends a session's live view to the screens that have its thread open.
+    fn send_view(&self, id: &IntegrationSessionId, thread: Option<&ThreadId>, seq: u64, live_url: String) {
+        let event = IntegrationSessionLiveUrlEvent { session_id: id.clone(), thread_id: thread.cloned(), seq, live_url };
         self.lines.integration_session_live_url(&event);
+        #[cfg(test)]
+        self.sent_views.lock().unwrap_or_else(PoisonError::into_inner).push(event.clone());
         // The copy sent is wiped as it drops.
         drop(Zeroizing::new(event.live_url));
-        true
     }
 
     /// Whether a session runs now, as its row says, and its stop has not
@@ -762,6 +792,16 @@ impl Sessions {
     /// whose row no longer runs (stopping, failed, ended) is never
     /// written into again: the new one gets an id of its own.
     pub async fn started(&self, started: Started<'_>) -> Result<IntegrationSessionId, String> {
+        self.started_with_view(started, None).await
+    }
+
+    /// [`Sessions::started`], with the session's whole live view (`view`,
+    /// held to its own provider: [`viewer_of`]) where its start gave one. A
+    /// new session's is held before its row is written, so a screen that
+    /// reads the session the moment it hears of its row is given it, and
+    /// sent once the row is kept. One still running already has its row:
+    /// its view is [`Sessions::live_view`]'s to change.
+    async fn started_with_view(&self, started: Started<'_>, view: Option<&str>) -> Result<IntegrationSessionId, String> {
         let Started { kind, integration, thread, project, profile, node, provider_id, label, live_url, expires_at } = started;
         let provider = provider_session_id(provider_id);
         let key = (integration.to_owned(), thread.cloned(), provider.clone());
@@ -802,9 +842,21 @@ impl Sessions {
             idle_ttl_ms: Some(idle_ttl_ms),
             expires_at,
         };
+        let mut seeded = view.filter(|_| known.is_none()).and_then(|raw| viewer_of(kind, raw)).map(|url| {
+            self.hold_view(&id, &url);
+            SeededView { sessions: self, id: id.clone(), kept: false }
+        });
         self.record.hub(self.command_id("upsert", &id), Command::HubIntegrationSessionUpsert(upsert)).await.map_err(|err| err.to_string())?;
         if !provider.is_empty() {
             self.index().insert(key, id.clone());
+        }
+        if let Some(seeded) = seeded.as_mut() {
+            seeded.kept = true;
+            // None once a stop has begun, or the session was let go, since
+            // its row was written: never sent then.
+            if let Some((seq, url)) = self.live_view_url(&id) {
+                self.send_view(&id, thread, seq, url);
+            }
         }
         let now = self.clock.now();
         let mut live = self.live();
@@ -1304,7 +1356,7 @@ impl Sessions {
                 // simulator's: only `simulatorId` is read for one.
                 let sim = if tool == "start_simulator" { simulator_id(&result) } else { launched_simulator_id(&result).or_else(|| launched_simulator_id(&args)) };
                 let Some(sim) = sim.filter(|sim| !sim.is_empty()) else { return };
-                if let Some(row) = self.keep_simulator(thread, plan, &sim, &args, &result, plain.as_deref()).await {
+                if let Some(row) = self.keep_simulator(thread, plan, &sim, &args, &result, plain.as_deref(), live_url).await {
                     self.live_view(&row, live_url).await;
                     self.frames_in(&row, &result, Some(&tool)).await;
                 }
@@ -1326,7 +1378,7 @@ impl Sessions {
                 let drives = !RUN_CLOUD_READS.contains(&tool.as_str()) || (tool == "get_simulator" && simulator_running(&result));
                 if rows.is_empty() && drives && plan.tier != CapabilityTier::ReadOnly {
                     if let Some(sim) = named.as_deref() {
-                        rows.extend(self.keep_simulator(thread, plan, sim, &args, &result, plain.as_deref()).await);
+                        rows.extend(self.keep_simulator(thread, plan, sim, &args, &result, plain.as_deref(), live_url).await);
                     }
                 }
                 for row in rows {
@@ -1345,9 +1397,12 @@ impl Sessions {
     /// another thread keeps under the same sign-in is that one's row, never
     /// a second. Its row, as kept.
     ///
+    /// `view`: its signed viewer, held in memory before its row is written.
+    ///
     /// A Read-only binding never keeps a new one (it could not stop it): it
     /// only finds one kept already, in its thread or another.
-    async fn keep_simulator(&self, thread: &ThreadId, plan: &crate::mcp_proxy::RemotePlan, sim: &str, args: &Value, result: &Value, live: Option<&str>) -> Option<IntegrationSessionRow> {
+    #[allow(clippy::too_many_arguments)]
+    async fn keep_simulator(&self, thread: &ThreadId, plan: &crate::mcp_proxy::RemotePlan, sim: &str, args: &Value, result: &Value, live: Option<&str>, view: Option<&str>) -> Option<IntegrationSessionRow> {
         if plan.tier == CapabilityTier::ReadOnly {
             return self.run_cloud_rows(plan, thread, Some(sim)).await.into_iter().next();
         }
@@ -1362,7 +1417,7 @@ impl Sessions {
         let label = device_label(args).or_else(|| device_label(result)).unwrap_or_else(|| if kind == IntegrationSessionKind::RunCloudAndroid { "Android Emulator".into() } else { "iOS Simulator".into() });
         let live = live.and_then(https_url);
         let started = Started { kind, integration: &plan.integration, thread: Some(thread), project: None, profile: profile_of(&plan.token_key), node: None, provider_id: sim, label: &label, live_url: live.as_deref(), expires_at: None };
-        match self.started(started).await {
+        match self.started_with_view(started, view).await {
             Ok(id) => {
                 self.hold_plan(&id, plan);
                 self.row(&id).await
@@ -1610,7 +1665,9 @@ impl Sessions {
             live_url: live.as_deref(),
             expires_at: None,
         };
-        match self.started(started).await {
+        // One that ended as it was answered is shown nowhere.
+        let view = full.filter(|_| !browser_use_status(result).is_some_and(|status| browser_use_terminal(&status)));
+        match self.started_with_view(started, view).await {
             Ok(id) => {
                 self.hold_plan(&id, plan);
                 self.row(&id).await
@@ -1781,7 +1838,7 @@ impl Sessions {
                             live_url: live.as_deref(),
                             expires_at: None,
                         };
-                        let Ok(id) = self.started(started).await else {
+                        let Ok(id) = self.started_with_view(started, full).await else {
                             eprintln!("pill-hub: a cloud browser was not kept");
                             return;
                         };
@@ -1880,6 +1937,18 @@ fn simulator_status(answer: &Value) -> Option<String> {
     structured(result).iter().find_map(|v| field(v, &["status", "state"]).and_then(Value::as_str).map(str::to_ascii_lowercase))
 }
 
+/// A session's whole live view, held to its own provider's viewer: a Run
+/// Cloud simulator's signed one, a cloud browser's Browser Use's; a vault
+/// has none.
+fn viewer_of(kind: IntegrationSessionKind, raw: &str) -> Option<Zeroizing<String>> {
+    match kind {
+        IntegrationSessionKind::RunCloudIos | IntegrationSessionKind::RunCloudAndroid => run_cloud_viewer_url(raw),
+        IntegrationSessionKind::BrowserUseCloud => browser_use_viewer_url(raw),
+        IntegrationSessionKind::VaultUnlock => None,
+    }
+    .map(Zeroizing::new)
+}
+
 /// Whether `get_simulator` says the simulator runs.
 pub fn simulator_running(answer: &Value) -> bool {
     simulator_status(answer).is_some_and(|status| matches!(status.as_str(), "running" | "booted" | "active" | "ready" | "starting" | "booting"))
@@ -1892,7 +1961,7 @@ pub fn simulator_ended(answer: &Value) -> bool {
     if failed {
         return says_gone(&error_message(answer));
     }
-    simulator_status(answer).is_some_and(|status| matches!(status.as_str(), "stopped" | "ended" | "terminated" | "deleted" | "expired" | "shutdown" | "shut_down" | "shutoff" | "not_found" | "destroyed"))
+    simulator_status(answer).is_some_and(|status| matches!(status.as_str(), "stopped" | "ended" | "terminated" | "deleted" | "expired" | "shutdown" | "shut_down" | "shutoff" | "not_found" | "destroyed" | "released"))
 }
 
 /// A picture's type from its first bytes.
@@ -2302,7 +2371,7 @@ async fn cli_stop(way: &WayIn, session: &IntegrationSessionRow, integration: &st
     let planned = super::plan_profile(&entry, profile.as_ref(), super::plan_run_for_tier(&entry, &slug, CapabilityTier::Standard, argv)?)?;
     let files = way.files().ok_or("the hub is still starting: retry")?;
     const RUN_MS: u64 = 60_000;
-    let op = IntegrationOp::Exec { run: planned, timeout_ms: RUN_MS, max_output_bytes: EXEC_OUTPUT_DEFAULT, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+    let op = IntegrationOp::Exec { run: planned, timeout_ms: RUN_MS, max_output_bytes: EXEC_OUTPUT_DEFAULT, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
     match files.integration_for_profile(&node, profile.as_ref().map(|row| &row.id), op, Duration::from_millis(RUN_MS) + super::ANSWER_GRACE).await? {
         IntegrationResult::Ran(out) if out.exit_code == Some(0) => Ok(Teardown::Stopped),
         IntegrationResult::Ran(out) => {
@@ -2496,7 +2565,7 @@ mod tests {
         assert_eq!(launched_simulator_id(&json!({ "id": "launch_1", "simulatorId": "sim-9" })).as_deref(), Some("sim-9"));
         let status = |s: &str| json!({ "jsonrpc": "2.0", "id": 1, "result": { "structuredContent": { "status": s } } });
         assert!(simulator_running(&status("Running")) && !simulator_running(&status("stopped")));
-        assert!(simulator_ended(&status("stopped")) && simulator_ended(&status("EXPIRED")) && !simulator_ended(&status("running")));
+        assert!(simulator_ended(&status("stopped")) && simulator_ended(&status("EXPIRED")) && simulator_ended(&status("released")) && !simulator_ended(&status("running")));
         assert!(simulator_ended(&json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32602, "message": "Simulator not found" } })));
         assert!(!simulator_ended(&json!({ "jsonrpc": "2.0", "id": 404, "error": { "code": -32603, "message": "internal error" } })));
         assert!(RUN_CLOUD_READS.contains(&"get_device_logs"));
@@ -2541,6 +2610,105 @@ mod tests {
         assert!(!sessions.live_view(&stale, Some(LIVE)).await);
         sessions.looked_up(&id, true).await;
         assert!(!sessions.has_live_view(&id) && !sessions.live().contains_key(&id));
+    }
+
+    /// Each session's live view, as [`Sessions::live_view_url`] gave it.
+    type HeldViews = Arc<Mutex<Vec<Option<(u64, String)>>>>;
+
+    /// What the hub held of each session at the very moment its row was
+    /// written, before any screen could hear of it
+    /// ([`crate::record::Record::subscribe`] is told within the commit).
+    fn held_as_written(record: &Record, sessions: &Arc<Sessions>) -> HeldViews {
+        let held = HeldViews::default();
+        let (seen, of) = (held.clone(), Arc::downgrade(sessions));
+        record.subscribe(move |events| {
+            let Some(sessions) = of.upgrade() else { return };
+            for event in events.iter().filter(|event| event.kind == EventKind::IntegrationSessionStarted) {
+                seen.lock().unwrap().push(sessions.live_view_url(&event.row.id.parse().unwrap()));
+            }
+        });
+        held
+    }
+
+    /// A simulator's or a cloud browser's live view is held before its row
+    /// is written, so a screen that reads the session as it hears of the
+    /// row is given it; and it is sent once, after, to those that listen.
+    #[tokio::test]
+    async fn integration_session_a_new_ones_live_view_is_held_before_its_row_and_sent_after_it() {
+        const SIM: &str = "https://ios-prod-20.run.cloud/?device=d&token=sekrit-one";
+        const SIM_2: &str = "https://ios-prod-20.run.cloud/?device=d&token=sekrit-two";
+        const BROWSER: &str = "https://live.browser-use.com/?wss=x";
+        let dir = crate::nodes::door_tests::scratch("sessions-view-first");
+        let (record, owner, node, _transcripts) = crate::nodes::door_tests::with_a_node(&dir).await;
+        let sessions = Sessions::new(record.clone(), crate::clients::Lines::default(), Arc::new(crate::clock::SystemClock), SessionConfig::default());
+        let held = held_as_written(&record, &sessions);
+        let held = || held.lock().unwrap().clone();
+        let sent = || sessions.sent_views.lock().unwrap().iter().map(|event| (event.session_id.clone(), event.thread_id.clone(), event.seq, event.live_url.clone())).collect::<Vec<_>>();
+        let create = Command::ThreadCreate(serde_json::from_value(json!({ "title": "qa" })).unwrap());
+        let made = record.apply(pill_proto::Envelope::new("t-view-first".to_owned(), pill_proto::Actor::Member { member: owner }, create)).await.unwrap();
+        let pill_proto::Output::Created { row } = made.output else { panic!("{:?}", made.output) };
+        let thread: ThreadId = row.id.parse().unwrap();
+        let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: pill_plugin::integration::ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
+        let plan = |integration: &str| crate::mcp_proxy::RemotePlan {
+            integration: integration.into(),
+            server_name: None,
+            url: "https://mcp.example.com/mcp".into(),
+            headers: std::collections::BTreeMap::new(),
+            token_key: crate::remote_mcp::token_key(integration, None),
+            tier: CapabilityTier::Standard,
+            auth: auth.clone(),
+            tool_most: usize::MAX,
+        };
+        let call = |tool: &str, args: Value| json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": args } });
+        let answer = |said: Value| json!({ "jsonrpc": "2.0", "id": 1, "result": { "structuredContent": said } });
+
+        // A Run Cloud simulator started.
+        let running = answer(json!({ "simulatorId": "sim-1", "status": "running" }));
+        sessions.run_cloud_answered(&thread, &plan(RUN_CLOUD), &call("start_simulator", json!({ "platform": "ios" })), &running, Some(SIM)).await;
+        let sim = sessions.rows().await.remove(0);
+        let (seq, url) = sessions.live_view_url(&sim.id).expect("held");
+        assert_eq!(url, SIM);
+        assert_eq!(held(), [Some((seq, SIM.to_owned()))], "held as its row was written");
+        assert_eq!(sent(), [(sim.id.clone(), Some(thread.clone()), seq, SIM.to_owned())], "sent once, though it was held already");
+        assert!(!serde_json::to_string(&sim).unwrap().contains("sekrit"), "never in its row");
+        // The same again is sent to none; a fresh one is.
+        sessions.run_cloud_answered(&thread, &plan(RUN_CLOUD), &call("get_simulator", json!({ "simulatorId": "sim-1" })), &running, Some(SIM)).await;
+        assert_eq!(sent().len(), 1);
+        sessions.run_cloud_answered(&thread, &plan(RUN_CLOUD), &call("start_simulator", json!({ "platform": "ios" })), &running, Some(SIM_2)).await;
+        assert_eq!(sent().last().map(|(id, _, at, url)| (id.clone(), *at > seq, url.clone())), Some((sim.id.clone(), true, SIM_2.to_owned())));
+        assert_eq!((sent().len(), held().len()), (2, 1), "one session still");
+
+        // One the hub did not see start.
+        sessions.run_cloud_answered(&thread, &plan(RUN_CLOUD), &call("get_simulator", json!({ "simulatorId": "sim-2" })), &answer(json!({ "simulatorId": "sim-2", "status": "running" })), Some(SIM)).await;
+        assert_eq!(held().last().unwrap().as_ref().map(|(_, url)| url.as_str()), Some(SIM));
+
+        // A Browser Use Cloud browser, and one that had ended as it was answered: that one's is held and sent nowhere.
+        let run = |id: &str, status: &str| answer(json!({ "id": id, "status": status, "liveUrl": BROWSER }));
+        sessions.browser_use_cloud_answered(&thread, &plan("browser-use-cloud"), &call("run_session", json!({ "task": "x" })), &run("s-1", "running")).await;
+        assert_eq!(held().last().unwrap().as_ref().map(|(_, url)| url.as_str()), Some(BROWSER));
+        assert_eq!((sent().len(), sent().last().unwrap().3.as_str()), (4, BROWSER));
+        sessions.browser_use_cloud_answered(&thread, &plan("browser-use-cloud"), &call("run_session", json!({ "task": "x" })), &run("s-2", "finished")).await;
+        assert_eq!((held().last().unwrap(), held().len(), sent().len()), (&None, 4, 4));
+
+        // Held to its own provider, and none for a vault.
+        let start = |kind, provider_id| Started { kind, integration: AGENT_BROWSER, thread: None, project: None, profile: None, node: Some(node.clone()), provider_id, label: "x", live_url: None, expires_at: Some(record.now() + 60_000) };
+        for (kind, wrong, name) in [(IntegrationSessionKind::BrowserUseCloud, SIM, "w-1"), (IntegrationSessionKind::RunCloudIos, BROWSER, "w-2"), (IntegrationSessionKind::VaultUnlock, SIM, "w-3")] {
+            let id = sessions.started_with_view(start(kind, name), Some(wrong)).await.unwrap();
+            assert!(!sessions.has_live_view(&id), "{kind:?}");
+        }
+        assert_eq!(sent().len(), 4);
+    }
+
+    /// A session whose row is refused leaves none of its live view behind.
+    #[tokio::test]
+    async fn integration_session_a_live_view_held_for_a_row_that_was_refused_is_wiped() {
+        let dir = crate::nodes::door_tests::scratch("sessions-view-refused");
+        let (record, _owner, _node, _transcripts) = crate::nodes::door_tests::with_a_node(&dir).await;
+        let sessions = Sessions::new(record, crate::clients::Lines::default(), Arc::new(crate::clock::SystemClock), SessionConfig::default());
+        let started = Started { kind: IntegrationSessionKind::RunCloudIos, integration: "No Integration's Id", thread: None, project: None, profile: None, node: None, provider_id: "sim-1", label: "x", live_url: None, expires_at: None };
+        assert!(sessions.started_with_view(started, Some("https://ios-prod-20.run.cloud/?device=d&token=t")).await.is_err());
+        assert!(sessions.live().is_empty(), "nothing held");
+        assert!(sessions.sent_views.lock().unwrap().is_empty(), "nothing sent");
     }
 
     #[test]

@@ -89,6 +89,11 @@ pub const HISTORY_KEPT: &[EventKind] = &[
     EventKind::NodePaired,
     EventKind::NodeJoined,
     EventKind::NodeRemoteCommandsSet,
+    // When a device was paired, and what it was called: rare, and its row
+    // keeps no time of either. A device in use writes `device.seen` every
+    // few minutes, which would push both out of its newest events.
+    EventKind::DevicePaired,
+    EventKind::DeviceRenamed,
     // A scope's blanket approval for public card links, turned on or off:
     // rare, and what tells an *Always* given before the member set it
     // himself from one that still counts (the hub's `cards::keep_always`).

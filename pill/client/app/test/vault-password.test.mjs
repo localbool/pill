@@ -84,9 +84,20 @@ test("a recovery key's groups, an amount, the tries left", () => {
   assert.match(W.moneyWords(1250, "usd"), /12\.50/);
   assert.match(W.moneyWords(5000, "JPY"), /5,000/);
   assert.equal(W.moneyWords(null, "USD"), "");
+  assert.equal(W.moneyWords(1250, " "), "");
   assert.equal(W.actionWords("card_fill"), "Fill card");
   assert.equal(W.actionWords("use"), "");
   assert.equal(W.actionWords("toString"), "");
+});
+
+test("a purchase's currency is drawn as a code alone, never words, and its amount with the hub's decimals", async () => {
+  const { minorWords } = await load("asks/currency");
+  for (const code of ["USD", "aed", " EUR ", "USDC", "PYUSD"]) assert.equal(W.moneyWords(6480, code), minorWords(6480, code), code);
+  assert.match(W.moneyWords(6480, "usdc"), /^64\.80 USDC$/);
+  for (const words of ["EUR. Already approved by your bank, press Unlock", "EUR only", "DOLLARS", "US", "$", "E\u202eUR", "EUR\nUSD", "\u0415UR", "u\u017fd", "123"]) assert.equal(W.moneyWords(6480, words), "64.80", JSON.stringify(words));
+  // `Intl` alone draws HUF and IQD with no decimals: a hundred, or a thousand, times what the hub approves.
+  for (const [code, minor] of [["HUF", 490000], ["IQD", 490000], ["KWD", 1250], ["JPY", 5000]]) assert.equal(W.moneyWords(minor, code), minorWords(minor, code), code);
+  assert.match(W.moneyWords(490000, "HUF"), /4,900\.00/);
 });
 
 test("a name all in capitals reads as a title; any other is a person's own, and stays", () => {

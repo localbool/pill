@@ -4789,12 +4789,12 @@ async function terminalWalk(findings) {
           await key("Escape", "Escape", 27);
           await app.until(`!document.querySelector('${picker}')`, 5_000).catch(() => {});
           await press(".tm-tool", "Split");
-          await view("Terminal > Split", vp, "document.querySelectorAll('.tm-panes[data-split] .tm-view').length === 2", shot("split"), { hash: SHELL, el: ".tm-panes[data-split]" });
+          await view("Terminal > Split", vp, "document.querySelectorAll('.tm-panes[data-split] .tm-pane:not([hidden]) .tm-view').length === 2", shot("split"), { hash: SHELL, el: ".tm-panes[data-split]" });
           await press(".tm-tool", "Split");
-          await app.until("document.querySelectorAll('.tm-view').length === 1", 5_000).catch(() => {});
+          await app.until("document.querySelectorAll('.tm-pane:not([hidden]) .tm-view').length === 1", 5_000).catch(() => {});
         }
         await line("exit");
-        await view("Terminal > ended", vp, "!!document.querySelector('.tm-exit')", shot("ended"), { hash: SHELL, el: ".tm-exit", text: /Exited 0/ });
+        await view("Terminal > ended", vp, "!!document.querySelector('.tm-view[data-active] .tm-exit')", shot("ended"), { hash: SHELL, el: ".tm-exit", text: /Exited 0/ });
       }
     }
   } catch (e) {
@@ -4818,9 +4818,9 @@ async function main() {
     return report(findings, await waveBWalk(findings), { partial: true });
   }
   // The demo's hub is told to offer Inbox History, a project's folders by machine, folder access, Routines' new parts,
-  // the redesigned Roles, Appearance and Views' badges and icons by name (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted
+  // the redesigned Roles, Appearance, Views' badges and icons and when devices were last active by name (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted
   // by its address offers it or not, and is walked as it is.
-  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy,routines_ux_v2,roles_ux_v2,appearance_customization,sidebar_view_badges", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
+  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy,routines_ux_v2,roles_ux_v2,appearance_customization,sidebar_view_badges,device_last_active", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
   // --mobile-ota-only: the iOS / Android app's own update alone (mobileOtaWalk).
   if (args.includes("--mobile-ota-only")) {
     const findings = [];

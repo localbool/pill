@@ -733,10 +733,11 @@ export function Wait(props: { children: JSX.Element; label?: string; quiet?: boo
 export const INSTALL_LONG_MS = 45_000;
 
 /**
- * What a first setup on a machine may take. Said only of an install that has proved slow (`INSTALL_SLOW_MS`). The
- * machine's name is kept on one line ("Studio server" never parts over two) unless it is as long as a line itself.
+ * What a setup on a machine may take, the first there or a tool put back. Said only of an install that has proved slow
+ * (`INSTALL_SLOW_MS`). The machine's name is kept on one line ("Studio server" never parts over two) unless it is as
+ * long as a line itself.
  */
-export const setupHint = (hostName: string): string => `First-time setup on ${hostName.length > 24 ? hostName : hostName.replace(/ /g, "\u00a0")} may take a few minutes.`;
+export const setupHint = (hostName: string): string => `This may take a few minutes on ${hostName.length > 24 ? hostName : hostName.replace(/ /g, "\u00a0")}.`;
 
 /**
  * A slow install's wait. Slower still, its title says "Still setting up", heard once too: the words change in place, so

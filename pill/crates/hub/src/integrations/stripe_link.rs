@@ -1022,7 +1022,7 @@ async fn run(way: &WayIn, entry: &Entry, profile: Option<&IntegrationProfileRow>
     let slug = profile.map_or_else(|| pill_proto::integrations_exec::DEFAULT_PROFILE.to_owned(), |p| p.slug.clone());
     let planned = plan_profile(entry, profile, plan_run_for_tier(entry, &slug, tier, argv)?)?;
     let files = way.files().ok_or("the hub is still starting: retry")?;
-    let op = IntegrationOp::Exec { run: planned, timeout_ms: RUN_MS, max_output_bytes: EXEC_OUTPUT_DEFAULT, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+    let op = IntegrationOp::Exec { run: planned, timeout_ms: RUN_MS, max_output_bytes: EXEC_OUTPUT_DEFAULT, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
     match files.integration_for_profile(node, profile.map(|row| &row.id), op, Duration::from_millis(RUN_MS) + ANSWER_GRACE).await? {
         IntegrationResult::Ran(out) => Ok(out),
         IntegrationResult::Refused { reason } => Err(reason),

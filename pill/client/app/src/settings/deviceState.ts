@@ -3,7 +3,9 @@
 // is fetched when it is opened.
 
 import type { Row } from "@pill/sync";
+import { fullTime } from "../attach/entityMeta";
 import { str } from "../ui";
+import { since } from "./since";
 
 export type Via = "relay" | "tailscale" | "custom" | "local";
 
@@ -53,4 +55,52 @@ export function defaultVia(c: ReturnType<typeof connectionOf>): Via {
   if (ts) return "tailscale";
   if (c.custom) return "custom";
   return "local";
+}
+
+/** What a device runs: its system and what it runs in, where it said either. */
+export const runsOf = (d: Row): string => [str(d.os), str(d.client)].filter(Boolean).join(", ");
+
+// When devices were last active. `kept`, in each below: whether the hub this screen is on says it keeps that
+// (`hasFeature("device_last_active")`). Where it does not, a row's `connected` and `last_seen` are not read at all: this
+// device may still hold them from a newer hub, and one from before them would never take back either.
+
+/** When a device was last seen, by the hub's clock: 0 when no hub has kept it yet. */
+const seenAt = (d: Row): number => {
+  const at = d.last_seen;
+  return typeof at === "number" && Number.isFinite(at) && at > 0 ? at : 0;
+};
+
+/**
+ * When a device was last active, as every list of devices says it: "Active now" for this device or one with a line to
+ * the hub open, else how long ago (`title`: the moment in full; within a minute, "Just now", for it is kept no closer
+ * than that), else nothing (`text` empty: not connected since the hub began to keep it). On a hub that does not keep
+ * it, "Now" for this device and nothing for any other.
+ */
+export function deviceActivityOf(d: Row, here: boolean, now: number, kept: boolean): { active: boolean; text: string; title: string } {
+  if (!kept) return { active: false, text: here ? "Now" : "", title: "" };
+  if (here || d.connected === true) return { active: true, text: "Active now", title: "" };
+  const at = seenAt(d);
+  if (!at) return { active: false, text: "", title: "" };
+  return { active: false, text: now - at < 60_000 ? "Just now" : since(at, now), title: fullTime(at) };
+}
+
+/**
+ * Devices in the order they are listed: this one, the others active now by name, then the last active first; those
+ * never seen, by name, last. On a hub that does not keep it, this one and then the others by name.
+ */
+export function sortDevices(list: readonly Row[], selfId: string, kept: boolean): Row[] {
+  const rank = (d: Row) => (d.id === selfId ? 0 : !kept ? 3 : d.connected === true ? 1 : seenAt(d) ? 2 : 3);
+  return [...list].sort((a, b) => rank(a) - rank(b) || (rank(a) === 2 ? seenAt(b) - seenAt(a) : 0) || str(a.name).localeCompare(str(b.name)));
+}
+
+/**
+ * A device's second line where its end says something else (Notifications): what it runs, then that it is this one or
+ * when it was last active, so two of one name are told apart. `macOS 26, Safari, last active 14 min ago`.
+ */
+export function deviceLineOf(d: Row, here: boolean, now: number, kept: boolean): string {
+  if (!kept) return here ? "This device" : "";
+  const a = deviceActivityOf(d, here, now, kept);
+  const when = here ? "this device" : a.active || !a.text ? a.text : `last active ${a.text}`;
+  const line = [runsOf(d), when.replace(/Active now|Just now/, (w) => w.toLowerCase())].filter(Boolean).join(", ");
+  return line.replace(/^(this|active|last) /, (w) => w[0]!.toUpperCase() + w.slice(1));
 }

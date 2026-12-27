@@ -130,10 +130,11 @@ pub(crate) fn worker_reaches(ctx: &Ctx, row: &Thread, steer: bool) -> R<()> {
 /// keys or logins, never another thread's own folder in Pill's state it was
 /// not given. A contact's conversation, or a thread the record does not
 /// have, names none. Nor does a thread that runs isolated (an Isolated VM, a
-/// sandbox): what it starts stays in its isolation, and the node shares the
-/// folder a thread works in into it, so any other folder (one the check
-/// here reads as text, or a link planted in its own) would reach the
-/// machine. What is kept is the path as checked, not as written.
+/// sandbox) or was left in a VM (`targets::caller_isolated`): what it starts
+/// stays in its isolation, and the node shares the folder a thread works in
+/// into it, so any other folder (one the check here reads as text, or a link
+/// planted in its own) would reach the machine. What is kept is the path as
+/// checked, not as written.
 fn own_folder_named(ctx: &Ctx, by: Option<&Thread>, folder: &str) -> R<String> {
     let Some(by) = by else {
         return not_allowed("a thread the record does not have names no folder; leave `folder` out");
@@ -141,7 +142,7 @@ fn own_folder_named(ctx: &Ctx, by: Option<&Thread>, folder: &str) -> R<String> {
     if super::assistant::is_contact_thread(by) {
         return not_allowed("a contact's conversation starts threads only in the folder it was given, if any; leave `folder` out");
     }
-    if super::targets::isolated_target(ctx, by)?.is_some() {
+    if super::targets::caller_isolated(ctx, by)? {
         return not_allowed("a thread that runs isolated starts threads only in the folder it was given; leave `folder` out");
     }
     // The threads whose own folders in Pill's state it may name: its own,
@@ -215,7 +216,7 @@ fn starters_folder_moved(ctx: &Ctx, by: Option<&Thread>, row: &Thread, named: Op
         return Ok(Some(None));
     };
     if let Some(by) = by {
-        if super::targets::isolated_target(ctx, by)?.is_some() && !super::assistant::is_contact_thread(by) {
+        if super::targets::caller_isolated(ctx, by)? && !super::assistant::is_contact_thread(by) {
             return not_allowed(
                 "a thread that runs isolated names its own folder only for a thread that runs where it does, and this one runs elsewhere, where that folder is not: leave `folder` out and it works in a folder of its own there",
             );
@@ -1072,13 +1073,13 @@ fn create_thread_minted(
         (None, Some(project)) if hive && !a.anywhere && !contact_conversation(ctx, a.origin.as_ref())? => super::targets::discussion_target(ctx, project, &row, by_thread.as_ref())?,
         _ => None,
     };
-    // A thread inside an Isolated VM is held so for a discussion too (or a
-    // new project's setup one), which it is not the starter of: with no
+    // A thread inside an Isolated VM, or left in one, is held so for a
+    // discussion too (or a new project's setup one), which it is not the starter of: with no
     // target named, it never falls to a project's or the workspace's
     // machine.
     let confining = match (&starter, &by_thread) {
         (Some(starter), _) => Some(starter),
-        (None, Some(by)) if super::targets::in_isolated_vm(ctx, by)? => Some(by),
+        (None, Some(by)) if super::targets::caller_in_vm(ctx, by)? => Some(by),
         _ => None,
     };
     row.target = match confining {
@@ -2546,10 +2547,10 @@ pub(crate) fn thread_move(ctx: &mut Ctx, a: &ThreadMove) -> R<Output> {
             // it runs in one where it comes too (its own target, else the
             // role it has there, else the project's it comes to, else the
             // workspace's), as `thread.set_target` holds it.
-            // One inside an Isolated VM, or moved by a thread inside one,
-            // runs in an Isolated VM where it comes; a contact's
+            // One inside an Isolated VM, or moved by a thread inside one or
+            // left in one, runs in an Isolated VM where it comes; a contact's
             // conversation stays isolated (a VM or a sandbox).
-            if super::targets::in_isolated_vm(ctx, &row)? || super::targets::in_isolated_vm(ctx, &by)? {
+            if super::targets::in_isolated_vm(ctx, &row)? || super::targets::caller_in_vm(ctx, &by)? {
                 let there = super::targets::effective_moved(ctx, &row, a.project.as_ref())?;
                 if !there.as_ref().is_some_and(pill_proto::targets::is_vm_target) {
                     return not_allowed(super::targets::VM_CONFINED);
@@ -7183,13 +7184,14 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
     // The rule for any thread that starts another.
     may::start(ctx, &parent, role_id.as_ref(), parent.project.as_ref())?;
     // A helper of a contact's conversation, or of a thread inside an
-    // Isolated VM or on an Agent-Managed server, runs where its parent does:
-    // never on the machine directly. A helper of any other thread that runs
+    // Isolated VM (or left in one) or on an Agent-Managed server, runs where
+    // its parent does, never on the machine directly. A helper of any other thread that runs
     // isolated (the owner's, in a cloud sandbox) runs beside it too, unless
     // its role names where its threads run: there it runs, a machine
     // included.
     let of_contact = super::assistant::is_contact_thread(&parent);
-    let in_vm = super::targets::in_isolated_vm(ctx, &parent)?;
+    let its_vm = super::targets::caller_vm_of(ctx, &parent)?;
+    let in_vm = its_vm.is_some();
     let server = if of_contact { None } else { super::containment::server_of(ctx, &parent)? };
     let confined = of_contact || in_vm || server.is_some();
     // Its parent lives in a provider's pool sandbox: the harness there runs
@@ -7230,6 +7232,7 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
     let target = match (role.as_ref().and_then(|role| role.target.as_ref()), &server) {
         (Some(_), _) if !confined => None,
         (_, Some(node)) if !in_vm => Some(ExecTarget::Node { node: node.clone() }),
+        _ if in_vm => its_vm,
         _ => super::targets::isolated_next(ctx, &parent)?,
     };
     // Nor does it reach more of the network than its parent.

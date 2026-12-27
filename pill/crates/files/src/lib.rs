@@ -603,6 +603,59 @@ pub fn list_in(order: &ListFolder, threads: Option<&Path>) -> FolderPage {
     page
 }
 
+/// As [`list_in`], for a thread's own listing: the folder this node gave it
+/// (`own`) one of its places, and held to sealed compartments' `walls` too,
+/// as [`read_in_walled`] is. Inside a place it may read, a folder of Pill's
+/// own data or in a thread's folder it may not see is said to be missing
+/// all the same, by its name and by what it really is; none of the
+/// machine's keys and logins is listed, though a place holds it; and an
+/// entry that is any of those is left out before the page is cut. Every
+/// other entry is named, a dot folder and a build's own (`dist`) like the
+/// rest, and a link as a link wherever it leads, never followed: what
+/// copies a folder whole can then refuse it for one, never pass it over
+/// unsaid. So can it for a key or a login left out: the page says one was
+/// ([`FolderPage::withheld`]), never its name. Pill's own data and a sealed
+/// compartment's is looked for first, and is never told of, even so.
+pub fn list_in_walled(order: &ListFolder, own: Option<&Path>, threads: Option<&Path>, walls: Option<&Walls>) -> FolderPage {
+    let mut page = FolderPage { id: order.id.clone(), path: order.path.clone(), ..FolderPage::default() };
+    let withheld = std::cell::Cell::new(false);
+    let listed = held_to_host(walls, &order.path, HostUse::List).and_then(|()| {
+        let places = Places::in_state(&order.within, own, threads)?;
+        let folder = places.inside(&order.path)?;
+        let verdict = match walls {
+            Some(walls) => {
+                let verdict = walls.verdict(&folder, false, &order.path)?;
+                walls.host_folder(&folder, &order.path, HostUse::List)?;
+                Some(verdict)
+            }
+            None => None,
+        };
+        list_entries(&folder, order, |path| {
+            let link = path.symlink_metadata().is_ok_and(|meta| meta.file_type().is_symlink());
+            if let Some(walls) = walls {
+                let sealed = verdict == Some(Verdict::ThreadsParent) && path.file_name().is_some_and(|name| walls.hides_entry(&name.to_string_lossy()));
+                if sealed || if link { walls.by_name(path) == Verdict::Walled } else { walls.hides_pills_own(path) } {
+                    return true;
+                }
+            }
+            if places.hides(path) {
+                withheld.set(true);
+                return true;
+            }
+            !link && walls.is_some_and(|walls| walls.hides_host_entry(path))
+        })
+    });
+    match listed {
+        Ok((entries, after)) => {
+            page.withheld = withheld.get();
+            page.entries = entries;
+            page.after = after;
+        }
+        Err(why) => page.error = Some(why),
+    }
+    page
+}
+
 fn list_inner(order: &ListFolder, places: &Places) -> Result<(Vec<FolderEntry>, Option<String>), String> {
     let folder = places.inside(&order.path)?;
     list_entries(&folder, order, |path| places.hides(path))
@@ -2089,7 +2142,14 @@ impl Walls {
     /// ([`Walls::is_walled_identity`], [`Walls::is_overlays_identity`]), and
     /// the machine's keys and logins ([`Walls::hides_host_entry`]).
     pub fn hides_open_entry(&self, path: &Path) -> bool {
-        self.by_name(path) == Verdict::Walled || self.is_walled_identity(path) || self.is_overlays_identity(path) || self.hides_host_entry(path)
+        self.hides_pills_own(path) || self.hides_host_entry(path)
+    }
+
+    /// The part of [`Walls::hides_open_entry`] that is never told of, not
+    /// even that something was left out: Pill's own data and what a sealed
+    /// compartment holds, never the machine's keys and logins.
+    fn hides_pills_own(&self, path: &Path) -> bool {
+        self.by_name(path) == Verdict::Walled || self.is_walled_identity(path) || self.is_overlays_identity(path)
     }
 
     /// What a refused path is said as: the words of one not there

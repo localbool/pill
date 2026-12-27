@@ -37,9 +37,9 @@
 //!   said so ([`Word::yes_at`]), never when the agent took it up: that is
 //!   what tells a yes given after *Keep in-app only* from the one it
 //!   replaced. One kept is never put out by blanket approval, and what
-//!   else was asked about it opens nothing; where its link was off already
-//!   as that was carried out, what was asked by the time he said so
-//!   ([`Store::say_kept`]).
+//!   else was asked about it opens nothing; where the hub carries that out
+//!   from the answer itself, what was asked by the time he said so
+//!   ([`Word::kept_at`], [`Store::say_kept`]).
 //! - **Room, hub-wide.** The blobs cards name take at most
 //!   [`Store::blobs_most`] together, each blob counted once however many
 //!   cards name it. A write that would grow them past it first lets go of
@@ -173,6 +173,10 @@ pub struct Word<'a> {
     /// answer, in his own turn, or in the app. None where blanket approval
     /// opened it.
     pub yes_at: Option<Millis>,
+    /// When he said to keep the card this takes into Pill there: only what
+    /// was asked about it by then is spent with `approval`. None: as this is
+    /// written, and all of it is.
+    pub kept_at: Option<Millis>,
     /// Approvals whose asks were withdrawn as the link opened without them,
     /// spent with it. One spent already is no fault: another card of the
     /// same terms took it.
@@ -402,11 +406,12 @@ fn say(conn: &Connection, card: &CardId, word: &str, at: Millis) -> rusqlite::Re
 
 const SPEND: &str = "UPDATE card_approval SET used_by = ?1, password_hash = NULL, password_command = NULL WHERE used_by IS NULL AND";
 
-/// The member kept `card` in Pill: said so, and every other approval that
-/// asked about it is spent, answered or not, so none puts it out again.
-fn keep_in(conn: &Connection, card: &CardId, at: Millis) -> rusqlite::Result<()> {
+/// The member kept `card` in Pill at `at`: said so, and every other approval
+/// that asked about it by `asked_by` is spent, answered or not, so none of
+/// them puts it out again.
+fn keep_in(conn: &Connection, card: &CardId, at: Millis, asked_by: Millis) -> rusqlite::Result<()> {
     say(conn, card, KEPT, at)?;
-    conn.execute(&format!("{SPEND} card = ?1"), [card.as_str()]).map(|_| ())
+    conn.execute(&format!("{SPEND} card = ?1 AND created_at <= ?2"), params![card.as_str(), asked_by]).map(|_| ())
 }
 
 /// The approvals where `cond` holds, oldest first, and who asked each.
@@ -598,7 +603,8 @@ impl Store {
                 }
             }
         } else if word.approval.is_some() {
-            keep_in(&tx, &kept.id, kept.updated_at)?;
+            let (at, asked_by) = word.kept_at.map_or((kept.updated_at, Millis::MAX), |at| (at, at));
+            keep_in(&tx, &kept.id, at, asked_by)?;
         }
         let body = serde_json::to_string(&kept).map_err(|err| PutError::Store(err.to_string()))?;
         tx.execute(
@@ -657,14 +663,15 @@ impl Store {
 
     /// Every approval whose answer may still take a card's link down: one
     /// not spent that asked about a card there is already, and one spent on
-    /// a card whose link is out.
+    /// a card whose link is out. A card whose row is damaged is left out, as
+    /// it serves nothing: it keeps no other's answer waiting.
     pub fn asked_about_cards(&self) -> Result<Vec<AskId>, String> {
         let conn = self.conn();
         let mut stmt = conn
             .prepare(
                 "SELECT a.ask FROM card_approval a LEFT JOIN card c ON c.id = a.used_by
                  WHERE (a.used_by IS NULL AND a.card IS NOT NULL)
-                    OR (json_extract(c.body, '$.visibility') = 'public_link' AND json_extract(c.body, '$.revoked_at') IS NULL)
+                    OR CASE WHEN json_valid(c.body) THEN json_extract(c.body, '$.visibility') = 'public_link' AND json_extract(c.body, '$.revoked_at') IS NULL ELSE 0 END
                  ORDER BY a.created_at, a.ask",
             )
             .map_err(sql)?;
@@ -732,6 +739,11 @@ impl Store {
     /// The approvals about `card` not spent yet, and who asked each.
     pub fn unspent_about(&self, card: &CardId) -> Result<Vec<(AskId, ThreadId)>, String> {
         approvals_about(&self.conn(), "card = ?1 AND used_by IS NULL", [card.as_str()]).map_err(sql)
+    }
+
+    /// Those of [`Store::unspent_about`] asked by `at`.
+    pub fn unspent_by(&self, card: &CardId, at: Millis) -> Result<Vec<(AskId, ThreadId)>, String> {
+        approvals_about(&self.conn(), "card = ?1 AND used_by IS NULL AND created_at <= ?2", params![card.as_str(), at]).map_err(sql)
     }
 
     /// Keeps the password the member sets with an approval, in place of any
@@ -1469,6 +1481,54 @@ mod tests {
         store.put_over(&taken_in, Some(3), None, Word { approval: Some(&ask(3)), again: true, ..Word::default() }).unwrap();
         assert!(store.kept_in(&other.id).unwrap());
         assert_eq!(store.asked_about_cards().unwrap(), [ask(1), ask(2), ask(5), ask(7)], "none of a card in Pill");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Taken in on what he said at 20: what was asked about the card by then
+    /// is spent, what was asked since waits, and the word is dated then.
+    #[test]
+    fn a_link_taken_in_late_spends_only_what_was_asked_by_the_time_he_spoke() {
+        let dir = dir("kept-at");
+        let store = Store::open(&dir).unwrap();
+        let ask = |n: u8| AskId::parse(&format!("ask_01JD00000000000000000000{n:02}")).unwrap();
+        let thread = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
+        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: true, keeps_expiry: false };
+        let out = card(1, None, 10);
+        store.put(&out, Some(&[])).unwrap();
+        for (n, at) in [(1, 11), (2, 20), (3, 21)] {
+            store.record_approval(&ask(n), &thread, "digest", &asked, Some(&out.id), None, at).unwrap();
+        }
+        assert_eq!(store.unspent_by(&out.id, 20).unwrap(), [(ask(1), thread.clone()), (ask(2), thread.clone())]);
+        let inside = Card { visibility: CardVisibility::InAppOnly, version: 2, updated_at: 90, ..out.clone() };
+        store.put_over(&inside, Some(1), None, Word { approval: Some(&ask(1)), again: true, kept_at: Some(20), ..Word::default() }).unwrap();
+        assert_eq!(store.spent_about(&out.id).unwrap(), [(ask(1), thread.clone()), (ask(2), thread.clone())]);
+        assert_eq!(store.unspent_about(&out.id).unwrap(), [(ask(3), thread.clone())]);
+        assert!(store.kept_since(&out.id, 19).unwrap() && !store.kept_since(&out.id, 20).unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One damaged card's row is passed over, and mended it is listed again.
+    #[test]
+    fn a_damaged_card_keeps_no_other_approval_from_being_listed() {
+        let dir = dir("damaged");
+        let store = Store::open(&dir).unwrap();
+        let ask = |n: u8| AskId::parse(&format!("ask_01JD00000000000000000000{n:02}")).unwrap();
+        let thread = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
+        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: false, keeps_expiry: false };
+        for n in 1..=2 {
+            store.record_approval(&ask(n), &thread, "digest", &asked, None, None, i64::from(n)).unwrap();
+            store.put_checked(&card(n, None, 10), None, Some(&[]), Some(&ask(n))).unwrap();
+        }
+        // Not used yet: of a card there is, whatever its row says.
+        store.record_approval(&ask(3), &thread, "digest", &asked, Some(&card(1, None, 10).id), None, 3).unwrap();
+        assert_eq!(store.asked_about_cards().unwrap(), [ask(1), ask(2), ask(3)]);
+        let whole = serde_json::to_string(&card(1, None, 10)).unwrap();
+        for damaged in ["damaged", "", &whole[..whole.len() / 2]] {
+            store.conn().execute("UPDATE card SET body = ?1 WHERE id = ?2", params![damaged, card(1, None, 10).id.as_str()]).unwrap();
+            assert_eq!(store.asked_about_cards().unwrap(), [ask(2), ask(3)], "{damaged:?}");
+        }
+        store.conn().execute("UPDATE card SET body = ?1 WHERE id = ?2", params![whole, card(1, None, 10).id.as_str()]).unwrap();
+        assert_eq!(store.asked_about_cards().unwrap(), [ask(1), ask(2), ask(3)]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

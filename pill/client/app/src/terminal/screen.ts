@@ -24,14 +24,17 @@ export function oneAtATime(work: () => Promise<void>) {
   };
 }
 
-/** What each pane lends the screen (find, paste, clear). One that leaves takes back only its own, never its successor's. */
+/**
+ * What each pane lends the screen (find, paste, clear), by its place or its terminal. One that leaves takes back only its
+ * own, never its successor's.
+ */
 export function createSlots<T extends object>() {
-  const held: (T | null)[] = [];
+  const held = new Map<string | number, T>();
   return {
-    at: (i: number): T | null => held[i] ?? null,
-    put(i: number, it: T, on: boolean): void {
-      if (on) held[i] = it;
-      else if (held[i] === it) held[i] = null;
+    at: (i: string | number): T | null => held.get(i) ?? null,
+    put(i: string | number, it: T, on: boolean): void {
+      if (on) held.set(i, it);
+      else if (held.get(i) === it) held.delete(i);
     },
   };
 }

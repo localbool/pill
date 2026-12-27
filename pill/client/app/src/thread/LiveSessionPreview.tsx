@@ -28,7 +28,7 @@ import type { Band } from "./cua";
 import { useTileDrag } from "./CuaPreview";
 import { FAILED_WORD, actionWord, foldStep, liveEmbedOrigin, liveProviderOf, openableLiveUrl, refreshSpent, runCloudMessage, isDevice, liveEmbedUrl, screenshotCount, isFailed, isPending, kindName, pendingWord, safeLiveUrl, threadScreens } from "./liveSession";
 import type { EmbedOpts, SessionRow, ShownFrame } from "./liveSession";
-import { clearLiveUrl, deadFixtureViews, framesRefused, harnessEmbedUrl, hearRefusal, hydrateFrames, liveMoved, refreshed, refreshLiveUrl, sessionFixture as fixture, stopSession, useFramesOnWake, useLiveViewUrl, usePending, useReadFull, useSessionFrames, useSessionRows, viewerEnded } from "./sessionStore";
+import { clearLiveUrl, deadFixtureViews, framesRefused, harnessEmbedUrl, hearRefusal, hydrateFrames, liveMoved, refreshed, refreshLiveUrl, sessionFixture as fixture, stopSession, useFramesOnWake, useLiveViewRetry, useLiveViewUrl, usePending, useReadFull, useSessionFrames, useSessionRows, viewerEnded } from "./sessionStore";
 import { sizesDrawn } from "../appearance/active";
 import "./cua-preview.css";
 
@@ -97,7 +97,9 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
   // Its strip closed: the tile's own catch-ups and returns read the hub's newest alone (a last frame the line dropped
   // shows); the strip open for it wakes for both.
   const tileWake = createMemo(() => (props.shotsOpen === sessionId() ? null : sessionId()));
-  useFramesOnWake(tileWake, 1);
+  // No live view yet for one that streams: read again a few times, whichever of the two is open.
+  const lacking = useLiveViewRetry(current);
+  useFramesOnWake(tileWake, 1, lacking);
   const readFull = useReadFull(sessionId);
   const pending = usePending(screens);
   const [minimized, setMinimized] = createSignal(false, { ownedWrite: true });

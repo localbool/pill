@@ -479,6 +479,7 @@ impl Rows for Record {
                         exit_code: None,
                         created_at: 1,
                         host_replies: true,
+                        clipboard_read: false,
                     };
                     Ok(FeedFrame::TerminalSubscribed(pill_proto::terminal::TerminalSubscribed { req, session }))
                 }
@@ -685,6 +686,8 @@ pub struct Tokens {
     unreadable: Arc<Mutex<Option<String>>>,
     /// What lines said of their notifications ([`Told`]).
     notices: Arc<Mutex<Vec<Told>>>,
+    /// The devices said to be in use, each time one was.
+    seen: Arc<Mutex<Vec<String>>>,
 }
 
 /// What one line said of its notifications, as the feed passed it on: the
@@ -695,6 +698,12 @@ impl Tokens {
     /// What lines said of their notifications so far, in order.
     pub fn notices(&self) -> Vec<Told> {
         self.notices.lock().unwrap().clone()
+    }
+
+    /// How many times a token's device was said to be in use.
+    pub fn seen(&self, token: &str) -> usize {
+        let device = Tokens::device(token);
+        self.seen.lock().unwrap().iter().filter(|seen| **seen == device).count()
     }
 
     /// Makes a paired token's check fail as a record that cannot be read
@@ -733,6 +742,10 @@ impl Devices for Tokens {
             }
             Ok(Some(Who { member, device: Some(Tokens::device(&token)) }))
         })
+    }
+
+    fn seen(&self, device: &str) {
+        self.seen.lock().unwrap().push(device.to_owned());
     }
 
     fn notifications(&self, member: MemberId, device: Option<String>, line: u64, frame: DeviceNotice) -> Fut<'_, ()> {
@@ -1352,6 +1365,7 @@ pub fn kind_of(frame: &FeedFrame) -> &'static str {
         FeedFrame::TerminalStatus(_) => "terminal_status",
         FeedFrame::TerminalAck(_) => "terminal_ack",
         FeedFrame::TerminalEvent(_) => "terminal_event",
+        FeedFrame::TerminalClipboard(_) => "terminal_clipboard",
         FeedFrame::Unknown => "unknown",
     }
 }
@@ -1645,6 +1659,7 @@ impl Client {
             | FeedFrame::TerminalListed(pill_proto::terminal::TerminalListed { req, .. })
             | FeedFrame::TerminalSubscribed(pill_proto::terminal::TerminalSubscribed { req, .. })
             | FeedFrame::TerminalStatus(pill_proto::terminal::TerminalStatusGot { req, .. })
+            | FeedFrame::TerminalClipboard(pill_proto::terminal::TerminalClipboardGot { req, .. })
             | FeedFrame::TerminalAck(pill_proto::terminal::TerminalAck { req }) => {
                 self.replies.insert(*req, frame.clone());
             }

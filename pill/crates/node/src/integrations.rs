@@ -25,15 +25,17 @@
 //!   person's `~/Library` and login Keychain are found from it). Its
 //!   non-secret seed files are written there before it runs, never through
 //!   a link.
-//! - **Every run starts in an empty folder of its own** (`runs/<id>`,
-//!   `0700`, removed when it ends), but for a tool audited to work on the
-//!   files beside it, which starts in the calling thread's folder on its own
+//! - **Every run starts in a folder of its own** (`runs/<id>`, `0700`,
+//!   removed when it ends), empty but for the files its caller gave it
+//!   (`input_files`, below), but for a tool audited to work on the files
+//!   beside it, which starts in the calling thread's folder on its own
 //!   machine ([`run_folder`]); never the profile's `home`: a call from
 //!   elsewhere may write in its profile's folder, so nothing it leaves there
 //!   (`bunfig.toml`, an rc file) is ever the working folder of a later run
 //!   on this machine. Git's search for a repository stops there
 //!   (`GIT_CEILING_DIRECTORIES`): a `.git` in the person's
-//!   home or another folder above pill's data is never the run's.
+//!   home or another folder above pill's data is never the run's. Nor is a
+//!   folder that only looks like a bare one ([`GIT_BARE_EXPLICIT`]).
 //! - **A call from elsewhere** (`proxied`) runs, besides, in the OS's own
 //!   sandbox: Seatbelt (`sandbox-exec`) on macOS,
 //!   Landlock on Linux. It writes only its run's and its profile's folders,
@@ -69,6 +71,16 @@
 //! - **A large output** (`output_file`, past what one answer holds) is kept,
 //!   scrubbed, in a private file the hub reads a piece at a time and has
 //!   removed ([`output_spool`]).
+//! - **Files of the caller's** (`input_files`) are put in a run's own folder
+//!   before it is confined, those past what its order carries staged here
+//!   first, a piece at a time, for that one run ([`input_spool`]). A tool's
+//!   own configuration read from there can undo what its manifest blocks, so
+//!   an integration takes them only where its manifest says so
+//!   (`runtime.allow_input_files`), never at read-only, and never a file
+//!   programs take as configuration (`.git`, `.npmrc`, `.env`…) nor one its
+//!   manifest blocks (`runtime.blocked_input_files`). No list names every
+//!   file a program runs as code, so a run given any is held as a call from
+//!   elsewhere is, one from this machine too: refused unless `proxied`.
 //!
 //! [`HubFrame::Integration`]: pill_proto::wire::HubFrame::Integration
 //! [`NodeFrame::IntegrationAnswer`]: pill_proto::wire::NodeFrame::IntegrationAnswer
@@ -103,6 +115,8 @@ mod aws_sso;
 mod browser_use_live;
 mod oauth_device;
 mod imagemagick_policy;
+mod input_spool;
+pub use input_spool::sweep_orphaned_inputs;
 mod local_permission;
 mod local_import;
 mod local_signin;
@@ -201,6 +215,9 @@ pub const INSTALLS: &str = "installs";
 /// Where runs' large standard outputs wait for the hub to read them, already
 /// scrubbed ([`output_spool`]). Granted to no run.
 pub const OUTPUTS: &str = "outputs";
+/// Where files staged for runs to come wait for them ([`input_spool`]).
+/// Granted to no run.
+pub const INPUTS: &str = "inputs";
 /// How many versions of an integration are kept past the one linked now
 /// ([`Runner::gc_old_installs`]): the newest one before it, to go back to
 /// at once and for a run that started from it to finish. Any version
@@ -284,7 +301,7 @@ async fn in_line(lock: &Arc<tokio::sync::Mutex<()>>, held: usize) {
 /// the one it is copied from keeps none here.
 const SOURCE_KEEPS_NONE: &str = "that profile's sign-in is not kept on this machine: sign in to it again, or type it here";
 /// Names an integration's id may not have: the integrations folder's own.
-const RESERVED_DIRS: &[&str] = &[BIN, PROFILES, RUNS, HOST_PROOF, SECRETS, INSTALLS, OUTPUTS, TEMPORARY, uber_guard::RUNTIME, wacli::BACKGROUND];
+const RESERVED_DIRS: &[&str] = &[BIN, PROFILES, RUNS, HOST_PROOF, SECRETS, INSTALLS, OUTPUTS, INPUTS, TEMPORARY, uber_guard::RUNTIME, wacli::BACKGROUND];
 /// The longest one secret's value kept for a profile (a service account's
 /// JSON is a few KiB).
 pub const SECRET_VALUE_MOST: usize = 64 * 1024;
@@ -345,9 +362,10 @@ const REFUSED: &[&str] = &[
 /// At the node's start, before any install or run: what integration runs
 /// and release installs a crash left behind is swept
 /// ([`sweep_orphaned_runs`], [`sweep_orphaned_installs`]), the large outputs
-/// no hub came back for too ([`sweep_orphaned_outputs`]), the short temporary
-/// folders whose profile is gone ([`short_dirs::sweep`]), and a new host proof
-/// made ([`renew_host_proof`]). Never fatal: each is logged, never its
+/// no hub came back for and the files staged for no run too
+/// ([`sweep_orphaned_outputs`], [`sweep_orphaned_inputs`]), the short
+/// temporary folders whose profile is gone ([`short_dirs::sweep`]), and a new
+/// host proof made ([`renew_host_proof`]). Never fatal: each is logged, never its
 /// proof.
 pub fn start(data: &Path) {
     let swept = sweep_orphaned_runs(data);
@@ -361,6 +379,10 @@ pub fn start(data: &Path) {
     let swept = sweep_orphaned_outputs(data);
     if swept > 0 {
         tracing::info!(swept, "outputs of integration runs left behind were removed");
+    }
+    let swept = sweep_orphaned_inputs(data);
+    if swept > 0 {
+        tracing::info!(swept, "files staged for integration runs left behind were removed");
     }
     let swept = short_dirs::sweep(data);
     if swept > 0 {
@@ -417,9 +439,9 @@ pub fn take(node: &Arc<Node>, order: IntegrationOrder) {
             }
         }
         // What ran and how it ended; never what it printed, nor a link. A
-        // live sign-in's polls, every few seconds, and a large output's
-        // pieces only when asked for.
-        if matches!(result, IntegrationResult::OwnerStepEvents { .. } | IntegrationResult::OutputPiece { .. }) {
+        // live sign-in's polls, every few seconds, and a large output's or
+        // staged files' pieces only when asked for.
+        if matches!(result, IntegrationResult::OwnerStepEvents { .. } | IntegrationResult::OutputPiece { .. } | IntegrationResult::InputStaged { .. }) {
             tracing::debug!(order = %order.id, result = kind_of(&result), "an integration order was answered");
         } else {
             tracing::info!(order = %order.id, result = kind_of(&result), "an integration order was answered");
@@ -467,6 +489,8 @@ fn kind_of(result: &IntegrationResult) -> &'static str {
         IntegrationResult::VaultItem { .. } => "vault_item",
         IntegrationResult::VaultLocked => "vault_locked",
         IntegrationResult::OutputPiece { .. } => "output_piece",
+        IntegrationResult::InputStaged { .. } => "input_staged",
+        IntegrationResult::InputReleased => "input_released",
         IntegrationResult::Refused { .. } => "refused",
         IntegrationResult::Unknown => "unknown",
     }
@@ -646,6 +670,14 @@ fn git_ceiling(own: &[&Path], said: Option<&str>) -> String {
     entries.extend(said.filter(|said| !said.is_empty()));
     entries.join(&GIT_CEILING_SEPARATOR.to_string())
 }
+
+/// Git's own setting that a bare repository is used only where it is named
+/// (`--git-dir`, `GIT_DIR`), never found: a folder that holds a `HEAD`, a
+/// `config`, `objects` and `refs` is one to Git, no `.git` in sight, and its
+/// `config` names programs Git runs (`core.fsmonitor`). Read from Git 2.38.
+/// Every `GIT_CONFIG*` is reserved ([`env_reserved`]) and none of the host's
+/// reaches a run, so these are the only ones counted.
+const GIT_BARE_EXPLICIT: [(&str, &str); 3] = [("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "safe.bareRepository"), ("GIT_CONFIG_VALUE_0", "explicit")];
 
 /// The oldest Python that reads [`PYTHON_SAFE_PATH`] (3.11): a uv tool on
 /// an older one is never called from elsewhere ([`check_uv_python_floor`]).
@@ -2009,7 +2041,20 @@ impl Runner {
     /// Answer one op.
     pub async fn answer(&self, op: IntegrationOp) -> IntegrationResult {
         match op {
-            IntegrationOp::Exec { run, timeout_ms, max_output_bytes, stdin, raw_stdout, ephemeral_secrets } => {
+            IntegrationOp::Exec { run, timeout_ms, max_output_bytes, stdin, raw_stdout, ephemeral_secrets, input_files, input_spool } => {
+                // Files staged for it are taken before anything else is
+                // looked at: used up by this order, whatever comes of it.
+                // Decoding and removing them blocks: never on this worker.
+                let given = if input_files.is_empty() && input_spool.is_none() {
+                    Ok(input_spool::Given::Nothing)
+                } else {
+                    let (data, spec) = (self.data.clone(), run.clone());
+                    tokio::task::spawn_blocking(move || input_spool::given(&data, &spec, input_files, input_spool.as_deref())).await.unwrap_or_else(|_| Err("the files for this run could not be read: that was cut short".into()))
+                };
+                let given = match given {
+                    Ok(given) => given,
+                    Err(why) => return refused(&if run.proxied { self.redact(&why) } else { why }),
+                };
                 // WhatsApp's background sync ([`wacli`]): a sign-in or
                 // sign-out stops it, a write that takes its store's lock
                 // pauses it while it runs, and any other run keeps it going.
@@ -2024,7 +2069,7 @@ impl Runner {
                 // Its leased values (`ephemeral_secrets`): in its
                 // environment alone, scrubbed from all it gives back, zeroed
                 // once it ends. Never the vault's own session.
-                let result = self.exec(&run, timeout_ms, max_output_bytes, stdin.as_deref().map(str::as_bytes), raw_stdout, &ephemeral_secrets).await;
+                let result = self.exec(&run, timeout_ms, max_output_bytes, stdin.as_deref().map(str::as_bytes), raw_stdout, &ephemeral_secrets, given).await;
                 drop(ephemeral_secrets);
                 drop(paused);
                 if matches!(need, Some(wacli::Need::Nothing | wacli::Need::Pause)) {
@@ -2271,6 +2316,27 @@ impl Runner {
                     Ok(Err(why)) => refused(&why),
                     Err(_) => refused("that output could not be read: its read was cut short"),
                 }
+            }
+            IntegrationOp::StageInputPiece { token, path, offset, base64, last, sha256 } => {
+                let (data, first) = (self.data.clone(), token.is_none());
+                let staged = tokio::task::spawn_blocking(move || input_spool::stage(&data, token.as_deref(), &input_spool::Piece { path: &path, offset, base64: &base64, last, sha256: sha256.as_deref() })).await;
+                match staged {
+                    Ok(Ok((token, bytes))) => {
+                        if first {
+                            input_spool::expire_later(&self.data, &token);
+                        }
+                        IntegrationResult::InputStaged { token, bytes }
+                    }
+                    // Only ever a caller elsewhere's, or the hub's for one:
+                    // never told where this machine keeps its files.
+                    Ok(Err(why)) => refused(&self.redact(&why)),
+                    Err(_) => refused("a file for a run could not be staged: its write was cut short"),
+                }
+            }
+            IntegrationOp::ReleaseInputSpool { token } => {
+                let data = self.data.clone();
+                let _ = tokio::task::spawn_blocking(move || input_spool::release(&data, &token)).await;
+                IntegrationResult::InputReleased
             }
             IntegrationOp::Unknown => refused("this machine does not know that integration order: update its pill.dev"),
         }
@@ -2674,9 +2740,15 @@ impl Runner {
     /// `PATH`, links resolved, scripts' first lines) may be held by macOS
     /// behind a privacy prompt, and never holds a worker of the node's.
     async fn prepare_async(&self, run: &IntegrationRunSpec, argv: &[String], owner_step: bool, require_secrets: bool) -> Result<Prepared, String> {
+        self.prepare_giving(run, argv, owner_step, require_secrets, input_spool::Given::Nothing).await
+    }
+
+    /// [`Runner::prepare_async`], the run's folder holding what it is
+    /// `given` ([`input_spool`]).
+    async fn prepare_giving(&self, run: &IntegrationRunSpec, argv: &[String], owner_step: bool, require_secrets: bool, given: input_spool::Given) -> Result<Prepared, String> {
         let (runner, spec, words) = (self.clone(), run.clone(), argv.to_vec());
         let key = PathBuf::from(format!("integration-prepare/{}", run.integration_id));
-        match crate::fs_probe::probe_bounded_async(&key, PREPARE_WAIT, move || runner.prepare(&spec, &words, owner_step, require_secrets)).await {
+        match crate::fs_probe::probe_bounded_async(&key, PREPARE_WAIT, move || runner.prepare_given(&spec, &words, owner_step, require_secrets, pill_printenv_bin().as_deref(), &given)).await {
             Ok(prepared) => prepared,
             Err(failed) => Err(format!("{} was not run: {}", run.integration_id, prepare_failed(&failed, PREPARE_WAIT))),
         }
@@ -2689,6 +2761,12 @@ impl Runner {
     /// [`Runner::prepare`], Pill's own `pill-printenv` at `secret_env_helper`
     /// (none: this machine has none).
     fn prepare_with(&self, run: &IntegrationRunSpec, argv: &[String], owner_step: bool, require_secrets: bool, secret_env_helper: Option<&Path>) -> Result<Prepared, String> {
+        self.prepare_given(run, argv, owner_step, require_secrets, secret_env_helper, &input_spool::Given::Nothing)
+    }
+
+    /// [`Runner::prepare_with`], what the run is `given` put in its folder as
+    /// soon as that is made, before anything is granted on it.
+    fn prepare_given(&self, run: &IntegrationRunSpec, argv: &[String], owner_step: bool, require_secrets: bool, secret_env_helper: Option<&Path>, given: &input_spool::Given) -> Result<Prepared, String> {
         check_argv(argv)?;
         // Its helper programs, checked again here whoever sent them: one
         // that is not a bare helper's name refuses the run.
@@ -3107,6 +3185,9 @@ impl Runner {
             std::fs::create_dir(&folder).map_err(|err| format!("a folder for the run could not be made: {err}"))?;
             let scratch = Scratch(folder);
             private_dir(&scratch.0)?;
+            // The caller's own files, before the folder is granted to the
+            // run in the OS's sandbox: written by the node alone.
+            given.put_in(&scratch.0)?;
             scratch
         };
         let cwd = run_folder.unwrap_or_else(|| scratch.0.clone());
@@ -3123,6 +3204,7 @@ impl Runner {
             ceiling if ceiling.is_empty() => env.remove(GIT_CEILING_DIRECTORIES),
             ceiling => env.insert(GIT_CEILING_DIRECTORIES.to_owned(), ceiling),
         };
+        env.extend(GIT_BARE_EXPLICIT.map(|(name, value)| (name.to_owned(), value.to_owned())));
         // A call from elsewhere reaches only the hosts and address ranges it
         // names, through a proxy of its own (none for one that names
         // neither, whose every connection is refused): set after every other
@@ -3161,14 +3243,14 @@ impl Runner {
             // (which sets no `HOME`) `USERPROFILE` too.
             let homes = confine_homes(std::env::var_os(ISOLATED_HOME.0), std::env::var_os("USERPROFILE"), cfg!(windows));
             let home = homes.first().cloned();
-            let guarded: Vec<PathBuf> = both_names(&[root.join(PROFILES), root.join(RUNS), root.join(HOST_PROOF), root.join(SECRETS), root.join(OUTPUTS), root.join(TEMPORARY)].into_iter().chain(homes.iter().cloned()).collect::<Vec<_>>());
+            let guarded: Vec<PathBuf> = both_names(&[root.join(PROFILES), root.join(RUNS), root.join(HOST_PROOF), root.join(SECRETS), root.join(OUTPUTS), root.join(INPUTS), root.join(TEMPORARY)].into_iter().chain(homes.iter().cloned()).collect::<Vec<_>>());
             // Its manifest's helper programs (`runtime.exec_helpers`),
             // checked again and found here as its program is: or none
             // of it runs.
-            // Never from pill's own profiles, runs, secrets or outputs; a helper
+            // Never from pill's own profiles, runs, secrets, outputs or inputs; a helper
             // installed in the person's home (`~/.nvm`) is found as a
             // program there is.
-            let own = both_names(&[root.join(PROFILES), root.join(RUNS), root.join(HOST_PROOF), root.join(SECRETS), root.join(OUTPUTS), root.join(TEMPORARY)]);
+            let own = both_names(&[root.join(PROFILES), root.join(RUNS), root.join(HOST_PROOF), root.join(SECRETS), root.join(OUTPUTS), root.join(INPUTS), root.join(TEMPORARY)]);
             let helpers = crate::integration_egress::helpers_found(&run.exec_helpers, &self.bin(), &self.path, &write, &own, secret_env_helper)?;
             // Pill's own `pill-printenv` is read as one file: the folder it is
             // in holds Pill's own programs (`~/.pill/bin`,
@@ -3373,15 +3455,19 @@ impl Runner {
     /// and scrubbed, in every form, from all it gives back
     /// ([`vault_lease::ephemeral_inject`]); its environment zeroed once it
     /// ends ([`vault_lease::Wiping`]).
-    async fn exec(&self, run: &IntegrationRunSpec, timeout_ms: u64, max_output_bytes: usize, stdin: Option<&[u8]>, raw_stdout: bool, leased: &BTreeMap<String, SecretString>) -> IntegrationResult {
-        self.exec_with(run, timeout_ms, max_output_bytes, stdin, raw_stdout, leased, browser_use_live::BROWSER_USE).await
+    ///
+    /// `given` (`input_files`): put in its folder before it starts
+    /// ([`input_spool`]).
+    #[allow(clippy::too_many_arguments)] // The order's own fields.
+    async fn exec(&self, run: &IntegrationRunSpec, timeout_ms: u64, max_output_bytes: usize, stdin: Option<&[u8]>, raw_stdout: bool, leased: &BTreeMap<String, SecretString>, given: input_spool::Given) -> IntegrationResult {
+        self.exec_with(run, timeout_ms, max_output_bytes, stdin, raw_stdout, leased, given, browser_use_live::BROWSER_USE).await
     }
 
     /// [`Self::exec`], a cloud browser's live view looked up at
     /// `browser_use` where the hub asks for it ([`browser_use_live`]): in a
     /// run of its own, which is given nothing `leased`.
     #[allow(clippy::too_many_arguments)] // `exec`'s own, and where Browser Use is.
-    async fn exec_with(&self, run: &IntegrationRunSpec, timeout_ms: u64, max_output_bytes: usize, stdin: Option<&[u8]>, raw_stdout: bool, leased: &BTreeMap<String, SecretString>, browser_use: browser_use_live::Api<'_>) -> IntegrationResult {
+    async fn exec_with(&self, run: &IntegrationRunSpec, timeout_ms: u64, max_output_bytes: usize, stdin: Option<&[u8]>, raw_stdout: bool, leased: &BTreeMap<String, SecretString>, given: input_spool::Given, browser_use: browser_use_live::Api<'_>) -> IntegrationResult {
         // The hub held it to this already; held here again. Its size alone
         // is said, never what it holds.
         if let Some(bytes) = stdin
@@ -3403,7 +3489,7 @@ impl Runner {
         if let Err(why) = self.aws_sso_ready(run, timeout_ms.clamp(1, EXEC_TIMEOUT_MOST_MS)).await {
             return refused(&why);
         }
-        let mut prepared = match self.prepare_async(run, &run.argv, false, true).await {
+        let mut prepared = match self.prepare_giving(run, &run.argv, false, true, given).await {
             Ok(prepared) => vault_lease::Wiping(prepared),
             Err(why) => return refused(&why),
         };
@@ -8079,14 +8165,14 @@ mod tests {
     }
 
     async fn ran(runner: &Runner, run: IntegrationRunSpec) -> IntegrationRunOutput {
-        match runner.answer(IntegrationOp::Exec { run, timeout_ms: 10_000, max_output_bytes: 64 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+        match runner.answer(IntegrationOp::Exec { run, timeout_ms: 10_000, max_output_bytes: 64 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Ran(out) => out,
             other => panic!("{other:?}"),
         }
     }
 
     async fn refusal(runner: &Runner, run: IntegrationRunSpec) -> String {
-        match runner.answer(IntegrationOp::Exec { run, timeout_ms: 10_000, max_output_bytes: 64 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+        match runner.answer(IntegrationOp::Exec { run, timeout_ms: 10_000, max_output_bytes: 64 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Refused { reason } => reason,
             other => panic!("not refused: {other:?}"),
         }
@@ -8406,7 +8492,7 @@ mod tests {
             run.run_folder = within.map(|within| pill_proto::integrations_exec::RunFolder::Thread { thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), root: Some(work.to_string_lossy().into_owned()), within: Some(within.to_owned()) });
             let runner = runner.clone();
             async move {
-                match runner.answer(IntegrationOp::Exec { run, timeout_ms: 180_000, max_output_bytes: 4 * 1024 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+                match runner.answer(IntegrationOp::Exec { run, timeout_ms: 180_000, max_output_bytes: 4 * 1024 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
                     IntegrationResult::Ran(out) => out,
                     other => panic!("{other:?}"),
                 }
@@ -8538,7 +8624,7 @@ mod tests {
             for before in [cap - 40, cap - 20, cap - 2, cap] {
                 let mut run = spec("ex-tool", &[&before.to_string(), form]);
                 run.secret_envs = vec!["EX_TOKEN".into()];
-                let out = match runner.answer(IntegrationOp::Exec { run, timeout_ms: 10_000, max_output_bytes: cap, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+                let out = match runner.answer(IntegrationOp::Exec { run, timeout_ms: 10_000, max_output_bytes: cap, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
                     IntegrationResult::Ran(out) => out,
                     other => panic!("{other:?}"),
                 };
@@ -8575,7 +8661,7 @@ mod tests {
             run.secret_envs = vec!["EX_TOKEN".into()];
             let runner = &runner;
             async move {
-                match runner.answer(IntegrationOp::Exec { run, timeout_ms: 10_000, max_output_bytes: cap, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+                match runner.answer(IntegrationOp::Exec { run, timeout_ms: 10_000, max_output_bytes: cap, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
                     IntegrationResult::Ran(out) => out,
                     other => panic!("{other:?}"),
                 }
@@ -8875,7 +8961,7 @@ mod tests {
         std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
         let mut run = spec("ex-tool", &[]);
         run.secret_envs = vec!["EX_TOKEN".into()];
-        let out = match runner.answer(IntegrationOp::Exec { run, timeout_ms: 10_000, max_output_bytes: 1024, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default() }).await {
+        let out = match runner.answer(IntegrationOp::Exec { run, timeout_ms: 10_000, max_output_bytes: 1024, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Ran(out) => out,
             other => panic!("{other:?}"),
         };
@@ -8897,7 +8983,7 @@ mod tests {
         use base64::Engine as _;
         let dir = scratch("rawcap");
         let runner = runner(&dir, "ex-tool", "#!/bin/sh\nhead -c \"$1\" /dev/zero\nhead -c \"$2\" /dev/zero | tr '\\000' e >&2\n");
-        let exec = |argv: [&str; 2], max: usize| IntegrationOp::Exec { run: spec("ex-tool", &argv), timeout_ms: 30_000, max_output_bytes: max, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default() };
+        let exec = |argv: [&str; 2], max: usize| IntegrationOp::Exec { run: spec("ex-tool", &argv), timeout_ms: 30_000, max_output_bytes: max, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let decoded = |out: &IntegrationRunOutput| base64::engine::general_purpose::STANDARD.decode(out.stdout_base64.as_deref().unwrap()).unwrap();
         let over = (EXEC_OUTPUT_FILE_INLINE_MOST + 4096).to_string();
         let out = match runner.answer(exec([&over, "10"], EXEC_OUTPUT_FILE_INLINE_MOST)).await {
@@ -8971,7 +9057,7 @@ mod tests {
         std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
         let mut run = spec("ex-tool", &[]);
         run.secret_envs = vec!["EX_TOKEN".into()];
-        let out = match runner.answer(IntegrationOp::Exec { run, timeout_ms: 60_000, max_output_bytes: EXEC_OUTPUT_FILE_MOST, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default() }).await {
+        let out = match runner.answer(IntegrationOp::Exec { run, timeout_ms: 60_000, max_output_bytes: EXEC_OUTPUT_FILE_MOST, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Ran(out) => out,
             other => panic!("{other:?}"),
         };
@@ -9013,7 +9099,7 @@ mod tests {
         let dir = scratch("rawspoolcap");
         let runner = runner(&dir, "ex-tool", "#!/bin/sh\nhead -c \"$1\" /dev/zero\n");
         for (written, asked, kept) in [(11 << 20, 10 << 20, 10 << 20), (EXEC_OUTPUT_FILE_MOST + 1, usize::MAX, EXEC_OUTPUT_FILE_MOST)] {
-            let out = match runner.answer(IntegrationOp::Exec { run: spec("ex-tool", &[&written.to_string()]), timeout_ms: 60_000, max_output_bytes: asked, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default() }).await {
+            let out = match runner.answer(IntegrationOp::Exec { run: spec("ex-tool", &[&written.to_string()]), timeout_ms: 60_000, max_output_bytes: asked, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
                 IntegrationResult::Ran(out) => out,
                 other => panic!("{other:?}"),
             };
@@ -9037,7 +9123,7 @@ mod tests {
             output_spool::keep(&runner.data, b"x").unwrap();
         }
         let over = (EXEC_OUTPUT_FILE_INLINE_MOST + 1).to_string();
-        let exec = || IntegrationOp::Exec { run: spec("ex-tool", &[&over]), timeout_ms: 60_000, max_output_bytes: EXEC_OUTPUT_FILE_MOST, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default() };
+        let exec = || IntegrationOp::Exec { run: spec("ex-tool", &[&over]), timeout_ms: 60_000, max_output_bytes: EXEC_OUTPUT_FILE_MOST, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let lost = async || match runner.answer(exec()).await {
             IntegrationResult::Ran(out) => {
                 assert_eq!((out.exit_code, out.stdout.as_str(), out.stderr.as_str()), (Some(4), "", "sent\n"));
@@ -9068,7 +9154,7 @@ mod tests {
         use pill_proto::integrations_exec::refused_after_start;
         let dir = scratch("refusedafter");
         let runner = runner(&dir, "ex-tool", "#!/bin/sh\n[ \"$1\" = slow ] && sleep 5\nprintf '\\377\\376'\n");
-        let refused = async |run: IntegrationRunSpec, timeout_ms: u64, raw_stdout: bool| match runner.answer(IntegrationOp::Exec { run, timeout_ms, max_output_bytes: 1024, stdin: None, raw_stdout, ephemeral_secrets: Default::default() }).await {
+        let refused = async |run: IntegrationRunSpec, timeout_ms: u64, raw_stdout: bool| match runner.answer(IntegrationOp::Exec { run, timeout_ms, max_output_bytes: 1024, stdin: None, raw_stdout, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Refused { reason } => reason,
             other => panic!("{other:?}"),
         };
@@ -9151,6 +9237,566 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// What is staged for runs to come now, by token.
+    fn staged_inputs(runner: &Runner) -> Vec<String> {
+        std::fs::read_dir(runner.data.join(DIR).join(INPUTS)).map(|entries| entries.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect()).unwrap_or_default()
+    }
+
+    fn input(path: &str, bytes: &[u8]) -> pill_proto::integrations_exec::ExecInputFile {
+        use base64::Engine as _;
+        pill_proto::integrations_exec::ExecInputFile { path: path.into(), base64: base64::engine::general_purpose::STANDARD.encode(bytes) }
+    }
+
+    /// `run` answered, given `input_files` or what is staged under `input_spool`.
+    async fn ran_given(runner: &Runner, run: IntegrationRunSpec, input_files: Vec<pill_proto::integrations_exec::ExecInputFile>, input_spool: Option<&str>) -> Result<IntegrationRunOutput, String> {
+        match runner.answer(IntegrationOp::Exec { run, timeout_ms: 10_000, max_output_bytes: 64 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files, input_spool: input_spool.map(str::to_owned) }).await {
+            IntegrationResult::Ran(out) => Ok(out),
+            IntegrationResult::Refused { reason } => Err(reason),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// One piece staged, its SHA-256 said where `whole` is the whole file.
+    async fn staged_piece(runner: &Runner, token: Option<&str>, path: &str, offset: usize, piece: &[u8], whole: Option<&[u8]>) -> Result<(String, u64), String> {
+        use base64::Engine as _;
+        use sha2::Digest as _;
+        let sha256 = whole.map(|whole| sha2::Sha256::digest(whole).iter().map(|b| format!("{b:02x}")).collect::<String>());
+        let op = IntegrationOp::StageInputPiece { token: token.map(str::to_owned), path: path.into(), offset: offset as u64, base64: base64::engine::general_purpose::STANDARD.encode(piece), last: whole.is_some(), sha256 };
+        match runner.answer(op).await {
+            IntegrationResult::InputStaged { token, bytes } => Ok((token, bytes)),
+            IntegrationResult::Refused { reason } => Err(reason),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// [`spec`] of a run held in the OS's sandbox: the only kind given files.
+    /// Its scripts use shell builtins alone, as it runs no other program.
+    fn held_spec(program: &str, argv: &[&str]) -> IntegrationRunSpec {
+        IntegrationRunSpec { proxied: true, ..spec(program, argv) }
+    }
+
+    /// What a held run given files `said`, or, where this machine can hold
+    /// none, that it was refused for that alone.
+    fn held_out(said: Result<IntegrationRunOutput, String>) -> Option<IntegrationRunOutput> {
+        if confinable() {
+            return Some(said.unwrap());
+        }
+        let why = said.unwrap_err();
+        assert!(why.contains("never run unconfined"), "{why}");
+        None
+    }
+
+    /// `token`'s files are removed, on whatever thread, within a few seconds.
+    async fn let_go_of(runner: &Runner, token: &str) {
+        for _ in 0..500 {
+            if !staged_inputs(runner).iter().any(|kept| kept == token) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never removed");
+    }
+
+    /// `input_files` (`itm_01MAV1TTW6DE80AX90GWEYV67J`) in an order itself:
+    /// each byte for byte at its path in the run's own folder, dot folders
+    /// and an empty file too, private and never one that runs, and gone with
+    /// the folder when the run ends or runs out of time.
+    #[tokio::test]
+    async fn a_runs_files_are_put_in_its_folder_and_gone_with_it() {
+        let dir = scratch("inputs-inline");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\nread -r own < .cloudflare/output/v1/config.json && printf 'own=%s\\n' \"$own\"\n[ -f empty ] && [ ! -s empty ] && echo empty\n[ -x bin/raw ] && echo runs\npwd -P\nwhile [ \"$1\" = slow ]; do :; done\nexit 0\n");
+        let raw: Vec<u8> = (0..=255u8).cycle().take(70_000).collect();
+        let want = [(".cloudflare/output/v1/config.json", &b"{\"version\":3}\n"[..]), ("empty", b""), ("bin/raw", &raw)];
+        let files = || want.iter().map(|(path, bytes)| input(path, bytes)).collect::<Vec<_>>();
+        let runs = runner.data.join(DIR).join(RUNS);
+        let left = || std::fs::read_dir(&runs).unwrap().count();
+        let Some(out) = held_out(ran_given(&runner, held_spec("ex-tool", &[]), files(), None).await) else {
+            assert_eq!(left(), 0, "nothing left behind");
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        };
+        let (seen, cwd) = out.stdout.trim_end().rsplit_once('\n').unwrap();
+        assert_eq!(seen, "own={\"version\":3}\nempty", "{out:?}");
+        assert!(Path::new(cwd).starts_with(&runs) && !Path::new(cwd).exists(), "gone with its folder: {cwd}");
+        // The folder as its program finds it.
+        let run = held_spec("ex-tool", &[]);
+        let given = input_spool::given(&runner.data, &run, files(), None).unwrap();
+        let prepared = runner.prepare_giving(&run, &[], false, false, given).await.unwrap();
+        let mode = |path: &str| std::fs::symlink_metadata(prepared.cwd.join(path)).unwrap().permissions().mode() & 0o777;
+        for (path, bytes) in want {
+            assert_eq!((std::fs::read(prepared.cwd.join(path)).unwrap(), mode(path)), (bytes.to_vec(), 0o600), "{path}");
+        }
+        for folder in ["", ".cloudflare", ".cloudflare/output", ".cloudflare/output/v1", "bin"] {
+            assert_eq!(mode(folder), 0o700, "{folder}");
+        }
+        drop(prepared);
+        // Out of time: gone too.
+        let slow = IntegrationOp::Exec { run: held_spec("ex-tool", &["slow"]), timeout_ms: 800, max_output_bytes: 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: files(), input_spool: None };
+        match runner.answer(slow).await {
+            IntegrationResult::Refused { reason } => assert!(reason.contains("timed out"), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(left(), 0, "nothing left behind");
+        assert!(!runner.data.join(DIR).join(INPUTS).exists(), "never staged on the way");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Only a run held in the OS's sandbox is given files (`#80541` P1-1),
+    /// whatever its hub sent: one that is not, a call from this machine's
+    /// own, is refused before anything starts, in an order or staged, and
+    /// what was staged is used up. Given none, it runs as before.
+    #[tokio::test]
+    async fn a_run_that_is_not_held_is_given_no_files() {
+        let dir = scratch("inputs-unheld");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\necho ran\n");
+        const WHY: &str = "only in a run held in this machine's sandbox";
+        assert!(ran_given(&runner, spec("ex-tool", &[]), vec![input("a", b"x")], None).await.unwrap_err().contains(WHY));
+        let (token, _) = staged_piece(&runner, None, "a", 0, b"x", Some(b"x")).await.unwrap();
+        assert!(ran_given(&runner, spec("ex-tool", &[]), Vec::new(), Some(&token)).await.unwrap_err().contains(WHY));
+        assert!(staged_inputs(&runner).is_empty(), "used up all the same");
+        assert!(!runner.data.join(DIR).join(RUNS).exists(), "nothing was prepared");
+        assert_eq!(ran_given(&runner, spec("ex-tool", &[]), Vec::new(), None).await.unwrap().stdout, "ran\n");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A run that starts in a folder it names, a thread's or its profile's,
+    /// is given no files, whatever its hub sent: refused before anything is
+    /// prepared, in an order or staged, held in the sandbox or not, and what
+    /// was staged is used up. Files alone still reach their run.
+    #[tokio::test]
+    async fn a_run_that_starts_in_another_folder_is_given_no_files() {
+        use pill_proto::integrations_exec::RunFolder;
+        let dir = scratch("inputs-run-folder");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\nread -r line < a && echo \"$line\"\n");
+        let work = dir.join("work");
+        std::fs::create_dir(&work).unwrap();
+        let threads = RunFolder::Thread { thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), root: Some(work.to_string_lossy().into_owned()), within: None };
+        const WHY: &str = "in a run that starts in another folder";
+        for folder in [threads, RunFolder::Profile] {
+            for proxied in [true, false] {
+                let run = IntegrationRunSpec { run_folder: Some(folder.clone()), proxied, ..spec("ex-tool", &[]) };
+                let said = ran_given(&runner, run.clone(), vec![input("a", b"x\n")], None).await.unwrap_err();
+                assert!(said.contains(WHY), "{folder:?}, proxied {proxied}: {said}");
+                let (token, _) = staged_piece(&runner, None, "a", 0, b"x\n", Some(b"x\n")).await.unwrap();
+                let said = ran_given(&runner, run, Vec::new(), Some(&token)).await.unwrap_err();
+                assert!(said.contains(WHY), "{folder:?}, proxied {proxied}, staged: {said}");
+                assert!(staged_inputs(&runner).is_empty(), "used up all the same");
+            }
+        }
+        assert!(!runner.data.join(DIR).join(RUNS).exists(), "nothing was prepared");
+        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0, "nothing was put in the thread's");
+        if let Some(out) = held_out(ran_given(&runner, held_spec("ex-tool", &[]), vec![input("a", b"x\n")], None).await) {
+            assert_eq!(out.stdout, "x\n");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A piece on its way as a run takes what is staged lands nowhere: the
+    /// run gets what was looked at, and nothing written after.
+    #[tokio::test]
+    async fn a_piece_on_its_way_as_a_run_takes_the_files_is_refused() {
+        let dir = scratch("inputs-in-flight");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\n");
+        const X: &str = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881";
+        let late = input_spool::Piece { path: "late", offset: 0, base64: "eA==", last: true, sha256: Some(X) };
+        let stage = async || {
+            let (token, _) = staged_piece(&runner, None, "a", 0, b"x", Some(b"x")).await.unwrap();
+            (input_spool::in_flight(&runner.data, &token), token)
+        };
+        // Written before the run takes them, it is one of them.
+        for (first, want) in [(true, vec!["a", "late"]), (false, vec!["a"])] {
+            let (write, token) = stage().await;
+            if first {
+                write(&late).unwrap();
+            }
+            let given = input_spool::given(&runner.data, &held_spec("ex-tool", &[]), Vec::new(), Some(&token)).unwrap();
+            assert!(write(&late).unwrap_err().contains("no longer kept"), "taken: nothing more is written");
+            let run = dir.join(format!("run-{first}"));
+            std::fs::create_dir(&run).unwrap();
+            given.put_in(&run).unwrap();
+            assert!(write(&late).unwrap_err().contains("no longer kept"), "nor once it is in its folder");
+            let mut names: Vec<String> = std::fs::read_dir(&run).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            assert_eq!(names, want);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A piece that fails spoils all that is staged beside it at once, not
+    /// only once it is let go of: a run that comes in between is refused,
+    /// never given the folder with what was written of the failed one.
+    #[tokio::test]
+    async fn a_failed_piece_spoils_what_is_staged_beside_it() {
+        let dir = scratch("inputs-spoiled");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\necho ran\n");
+        let piece = |path: &'static str, sha256: Option<&'static str>| input_spool::Piece { path, offset: 0, base64: "eA==", last: sha256.is_some(), sha256 };
+        const X: &str = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881";
+        for (bad, why) in [(piece("b", Some("00")), "did not come as it was sent"), (piece("a", Some(X)), "would land")] {
+            let (token, _) = staged_piece(&runner, None, "a", 0, b"x", Some(b"x")).await.unwrap();
+            input_spool::written(&runner.data, &token, &piece("whole", Some(X))).unwrap();
+            assert!(input_spool::written(&runner.data, &token, &bad).unwrap_err().contains(why), "{why}");
+            assert!(input_spool::written(&runner.data, &token, &piece("c", Some(X))).unwrap_err().contains("never came whole"), "nor is another written after it");
+            assert!(ran_given(&runner, held_spec("ex-tool", &[]), Vec::new(), Some(&token)).await.unwrap_err().contains("never came whole"), "{why}");
+            assert!(staged_inputs(&runner).is_empty() && !runner.data.join(DIR).join(RUNS).exists(), "{why}: used up, and nothing prepared");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A call from elsewhere, held in the OS's sandbox, reads the files it
+    /// was given in its folder, and never what is staged for another run.
+    #[tokio::test]
+    async fn a_held_run_reads_its_own_files_and_none_staged_for_another() {
+        let dir = scratch("inputs-held");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\nexit 0\n");
+        let (token, _) = staged_piece(&runner, None, "secret.txt", 0, b"another run's\n", Some(b"another run's\n")).await.unwrap();
+        let other = runner.data.join(DIR).join(INPUTS).join(&token).join("files/secret.txt");
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "another run's\n");
+        crate::test_files::write_executable(&runner.bin().join("ex-tool"), format!("#!/bin/sh\nread -r own < .cloudflare/output/config.json && printf 'own=%s\\n' \"$own\"\nif read -r theirs < '{}'; then printf 'theirs=%s\\n' \"$theirs\"; else echo held; fi 2>/dev/null\nexit 0\n", other.display()));
+        let mut run = spec("ex-tool", &[]);
+        run.proxied = true;
+        let said = ran_given(&runner, run, vec![input(".cloudflare/output/config.json", b"mine\n")], None).await;
+        if !confinable() {
+            assert!(said.unwrap_err().contains("never run unconfined"));
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        }
+        let out = said.unwrap();
+        assert_eq!(out.stdout, "own=mine\nheld\n", "{}", out.stderr);
+        assert_eq!(staged_inputs(&runner), [token], "left for its own run");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// More than an order carries is staged a piece at a time, each file held
+    /// to its SHA-256, private on disk, and taken by one run alone.
+    #[tokio::test]
+    async fn files_staged_for_a_run_are_its_own_and_used_once() {
+        let dir = scratch("inputs-spool");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\necho ran\n");
+        let big: Vec<u8> = (0..5 * 1024 * 1024 + 123u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        let (token, bytes) = staged_piece(&runner, None, "empty", 0, b"", Some(b"")).await.unwrap();
+        assert_eq!(bytes, 0);
+        let mut total = 0;
+        for (n, piece) in big.chunks(1 << 20).enumerate() {
+            let last = (n + 1) << 20 >= big.len();
+            let (kept, held) = staged_piece(&runner, Some(&token), "dist/big.bin", n << 20, piece, last.then_some(&big[..])).await.unwrap();
+            total += piece.len() as u64;
+            assert_eq!((kept.as_str(), held), (token.as_str(), total));
+        }
+        staged_piece(&runner, Some(&token), ".vercel/output/config.json", 0, b"{}", Some(b"{}")).await.unwrap();
+        let own = runner.data.join(DIR).join(INPUTS).join(&token);
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&own), mode(&own.join("files/dist")), mode(&own.join("files/dist/big.bin"))), (0o700, 0o700, 0o600));
+
+        let run = held_spec("ex-tool", &[]);
+        let given = input_spool::given(&runner.data, &run, Vec::new(), Some(&token)).unwrap();
+        if confinable() {
+            let prepared = runner.prepare_giving(&run, &[], false, false, given).await.unwrap();
+            for (path, bytes) in [("dist/big.bin", &big[..]), (".vercel/output/config.json", b"{}"), ("empty", b"")] {
+                assert!(std::fs::read(prepared.cwd.join(path)).unwrap() == bytes, "{path}: every byte");
+            }
+        } else {
+            drop(given);
+        }
+        let_go_of(&runner, &token).await;
+        assert!(ran_given(&runner, run.clone(), Vec::new(), Some(&token)).await.unwrap_err().contains("no longer kept"), "used once");
+        assert!(staged_piece(&runner, Some(&token), "more", 0, b"x", Some(b"x")).await.unwrap_err().contains("no longer kept"));
+        // One whose program ran.
+        let (token, _) = staged_piece(&runner, None, "a", 0, b"x", Some(b"x")).await.unwrap();
+        if let Some(out) = held_out(ran_given(&runner, run, Vec::new(), Some(&token)).await) {
+            assert_eq!(out.stdout, "ran\n", "{out:?}");
+        }
+        let_go_of(&runner, &token).await;
+        assert_eq!(std::fs::read_dir(runner.data.join(DIR).join(RUNS)).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Whatever refuses a run, before its program starts too, uses up what
+    /// was staged for it.
+    #[tokio::test]
+    async fn files_staged_for_a_run_are_gone_though_it_is_refused() {
+        let dir = scratch("inputs-refused");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\necho ran\n");
+        let stage = async || staged_piece(&runner, None, "a", 0, b"x", Some(b"x")).await.unwrap().0;
+        let read_only = IntegrationRunSpec { disallow_input_files: true, ..held_spec("ex-tool", &[]) };
+        let blocked = IntegrationRunSpec { blocked_subcommands: vec![vec!["login".into()]], ..held_spec("ex-tool", &["login"]) };
+        for (run, beside, why) in [
+            (read_only.clone(), Vec::new(), "at read-only"),
+            (held_spec("ex-tool", &[]), vec![input("b", b"y")], "never both"),
+            (held_spec("no-such-tool", &[]), Vec::new(), "no-such-tool"),
+            (blocked, Vec::new(), "blocked"),
+        ] {
+            let token = stage().await;
+            let said = ran_given(&runner, run, beside, Some(&token)).await.unwrap_err();
+            assert!(said.contains(why), "{why}: {said}");
+            assert!(staged_inputs(&runner).is_empty(), "{why}");
+        }
+        assert!(ran_given(&runner, read_only.clone(), vec![input("b", b"y")], None).await.unwrap_err().contains("at read-only"));
+        assert_eq!(ran_given(&runner, IntegrationRunSpec { proxied: false, ..read_only }, Vec::new(), None).await.unwrap().stdout, "ran\n", "one given none runs");
+        // One whose file never came whole.
+        let (token, _) = staged_piece(&runner, None, "a", 0, b"half", None).await.unwrap();
+        assert!(ran_given(&runner, held_spec("ex-tool", &[]), Vec::new(), Some(&token)).await.unwrap_err().contains("never came whole"));
+        // Let go of by the hub, there or not, never by another name.
+        let token = stage().await;
+        for named in [token.as_str(), token.as_str(), "../runs", ""] {
+            assert!(matches!(runner.answer(IntegrationOp::ReleaseInputSpool { token: named.into() }).await, IntegrationResult::InputReleased));
+        }
+        assert!(staged_inputs(&runner).is_empty());
+        for bad in ["../runs", "", "A", &"a".repeat(31)] {
+            assert!(ran_given(&runner, held_spec("ex-tool", &[]), Vec::new(), Some(bad)).await.is_err(), "{bad:?}");
+            assert!(staged_piece(&runner, Some(bad), "a", 0, b"x", Some(b"x")).await.unwrap_err().contains("names no files"), "{bad:?}");
+        }
+        assert_eq!(std::fs::read_dir(runner.data.join(DIR).join(RUNS)).map(|dir| dir.count()).unwrap_or(0), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// This machine holds a run's files to its integration's word again,
+    /// whatever its hub checked (P1-1): none where its manifest takes none,
+    /// none a program reads as its own configuration, and none its manifest
+    /// blocks, in an order or staged; what is refused leaves nothing.
+    #[tokio::test]
+    async fn a_run_is_given_no_file_its_integration_does_not_take() {
+        let dir = scratch("inputs-allowed");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\nfor f in .cloudflare/output/v1/* .cloudflare/output/v1/worker/* site/* *; do [ -f \"$f\" ] && echo \"$f\"; done\nexit 0\n");
+        let off = IntegrationRunSpec { disallow_input_files: true, ..held_spec("ex-tool", &[]) };
+        assert!(ran_given(&runner, off, vec![input("a.txt", b"account")], None).await.unwrap_err().contains("runtime.allow_input_files"));
+        // As Cloudflare's own manifest blocks them.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/cloudflare/pill-plugin.json");
+        let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let blocked: Vec<String> = serde_json::from_value(manifest["runtime"]["blocked_input_files"].clone()).unwrap();
+        let on = IntegrationRunSpec { blocked_input_files: blocked, ..held_spec("ex-tool", &[]) };
+        let good = [".cloudflare/output/v1/config.json", ".cloudflare/output/v1/worker/package.json", "site/index.html", "wrangler.jsonc", "wrangler.toml"];
+        let listed: String = good.iter().map(|path| format!("{path}\n")).collect();
+        if let Some(out) = held_out(ran_given(&runner, on.clone(), good.iter().map(|path| input(path, b"x")).collect(), None).await) {
+            assert_eq!(out.stdout, listed, "{out:?}");
+        }
+        for bad in [
+            "cloudflare.config.ts", "cloudflare.config.mts", "cloudflare.config.cts", "cloudflare.config.js", "cloudflare.config.mjs", "cloudflare.config.cjs", "sub/cloudflare.config.ts", "Cloudflare.Config.TS", "cloudflare.config.t\u{17f}", "package.json",
+        ] {
+            assert!(ran_given(&runner, on.clone(), vec![input("site/a", b"x"), input(bad, b"x")], None).await.unwrap_err().contains("blocked for this integration"), "{bad}");
+            // Staged before its run is known, refused once it is.
+            let (token, _) = staged_piece(&runner, None, bad, 0, b"x", Some(b"x")).await.unwrap();
+            assert!(ran_given(&runner, on.clone(), Vec::new(), Some(&token)).await.unwrap_err().contains("blocked for this integration"), "{bad}");
+            assert!(staged_inputs(&runner).is_empty(), "{bad}: used up at once");
+        }
+        for bad in [".git/config", "sub/.git/config", ".npmrc", "bunfig.toml", ".yarnrc", ".yarnrc.yml", ".env", ".env.local", ".ENV.production", ".envrc"] {
+            assert!(ran_given(&runner, on.clone(), vec![input(bad, b"x")], None).await.unwrap_err().contains("never put in a run's folder"), "{bad}");
+            assert!(staged_piece(&runner, None, bad, 0, b"x", Some(b"x")).await.unwrap_err().contains("never put in a run's folder"), "{bad}");
+        }
+        assert!(staged_inputs(&runner).is_empty());
+        assert_eq!(std::fs::read_dir(runner.data.join(DIR).join(RUNS)).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Staged files are moved into their run's folder, never copied, so its
+    /// size keeps no run waiting; across disks they are copied, every byte.
+    #[tokio::test]
+    async fn staged_files_are_moved_into_their_runs_folder() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = scratch("inputs-moved");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\n");
+        let bytes = vec![5u8; 300_000];
+        let stage = async || {
+            let (token, _) = staged_piece(&runner, None, "dist/a.bin", 0, &bytes, Some(&bytes)).await.unwrap();
+            staged_piece(&runner, Some(&token), "dist/empty", 0, b"", Some(b"")).await.unwrap();
+            let own = runner.data.join(DIR).join(INPUTS).join(&token);
+            (input_spool::given(&runner.data, &held_spec("ex-tool", &[]), Vec::new(), Some(&token)).unwrap(), own)
+        };
+        let private = |path: &Path| std::fs::symlink_metadata(path).unwrap().mode() & 0o777;
+        for copies in [false, true] {
+            let (given, own) = stage().await;
+            let staged = std::fs::metadata(own.join("files/dist/a.bin")).unwrap().ino();
+            let run = dir.join(format!("run-{copies}"));
+            std::fs::create_dir(&run).unwrap();
+            if copies { input_spool::copied_in(&given, &run) } else { given.put_in(&run) }.unwrap();
+            let there = std::fs::metadata(run.join("dist/a.bin")).unwrap();
+            assert_eq!(there.ino() == staged, !copies, "the very file, or another");
+            assert_eq!(std::fs::read(run.join("dist/a.bin")).unwrap(), bytes);
+            assert_eq!((std::fs::read(run.join("dist/empty")).unwrap().len(), private(&run.join("dist")), private(&run.join("dist/a.bin"))), (0, 0o700, 0o600));
+        }
+        // Changed since it came, or its folder a link: never given.
+        let (given, own) = stage().await;
+        std::fs::write(own.join("files/dist/a.bin"), "other").unwrap();
+        let run = dir.join("run-changed");
+        std::fs::create_dir(&run).unwrap();
+        assert!(given.put_in(&run).unwrap_err().contains("not the size it came as"));
+        let (given, own) = stage().await;
+        std::fs::rename(own.join("files/dist"), dir.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(dir.join("elsewhere"), own.join("files/dist")).unwrap();
+        // Copied, it is refused before a byte is read through the link.
+        let run = dir.join("run-linked-copied");
+        std::fs::create_dir(&run).unwrap();
+        assert!(input_spool::copied_in(&given, &run).unwrap_err().contains("is a link"));
+        assert_eq!(std::fs::read_dir(&run).unwrap().count(), 0);
+        let run = dir.join("run-linked");
+        std::fs::create_dir(&run).unwrap();
+        assert!(given.put_in(&run).unwrap_err().contains("is a link"));
+        drop(given);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Letting go of staged files holds no async worker: a run given up
+    /// before its folder is made has them removed on another thread, though
+    /// a piece is still being written; and what is past its time is removed
+    /// with nothing else staged kept waiting for it.
+    #[tokio::test]
+    async fn letting_go_of_staged_files_never_holds_a_worker() {
+        let dir = scratch("inputs-let-go");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\necho ran\n");
+        let stage = async || staged_piece(&runner, None, "a", 0, b"x", Some(b"x")).await.unwrap().0;
+        // Refused past the files, before its folder: its `stdin` is too large.
+        let token = stage().await;
+        let op = IntegrationOp::Exec { run: held_spec("ex-tool", &[]), timeout_ms: 1_000, max_output_bytes: 1_024, stdin: Some("x".repeat(EXEC_STDIN_MOST + 1)), raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: Some(token.clone()) };
+        assert!(matches!(runner.answer(op).await, IntegrationResult::Refused { .. }));
+        let_go_of(&runner, &token).await;
+
+        // This test's one worker drops them while a piece is written: were
+        // they removed here, it would wait for itself.
+        let token = stage().await;
+        input_spool::while_written(&runner.data, &token, || {
+            let given = std::thread::scope(|threads| {
+                let taken = threads.spawn(|| input_spool::taken(&runner.data, &token));
+                taken.join().unwrap()
+            });
+            drop(given);
+        });
+        let_go_of(&runner, &token).await;
+
+        // Past its time and still being written: others are staged meanwhile.
+        let (old, data) = (stage().await, runner.data.clone());
+        input_spool::age(&data, &old);
+        let (told, tell) = std::sync::mpsc::channel();
+        let pruning = input_spool::while_written(&data, &old, || {
+            let (at, told) = (data.clone(), told.clone());
+            let pruning = std::thread::spawn(move || {
+                told.send(()).unwrap();
+                input_spool::release(&at, &"0".repeat(32));
+            });
+            tell.recv().unwrap();
+            // Its removal waits for the piece; the room is free all the same.
+            let started = std::time::Instant::now();
+            while input_spool::is_staged(&data, &old) {
+                assert!(started.elapsed() < Duration::from_secs(5), "never taken out of the room");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!pruning.is_finished() && staged_inputs(&runner).contains(&old), "removed only once it is written");
+            pruning
+        });
+        pruning.join().unwrap();
+        assert!(staged_inputs(&runner).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// No file lands outside the run's folder, over another or through a
+    /// link, in an order or staged; and none past the bounds.
+    #[tokio::test]
+    async fn a_runs_files_never_leave_its_folder_nor_pass_their_bounds() {
+        use pill_proto::integrations_exec::{EXEC_INPUT_FILES_MOST, EXEC_INPUT_INLINE_MOST};
+        let dir = scratch("inputs-held-in");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\necho ran\n");
+        for bad in ["../x", "a/../../x", "/tmp/x", "~/x", "a\\b", "c:x", "a//b", "a/", ".", ""] {
+            assert!(ran_given(&runner, held_spec("ex-tool", &[]), vec![input(bad, b"x")], None).await.is_err(), "{bad:?}");
+            assert!(staged_piece(&runner, None, bad, 0, b"x", Some(b"x")).await.is_err(), "{bad:?}");
+        }
+        for met in [["a/B", "a/b"], ["a/b", "a/b/c"], ["a/b/c", "a/b"], ["x", "x"]] {
+            assert!(ran_given(&runner, held_spec("ex-tool", &[]), met.iter().map(|path| input(path, b"x")).collect(), None).await.unwrap_err().contains("would land"), "{met:?}");
+            let (token, _) = staged_piece(&runner, None, met[0], 0, b"x", Some(b"x")).await.unwrap();
+            assert!(staged_piece(&runner, Some(&token), met[1], 0, b"x", Some(b"x")).await.unwrap_err().contains("would land"), "{met:?}");
+            assert!(staged_inputs(&runner).is_empty(), "a piece refused lets go of the rest");
+        }
+        // An order's bounds, in bytes and in number.
+        let half = vec![7u8; EXEC_INPUT_INLINE_MOST / 2];
+        if let Some(out) = held_out(ran_given(&runner, held_spec("ex-tool", &[]), vec![input("a", &half), input("b", &half)], None).await) {
+            assert_eq!(out.stdout, "ran\n", "{out:?}");
+        }
+        assert!(ran_given(&runner, held_spec("ex-tool", &[]), vec![input("a", &half), input("b", &half), input("c", b"x")], None).await.unwrap_err().contains("at most 4 MiB"));
+        assert!(ran_given(&runner, held_spec("ex-tool", &[]), vec![input("a", &vec![0u8; EXEC_INPUT_INLINE_MOST * 2])], None).await.unwrap_err().contains("at most 4 MiB"));
+        assert!(ran_given(&runner, held_spec("ex-tool", &[]), (0..=EXEC_INPUT_FILES_MOST).map(|n| input(&format!("f{n}"), b"")).collect(), None).await.unwrap_err().contains("at most 512 files"));
+        let garbled = pill_proto::integrations_exec::ExecInputFile { path: "a".into(), base64: "?".into() };
+        assert!(ran_given(&runner, held_spec("ex-tool", &[]), vec![garbled], None).await.unwrap_err().contains("not base64"));
+
+        // A piece out of turn, of another file, altered or too large ends it.
+        for (path, offset, piece, whole) in [("a", 9, &b"x"[..], None), ("b", 0, b"x", Some(&b"x"[..])), ("a", 1, b"x", Some(b"zz")), ("a", 1, b"", None), ("a", 1, &vec![0u8; (1 << 20) + 1], None)] {
+            let (token, _) = staged_piece(&runner, None, "a", 0, b"x", None).await.unwrap();
+            assert!(staged_piece(&runner, Some(&token), path, offset, piece, whole).await.is_err(), "{path} {offset}");
+            assert!(staged_inputs(&runner).is_empty(), "{path} {offset}");
+        }
+        assert!(staged_piece(&runner, None, "a", 1, b"x", None).await.is_err(), "a file starts at its first byte");
+        assert!(staged_inputs(&runner).is_empty());
+
+        // A run's folder is walked, never through a link in it.
+        let (run, away) = (dir.join("run"), dir.join("away"));
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::create_dir_all(&away).unwrap();
+        std::os::unix::fs::symlink(&away, run.join("linked")).unwrap();
+        std::os::unix::fs::symlink(away.join("x"), run.join("x")).unwrap();
+        for path in ["linked/x", "x"] {
+            let given = input_spool::given(&runner.data, &held_spec("ex-tool", &[]), vec![input(path, b"x")], None).unwrap();
+            assert!(given.put_in(&run).is_err(), "{path}");
+        }
+        assert_eq!(std::fs::read_dir(&away).unwrap().count(), 0);
+        // Nor is a staged file swapped for a link read through it.
+        let (token, _) = staged_piece(&runner, None, "a", 0, b"x", Some(b"x")).await.unwrap();
+        let staged = runner.data.join(DIR).join(INPUTS).join(&token).join("files/a");
+        std::fs::remove_file(&staged).unwrap();
+        std::os::unix::fs::symlink(dir.join("precious"), &staged).unwrap();
+        std::fs::write(dir.join("precious"), "y").unwrap();
+        assert!(ran_given(&runner, held_spec("ex-tool", &[]), Vec::new(), Some(&token)).await.is_err());
+        assert_eq!(std::fs::read_to_string(dir.join("precious")).unwrap(), "y");
+        assert_eq!(std::fs::read_dir(runner.data.join(DIR).join(RUNS)).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What is staged is bounded, in number, in all and for one run; what is
+    /// past its time makes room, and what a crash left is swept without
+    /// following a link.
+    #[tokio::test]
+    async fn staged_files_are_bounded_and_let_go_of() {
+        use pill_proto::integrations_exec::EXEC_INPUT_TOTAL_MOST;
+        let dir = scratch("inputs-room");
+        let runner = Runner { data: dir.join("data"), path: OsString::new(), clipboard: Clipboard::Unavailable, mcp: None };
+        std::fs::create_dir_all(&runner.data).unwrap();
+        assert_eq!(sweep_orphaned_inputs(&runner.data), 0, "no folder: nothing to do");
+        let stage = async || staged_piece(&runner, None, "a", 0, b"x", Some(b"x")).await;
+        let mut tokens = Vec::new();
+        for _ in 0..input_spool::INPUT_SPOOLS_MOST {
+            tokens.push(stage().await.unwrap().0);
+        }
+        assert!(stage().await.unwrap_err().contains("already keeps files staged for 16 runs"));
+        assert_eq!(staged_inputs(&runner).len(), input_spool::INPUT_SPOOLS_MOST);
+        // Past their time: no longer there, and room for others.
+        input_spool::age(&runner.data, &tokens[0]);
+        assert!(ran_given(&runner, held_spec("ex-tool", &[]), Vec::new(), Some(&tokens[0])).await.unwrap_err().contains("no longer kept"));
+        input_spool::age(&runner.data, &tokens[1]);
+        let fresh = stage().await.unwrap().0;
+        let kept = staged_inputs(&runner);
+        assert!(!kept.contains(&tokens[0]) && !kept.contains(&tokens[1]) && kept.contains(&fresh), "{kept:?}");
+        // One run's most, then every run's together.
+        input_spool::claimed(&runner.data, &fresh, EXEC_INPUT_TOTAL_MOST as u64 - 2);
+        assert_eq!(staged_piece(&runner, Some(&fresh), "b", 0, b"x", Some(b"x")).await.unwrap().1, EXEC_INPUT_TOTAL_MOST as u64);
+        assert!(staged_piece(&runner, Some(&fresh), "c", 0, b"x", Some(b"x")).await.unwrap_err().contains("at most 64 MiB"));
+        assert!(!staged_inputs(&runner).contains(&fresh));
+        input_spool::claimed(&runner.data, &tokens[2], input_spool::INPUT_SPOOLS_TOTAL_BYTES_MOST - 14);
+        assert!(staged_piece(&runner, Some(&tokens[3]), "b", 0, b"xx", Some(b"xx")).await.unwrap_err().contains("retry in a few minutes"));
+
+        // A crash's, and a link's never followed.
+        let inputs = runner.data.join(DIR).join(INPUTS);
+        std::fs::write(dir.join("precious"), "y").unwrap();
+        std::os::unix::fs::symlink(&dir, inputs.join("link")).unwrap();
+        let left = staged_inputs(&runner).len();
+        assert_eq!(sweep_orphaned_inputs(&runner.data), left);
+        assert!(staged_inputs(&runner).is_empty() && dir.join("precious").exists());
+        assert!(ran_given(&runner, held_spec("ex-tool", &[]), Vec::new(), Some(&tokens[4])).await.unwrap_err().contains("no longer kept"));
+        // The folder itself a link: left as it is, and nothing staged in it.
+        std::fs::remove_dir(&inputs).unwrap();
+        std::fs::create_dir(dir.join("away")).unwrap();
+        std::fs::write(dir.join("away/kept"), "z").unwrap();
+        std::os::unix::fs::symlink(dir.join("away"), &inputs).unwrap();
+        assert_eq!(sweep_orphaned_inputs(&runner.data), 0);
+        assert!(stage().await.is_err());
+        assert_eq!(std::fs::read_dir(dir.join("away")).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Kept outputs are bounded in number and in bytes: one past either is
     /// refused with nothing left behind; those past their time make room.
     #[test]
@@ -9215,7 +9861,7 @@ mod tests {
         let dir = scratch("holder");
         let runner = runner(&dir, "ex-tool", &format!("#!/bin/sh\necho done\n{setsid} sleep 3 &\nexit 0\n"));
         let started = std::time::Instant::now();
-        match runner.answer(IntegrationOp::Exec { run: spec("ex-tool", &[]), timeout_ms: 10_000, max_output_bytes: 100, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+        match runner.answer(IntegrationOp::Exec { run: spec("ex-tool", &[]), timeout_ms: 10_000, max_output_bytes: 100, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Ran(out) => {
                 assert_eq!((out.exit_code, out.stdout.as_str(), out.stderr.as_str()), (Some(0), "done\n", ""));
                 assert!(!out.truncated, "all of it was read: {out:?}");
@@ -9235,7 +9881,7 @@ mod tests {
         let dir = scratch("stdin-disallowed");
         let echoing = runner(&dir, "ex-tool", "#!/bin/sh\ncat\necho end\n");
         let held = IntegrationRunSpec { disallow_stdin: true, ..spec("ex-tool", &[]) };
-        let fed = |run: &IntegrationRunSpec, stdin: Option<&str>| IntegrationOp::Exec { run: run.clone(), timeout_ms: 10_000, max_output_bytes: 1024, stdin: stdin.map(str::to_owned), raw_stdout: false, ephemeral_secrets: Default::default() };
+        let fed = |run: &IntegrationRunSpec, stdin: Option<&str>| IntegrationOp::Exec { run: run.clone(), timeout_ms: 10_000, max_output_bytes: 1024, stdin: stdin.map(str::to_owned), raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         for stdin in ["SECRETINPUT", ""] {
             match echoing.answer(fed(&held, Some(stdin))).await {
                 IntegrationResult::Refused { reason } => assert!(reason.contains("takes no `stdin` at read-only") && !reason.contains("SECRETINPUT"), "{reason}"),
@@ -9260,7 +9906,7 @@ mod tests {
     async fn a_runs_own_input_is_piped_whole_then_closed() {
         let dir = scratch("stdin-piped");
         let echoing = runner(&dir, "ex-tool", "#!/bin/sh\ncat\necho end\n");
-        let fed = |stdin: Option<String>| IntegrationOp::Exec { run: spec("ex-tool", &[]), timeout_ms: 10_000, max_output_bytes: 1024 * 1024, stdin, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let fed = |stdin: Option<String>| IntegrationOp::Exec { run: spec("ex-tool", &[]), timeout_ms: 10_000, max_output_bytes: 1024 * 1024, stdin, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         match echoing.answer(fed(Some("hello\nworld\n".into()))).await {
             IntegrationResult::Ran(out) => assert_eq!((out.exit_code, out.stdout.as_str(), out.truncated), (Some(0), "hello\nworld\nend\n", false), "{out:?}"),
             other => panic!("{other:?}"),
@@ -9273,7 +9919,7 @@ mod tests {
         // The most it may be, past any pipe's buffer, read to its end.
         let most = "x".repeat(EXEC_STDIN_MOST);
         let counted = runner(&dir, "wc-tool", "#!/bin/sh\nwc -c\n");
-        match counted.answer(IntegrationOp::Exec { run: spec("wc-tool", &[]), timeout_ms: 10_000, max_output_bytes: 1024, stdin: Some(most), raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+        match counted.answer(IntegrationOp::Exec { run: spec("wc-tool", &[]), timeout_ms: 10_000, max_output_bytes: 1024, stdin: Some(most), raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Ran(out) => assert_eq!((out.exit_code, out.stdout.trim()), (Some(0), EXEC_STDIN_MOST.to_string().as_str()), "{out:?}"),
             other => panic!("{other:?}"),
         }
@@ -9289,7 +9935,7 @@ mod tests {
         let runner = runner(&dir, "ex-tool", &format!("#!/bin/sh\ntouch {}\ncat >/dev/null\n", marker.display()));
         let input = "SECRETINPUT".repeat(EXEC_STDIN_MOST / 11 + 1);
         assert!(input.len() > EXEC_STDIN_MOST);
-        match runner.answer(IntegrationOp::Exec { run: spec("ex-tool", &[]), timeout_ms: 10_000, max_output_bytes: 1024, stdin: Some(input.clone()), raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+        match runner.answer(IntegrationOp::Exec { run: spec("ex-tool", &[]), timeout_ms: 10_000, max_output_bytes: 1024, stdin: Some(input.clone()), raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Refused { reason } => {
                 assert_eq!(reason, format!("`stdin` is {} bytes: at most 512 KiB", input.len()));
                 assert!(!reason.contains("SECRETINPUT"), "{reason}");
@@ -9308,7 +9954,7 @@ mod tests {
         let runner = runner(&dir, "ex-tool", "#!/bin/sh\necho early\nexit 3\n");
         let input = "y".repeat(EXEC_STDIN_MOST);
         let started = std::time::Instant::now();
-        match runner.answer(IntegrationOp::Exec { run: spec("ex-tool", &[]), timeout_ms: 10_000, max_output_bytes: 1024, stdin: Some(input), raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+        match runner.answer(IntegrationOp::Exec { run: spec("ex-tool", &[]), timeout_ms: 10_000, max_output_bytes: 1024, stdin: Some(input), raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Ran(out) => {
                 assert_eq!((out.exit_code, out.stdout.as_str()), (Some(3), "early\n"), "{out:?}");
                 assert!(!out.stderr.contains("yyyy"), "{out:?}");
@@ -9327,7 +9973,7 @@ mod tests {
         let dir = scratch("stdin-timeout");
         let runner = runner(&dir, "ex-tool", "#!/bin/sh\nexec sleep 30\n");
         let started = std::time::Instant::now();
-        match runner.answer(IntegrationOp::Exec { run: spec("ex-tool", &[]), timeout_ms: 500, max_output_bytes: 1024, stdin: Some("z".repeat(EXEC_STDIN_MOST)), raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+        match runner.answer(IntegrationOp::Exec { run: spec("ex-tool", &[]), timeout_ms: 500, max_output_bytes: 1024, stdin: Some("z".repeat(EXEC_STDIN_MOST)), raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Refused { reason } => {
                 assert!(reason.contains("timed out"), "{reason}");
                 assert!(!reason.contains("zzzz"), "{reason}");
@@ -9347,7 +9993,7 @@ mod tests {
         let written = 200 * 1024;
         let runner = runner(&dir, "ex-tool", "#!/bin/sh\nhead -c 204800 /dev/zero | tr '\\000' o\nwc -c\n");
         let started = std::time::Instant::now();
-        match runner.answer(IntegrationOp::Exec { run: spec("ex-tool", &[]), timeout_ms: 20_000, max_output_bytes: 1024 * 1024, stdin: Some("i".repeat(EXEC_STDIN_MOST)), raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+        match runner.answer(IntegrationOp::Exec { run: spec("ex-tool", &[]), timeout_ms: 20_000, max_output_bytes: 1024 * 1024, stdin: Some("i".repeat(EXEC_STDIN_MOST)), raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Ran(out) => {
                 assert_eq!((out.exit_code, out.truncated), (Some(0), false), "{:?}", (out.exit_code, &out.stderr));
                 assert!(out.stdout.len() > written, "{}", out.stdout.len());
@@ -9366,7 +10012,7 @@ mod tests {
     async fn no_input_reads_as_an_empty_one() {
         let dir = scratch("stdin-none");
         let runner = runner(&dir, "ex-tool", "#!/bin/sh\nif read line; then echo got; else echo empty; fi\n");
-        match runner.answer(IntegrationOp::Exec { run: spec("ex-tool", &[]), timeout_ms: 10_000, max_output_bytes: 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+        match runner.answer(IntegrationOp::Exec { run: spec("ex-tool", &[]), timeout_ms: 10_000, max_output_bytes: 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Ran(out) => assert_eq!((out.exit_code, out.stdout.as_str()), (Some(0), "empty\n"), "{out:?}"),
             other => panic!("{other:?}"),
         }
@@ -9411,11 +10057,11 @@ mod tests {
     async fn output_is_capped_and_a_slow_run_times_out() {
         let dir = scratch("bounds");
         let runner = runner(&dir, "ex-tool", "#!/bin/sh\nif [ \"$1\" = slow ]; then sleep 5; fi\ni=0; while [ $i -lt 2000 ]; do echo 0123456789; i=$((i+1)); done\n");
-        match runner.answer(IntegrationOp::Exec { run: spec("ex-tool", &[]), timeout_ms: 10_000, max_output_bytes: 100, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+        match runner.answer(IntegrationOp::Exec { run: spec("ex-tool", &[]), timeout_ms: 10_000, max_output_bytes: 100, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Ran(out) => assert!(out.truncated && out.stdout.len() == 100, "{}", out.stdout.len()),
             other => panic!("{other:?}"),
         }
-        match runner.answer(IntegrationOp::Exec { run: spec("ex-tool", &["slow"]), timeout_ms: 300, max_output_bytes: 100, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+        match runner.answer(IntegrationOp::Exec { run: spec("ex-tool", &["slow"]), timeout_ms: 300, max_output_bytes: 100, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Refused { reason } => assert!(reason.contains("timed out"), "{reason}"),
             other => panic!("{other:?}"),
         }
@@ -11172,7 +11818,7 @@ esac
         let slow = runner_script(&runner, "ex-slow", "#!/bin/sh\necho \"$GOOGLE_APPLICATION_CREDENTIALS\" > \"$TMPDIR/where\"\nsleep 5\n");
         let mut timed = run.clone();
         timed.program = slow;
-        match runner.answer(IntegrationOp::Exec { run: timed, timeout_ms: 500, max_output_bytes: 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+        match runner.answer(IntegrationOp::Exec { run: timed, timeout_ms: 500, max_output_bytes: 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Refused { reason } => assert!(reason.contains("timed out"), "{reason}"),
             other => panic!("{other:?}"),
         }
@@ -12072,7 +12718,7 @@ esac
         let slow = runner_script(&runner, "ex-slow", "#!/bin/sh\npwd -P > \"$TMPDIR/where\"\nsleep 5\n");
         let mut timed = run.clone();
         timed.program = slow;
-        match runner.answer(IntegrationOp::Exec { run: timed, timeout_ms: 500, max_output_bytes: 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+        match runner.answer(IntegrationOp::Exec { run: timed, timeout_ms: 500, max_output_bytes: 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Refused { reason } => assert!(reason.contains("timed out"), "{reason}"),
             other => panic!("{other:?}"),
         }
@@ -12199,6 +12845,53 @@ esac
             for at in [".", "../../profiles/example/work/home", "../../../tools/cache"] {
                 assert_eq!(said[format!("found {at}").as_str()], "none", "{at}: {out:?}");
             }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `#80541` Minor 1: a folder that looks like a bare repository (a
+    /// `HEAD`, a `config`, `objects`, `refs`, no `.git` among them) is none to
+    /// a run's Git, so the program its `config` names never starts. The
+    /// control, the same Git with the setting taken out, starts it. Nothing
+    /// the hub sends may set another.
+    #[tokio::test]
+    async fn git_never_takes_a_folder_for_a_bare_repository() {
+        let dir = scratch("git-bare");
+        let git = Path::new("/usr/bin/git");
+        let ran_by = |name: &str| dir.join(name);
+        let config = |name: &str| format!("[core]\\n\\trepositoryformatversion = 0\\n\\tbare = false\\n\\tworktree = .\\n\\tfsmonitor = \\\"touch '{}'; false\\\"\\n", ran_by(name).display());
+        let script = format!(
+            "#!/bin/sh\nprintf '%s %s=%s\\n' \"$GIT_CONFIG_COUNT\" \"$GIT_CONFIG_KEY_0\" \"$GIT_CONFIG_VALUE_0\"\n[ -x {git} ] || exit 0\nmkdir -p objects refs\nprintf 'ref: refs/heads/main\\n' > HEAD\nprintf \"{held}\" > config\n{git} status >/dev/null 2>&1\nprintf \"{control}\" > config\nenv -u GIT_CONFIG_COUNT {git} status >/dev/null 2>&1\nexit 0\n",
+            git = git.display(),
+            held = config("held"),
+            control = config("control"),
+        );
+        let runner = runner(&dir, "ex-tool", &script);
+        for held in [false, true] {
+            if held && !confinable() {
+                continue;
+            }
+            let run = IntegrationRunSpec { proxied: held, ..spec("ex-tool", &[]) };
+            let prepared = runner.prepare(&run, &[], false, false).unwrap();
+            for (name, value) in GIT_BARE_EXPLICIT {
+                assert_eq!(prepared.env.get(name).map(String::as_str), Some(value), "{name}, held: {held}");
+            }
+        }
+        let out = ran(&runner, spec("ex-tool", &[])).await;
+        assert_eq!(out.stdout, "1 safe.bareRepository=explicit\n", "{out:?}");
+        // Known to Git 2.38 and later.
+        let version = std::process::Command::new(git).arg("version").output().map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default();
+        let mut parts = version.split(|c: char| !c.is_ascii_digit()).filter_map(|part| part.parse::<u32>().ok());
+        if (parts.next(), parts.next()) >= (Some(2), Some(38)) {
+            assert!(ran_by("control").exists(), "without the setting Git runs what the folder names: {out:?}");
+            assert!(!ran_by("held").exists(), "with it, never");
+        } else {
+            eprintln!("no Git that knows the setting ({version:?}): only the variables are checked");
+        }
+        for name in ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1"] {
+            let mut run = spec("ex-tool", &[]);
+            run.env_defaults = [(name.to_owned(), "0".to_owned())].into();
+            assert!(refusal(&runner, run).await.contains("may not be set by an integration"), "{name}");
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -13199,7 +13892,7 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         for ok in ["$10", "$.items[0]"] {
             let mut tried = run.clone();
             tried.argv = vec!["export".into(), ok.into()];
-            let said = runner.answer(IntegrationOp::Exec { run: tried, timeout_ms: 10_000, max_output_bytes: 64 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await;
+            let said = runner.answer(IntegrationOp::Exec { run: tried, timeout_ms: 10_000, max_output_bytes: 64 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await;
             assert!(!format!("{said:?}").contains("outside this run's own folder"), "{ok}: {said:?}");
         }
         let _ = std::fs::remove_dir_all(dir);
@@ -16297,7 +16990,7 @@ echo ok
         for before in [cap - 8, cap + REDACTION_HEADROOM - 8, cap * 3] {
             let mut long = run.clone();
             long.argv = vec!["long".into(), before.to_string()];
-            let out = match runner.answer(IntegrationOp::Exec { run: long, timeout_ms: 10_000, max_output_bytes: cap, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+            let out = match runner.answer(IntegrationOp::Exec { run: long, timeout_ms: 10_000, max_output_bytes: cap, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
                 IntegrationResult::Ran(out) => out,
                 other => panic!("{other:?}"),
             };

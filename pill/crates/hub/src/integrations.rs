@@ -32,7 +32,9 @@
 //!   names of the variables its secrets go in: no credential leaves that
 //!   machine, and what comes back is scrubbed there. A caller elsewhere is
 //!   marked `proxied`: the host holds its run in an empty folder of its own
-//!   and refuses any word naming a path out of it.
+//!   and refuses any word naming a path out of it. So is every run given
+//!   files (`input_files`), one from the host itself too: what a program
+//!   reads there can be code it runs.
 //! - **Extension setup** ([`extension_pair_step`]): the owner's alone.
 //!   Making a pairing link and opening a store page also need a screen on
 //!   the machine the profile names ([`pair_gate`], Ruling 44), which the
@@ -57,7 +59,7 @@ use pill_plugin::integration::{ExecutionLocality, FieldType, IntegrationManifest
 use pill_plugin::integration::ConfigDirScope;
 use pill_proto::integrations_exec::{
     arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, normalized_blocked_flag, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, check_argv, env_name_ok, env_reserved, program_check, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec, RunFolder,
-    IntegrationTierRules, DEFAULT_PROFILE, EXEC_OUTPUT_ASKED_MOST, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_OUTPUT_PIECE_MOST, OutputSpool, output_spool_token_check, refused_after_start, EXEC_STDIN_MOST, EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, PAIR_STEP_MS,
+    IntegrationTierRules, DEFAULT_PROFILE, EXEC_OUTPUT_ASKED_MOST, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_OUTPUT_PIECE_MOST, OutputSpool, ExecInputFile, ExecInputPaths, exec_input_allowed, exec_input_rel_path_check, input_spool_token_check, EXEC_INPUT_DEPTH_MOST, EXEC_INPUT_ENTRIES_MOST, EXEC_INPUT_INLINE_MOST, EXEC_INPUT_PIECE_MOST, EXEC_INPUT_STAGE_MOST_MS, EXEC_INPUT_TOTAL_MOST, output_spool_token_check, refused_after_start, EXEC_STDIN_MOST, EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, PAIR_STEP_MS,
     PROFILE_DIR, SHARED_DIR, TELEMETRY_BASELINE, baseline_equivalent, exec_helper_check, expect_json_check, http_probe_check, owner_step_code_check, owner_step_code_slot, SecretString, mcp_probe_tool_check, network_cidr_check, network_host_check, NETWORK_CIDRS_MOST, output_redaction_check, profile_file_check, profile_subdir_check, ArgBinding, HttpProbe, HttpProbeAlsoOk, HttpProbeHeader, HttpProbeMethod, InstallOrder, InstallStep, McpProbe, ReleaseAsset, SecretMap,
     INSTALL_DIR, normalize_github_api_endpoint, is_interpreter, is_shell, pinned_len, pins_script, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_spec_check, SecretConfigFileSpec, oauth_device_run_check, OauthDeviceRun, AWS_SSO_CREDENTIAL_ENVS, AwsSsoRun, aws_sso_run_check,
     TelegramAuthRun, TELEGRAM_API_HASH_ENV, TELEGRAM_API_ID_ENV, TELEGRAM_SESSION_STRING_ENV,
@@ -173,6 +175,11 @@ pub const SUGGEST_MOST: usize = 5;
 pub const ANSWER_GRACE: Duration = Duration::from_secs(15);
 /// How long a machine has to give back one piece of a large output.
 const PIECE_WAIT: Duration = Duration::from_secs(30);
+/// How long a machine has to keep one piece of a run's files.
+const INPUT_PIECE_WAIT: Duration = Duration::from_secs(30);
+/// The most folders gone into for one call's `input_files`: far more than
+/// [`EXEC_INPUT_FILES_MOST`] files need, and an end to a tree of empty ones.
+const INPUT_FOLDERS_MOST: usize = 1_024;
 /// How long a machine that went away part way through one has to come back
 /// before the output is given up on.
 const PIECE_RECONNECT_WAIT: Duration = Duration::from_secs(15);
@@ -1385,6 +1392,11 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
         // subcommands read it as data: refused here and on the node. The
         // host's own setup steps are no level's.
         disallow_stdin: !setup && tier.is_none_or(|tier| tier == CapabilityTier::ReadOnly) && !manifest.runtime.allow_read_only_stdin(),
+        // Nor any files, whatever its manifest says of its input; and none
+        // at any level unless its manifest lets it be given them: what a
+        // tool reads from its working folder can undo every block above.
+        disallow_input_files: !manifest.runtime.allow_input_files() || (!setup && tier.is_none_or(|tier| tier == CapabilityTier::ReadOnly)),
+        blocked_input_files: manifest.runtime.blocked_input_files.clone(),
         ..IntegrationRunSpec::default()
     };
     pin_level(entry, pins, &mut run)?;
@@ -1419,6 +1431,45 @@ fn stdin_check(entry: &Entry, run: &IntegrationRunSpec, stdin: Option<&str>) -> 
     }
     Ok(())
 }
+
+/// A call's `input_files` held to its run before one of them is read: none,
+/// or its integration takes them ([`IntegrationRunSpec::disallow_input_files`])
+/// at the level it runs at, and none goes where no run, or none of this
+/// integration's, is given a file ([`exec_input_allowed`]). Never beside a
+/// member's yes (`gate`) or a secret lease (`leased`): both are given for a
+/// call's words, and say nothing of what its files hold. Nor where the run
+/// would start anywhere but the folder they are put in: one the call names
+/// (`folder`), or one its manifest does (`runtime.run_folder`), so a run
+/// given files never has a [`IntegrationRunSpec::run_folder`].
+fn input_files_check(entry: &Entry, run: &IntegrationRunSpec, inputs: &[InputEntry], folder: Option<&str>, gate: &preflight::Gate, leased: bool) -> Result<(), String> {
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    if folder.is_some() {
+        return Err("a call takes `folder` or `input_files`, never both: a run given files starts in the folder they are put in".into());
+    }
+    if let preflight::Gate::Held(need) = gate {
+        return Err(format!("{} `{}` takes no `input_files`: a member's yes is for the call's words alone, never for what its files hold", need.integration, need.op));
+    }
+    if leased {
+        return Err("a call with a `secret_lease` takes no `input_files`: the lease was approved for the call's words alone, never for what its files hold".into());
+    }
+    if !entry.manifest.runtime.allow_input_files() {
+        return Err(format!("{} takes no `input_files`: its manifest does not allow them (`runtime.allow_input_files`)", entry.name()));
+    }
+    // No manifest says both ([`IntegrationManifest::check`]): held here too.
+    if entry.manifest.runtime.run_folder.is_some() {
+        return Err(format!("{} takes no `input_files`: it starts in a folder its manifest names (`runtime.run_folder`), not the one they are put in", entry.name()));
+    }
+    if run.disallow_input_files {
+        return Err(format!("{} takes no `input_files` at read-only: run it without them, or at a higher level", entry.name()));
+    }
+    inputs.iter().filter_map(|input| input.to.as_deref()).try_for_each(|to| exec_input_allowed(to, &run.blocked_input_files)).map_err(|why| format!("`input_files`: {why}"))
+}
+
+/// What a call from the machine that keeps an integration is told beside a
+/// refusal only a run given files meets there.
+const INPUTS_CONFINED: &str = "A call given `input_files` is held as one from another machine is, on its own machine too: only a call given none is not";
 
 /// Whether an interpreter's pinned words are Java's `-jar ./tool.jar`
 /// (checked with the rest by [`pins_script`]): a file in the package, as a
@@ -2403,6 +2454,8 @@ fn base_specs() -> Vec<ToolSpec> {
                     "stdin": text("UTF-8 stdin, up to 512 KiB (`--body-file -`)."),
                     "output_file": text("Write raw stdout (up to 64 MiB) to this file in the thread's folder; its parent must exist."),
                     "folder": text("Start in this folder of the thread's, for tools that work there (Bruno, Pandoc); others start empty: use full paths."),
+                    // Its entries are checked as they are read ([`exec_input_files`]).
+                    "input_files": { "type": "array", "items": { "type": ["string", "object"] }, "description": "Thread files or folders put in its cwd: `dist` or `{from, to?}`." },
                     // As short as `job_start`'s: every thread is sent it. Its
                     // fields are checked as it is read (`vault_lease::lease_ask`).
                     "secret_lease": { "type": "object", "description": "Approved, once: `{ask, lease_id, env?}`." },
@@ -2770,6 +2823,372 @@ pub(crate) const AGENT_BROWSER_ELSEWHERE_HINT: &str = "Web Browser opens a brows
 fn browser_not_started(stderr: &str) -> bool {
     let said = stderr.to_lowercase();
     ["daemon", "socket", "launch"].iter().any(|word| said.contains(word))
+}
+
+/// One entry of `integration_exec`'s `input_files`: what is read, and where
+/// it goes in the run's folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputEntry {
+    /// A file or folder of the thread's, as named: in the folder it works
+    /// in, or by a full path inside what it may read.
+    pub from: String,
+    /// Its path in the run's folder; none: that folder itself, for what lies
+    /// in a folder.
+    pub to: Option<String>,
+    /// Only a folder fits it: either was named with a `/` at its end, or
+    /// `to` is `.`.
+    pub folder: bool,
+}
+
+/// `integration_exec`'s `input_files`: absent, null or empty for none, else
+/// at most [`EXEC_INPUT_ENTRIES_MOST`], each a path in the thread's folder
+/// that keeps its place in the run's (`"dist"`), or
+/// `{ "from", "to"? }`. Checked as written, before anything is looked at.
+pub fn exec_input_files(args: &Value) -> Result<Vec<InputEntry>, String> {
+    let entries = match args.get("input_files") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(entries)) => entries,
+        Some(_) => return Err("`input_files` is a list: [\"dist\"] or [{ \"from\": \"build/out\", \"to\": \"dist\" }]".into()),
+    };
+    if entries.len() > EXEC_INPUT_ENTRIES_MOST {
+        return Err(format!("`input_files` names at most {EXEC_INPUT_ENTRIES_MOST} files or folders: name the folder that holds them"));
+    }
+    entries.iter().map(|entry| input_entry(entry).map_err(|why| format!("`input_files`: {why}"))).collect()
+}
+
+fn input_entry(entry: &Value) -> Result<InputEntry, String> {
+    // A path without its leading `./` and trailing `/`, and whether it had
+    // the last.
+    let plain = |path: &str| {
+        let bare = path.strip_prefix("./").unwrap_or(path);
+        let named = bare.trim_end_matches('/');
+        (named.to_owned(), named.len() != bare.len())
+    };
+    // Its machine reads a path without the space around it: another file.
+    let spaced = |path: &str| path.trim() != path || path.chars().any(char::is_control);
+    let (from, to) = match entry {
+        Value::String(path) => {
+            if spaced(path) {
+                return Err("a path is one line, with no space around it".into());
+            }
+            let (path, folder) = plain(path);
+            let path = exec_input_rel_path_check(&path)?;
+            return Ok(InputEntry { from: path.clone(), to: Some(path), folder });
+        }
+        Value::Object(fields) => {
+            if let Some(other) = fields.keys().find(|key| !matches!(key.as_str(), "from" | "to")) {
+                return Err(format!("{other:?} is not one of an entry's fields: `from`, `to`"));
+            }
+            let from = fields.get("from").and_then(Value::as_str).ok_or("an entry names its `from`, a path as text")?;
+            let to = match fields.get("to") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(to)) => Some(to.as_str()),
+                Some(_) => return Err("`to` is a path, as text".into()),
+            };
+            (from, to)
+        }
+        _ => return Err("each entry is a path, or { \"from\", \"to\"? }".into()),
+    };
+    if spaced(from) {
+        return Err("`from` is one line, with no space around it".into());
+    }
+    if from.len() > 4_096 {
+        return Err("`from` is at most 4096 bytes".into());
+    }
+    let (from, from_folder) = plain(from);
+    if from.is_empty() {
+        return Err("`from` names no file or folder".into());
+    }
+    if from.starts_with('~') || from.starts_with("file:") {
+        return Err(format!("{from:?} is not a path in the thread's folder: name it from there, or in full"));
+    }
+    if from.split(['/', '\\']).any(|part| part == "..") {
+        return Err(format!("{from:?} may not climb out with `..`"));
+    }
+    let Some(to) = to else {
+        let to = exec_input_rel_path_check(&from).map_err(|why| format!("name where it goes in the run's folder (`to`): {why}"))?;
+        return Ok(InputEntry { from, to: Some(to), folder: from_folder });
+    };
+    if matches!(to, "." | "./") {
+        return Ok(InputEntry { from, to: None, folder: true });
+    }
+    let (to, to_folder) = plain(to);
+    Ok(InputEntry { from, to: Some(exec_input_rel_path_check(&to)?), folder: from_folder || to_folder })
+}
+
+/// A file found for a run, not read yet.
+struct FoundInput {
+    /// Which of the call's entries it is of.
+    entry: usize,
+    /// Where it is read.
+    path: String,
+    /// Where it goes.
+    to: String,
+}
+
+/// A run's files, as its order says them.
+#[derive(Default)]
+struct StagedInputs {
+    inline: Vec<ExecInputFile>,
+    /// Those staged on its machine already, let go of there unless its run
+    /// took them.
+    spool: Option<InputSpool>,
+    files: usize,
+    bytes: u64,
+}
+
+/// Files staged on a run's machine ([`IntegrationOp::StageInputPiece`]):
+/// however the call ends before its run is answered (a file that could not
+/// be read, a yes not given, the call itself given up), that machine is
+/// told to let go of them when this is dropped, best effort: it does by
+/// itself in a few minutes.
+struct InputSpool {
+    files: std::sync::Arc<crate::files::Files>,
+    host: NodeId,
+    /// None once its run took them.
+    token: Option<String>,
+}
+
+impl InputSpool {
+    /// Its run was answered: nothing is left to let go of.
+    fn used(&mut self) {
+        self.token = None;
+    }
+}
+
+impl Drop for InputSpool {
+    fn drop(&mut self) {
+        let (Some(token), Ok(runtime)) = (self.token.take(), tokio::runtime::Handle::try_current()) else { return };
+        let (files, host) = (self.files.clone(), self.host.clone());
+        runtime.spawn(async move {
+            let _ = files.integration(&host, IntegrationOp::ReleaseInputSpool { token }, RELEASE_WAIT).await;
+        });
+    }
+}
+
+/// Puts a run's files together for its order: held here up to
+/// [`EXEC_INPUT_INLINE_MOST`], and from the byte past it, or from the first
+/// where more is known to come, staged on its machine a piece at a time, so
+/// never more than that is held.
+struct InputStager<'a> {
+    files: &'a std::sync::Arc<crate::files::Files>,
+    host: &'a NodeId,
+    held: Vec<(String, Vec<u8>)>,
+    spool: Option<InputSpool>,
+    /// Staged on its machine, whatever its size.
+    large: bool,
+    bytes: u64,
+    /// How many of them its machine has.
+    staged: u64,
+}
+
+impl InputStager<'_> {
+    /// The next `piece` of `to`, from `offset`; `sha256` with its last.
+    async fn put(&mut self, to: &str, offset: u64, piece: Vec<u8>, sha256: Option<String>) -> Result<(), String> {
+        self.bytes += piece.len() as u64;
+        if self.bytes > EXEC_INPUT_TOTAL_MOST as u64 {
+            return Err(input_over_total());
+        }
+        if !self.large && self.bytes <= EXEC_INPUT_INLINE_MOST as u64 {
+            if offset == 0 {
+                self.held.push((to.to_owned(), piece));
+            } else if let Some((_, held)) = self.held.last_mut() {
+                held.extend_from_slice(&piece);
+            }
+            return Ok(());
+        }
+        // Past what an order carries: what is held goes first, the start of
+        // this very file last of it.
+        self.large = true;
+        let held = std::mem::take(&mut self.held);
+        let whole = held.len() - usize::from(offset > 0 && !held.is_empty());
+        for (at, (path, bytes)) in held.into_iter().enumerate() {
+            let sha256 = (at < whole).then(|| sha256_hex(&bytes));
+            let last = bytes.len().div_ceil(EXEC_INPUT_PIECE_MOST).max(1) - 1;
+            for n in 0..=last {
+                let from = n * EXEC_INPUT_PIECE_MOST;
+                let piece = &bytes[from..bytes.len().min(from + EXEC_INPUT_PIECE_MOST)];
+                self.stage(&path, from as u64, piece, sha256.clone().filter(|_| n == last)).await?;
+            }
+        }
+        self.stage(to, offset, &piece, sha256).await
+    }
+
+    /// One piece kept on the run's machine, asked once: a machine gone
+    /// meanwhile, or that says it keeps other than it was sent, ends it.
+    async fn stage(&mut self, path: &str, offset: u64, piece: &[u8], sha256: Option<String>) -> Result<(), String> {
+        let token = self.spool.as_ref().and_then(|spool| spool.token.clone());
+        let op = IntegrationOp::StageInputPiece { token: token.clone(), path: path.to_owned(), offset, base64: crate::pictures::base64_encode(piece), last: sha256.is_some(), sha256 };
+        match self.files.integration(self.host, op, INPUT_PIECE_WAIT).await? {
+            IntegrationResult::InputStaged { token: kept, bytes } => {
+                if !input_spool_token_check(&kept) || token.is_some_and(|token| token != kept) {
+                    return Err("the machine said nothing that can be read of the files it was sent".into());
+                }
+                if self.spool.is_none() {
+                    self.spool = Some(InputSpool { files: self.files.clone(), host: self.host.clone(), token: Some(kept) });
+                }
+                self.staged += piece.len() as u64;
+                if bytes != self.staged {
+                    return Err("the machine did not keep every byte of the files it was sent".into());
+                }
+                Ok(())
+            }
+            IntegrationResult::Refused { reason } => Err(reason),
+            other => Err(format!("the machine answered something else: {}", kind(&other))),
+        }
+    }
+}
+
+/// A folder gone into for `entry`, as its caller would name it: by what the
+/// call says, never by where its machine has it. `to`: where it goes.
+fn input_folder_said(entry: &InputEntry, to: Option<&str>) -> String {
+    let below = match (&entry.to, to) {
+        (Some(top), Some(to)) => to.strip_prefix(top.as_str()).unwrap_or_default().trim_start_matches('/'),
+        (None, Some(to)) => to,
+        _ => "",
+    };
+    if below.is_empty() { entry.from.clone() } else { format!("{}/{below}", entry.from) }
+}
+
+fn input_over_total() -> String {
+    format!("the files come to more than {} MiB, the most a run is given", EXEC_INPUT_TOTAL_MOST >> 20)
+}
+
+/// Reads a call's `input_files` for `thread` and has them ready for its run
+/// on `host`: each found where the thread runs, held to what it may read
+/// there, and every one of them known (how many, how large, where each
+/// goes, none of it `blocked` nor what no run is given) before a byte of any
+/// is sent. Nothing is left staged where it fails.
+async fn stage_input_files(way: &WayIn, thread: &ThreadId, host: &NodeId, inputs: &[InputEntry], blocked: &[String]) -> Result<StagedInputs, String> {
+    let files = way.files().ok_or("the hub is still starting: retry")?;
+    // A contact's conversation reads its own folder alone, and is told
+    // nothing of what its machine says.
+    let own_only = matches!(way.sender_of(&Actor::Thread { thread: thread.clone() }).await, crate::attachments::Sender::Contact(_));
+    let failed = |entry: &InputEntry, why: crate::files::FileError| match &why {
+        crate::files::FileError::Machine(_) if own_only && !why.sandbox_away() => format!("`input_files`: {} could not be read from this conversation's folder", entry.from),
+        _ => format!("`input_files`: {} could not be read: {why}", entry.from),
+    };
+    let mut sources = Vec::with_capacity(inputs.len());
+    let (mut found, mut taken) = (Vec::new(), ExecInputPaths::default());
+    let (mut folders, mut estimated) = (0usize, 0u64);
+    for (at, entry) in inputs.iter().enumerate() {
+        let source = files.input_source(&way.record, thread, &entry.from, own_only).await.map_err(|why| failed(entry, why))?;
+        let allowed = |to: &str| exec_input_allowed(to, blocked).map_err(|why| format!("`input_files`: {why}"));
+        let mut take = |path: String, to: String, size: u64| -> Result<(), String> {
+            allowed(&to)?;
+            taken.insert(&to).map_err(|why| format!("`input_files`: {why}"))?;
+            estimated = estimated.saturating_add(size);
+            if estimated > EXEC_INPUT_TOTAL_MOST as u64 {
+                return Err(format!("`input_files`: {}", input_over_total()));
+            }
+            found.push(FoundInput { entry: at, path, to });
+            Ok(())
+        };
+        let mut inside = 0usize;
+        // Its folders, each with where it goes and how deep it lies.
+        let mut waiting = std::collections::VecDeque::from([(source.path().to_owned(), entry.to.clone(), 0usize)]);
+        while let Some((folder, to, depth)) = waiting.pop_front() {
+            folders += 1;
+            if folders > INPUT_FOLDERS_MOST {
+                return Err(format!("`input_files`: more than {INPUT_FOLDERS_MOST} folders: name fewer"));
+            }
+            let mut after: Option<String> = None;
+            loop {
+                let page = match files.input_list(&way.record, &source, &folder, after.clone()).await.map_err(|why| failed(entry, why))? {
+                    Ok(page) => page,
+                    // What is named itself may be a file: told by reading
+                    // it, never by the words of a machine.
+                    Err(not_listed) if depth == 0 && after.is_none() => {
+                        let (size, _) = match files.input_piece(&way.record, &source, &folder, 0, 1).await {
+                            Ok(read) => read,
+                            Err(crate::files::FileError::Machine(why)) if !crate::files::FileError::Machine(why.clone()).machine_away() && why != crate::files::SANDBOX_AWAY && why != not_listed => {
+                                return Err(failed(entry, crate::files::FileError::Machine(format!("as a folder: {not_listed}; as a file: {why}"))));
+                            }
+                            Err(why) => return Err(failed(entry, why)),
+                        };
+                        let Some(to) = to.clone().filter(|_| !entry.folder) else {
+                            return Err(format!("`input_files`: {} is a file: name where it goes, itself, in `to`", entry.from));
+                        };
+                        take(folder.clone(), to, size)?;
+                        inside += 1;
+                        break;
+                    }
+                    Err(why) => return Err(failed(entry, crate::files::FileError::Machine(why))),
+                };
+                // A key or a login in it is never read, so the folder is not
+                // given without it, unsaid: which it is stays unsaid too.
+                if page.withheld {
+                    return Err(format!("`input_files`: {} holds a key, a login or another file Pill never reads out, and is not given without it: name what to give from it one by one", input_folder_said(entry, to.as_deref())));
+                }
+                for item in page.entries {
+                    // One part of a path and no more, whatever its machine says.
+                    if item.name.contains('/') || exec_input_rel_path_check(&item.name).is_err() {
+                        return Err(format!("`input_files`: {} holds {:?}, a name a run's folder cannot", entry.from, item.name));
+                    }
+                    let path = format!("{}/{}", folder.trim_end_matches('/'), item.name);
+                    let to = to.as_ref().map_or_else(|| item.name.clone(), |to| format!("{to}/{}", item.name));
+                    match item.kind {
+                        pill_proto::wire::FileKind::File => {
+                            take(path, to, item.size)?;
+                            inside += 1;
+                        }
+                        pill_proto::wire::FileKind::Folder if depth + 1 > EXEC_INPUT_DEPTH_MOST => {
+                            return Err(format!("`input_files`: {} holds folders more than {EXEC_INPUT_DEPTH_MOST} deep", entry.from));
+                        }
+                        pill_proto::wire::FileKind::Folder => {
+                            allowed(&to)?;
+                            waiting.push_back((path, Some(to), depth + 1));
+                        }
+                        pill_proto::wire::FileKind::Link => {
+                            return Err(format!("`input_files`: {} holds a link, {to}: links are never followed nor left out. Put what it leads to there instead", entry.from));
+                        }
+                        pill_proto::wire::FileKind::Other => {
+                            return Err(format!("`input_files`: {} holds {to}, which is neither a file nor a folder", entry.from));
+                        }
+                    }
+                }
+                match page.after {
+                    // Each page starts past the last, or they never end.
+                    Some(next) if after.as_ref().is_none_or(|after| next > *after) => after = Some(next),
+                    Some(_) => return Err(failed(entry, crate::files::FileError::Machine("the machine listed a folder that does not end".into()))),
+                    None => break,
+                }
+            }
+        }
+        if inside == 0 {
+            return Err(format!("`input_files`: {} holds no files", entry.from));
+        }
+        sources.push(source);
+    }
+    let mut stager = InputStager { files, host, held: Vec::new(), spool: None, large: estimated > EXEC_INPUT_INLINE_MOST as u64, bytes: 0, staged: 0 };
+    for FoundInput { entry, path, to } in &found {
+        use sha2::Digest as _;
+        let (entry, source) = (&inputs[*entry], &sources[*entry]);
+        let changed = || format!("`input_files`: {} changed while it was read: try again", entry.from);
+        let (mut offset, mut size, mut hash) = (0u64, None, sha2::Sha256::new());
+        loop {
+            let (whole, piece) = files.input_piece(&way.record, source, path, offset, EXEC_INPUT_PIECE_MOST as u64).await.map_err(|why| failed(entry, why))?;
+            let ends = offset + piece.len() as u64;
+            if *size.get_or_insert(whole) != whole || ends > whole || (piece.is_empty() && ends < whole) {
+                return Err(changed());
+            }
+            // Refused by its size, before the rest of it is read.
+            if stager.bytes.saturating_add(whole - offset) > EXEC_INPUT_TOTAL_MOST as u64 {
+                return Err(format!("`input_files`: {}", input_over_total()));
+            }
+            hash.update(&piece);
+            let sha256 = (ends == whole).then(|| hex(&hash.finalize_reset()));
+            let last = sha256.is_some();
+            stager.put(to, offset, piece, sha256).await.map_err(|why| format!("`input_files`: {why}"))?;
+            if last {
+                break;
+            }
+            offset = ends;
+        }
+    }
+    let InputStager { held, spool, bytes, .. } = stager;
+    let inline = held.into_iter().map(|(path, bytes)| ExecInputFile { path, base64: crate::pictures::base64_encode(&bytes) }).collect();
+    Ok(StagedInputs { inline, spool, files: found.len(), bytes })
 }
 
 /// `integration_exec`'s `output_kb` in bytes, where asked.
@@ -3146,6 +3565,9 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     let stdin = exec_stdin(args)?;
     // A folder of the thread's own to start in, read as text alone here.
     let asked_folder = exec_folder(args)?;
+    // Files of the thread's put in its folder: only how each is named is
+    // looked at here.
+    let inputs = exec_input_files(args)?;
     // An approved Inbox secret lease (NI-W4), checked for its shape now and
     // taken only once every other check passed, right before it runs.
     let secret_lease = vault_lease::exec_lease_arg(args)?;
@@ -3178,9 +3600,13 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     let named = text_arg(args, "profile").map(str::to_owned);
     let offered = entry.offered_tiers();
     let withheld = is_withheld_built_in(&integration, |feature| way.offers_feature(feature));
-    let (id, key, now) = (thread.clone(), integration.clone(), way.clock.now());
-    let decided = way.record.read(move |store| run_as(store, &id, &key, named.as_deref(), &offered, withheld, now)).await.map_err(|err| err.to_string())??;
-    let RunAs { runtime, profile, access, connection: (connection_id, owner_proxy) } = decided;
+    // Read again where the run then waits on its files, so it is the one way
+    // both are worked out.
+    let decide = async || {
+        let (id, key, named, offered, now) = (thread.clone(), integration.clone(), named.clone(), offered.clone(), way.clock.now());
+        way.record.read(move |store| run_as(store, &id, &key, named.as_deref(), &offered, withheld, now)).await.map_err(|err| err.to_string())?
+    };
+    let RunAs { runtime, profile, access, connection: (connection_id, owner_proxy) } = decide().await?;
     // A run of an integration that bounds what Pill keeps of its data
     // taints the thread: what it writes to the record from now on is
     // tagged with it, and purged with it.
@@ -3213,6 +3639,13 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     if run_for == ExecFor::Plan {
         return Ok(json!({ "proxied": proxied }));
     }
+    // A run given files is contained there wherever its caller is: no list
+    // of names tells every file a build tool runs as code (`cf deploy`
+    // installs what a given lockfile says), so what it starts is held
+    // instead. Its level stays its caller's: only where a call comes from
+    // clamps that, or lets it reach the machine at all.
+    let confined = proxied || !inputs.is_empty();
+    let confined_said = |why: String| if confined && !proxied { format!("{why}. {INPUTS_CONFINED}") } else { why };
     let granted = proxy_granted(&entry, access.capability_tier, proxied);
     // The blocked flags that hold at the level it runs at, here and on the
     // node: a level's own (Stripe Link's read-only `--include`) too.
@@ -3235,22 +3668,40 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     if own_tier == CapabilityTier::ReadOnly && !entry.manifest.runtime.allow_read_only_stdin() {
         run.disallow_stdin = true;
     }
+    // Nor any files, at read-only by its grant or by its profile, whatever
+    // its manifest lets it pipe.
+    if [granted, own_tier, tier].contains(&CapabilityTier::ReadOnly) {
+        run.disallow_input_files = true;
+    }
+    // NI-W6: whether this run waits on a member's pre-flight yes.
+    let gate = preflight::classify_cli(&integration, &argv);
+    input_files_check(&entry, &run, &inputs, asked_folder.as_deref(), &gate, secret_lease.is_some()).map_err(|why| proxy_clamp_said(&entry, access.capability_tier, granted, why))?;
     // Refused here, before the call leaves the hub (the node refuses it
     // again), saying why a call from elsewhere ran at read-only.
     stdin_check(&entry, &run, stdin.as_deref()).map_err(|why| proxy_clamp_said(&entry, access.capability_tier, granted, why))?;
-    run.proxied = proxied;
+    run.proxied = confined;
     // The machine itself, paired and not revoked: never left to a runtime
     // scope of `All` to turn a revoked one away.
-    let asked = host.clone();
-    let hosting = way.record.read(move |store| Ok(store.find::<pill_proto::Node>(asked.as_str())?.filter(|row| !row.revoked))).await.map_err(|err| err.to_string())?;
+    // Read again where the run then waits on its files.
+    let paired = async || {
+        let asked = host.clone();
+        way.record.read(move |store| Ok(store.find::<pill_proto::Node>(asked.as_str())?.filter(|row| !row.revoked))).await.map_err(|err| err.to_string())
+    };
+    let unpaired = || format!("the machine that keeps {} is no longer paired: the owner picks another in Settings, Integrations", entry.name());
+    let hosting = paired().await?;
     // Refused here, before the call leaves the hub, and again on the node:
     // a drive-relative path or a bare `%NAME%` where it is Windows.
-    proxied_path_check_for_os(&run, hosting.as_ref().map(|node| node.os.as_str()))?;
+    proxied_path_check_for_os(&run, hosting.as_ref().map(|node| node.os.as_str())).map_err(confined_said)?;
     // A `gh` subcommand that always spawns the host's blocked `git`, said
     // with the way that works from elsewhere, before the round trip.
-    proxied_github_git_check(&run)?;
+    proxied_github_git_check(&run).map_err(confined_said)?;
     if hosting.is_none() {
-        return Err(format!("the machine that keeps {} is no longer paired: the owner picks another in Settings, Integrations", entry.name()));
+        return Err(unpaired());
+    }
+    // `input_files`: only to a machine that is there and puts them in a
+    // run's folder, asked before one of them is read.
+    if !inputs.is_empty() {
+        way.files().ok_or("the hub is still starting: retry")?.takes_input_files(&host)?;
     }
     let placed = {
         let files = way.files().ok_or("the hub is still starting: retry")?;
@@ -3273,14 +3724,11 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
         place_run(RunSite { name: entry.name(), rule, proxied, thread, own, ready }, asked_folder)?
     };
     run.run_folder = placed.folder;
-    // `output_file`: the host gives back bytes, as many as are asked for,
-    // and the file is the thread's to write where it lands (its version
-    // read, its lease minted), all before the program runs: nothing runs
-    // when any fails.
+    // `output_file`: the host gives back bytes, as many as are asked for.
     // `streams`: whether that machine gives back a large one, read once, for
     // the cap here and for what is said of a cut one after the run.
-    let (output_lease, max_output_bytes, streams) = match &output_file {
-        Some(path) => {
+    let (max_output_bytes, streams) = match &output_file {
+        Some(_) => {
             let files = way.files().ok_or("the hub is still starting: retry")?;
             if !files.runs_integration_exec_output_file(&host) {
                 return Err(format!("{} runs a pill.dev from before integration output files: update pill.dev on that machine, then retry", files.name_of(&host)));
@@ -3289,9 +3737,9 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
             let Some(most) = exec_output_file_bytes(args, streams) else {
                 return Err(crate::files::large_output_refused(&files.name_of(&host)));
             };
-            (Some(files.writes().output_file_lease(way, thread, path).await?), most, Some(streams))
+            (most, Some(streams))
         }
-        None => (None, exec_max_output_bytes(args), None),
+        None => (exec_max_output_bytes(args), None),
     };
     // A sign-in the hub keeps for the program (`oauth_pkce`): renewed and
     // handed to the machine before the call, never after it fails.
@@ -3314,15 +3762,15 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     // Named in what is said of a run whose output could not be written.
     let program = run.program.clone();
     let ephemeral_secrets = std::collections::BTreeMap::new();
-    let mut op = match &output_lease {
-        Some(_) => IntegrationOp::Exec { run, timeout_ms, max_output_bytes: max_output_bytes.min(EXEC_OUTPUT_FILE_MOST), stdin, raw_stdout: true, ephemeral_secrets },
-        None => IntegrationOp::Exec { run, timeout_ms, max_output_bytes: max_output_bytes.min(EXEC_OUTPUT_MOST), stdin, raw_stdout: false, ephemeral_secrets },
+    let blocked = run.blocked_input_files.clone();
+    let mut op = match &output_file {
+        Some(_) => IntegrationOp::Exec { run, timeout_ms, max_output_bytes: max_output_bytes.min(EXEC_OUTPUT_FILE_MOST), stdin, raw_stdout: true, ephemeral_secrets, input_files: Vec::new(), input_spool: None },
+        None => IntegrationOp::Exec { run, timeout_ms, max_output_bytes: max_output_bytes.min(EXEC_OUTPUT_MOST), stdin, raw_stdout: false, ephemeral_secrets, input_files: Vec::new(), input_spool: None },
     };
-    // NI-W6: whether this run waits on a member's pre-flight yes. One that
-    // does takes no lease (it signs in as its profile alone, and a leased
-    // variable could turn it elsewhere after the yes), and its machine is
-    // there and may be sent it: all said before a lease or a yes is spent.
-    let gate = preflight::classify_cli(&integration, &argv);
+    // NI-W6: a run that waits on a member's pre-flight yes takes no lease
+    // (it signs in as its profile alone, and a leased variable could turn it
+    // elsewhere after the yes), and its machine is there and may be sent it:
+    // all said before a lease or a yes is spent.
     if let preflight::Gate::Held(need) = &gate {
         if secret_lease.is_some() {
             return Err(format!("{} `{}` takes no secret lease: it signs in as its profile alone", need.integration, need.op));
@@ -3332,17 +3780,62 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
         }
         files.integration_gates(&host, &op)?;
     }
-    // The lease, last: whether its machine may be sent this run at all, then
-    // its thread, integration, host, variable and machine checked before the
-    // one-shot lease is taken, its value given to this run's environment
-    // alone. Never a vault's own run: a vault is read for a lease by the hub
-    // alone.
-    let mut leased_env: Option<String> = None;
-    if let Some(asked) = &secret_lease {
+    // Never a vault's own run: a vault is read for a lease by the hub alone.
+    if secret_lease.is_some() {
         if pill_proto::integrations_exec::VaultKind::of_integration(&integration).is_some() {
             return Err(format!("{} is read for a lease by the hub alone: a lease is given to the run that uses it", entry.name()));
         }
         files.integration_gates(&host, &op)?;
+    }
+    // The run's files, read and ready before anything good once is spent (an
+    // approved draft's yes; a call with a lease or a pre-flight's is given
+    // none): one that is missing or too large costs nothing. Staged on its
+    // machine, they are let go of there should anything below refuse the run
+    // (`staged` dropped).
+    let mut staged = StagedInputs::default();
+    if !inputs.is_empty() {
+        // One that cannot contain a run is given no files.
+        files.integration_ready(&host, &op).map_err(confined_said)?;
+        // Bounded, so nothing runs once its caller has stopped waiting; given
+        // up on, what was staged is let go of as it is dropped.
+        staged = tokio::time::timeout(Duration::from_millis(EXEC_INPUT_STAGE_MOST_MS), Box::pin(stage_input_files(way, thread, &host, &inputs, &blocked)))
+            .await
+            .map_err(|_| format!("`input_files` were not ready within {} minutes, and nothing was run: give fewer or smaller files", EXEC_INPUT_STAGE_MOST_MS / 60_000))??;
+    }
+    // `output_file`: the thread's to write where it lands, its version read
+    // and its lease minted before the program runs, so nothing runs when it
+    // is not; and once the run's files are ready, which may take minutes the
+    // lease has to last past.
+    let output_lease = match &output_file {
+        Some(path) => Some(files.writes().output_file_lease(way, thread, path).await?),
+        None => None,
+    };
+    if !inputs.is_empty() {
+        // Reading them may have taken minutes: the thread's use of the
+        // integration still what the run was planned on, or it is not sent.
+        let now = decide().await?;
+        let same = now.runtime == runtime
+            && now.profile.as_ref().map(|p| (&p.id, p.capability_tier)) == profile.as_ref().map(|p| (&p.id, p.capability_tier))
+            && now.access.capability_tier == access.capability_tier
+            && now.access.node_id == access.node_id
+            && now.connection == (connection_id.clone(), owner_proxy);
+        if !same {
+            return Err(format!("this thread's use of {} changed while `input_files` were read, and nothing was run: call it again", entry.name()));
+        }
+        // Nor on a machine whose access was taken away meanwhile.
+        if paired().await?.is_none() {
+            return Err(unpaired());
+        }
+        if let IntegrationOp::Exec { input_files, input_spool, .. } = &mut op {
+            *input_files = std::mem::take(&mut staged.inline);
+            *input_spool = staged.spool.as_ref().and_then(|spool| spool.token.clone());
+        }
+    }
+    // The lease, last: its thread, integration, host, variable and machine
+    // checked before the one-shot lease is taken, its value given to this
+    // run's environment alone.
+    let mut leased_env: Option<String> = None;
+    if let Some(asked) = &secret_lease {
         if let IntegrationOp::Exec { run, ephemeral_secrets, .. } = &mut op {
             let (env, value) = vault_lease::lease_for_exec(way, thread, asked, &integration, run, &host).await?;
             leased_env = Some(env.clone());
@@ -3365,11 +3858,15 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     // machine there and able to run it, right before it is sent the run.
     let claimed = claim.is_some();
     if let Some(claim) = claim {
-        spend_when_ready(files.integration_ready(&host, &op), claim, &mut preflight).await?;
+        spend_when_ready(files.integration_ready(&host, &op).map_err(confined_said), claim, &mut preflight).await?;
     }
     // Lost on the way (a timeout, the machine gone): it may have run, so the
     // guard keeps its outcome unknown.
     let result = files.integration_for_profile(&host, profile.as_ref().map(|row| &row.id), op, Duration::from_millis(timeout_ms) + grace).await?;
+    // Answered: its machine took what was staged as it read the order.
+    if let Some(spool) = &mut staged.spool {
+        spool.used();
+    }
     oauth_pkce::missed(way, &host, &result);
     if matches!(&result, IntegrationResult::Refused { reason } if !refused_after_start(reason)) {
         // The machine refused it before it ran. One refused once its
@@ -3466,7 +3963,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
             // One that spawned `git` only at run time (`gh repo sync` with
             // no repo, `gh repo fork --clone`): its output as it was, and
             // the way that works from elsewhere beside it.
-            if proxied && integration == "github" && out.exit_code != Some(0) && github_git_blocked_stderr(&out.stderr) {
+            if confined && integration == "github" && out.exit_code != Some(0) && github_git_blocked_stderr(&out.stderr) {
                 answer["hint"] = json!(GITHUB_GIT_BLOCKED_HINT);
             }
             if proxied && integration == sessions::AGENT_BROWSER && out.exit_code != Some(0) && browser_not_started(&out.stderr) {
@@ -3479,6 +3976,10 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
             }
             if let Some(env) = &leased_env {
                 answer["secret_lease_env"] = json!(env);
+            }
+            if !inputs.is_empty() {
+                answer["staged_files"] = json!(staged.files);
+                answer["staged_bytes"] = json!(staged.bytes);
             }
             // A Stripe Link spend request kept as an outward action and,
             // waiting on the member, an Inbox ask that settles by itself.
@@ -3559,6 +4060,8 @@ fn kind(result: &IntegrationResult) -> &'static str {
         IntegrationResult::VaultItem { .. } => "a vault item",
         IntegrationResult::VaultLocked => "a vault locked",
         IntegrationResult::OutputPiece { .. } => "a piece of an output",
+        IntegrationResult::InputStaged { .. } => "a piece of a run's files kept",
+        IntegrationResult::InputReleased => "a run's files let go of",
         IntegrationResult::OwnerStepStarted { .. } => "a sign-in session started",
         IntegrationResult::OwnerStepEvents { .. } => "a sign-in session's output",
         IntegrationResult::OwnerStepCancelled { .. } => "a sign-in session called off",
@@ -10055,7 +10558,7 @@ pub(crate) mod tests {
         assert!(!github.manifest.runtime.allow_read_only_stdin());
         let argv = v(&["api", "graphql", "--input", "-"]);
         let read = plan_run_for_tier(github, "work", CapabilityTier::ReadOnly, &argv).unwrap();
-        assert!(read.disallow_stdin, "read-only");
+        assert!(read.disallow_stdin && read.disallow_input_files, "read-only");
         assert!(plan_run(github, "work", &argv).unwrap().disallow_stdin, "unknown is the lowest");
         for tier in [CapabilityTier::Standard, CapabilityTier::Admin] {
             assert!(!plan_run_for_tier(github, "work", tier, &argv).unwrap().disallow_stdin, "{tier:?}");
@@ -10078,6 +10581,85 @@ pub(crate) mod tests {
         // Said with why a call from elsewhere ran at read-only.
         let why = proxy_clamp_said(github, CapabilityTier::Standard, CapabilityTier::ReadOnly, stdin_check(github, &read, Some("x")).unwrap_err());
         assert!(why.contains("takes no `stdin`") && why.contains("proxy_max_tier"), "{why}");
+    }
+
+    /// `runtime.allow_input_files` (`itm_01MAV1TTW6DE80AX90GWEYV67J`, P1-1):
+    /// a run is planned to take `input_files` only where its manifest opts
+    /// in and above read-only, and carries what that manifest blocks; a call
+    /// that waits on a member's yes or takes a secret lease is given none,
+    /// whatever its manifest says.
+    #[test]
+    fn a_plan_takes_input_files_only_where_its_manifest_opts_in() {
+        let catalog = bundled();
+        let given = |to: &[&str]| to.iter().map(|to| InputEntry { from: "x".into(), to: Some((*to).into()), folder: false }).collect::<Vec<_>>();
+        let pass = preflight::Gate::Pass;
+        let argv = v(&["zones", "list"]);
+        let levels = [CapabilityTier::ReadOnly, CapabilityTier::Standard, CapabilityTier::Admin];
+        // Every built-in that runs a program, but for Cloudflare: Azure's
+        // `@file`, ImageMagick's `policy.xml`, hledger's `hledger.conf`.
+        for id in ["azure", "imagemagick", "hledger", "figma-code-connect", "github", "stripe"] {
+            let entry = catalog.get(id).unwrap_or_else(|| panic!("{id}"));
+            assert!(!entry.manifest.runtime.allow_input_files(), "{id}");
+            let run = IntegrationRunSpec { disallow_input_files: false, ..IntegrationRunSpec::default() };
+            let why = input_files_check(entry, &run, &given(&["a.txt"]), None, &pass, false).unwrap_err();
+            assert!(why.contains("runtime.allow_input_files"), "{id}: {why}");
+            assert_eq!(input_files_check(entry, &run, &[], None, &pass, false), Ok(()), "{id}: one given none runs");
+        }
+        let github = catalog.get("github").unwrap();
+        for tier in levels {
+            assert!(plan_run_for_tier(github, "work", tier, &v(&["pr", "list"])).unwrap().disallow_input_files, "{tier:?}: the node is told too");
+        }
+
+        let cloudflare = catalog.get("cloudflare").unwrap();
+        for tier in levels {
+            let run = plan_run_for_tier(cloudflare, "work", tier, &argv).unwrap();
+            assert_eq!(run.disallow_input_files, tier == CapabilityTier::ReadOnly, "{tier:?}");
+            assert!(run.blocked_input_files.iter().any(|entry| entry == "cloudflare.config.ts") && run.blocked_input_files.iter().any(|entry| entry == "/package.json"), "{:?}", run.blocked_input_files);
+        }
+        assert!(plan_run(cloudflare, "work", &argv).unwrap().disallow_input_files, "unknown is the lowest");
+        let run = plan_run_for_tier(cloudflare, "work", CapabilityTier::Standard, &argv).unwrap();
+        let check = |to: &str| input_files_check(cloudflare, &run, &given(&[to]), None, &pass, false);
+        for good in [".cloudflare/output", ".cloudflare/output/v1/config.json", ".cloudflare/output/v1/worker/package.json", "site/index.html", "wrangler.toml", "wrangler.jsonc"] {
+            assert_eq!(check(good), Ok(()), "{good}");
+        }
+        for bad in ["cloudflare.config.ts", "cloudflare.config.mjs", "sub/cloudflare.config.ts", "CloudFlare.config.TS", "package.json", ".git/config", ".npmrc", "bunfig.toml", ".env", ".env.local"] {
+            assert!(check(bad).unwrap_err().starts_with("`input_files`: "), "{bad}");
+        }
+        let read = plan_run_for_tier(cloudflare, "work", CapabilityTier::ReadOnly, &argv).unwrap();
+        assert!(input_files_check(cloudflare, &read, &given(&["site"]), None, &pass, false).unwrap_err().contains("at read-only"));
+
+        // A yes and a lease are given for the call's words.
+        let held = preflight::classify_cli("bigcapital", &v(&["journals", "create", "--publish"]));
+        assert!(matches!(held, preflight::Gate::Held(_)));
+        assert!(input_files_check(cloudflare, &run, &given(&["site"]), None, &held, false).unwrap_err().contains("a member's yes"));
+        assert!(input_files_check(cloudflare, &run, &given(&["site"]), None, &pass, true).unwrap_err().contains("`secret_lease`"));
+        assert_eq!(input_files_check(cloudflare, &run, &[], None, &held, true), Ok(()));
+
+        // Nor one that would start anywhere but where its files are put, by
+        // the call's word or its manifest's: with no files, as ever.
+        assert!(input_files_check(cloudflare, &run, &given(&["site"]), Some("api"), &pass, false).unwrap_err().contains("`folder` or `input_files`, never both"));
+        assert_eq!(input_files_check(cloudflare, &run, &[], Some("api"), &pass, false), Ok(()));
+        for rule in [RunFolderRule::Thread, RunFolderRule::ThreadOrProfile] {
+            let mut both = cloudflare.clone();
+            both.manifest.runtime.run_folder = Some(rule);
+            assert!(input_files_check(&both, &run, &given(&["site"]), None, &pass, false).unwrap_err().contains("`runtime.run_folder`"), "{rule:?}");
+            assert_eq!(input_files_check(&both, &run, &[], None, &pass, false), Ok(()));
+        }
+    }
+
+    /// A folder is named to its caller as the call names it.
+    #[test]
+    fn a_folder_of_input_files_is_said_as_its_caller_named_it() {
+        let entry = |from: &str, to: Option<&str>| InputEntry { from: from.into(), to: to.map(str::to_owned), folder: false };
+        for (entry, to, said) in [
+            (entry("dist", Some("dist")), Some("dist"), "dist"),
+            (entry("dist", Some("dist")), Some("dist/a/b"), "dist/a/b"),
+            (entry("/w/app/out", Some("site")), Some("site/a"), "/w/app/out/a"),
+            (entry("out", None), None, "out"),
+            (entry("out", None), Some("a/b"), "out/a/b"),
+        ] {
+            assert_eq!(input_folder_said(&entry, to), said);
+        }
     }
 
     fn profile(n: u8, name: &str) -> IntegrationProfileRow {
@@ -11343,7 +11925,7 @@ pub(crate) mod tests {
         assert_eq!(run.profile_env.get("AWS_ACCESS_KEY_ID").map(String::as_str), Some("AKIAEXAMPLE0000001"));
         assert!(!run.secret_envs.iter().any(|kept| kept == "AWS_ACCESS_KEY_ID"));
         assert!(matches!(plan_probe(&aws, Some(&legacy), 1).unwrap(), IntegrationOp::Probe { run, .. } if run.argv == v(&["sts", "get-caller-identity", "--region", "us-east-1", "--output", "json"])));
-        assert!(!IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }.needs_aws_sso_feature());
+        assert!(!IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }.needs_aws_sso_feature());
         assert_eq!(aws.provider_of(None), None);
         // Its check uses the profile's own region, never a fixed one; with
         // none, the Identity Center one.
@@ -13740,7 +14322,7 @@ pub(crate) mod tests {
         assert!(run.file_secret_envs.is_empty() && run.profile_env.is_empty(), "its fields reach cntb through the file alone");
         let wire = serde_json::to_string(&run).unwrap();
         assert!(!wire.contains("password\":\"") && wire.contains("CNTB_OAUTH2_PASSWORD"), "names only: {wire}");
-        let op = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let op = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(op.needs_secret_config_file_feature());
         let why = crate::files::secret_config_file_gate(&op, false, "Studio").unwrap_err();
         assert!(why.contains("update this machine's pill.dev"), "{why}");
@@ -13771,7 +14353,7 @@ pub(crate) mod tests {
         };
         for run in planned(contabo) {
             assert!(run.isolate_home, "{run:?}");
-            let op = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+            let op = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
             assert!(crate::files::isolate_home_gate(&op, false, "Studio").unwrap_err().contains("update Pill on that machine"));
         }
         let mut shared = contabo.clone();
@@ -13817,7 +14399,7 @@ pub(crate) mod tests {
         let planned = plan_profile(link, Some(&row), read_only.clone()).unwrap();
         assert_eq!(planned.profile_files, BTreeMap::from([("LINK_AUTH_FILE".to_owned(), "link-cli/session.json".to_owned())]));
         assert!(planned.profile_dirs.is_empty(), "{:?}", planned.profile_dirs);
-        assert!(IntegrationOp::Exec { run: planned, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }.needs_runtime_v3_feature());
+        assert!(IntegrationOp::Exec { run: planned, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }.needs_runtime_v3_feature());
 
         // Its probe passes only on `authenticated: true`.
         let IntegrationOp::Probe { run, expect_json, cleanup_args, .. } = plan_probe(link, Some(&row), 5_000).unwrap() else { panic!("a probe") };
@@ -13961,6 +14543,43 @@ pub(crate) mod tests {
         for id in ["github", "kubectl", "agent-browser", "better-stack"] {
             assert_eq!(hint(id), "", "{id}");
         }
+    }
+
+    /// `integration_exec`'s `input_files`, as named: a path that keeps its
+    /// place in the run's folder, or one and where it goes.
+    #[test]
+    fn a_runs_input_files_are_checked_as_they_are_named() {
+        let read = |inputs: Value| exec_input_files(&json!({ "input_files": inputs }));
+        let entry = |from: &str, to: Option<&str>, folder: bool| InputEntry { from: from.into(), to: to.map(str::to_owned), folder };
+        assert_eq!(exec_input_files(&json!({})), Ok(Vec::new()));
+        assert_eq!((read(Value::Null), read(json!([]))), (Ok(Vec::new()), Ok(Vec::new())));
+        for (named, want) in [
+            (json!(".cloudflare/output"), entry(".cloudflare/output", Some(".cloudflare/output"), false)),
+            (json!("./site"), entry("site", Some("site"), false)),
+            (json!("./build/worker.js"), entry("build/worker.js", Some("build/worker.js"), false)),
+            (json!("dist/"), entry("dist", Some("dist"), true)),
+            (json!({ "from": "./site" }), entry("site", Some("site"), false)),
+            (json!({ "from": "apps/a/.cloudflare/output/", "to": ".cloudflare/output" }), entry("apps/a/.cloudflare/output", Some(".cloudflare/output"), true)),
+            (json!({ "from": "/work/a/dist", "to": "./dist/" }), entry("/work/a/dist", Some("dist"), true)),
+            (json!({ "from": "C:\\work\\dist", "to": "dist" }), entry("C:\\work\\dist", Some("dist"), false)),
+            (json!({ "from": "dist", "to": "." }), entry("dist", None, true)),
+            (json!({ "from": ".", "to": "." }), entry(".", None, true)),
+            (json!({ "from": "dist", "to": null }), entry("dist", Some("dist"), false)),
+        ] {
+            assert_eq!(read(json!([named])), Ok(vec![want]), "{named}");
+        }
+        for bad in [
+            json!(" a"), json!("a "), json!("a /b"), json!(""), json!("."), json!("./"), json!(".."), json!("../x"), json!("a/../b"), json!("/etc/passwd"), json!("~"), json!("~/x"), json!("a\\b"), json!("C:x"), json!("a\nb"), json!("a//b"), json!(7), json!(null), json!(["a"]),
+            json!({}), json!({ "from": "" }), json!({ "from": "/" , "to": "x" }), json!({ "from": "." }), json!({ "from": "/work/dist" }), json!({ "from": "a", "to": "/x" }), json!({ "from": "a", "to": "../x" }), json!({ "from": "a", "to": "" }), json!({ "from": "a", "to": 7 }),
+            json!({ "from": "~/x", "to": "x" }), json!({ "from": "a/../../b", "to": "x" }), json!({ "from": "a\\..\\b", "to": "x" }), json!({ "from": "a\u{0}", "to": "x" }), json!({ "from": " a", "to": "x" }), json!({ "from": "file:///x", "to": "x" }), json!({ "from": 7 }), json!({ "from": "a", "into": "b" }),
+        ] {
+            let why = read(json!([bad])).expect_err(&bad.to_string());
+            assert!(why.starts_with("`input_files`: "), "{bad}: {why}");
+        }
+        assert!(read(json!("dist")).unwrap_err().contains("is a list"));
+        let named = |n: usize| Value::Array((0..n).map(|n| json!(format!("f{n}"))).collect());
+        assert_eq!(read(named(64)).map(|entries| entries.len()), Ok(64));
+        assert!(read(named(65)).unwrap_err().contains("at most 64"));
     }
 
     /// `integration_exec`'s `output_file` (`itm_01MAA7K4ER9VY41THFZS92WX0G`):
@@ -15265,7 +15884,7 @@ pub(crate) mod tests {
     /// A run and a sign-in of `slug`'s, `planned` for that profile or none.
     async fn runs_as(hub: &crate::Hub, node: &NodeId, slug: &str, planned: Option<&pill_proto::IntegrationProfileId>) -> Result<String, String> {
         let run = IntegrationRunSpec { integration_id: "github".into(), profile: slug.into(), program: "gh".into(), ..IntegrationRunSpec::default() };
-        let op = IntegrationOp::Exec { run, timeout_ms: 1_000, max_output_bytes: 4_096, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let op = IntegrationOp::Exec { run, timeout_ms: 1_000, max_output_bytes: 4_096, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         match hub.way.files().unwrap().integration_for_profile(node, planned, op, KEEPS_WAIT).await? {
             IntegrationResult::Ran(out) => Ok(out.stdout),
             other => Err(kind(&other).to_owned()),

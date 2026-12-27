@@ -19,6 +19,7 @@
 pub mod cbor;
 pub mod enroll;
 pub mod pages;
+pub mod progress;
 pub mod release;
 pub mod tools;
 

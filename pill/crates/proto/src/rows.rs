@@ -732,8 +732,15 @@ pub struct Device {
     /// What it runs in, such as `Safari` or `pill.dev app`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub client: String,
+    /// When it was last connected to the hub: kept as it connects, as it
+    /// leaves, and every few minutes while it is in use. None: never since
+    /// the hub began to keep it.
     #[serde(default)]
     pub last_seen: Option<Millis>,
+    /// Whether it has a line to the hub open now. The hub lays it over the
+    /// row as the row is read: never kept true in the record.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub connected: bool,
     #[serde(default)]
     pub revoked: bool,
     /// Its push registration, as the record shows it: never its token nor
@@ -6681,7 +6688,8 @@ pub struct Thread {
     /// `turn_off_machines` is to a cloud sandbox: kept past that turn, though
     /// `turn_in_vm` goes with it, until the next is placed, for what may be
     /// left of it in the VM, or until its parent on a machine gives it, idle,
-    /// a task there. A row written before it was kept says none.
+    /// a task there. A row written before it was kept says none, but for a
+    /// turn still in the VM then: named as it ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_placed_in_vm: Option<TurnId>,
     /// The node the hub said it placed the turn running now, or the last

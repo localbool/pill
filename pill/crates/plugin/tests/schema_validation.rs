@@ -1496,6 +1496,26 @@ fn a_run_folder_is_an_audited_built_in_clis_word() {
     cases.refused("a run_folder of its own making", pandoc(), |m| m["runtime"]["run_folder"] = json!("/tmp"), "/runtime/run_folder", "enum");
 }
 
+/// A run given files starts where they are put: `runtime.run_folder` is
+/// never beside `runtime.allow_input_files: true`, which the schema and
+/// `IntegrationManifest::check` refuse alike.
+#[test]
+fn a_run_folder_is_never_beside_input_files() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let pandoc = || read_json(&pill_dir().join("plugins/integrations/pandoc/pill-plugin.json"));
+    for word in ["thread", "thread_or_profile"] {
+        let with = |on: bool| {
+            move |m: &mut Value| {
+                m["runtime"]["run_folder"] = json!(word);
+                m["runtime"]["allow_input_files"] = json!(on);
+            }
+        };
+        cases.valid(&format!("run_folder {word}, given no files"), pandoc(), with(false));
+        cases.refused(&format!("run_folder {word} with allow_input_files"), pandoc(), with(true), "/runtime/run_folder", "false");
+    }
+}
+
 /// INT-10 N1: `runtime.allow_read_only_stdin` is a boolean for a CLI
 /// alone, never an MCP server's either way, and `true` only where the
 /// levels it names offer `read_only` (or it names none); the schema and
@@ -1544,6 +1564,60 @@ fn read_only_stdin_is_a_clis_boolean_at_a_level_it_offers() {
     let betterleaks = read_json(&pill_dir().join("plugins/integrations/betterleaks/pill-plugin.json"));
     assert_eq!(betterleaks["runtime"]["allow_read_only_stdin"], json!(true));
     cases.valid("Betterleaks", betterleaks, |_| {});
+}
+
+/// `runtime.allow_input_files` and `runtime.blocked_input_files`
+/// (`itm_01MAV1TTW6DE80AX90GWEYV67J`, P1-1): a CLI's alone, the second only
+/// with the first; the schema and `IntegrationManifest::check` refuse them
+/// alike.
+#[test]
+fn input_files_are_a_clis_boolean_and_its_blocked_names() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    for on in [true, false] {
+        cases.valid(&format!("allow_input_files {on}"), template(), |m| m["runtime"]["allow_input_files"] = json!(on));
+        cases.refused(&format!("a remote MCP with allow_input_files {on}"), remote(), |m| m["runtime"]["allow_input_files"] = json!(on), "/runtime/allow_input_files", "false");
+        cases.refused(
+            &format!("a stdio MCP server with allow_input_files {on}"),
+            template(),
+            |m| {
+                m["runtime"]["mode"] = json!("stdio_mcp");
+                m.as_object_mut().unwrap().remove("triggers");
+                m["runtime"]["allow_input_files"] = json!(on);
+            },
+            "/runtime/allow_input_files",
+            "false",
+        );
+    }
+    cases.refused("allow_input_files as text", template(), |m| m["runtime"]["allow_input_files"] = json!("true"), "/runtime/allow_input_files", "type");
+    cases.refused(
+        "an opt-in where only read_only is offered",
+        template(),
+        |m| {
+            m["runtime"]["capability_tiers"] = json!(["read_only"]);
+            m["runtime"]["allow_input_files"] = json!(true);
+        },
+        "/runtime/capability_tiers",
+        "contains",
+    );
+    let blocking = |entries: Value| {
+        move |m: &mut Value| {
+            m["runtime"]["allow_input_files"] = json!(true);
+            m["runtime"]["blocked_input_files"] = entries.clone();
+        }
+    };
+    cases.valid("names and paths from the top", template(), blocking(json!(["cloudflare.config.ts", ".a", "with space.txt", "/package.json", "/conf/a.toml"])));
+    for bad in ["/", "a/b", "a/", "//a", "*.ts", "a?", "{a,b}", "a\\b", "c:a", "a ", "a\nb"] {
+        cases.refused(&format!("blocked_input_files {bad:?}"), template(), blocking(json!([bad])), "/runtime/blocked_input_files/0", "pattern");
+    }
+    for bad in [".", "..", "/..", "/a/../b", "~", "~a"] {
+        cases.refused(&format!("blocked_input_files {bad:?}"), template(), blocking(json!([bad])), "/runtime/blocked_input_files/0", "not");
+    }
+    cases.refused("an entry twice", template(), blocking(json!(["a", "a"])), "/runtime/blocked_input_files", "uniqueItems");
+    cases.refused("blocked_input_files with no opt-in", template(), |m| m["runtime"]["blocked_input_files"] = json!(["a"]), "/runtime", "required");
+    let cloudflare = read_json(&pill_dir().join("plugins/integrations/cloudflare/pill-plugin.json"));
+    assert_eq!(cloudflare["runtime"]["allow_input_files"], json!(true));
+    cases.valid("Cloudflare", cloudflare, |_| {});
 }
 
 /// `#20329`: `runtime.proxy_max_tier` is a level, only on a cli with a

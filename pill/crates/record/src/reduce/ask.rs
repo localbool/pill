@@ -4375,7 +4375,7 @@ pub(crate) fn spend_status(ctx: &mut Ctx, a: &AskSpendStatus) -> R<Output> {
             return invalid("a step-up's `kind` is plain words, its `action_url` an `https` address, its message plain words with no card's number");
         }
     }
-    if a.amount.is_some_and(|amount| amount <= 0) || a.currency.as_deref().is_some_and(|c| !SpendLink::id_ok(c.trim())) {
+    if a.amount.is_some_and(|amount| amount <= 0) || a.currency.as_deref().is_some_and(|c| !SpendLink::currency_ok(c)) {
         return invalid("a request's `amount` is above zero, in minor units, and its `currency` a code");
     }
     // A payee is kept cut at `SPEND_VENDOR_MOST`, as the hub cuts it; one

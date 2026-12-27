@@ -118,6 +118,61 @@ export function mayCrossRelay(): boolean {
   return crossesRelay(pairedByRelay, untrack(status));
 }
 
+/** How this device spares a slow line: as the line is found (`auto`), always (`on`), or never (`off`). */
+export type LowBandwidth = "auto" | "on" | "off";
+
+/** What this device keeps of it, beside its ways to the hub (`HubConfig.lowBandwidth`): `auto` where nothing is. */
+export function lowBandwidthMode(): LowBandwidth {
+  return hub()?.lowBandwidth ?? "auto";
+}
+
+/** Keeps it, and hands it to the engine (`applyWays`), in every tab. Refused as any change to what is kept is (`editHub`). */
+export function setLowBandwidthMode(mode: LowBandwidth): HubEdit {
+  return editHub((c) => {
+    if ((c.lowBandwidth ?? "auto") === mode) return c;
+    const { lowBandwidth: _was, ...rest } = c;
+    return mode === "auto" ? rest : { ...rest, lowBandwidth: mode };
+  });
+}
+
+/** Told to the engine, where it takes it (`setLowBandwidth`): one without it paces the line as ever. */
+function tellLowBandwidth(mode: LowBandwidth): void {
+  (pill as { setLowBandwidth?: (m: string) => void } | null)?.setLowBandwidth?.(mode);
+}
+
+/**
+ * From how long a relay's way took to open, in ms, its line counts as slow while the engine does not say (`slowLink`).
+ * `RouteStatus.rttMs` is the whole open, not a round trip: TCP, TLS, the WebSocket's upgrade and the hub's answer to the
+ * hello are a round trip each, four at least, so this is a line of about 450 ms a round trip. A healthy relay of 110 ms
+ * opens in some 450 ms.
+ */
+export const SLOW_RELAY_OPEN_MS = 1_800;
+
+/**
+ * Whether a line is a slow one through a pill.link relay, by its `status` and what the member set (`mode`). On `auto`:
+ * what the engine says, either way (`slowLink`, measured as the line goes); where it says nothing, whether the way in use
+ * is a relay's that took `SLOW_RELAY_OPEN_MS` or more to open. A relay only kept beside the way in use is no part of it.
+ */
+export function slowRelayOf(
+  status: { activeRouteId?: string | null; routes?: ReadonlyArray<{ id?: string; kind: string; rttMs?: number }> } | null | undefined,
+  mode: LowBandwidth,
+): boolean {
+  if (mode !== "auto") return mode === "on";
+  const said = (status as { slowLink?: unknown } | null | undefined)?.slowLink;
+  if (typeof said === "boolean") return said;
+  const id = status?.activeRouteId;
+  const way = id ? status?.routes?.find((r) => r.id === id) : undefined;
+  return way?.kind === "relay" && way.rttMs !== undefined && way.rttMs >= SLOW_RELAY_OPEN_MS;
+}
+
+/**
+ * `slowRelayOf`, for this device's line now: what the mic hears goes as compact speech (`dictation/record`), and each file
+ * in small pieces, two of it at a time (`attach/transfer`). Asked again before each.
+ */
+export function isSlowRelay(): boolean {
+  return slowRelayOf(untrack(status), untrack(lowBandwidthMode));
+}
+
 /**
  * Whether the line now carries a file's bytes as they are (its welcome said `binary_bytes`): pieces go up, and kept
  * files come back, with no base64 (`attach/transfer`). Asked again before each piece.
@@ -221,7 +276,7 @@ function configText(c: HubConfig | null): string {
 const waysOf = (c: HubConfig | null) => (c && racesWays(c) ? JSON.stringify(routesFor(c)) : "");
 
 /**
- * Hands the ways and the pin to the engine when they changed: the ways only once more than the paired way is on or
+ * Hands the ways, the pin and how a slow line is spared to the engine when they changed: the ways only once more than the paired way is on or
  * one is pinned, and only when what the engine is given is different (a change to anything else, such as the keys,
  * tells it nothing, and sends it nothing).
  */
@@ -229,6 +284,7 @@ function applyWays(c: HubConfig, was: HubConfig | null) {
   if (!pill) return;
   if (waysOf(c) !== waysOf(was)) pill.setRoutes(routesFor(c));
   if ((was?.pinned ?? null) !== c.pinned) pill.selectRoute(c.pinned);
+  if (was?.lowBandwidth !== c.lowBandwidth) tellLowBandwidth(c.lowBandwidth ?? "auto");
 }
 
 /** What a change to the kept ways came to: the config now, or why nothing was changed, in plain words. */
@@ -356,6 +412,8 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
   });
   fresh(pill.status);
   if (c.pinned && races) pill.selectRoute(c.pinned);
+  // What this device keeps of it: an engine starts on `auto`.
+  if (c.lowBandwidth) tellLowBandwidth(c.lowBandwidth);
   // The keys the engine was given, then the ones it last said: what it learns or is told to trust is kept when it
   // says something new, never because the kept config changed under it (another tab), and never while the hub's key
   // changed undecided.

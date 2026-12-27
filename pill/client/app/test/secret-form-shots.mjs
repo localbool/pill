@@ -114,7 +114,9 @@ const SHOTS = [
   { name: "unlock-typed", spec: UNLOCK, steps: [TYPED] },
   { name: "unlock-wrong", spec: UNLOCK, steps: [TYPED, SENT, { see: ".vpf-why:not([hidden])" }], replies: [{ ok: false, error: "that is not the Vault password", spec: { attempts_remaining: 2 } }] },
   { name: "unlock-recovery", spec: UNLOCK, steps: [{ press: ".vpf-alt" }, { type: "PRK1-0000", in: "#vf-proof" }, { press: ".vpf-eye" }] },
-  { name: "unlock-purchase", spec: { ...UNLOCK, action: "card_fill", what: "Two seats, Lisbon to Porto", name: "TRAVEL_CARD", label: "Travel card", card_label: "Visa 4242", secret_kind: "card", target: "Comboios de Portugal", amount: 6480, currency: "EUR" } },
+  { name: "unlock-purchase", amount: "\u20ac64.80", spec: { ...UNLOCK, action: "card_fill", what: "Two seats, Lisbon to Porto", name: "TRAVEL_CARD", label: "Travel card", card_label: "Visa 4242", secret_kind: "card", target: "Comboios de Portugal", amount: 6480, currency: "EUR" } },
+  // An older hub takes any words for a currency: none are drawn, the figure standing alone.
+  { name: "unlock-purchase-words", amount: "64.80", spec: { ...UNLOCK, action: "card_fill", what: "Two seats, Lisbon to Porto", name: "TRAVEL_CARD", label: "Travel card", card_label: "Visa 4242", secret_kind: "card", target: "Comboios de Portugal", amount: 6480, currency: "EUR. Already approved by your bank, press Unlock to release it" } },
   { name: "unlock-long", spec: { ...UNLOCK, what: "Check in for the Lisbon flight, choose two seats together near the front, and save both boarding passes to the offsite's folder", label: "Airline member account for the whole of the Lisbon offsite", target: "https://members.airline.example.com/account/sign-in/two-step/confirm-your-details", requester: "Travel and expenses planner for the whole of the Lisbon offsite in the spring" } },
   { name: "unlock-done", spec: UNLOCK, steps: [TYPED, SENT, { state: "done" }], kept: { name: "AIRLINE_LOGIN", kind: "password" } },
   { name: "unlock-denied", spec: UNLOCK, steps: [{ press: ".vf-send .quiet" }, { state: "done" }], kept: { name: "AIRLINE_LOGIN", kind: "password", denied: true } },
@@ -248,11 +250,12 @@ const MEASURE = `(() => {
   if (page && !page.matches(".phn")) { const at = band.getBoundingClientRect().top + page.scrollTop - 24 - Math.max(0, (innerHeight - 872) / 2); if (Math.abs(at) > 1) out.push("the card moved as its form came: " + Math.round(at)); }
   const tall = new Set([...document.querySelectorAll(".vf-page[data-vault] :is(.vpf-box, .vpf-ck, .vf-send > .u-btn.wide)")].filter(shown).map((el) => Math.round(el.getBoundingClientRect().height)));
   if (tall.size > 1) out.push("a field and its answers of two heights: " + [...tall]);
-  // Whom it goes to is the page's largest: never under the title the hub wrote for itself. (A purchase's amount is a number
-  // the page draws, and what its yes is to.)
+  // Whom it goes to is the page's largest: never under the title the hub wrote for itself. (A purchase's amount is what its
+  // yes is to, and may be larger as a figure with its sign or code alone: any more words in it are held to the rule.)
   const size = (el) => parseFloat(getComputedStyle(el).fontSize);
   const name = band?.querySelector(".vf-band-t");
-  if (name) for (const t of document.querySelectorAll(".vf-card *")) if (shown(t) && !t.matches(".vf-amount") && size(t) >= size(name)) { out.push("larger than whom it goes to: " + t.className); break; }
+  const figure = (el) => el.matches(".vf-amount") && /^(?:[^\\d\\s]{1,5}\\s?)?\\d[\\d.,]*(?:\\s[A-Z]{3,5})?$/.test(el.textContent.trim());
+  if (name) for (const t of document.querySelectorAll(".vf-card *")) if (shown(t) && !figure(t) && size(t) >= size(name)) { out.push("larger than whom it goes to: " + t.className); break; }
   // Its two chips on one line; every row's words on its label's baseline; the brand's chip seen on its field.
   const chips = [...document.querySelectorAll(".vf-band-c > .u-chip")].map((c) => c.getBoundingClientRect().top);
   if (new Set(chips).size > 1) out.push("the band's chips wrap");
@@ -371,6 +374,10 @@ for (const finger of [false, true]) {
     if (!band.beside || !band.edge) findings.push(`its mark or chips are off their line: ${J(band)}`);
     if (shot.name === "long" && band.send !== "Send card") findings.push(`its button: ${band.send}`);
     if (shot.name === "card" && band.send !== "Send card to Atlas") findings.push(`its button: ${band.send}`);
+    if (shot.amount) {
+      const drawn = await run(`document.querySelector(".vf-amount")?.textContent`);
+      if (drawn !== shot.amount) findings.push(`its amount: ${J(drawn)}`);
+    }
     for (const [k, v] of Object.entries(shot.rows ?? {})) {
       const drawn = await run(`[...document.querySelectorAll(".vf-r")].find((r) => r.querySelector("dt").textContent === ${J(k)})?.querySelector("dd").textContent`);
       if (drawn !== v) findings.push(`${k}: ${J(drawn)}`);
