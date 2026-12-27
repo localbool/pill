@@ -29,7 +29,7 @@
 // --deadline-ms bounds the whole run, under the 30 s a gate has by default.
 //
 // The probe id is a well-formed hub id nobody has, and is only ever asked for by HEAD: the relay counts no pairing visit for
-// a HEAD, and neither route wakes a Durable Object.
+// a HEAD, and no route asked for it wakes a Durable Object. The probe token makes a well-formed download link of it.
 
 import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -38,6 +38,7 @@ import { parseArgs } from "node:util";
 import { runDirectly } from "../client/app/tools/run-directly.mjs";
 
 export const PROBE_ID = "a".repeat(32);
+export const PROBE_TOKEN = "0".repeat(16);
 export const ORIGINS = {
   relay: "https://pill.link",
   downloads: "https://dl.pillusercontent.com",
@@ -251,6 +252,11 @@ function relayChecks(ctx) {
       location(c, a, `${ORIGINS.secrets}/${PROBE_ID}?relay=${encodeURIComponent(ORIGINS.relay)}`);
       csp(c, a, LOCKED);
       headers(c, a, "P2", { ...NO_STORE, "referrer-policy": is("no-referrer"), "x-robots-tag": has("noindex") });
+    }),
+    // Downloads are the downloads host's alone: here a link is neither served nor sent on.
+    at("downloads-isolated", `/d/${PROBE_ID}/${PROBE_TOKEN}`, { method: "HEAD", status: 404 }, (c, a) => {
+      const got = a.headers.get("location");
+      if (got !== null) c.fail("P0", "location", `Location is ${got}`);
     }),
     // Refused for its id before an upgrade is looked for: the route is there and no Durable Object is.
     at("hub-connect", "/v1/hub/connect/invalid-id", { status: 400 }),

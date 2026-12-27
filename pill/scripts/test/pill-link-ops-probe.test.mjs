@@ -10,7 +10,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
-import { BUDGETS, ORIGINS, PROBE_ID, clean, entryScript, exitFor, gate, loadState, parseCsp, run, saveState, table } from "../pill-link-ops-probe.mjs";
+import { BUDGETS, ORIGINS, PROBE_ID, PROBE_TOKEN, clean, entryScript, exitFor, gate, loadState, parseCsp, run, saveState, table } from "../pill-link-ops-probe.mjs";
 
 const TOOL = resolve(import.meta.dirname, "../pill-link-ops-probe.mjs");
 const COMMIT = "c".repeat(40);
@@ -48,6 +48,8 @@ const usage = (more = {}) => {
   return { workers: one({ requests: 1000 }), objects: one({ requests: 2000 }), periods: one({ duration: 30 }), relayWorker: one({ requests: 900, errors: 1 }), relayObjects: one({ requests: 1900, errors: 0 }), ...more };
 };
 
+const DOWNLOAD = `HEAD /d/${PROBE_ID}/${PROBE_TOKEN}`;
+
 /** What each host answers, `<METHOD> <path>` to `{status, headers, body}`. */
 function production() {
   const ok = (headers, body = "") => ({ status: 200, headers, body });
@@ -59,6 +61,7 @@ function production() {
       "GET /.well-known/assetlinks.json": ok({ ...RELAY, ...JSON_TYPE }, '[{"target":{"package_name":"dev.pill.app","sha256_cert_fingerprints":["99:C3"]}}]'),
       [`HEAD /pair/${PROBE_ID}`]: { status: 303, headers: { ...RELAY, "cache-control": "no-store", "content-security-policy": LOCKED, location: `https://app.pill.link?relay=https%3A%2F%2Fpill.link&hub=${PROBE_ID}` } },
       [`HEAD /secret/${PROBE_ID}`]: { status: 303, headers: { ...RELAY, "cache-control": "no-store", "content-security-policy": LOCKED, "x-robots-tag": "noindex, nofollow", location: `https://secrets.pill.link/${PROBE_ID}?relay=https%3A%2F%2Fpill.link` } },
+      [DOWNLOAD]: missing,
       "GET /v1/hub/connect/invalid-id": { status: 400, headers: RELAY, body: "bad hub id" },
     },
     downloads: {
@@ -144,19 +147,20 @@ test("every surface well: ok, nothing found, exit 0", async () => {
   assert.equal(r.highest_severity, null);
   assert.equal(exitFor(r), 0);
   assert.equal(r.checked_at, "2026-12-27T15:00:00.000Z");
-  assert.equal(r.checks.length, 17);
+  assert.equal(r.checks.length, 18);
   assert.ok(r.checks.every((c) => c.status === "pass" && Number.isInteger(c.latency_ms)));
   assert.deepEqual(new Set(r.checks.map((c) => c.surface)), new Set(["relay", "downloads", "app", "secrets", "releases"]));
-  assert.match(table(r), /^STATUS +MS +CHECK +DETAIL\npass +\d+ +relay\.healthz +200\n[\s\S]*\nOK {2}17 passed, 0 failed, 0 skipped/);
+  assert.match(table(r), /^STATUS +MS +CHECK +DETAIL\npass +\d+ +relay\.healthz +200\n[\s\S]*\nOK {2}18 passed, 0 failed, 0 skipped/);
 });
 
 test("only reads, and asks for the probe id by HEAD alone, so no visit is counted and no Durable Object woken", async () => {
   await probeCf();
   assert.ok(asked.every((a) => ["GET", "HEAD"].includes(a.method) || a.path === "/client/v4/graphql"));
   const ids = asked.filter((a) => a.path.includes(PROBE_ID));
-  assert.equal(ids.length, 3);
+  assert.equal(ids.length, 4);
   assert.ok(ids.every((a) => a.method === "HEAD"));
   assert.match(PROBE_ID, /^[a-z2-7]{32}$/);
+  assert.match(PROBE_TOKEN, /^[A-Za-z0-9_-]{16,128}$/);
   assert.ok(asked.every((a) => !a.headers.upgrade));
 });
 
@@ -185,6 +189,9 @@ const BROKEN = [
   ["pair rate limited", () => (hosts.relay[`HEAD /pair/${PROBE_ID}`].status = 429), ["P1 relay.pair-redirect:status"]],
   ["secret redirect broken", () => header("relay", `HEAD /secret/${PROBE_ID}`, "location", `https://app.pill.link/secret/${PROBE_ID}`), ["P0 relay.secret-redirect:location"]],
   ["secret redirect indexed", () => header("relay", `HEAD /secret/${PROBE_ID}`, "x-robots-tag", null), ["P2 relay.secret-redirect:header:x-robots-tag"]],
+  ["relay sends downloads on", () => (hosts.relay[DOWNLOAD] = { status: 307, headers: { location: `https://dl.pillusercontent.com/d/${PROBE_ID}/${PROBE_TOKEN}` } }), ["P0 relay.downloads-isolated:status"]],
+  ["relay serves downloads", () => (hosts.relay[DOWNLOAD] = { status: 200, headers: {} }), ["P0 relay.downloads-isolated:status"]],
+  ["relay refuses a download but names a location", () => (hosts.relay[DOWNLOAD] = { status: 404, headers: { ...RELAY, location: `https://dl.pillusercontent.com/d/${PROBE_ID}/${PROBE_TOKEN}` } }), ["P0 relay.downloads-isolated:location"]],
   ["hub connect gone", () => delete hosts.relay["GET /v1/hub/connect/invalid-id"], ["P0 relay.hub-connect:status"]],
   ["downloads host pairs", () => (hosts.downloads[`HEAD /pair/${PROBE_ID}`] = { status: 303, headers: { location: "https://app.pill.link" } }), ["P0 downloads.isolation-pair:status"]],
   ["downloads host has a page", () => (hosts.downloads["GET /"] = { status: 200, headers: {} }), ["P0 downloads.isolation-root:status"]],
@@ -378,6 +385,7 @@ test("Cloudflare not answering is one P2 and the checks skipped, never a crash",
 test("clean leaves words alone and takes out addresses, tokens, long ids and link fragments", () => {
   assert.equal(clean("the token may not read analytics"), "the token may not read analytics");
   assert.equal(clean(`a\n\tb ${PROBE_ID}`), `a b ${PROBE_ID}`);
+  assert.equal(clean(DOWNLOAD), DOWNLOAD);
   assert.equal(clean("Bearer abc.def me@example.com token=xyz"), "Bearer [secret] [email] token=[secret]");
   assert.equal(clean(`/accounts/${"0123456789abcdef".repeat(2)}/x https://app.pill.link/#k=1&t=2`), "/accounts/[opaque]/x https://app.pill.link/#[fragment]");
   assert.equal(clean("é ".repeat(300)).length, 201);
