@@ -2227,6 +2227,39 @@ fn the_silence_run_again_prompt_is_one_of_the_hubs_own() {
     assert!(is_hub_carry_on(&hubs("again-1", SILENCE_AGAIN), &carry_ons_of(&config)));
 }
 
+/// Pill's own gateway relay or its sign-in away, or an Antigravity lease
+/// moved off, is told as that when its turn runs again, never blamed on its
+/// model's provider, and each prompt is one of the hub's own everywhere the
+/// others are.
+#[test]
+fn a_fault_of_pills_own_is_never_told_as_its_providers() {
+    let config = crate::config::Config::at("/nowhere");
+    let prompts = run_again_prompts_of(&config);
+    let carry_ons = carry_ons_of(&config);
+    for (kind, said, why) in [
+        (ResumeKind::GatewayRelay, GATEWAY_RELAY_AGAIN, "Pill's gateway relay was briefly unavailable"),
+        (ResumeKind::GatewayAuth, GATEWAY_AUTH_AGAIN, "Pill's gateway auth was briefly unavailable"),
+        (ResumeKind::LeaseRotated, LEASE_ROTATED_AGAIN, "its node's Antigravity lease moved to another account"),
+    ] {
+        let text = run_again_words(kind, &config);
+        assert_eq!(text, said, "{kind:?}");
+        assert_ne!(text, config.transient_again, "{kind:?}");
+        assert!(text.starts_with(&format!("Your last turn failed before it finished: {why}")), "{kind:?}: {text}");
+        assert!(!text.to_ascii_lowercase().contains("provider"), "{kind:?}: {text}");
+        assert_eq!(system_summary(text), "Thread was resumed after error", "{kind:?}");
+        assert!(is_run_again_prompt(&prompts, text), "{kind:?}");
+        assert!(coalesces_run_again(&prompts, &config.transient_again, None, &hubs("again-1", text), true), "{kind:?}");
+        assert!(coalesces_run_again(&prompts, text, None, &hubs("again-1", &config.transient_again), true), "{kind:?}");
+        assert!(pure_run_again(&prompts, &hubs("failed-req-1", text), &Folded::of([&Actor::Hub])), "{kind:?}");
+        assert!(is_hub_carry_on(&hubs("again-1", text), &carry_ons), "{kind:?}");
+        assert_eq!(hub_prompt_rest(&format!("{text}\n\nShip it"), &carry_ons).as_deref(), Some("Ship it"), "{kind:?}");
+    }
+    // What is its provider's fault still says so.
+    for kind in [ResumeKind::Provider, ResumeKind::PoisonedHistory] {
+        assert_eq!(run_again_words(kind, &config), config.transient_again, "{kind:?}");
+    }
+}
+
 /// bugs #55601: the gateway failure agy streamed after its tool calls, as
 /// the ACP harness now ends the turn on it, runs again as a passing fault.
 #[test]

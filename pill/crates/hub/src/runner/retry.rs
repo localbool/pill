@@ -755,10 +755,22 @@ pub(super) fn gateway_no_room(error: &str) -> Option<NoRoom> {
 /// ([`Runner::run_again_prompts`]): after a limit, a passing fault, a
 /// refused sign-in, a cut, a file its provider could not decode
 /// ([`FILE_DECODE_AGAIN`]), a reply its content safety filters blocked
-/// ([`CONTENT_BLOCKED_AGAIN`]), and a turn never answered
-/// ([`SILENCE_AGAIN`]).
-pub(crate) fn run_again_prompts_of(config: &crate::config::Config) -> [&str; 7] {
-    [config.retry_text.as_str(), config.transient_again.as_str(), config.signin_again.as_str(), config.carry_on.as_str(), FILE_DECODE_AGAIN, CONTENT_BLOCKED_AGAIN, SILENCE_AGAIN]
+/// ([`CONTENT_BLOCKED_AGAIN`]), a turn never answered ([`SILENCE_AGAIN`]),
+/// Pill's gateway relay or its sign-in away ([`GATEWAY_RELAY_AGAIN`],
+/// [`GATEWAY_AUTH_AGAIN`]), and a lease moved off ([`LEASE_ROTATED_AGAIN`]).
+pub(crate) fn run_again_prompts_of(config: &crate::config::Config) -> [&str; 10] {
+    [
+        config.retry_text.as_str(),
+        config.transient_again.as_str(),
+        config.signin_again.as_str(),
+        config.carry_on.as_str(),
+        FILE_DECODE_AGAIN,
+        CONTENT_BLOCKED_AGAIN,
+        SILENCE_AGAIN,
+        GATEWAY_RELAY_AGAIN,
+        GATEWAY_AUTH_AGAIN,
+        LEASE_ROTATED_AGAIN,
+    ]
 }
 
 /// Whether `text`, trimmed, is one of `prompts` (the hub's own prompts for
@@ -1243,6 +1255,20 @@ const SILENCE_ENDED: &str = ", so the turn was ended.";
 /// is blamed, as nothing says one failed.
 pub(crate) const SILENCE_AGAIN: &str = "Your last turn failed before it finished: nothing came back for so long that it was ended, and it now runs on a fresh process. Carry on from where it stopped. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.";
 
+/// What a turn cut off by Pill's own relay to the hub's gateway being away
+/// ([`ResumeKind::GatewayRelay`]) is told when it runs again, its harness
+/// having read its message already: Pill's fault, so no provider is blamed.
+pub(crate) const GATEWAY_RELAY_AGAIN: &str = "Your last turn failed before it finished: Pill's gateway relay was briefly unavailable (for example during a hub reconnect or restart), and it now runs on a fresh process. Carry on from where it stopped. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.";
+
+/// What a turn refused a sign-in through Pill's gateway while the gateway
+/// was away ([`ResumeKind::GatewayAuth`]) is told likewise: neither a
+/// provider nor a sign-in of its own is blamed.
+pub(crate) const GATEWAY_AUTH_AGAIN: &str = "Your last turn failed before it finished: Pill's gateway auth was briefly unavailable while the hub or gateway reconnected, and it now runs on a fresh process. Carry on from where it stopped. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.";
+
+/// What a turn whose node's Antigravity lease was moved off under it
+/// ([`ResumeKind::LeaseRotated`]) is told likewise: no provider is blamed.
+pub(crate) const LEASE_ROTATED_AGAIN: &str = "Your last turn failed before it finished: its node's Antigravity lease moved to another account, and it now runs on a fresh process. Carry on from where it stopped. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.";
+
 /// Whether a turn's error (lowercase) is its harness's watchdog ending a
 /// prompt nothing at all came back on (`Antigravity didn't respond for 10
 /// min, so the turn was ended.`, the whole error, one line). A turn that
@@ -1379,14 +1405,20 @@ pub(crate) const FILE_DECODE_AGAIN: &str = "Your last turn failed before it fini
 pub(crate) const CONTENT_BLOCKED_AGAIN: &str = "Your last turn failed before it finished: its model's content safety filters blocked its last reply (often a false positive), and it now runs on a fresh process. Carry on from where it stopped, but do not send the same reply again: word it differently, and sum up raw output or quoted text rather than repeat it. If you cannot help with the request, say so briefly. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.";
 
 /// What a turn run again for `kind` is told, when its harness read its
-/// message already: a file, a blocked reply or a turn never answered as what
-/// it was, anything else as a passing error ([`crate::config::Config::transient_again`]).
+/// message already: a file, a blocked reply, a turn never answered, Pill's
+/// gateway away or a lease moved off as what it was; only a fault of its
+/// provider's as a passing error ([`crate::config::Config::transient_again`]).
+/// Every kind is named, so a new one is never told as its provider's fault
+/// unless that is chosen here.
 pub(super) fn run_again_words(kind: ResumeKind, config: &crate::config::Config) -> &str {
     match kind {
         ResumeKind::FileDecode => FILE_DECODE_AGAIN,
         ResumeKind::ContentBlocked => CONTENT_BLOCKED_AGAIN,
         ResumeKind::Silence => SILENCE_AGAIN,
-        _ => &config.transient_again,
+        ResumeKind::GatewayRelay => GATEWAY_RELAY_AGAIN,
+        ResumeKind::GatewayAuth => GATEWAY_AUTH_AGAIN,
+        ResumeKind::LeaseRotated => LEASE_ROTATED_AGAIN,
+        ResumeKind::Provider | ResumeKind::PoisonedHistory => &config.transient_again,
     }
 }
 
@@ -3206,9 +3238,11 @@ impl Runner {
     /// ([`Config::transient_again`]), a refused sign-in
     /// ([`Config::signin_again`]), a cut ([`Config::carry_on`]), a file
     /// its provider could not decode ([`FILE_DECODE_AGAIN`]), a reply its
-    /// content safety filters blocked ([`CONTENT_BLOCKED_AGAIN`]), and a
-    /// turn never answered ([`SILENCE_AGAIN`]).
-    pub(super) fn run_again_prompts(&self) -> [&str; 7] {
+    /// content safety filters blocked ([`CONTENT_BLOCKED_AGAIN`]), a turn
+    /// never answered ([`SILENCE_AGAIN`]), Pill's gateway relay or its
+    /// sign-in away ([`GATEWAY_RELAY_AGAIN`], [`GATEWAY_AUTH_AGAIN`]), and a
+    /// lease moved off ([`LEASE_ROTATED_AGAIN`]).
+    pub(super) fn run_again_prompts(&self) -> [&str; 10] {
         run_again_prompts_of(&self.config)
     }
 

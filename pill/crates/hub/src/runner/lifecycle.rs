@@ -2409,7 +2409,9 @@ impl Runner {
                 // A file its provider could not decode is told as that: the
                 // fresh session never saw it, and should not reopen it as
                 // it is. So is a blocked reply, to be worded differently. One
-                // never answered blames no provider.
+                // never answered blames no provider, nor does Pill's own
+                // gateway relay or its sign-in away, or a lease its node
+                // was moved off: each is told as what it was.
                 let text = run_again_words(kind, &self.config).to_owned();
                 self.cut_as(thread, seq, Some(reason), text).await
             }
@@ -4199,6 +4201,9 @@ impl Runner {
                         Some(error) if transient_resume(error) => ResumeKind::of(error),
                         Some(error) if file_decode_refusal(error) => ResumeKind::FileDecode,
                         Some(error) if content_blocked(error) => ResumeKind::ContentBlocked,
+                        // A refused sign-in is run again on this count only
+                        // when Pill's gateway was away.
+                        Some(error) if gateway_transient_auth_refusal(error) => ResumeKind::GatewayAuth,
                         _ => ResumeKind::Provider,
                     };
                     let text = if crashed { self.config.carry_on.clone() } else { run_again_words(kind, &self.config).to_owned() };

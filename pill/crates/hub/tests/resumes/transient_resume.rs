@@ -754,6 +754,11 @@ async fn a_refused_history_runs_again_at_once_each_time_and_ends_well() {
 /// its Antigravity lease was moved off, as agy streams it.
 const ROTATED: &str = "Antigravity ended the turn on a provider error: \u{26a0} request failed (code 502): Antigravity leased grant rotated on node.";
 
+/// Told to carry on after its node's lease moved, blaming no provider.
+fn carries_on_after_rotation(turn: &StartTurn) -> bool {
+    turn.message.text.contains("Antigravity lease moved to another account") && turn.message.text.contains("Carry on") && !turn.message.text.contains("provider")
+}
+
 /// A turn whose node's lease moved to another account under it runs again at
 /// once, never after the hub's least wait: a fresh process reads the lease
 /// held now. A long turn may meet one rotation after another; each run that
@@ -772,7 +777,7 @@ async fn a_turn_on_a_rotated_out_lease_runs_again_at_once_however_often_it_works
         seq += 3;
         turn = a_turn(&mut node).await;
         assert!(rotated.elapsed() < Duration::from_secs(5), "rotation {}: {:?}", n + 1, rotated.elapsed());
-        assert!(carries_on(&turn), "rotation {}: {:?}", n + 1, turn.message.text);
+        assert!(carries_on_after_rotation(&turn), "rotation {}: {:?}", n + 1, turn.message.text);
     }
     let events = client.events();
     let ends = events_of(&events, "thread.turn_ended", &thread);
@@ -797,7 +802,7 @@ async fn a_rotated_out_lease_met_again_with_nothing_written_is_bounded() {
     let mut seq = 4;
     for n in 0..MOST {
         let turn = a_turn(&mut node).await;
-        assert!(carries_on(&turn), "run again {}: {:?}", n + 1, turn.message.text);
+        assert!(carries_on_after_rotation(&turn), "run again {}: {:?}", n + 1, turn.message.text);
         node.applied(&turn.id).await;
         shown(&mut node, &tid, seq, failed(ROTATED)).await;
         seq += 2;
@@ -824,7 +829,7 @@ async fn a_streamed_refusal_of_a_rotated_out_lease_is_bounded_whatever_wraps_it(
     let mut seq = 4;
     for n in 0..MOST {
         let turn = a_turn(&mut node).await;
-        assert!(carries_on(&turn), "run again {}: {:?}", n + 1, turn.message.text);
+        assert!(carries_on_after_rotation(&turn), "run again {}: {:?}", n + 1, turn.message.text);
         node.applied(&turn.id).await;
         node.send(&NodeFrame::Entry(mark_piece(&tid, seq, started()))).await;
         node.send(&NodeFrame::Entry(text_piece(&tid, seq + 1, seq, false, SAID))).await;
@@ -851,7 +856,8 @@ async fn a_rotation_leaves_the_budget_of_provider_faults_as_it_was() {
         shown_writing(&mut node, &tid, seq, failed(error)).await;
         seq += 3;
         turn = a_turn(&mut node).await;
-        assert!(carries_on(&turn), "after {error} at {seq}: {:?}", turn.message.text);
+        let told = if error == ROTATED { carries_on_after_rotation(&turn) } else { carries_on(&turn) };
+        assert!(told, "after {error} at {seq}: {:?}", turn.message.text);
     }
     node.applied(&turn.id).await;
     shown_writing(&mut node, &tid, seq, failed("502 Bad Gateway")).await;
