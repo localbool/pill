@@ -197,7 +197,19 @@ pub fn remove_tree(path: &Path) -> io::Result<()> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
         opened => opened?,
     };
-    let Some(top) = emptying(&dir, name)? else { return Ok(()) };
+    remove_tree_in(&dir, name)
+}
+
+/// [`remove_tree`], of `name` in the folder held open as `dir`: wherever that
+/// one is moved to meanwhile, and whatever is put in its place, only what is in
+/// it goes. For a folder whose own path what wrote the tree may change too.
+/// `name` is one name, as the folder's own listing gives it.
+pub fn remove_tree_in(dir: &Dir, name: &OsStr) -> io::Result<()> {
+    let mut parts = Path::new(name).components();
+    if !matches!((parts.next(), parts.next()), (Some(Component::Normal(only)), None) if only == name) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{name:?} is not one name in a folder")));
+    }
+    let Some(top) = emptying(dir, name)? else { return Ok(()) };
     // Names nothing in the tree has: what wrote it could not know them.
     let up = std::hash::RandomState::new().hash_one(name);
     let mut moved = 0u64;
@@ -220,7 +232,7 @@ pub fn remove_tree(path: &Path) -> io::Result<()> {
         } else if let Some(Emptying { name, held, .. }) = open.pop() {
             // As above: nor is one taken away.
             drop(held);
-            gone(remove_emptied(open.last().map_or(&dir, |above| &above.held), &name))?;
+            gone(remove_emptied(open.last().map_or(dir, |above| &above.held), &name))?;
         }
     }
     Ok(())
@@ -767,6 +779,28 @@ mod tests {
         for none in [Path::new(""), Path::new("/"), &w.tree().join("..")] {
             assert_eq!(remove_tree(none).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{}", none.display());
         }
+        remove_tree(&w.tree()).unwrap();
+        w.only_the_tree_went();
+    }
+
+    /// By the folder held open: what is put at its path meanwhile is not
+    /// touched, and a name that is a path is refused.
+    #[test]
+    fn a_tree_in_a_folder_held_open_goes_from_that_one_wherever_it_is_moved() {
+        let w = World::new("in-held");
+        let was = w.tree().join("was");
+        std::fs::create_dir_all(was.join("in").join("deep")).unwrap();
+        let held = open_path(&was).unwrap();
+        std::fs::rename(&was, w.tree().join("moved")).unwrap();
+        std::fs::create_dir_all(was.join("in")).unwrap();
+        for path in ["", ".", "..", "in/deep", "../was", "/"] {
+            assert_eq!(remove_tree_in(&held, path.as_ref()).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{path:?}");
+        }
+        remove_tree_in(&held, "in".as_ref()).unwrap();
+        remove_tree_in(&held, "in".as_ref()).unwrap();
+        assert_eq!(std::fs::read_dir(w.tree().join("moved")).unwrap().count(), 0, "gone from the folder held");
+        assert!(was.join("in").is_dir(), "the one in its place is left");
+        drop(held);
         remove_tree(&w.tree()).unwrap();
         w.only_the_tree_went();
     }

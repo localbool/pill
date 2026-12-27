@@ -543,14 +543,14 @@ fn resolved(path: &Path) -> PathBuf {
 /// it still records `at` (git will not remove a worktree whose folder is
 /// there with no `.git` of its own; with the folder gone, it does).
 ///
-/// A link at `at` is only unlinked, never handed to git, which would follow
-/// it to whatever worktree it leads to. A repository of its own at `at` (a
-/// `.git` folder) is refused, never deleted. The member's other worktrees,
-/// one on a volume not mounted now say, stay as git has them: nothing is
-/// pruned.
+/// A link at `at` (on Windows a junction, or any other reparse point) is only
+/// unlinked, never handed to git, which would follow it to whatever worktree
+/// it leads to. A repository of its own at `at` (a `.git` folder) is refused,
+/// never deleted. The member's other worktrees, one on a volume not mounted
+/// now say, stay as git has them: nothing is pruned.
 async fn cleanup_worktree_at(git: &Path, top: &Path, at: &Path, common: &Path, recorded: Option<Vec<PathBuf>>, wait: Duration) -> Result<(), String> {
     let meta = at.symlink_metadata().ok();
-    let recorded = if meta.as_ref().is_some_and(|meta| meta.file_type().is_symlink()) {
+    let recorded = if meta.as_ref().is_some_and(pill_platform::sealed_root::is_link) {
         remove_path_off(at).await?;
         // Looked for through the link, git's records named where it led.
         registered(common, at).await?
@@ -587,11 +587,9 @@ async fn remove_registered(git: &Path, top: &Path, at: &Path, recorded: Option<V
 }
 
 /// Whatever is at `path` removed: a link or file itself, a folder with
-/// all in it, however deep what ran there made it. Nothing there, nothing to do.
+/// all in it, however deep what ran there made it. Nothing there, nothing to
+/// do; one that cannot be looked at is an error, never taken as gone.
 fn remove_path(path: &Path) -> Result<(), String> {
-    if path.symlink_metadata().is_err() {
-        return Ok(());
-    }
     pill_platform::sealed_root::at::remove_tree(path).map_err(|err| format!("{}: {err}", path.display()))
 }
 
@@ -632,7 +630,7 @@ fn pinned_common(worktree: &Path) -> Result<Option<PathBuf>, String> {
 /// git is never asked (it would follow the link and take away the worktree
 /// it leads to, a member's own, uncommitted work and all).
 pub async fn remove_worktree(at: &Path, branch: &str) -> Result<(), String> {
-    if at.symlink_metadata().is_ok_and(|meta| meta.file_type().is_symlink()) {
+    if at.symlink_metadata().is_ok_and(|meta| pill_platform::sealed_root::is_link(&meta)) {
         return remove_path_off(at).await;
     }
     let dot_git = at.join(".git");
@@ -1844,6 +1842,54 @@ mod tests {
         assert_eq!(removed, Ok(()));
         assert!(!tree.exists() && root.exists());
         std::fs::remove_dir(&root).unwrap();
+    }
+
+    /// Nothing there is no error; what cannot be looked at is one, not said to
+    /// be gone.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_cannot_be_looked_at_is_not_taken_as_gone() {
+        let root = std::env::temp_dir().join(format!("pill-git-unseen-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir(&root).unwrap();
+        assert_eq!(remove_path(&root.join("none")), Ok(()));
+        assert_eq!(remove_path(&root.join("none/nor/this")), Ok(()));
+        // (A loop on the way: an error for root too, whom no mode holds.)
+        std::os::unix::fs::symlink("loop", root.join("loop")).unwrap();
+        assert!(root.join("loop/tree").symlink_metadata().is_err());
+        assert!(remove_path(&root.join("loop/tree")).is_err());
+        assert_eq!(remove_path(&root.join("loop")), Ok(()), "the link itself goes");
+        std::fs::remove_dir(&root).unwrap();
+    }
+
+    /// A junction where a removed thread's worktree was goes itself: git is
+    /// never asked of the worktree it leads to, which stays, work and all.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_junction_in_a_worktrees_place_goes_and_the_one_it_leads_to_stays() {
+        let Some(real) = find("git", &[]) else { return };
+        let root = std::env::temp_dir().join(format!("pill-git-junction-{}", uuid::Uuid::new_v4().simple()));
+        let (repo, theirs) = (root.join("repo"), root.join("theirs"));
+        std::fs::create_dir_all(&repo).unwrap();
+        assert!(git_in(&repo, &["init", "-q", "-b", "main"]).0 && git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]).0);
+        assert!(git_in(&repo, &["worktree", "add", "-q", "-b", "pill/thr_x", theirs.to_str().unwrap()]).0);
+        std::fs::write(theirs.join("work.txt"), "not committed").unwrap();
+        let at = root.join("tree");
+        let junction = || {
+            let made = std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(&at).arg(&theirs).output().unwrap();
+            assert!(made.status.success(), "{made:?}");
+        };
+        let kept = || {
+            assert!(at.symlink_metadata().is_err(), "the junction is gone");
+            assert_eq!(std::fs::read_to_string(theirs.join("work.txt")).unwrap(), "not committed");
+            assert!(theirs.join(".git").is_file() && git_in(&repo, &["rev-parse", "--verify", "--quiet", "refs/heads/pill/thr_x"]).0);
+        };
+        junction();
+        remove_worktree(&at, "pill/thr_x").await.unwrap();
+        kept();
+        junction();
+        cleanup_worktree_at(&real, &repo, &at, &repo.join(".git"), None, WORKTREE_WAIT).await.unwrap();
+        kept();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

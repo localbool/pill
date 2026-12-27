@@ -665,7 +665,8 @@ fn make_preview_with(meta: &AttachmentMeta, uploads: &Path, find: &dyn Fn(&str) 
     let out = work.join("preview.jpg");
     let made = convert_with(Path::new(&meta.path), &meta.mime, &out, longest, dims, find);
     let result = made.and_then(|()| store_preview(&out, meta, &root));
-    let _ = std::fs::remove_dir_all(&work);
+    // (What is in it may be a guest's: however deep, and by no link.)
+    let _ = pill_platform::sealed_root::at::remove_tree(&work);
     result
 }
 
@@ -710,7 +711,8 @@ fn preview_into_with(meta: &AttachmentMeta, dir: &Path, find: &dyn Fn(&str) -> O
         std::fs::rename(&out, &kept).ok()?;
         Some((kept.clone(), size))
     });
-    let _ = std::fs::remove_dir_all(&work);
+    // (What is in it may be a guest's: however deep, and by no link.)
+    let _ = pill_platform::sealed_root::at::remove_tree(&work);
     result
 }
 
