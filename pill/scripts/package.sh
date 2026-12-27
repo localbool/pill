@@ -141,6 +141,11 @@ for f in NOTICE THIRD_PARTY_NOTICES.md; do
   [ -f "$repo/$f" ] || { echo "package.sh: $f is missing" >&2; exit 1; }
   cp "$repo/$f" "$stage/$top/$f"
 done
+# Windows' also carries the offer of source for what is under the GPL and the
+# LGPL, with this release named, as its installer does.
+if [ "$os" = windows ]; then
+  sed "s/<RELEASE_VERSION>/$version/g" "$pill/packaging/WRITTEN_OFFER.txt" >"$stage/$top/WRITTEN_OFFER.txt"
+fi
 cp "$pill/README.md" "$stage/$top/README.md"
 # Cua Driver's MIT licence and notices, which its copies must carry: beside
 # it in cua/, so they are installed with it.
