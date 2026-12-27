@@ -29,6 +29,8 @@
 //   - a phone's name starts in one place, at rest and with an edit, and Undo and Redo point the way the page reads;
 //   - what a failed save and a conflict offer are 32px pills in 44px targets, 8px apart on one row, and a workbook's conflict
 //     on a phone on its side is one row; a table's line that scrolls away leaves its word in a phone's bar;
+//   - on a phone the row of sheet tabs brings the sheet in view's in whole, and stays where a person scrolled it through an
+//     edit and its save;
 //   - and right to left, the tracks, the strips and both Finds are held to the same.
 //
 // Each file's surface is opened, and the places that go wrong most: a view's two halves (Preview | Source, Unified |
@@ -352,7 +354,7 @@ const TABS = `(() => {
   const tabs = [...row.querySelectorAll("[role=tab]")].map((e) => { const r = document.createRange(), x = e.getBoundingClientRect(), c = getComputedStyle(e); r.selectNodeContents(e); const w = r.getBoundingClientRect(); return { name: e.textContent.trim(), on: e.getAttribute("aria-selected") === "true", room: [R(w.left - x.left - parseFloat(c.borderLeftWidth)), R(x.right - parseFloat(c.borderRightWidth) - w.right)], whole: rtl ? x.right <= b.right + 0.6 && x.left >= b.left + pinned - 6.6 : x.left >= b.left - 0.6 && x.right <= b.right - pinned + 6.6 }; });
   // Add sheet and More: whole at the row's end, each pressed where it is drawn, no name showing between them.
   const adds = [...row.querySelectorAll(".dlv-tab-add")].map((e) => { const x = e.getBoundingClientRect(), hit = document.elementFromPoint(x.left + x.width / 2, x.top + x.height / 2); return x.width >= 43.9 && x.left >= b.left - 0.6 && x.right <= b.right + 0.6 && e.contains(hit); });
-  return { tabs, adds, run: row.scrollWidth - row.clientWidth };
+  return { tabs, adds, run: row.scrollWidth - row.clientWidth, at: R(Math.abs(row.scrollLeft)), scrolled: row.hasAttribute("data-scrolled"), more: row.hasAttribute("data-more"), fades: ["--_s", "--_e"].map((v) => getComputedStyle(row).getPropertyValue(v).trim()), mask: getComputedStyle(row).maskImage, page: [scrollX, scrollY] };
 })()`;
 /** In the page: a workbook's conflict on a phone on its side: its line, its words and pills, and how many rows of the sheet are whole under it. */
 const SIDELINE = `(() => {
@@ -996,7 +998,7 @@ test("a phone's bar held upright, 390px and 360px, left to right and right to le
     }
     // A table's rows keep a height of their own, so its line goes where the window is short: a phone on its side, or upright
     // with its keyboard up. On a phone the bar always says it (Review 2 Minor), clear of the rest with a proposal waiting too.
-    const TABLES = [[SIDE, true], [{ name: "360×380", width: 360, height: 380, touch: true, mobile: true }, true], [{ name: "360×640", width: 360, height: 640, touch: true, mobile: true }, false], [{ name: "390×844", width: 390, height: 844, touch: true, mobile: true }, false]];
+    const TABLES = [[SIDE, true], [{ name: "360×380", width: 360, height: 380, touch: true, mobile: true }, true], [{ name: "360×640", width: 360, height: 640, touch: true, mobile: true }, false], [{ name: "390×844", width: 390, height: 844, touch: true, mobile: true }, false], [{ name: "448×998", width: 448, height: 998, touch: true, mobile: true }, false]];
     for (const proposed of [false, true]) for (const [d, goes] of TABLES) {
       await t.test(`${d.name}: a table (CSV), scrolled${proposed ? ", a proposal waiting" : ""}: Conflict still in the bar`, async () => {
         READY.csv ??= ".dla-grid-c";
@@ -1030,12 +1032,128 @@ test("a phone's bar held upright, 390px and 360px, left to right and right to le
             assert.ok(m.over.length === 0 && m.clear && m.name > 0 && m.overflowX <= 1, at("clear of the rest, the name read"));
             assert.deepEqual([b.over, b.out, b.small], [[], [], []], at("nothing over anything else or past the bar"));
             if (d === SIDE) return;
-            assert.ok(b.letters >= 3 && Math.abs(b.start - 47) <= 0.6, at("three letters of the name at the least, from where it starts at rest"));
+            // (Over 440px the bar keeps its 8px gaps, and has room for more of the name.)
+            const [least, start] = d.width > 440 ? [8, 55] : [3, 47];
+            assert.ok(b.letters >= least && Math.abs(b.start - start) <= 0.6, at(`${least} letters of the name at the least, from where it starts at rest`));
             assert.equal(b.pill, false, at("a proposal is in Version history, which says one waits"));
             if (proposed) assert.match(b.rev, /, 1 proposal waiting$/, at("its button says so"));
           });
         }
         await s.letGo(d);
+      });
+    }
+    // The sheet in view's tab is brought in whole, clear of Add sheet and More, whatever put it in view; a row a person
+    // scrolled away stays there through an edit and its save (Review 1 P2-1).
+    for (const [width, height] of [[360, 640], [390, 844]]) for (const dir of ["ltr", "rtl"]) {
+      await t.test(`${width}px, ${dir}: the row of sheet tabs follows the sheet in view, and nothing else`, async () => {
+        const d = { name: `${width}×${height}`, width, height, touch: true, mobile: true }, ROW = `document.querySelector(${J(`${MAIN} .dlv-sheet-foot .dlv-tabs`)})`;
+        const { showcaseFiles } = await import("../demo/deliverables-showcase.mjs");
+        const { mime, revisions } = (await showcaseFiles()).find((f) => f.key === "xlsx");
+        const deliverable = registerKept(s.app.hub, { project: s.w.project, thread: s.w.thread, name: `Tabs ${width} ${dir}.xlsx`, mime, bytes: Buffer.from(revisions[0].bytes) });
+        s.w.files.tabs = { deliverable };
+        const head = () => hubRead(s.app.hub, "deliverables.get", { deliverable }).head;
+        /** (By its bytes: edits one after another are one revision.) The save of what `act` does landed, and drawn. */
+        const landed = async (act) => {
+          const was = head().sha256;
+          assert.match(was ?? "", /^[0-9a-f]{64}$/);
+          await act();
+          for (let n = 0; head().sha256 === was; n++) {
+            assert.ok(n < 60, `${d.name}, ${dir}: the edit was never saved`);
+            await new Promise((r) => setTimeout(r, 400));
+          }
+          await new Promise((r) => setTimeout(r, 1500));
+          await s.drawn();
+        };
+        const read = async (what) => {
+          await s.drawn();
+          const m = await s.app.run(TABS), at = (words) => `${d.name}, ${dir}, ${what}: ${words} (${J(m)})`;
+          t.diagnostic(at("read"));
+          assert.deepEqual(m.page, [0, 0], at("the page never moves"));
+          assert.deepEqual([m.scrolled, m.more], [m.at > 1, m.run - m.at > 1], at("its ends marked as they are"));
+          return { m, at };
+        };
+        /** The one tab in view is `name`'s, whole; Add sheet and More (`adds` of them) too. */
+        const whole = async (what, name, adds = 2) => {
+          const { m, at } = await read(what), on = m.tabs.filter((x) => x.on);
+          assert.deepEqual(on.map((x) => [x.name, x.whole]), [[name, true]], at("the sheet in view's tab, whole"));
+          assert.deepEqual(m.adds, Array(adds).fill(true), at("Add sheet and More, whole"));
+          return { m, at };
+        };
+        const onTab = (name) => `${ROW}?.querySelector('[role="tab"][aria-selected="true"]')?.textContent.trim() === ${J(name)}`;
+        const pick = async (n, name) => {
+          await s.press(`${ROW}.querySelectorAll('[role="tab"]')[${n}]`);
+          await s.app.until(onTab(name), 10_000);
+        };
+        const add = async (name) => {
+          await s.app.until(`!!${ROW}.querySelector('[aria-label="Add sheet"]:not(:disabled)')`, 10_000);
+          await s.press(`${ROW}.querySelector('[aria-label="Add sheet"]')`);
+          await s.app.until(onTab(name), 10_000);
+        };
+        const toStart = () => s.app.run(`(${ROW}.scrollLeft = 0, true)`);
+        await s.device(d);
+        await s.app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+        try {
+          await s.open("xlsx", "tabs");
+          await pick(2, "Assumptions");
+          const third = await whole("the third sheet picked", "Assumptions");
+          if (third.m.at > 1) assert.equal(third.m.fades[0], "24px", third.at("a fade where the row was scrolled from"));
+          await toStart();
+          await pick(0, "Budget");
+          await s.find("Contingency");
+          await s.app.until(onTab("Assumptions"), 10_000);
+          await s.closeFind();
+          await whole("a match found on the third sheet", "Assumptions");
+          await landed(() => add("Sheet4"));
+          await whole("a sheet added", "Sheet4");
+          await landed(() => add("Sheet5"));
+          await whole("another added", "Sheet5");
+          // Scrolled away, then a cell typed in: applied, saved and drawn again, and the row still where it was left.
+          await toStart();
+          const cell = `document.querySelector(${J(`${MAIN} .dlv-formula input`)})`;
+          await landed(async () => {
+            await s.press(`document.querySelector(${J(`${MAIN} .dlv-grid td[data-cell="1:1"]`)})`);
+            await s.app.until(`!!${cell} && !${cell}.disabled && !${cell}.readOnly`, 8_000);
+            await s.app.run(`(${cell}.focus(), ${cell}.select(), true)`);
+            await s.app.send("Input.insertText", { text: "4321" });
+            await s.key("Enter", "Enter", 13);
+            await new Promise((r) => setTimeout(r, 500));
+            const typed = await read("a cell typed in");
+            assert.equal(typed.m.at, 0, typed.at("the row where it was left"));
+          });
+          const kept = await read("the cell saved");
+          assert.equal(kept.m.at, 0, kept.at("the row still where it was left"));
+          assert.deepEqual(kept.m.tabs.filter((x) => x.on).map((x) => [x.name, x.whole]), [["Sheet5", false]], kept.at("away from the sheet in view, as the person left it"));
+          await landed(async () => {
+            await s.app.until(`!!${ROW}.querySelector('[aria-label="Add sheet"]:not(:disabled)')`, 10_000);
+            await s.app.run(`(${ROW}.querySelector('[role="tab"][aria-selected="true"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true })), true)`);
+            await s.app.until(`document.activeElement?.matches(".dlv-tab-input")`, 5_000);
+            await s.app.run("(document.activeElement.select(), true)");
+            await s.app.send("Input.insertText", { text: "Risks by region" });
+            await s.key("Enter", "Enter", 13);
+            await s.app.until(onTab("Risks by region"), 10_000);
+          });
+          await whole("the sheet in view renamed", "Risks by region");
+          // Those five in an older revision, another committed over it, are view only: no Add sheet or More, so the row's own
+          // end says it goes on.
+          const five = head().id, next = Buffer.from(revisions[1].bytes);
+          cmd(s.app.hub, "deliverable.commit_revision", { deliverable, state: "committed", content_ref: { kind: "attachment", attachment: uploadKept(s.app.hub, `Tabs ${width} ${dir}.xlsx`, mime, next) }, sha256: createHash("sha256").update(next).digest("hex"), byte_size: next.length, summary: "The budget, again", expect_head: five }, s.w.thread);
+          await s.open("xlsx", "tabs");
+          await s.app.run(`(__pill.go({ project: ${J(s.w.project)}, screen: { kind: "deliverable", id: ${J(deliverable)}, rev: ${J(five)} } }), true)`);
+          await s.app.until(`!!${ROW} && !${ROW}.querySelector(".dlv-tab-add") && ${ROW}.querySelectorAll('[role="tab"]').length === 5`, 20_000);
+          await new Promise((r) => setTimeout(r, 1200));
+          await toStart();
+          const view = await read("view only");
+          assert.ok(view.m.run > 1 && view.m.more && view.m.adds.length === 0, view.at("more past its end"));
+          assert.deepEqual(view.m.fades, ["0px", "32px"], view.at("a fade at that end alone"));
+          assert.match(view.m.mask, /linear-gradient/, view.at("drawn"));
+          await s.app.run(`(${ROW}.querySelectorAll('[role="tab"]')[4].click(), true)`);
+          await s.app.until(onTab("Risks by region"), 10_000);
+          const last = await whole("view only, the last sheet picked", "Risks by region", 0);
+          assert.deepEqual(last.m.fades, ["24px", "0px"], last.at("a fade where it was scrolled from alone"));
+        } finally {
+          await s.app.run(`(document.documentElement.removeAttribute("dir"), true)`);
+          await s.letGo(d);
+        }
       });
     }
     // A workbook's conflict on a phone on its side is one row, as its failed save is, so the sheet keeps its rows (R6).

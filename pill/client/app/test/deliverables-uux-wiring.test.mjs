@@ -866,6 +866,15 @@ describe("Step 4 fix round", () => {
     assert.match(css, /\n\.dlv-save-notice \.dlv-notice-actions\{gap:8px\}/);
     // A workbook's on a phone on its side is one row for both of its lines (measured: deliverables-pill-faces-browser.test.mjs).
     assert.match(css, /\n\.dlv\[data-short-wide=true\] \.dlv-office>\.dlv-notice:is\(\.dlv-office-failed,\.dlv-office-conflict\)\{flex-wrap:nowrap;min-height:44px;padding-block:0\}/);
+    // The row of sheet tabs: its own scroll, a fade where it has more, and the clearances its tab in view is brought in by,
+    // the one with Add sheet and More after the plain one it outranks (measured: deliverables-pill-faces-browser.test.mjs).
+    assert.match(css, /\n\.dlv-sheet-foot \.dlv-tabs\{padding:0;border:0;overscroll-behavior-x:contain\}/);
+    const at = [".dlv-sheet-foot .dlv-tabs{--_s:0px;--_e:0px;scroll-padding-inline:18px 26px;", ".dlv-sheet-foot .dlv-tabs[data-scrolled]{--_s:24px}", ".dlv-sheet-foot .dlv-tabs[data-more]:not(:has(>.dlv-tab-more)){--_e:32px}", ".dlv-sheet-foot .dlv-tabs:has(>.dlv-tab-more){scroll-padding-inline-end:94px}"].map((r) => css.indexOf(r));
+    assert.ok(at.every((n, i) => n > (at[i - 1] ?? 0)), `in this order: ${at}`);
+    // It is scrolled for another name in view alone, never for the workbook read again, and never the page with it.
+    const editor = read("deliverables/office/SpreadsheetEditor.tsx");
+    assert.match(editor, /const tabInView = createMemo\(\(\) => sheets\(\)\.find\(\(s\) => s\.index === active\(\)\)\?\.name \?\? null\);\s*createEffect\(\s*\(\) => \[tabsEl\(\), tabInView\(\)\] as const,/);
+    assert.doesNotMatch(editor.slice(editor.indexOf("const tabInView"), editor.indexOf("const tabInView") + 700).replace(/\/\/.*/g, ""), /scrollIntoView/);
     // A PDF's copy that could not be made in a conflict: the line still says what is wrong with the file.
     assert.match(read("deliverables/pdf/pdfEditController.ts"), /keepCopyFailedNewer: "There's a newer version of this PDF, and yours couldn't be downloaded\."/);
     assert.match(read("deliverables/pdf/pdfEditController.ts"), /untrack\(conflict\) \? PDF_EDIT_WORDS\.keepCopyFailedNewer : PDF_EDIT_WORDS\.keepCopyFailed/);
@@ -879,7 +888,8 @@ describe("Step 4 fix round", () => {
     // For an upload, wherever a phone's bar draws its words (560px), beside Undo and Redo.
     const upload = String.raw`\.dlv\[data-placement=mobile\]>\.dlv-bar:not\(:has\(\.dlv-sig-btn\)\):has\(\.dlv-save\.is-uploading\)`;
     assert.match(css, new RegExp(String.raw`@container dlv \(max-width:560px\)\{(?:[^{}]*\{[^{}]*\})*\s*${upload} \.dlv-nav-tools \.dlv-tool-group,${upload} \.dlv-proposal-pill\[data-listed\]\{display:none\}`));
-    // And for a table's Conflict or Save failed, which a phone's bar always draws.
+    // And for a table's Conflict or Save failed, which a phone's bar always draws: as wide as it draws them (560px).
+    assert.match(css, /@container dlv \(max-width:560px\)\{(?:[^{}]*\{[^{}]*\})*\s*(?:\/\*[^*]*\*\/\s*)?\.dlv\[data-placement=mobile\]\[data-adapter="builtin\.data"\]>\.dlv-bar[^{}]* \.dlv-proposal-pill\[data-listed\]\{display:none\}/);
     assert.match(css, /\n {2}\.dlv\[data-placement=mobile\]\[data-adapter="builtin\.data"\]>\.dlv-bar:not\(:has\(\.dlv-sig-btn\)\):has\(\.dlv-save:is\(\.is-error,\.is-conflict\)\) \.dlv-proposal-pill\[data-listed\]\{display:none\}/);
     assert.equal([...css.matchAll(/\.dlv-proposal-pill(?:\[[^\]]*\]|[.:][\w-]+)*\{display:none\}/g)].length, 3, "nowhere else");
     assert.match(css, /\n\.dlv-save:is\(\.is-conflict,\.is-error\)\{color:var\(--u-text\);font-weight:500\}/);

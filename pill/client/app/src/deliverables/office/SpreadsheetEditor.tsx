@@ -416,6 +416,20 @@ const VALIGNS = [
   { id: "v-bottom", label: "Bottom", icon: "i-v-bottom" },
 ] as const;
 
+/**
+ * How far to scroll the row of sheet tabs (added to its `scrollLeft`, which runs the same physical way in either direction
+ * of writing) so `tab` stands inside the row's own `scroll-padding`: clear of its fades, and of Add sheet and More. One
+ * wider than that room is set at its start. 0 when it is in already; the row's own ends stop it short.
+ */
+function tabShift(row: HTMLElement, tab: Element): number {
+  const c = getComputedStyle(row), px = (v: string) => parseFloat(v) || 0;
+  const start = px(c.scrollPaddingInlineStart), end = px(c.scrollPaddingInlineEnd), rtl = c.direction === "rtl";
+  const r = row.getBoundingClientRect(), t = tab.getBoundingClientRect();
+  const lo = r.left + (rtl ? end : start), hi = r.right - (rtl ? start : end);
+  if (t.width > hi - lo) return rtl ? t.right - hi : t.left - lo;
+  return t.left < lo ? t.left - lo : t.right > hi ? t.right - hi : 0;
+}
+
 export default function SpreadsheetEditor(props: OfficeEditorProps) {
   const proj = createEngineProjection();
   const [phase, setPhase] = createSignal<"opening" | "ready" | "error">("opening", { ownedWrite: true });
@@ -4177,6 +4191,27 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     () => stripEl(),
     (el) => (el ? watchScrollEnds(el) : undefined),
   );
+  /** The row of sheet tabs at the foot, its ends watched as the strip's are. */
+  const [tabsEl, setTabsEl] = createSignal<HTMLElement | null>(null, { ownedWrite: true });
+  createEffect(
+    () => tabsEl(),
+    (el) => (el ? watchScrollEnds(el) : undefined),
+  );
+  /**
+   * The name on the tab drawn as the sheet in view. Another sheet, one added or opened on, a match found on another, the
+   * sheet renamed or deleted: each is another name. An edit or a save reads the workbook again under the same one, so a
+   * row a person scrolled away stays where they left it.
+   */
+  const tabInView = createMemo(() => sheets().find((s) => s.index === active())?.name ?? null);
+  createEffect(
+    () => [tabsEl(), tabInView()] as const,
+    ([row]) => {
+      // The row alone, never `scrollIntoView`: that may scroll the page round it too.
+      const tab = row?.querySelector('[role="tab"][aria-selected="true"]');
+      const by = row && tab ? tabShift(row, tab) : 0;
+      if (row && by) row.scrollLeft += by;
+    },
+  );
   /**
    * The View-only strip (a proposal, an older revision, a file this person may only read): View's own lines (gridlines,
    * the formula bar, zoom) and Copy, then Find; the sheet tabs, the status bar's figures and the formula bar stay.
@@ -5196,7 +5231,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
 
         <Show when={!props.compact}>
           <div class="dlv-sheet-foot">
-            <div class="dlv-tabs" role="tablist" aria-label="Sheets">
+            <div class="dlv-tabs" role="tablist" aria-label="Sheets" ref={(el) => setTabsEl(el)}>
               <For each={sheets()}>
                 {(s) => (
                   <Show
