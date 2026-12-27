@@ -8,6 +8,7 @@
 //            noted, in a range; an open one keeps its frame; a note's marker stands 1px or more inside the ring, with
 //            borders or without; a range is tinted on a filled cell as on a plain one.
 //   edges    the first row's and first column's own borders are in sight beside the heads.
+//   notes    a noted cell's Notes are up and drawn, their rise over: a phone's in Dark and in Light.
 //   thumb    the paper's scrollbar is drawn in the paper's ink in Dark and in Light, white paper and Dim.
 //
 // Desktop 1440x900 (at 1x and 2x, and at 125%), iPad 834x1194 (a finger, 2x) and phone 390x844 (a finger, 3x).
@@ -301,6 +302,47 @@ async function ground(p, rc) {
   const b = await cellBox(p, rc);
   return pngPixels(await p.page.screenshot({ clip: { x: Math.round(b.x) + 5, y: Math.round(b.y) + 4, width: 2, height: 2 } })).rgb(1, 1);
 }
+/**
+ * Where Notes stand, and all that says why: `bad` is null once the panel is up with its motion over and a note's card in
+ * sight, else what is still wrong. A phone's sheet rises from under the foot (`u-up`), so one held at its first frame is
+ * there in the page and nowhere in the picture.
+ */
+const NOTES = `(() => {
+  const e = document.querySelector(${J(`${SEC} .dlv-notes`)});
+  if (!e) return { bad: 'no Notes panel' };
+  const round = (r) => ({ top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right), height: Math.round(r.height) });
+  const box = e.getBoundingClientRect(), scroll = e.querySelector('.dlv-notes-scroll')?.getBoundingClientRect();
+  const motion = e.getAnimations().map((a) => ({ name: a.animationName ?? a.transitionProperty ?? null, playState: a.playState, pending: a.pending, currentTime: a.currentTime, startTime: a.startTime }));
+  const transform = getComputedStyle(e).transform;
+  // The part of each card inside the list, the panel and the window.
+  const cards = [...e.querySelectorAll('.dlv-notes-scroll .dlv-note')].map((c) => c.getBoundingClientRect()).map((r) => ({
+    x: Math.max(r.left, scroll.left, box.left, 0), y: Math.max(r.top, scroll.top, box.top, 0),
+    right: Math.min(r.right, scroll.right, box.right, innerWidth), bottom: Math.min(r.bottom, scroll.bottom, box.bottom, innerHeight) }));
+  const card = cards.find((c) => c.right - c.x >= 80 && c.bottom - c.y >= 40) ?? null;
+  const bad = motion.some((a) => a.pending || a.playState !== 'finished') ? 'its motion is not over'
+    : box.height < 120 || box.top >= innerHeight - 80 ? 'it is not on screen'
+    : transform !== 'none' && !new DOMMatrix(transform).isIdentity ? 'it is not at rest'
+    : !card ? "no note's card in sight" : null;
+  return { bad, motion, box: round(box), transform, detent: e.dataset.detent ?? null, settled: e.hasAttribute('data-settled'), rising: e.hasAttribute('data-rising'), sheet: e.parentElement?.closest('[data-sheet]')?.dataset.sheet ?? null, cards: cards.length, card, window: [innerWidth, innerHeight] };
+})()`;
+/** Waits for Notes to be up, and for them to be in the picture too; else fails with the state they were left in. */
+async function notesReady(p, at, ms = 5000) {
+  let now;
+  for (const end = Date.now() + ms; ; await sleep(50)) {
+    now = await p.run(NOTES);
+    if (!now.bad || Date.now() > end) break;
+  }
+  assert.equal(now.bad, null, `${at}: Notes not up in ${ms}ms: ${J(now)}`);
+  // Two frames drawn since, or a browser that draws none would hand back a picture from before.
+  const drew = await p.run(`Promise.race([new Promise((d) => requestAnimationFrame(() => requestAnimationFrame(() => d(true)))), new Promise((d) => setTimeout(d, ${ms}, false))])`);
+  assert.ok(drew, `${at}: no frame drawn in ${ms}ms with Notes up: ${J(now)}`);
+  const { x, y, right, bottom } = now.card;
+  const img = pngPixels(await p.page.screenshot({ clip: { x: Math.ceil(x), y: Math.ceil(y), width: Math.floor(right) - Math.ceil(x), height: Math.floor(bottom) - Math.ceil(y) } }));
+  let [dark, light] = [1, 0];
+  for (let j = 0; j < img.h; j++) for (let i = 0; i < img.w; i++) { const l = lum(img.rgb(i, j)); dark = Math.min(dark, l); light = Math.max(light, l); }
+  const contrast = (light + 0.05) / (dark + 0.05);
+  assert.ok(contrast >= 4.5, `${at}: a note's card is in place and nothing of it is drawn, ${contrast.toFixed(2)}:1: ${J(now)}`);
+}
 /** A colour's luminance, and the contrast of two (WCAG). */
 const lum = (c) => c.map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
 const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
@@ -422,30 +464,32 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
     }
   });
 
-  on("a note's marker stands 1px or more inside its cell's ring, with borders and without", async (p, at) => {
-    for (const [file, cells] of [["plain", ["3:2", "4:0"]], ["bordered", ["3:2", "4:0", "6:4", "7:5"]]]) {
-      await p.open(file);
-      for (const rc of cells) {
-        await p.until(`!!${TD(rc)}.querySelector('.dlv-marker')`, 20_000);
-        await p.run(`(${TD(rc)}.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' }), ${TD(rc)}.querySelector('.dlv-marker').click(), true)`);
-        await p.until(`${TD(rc)}.classList.contains('is-noted')`, 8000);
-        await p.run(STILL);
-        await sleep(400);
-        const b = await cellBox(p, rc);
-        const m = await p.run(`(() => { const r = ${TD(rc)}.querySelector('.dlv-marker').getBoundingClientRect(); return { x: r.left, y: r.top, right: r.right, bottom: r.bottom, w: r.width, h: r.height }; })()`);
-        // An outline's inner edge is its offset in from the cell's box.
-        const clear = { left: m.x - b.x + b.offset, right: b.right - m.right + b.offset, top: m.y - b.y + b.offset, bottom: b.bottom - m.bottom + b.offset };
-        console.log(`  ${at} ${file} ${rc} ring ${b.width}px at ${b.offset}px, marker ${m.w}x${m.h}, clear ${J(clear)}`);
-        assert.deepEqual([b.borders, b.offset, b.width], [file === "bordered", file === "bordered" ? -3 : -2, 2], `${at} ${file} ${rc}: ${J(b)}`);
-        for (const [side, v] of Object.entries(clear)) assert.ok(v >= 1 - 0.01, `${at} ${file} ${rc}: the marker ${v}px from the ring at its ${side}: ${J({ b, m })}`);
-        assert.equal(m.w, m.h, `${at} ${file} ${rc}: a one-digit marker is a circle`);
-        // A narrow screen's Notes sheet may lie over the cell: its picture is read only where the cell itself is on top.
-        const seen = await p.run(`(() => { const e = ${TD(rc)}, b = e.getBoundingClientRect(); return [[b.left + 2, b.top + b.height / 2], [b.right - 2, b.top + b.height / 2], [b.left + b.width / 2, b.bottom - 2]].every(([x, y]) => e.contains(document.elementFromPoint(x, y))); })()`);
-        if (seen) allSides(await ringSides(p, rc, INK), 2, `${at} ${file} ${rc} noted`);
-        else assert.ok(p.view.coarse, `${at} ${file} ${rc}: in sight beside Notes`);
+  // Dark on every screen, and Light on a phone, where Notes are a sheet over the file.
+  for (const [scheme, views] of [["dark", VIEWS], ["light", VIEWS.filter((v) => v.id === "phone")]])
+    on(`a note's marker stands 1px or more inside its cell's ring, with borders and without, its Notes up (${scheme})`, async (p, at) => {
+      for (const [file, cells] of [["plain", ["3:2", "4:0"]], ["bordered", ["3:2", "4:0", "6:4", "7:5"]]]) {
+        await p.open(file);
+        for (const rc of cells) {
+          await p.until(`!!${TD(rc)}.querySelector('.dlv-marker')`, 20_000);
+          await p.run(`(${TD(rc)}.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' }), ${TD(rc)}.querySelector('.dlv-marker').click(), true)`);
+          await p.until(`${TD(rc)}.classList.contains('is-noted')`, 8000);
+          await p.run(STILL);
+          await notesReady(p, `${at} ${scheme} ${file} ${rc}`);
+          const b = await cellBox(p, rc);
+          const m = await p.run(`(() => { const r = ${TD(rc)}.querySelector('.dlv-marker').getBoundingClientRect(); return { x: r.left, y: r.top, right: r.right, bottom: r.bottom, w: r.width, h: r.height }; })()`);
+          // An outline's inner edge is its offset in from the cell's box.
+          const clear = { left: m.x - b.x + b.offset, right: b.right - m.right + b.offset, top: m.y - b.y + b.offset, bottom: b.bottom - m.bottom + b.offset };
+          console.log(`  ${at} ${file} ${rc} ring ${b.width}px at ${b.offset}px, marker ${m.w}x${m.h}, clear ${J(clear)}`);
+          assert.deepEqual([b.borders, b.offset, b.width], [file === "bordered", file === "bordered" ? -3 : -2, 2], `${at} ${file} ${rc}: ${J(b)}`);
+          for (const [side, v] of Object.entries(clear)) assert.ok(v >= 1 - 0.01, `${at} ${file} ${rc}: the marker ${v}px from the ring at its ${side}: ${J({ b, m })}`);
+          assert.equal(m.w, m.h, `${at} ${file} ${rc}: a one-digit marker is a circle`);
+          // A narrow screen's Notes sheet may lie over the cell: its picture is read only where the cell itself is on top.
+          const seen = await p.run(`(() => { const e = ${TD(rc)}, b = e.getBoundingClientRect(); return [[b.left + 2, b.top + b.height / 2], [b.right - 2, b.top + b.height / 2], [b.left + b.width / 2, b.bottom - 2]].every(([x, y]) => e.contains(document.elementFromPoint(x, y))); })()`);
+          if (seen) allSides(await ringSides(p, rc, INK), 2, `${at} ${file} ${rc} noted`);
+          else assert.ok(p.view.coarse, `${at} ${file} ${rc}: in sight beside Notes`);
+        }
       }
-    }
-  });
+    }, views, scheme);
 
   for (const scheme of ["dark", "light"])
     on(`the paper's scrollbar is drawn in its ink, white and Dim paper (${scheme})`, async (p, at) => {
@@ -489,7 +533,7 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
 
   // The pictures (PILL_SHOTS), Dark and Light.
   for (const scheme of SHOTS ? ["dark", "light"] : [])
-    on(`pictures (${scheme})`, async (p, _at, engine, view) => {
+    on(`pictures (${scheme})`, async (p, at, engine, view) => {
       const name = (what) => `${engine}-${view.id}-${scheme}-${what}`;
       for (const id of ["plain", "frozen", "bordered"]) {
         await p.open(id);
@@ -509,7 +553,7 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
       for (const [rc, what] of [["6:4", "noted"], ["7:5", "noted-word"]]) {
         await p.run(`(${TD(rc)}.querySelector('.dlv-marker').click(), true)`);
         await p.until(`${TD(rc)}.classList.contains('is-noted')`, 8000);
-        await sleep(1500);
+        await notesReady(p, `${at} ${scheme} ${rc}`);
         await shot(p, name(`bordered-${what}`));
         const b = await cellBox(p, rc);
         await p.page.screenshot({ path: join(SHOTS, `${name(`bordered-${what}`)}-cell.png`), clip: { x: Math.round(b.x) - 12, y: Math.round(b.y) - 12, width: Math.round(b.w) + 24, height: Math.round(b.h) + 24 } });
