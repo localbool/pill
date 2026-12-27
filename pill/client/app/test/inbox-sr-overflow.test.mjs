@@ -134,7 +134,7 @@ const EXEMPT = new Map([
   ["deliverables/deliverables.css :: .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn) .dlv-save:not(.is-error,.is-conflict,.is-uploading)", "the save state's word at rest, on a signed file's bar (NI-W6)"],
   ["deliverables/deliverables.css :: .dlv-prov-word:not(.dlv-prov-conflict,.is-busy,.is-conflict)", "the provider chip's word while at rest"],
   ["deliverables/deliverables.css :: .dlv-save:not(.is-error):not(.is-conflict):not(.is-uploading),.dlv:not([data-placement=mobile])>.dlv-bar .dlv-save.is-uploading:not(.is-error,.is-conflict)", "the save state's word while it saves itself (#48240): said, never shown, but Save failed, Conflict and an upload on a phone"],
-  ["deliverables/deliverables.css :: .dlv:has(.dlv-save-notice):not(:has(.dla-md:not([data-editing])))>.dlv-bar .dlv-save:is(.is-error,.is-conflict):not(.is-uploading)", "Save failed and Conflict on a narrow surface, while the line under the bar says so"],
+  ['deliverables/deliverables.css :: .dlv:has(.dlv-save-notice):not([data-placement=mobile][data-adapter="builtin.data"]):not(:has(.dla-md:not([data-editing])))>.dlv-bar .dlv-save:is(.is-error,.is-conflict):not(.is-uploading)', "Save failed and Conflict on a narrow surface, while the line under the bar says so"],
   ["deliverables/pdf/pdf-editor.css :: .dlv-bottom .pdfe-bar :is(.pdfe-tool,.pdfe-seg) .pdfe-tool-word", "the PDF editor's tool words (Review 1: left as they are)"],
   ["deliverables/pdf/pdf-editor.css :: .pdfe-groups .pdfe-tool-word,.pdfe-vh", "the PDF editor's tool words and `.pdfe-vh` (Review 1: left as they are)"],
   ["deliverables/pdf/pdf-editor.css :: .pdfe-pick-bar .pdfe-tool-word", "the PDF editor's tool words (Review 1: left as they are)"],

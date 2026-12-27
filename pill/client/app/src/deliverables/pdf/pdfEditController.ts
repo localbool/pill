@@ -28,6 +28,8 @@ export const PDF_EDIT_WORDS = {
   pages: "Pages",
   keepCopy: "Download my version",
   keepCopyFailed: "Your version couldn't be downloaded.",
+  /** The same in a conflict, whose line is all a phone draws of it: what is wrong with the file stays said. */
+  keepCopyFailedNewer: "There's a newer version of this PDF, and yours couldn't be downloaded.",
   discard: "Discard edits",
   discardAsk: "Drop your unsaved edits?",
   closeUnsaved: "Your edits couldn't be saved. Close and drop them?",
@@ -1160,7 +1162,8 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
    * After a conflict: the edited PDF downloaded, so nothing is lost. Built from the base with every applied op,
    * redactions included (the view leaves them out); when it can't be built, nothing is downloaded. Nothing can be staged
    * now, so the words in open boxes and the values refused before go into the copy alone; one the engine doesn't take
-   * there is said after the conflict, before Discard edits drops it.
+   * there is said after the conflict, before Discard edits drops it. A copy that can't be built says so, the conflict still
+   * in the same line.
    */
   const downloadMine = async () => {
     const s = live;
@@ -1182,7 +1185,7 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
       const left = made.left.map(({ at, message }) => `${PDF_EDIT_WORDS.leftOut(what(more[at]!))} ${why(message)}`);
       if (untrack(conflict)) setNotice([PDF_SESSION_WORDS.conflict, ...left].join(" "));
     } catch (e) {
-      setNotice(`${PDF_EDIT_WORDS.keepCopyFailed} ${pdfFailureWords(e)}`);
+      setNotice(`${untrack(conflict) ? PDF_EDIT_WORDS.keepCopyFailedNewer : PDF_EDIT_WORDS.keepCopyFailed} ${pdfFailureWords(e)}`);
       return;
     }
     if (disposed) return;
