@@ -45,11 +45,55 @@
       { "flag": "--post-renderer-args" },
       { "flag": "--kubeconfig" },
       { "flag": "--repository-config" },
-      { "flag": "--registry-config" }
+      { "flag": "--registry-config" },
+      { "flag": "--kube-apiserver" },
+      { "flag": "--kube-token" },
+      { "flag": "--kube-ca-file" },
+      { "flag": "--kube-tls-server-name" },
+      { "flag": "--kube-insecure-skip-tls-verify" },
+      { "flag": "--kube-as-user" },
+      { "flag": "--kube-as-group" },
+      { "flag": "-v", "tier": "read_only" },
+      { "flag": "--v", "tier": "read_only" },
+      { "flag": "--vmodule", "tier": "read_only" },
+      { "flag": "--debug", "tier": "read_only" },
+      { "flag": "--log-file", "tier": "read_only" },
+      { "flag": "--log-dir", "tier": "read_only" },
+      { "flag": "--repository-cache", "tier": "read_only" },
+      { "flag": "--content-cache", "tier": "read_only" },
+      { "flag": "--insecure-skip-tls-verify", "tier": "read_only" },
+      { "flag": "--plain-http", "tier": "read_only" },
+      { "flag": "--ca-file", "tier": "read_only" },
+      { "flag": "--pass-credentials-all", "tier": "read_only" },
+      { "flag": "--pass-credentials", "tier": "read_only" }
     ],
     "os_support": ["macos", "linux"],
     "execution_locality": "any_node",
-    "capability_tiers": ["read_only", "standard", "admin"]
+    "capability_tiers": ["read_only", "standard", "admin"],
+    "tier_subcommands": {
+      "read_only": [
+        ["version"],
+        ["list"],
+        ["ls"],
+        ["history"],
+        ["hist"],
+        ["search", "repo"],
+        ["search", "hub"],
+        ["show", "chart"],
+        ["show", "readme"],
+        ["show", "crds"],
+        ["inspect", "chart"],
+        ["inspect", "readme"],
+        ["inspect", "crds"],
+        ["verify"],
+        ["dependency", "list"],
+        ["dependency", "ls"],
+        ["dep", "list"],
+        ["dep", "ls"],
+        ["plugin", "list"],
+        ["plugin", "ls"]
+      ]
+    }
   },
   "profiles": {
     "multi_profile": false,
@@ -79,7 +123,9 @@
     "capability_tags": ["kubernetes", "packages", "deploy", "releases"],
     "quick_examples": ["helm list -A -o json", "helm template my-release ./chart", "helm upgrade --install my-release ./chart --dry-run=server"],
     "safety_notes": [
+      "Read-only lists releases and their history, searches charts and shows a chart's own files. `status`, `get`, `template`, `lint`, `env` and `repo list` need Standard: they can print a release's values, a file or a repository's password.",
       "install, upgrade, rollback and uninstall change the cluster: run with --dry-run first and confirm.",
+      "The machine's kubeconfig decides the cluster: pick one of its contexts with `--kube-context`. `--kube-apiserver`, `--kube-token`, `--kube-as-user` and the other `--kube-` flags are blocked.",
       "plugin install and plugin update (which run plugin hooks) are blocked."
     ]
   }

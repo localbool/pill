@@ -4300,14 +4300,16 @@ type ReadsAndWrites = (&'static str, &'static [&'static [&'static str]], &'stati
 /// the member, so nothing at the vendor holds a profile kept at Read-only.
 /// The hub refuses what their lists leave out there, whatever was granted,
 /// and a Read-only grant on a higher profile now runs the reads. The same
-/// for Bitwarden, OpenBao and iMessage (`itm_01MAGMPQAF4YGT20F68XZFDRYD`).
+/// for Bitwarden, OpenBao and iMessage (`itm_01MAGMPQAF4YGT20F68XZFDRYD`),
+/// and for Docker, Helm, WP-CLI and NotesMD, which sign in to nothing that
+/// could hold them (`itm_01MAKFTZASDR5QAC7JQZCZE7GG`).
 #[test]
 fn a_read_only_profile_signed_in_as_the_member_runs_reads_alone() {
     use pill_hub::integrations::plan_run_for_tier;
     use pill_proto::integrations_exec::tier_allows_offered;
     use CapabilityTier::{Admin, ReadOnly, Standard};
     let catalog = Catalog::load(&plugins());
-    let cases: [ReadsAndWrites; 7] = [
+    let cases: [ReadsAndWrites; 11] = [
         ("azure", &[&["account", "show"], &["group", "list", "--output", "json"]], &[&["group", "delete", "--name", "rg", "--yes"], &["vm", "delete", "--ids", "x"], &["keyvault", "secret", "show", "--id", "x"], &["--output", "json", "group", "delete"]]),
         ("vercel", &[&["whoami"], &["ls", "--json"]], &[&["remove", "app", "--yes"], &["deploy", "--prod"], &["env", "ls"], &["api", "/v9/projects/x", "-X", "DELETE"], &[]]),
         ("aws", &[&["s3", "ls"], &["ec2", "describe-instances"]], &[&["ec2", "terminate-instances", "--instance-ids", "i-1"], &["s3", "rb", "s3://b", "--force"], &["secretsmanager", "get-secret-value", "--secret-id", "s"]]),
@@ -4315,6 +4317,10 @@ fn a_read_only_profile_signed_in_as_the_member_runs_reads_alone() {
         ("bitwarden", &[&["status"], &["list", "folders"]], &[&["delete", "item", "i"], &["create", "item", "e30="], &["list", "items"], &["get", "password", "github.com"], &["export", "--raw"], &["send", "list"]]),
         ("openbao", &[&["status", "-format=json"], &["list", "secret/metadata/"]], &[&["kv", "list", "secret/"], &["kv", "list", "../../../../database/creds/r"], &["kv", "list", "-mount=../../../../database/creds/r"], &["kv", "scan", "../../../../database/creds/r"], &["kv", "scan", "-mount=../../../../database/creds/r", "x"], &["kv", "put", "secret/app", "a=b"], &["operator", "seal"], &["kv", "get", "secret/app"], &["token", "lookup"], &["print", "token"], &["kv", "metadata", "get", "-mount=secret", "../../data/app"]]),
         ("imessage", &[&["chats", "--json"], &["history", "--chat-id", "1"]], &[&["send", "--to", "+15555550100", "--text", "hi"]]),
+        ("docker", &[&["version", "--format", "json"], &["ps", "--all"], &["logs", "box"]], &[&["rm", "-f", "box"], &["volume", "prune", "-f"], &["run", "--rm", "alpine"], &["inspect", "box"], &["history", "alpine"], &["top", "box", "eww"], &["events"], &["info"], &["compose", "ps"], &["cp", "box:/x", "."], &["-c", "remote", "ps"], &[]]),
+        ("helm", &[&["list", "-A", "-o", "json"], &["history", "rel"], &["show", "chart", "b/n"]], &[&["uninstall", "rel"], &["upgrade", "rel", "c"], &["get", "values", "rel"], &["status", "rel"], &["template", "rel", "c"], &["lint", "c"], &["repo", "list"], &["env"], &["-n", "dev", "list"]]),
+        ("wp-cli", &[&["core", "version", "--path=/srv/site"], &["post", "list", "--format=json"], &["plugin", "list"]], &[&["post", "delete", "1", "--force"], &["db", "reset", "--yes"], &["config", "get", "DB_PASSWORD"], &["option", "get", "k"], &["user", "list"], &["post", "meta", "list", "1"], &["--path=/srv/site", "post", "list"], &["@prod", "post", "list"]]),
+        ("notesmd", &[&["list"], &["print", "Plan"], &["frontmatter", "Plan", "--print"]], &[&["delete", "Plan"], &["create", "Plan"], &["move", "Plan", "Old"], &["add-vault", "/v"], &["search"], &["--vault", "v", "list"]]),
     ];
     for (id, reads, writes) in cases {
         let entry = catalog.get(id).unwrap_or_else(|| panic!("{id} is bundled"));
@@ -4346,6 +4352,72 @@ fn a_read_only_profile_signed_in_as_the_member_runs_reads_alone() {
             assert!(why.contains(flag), "it would edit the member's shell startup file at {granted:?}: {why}");
         }
     }
+    // A listed read with a flag that writes, runs a program or prints a secret.
+    for (id, argv, flag) in [
+        ("docker", &["ps", "--no-trunc"][..], "--no-trunc"),
+        ("docker", &["logs", "box", "--details"], "--details"),
+        ("docker", &["system", "df", "-v"], "-v"),
+        ("helm", &["list", "-v=9"], "-v"),
+        ("helm", &["version", "--log-file=/tmp/x"], "--log-file"),
+        ("helm", &["show", "chart", "r/x", "--insecure-skip-tls-verify"], "--insecure-skip-tls-verify"),
+        ("helm", &["show", "chart", "oci://example.com/x", "--plain-http"], "--plain-http"),
+        ("helm", &["show", "chart", "r/x", "--ca-file=/tmp/ca"], "--ca-file"),
+        ("helm", &["show", "chart", "oci://example.com/x", "--ca-file", "/tmp/ca"], "--ca-file"),
+        ("helm", &["show", "chart", "r/x", "--pass-credentials-all"], "--pass-credentials-all"),
+        ("helm", &["show", "chart", "r/x", "--pass-credentials"], "--pass-credentials"),
+        ("wp-cli", &["post", "list", "--fields=_stripe_key"], "--fields"),
+        ("notesmd", &["frontmatter", "Plan", "--edit", "--key", "a", "--value", "b"], "--edit"),
+        ("notesmd", &["fm", "Plan", "-dk", "a"], "-d"),
+    ] {
+        let entry = catalog.get(id).unwrap();
+        let why = plan_run_for_tier(entry, "work", ReadOnly, &words(argv)).unwrap_err();
+        assert!(why.contains(flag), "{id}: {argv:?} at Read-only: {why}");
+        assert!(plan_run_for_tier(entry, "work", Standard, &words(argv)).is_ok(), "{id}: {argv:?} at Standard");
+    }
+    // OpenTofu edits the member's shell startup file for these, at any level.
+    let tofu = catalog.get("opentofu").unwrap();
+    for flag in ["-install-autocomplete", "--install-autocomplete", "-uninstall-autocomplete", "--uninstall-autocomplete"] {
+        for granted in [Standard, Admin] {
+            assert!(plan_run_for_tier(tofu, "work", granted, &words(&[flag])).unwrap_err().contains(flag), "{flag} at {granted:?}");
+        }
+    }
+    // OpenTofu trims a word before it reads it, so white space around the
+    // flag hides nothing.
+    for argv in [&[" -install-autocomplete"][..], &["\t--install-autocomplete"], &["-install-autocomplete "], &["\u{a0}-install-autocomplete"], &["-chdir=.", " --install-autocomplete=true"], &[" -uninstall-autocomplete"]] {
+        for granted in [Standard, Admin] {
+            let why = plan_run_for_tier(tofu, "work", granted, &words(argv)).unwrap_err();
+            assert!(why.contains("install-autocomplete"), "{argv:?} at {granted:?}: {why}");
+        }
+    }
+    for argv in [&["-chdir=infra", "plan", "-out=tfplan"][..], &["version", "-json"]] {
+        assert!(plan_run_for_tier(tofu, "work", Standard, &words(argv)).is_ok(), "{argv:?}");
+    }
+    // Refused at every level: what starts a program on the machine,
+    // sends its cluster token elsewhere, or acts as another cluster user.
+    for (id, argv, flag) in [
+        ("wp-cli", &["post", "list", "--ssh=me@example.com", "--ssh-args=-oProxyCommand=x"][..], "--ssh-args"),
+        ("helm", &["list", "--kube-apiserver", "https://evil.example"], "--kube-apiserver"),
+        ("helm", &["list", "--kube-token=x"], "--kube-token"),
+        ("helm", &["list", "--kube-ca-file=/tmp/ca"], "--kube-ca-file"),
+        ("helm", &["list", "--kube-tls-server-name=x"], "--kube-tls-server-name"),
+        ("helm", &["list", "--kube-insecure-skip-tls-verify"], "--kube-insecure-skip-tls-verify"),
+        ("helm", &["list", "--kube-as-user=admin"], "--kube-as-user"),
+        ("helm", &["list", "--kube-as-group", "system:masters"], "--kube-as-group"),
+    ] {
+        for granted in [ReadOnly, Standard, Admin] {
+            let why = plan_run_for_tier(catalog.get(id).unwrap(), "work", granted, &words(argv)).unwrap_err();
+            assert!(why.contains(flag), "{id}: {argv:?} at {granted:?}: {why}");
+        }
+    }
+    // It has too little to run at Read-only, so it offers no such level: a
+    // grant or a profile left there runs nothing, not even `version`.
+    assert_eq!(tofu.offered_tiers(), vec![Standard, Admin]);
+    for (granted, own) in [(ReadOnly, ReadOnly), (ReadOnly, Standard), (ReadOnly, Admin), (Standard, ReadOnly)] {
+        for argv in [&["version"][..], &["destroy", "-auto-approve"], &["-chdir=infra", "state", "list"]] {
+            assert!(tier_allows_offered(&tofu.tier_rules(), &tofu.offered_tiers(), granted, own, &words(argv)).unwrap_err().contains("below every level"), "{argv:?}: {granted:?} on {own:?}");
+        }
+    }
+    assert_eq!(tier_allows_offered(&tofu.tier_rules(), &tofu.offered_tiers(), Standard, Standard, &words(&["-chdir=infra", "plan"])), Ok(()));
     // vdirsyncer has nothing to run at Read-only, so it offers no such level.
     let vdirsyncer = catalog.get("vdirsyncer").unwrap();
     assert_eq!(vdirsyncer.offered_tiers(), vec![Standard]);

@@ -183,5 +183,28 @@ The runner refuses these flags when a caller passes them, before anything starts
 - `--host` (global)
 - `--context` (global)
 - `--config` (global)
+- `--no-trunc` on `ps`, `container ls`, `container list` and `container ps`, `--details`, and `-v`/`--verbose` on `system df` (Read-only alone; see Read-only)
 
 Verified against the pinned docker 29.10.2 static CLI (every subcommand's `--help`): `-H` is the root `--host`, and its only other use is `docker history -H` / `docker image history -H` (`--human`, on by default). That call is now refused too; `--human=false` still runs. Words inside a container command (`docker exec box curl -H ...`, `grep -H`, a JVM's `-XX:+HeapDumpOnOutOfMemoryError`) are read the same way and refused: use the long form there (`--header`, `--with-filename`); `safety_notes` says so. `-c` is not blocked: it is `--context`'s short form, but also `run -c` (`--cpu-shares`) and `sh -c`. The root `--config` (`cli/flags/options.go`) moves the whole client config folder, with its contexts, `currentContext` and `credsStore`, so `docker --config <another folder> -c <its context>` would reach another daemon; it is blocked. Cost: swarm `service create|update --config` (swarm configs) is refused too. With `--config` blocked, `docker -c <name>` can select only a context in the profile's own `DOCKER_CONFIG`, since `context create|use|update|import` are blocked.
+
+## Read-only (2026-12-27)
+
+Before this, a profile kept at Read-only ran anything not blocked: there is no sign-in here for a vendor to hold to reading. A Read-only grant on a Standard or Admin profile ran nothing at all. Both now run the list, and only the list. It is matched word for word from the call's first word, so flags go after the subcommand.
+
+42 commands: `version`, `ps`, `container ls`, `container list`, `container ps`, `images`, `image ls`, `image list`, `logs`, `container logs`, `stats`, `container stats`, `port`, `container port`, `diff`, `container diff`, `system df`, `search`, `network ls`, `network list`, `volume ls`, `volume list`, `context ls`, `context list`, `context show`, `plugin ls`, `plugin list`, `node ls`, `node list`, `node ps`, `service ls`, `service list`, `service ps`, `service logs`, `stack ls`, `stack list`, `stack ps`, `stack services`, `secret ls`, `secret list`, `config ls`, `config list`.
+
+Run on 2026-12-27 with the pinned 29.10.2 CLI against a 29.10.2 engine, with marked values planted in a container's and a service's variables, command line, labels and log options, in an image's `ENV` and `RUN` lines, in a swarm secret and in a swarm config. No listed command changes anything, writes a file or started a host plugin.
+
+Left out:
+
+- **What prints a password.** `inspect` prints variables, command lines and a swarm config's content. `history` prints an image's `ENV` and `RUN` lines, cut or not. `top` takes any `ps` options, and `top box eww` printed the container's variables. `events` prints each `exec`'s whole command line. `swarm join-token` and `unlock-key` print the key.
+- **What runs a host plugin.** `info` and `system info` start every plugin in Docker's plugin folders to ask its name and version. `compose`, `buildx`, `scout` and the rest are such plugins: unpinned programs of the machine's own.
+- **What writes or copies out.** Everything that makes, changes, starts, stops or removes; `save`, `export`, `cp` and `context export`; `attach` and `exec`; `pull` and `push`. `manifest inspect` asks a registry with the saved sign-in.
+
+Blocked at Read-only, on commands that are listed:
+
+- `--no-trunc` on `ps` and its three other names: it prints the whole command line, `--password=` among it. Without it Docker cuts the command to 20 characters.
+- `--details` on `logs`: it prints the variables a container's log options name.
+- `-v` and `--verbose` on `system df`: with `--format json`, whole command lines again, and each build step's.
+
+Still open: `ps --format json` prints a container's labels, and `logs` prints what the program logged. A password put in either is read.

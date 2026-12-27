@@ -3171,7 +3171,7 @@ test("Read-only is put in words only where something holds it to reading", () =>
   const holds = ({ way, runtime }) =>
     runtime.mode !== "cli" || !!runtime.tier_subcommands?.read_only || !!runtime.tier_runtime?.read_only || !!way.oauth?.scopes || (way.secrets ?? []).some((s) => s.permissions?.read_only);
   const loose = WAYS.filter((w) => w.tiers.includes("read_only") && w.tiers.includes("admin") && !holds(w));
-  assert.deepEqual([...new Set(loose.map((w) => w.at.split(" ")[0]))], ["agent-browser", "alibaba-cloud", "docker", "helm", "opentofu", "resend", "wp-cli"]);
+  assert.deepEqual([...new Set(loose.map((w) => w.at.split(" ")[0]))], ["agent-browser", "alibaba-cloud", "resend"]);
   for (const { at, way } of loose) assert.equal(way.permissions?.read_only, undefined, `${at}: nothing holds Read-only to these words`);
   // Held by its key alone, which Pill cannot check: it says what a key that is not read-only lets it do.
   const byKey = WAYS.filter(({ tiers, way, runtime }) => tiers.includes("read_only") && tiers.includes("admin") && runtime.mode === "cli" && !runtime.tier_subcommands?.read_only && !runtime.tier_runtime?.read_only && way.permissions?.read_only);
