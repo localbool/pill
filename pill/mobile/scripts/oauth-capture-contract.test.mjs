@@ -5,13 +5,15 @@
 //   - The listener is bound to 127.0.0.1 alone, never advertised, and the app asks for nothing more for it: no new local
 //     network reason, no Bonjour service, no arbitrary loads.
 //   - `state` is compared in constant time; the first return taken closes the listener before it is answered.
-//   - The page the browser is left on is the desktop's, letter for letter, with its headers and limits.
+//   - The page the browser is left on is the desktop's, letter for letter, with its headers and limits, and its policy
+//     lets it have that one style and run that one script (the code and the state off its address), by their SHA-256.
 //   - The bridge stays the main frame's alone, and nothing here is logged.
 //
 //   node --test scripts/oauth-capture-contract.test.mjs      (in pill/mobile)
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { swiftCode } from "./swift-source.mjs";
@@ -116,23 +118,62 @@ test("the page the browser is left on is the desktop's, with its headers and lim
   assert.ok(kotlin.includes(`const val PAGE_STYLE = "${style}"`), "Android: the style");
   assert.ok(kotlin.includes(`const val WORDMARK = """${wordmark}"""`), "Android: the wordmark");
   const words = [...rust.matchAll(/\("(Sign-in \w+)", "(You can close[^"]*)"\)/g)].map((m) => [m[1], m[2]]);
-  assert.deepEqual(words.map((w) => w[0]).sort(), ["Sign-in cancelled", "Sign-in failed", "Sign-in received"]);
+  // One may be said in two places (a return that failed, and one refused), in the same words.
+  assert.deepEqual([...new Set(words.map((w) => w.join(": ")))].map((w) => w.split(":")[0]).sort(), ["Sign-in cancelled", "Sign-in failed", "Sign-in received"]);
   for (const [title, line] of words) {
-    assert.ok(swift.includes(`("${title}", "${line}")`), `iOS: ${title}`);
+    assert.ok(swift.includes(`("${title}", "${line}")`) || swift.includes(`(title: "${title}", line: "${line}")`), `iOS: ${title}`);
     assert.ok(kotlin.includes(`"${title}" to "${line}"`), `Android: ${title}`);
   }
-  const csp = /Content-Security-Policy: [^\\]*/.exec(rust)[0];
+  // The policy pins the style and the script by their hashes: either changed without its own is one the browser drops.
+  const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("base64");
+  const one = (src, re, what) => {
+    const found = [...src.matchAll(new RegExp(re, "g"))].map((m) => m[1]);
+    assert.equal(found.length, 1, what);
+    return found[0];
+  };
+  const STYLE = "+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc=";
+  const SCRIPT = "GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw=";
+  const SCRUB = 'try{history.replaceState(null,"",location.pathname)}catch(e){}';
+  assert.equal(sha256(style), STYLE, "desktop: the style is the one pinned");
+  assert.equal(one(rust, /const PAGE_STYLE_SHA256: &str = "([^"]+)";/, "desktop: the style's pin"), STYLE);
+  assert.equal(sha256(one(swift, /static let pageStyle = "([^"]*)"/, "iOS: the style")), one(swift, /static let pageStyleSha256 = "([^"]+)"/, "iOS: its pin"));
+  assert.equal(sha256(one(kotlin, /const val PAGE_STYLE = "([^"]*)"/, "Android: the style")), one(kotlin, /const val PAGE_STYLE_SHA256 = "([^"]+)"/, "Android: its pin"));
+  for (const [side, script, pin] of [
+    ["iOS", one(swift, /static let scrubUrlScript = #"(.*?)"#\n/, "iOS: the script"), one(swift, /static let scrubUrlScriptSha256 = "([^"]+)"/, "iOS: its pin")],
+    ["Android", one(kotlin, /const val SCRUB_URL_SCRIPT = """(.*?)"""\n/, "Android: the script"), one(kotlin, /const val SCRUB_URL_SCRIPT_SHA256 = "([^"]+)"/, "Android: its pin")],
+  ]) {
+    assert.equal(script, SCRUB, `${side}: the script`);
+    assert.deepEqual([sha256(script), pin], [SCRIPT, SCRIPT], `${side}: the script is the one pinned`);
+  }
+  // Each side's own words for the header, its pins put in, are what goes out: the same policy, letter for letter.
+  const policy = (src, ...names) => names.reduce((csp, [name, pin]) => csp.replace(name, () => pin), one(src, /(Content-Security-Policy: .*?)\\r\\n/, "one policy"));
+  const csp = `Content-Security-Policy: default-src 'none'; script-src 'sha256-${SCRIPT}'; style-src 'sha256-${STYLE}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+  assert.equal(policy(swift, ["\\(pageStyleSha256)", STYLE], ["\\(scrubUrlScriptSha256)", SCRIPT]), csp, "iOS: the policy");
+  assert.equal(policy(kotlin, ["$PAGE_STYLE_SHA256", STYLE], ["$SCRUB_URL_SCRIPT_SHA256", SCRIPT]), csp, "Android: the policy");
+  assert.equal(JSON.parse(one(rust, /const SCRUB_URL_SCRIPT: &str = ("(?:[^"\\]|\\.)*");/, "desktop: the script")), SCRUB);
+  assert.equal(one(rust, /const SCRUB_URL_SCRIPT_SHA256: &str = "([^"]+)";/, "desktop: the script's pin"), SCRIPT);
+  assert.equal(policy(rust, ["{PAGE_STYLE_SHA256}", STYLE], ["{SCRUB_URL_SCRIPT_SHA256}", SCRIPT]), csp, "desktop: the policy");
+  for (const [side, src] of [["desktop", rust], ["iOS", swift], ["Android", kotlin]]) noMatch(src, /unsafe-inline/, side);
   for (const [side, src] of [["iOS", swift], ["Android", kotlin]]) {
-    for (const header of [csp, "Cache-Control: no-store", "Referrer-Policy: no-referrer", "X-Content-Type-Options: nosniff", "Allow: GET"]) assert.ok(src.includes(header), `${side}: ${header}`);
+    for (const header of ["Cache-Control: no-store", "Referrer-Policy: no-referrer", "X-Content-Type-Options: nosniff", "Allow: GET"]) assert.ok(src.includes(header), `${side}: ${header}`);
     noMatch(src, /Signed in\b/, `${side} never says it is signed in`);
     // 8 KiB of query, 32 KiB of head, 64 connections, a 512-byte path, a 1024-byte state.
     for (const limit of [/= 8 \* 1024/, /= 32 \* 1024/, /MAX_?CONNECTIONS = 64/i, /MAX_?PATH = 512/i, /MAX_?STATE = 1024/i]) match(src, limit, side);
   }
   // The whole page, the same on both: nothing of one platform's own (no button, no redirect a browser would follow unseen).
-  const page = '<main>W<h1>T</h1><p>L</p></main></body></html>';
-  assert.ok(swift.includes(page.replace("W", "\\(wordmark)").replace("T", "\\(title)").replace("L", "\\(line)")), "iOS: the body");
-  assert.ok(kotlin.includes(page.replace("W", "$WORDMARK").replace("T", "$title").replace("L", "$line")), "Android: the body");
+  const page = "<main>W<h1>T</h1><p>L</p></main><script>S</script></body></html>";
+  const drawn = (w, t, l, x) => page.replace("W", () => w).replace("T", () => t).replace("L", () => l).replace("S", () => x);
+  assert.ok(swift.includes(drawn("\\(wordmark)", "\\(said.title)", "\\(said.line)", "\\(scrubUrlScript)")), "iOS: the body");
+  assert.ok(kotlin.includes(drawn("$WORDMARK", "$title", "$line", "$SCRUB_URL_SCRIPT")), "Android: the body");
+  assert.ok(rust.includes(drawn("{WORDMARK}", "{title}", "{line}", "{SCRUB_URL_SCRIPT}")), "desktop: the body");
   assert.ok(kotlin.includes("<style>$PAGE_STYLE</style>") && swift.includes("<style>\\(pageStyle)</style>"), "no style of its own");
+  for (const [side, src] of [["iOS", swift], ["Android", kotlin]]) {
+    assert.equal(src.match(/<script/g).length, 1, `${side}: no script of its own`);
+    assert.equal(src.match(/"Sign-in failed"/g).length, 1, `${side}: a refusal's page and a failed return's are one`);
+  }
+  // Refused, a browser is left on that page too; what is no GET gets a bare status.
+  match(swift, /static func refusal\(_ status: Int\) -> Data \{\s*if status == 405 \{ return response\(status, type: "text\/plain", extra: "Allow: GET\\r\\n", body: reason\(status\)\) \}\s*return response\(status, type: "text\/html", body: page\(failed\)\)\s*\}/, "iOS: a refusal");
+  match(kotlin, /fun refusal\(status: Int\): ByteArray =\s*if \(status == 405\) response\(status, "text\/plain", "Allow: GET\\r\\n", reason\(status\)\) else response\(status, "text\/html", "", page\(FAILED\)\)/, "Android: a refusal");
   match(body(kotlin, "completion"), /return response\(\s*200,/);
   for (const src of [swiftCode(kotlin), swiftCode(swift)]) noMatch(src, /\b30[1-8]\b/);
   for (const src of [swift, kotlin]) noMatch(src, /Location:|Refresh:|Open Pill/);

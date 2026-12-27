@@ -1,6 +1,11 @@
 import Foundation
 @testable import PillCore
 import XCTest
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
 
 #if canImport(Darwin)
 import Darwin
@@ -21,6 +26,31 @@ private func ask(host: String = "127.0.0.1", port: UInt16 = 0, state: String = s
 
 private func status(_ response: String) -> Int {
     Int(response.split(separator: " ").dropFirst().first ?? "") ?? 0
+}
+
+/// `response` is a refusal as its status has it: Pill's own page, titled, its address scrubbed, or a bare status; nothing
+/// of what was sent is said back.
+private func assertRefusal(_ response: String, file: StaticString = #filePath, line: UInt = #line) throws {
+    let cut = try XCTUnwrap(response.range(of: "\r\n\r\n"), file: file, line: line)
+    let head = response[..<cut.lowerBound].components(separatedBy: "\r\n")
+    let body = String(response[cut.upperBound...])
+    if status(response) == 405 {
+        XCTAssertTrue(head.contains("Content-Type: text/plain; charset=utf-8") && head.contains("Allow: GET"), file: file, line: line)
+        XCTAssertEqual(body, "Method Not Allowed", file: file, line: line)
+    } else {
+        XCTAssertTrue(head.contains("Content-Type: text/html; charset=utf-8"), file: file, line: line)
+        XCTAssertFalse(response.contains("Allow:"), file: file, line: line)
+        XCTAssertTrue(body.contains("<title>Sign-in failed</title>"), file: file, line: line)
+        XCTAssertTrue(body.contains("<h1>Sign-in failed</h1><p>You can close this tab and try again in Pill.</p>"), file: file, line: line)
+        XCTAssertTrue(body.hasSuffix(#"</main><script>try{history.replaceState(null,"",location.pathname)}catch(e){}</script></body></html>"#), file: file, line: line)
+    }
+    for header in [
+        "Content-Security-Policy: default-src 'none'; script-src 'sha256-GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "Cache-Control: no-store", "Referrer-Policy: no-referrer", "X-Content-Type-Options: nosniff", "Content-Length: \(body.utf8.count)",
+    ] {
+        XCTAssertTrue(head.contains(header), header, file: file, line: line)
+    }
+    for sent in [state, "a%2Fb", "code=", "state=", "x+y", "unsafe-inline"] { XCTAssertFalse(response.contains(sent), sent, file: file, line: line) }
 }
 
 /// A connection held in memory: what the engine wrote, and how it was ended.
@@ -98,13 +128,44 @@ final class OauthCaptureRulesTests: XCTestCase {
             "X-Content-Type-Options: nosniff",
             "Connection: close",
             "Content-Length: \(body.utf8.count)",
-            "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            "Content-Security-Policy: default-src 'none'; script-src 'sha256-GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         ] {
             XCTAssertTrue(head.contains(header), header)
         }
-        for loads in ["http", "src=", "href", "url(", "<script", "@import", state] {
+        for loads in ["http", "src=", "href", "url(", "@import", state] {
             XCTAssertFalse(body.contains(loads), loads)
         }
+        XCTAssertFalse(page.contains("unsafe-inline"))
+        XCTAssertFalse(body.contains("style=") || body.contains("onload"))
+        XCTAssertEqual(try pinned("style", in: body), OauthHTTP.pageStyleSha256)
+        XCTAssertEqual(try pinned("script", in: body), OauthHTTP.scrubUrlScriptSha256)
+        XCTAssertTrue(body.hasSuffix(#"</main><script>try{history.replaceState(null,"",location.pathname)}catch(e){}</script></body></html>"#))
+    }
+
+    /// The SHA-256 of what the page's one `tag` holds, in base64, as the policy pins it: a browser drops any that differs.
+    private func pinned(_ tag: String, in body: String) throws -> String {
+        let parts = body.components(separatedBy: "<\(tag)>")
+        XCTAssertEqual(parts.count, 2, "one \(tag), and no attribute on it")
+        XCTAssertEqual(body.components(separatedBy: "<\(tag)").count, 2, tag)
+        let held = try XCTUnwrap(parts.last?.components(separatedBy: "</\(tag)>").first)
+        return Data(SHA256.hash(data: Data(held.utf8))).base64EncodedString()
+    }
+
+    /// What a browser may be left on with a code in its address is a page of its own, which takes it off; a request that
+    /// is no `GET` gets a bare status.
+    func testARefusalIsTheFailedPageOrABareStatus() throws {
+        for code in [400, 404, 414, 431] {
+            let page = String(decoding: OauthHTTP.refusal(code), as: UTF8.self)
+            XCTAssertEqual(status(page), code)
+            try assertRefusal(page)
+            let body = String(page[try XCTUnwrap(page.range(of: "\r\n\r\n")).upperBound...])
+            XCTAssertEqual(try pinned("style", in: body), OauthHTTP.pageStyleSha256)
+            XCTAssertEqual(try pinned("script", in: body), OauthHTTP.scrubUrlScriptSha256)
+        }
+        try assertRefusal(String(decoding: OauthHTTP.refusal(405), as: UTF8.self))
+        // A return that failed reads the same.
+        let failed = String(decoding: OauthHTTP.completionPage("error=x"), as: UTF8.self).components(separatedBy: "\r\n\r\n").last
+        XCTAssertEqual(String(decoding: OauthHTTP.refusal(400), as: UTF8.self).components(separatedBy: "\r\n\r\n").last, failed)
     }
 
     func testTheThreeTitles() {
@@ -182,20 +243,20 @@ final class OauthCaptureEngineTests: XCTestCase {
         XCTAssertEqual(answered.count, 1)
     }
 
-    func testAWrongStateIsRefusedAndTheRightOneStillTaken() {
+    func testAWrongStateIsRefusedAndTheRightOneStillTaken() throws {
         for query in ["", "?code=x", "?code=x&state=", "?code=x&state=\(state.dropLast())4", "?code=x&state=\(state)x", "?code=x&state=\(state.dropFirst())",
                       "?code=x&State=\(state)", "?code=x&state=\(state)&state=\(state)", "?code=x&state=wrong&state=\(state)", "?state=\(state)", "?state=\(state)&code=&error="] {
             let refused = get(path + query)
             XCTAssertEqual(status(refused.text), 400, query)
-            XCTAssertTrue(refused.text.hasSuffix("\r\n\r\nBad Request") && refused.finished)
-            XCTAssertFalse(refused.text.contains(state))
+            XCTAssertTrue(refused.finished)
+            try assertRefusal(refused.text)
         }
         XCTAssertEqual(taken, 0)
         XCTAssertEqual(status(get(good).text), 200)
         XCTAssertEqual(taken, 1)
     }
 
-    func testOnlyAGetOfThePathOnThisDeviceIsAReturn() {
+    func testOnlyAGetOfThePathOnThisDeviceIsAReturn() throws {
         let own = "Host: 127.0.0.1:5000\r\n"
         for (raw, want) in [
             ("POST \(good) HTTP/1.1\r\n\(own)Content-Length: 2\r\n\r\nhi", 405),
@@ -213,20 +274,25 @@ final class OauthCaptureEngineTests: XCTestCase {
             ("GET \(good) HTTP/1.9\r\n\(own)\r\n", 400),
             ("nonsense\r\n\r\n", 400),
         ] {
-            XCTAssertEqual(status(send(raw).text), want, raw)
+            let refused = send(raw).text
+            XCTAssertEqual(status(refused), want, raw)
+            try assertRefusal(refused)
         }
         XCTAssertTrue(send("POST \(good) HTTP/1.1\r\n\(own)\r\n").text.contains("\r\nAllow: GET\r\n"))
         XCTAssertEqual(taken, 0)
         XCTAssertEqual(status(send("GET \(good) HTTP/1.1\r\nhOsT: \t LOCALHOST:5000 \t\r\n\r\n").text), 200)
     }
 
-    func testAnOversizedQueryOrHeadIsRefused() {
+    func testAnOversizedQueryOrHeadIsRefused() throws {
         func target(_ length: Int) -> String {
             let start = "state=\(state)&code="
             return "\(path)?\(start)\(String(repeating: "c", count: length - start.count))"
         }
-        XCTAssertEqual(status(get(target(OauthQuery.most + 1)).text), 414)
-        XCTAssertEqual(status(get(target(OauthHTTP.maxHead + 1)).text), 431)
+        for (length, want) in [(OauthQuery.most + 1, 414), (OauthHTTP.maxHead + 1, 431)] {
+            let refused = get(target(length)).text
+            XCTAssertEqual(status(refused), want)
+            try assertRefusal(refused)
+        }
         XCTAssertEqual(status(send(Data(repeating: 0x61, count: OauthHTTP.maxHead + 1)).text), 431, "with no end in sight")
         XCTAssertEqual(taken, 0)
         XCTAssertEqual(status(get(target(OauthQuery.most)).text), 200)
@@ -292,13 +358,14 @@ final class OauthCaptureEngineTests: XCTestCase {
     }
 
     /// The page that asked goes while its return is being taken: not answered as received, and nobody told.
-    func testAReturnIsNeverReceivedWithNoPageToTell() {
+    func testAReturnIsNeverReceivedWithNoPageToTell() throws {
         var isThere = true
         engine.hasPage = { isThere }
         engine.onTaken = { isThere = false }
         let refused = get(good)
         XCTAssertEqual(status(refused.text), 400)
         XCTAssertTrue(refused.finished)
+        try assertRefusal(refused.text)
         Thread.sleep(forTimeInterval: OauthCaptureEngine.answerTimeout + 0.3)
         queue.sync {}
         XCTAssertEqual(answered, [])

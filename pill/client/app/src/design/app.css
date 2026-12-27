@@ -863,11 +863,23 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 /* In a 10g row's details the sheet takes the whole width, and the row's own links sit together. */
 .s10g .lv>.stf{grid-column:1/-1;margin-top:4px}
 .s10g .num>li>.stf{grid-column:1/-1;margin:4px 0 8px}
+/* An icon in a sign-in's panel or a sheet's form is a line at its size wherever that stands, by no `@scope (.bd)` of a
+   board: each stops at a list (.s10g), and WebKitGTK (the Linux app) misses them in a fold's line, where an icon with no
+   rule of its own is a black 300x150. A floor: no weight at all, so every other rule still says its own. */
+:where(.acx .ic,.stf .ic,.s10g .ic,.psx .ic){width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
+:where(.acx .ic.s,.stf .ic.s,.s10g .ic.s,.psx .ic.s){width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
+/* And a form's field and info mark, on the same floor: in WebKitGTK no board's scope reaches inside a fold (<details>), where
+   a token's fields had no pill and their mark was the system's own boxed button. A field's hint is the second ink: with no
+   rule of its own each browser draws its own grey (Chrome's 3.6:1 on Dark, WebKit's 1.9:1 on Light). */
+:where(.acx .fld,.stf .fld){display:flex;align-items:center;gap:8px;min-width:0;height:32px;padding:0 12px;border-radius:999px;background:var(--step,var(--u-step));cursor:text}
+:where(.acx .fld,.stf .fld)>input::placeholder{color:var(--u-text-2,var(--text-2));opacity:1}
+:where(.acx .inf,.stf .inf){position:relative;z-index:1;display:inline-grid;place-items:center;flex:none;width:32px;height:32px;margin-block:-9px;margin-inline:-3px -9px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);cursor:help}
+.psx .inf{color:var(--text-2)}
 /* A fold: its own chevron (no browser triangle) on the words' line, turned when open; the body a grid so its fields never touch */
 .psx>summary{display:flex;align-items:center;gap:6px;width:max-content;min-height:32px;list-style:none;color:var(--text-2);cursor:pointer}
 .psx>summary::-webkit-details-marker{display:none}
 .psx>summary::marker{content:""}
-.psx>summary>.ic{flex:none;transition:transform .16s cubic-bezier(.16,1,.3,1)}
+.psx>summary>.ic{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w-s,2.25);stroke-linecap:round;stroke-linejoin:round;transition:transform .16s cubic-bezier(.16,1,.3,1)}
 .psx[open]>summary>.ic{transform:rotate(90deg)}
 .psx>.psxb{display:grid;gap:10px;min-width:0}
 @media (prefers-reduced-motion:reduce){.psx>summary>.ic{transition:none}}
@@ -909,8 +921,8 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10g .stf .sel select:hover{opacity:.84}
 .s10g .stf .sel select:focus-visible{outline:2px solid var(--text);outline-offset:0}
 .s10g .stf .sel .ic{position:absolute;top:50%;right:10px;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);translate:0 -50%;pointer-events:none;color:var(--text-2)}
-.s10g .stf .fld{height:32px;gap:8px}
-.s10g .stf .fld input{height:100%;font:var(--t-ui)}
+.s10g .stf .fld{display:flex;align-items:center;height:32px;gap:8px}
+.s10g .stf .fld input{flex:1 1 0%;min-width:0;width:100%;height:100%;padding:0;border:0;outline:0;background:transparent;color:var(--u-text,var(--text));-webkit-appearance:none;appearance:none;font:var(--t-ui)}
 .s10g .stf .fld.cd input{font:var(--t-code)}
 .phn .s10g .stf .fld,.phn .s10g .stf .sel select{height:44px}
 .phn .s10g .stf .sel .ic{top:50%}

@@ -8,8 +8,9 @@
 //
 // Hard rules: bound to 127.0.0.1 only (never another address, never advertised, so iOS asks for no local network
 // permission). A return is taken only as a `GET` of the exact path, addressed to this device (`Host`), with exactly one
-// `state`, equal in constant time to the sign-in's; anything else gets a bare status and leaves it listening. The first
-// return taken ends it. Nothing here is ever logged: not a state, not a query, not a port.
+// `state`, equal in constant time to the sign-in's; anything else is refused, with nothing it sent said back, and leaves
+// it listening. The first return taken ends it. A page the browser is left on, the return taken or refused, takes the code
+// and the state off its own address. Nothing here is ever logged: not a state, not a query, not a port.
 //
 // `OauthCaptureEngine` is free of Network.framework and tested on Linux too; `OauthCapture` puts it behind an
 // `NWListener` on Apple platforms.
@@ -222,34 +223,49 @@ enum OauthHTTP {
 
     private static func response(_ status: Int, type: String, extra: String = "", body: String) -> Data {
         Data(("HTTP/1.1 \(status) \(reason(status))\r\nContent-Type: \(type); charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\n"
-            + "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n"
+            + "Content-Security-Policy: default-src 'none'; script-src 'sha256-\(scrubUrlScriptSha256)'; style-src 'sha256-\(pageStyleSha256)'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n"
             + "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n\(extra)Connection: close\r\n\r\n\(body)").utf8)
     }
 
-    /// A bare status, saying nothing else.
+    /// The failed page and not why: a browser may be left on it with a code in its address. What is no `GET` brings none,
+    /// and gets a bare status.
     static func refusal(_ status: Int) -> Data {
-        response(status, type: "text/plain", extra: status == 405 ? "Allow: GET\r\n" : "", body: reason(status))
+        if status == 405 { return response(status, type: "text/plain", extra: "Allow: GET\r\n", body: reason(status)) }
+        return response(status, type: "text/html", body: page(failed))
     }
 
     /// The desktop's page, letter for letter: Pill's ground, text and second text, Light then Dark, nothing loaded.
     static let pageStyle = ":root{color-scheme:light dark;--ground:#f4f4f1;--text:#121311;--text-2:#5a5c54}@media(prefers-color-scheme:dark){:root{--ground:#121311;--text:#f4f4f1;--text-2:#9fa197}}body{margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;background:var(--ground);color:var(--text);font:400 15px/24px ui-sans-serif,system-ui,sans-serif;-webkit-text-size-adjust:100%}main{padding:24px 24px 12vh;text-align:center;text-wrap:balance}svg{display:block;width:88px;height:auto;margin:0 auto 32px}h1{margin:0;font-size:22px;line-height:28px;font-weight:600;letter-spacing:-.01em}p{margin:6px 0 0;color:var(--text-2)}"
+    /// `pageStyle`'s SHA-256, in base64: the one style the policy lets the page have. The tests hold it to the style.
+    static let pageStyleSha256 = "+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc="
+    /// What the page runs, and all it runs: it takes the query, the code and the `state` in it, off the address bar and the
+    /// tab's current history entry. The browser's own history on disk may still have the address as it first came. It reads
+    /// and sends nothing.
+    static let scrubUrlScript = #"try{history.replaceState(null,"",location.pathname)}catch(e){}"#
+    /// `scrubUrlScript`'s SHA-256, in base64: the one script the policy lets the page run, held to it as the style's is.
+    static let scrubUrlScriptSha256 = "GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw="
     static let wordmark = ##"<svg viewBox="0 4 679.71 252" role="img" aria-label="pill.dev"><circle cx="56" cy="144" r="42" fill="none" stroke="currentColor" stroke-width="28"/><line x1="14" y1="102" x2="14" y2="200" stroke="currentColor" stroke-width="28"/><circle cx="14" cy="102" r="14" fill="currentColor"/><line x1="14" y1="200" x2="14" y2="242" stroke="#FF4019" stroke-width="28"/><circle cx="14" cy="242" r="14" fill="#FF4019"/><line x1="140.01" y1="102" x2="140.01" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><circle cx="140.01" cy="56.64" r="14" fill="currentColor"/><line x1="185.97" y1="18" x2="185.97" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><line x1="231.93" y1="18" x2="231.93" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><circle cx="279.33" cy="186" r="14" fill="currentColor"/><circle cx="371.78" cy="144" r="42" fill="none" stroke="currentColor" stroke-width="28"/><line x1="413.78" y1="18" x2="413.78" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><path d="M541.58 144 A42 42 0 1 0 524.27 177.98" fill="none" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><line x1="457.58" y1="144" x2="541.58" y2="144" stroke="currentColor" stroke-width="28" stroke-linecap="butt"/><polyline points="583.95,102 624.83,186 665.71,102" fill="none" stroke="currentColor" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
 
     /// The page the browser is left on: the code is only received here, the hub has yet to exchange it. It says nothing
     /// the request sent.
     static func completionPage(_ query: String) -> Data {
-        let title: String
-        let line: String
+        let said: (title: String, line: String)
         if OauthQuery.pairs(query).contains(where: { $0.0 == "error" && $0.1 == "access_denied" }) {
-            (title, line) = ("Sign-in cancelled", "You can close this tab and return to Pill.")
+            said = ("Sign-in cancelled", "You can close this tab and return to Pill.")
         } else if OauthQuery.hasValue(query, "error") || !OauthQuery.hasValue(query, "code") {
-            (title, line) = ("Sign-in failed", "You can close this tab and try again in Pill.")
+            said = failed
         } else {
-            (title, line) = ("Sign-in received", "You can close this tab and return to Pill.")
+            said = ("Sign-in received", "You can close this tab and return to Pill.")
         }
-        return response(200, type: "text/html", body:
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>\(title)</title>"
-            + "<style>\(pageStyle)</style></head><body><main>\(wordmark)<h1>\(title)</h1><p>\(line)</p></main></body></html>")
+        return response(200, type: "text/html", body: page(said))
+    }
+
+    /// How a sign-in the page can't finish reads, whatever was wrong.
+    private static let failed = (title: "Sign-in failed", line: "You can close this tab and try again in Pill.")
+
+    private static func page(_ said: (title: String, line: String)) -> String {
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>\(said.title)</title>"
+            + "<style>\(pageStyle)</style></head><body><main>\(wordmark)<h1>\(said.title)</h1><p>\(said.line)</p></main><script>\(scrubUrlScript)</script></body></html>"
     }
 }
 
@@ -345,7 +361,7 @@ final class OauthCaptureEngine {
         var answered = onAnswered
         stop()
         taken?()
-        // Nobody left to give it to: the address stays in the browser, to be pasted.
+        // Nobody left to give it to: the sign-in is started again in Pill.
         guard hasPage() else { return answer(conn, OauthHTTP.refusal(400)) }
         let once = { [hasPage] in
             if hasPage() { answered?(query) }

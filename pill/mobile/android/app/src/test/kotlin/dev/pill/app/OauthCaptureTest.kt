@@ -6,6 +6,8 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
+import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -94,8 +96,7 @@ class OauthCaptureTest {
         )) {
             val refused = get(port, PATH + query)
             assertEquals(query, 400, status(refused))
-            assertTrue(refused.endsWith("\r\n\r\nBad Request"))
-            assertFalse(refused.contains(STATE))
+            isRefusal(refused)
         }
         nobodyTold()
         assertEquals(200, status(get(port, GOOD)))
@@ -129,7 +130,7 @@ class OauthCaptureTest {
         )) {
             val refused = send(port, raw)
             assertEquals(raw, want, status(refused))
-            assertEquals(want == 405, refused.contains("\r\nAllow: GET\r\n"))
+            isRefusal(refused)
         }
         nobodyTold()
         assertEquals(200, status(send(port, "GET $GOOD HTTP/1.1\r\nhOsT: LOCALHOST:$port\r\n\r\n")))
@@ -140,8 +141,11 @@ class OauthCaptureTest {
     fun anOversizedQueryOrHeadIsRefused() {
         val port = listening(ask()).port
         fun of(length: Int): String = "state=$STATE&code=".let { "$PATH?$it${"c".repeat(length - it.length)}" }
-        assertEquals(414, status(get(port, of(OauthCapture.MAX_QUERY + 1))))
-        assertEquals(431, status(get(port, of(OauthCapture.MAX_HEAD + 1))))
+        for ((length, want) in listOf(OauthCapture.MAX_QUERY + 1 to 414, OauthCapture.MAX_HEAD + 1 to 431)) {
+            val refused = get(port, of(length))
+            assertEquals(want, status(refused))
+            isRefusal(refused)
+        }
         nobodyTold()
         assertEquals(200, status(get(port, of(OauthCapture.MAX_QUERY))))
         assertEquals(OauthCapture.MAX_QUERY, event().query!!.length)
@@ -276,7 +280,7 @@ class OauthCaptureTest {
         capture.onTaken = { capture.pageLeft() }
         val refused = get(port, GOOD)
         assertEquals(400, status(refused))
-        assertTrue(refused.endsWith("\r\n\r\nBad Request"))
+        isRefusal(refused)
         nobodyTold()
     }
 
@@ -367,11 +371,16 @@ class OauthCaptureTest {
             "X-Content-Type-Options: nosniff",
             "Connection: close",
             "Content-Length: ${body.toByteArray().size}",
-            "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            "Content-Security-Policy: default-src 'none'; script-src 'sha256-GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         )) {
             assertTrue(header, header in headers)
         }
-        for (loads in listOf("http", "src=", "href", "url(", "<script", "@import", STATE)) assertFalse(loads, body.contains(loads))
+        for (loads in listOf("http", "src=", "href", "url(", "@import", STATE)) assertFalse(loads, body.contains(loads))
+        assertFalse("unsafe-inline" in head)
+        assertFalse("style=" in body || "onload" in body)
+        assertEquals(OauthCapture.PAGE_STYLE_SHA256, pinned("style", body))
+        assertEquals(OauthCapture.SCRUB_URL_SCRIPT_SHA256, pinned("script", body))
+        assertTrue(body.endsWith(SCRUBBED))
         fun title(query: String): String = String(OauthCapture.completion(query)).let { page ->
             assertFalse("nothing sent is said back", page.contains("access_denied") || page.contains("<b>"))
             listOf("Sign-in received", "Sign-in cancelled", "Sign-in failed").filter { "<h1>$it</h1>" in page && "<title>$it</title>" in page }.joinToString()
@@ -379,6 +388,55 @@ class OauthCaptureTest {
         assertEquals("Sign-in received", title("code=1&error="))
         for (query in listOf("error=access_denied&state=<b>x</b>", "code=1&error=access_denied")) assertEquals("Sign-in cancelled", title(query))
         for (query in listOf("error=x&code=", "error=x&code=1", "code=1&error=x", "code=", "")) assertEquals("Sign-in failed", title(query))
+    }
+
+    /**
+     * What a browser may be left on with a code in its address is a page of its own, which takes it off; a request that is
+     * no `GET` gets a bare status.
+     */
+    @Test
+    fun aRefusalIsTheFailedPageOrABareStatus() {
+        for (code in listOf(400, 404, 414, 431)) {
+            val page = String(OauthCapture.refusal(code))
+            assertEquals(code, status(page))
+            isRefusal(page)
+            val body = page.substringAfter("\r\n\r\n")
+            assertEquals(OauthCapture.PAGE_STYLE_SHA256, pinned("style", body))
+            assertEquals(OauthCapture.SCRUB_URL_SCRIPT_SHA256, pinned("script", body))
+            assertEquals("a return that failed reads the same", String(OauthCapture.completion("error=x")).substringAfter("\r\n\r\n"), body)
+        }
+        isRefusal(String(OauthCapture.refusal(405)))
+    }
+
+    /** The SHA-256 of what the page's one [tag] holds, in base64, as the policy pins it: a browser drops any that differs. */
+    private fun pinned(tag: String, body: String): String {
+        assertEquals("one $tag", 2, body.split("<$tag").size)
+        val held = body.substringAfter("<$tag>").substringBefore("</$tag>")
+        return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(held.toByteArray()))
+    }
+
+    /**
+     * [response] is a refusal as its status has it: Pill's own page, titled, its address scrubbed, or a bare status; nothing
+     * of what was sent is said back.
+     */
+    private fun isRefusal(response: String) {
+        val (head, body) = response.split("\r\n\r\n", limit = 2)
+        val headers = head.split("\r\n")
+        if (status(response) == 405) {
+            assertTrue(head, "Content-Type: text/plain; charset=utf-8" in headers && "Allow: GET" in headers)
+            assertEquals("Method Not Allowed", body)
+        } else {
+            assertTrue(head, "Content-Type: text/html; charset=utf-8" in headers)
+            assertFalse(head, "Allow:" in head)
+            assertTrue("<title>Sign-in failed</title>" in body)
+            assertTrue("<h1>Sign-in failed</h1><p>You can close this tab and try again in Pill.</p>" in body)
+            assertTrue(body.endsWith(SCRUBBED))
+        }
+        for (header in listOf(
+            "Content-Security-Policy: default-src 'none'; script-src 'sha256-GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            "Cache-Control: no-store", "Referrer-Policy: no-referrer", "X-Content-Type-Options: nosniff", "Content-Length: ${body.toByteArray().size}",
+        )) assertTrue(header, header in headers)
+        for (sent in listOf(STATE, "a%2Fb", "code=", "state=", "x+y", "unsafe-inline")) assertFalse(sent, sent in response)
     }
 
     @Test
@@ -408,5 +466,7 @@ class OauthCaptureTest {
         const val STATE = "Zt3-xY_9.abcDEF0123456789~stateSTATEstate123"
         const val PATH = "/oauth/callback"
         const val GOOD = "$PATH?code=a%2Fb&state=$STATE&scope=x+y"
+        /** How each page a browser may be left on ends: the one script it runs. */
+        const val SCRUBBED = """</main><script>try{history.replaceState(null,"",location.pathname)}catch(e){}</script></body></html>"""
     }
 }

@@ -38,6 +38,11 @@
   min-width: 0;
   min-height: var(--u-tap);
 }
+/* A chip alone, with nothing to come beside it (a port in use): no taller than the chip, so on a phone, where it has a line
+   of its own, it keeps to the button it is about. */
+.oac-line:has(> .oac-st:only-child > .u-chip) {
+  min-height: 0;
+}
 /* Nothing to say yet, or said beside it (why it ended). */
 .oac-line[data-bare] {
   display: none;
