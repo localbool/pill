@@ -2513,7 +2513,7 @@ fn clear_satisfied_gates(ctx: &mut Ctx, item: &mut Item, asks: &[Ask]) -> R<bool
     if kept.len() == item.gate.len() {
         return Ok(false);
     }
-    item.gate = kept;
+    item.lift_gates(|gate| !kept.iter().any(|on| on == gate));
     ctx.put_item(item)?;
     mark_approvals_used(ctx, &lifted_by)?;
     Ok(true)
@@ -2675,7 +2675,7 @@ pub(crate) fn lift_every_gate(ctx: &mut Ctx, item: &mut Item, claimant: Option<&
     let Some(lift) = plan_gate_lift(ctx, item, &things_acted_on(ctx, &item.id)?, claimant)? else {
         return Ok(false);
     };
-    item.gate.clear();
+    item.lift_gates(|_| true);
     ctx.put_item(item)?;
     use_gate_lift(ctx, item, &lift)?;
     // An ask it withdrew may have resolved a wait of the item's, or moved
@@ -2857,6 +2857,26 @@ fn lifts_logged(ctx: &Ctx, item: &ItemId, gate: &str) -> R<Vec<RuleUse>> {
 /// happened to the item, never whether the gate may be lifted ([`lifted_already`]).
 pub(crate) fn standing_lifted(ctx: &Ctx, item: &ItemId, gate: &str) -> R<bool> {
     Ok(lifts_logged(ctx, item, gate)?.iter().any(|used| !used.wrong))
+}
+
+/// Whether `item`, with `gate` off it now, carried it before, in any of its
+/// rounds, so that a rule that answers an ask for it is used
+/// ([`judge_lift`]): the item keeps each gate that came off it, whatever
+/// took it off (`Item::lifted`). It never says whether a rule is judged.
+///
+/// One that came off before items kept them is told by what it left: a
+/// standing approval's use on the item (one marked wrong since still took
+/// it off), or an answered ask for it with its approvals used
+/// ([`approvals_spent`]). A yes to a part that is no approval (a spend, a
+/// draft) left nothing then, so a rule answers for such a gate unused. And
+/// each may stand for a gate the item never carried, erring strict (a use
+/// spent, never one missed): an `always` given for it, an approval acted on
+/// (`ask.answer_used`), or an ask for several gates that lifted another.
+fn gate_came_off(ctx: &Ctx, item: &Item, gate: &str) -> R<bool> {
+    if item.lifted.iter().any(|off| off == gate) || !lifts_logged(ctx, &item.id, gate)?.is_empty() {
+        return Ok(true);
+    }
+    Ok(answered_about(ctx, &item.id)?.iter().any(|ask| ask_for_gate(ask, gate) && approvals_spent(ask)))
 }
 
 /// Whether the owed `item`, sent back with `gate` off it, needs `gate`
@@ -4640,12 +4660,14 @@ fn names_another_gate(ctx: &Ctx, ask: &Ask, item: Option<&Item>, gate: &str, rul
 enum Lift {
     /// Nothing to lift: no standing approval, an ask it does not cover
     /// ([`rule_covers_approval`]), or no owed item (open, or parked
-    /// `Later`) that carries its gate, or needs it approved afresh.
+    /// `Later`) that carries its gate, or needs it approved afresh. A rule
+    /// just added holds there all the same, for an item that never carried
+    /// the gate ([`gate_came_off`]): it answers the ask, unused.
     Nothing,
-    /// The ask's owed item carries its gate (or needs it approved afresh),
-    /// but the rule does not hold there, or the ask names another gate too:
-    /// the gate stays, and so does the ask (and the item, parked or
-    /// not, stays as it was).
+    /// The ask's owed item carries its gate (or needs it approved afresh, or
+    /// the rule was just added), but the rule does not hold there, or the
+    /// ask names another gate too: the gate stays, and so does the ask (and
+    /// the item, parked or not, stays as it was).
     Refused,
     /// It lifts the gate of `item`, or approves it for the item's new
     /// round: one use of the rule for each of `uses`
@@ -4673,9 +4695,11 @@ enum Lift {
 /// the gate off still, but that approval was its earlier round's: asked for
 /// again, it is judged as a gate still on, and the use logged is this
 /// round's ([`lifted_already`] answers the round's later asks). An ask left
-/// open that a rule just `added` would answer is judged so whatever took
-/// the gate off (the member's own yes, a lift since marked wrong): only a
-/// rule that holds there answers it, with a use of its own, once a round.
+/// open that a rule just `added` would answer is judged so in any round,
+/// the first too, whatever took the gate off (the member's own yes, a lift
+/// since marked wrong), and though the item never carried it: only a rule
+/// that holds there answers it, with a use of its own, once a round. For a
+/// gate the item never carried ([`gate_came_off`]) it spends no use.
 ///
 /// The judging itself is [`standing_uses`]'s, shared with a claim or a
 /// start ([`plan_gate_lift`]). `active`: every active standing approval
@@ -4702,16 +4726,21 @@ fn judge_lift(ctx: &Ctx, rule: &Rule, ask: &Ask, active: &[Rule], added: bool) -
     let Some(item) = item.filter(|item| item.state.owed()) else {
         return Ok(Lift::Nothing);
     };
-    if !item.gate.contains(&standing.gate) {
-        let judged = if added { item.round > 0 && !lifted_already(ctx, rule, &item)? } else { lift_due_afresh(ctx, &item, &standing.gate)? };
+    let carried = item.gate.contains(&standing.gate);
+    if !carried {
+        let judged = if added { !lifted_already(ctx, rule, &item)? } else { lift_due_afresh(ctx, &item, &standing.gate)? };
         if !judged {
             return Ok(Lift::Nothing);
         }
     }
-    Ok(match standing_uses(ctx, rule, &item, &things_acted_on(ctx, &item.id)?)? {
-        Some(uses) => Lift::Lifts { item: Box::new(item), uses },
-        None => Lift::Refused,
-    })
+    let Some(uses) = standing_uses(ctx, rule, &item, &things_acted_on(ctx, &item.id)?)? else {
+        return Ok(Lift::Refused);
+    };
+    // Judged first: only whether it is used turns on what came off the item.
+    if added && !carried && !gate_came_off(ctx, &item, &standing.gate)? {
+        return Ok(Lift::Nothing);
+    }
+    Ok(Lift::Lifts { item: Box::new(item), uses })
 }
 
 /// The uses lifting its gate off `item`, about `things`, would log for a
@@ -4775,7 +4804,7 @@ fn rule_ungates(ctx: &mut Ctx, rule: &mut Rule, ask: &Ask, active: &[Rule], adde
     };
     let carried = item.gate.contains(&gate);
     if carried {
-        item.gate.retain(|on| *on != gate);
+        item.lift_gates(|on| on == gate);
         ctx.put_item(&mut item)?;
     }
     let by = ask.thread.as_ref().map_or(Actor::Hub, |thread| Actor::Thread { thread: thread.clone() });
@@ -4901,11 +4930,12 @@ fn members_words<'a>(ctx: &Ctx, rule: &'a Rule, standing: &Standing) -> R<Option
 
 /// Whether a rule's text is still the action the `always` answer that made
 /// it was given to: its asker's words, for one action, where the rule
-/// covers the whole gate. Not once the member edits it, nor where the member
-/// gave the words in the ask it names (an answer in words, or a wording they
-/// said yes to, as `rule::said_by_a_member` takes them), though another part
-/// of that ask was answered `always`. An ask that is gone tells neither: the
-/// words are not said as the member's.
+/// covers the whole gate, whatever else the member said in that ask. Not
+/// once the member edits it, nor where the rule's own member gave the words
+/// in the ask it names (an answer in words, or a wording they said yes to,
+/// as `rule::said_by_a_member` takes them; another member's are not theirs),
+/// though another part of that ask was answered `always`. An ask that is
+/// gone tells neither: the words are not said as the member's.
 fn askers_words(ctx: &Ctx, rule: &Rule) -> R<bool> {
     let text = rule.text.trim();
     let Some(SaidIn::Ask { ask }) = &rule.origin.said_in else {
@@ -4917,13 +4947,21 @@ fn askers_words(ctx: &Ctx, rule: &Rule) -> R<bool> {
     let Some(ask) = ctx.get::<Ask>(ask.as_str())? else {
         return Ok(true);
     };
-    let answered = |by: &dyn Fn(&PartSpec, &AnswerValue) -> bool| ask.parts.iter().any(|part| part.answer.as_ref().is_some_and(|given| by(&part.spec, &given.value)));
-    let gave = answered(&|spec, value| match (spec, value) {
-        (PartSpec::Change { after, .. }, AnswerValue::Yes) => crate::said::within(text, after),
-        (_, AnswerValue::Text { text: said }) => crate::said::within(text, said),
-        _ => false,
+    let answered = |by: &dyn Fn(&PartSpec, &PartAnswer) -> bool| ask.parts.iter().any(|part| part.answer.as_ref().is_some_and(|given| by(&part.spec, given)));
+    let always = |given: &PartAnswer| matches!(given.value, AnswerValue::Always { .. });
+    // First: the member's words elsewhere in the ask may hold the action's.
+    if answered(&|spec, given| always(given) && matches!(spec, PartSpec::Approve { action, .. } if action.trim() == text)) {
+        return Ok(true);
+    }
+    let gave = answered(&|spec, given| {
+        given.by.as_ref() == Some(&rule.origin.member)
+            && match (spec, &given.value) {
+                (PartSpec::Change { after, .. }, AnswerValue::Yes) => crate::said::within(text, after),
+                (_, AnswerValue::Text { text: said }) => crate::said::within(text, said),
+                _ => false,
+            }
     });
-    Ok(!gave && answered(&|_, value| matches!(value, AnswerValue::Always { .. })))
+    Ok(!gave && answered(&|_, given| always(given)))
 }
 
 /// What the thread of an ask a new rule withdrew is told. A rule the member

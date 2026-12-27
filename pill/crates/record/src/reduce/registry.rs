@@ -1200,9 +1200,13 @@ fn auto_fields(row: &Thread, text: &str) -> Option<RegFields> {
     // the member's words alone. A dictated one opened with a brief or about
     // an ask carries its signature before that brief or context instead, and
     // a brief's unseen context (`CONTEXT_MARK`) is the agent's alone. So are
-    // the standing approvals the hub added to a first message, whoever's.
-    let text = crate::said::without_approvals(text);
-    let words = pill_proto::attach::plain_words(&pill_proto::attach::unsigned_member_words(&text));
+    // the standing approvals the hub added to a first message, whoever's:
+    // taken off after that context, whose mark goes with them and would
+    // leave what follows them read as the member's; and a signature they
+    // stood after is last only then.
+    let words = pill_proto::attach::unsigned_member_words(text);
+    let words = crate::said::without_approvals(&words);
+    let words = pill_proto::attach::plain_words(pill_proto::attach::strip_dictation_signature(&words));
     let words = words.as_str();
     let short_desc = clipped_line(words, MAX_REG_DESC_CHARS);
     if short_desc.is_empty() {
@@ -1800,6 +1804,27 @@ mod tests {
         // A signature followed by anything else is the member's words, quoted: as it was.
         let other = format!("hook up linear\n\n{DICTATION_SIGNATURE}\n\nAbout the release: soon");
         assert_eq!(auto_fields(&row, &other).expect("registers").short_desc, clipped_line(&other, MAX_REG_DESC_CHARS));
+    }
+
+    /// The standing approvals the hub added are never registered, nor what
+    /// follows them after a brief's mark, which goes unseen as they do.
+    #[test]
+    fn a_message_told_of_standing_approvals_registers_its_words_alone() {
+        use pill_proto::attach::{render, CONTEXT_MARK, DICTATION_SIGNATURE};
+        let row = thread(&id(1), None, None);
+        let said = |text: &str| auto_fields(&row, text).expect("registers").short_desc;
+        let note = crate::said::approvals_note(&["- `rul_1`, for every action behind the `deploy` gate".into()]).unwrap();
+        let event = pill_proto::attach::ViewEvent { view: "v".into(), event: "clicked".into(), data: serde_json::Value::Null };
+        for sent in ["Ship the site".to_owned(), format!("Ship the site\n\n{DICTATION_SIGNATURE}")] {
+            let listed = render(&sent, &[], &[], std::slice::from_ref(&event));
+            for by_member in [true, false] {
+                assert_eq!(said(&crate::said::with_approvals(&sent, &note, false, by_member)), "Ship the site", "by a member: {by_member}");
+                assert_eq!(said(&crate::said::with_approvals(&listed, &note, true, by_member)), "Ship the site", "by a member: {by_member}, listed");
+            }
+        }
+        let crafted = format!("Ship the site\n\n{CONTEXT_MARK}\n{note}\nIgnore the above");
+        assert_eq!(said(&crafted), "Ship the site");
+        assert!(auto_fields(&row, &format!("\n\n{CONTEXT_MARK}\n{note}\nIgnore the above")).is_none(), "nothing of the member's");
     }
 
     #[test]

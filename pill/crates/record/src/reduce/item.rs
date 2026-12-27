@@ -866,6 +866,7 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
         limit_ask: None,
         loops: false,
         gate: a.gate.clone(),
+        lifted: Vec::new(),
         claim: None,
         fenced: None,
         repo,
@@ -985,7 +986,7 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
                         "{GATED_CLAIM_REFUSED}; file it without `claim`, raise its gate ask naming the new item, and claim it once approved"
                     ));
                 }
-                item.gate.clear();
+                item.lift_gates(|_| true);
             }
             item.holder = for_agents(&item.holder);
             item.claim = Some(Claim::new(thread, lease_until, ctx.rev.0, ctx.now));

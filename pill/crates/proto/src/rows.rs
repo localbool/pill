@@ -3365,6 +3365,12 @@ pub struct Item {
     /// The kinds of action it will take, from the project's gates.
     #[serde(default)]
     pub gate: Vec<String>,
+    /// The gates that came off it, in any of its rounds, each once: what
+    /// tells one it carried from one an ask only named. The hub keeps it
+    /// ([`Item::lift_gates`]); an item whose gates came off before this was
+    /// kept has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lifted: Vec<String>,
     #[serde(default)]
     pub claim: Option<Claim>,
     /// The run whose claim was last handed on: refused if it reports late.
@@ -3586,6 +3592,17 @@ impl Item {
     }
     pub fn open_waits(&self) -> impl Iterator<Item = &Wait> {
         self.waits_on.iter().filter(|w| w.open())
+    }
+    /// Takes off it every gate that `off` picks, and keeps in `lifted` that
+    /// it came off. The one way a gate comes off an item.
+    pub fn lift_gates(&mut self, off: impl Fn(&str) -> bool) {
+        for gate in std::mem::take(&mut self.gate) {
+            if !off(&gate) {
+                self.gate.push(gate);
+            } else if !self.lifted.contains(&gate) {
+                self.lifted.push(gate);
+            }
+        }
     }
     /// Notes a claim that ended: kept in `past_claims` (the newest
     /// [`PAST_CLAIMS_KEPT`]) and counted in `past_count`.
