@@ -1,0 +1,650 @@
+// The live-operations probe (pill/scripts/pill-link-ops-probe.mjs) against stand-ins on loopback for every host it asks,
+// each answering as production did on 2026-12-27 but for what a test breaks. Nothing here leaves the machine.
+//
+//   node --test pill/scripts/test/pill-link-ops-probe.test.mjs
+
+import { after, before, beforeEach, test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
+import { BUDGETS, ORIGINS, PROBE_ID, clean, entryScript, exitFor, gate, loadState, parseCsp, run, saveState, table } from "../pill-link-ops-probe.mjs";
+
+const TOOL = resolve(import.meta.dirname, "../pill-link-ops-probe.mjs");
+const COMMIT = "c".repeat(40);
+const OLD_COMMIT = "d".repeat(40);
+const TOKEN = "test-token-never-printed";
+const NOW = Date.parse("2026-12-27T15:00:00Z");
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+const HSTS = "max-age=31536000; includeSubDomains";
+const BASE = { "strict-transport-security": HSTS, "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" };
+const RELAY = { ...BASE, "x-frame-options": "DENY" };
+const LOCKED = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const APP_CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'";
+const CALLBACK_CSP = "default-src 'none'; script-src 'sha256-EPzktzIsQfZBlnRNhe46HdYnDWpSMPdMyWw4VpgEH7g='; frame-ancestors 'none'; base-uri 'none'";
+const SECRETS_CSP = "default-src 'none'; script-src 'self'; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const STORE = "no-store, no-cache, must-revalidate";
+const APP = { ...BASE, "cache-control": STORE, "permissions-policy": "camera=()", "content-security-policy": APP_CSP };
+const JS = "application/javascript";
+const HTML = "text/html; charset=utf-8";
+const JSON_TYPE = { "content-type": "application/json" };
+
+const page = (script) => `<!doctype html><!-- <script type="module" src="/assets/old-AAAAAAAA.js"></script> --><script src="/boot-guard.js"></script><script type="module" crossorigin src="${script}"></script>`;
+const deployment = (commit, more = {}) => ({
+  short_id: "175f6b82",
+  created_on: "2026-12-27T14:36:56Z",
+  latest_stage: { name: "deploy", status: "success" },
+  deployment_trigger: { metadata: { commit_hash: commit } },
+  aliases: ["https://app.pill.link"],
+  ...more,
+});
+const relayWorker = (more = {}) => ({ name: "pill-link", observability: { enabled: false, logs: { enabled: false }, traces: { enabled: false } }, logpush: false, tail_consumers: [], ...more });
+const usage = (more = {}) => {
+  const one = (sum) => [{ sum }];
+  return { workers: one({ requests: 1000 }), objects: one({ requests: 2000 }), periods: one({ duration: 30 }), relayWorker: one({ requests: 900, errors: 1 }), relayObjects: one({ requests: 1900, errors: 0 }), ...more };
+};
+
+/** What each host answers, `<METHOD> <path>` to `{status, headers, body}`. */
+function production() {
+  const ok = (headers, body = "") => ({ status: 200, headers, body });
+  const missing = { status: 404, headers: RELAY, body: "not found\n" };
+  return {
+    relay: {
+      "GET /healthz": ok({ ...RELAY, ...JSON_TYPE, "cache-control": "no-store" }, '{"ok":true,"protocol":1,"version":"0.1.0"}'),
+      "GET /.well-known/apple-app-site-association": ok({ ...RELAY, ...JSON_TYPE }, '{"applinks":{"apps":[],"details":[{"appID":"TEAM.dev.pill.app"}]}}'),
+      "GET /.well-known/assetlinks.json": ok({ ...RELAY, ...JSON_TYPE }, '[{"target":{"package_name":"dev.pill.app","sha256_cert_fingerprints":["99:C3"]}}]'),
+      [`HEAD /pair/${PROBE_ID}`]: { status: 303, headers: { ...RELAY, "cache-control": "no-store", "content-security-policy": LOCKED, location: `https://app.pill.link?relay=https%3A%2F%2Fpill.link&hub=${PROBE_ID}` } },
+      [`HEAD /secret/${PROBE_ID}`]: { status: 303, headers: { ...RELAY, "cache-control": "no-store", "content-security-policy": LOCKED, "x-robots-tag": "noindex, nofollow", location: `https://secrets.pill.link/${PROBE_ID}?relay=https%3A%2F%2Fpill.link` } },
+      "GET /v1/hub/connect/invalid-id": { status: 400, headers: RELAY, body: "bad hub id" },
+    },
+    downloads: {
+      "GET /healthz": ok({ ...RELAY, ...JSON_TYPE, "cache-control": "no-store" }, '{"ok":true}'),
+      [`HEAD /pair/${PROBE_ID}`]: missing,
+      "GET /": missing,
+    },
+    app: {
+      "GET /": ok({ ...APP, "content-type": HTML }, page("./assets/index-BRy9KcaM.js")),
+      "HEAD /assets/index-BRy9KcaM.js": ok({ "content-type": JS, "cache-control": "public, max-age=31536000, immutable" }),
+      "GET /oauth/callback": ok({ ...APP, "content-type": HTML, "connection-allowlist": "()", "content-security-policy": CALLBACK_CSP }),
+      "GET /boot-guard.js": ok({ ...APP, "content-type": JS }),
+      "GET /pill-stream-sw.js": ok({ ...APP, "content-type": JS }),
+    },
+    secrets: {
+      "GET /": ok({ ...RELAY, "content-type": HTML, "cache-control": STORE, "x-robots-tag": "noindex", "cross-origin-opener-policy": "same-origin", "content-security-policy": SECRETS_CSP }, page("/assets/index-C94xh8F4.js")),
+      "HEAD /assets/index-C94xh8F4.js": ok({ "content-type": JS }),
+    },
+    releases: { "GET /channels/stable.json": ok(JSON_TYPE, JSON.stringify({ channel: "stable", version: "1.0.2", commit: COMMIT })) },
+    cloudflare: {
+      "GET /client/v4/accounts/acct/pages/projects/pill-app/deployments": ok(JSON_TYPE, JSON.stringify({ result: [deployment(COMMIT)] })),
+      "GET /client/v4/accounts/acct/pages/projects/pill-secrets/deployments": ok(JSON_TYPE, JSON.stringify({ result: [deployment(OLD_COMMIT)] })),
+      "GET /client/v4/accounts/acct/workers/workers": ok(JSON_TYPE, JSON.stringify({ result: [relayWorker()] })),
+      "POST /client/v4/graphql": ok(JSON_TYPE, JSON.stringify({ data: { viewer: { accounts: [usage()] } } })),
+    },
+  };
+}
+
+let hosts;
+let asked;
+const origins = {};
+const servers = [];
+
+before(async () => {
+  for (const name of Object.keys(ORIGINS)) {
+    const server = createServer((req, res) => {
+      const path = req.url.split("?")[0];
+      asked.push({ host: name, method: req.method, path, url: req.url, headers: req.headers });
+      const found = hosts[name][`${req.method} ${path}`];
+      const answer = (typeof found === "function" ? found() : found) ?? { status: 404, headers: {}, body: "nothing here" };
+      if (answer.hangUp) return req.socket.destroy();
+      if (answer.silent) return;
+      res.writeHead(answer.status, answer.headers);
+      res.end(req.method === "HEAD" ? undefined : answer.body);
+    });
+    await new Promise((up) => server.listen(0, "127.0.0.1", up));
+    servers.push(server);
+    origins[name] = `http://127.0.0.1:${server.address().port}`;
+  }
+});
+after(() => {
+  for (const server of servers) {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+beforeEach(() => {
+  hosts = production();
+  asked = [];
+});
+
+const TOKENS = { CLOUDFLARE_API_TOKEN: TOKEN, CLOUDFLARE_ACCOUNT_ID: "acct" };
+const probe = (more = {}) => run({ origins, env: {}, now: NOW, ...more });
+const noCf = async () => {
+  throw new Error("no `cf` CLI on PATH");
+};
+const probeCf = (more = {}) => probe({ cf: true, env: TOKENS, runCf: noCf, ...more });
+const found = (r) => r.anomalies.map((a) => `${a.severity} ${a.id}`);
+/** Changes one answer's headers; null takes one away. */
+const header = (host, key, name, value) => {
+  if (value === null) delete hosts[host][key].headers[name];
+  else hosts[host][key].headers = { ...hosts[host][key].headers, [name]: value };
+};
+const result = (key, value) => (hosts.cloudflare[`GET /client/v4/accounts/acct/${key}`].body = JSON.stringify({ result: value }));
+const analytics = (body, status = 200) => (hosts.cloudflare["POST /client/v4/graphql"] = { status, headers: JSON_TYPE, body: JSON.stringify(body) });
+
+// ------------------------------------------------------------- synthetic
+
+test("every surface well: ok, nothing found, exit 0", async () => {
+  const r = await probe();
+  assert.deepEqual(r.anomalies, []);
+  assert.equal(r.ok, true);
+  assert.equal(r.highest_severity, null);
+  assert.equal(exitFor(r), 0);
+  assert.equal(r.checked_at, "2026-12-27T15:00:00.000Z");
+  assert.equal(r.checks.length, 17);
+  assert.ok(r.checks.every((c) => c.status === "pass" && Number.isInteger(c.latency_ms)));
+  assert.deepEqual(new Set(r.checks.map((c) => c.surface)), new Set(["relay", "downloads", "app", "secrets", "releases"]));
+  assert.match(table(r), /^STATUS +MS +CHECK +DETAIL\npass +\d+ +relay\.healthz +200\n[\s\S]*\nOK {2}17 passed, 0 failed, 0 skipped/);
+});
+
+test("only reads, and asks for the probe id by HEAD alone, so no visit is counted and no Durable Object woken", async () => {
+  await probeCf();
+  assert.ok(asked.every((a) => ["GET", "HEAD"].includes(a.method) || a.path === "/client/v4/graphql"));
+  const ids = asked.filter((a) => a.path.includes(PROBE_ID));
+  assert.equal(ids.length, 3);
+  assert.ok(ids.every((a) => a.method === "HEAD"));
+  assert.match(PROBE_ID, /^[a-z2-7]{32}$/);
+  assert.ok(asked.every((a) => !a.headers.upgrade));
+});
+
+test("the Cloudflare token goes to Cloudflare alone, and is in no report", async () => {
+  const r = await probeCf();
+  assert.ok(asked.filter((a) => a.headers.authorization).every((a) => a.host === "cloudflare"));
+  assert.ok(asked.filter((a) => a.host === "cloudflare").every((a) => a.headers.authorization === `Bearer ${TOKEN}`));
+  assert.ok(!JSON.stringify(r).includes(TOKEN));
+});
+
+const BROKEN = [
+  ["relay down", () => (hosts.relay["GET /healthz"] = { status: 503, headers: {} }), ["P0 relay.healthz:status"]],
+  ["relay hangs up", () => (hosts.relay["GET /healthz"] = { hangUp: true }), ["P0 relay.healthz:unreachable"]],
+  ["relay healthz not ok", () => (hosts.relay["GET /healthz"].body = '{"ok":true,"protocol":2}'), ["P0 relay.healthz:body"]],
+  ["relay healthz null", () => (hosts.relay["GET /healthz"].body = "null"), ["P0 relay.healthz:body"]],
+  ["relay healthz not JSON", () => (hosts.relay["GET /healthz"].body = "<html>"), ["P0 relay.healthz:json"]],
+  ["relay header drift", () => header("relay", "GET /healthz", "x-frame-options", "SAMEORIGIN"), ["P2 relay.healthz:header:x-frame-options"]],
+  ["relay HSTS cut short", () => header("relay", "GET /healthz", "strict-transport-security", "max-age=0"), ["P2 relay.healthz:header:strict-transport-security"]],
+  ["apple association empty", () => (hosts.relay["GET /.well-known/apple-app-site-association"].body = '{"applinks":{"details":[]}}'), ["P1 relay.apple-app-site-association:body"]],
+  ["assetlinks without a fingerprint", () => (hosts.relay["GET /.well-known/assetlinks.json"].body = '[{"target":{"package_name":"x","sha256_cert_fingerprints":[]}}]'), ["P1 relay.assetlinks:body"]],
+  ["assetlinks gone", () => delete hosts.relay["GET /.well-known/assetlinks.json"], ["P1 relay.assetlinks:status"]],
+  ["pair redirects elsewhere", () => header("relay", `HEAD /pair/${PROBE_ID}`, "location", "https://evil.example/"), ["P0 relay.pair-redirect:location"]],
+  ["pair redirects nowhere", () => header("relay", `HEAD /pair/${PROBE_ID}`, "location", null), ["P0 relay.pair-redirect:location"]],
+  ["pair answers a page", () => (hosts.relay[`HEAD /pair/${PROBE_ID}`].status = 200), ["P0 relay.pair-redirect:status"]],
+  ["pair without a CSP", () => header("relay", `HEAD /pair/${PROBE_ID}`, "content-security-policy", null), ["P0 relay.pair-redirect:csp"]],
+  ["pair rate limited", () => (hosts.relay[`HEAD /pair/${PROBE_ID}`].status = 429), ["P1 relay.pair-redirect:status"]],
+  ["secret redirect broken", () => header("relay", `HEAD /secret/${PROBE_ID}`, "location", `https://app.pill.link/secret/${PROBE_ID}`), ["P0 relay.secret-redirect:location"]],
+  ["secret redirect indexed", () => header("relay", `HEAD /secret/${PROBE_ID}`, "x-robots-tag", null), ["P2 relay.secret-redirect:header:x-robots-tag"]],
+  ["hub connect gone", () => delete hosts.relay["GET /v1/hub/connect/invalid-id"], ["P0 relay.hub-connect:status"]],
+  ["downloads host pairs", () => (hosts.downloads[`HEAD /pair/${PROBE_ID}`] = { status: 303, headers: { location: "https://app.pill.link" } }), ["P0 downloads.isolation-pair:status"]],
+  ["downloads host has a page", () => (hosts.downloads["GET /"] = { status: 200, headers: {} }), ["P0 downloads.isolation-root:status"]],
+  ["app without a CSP", () => header("app", "GET /", "content-security-policy", null), ["P0 app.root:csp"]],
+  ["app CSP weakened", () => header("app", "GET /", "content-security-policy", APP_CSP.replace("default-src 'self'", "default-src 'self' https:")), ["P0 app.root:csp"]],
+  ["app scripts let loose", () => header("app", "GET /", "content-security-policy", APP_CSP.replace("'wasm-unsafe-eval'", "'unsafe-inline'")), ["P0 app.root:csp"]],
+  ["app scripts from another host", () => header("app", "GET /", "content-security-policy", APP_CSP.replace("'wasm-unsafe-eval'", "'wasm-unsafe-eval' https://evil.example")), ["P0 app.root:csp"]],
+  ["app scripts from any host", () => header("app", "GET /", "content-security-policy", APP_CSP.replace("'wasm-unsafe-eval'", "'wasm-unsafe-eval' https://*")), ["P0 app.root:csp"]],
+  ["app scripts by another directive", () => header("app", "GET /", "content-security-policy", `${APP_CSP}; script-src-elem *`), ["P0 app.root:csp"]],
+  ["app without HSTS", () => header("app", "GET /", "strict-transport-security", null), ["P0 app.root:header:strict-transport-security"]],
+  ["app page cached", () => header("app", "GET /", "cache-control", "public, max-age=600"), ["P1 app.root:header:cache-control"]],
+  ["app deployed in part", () => delete hosts.app["HEAD /assets/index-BRy9KcaM.js"], ["P0 app.entry-script:status"]],
+  ["app script answered by the page", () => header("app", "HEAD /assets/index-BRy9KcaM.js", "content-type", HTML), ["P0 app.entry-script:header:content-type"]],
+  ["app script not immutable", () => header("app", "HEAD /assets/index-BRy9KcaM.js", "cache-control", "no-cache"), ["P2 app.entry-script:header:cache-control"]],
+  ["app page starts nothing", () => (hosts.app["GET /"].body = "<html></html>"), ["P0 app.root:entry-script"]],
+  ["callback may connect", () => header("app", "GET /oauth/callback", "connection-allowlist", null), ["P0 app.oauth-callback:header:connection-allowlist"]],
+  ["callback scripts not pinned", () => header("app", "GET /oauth/callback", "content-security-policy", CALLBACK_CSP.replace("script-src ", "script-src 'self' ")), ["P0 app.oauth-callback:csp"]],
+  ["callback scripts by another directive", () => header("app", "GET /oauth/callback", "content-security-policy", `${CALLBACK_CSP}; script-src-elem *`), ["P0 app.oauth-callback:csp"]],
+  ["boot guard answered by the page", () => header("app", "GET /boot-guard.js", "content-type", HTML), ["P1 app.boot-guard.js:header:content-type"]],
+  ["stream worker gone", () => delete hosts.app["GET /pill-stream-sw.js"], ["P1 app.pill-stream-sw.js:status"]],
+  ["secrets framed", () => header("secrets", "GET /", "x-frame-options", null), ["P0 secrets.root:header:x-frame-options"]],
+  ["secrets CSP lets workers in", () => header("secrets", "GET /", "content-security-policy", SECRETS_CSP.replace("worker-src 'none'", "worker-src 'self'")), ["P0 secrets.root:csp"]],
+  ["secrets scripts from another host", () => header("secrets", "GET /", "content-security-policy", SECRETS_CSP.replace("script-src 'self'", "script-src 'self' *.evil.example")), ["P0 secrets.root:csp"]],
+  ["secrets handlers by another directive", () => header("secrets", "GET /", "content-security-policy", `${SECRETS_CSP}; script-src-attr 'unsafe-inline'`), ["P0 secrets.root:csp"]],
+  ["secrets script gone", () => delete hosts.secrets["HEAD /assets/index-C94xh8F4.js"], ["P0 secrets.entry-script:status"]],
+  ["release manifest down", () => (hosts.releases["GET /channels/stable.json"] = { status: 500, headers: {} }), ["P1 releases.stable:status"]],
+  ["release manifest names no commit", () => (hosts.releases["GET /channels/stable.json"].body = '{"channel":"stable","version":"1.0.2"}'), ["P1 releases.stable:body"]],
+];
+for (const [name, breaks, wanted] of BROKEN) {
+  test(`found: ${name}`, async () => {
+    breaks();
+    const r = await probe();
+    assert.deepEqual(found(r), wanted);
+    assert.equal(r.ok, false);
+    assert.equal(r.highest_severity, wanted[0].slice(0, 2));
+    assert.equal(exitFor(r), wanted[0].startsWith("P0") ? 2 : 1);
+    assert.match(table(r), new RegExp(`^${wanted[0].slice(0, 2)} `, "m"));
+  });
+}
+
+test("one dropped connection or one 5xx is asked again, not told", async () => {
+  const well = hosts.relay["GET /healthz"];
+  for (const first of [{ hangUp: true }, { status: 502, headers: {} }]) {
+    let times = 0;
+    hosts.relay["GET /healthz"] = () => (times++ ? well : first);
+    assert.deepEqual(found(await probe()), []);
+    assert.equal(times, 2);
+  }
+});
+
+test("a surface that never answers is told within the timeouts, and the deadline bounds the run", async () => {
+  hosts.app["GET /"] = { silent: true };
+  let r = await probe({ timeoutMs: 100 });
+  assert.deepEqual(found(r), ["P0 app.root:unreachable"]);
+  assert.match(r.anomalies[0].detail, /timed out/);
+  assert.deepEqual(r.skipped.map((s) => s.check), ["app.entry-script"]);
+
+  const started = performance.now();
+  r = await probe({ timeoutMs: 60_000, deadlineMs: 300 });
+  assert.deepEqual(found(r), ["P0 app.root:unreachable"]);
+  assert.ok(performance.now() - started < 5000);
+});
+
+test("--no-check-release leaves the manifest alone", async () => {
+  const r = await probe({ release: false });
+  assert.equal(r.ok, true);
+  assert.ok(asked.every((a) => a.host !== "releases"));
+});
+
+// ------------------------------------------------------------ Cloudflare
+
+test("Cloudflare well: release aligned, logging off, usage read", async () => {
+  const r = await probeCf();
+  assert.deepEqual(r.anomalies, []);
+  assert.deepEqual(r.skipped, []);
+  assert.deepEqual(r.checks.find((c) => c.id === "cloudflare.usage").usage, {
+    worker_requests: 1000, do_requests: 2000, do_gb_seconds: 30, relay_worker_requests: 900, relay_worker_errors: 1, relay_do_requests: 1900, relay_do_errors: 0,
+  });
+});
+
+test("the app behind the stable release is P1", async () => {
+  result("pages/projects/pill-app/deployments", [deployment(OLD_COMMIT)]);
+  const r = await probeCf();
+  assert.deepEqual(found(r), ["P1 cloudflare.pill-app-release:drift"]);
+  assert.equal(r.anomalies[0].detail, "app.pill.link is at ddddddddd, stable v1.0.2 is ccccccccc");
+});
+
+test("a rolled-back app is judged by the deployment its domain is on, not the newest", async () => {
+  result("pages/projects/pill-app/deployments", [deployment(COMMIT, { aliases: null }), deployment(OLD_COMMIT, { created_on: "2026-12-27T08:00:00Z" })]);
+  assert.deepEqual(found(await probeCf()), ["P1 cloudflare.pill-app-release:drift"]);
+});
+
+test("no deployment listed holds the app's domain: alignment is not known, and that is told", async () => {
+  result("pages/projects/pill-app/deployments", [deployment(COMMIT, { aliases: null })]);
+  const r = await probeCf();
+  assert.deepEqual(found(r), ["P2 cloudflare.access:unavailable"]);
+  assert.deepEqual(r.skipped, [{ check: "cloudflare.pill-app-release", reason: "no deployment listed is the one app.pill.link is on" }]);
+});
+
+test("a failed newest deployment of either project is P1, in whatever order they are listed", async () => {
+  const failed = { created_on: "2026-12-27T15:00:00Z", aliases: null, latest_stage: { name: "deploy", status: "failure" } };
+  result("pages/projects/pill-app/deployments", [deployment(COMMIT), deployment(COMMIT, failed)]);
+  result("pages/projects/pill-secrets/deployments", [deployment(COMMIT, failed), deployment(COMMIT)]);
+  assert.deepEqual(found(await probeCf()), ["P1 cloudflare.pill-app-deploy:deploy", "P1 cloudflare.pill-secrets-deploy:deploy"]);
+});
+
+test("the release not known: alignment is skipped, not guessed", async () => {
+  hosts.releases["GET /channels/stable.json"] = { status: 404, headers: {} };
+  const r = await probeCf();
+  assert.deepEqual(found(r), ["P1 releases.stable:status"]);
+  assert.deepEqual(r.skipped, [{ check: "cloudflare.pill-app-release", reason: "the stable release is not known" }]);
+});
+
+for (const [name, worker, wanted] of [
+  ["observability on", { observability: { enabled: true } }, "P0 cloudflare.relay-worker:logging"],
+  ["logs alone on", { observability: { enabled: false, logs: { enabled: true } } }, "P0 cloudflare.relay-worker:logging"],
+  ["logpush on", { logpush: true }, "P0 cloudflare.relay-worker:logging"],
+  ["a tail consumer", { tail_consumers: [{ service: "x" }] }, "P0 cloudflare.relay-worker:logging"],
+  ["observability not said", { observability: undefined }, "P1 cloudflare.relay-worker:logging-unknown"],
+  ["the Worker gone", { name: "another" }, "P0 cloudflare.relay-worker:missing"],
+]) {
+  test(`the relay Worker: ${name}`, async () => {
+    result("workers/workers", [relayWorker(worker)]);
+    assert.deepEqual(found(await probeCf()), [wanted]);
+  });
+}
+
+test("the relay Worker is found past the first page", async () => {
+  const pages = [Array.from({ length: 100 }, (_, i) => ({ name: `w${i}` })), [relayWorker({ observability: { enabled: true } })]];
+  hosts.cloudflare["GET /client/v4/accounts/acct/workers/workers"] = () => ({ status: 200, headers: JSON_TYPE, body: JSON.stringify({ result: pages.shift() }) });
+  assert.deepEqual(found(await probeCf()), ["P0 cloudflare.relay-worker:logging"]);
+});
+
+/** The API refusing every list to a token that may read analytics alone, or listing nothing. */
+const refuseLists = (answer) => {
+  for (const key of Object.keys(hosts.cloudflare)) if (key.startsWith("GET ")) hosts.cloudflare[key] = answer;
+};
+const REFUSED = { status: 403, headers: JSON_TYPE, body: '{"success":false,"result":null}' };
+
+test("a token for analytics alone: the lists come from cf, and usage from the token", async () => {
+  for (const answer of [REFUSED, { status: 200, headers: JSON_TYPE, body: '{"result":[]}' }]) {
+    refuseLists(answer);
+    const calls = [];
+    const runCf = async (args) => {
+      calls.push(args);
+      return JSON.stringify(args.includes("workers") ? [relayWorker({ observability: { enabled: true } })] : [deployment(OLD_COMMIT)]);
+    };
+    const r = await probeCf({ runCf });
+    assert.deepEqual(found(r), ["P0 cloudflare.relay-worker:logging", "P1 cloudflare.pill-app-release:drift"]);
+    assert.deepEqual(r.skipped, []);
+    assert.equal(calls.length, 3);
+  }
+});
+
+test("neither the API nor cf listing: one P2 that says why of both", async () => {
+  refuseLists(REFUSED);
+  const r = await probeCf();
+  assert.deepEqual(found(r), ["P2 cloudflare.access:unavailable"]);
+  assert.match(r.anomalies[0].detail, /Cloudflare's API: 403; no `cf` CLI on PATH/);
+  assert.equal(r.skipped.length, 4);
+});
+
+test("usage: each budget headed past 70% of its alert, and a high error rate, are P1", async () => {
+  const day = (budget, share) => (budget * share) / 30;
+  analytics({ data: { viewer: { accounts: [usage({ workers: [{ sum: { requests: day(BUDGETS.worker_requests, 0.71) } }], objects: [{ sum: { requests: day(BUDGETS.do_requests, 0.69) } }], periods: [{ sum: { duration: day(BUDGETS.do_gb_seconds, 0.4) } }, { sum: { duration: day(BUDGETS.do_gb_seconds, 0.4) } }], relayWorker: [{ sum: { requests: 10_000, errors: 100 } }], relayObjects: [{ sum: { requests: 10, errors: 9 } }] })] } } });
+  assert.deepEqual(found(await probeCf()), ["P1 cloudflare.usage:budget:do_gb_seconds", "P1 cloudflare.usage:budget:worker_requests", "P1 cloudflare.usage:errors:worker"]);
+});
+
+test("usage without a token that may read it is skipped; a query that fails otherwise is told", async () => {
+  for (const [body, status] of [[{}, 403], [{ data: null, errors: [{ message: "no", extensions: { code: "authz" } }] }, 200]]) {
+    analytics(body, status);
+    const r = await probeCf();
+    assert.deepEqual(found(r), []);
+    assert.deepEqual(r.skipped, [{ check: "cloudflare.usage", reason: "the token may not read analytics" }]);
+  }
+  analytics({ data: null, errors: [{ message: 'unknown field "duration"' }] });
+  assert.deepEqual(found(await probeCf()), ["P2 cloudflare.usage:query"]);
+});
+
+test("Cloudflare not answering is one P2 and the checks skipped, never a crash", async () => {
+  const r = await probe({ cf: true, runCf: async () => { throw new Error("cf exited 1: not signed in as someone@example.com"); } });
+  assert.deepEqual(found(r), ["P2 cloudflare.access:unavailable"]);
+  assert.equal(r.skipped.length, 5);
+  assert.ok(!JSON.stringify(r).includes("someone@example.com"));
+  assert.deepEqual(found(await probe({ cf: true, runCf: async () => "not json" })), ["P2 cloudflare.access:unavailable"]);
+  assert.deepEqual(found(await probe({ cf: true, runCf: async () => "[]" })), ["P2 cloudflare.access:unavailable"]);
+});
+
+// ----------------------------------------------------------------- parts
+
+test("clean leaves words alone and takes out addresses, tokens, long ids and link fragments", () => {
+  assert.equal(clean("the token may not read analytics"), "the token may not read analytics");
+  assert.equal(clean(`a\n\tb ${PROBE_ID}`), `a b ${PROBE_ID}`);
+  assert.equal(clean("Bearer abc.def me@example.com token=xyz"), "Bearer [secret] [email] token=[secret]");
+  assert.equal(clean(`/accounts/${"0123456789abcdef".repeat(2)}/x https://app.pill.link/#k=1&t=2`), "/accounts/[opaque]/x https://app.pill.link/#[fragment]");
+  assert.equal(clean("é ".repeat(300)).length, 201);
+});
+
+test("a policy's first directive of a name counts, and any one of several policies is enough", () => {
+  assert.deepEqual(parseCsp("default-src 'none'; default-src *")[0].get("default-src"), ["'none'"]);
+  assert.equal(parseCsp("default-src 'none', script-src 'self'").length, 2);
+});
+
+test("the entry script is a hashed module script on the page's own origin, not one in a comment", () => {
+  const at = (src) => entryScript(page(src), "https://app.pill.link/")?.href ?? null;
+  assert.equal(at("./assets/index-BRy9KcaM.js"), "https://app.pill.link/assets/index-BRy9KcaM.js");
+  for (const other of ["https://evil.example/assets/index-BRy9KcaM.js", "//evil.example/assets/index-BRy9KcaM.js", "/assets/../index-BRy9KcaM.js", "/assets/index.js"]) assert.equal(at(other), null, other);
+});
+
+// ------------------------------------------------------------------ gate
+
+/** A gate over made-up runs: `step(minutes, anomalies, others)` is what it says then. `others`: a check's id to how it went. */
+function gated(cooldownMs = 6 * HOUR) {
+  let state = { version: 1, findings: {} };
+  return (minutes, anomalies = [], others = {}) => {
+    const now = NOW + minutes * MINUTE;
+    const ids = new Set(["relay.healthz", "app.root", ...anomalies.map(([, id]) => id.split(":")[0])]);
+    const r = {
+      checked_at: new Date(now).toISOString(),
+      checks: [...ids].map((id) => ({ id, status: "pass", ...others[id] })),
+      anomalies: anomalies.map(([severity, id]) => ({ severity, id, detail: "x" })),
+      skipped: [],
+    };
+    const next = gate(structuredClone(state), r, { now, cooldownMs });
+    state = JSON.parse(JSON.stringify(next.state));
+    return next.alert;
+  };
+}
+
+test("gate: nothing wrong says nothing", () => {
+  const step = gated();
+  assert.equal(step(0), null);
+  assert.equal(step(5), null);
+});
+
+test("gate: a P0 is told at once, a P1 or P2 on its second run in a row", () => {
+  assert.equal(gated()(0, [["P0", "relay.healthz:status"]]).kind, "alert");
+  for (const severity of ["P1", "P2"]) {
+    const step = gated();
+    const bad = [[severity, "app.root:header"]];
+    assert.equal(step(0, bad), null);
+    const alert = step(5, bad);
+    assert.equal(alert.highest_severity, severity);
+    assert.deepEqual(alert.new, ["app.root:header"]);
+    assert.equal(alert.anomalies[0].strikes, 2);
+    assert.equal(alert.anomalies[0].first_seen, "2026-12-27T15:00:00.000Z");
+    assert.equal(alert.fingerprint, `${severity} app.root:header`);
+  }
+});
+
+test("gate: a blip that clears before its second run is never told, nor its end", () => {
+  const step = gated();
+  const bad = [["P1", "app.root:header"]];
+  assert.equal(step(0, bad), null);
+  assert.equal(step(5), null);
+  assert.equal(step(10, bad), null);
+  assert.equal(step(15), null);
+});
+
+test("gate: what was told is quiet until the cooldown has passed, then told again", () => {
+  const step = gated();
+  const bad = [["P0", "relay.healthz:status"]];
+  assert.ok(step(0, bad));
+  assert.equal(step(5, bad), null);
+  assert.equal(step(359, bad), null);
+  assert.ok(step(360, bad));
+  assert.equal(step(365, bad), null);
+});
+
+test("gate: getting worse, or something new, is told within the cooldown; getting better is not", () => {
+  const step = gated();
+  assert.equal(step(0, [["P1", "app.root:status"]]), null);
+  assert.ok(step(5, [["P1", "app.root:status"]]));
+  const worsened = step(10, [["P0", "app.root:status"]]);
+  assert.deepEqual([worsened.new, worsened.highest_severity], [["app.root:status"], "P0"]);
+  assert.equal(step(15, [["P1", "app.root:status"]]), null);
+  const both = step(20, [["P0", "relay.healthz:status"], ["P1", "app.root:status"]]);
+  assert.deepEqual(both.new, ["relay.healthz:status"]);
+  assert.equal(both.anomalies.length, 2);
+});
+
+test("gate: a P1 on its first run beside a P0 is named as pending", () => {
+  const alert = gated()(0, [["P0", "relay.healthz:status"], ["P1", "app.root:header"]]);
+  assert.deepEqual(alert.anomalies.map((a) => a.id), ["relay.healthz:status"]);
+  assert.deepEqual(alert.pending, ["app.root:header"]);
+});
+
+test("gate: the end of what was told is told once, and it starts over after", () => {
+  const step = gated();
+  assert.ok(step(0, [["P0", "relay.healthz:status"]]));
+  const over = step(5);
+  assert.equal(over.kind, "recovered");
+  assert.deepEqual(over.anomalies, []);
+  assert.deepEqual(over.recovered, [{ id: "relay.healthz:status", severity: "P0", first_seen: "2026-12-27T15:00:00.000Z" }]);
+  assert.equal(step(10), null);
+  assert.equal(step(15, [["P0", "relay.healthz:status"]]).kind, "alert");
+});
+
+test("gate: a check that could not look is not a recovery", () => {
+  for (const blind of [{ status: "skip" }, { status: "fail", partial: true }]) {
+    const step = gated();
+    assert.ok(step(0, [["P0", "app.root:csp"]]));
+    assert.equal(step(5, [], { "app.root": blind }), null);
+    assert.equal(step(10, [["P0", "app.root:csp"]]), null);
+    assert.equal(step(15).kind, "recovered");
+  }
+});
+
+test("gate: a run that finds the surface down keeps the header it can no longer see", async () => {
+  header("app", "GET /", "content-security-policy", null);
+  const state = gate({ version: 1, findings: {} }, await probe(), { now: NOW, cooldownMs: HOUR }).state;
+  hosts.app["GET /"] = { status: 503, headers: {} };
+  const { alert } = gate(state, await probe(), { now: NOW, cooldownMs: HOUR });
+  assert.deepEqual(alert.new, ["app.root:status"]);
+  assert.deepEqual(alert.recovered, []);
+});
+
+test("gate: logging that Cloudflare no longer speaks of is not logging turned off", async () => {
+  const states = [{ version: 1, findings: {} }];
+  const step = async (observability) => {
+    result("workers/workers", [relayWorker({ observability })]);
+    const { state, alert } = gate(states.at(-1), await probeCf(), { now: NOW, cooldownMs: HOUR });
+    states.push(state);
+    return alert;
+  };
+  assert.deepEqual((await step({ enabled: true })).new, ["cloudflare.relay-worker:logging"]);
+  assert.equal(await step(undefined), null);
+  assert.deepEqual((await step({ enabled: false })).recovered.map((f) => f.id), ["cloudflare.relay-worker:logging"]);
+});
+
+test("gate: an alert is never read as a skip by the routine", () => {
+  const alert = gated()(0, [["P0", "relay.healthz:status"]]);
+  assert.ok(!("skip" in alert) && !("trigger" in alert));
+});
+
+test("state: kept whole, read back, and started afresh when it does not read", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pill-link-ops-"));
+  try {
+    const path = join(dir, "deep", "state.json");
+    assert.deepEqual(loadState(path), { version: 1, findings: {} });
+    const state = { version: 1, findings: { "app.root:csp": { severity: "P0", strikes: 1 } } };
+    saveState(path, state);
+    assert.deepEqual(loadState(path), state);
+    assert.deepEqual(readdirSync(join(dir, "deep")), ["state.json"]);
+    for (const bad of ["", "{", "null", '{"version":2,"findings":{}}', '{"version":1,"findings":{"a":{}}}']) {
+      writeFileSync(path, bad);
+      const said = [];
+      assert.deepEqual(loadState(path, (w) => said.push(w)), { version: 1, findings: {} });
+      assert.equal(said.length, 1);
+    }
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+// ------------------------------------------------------------------- CLI
+
+const cli = (args, env = {}) =>
+  new Promise((done) => {
+    const at = Object.entries(origins).flatMap(([name, url]) => ["--origin", `${name}=${url}`]);
+    const child = spawn(process.execPath, [TOOL, ...at, ...args], { env: { PATH: process.env.PATH, ...env } });
+    const out = { stdout: "", stderr: "" };
+    for (const name of ["stdout", "stderr"]) child[name].setEncoding("utf8").on("data", (text) => (out[name] += text));
+    child.on("close", (code) => done({ code, ...out }));
+  });
+
+test("CLI: the table and --json, exit 0, 1 or 2 by what is found", async () => {
+  let r = await cli([]);
+  assert.deepEqual([r.code, r.stderr], [0, ""]);
+  assert.match(r.stdout, /^STATUS/);
+  header("relay", "GET /healthz", "x-frame-options", null);
+  r = await cli(["--json"]);
+  assert.equal(r.code, 1);
+  const report = JSON.parse(r.stdout);
+  assert.deepEqual(Object.keys(report), ["checked_at", "ok", "highest_severity", "summary", "checks", "anomalies", "skipped"]);
+  assert.equal(report.highest_severity, "P2");
+  hosts.downloads["GET /"].status = 200;
+  assert.equal((await cli(["--json"])).code, 2);
+});
+
+test("CLI --gate: silent when well, one JSON line and exit 0 when not, silent again, then the end", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pill-link-ops-"));
+  try {
+    const args = ["--gate", "--state-file", join(dir, "state.json")];
+    assert.deepEqual(await cli(args), { code: 0, stdout: "", stderr: "" });
+    const well = hosts.downloads["GET /"];
+    hosts.downloads["GET /"] = { status: 200, headers: {} };
+    const told = await cli(args);
+    assert.equal(told.code, 0);
+    assert.equal(told.stdout.trim().split("\n").length, 1);
+    assert.equal(JSON.parse(told.stdout).highest_severity, "P0");
+    assert.deepEqual(await cli(args), { code: 0, stdout: "", stderr: "" });
+    assert.equal((await cli([...args, "--cooldown-minutes", "0"])).stdout === "", false);
+    hosts.downloads["GET /"] = well;
+    assert.equal(JSON.parse((await cli(args)).stdout).kind, "recovered");
+    assert.deepEqual(await cli(args), { code: 0, stdout: "", stderr: "" });
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("CLI --gate: a state that cannot be read or kept is told in the alert with exit 0, and fails the gate only with no alert", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pill-link-ops-"));
+  try {
+    // Under a link to nowhere: no state yet, and nowhere to put one.
+    symlinkSync(join(dir, "nowhere", "at-all"), join(dir, "link"));
+    // A folder where the state file goes: it reads as an error, not as no state yet.
+    const paths = [join(dir, "link", "state.json"), dir];
+    for (const path of paths) {
+      const quiet = await cli(["--gate", "--state-file", path]);
+      assert.deepEqual([quiet.code, quiet.stdout], [1, ""]);
+      assert.notEqual(quiet.stderr, "");
+    }
+    hosts.downloads["GET /"].status = 200;
+    for (const path of paths) {
+      const told = await cli(["--gate", "--state-file", path]);
+      assert.equal(told.code, 0);
+      const alert = JSON.parse(told.stdout);
+      assert.equal(alert.highest_severity, "P0");
+      assert.match(alert.state_error, /^E[A-Z]+/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("CLI --cf: the cf CLI is run by argv, as the profile named and without the token, with every argument whole", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pill-link-ops-"));
+  try {
+    const stub = join(dir, "cf");
+    const log = join(dir, "argv");
+    writeFileSync(stub, `#!${process.execPath}
+const { appendFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
+if (process.env.CLOUDFLARE_API_TOKEN || process.env.CF_API_TOKEN) throw new Error("the token outranks --profile");
+if (process.env.CLOUDFLARE_ACCOUNT_ID !== "acct") throw new Error("no account");
+const list = args.includes("workers") ? ${JSON.stringify([relayWorker()])} : ${JSON.stringify([deployment(COMMIT)])};
+console.log(JSON.stringify(list));
+`);
+    chmodSync(stub, 0o755);
+    const profile = "main; touch pwned $(id)";
+    refuseLists(REFUSED);
+    const r = await cli(["--cf", "--json", "--cf-profile", profile], { PATH: `${dir}${delimiter}${process.env.PATH}`, ...TOKENS, CF_API_TOKEN: TOKEN });
+    assert.equal(r.code, 0, r.stdout);
+    assert.deepEqual(JSON.parse(r.stdout).skipped, []);
+    const calls = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(calls.length, 3);
+    assert.ok(calls.every((c) => c[0] === "--profile" && c[1] === profile && c.includes("list")));
+    assert.ok(!existsSync("pwned"));
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("CLI: a wrong argument is 64, and nothing is asked", async () => {
+  for (const args of [["--gate"], ["--state-file", "x"], ["--nope"], ["--timeout-ms", "0"], ["--timeout-ms", "1e3"], ["--origin", "relay=http://pill.link"], ["--origin", "other=https://pill.link"], ["--origin", "relay"]]) {
+    const r = await cli(args);
+    assert.deepEqual([r.code, r.stdout], [64, ""], args.join(" "));
+    assert.notEqual(r.stderr, "");
+  }
+  assert.deepEqual(asked, []);
+});

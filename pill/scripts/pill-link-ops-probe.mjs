@@ -1,0 +1,799 @@
+#!/usr/bin/env node
+// Checks the live hosted surfaces (pill.link, dl.pillusercontent.com, app.pill.link, secrets.pill.link) from outside, and
+// optionally what Cloudflare says of them: the runbook is wiki `ops/pill-link-ops`. Read-only: GET and HEAD, `cf … list`,
+// and one GraphQL query.
+//
+//   node pill/scripts/pill-link-ops-probe.mjs [--json] [--cf] [--no-check-release]
+//        [--timeout-ms 10000] [--deadline-ms 25000] [--cf-profile main] [--origin <surface>=<url>]...
+//   node pill/scripts/pill-link-ops-probe.mjs --gate --state-file <path> [--cooldown-minutes 360] [the above]
+//
+//   --check-release  reads the stable release's version and commit from releases.pill.dev (on unless --no-check-release)
+//   --cf             also checks the Pages deployments, the relay Worker's logging and its usage. Usage needs
+//                    CLOUDFLARE_API_TOKEN (Account Analytics: Read) and CLOUDFLARE_ACCOUNT_ID; without them it is listed under
+//                    `skipped`. The rest asks Cloudflare's API with that token, and the `cf` CLI for whatever the API does
+//                    not list (or with no token): so a host needs `cf` signed in, or a token that may also read Pages and
+//                    Workers Scripts
+//   --origin         where a surface is reached instead: relay, downloads, app, secrets, releases or cloudflare (the tests).
+//                    What it must answer stays production's
+//
+// Severities are the runbook's: P0 a surface down, a broken redirect, a CSP or security header lost, downloads isolation
+// breached, request logging on; P1 the app behind the stable release, a failed deployment, usage or errors high; P2 drift.
+//
+// Exit, without --gate: 0 all well, 2 any P0, 1 only P1 or P2, 64 a wrong argument.
+//
+// --gate is for a routine's gate in `output` mode, where any exit but 0 is a broken gate, not a finding: it exits 0 with
+// nothing on stdout when there is nothing to say, 0 with one JSON object when there is, and 1 only when it could not do its
+// job and has nothing to tell; an alert whose state could not be read or kept says so in `state_error`. A P0 is told on its
+// first run, a P1 or P2 on its second in a row. What was told is not told again until the cooldown has passed or it got
+// worse; its end is told once. A finding whose check could not run is kept as it was: not seen is not recovered.
+// --deadline-ms bounds the whole run, under the 30 s a gate has by default.
+//
+// The probe id is a well-formed hub id nobody has, and is only ever asked for by HEAD: the relay counts no pairing visit for
+// a HEAD, and neither route wakes a Durable Object.
+
+import { execFile } from "node:child_process";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { runDirectly } from "../client/app/tools/run-directly.mjs";
+
+export const PROBE_ID = "a".repeat(32);
+export const ORIGINS = {
+  relay: "https://pill.link",
+  downloads: "https://dl.pillusercontent.com",
+  app: "https://app.pill.link",
+  secrets: "https://secrets.pill.link",
+  releases: "https://releases.pill.dev",
+  cloudflare: "https://api.cloudflare.com",
+};
+const WORKER = "pill-link";
+const RETRY_AFTER_MS = 500;
+const BODY_MOST = 4 * 1024 * 1024;
+const HSTS_LEAST = 31_536_000;
+const DAY_MS = 86_400_000;
+/** The account's Cloudflare usage alerts, a month. Told at this share of one, going by the last day. */
+export const BUDGETS = { worker_requests: 10e9, do_requests: 20e9, do_gb_seconds: 300e6 };
+const BUDGET_SHARE = 0.7;
+/** An error rate is told from this share of requests on, and never on fewer errors than this. */
+const ERROR_SHARE = 0.01;
+const ERRORS_LEAST = 100;
+
+const RANK = { P0: 3, P1: 2, P2: 1 };
+const worse = (a, b) => (RANK[a] ?? 0) > (RANK[b] ?? 0);
+const worst = (list) => list.reduce((top, a) => (worse(a.severity, top) ? a.severity : top), null);
+
+/** Bounded, on one line, and free of anything shaped like an address or a token: what is printed goes to a log and a model. */
+export function clean(text, most = 200) {
+  const said = String(text)
+    .replace(/[\p{Cc}\s]+/gu, " ")
+    .replace(/[^\s@"'<>]+@[^\s@"'<>]+/g, "[email]")
+    .replace(/#\S*/g, "#[fragment]")
+    .replace(/\b(bearer\s+|token\s*[:=]\s*)\S+/gi, "$1[secret]")
+    .replace(/[A-Za-z0-9_-]{32,}/g, (run) => (run === PROBE_ID ? run : "[opaque]"))
+    .trim();
+  return said.length > most ? `${said.slice(0, most)}…` : said;
+}
+
+// ---------------------------------------------------------------- checks
+
+/**
+ * One check's outcome. `anomalies` are what is wrong, each under a code that stays the same from run to run. `partial`: it
+ * failed before all of it was looked at, so what it does not mention is not known to be well.
+ */
+class Check {
+  constructor(surface, name) {
+    Object.assign(this, { id: `${surface}.${name}`, surface, name, latency_ms: null, detail: "", anomalies: [], partial: false, skipped: null });
+  }
+  fail(severity, code, detail) {
+    this.anomalies.push({ severity, code, detail: clean(detail) });
+  }
+  skip(reason) {
+    this.skipped = clean(reason);
+    return this;
+  }
+  get status() {
+    return this.skipped ? "skip" : this.anomalies.length ? "fail" : "pass";
+  }
+}
+
+const why = (e) => {
+  if (e?.name === "TimeoutError" || e?.name === "AbortError") return "timed out";
+  const cause = e?.cause ?? e;
+  return cause?.code ?? cause?.message ?? "failed";
+};
+
+async function readBody(res) {
+  const parts = [];
+  let size = 0;
+  for await (const part of res.body ?? []) {
+    size += part.length;
+    if (size > BODY_MOST) throw new Error(`the body is over ${BODY_MOST} bytes`);
+    parts.push(part);
+  }
+  return Buffer.concat(parts).toString("utf8");
+}
+
+/** Asks once, and once more if it did not answer or answered 5xx, so one dropped connection is not an outage. */
+async function ask(ctx, url, init = {}) {
+  for (let last = false; ; last = true) {
+    const started = performance.now();
+    const signal = AbortSignal.any([AbortSignal.timeout(ctx.timeoutMs), ctx.deadline]);
+    let answer;
+    try {
+      const res = await fetch(url, { redirect: "manual", ...init, headers: { "User-Agent": "pill-link-ops-probe", ...init.headers }, signal });
+      const text = init.method === "HEAD" ? "" : await readBody(res);
+      answer = { status: res.status, headers: res.headers, text, ms: Math.round(performance.now() - started) };
+      if (res.status < 500) return answer;
+    } catch (e) {
+      answer = { error: why(e), ms: Math.round(performance.now() - started) };
+    }
+    if (last || ctx.deadline.aborted) return answer;
+    await new Promise((done) => setTimeout(done, RETRY_AFTER_MS));
+  }
+}
+
+/**
+ * Asks for `path` and looks at the answer. `severity` is what a wrong status is, `down` what no answer or a 5xx is.
+ * `verify(check, answer)` runs only on the status asked for.
+ */
+async function probe(ctx, surface, name, path, { method = "GET", status = 200, severity = "P0", down = "P0" }, verify) {
+  const check = new Check(surface, name);
+  const answer = await ask(ctx, ctx.origins[surface] + path, { method });
+  check.latency_ms = answer.ms;
+  if (answer.error) {
+    check.partial = true;
+    check.fail(down, "unreachable", `${method} ${path}: ${answer.error}`);
+  } else if (answer.status !== status) {
+    check.partial = true;
+    const seen = answer.status >= 500 ? down : answer.status === 429 ? "P1" : severity;
+    check.fail(seen, "status", `${method} ${path}: ${answer.status}, not ${status}`);
+  } else {
+    check.detail = `${status}`;
+    await verify?.(check, answer);
+  }
+  return check;
+}
+
+function json(check, answer, severity) {
+  try {
+    return JSON.parse(answer.text);
+  } catch {
+    check.partial = true;
+    check.fail(severity, "json", "the body is not JSON");
+    return undefined;
+  }
+}
+
+// --------------------------------------------------------------- headers
+
+const has = (value) => (got) => got.toLowerCase().includes(value);
+const is = (value) => (got) => got.trim().toLowerCase() === value;
+const HEADERS = {
+  "cache-control": has("no-store"),
+  "strict-transport-security": (got) => Number(/max-age="?(\d+)/i.exec(got)?.[1] ?? 0) >= HSTS_LEAST,
+  "x-content-type-options": is("nosniff"),
+};
+const NO_STORE = { "cache-control": HEADERS["cache-control"] };
+const TRANSPORT = { "strict-transport-security": HEADERS["strict-transport-security"], "x-content-type-options": HEADERS["x-content-type-options"] };
+
+/** Every header of `wanted` there and as wanted, else an anomaly for each. */
+function headers(check, answer, severity, wanted) {
+  for (const [name, ok] of Object.entries(wanted)) {
+    const got = answer.headers.get(name);
+    if (got === null) check.fail(severity, `header:${name}`, `${name} is missing`);
+    else if (!ok(got)) check.fail(severity, `header:${name}`, `${name} is ${JSON.stringify(got)}`);
+  }
+}
+
+/** The policies of a Content-Security-Policy header (several are joined by commas), each its directives; the first of a name counts. */
+export function parseCsp(header) {
+  return header.split(",").map((policy) => {
+    const directives = new Map();
+    for (const part of policy.split(";")) {
+      const [name, ...values] = part.trim().split(/\s+/);
+      if (name && !directives.has(name.toLowerCase())) directives.set(name.toLowerCase(), values);
+    }
+    return directives;
+  });
+}
+
+const only = (value) => (values) => values.length === 1 && values[0].toLowerCase() === value;
+const NONE = only("'none'");
+const SELF = only("'self'");
+const hashes = (values) => values.length > 0 && values.every((v) => /^'sha256-[A-Za-z0-9+/]+=*'$/.test(v));
+/** These sources and no other, in any order. */
+const exactly = (...sources) => (values) => values.length === sources.length && sources.every((source) => values.some((v) => v.toLowerCase() === source));
+/** What a browser goes by instead of script-src, for `<script>` and for inline handlers: no page here has either. */
+const SCRIPT_OVERRIDES = ["script-src-elem", "script-src-attr"];
+
+/** Each directive as wanted in at least one policy: all of them are enforced, so one is enough. */
+function csp(check, answer, wanted) {
+  const header = answer.headers.get("content-security-policy");
+  if (header === null) return check.fail("P0", "csp", "content-security-policy is missing");
+  const policies = parseCsp(header);
+  const overrides = (name, p) => (name === "script-src" ? SCRIPT_OVERRIDES.filter((other) => p.has(other)) : []);
+  const wrong = Object.entries(wanted).filter(([name, ok]) => !policies.some((p) => p.has(name) && ok(p.get(name)) && !overrides(name, p).length));
+  if (wrong.length) {
+    const one = (p, name) => [p.get(name)?.join(" ") ?? "(missing)", ...overrides(name, p).map((other) => `with ${other} ${p.get(other).join(" ")}`)].join(" ");
+    const said = wrong.map(([name]) => `${name} ${policies.map((p) => one(p, name)).join(" , ")}`);
+    check.fail("P0", "csp", `weakened: ${said.join("; ")}`);
+  }
+}
+
+// -------------------------------------------------------------- surfaces
+
+const LOCKED = { "default-src": NONE, "base-uri": NONE, "form-action": NONE, "frame-ancestors": NONE };
+
+function relayChecks(ctx) {
+  const at = (...args) => probe(ctx, "relay", ...args);
+  return [
+    at("healthz", "/healthz", {}, (c, a) => {
+      const body = json(c, a, "P0");
+      if (body !== undefined && (body?.ok !== true || body.protocol !== 1)) c.fail("P0", "body", "not ok:true, protocol:1");
+      headers(c, a, "P2", { ...HEADERS, "x-frame-options": is("deny") });
+    }),
+    at("apple-app-site-association", "/.well-known/apple-app-site-association", { severity: "P1" }, (c, a) => {
+      const body = json(c, a, "P1");
+      const details = body?.applinks?.details;
+      if (body !== undefined && !(Array.isArray(details) && details.length)) c.fail("P1", "body", "no applinks.details");
+    }),
+    at("assetlinks", "/.well-known/assetlinks.json", { severity: "P1" }, (c, a) => {
+      const body = json(c, a, "P1");
+      const named = (link) => !!link?.target?.package_name && Array.isArray(link.target.sha256_cert_fingerprints) && link.target.sha256_cert_fingerprints.length > 0;
+      if (body !== undefined && !(Array.isArray(body) && body.length && body.every(named))) c.fail("P1", "body", "no target with a package_name and sha256_cert_fingerprints");
+    }),
+    at("pair-redirect", `/pair/${PROBE_ID}`, { method: "HEAD", status: 303 }, (c, a) => {
+      location(c, a, `${ORIGINS.app}?relay=${encodeURIComponent(ORIGINS.relay)}&hub=${PROBE_ID}`);
+      csp(c, a, LOCKED);
+      headers(c, a, "P2", NO_STORE);
+    }),
+    at("secret-redirect", `/secret/${PROBE_ID}`, { method: "HEAD", status: 303 }, (c, a) => {
+      location(c, a, `${ORIGINS.secrets}/${PROBE_ID}?relay=${encodeURIComponent(ORIGINS.relay)}`);
+      csp(c, a, LOCKED);
+      headers(c, a, "P2", { ...NO_STORE, "referrer-policy": is("no-referrer"), "x-robots-tag": has("noindex") });
+    }),
+    // Refused for its id before an upgrade is looked for: the route is there and no Durable Object is.
+    at("hub-connect", "/v1/hub/connect/invalid-id", { status: 400 }),
+  ];
+}
+
+function location(check, answer, start) {
+  const got = answer.headers.get("location");
+  if (!got?.startsWith(start)) check.fail("P0", "location", got === null ? "no Location" : `Location is ${got}`);
+}
+
+function downloadsChecks(ctx) {
+  const at = (...args) => probe(ctx, "downloads", ...args);
+  return [
+    at("healthz", "/healthz", {}, (c, a) => {
+      const body = json(c, a, "P0");
+      if (body !== undefined && body?.ok !== true) c.fail("P0", "body", "not ok:true");
+      headers(c, a, "P2", { ...HEADERS, "x-frame-options": is("deny") });
+    }),
+    at("isolation-pair", `/pair/${PROBE_ID}`, { method: "HEAD", status: 404 }),
+    at("isolation-root", "/", { status: 404 }),
+  ];
+}
+
+/** The first hashed module script of a built page, as a URL on the page's own origin; null if it names none. */
+export function entryScript(html, page) {
+  for (const [tag] of html.replace(/<!--[\s\S]*?-->/g, "").matchAll(/<script\b[^>]*>/gi)) {
+    if (!/\btype\s*=\s*["']?module\b/i.test(tag)) continue;
+    const src = /\bsrc\s*=\s*["']?([^"'\s>]+)/i.exec(tag)?.[1];
+    if (!src || !/^(\.?\/)?assets\/[\w.-]+-[\w-]{6,}\.js$/.test(src)) continue;
+    return new URL(src, page);
+  }
+  return null;
+}
+
+/** A Pages site's `/`, then the script its page starts, whose absence is a deploy that went out in part. */
+async function pageChecks(ctx, surface, verify, asset) {
+  let script = null;
+  const root = await probe(ctx, surface, "root", "/", {}, (c, a) => {
+    headers(c, a, "P0", { "content-type": has("text/html") });
+    verify(c, a);
+    script = entryScript(a.text, `${ctx.origins[surface]}/`);
+    if (!script) c.fail("P0", "entry-script", "the page names no hashed module script in assets/");
+  });
+  if (!script) return [root, new Check(surface, "entry-script").skip("the page named no script to ask for")];
+  const entry = await probe(ctx, surface, "entry-script", script.pathname, { method: "HEAD" }, (c, a) => {
+    // Pages answers a path it does not have with the page itself, 200.
+    headers(c, a, "P0", { "content-type": has("javascript") });
+    headers(c, a, "P2", asset);
+  });
+  return [root, entry];
+}
+
+function appChecks(ctx) {
+  const script = (name) =>
+    probe(ctx, "app", name, `/${name}`, { severity: "P1" }, (c, a) => {
+      headers(c, a, "P1", { "content-type": has("javascript"), ...NO_STORE });
+    });
+  return [
+    pageChecks(
+      ctx,
+      "app",
+      (c, a) => {
+        headers(c, a, "P0", { ...TRANSPORT, "permissions-policy": (got) => got.trim() !== "" });
+        headers(c, a, "P1", NO_STORE);
+        csp(c, a, { "default-src": SELF, "script-src": exactly("'self'", "'wasm-unsafe-eval'"), "object-src": NONE, "base-uri": NONE });
+      },
+      { "cache-control": has("immutable") },
+    ),
+    probe(ctx, "app", "oauth-callback", "/oauth/callback", {}, (c, a) => {
+      headers(c, a, "P0", { "connection-allowlist": is("()") });
+      headers(c, a, "P1", NO_STORE);
+      csp(c, a, { "default-src": NONE, "script-src": hashes, "frame-ancestors": NONE });
+    }),
+    script("boot-guard.js"),
+    script("pill-stream-sw.js"),
+  ];
+}
+
+function secretsChecks(ctx) {
+  return [
+    pageChecks(
+      ctx,
+      "secrets",
+      (c, a) => {
+        headers(c, a, "P0", { ...TRANSPORT, "x-frame-options": is("deny"), "cross-origin-opener-policy": is("same-origin") });
+        headers(c, a, "P1", NO_STORE);
+        headers(c, a, "P2", { "x-robots-tag": has("noindex") });
+        csp(c, a, { ...LOCKED, "script-src": SELF, "worker-src": NONE });
+      },
+      {},
+    ),
+  ];
+}
+
+// --------------------------------------------------- release, Cloudflare
+
+const COMMIT = /^[0-9a-f]{40}$/;
+
+/** The stable release as its manifest names it: `{version, commit}`, or null with the check saying why. */
+async function releaseCheck(ctx) {
+  let release = null;
+  const check = await probe(ctx, "releases", "stable", "/channels/stable.json", { severity: "P1", down: "P1" }, (c, a) => {
+    const body = json(c, a, "P1");
+    if (body === undefined) return;
+    if (body?.channel !== "stable" || typeof body.version !== "string" || !COMMIT.test(body.commit)) return c.fail("P1", "body", "names no stable version and commit");
+    release = { version: clean(body.version, 40), commit: body.commit };
+    c.detail = `v${release.version} ${release.commit.slice(0, 9)}`;
+  });
+  return { check, release };
+}
+
+/** The `cf` CLI, by argv: never a shell. Without the token, which it would use before the profile it is told to. */
+const runCf = (args, { timeout, signal }) =>
+  new Promise((done, failed) => {
+    const { CLOUDFLARE_API_TOKEN, CF_API_TOKEN, ...env } = process.env;
+    execFile("cf", args, { env, timeout, signal, maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (!error) return done(stdout);
+      if (error.code === "ENOENT") return failed(new Error("no `cf` CLI on PATH"));
+      failed(new Error(error.killed || error.name === "AbortError" ? "cf timed out" : `cf exited ${error.code}: ${stderr}`));
+    });
+  });
+
+/** Lists from Cloudflare: over its API with a token and account, and by the CLI without them or where the API lists nothing. */
+function cloudflare(ctx) {
+  const { token, account } = ctx;
+  const byApi = async (path) => {
+    const answer = await ask(ctx, `${ctx.origins.cloudflare}/client/v4/accounts/${encodeURIComponent(account)}${path}`, { headers: { Authorization: `Bearer ${token}` } });
+    if (answer.error || answer.status !== 200) throw new Error(`Cloudflare's API: ${answer.error ?? answer.status}`);
+    const { result } = JSON.parse(answer.text);
+    if (!Array.isArray(result) || !result.length) throw new Error("Cloudflare's API lists nothing");
+    return result;
+  };
+  const byCli = async (args) => JSON.parse(await ctx.runCf(["--profile", ctx.cfProfile, ...args], { timeout: ctx.timeoutMs, signal: ctx.deadline }));
+  const list = async (path, args) => {
+    if (!token || !account) return byCli(args);
+    let refused;
+    try {
+      return await byApi(path);
+    } catch (e) {
+      refused = e;
+    }
+    try {
+      return await byCli(args);
+    } catch (e) {
+      throw new Error(`${refused.message}; ${e.message}`);
+    }
+  };
+  return {
+    deployments: (project) =>
+      list(`/pages/projects/${project}/deployments?env=production&per_page=25`, ["pages", "deployments", "list", "--project-name", project, "--env", "production", "--per-page", "25"]),
+    workers: (page) =>
+      list(`/workers/workers?per_page=100&page=${page}&order_by=name&order=asc`, ["workers", "list", "--per-page", "100", "--page", `${page}`, "--order-by", "name", "--order", "asc"]),
+  };
+}
+
+/** Runs `look(check)`; what it throws is Cloudflare not answering, which `access` tells once for all of them. */
+async function asked(name, refused, look) {
+  const check = new Check("cloudflare", name);
+  const started = performance.now();
+  try {
+    await look(check);
+  } catch (e) {
+    const reason = e instanceof SyntaxError ? "Cloudflare's answer is not JSON" : e.message;
+    refused.push(`${name}: ${reason}`);
+    check.anomalies = [];
+    check.skip(reason);
+  }
+  check.latency_ms = Math.round(performance.now() - started);
+  return check;
+}
+
+function newestFirst(list, what) {
+  if (!Array.isArray(list) || !list.length) throw new Error(`Cloudflare lists no ${what}`);
+  return [...list].sort((a, b) => String(b.created_on).localeCompare(String(a.created_on)));
+}
+
+function deployed(check, list) {
+  const { latest_stage: stage, short_id: id } = list[0];
+  if (stage?.status !== "success") check.fail("P1", "deploy", `the newest production deployment ${id} is at ${stage?.name} ${stage?.status}`);
+}
+
+async function cloudflareChecks(ctx, released) {
+  const from = cloudflare(ctx);
+  const refused = [];
+  const app = from.deployments("pill-app");
+  const checks = await Promise.all([
+    asked("pill-app-deploy", refused, async (c) => {
+      deployed(c, newestFirst(await app, "pill-app deployments"));
+    }),
+    asked("pill-app-release", refused, async (c) => {
+      const release = await released;
+      if (!release) return c.skip("the stable release is not known");
+      const list = newestFirst(await app, "pill-app deployments");
+      // The one the domain is on, which after a rollback is not the newest.
+      const live = list.find((d) => d.aliases?.includes(ORIGINS.app));
+      if (!live) throw new Error("no deployment listed is the one app.pill.link is on");
+      const commit = live.deployment_trigger?.metadata?.commit_hash;
+      c.detail = `v${release.version} ${release.commit.slice(0, 9)}`;
+      if (commit !== release.commit) c.fail("P1", "drift", `app.pill.link is at ${String(commit).slice(0, 9)}, stable v${release.version} is ${release.commit.slice(0, 9)}`);
+    }),
+    asked("pill-secrets-deploy", refused, async (c) => {
+      deployed(c, newestFirst(await from.deployments("pill-secrets"), "pill-secrets deployments"));
+    }),
+    asked("relay-worker", refused, async (c) => {
+      let worker;
+      for (let page = 1; !worker && page <= 20; page++) {
+        const list = await from.workers(page);
+        if (!Array.isArray(list) || (page === 1 && !list.length)) throw new Error("Cloudflare lists no Workers");
+        worker = list.find((w) => w.name === WORKER);
+        if (list.length < 100) break;
+      }
+      if (!worker) {
+        c.partial = true;
+        return c.fail("P0", "missing", `no Worker is named ${WORKER}`);
+      }
+      logging(c, worker);
+    }),
+    usageCheck(ctx),
+  ]);
+  const access = new Check("cloudflare", "access");
+  if (refused.length) access.fail("P2", "unavailable", refused.join("; "));
+  return [access, ...checks];
+}
+
+/** The relay keeps no record of a request: not in Workers Logs, not in traces, not sent on. */
+function logging(check, worker) {
+  const o = worker.observability;
+  const on = [
+    o?.enabled === true && "observability",
+    o?.logs?.enabled === true && "observability.logs",
+    o?.traces?.enabled === true && "observability.traces",
+    worker.logpush === true && "logpush",
+    worker.tail_consumers?.length > 0 && "tail_consumers",
+  ].filter(Boolean);
+  if (on.length) check.fail("P0", "logging", `request logging is on: ${on.join(", ")}`);
+  else if (o?.enabled !== false) {
+    // Not said is not off: logging told before is not over.
+    check.partial = true;
+    check.fail("P1", "logging-unknown", "Cloudflare does not say observability is off");
+  } else check.detail = "observability off";
+}
+
+// The budgets are the account's, so those sums are too; the errors are the relay's own. `duration` is GB-s.
+const USAGE_QUERY = `query PillLinkOps($account: string, $from: string, $to: string, $script: string) {
+  viewer { accounts(filter: {accountTag: $account}) {
+    workers: workersInvocationsAdaptive(limit: 1000, filter: {datetime_geq: $from, datetime_leq: $to}) { sum { requests } }
+    objects: durableObjectsInvocationsAdaptiveGroups(limit: 1000, filter: {datetime_geq: $from, datetime_leq: $to}) { sum { requests } }
+    periods: durableObjectsPeriodicGroups(limit: 1000, filter: {datetime_geq: $from, datetime_leq: $to}) { sum { duration } }
+    relayWorker: workersInvocationsAdaptive(limit: 1000, filter: {scriptName: $script, datetime_geq: $from, datetime_leq: $to}) { sum { requests errors } }
+    relayObjects: durableObjectsInvocationsAdaptiveGroups(limit: 1000, filter: {scriptName: $script, datetime_geq: $from, datetime_leq: $to}) { sum { requests errors } }
+  } }
+}`;
+
+async function usageCheck(ctx) {
+  const check = new Check("cloudflare", "usage");
+  if (!ctx.token || !ctx.account) return check.skip("usage needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID");
+  const variables = { account: ctx.account, from: new Date(ctx.now - DAY_MS).toISOString(), to: new Date(ctx.now).toISOString(), script: WORKER };
+  const answer = await ask(ctx, `${ctx.origins.cloudflare}/client/v4/graphql`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${ctx.token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ query: USAGE_QUERY, variables }),
+  });
+  check.latency_ms = answer.ms;
+  let body;
+  try {
+    body = JSON.parse(answer.text);
+  } catch {
+    // Said below, by its status.
+  }
+  const errors = Array.isArray(body?.errors) ? body.errors : [];
+  // A token that may deploy but not read analytics is a choice, not a fault.
+  if ([401, 403].includes(answer.status) || errors.some((e) => e?.extensions?.code === "authz" || /not authorized|authentication/i.test(e?.message))) {
+    return check.skip("the token may not read analytics");
+  }
+  const account = body?.data?.viewer?.accounts?.[0];
+  if (errors.length || !account) {
+    check.partial = true;
+    check.fail("P2", "query", `usage could not be read: ${errors[0]?.message ?? answer.error ?? `HTTP ${answer.status}`}`);
+    return check;
+  }
+  const sum = (groups, field) => (groups ?? []).reduce((total, g) => total + (Number(g?.sum?.[field]) || 0), 0);
+  check.usage = {
+    worker_requests: sum(account.workers, "requests"),
+    do_requests: sum(account.objects, "requests"),
+    do_gb_seconds: Math.round(sum(account.periods, "duration")),
+    relay_worker_requests: sum(account.relayWorker, "requests"),
+    relay_worker_errors: sum(account.relayWorker, "errors"),
+    relay_do_requests: sum(account.relayObjects, "requests"),
+    relay_do_errors: sum(account.relayObjects, "errors"),
+  };
+  for (const [name, budget] of Object.entries(BUDGETS)) {
+    const share = (check.usage[name] * 30) / budget;
+    if (share >= BUDGET_SHARE) check.fail("P1", `budget:${name}`, `${name} is headed for ${Math.round(share * 100)}% of its monthly alert`);
+  }
+  for (const kind of ["worker", "do"]) {
+    const failed = check.usage[`relay_${kind}_errors`];
+    const share = failed / Math.max(1, check.usage[`relay_${kind}_requests`]);
+    if (failed >= ERRORS_LEAST && share >= ERROR_SHARE) check.fail("P1", `errors:${kind}`, `${failed} relay ${kind} errors in a day (${(share * 100).toFixed(1)}%)`);
+  }
+  check.detail = `${check.usage.worker_requests} worker, ${check.usage.do_requests} DO requests, ${check.usage.do_gb_seconds} GB-s in a day`;
+  return check;
+}
+
+// ---------------------------------------------------------------- report
+
+/** Runs every check asked for. */
+export async function run({ origins = {}, timeoutMs = 10_000, deadlineMs = 25_000, release = true, cf = false, cfProfile = "main", env = process.env, runCf: cli = runCf, now = Date.now() } = {}) {
+  const ctx = {
+    origins: { ...ORIGINS, ...origins },
+    timeoutMs,
+    deadline: AbortSignal.timeout(deadlineMs),
+    cfProfile,
+    runCf: cli,
+    token: env.CLOUDFLARE_API_TOKEN,
+    account: env.CLOUDFLARE_ACCOUNT_ID,
+    now,
+  };
+  const stable = release ? releaseCheck(ctx) : Promise.resolve({ check: null, release: null });
+  const checks = (
+    await Promise.all([
+      ...relayChecks(ctx),
+      ...downloadsChecks(ctx),
+      ...appChecks(ctx),
+      ...secretsChecks(ctx),
+      stable.then((s) => s.check),
+      cf ? cloudflareChecks(ctx, stable.then((s) => s.release)) : [],
+    ])
+  )
+    .flat()
+    .filter(Boolean);
+  return report(checks, now);
+}
+
+function report(checks, now) {
+  const anomalies = checks
+    .flatMap((c) => c.anomalies.map((a) => ({ id: `${c.id}:${a.code}`, severity: a.severity, surface: c.surface, check: c.id, detail: a.detail })))
+    .sort((a, b) => RANK[b.severity] - RANK[a.severity] || a.id.localeCompare(b.id));
+  const skipped = checks.filter((c) => c.skipped).map((c) => ({ check: c.id, reason: c.skipped }));
+  const passed = checks.filter((c) => c.status === "pass").length;
+  const failed = checks.filter((c) => c.status === "fail").length;
+  return {
+    checked_at: new Date(now).toISOString(),
+    ok: anomalies.length === 0,
+    highest_severity: worst(anomalies),
+    summary: `${passed} passed, ${failed} failed, ${skipped.length} skipped`,
+    checks: checks.map((c) => ({ id: c.id, surface: c.surface, status: c.status, latency_ms: c.latency_ms, detail: c.detail, ...(c.partial && { partial: true }), ...(c.usage && { usage: c.usage }) })),
+    anomalies,
+    skipped,
+  };
+}
+
+export const exitFor = (r) => (r.ok ? 0 : r.highest_severity === "P0" ? 2 : 1);
+
+export function table(r) {
+  const rows = r.checks.map((c) => {
+    const found = r.anomalies.filter((a) => a.check === c.id);
+    const said = found.map((a) => a.detail).join("; ") || r.skipped.find((s) => s.check === c.id)?.reason || c.detail;
+    return [worst(found) ?? c.status, c.latency_ms === null ? "-" : `${c.latency_ms}`, c.id, said];
+  });
+  const lines = [["STATUS", "MS", "CHECK", "DETAIL"], ...rows];
+  const wide = [0, 1, 2].map((i) => Math.max(...lines.map((l) => l[i].length)));
+  const drawn = lines.map((l) => `${l[0].padEnd(wide[0])}  ${l[1].padStart(wide[1])}  ${l[2].padEnd(wide[2])}  ${l[3]}`.trimEnd());
+  return [...drawn, "", `${r.ok ? "OK" : r.highest_severity}  ${r.summary}  ${r.checked_at}`].join("\n");
+}
+
+// ------------------------------------------------------------------ gate
+
+const STATE_VERSION = 1;
+const freshState = () => ({ version: STATE_VERSION, findings: {} });
+const strikesFor = (severity) => (severity === "P0" ? 1 : 2);
+
+/**
+ * What a run has to say given what was said before: `{state, alert}`, `alert` null for nothing. A finding is kept in `state`
+ * by its id until its check looks again and does not find it.
+ */
+export function gate(before, r, { now, cooldownMs }) {
+  const was = before.findings;
+  const findings = {};
+  for (const a of r.anomalies) {
+    const old = was[a.id];
+    findings[a.id] = { ...old, severity: a.severity, detail: a.detail, strikes: (old?.strikes ?? 0) + 1, first_seen: old?.first_seen ?? r.checked_at };
+  }
+  const recovered = [];
+  const looked = new Map(r.checks.map((c) => [c.id, c.status !== "skip" && !c.partial]));
+  for (const [id, old] of Object.entries(was)) {
+    if (findings[id]) continue;
+    if (!looked.get(id.slice(0, id.indexOf(":")))) findings[id] = old;
+    else if (old.alerted_at) recovered.push({ id, severity: old.alerted_severity, first_seen: old.first_seen });
+  }
+
+  const seen = r.anomalies.map((a) => a.id);
+  const due = seen.filter((id) => findings[id].alerted_at || findings[id].strikes >= strikesFor(findings[id].severity));
+  const news = due.filter((id) => {
+    const f = findings[id];
+    return !f.alerted_at || worse(f.severity, f.alerted_severity) || now - Date.parse(f.alerted_at) >= cooldownMs;
+  });
+  const state = { version: STATE_VERSION, findings };
+  if (!news.length && !recovered.length) return { state, alert: null };
+
+  const told = due.map((id) => ({ id, severity: findings[id].severity, detail: findings[id].detail, strikes: findings[id].strikes, first_seen: findings[id].first_seen }));
+  // All of them are in this alert, so all of them start their cooldown again.
+  if (news.length) for (const id of due) Object.assign(findings[id], { alerted_at: r.checked_at, alerted_severity: findings[id].severity });
+  return {
+    state,
+    alert: {
+      kind: news.length ? "alert" : "recovered",
+      checked_at: r.checked_at,
+      highest_severity: worst(told),
+      fingerprint: told.map((f) => `${f.severity} ${f.id}`).sort().join(" | "),
+      new: news,
+      anomalies: told,
+      recovered,
+      pending: seen.filter((id) => !due.includes(id)),
+      skipped: r.skipped,
+      runbook: "wiki: ops/pill-link-ops",
+    },
+  };
+}
+
+/** The state kept at `path`; a file that is not there or does not read starts afresh, so at worst something is told twice. */
+export function loadState(path, warn = () => {}) {
+  let text;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (e) {
+    if (e.code === "ENOENT") return freshState();
+    throw e;
+  }
+  try {
+    const state = JSON.parse(text);
+    const findings = state?.findings;
+    if (state?.version === STATE_VERSION && findings && typeof findings === "object" && Object.values(findings).every((f) => f?.severity in RANK && Number.isInteger(f.strikes))) return state;
+  } catch {
+    // Said below.
+  }
+  warn(`${path} does not read as this gate's state: starting afresh`);
+  return freshState();
+}
+
+export function saveState(path, state) {
+  mkdirSync(dirname(path), { recursive: true });
+  const next = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(next, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+    renameSync(next, path);
+  } catch (e) {
+    rmSync(next, { force: true });
+    throw e;
+  }
+}
+
+// ------------------------------------------------------------------- CLI
+
+class Usage extends Error {}
+
+function options(argv) {
+  let values;
+  try {
+    ({ values } = parseArgs({
+      args: argv,
+      allowNegative: true,
+      options: {
+        json: { type: "boolean" },
+        gate: { type: "boolean" },
+        "state-file": { type: "string" },
+        "cooldown-minutes": { type: "string", default: "360" },
+        "check-release": { type: "boolean", default: true },
+        cf: { type: "boolean", default: false },
+        "cf-profile": { type: "string", default: "main" },
+        "timeout-ms": { type: "string", default: "10000" },
+        "deadline-ms": { type: "string", default: "25000" },
+        origin: { type: "string", multiple: true, default: [] },
+      },
+    }));
+  } catch (e) {
+    throw new Usage(e.message);
+  }
+  const whole = (name, least) => {
+    const n = Number(values[name]);
+    if (!/^\d+$/.test(values[name]) || n < least || n > 2 ** 31 - 1) throw new Usage(`--${name} takes a whole number from ${least}`);
+    return n;
+  };
+  const origins = {};
+  for (const given of values.origin) {
+    const [, surface, url] = /^(\w+)=(.+)$/.exec(given) ?? [];
+    if (!Object.hasOwn(ORIGINS, surface ?? "") || !URL.canParse(url)) throw new Usage(`--origin takes <surface>=<url>, a surface of ${Object.keys(ORIGINS).join(", ")}`);
+    const { origin, protocol, hostname } = new URL(url);
+    if (protocol !== "https:" && !["127.0.0.1", "localhost", "[::1]"].includes(hostname)) throw new Usage("--origin takes an https: address, or a loopback one");
+    origins[surface] = origin;
+  }
+  if (values.gate && !values["state-file"]) throw new Usage("--gate needs --state-file <path>");
+  if (values["state-file"] && !values.gate) throw new Usage("--state-file is for --gate");
+  return {
+    json: values.json,
+    gate: values.gate,
+    stateFile: values["state-file"] && resolve(values["state-file"]),
+    cooldownMs: whole("cooldown-minutes", 0) * 60_000,
+    run: { origins, release: values["check-release"], cf: values.cf, cfProfile: values["cf-profile"], timeoutMs: whole("timeout-ms", 1), deadlineMs: whole("deadline-ms", 1) },
+  };
+}
+
+const say = (text) => new Promise((done, failed) => process.stdout.write(`${text}\n`, (e) => (e ? failed(e) : done())));
+const warn = (text) => console.error(`pill-link-ops-probe: ${text}`);
+
+export async function main(argv) {
+  let o;
+  try {
+    o = options(argv);
+  } catch (e) {
+    if (!(e instanceof Usage)) throw e;
+    warn(e.message);
+    return 64;
+  }
+  if (!o.gate) {
+    const r = await run(o.run);
+    await say(o.json ? JSON.stringify(r, null, 2) : table(r));
+    return exitFor(r);
+  }
+  // A routine reads no alert from a gate that exits 1, so a state that fails is told with the alert there is, or else by the exit.
+  let stateError = null;
+  const failed = (e) => (stateError ??= clean(e.message));
+  try {
+    let before = freshState();
+    try {
+      before = loadState(o.stateFile, warn);
+    } catch (e) {
+      failed(e);
+    }
+    const now = Date.now();
+    const { state, alert } = gate(before, await run({ ...o.run, now }), { now, cooldownMs: o.cooldownMs });
+    try {
+      saveState(o.stateFile, state);
+    } catch (e) {
+      failed(e);
+    }
+    if (alert) await say(JSON.stringify({ ...alert, ...(stateError && { state_error: stateError }) }));
+    if (stateError) warn(stateError);
+    return stateError && !alert ? 1 : 0;
+  } catch (e) {
+    warn(clean(e.message));
+    return 1;
+  }
+}
+
+if (runDirectly(import.meta.url)) process.exitCode = await main(process.argv.slice(2));
