@@ -68,7 +68,7 @@ function page(retention?: Partial<Retention>) {
   const deliver = (m: ToPage) => listener?.({ data: m } as MessageEvent);
   const subs = () => sent.flatMap((m) => (m.op === "sub" ? [m] : m.op === "subs" ? m.subs : []));
   const unsubs = () => sent.flatMap((m) => (m.op === "unsub" ? [m.sub] : m.op === "subs" ? m.unsubs : []));
-  const give = (sub: number, value: unknown, gen?: number) => deliver({ op: "values", values: [{ sub, value, ...(gen !== undefined ? { gen } : {}) } as Value] });
+  const give = (sub: number, value: unknown, gen?: number) => deliver({ op: "values", values: [{ sub, value, ...(gen !== undefined ? { gen } : {}) } as Value], rev: 1 });
   /** What the worker was told since the first `from` messages, but what is subscribed. */
   const told = (from = 0) => sent.slice(from).filter((m) => m.op !== "sub" && m.op !== "unsub" && m.op !== "subs");
   /** Watches a thread, its window come. */
