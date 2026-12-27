@@ -55,7 +55,15 @@ start() {
   eval "set -- env -i HOME=\"\$home\" \"\$@\" $program"
   [ -z "$user" ] || set -- setpriv --reuid "$user" --regid "$(id -g "$user")" --init-groups "$@"
   setsid "$@" >>"$state/$unit.log" 2>&1 </dev/null &
-  echo "$!" >"$state/$unit.pid"
+  pid="$!"
+  echo "$pid" >"$state/$unit.pid"
+  # Not back before it has a session of its own, as a service has from its
+  # start: until then it goes with the terminal of whoever asked for it.
+  n=0
+  while [ "$n" -lt 200 ] && read -r _ _ _ _ _ session _ 2>/dev/null <"/proc/$pid/stat" && [ "$session" != "$pid" ]; do
+    n=$((n + 1))
+    sleep 0.05
+  done
 }
 case "$verb" in
   show-environment | daemon-reload | enable | reset-failed) ;;
