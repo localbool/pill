@@ -404,6 +404,36 @@ export const STUB = (o) => `(() => {
 
 // ------------------------------------------------------------------ what the page is measured for
 
+/** A sheet's waits: a line beside its spinner (`Wait`, SetupFields.tsx), and a slow first setup's panel (`SetupWait`, kit/States.tsx). */
+export const WAITS = [".um-int-wait", ".u-setup"];
+/** Anything in a sheet that says it is still going. */
+const GOING = [...WAITS, ".u-spin"].map((c) => `.u-sheet ${c}`).join(", ");
+
+/**
+ * In the page: whether `e` can be seen past the sides of `sheet` (a rect), by more than 2px. What a box inside the
+ * sheet's `body` cuts off (`overflow: hidden` or `clip`: a progress bar's run) is not there to be seen. The body's own
+ * edge excuses nothing: what it cuts off is lost to the member. A box cuts off only what it holds, so never a
+ * positioned descendant laid out against something further out.
+ */
+export function sticksOut(e, sheet, body, styleOf = getComputedStyle) {
+  let { left, right } = e.getBoundingClientRect();
+  if (!(right > left)) return false;
+  let at = styleOf(e).position;
+  for (let n = e.parentElement; n && n !== body; n = n.parentElement) {
+    const c = styleOf(n);
+    const held = at === "fixed" || at === "absolute" ? (at === "absolute" && c.position !== "static") || (c.transform ?? "none") !== "none" : true;
+    if (!held) continue;
+    if (/hidden|clip/.test(c.overflowX) && !/^(inline|contents)$/.test(c.display)) {
+      const b = n.getBoundingClientRect();
+      left = Math.max(left, b.left);
+      right = Math.min(right, b.right);
+      if (!(right > left)) return false;
+    }
+    at = c.position;
+  }
+  return right > sheet.right + 2 || left < sheet.left - 2;
+}
+
 /** The sheet, and the page behind it, read at once: words, buttons, fields, widgets, layout faults. */
 const INSPECT = `(() => {
   const vw = innerWidth, vh = innerHeight;
@@ -437,7 +467,7 @@ const INSPECT = `(() => {
     approve: !!sheet.querySelector(".um-int-approve"),
     qr: !!sheet.querySelector(".um-int-qr svg, .um-int-qr canvas, .um-int-qr img"),
     asked: [...sheet.querySelectorAll('input[autocomplete="one-time-code"]')].some(vis),
-    wait: [...sheet.querySelectorAll(".um-int-wait")].filter(vis).map(words),
+    wait: [...sheet.querySelectorAll(${J(WAITS.join(", "))})].filter(vis).map(words),
     spin: [...sheet.querySelectorAll(".u-spin")].filter(vis).length,
     fault: [...sheet.querySelectorAll(".u-note.fault")].filter(vis).map(words),
     links: [...sheet.querySelectorAll("a[href]")].filter(vis).map((a) => a.getAttribute("href")).slice(0, 10),
@@ -455,7 +485,7 @@ const INSPECT = `(() => {
   }
   const body = sheet.querySelector(".u-sheet-b");
   if (body && body.scrollWidth > body.clientWidth + 2) out.faults.push({ sev: "P2", code: "sheet-overflow-x", what: "the sheet's body is " + (body.scrollWidth - body.clientWidth) + "px wider than the sheet" });
-  const wide = [...sheet.querySelectorAll(".u-sheet-b *")].filter((e) => vis(e) && !e.closest("pre, code, .um-int-qr, [data-scroll-x]")).filter((e) => { const b = e.getBoundingClientRect(); return b.width > 0 && (b.right > r.right + 2 || b.left < r.left - 2); });
+  const wide = [...sheet.querySelectorAll(".u-sheet-b *")].filter((e) => vis(e) && !e.closest("pre, code, .um-int-qr, [data-scroll-x]")).filter((e) => (${sticksOut})(e, r, body));
   if (wide.length) out.faults.push({ sev: "P2", code: "content-overflow", what: wide.length + " element(s) stick out of the sheet, first: " + (wide[0].className || wide[0].tagName) + " '" + words(wide[0]).slice(0, 40) + "'" });
   // A finger's tap targets (layout-lint's rule: 44px, a segmented part 38px; the area that takes the tap).
   if (coarse) {
@@ -666,12 +696,14 @@ async function sweepOne(ctx, m, { phase, expectOffer }) {
   const find = (sev, code, what, state = "") => rec.findings.push({ sev, code, what, ...(state ? { state } : {}) });
   try {
     await setStub(app, { mode: "hang", hangAt: m.flow === "none" ? "install" : "probe", kind: challengeKind(m) });
-    const pre = await goDetail(ctx, m);
+    const seeded = ctx.baseline.conns.includes(m.id);
+    // Its parent's page, for one shown under another's entry, offers the parent's own Connect.
+    const pre = await goDetail(ctx, m, seeded ? "" : expectOffer || m.under?.linux ? "connect" : "note");
     if (!pre) {
       find("P1", "detail-missing", "its page in Settings → Integrations did not draw");
       return rec;
     }
-    if (ctx.baseline.conns.includes(m.id)) {
+    if (seeded) {
       rec.checks.skipped = "the demo seeds it connected: its page is the connected one";
       return rec;
     }
@@ -710,16 +742,7 @@ async function sweepOne(ctx, m, { phase, expectOffer }) {
 
     // Invariant 4: a machine call refused with a raw reason.
     const passes = opts.errors === "none" ? [] : opts.real.has(m.id) ? ["real"] : opts.errors === "all" || rep ? (rep ? [0, 1] : [0]).map((k) => RAW[(opts.index(m.id) + k * 2) % RAW.length]) : [];
-    for (const [i, raw] of passes.entries()) {
-      // Its options never came, tried for as long as they get: a refusal check would only wait on them again.
-      if (optionsNeverCame(rec)) {
-        const skipped = passes.slice(i).map(refusalTag);
-        rec.checks.refusalsSkipped = skipped;
-        rec.ux.push({ code: "refusals-skipped", what: `refusal checks not run (${skipped.join(", ")}): its sign-in options never loaded` });
-        break;
-      }
-      await errorPass(ctx, rec, m, raw);
-    }
+    await refusalChecks(rec, passes, (raw) => errorPass(ctx, rec, m, raw));
   } catch (e) {
     find("P2", "harness", `the matrix could not finish it: ${String(e.message ?? e).slice(0, 300)}`);
     await ctx.reopen().catch(() => {});
@@ -734,8 +757,20 @@ async function sweepOne(ctx, m, { phase, expectOffer }) {
 // An extension's pairing is the desktop app's alone: for it, the page poses as the desktop app on the Studio server.
 const setStub = (app, s) => app.run(`(() => { const u = globalThis.__um; if (!u) return false; Object.assign(u, ${J({ reason: "", probed: false, ...s })}); u.here = u.kind === "extension_pair" ? u.studio : ""; return true; })()`);
 
-/** Its detail page, drawn: what it says. */
-async function goDetail(ctx, m) {
+/**
+ * Waits until its page says what it `owes`: "connect" (a machine can keep it: its Connect) or "note" (none can: why not,
+ * or a Connect it should not offer); "" (connected already) owes neither. Until the machines' list is in, the page of one
+ * a machine can keep says none is connected (`um-int-stuck`), then draws Connect in its place: up to 2.2 s later on a
+ * crowded machine. So that note is no answer where Connect is owed; one that stands for `ms` is, and is a `no-connect`.
+ */
+export async function offerDrawn(app, owes, ms = DRAWN_MS) {
+  if (!owes) return true;
+  const drawn = (c) => `!!document.querySelector('.us-page ${c}')`;
+  return inTime(app, owes === "connect" ? drawn(".um-int-connect") : `${drawn(".um-int-connect")} || ${drawn(".um-int-stuck")}`, ms);
+}
+
+/** Its detail page, drawn, with what it `owes` (`offerDrawn`): what it says. */
+async function goDetail(ctx, m, owes = "connect") {
   const { app } = ctx;
   await closeAnySheet(app);
   await app.run(`(__pill.go({ project: null, screen: ${J({ kind: "settings-page", area: "integrations", path: [m.id] })} }), true)`);
@@ -746,8 +781,7 @@ async function goDetail(ctx, m) {
     () => false,
   );
   if (!ok) return null;
-  // The machines' list comes a moment after the page: Connect (or its stuck note) settles once it has.
-  await app.until(`!!document.querySelector('.us-page .um-int-connect') || !!document.querySelector('.us-page .um-int-stuck')`, 4000).catch(() => {});
+  await offerDrawn(app, owes);
   await sleep(250);
   return app.run(INSPECT);
 }
@@ -900,13 +934,13 @@ export const sheetOpened = (app, ms = DRAWN_MS) => inTime(app, SHEET, ms);
 
 /** Whether a refused call is said as a fault, or at least nothing spins any more (the sheet back, or gone). */
 export const refusalSettled = (app, ms = DRAWN_MS) =>
-  inTime(app, `!!document.querySelector('.u-sheet .u-note.fault') || ![...document.querySelectorAll('.u-sheet .um-int-wait, .u-sheet .u-spin')].some((e) => e.getClientRects().length)`, ms);
+  inTime(app, `!!document.querySelector('.u-sheet .u-note.fault') || ![...document.querySelectorAll('${GOING}')].some((e) => e.getClientRects().length)`, ms);
 
 /**
  * Its sheet opened from the page's own Connect (or, `already`, opened for it), its sign-in options in: whether it can be
  * read; a finding says why not.
  */
-async function openConnect(ctx, rec, opening, already = false) {
+export async function openConnect(ctx, rec, opening, already = false) {
   const { app } = ctx;
   const find = (sev, code, what, state = "", more = {}) => rec.findings.push({ sev, code, what, ...(state ? { state } : {}), ...more });
   if (!already) await markSent(app, rec);
@@ -1169,7 +1203,7 @@ function challengeOf(flow, m) {
     case "extension_pair":
       return { ready: `!!${has("/Waiting|Install|extension|Pair|Check/i")}`, sev: "P2", check: () => "" };
     default:
-      return { ready: `!!document.querySelector('.u-sheet .um-int-wait, .u-sheet .u-spin')`, sev: "P2", check: () => "" };
+      return { ready: `!!document.querySelector('${GOING}')`, sev: "P2", check: () => "" };
   }
 }
 
@@ -1273,6 +1307,22 @@ const refusalTag = (raw) => (raw === "real" ? "real" : raw.tag);
 
 /** Whether the record's sign-in options were given up on (`options-not-loaded`). */
 export const optionsNeverCame = (rec) => rec.findings.some((f) => f.code === "options-not-loaded");
+
+/**
+ * Runs each of `passes` with `run`, until the record's sign-in options are given up on: they were tried for as long as
+ * they get, and a refusal check would only wait on them again. What is left is named (`refusalsSkipped`, and a note).
+ */
+export async function refusalChecks(rec, passes, run) {
+  for (const [i, raw] of passes.entries()) {
+    if (optionsNeverCame(rec)) {
+      const skipped = passes.slice(i).map(refusalTag);
+      rec.checks.refusalsSkipped = skipped;
+      rec.ux.push({ code: "refusals-skipped", what: `refusal checks not run (${skipped.join(", ")}): its sign-in options never loaded` });
+      return;
+    }
+    await run(raw);
+  }
+}
 
 /** One error pass: every machine call refused with `raw.reason` (or, `real`, the real node's own refusal). */
 async function errorPass(ctx, rec, m, raw) {
@@ -1445,6 +1495,12 @@ async function snap(ctx, rec, state, fault) {
 
 const SEV = ["P1", "P2"];
 
+/**
+ * The layout faults whose reason is a measurement (px, a count, the first element that sticks out), another in nearly
+ * every cell. The report says each once a manifest and state, as its first cell measured it; the JSON has them all.
+ */
+export const MEASURED = new Set(["sideways-scroll", "sheet-clipped-x", "foot-offscreen", "sheet-overflow-x", "content-overflow"]);
+
 /** The matrix's markdown: coverage by auth flow and cell, every P1 and P2 with its cells, the UX notes grouped. */
 export function markdown(report) {
   const { cells, records, all } = report;
@@ -1478,8 +1534,9 @@ export function markdown(report) {
       // line of its own, with the cells it is the reason in.
       const at = openingAt(f);
       const what = at ? f.what.replace(` (${at})`, "") : f.what;
-      const key = J([f.sev, r.id, f.code, f.state ?? "", what]);
-      const g = grouped.get(key) ?? { sev: f.sev, id: r.id, kind: r.kind, code: f.code, what, state: f.state ?? "", cells: new Map(), shots: new Set() };
+      const key = J([f.sev, r.id, f.code, f.state ?? "", MEASURED.has(f.code) ? "" : what]);
+      const g = grouped.get(key) ?? { sev: f.sev, id: r.id, kind: r.kind, code: f.code, what, whats: new Set(), state: f.state ?? "", cells: new Map(), shots: new Set() };
+      g.whats.add(what);
       const cell = `${r.cell}${r.phase === "macos" ? "(mac)" : ""}`;
       g.cells.set(cell, [...(g.cells.get(cell) ?? []), ...(at ? [at] : [])]);
       for (const s of r.shots ?? []) if (s.includes(f.state?.replace(/:.*/, "") ?? "~")) g.shots.add(s);
@@ -1495,7 +1552,7 @@ export function markdown(report) {
       const ids = [...new Set(xs.map((g) => g.id))];
       const listed = new Set(ids.slice(0, 40));
       lines.push(`- **${code}** (${ids.length} manifest${ids.length > 1 ? "s" : ""})`);
-      for (const g of xs.filter((g) => listed.has(g.id))) lines.push(`  - \`${g.id}\` (${g.kind}) ${g.state ? `[${g.state}] ` : ""}${g.what} — ${[...g.cells].map(([cell, at]) => (at.length ? `${cell} (${at.join("; ")})` : cell)).join(", ")}`);
+      for (const g of xs.filter((g) => listed.has(g.id))) lines.push(`  - \`${g.id}\` (${g.kind}) ${g.state ? `[${g.state}] ` : ""}${g.what}${g.whats.size > 1 ? ` (${[...g.cells.keys()][0]}; measured ${g.whats.size} ways, all in the JSON)` : ""} — ${[...g.cells].map(([cell, at]) => (at.length ? `${cell} (${at.join("; ")})` : cell)).join(", ")}`);
       if (ids.length > 40) lines.push(`  - … ${ids.length - 40} more in the JSON`);
     }
     lines.push("");

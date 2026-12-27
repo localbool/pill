@@ -44,7 +44,7 @@ import { createSandbox } from "./lib/sandbox.mjs";
 import { runCommand, sleep, startProcess } from "./lib/proc.mjs";
 import { DEFAULT_TRACK, heldBack, loadCatalog, planFor, staticAudit, tally, trackOf, INTERACTIVE_FLOWS } from "./lib/integration-matrix/catalog.mjs";
 import { VERSION_TIMEOUT_MS, builtInHelpers, fakeField, fakeSecret, remoteMcpProbe, versionProbe } from "./lib/integration-matrix/probes.mjs";
-import { gateBreaches, needsSignIn, secretEchoes, verdict } from "./lib/integration-matrix/verdict.mjs";
+import { gateBreaches, needsSignIn, noteLine, secretEchoes, verdict } from "./lib/integration-matrix/verdict.mjs";
 import { renderMarkdown } from "./lib/integration-matrix/render.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -462,6 +462,8 @@ export async function main(argv = process.argv.slice(2)) {
   };
   if (opts.json) write(opts.json, JSON.stringify(report, null, 2));
   if (opts.markdown) write(opts.markdown, renderMarkdown(report));
+  // Each with why: the report itself may not outlive a sandbox whose job failed. Above the totals, which stay the tail.
+  for (const b of gate?.breaches ?? []) console.error(`[matrix] breach ${b.id}:${b.kind}: ${noteLine(b.note)}`);
   console.error(`[matrix] ${JSON.stringify(report.totals)}`);
   if (gate?.breaches.length) {
     console.error(`[matrix] GATE FAIL: ${gate.breaches.length} breach(es); first: ${gate.breaches.slice(0, 5).map((b) => `${b.id}:${b.kind}`).join(", ")}`);

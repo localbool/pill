@@ -180,4 +180,13 @@ export function gateBreaches(results) {
   );
 }
 
+/**
+ * A breach's reason on one line of a log: a redirect's status and `Location`, a failed step's own words. A server or a
+ * program wrote part of it, so no control character or line break of its is kept (a CI log runs a line that begins `::`).
+ */
+export function noteLine(note, most = 400) {
+  const line = String(note ?? "").replace(/[\s\p{Cc}]+/gu, " ").trim();
+  return line.length > most ? `${line.slice(0, most)}…` : line;
+}
+
 export { INTERACTIVE_FLOWS };

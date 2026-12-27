@@ -9,7 +9,7 @@ import { delimiter, join } from "node:path";
 import { PILL_ROOT } from "../lib/hub.mjs";
 import { DEV_CLIS, TRACKS, VDIRSYNCER, describe, heldBack, loadCatalog, offeredAuth, planFor, staticAudit, trackFeatures, trackOf, unifiedUnder } from "../lib/integration-matrix/catalog.mjs";
 import { builtInHelpers, errorJargon, execRootCause, fakeField, fakeSecret, installRootCause, literalPrefix, moreBin, nodePath, runnable, versionProbe } from "../lib/integration-matrix/probes.mjs";
-import { gateBreaches, secretEchoes, verdict } from "../lib/integration-matrix/verdict.mjs";
+import { gateBreaches, noteLine, secretEchoes, verdict } from "../lib/integration-matrix/verdict.mjs";
 import { profileState, stateOf } from "../integration-connect-matrix.mjs";
 import { renderMarkdown } from "../lib/integration-matrix/render.mjs";
 import { INSTALL_TIMEOUT_S, VERSION_TIMEOUT_MS, main, parseArgs } from "../integration-connect-matrix.mjs";
@@ -204,6 +204,16 @@ test("the gate counts P1s, installs and phantoms", () => {
     { id: "c", findings: [{ severity: "P1", kind: "phantom_connected_before_probe", systemic: true }] },
   ];
   assert.deepEqual(gateBreaches(results).map((b) => b.id), ["a", "c"]);
+});
+
+test("a hosted server that redirects is a breach that says its status and where to, on one line", () => {
+  const hosted = describe("hs", { id: "dev.pill.hs", name: "Hs", runtime: { mode: "remote_mcp", url: "https://mcp.example.com/mcp", os_support: [] }, auth: { flow: "none" } });
+  const says = (initialize) => gateBreaches([{ id: "hs", ...verdict(hosted, { steps: { remote: { url: "https://mcp.example.com/mcp", cause: "redirect", initialize } } }) }]).filter((b) => b.kind === "remote_redirect").map((b) => noteLine(b.note));
+  assert.deepEqual(says({ status: 308, location: "https://mcp.example.com/v2/mcp" }), ["https://mcp.example.com/mcp redirects (308 → https://mcp.example.com/v2/mcp); the hub's check follows no redirect"]);
+  assert.deepEqual(says({ status: 302 }), ["https://mcp.example.com/mcp redirects (302 → ?); the hub's check follows no redirect"]);
+  assert.equal(noteLine("a\r\n::error::b\u001b[0m\u2028c"), "a ::error::b [0m c");
+  assert.equal(noteLine(undefined), "");
+  assert.equal(noteLine("x".repeat(401)), `${"x".repeat(400)}…`);
 });
 
 test("installed_but_not_found: the program missing, never an extension hint in a failed check", () => {
