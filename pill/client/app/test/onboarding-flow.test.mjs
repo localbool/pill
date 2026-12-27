@@ -279,6 +279,16 @@ test("past sessions imported: one turn, for one row or for all, and it comes rou
   const know = (more) => t.know({ ...t.facts, ...more });
   assert.equal(turns(() => t.go("memory")), 0, "none on arrival with nothing in");
   assert.equal(t.pill.words, "Pill-E");
+  // A name is along the body, with room left before the cap; its strength as one, the number over the word.
+  const printed = () => t.play(1 / 60).scene.caps.filter((c) => c.finish === t.pill.finish).map((c) => [c.print, c.strength]);
+  assert.deepEqual(printed(), [["Pill-E\u2002", false]]);
+  know({ sessions: 412 });
+  assert.deepEqual(printed(), [["Pill-E\u2002", false]], "the name stays a name till it faces away");
+  run(t, 3);
+  assert.deepEqual(printed(), [["412 sessions", true]]);
+  know({ sessions: 0 });
+  run(t, 3);
+  assert.deepEqual(printed(), [["Pill-E\u2002", false]]);
   assert.equal(turns(() => know({ sessions: 412 })), 1);
   assert.equal(t.pill.words, "412 sessions");
   assert.equal(turns(() => know({ sessions: 559 })), 1, "two more rows at once");
@@ -318,7 +328,7 @@ test("past sessions, laid out only now or with nothing to draw it: the number is
   t.act = "memory";
   t.know({ ...FACTS, sessions: 559 });
   t.lay(FLOORS.phone);
-  assert.equal(t.pill.words, "559 sessions");
+  assert.deepEqual([t.pill.words, t.pill.strength], ["559 sessions", true]);
   const flat = take(FLOORS.phone, "memory");
   flat.still();
   flat.know({ ...FACTS, sessions: 138 });

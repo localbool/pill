@@ -87,7 +87,11 @@ export class Body {
   /** What it gives as something meets it. */
   readonly give = springy(0, 0.34, 0.42);
   words = "";
+  /** The words are its strength and not a name: the number over what it counts, as a real one is printed. On one line they
+   *  would come up against the cap, two thirds of a name's size, and smaller the larger the number. */
+  strength = false;
   private next: string | null = null;
+  private nextStrength = false;
   /** The cap has just met the body. */
   onShut: (() => void) | null = null;
 
@@ -103,17 +107,19 @@ export class Body {
     if (p.gap !== undefined) put(this.gap, p.gap);
   }
   /** Prints words on it as they are, at once. */
-  print(words: string): void {
+  print(words: string, strength = false): void {
     this.next = null;
     this.words = words;
+    this.strength = strength;
     this.inked.to = words ? 1 : 0;
     if (less()) this.inked.set(this.inked.to);
   }
   /** Turns once about itself, and has other words on it as it comes round. */
-  say(words: string): void {
-    if (less()) return this.print(words);
+  say(words: string, strength = false): void {
+    if (less()) return this.print(words, strength);
     if (words === (this.next ?? this.words)) return;
     this.next = words;
+    this.nextStrength = strength;
     this.roll.to = (Math.round(this.roll.x / TURN) + 1) * TURN;
     this.inked.to = words ? 1 : 0;
   }
@@ -125,7 +131,7 @@ export class Body {
   }
   /** At once as it would come to rest. */
   rest(): void {
-    this.print(this.says);
+    this.print(this.says, this.next === null ? this.strength : this.nextStrength);
     this.roll.to = 0;
     for (const s of [this.x, this.y, this.len, this.tilt, this.fade, this.roll, this.gap, this.inked]) s.set(s.to);
   }
@@ -147,6 +153,7 @@ export class Body {
     } else if (this.gap.x < 0) this.gap.x = 0;
     if (this.next !== null && this.roll.x > this.roll.to - Math.PI) {
       this.words = this.next;
+      this.strength = this.nextStrength;
       this.next = null;
     }
     // back to a small number, facing the same way
@@ -247,8 +254,11 @@ export class Take {
   private own(): string {
     if (this.act === "meet") return this.told;
     if (this.act === "join") return this.facts.device;
-    const n = this.facts.sessions;
-    return this.act === "memory" && n > 0 ? sessionsWord(n) : this.facts.name;
+    return this.strong ? sessionsWord(this.facts.sessions) : this.facts.name;
+  }
+  /** What it says now is its strength. */
+  private get strong(): boolean {
+    return this.act === "memory" && this.facts.sessions > 0;
   }
   /** Where Pill's own is in a scene. */
   private place(act: Act): Pose {
@@ -340,7 +350,7 @@ export class Take {
       if (!now && this.back && this.waiting.has(b) && this.off(b)) return b.to(this.field(i, true), true);
       this.bring(b, this.field(i, this.act !== "meet"), now);
     });
-    if (now && this.act !== "meet") this.pill.print(this.own());
+    if (now && this.act !== "meet") this.pill.print(this.own(), this.strong);
   }
   /** Not on the page anywhere, nor within `spare` of it. */
   private off(b: Body, spare = 0): boolean {
@@ -416,7 +426,7 @@ export class Take {
         this.send(b, 0.1 + Math.abs((this.floor.wide ? WIDE : TALL)[i]![0]) * 0.06, () => this.field(i, false));
       });
     }
-    this.pill.say(this.own());
+    this.pill.say(this.own(), this.strong);
     this.pill.to(this.place(act));
     // connecting, it waits off the page; anywhere but there and the first screen it is not seen till it is wanted
     this.twin.to(this.beside(), act === "join" || (was !== "join" && this.twin.fade.to === 0));
@@ -469,7 +479,7 @@ export class Take {
     if (this.act === "mac" && was.allowed >= 0 && facts.allowed > was.allowed) this.pill.turn();
     // it comes round with the new sum on it: one turn, however many rows came at once
     if (this.act === "memory" && facts.sessions !== was.sessions) {
-      this.pill.say(this.own());
+      this.pill.say(this.own(), this.strong);
       if (facts.sessions > was.sessions) this.pill.give.v -= 2;
     }
     this.bring(this.pill, this.place(this.act));
@@ -566,7 +576,8 @@ export class Take {
         gap: b.gap.x,
         lean: -b.gap.x * 0.3,
         twist: b.gap.x * 1.1,
-        print: b.words ? b.words + ROOM : undefined,
+        print: b.words ? (b.strength ? b.words : b.words + ROOM) : undefined,
+        strength: b.strength,
         inked: b.inked.x,
       });
     }

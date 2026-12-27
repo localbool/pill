@@ -144,6 +144,8 @@
 .ofl .ofl-mem>.onb-hr{grid-template-columns:24px minmax(0,1fr) minmax(100px,auto)}
 .ofl .ofl-mem>.onb-hr>:is(.onb-btn,.ok,.ofl-end){justify-self:end}
 .ofl .ofl-mem .ok{padding-inline:0 16px}
+/* still going on: said quietly, and with no check, which is for what is done */
+.ofl .ofl-mem .ok[data-wait]{color:var(--u-text-2)}
 .ofl .ofl-mem .ok[data-wait]>.onb-ic{visibility:hidden}
 .ofl .ofl-note{margin-top:14px;padding-inline-start:18px;color:var(--u-text-2);font:500 13px/18px var(--u-sans)}
 .ofl .ofl-note>span{display:inline-block}

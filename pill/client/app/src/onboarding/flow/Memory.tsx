@@ -102,8 +102,8 @@ export function Memory(props: { s: Setup; /** On to the step after this one. */ 
                 </Show>
               </span>
               <Show when={come(r())}>
-                {/* the check's place is kept from the press on: nothing moves as it comes */}
-                <span class="ok" data-wait={r().pressed ? "" : undefined}>
+                {/* the check comes once it is in Memory; its place is kept from the press on, so nothing makes room for it */}
+                <span class="ok" data-wait={come(r()) === "Importing" ? "" : undefined}>
                   <I i="i-check" s />
                   {come(r())}
                 </span>

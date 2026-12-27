@@ -158,8 +158,8 @@ test("Import all: one press takes them, a second at 0.3s does nothing, the keybo
     await app.run(`(window.__on = new Set(), new MutationObserver(() => document.querySelectorAll('.ofl-flat').forEach((x) => /session/.test(x.textContent) && window.__on.add(x.textContent.trim()))).observe(document.querySelector('.ofl-main'), { subtree: true, childList: true, characterData: true }), window.__mem.wait())`);
     await press(app, "Import all");
     await listed(app, [["Claude Code", "412 sessions", "Importing"], ["Codex", "138 sessions", "Importing"], ["OpenCode", "9 sessions", "Importing"]]);
-    // Pressed, not taken yet: the check's place is kept, and nothing is in it.
-    const checks = () => app.run(`[...document.querySelectorAll('.ofl-mem .ok .onb-ic')].map((e) => [getComputedStyle(e).visibility, Math.round(e.getBoundingClientRect().left)])`);
+    // Until it is in Memory the check's place is kept, and nothing is in it: `Importing` is not said to be done.
+    const checks = () => app.run(`[...document.querySelectorAll('.ofl-mem .ok')].map((e) => [getComputedStyle(e.querySelector('.onb-ic')).visibility, Math.round(e.getBoundingClientRect().right)])`);
     const before = await checks();
     assert.deepEqual(before.map((x) => x[0]), ["hidden", "hidden", "hidden"]);
     await doing(app, ["Continue"]);
@@ -169,13 +169,16 @@ test("Import all: one press takes them, a second at 0.3s does nothing, the keybo
     await wait(100);
     assert.equal(await app.run(`document.querySelector('.ofl-main').dataset.step`), "memory", "a double press never skips the screen");
     await app.run("window.__mem.through()");
-    await app.until(`[...document.querySelectorAll('.ofl-mem .ok .onb-ic')].every((e) => getComputedStyle(e).visibility === 'visible')`, 5_000);
-    assert.deepEqual((await checks()).map((x) => x[1]), before.map((x) => x[1]), "nothing moved as it came");
+    await app.until(`document.querySelectorAll('.ofl-mem > li[data-state=reading]').length === 3`, 5_000);
+    assert.deepEqual(await checks(), before, "taken, and being read: as it was");
     await capsule(app, "559 sessions");
     await wait(300);
     assert.deepEqual(await app.run("[...window.__on]"), ["559 sessions"], "never a part of it");
     assert.deepEqual((await app.run("window.__said")).filter((x) => /^Import/.test(x)), ["Importing 559 sessions"]);
     assert.equal(sources(app).length, 4);
+    await app.run(`window.__mem.set({ "~/.claude/projects": "ready", "~/.codex/sessions": "ready", "~/.codex/archived_sessions": "ready", "~": "ready" })`);
+    await listed(app, [["Claude Code", "412 sessions", "Imported"], ["Codex", "138 sessions", "Imported"], ["OpenCode", "9 sessions", "Imported"]]);
+    assert.deepEqual(await checks(), before.map((x) => ["visible", x[1]]), "in Memory: the check is there, and the row ends where it did");
     await wait(600);
     await press(app, "Continue");
     await at(app, "devices");
@@ -639,6 +642,24 @@ test("the keyboard on a button of the guide is seen: a step in tone, never a rin
       assert.notEqual(now[0], was[0], name);
       assert.deepEqual([now[1], now[2]], ["none", "none"], `${name}: no ring`);
     }
+    // In both themes the button the keyboard is on stands out from its row more than one it is not on. That goes by the
+    // app's own tones: were a control paler than its row, a step down would bring it to the row's. On Ready too, which
+    // every guide has.
+    for (const [step, name, other] of [["memory", "Import Codex", "Import Claude Code"], ["ready", "Import past sessions", "Add a phone"]])
+      for (const mode of ["paper", "ink"]) {
+        await goTo(app, step);
+        await at(app, step);
+        if ((await app.run(`document.querySelector('.scr').dataset.mode`)) !== mode) await press(app, `Switch to ${mode === "paper" ? "light" : "dark"} theme`);
+        await app.until(`document.querySelector('.scr').dataset.mode === ${J(mode)}`, 5_000);
+        await wait(700);
+        await tabTo(app, name);
+        const [on_, off] = await app.run(`(() => {
+          const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+          const lum = (v) => { c.clearRect(0, 0, 1, 1); c.fillStyle = v; c.fillRect(0, 0, 1, 1); return [...c.getImageData(0, 0, 1, 1).data].slice(0, 3).map((x) => (x /= 255) <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4).reduce((n, x, i) => n + x * [.2126, .7152, .0722][i], 0); };
+          return [${button(name)}, ${button(other)}].map((b) => { const [x, y] = [b, b.closest('.onb-hr, .ofl-kv > div')].map((e) => lum(getComputedStyle(e).backgroundColor)).sort((p, q) => q - p); return (x + .05) / (y + .05); });
+        })()`);
+        assert.ok(on_ >= 1.25 && on_ > off, `${name}, ${mode}: ${on_.toFixed(2)} on its row, ${off.toFixed(2)} without the keyboard`);
+      }
     // Connect's Continue, with nothing to go on with yet: its quiet words are read with the keyboard on it too
     await goTo(app, "harnesses");
     await at(app, "harnesses");

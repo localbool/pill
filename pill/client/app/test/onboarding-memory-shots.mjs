@@ -12,9 +12,9 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { shipped } from "./deliverables-seed.mjs";
+import { cmd, rows, shipped } from "./deliverables-seed.mjs";
 import { withHubEnv } from "./integrations-live-node.mjs";
-import { CLAUDE, CODEX, NODE, OPENCODE, folder, machine, reload, sessionsIn } from "./memory-layer.mjs";
+import { CLAUDE, CODEX, OPENCODE, folder, machine, reload, sessionsIn } from "./memory-layer.mjs";
 import { studio } from "./onboarding-flow-shots.mjs";
 
 const out = resolve(process.argv[2] ?? "shots/onboarding-memory");
@@ -176,8 +176,8 @@ async function screens(name, d, theme) {
 
 /** Settings, Memory: as it is without the feature, and with it, on the same machines. */
 async function settings(name, d) {
-  const machines = [
-    machine([{ ...CLAUDE, sessions_extra: [folder("~/.claude-work/projects", 57, { via: "~/.claude-work" })] }, { ...CODEX, sessions_extra: [...CODEX.sessions_extra, folder("~/Library/Application Support/orca/codex-runtime-home/home/sessions", 38, { via: "Orca" })] }, OPENCODE], { name: "MacBook Pro" }),
+  const found = (node) => [
+    machine([{ ...CLAUDE, sessions_extra: [folder("~/.claude-work/projects", 57, { via: "~/.claude-work" })] }, { ...CODEX, sessions_extra: [...CODEX.sessions_extra, folder("~/Library/Application Support/orca/codex-runtime-home/home/sessions", 38, { via: "Orca" })] }, OPENCODE], { node, name: "MacBook Pro" }),
   ];
   for (const [what, features] of [["before", "none,capsules"], ["after", "none,capsules,onboarding_memory_import"]]) {
     const w = await withHubEnv({ PILL_HUB_FEATURES: features }, () => desk(name, d, { calm: true }));
@@ -185,7 +185,10 @@ async function settings(name, d) {
       shipped(w.app.hub);
       // nothing here can run: the guide would open by itself over Settings
       await w.app.run("(localStorage.setItem('pill.welcome-seen', '1'), true)");
-      await sessionsIn(w.app, { machines });
+      // the demo's own machine, by the name it has in the pictures: a source's page says whose folder it is
+      const own = rows(w.app.hub, "node")[0].id;
+      cmd(w.app.hub, "node.rename", { node: own, name: "MacBook Pro" });
+      await sessionsIn(w.app, { machines: found(own) });
       for (const theme of ["dark", "light"]) {
         // (`film`: none of the review's own buttons over it)
         await reload(w.app, { query: `?mode=${theme === "light" ? "paper" : "ink"}&film` });
@@ -202,8 +205,14 @@ async function settings(name, d) {
         await w.app.until(`[...document.querySelectorAll('.mmy section[data-sec-name="Imported"] .us-row')].some((r) => /Orca/.test(r.textContent))`, 15_000);
         await w.app.run(`([...document.querySelectorAll('.mmy section[data-sec-name="Imported"] .us-row')].find((r) => /Orca/.test(r.textContent)).click(), true)`);
         await w.app.until(`/#\\/settings\\/memory\\/source\\//.test(location.hash)`, 10_000);
-        await wait(900);
-        await w.shot(11, "settings-source", `${name}-light`);
+        // (opened again by its address: what was said of the import is gone from over it)
+        const hash = await w.app.run("location.hash");
+        for (const theme of ["dark", "light"]) {
+          await reload(w.app, { hash, query: `?mode=${theme === "light" ? "paper" : "ink"}&film` });
+          await w.app.until(`[...document.querySelectorAll('.mmy .us-row')].some((r) => /orca\\/codex/.test(r.textContent))`, 15_000);
+          await wait(900);
+          await w.shot(11, "settings-source", `${name}-${theme}`, true);
+        }
       }
     } catch (e) {
       failures.push(`11 ${what} ${name}: ${e?.stack ?? e}`);
@@ -214,14 +223,14 @@ async function settings(name, d) {
   }
 }
 
-/** The keyboard brought by Tab onto a row's button, then onto the main one, each a picture. */
-async function byKeyboard(w, at, signoff) {
-  for (const [what, there] of [["row", "document.activeElement?.closest('.ofl-mem')"], ["main", "document.activeElement?.matches('.ofl-acts .onb-btn.pri')"]]) {
+/** The keyboard brought by Tab onto a row's button, then onto the main one, each a picture. `rows`: the list it is in. */
+async function byKeyboard(w, at, signoff, { list = "ofl-mem", as = "" } = {}) {
+  for (const [what, there] of [["row", `document.activeElement?.closest('.${list}')`], ["main", "document.activeElement?.matches('.ofl-acts .onb-btn.pri')"]]) {
     for (let i = 0; i < 20 && !(await w.app.run(`!!(${there})`)); i++) for (const type of ["rawKeyDown", "keyUp"]) await w.app.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
     if (!(await w.app.run(`!!(${there}) && document.activeElement.matches(':focus-visible') && !!document.documentElement.dataset.kbd`))) throw new Error(`Tab never came to the ${what} button`);
     await wait(200);
     await w.pass(200);
-    await w.shot(1, `keyboard-on-${what}`, at, signoff);
+    await w.shot(1, `keyboard-on-${as}${what}`, at, signoff);
   }
 }
 /** High Contrast on both grounds, right to left, and the keyboard on a button; then the small windows. */
@@ -254,6 +263,9 @@ async function edges(name, d) {
         await w.machines({});
         await w.to("memory");
         await byKeyboard(w, `${name}-${theme}`, true);
+        // and on a step every guide has: what those without this one see of it
+        await w.to("ready");
+        await byKeyboard(w, `${name}-${theme}`, true, { list: "ofl-kv", as: "ready-" });
       });
   }
 }
