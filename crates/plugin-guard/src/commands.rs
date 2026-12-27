@@ -904,6 +904,13 @@ fn find(name: &str, path: &str) -> Option<PathBuf> {
         .find(|p| executable(p))
 }
 
+/// `path`, its absolute entries alone. An empty or relative one leads to the
+/// folder a program is started in, or the one git goes to: a repository, whose
+/// writer may have put an `ssh` or a `git-lfs` there.
+fn absolute_only(path: &str) -> String {
+    path.split(SEPARATOR).filter(|dir| Path::new(dir).is_absolute()).collect::<Vec<_>>().join(&SEPARATOR.to_string())
+}
+
 /// Run what `asked` says, if `allowed` names its program and the rules
 /// above let it: the answer, or why it wasn't run. Blocks: call it off the
 /// async runtime (or the window's thread).
@@ -919,8 +926,12 @@ pub fn run_trusting(asked: &Json, allowed: &[String], trusted: &dyn Fn(&Path) ->
     run_on(asked, allowed, user_path(), trusted)
 }
 
-/// [`run_trusting`], finding programs on `path`.
+/// [`run_trusting`], finding programs on `path`: so do the programs it runs,
+/// in its absolute entries alone.
 pub fn run_on(asked: &Json, allowed: &[String], path: &str, trusted: &dyn Fn(&Path) -> bool) -> Result<Json, String> {
+    // (With none left nothing is found below, so nothing is started with an
+    // empty `PATH`, which would lead to that folder too.)
+    let path = &*absolute_only(path);
     let program = asked["program"].as_str().unwrap_or_default();
     if !valid_name(program) || !allowed.iter().any(|a| a == program) {
         return Err(format!("This plugin doesn't run \"{program}\": its manifest's \"commands\" names what it may run"));

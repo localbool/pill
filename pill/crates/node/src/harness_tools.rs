@@ -1159,17 +1159,12 @@ fn fetch(from: &str, data: &Path, name: &str) {
             // Never a prompt for a password or a host key either, in the
             // background with no terminal: ssh is told so, unless git was
             // given its own ssh command, which this would win over.
-            let own_ssh = ["GIT_SSH_COMMAND", "GIT_SSH"].iter().any(|name| std::env::var_os(name).is_some())
-                || crate::process::with_spawn_lock(|| {
-                    pill_git_confine::command()
-                        .args(["config", "--get", "core.sshCommand"])
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::piped())
-                        .stderr(std::process::Stdio::piped())
-                        .spawn()
-                })
-                .and_then(std::process::Child::wait_with_output)
-                .is_ok_and(|said| said.status.success());
+            // (git is looked for before the spawn lock is taken.)
+            let own_ssh = ["GIT_SSH_COMMAND", "GIT_SSH"].iter().any(|name| std::env::var_os(name).is_some()) || {
+                let mut asked = pill_git_confine::command();
+                asked.args(["config", "--get", "core.sshCommand"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+                crate::process::with_spawn_lock(|| asked.spawn()).and_then(std::process::Child::wait_with_output).is_ok_and(|said| said.status.success())
+            };
             if !own_ssh {
                 clone.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
             }

@@ -71,7 +71,7 @@ pub mod testing;
 
 pub use folder::Folder;
 use folder::Kind;
-pub use program::{absolute_only, command, program, resolved, search_path};
+pub use program::{absolute_only, command, program, resolved, resolved_in, search_path};
 
 /// The most of a repository's config that is read.
 const CONFIG_MOST: u64 = 1 << 20;
@@ -1177,8 +1177,8 @@ pub const AMBIENT_VARS: &[&str] = &[
     "GIT_GRAFT_FILE",
 ];
 
-/// [`AMBIENT_VARS`] and [`REPOSITORY_VARS`], each taken away, and a `PATH` that
-/// leads to nothing in the folder git is in ([`search_path`]).
+/// [`AMBIENT_VARS`] and [`REPOSITORY_VARS`], each taken away, and a `PATH` with
+/// no empty or relative entry ([`search_path`]).
 fn scrubbed() -> Vec<(&'static str, Option<OsString>)> {
     AMBIENT_VARS.iter().chain(REPOSITORY_VARS).map(|var| (*var, None)).chain([("PATH", Some(search_path()))]).collect()
 }

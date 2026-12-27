@@ -595,7 +595,8 @@ async fn github_token() -> Option<String> {
     {
         return token;
     }
-    let mut cmd = tokio::process::Command::new("gh");
+    let gh = pill_git_confine::resolved(Path::new("gh"));
+    let mut cmd = tokio::process::Command::new(gh);
     cmd.args(["auth", "token", "--hostname", "github.com"])
         .env("PATH", pill_git_confine::search_path())
         .env("GH_PROMPT_DISABLED", "1")

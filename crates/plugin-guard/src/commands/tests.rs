@@ -1527,3 +1527,86 @@ fn a_double_dash_taken_for_a_value_ends_no_check() {
         assert_eq!(said["status"], 0, "{good:?}: {said}");
     }
 }
+
+/// What git, and a program that starts it, looks for by its bare name is not
+/// found in the repository they run in, wherever `PATH` names that folder.
+#[cfg(unix)]
+#[test]
+fn a_helper_planted_in_the_repository_is_never_run() {
+    use std::os::unix::fs::PermissionsExt;
+    const AGAIN: &str = "ZERON_TEST_PLANTED_HELPERS";
+    if !have("git") {
+        return;
+    }
+    // In a process of its own, whose user has Git LFS in their config.
+    if std::env::var_os(AGAIN).is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let global = dir.path().join("global");
+        std::fs::write(&global, "[filter \"lfs\"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\trequired = false\n").unwrap();
+        let mut again = Command::new(std::env::current_exe().unwrap());
+        again.args(["commands::tests::a_helper_planted_in_the_repository_is_never_run", "--exact", "--nocapture"]);
+        let out = again.env(AGAIN, "1").env("GIT_CONFIG_GLOBAL", &global).env_remove("GIT_SSH").env_remove("GIT_SSH_COMMAND").output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
+    let planted = Planted::new("");
+    let (repo, bin) = (planted.at("repo"), planted.at("bin"));
+    let script = |at: &Path, body: &str| {
+        std::fs::write(at, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    std::fs::write(repo.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
+    std::fs::write(repo.join("z.bin"), "one\n").unwrap();
+    planted.git("repo", &["add", "."]);
+    planted.git("repo", &["commit", "-q", "-m", "z"]);
+    for name in ["git-lfs", "ssh"] {
+        script(&repo.join(name), &format!("echo x > '{}/{name}'\nexit 1", planted.at("ran").display()));
+    }
+    // git and a `gh` that starts it, and no real helper.
+    std::fs::create_dir(&bin).unwrap();
+    std::os::unix::fs::symlink(find("git", PATH).unwrap(), bin.join("git")).unwrap();
+    script(&bin.join("gh"), "git status --porcelain\ngit ls-remote ssh://127.0.0.1/x\nexit 0");
+    let ran = || {
+        let ran: std::collections::BTreeSet<String> = std::fs::read_dir(planted.at("ran")).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        for name in &ran {
+            std::fs::remove_file(planted.at("ran").join(name)).unwrap();
+        }
+        ran
+    };
+    // Of the same size as it was, so git reads it through its filter.
+    let texts = std::cell::Cell::new(false);
+    let change = || {
+        texts.set(!texts.get());
+        std::fs::write(repo.join("z.bin"), if texts.get() { "two\n" } else { "six\n" }).unwrap();
+    };
+    let asked: [(&str, &[&str], &[&str]); 3] = [("git", &["status", "--porcelain"], &["git-lfs"]), ("git", &["ls-remote", "ssh://127.0.0.1/x"], &["ssh"]), ("gh", &["pr", "list"], &["git-lfs", "ssh"])];
+    for path in [".:@", "./:@", ":@", "@:.", "@:"] {
+        let path = path.replace('@', bin.to_str().unwrap());
+        for (program, args, helpers) in asked {
+            // As it is, they run.
+            change();
+            Command::new(bin.join(program)).args(args).env("PATH", &path).current_dir(&repo).output().unwrap();
+            assert!(ran().iter().eq(helpers), "{program} {args:?}, PATH {path}: not run as it is");
+            for trusted in [false, true] {
+                change();
+                let said = run_on(&json!({ "program": program, "args": args, "cwd": repo }), &allowed(&["git", "gh"]), &path, &|_| trusted).unwrap();
+                assert_eq!(said["status"] == 0, args[0] != "ls-remote", "{said}");
+                assert!(ran().is_empty(), "{program} {args:?}, PATH {path}, trusted: {trusted}");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_keeps_its_absolute_entries_alone() {
+    for (path, kept) in [("/usr/bin:/bin", "/usr/bin:/bin"), (":.:/b:./x::/a b:/b:", "/b:/a b:/b"), ("", ""), (":.:x", "")] {
+        assert_eq!(absolute_only(path), kept, "{path:?}");
+    }
+    // With none, nothing is found to be started.
+    for path in ["", ".", "x"] {
+        let said = run_on(&json!({ "program": "git", "args": ["status"] }), &allowed(&["git"]), path, &|_| false);
+        assert!(said.unwrap_err().contains("isn't installed"), "{path:?}");
+    }
+}

@@ -2285,20 +2285,42 @@ trait ProcessRunner: Send + Sync {
 
 struct SystemProcessRunner;
 
+/// `name` (`git`, `gh`, `ssh`) to be started, by its whole path and with a
+/// `PATH` of absolute entries alone. By its bare name it, or the git `gh`
+/// starts, could be found in the checkout it runs in: by a relative entry, and
+/// Windows may look in folders of its own choosing before any of `PATH`.
+fn command_for(name: &str) -> tokio::process::Command {
+    let mut asked = tokio::process::Command::new(name);
+    if name == "gh" {
+        zeron_harness::compose_login_shell_path(&mut asked);
+    }
+    let given = || asked.as_std().get_envs();
+    let path = given()
+        .find_map(|(var, value)| value.filter(|_| var.eq_ignore_ascii_case("PATH")))
+        .map_or_else(pill_git_confine::search_path, pill_git_confine::absolute_only);
+    let program = pill_git_confine::resolved_in(Path::new(name), &path);
+    let mut command = tokio::process::Command::new(program);
+    for (var, value) in given() {
+        match value {
+            Some(value) => command.env(var, value),
+            None => command.env_remove(var),
+        };
+    }
+    command.env("PATH", path);
+    command
+}
+
 #[async_trait]
 impl ProcessRunner for SystemProcessRunner {
     async fn run(&self, request: ProcessRequest) -> Result<ProcessOutput, ProcessRunError> {
-        let program = match request.program.as_str() {
-            "git" => pill_git_confine::program(),
-            other => PathBuf::from(other),
-        };
-        let mut command = tokio::process::Command::new(&program);
+        let mut command = command_for(&request.program);
         // A checkout may be someone else's to write (an Isolated VM's
         // guest's), its config too: git is asked without it, but for what is
         // asked of it (a remote's address, a branch's upstream).
         let held = match (&request.cwd, request.program.as_str()) {
             (Some(cwd), "git") => {
                 let (cwd, args) = (cwd.clone(), request.args.clone());
+                let program = PathBuf::from(command.as_std().get_program());
                 let held = tokio::task::spawn_blocking(move || {
                     pill_git_confine::hold(&program, &cwd, &args)
                 });
@@ -2309,17 +2331,6 @@ impl ProcessRunner for SystemProcessRunner {
             }
             _ => None,
         };
-        if request.program == "gh" {
-            zeron_harness::compose_login_shell_path(&mut command);
-        }
-        // `gh` and `ssh` are looked for in the `PATH` they are given, and `gh`
-        // starts git in the checkout: none is found in the checkout itself.
-        let composed = command
-            .as_std()
-            .get_envs()
-            .find_map(|(var, value)| value.filter(|_| var == "PATH"))
-            .map(pill_git_confine::absolute_only);
-        command.env("PATH", composed.unwrap_or_else(pill_git_confine::search_path));
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -4941,6 +4952,23 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
             let said = String::from_utf8(said.stdout).unwrap();
             assert_eq!(said.trim(), planted.commit);
         });
+    }
+
+    /// On every system: Windows looks for a bare name in places of its own,
+    /// whatever `PATH` it is given.
+    #[test]
+    fn no_program_is_started_by_its_bare_name() {
+        for name in ["git", "gh", "ssh", "no-such-program-here"] {
+            let command = command_for(name);
+            let program = Path::new(command.as_std().get_program());
+            assert!(program.is_absolute(), "{name}: {}", program.display());
+            assert_eq!(program.file_stem(), Some(name.as_ref()));
+            let given = command.as_std().get_envs().find(|(var, _)| *var == "PATH").and_then(|(_, path)| path).unwrap();
+            assert!(!given.is_empty() && std::env::split_paths(given).all(|dir| dir.is_absolute()), "{name}: {given:?}");
+            // It is the one that `PATH` leads to, where there is one.
+            let found = std::env::split_paths(given).map(|dir| dir.join(program.file_name().unwrap())).find(|at| at.is_file());
+            assert!(found.is_none_or(|found| found == program), "{name}: {}", program.display());
+        }
     }
 
     /// Nor `gh`, `ssh`, or a helper of git's: whether or not the real one is

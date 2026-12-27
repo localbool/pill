@@ -68,7 +68,9 @@ pub fn command() -> Command {
     command
 }
 
-pub(crate) fn resolved_in(bin: &Path, path: &OsStr) -> PathBuf {
+/// [`resolved`], looked up in `path` (its absolute entries alone): for a
+/// program that is given a `PATH` other than this process's.
+pub fn resolved_in(bin: &Path, path: &OsStr) -> PathBuf {
     if bin.components().count() != 1 || bin.has_root() {
         return bin.to_path_buf();
     }
@@ -111,6 +113,11 @@ mod tests {
         for path in ["@/real", ":@/real", ".:@/real", "./:real:../real:@/real:@/later", "@/no-program:@/a-folder:@/none:@/real"] {
             assert_eq!(of(path), real, "{path}");
         }
+        // Any program, in the `PATH` it is given.
+        std::fs::copy(&real, dir.join("later/gh")).unwrap();
+        let given = OsString::from(format!(".:{0}/real:{0}/later:", dir.display()));
+        assert_eq!(resolved_in(Path::new("gh"), &given), dir.join("later/gh"));
+        assert_eq!(resolved_in(Path::new("ssh"), &given), Path::new("/usr/bin/ssh"));
         // Found nowhere, it is still no bare name.
         for path in ["", ":", ".", "real:./real", "@/no-program"] {
             assert_eq!(of(path), Path::new("/usr/bin/git"), "{path}");
