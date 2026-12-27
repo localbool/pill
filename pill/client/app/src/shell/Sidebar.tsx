@@ -1388,9 +1388,9 @@ function FoldHead(props: { name: string; count: number; open: boolean; controls?
 const rowTall = (): number => (phone() || (typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches) ? 44 : 32);
 
 /**
- * A folded group under the list (Working, Waiting, Snoozed, Settled): its count, open on a tap; drawn a window at a time. `page`:
- * on a working set the fold's rows are read a page at a time from the hub (Settled): the fold stays while it may hold
- * some the device has not read, reads its first page as it opens, then "Load more"; it goes once the hub says none.
+ * A folded group under the list (Working, Waiting, Snoozed, Settled): its count, open on a tap; drawn a window at a time,
+ * and only while it counts some. `page`: on a working set the fold's rows are read a page at a time from the hub
+ * (Settled): its first page as its list is shown, which says how many there are, then "Load more".
  * `peek`: the thread on screen. While the fold is closed and holds it, its row alone stays drawn under the head, so the
  * list always shows where the member is; the rest stay folded.
  */
@@ -1404,18 +1404,19 @@ function Fold(props: { name: string; count: number; keys: string[]; peek?: strin
   // Settled goes from the count at once and stays gone, the fold drawn anew or not: `foldCount`); never fewer than the
   // device holds. `held`: the rows the device's copy holds for this list (`groups().picked`), read with its rows.
   const count = createMemo(() => (paged() ? foldCount(pageState(), props.keys, props.held ?? (() => false)) : props.count));
-  // The hub said none (its first page read), or every row it said has left since and it has no more to read: the fold
-  // goes, but never from under the keyboard. While its head has the focus it stays, closed, and goes once the focus leaves.
+  // Drawn only while it counts some: never an empty head while its first page is read, gone under the press that opens
+  // it. Emptied, it goes, but never from under the keyboard: while its head has the focus it stays, and goes once the
+  // focus leaves. `none`: the hub said none (its first page read), or every row it said has left since and it has no
+  // more to read; a row settled since the hub said none counts, so the fold empties anew as that one leaves.
   const [focused, setFocused] = createSignal(false);
   let section: HTMLElement | undefined;
   const none = () => {
     const s = pageState();
     if (!paged() || !s?.started || s.loading || s.error !== null || s.total === null) return false;
-    return s.total === 0 || (count() === 0 && !s.hasMore);
+    return count() === 0 && (s.total === 0 || !s.hasMore);
   };
-  const shown = () => props.count > 0 || (paged() && !none()) || focused();
-  // Opened: its first page as it opens (a working set's fold is read on demand); opened again after a read failed, read
-  // again.
+  const shown = () => count() > 0 || focused();
+  // Opened: its first page, if nothing asked for it yet; opened again after a read failed, read again.
   const openFold = () => {
     setOpen(true);
     if (paged() && (!pageState()?.started || pageState()?.error !== null)) props.page!.more();
@@ -1445,12 +1446,21 @@ function Fold(props: { name: string; count: number; keys: string[]; peek?: strin
       if (drew) opening.drew();
     },
   );
-  createEffect(none, (n) => {
-    if (!n) return;
-    // The focus went with the row that held it (its own Restore): not every engine says so (`focusout`).
-    if (focused() && !(section?.isConnected && section.contains(document.activeElement))) setFocused(false);
-    if (opening.none(untrack(open), props.count)) setOpen(false);
-  });
+  // Emptied, paged or not: the focus went with the row that held it (its own Restore), and not every engine says so
+  // (`focusout`).
+  createEffect(
+    () => count() === 0,
+    (empty) => {
+      if (empty && focused() && !(section?.isConnected && section.contains(document.activeElement))) setFocused(false);
+    },
+  );
+  // By the list too: one with none after another with none is closed as well.
+  createEffect(
+    () => (none() ? `1:${props.scope ?? ""}` : null),
+    (n) => {
+      if (n !== null && opening.none(untrack(open), props.count)) setOpen(false);
+    },
+  );
   createEffect(
     () => props.count > 0,
     (rows) => {
@@ -1775,7 +1785,8 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
   const helpers = useHelperIds(() => props.project);
   const groups = useThreadGroups(spec, () => (props.project ? helpers() : away()));
   // On a working set (Wave S3b) a project shown here reads its whole list of discussions from its first page: a project
-  // away from the screen at the start came with its first few alone. Settled is read as its fold opens.
+  // away from the screen at the start came with its first few alone. Settled's first page is read with it, so its fold
+  // is drawn only once it is known to hold some (`Fold`); hidden in General, nothing of it is read.
   const scope = () => (props.project ? { project: props.project } : { homeOnly: true });
   // Counted against the threads held here that the hub's `listed` bucket surely holds (a listed discussion, not settled):
   // those in play and those snoozed. In a project the hub lists only the member's own and the hub's open discussions
@@ -1788,7 +1799,7 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
     return g.active.filter(listedByHub).length + g.snoozed.filter((s) => listedByHub(s.key)).length;
   });
   const listedPage = usePage("threads", () => ({ ...scope(), bucket: "listed" as const }), { held: placeHeld });
-  const settledPage = usePage("threads", () => (settledHidden() ? null : { ...scope(), bucket: "settled" as const }), { eager: false, held: () => groups().settled.length });
+  const settledPage = usePage("threads", () => (settledHidden() ? null : { ...scope(), bucket: "settled" as const }), { held: () => groups().settled.length });
   // Working threads fold away under the list, unless pinned: the list keeps what waits on the member. A working thread
   // that needs the member or is judged stuck stays (`splitWorking`), and so does one holding a draft while another is
   // on screen (its Draft mark shows), and the row being renamed where its rename began: one renamed in the list never

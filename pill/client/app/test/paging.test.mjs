@@ -750,10 +750,11 @@ test("every surface of #23664 pages its list while the copy is a working set, wi
   assert.match(sidebar, /const listedByHub = \(id: string\) => !props\.project \|\| hubListsDiscussion\(g\.picked\[id\] \?\? \{\}\);/);
   assert.doesNotMatch(sidebar, /homePicks/, "no dead subscription of every Home thread");
   assert.doesNotMatch(sidebar, /placeStates/, "never every thread held in the place (an overcount hid Load more)");
-  assert.match(sidebar, /bucket: "settled" as const \}\), \{ eager: false, held: \(\) => groups\(\)\.settled\.length \}\)/, "Settled: read as its fold opens");
+  assert.match(sidebar, /bucket: "settled" as const \}\), \{ held: \(\) => groups\(\)\.settled\.length \}\)/, "Settled: its first page read as the list is shown");
+  assert.match(sidebar, /usePage\("threads", \(\) => \(settledHidden\(\) \? null : \{ \.\.\.scope\(\), bucket: "settled"/, "hidden in General: nothing asked");
   assert.match(sidebar, /<Fold name="Settled" count=\{groups\(\)\.settled\.length\} keys=\{groups\(\)\.settled\} page=\{settledPage\} held=\{\(id\) => Object\.hasOwn\(groups\(\)\.picked, id\)\} scope=\{props\.project\}>/);
-  // The Settled fold: never hidden only because the device holds none; never gone from under the keyboard; retried.
-  assert.match(sidebar, /const shown = \(\) => props\.count > 0 \|\| \(paged\(\) && !none\(\)\) \|\| focused\(\);/);
+  // The Settled fold: drawn only while it counts some; never gone from under the keyboard; retried.
+  assert.match(sidebar, /const shown = \(\) => count\(\) > 0 \|\| focused\(\);/);
   assert.match(sidebar, /const openFold = \(\) => \{\s*setOpen\(true\);\s*if \(paged\(\) && \(!pageState\(\)\?\.started \|\| pageState\(\)\?\.error !== null\)\) props\.page!\.more\(\);/);
   assert.doesNotMatch(sidebar, /<p class="pgw" role="status">/, "no live region in the column");
 
@@ -1024,6 +1025,12 @@ test("a paged fold's count follows rows restored and settled after its page was 
   assert.equal(P.foldCount({ ...big, loading: true }, after, holds(...big.ids, "old")), 119);
   // Never fewer than the fold holds.
   assert.equal(P.foldCount(page(1, ["s"]), ["a", "b", "c"], holds("s", "a", "b", "c")), 3);
+  // The hub said none, then one is settled live and restored: one, then none again (the total stays 0 throughout, so
+  // the fold goes by its count, never by the total alone).
+  const empty = page(0, []);
+  assert.equal(P.foldCount(empty, [], holds()), 0);
+  assert.equal(P.foldCount(empty, ["l"], holds("l")), 1, "settled live");
+  assert.equal(P.foldCount(empty, [], holds("l")), 0, "restored");
 });
 
 test("Settled left open into a project whose page is read already asks nothing, then or after a reconnect; one not read asks its first page", async () => {
@@ -1082,6 +1089,24 @@ test("a fold the member opened that a none closed before it drew a row opens aga
   f.none(true, 0);
   f.scoped();
   assert.equal(f.rows(), false, "Project B's fold never opens on A's none");
+  // Left open into another project's list that holds none: closed there for good, as the member never opened it there. A
+  // thread settled there later finds it closed.
+  f = foldOpening();
+  f.toggled(true);
+  f.drew();
+  f.scoped();
+  assert.equal(f.none(true, 0), true, "closed: the list holds none");
+  assert.equal(f.rows(), false, "a thread settled there later never opens it");
+  // The same with no row drawn on the list it was opened on.
+  f = foldOpening();
+  f.toggled(true);
+  f.scoped();
+  assert.equal(f.none(true, 0), true);
+  assert.equal(f.rows(), false);
+  // Opened by the member on the list it moved to: theirs again.
+  f.toggled(true);
+  assert.equal(f.none(true, 0), true);
+  assert.equal(f.rows(), true);
   // Closed, or still holding rows: a none closes nothing and opens nothing again.
   f = foldOpening();
   assert.equal(f.none(false, 0), false);
@@ -1103,17 +1128,18 @@ test("the Settled fold counts through `foldCount` with the rows the list holds, 
   const side = source("shell/Sidebar.tsx");
   const fold = side.slice(side.indexOf("function Fold("), side.indexOf("// ------------------------------------------------------------ the two halves"));
   assert.match(fold, /const count = createMemo\(\(\) => \(paged\(\) \? foldCount\(pageState\(\), props\.keys, props\.held \?\? \(\(\) => false\)\) : props\.count\)\);/);
-  // A derived none hides it only while the hub has no more to read (Minor-1); the hub's own none as before.
-  assert.match(fold, /return s\.total === 0 \|\| \(count\(\) === 0 && !s\.hasMore\);/);
-  // The focus that went with a removed row is let go (Minor-2).
-  assert.match(fold, /if \(focused\(\) && !\(section\?\.isConnected && section\.contains\(document\.activeElement\)\)\) setFocused\(false\);/);
+  // A none always counts none: a total of 0 read before a thread was settled live is no none while that one is there,
+  // so restoring it is a none anew. A derived none only while the hub has no more to read (Minor-1).
+  assert.match(fold, /return count\(\) === 0 && \(s\.total === 0 \|\| !s\.hasMore\);/);
+  // The focus that went with a removed row is let go (Minor-2), in a fold that is not paged too.
+  assert.match(fold, /\(\) => count\(\) === 0,\s*\(empty\) => \{\s*if \(empty && focused\(\) && !\(section\?\.isConnected && section\.contains\(document\.activeElement\)\)\) setFocused\(false\);/);
   // Whether it opens again by itself is `foldOpen.ts`'s (tested on its own below), wired to the fold's own state: the
   // project shown, the rows drawn while open, a none, rows coming, the member's toggle. Reopened, or opened, it reads
-  // its first page through one `openFold` (a working set's fold is read on demand: never "Load more" missing).
+  // its first page through one `openFold`, if it is not read yet or its read failed (never "Load more" missing).
   assert.match(fold, /const openFold = \(\) => \{\s*setOpen\(true\);\s*if \(paged\(\) && \(!pageState\(\)\?\.started \|\| pageState\(\)\?\.error !== null\)\) props\.page!\.more\(\);\s*\};/);
   assert.match(fold, /\(\) => props\.scope,\s*\(\) => \{\s*opening\.scoped\(\);/, "another project's list carries nothing over");
   assert.match(fold, /\(\) => open\(\) && props\.keys\.length > 0,\s*\(drew\) => \{\s*if \(drew\) opening\.drew\(\);/);
-  assert.match(fold, /if \(opening\.none\(untrack\(open\), props\.count\)\) setOpen\(false\);/);
+  assert.match(fold, /\(\) => \(none\(\) \? `1:\$\{props\.scope \?\? ""\}` : null\),\s*\(n\) => \{\s*if \(n !== null && opening\.none\(untrack\(open\), props\.count\)\) setOpen\(false\);/, "a none closes it, on each list");
   assert.match(fold, /\(\) => props\.count > 0,\s*\(rows\) => \{\s*if \(rows && opening\.rows\(\)\) openFold\(\);/, "reopened through openFold: its first page read");
   assert.match(fold, /const toggle = \(\) => \{\s*const next = !open\(\);\s*opening\.toggled\(next\);\s*if \(next\) openFold\(\);\s*else setOpen\(false\);/);
   assert.doesNotMatch(fold, /createFoldCount|Math\.max\(props\.count, total\)/, "nothing remembered per fold; never the page's total as it was read");
