@@ -113,3 +113,11 @@ None yet. `events.warning` (`kubectl events --all-namespaces --types=Warning -o 
 On Linux every run's `HOME` is its profile's, so kubectl looked for `~/.kube/config` there, found none and tried `localhost:8080`. The node now sets `KUBECONFIG` on a Linux machine's own runs: its own `KUBECONFIG` where it has one (full paths alone), else the person's `~/.kube/config`. It is said whether or not the file is there, so a kubeconfig a call from elsewhere left in the profile's `home` (its `exec:` names a program to run) is never read by a run nothing confines. A call from elsewhere is given none, as before. The node's own short list names the two integrations this is for: no manifest can ask for it. On macOS nothing changes: `HOME` is the person's there, `~/.kube/config` is found from it, and the node's own `KUBECONFIG` is not passed on.
 
 Still open: a kubeconfig whose `exec:` plugin has a sign-in of its own (`aws eks get-token`, `gke-gcloud-auth-plugin`) runs that plugin with the profile's `HOME` on Linux, where it finds no `~/.aws` or `~/.config/gcloud`.
+
+## Windows (added 2026-12-27)
+
+`windows_x86_64` is [kubectl.exe](https://dl.k8s.io/release/v1.38.0/bin/windows/amd64/kubectl.exe), SHA-256 `c3e0e4e867cb37aa0e84cb40d7a371701381d9d456798d5fa723dc3b440fbd63`, computed over the download and equal to the one its publisher gives. The program is the file itself. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
+
+The machine's own kubeconfig is `%USERPROFILE%\.kube\config` there: Pill names it in `KUBECONFIG` for this machine's own runs, as on Linux.
+
+Not yet run on a Windows machine: read from its source, its archive and its imports.

@@ -28,7 +28,7 @@ Sandbox verification: re-checked on a clean cloud sandbox (2026-12-13). All four
 
 `github_release`. GitHub publishes plain archives per platform with a checksum file, built by goreleaser
 (https://github.com/cli/cli/blob/v2.107.0/.goreleaser.yml#L63-L86). Only plain `.zip`/`.tar.gz` archives are used;
-the `.pkg`, `.msi`, `.deb` and `.rpm` installers are not. Windows is not offered.
+the `.pkg`, `.msi`, `.deb` and `.rpm` installers are not.
 
 `asset_pattern` is omitted because the archive's top folder differs per platform
 (`wrap_in_directory: true` with per-OS `name_template`, .goreleaser.yml lines 63-79; binary path `bin/gh`, line 29):
@@ -374,3 +374,9 @@ Owner directive: an agent reaches everything gh does, through the same gates.
   `gist`), and `auth refresh` stays blocked, so `project`, `codespace`, `ssh-key list`, `gpg-key list`, notifications,
   packages and the rest fail with a scope error until the owner signs that profile in to GitHub again; the new sign-in
   asks for all 17.
+
+## Windows (added 2026-12-27)
+
+`windows_x86_64` is [gh_2.107.0_windows_amd64.zip](https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_windows_amd64.zip), SHA-256 `c3614688f33174151507c695fecdcf6cb66455106a6c6bcd765d6b1ef71c2135`, computed over the download and equal to the one its publisher gives. The program is `bin/gh.exe`. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
+
+Not yet run on a Windows machine: read from its source, its archive and its imports.

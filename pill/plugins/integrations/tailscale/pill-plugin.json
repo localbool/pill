@@ -103,7 +103,8 @@
     ],
     "os_support": [
       "macos",
-      "linux"
+      "linux",
+      "windows"
     ],
     "execution_locality": "local_host_only",
     "requires_socket_gate": true,

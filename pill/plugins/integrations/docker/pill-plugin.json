@@ -26,15 +26,18 @@
       "darwin_arm64": "https://download.docker.com/mac/static/stable/aarch64/docker-29.10.2.tgz",
       "darwin_x86_64": "https://download.docker.com/mac/static/stable/x86_64/docker-29.10.2.tgz",
       "linux_x86_64": "https://download.docker.com/linux/static/stable/x86_64/docker-29.10.2.tgz",
-      "linux_arm64": "https://download.docker.com/linux/static/stable/aarch64/docker-29.10.2.tgz"
+      "linux_arm64": "https://download.docker.com/linux/static/stable/aarch64/docker-29.10.2.tgz",
+      "windows_x86_64": "https://download.docker.com/win/static/stable/x86_64/docker-29.10.2.zip"
     },
     "sha256": {
       "darwin_arm64": "d014808f55a299eb8f61c8c13c47fc673bf8092a92ff87c48b33dc975fe895f6",
       "darwin_x86_64": "9c6e016313cca6e838e902a8506e3da2aed0ebcbe0f1d40ca483e65e5523a14d",
       "linux_x86_64": "6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9",
-      "linux_arm64": "99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f"
+      "linux_arm64": "99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f",
+      "windows_x86_64": "3438bfa948dbdc580c02d2f8679589a3ff18876192ee5ec999275b27a67b54bf"
     },
     "asset_pattern": "docker/docker",
+    "asset_patterns": { "windows_x86_64": "docker/docker.exe" },
     "no_auto_update": true
   },
   "runtime": {
@@ -81,7 +84,7 @@
       { "subcommand": ["system", "df"], "flag": "-v", "tier": "read_only" },
       { "subcommand": ["system", "df"], "flag": "--verbose", "tier": "read_only" }
     ],
-    "os_support": ["macos", "linux"],
+    "os_support": ["macos", "linux", "windows"],
     "execution_locality": "local_host_only",
     "requires_socket_gate": true,
     "proxy_allowed": false,

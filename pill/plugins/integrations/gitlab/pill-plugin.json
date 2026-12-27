@@ -25,15 +25,18 @@
       "darwin_arm64": "https://gitlab.com/gitlab-org/cli/-/releases/v1.138.0/downloads/glab_1.138.0_darwin_arm64.tar.gz",
       "darwin_x86_64": "https://gitlab.com/gitlab-org/cli/-/releases/v1.138.0/downloads/glab_1.138.0_darwin_amd64.tar.gz",
       "linux_x86_64": "https://gitlab.com/gitlab-org/cli/-/releases/v1.138.0/downloads/glab_1.138.0_linux_amd64.tar.gz",
-      "linux_arm64": "https://gitlab.com/gitlab-org/cli/-/releases/v1.138.0/downloads/glab_1.138.0_linux_arm64.tar.gz"
+      "linux_arm64": "https://gitlab.com/gitlab-org/cli/-/releases/v1.138.0/downloads/glab_1.138.0_linux_arm64.tar.gz",
+      "windows_x86_64": "https://gitlab.com/gitlab-org/cli/-/releases/v1.138.0/downloads/glab_1.138.0_windows_amd64.zip"
     },
     "sha256": {
       "darwin_arm64": "cb55e007079663a9a5ecb76dc18e546b8c516d187c2d05db500ab5cae9135c18",
       "darwin_x86_64": "2b24e47d386bfe955bf943f70bcca9e30f76d45d8da1d21fbc6829d20760bf2d",
       "linux_x86_64": "e05114f037d4d93a80003c410473c271421808c2939163d490fc30d4107d9971",
-      "linux_arm64": "568c4b073c3d5c3740e03652e54fdd879424108571c5d4b91313ad1ca2143f93"
+      "linux_arm64": "568c4b073c3d5c3740e03652e54fdd879424108571c5d4b91313ad1ca2143f93",
+      "windows_x86_64": "71861d71896de594bc20cc0dec21067fdd981187b85dafaa32096ab2436dc7af"
     },
     "asset_pattern": "bin/glab",
+    "asset_patterns": { "windows_x86_64": "bin/glab.exe" },
     "no_auto_update": true
   },
   "runtime": {
@@ -93,7 +96,7 @@
       { "subcommand": ["alias", "set"], "flag": "--shell" },
       { "subcommand": ["alias", "set"], "flag": "-s" }
     ],
-    "os_support": ["macos", "linux"],
+    "os_support": ["macos", "linux", "windows"],
     "execution_locality": "any_node",
     "requires_socket_gate": false,
     "capability_tiers": ["read_only", "standard", "admin"],

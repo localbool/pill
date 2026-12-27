@@ -88,3 +88,11 @@ Chrome's own profile, cookies in it, is in that temporary folder. It is part of 
 - **What is left is too little to call a level**: `--version`, `session list`, `profiles`, `doctor` and `skills`.
 
 A profile kept at Read-only from before is refused every call until its owner chooses **Standard** under **Can do** on the profile's page. A project granted Read-only needs its access set to Standard.
+
+## Windows (added 2026-12-27)
+
+`windows_x86_64` is [agent-browser-win32-x64.exe](https://github.com/vercel-labs/agent-browser/releases/download/v0.45.0/agent-browser-win32-x64.exe), SHA-256 `191a4a04bed6fbecc0260eb0fe73f1ab3779a9595bb74e414606b4f57a0ff120`, computed over the download and equal to the one its publisher gives. The program is the file itself. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
+
+Its downloaded browsers and saved states live in `.agent-browser` in the profile's own folder: it finds the home folder with Rust's `std::env::home_dir`, which reads `USERPROFILE` (`cli/src/native/cdp/chrome.rs`). It reaches its service over loopback TCP, not a Unix socket (`cli/src/connection.rs`). Chrome is found in `Program Files`; one installed for a single user (`%LOCALAPPDATA%\Google`) is not, since that is the profile's own there.
+
+Not yet run on a Windows machine: read from its source, its archive and its imports.

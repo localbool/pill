@@ -10,7 +10,7 @@
 | Pinned | `1.72.1` via `github_release` |
 | Catalog | `development` / `cloud_infra` · tier `open_source_cli` |
 | Sign-in | `api_key_guided` |
-| Runs | `any_node` on macos, linux |
+| Runs | `any_node` on macos, linux, windows |
 
 ## Provenance
 
@@ -140,3 +140,9 @@ Package `0.3.2`. `integration_exec` passes argument words alone: no file the age
 - **Transports: `ssh_tunnel` only.** `outbound_join` needs the attach answer's install cloud-init (or its two lines run in the guest), and nothing reaches a fresh server through a run but its SSH key, so the hint drops `outbound_join` from `transports` and drops `cloud_init_flag`. `ssh_tunnel` needs no cloud-init: the server is made with the project's key (`--ssh-key`), and the hub dials it, installs `pill-node` and joins it over SSH. A caller who has hcloud in a shell of their own may still pass a file; the hint does not tell agents to.
 - **Steps.** `server create` without user data; the wait step no longer waits for cloud-init; the firewall needs only 22 inbound from the hub. Every command left in the hint clears the path guard (`crates/plugin/tests/agent_managed_nodes.rs`, `the_amn_1_hints_pass_their_cloud_init_as_text`). The blocked subcommands and flags above are unchanged.
 - Commands changed: `server create --user-data-from-file` removed.
+
+## Windows (added 2026-12-27)
+
+`windows_x86_64` is [hcloud-windows-amd64.zip](https://github.com/hetznercloud/cli/releases/download/v1.72.1/hcloud-windows-amd64.zip), SHA-256 `6d8ab5474134b73fff705bdca1dff0da1a3c900f0dd6d5184a90ac64cc5549a6`, computed over the download and equal to the one its publisher gives. The program is `hcloud.exe`. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
+
+Not yet run on a Windows machine: read from its source, its archive and its imports.

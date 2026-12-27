@@ -10,7 +10,7 @@
 | Pinned | `2.17.0` via `github_release` |
 | Catalog | `development` / `cloud_infra` · tier `open_source_cli` |
 | Sign-in | `api_key_guided` |
-| Runs | `any_node` on macos, linux |
+| Runs | `any_node` on macos, linux, windows |
 
 ## Provenance
 
@@ -132,3 +132,9 @@ The verdicts above were written when an integration was reached from other machi
 
 - **Closed now: minted keys and registry credentials.** `spaces keys create` (with the `sp` and `k` aliases: `spaces k create`, `sp keys create`, `sp k create`), `compute microvm access-token create` (with the `access-tokens` and `c` aliases), and `login`, `docker-config` (alias `config`) and `kubernetes-manifest` (alias `k8s`) under `registry` and every alias of it (`registries`, `reg`, `r`, `regs`, `rs`) are blocked. doctl 2.17.0 aliases leaf commands too (`registry.go` lines 115-130 and 1189-1228, `microvms.go` lines 249-264, `spaces.go` line 22, `spaces_keys.go` line 33), so each leaf alias is listed by name. Droplets, firewalls, SSH keys, Apps, Kubernetes cluster lists and the agent-managed node flow keep working.
 - **Still open (trade-off).** `databases get`, `databases connection` and `databases user` and the `kubernetes` credential commands still print database passwords and cluster credentials across many alias paths; they are part of everyday database and cluster work. Give the profile's credential the narrowest scope the granted projects need, or turn the switch off.
+
+## Windows (added 2026-12-27)
+
+`windows_x86_64` is [doctl-2.17.0-windows-amd64.zip](https://github.com/digitalocean/doctl/releases/download/v2.17.0/doctl-2.17.0-windows-amd64.zip), SHA-256 `577bab4226b0970a0161d0be0f976ae46ce49d8b6973ded1a8e4cc09a0e9130a`, computed over the download and equal to the one its publisher gives. The program is `doctl.exe`. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
+
+Not yet run on a Windows machine: read from its source, its archive and its imports.

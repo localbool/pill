@@ -26,15 +26,18 @@
       "darwin_arm64": "https://github.com/opentofu/opentofu/releases/download/v1.13.11/tofu_1.13.11_darwin_arm64.tar.gz",
       "darwin_x86_64": "https://github.com/opentofu/opentofu/releases/download/v1.13.11/tofu_1.13.11_darwin_amd64.tar.gz",
       "linux_x86_64": "https://github.com/opentofu/opentofu/releases/download/v1.13.11/tofu_1.13.11_linux_amd64.tar.gz",
-      "linux_arm64": "https://github.com/opentofu/opentofu/releases/download/v1.13.11/tofu_1.13.11_linux_arm64.tar.gz"
+      "linux_arm64": "https://github.com/opentofu/opentofu/releases/download/v1.13.11/tofu_1.13.11_linux_arm64.tar.gz",
+      "windows_x86_64": "https://github.com/opentofu/opentofu/releases/download/v1.13.11/tofu_1.13.11_windows_amd64.zip"
     },
     "sha256": {
       "darwin_arm64": "c8ee182ccaef2385133724d5267143aa209908f959abfa90be327348f21d9c4e",
       "darwin_x86_64": "d0710fc9792e7a5ff5b4d5e04a60c509c0bcb36cb85dbcb7c762e63a8c64597b",
       "linux_x86_64": "a1a6709a90d0e83a8ad8108df9a1aeec7e9d33127670e5a4ccbe244125a79e44",
-      "linux_arm64": "f161e2190a1b1c743748bc73acb2a0d9f139e01334d10fbf5213ced0cf7484aa"
+      "linux_arm64": "f161e2190a1b1c743748bc73acb2a0d9f139e01334d10fbf5213ced0cf7484aa",
+      "windows_x86_64": "69c12bbd6b32a1f65bf7450a81085beae105ba40a06fc9d71f3009eac91182f0"
     },
     "asset_pattern": "tofu",
+    "asset_patterns": { "windows_x86_64": "tofu.exe" },
     "no_auto_update": true
   },
   "runtime": {
@@ -52,7 +55,7 @@
       { "flag": "--uninstall-autocomplete" }
     ],
     "blocked_arg_substrings": ["install-autocomplete"],
-    "os_support": ["macos", "linux"],
+    "os_support": ["macos", "linux", "windows"],
     "execution_locality": "any_node",
     "capability_tiers": ["standard", "admin"]
   },
