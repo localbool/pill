@@ -148,7 +148,28 @@
         "login_args": ["auth", "login"],
         "login_complete_args": ["auth", "login", "--code", "{code}"],
         "test_args": ["auth", "whoami", "--json"],
-        "logout_args": ["auth", "logout"]
+        "logout_args": ["auth", "logout"],
+        "permissions": {
+          "read_only": [
+            "See apps, machines, volumes and regions",
+            "Read app logs, releases and health checks",
+            "See certificates, IP addresses and organizations"
+          ],
+          "standard": [
+            "Deploy, scale, restart and delete apps and machines",
+            "Run commands and copy files inside machines",
+            "Change secrets, certificates, IP addresses and volumes",
+            "Create and delete databases and storage buckets",
+            "Manage organizations and their members, and revoke tokens"
+          ],
+          "admin": [
+            "Deploy, scale, restart and delete apps and machines",
+            "Run commands and copy files inside machines",
+            "Change secrets, certificates, IP addresses and volumes",
+            "Create and delete databases and storage buckets",
+            "Manage organizations and their members, and revoke tokens"
+          ]
+        }
       },
       {
         "id": "api_token",
@@ -164,7 +185,28 @@
             "placeholder": "FlyV1 ..."
           }
         ],
-        "test_args": ["auth", "whoami", "--json"]
+        "test_args": ["auth", "whoami", "--json"],
+        "permissions": {
+          "read_only": [
+            "See apps, machines, volumes and regions",
+            "Read app logs, releases and health checks",
+            "See certificates, IP addresses and organizations"
+          ],
+          "standard": [
+            "Deploy, scale, restart and delete apps and machines",
+            "Run commands and copy files inside machines",
+            "Manage secrets, certificates, IPs, volumes, databases and buckets",
+            "Manage organizations and their members, and revoke tokens",
+            "No more than its token allows"
+          ],
+          "admin": [
+            "Deploy, scale, restart and delete apps and machines",
+            "Run commands and copy files inside machines",
+            "Manage secrets, certificates, IPs, volumes, databases and buckets",
+            "Manage organizations and their members, and revoke tokens",
+            "No more than its token allows"
+          ]
+        }
       }
     ]
   },

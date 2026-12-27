@@ -193,7 +193,28 @@
     ],
     "test_args": [
       "whoami"
-    ]
+    ],
+    "permissions": {
+      "read_only": [
+        "Read documents and files",
+        "See datasets and project members",
+        "Make changes too, unless its token's role is Viewer"
+      ],
+      "standard": [
+        "Create, change and delete documents and files",
+        "Create, copy, import, export and delete datasets",
+        "Deploy or take down Studio, and deploy schemas",
+        "Invite people, and create and delete API tokens",
+        "No more than its token's role allows"
+      ],
+      "admin": [
+        "Create, change and delete documents and files",
+        "Create, copy, import, export and delete datasets",
+        "Deploy or take down Studio, and deploy schemas",
+        "Invite people, and create and delete API tokens",
+        "No more than its token's role allows"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

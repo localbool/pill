@@ -117,7 +117,21 @@
   "auth": {
     "flow": "local_permission",
     "os_permissions": ["full_disk_access", "automation"],
-    "test_args": ["chats", "--limit", "1", "--json"]
+    "test_args": ["chats", "--limit", "1", "--json"],
+    "permissions": {
+      "read_only": [
+        "Read and search your chats and their attachments",
+        "Watch for new messages"
+      ],
+      "standard": [
+        "Read, search and watch your chats",
+        "Send texts and files as you"
+      ],
+      "admin": [
+        "Read, search and watch your chats",
+        "Send texts and files as you"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

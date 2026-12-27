@@ -559,7 +559,29 @@
         "aws_sso": { "registration_scopes": ["sso:account:access"] },
         "login_args": ["sso", "login"],
         "logout_args": ["sso", "logout"],
-        "test_args": ["sts", "get-caller-identity", "--output", "json"]
+        "test_args": ["sts", "get-caller-identity", "--output", "json"],
+        "permissions": {
+          "read_only": [
+            "See servers, databases, networks and settings",
+            "See stored file and secret names, not what is in them",
+            "Read logs and metrics",
+            "See users, roles and policies"
+          ],
+          "standard": [
+            "Create, change, stop and delete servers and databases",
+            "Read, upload and delete files in storage buckets",
+            "Deploy functions, containers and stacks",
+            "Read and change secrets, and manage users, roles and policies",
+            "No more than its AWS role allows"
+          ],
+          "admin": [
+            "Create, change, stop and delete servers and databases",
+            "Read, upload and delete files in storage buckets",
+            "Deploy functions, containers and stacks",
+            "Read and change secrets, and manage users, roles and policies",
+            "No more than its AWS role allows"
+          ]
+        }
       },
       {
         "id": "access_key",
@@ -594,7 +616,29 @@
             "required": false
           }
         ],
-        "test_args": ["sts", "get-caller-identity", "--region", "us-east-1", "--output", "json"]
+        "test_args": ["sts", "get-caller-identity", "--region", "us-east-1", "--output", "json"],
+        "permissions": {
+          "read_only": [
+            "See servers, databases, networks and settings",
+            "See stored file and secret names, not what is in them",
+            "Read logs and metrics",
+            "See users, roles and policies"
+          ],
+          "standard": [
+            "Create, change, stop and delete servers and databases",
+            "Read, upload and delete files in storage buckets",
+            "Deploy functions, containers and stacks",
+            "Read and change secrets, and manage users, roles and policies",
+            "No more than its access key allows"
+          ],
+          "admin": [
+            "Create, change, stop and delete servers and databases",
+            "Read, upload and delete files in storage buckets",
+            "Deploy functions, containers and stacks",
+            "Read and change secrets, and manage users, roles and policies",
+            "No more than its access key allows"
+          ]
+        }
       }
     ]
   },

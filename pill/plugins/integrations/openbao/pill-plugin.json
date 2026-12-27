@@ -155,7 +155,24 @@
     "test_args": [
       "status",
       "-format=json"
-    ]
+    ],
+    "permissions": {
+      "read_only": [
+        "Use one secret you approve in Inbox",
+        "The token is dropped after each secret",
+        "See names, not values, with a Mac's saved Vault token"
+      ],
+      "standard": [
+        "Use one secret you approve in Inbox",
+        "The token is dropped after each secret",
+        "Do all a Mac's saved Vault token allows, without asking"
+      ],
+      "admin": [
+        "Use one secret you approve in Inbox",
+        "The token is dropped after each secret",
+        "Do all a Mac's saved Vault token allows, without asking"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

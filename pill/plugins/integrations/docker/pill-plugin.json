@@ -88,7 +88,23 @@
   },
   "auth": {
     "flow": "none",
-    "test_args": ["version", "--format", "json"]
+    "test_args": ["version", "--format", "json"],
+    "permissions": {
+      "standard": [
+        "Build, run, stop and delete containers and images",
+        "Read logs, and run commands inside containers",
+        "Give containers access to the machine's files",
+        "Delete volumes and the data in them",
+        "Push images to registries"
+      ],
+      "admin": [
+        "Build, run, stop and delete containers and images",
+        "Read logs, and run commands inside containers",
+        "Give containers access to the machine's files",
+        "Delete volumes and the data in them",
+        "Push images to registries"
+      ]
+    }
   },
   "agent_hints": {
     "summary_line": "Docker on this node: list, run, build, inspect and clean up containers, images, volumes and networks.",

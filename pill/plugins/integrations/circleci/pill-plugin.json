@@ -142,7 +142,28 @@
         "hint": "A CircleCI personal API token, which can do what your account can. Read-only is held by the commands pill allows."
       }
     ],
-    "test_args": ["auth", "me", "--json"]
+    "test_args": ["auth", "me", "--json"],
+    "permissions": {
+      "read_only": [
+        "See runs, workflows, jobs and their output",
+        "Read test results, flaky tests and artifacts",
+        "See projects, contexts, deploys and variable names"
+      ],
+      "standard": [
+        "Start, rerun, approve and cancel runs",
+        "Roll back deploys",
+        "Change project variables, and contexts with their secrets",
+        "Create projects, pipelines and triggers, and change settings",
+        "Manage self-hosted runners and publish orbs"
+      ],
+      "admin": [
+        "Start, rerun, approve and cancel runs",
+        "Roll back deploys",
+        "Change project variables, and contexts with their secrets",
+        "Create projects, pipelines and triggers, and change settings",
+        "Manage self-hosted runners and publish orbs"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

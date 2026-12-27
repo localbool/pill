@@ -161,7 +161,29 @@
         "login_args": ["auth", "login", "--device", "--no-browser", "--no-use-keyring", "--force"],
         "test_args": ["auth", "whoami", "--json"],
         "test_json_match": { "authenticated": true, "tokenValid": true },
-        "logout_args": ["auth", "logout"]
+        "logout_args": ["auth", "logout"],
+        "permissions": {
+          "read_only": [
+            "See domains, DNS records, certificates and page rules",
+            "See tunnels, queues, databases and Pages deploy logs",
+            "See a Worker's deployments and secret names",
+            "See stored file and key names, not what is in them"
+          ],
+          "standard": [
+            "Manage domains, DNS records and firewall rules",
+            "Deploy and delete Workers, Pages and tunnels",
+            "Read, change and delete stored files, keys and databases",
+            "Manage account members and roles",
+            "Change paid plans and pay invoices"
+          ],
+          "admin": [
+            "Manage domains, DNS records and firewall rules",
+            "Deploy and delete Workers, Pages and tunnels",
+            "Read, change and delete stored files, keys and databases",
+            "Manage account members and roles",
+            "Change paid plans and pay invoices"
+          ]
+        }
       },
       {
         "id": "api_token",
@@ -183,7 +205,29 @@
           }
         ],
         "test_args": ["auth", "whoami", "--json"],
-        "test_json_match": { "authenticated": true, "tokenValid": true }
+        "test_json_match": { "authenticated": true, "tokenValid": true },
+        "permissions": {
+          "read_only": [
+            "See domains, DNS records, certificates and page rules",
+            "See tunnels, queues, databases and Pages deploy logs",
+            "See a Worker's deployments and secret names",
+            "See stored file and key names, not what is in them"
+          ],
+          "standard": [
+            "Manage domains, DNS records and firewall rules",
+            "Deploy and delete Workers, Pages and tunnels",
+            "Read, change and delete stored files, keys and databases",
+            "Manage account members, paid plans and invoices",
+            "No more than its token allows"
+          ],
+          "admin": [
+            "Manage domains, DNS records and firewall rules",
+            "Deploy and delete Workers, Pages and tunnels",
+            "Read, change and delete stored files, keys and databases",
+            "Manage account members, paid plans and invoices",
+            "No more than its token allows"
+          ]
+        }
       }
     ]
   },

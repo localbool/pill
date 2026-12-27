@@ -57,7 +57,21 @@
     "default_profile": "default"
   },
   "auth": {
-    "flow": "none"
+    "flow": "none",
+    "permissions": {
+      "standard": [
+        "Install, upgrade, roll back and uninstall apps on the cluster",
+        "Read releases with their settings, secrets included",
+        "Add chart repositories, and push charts to registries",
+        "No more than the machine's cluster sign-in allows"
+      ],
+      "admin": [
+        "Install, upgrade, roll back and uninstall apps on the cluster",
+        "Read releases with their settings, secrets included",
+        "Add chart repositories, and push charts to registries",
+        "No more than the machine's cluster sign-in allows"
+      ]
+    }
   },
   "agent_hints": {
     "summary_line": "Helm: search, template, install, upgrade and roll back Kubernetes charts.",

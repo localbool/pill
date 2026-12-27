@@ -14,7 +14,13 @@
 //   - Slack's and Google Workspace's at Standard: a hosted server's sign-in.
 //   - Google Analytics' and Search Console's at Read-only, their one level.
 //   - Forgejo's, Buildkite's and Proxmox's "Give it these permissions": a key made on the service's own page.
-//   - GitHub's and Buildkite's profile page, "Can do": connected first through the hub's own commands.
+//   - Fly.io's browser sign-in, Better Stack's and Bitwarden's at each level, and OpenBao's and Docker's at Read-only and
+//     Standard: held the same at Standard and Admin, and at Read-only Docker has no words of its own.
+//   - Fly.io's API token, PlanetScale's service token and AWS's IAM Identity Center at Standard: one way of several.
+//   - GitHub's, Buildkite's, Docker's and Hetzner Cloud's profile page, "Can do": connected first through the hub's own
+//     commands.
+//
+// SHOTS_VIEWS=desktop,tablet,phone and SHOTS_IDS=flyctl,docker picture those alone.
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -41,6 +47,9 @@ const cmd = (hub, name, args) => {
   }
 };
 const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
+
+const IDS = process.env.SHOTS_IDS?.split(",");
+const wants = (id) => !IDS || IDS.includes(id);
 
 const settings = (app, ...path) => app.run(`__pill.go({ project: null, screen: ${J({ kind: "settings-page", area: "integrations", path })} })`);
 const TITLE = `(document.querySelector('.us-page #us-t')?.textContent.trim() ?? '')`;
@@ -85,7 +94,8 @@ async function shot(app, key, ready, root) {
 }
 
 /** An integration's Connect sheet, opened from its page, pictured at each of `levels`. */
-async function connectSheet(app, id, name, levels, tag, way = "") {
+async function connectSheet(app, id, name, levels, tag, way = "", key = id) {
+  if (!wants(id)) return;
   try {
     await settings(app, id);
     const add = `document.querySelector('.us-page .um-int-intro .um-int-connect')`;
@@ -99,14 +109,14 @@ async function connectSheet(app, id, name, levels, tag, way = "") {
     }
     await app.until(`!!(${CAN})`, 15_000);
   } catch (e) {
-    missed.push(`connect-${id}-${tag}: ${String(e.message ?? e).slice(0, 200)}`);
+    missed.push(`connect-${key}-${tag}: ${String(e.message ?? e).slice(0, 200)}`);
     return;
   }
   for (const [level, word] of levels) {
     const part = `[...(${CAN}).querySelectorAll('button, [role="radio"], label')].find((b) => b.textContent.trim() === ${J(word)})`;
     const kept = await app.run(`(() => { const b = ${part}; if (!b) return null; b.focus(); const had = document.activeElement; b.click(); return new Promise((r) => setTimeout(() => r(had === b && b.isConnected && document.activeElement === b), 200)); })()`);
-    if (kept === false) missed.push(`connect-${id}-${level}-${tag}: the level's control lost its focus`);
-    await shot(app, `connect-${id}-${level}-${tag}`, `!!(${CAN})?.querySelector('.um-int-scopes li')`, CAN);
+    if (kept === false) missed.push(`connect-${key}-${level}-${tag}: the level's control lost its focus`);
+    await shot(app, `connect-${key}-${level}-${tag}`, `!!(${CAN})?.querySelector('.um-int-scopes li')`, CAN);
   }
   await app.run(`document.querySelector('.um-int-sheet .u-sheet-x')?.click()`).catch(() => {});
   await wait(300);
@@ -114,6 +124,7 @@ async function connectSheet(app, id, name, levels, tag, way = "") {
 
 const PROFILE = `document.getElementById('int-can')?.closest('section')`;
 async function profile(app, id, slug, name, tag) {
+  if (!wants(id)) return;
   await settings(app, id, slug);
   await shot(app, `profile-${id}-${tag}`, `${TITLE}.includes(${J(name)}) && !!(${PROFILE})?.querySelector('.um-int-scopes li')`, PROFILE);
 }
@@ -132,9 +143,12 @@ const open = async (app, mode, wanted) => {
   await wait(400);
   if (wanted && !(await app.run(`matchMedia('(pointer: coarse)').matches`))) missed.push(`${mode}: no coarse pointer where one was wanted`);
 };
+// Fly.io and PlanetScale are drawn only where the hub says it offers them.
+process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "integration_dev_clis_native_login", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
 const MODES = [["ink", "dark"], ["paper", "light"]];
 const RO = ["read-only", "Read-only"];
 const ST = ["standard", "Standard"];
+const AD = ["admin", "Admin"];
 
 for (const [view, width, height, finger] of VIEWS) {
   const app = await openApp({ width, height, plugins: true, hover: !finger });
@@ -143,8 +157,8 @@ for (const [view, width, height, finger] of VIEWS) {
     for (const [mode, theme] of MODES) {
       const tag = `${view}-${theme}`;
       await open(app, mode, finger);
-      await connectSheet(app, "github", "GitHub", [RO, ST, ["admin", "Admin"]], tag);
-      await connectSheet(app, "gitlab", "GitLab", [ST, ["admin", "Admin"]], tag, "Browser sign-in");
+      await connectSheet(app, "github", "GitHub", [RO, ST, AD], tag);
+      await connectSheet(app, "gitlab", "GitLab", [ST, AD], tag, "Browser sign-in");
       await connectSheet(app, "neon", "Neon", [RO, ST], tag);
       await connectSheet(app, "supabase", "Supabase", [RO, ST], tag);
       await connectSheet(app, "slack", "Slack", [ST], tag);
@@ -154,6 +168,14 @@ for (const [view, width, height, finger] of VIEWS) {
       await connectSheet(app, "forgejo", "Forgejo", [ST], tag);
       await connectSheet(app, "buildkite", "Buildkite", [ST], tag);
       await connectSheet(app, "proxmox", "Proxmox VE", [ST], tag);
+      await connectSheet(app, "flyctl", "Fly.io", [RO, ST, AD], tag, "Browser sign-in");
+      await connectSheet(app, "flyctl", "Fly.io", [ST], tag, "API token", "flyctl-token");
+      await connectSheet(app, "planetscale", "PlanetScale", [ST], tag, "Service token", "planetscale-token");
+      await connectSheet(app, "aws", "AWS", [ST], tag, "IAM Identity Center", "aws-sso");
+      await connectSheet(app, "better-stack", "Better Stack", [RO, ST, AD], tag);
+      await connectSheet(app, "bitwarden", "Bitwarden", [RO, ST, AD], tag);
+      await connectSheet(app, "openbao", "OpenBao", [RO, ST], tag);
+      await connectSheet(app, "docker", "Docker", [RO, ST], tag);
     }
     const nodes = rows(app.hub, "node").filter((n) => !n.revoked && !n.sandbox);
     const studio = nodes.find((n) => /studio/i.test(String(n.name))) ?? nodes[0];
@@ -162,17 +184,23 @@ for (const [view, width, height, finger] of VIEWS) {
       ["github Work", "integration.profile_add", { integration_id: "github", name: "Work", account_label: "octo-work", capability_tier: "admin" }],
       ["connect buildkite", "integration.connect", { integration_id: "buildkite", default_node: studio?.id }],
       ["buildkite Work", "integration.profile_add", { integration_id: "buildkite", name: "Work", account_label: "northfield", capability_tier: "standard" }],
+      ["connect docker", "integration.connect", { integration_id: "docker", default_node: studio?.id }],
+      ["docker Work", "integration.profile_add", { integration_id: "docker", name: "Work", capability_tier: "standard" }],
+      ["connect hetzner", "integration.connect", { integration_id: "hetzner-cloud", default_node: studio?.id }],
+      ["hetzner Work", "integration.profile_add", { integration_id: "hetzner-cloud", name: "Work", account_label: "northfield", capability_tier: "read_only" }],
     ]) {
       const o = cmd(app.hub, name, args);
       if (o?.ok === false || o?.result?.ok === false) missed.push(`${view} seed ${what}: ${J(o).slice(0, 300)}`);
     }
-    const { refused } = signInSeeded(HUB, app.hub, (p) => ["github", "buildkite"].includes(p.integration_id));
+    const { refused } = signInSeeded(HUB, app.hub, (p) => ["github", "buildkite", "docker", "hetzner-cloud"].includes(p.integration_id));
     if (refused.length) missed.push(`${view} sign in: ${refused.join("; ")}`);
     for (const [mode, theme] of MODES) {
       const tag = `${view}-${theme}`;
       await open(app, mode, finger);
       await profile(app, "github", "work", "Work", tag);
       await profile(app, "buildkite", "work", "Work", tag);
+      await profile(app, "docker", "work", "Work", tag);
+      await profile(app, "hetzner-cloud", "work", "Work", tag);
     }
   } catch (e) {
     missed.push(`${view}: ${String(e.message ?? e).slice(0, 300)}`);

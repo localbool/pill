@@ -3152,6 +3152,38 @@ test("Standard and Admin say the same exactly where they are held to the same", 
   assert.match(levelsWrong({ ...gh, way: { ...gh.way, oauth: { scopes: { standard: ["repo"], admin: ["repo", "delete_repo"] } }, permissions: lists } }), /says the same/);
 });
 
+test("a way held the same at Standard and Admin says so in its own words, never the catalog's plain lines", () => {
+  // The catalog's own two lines ("Reads and makes changes", "Full access") say Standard may do less. Where nothing keeps
+  // it from what Admin may do, only the manifest's words can say what that is.
+  const alike = WAYS.filter((w) => w.tiers.includes("standard") && w.tiers.includes("admin") && heldTo(w, "standard") === heldTo(w, "admin"));
+  assert.ok(alike.length >= 41, `${alike.length} ways`);
+  for (const { at, way } of alike) {
+    assert.ok(way.permissions?.standard?.length, `${at}: Standard is held to no less than Admin, and has no words of its own`);
+    assert.deepEqual(way.permissions.admin, way.permissions.standard, at);
+  }
+  // One of each kind the plain lines were wrong for: a browser sign-in and a key, a program with no sign-in, a server.
+  for (const at of ["flyctl (browser)", "flyctl (api_token)", "docker", "better-stack"]) assert.ok(alike.some((w) => w.at === at), at);
+});
+
+test("Read-only is put in words only where something holds it to reading", () => {
+  // A program with no Read-only commands of its own runs all it has at Read-only, unless its key is made read-only.
+  const holds = ({ way, runtime }) =>
+    runtime.mode !== "cli" || !!runtime.tier_subcommands?.read_only || !!runtime.tier_runtime?.read_only || !!way.oauth?.scopes || (way.secrets ?? []).some((s) => s.permissions?.read_only);
+  const loose = WAYS.filter((w) => w.tiers.includes("read_only") && w.tiers.includes("admin") && !holds(w));
+  assert.deepEqual([...new Set(loose.map((w) => w.at.split(" ")[0]))], ["agent-browser", "alibaba-cloud", "docker", "helm", "opentofu", "resend", "wp-cli"]);
+  for (const { at, way } of loose) assert.equal(way.permissions?.read_only, undefined, `${at}: nothing holds Read-only to these words`);
+  // Held by its key alone, which Pill cannot check: it says what a key that is not read-only lets it do.
+  const byKey = WAYS.filter(({ tiers, way, runtime }) => tiers.includes("read_only") && tiers.includes("admin") && runtime.mode === "cli" && !runtime.tier_subcommands?.read_only && !runtime.tier_runtime?.read_only && way.permissions?.read_only);
+  assert.deepEqual(byKey.map((w) => w.at), ["digitalocean", "hetzner-cloud", "huggingface", "linode", "proxmox", "sanity"]);
+  for (const { at, way } of byKey) assert.match(way.permissions.read_only.at(-1), /^Make changes too, unless its token/, at);
+});
+
+test("OpenBao warns of a Mac's saved Vault token for as long as its runs can find one, and no longer", () => {
+  // `bao` falls back to `~/.vault-token`, and a run on a Mac has the person's own home unless the manifest isolates it.
+  const { auth, profiles } = JSON.parse(readFileSync(resolve(SRC, "../../../plugins/integrations/openbao/pill-plugin.json"), "utf8"));
+  for (const level of LEVELS) assert.equal(auth.permissions[level].some((line) => line.includes("Mac's saved Vault token")), !profiles.isolate_home, level);
+});
+
 test("a choice of level never swaps the control it is made on: one row or a list, the same at every level", () => {
   const says = (way) => (l) => {
     const own = PARTS.permissionsFor(way, l);

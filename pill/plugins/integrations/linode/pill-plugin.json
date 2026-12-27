@@ -73,7 +73,28 @@
         }
       }
     ],
-    "test_args": ["profile", "view", "--json"]
+    "test_args": ["profile", "view", "--json"],
+    "permissions": {
+      "read_only": [
+        "See servers, volumes, images and networks",
+        "See clusters, databases, domains and firewalls",
+        "Make changes too, unless its token is read-only"
+      ],
+      "standard": [
+        "Create, resize, rebuild, stop and delete servers",
+        "Create, change and delete volumes, images, databases and clusters",
+        "Change domains, networks, firewalls and load balancers",
+        "Manage account users, settings and payments, and create tokens",
+        "No more than its token allows"
+      ],
+      "admin": [
+        "Create, resize, rebuild, stop and delete servers",
+        "Create, change and delete volumes, images, databases and clusters",
+        "Change domains, networks, firewalls and load balancers",
+        "Manage account users, settings and payments, and create tokens",
+        "No more than its token allows"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

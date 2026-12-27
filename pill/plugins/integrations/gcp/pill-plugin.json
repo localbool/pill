@@ -229,7 +229,29 @@
     "login_args": ["auth", "login", "--no-launch-browser", "--force"],
     "login_stdin_code": true,
     "logout_args": ["auth", "revoke", "--all"],
-    "test_args": ["projects", "list", "--limit=1", "--format=json"]
+    "test_args": ["projects", "list", "--limit=1", "--format=json"],
+    "permissions": {
+      "read_only": [
+        "See projects, servers, clusters, databases and networks",
+        "Read logs from services, functions and builds",
+        "See stored file and secret names, not what is in them",
+        "See service accounts and roles"
+      ],
+      "standard": [
+        "Create, change, stop and delete servers, clusters and databases",
+        "Deploy services and functions",
+        "Read, upload and delete files in storage buckets",
+        "Read and change secrets",
+        "Create and delete projects, and manage who has access"
+      ],
+      "admin": [
+        "Create, change, stop and delete servers, clusters and databases",
+        "Deploy services and functions",
+        "Read, upload and delete files in storage buckets",
+        "Read and change secrets",
+        "Create and delete projects, and manage who has access"
+      ]
+    }
   },
   "agent_hints": {
     "summary_line": "Google Cloud CLI: Compute Engine, GKE, Cloud Run, Cloud SQL, Storage, Logging, IAM and the rest, as JSON.",

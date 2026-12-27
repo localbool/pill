@@ -153,7 +153,23 @@
     "test_args": [
       "login",
       "--check"
-    ]
+    ],
+    "permissions": {
+      "read_only": [
+        "Use one item you approve in Inbox",
+        "The vault locks again after each item"
+      ],
+      "standard": [
+        "Use one item you approve in Inbox",
+        "The vault locks again after each item",
+        "Make new passwords, and open Sends shared by link"
+      ],
+      "admin": [
+        "Use one item you approve in Inbox",
+        "The vault locks again after each item",
+        "Make new passwords, and open Sends shared by link"
+      ]
+    }
   },
   "triggers_policy": "none",
   "triggers_none_reason": "sensitive_or_owner_opt_out",

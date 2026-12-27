@@ -128,7 +128,28 @@
         "flow": "device_code",
         "login_args": ["login", "--browserless"],
         "test_args": ["whoami", "--json"],
-        "logout_args": ["logout"]
+        "logout_args": ["logout"],
+        "permissions": {
+          "read_only": [
+            "See projects, services, environments and domains",
+            "Read build and runtime logs, metrics and usage",
+            "See volumes, buckets and scheduled jobs"
+          ],
+          "standard": [
+            "Deploy, restart, scale and delete services",
+            "Read and change variables, secrets included",
+            "Create and delete projects, environments and databases",
+            "Read, change and delete files in volumes, and manage buckets",
+            "Make any other change through Railway's API"
+          ],
+          "admin": [
+            "Deploy, restart, scale and delete services",
+            "Read and change variables, secrets included",
+            "Create and delete projects, environments and databases",
+            "Read, change and delete files in volumes, and manage buckets",
+            "Make any other change through Railway's API"
+          ]
+        }
       },
       {
         "id": "api_token",
@@ -145,7 +166,28 @@
             "hint": "Acts as your Railway account in every workspace."
           }
         ],
-        "test_args": ["whoami", "--json"]
+        "test_args": ["whoami", "--json"],
+        "permissions": {
+          "read_only": [
+            "See projects, services, environments and domains",
+            "Read build and runtime logs, metrics and usage",
+            "See volumes, buckets and scheduled jobs"
+          ],
+          "standard": [
+            "Deploy, restart, scale and delete services",
+            "Read and change variables, secrets included",
+            "Create and delete projects, environments and databases",
+            "Read, change and delete files in volumes, and manage buckets",
+            "Make any other change through Railway's API"
+          ],
+          "admin": [
+            "Deploy, restart, scale and delete services",
+            "Read and change variables, secrets included",
+            "Create and delete projects, environments and databases",
+            "Read, change and delete files in volumes, and manage buckets",
+            "Make any other change through Railway's API"
+          ]
+        }
       }
     ]
   },

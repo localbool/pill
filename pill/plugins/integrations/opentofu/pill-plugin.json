@@ -55,7 +55,21 @@
     "default_profile": "default"
   },
   "auth": {
-    "flow": "none"
+    "flow": "none",
+    "permissions": {
+      "standard": [
+        "Plan, create, change and destroy cloud resources",
+        "Read and change saved state, secrets included",
+        "Download and run the providers and modules your files name",
+        "Run your files' scripts on the machine"
+      ],
+      "admin": [
+        "Plan, create, change and destroy cloud resources",
+        "Read and change saved state, secrets included",
+        "Download and run the providers and modules your files name",
+        "Run your files' scripts on the machine"
+      ]
+    }
   },
   "triggers_policy": "none",
   "triggers_none_reason": "stateless_local_tool",

@@ -144,7 +144,28 @@
     "login_args": ["login", "--no-localhost"],
     "login_complete_args": ["login", "{code}"],
     "logout_args": ["logout"],
-    "test_args": ["projects:list", "--json"]
+    "test_args": ["projects:list", "--json"],
+    "permissions": {
+      "read_only": [
+        "See projects, apps, functions and Firestore databases",
+        "Read Realtime Database data, Remote Config and function logs",
+        "Read Crashlytics crash reports"
+      ],
+      "standard": [
+        "Deploy sites, functions and security rules",
+        "Read, change and delete Realtime Database data, and delete Firestore data",
+        "Export and import users, password hashes included",
+        "Change Remote Config and function secrets",
+        "Create projects, and delete sites, functions and databases"
+      ],
+      "admin": [
+        "Deploy sites, functions and security rules",
+        "Read, change and delete Realtime Database data, and delete Firestore data",
+        "Export and import users, password hashes included",
+        "Change Remote Config and function secrets",
+        "Create projects, and delete sites, functions and databases"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [
