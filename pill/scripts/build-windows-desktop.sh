@@ -75,9 +75,12 @@ for plugin in sendblue linq photon whatsapp telegram; do
 done
 
 # --- Built. ---
+# --no-binary-patching: Tauri would write the bundle's kind into the Pill.exe it
+# packs and then put the first one back, so what is installed would not be what
+# was built. On Windows only Tauri's own updater reads it, and Pill has its own.
 bundle="$desktop/target/$target/release/bundle/nsis"
 rm -rf "$bundle"
-(cd "$desktop" && PILL_DESKTOP_VERSION="$version" cargo tauri build --runner cargo-xwin --target "$target" --bundles nsis --config "{\"version\":\"$version\"}" -- --locked)
+(cd "$desktop" && PILL_DESKTOP_VERSION="$version" cargo tauri build --runner cargo-xwin --target "$target" --bundles nsis --no-binary-patching --config "{\"version\":\"$version\"}" -- --locked)
 setup="$bundle/Pill_${version}_x64-setup.exe"
 [ -f "$setup" ] || fail "Tauri made no ${setup##*/} in $bundle: $(ls "$bundle" 2>/dev/null | tr '\n' ' ')"
 shell="$desktop/target/$target/release/Pill.exe"
@@ -87,10 +90,11 @@ shell="$desktop/target/$target/release/Pill.exe"
 work="$(mktemp -d "${TMPDIR:-/tmp}/pill-windows-desktop.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 7z x -y -bd -o"$work/in" "$setup" >/dev/null || fail "7z cannot unpack ${setup##*/}"
+wrong=() # every one is said, not the first alone: a build takes long
 same() { # what-was-put-in  its-place-in-the-app
-  [ -f "$work/in/$2" ] || fail "${setup##*/} holds no $2"
-  cmp -s "$1" "$work/in/$2" || fail "${setup##*/} holds another $2 than the one built"
   echo "$2" >>"$work/known"
+  if [ ! -f "$work/in/$2" ]; then wrong+=("no $2")
+  elif ! cmp -s "$1" "$work/in/$2"; then wrong+=("another $2 than the one built"); fi
 }
 same "$shell" Pill.exe
 for name in "${sidecars[@]}"; do same "$desktop/binaries/$name-$target.exe" "$name.exe"; done
@@ -110,7 +114,11 @@ done < <(jq -r '.bundle.resources | to_entries[] | "\(.key)\t\(.value)"' "$conf"
 (cd "$work/in" && find . -type f | sed 's|^\./||' | grep -vE '^(\$PLUGINSDIR/|uninstall\.exe$|\[NSIS\])' || true) | sort >"$work/held"
 sort -u -o "$work/known" "$work/known"
 more="$(comm -23 "$work/held" "$work/known")"
-[ -z "$more" ] || fail "${setup##*/} holds what nothing here put in it: $(head -n 5 <<<"$more" | paste -sd, -)"
+while IFS= read -r f; do [ -z "$f" ] || wrong+=("$f, which nothing here put in it"); done <<<"$more"
+if [ "${#wrong[@]}" -gt 0 ]; then
+  printf '  holds %s\n' "${wrong[@]:0:40}" >&2
+  fail "${setup##*/} is not what was built: ${#wrong[@]} wrong in it (above)"
+fi
 python3 -I "$here/check-windows-crt.py" ${PILL_READOBJ:+--readobj "$PILL_READOBJ"} "$setup" "$work/in" || fail "a program in the desktop app cannot ship (above)"
 echo "build-windows-desktop.sh: notices in it: $(grep '^notices/' "$work/known" | paste -sd' ' -)" >&2
 
