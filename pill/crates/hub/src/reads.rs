@@ -2767,7 +2767,7 @@ fn not_allowed_job(job: &pill_proto::JobId, thread: &ThreadId) -> String {
 /// `thread` (a whole sight, or [`sight_among_bounded`] naming it): the
 /// thread by key, then (`answers_for_in`) its ancestors, project and role
 /// by key. `Ok(Err(..))`: refused, word for word as [`may_read_job`].
-fn may_read_job_in(store: &SqliteStore, sight: &Sight, thread: &ThreadId, job: &pill_proto::JobId) -> Result<Result<(), String>, StoreError> {
+pub(crate) fn may_read_job_in(store: &SqliteStore, sight: &Sight, thread: &ThreadId, job: &pill_proto::JobId) -> Result<Result<(), String>, StoreError> {
     let ran_for = match store.find::<Thread>(thread.as_str())? {
         Some(row) if sight.sees_thread(&row) => row,
         _ => return Ok(Err(format!("job {job} does not exist"))),

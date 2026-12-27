@@ -1797,6 +1797,14 @@ fn placing_blocker(ctx: &Ctx, item: &Item) -> R<Option<ThreadId>> {
     Ok(None)
 }
 
+/// How the refusal of a helper claiming an item `parent`, which it works
+/// under, holds the live claim of begins (`claim_core`). The hub answers a
+/// helper's own `item_claim` refused so as covered already
+/// (`pill_hub::refused_calls`): refused, it wrote nothing.
+pub fn covered_by_parent(parent: &ThreadId) -> String {
+    format!("this thread's parent {parent} already holds the live claim until ")
+}
+
 /// The one claim both `item.claim` and `thread.create` with `claim_item`
 /// make: the same checks, in the same order, and the same writes.
 /// `expected`: the role the item must be held for.
@@ -1847,8 +1855,10 @@ fn claim_core(
                 }
                 if helps(ctx, actor, &claim.thread)? {
                     return conflict(format!(
-                        "this thread's parent {} already holds the live claim until {}; work under its claim instead of claiming again, renewing it with `item_renew` naming `thread: {}`",
-                        claim.thread, claim.lease_until, claim.thread
+                        "{}{}; work under its claim instead of claiming again, renewing it with `item_renew` naming `thread: {}`",
+                        covered_by_parent(&claim.thread),
+                        claim.lease_until,
+                        claim.thread
                     ));
                 }
             }

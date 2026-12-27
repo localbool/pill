@@ -8509,6 +8509,8 @@ impl Tools {
         // HM-7: a checked write's arguments, kept for its advisories.
         let checked = crate::collision::CHECKED.contains(&frame.tool.as_str()).then(|| arguments.clone());
         let heavy_jobs_to = heavy_jobs_given(command, &arguments);
+        // What a refusal of it may yet be answered by (`refused_calls`).
+        let asked = crate::refused_calls::Asked::of(command, &arguments);
         // Boxed: a command's send (an answer the hub finishes, many asks at
         // once) is a deep future, kept off the worker thread's stack.
         let sent = Box::pin(self.way.send_shown(start.shown(command), actor, Some(id), command, arguments, Vec::new())).await;
@@ -8656,6 +8658,14 @@ impl Tools {
                 }
             },
             Err(rejected) => {
+                // Refused for what stands already: said as it stands.
+                let rejected = match asked {
+                    Some(asked) => match Box::pin(asked.settle(&self.way.record, &frame.thread, rejected)).await {
+                        Ok(answer) => return (answer.to_string(), None, ArgsWrong::None),
+                        Err(rejected) => rejected,
+                    },
+                    None => rejected,
+                };
                 // No job was made: its leases are held for none.
                 if let (Some(by), Some(jobs)) = (&staged_by, self.way.files().and_then(|files| files.jobs())) {
                     jobs.unstage_by(by);

@@ -169,6 +169,7 @@ pub mod recall;
 pub mod recall_backfill;
 pub mod recall_budget;
 pub mod recall_plan;
+pub(crate) mod refused_calls;
 pub mod registry;
 pub mod remote_mcp;
 pub mod remote_mcp_elicit;

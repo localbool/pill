@@ -2620,10 +2620,10 @@ fn every_kind_of_threads_tiered_prompt_keeps_its_contract_within_its_budget() {
             .copied()
             .collect(),
             "workhorse" | "reader" => [
-                "never do untracked ad-hoc work outside one",
-                "Claim your item before you start (`item_claim`, renewed with `item_renew`) and close it with its proof (`item_close`).",
-                "If it is blocked, say why (`item_stuck`).",
-                "file it under its outcome first and claim it.",
+                "never do untracked ad-hoc work.",
+                "Claim your own item first (`item_claim`, renew: `item_renew`; a parent's item is already covered) and close it with its proof (`item_close`).",
+                "Blocked: say why (`item_stuck`).",
+                "No item, or work found with none: file and claim it first.",
                 "a board post",
                 "Hand work that fits a role to it, not your harness's subagents: file an item (`item_file` with `holder`); the hub starts it.",
                 "Autonomy: keep this project's ways of working yourself.",
