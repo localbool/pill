@@ -495,9 +495,10 @@ pub(crate) mod tests {
         let root = dir.path().join("lib/node_modules/@openai/codex-security").join(PLUGIN_DIR);
         std::fs::remove_file(root.join(".mcp.json")).unwrap();
         assert!(resolve_from_cli(&cli, "linux", "x86_64").unwrap().plugin.mcp.command.ends_with("launch_codex_security_mcp"));
-        assert!(plugin(&root, "windows").is_err(), "there is none for Windows");
-        std::fs::write(root.join("scripts/launch_codex_security_mcp.cmd"), "").unwrap();
         assert!(plugin(&root, "windows").unwrap().mcp.command.ends_with("launch_codex_security_mcp.cmd"));
+        // Without its own, never the other system's.
+        std::fs::remove_file(root.join("scripts/launch_codex_security_mcp.cmd")).unwrap();
+        assert!(plugin(&root, "windows").is_err(), "there is none for Windows");
         assert!(plugin(&root, "linux").unwrap().mcp.command.ends_with("launch_codex_security_mcp"));
     }
 
