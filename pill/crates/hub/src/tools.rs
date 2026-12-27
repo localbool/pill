@@ -1456,6 +1456,8 @@ const CURATED: &[(&str, &str)] = &[
     ("node_retention_configure", "Set a machine's disk cleanup"),
     ("node_storage_refresh", "Refresh a machine's disk use"),
     ("node_gc_run", "Run a machine's disk cleanup"),
+    ("node_spotlight_configure", "Set a Mac's Spotlight exclusions"),
+    ("node_spotlight_refresh", "Refresh a Mac's Spotlight exclusions"),
     ("node_join_token", "Make a join token"),
     ("agent_node_attach", "Attach a server"),
     ("agent_node_list", "List agent-managed servers"),
@@ -3314,6 +3316,16 @@ const VIEW_ICON_SAID: &str = " Pick a fitting icon: a service's brand or your ow
 
 /// Why a thread is refused snippets on a hub that does not offer them.
 pub const SNIPPETS_NOT_OFFERED: &str = "this hub does not offer prompt snippets";
+
+/// The tools of a Mac's Spotlight exclusions, a thread's only on a hub that
+/// offers their page (`pill_proto::spotlight::SPOTLIGHT_UI_FEATURE`): on any
+/// other they are in no list ([`Catalog::without_spotlight`]), and refused
+/// with [`SPOTLIGHT_NOT_OFFERED`] however a thread sends them
+/// (`WayIn::apply`).
+pub const SPOTLIGHT_TOOLS: &[&str] = &["node_spotlight_configure", "node_spotlight_refresh"];
+
+/// Why a thread is refused them on a hub that does not offer them.
+pub const SPOTLIGHT_NOT_OFFERED: &str = "this hub does not offer a Mac's Spotlight exclusions";
 
 /// Why a thread that only reads is refused a snippet saved or removed.
 pub const SNIPPETS_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it reads snippets (`record_rows` with `collection: snippets`), never saves or removes one"}"#;
@@ -6842,6 +6854,17 @@ impl Catalog {
         self
     }
 
+    /// The tools as a hub that does not offer a Mac's Spotlight exclusions
+    /// lists them: without [`SPOTLIGHT_TOOLS`]. What a call's arguments are
+    /// read against is as it was, so a call of one is told why it is refused.
+    pub fn without_spotlight(mut self) -> Catalog {
+        for list in [&mut self.list, &mut self.sandbox_list] {
+            list.retain(|tool| !SPOTLIGHT_TOOLS.contains(&tool.name.as_str()));
+        }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The catalog without these of the hub's own tools
     /// ([`hub_tools`], [`crate::Config::withheld_tools`]): in no list, found
     /// by no search, and refused when called anyway ([`Tools::dispatch`]).
@@ -8289,6 +8312,10 @@ impl Tools {
         if SNIPPET_TOOLS.contains(&frame.tool.as_str()) && !self.way.offers_feature(pill_proto::composer::SYNCED_SNIPPETS_FEATURE) {
             return (String::new(), Some(SNIPPETS_NOT_OFFERED.to_owned()), ArgsWrong::None);
         }
+        // Nor a Mac's Spotlight where its page is not offered: the same.
+        if SPOTLIGHT_TOOLS.contains(&frame.tool.as_str()) && !self.way.offers_feature(pill_proto::spotlight::SPOTLIGHT_UI_FEATURE) {
+            return (String::new(), Some(SPOTLIGHT_NOT_OFFERED.to_owned()), ArgsWrong::None);
+        }
         // An object or list a harness sent as a JSON string, where the
         // tool's schema takes one and no string, is read as that value
         // before anything acts on the arguments (B104).
@@ -9495,6 +9522,19 @@ mod tests {
         }
         differ.sort_unstable();
         assert_eq!(differ, [(crate::integrations::EXEC_TOOL, [true, false]), ("job_start", [false, true])]);
+    }
+
+    /// A hub that does not offer a Mac's Spotlight page lists neither tool of
+    /// it; no other tool differs, and what a call is read against never does.
+    #[test]
+    fn the_spotlight_tools_are_in_no_list_until_their_page_is_offered() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_spotlight());
+        assert_eq!(on.schemas, off.schemas);
+        assert_ne!(on.digest, off.digest);
+        assert!(SPOTLIGHT_TOOLS.iter().all(|name| on.list.iter().any(|tool| tool.name == *name)));
+        let rest: Vec<&ToolSpec> = on.list.iter().filter(|tool| !SPOTLIGHT_TOOLS.contains(&tool.name.as_str())).collect();
+        assert_eq!(rest, off.list.iter().collect::<Vec<_>>());
+        assert!(!off.sandbox_list.iter().any(|tool| SPOTLIGHT_TOOLS.contains(&tool.name.as_str())));
     }
 
     /// C12: a hub that does not offer snippets lists neither tool of theirs
@@ -10967,6 +11007,10 @@ mod tests {
             assert!(tools.contains(&tool), "{tool} is not offered");
         }
         assert!(!tools.contains(&"hub_node_storage_reported"));
+        for tool in ["node_spotlight_configure", "node_spotlight_refresh"] {
+            assert!(tools.contains(&tool), "{tool} is not offered");
+        }
+        assert!(!tools.contains(&"hub_node_spotlight_reported"));
         // A machine's remote commands, asked of the member whatever the turn:
         // every tier's (the way a remote command's refusal names), never a
         // reader's nor a contact's.

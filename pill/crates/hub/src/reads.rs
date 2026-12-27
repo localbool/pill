@@ -4672,6 +4672,19 @@ fn redact_job_ask(row: &mut Value) {
     }
 }
 
+/// A Mac's Spotlight exclusions as a thread is told them: whether they are
+/// on, how the last look went and the counts, never a folder, nor its
+/// user's home, nor an error's words (which may hold one).
+fn spotlight_scrubbed(row: &mut Value) {
+    for (field, named) in [("spotlight", &["extra_paths", "keep_indexed_paths"][..]), ("spotlight_status", &["entries", "home", "last_error"][..])] {
+        if let Some(Value::Object(held)) = row.get_mut(field) {
+            for name in named {
+                held.remove(*name);
+            }
+        }
+    }
+}
+
 struct Seer<'a> {
     sight: &'a Sight,
     about: &'a About,
@@ -5035,6 +5048,12 @@ impl<'a> Seer<'a> {
                 }
                 if let Some(Value::Object(cua)) = row.get_mut("computer_use") {
                     cua.insert("lease".into(), json!({}));
+                }
+                // Which folders are kept out of a Mac's Spotlight names
+                // every project's there, a sealed one's too: a thread is
+                // told whether it is on and the counts alone.
+                if !self.member() {
+                    spotlight_scrubbed(&mut row);
                 }
                 // One its work does not reach is not there.
                 row["id"].as_str().is_some_and(|id| self.member() || self.sight.machines.iter().any(|m| m.as_str() == id))
@@ -16317,5 +16336,22 @@ mod check_in_state_cap {
         for (at, commitment) in capped["ledger"]["commitments"].as_array().into_iter().flatten().enumerate() {
             assert_eq!(commitment.as_str().unwrap(), words(at, "commitment").chars().take(150).collect::<String>());
         }
+    }
+
+    /// A thread told of a Mac is told of no folder kept out of its
+    /// Spotlight: they name every project's there.
+    #[test]
+    fn a_thread_is_told_no_folder_of_a_macs_spotlight() {
+        let mut row = json!({
+            "id": "nod_1", "name": "Mac",
+            "spotlight": { "enabled": true, "rev": 3, "extra_paths": ["~/secret-a"], "keep_indexed_paths": ["~/secret-b"] },
+            "spotlight_status": { "available": true, "enabled": true, "managed_count": 2, "home": "/Users/secret-c", "entries": [{ "path": "~/secret-d", "category": "project", "state": "excluded_by_pill" }], "last_error": "~/secret-e", "checked_at": 4 },
+        });
+        spotlight_scrubbed(&mut row);
+        assert!(!row.to_string().contains("secret"), "{row}");
+        assert_eq!((&row["spotlight"]["enabled"], &row["spotlight_status"]["managed_count"], &row["spotlight_status"]["checked_at"]), (&json!(true), &json!(2), &json!(4)));
+        let mut bare = json!({ "id": "nod_2" });
+        spotlight_scrubbed(&mut bare);
+        assert_eq!(bare, json!({ "id": "nod_2" }));
     }
 }

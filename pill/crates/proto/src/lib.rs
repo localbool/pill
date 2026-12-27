@@ -124,6 +124,7 @@ pub mod sealed_args;
 pub mod settings;
 pub mod skills_mcp;
 pub mod status;
+pub mod spotlight;
 pub mod storage;
 pub mod targets;
 pub mod terminal;

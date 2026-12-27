@@ -2414,6 +2414,7 @@ where
         Err(err) => {
             if let Some(closed) = err.downcast_ref::<ClosedBeforeWelcome>() {
                 heard_close(&node.link, &closed.reason);
+                crate::spotlight::hub_closed(node, &closed.reason);
             }
             return Err(err);
         }
@@ -2435,6 +2436,7 @@ where
     crate::retention::hub_welcomed(node, welcome.features.iter().any(|feature| feature == pill_proto::storage::NODE_STORAGE_GC_FEATURE));
     // What a frame's smaller copies came to is said only to a hub that reads it.
     node.link.set_hub_reads_previews_made(welcome.features.iter().any(|feature| feature == pill_proto::wire::PREVIEWS_MADE_FEATURE));
+    crate::spotlight::hub_welcomed(node, welcome.features.iter().any(|feature| feature == pill_proto::spotlight::NODE_SPOTLIGHT_EXCLUSIONS_FEATURE));
     // A message of the system's is sent as one only to a hub that reads it.
     node.link.set_hub_speaks_system_message(welcome.features.iter().any(|feature| feature == pill_proto::wire::SYSTEM_MESSAGE_FEATURE));
     // The node's own skills linked before are taken away only on a hub
@@ -2573,6 +2575,7 @@ where
                         // node of its machine a restart left running stops.
                         if let ReaderEnd::Close { reason, .. } = &end {
                             heard_close(&node.link, reason);
+                            crate::spotlight::hub_closed(&node, reason);
                         }
                         break end;
                     }

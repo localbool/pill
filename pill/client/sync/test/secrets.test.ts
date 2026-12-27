@@ -154,6 +154,13 @@ test("a machine's cleanup and fresh storage look are sent from memory only; its 
   assert.ok(!keptOffDevice("node.retention_configure", { node: "nod_1", reset: true }));
 });
 
+// So is a fresh look at a Mac's Spotlight exclusions; which folders are excluded stands whenever it arrives.
+test("a fresh look at a Mac's Spotlight is sent from memory only; which folders it excludes is kept", () => {
+  assert.ok(keptOffDevice("node.spotlight_refresh", { node: "nod_1" }));
+  assert.ok(!carriesSecret("node.spotlight_refresh", { node: "nod_1" }));
+  assert.ok(!keptOffDevice("node.spotlight_configure", { node: "nod_1", enabled: true }));
+});
+
 // Bridge 2: a hosted MCP server's sign-in run by the hub is sent from memory only: its start carries the member's own
 // OAuth client secret, its finish the one-time code the vendor sent back, and a replay after a reload means nothing.
 test("a hosted MCP server's sign-in start, polls, finish and cancel are sent from memory only", () => {

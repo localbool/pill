@@ -131,6 +131,7 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
     sheets: [
       "design/detail-pages.css",
       "settings/node-storage.css",
+      "settings/node-spotlight.css",
       "design/agent-managed.css",
       "design/stripe-link.css",
     ],

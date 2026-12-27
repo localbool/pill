@@ -456,13 +456,15 @@ fn touched(ctx: &Ctx, row: &Thread, command: &Command) -> R<Vec<Machines>> {
         | C::NodeCuaRestart(a)
         | C::NodeCuaReleaseLease(a)
         | C::NodeCuaRefresh(a)
-        | C::NodeStorageRefresh(a) => vec![Machines::One(a.node.clone())],
+        | C::NodeStorageRefresh(a)
+        | C::NodeSpotlightRefresh(a) => vec![Machines::One(a.node.clone())],
         C::NodeCuaPermissionOpen(a) | C::NodeCuaPermissionRequest(a) => vec![Machines::One(a.node.clone())],
         C::NodeVmConfigure(a) => vec![Machines::One(a.node.clone())],
         C::NodeVmStop(a) => vec![Machines::One(a.node.clone())],
         C::NodeCuaConfigure(a) => vec![Machines::One(a.node.clone())],
         C::NodeRemoteCommandsConfigure(a) => vec![Machines::One(a.node.clone())],
         C::NodeRetentionConfigure(a) => vec![Machines::One(a.node.clone())],
+        C::NodeSpotlightConfigure(a) => vec![Machines::One(a.node.clone())],
         C::NodeGcRun(a) => vec![Machines::One(a.node.clone())],
         C::HarnessSignIn(a) => vec![Machines::One(a.node.clone())],
         C::HarnessUpdate(a) => vec![Machines::One(a.node.clone())],

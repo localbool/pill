@@ -362,6 +362,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_PROFILE_SECRET_COPY_FEATURE,
     crate::integrations_exec::INTEGRATION_TELEGRAM_AUTH_FEATURE,
     crate::storage::NODE_STORAGE_GC_FEATURE,
+    crate::spotlight::NODE_SPOTLIGHT_EXCLUSIONS_FEATURE,
     crate::integrations_exec::INTEGRATION_LOCAL_PERMISSION_NATIVE_FEATURE,
     crate::integrations_exec::INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE,
     OAUTH_CALLBACK_DELIVER_FEATURE,
@@ -578,6 +579,20 @@ pub const HUB_COMPACT_FEATURE: &str = "hub_compact";
 /// `SilentWatch` liveness probe ping. RFC 6455 compliant endpoints echo it in
 /// `Pong` automatically, so older nodes/hubs remain 100% compatible.
 pub const BUSY_PING_PAYLOAD: &[u8] = b"pill:busy";
+
+/// Why a hub closes the line of a node it no longer has, or turns its hello
+/// away: its member removed it just now, it was removed while it was away,
+/// or the hub knows no such node.
+pub const NODE_REMOVED: &str = "this node is no longer paired";
+pub const NODE_ACCESS_REMOVED: &str = "this node's access was removed";
+pub const NODE_NOT_PAIRED: &str = "this node is not paired";
+
+/// Whether a hub that ended a node's line for `reason` said by it that the
+/// node is no longer its own. No other end says so: a hub that restarts, a
+/// key it does not know, one that could not look.
+pub fn says_node_removed(reason: &str) -> bool {
+    [NODE_REMOVED, NODE_ACCESS_REMOVED, NODE_NOT_PAIRED].contains(&reason)
+}
 
 /// The feature that says a node takes [`HubFrame::HarnessSignIn`] and
 /// answers with [`NodeFrame::HarnessSignInState`].
@@ -1218,6 +1233,12 @@ pub enum NodeFrame {
     /// [`HubFrame::StorageRefresh`] or [`HubFrame::RunGc`]. Sent only to a
     /// hub that says [`crate::storage::NODE_STORAGE_GC_FEATURE`].
     Storage(crate::storage::NodeStorageReport),
+    /// How a Mac's Spotlight exclusions stand
+    /// ([`crate::spotlight::NodeSpotlightReport`]): as it connects, as its
+    /// settings change, after a [`HubFrame::SpotlightRefresh`] and every so
+    /// often while it is on. Sent only to a hub that says
+    /// [`crate::spotlight::NODE_SPOTLIGHT_EXCLUSIONS_FEATURE`].
+    Spotlight(crate::spotlight::NodeSpotlightReport),
     /// A frame from a newer node.
     #[serde(other)]
     Unknown,
@@ -2592,6 +2613,11 @@ pub enum HubFrame {
     /// [`Applied`] under its id. Only to a machine that says
     /// [`crate::storage::NODE_STORAGE_GC_FEATURE`].
     RunGc(RunGcFrame),
+    /// Look at the Mac's Spotlight exclusions again, bring them to its
+    /// settings and say how they stand ([`NodeFrame::Spotlight`]); answered
+    /// with [`Applied`] under its id as it is taken. Only to a machine that
+    /// says [`crate::spotlight::NODE_SPOTLIGHT_EXCLUSIONS_FEATURE`].
+    SpotlightRefresh(SpotlightRefreshFrame),
     /// A frame from a newer hub.
     #[serde(other)]
     Unknown,
@@ -2600,6 +2626,12 @@ pub enum HubFrame {
 /// [`HubFrame::StorageRefresh`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorageRefreshFrame {
+    pub id: String,
+}
+
+/// [`HubFrame::SpotlightRefresh`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpotlightRefreshFrame {
     pub id: String,
 }
 
@@ -5000,6 +5032,16 @@ pub struct Settings {
     /// once, no restart. Nothing set: its environment alone.
     #[serde(default, skip_serializing_if = "crate::storage::NodeRetentionSettings::is_default")]
     pub retention: crate::storage::NodeRetentionSettings,
+    /// Which of this Mac's folders its member keeps out of Spotlight. Sent
+    /// only to a Mac that says
+    /// [`crate::spotlight::NODE_SPOTLIGHT_EXCLUSIONS_FEATURE`]; never set:
+    /// nothing is done.
+    #[serde(default, skip_serializing_if = "crate::spotlight::NodeSpotlightSettings::is_default")]
+    pub spotlight: crate::spotlight::NodeSpotlightSettings,
+    /// The folders the workspace's projects have on it, while `spotlight` is
+    /// on: each once, none of an archived project's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spotlight_project_folders: Vec<String>,
 }
 
 impl Settings {
@@ -10698,6 +10740,8 @@ mod tests {
                 ],
                 model_formats: BTreeMap::from([("gemini-2.5-pro".into(), "gemini".into())]),
                 retention: Default::default(),
+                spotlight: Default::default(),
+                spotlight_project_folders: Vec::new(),
                 remote_commands: true,
             }),
             HubFrame::HelperGranted(HelperGrant {
@@ -12913,5 +12957,26 @@ mod tests {
         let text = serde_json::to_string(&set).unwrap();
         assert!(text.contains("\"retention\":{\"enabled\":false}"), "{text}");
         assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), set);
+    }
+
+    /// A Mac's Spotlight exclusions: the feature is said, the frames go out
+    /// and come back, and settings that never set them read and write as
+    /// before.
+    #[test]
+    fn spotlight_frames_and_settings_round_trip() {
+        use crate::spotlight::*;
+        assert!(WIRE_FEATURES.contains(&NODE_SPOTLIGHT_EXCLUSIONS_FEATURE) && known_features().contains(&NODE_SPOTLIGHT_EXCLUSIONS_FEATURE));
+        let entry = NodeSpotlightEntry { path: "~/Code".into(), category: SpotlightCategory::Code, state: SpotlightEntryState::ExcludedByPill, reason: None };
+        let frame = NodeFrame::Spotlight(NodeSpotlightReport { available: true, enabled: true, settings_rev: 3, managed_count: 1, entries: vec![entry], checked_at: Some(7), ..Default::default() });
+        let text = serde_json::to_string(&frame).unwrap();
+        assert!(text.contains("\"frame\":\"spotlight\""), "{text}");
+        assert_eq!(serde_json::from_str::<NodeFrame>(&text).unwrap(), frame);
+        let order = HubFrame::SpotlightRefresh(SpotlightRefreshFrame { id: "spotlight-refresh:1".into() });
+        let text = serde_json::to_string(&order).unwrap();
+        assert!(text.contains("\"frame\":\"spotlight_refresh\""), "{text}");
+        assert_eq!(serde_json::from_str::<HubFrame>(&text).unwrap(), order);
+        assert!(!serde_json::to_string(&Settings::default()).unwrap().contains("spotlight"));
+        let set = Settings { spotlight: NodeSpotlightSettings { enabled: true, rev: 1, ..Default::default() }, spotlight_project_folders: vec!["~/work".into()], ..Settings::default() };
+        assert_eq!(serde_json::from_str::<Settings>(&serde_json::to_string(&set).unwrap()).unwrap(), set);
     }
 }

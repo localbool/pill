@@ -29,7 +29,7 @@ const RESULT_MS = 10_000;
 const CLEANING_MS = 30 * 60_000;
 
 /** Short facts side by side, apart by room alone; each, as every figure here, in its own order right to left too (`iso`). */
-function Facts(props: { of: string[] }): JSX.Element {
+export function Facts(props: { of: string[] }): JSX.Element {
   return (
     <span class="nsto-facts">
       <For each={props.of}>{(fact) => <span class="num">{iso(fact)}</span>}</For>

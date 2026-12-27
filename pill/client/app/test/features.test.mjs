@@ -53,6 +53,7 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "vault_password", stage: "Redpill" },
     { id: "agent_vault_writes", stage: "Redpill" },
     { id: "disk_retention_ui", stage: "Redpill" },
+    { id: "spotlight_exclusions_ui", stage: "Redpill" },
     { id: "token_efficiency_settings_ui", stage: "Redpill" },
     { id: "git_forges_pr_card", stage: "Stable" },
     { id: "integration_code_sign_in", stage: "Stable" },
@@ -420,9 +421,16 @@ test("A vault's unlock per lease: the lease's credential, the Vault row and Open
 
 test("A machine's Storage and Disk cleanup wait for the hub's word: mounted in one place, and their commands sent from nowhere else", () => {
   const places = source("settings/Places.tsx");
-  assert.match(places, /<Show when=\{hasFeature\("disk_retention_ui"\)\}>\s*<NodeStorage node=\{n\(\)\} online=\{online\(n\(\)\)\} hubUp=\{hubUp\(\)\} hub=\{n\(\)\.id === localId\(\)\} \/>\s*<\/Show>\s*<LSection name="Screen and files">/);
+  assert.match(places, /<Show when=\{hasFeature\("disk_retention_ui"\)\}>\s*<NodeStorage node=\{n\(\)\} online=\{online\(n\(\)\)\} hubUp=\{hubUp\(\)\} hub=\{n\(\)\.id === localId\(\)\} \/>\s*<\/Show>\s*<Show when=\{hasFeature\("spotlight_exclusions_ui"\) &&/);
   assert.equal((places.match(/<NodeStorage\b/g) ?? []).length, 1, "mounted once");
   assert.doesNotMatch(places, /node\.(?:retention_configure|storage_refresh|gc_run)/, "Places itself sends none of them");
+});
+
+test("A Mac's Spotlight waits for the hub's word and is a Mac's alone: mounted in one place, right after Storage, and its commands sent from nowhere else", () => {
+  const places = source("settings/Places.tsx");
+  assert.match(places, /<\/Show>\s*<Show when=\{hasFeature\("spotlight_exclusions_ui"\) && \/\^mac\/i\.test\(osOf\(\)\)\}>\s*<NodeSpotlight node=\{n\(\)\} online=\{online\(n\(\)\)\} hubUp=\{hubUp\(\)\} \/>\s*<\/Show>\s*<LSection name="Screen and files">/);
+  assert.equal((places.match(/<NodeSpotlight\b/g) ?? []).length, 1, "mounted once");
+  assert.doesNotMatch(places, /node\.spotlight_(?:configure|refresh)/, "Places itself sends neither");
 });
 
 test("Data sources: a View's menu entry, its sheet and its lease each wait for the hub's word", () => {

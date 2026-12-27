@@ -1643,10 +1643,15 @@ mod ceilings {
     // 608_000 -> 612_000).
     // A View's status badge (+1, see the worker's note): home 557, owner 600.
     // Rebased onto main `053cba86`: home measured 569_029 B -> next 500 B (569_500).
-    pub const HOME_TOOLS: usize = 557;
-    pub const HOME_BYTES: usize = 569_500;
-    pub const OWNER_TOOLS: usize = 600;
-    pub const OWNER_BYTES: usize = 614_000;
+    // A Mac's Spotlight exclusions (`node_spotlight_configure`,
+    // `node_spotlight_refresh`, +2 home/owner, member settings, deferred,
+    // never core): home 559, owner 602. Measured with them on main
+    // `7afd3ad918`: home 570_339 B, owner 615_024 B, each to the next 500 B
+    // (569_500 -> 570_500, 614_000 -> 615_500).
+    pub const HOME_TOOLS: usize = 559;
+    pub const HOME_BYTES: usize = 570_500;
+    pub const OWNER_TOOLS: usize = 602;
+    pub const OWNER_BYTES: usize = 615_500;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its

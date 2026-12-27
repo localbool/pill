@@ -1290,6 +1290,7 @@ impl Shared {
             NodeFrame::DrainingSlots(frame) => seen.draining_said.push(frame),
             NodeFrame::PermissionBlocked(alert) => seen.permissions_blocked.push(alert),
             NodeFrame::Storage(_) => {}
+            NodeFrame::Spotlight(_) => {}
             NodeFrame::Terminal(frame) => seen.terminals.push(frame),
             NodeFrame::VaultCardFilled(filled) => {
                 seen.vault_fills.insert(filled.id.clone(), filled);
@@ -1473,6 +1474,7 @@ fn line_for(frame: &NodeFrame) -> String {
         NodeFrame::Terminal(pill_proto::terminal::NodeTerminalFrame::Replay { req, terminal_id, .. }) => format!("terminal {terminal_id} replay for {req}"),
         NodeFrame::Terminal(pill_proto::terminal::NodeTerminalFrame::Unknown) => String::new(),
         NodeFrame::Storage(report) => format!("storage {} bytes, {} reclaimable", report.total_bytes, report.reclaimable_bytes),
+        NodeFrame::Spotlight(report) => format!("spotlight {}, {} excluded", if report.enabled { "on" } else { "off" }, report.managed_count),
         NodeFrame::Heartbeat(_) | NodeFrame::Unknown => String::new(),
     }
 }

@@ -632,6 +632,8 @@ async fn run(shared: Arc<node::Shared>, engine_dir: std::path::PathBuf, orphans:
     pill_node::staging::run_sweeps(node.shared.config.data.clone());
     // What threads leave on disk is kept bounded (`PILL_NODE_RETENTION_*`).
     pill_node::retention::run(&node);
+    // A Mac's code and AI folders kept out of Spotlight, if its member set it.
+    pill_node::spotlight::run(&node);
     tracing::info!(node = %node.shared.node, engine = %engine::version(), orphans, "engine started");
 
     // The node's threads as the last run left them, read before anything of
@@ -978,6 +980,12 @@ fn uninstall() -> anyhow::Result<()> {
             std::process::exit(ALREADY_RUNNING);
         }
     };
+    // What Pill excluded from Spotlight goes back while it is still known
+    // which folders those are: with any left, nothing more is removed.
+    let given_back = pill_node::spotlight::undo(&data).map_err(|why| anyhow::anyhow!(why))?;
+    if given_back > 0 {
+        println!("pill-node: put {given_back} folders back into Spotlight");
+    }
     let taken = sessions::unplace_all(&data)?;
     boot_out_coalition_workers(&data);
     drop(held);

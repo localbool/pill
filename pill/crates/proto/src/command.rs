@@ -7146,6 +7146,95 @@ pub struct NodeStorageReported {
     pub report: crate::storage::NodeStorageReport,
 }
 
+// ------------------------------------------------- a Mac's Spotlight
+
+/// Changes which of a Mac's folders are kept out of Spotlight
+/// (`crate::spotlight`): what is left out stays as it is. `reset` first puts
+/// all back to never set (off, no folder named); then folders are taken
+/// from the lists, then added. A folder is in one list at most: added to
+/// one, it leaves the other.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NodeSpotlightConfigure {
+    pub node: NodeId,
+    /// Off, and no folder named, first.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
+    /// Keep code and AI folders out of Spotlight. Off, all Pill excluded is
+    /// given back; what was excluded in macOS by hand stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Folders to exclude besides those the machine finds: `/...` or
+    /// `~/...`, at most 64.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    pub add_extra_paths: Vec<String>,
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    pub remove_extra_paths: Vec<String>,
+    /// Folders the machine finds to leave in Spotlight, at most 64.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    pub add_keep_indexed: Vec<String>,
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    pub remove_keep_indexed: Vec<String>,
+}
+
+impl NodeSpotlightConfigure {
+    /// The settings a Mac would have after this, their `rev` raised if they
+    /// changed, or why it cannot. `status`: how it last said it stands: its
+    /// user's home, so a path in full is the `~/...` one it is, and which
+    /// kept folders are gone, let go of where there would be too many.
+    pub fn applied_to(&self, had: &crate::spotlight::NodeSpotlightSettings, status: Option<&crate::spotlight::NodeSpotlightReport>) -> Result<crate::spotlight::NodeSpotlightSettings, String> {
+        use crate::spotlight::{excludable, path_ok, under_home, NodeSpotlightSettings, MAX_EXTRA_PATHS, MAX_KEEP_INDEXED_PATHS};
+        let home = status.and_then(|status| status.home.as_deref());
+        let mut want = if self.reset { NodeSpotlightSettings { rev: had.rev, ..Default::default() } } else { had.clone() };
+        if let Some(enabled) = self.enabled {
+            want.enabled = enabled;
+        }
+        let take = |from: &mut Vec<String>, path: &str| from.retain(|kept| under_home(kept, home) != path);
+        for path in &self.remove_extra_paths {
+            take(&mut want.extra_paths, &under_home(&path_ok(path)?, home));
+        }
+        for path in &self.remove_keep_indexed {
+            take(&mut want.keep_indexed_paths, &under_home(&path_ok(path)?, home));
+        }
+        let put = |into: &mut Vec<String>, path: String| {
+            if !into.iter().any(|kept| under_home(kept, home) == path) {
+                into.push(path);
+            }
+        };
+        for path in &self.add_extra_paths {
+            let path = excludable(path, home)?;
+            take(&mut want.keep_indexed_paths, &path);
+            put(&mut want.extra_paths, path);
+        }
+        for path in &self.add_keep_indexed {
+            let path = under_home(&path_ok(path)?, home);
+            take(&mut want.extra_paths, &path);
+            put(&mut want.keep_indexed_paths, path);
+        }
+        if want.extra_paths.len() > MAX_EXTRA_PATHS {
+            return Err(format!("At most {MAX_EXTRA_PATHS} folders."));
+        }
+        // One that is gone from the Mac is in no list of its, so nobody
+        // could take it away: it is let go of before anything is refused.
+        if let Some(status) = status.filter(|_| want.keep_indexed_paths.len() > MAX_KEEP_INDEXED_PATHS) {
+            want.keep_indexed_paths.retain(|kept| !had.keep_indexed_paths.contains(kept) || !status.gone(&under_home(kept, home), had.rev));
+        }
+        if want.keep_indexed_paths.len() > MAX_KEEP_INDEXED_PATHS {
+            return Err(format!("At most {MAX_KEEP_INDEXED_PATHS} folders are kept indexed."));
+        }
+        if want != *had {
+            want.rev = had.rev.saturating_add(1);
+        }
+        Ok(want)
+    }
+}
+
+/// How a Mac said its Spotlight exclusions stand.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NodeSpotlightReported {
+    pub node: NodeId,
+    pub report: crate::spotlight::NodeSpotlightReport,
+}
+
 // ------------------------------------------------- where runs start
 
 /// Where new runs start. None: wherever the places and the queue send
@@ -8579,6 +8668,8 @@ commands! {
     "node.retention_configure" => NodeRetentionConfigure(NodeRetentionConfigure), Member, None, "Set a machine's disk cleanup over its own settings: on its schedule or not, a sessions cap, and how long idle threads keep their work (0: off).";
     "node.storage_refresh" => NodeStorageRefresh(OnNode), Member, None, "Ask a machine to measure its Pill folder again and report what it holds and what a cleanup would free.";
     "node.gc_run" => NodeGcRun(NodeGcRun), Member, None, "Run a machine's disk cleanup now, whether or not it runs on its schedule (`dry_run`: only report what it would free): active, unpushed and resumable work is never taken.";
+    "node.spotlight_configure" => NodeSpotlightConfigure(NodeSpotlightConfigure), Member, None, "Set which folders a Mac keeps out of Spotlight: on or off (off by default; off gives back all Pill excluded), folders added to those it finds, and found ones kept indexed.";
+    "node.spotlight_refresh" => NodeSpotlightRefresh(OnNode), Member, None, "Ask a Mac to look at its Spotlight exclusions again, bring them to its settings and report how they stand.";
     "node.join_token" => NodeJoinToken(NodeJoinToken), Member, None, "Make a token a machine joins as a node with (`pill-node join --join-stdin`): for one machine within 15 minutes, or with `multi` for any number (or `max_uses`) within 1 or 24 hours, until revoked. Answered with the token, once, and the commands to run.";
     "node.detach_agent_managed" => NodeDetachAgentManaged(AgentNodeDetach), Member, None, "Disconnect and revoke an Agent-Managed node, from Places: its tunnel closed, the node revoked. The server itself is the integration's to delete.";
     "agent_node.attach" => AgentNodeAttach(AgentNodeAttach), Member, None, "Attach a server you made via a Cloud/VPS integration to your project: `ssh_tunnel` (it lets in the hub's key from `agent_node_list`) or `outbound_join` (answered with a join command). Asked first unless its profile allows it. Run threads there with `node:<id>`.\n\nAttach a server an agent made through a Cloud/VPS integration (a VPS, a VM, a container) as an Agent-Managed node of the calling thread's project. With `ssh_tunnel` the hub dials it over SSH with the key it keeps for the calling thread's project alone (its public half from `agent_node_list`), never the hub user's own SSH setup, puts in a `pill-node` of its release and has it join back through the tunnel: no port opened on the hub. With `outbound_join` it is answered with a one-use join command and a cloud-init snippet to run on the server. The member is asked first unless the integration profile allows Agent-Managed nodes. An Agent-Managed node is never a machine of the workspace: no place, no target picker, no `sandbox:auto` or heavy job; only threads of its project run there, each naming `node:<id>` as its own target, and no skill, MCP server or integration reaches it unless named for it.";
@@ -8632,6 +8723,7 @@ commands! {
     "hub.node_vm_reported" => HubNodeVmReported(NodeVmReported), Hub, None, "What a node said of its Isolated VM: whether its machine can run one (and if not, why), what runs it, and the VMs it has now, running or asleep.";
     "hub.node_cua_reported" => HubNodeCuaReported(NodeCuaReported), Hub, None, "What a node said of its computer use: whether its machine has the bundled driver and it runs, who the OS charges its permissions to, how they stand, and who holds the desktop.";
     "hub.node_storage_reported" => HubNodeStorageReported(NodeStorageReported), Hub, None, "What a node said its folder holds: by kind and by harness, what a cleanup would free, the disk's free space, and its last cleanup.";
+    "hub.node_spotlight_reported" => HubNodeSpotlightReported(NodeSpotlightReported), Hub, None, "How a Mac said its Spotlight exclusions stand: whether it can exclude folders, each folder and its state, and when it looked.";
     "hub.fleet_progress" => HubFleetProgress(crate::fleet::FleetProgress), Hub, None, "How the hub's rollout stands: its wave, rolling, halted by the circuit breaker (and why) or done, and its nodes counted by state.";
     "hub.fleet_auto_start" => HubFleetAutoStart(crate::fleet::FleetAutoStart), Hub, None, "The hub starts a rollout of the update it found, as the workspace's auto-update allows: checked again against the workspace row before it starts.";
     "hub.update_checked" => HubUpdateChecked(crate::fleet::UpdateChecked), Hub, None, "What the hub found when it looked for a release on its channel: a newer one it verified, or none, and the version it runs.";
@@ -10306,6 +10398,8 @@ mod tests {
                     "retention_configure",
                     "storage_refresh",
                     "gc_run",
+                    "spotlight_configure",
+                    "spotlight_refresh",
                     "join_token",
                     "detach_agent_managed",
                 ],
@@ -10459,7 +10553,9 @@ mod tests {
         // and `.transfer` (+5, C12 and C13: the composer's snippets and
         // drafts on every screen).
         // `sidebar_page.badge_set` (+1, a View's status badge).
-        assert_eq!(wanted.len(), 481);
+        // `node.spotlight_configure` and `node.spotlight_refresh` (+2, a
+        // Mac's Spotlight exclusions).
+        assert_eq!(wanted.len(), 483);
         let have: Vec<String> = registry()
             .iter()
             .filter(|spec| !spec.name.starts_with("hub."))

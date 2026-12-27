@@ -120,6 +120,7 @@ pub mod setup;
 pub mod shims;
 pub mod signin;
 pub mod skill_sync;
+pub mod spotlight;
 pub mod staging;
 pub mod stdio_log;
 pub mod stop;

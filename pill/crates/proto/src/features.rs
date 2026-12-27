@@ -176,6 +176,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // thread is offered `secret_store`, and one sent is refused.
     redpill("agent_vault_writes", "Agents save new credentials into Vault and rotate agent-created ones"),
     redpill("disk_retention_ui", "A machine's disk retention and clean-up in Settings"),
+    // A Mac alone, and one whose Pill says it can (the row's report says
+    // which): unsaid, the app draws no Spotlight section and sends neither
+    // of its commands.
+    redpill("spotlight_exclusions_ui", "Code and AI folders kept out of Spotlight, on a Mac's page in Settings"),
     hidden("role_context_window_ui", "A role's context window and cold compaction in Settings"),
     // The hub takes and keeps each of these settings whatever is said here;
     // one from before refuses them, so the app draws them only where said.

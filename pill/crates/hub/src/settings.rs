@@ -53,7 +53,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use pill_proto::wire::{Carries, HarnessOrder, HarnessSettings, HubFrame, Settings, SettingsFile};
-use pill_proto::{Account, Harness, McpServer, Model, Node, NodeId, NodeSkill, Place};
+use pill_proto::{Account, Harness, McpServer, Model, Node, NodeId, NodeSkill, Place, Project, ProjectState};
 use sha2::{Digest, Sha256};
 
 use crate::outbox::Outbox;
@@ -203,6 +203,8 @@ pub fn build_with(base: &Base, harnesses: &[Harness], formats: &BTreeMap<String,
         mcp_servers: Vec::new(),
         model_formats: formats.clone(),
         retention: Default::default(),
+        spotlight: Default::default(),
+        spotlight_project_folders: Vec::new(),
     };
     let held = serde_json::to_vec(&settings).unwrap_or_default();
     let digest = Sha256::digest(&held);
@@ -267,6 +269,8 @@ struct Held {
     /// by one of its own: an Agent-Managed server, through its SSH tunnel
     /// (`crate::agent_managed_nodes`), on its own loopback.
     addresses: HashMap<NodeId, String>,
+    /// The nodes whose present connection speaks of Spotlight exclusions.
+    speak_spotlight: std::collections::HashSet<NodeId>,
 }
 
 /// A node's own skills and MCP servers.
@@ -285,18 +289,61 @@ pub struct NodeTools {
     /// How its member set its retention sweep (`Node::retention`): taken
     /// over its environment's at once.
     pub retention: pill_proto::storage::NodeRetentionSettings,
+    /// Which of a Mac's folders its member keeps out of Spotlight
+    /// (`Node::spotlight`), and, while that is on, the folders the
+    /// workspace's projects have there. Sent only to a Mac whose connection
+    /// speaks of it ([`NodeSettings::note_spotlight`]).
+    pub spotlight: pill_proto::spotlight::NodeSpotlightSettings,
+    pub spotlight_project_folders: Vec<String>,
+}
+
+/// The folders the workspace's projects have on `node`, each once: those a
+/// thread there would read (`SentFolder::read_on`), none of an archived
+/// project's.
+fn project_folders_on(node: &NodeId, projects: &[Project]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for project in projects.iter().filter(|project| project.state != ProjectState::Archived) {
+        for path in pill_proto::sent_folder_paths_on_node(&project.settings.sent.folders, Some(node)) {
+            if !out.contains(&path) {
+                out.push(path);
+            }
+        }
+    }
+    // Whatever order the projects are read in, the same folders are the
+    // same settings.
+    out.sort();
+    out
+}
+
+/// A node's Spotlight settings, as it is sent them: a Mac of the workspace's
+/// own has some, no provider's sandbox, Agent-Managed server or other system.
+fn spotlight_of(node: &Node) -> pill_proto::spotlight::NodeSpotlightSettings {
+    if node.is_machine() && node.is_mac() { node.spotlight.clone() } else { Default::default() }
+}
+
+/// The rows [`tools_of`] reads: places, nodes, and (when a Mac sends them)
+/// projects.
+pub type ToolRows = (Vec<Place>, Vec<Node>, Vec<Project>);
+
+/// The rows [`tools_of`] reads. The projects, which may be many, are read
+/// only while a Mac is sent their folders: none else is told of them.
+pub fn tool_rows(store: &pill_record::SqliteStore) -> Result<ToolRows, pill_record::StoreError> {
+    let nodes = store.all::<Node>()?;
+    let projects = if nodes.iter().any(|node| spotlight_of(node).enabled) { store.all::<Project>()? } else { Vec::new() };
+    Ok((store.all::<Place>()?, nodes, projects))
 }
 
 /// Each paired node's skills and MCP servers, switched on, from the record:
 /// those of the place that names the node (the hub's own machine), else its
 /// own row's. A node with none is left out.
-pub fn tools_of(places: &[Place], nodes: &[Node]) -> HashMap<NodeId, NodeTools> {
+pub fn tools_of(places: &[Place], nodes: &[Node], projects: &[Project]) -> HashMap<NodeId, NodeTools> {
     let mut out = HashMap::new();
     for node in nodes.iter().filter(|node| !node.revoked) {
         let (skills, servers) = match places.iter().find(|place| place.node.as_ref() == Some(&node.id)) {
             Some(place) => (&place.skills, &place.mcp_servers),
             None => (&node.skills, &node.mcp_servers),
         };
+        let spotlight = spotlight_of(node);
         let tools = NodeTools {
             skills: skills.iter().filter(|skill| skill.on).cloned().collect(),
             // One reached at an address with a user part (cut at the hub's
@@ -309,6 +356,8 @@ pub fn tools_of(places: &[Place], nodes: &[Node]) -> HashMap<NodeId, NodeTools> 
             remote_commands: node.remote_commands && node.is_machine(),
             // A provider's sandbox's disk goes with it: never set.
             retention: if node.sandbox.is_none() { node.retention.clone() } else { Default::default() },
+            spotlight_project_folders: if spotlight.enabled { project_folders_on(&node.id, projects) } else { Vec::new() },
+            spotlight,
         };
         if tools != NodeTools::default() {
             out.insert(node.id.clone(), tools);
@@ -322,6 +371,15 @@ impl Held {
     fn next_generation(&mut self) -> u64 {
         self.generation = (self.generation + 1).max(wall_us());
         self.generation
+    }
+
+    /// `tools` as `node` is sent them: with nothing of Spotlight, unless its
+    /// connection speaks of it.
+    fn sent<'a>(&self, node: &NodeId, tools: &'a NodeTools) -> std::borrow::Cow<'a, NodeTools> {
+        if tools.spotlight.is_default() || self.speak_spotlight.contains(node) {
+            return std::borrow::Cow::Borrowed(tools);
+        }
+        std::borrow::Cow::Owned(NodeTools { spotlight: Default::default(), spotlight_project_folders: Vec::new(), ..tools.clone() })
     }
 
     /// `settings` under an id that also says the change that made them for
@@ -352,6 +410,8 @@ fn with_tools(built: &Settings, tools: Option<&NodeTools>) -> Settings {
     settings.computer_use = tools.computer_use;
     settings.remote_commands = tools.remote_commands;
     settings.retention = tools.retention.clone();
+    settings.spotlight = tools.spotlight.clone();
+    settings.spotlight_project_folders = tools.spotlight_project_folders.clone();
     settings.id = String::new();
     let held = serde_json::to_vec(&settings).unwrap_or_default();
     let digest = Sha256::digest(&held);
@@ -439,7 +499,11 @@ impl NodeSettings {
     /// servers.
     fn read_for(&self, node: &NodeId) -> Option<Settings> {
         let held = self.lock();
-        let tools = held.tools.get(node);
+        // One that does not speak of Spotlight is sent nothing of it. Left
+        // out before the settings' id is made, so they come under another
+        // once it does.
+        let tools = held.tools.get(node).map(|tools| held.sent(node, tools));
+        let tools = tools.as_deref();
         let settings = match &held.built {
             Some(built) => Some(with_tools(built, tools)),
             // No harness and no address yet: the tools are sent on their own.
@@ -480,12 +544,15 @@ impl NodeSettings {
     }
 
     /// Takes every node's skills and MCP servers as the record has them.
-    /// Gives the nodes whose tools changed: they are sent their settings
-    /// again.
+    /// Gives the nodes whose tools changed, as they are sent them: they are
+    /// sent their settings again.
     pub fn tools(&self, tools: HashMap<NodeId, NodeTools>) -> Vec<NodeId> {
         let mut held = self.lock();
         let mut changed: Vec<NodeId> = tools.iter().filter(|(node, now)| held.tools.get(*node) != Some(*now)).map(|(node, _)| node.clone()).collect();
         changed.extend(held.tools.keys().filter(|node| !tools.contains_key(*node)).cloned());
+        // Of one that does not speak of Spotlight, a change of that alone is
+        // none it is sent.
+        let unsaid: Vec<NodeId> = changed.iter().filter(|node| matches!((held.tools.get(*node), tools.get(*node)), (Some(had), Some(now)) if held.sent(node, had) == held.sent(node, now))).cloned().collect();
         held.tools = tools;
         if !changed.is_empty() {
             let at = held.next_generation();
@@ -493,7 +560,31 @@ impl NodeSettings {
                 held.tools_at.insert(node.clone(), at);
             }
         }
+        changed.retain(|node| !unsaid.contains(node));
         changed
+    }
+
+    /// Whether `node`'s connection, as it is put, speaks of Spotlight
+    /// exclusions: noted before its settings are sent on it.
+    pub fn note_spotlight(&self, node: &NodeId, speaks: bool) {
+        let mut held = self.lock();
+        if speaks {
+            held.speak_spotlight.insert(node.clone());
+        } else {
+            held.speak_spotlight.remove(node);
+        }
+    }
+
+    /// Whether `node`'s connection speaks of Spotlight exclusions.
+    #[cfg(test)]
+    pub(crate) fn speaks_spotlight(&self, node: &NodeId) -> bool {
+        self.lock().speak_spotlight.contains(node)
+    }
+
+    /// Whether any Mac is sent the projects' folders: only then does a
+    /// project's change change a node's settings.
+    pub fn sends_project_folders(&self) -> bool {
+        self.lock().tools.values().any(|tools| tools.spotlight.enabled)
     }
 
     /// The nodes whose skills and MCP servers are held here.
@@ -751,7 +842,7 @@ mod tests {
             ],
         }))
         .unwrap();
-        let tools = tools_of(&[], std::slice::from_ref(&node));
+        let tools = tools_of(&[], std::slice::from_ref(&node), &[]);
         let sent = &tools[&node.id];
         assert_eq!(sent.skills.iter().map(|skill| (skill.name.as_str(), skill.projects.clone())).collect::<Vec<_>>(), [
             ("clean-copy", Vec::new()),
@@ -804,7 +895,7 @@ mod tests {
             ],
         }))
         .unwrap();
-        let tools = tools_of(&[], std::slice::from_ref(&node));
+        let tools = tools_of(&[], std::slice::from_ref(&node), &[]);
         let sent: Vec<&str> = tools[&node.id].mcp_servers.iter().map(|server| server.name.as_str()).collect();
         assert_eq!(sent, ["github", "docs"]);
         let wire = serde_json::to_string(&with_tools(&Settings::default(), Some(&tools[&node.id]))).unwrap();
@@ -901,18 +992,80 @@ mod tests {
     fn a_nodes_retention_goes_out_with_its_settings() {
         let mut row: Node = serde_json::from_value(serde_json::json!({ "id": "nod_00000000000000000000000001", "name": "mac", "public_key": "sha256:00", "rev": 1, "created_rev": 1 })).unwrap();
         let shared = NodeSettings::new(Base { address: Some("http://127.0.0.1:1".into()), ..Base::default() });
-        shared.tools(tools_of(&[], std::slice::from_ref(&row)));
+        shared.tools(tools_of(&[], std::slice::from_ref(&row), &[]));
         let before = shared.for_node(&row.id).unwrap();
         assert!(before.retention.is_default());
         row.retention = pill_proto::storage::NodeRetentionSettings { enabled: Some(false), harness_max_mb: Some(1024), ..Default::default() };
-        let tools = tools_of(&[], std::slice::from_ref(&row));
+        let tools = tools_of(&[], std::slice::from_ref(&row), &[]);
         assert_eq!(tools[&row.id].retention, row.retention);
         assert_eq!(shared.tools(tools), std::slice::from_ref(&row.id), "a change of the node's tools");
         let after = shared.for_node(&row.id).unwrap();
         assert_eq!(after.retention, row.retention);
         assert_ne!(after.id, before.id);
         row.sandbox = Some("sbx_01JD0000000000000000000000".parse().unwrap());
-        assert!(tools_of(&[], std::slice::from_ref(&row)).get(&row.id).is_none_or(|tools| tools.retention.is_default()));
+        assert!(tools_of(&[], std::slice::from_ref(&row), &[]).get(&row.id).is_none_or(|tools| tools.retention.is_default()));
+    }
+
+    /// A Mac's Spotlight exclusions go out in its settings once its
+    /// connection speaks of them, with the folders its projects have there
+    /// while they are on; to no other machine, whatever its row holds.
+    #[test]
+    fn a_macs_spotlight_exclusions_go_out_with_its_settings() {
+        let mut row: Node = serde_json::from_value(serde_json::json!({ "id": "nod_00000000000000000000000001", "name": "mac", "os": "macOS 27", "public_key": "sha256:00", "rev": 1, "created_rev": 1 })).unwrap();
+        let other = NodeId::parse("nod_00000000000000000000000002").unwrap();
+        let project = |n: u8, state: &str, folders: serde_json::Value| -> Project {
+            serde_json::from_value(serde_json::json!({ "id": format!("prj_{n:026}"), "name": "p", "rank": "100000", "state": state, "settings": { "sent": { "folders": folders } }, "rev": 1, "created_rev": 1 })).unwrap()
+        };
+        let mut projects = vec![
+            project(1, "active", serde_json::json!(["~/work/b", { "path": "/Volumes/Studio/a", "node": row.id }])),
+            project(2, "paused", serde_json::json!(["~/work/b", { "path": "~/not-here", "node": other }])),
+            project(3, "archived", serde_json::json!(["~/work/old"])),
+        ];
+        let shared = NodeSettings::new(Base { address: Some("http://127.0.0.1:1".into()), ..Base::default() });
+        shared.tools(tools_of(&[], std::slice::from_ref(&row), &projects));
+        shared.note_spotlight(&row.id, true);
+        let before = shared.for_node(&row.id).unwrap();
+        assert!(before.spotlight.is_default() && before.spotlight_project_folders.is_empty(), "never set: nothing, not even the folders");
+        assert!(!shared.sends_project_folders());
+
+        row.spotlight = pill_proto::spotlight::NodeSpotlightSettings { enabled: true, rev: 1, ..Default::default() };
+        assert_eq!(shared.tools(tools_of(&[], std::slice::from_ref(&row), &projects)), std::slice::from_ref(&row.id));
+        let on = shared.for_node(&row.id).unwrap();
+        assert_eq!(on.spotlight, row.spotlight);
+        assert_eq!(on.spotlight_project_folders, ["/Volumes/Studio/a", "~/work/b"], "each once, none of another machine's or an archived project's");
+        assert!(shared.sends_project_folders());
+
+        // On a Pill from before it: nothing of it, under another id.
+        shared.note_spotlight(&row.id, false);
+        let old = shared.for_node(&row.id).unwrap();
+        assert!(old.spotlight.is_default() && old.spotlight_project_folders.is_empty());
+        assert_ne!(old.id, on.id, "updated, it takes the settings as new ones");
+        // A change of it alone is not sent there again, and one of anything
+        // else is.
+        row.spotlight.rev = 2;
+        assert!(shared.tools(tools_of(&[], std::slice::from_ref(&row), &projects)).is_empty());
+        row.remote_commands = !row.remote_commands;
+        assert_eq!(shared.tools(tools_of(&[], std::slice::from_ref(&row), &projects)), std::slice::from_ref(&row.id));
+        shared.note_spotlight(&row.id, true);
+
+        projects[0].settings.sent.folders.clear();
+        assert_eq!(shared.tools(tools_of(&[], std::slice::from_ref(&row), &projects)), std::slice::from_ref(&row.id), "a project's folder let go is a change of the Mac's settings");
+        assert_eq!(shared.for_node(&row.id).unwrap().spotlight_project_folders, ["~/work/b"]);
+
+        // Off again: said, its rev with it, so the Mac gives them back.
+        row.spotlight = pill_proto::spotlight::NodeSpotlightSettings { rev: 2, ..Default::default() };
+        shared.tools(tools_of(&[], std::slice::from_ref(&row), &projects));
+        let off = shared.for_node(&row.id).unwrap();
+        assert!(off.spotlight.rev == 2 && !off.spotlight.enabled && off.spotlight_project_folders.is_empty());
+
+        row.spotlight.enabled = true;
+        for (os, sandbox) in [("Ubuntu 24.04", None), ("", None), ("macOS 27", Some("sbx_01JD0000000000000000000000".parse().unwrap()))] {
+            let row = Node { os: os.into(), sandbox, ..row.clone() };
+            assert!(tools_of(&[], std::slice::from_ref(&row), &projects).get(&row.id).is_none_or(|tools| tools.spotlight.is_default() && tools.spotlight_project_folders.is_empty()), "{os:?}");
+        }
+        // An Agent-Managed Mac is no machine of the workspace's own.
+        row.agent_managed = Some(serde_json::from_value(serde_json::json!({ "integration_id": "hetzner-cloud", "integration_name": "Hetzner Cloud", "profile_id": "ipf_01JD0000000000000000000000", "label": "Build Mac", "created_at": 1 })).unwrap());
+        assert!(spotlight_of(&row).is_default() && tools_of(&[], std::slice::from_ref(&row), &projects)[&row.id].spotlight_project_folders.is_empty());
     }
 
     /// itm_01M9WJFWDFS60Y1ZD7Q7PFK1KP: a node's computer use turned off and

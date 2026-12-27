@@ -40,6 +40,7 @@ export const PRODUCT_FEATURE_IDS = [
   "vault_password",
   "agent_vault_writes",
   "disk_retention_ui",
+  "spotlight_exclusions_ui",
   "role_context_window_ui",
   "token_efficiency_settings_ui",
   "multimodal_input_controls",

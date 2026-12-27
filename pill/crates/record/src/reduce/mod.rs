@@ -64,6 +64,7 @@ pub(crate) mod run;
 mod scope;
 pub(crate) mod setting;
 pub(crate) mod setup;
+pub(crate) mod spotlight;
 pub(crate) mod storage;
 pub(crate) mod sight;
 pub(crate) mod targets;
@@ -668,6 +669,9 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::NodeStorageRefresh(a) => storage::node_storage_refresh(ctx, a),
         C::NodeGcRun(a) => storage::node_gc_run(ctx, a),
         C::HubNodeStorageReported(a) => storage::node_storage_reported(ctx, a),
+        C::NodeSpotlightConfigure(a) => spotlight::node_spotlight_configure(ctx, a),
+        C::NodeSpotlightRefresh(a) => spotlight::node_spotlight_refresh(ctx, a),
+        C::HubNodeSpotlightReported(a) => spotlight::node_spotlight_reported(ctx, a),
         C::TokenRevoke(a) => places::token_revoke(ctx, a),
         C::SandboxProviderAdd(a) => places::sandbox_provider_add(ctx, a),
         C::SandboxProviderRemove(a) => places::sandbox_provider_remove(ctx, a),

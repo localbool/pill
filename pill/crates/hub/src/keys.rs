@@ -141,8 +141,8 @@ impl Admit {
     pub fn reason(&self) -> &'static str {
         match self {
             Admit::Yes { .. } => "paired",
-            Admit::Unpaired => "this node is not paired",
-            Admit::Revoked => "this node's access was removed",
+            Admit::Unpaired => pill_proto::wire::NODE_NOT_PAIRED,
+            Admit::Revoked => pill_proto::wire::NODE_ACCESS_REMOVED,
             Admit::WrongKey => "the key is not this node's",
         }
     }
@@ -2578,6 +2578,8 @@ mod tests {
             folder_access: None,
             retention: Default::default(),
             storage: None,
+            spotlight: Default::default(),
+            spotlight_status: None,
             agent_managed: None,
             threads_dir: None,
             capacity: None,

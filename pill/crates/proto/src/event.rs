@@ -911,6 +911,14 @@ event_kinds! {
     /// A node said what its folder holds: `{total_bytes,
     /// reclaimable_bytes, automatic_enabled}`.
     NodeStorageReported => "node.storage_reported",
+    /// Which of a Mac's folders are kept out of Spotlight changed
+    /// (`node.spotlight_configure`): `{enabled, rev, extra_paths,
+    /// keep_indexed_paths}`, the last two counted. The node is sent its
+    /// settings again.
+    NodeSpotlightConfigured => "node.spotlight_configured",
+    /// A Mac said how its Spotlight exclusions stand: `{available, enabled,
+    /// managed_count, error_count}`.
+    NodeSpotlightReported => "node.spotlight_reported",
     /// Where new runs start was set, by a member or because the target it
     /// named could no longer take one.
     WorkspaceTargetSet => "workspace.target_set",

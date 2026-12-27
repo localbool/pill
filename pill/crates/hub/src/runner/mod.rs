@@ -1721,8 +1721,8 @@ impl Runner {
     /// Reads every node's skills and MCP servers from the record; each
     /// connected node whose tools changed is sent its settings again.
     async fn send_tools(&self) {
-        let Ok((places, nodes)) = self.record.read(|store| Ok::<_, StoreError>((store.all::<Place>()?, store.all::<pill_proto::Node>()?))).await else { return };
-        let changed = self.settings.tools(crate::settings::tools_of(&places, &nodes));
+        let Ok((places, nodes, projects)) = self.record.read(crate::settings::tool_rows).await else { return };
+        let changed = self.settings.tools(crate::settings::tools_of(&places, &nodes, &projects));
         let connected = self.outbox.nodes();
         for node in changed.iter().filter(|node| connected.contains(node)) {
             self.settings.send(&self.outbox, node);
@@ -2846,6 +2846,9 @@ impl Runner {
         if events.iter().any(|event| {
             matches!(event.row.kind, RowKind::Place | RowKind::Node)
                 || matches!(event.kind, pill_proto::EventKind::NodeToolsSet | pill_proto::EventKind::HubLocalNodeSet)
+                // A project's folders, sent to a Mac that keeps them out of
+                // Spotlight: its own changed, or it was archived.
+                || (event.row.kind == RowKind::Project && self.settings.sends_project_folders())
         }) {
             self.send_tools().await;
         }

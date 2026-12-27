@@ -824,6 +824,14 @@ pub struct Node {
     /// What it last said its folder holds. None until it says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage: Option<crate::storage::NodeStorageReport>,
+    /// Which of a Mac's folders are kept out of Spotlight
+    /// (`node.spotlight_configure`). Never set: none.
+    #[serde(default, skip_serializing_if = "crate::spotlight::NodeSpotlightSettings::is_default")]
+    pub spotlight: crate::spotlight::NodeSpotlightSettings,
+    /// How a Mac last said that stands. None until it says, and on any
+    /// other system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spotlight_status: Option<crate::spotlight::NodeSpotlightReport>,
     /// Threads at other places (a cloud sandbox, another machine) may work
     /// on this machine (`node.remote_commands_configure`): run commands on
     /// it (`job.start` with `node`, each still asked of the member unless
@@ -893,11 +901,21 @@ fn default_true() -> bool {
     true
 }
 
+/// Whether a system as a node says it (`macOS 27`) is macOS.
+pub fn is_mac_os(os: &str) -> bool {
+    os.trim_start().get(..3).is_some_and(|start| start.eq_ignore_ascii_case("mac"))
+}
+
 impl Node {
     /// A machine of the workspace's: not revoked, no provider's sandbox and
     /// no Agent-Managed server.
     pub fn is_machine(&self) -> bool {
         !self.revoked && self.sandbox.is_none() && self.agent_managed.is_none()
+    }
+
+    /// Whether it said its system is macOS.
+    pub fn is_mac(&self) -> bool {
+        is_mac_os(&self.os)
     }
 }
 

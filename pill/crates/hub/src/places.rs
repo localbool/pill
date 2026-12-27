@@ -419,6 +419,22 @@ impl Places {
                     None => Ok(None),
                 }
             }
+            // A fresh look at a Mac's Spotlight exclusions: the same.
+            Command::NodeSpotlightRefresh(OnNode { node })
+                if self.nodes.get().is_some_and(|nodes| !nodes.says_now(node, pill_proto::spotlight::NODE_SPOTLIGHT_EXCLUSIONS_FEATURE)) =>
+            {
+                let online = self.nodes.get().is_some_and(|nodes| nodes.online().contains(node));
+                let id = node.as_str().to_owned();
+                // Boxed, as above.
+                let row = Box::pin(self.record.read(move |store| store.find::<Node>(&id))).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
+                match row {
+                    Some(row) if online && row.is_mac() => Err(Rejected::invalid(format!("{} runs a version of Pill without Spotlight exclusions: update it, then try again", row.name))),
+                    // No Mac: the record says so.
+                    Some(row) if online || !row.is_mac() => Ok(None),
+                    Some(row) => Err(Rejected::invalid(format!("{} is away: nothing was sent", row.name))),
+                    None => Ok(None),
+                }
+            }
             // The machines the thread's calls went to this turn, as the hub
             // passed them on: never what the caller said.
             Command::ThreadCuaStop(a) if a.node.is_none() => {
@@ -606,6 +622,12 @@ impl Places {
                     let frame = pill_proto::wire::HubFrame::StorageRefresh(pill_proto::wire::StorageRefreshFrame { id: storage_order_id("storage-refresh", node) });
                     if !nodes.outbox().send(node, &frame) {
                         eprintln!("pill-hub: node {node} went away before it was asked to measure its folder");
+                    }
+                }
+                (Command::NodeSpotlightRefresh(OnNode { node }), Output::Done) => {
+                    let frame = pill_proto::wire::HubFrame::SpotlightRefresh(pill_proto::wire::SpotlightRefreshFrame { id: storage_order_id("spotlight-refresh", node) });
+                    if !nodes.outbox().send(node, &frame) {
+                        eprintln!("pill-hub: node {node} went away before it was asked to look at its Spotlight exclusions");
                     }
                 }
                 (Command::NodeGcRun(NodeGcRun { node, dry_run }), Output::Done) => {

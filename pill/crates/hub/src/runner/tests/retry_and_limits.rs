@@ -1914,6 +1914,8 @@ fn only_a_change_of_where_a_thread_may_run_lifts_a_lasting_placement_refusal() {
         (EventKind::NodeVmReported, RowKind::Node),
         (EventKind::NodeStorageReported, RowKind::Node),
         (EventKind::NodeRetentionConfigured, RowKind::Node),
+        (EventKind::NodeSpotlightReported, RowKind::Node),
+        (EventKind::NodeSpotlightConfigured, RowKind::Node),
         (EventKind::ThreadRenamed, RowKind::Thread),
     ] {
         assert_eq!(placement_lift(&event(kind, row, "a-row")), None, "{kind:?}");
