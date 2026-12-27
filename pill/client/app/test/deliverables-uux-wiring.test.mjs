@@ -877,7 +877,7 @@ describe("Step 4 fix round", () => {
     assert.doesNotMatch(editor.slice(editor.indexOf("const tabInView"), editor.indexOf("const tabInView") + 700).replace(/\/\/.*/g, ""), /scrollIntoView/);
     // A PDF's copy that could not be made in a conflict: the line still says what is wrong with the file.
     assert.match(read("deliverables/pdf/pdfEditController.ts"), /keepCopyFailedNewer: "There's a newer version of this PDF, and yours couldn't be downloaded\."/);
-    assert.match(read("deliverables/pdf/pdfEditController.ts"), /untrack\(conflict\) \? PDF_EDIT_WORDS\.keepCopyFailedNewer : PDF_EDIT_WORDS\.keepCopyFailed/);
+    assert.match(read("deliverables/pdf/pdfEditController.ts"), /inConflict \? PDF_EDIT_WORDS\.keepCopyFailedNewer : PDF_EDIT_WORDS\.keepCopyFailed/);
     // The name starts in one place on a phone at rest and with an edit: no gap of the slot's own comes or goes.
     assert.match(css, /\n {4}\.dlv-bar>\.dlv-bar-slot\[data-slot=left\],\.dlv-bar:has\(>\.dlv-bar-slot>\.dlv-head-btn\)\{gap:0\}/);
     assert.doesNotMatch(css, /:has\([^{}]*\.dlv-tool-group\)>\.dlv-bar-slot\[data-slot=left\]\{gap/);

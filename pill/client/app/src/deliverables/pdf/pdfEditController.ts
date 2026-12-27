@@ -328,12 +328,27 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     return r ? refusedWords(n.field, r.why) : null;
   };
   const [conflict, setConflict] = createSignal(false, { ownedWrite: true });
+  /** The conflict as it stands, held plainly as `refused` is; `markConflict` alone writes both. */
+  let inConflict = false;
+  const markConflict = (on: boolean) => {
+    inConflict = on;
+    setConflict(on);
+  };
   /** A save is landing in the background: editing goes on meanwhile. */
   const [saving, setSaving] = createSignal(false, { ownedWrite: true });
   /** Staged redactions being applied: the one save that holds editing until it lands. */
   const [applying, setApplying] = createSignal(false, { ownedWrite: true });
   /** Why the last save failed (not a conflict): said with Retry; nothing is saved by itself again until the next edit. */
   const [saveError, setSaveError] = createSignal<string | null>(null, { ownedWrite: true });
+  /**
+   * The same as it stands, held plainly: the edit that clears a failure schedules its save in the same turn, and the
+   * signal still reads the failure until the flush. `markSaveError` alone writes both.
+   */
+  let failure: string | null = null;
+  const markSaveError = (why: string | null) => {
+    failure = why;
+    setSaveError(why);
+  };
   const [inFlight, setInFlight] = createSignal(0, { ownedWrite: true });
   let live: PdfEditSession | null = null;
   let disposed = false;
@@ -411,7 +426,7 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     draftOpen = open;
     const st = live?.state;
     // A save landing, a conflict and a failed save have their own word, and each says the drafts as it changes.
-    if (!st || inSave || untrack(conflict) || untrack(saveError)) return;
+    if (!st || inSave || inConflict || failure) return;
     if (st.unsaved || st.redactions > 0) report("unsaved", { pendingEdits: pendingOf(st) });
     else report(props.readOnly ? "readonly" : "saved", { reset: true });
   };
@@ -422,7 +437,7 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     createMemo(() => props.readOnly),
     (ro) => {
       const st = live?.state;
-      if (unstagedWords() || staging > 0 || inSave || untrack(conflict) || untrack(saveError) || st?.unsaved || (st?.redactions ?? 0) > 0) return;
+      if (unstagedWords() || staging > 0 || inSave || inConflict || failure || st?.unsaved || (st?.redactions ?? 0) > 0) return;
       report(ro ? "readonly" : "saved");
     },
   );
@@ -824,7 +839,7 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
   /** Done or a close held by a refused value: named again, even one whose notice was dismissed. */
   const sayRefused = () => {
     const name = [...refused.keys()].at(-1);
-    if (name === undefined || untrack(conflict) || refusedField(untrack(said)) !== null) return;
+    if (name === undefined || inConflict || refusedField(untrack(said)) !== null) return;
     fileRefusals(new Map([...refused].map(([n, r]) => [n, n === name ? { value: r.value, why: r.why } : r])));
     setSaid({ field: name });
   };
@@ -966,9 +981,9 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
 
   /** After an edit, an Undo or a Redo: the state said (nothing in the bar while it waits), and a save a moment later. */
   function changed(st: PdfSessionState) {
-    if (untrack(conflict)) return;
+    if (inConflict) return;
     // The next edit after a failed save tries again (Retry does the same at once).
-    if (untrack(saveError)) setSaveError(null);
+    if (failure) markSaveError(null);
     if (st.unsaved || st.redactions > 0) report("unsaved", { pendingEdits: pendingOf(st) });
     else report(props.readOnly ? "readonly" : "saved", { reset: true });
     schedule();
@@ -978,7 +993,7 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
   function schedule(ms = AUTOSAVE_MS) {
     clearTimeout(timer);
     const s = live;
-    if (!s || disposed || !s.dirty || untrack(conflict) || untrack(saveError) || !host?.saveSink) return;
+    if (!s || disposed || !s.dirty || inConflict || failure || !host?.saveSink) return;
     timer = setTimeout(() => {
       if (disposed) return;
       // A save landing now saves what is left when it lands (`saveNow`).
@@ -1006,7 +1021,7 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
         head = { id: r.version ?? head?.id ?? null, sha256: r.sha256 };
         savedAny = true;
       }
-      setSaveError(null);
+      markSaveError(null);
       setInspection(s.inspection);
       const st = s.state;
       const detail = r.version !== null || r.sha256 !== null ? { version: r.version, sha256: r.sha256 } : {};
@@ -1021,11 +1036,11 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
       return true;
     }
     if (r.conflict) {
-      setConflict(true);
+      markConflict(true);
       setNotice(r.message);
       report("conflict", { message: r.message, pendingEdits: pendingOf(s.state) });
     } else {
-      setSaveError(keptWords(r.message));
+      markSaveError(keptWords(r.message));
       report("unsaved", { message: r.message, failed: true, pendingEdits: pendingOf(s.state) });
     }
     return false;
@@ -1035,7 +1050,7 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
   async function saveNow(s: PdfEditSession): Promise<boolean> {
     clearTimeout(timer);
     const sink = host?.saveSink;
-    if (!sink || untrack(conflict)) return !s.dirty;
+    if (!sink || inConflict) return !s.dirty;
     if (!s.dirty) return true;
     inSave = true;
     setSaving(true);
@@ -1051,7 +1066,7 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
   /** Applies the staged redactions (asked already): editing waits for it, then the bytes it made are the new base. */
   async function applyNow(s: PdfEditSession): Promise<boolean> {
     const sink = host?.saveSink;
-    if (!sink || untrack(conflict)) return false;
+    if (!sink || inConflict) return false;
     return exclusive(async () => {
       if (s.state.redactions === 0) return true;
       inSave = true;
@@ -1119,8 +1134,8 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
       if (running) await running.catch(() => false);
       await s.idle();
       if (!s.dirty) return true;
-      if (untrack(conflict)) return false;
-      if (!(await save().catch(() => false)) && (untrack(conflict) || untrack(saveError))) return false;
+      if (inConflict) return false;
+      if (!(await save().catch(() => false)) && (inConflict || failure)) return false;
     }
     return !s.dirty;
   };
@@ -1129,7 +1144,7 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
   const flushNow = async (): Promise<boolean> => {
     const s = live;
     if (!s) return true;
-    setSaveError(null);
+    markSaveError(null);
     await settle(s);
     return saveAll();
   };
@@ -1151,8 +1166,8 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     clearTimeout(timer);
     dropDrafts();
     await s.discard();
-    setConflict(false);
-    setSaveError(null);
+    markConflict(false);
+    markSaveError(null);
     setNotice(null);
     setRedactPreview(false);
     report(props.readOnly ? "readonly" : "saved", { reset: true });
@@ -1183,9 +1198,9 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
       // No note can be placed now either, so none is suggested; nor is trying again, which the copy did already.
       const why = (message: string) => (message === PDF_SESSION_WORDS.crashed ? PDF_SESSION_WORDS.stopped : whyOf(message).replace(` ${PDF_OBJECT_WORDS.useNote}`, ""));
       const left = made.left.map(({ at, message }) => `${PDF_EDIT_WORDS.leftOut(what(more[at]!))} ${why(message)}`);
-      if (untrack(conflict)) setNotice([PDF_SESSION_WORDS.conflict, ...left].join(" "));
+      if (inConflict) setNotice([PDF_SESSION_WORDS.conflict, ...left].join(" "));
     } catch (e) {
-      setNotice(`${untrack(conflict) ? PDF_EDIT_WORDS.keepCopyFailedNewer : PDF_EDIT_WORDS.keepCopyFailed} ${pdfFailureWords(e)}`);
+      setNotice(`${inConflict ? PDF_EDIT_WORDS.keepCopyFailedNewer : PDF_EDIT_WORDS.keepCopyFailed} ${pdfFailureWords(e)}`);
       return;
     }
     if (disposed) return;
@@ -1249,7 +1264,7 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     if (!s) return null;
     await settle(s);
     // Words that can't be staged are in no save: not sent without them, as Done and a close stop for them.
-    if (unstagedWords() && !untrack(conflict)) {
+    if (unstagedWords() && !inConflict) {
       sayRefused();
       const name = refusedField(untrack(said)) ?? [...refused.keys()].at(-1);
       const r = name === undefined ? undefined : refused.get(name);
@@ -1258,7 +1273,7 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     }
     if (!(await settleRedactions())) return PDF_EDIT_WORDS.redactPending;
     if (await saveAll()) return null;
-    return untrack(conflict) ? PDF_SESSION_WORDS.conflict : (untrack(saveError) ?? PDF_EDIT_WORDS.sendBlocked);
+    return inConflict ? PDF_SESSION_WORDS.conflict : (failure ?? PDF_EDIT_WORDS.sendBlocked);
   });
   onCleanup(() => unflush?.());
   // Leaving the page (a tab hidden, the page let go): what waits is saved at once, as far as it gets, the words in open
@@ -1269,8 +1284,8 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     };
     const flushHidden = () => {
       const s = live;
-      const store = () => void (live?.dirty && !untrack(conflict) && !untrack(saveError) && save());
-      if (!s || untrack(conflict) || (drafts.size === 0 && staging === 0)) return store();
+      const store = () => void (live?.dirty && !inConflict && !failure && save());
+      if (!s || inConflict || (drafts.size === 0 && staging === 0)) return store();
       void stageDrafts().then(() => s.idle()).then(store);
     };
     document.addEventListener("visibilitychange", away);
@@ -1486,7 +1501,7 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     saving,
     applying,
     saveError,
-    dismissSaveError: () => setSaveError(null),
+    dismissSaveError: () => markSaveError(null),
     enter,
     leave,
     stage,
