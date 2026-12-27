@@ -3598,27 +3598,27 @@ fn wiki_review_unreached_refused(tool: &str) -> &'static str {
 
 /// The fields a Hive Review of the wiki is not shown on the tools it is
 /// listed ([`Listing::hides`]): all optional, and none of its work. It keeps
-/// its own project's wiki, so no `project` or `contact` on a wiki tool; it
-/// checks claims by a thread or a few words, so none of Memory's, the
-/// board's or the registry's finer filters; and it asks plain questions.
-/// Display only, as [`THREADS_INDEX_ADVERTISED`] is: a call that sends one is
-/// read as before, and `tool_find` still shows each tool whole.
+/// its own project's wiki, so no `contact` on a wiki tool ([`held_to`] shows
+/// it no `project` there already); it checks claims by a thread or a few
+/// words, so none of Memory's, the board's or the registry's finer filters;
+/// and it asks plain questions. Display only, as [`THREADS_INDEX_ADVERTISED`]
+/// is: a call that sends one is read as before, and `tool_find` still shows
+/// each tool as it is held.
 pub const WIKI_REVIEW_OMITTED: &[(&str, &[&str])] = &[
-    ("wiki_index", &["project", "contact", "all_contacts"]),
-    ("wiki_read", &["project", "contact"]),
-    ("wiki_search", &["project", "contact", "all_contacts"]),
-    ("wiki_history", &["project", "contact"]),
-    ("wiki_write", &["project", "contact"]),
-    ("wiki_move", &["project", "contact"]),
-    ("wiki_split", &["project", "contact"]),
-    ("wiki_archive", &["project", "contact"]),
-    ("wiki_verify", &["project", "contact"]),
-    ("wiki_flag_stale", &["project", "contact"]),
-    ("wiki_asset_list", &["project", "contact"]),
-    ("wiki_asset_upload", &["project", "contact"]),
+    ("wiki_index", &["contact", "all_contacts"]),
+    ("wiki_read", &["contact"]),
+    ("wiki_search", &["contact", "all_contacts"]),
+    ("wiki_history", &["contact"]),
+    ("wiki_write", &["contact"]),
+    ("wiki_move", &["contact"]),
+    ("wiki_split", &["contact"]),
+    ("wiki_archive", &["contact"]),
+    ("wiki_verify", &["contact"]),
+    ("wiki_flag_stale", &["contact"]),
+    ("wiki_asset_list", &["contact"]),
+    ("wiki_asset_upload", &["contact"]),
     ("items_closed", &["project"]),
-    ("board_list_channels", &["project"]),
-    ("board_read", &["project", "by", "mentions", "notices", "re", "wait", "fields"]),
+    ("board_read", &["by", "mentions", "notices", "re", "wait", "fields"]),
     ("threads_index", &["project", "all_projects", "outcome", "role", "parent_thread", "relation", "include_history"]),
     ("recall_search", &["project", "exclude_projects", "contact", "exclude_contacts", "context", "line"]),
     ("recall_read", &["project", "exclude_projects", "contact", "exclude_contacts", "context", "line", "recall", "fields"]),
@@ -4015,10 +4015,81 @@ pub fn held_to_channels(mut list: Vec<ToolSpec>, actions: ChannelActions) -> Vec
     list
 }
 
+/// The board and wiki tools whose `project` a project's thread can only
+/// ever leave out or name as its own: any other is refused
+/// (`board::reader`, `record::reduce::board::project_of`,
+/// `record::wiki::project_of` and `project_to_write`), and left out it is
+/// its own. [`held_to`] shows a Hive and a worker none of it. By name,
+/// never by prefix: a tool whose handler needs `project` said is left out
+/// ([`PROJECT_SAID`]).
+pub const OWN_PROJECT_ONLY: &[&str] = &[
+    "board_channel_update",
+    "board_create_channel",
+    "board_delete",
+    "board_edit",
+    "board_label",
+    "board_leases",
+    "board_list_channels",
+    "board_post",
+    "board_post_many",
+    "board_react",
+    "board_read",
+    "board_schedule",
+    "board_schedules",
+    "board_search",
+    "board_stats",
+    "board_task_assign",
+    "board_task_block",
+    "board_task_cancel",
+    "board_task_claim",
+    "board_task_complete",
+    "board_task_create",
+    "board_task_fail",
+    "board_task_plan",
+    "board_task_release",
+    "board_task_renew",
+    "board_task_reopen",
+    "board_task_unblock",
+    "board_tasks",
+    "board_watch",
+    "board_watches",
+    "wiki_archive",
+    "wiki_asset_list",
+    "wiki_asset_read",
+    "wiki_asset_save",
+    "wiki_asset_upload",
+    "wiki_check_watch_paths",
+    "wiki_flag_stale",
+    "wiki_history",
+    "wiki_index",
+    "wiki_move",
+    "wiki_read",
+    "wiki_review_start",
+    "wiki_search",
+    "wiki_split",
+    "wiki_unarchive",
+    "wiki_verify",
+    "wiki_write",
+];
+
+/// The board and wiki tools that keep `project` for every caller: a call
+/// that leaves it out is refused, a project's own thread's too (it is
+/// required; `wiki_pin` needs it or `contact`, as the member's alone).
+pub const PROJECT_SAID: &[&str] = &["board_channel_pref", "board_grant_set", "board_grants_explain", "board_mark_read", "wiki_pin", "wiki_review_schedule_set"];
+
 /// A list held to what a caller may use. Nothing in it is hidden that the
-/// record would allow; the record refuses the rest anyway.
+/// record would allow; the record refuses the rest anyway. A project's
+/// Hive and workers are shown no `project` on a tool of
+/// [`OWN_PROJECT_ONLY`]: display only, so a call that names its own is
+/// read as before ([`argument_schemas`] keeps it).
 pub fn held_to(list: Vec<ToolSpec>, caller: &AssistantCaller) -> Vec<ToolSpec> {
-    list.into_iter().filter(|t| allowed(&t.name, caller)).collect()
+    let mut held: Vec<ToolSpec> = list.into_iter().filter(|t| allowed(&t.name, caller)).collect();
+    if matches!(caller, AssistantCaller::Hive | AssistantCaller::Worker { .. }) {
+        for tool in held.iter_mut().filter(|tool| OWN_PROJECT_ONLY.contains(&tool.name.as_str())) {
+            without_properties(&mut tool.input, &["project"]);
+        }
+    }
+    held
 }
 
 // ------------------------------------------------------------ the tiered surface
@@ -13666,6 +13737,191 @@ mod tests {
             AssistantCaller::Owner,
             AssistantCaller::Contact((pill_proto::Capabilities::preset(pill_proto::Tier::Trusted).unwrap()).into()),
         ]
+    }
+
+    /// Hill-Climb Wave 21B: a project's Hive and workers are shown no
+    /// `project` on the board and wiki tools that take only their own; the
+    /// owner's assistant is, and every call is still read by the whole
+    /// schema. Every other such tool with a `project` is named as one that
+    /// must be told it ([`PROJECT_SAID`]), so a new one is decided on.
+    #[test]
+    fn a_projects_threads_are_shown_no_project_on_the_tools_that_take_only_their_own() {
+        let project = |tool: &ToolSpec| tool.input["properties"].get("project").is_some();
+        let required = |tool: &ToolSpec| tool.input["required"].as_array().is_some_and(|all| all.contains(&json!("project")));
+        let all = all_registered();
+        let schemas = argument_schemas(&offered(None), &read_tools(None), &hub_tools(None));
+        let family = |name: &str| name.starts_with("board_") || name.starts_with("wiki_");
+        let mut takes: Vec<&str> = all.iter().filter(|tool| family(&tool.name) && project(tool)).map(|tool| tool.name.as_str()).collect();
+        takes.sort_unstable();
+        let mut decided: Vec<&str> = OWN_PROJECT_ONLY.iter().chain(PROJECT_SAID).copied().collect();
+        decided.sort_unstable();
+        assert_eq!(takes, decided, "each board and wiki tool that takes `project` is in exactly one of OWN_PROJECT_ONLY and PROJECT_SAID");
+
+        let owner = held_to(all.clone(), &AssistantCaller::Owner);
+        for name in OWN_PROJECT_ONLY {
+            let whole = all.iter().find(|tool| tool.name == *name).unwrap();
+            assert!(!required(whole), "{name}: a call may leave `project` out");
+            assert!(schemas[*name]["properties"].get("project").is_some(), "{name}: a call that names its own is still read");
+            assert_eq!(owner.iter().find(|tool| tool.name == *name).map(|tool| &tool.input), Some(&whole.input), "{name}: the owner's is whole");
+        }
+        for caller in [AssistantCaller::Hive, WORKER, AssistantCaller::Worker { drafts_outward: true }] {
+            let held = held_to(all.clone(), &caller);
+            let mut cut = 0;
+            for tool in &held {
+                let whole = all.iter().find(|one| one.name == tool.name).unwrap();
+                if !OWN_PROJECT_ONLY.contains(&tool.name.as_str()) {
+                    assert_eq!(tool, whole, "{caller:?}: `{}` is as it was", tool.name);
+                    continue;
+                }
+                assert!(!project(tool) && !required(tool), "{caller:?}: `{}` shows `project`", tool.name);
+                // Nothing else of it changed.
+                let mut without = whole.clone();
+                without_properties(&mut without.input, &["project"]);
+                assert_eq!(*tool, without, "{caller:?}");
+                cut += serde_json::to_vec(whole).unwrap().len() - serde_json::to_vec(tool).unwrap().len();
+            }
+            let (listed_now, _) = split(held, &caller);
+            let bytes = |tool: &ToolSpec| serde_json::to_vec(tool).unwrap().len();
+            let cuts: Vec<(&str, usize)> = listed_now
+                .iter()
+                .map(|tool| (tool.name.as_str(), bytes(all.iter().find(|one| one.name == tool.name).unwrap()) - bytes(tool)))
+                .filter(|(_, cut)| *cut > 0)
+                .collect();
+            let listed_cut: usize = cuts.iter().map(|(_, cut)| cut).sum();
+            eprintln!("WAVE21B {caller:?}: {cut} B less held, {listed_cut} B less listed: {cuts:?}");
+            assert!(cut > 0 && listed_cut > 0, "{caller:?}");
+        }
+        // The Hive holds every one of them.
+        let hive = held_to(all.clone(), &AssistantCaller::Hive);
+        for name in OWN_PROJECT_ONLY.iter().chain(PROJECT_SAID) {
+            assert!(hive.iter().any(|tool| tool.name == *name), "{name} is the Hive's");
+        }
+    }
+
+    /// Wave 21B: a list is named by what it shows, so the Hive's and a
+    /// worker's never go under the name of one with `project` on them; and
+    /// `tool_find` shows each caller the tool as it holds it.
+    #[test]
+    fn a_projects_list_is_named_and_found_without_the_project_its_owners_shows() {
+        let all = all_registered();
+        let shown = |caller: &AssistantCaller, name: &str| {
+            let (listed_now, unlisted) = split(held_to(all.clone(), caller), caller);
+            let answer = find(&unlisted, &listed_now, name, None);
+            let first = answer["matches"][0].clone();
+            assert_eq!(first["name"], json!(name), "{caller:?}: {answer}");
+            first.to_string()
+        };
+        // The same tools, whole and as each caller holds them.
+        for caller in [AssistantCaller::Hive, WORKER] {
+            let held = held_to(all.clone(), &caller);
+            let of = |list: Vec<ToolSpec>| list.into_iter().filter(|tool| held.iter().any(|one| one.name == tool.name) && allowed(&tool.name, &AssistantCaller::Owner)).collect::<Vec<_>>();
+            let (own, owners) = (of(held.clone()), of(held_to(all.clone(), &AssistantCaller::Owner)));
+            assert_eq!(own.iter().map(|tool| &tool.name).collect::<Vec<_>>(), owners.iter().map(|tool| &tool.name).collect::<Vec<_>>());
+            assert_ne!(digest_of(&own), digest_of(&owners), "{caller:?}");
+            for name in ["board_tasks", "wiki_history"] {
+                assert!(!shown(&caller, name).contains("project\":"), "{caller:?}: {}", shown(&caller, name));
+            }
+        }
+        for name in ["board_tasks", "wiki_history"] {
+            assert!(shown(&AssistantCaller::Owner, name).contains("\"project\":"), "{}", shown(&AssistantCaller::Owner, name));
+        }
+    }
+
+    /// A call of a tool of [`OWN_PROJECT_ONLY`] with all it needs but
+    /// `project`: whole, so only its project is left to refuse.
+    fn own_project_call(tool: &str) -> Value {
+        match tool {
+            "board_channel_update" => json!({ "path": "dev/hub", "topic": "The hub" }),
+            "board_create_channel" => json!({ "path": "dev/new" }),
+            "board_post" => json!({ "channel": "dev/hub", "body": "A plan" }),
+            "board_post_many" => json!({ "posts": [{ "channel": "dev/hub", "body": "A plan" }] }),
+            "board_edit" => json!({ "seq": 1, "body": "A better plan" }),
+            "board_label" => json!({ "seq": 1, "set": { "kind": "plan" } }),
+            "board_react" => json!({ "seq": 1, "name": "seen" }),
+            "board_schedule" => json!({ "channel": "dev/hub", "body": "Again", "in": 60 }),
+            "board_search" | "wiki_search" => json!({ "query": "plan" }),
+            "board_watch" => json!({ "scope": "dev/hub", "on": ["post"] }),
+            "board_task_create" => json!({ "channel": "dev/hub", "text": "Do it" }),
+            "board_task_plan" => json!({ "channel": "dev/hub", "tasks": [{ "text": "Do it" }] }),
+            "board_task_block" => json!({ "seq": 1, "kind": "needs_input", "text": "Which?" }),
+            "board_task_fail" => json!({ "seq": 1, "text": "It broke" }),
+            "board_delete" | "board_task_assign" | "board_task_cancel" | "board_task_claim" | "board_task_complete" | "board_task_release" | "board_task_renew" | "board_task_reopen" | "board_task_unblock" => json!({ "seq": 1 }),
+            "board_leases" | "board_list_channels" | "board_read" | "board_schedules" | "board_stats" | "board_tasks" | "board_watches" | "wiki_asset_list" | "wiki_index" | "wiki_review_start" => json!({}),
+            "wiki_read" | "wiki_history" | "wiki_verify" | "wiki_archive" | "wiki_unarchive" => json!({ "slug": "ops/guide" }),
+            "wiki_write" => json!({ "slug": "ops/new", "title": "New", "summary": "What is new", "body": "New." }),
+            "wiki_flag_stale" => json!({ "slug": "ops/guide", "reason": "It moved" }),
+            "wiki_check_watch_paths" => json!({ "paths": ["src/lib.rs"] }),
+            "wiki_move" => json!({ "from": "ops/guide", "to": "ops/manual" }),
+            "wiki_split" => json!({ "slug": "ops/guide", "expected_version": 1, "parts": [{ "section": "## Setup", "slug": "ops/guide/setup" }] }),
+            "wiki_asset_upload" => json!({ "data_base64": "iVBORw0KGgo=", "filename": "a.png" }),
+            "wiki_asset_read" => json!({ "asset": "was_01JD0000000000000000000009" }),
+            "wiki_asset_save" => json!({ "asset": "was_01JD0000000000000000000009", "to": "a.png" }),
+            other => panic!("`{other}` has no call here: give it one"),
+        }
+    }
+
+    /// Wave 21B's premise, tool by tool, as a thread's node calls each: a
+    /// project's Hive or worker that names another project, one it may see,
+    /// is refused as another's, so showing it `project` offered nothing. Its
+    /// own named is taken as leaving it out is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_projects_thread_naming_another_project_is_refused_by_every_tool_that_hides_it() {
+        use pill_proto::{Command, Envelope, Output};
+        let (hub, dir, plain, _) = a_hub_with_a_wiki_and_a_board("own-project-only").await;
+        let row = hub.tools.thread_row(&plain).await.unwrap();
+        let own = row.project.clone().unwrap();
+        let of = own.clone();
+        let (me, work_role) = hub
+            .record
+            .read(move |store| {
+                let member = store.all::<pill_proto::Member>()?.remove(0).id;
+                let work = store.all::<pill_proto::Role>()?.into_iter().find(|role| role.project_role == Some(pill_proto::ProjectRole::Workhorse) && matches!(&role.scope, pill_proto::Scope::Project { project } if *project == of));
+                Ok((Actor::Member { member }, work.expect("a project's workhorse role").id))
+            })
+            .await
+            .unwrap();
+        let make = async |key: &str, by: Actor, command: Command| match hub.record.apply(Envelope::new(key, by, command)).await.unwrap().output {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let other = make("own-other", me, Command::ProjectCreate(serde_json::from_value(json!({ "name": "Other" })).unwrap())).await;
+        // The member's own thread there is its Hive's, which starts a worker.
+        let hive = plain;
+        let start = Command::ThreadCreate(serde_json::from_value(json!({ "project": own, "title": "Work", "role": work_role })).unwrap());
+        let worker = ThreadId::parse(&make("own-worker", Actor::Thread { thread: hive.clone() }, start).await).unwrap();
+        assert_eq!(hub.tools.caller_of(&hive).await, AssistantCaller::Hive);
+        assert_eq!(hub.tools.caller_of(&worker).await, WORKER);
+
+        let mut wrong = Vec::new();
+        for (caller, thread) in [(AssistantCaller::Hive, &hive), (WORKER, &worker)] {
+            for name in OWN_PROJECT_ONLY.iter().filter(|name| allowed(name, &caller)) {
+                let mut call = own_project_call(name);
+                call["project"] = json!(other);
+                let (content, error) = direct_call(&hub.tools, thread, &format!("{caller:?}-{name}"), name, call).await;
+                if !error.as_deref().is_some_and(|why| why.contains("its own project's board") || why.contains("its own project's wiki")) {
+                    wrong.push(format!("{caller:?} `{name}`: {error:?} {content}"));
+                }
+            }
+            for (n, name) in ["board_read", "board_tasks", "wiki_read", "wiki_index"].into_iter().enumerate() {
+                let bare = own_project_call(name);
+                let mut named = bare.clone();
+                named["project"] = json!(own);
+                let (left_out, error) = direct_call(&hub.tools, thread, &format!("{caller:?}-out-{n}"), name, bare).await;
+                assert_eq!(error, None, "{caller:?} `{name}`");
+                let (said, error) = direct_call(&hub.tools, thread, &format!("{caller:?}-own-{n}"), name, named).await;
+                assert_eq!(error, None, "{caller:?} `{name}`");
+                assert_eq!(said.is_empty(), left_out.is_empty(), "{caller:?} `{name}`");
+            }
+            // What its node is sent shows none of it, under its own name.
+            let (_, list) = hub.tools.raw_list_for(thread).await;
+            assert!(list.iter().any(|tool| OWN_PROJECT_ONLY.contains(&tool.name.as_str())));
+            for tool in list.iter().filter(|tool| OWN_PROJECT_ONLY.contains(&tool.name.as_str())) {
+                assert!(tool.input["properties"].get("project").is_none(), "{caller:?}: `{}`", tool.name);
+            }
+        }
+        assert!(wrong.is_empty(), "not refused as another project's:\n{}", wrong.join("\n"));
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn frame(tool: &str, arguments: Value) -> ToolCallFrame {
