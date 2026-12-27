@@ -6002,6 +6002,7 @@ async fn input_files_that_may_not_be_given_run_nothing() {
     let own = Scratch::new("integrations-input-files-refused-own");
     common::made_under(&own.dir, &[("dist/a", b"a"), ("other/A", b"A"), ("linked/a", b"a"), (".ssh/id_ed25519", b"key"), ("one.txt", b"1")]);
     common::made_under(&own.dir, &[("app/a", b"a"), ("app/inner/.npmrc", b"//r/:_authToken=t"), ("app/inner/b", b"b"), ("repo/.git/config", b"[core]"), ("env/.env.local", b"A=1"), ("conf/src/Tool.Config.ts", b"x"), ("root/package.json", b"{}")]);
+    #[cfg(unix)]
     std::os::unix::fs::symlink(own.dir.join("one.txt"), own.dir.join("linked/link")).unwrap();
     std::fs::create_dir_all(own.dir.join("empty/inner")).unwrap();
     for n in 0..=512 {
@@ -6014,6 +6015,7 @@ async fn input_files_that_may_not_be_given_run_nothing() {
     common::made_under(&outside.dir, &[("x", b"x")]);
     let outside = outside.dir.to_str().unwrap().to_owned();
     for (inputs, why) in [
+        #[cfg(unix)]
         (json!(["linked"]), "holds a link, linked/link"),
         (json!(["empty"]), "holds no files"),
         (json!(["many"]), "at most 512 files"),

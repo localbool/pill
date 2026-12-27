@@ -1572,6 +1572,7 @@ esac
 }
 
 /// What the member is told of turns of `thread` that could not start.
+#[cfg(unix)]
 async fn told_not_started(hub: &crate::Hub, thread: &ThreadId) -> Vec<String> {
     let of = thread.clone();
     let notices = hub.record.read(|store| store.all::<pill_proto::Notice>()).await.unwrap();

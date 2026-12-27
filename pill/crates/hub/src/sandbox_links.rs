@@ -2133,7 +2133,7 @@ impl SandboxLinks {
     /// [`SandboxLinks::put_binding_for_tests`], its link up and welcomed, so
     /// the thread's turns are handed over it; whoever takes its frames is the
     /// test's to put on it.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn put_live_for_tests(&self, b: &Binding) {
         self.store.put(b).unwrap();
         self.outbox.register_sandbox(&b.link, b.provider.clone(), b.sandbox_id.clone(), b.thread.clone());

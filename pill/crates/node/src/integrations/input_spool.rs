@@ -604,7 +604,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// `token`'s last piece came longer ago than they are kept.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn age(data: &Path, token: &str) {
     let mut room = room();
     let kept = room.get_mut(&(data.to_path_buf(), token.to_owned())).unwrap();
@@ -612,7 +612,7 @@ pub(super) fn age(data: &Path, token: &str) {
 }
 
 /// What is staged put in `scratch` as it is where that is on another disk.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn copied_in(given: &Given, scratch: &Path) -> Result<(), String> {
     let Given::Staged(staged) = given else { panic!("nothing is staged") };
     copied(&working(&staged.folder.work), scratch)
@@ -620,14 +620,14 @@ pub(super) fn copied_in(given: &Given, scratch: &Path) -> Result<(), String> {
 
 /// `piece` written under `token` as [`stage`] writes it, and nothing let go
 /// of where that fails: as a run finds it that comes in between.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn written(data: &Path, token: &str, piece: &Piece<'_>) -> Result<(), String> {
     in_flight(data, token)(piece)
 }
 
 /// [`written`], its place under `token` found now and the piece written when
 /// this is called: one on its way as a run takes what is staged.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn in_flight(data: &Path, token: &str) -> impl Fn(&Piece<'_>) -> Result<(), String> + use<> {
     let work = room().get(&(data.to_path_buf(), token.to_owned())).unwrap().work.clone();
     move |piece| {
@@ -637,19 +637,19 @@ pub(super) fn in_flight(data: &Path, token: &str) -> impl Fn(&Piece<'_>) -> Resu
 }
 
 /// What is staged under `token`, as a run takes it.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn taken(data: &Path, token: &str) -> Given {
     Given::Staged(room_take(data, token).unwrap())
 }
 
 /// Whether anything is staged under `token`, by what is counted.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn is_staged(data: &Path, token: &str) -> bool {
     room().contains_key(&(data.to_path_buf(), token.to_owned()))
 }
 
 /// The work of what is staged under `token`: held, a piece is being written.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn while_written<T>(data: &Path, token: &str, then: impl FnOnce() -> T) -> T {
     let work = room().get(&(data.to_path_buf(), token.to_owned())).unwrap().work.clone();
     let _written = working(&work);
@@ -657,7 +657,7 @@ pub(super) fn while_written<T>(data: &Path, token: &str, then: impl FnOnce() -> 
 }
 
 /// `bytes` more claimed under `token`, with nothing written.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn claimed(data: &Path, token: &str, bytes: u64) {
     room().get_mut(&(data.to_path_buf(), token.to_owned())).unwrap().bytes += bytes;
 }

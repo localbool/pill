@@ -165,7 +165,7 @@ mod tests {
         assert_eq!(names("linux", &[]), []);
         assert_eq!(names("linux", &[("DISPLAY", ""), ("WAYLAND_DISPLAY", "")]), []);
         assert_eq!(names("linux", &[("DISPLAY", ":0")]), [xclip.clone(), xsel.clone()]);
-        assert_eq!(names("linux", &[("WAYLAND_DISPLAY", "wayland-0")]), [wl.clone()]);
+        assert_eq!(names("linux", &[("WAYLAND_DISPLAY", "wayland-0")]), std::slice::from_ref(&wl));
         assert_eq!(names("linux", &[("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")]), [wl, xclip, xsel]);
         let windows = names("windows", &[("SystemRoot", "D:\\Windows")]);
         assert!(windows[0].0.starts_with("D:\\Windows") && windows[0].0.ends_with("powershell.exe"), "{windows:?}");
