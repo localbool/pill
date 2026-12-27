@@ -1,0 +1,13 @@
+{
+    "MetricAlarms": [
+        {
+            "AlarmName": "cpu",
+            "AlarmArn": "arn:aws:cloudwatch:us-east-1:123456789012:alarm:cpu",
+            "StateValue": "ALARM",
+            "StateReason": "r",
+            "MetricName": "CPU",
+            "Namespace": "AWS/EC2"
+        }
+    ],
+    "CompositeAlarms": []
+}

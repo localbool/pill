@@ -1,0 +1,18 @@
+{
+  "type": "shamir",
+  "initialized": true,
+  "sealed": true,
+  "t": 3,
+  "n": 5,
+  "progress": 0,
+  "nonce": "",
+  "version": "2.7.3",
+  "commit_date": "",
+  "migration": false,
+  "cluster_name": "c",
+  "cluster_id": "i",
+  "recovery_seal": false,
+  "storage_type": "raft",
+  "build_date": "b",
+  "ha_enabled": true
+}

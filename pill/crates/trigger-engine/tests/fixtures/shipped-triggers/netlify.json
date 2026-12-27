@@ -1,0 +1,16 @@
+[
+  {
+    "id": "d1",
+    "site_id": "s",
+    "state": "ready",
+    "name": "site",
+    "branch": "main",
+    "context": "production",
+    "title": "t",
+    "error_message": null,
+    "created_at": "2026-12-01T00:00:00Z",
+    "updated_at": "x",
+    "skew_protection_token": "SECRETSKEW",
+    "admin_url": "https://app.netlify.com/x"
+  }
+]
