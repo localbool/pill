@@ -8,7 +8,7 @@ import { prefsOf } from "../settings/notificationsModel";
 import { plainVersion } from "../fleet/words";
 import { go, phone, place, settingsAt } from "../route";
 import { phase as dictation } from "../dictation/record";
-import { dismissToast, toast } from "../kit/Toast";
+import { dismissToast, isToastOpen, toast } from "../kit/Toast";
 import { MODAL, stampReload } from "./whatsNewState";
 import { releaseNotes } from "./releaseNotes";
 import { dockSettled } from "./dockOn";
@@ -24,6 +24,7 @@ import { readUpdater, restartRefused, underWay, updaterApi } from "./desktopUpda
 import type { UpdaterApi, UpdaterState } from "./desktopUpdater";
 import { appImage, restartSoon } from "./appImage";
 import { appImageMoving } from "./appImageMoving";
+import { hubIsThisComputer } from "./link";
 import { desktopMode } from "./workspace";
 
 // ------------------------------------------------------------------ the desktop app's own update
@@ -150,9 +151,10 @@ const shownNow = (el: Element): boolean => (el instanceof HTMLElement ? (el.chec
  * Why the page may not reload by itself into `target` now, or null (`autoReloadHold`), read from the page: unsaved
  * words and holds, a recording, a window open, the line and its commands; and, with `focus`, a field with the focus.
  * `guard: false` leaves the tab's loop guard out (the hub's own update, `Updating.tsx`). `network: false` asks for the
- * line alone, for what needs no network: WebKitGTK says "offline" of a computer whose hub is its own and answers.
+ * line alone, for what needs no network: a page whose hub is on this computer (`hubIsThisComputer`) never does, and
+ * WebKitGTK says "offline" of such a computer while its hub answers.
  */
-export function holdNow(target: string, { guard, focus, network = true }: { guard: boolean; focus: boolean; network?: boolean }): Hold | null {
+export function holdNow(target: string, { guard, focus, network = !hubIsThisComputer() }: { guard: boolean; focus: boolean; network?: boolean }): Hold | null {
   const s = status();
   return autoReloadHold(
     {
@@ -440,8 +442,9 @@ export function UpdateBanner(): JSX.Element {
   /** What the staged update's toast was last drawn with: its Restart waits while Pill is added to Applications. */
   let waited = false;
   createEffect(() => ({ o: card(), wait: held() }), ({ o, wait }) => {
-    // Drawn again only while it stands: one that has left by itself is not put up again for it.
-    const redraw = wait !== waited && !!o?.startsWith("install") && Date.now() - since < TOAST_ACTION_MS;
+    // Drawn again only while it stands, past its time too where the pointer or the focus holds it: one that has left by
+    // itself is not put up again for it.
+    const redraw = wait !== waited && !!o?.startsWith("install") && isToastOpen(UPDATE_TOAST);
     waited = wait;
     if (o === drawn && !redraw) return;
     // It stood its time, and left by itself or with the page: seen.

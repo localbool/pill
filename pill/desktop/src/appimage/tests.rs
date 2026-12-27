@@ -1130,3 +1130,97 @@ fn the_updater_at_work_is_no_word_of_this_state() {
     assert_eq!(service.add().unwrap_err(), BUSY, "and nothing is added beside it all the same");
     drop(held);
 }
+
+/// The versions kept of the files that were at the menu's place.
+fn versions(home: &Home) -> Vec<String> {
+    read_json::<Vec<Known>>(&home.at("data/appimage-integration").join(INSTALLED_FILE)).unwrap_or_default().into_iter().map(|known| known.version).collect()
+}
+
+/// However often a newer copy is tried and does not stand, the one there keeps
+/// its version, by which a newer one may still take its place.
+#[test]
+fn tries_taken_back_never_push_out_the_version_there() {
+    let home = Home::new("tries");
+    let canonical = home.places().canonical;
+    added(&home.up(&home.image("home/Applications/old.AppImage", "older"), "1.0.1"));
+    // In no menu: only what is kept says its version.
+    home.up(&canonical, "1.0.1").remove().unwrap();
+    let there = canonical.metadata().unwrap().ino();
+    let download = home.image("home/Downloads/Pill.AppImage", "newer");
+    let tried = |what: &str| {
+        let state = home.up(&download, "1.0.2").state();
+        assert_eq!((state.other_version.as_deref(), state.copy_there), (Some("1.0.1"), false), "{what}");
+        assert_eq!((versions(&home), canonical.metadata().unwrap().ino()), (vec!["1.0.1".to_owned()], there), "{what}");
+    };
+    for n in 0..=KNOWN_MOST {
+        // It does not open: the helper takes it back.
+        let service = home.up(&download, "1.0.2");
+        assert_eq!(added(&service).state, Standing::RestartPending, "{n}");
+        assert_eq!(versions(&home), ["1.0.2", "1.0.1"], "both, until it has come up");
+        std::fs::set_permissions(&canonical, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!service.reopen_command(gone_pid(), None, SWAP_TRIES).status().unwrap().success());
+        tried(&format!("not opened, {n}"));
+        // Pill ends before it is finished: the next start takes it back.
+        assert_eq!(added(&home.up(&download, "1.0.2")).state, Standing::RestartPending, "{n}");
+        std::fs::remove_file(home.at("data/appimage-integration").join(PENDING_FILE)).unwrap();
+        tried(&format!("cut off, {n}"));
+    }
+}
+
+/// Where a file cannot be asked about, no version is dropped for it.
+#[test]
+fn a_file_that_cannot_be_read_keeps_its_version() {
+    let home = Home::new("unread");
+    let canonical = home.places().canonical;
+    added(&home.up(&home.image("home/Applications/old.AppImage", "older"), "1.0.1"));
+    let service = home.up(&canonical, "1.0.1");
+    std::fs::rename(&canonical, home.at("aside")).unwrap();
+    symlink(&canonical, &canonical).unwrap();
+    service.forget_gone();
+    assert_eq!(versions(&home), ["1.0.1"]);
+    std::fs::remove_file(&canonical).unwrap();
+    service.forget_gone();
+    assert!(versions(&home).is_empty(), "gone, it is");
+}
+
+/// A reboot may give the disk another number: the original is the same file
+/// all the same. Another file is not, whatever its disk says.
+#[test]
+fn an_original_is_known_by_more_than_its_disks_number() {
+    type Change = fn(&mut Pending);
+    let changes: [(&str, Change, bool); 4] = [
+        ("the disk's number", |_| {}, true),
+        ("and the file's", |pending| pending.ino += 1, false),
+        ("and what is in it", |pending| pending.sha256 = "0".repeat(64), false),
+        ("and whose it is", |pending| pending.uid += 1, false),
+    ];
+    for (n, (what, change, goes)) in changes.into_iter().enumerate() {
+        let home = Home::new(&format!("reboot-{n}"));
+        let original = home.image("home/Downloads/Pill.AppImage", "x");
+        assert_eq!(added(&home.up(&original, "1.0.1")).state, Standing::RestartPending);
+        let kept = home.at("data/appimage-integration").join(PENDING_FILE);
+        let mut pending: Pending = read_json(&kept).unwrap();
+        pending.dev += 1;
+        change(&mut pending);
+        std::fs::write(&kept, serde_json::to_vec(&pending).unwrap()).unwrap();
+        let state = home.up(&home.places().canonical, "1.0.1").state();
+        assert_eq!((state.just_added, state.original_kept.is_none(), original.exists()), (true, goes, !goes), "{what}");
+    }
+}
+
+/// The updater is let go only once it knows the new file (Review 1, Minor 7):
+/// free before, it could swap the one Pill is about to leave.
+#[test]
+fn the_updater_is_held_until_it_knows_the_new_file() {
+    let home = Home::new("held-until");
+    let original = home.image("home/Downloads/Pill.AppImage", "x");
+    let service = home.up(&original, "1.0.1");
+    let held: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let (into, updater) = (held.clone(), Arc::downgrade(&service.updater));
+    // Told as its file changes, and of nothing else here.
+    service.updater.on_state(move |_| lock(&into).push(updater.upgrade().unwrap().is_held()));
+    assert_eq!(added(&service).state, Standing::RestartPending);
+    assert_eq!(*lock(&held), [true]);
+    assert_eq!(service.updater.swaps(), Some(home.places().canonical));
+    until("it is let go", || service.updater.hold().is_some());
+}

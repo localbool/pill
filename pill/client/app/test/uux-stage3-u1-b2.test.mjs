@@ -250,7 +250,7 @@ test("S10: the update notices: View opens Updates in a toast of the kit's stack;
   assert.match(upd, /createEffect\(offer, \(o\) => \{\s*if \(!o \|\| o === lastSaid\) return;/);
   // Drawn once per offer; again only for its Restart, which waits while the app's file is moved into Applications.
   assert.match(upd, /createEffect\(\(\) => \(\{ o: card\(\), wait: held\(\) \}\), \(\{ o, wait \}\) => \{/);
-  assert.match(upd, /const redraw = wait !== waited && !!o\?\.startsWith\("install"\) && Date\.now\(\) - since < TOAST_ACTION_MS;\s*waited = wait;\s*if \(o === drawn && !redraw\) return;/);
+  assert.match(upd, /const redraw = wait !== waited && !!o\?\.startsWith\("install"\) && isToastOpen\(UPDATE_TOAST\);\s*waited = wait;\s*if \(o === drawn && !redraw\) return;/);
   assert.doesNotMatch(upd, /openSystem\("Places"/);
   assert.match(upd, /id: UPDATE_TOAST,[\s\S]*?duration: 0,\s*silent: true,/);
   assert.match(upd, /const offer = \(\) => \(visible\(\) \? `ready \$\{ready\(\)\}` : quiet\(\) \? null : staged\(\) \? `install \$\{staged\(\)\}` : found\(\) \? `available \$\{found\(\)\}` : null\);/);

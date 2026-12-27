@@ -33,8 +33,11 @@ import { desktopUpdate, holdNow, updateCardUp } from "./Update";
 import { whatsNewHeld } from "./WhatsNew";
 import { desktopMode } from "./workspace";
 
-/** What stops while Pill restarts: the threads this app's own hub runs, which resume after. */
-export const restartStops = (titles: string[]): Stops => ({ groups: [{ name: "Running threads", items: titles, n: titles.length, note: "Resume after the restart" }] });
+/**
+ * What stops while Pill restarts: the threads this app's own hub runs, which resume after. Until they are `read`, still
+ * being looked up: never "Nothing else stops." of threads not known yet.
+ */
+export const restartStops = (titles: string[], read: boolean): Stops => ({ groups: [{ name: "Running threads", items: titles, n: titles.length, note: "Resume after the restart" }], busy: !read });
 
 export interface AppImageSteps {
   add: () => void;
@@ -113,8 +116,7 @@ export function useAppImageSteps(): AppImageSteps {
         title="Restart Pill?"
         lead="Pill closes and opens again."
         ok="Restart"
-        // Never "Nothing else stops." of threads not read yet.
-        stops={{ ...restartStops(running.rows().map((t) => str(t.title) || "Untitled")), busy: !running.loaded() }}
+        stops={restartStops(running.rows().map((t) => str(t.title) || "Untitled"), running.loaded())}
         busy={sent()}
         onOk={() => void go()}
         onCancel={() => setAsking(false)}

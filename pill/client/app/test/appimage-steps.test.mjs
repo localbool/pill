@@ -9,14 +9,17 @@ import { loadMany } from "./ts.mjs";
 
 const at = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
 const { createRoot, flush } = await import(at);
-const [{ useAppImageSteps }, { restartSoon }, { followAppImage }] = await loadMany(["shell/AppImagePrompt", "shell/appImage", "shell/appImageShell"], {
+let threads = [];
+let read = true;
+globalThis.__threads = () => ({ rows: () => threads, loaded: () => read });
+const [{ useAppImageSteps, restartStops }, { restartSoon }, { followAppImage }] = await loadMany(["shell/AppImagePrompt", "shell/appImage", "shell/appImageShell"], {
   "solid-js": `import { Show, createEffect, createSignal, onCleanup, untrack } from "${at}";`,
   "../features": "const hasFeature = () => true;",
   "../appearance/motion": "const lessMotion = () => false;",
   "../onboarding/host": "const guideDecided = () => true;",
   "../route": "const place = () => ({ screen: { kind: 'none' } });",
   "../settings/Overlay": "const Confirm = () => null;",
-  "../sync": "const useRowsLoaded = () => ({ rows: () => [], loaded: () => true });",
+  "../sync": "const useRowsLoaded = () => globalThis.__threads();",
   "../kit/say": "const TOAST_ACTION_MS = 0;",
   "../kit/Toast": "const toast = () => {};",
   "../ui": "const Ic = () => null, str = (v) => String(v ?? '');",
@@ -89,4 +92,33 @@ test("stayed on: it fails, and no update waits; it succeeds, and one waits until
   assert.deepEqual(asked, ["add", "restart"]);
   assert.equal(restartSoon(), false);
   leave();
+});
+
+// Review 1, Minor 4: threads not read yet are not none.
+test("threads not read yet: Pill neither restarts by itself nor at a press, and never says that nothing stops", async () => {
+  read = false;
+  try {
+    const leave = await adding();
+    await say({ state: "restart_pending" });
+    assert.deepEqual(asked, ["add"], "it waits for a press");
+    assert.equal(restartSoon(), false, "and no update waits for it");
+    leave();
+    let steps;
+    const gone = createRoot((dispose) => ((steps = useAppImageSteps()), dispose));
+    assert.equal(steps.interrupts(), true);
+    steps.restart();
+    await settle();
+    assert.deepEqual(asked, ["add"], "it asks first");
+    assert.equal(restartStops([], false).busy, true, "still looking");
+    read = true;
+    assert.equal(steps.interrupts(), false);
+    assert.equal(restartStops([], true).busy, false, "read, and none runs");
+    assert.deepEqual(restartStops(["Fix login"], true).groups[0].items, ["Fix login"]);
+    steps.restart();
+    await settle();
+    assert.deepEqual(asked, ["add", "restart"]);
+    gone();
+  } finally {
+    read = true;
+  }
 });

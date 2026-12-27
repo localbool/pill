@@ -681,6 +681,13 @@ impl UpdaterService {
         self.quitting_as(pid, reopen)
     }
 
+    /// Whether [`UpdaterService::hold`] is taken, for the same tests: asked
+    /// from within [`UpdaterService::on_state`] too, where `hold` would wait for good.
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn is_held(&self) -> bool {
+        self.held.load(Ordering::SeqCst)
+    }
+
     /// What it swaps now, for the tests of what shares its file (`appimage`).
     #[cfg(all(test, target_os = "linux"))]
     pub fn swaps(&self) -> Option<PathBuf> {
