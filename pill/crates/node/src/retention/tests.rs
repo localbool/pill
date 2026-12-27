@@ -966,6 +966,50 @@ fn sessions_recent_ones_and_placed_copies_are_never_taken() {
     assert!(c.exists());
 }
 
+/// A file with another name elsewhere is told as one on every system,
+/// one another program has open included; one gone has no other name.
+#[test]
+fn a_file_with_another_name_is_told() {
+    let fake = Fake::new("hard-links");
+    let (alone, twice) = (fake.data.join("alone"), fake.data.join("twice"));
+    write(&alone, 10);
+    write(&twice, 10);
+    let other = fake.data.join("other");
+    std::fs::hard_link(&twice, &other).unwrap();
+    let linked = |at: &Path| hard_linked(at, &at.symlink_metadata().unwrap());
+    assert!(!linked(&alone) && linked(&twice) && linked(&other));
+    assert!(!measure_session(&alone).linked && measure_session(&fake.data).linked);
+    // Shared with no one (Windows): still told.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _held = [&alone, &twice].map(|at| std::fs::File::options().read(true).share_mode(0).open(at).unwrap());
+        assert!(!linked(&alone) && linked(&twice));
+    }
+    std::fs::remove_file(&other).unwrap();
+    assert!(!linked(&twice));
+    let meta = twice.symlink_metadata().unwrap();
+    std::fs::remove_file(&twice).unwrap();
+    assert!(!hard_linked(&twice, &meta));
+}
+
+/// A lock is held only while a process holds it: a lock file left behind
+/// (Codex leaves its own) is no lock.
+#[test]
+fn a_lock_file_left_behind_is_not_a_held_lock() {
+    let fake = Fake::new("lock-held");
+    let at = fake.data.join(".lock");
+    assert!(!lock_held(&at), "none there");
+    write(&at, 0);
+    assert!(!lock_held(&at), "left behind");
+    let file = std::fs::File::open(&at).unwrap();
+    file.try_lock().unwrap();
+    assert!(lock_held(&at));
+    drop(file);
+    assert!(!lock_held(&at), "let go of");
+    std::fs::File::open(&at).unwrap().try_lock().expect("the look kept no lock of its own");
+}
+
 #[test]
 fn a_store_past_its_size_loses_its_oldest_sessions_first() {
     let fake = Fake::new("antigravity-size");
@@ -2033,8 +2077,9 @@ fn git_try(dir: &Path, args: &[&str]) -> (bool, String) {
     (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
 }
 
+/// Whether git is here, and can be run in a repository from this process.
 fn has_git() -> bool {
-    std::process::Command::new("git").arg("--version").output().is_ok_and(|out| out.status.success())
+    std::process::Command::new("git").arg("--version").output().is_ok_and(|out| out.status.success()) && !crate::test_files::guarded()
 }
 
 /// A repository with one commit on `main`, outside the threads' folders:
@@ -2116,7 +2161,7 @@ fn an_archived_threads_worktree_goes_with_nothing_lost_and_where_it_came_from_no
     let fake = Fake::new("worktrees-clean");
     let mut ids = IdGen::new();
     let repo = repository(&fake, "app");
-    let root = repo.canonicalize().unwrap();
+    let root = pill_files::canonical(&repo).unwrap();
     // A thread from before (nothing noted), working in `src` of its worktree.
     let (legacy, legacy_tree) = fake.worktree_thread(&mut ids, &repo, "src", Some(5 * AN_HOUR));
     // With a commit of its own: the branch holds it.
@@ -3336,14 +3381,8 @@ fn codex_scratch_goes_once_quiet_and_never_a_held_lock_or_through_a_link() {
     write(&log, 70);
     let settings = home.join("config.toml");
     write(&settings, 5);
-    #[cfg(unix)]
-    let _lock = {
-        use std::os::unix::io::AsRawFd;
-        let file = std::fs::File::open(held.join(".lock")).unwrap();
-        // SAFETY: a lock on a file the test has open.
-        assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
-        file
-    };
+    let lock = std::fs::File::open(held.join(".lock")).unwrap();
+    lock.try_lock().unwrap();
     // Within a day: all stay.
     let swept = sweep(&fake, &config(), later(2 * AN_HOUR));
     assert!(resumed.exists() && old.exists() && quiet.exists() && other_tmp.exists() && log.exists(), "{swept:?}");
@@ -3351,9 +3390,9 @@ fn codex_scratch_goes_once_quiet_and_never_a_held_lock_or_through_a_link() {
     let swept = sweep(&fake, &config(), later(4 * DAY));
     assert!(resumed.exists(), "a resumed session's snapshot stays");
     assert!(!old.exists() && !quiet.exists() && !other_tmp.exists() && !log.exists(), "{swept:?}");
+    assert!(held.join(".lock").exists(), "a lock a process holds keeps its folder");
     #[cfg(unix)]
     {
-        assert!(held.join(".lock").exists(), "a lock a process holds keeps its folder");
         assert!(home.join(".modes/api/tmp/linked").symlink_metadata().is_err(), "a link goes as a link");
     }
     assert!(outside.exists() && settings.exists());
@@ -3374,7 +3413,7 @@ fn an_idle_open_threads_clean_worktree_goes_and_its_next_turn_makes_it_again() {
     let mut fake = Fake::new("open-worktrees");
     let mut ids = IdGen::new();
     let repo = repository(&fake, "app");
-    let root = repo.canonicalize().unwrap();
+    let root = pill_files::canonical(&repo).unwrap();
     let now = SystemTime::now();
     let open_tree = |fake: &Fake, ids: &mut IdGen, idle: Duration| {
         let thread: ThreadId = ids.id(1);

@@ -2025,7 +2025,7 @@ fn units(data: &Path, store: &SessionStore) -> Vec<Unit> {
 fn measure_unit(session: String, project: Option<PathBuf>, paths: Vec<PathBuf>) -> Unit {
     let mut unit = Unit { session, paths: Vec::new(), bytes: 0, newest: SystemTime::UNIX_EPOCH, linked: false, project };
     for path in paths {
-        let measured = measure(&path);
+        let measured = measure_session(&path);
         unit.bytes += measured.bytes;
         unit.newest = unit.newest.max(measured.newest);
         unit.linked |= measured.linked;
@@ -2039,6 +2039,9 @@ fn measure_unit(session: String, project: Option<PathBuf>, paths: Vec<PathBuf>) 
 struct Measured {
     bytes: u64,
     newest: SystemTime,
+    /// A file in it has another name elsewhere (a hard link), or may have.
+    /// Looked for by [`measure_session`] alone: on Windows each file is
+    /// opened to tell.
     linked: bool,
     /// A git repository is in it, at any depth: an entry named `.git` (a
     /// folder, a worktree's file or a link) or a folder named `*.git` (a
@@ -2048,16 +2051,22 @@ struct Measured {
 }
 
 fn measure(path: &Path) -> Measured {
-    measure_walk(path, false)
+    measure_walk(path, false, false)
+}
+
+/// [`measure`] for a session's file or folder, which says too whether a
+/// file in it has another name elsewhere ([`Measured::linked`]).
+fn measure_session(path: &Path) -> Measured {
+    measure_walk(path, false, true)
 }
 
 /// [`measure`] for a thread's folder, which is kept whole when a
 /// repository is found in it: the walk stops there.
 fn measure_dir(path: &Path) -> Measured {
-    measure_walk(path, true)
+    measure_walk(path, true, false)
 }
 
-fn measure_walk(path: &Path, stop_at_git: bool) -> Measured {
+fn measure_walk(path: &Path, stop_at_git: bool, links: bool) -> Measured {
     let mut measured = Measured { bytes: 0, newest: SystemTime::UNIX_EPOCH, linked: false, git: false };
     let mut stack = vec![(path.to_path_buf(), 0usize, false)];
     while let Some((at, depth, in_overlay)) = stack.pop() {
@@ -2086,7 +2095,7 @@ fn measure_walk(path: &Path, stop_at_git: bool) -> Measured {
             }
         } else {
             measured.bytes += meta.len();
-            if hard_linked(&meta) {
+            if links && !measured.linked && hard_linked(&at, &meta) {
                 measured.linked = true;
             }
         }
@@ -2174,17 +2183,7 @@ fn nodes_own_time(at: &Path, meta: &std::fs::Metadata) -> bool {
     if meta.is_dir() {
         return at.join(crate::settings::LINK_NOTES).symlink_metadata().is_ok();
     }
-    let linked = || {
-        #[cfg(windows)]
-        {
-            std::fs::File::open(at).and_then(|file| pill_platform::sealed_root::FileIdentity::links(&file)).is_ok_and(|links| links > 1)
-        }
-        #[cfg(not(windows))]
-        {
-            hard_linked(meta)
-        }
-    };
-    at.file_name().is_some_and(|name| name == crate::settings::LINK_NOTES) || (meta.is_file() && linked())
+    at.file_name().is_some_and(|name| name == crate::settings::LINK_NOTES) || (meta.is_file() && names_of(at, meta).is_ok_and(|names| names > 1))
 }
 
 /// [`measure_at`] of a harness's home apart: its bytes, and the newest time
@@ -2215,15 +2214,25 @@ fn measure_overlay_at(dir: &crate::harness_tools::at::Dir, depth: usize) -> (u64
     found
 }
 
+/// How many names the file at `at` has (its hard links), `meta` being its own.
 #[cfg(unix)]
-fn hard_linked(meta: &std::fs::Metadata) -> bool {
+fn names_of(_: &Path, meta: &std::fs::Metadata) -> std::io::Result<u64> {
     use std::os::unix::fs::MetadataExt;
-    meta.nlink() > 1
+    Ok(meta.nlink())
 }
 
 #[cfg(not(unix))]
-fn hard_linked(_: &std::fs::Metadata) -> bool {
-    false
+fn names_of(at: &Path, _: &std::fs::Metadata) -> std::io::Result<u64> {
+    pill_platform::sealed_root::FileIdentity::links_at(at)
+}
+
+/// Whether the file at `at` has another name elsewhere. One that cannot be
+/// told is taken to have, so it is kept; one that is gone has none.
+fn hard_linked(at: &Path, meta: &std::fs::Metadata) -> bool {
+    match names_of(at, meta) {
+        Ok(names) => names > 1,
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// Remove a file, a link or a folder (links in it removed as links), however deep
@@ -3711,27 +3720,18 @@ fn take_scratch(path: &Path, bytes: u64, mode: SweepMode, swept: &mut Swept) {
 
 /// Whether a process holds the lock on the file at `path` (one that is not
 /// there is held by none; one that cannot be opened or asked is held).
-#[cfg(unix)]
+/// The lock is the one Codex takes, [`std::fs::File::try_lock`].
 fn lock_held(path: &Path) -> bool {
-    use std::os::unix::io::AsRawFd;
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
         Err(_) => return true,
     };
-    // SAFETY: a lock asked of, and let go of at once on, a file this
-    // process has open.
-    let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-    if taken {
-        // SAFETY: as above.
-        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+    if file.try_lock().is_err() {
+        return true;
     }
-    !taken
-}
-
-#[cfg(not(unix))]
-fn lock_held(path: &Path) -> bool {
-    path.symlink_metadata().is_ok()
+    let _ = file.unlock();
+    false
 }
 
 /// Logs a purge ([`purge_harness_logs`]) found written within the grace by a

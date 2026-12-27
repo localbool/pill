@@ -788,9 +788,12 @@ fn named_in(admin: &Path, file: &str) -> Option<PathBuf> {
 }
 
 /// The root of the repository whose git folder is `common`: the folder
-/// holding it when it is a checkout's `.git`, else (a bare clone) itself.
+/// holding it when it is a checkout's `.git`, else (a bare clone) itself. On
+/// Windows without the `\\?\` a resolved path begins with: it is noted as
+/// where to make a worktree again from, and git is run in it.
 fn repo_root_of_common(common: &Path) -> PathBuf {
-    if common.file_name().is_some_and(|name| name == ".git") { common.parent().map(Path::to_path_buf).unwrap_or_else(|| common.to_path_buf()) } else { common.to_path_buf() }
+    let root = if common.file_name().is_some_and(|name| name == ".git") { common.parent().unwrap_or(common) } else { common };
+    pill_files::shown_path(root.to_path_buf())
 }
 
 /// The root of the repository the linked worktree at `at` is of, from git's
@@ -2404,7 +2407,7 @@ exit $status
     /// One whose note of where it came from cannot be written is kept.
     #[test]
     fn a_worktrees_repository_is_read_from_its_files_and_it_stays_unless_noted() {
-        if find("git", &[]).is_none() {
+        if find("git", &[]).is_none() || crate::test_files::guarded() {
             return;
         }
         let root = std::env::temp_dir().join(format!("pill-worktree-root-{}", uuid::Uuid::new_v4()));
@@ -2414,7 +2417,7 @@ exit $status
         assert!(git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]).0);
         let at = root.join("threads/thr_a/tree");
         assert!(git_in(&repo, &["worktree", "add", "-q", "-b", "pill/thr_a", at.to_str().unwrap()]).0);
-        assert_eq!(repo_root_of_worktree(&at), Some(repo.canonicalize().unwrap()));
+        assert_eq!(repo_root_of_worktree(&at), Some(pill_files::canonical(&repo).unwrap()));
         assert_eq!(repo_root_of_worktree(&repo), None, "a checkout of its own");
         assert_eq!(repo_root_of_worktree(&root.join("nothing")), None);
         #[cfg(unix)]
@@ -2441,7 +2444,7 @@ exit $status
             noted = Some((root.to_path_buf(), branch));
             Ok(())
         }), Ok(ReapOutcome::Reaped));
-        assert_eq!(noted, Some((repo.canonicalize().unwrap(), None)));
+        assert_eq!(noted, Some((pill_files::canonical(&repo).unwrap(), None)));
         assert!(at.symlink_metadata().is_err());
         assert!(!git_in(&repo, &["rev-parse", "--verify", "--quiet", "refs/heads/pill/thr_a"]).0);
         let _ = std::fs::remove_dir_all(&root);

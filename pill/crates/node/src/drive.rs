@@ -9053,7 +9053,7 @@ mod tests {
         let members = at.dir.join("member-tree");
         git(&repo, &["worktree", "add", "-q", "-b", "member/tree", members.to_str().unwrap()]);
         let (row, tree) = at.thread(&members.join("src"), "src").await;
-        assert_eq!(at.store.worktree(&row.thread).unwrap().unwrap().repo_root, repo.canonicalize().unwrap().to_string_lossy());
+        assert_eq!(at.store.worktree(&row.thread).unwrap().unwrap().repo_root, pill_files::canonical(&repo).unwrap().to_string_lossy());
         at.reap(&row, &tree);
         git(&repo, &["worktree", "remove", members.to_str().unwrap()]);
         reopen_in(&at.store, &at.data, &row).await.unwrap();

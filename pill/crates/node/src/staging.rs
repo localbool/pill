@@ -437,7 +437,8 @@ where
                     rename_in(message, &att.hub_path, &local_text);
                 }
                 let label = preview_label(att.preview_mime.as_deref());
-                let mut came = local;
+                // Said to have come where the message names it.
+                let mut came = pill_files::shown_path(local);
                 match preview {
                     Preview::None => {}
                     Preview::Copied(path) => {
@@ -530,17 +531,10 @@ impl Failed {
     }
 }
 
-/// A path as the turn's words name it: on Windows without the `\\?\`
-/// a resolved path begins with.
+/// A path as the turn's words name it: on Windows without the `\\?\` (or
+/// `\\?\UNC\`) a resolved path begins with.
 fn shown(path: &Path) -> String {
-    let text = path.display().to_string();
-    #[cfg(windows)]
-    if let Some(rest) = text.strip_prefix(r"\\?\")
-        && !rest.starts_with("UNC\\")
-    {
-        return rest.to_owned();
-    }
-    text
+    pill_files::shown_path(path.to_path_buf()).display().to_string()
 }
 
 /// A descriptor's path as it is written: `path: <path> —`. Matched whole,
@@ -1582,7 +1576,7 @@ mod tests {
 
         let came = stage(&mut message, &thread, &root, kept.fetch()).await;
         let local = came[0].clone().expect("copied");
-        assert_eq!(local, std::fs::canonicalize(&root).unwrap().join(heic.id.as_str()).join("IMG_0454.heic"));
+        assert_eq!(local, pill_files::canonical(&root).unwrap().join(heic.id.as_str()).join("IMG_0454.heic"));
         assert_eq!(std::fs::read(&local).unwrap(), photo);
         assert_eq!(kept.reads.load(Ordering::SeqCst), 3 + 1, "three pieces, and the preview in one");
         let preview_at = local.with_file_name("IMG_0454-preview.jpg");
@@ -1751,7 +1745,7 @@ mod tests {
         kept.keep(&pdf.id, None, &bytes);
         let mut message = turn(std::slice::from_ref(&pdf), &[]);
         let local = stage(&mut message, &thread, &root, kept.fetch()).await[0].clone().unwrap();
-        assert_eq!(local.parent().unwrap(), std::fs::canonicalize(root.join(pdf.id.as_str())).unwrap());
+        assert_eq!(local.parent().unwrap(), pill_files::canonical(&root.join(pdf.id.as_str())).unwrap());
         assert_eq!(local.file_name().unwrap(), "passwd");
         #[cfg(unix)]
         {
@@ -1960,7 +1954,7 @@ mod tests {
 
         let came = stage(&mut message, &thread, &root, kept.fetch()).await;
         let copied = came[0].clone().expect("its copy copied");
-        assert_eq!(copied, std::fs::canonicalize(&root).unwrap().join(clip.id.as_str()).join("IMG_2001-preview.mp4"));
+        assert_eq!(copied, pill_files::canonical(&root).unwrap().join(clip.id.as_str()).join("IMG_2001-preview.mp4"));
         assert_eq!(std::fs::read(&copied).unwrap(), copy);
         assert_eq!(kept.reads.load(Ordering::SeqCst), 1, "the copy alone is read, never the clip");
         assert!(!copied.with_file_name("IMG_2001.MOV").exists(), "the clip is not copied");
@@ -2392,17 +2386,27 @@ mod tests {
 
     #[test]
     fn only_folders_named_as_an_attachment_id_are_swept() {
+        let keep = Keep { most_bytes: 0, at_least: Duration::ZERO, ..Keep::default() };
+        // The id in each case, one at a time: they are one folder where the
+        // disk takes no notice of case (Windows, a Mac).
+        for name in ["ATT_01ARZ3NDEKTSV4RRFFQ69G5FAV", "att_01arz3ndektsv4rrffq69g5fav"] {
+            let (dir, root) = copies_root("sweep-ids-case");
+            aged(&root.join(name).join("x.jpg"), 10, 90 * DAY);
+            assert_eq!(sweep(&root, SystemTime::now(), &keep), Swept::default(), "{name}");
+            assert_eq!(names(&root.join(name)), ["x.jpg"]);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
         let (dir, root) = copies_root("sweep-ids");
-        for name in ["photos", "att_not-a-ulid", "ATT_01ARZ3NDEKTSV4RRFFQ69G5FAV", "att_01arz3ndektsv4rrffq69g5fav"] {
+        for name in ["photos", "att_not-a-ulid"] {
             aged(&root.join(name).join("x.jpg"), 10, 90 * DAY);
         }
         aged(&root.join("stray.txt"), 3, 90 * DAY);
         let real = folder(&root);
         aged(&real.join("x.jpg"), 10, 90 * DAY);
-        let swept = sweep(&root, SystemTime::now(), &Keep { most_bytes: 0, at_least: Duration::ZERO, ..Keep::default() });
+        let swept = sweep(&root, SystemTime::now(), &keep);
         assert_eq!(swept.folders, 1);
         assert!(!real.exists());
-        assert_eq!(names(&root), ["ATT_01ARZ3NDEKTSV4RRFFQ69G5FAV", "att_01arz3ndektsv4rrffq69g5fav", "att_not-a-ulid", "photos", "stray.txt"]);
+        assert_eq!(names(&root), ["att_not-a-ulid", "photos", "stray.txt"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
