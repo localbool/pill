@@ -10,7 +10,7 @@ import { go, phone, place, settingsAt } from "../route";
 import { phase as dictation } from "../dictation/record";
 import { dismissToast, toast } from "../kit/Toast";
 import { MODAL, stampReload } from "./whatsNewState";
-import { releaseNotes } from "./whatsNewLogic";
+import { releaseNotes } from "./releaseNotes";
 import { dockSettled } from "./dockOn";
 import { announce } from "./Announcer";
 import { unsaved } from "./unsaved";
@@ -22,6 +22,8 @@ import { str } from "../ui";
 import { TOAST_ACTION_MS } from "../kit/say";
 import { readUpdater, restartRefused, underWay, updaterApi } from "./desktopUpdater";
 import type { UpdaterApi, UpdaterState } from "./desktopUpdater";
+import { appImage, restartSoon } from "./appImage";
+import { appImageMoving } from "./appImageMoving";
 import { desktopMode } from "./workspace";
 
 // ------------------------------------------------------------------ the desktop app's own update
@@ -97,6 +99,10 @@ let readySeen: string | null = null;
 
 /** The update the person waved away: it stays away until a newer one comes. */
 const [dismissed, setDismissed] = createSignal<string | null>(null, { ownedWrite: true });
+/** An update's toast is up: Home's card for the AppImage waits for it to go (`AppImagePrompt.tsx`). */
+const [updateCardUp, setUpdateCardUp] = createSignal(false, { ownedWrite: true });
+export { updateCardUp };
+
 /** An update put up by hand, for the tests and the layout lint (`__pill.showUpdate`). */
 const [shown, setShown] = createSignal<string | null>(null, { ownedWrite: true });
 /** The release the hub found that the person waved away: it stays away until a newer one is found. */
@@ -143,9 +149,10 @@ const shownNow = (el: Element): boolean => (el instanceof HTMLElement ? (el.chec
 /**
  * Why the page may not reload by itself into `target` now, or null (`autoReloadHold`), read from the page: unsaved
  * words and holds, a recording, a window open, the line and its commands; and, with `focus`, a field with the focus.
- * `guard: false` leaves the tab's loop guard out (the hub's own update, `Updating.tsx`).
+ * `guard: false` leaves the tab's loop guard out (the hub's own update, `Updating.tsx`). `network: false` asks for the
+ * line alone, for what needs no network: WebKitGTK says "offline" of a computer whose hub is its own and answers.
  */
-export function holdNow(target: string, { guard, focus }: { guard: boolean; focus: boolean }): Hold | null {
+export function holdNow(target: string, { guard, focus, network = true }: { guard: boolean; focus: boolean; network?: boolean }): Hold | null {
   const s = status();
   return autoReloadHold(
     {
@@ -157,7 +164,7 @@ export function holdNow(target: string, { guard, focus }: { guard: boolean; focu
       modal: [...document.querySelectorAll(MODAL)].some(shownNow),
       editing: focus && isTypingActive(document),
       waiting: s?.waiting ?? 0,
-      reachable: s?.line === "open" && navigator.onLine !== false,
+      reachable: s?.line === "open" && !(network && navigator.onLine === false),
     },
     tabStore(),
     { guard },
@@ -302,7 +309,8 @@ export function UpdateBanner(): JSX.Element {
   /** Auto-update, or downloads ahead of it, takes what the shell found: in the background, put in at the next quit. */
   const takes = (d: UpdaterState): boolean => {
     const f = updateFields(m.workspace());
-    return local() && d.phase === "available" && d.install_mode === "self_update" && d.channel === (d.channel_pinned ? d.channel : track()) && d.version !== stopped && (f.autoUpdate !== "off" || f.autoDownload);
+    // Not while the app's file is being moved into Applications: taken once that is done.
+    return local() && !appImageMoving(appImage()) && !restartSoon() && d.phase === "available" && d.install_mode === "self_update" && d.channel === (d.channel_pinned ? d.channel : track()) && d.version !== stopped && (f.autoUpdate !== "off" || f.autoDownload);
   };
   /** What did not go of the app's own update, where a toast says so: its swap, or a download the person began. */
   const failed = (): string => {
@@ -354,7 +362,10 @@ export function UpdateBanner(): JSX.Element {
   // The threads a restart would stop: those of the hub this app runs. Another device's hub goes on without it.
   const running = useRowsLoaded("thread", () => (staged() && local() ? { kind: "thread", where: { state: "running" } } : null));
   let restarting = false;
+  /** The app's file is being moved into Applications: one of the two at a time. */
+  const held = () => appImageMoving(appImage());
   const restart = async () => {
+    if (untrack(held)) return;
     if (local() && (!running.loaded() || running.rows().length > 0)) {
       setRestartAsked(true);
       return go(settingsAt("updates"));
@@ -426,11 +437,17 @@ export function UpdateBanner(): JSX.Element {
   // (View update, `viewed`) stays away until the offer changes.
   let drawn: string | null = null;
   let since = 0;
-  createEffect(card, (o) => {
-    if (o === drawn) return;
+  /** What the staged update's toast was last drawn with: its Restart waits while Pill is added to Applications. */
+  let waited = false;
+  createEffect(() => ({ o: card(), wait: held() }), ({ o, wait }) => {
+    // Drawn again only while it stands: one that has left by itself is not put up again for it.
+    const redraw = wait !== waited && !!o?.startsWith("install") && Date.now() - since < TOAST_ACTION_MS;
+    waited = wait;
+    if (o === drawn && !redraw) return;
     // It stood its time, and left by itself or with the page: seen.
-    if (drawn?.startsWith("install") && Date.now() - since >= TOAST_ACTION_MS) readySeen = drawn.slice(drawn.indexOf(" ") + 1);
+    if (o !== drawn && drawn?.startsWith("install") && Date.now() - since >= TOAST_ACTION_MS) readySeen = drawn.slice(drawn.indexOf(" ") + 1);
     drawn = o;
+    setUpdateCardUp(!!o);
     if (!o) return dismissToast(UPDATE_TOAST);
     const v = o.slice(o.indexOf(" ") + 1);
     if (o.startsWith("ready")) {
@@ -467,7 +484,7 @@ export function UpdateBanner(): JSX.Element {
         silent: true,
         data: { update: "install" },
         // Kept open while the shell reads the build once more: it goes as Pill quits, or as Updates opens.
-        action: { label: "Restart", primary: true, keepOpen: true, run: () => void restart() },
+        action: { label: "Restart", primary: true, keepOpen: true, disabled: wait, run: () => void restart() },
         onDismiss: () => setPutOff(v),
       });
     } else {

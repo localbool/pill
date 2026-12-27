@@ -37,8 +37,9 @@ interface Steps {
   addHarness: (harness: string) => void;
 }
 
-/** What the two steps read: the harnesses added, those a machine has installed, and which of them can run. */
-function useSteps(): Steps {
+/** What the two steps read: the harnesses added, those a machine has installed, and which of them can run. `whole`: the
+ *  machines have answered, so no step comes after those drawn. */
+function useSteps(whole?: () => void): Steps {
   const harnesses = useRows("harness", () => ({ kind: "harness", order: [{ field: "name" }] }));
   const accounts = useRows("account", () => ({ kind: "account", order: [{ field: "name" }] }));
   const [machines, setMachines] = createSignal<Row[]>([]);
@@ -49,7 +50,8 @@ function useSteps(): Steps {
     the()
       .read<Row>("memory.detect", {})
       .then((a) => setMachines((a.machines as Row[] | undefined) ?? []))
-      .catch(() => setMachines([]));
+      .catch(() => setMachines([]))
+      .finally(() => whole?.());
   });
   const added = () => harnesses().filter((h: Row) => h.state !== "available");
   const has = (name: string) => added().some((h) => squash(str(h.name)) === squash(name));
@@ -140,8 +142,8 @@ function StepList(props: { s: Steps; onOpen?: () => boolean | void | Promise<boo
 }
 
 /** The card, once `GettingStarted` knows the workspace has no thread. */
-export function GettingStartedCard(props: { compact?: boolean }): JSX.Element {
-  const s = useSteps();
+export function GettingStartedCard(props: { compact?: boolean; onWhole?: () => void }): JSX.Element {
+  const s = useSteps(() => props.onWhole?.());
   // With the rebuilt guide the card is for what is left to do: once something can run, Home is Home.
   return (
     <Show when={!flowOn() || !(s.ready().length || sampledReady())}>

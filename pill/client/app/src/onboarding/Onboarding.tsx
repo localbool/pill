@@ -18,7 +18,7 @@ import type { OnboardingStep } from "./data";
 import { WELCOME_SEEN, navIndex, navStepOf, resumeStep, shouldAutoOpenOnboarding } from "./state";
 import { progress, useSetup } from "./live";
 import { SetupContext } from "./context";
-import { closeOnboarding, forgetVisit, isOnboardingOpen, markSeen } from "./host";
+import { closeOnboarding, forgetVisit, isOnboardingOpen, markSeen, setGuideDecided } from "./host";
 import { Go, I, Lanes, Seg, narrow, openOnboarding, upTo } from "./parts";
 import { AssistantStep, BeatStep, ReadyStep, Welcome } from "./steps";
 import { HarnessesStep } from "./HarnessesStep";
@@ -70,6 +70,7 @@ function useAutoOpen(): void {
         if (!f.settled || !spoke) return;
         if (REVIEW || (flowOn() && hasFeature("onboarding_permissions"))) {
           decided = true;
+          setGuideDecided(true);
           return openOnboarding(back, undefined, { replace: true });
         }
       }
@@ -77,6 +78,7 @@ function useAutoOpen(): void {
       if (d === "wait") return;
       decided = true;
       if (d === "open" && !isOnboardingOpen()) openOnboarding("welcome", undefined, { replace: true });
+      setGuideDecided(true);
     },
   );
   let was = false;

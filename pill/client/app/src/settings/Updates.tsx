@@ -29,6 +29,9 @@ import type { Step } from "../fleet/progress";
 import { hubUpdating } from "../shell/Updating";
 import { hubFeed } from "../shell/WhatsNew";
 import { askUpdater, cancelDesktopUpdate, desktopUpdate, followUpdater, restartAsked, setRestartAsked, takeDesktopUpdate, updaterRefused } from "../shell/Update";
+import { appImage } from "../shell/appImage";
+import { appImageMoving } from "../shell/desktopAppImage";
+import { APPLICATIONS } from "./find";
 import { DOWNLOAD_PAGE, actionable, bytesWords, faultWords, installWords, restartRefused, underWay, updaterBar, updaterTitle } from "../shell/desktopUpdater";
 import type { UpdaterState } from "../shell/desktopUpdater";
 import { platformOf } from "../shell/desktopCompanion";
@@ -1081,6 +1084,8 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
   // On its own hub's track. Connected to another device's, the app keeps the track it is on: that hub's is not its own.
   const lookOwn = (): Promise<UpdaterState | null> => (shell ? askUpdater((u) => u.checkNow(ownHub() ? { channel: track() } : undefined)) : Promise.resolve(null));
   const [ownBusy, setOwnBusy] = createSignal(false, { ownedWrite: true });
+  /** The app's file is being moved into Applications: the shell takes one of the two at a time. */
+  const adding = () => appImageMoving(appImage());
   // A press takes its own button away as the update moves: focus goes to the button in its place, never to the page's
   // body; unless the person has put it elsewhere since.
   let pressed = false;
@@ -1348,10 +1353,11 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
               beside={!!fleetOffer()}
               interrupts={ownHub() ? runningThreads().length : 0}
               released={d().published_at ? released({ published_at: d().published_at! }) : ""}
-              busy={ownBusy()}
+              busy={ownBusy() || adding()}
               onTake={() => void takeOwn()}
               onCancel={() => void steerOwn(cancelDesktopUpdate, () => "Not cancelled")}
               onRestart={askRestart}
+              onAddToApplications={() => (props.go("general", []), reveal(APPLICATIONS, ".us-page"))}
             />
           )}
         </Show>
@@ -1546,7 +1552,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
         lead={`Pill reopens on ${plainVersion(own()?.version)}.`}
         ok="Restart"
         stops={updateStops(runningThreads().map((t) => str(t.title) || "Untitled"))}
-        busy={ownBusy()}
+        busy={ownBusy() || adding()}
         onOk={() => void restartOwn()}
         onCancel={() => setAsking("")}
       />
@@ -1576,12 +1582,14 @@ const CANCEL_AFTER_MS = 600;
  * beside that hub's own update, so it is named "Desktop app" and says what runs and what is newer in rows. Its one button
  * stays where it is from Update to Cancel to Restart.
  */
-function DesktopUpdate(props: { update: UpdaterState; ownHub: boolean; beside: boolean; interrupts: number; released: string; busy: boolean; onTake: () => void; onCancel: () => void; onRestart: () => void }): JSX.Element {
+function DesktopUpdate(props: { update: UpdaterState; ownHub: boolean; beside: boolean; interrupts: number; released: string; busy: boolean; onTake: () => void; onCancel: () => void; onRestart: () => void; onAddToApplications: () => void }): JSX.Element {
   const d = () => props.update;
   const moving = () => underWay(d());
   /** The app cannot replace itself where it is installed: where a build is had, and what is done with it. */
   const byHand = () => d().install_mode !== "self_update";
   const install = () => installWords(d().install_mode, platformOf());
+  // An AppImage that cannot be replaced where it is can be once it is added: that is the way, not a move by hand.
+  const addable = () => d().install_mode === "read_only" && appImage()?.state === "not_added";
   const none = () => d().error_code === "no_desktop_build";
   /** When Update or Retry was last pressed. */
   let taken = -Infinity;
@@ -1659,8 +1667,8 @@ function DesktopUpdate(props: { update: UpdaterState; ownHub: boolean; beside: b
               </Show>
               <Show when={!none() && byHand()}>
                 <LLink name="Download" href={DOWNLOAD_PAGE.href} value={DOWNLOAD_PAGE.value} />
-                <Show when={install()}>
-                  <LRow name="Install" value={install()} />
+                <Show when={addable()} fallback={<Show when={install()}>{(words) => <LRow name="Install" value={words()} />}</Show>}>
+                  <LRow name="Install" value="Add to Applications" onOpen={props.onAddToApplications} />
                 </Show>
               </Show>
             </Match>

@@ -282,13 +282,16 @@ export const STEADY_MS = 600;
  */
 export function useSteady(test: () => boolean): () => boolean {
   const [steady, setSteady] = createSignal(false, { ownedWrite: true });
-  createEffect(test, (now) => {
+  // An effect runs on all its compute reads, equal or not, and the line's status is new on every round trip to the hub:
+  // the same answer again is no new start, or what is drawn by it goes for a moment each time.
+  const holds = createMemo(test);
+  createEffect(holds, (now) => {
     setSteady(false);
     if (!now) return;
     const t = setTimeout(() => setSteady(true), STEADY_MS);
     return () => clearTimeout(t);
   });
-  return () => steady() && test();
+  return () => steady() && holds();
 }
 
 /** What is left to set up before a Home thread can run: `ready` true or false as the hub said, `undefined` until it has. */

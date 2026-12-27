@@ -64,7 +64,7 @@ const LATER = [
   "deliverables/boot.ts", "deliverables/sharedSurface.tsx", "files/GoTo.tsx", "home/GettingStartedCard.tsx", "home/SignIn.tsx", "kit/ContextMenuHost.tsx", "onboarding/Onboarding.tsx",
   "onboarding/live.ts", "project/NewProject.tsx", "review/Review.tsx", "roles/RolesScreen.tsx", "runs/Runs.tsx", "runs/words.ts", "search/Search.tsx", "settings/Auth.tsx", "settings/CaptureStatus.tsx",
   "settings/Devices.tsx", "settings/Form.tsx", "settings/Integrations.tsx", "settings/Places.tsx", "settings/Reach.tsx", "settings/Settings.tsx", "settings/VaultAdd.tsx", "settings/vaultParts.tsx", "settings/integrations/api.ts", "settings/integrations/icons.gen.ts",
-  "settings/integrations/roster.gen.ts", "shell/MiniActivityPill.tsx", "shell/SplitWorkspace.tsx", "shell/WhatsNew.tsx", "thread/DeliverableCard.tsx", "thread/Thread.tsx",
+  "settings/integrations/roster.gen.ts", "shell/AppImagePrompt.tsx", "shell/appImageShell.ts", "shell/desktopAppImage.ts", "shell/whatsNewLogic.ts", "onboarding/data.ts", "onboarding/state.ts", "shell/MiniActivityPill.tsx", "shell/SplitWorkspace.tsx", "shell/WhatsNew.tsx", "thread/DeliverableCard.tsx", "thread/Thread.tsx",
   "runs/target.ts", "thread/CuaPreview.tsx", "thread/LiveSessionPreview.tsx", "thread/actionLanguage.ts", "thread/blocks.ts", "wiki/words.ts", "wiki/HiveReviewModal.tsx", "wiki/Wiki.tsx", "wiki/WikiMove.tsx",
 ];
 
@@ -80,8 +80,9 @@ test("every lazy part of the app is asked for ahead: none draws an empty place t
   // Each `later()` keeps its own word on whether it is here: one nobody asks for is a step late even with its chunk in.
   const app = readFileSync(join(SRC, "App.tsx"), "utf8");
   const ahead = new Set([...app.matchAll(/^const (?:SOON|LATER) = \[([^\]]*)\]/gm)].flatMap((m) => m[1].split(",").map((n) => n.trim())));
-  // A new workspace's first steps come only where there is nothing yet; the review bar is a review build's own.
-  const OWN = new Set(["GettingStartedCard", "ReviewBar"]);
+  // A new workspace's first steps come only where there is nothing yet; the review bar is a review build's own;
+  // the applications menu's card is Pill's own AppImage's.
+  const OWN = new Set(["GettingStartedCard", "ReviewBar", "AppImagePrompt", "AppImageNotice"]);
   const lazy = readdirSync(SRC, { recursive: true }).map(String).filter((f) => f.endsWith(".tsx") && f !== join("kit", "later.tsx")).flatMap((f) => [...readFileSync(join(SRC, f), "utf8").matchAll(/^(?:export )?const (\w+) = (?:later|host)\(\(\) => import\(/gm)].map((m) => [m[1], f]));
   assert.ok(lazy.length > 40, `${lazy.length} read`);
   assert.deepEqual(lazy.filter(([name]) => !ahead.has(name) && !OWN.has(name)), []);

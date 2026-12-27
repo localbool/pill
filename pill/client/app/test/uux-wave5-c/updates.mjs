@@ -672,5 +672,9 @@ test("the desktop app's own update: taken from the shell alone, never by a rollo
   // The toast: staged, said once, and never over Updates (the one card's rules).
   const banner = source("shell/Update.tsx");
   assert.match(banner, /`\$\{plainVersion\(version\)\} ready to install`/);
-  assert.match(banner, /action: \{ label: "Restart", primary: true, keepOpen: true, run: \(\) => void restart\(\) \}/);
+  assert.match(banner, /action: \{ label: "Restart", primary: true, keepOpen: true, disabled: wait, run: \(\) => void restart\(\) \}/);
+  // The app's file is moved into Applications or updated, never both: Update, Retry and Restart wait, here and there.
+  assert.match(S, /const adding = \(\) => appImageMoving\(appImage\(\)\);/);
+  assert.equal((S.match(/busy=\{ownBusy\(\) \|\| adding\(\)\}/g) ?? []).length, 2);
+  assert.match(banner, /const held = \(\) => appImageMoving\(appImage\(\)\);\s*const restart = async \(\) => \{\s*if \(untrack\(held\)\) return;/);
 });

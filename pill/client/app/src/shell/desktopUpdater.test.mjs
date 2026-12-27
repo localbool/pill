@@ -34,7 +34,8 @@ test("the updater is the shell's alone: none on the web, in an older shell, or s
   const throws = Object.defineProperty({}, "__PILL_DESKTOP__", { get: () => { throw new Error("no"); } });
   assert.equal(U.updaterApi(throws), null);
   // Its methods are the ones the shell's script offers.
-  const bridge = script.slice(script.indexOf("var updater = Object.freeze({"), script.indexOf("var api = Object.freeze({"));
+  const from = script.indexOf("var updater = Object.freeze({");
+  const bridge = script.slice(from, script.indexOf("\n  });", from));
   assert.deepEqual([...bridge.matchAll(/^ {4}(\w+): function/gm)].map((m) => m[1]), METHODS);
 });
 

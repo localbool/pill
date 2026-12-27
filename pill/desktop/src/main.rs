@@ -30,6 +30,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "linux")]
+mod appimage;
 #[cfg(any(windows, test))]
 mod console_peers;
 mod device_token;
@@ -81,6 +83,9 @@ struct Shell {
     instance: Mutex<Option<single_instance::Guard>>,
     /// The app's own update: looked for, downloaded and put in (`update`).
     updater: Arc<update::UpdaterService>,
+    /// Pill's AppImage in the applications menu: none unless it runs from one (`appimage`).
+    #[cfg(target_os = "linux")]
+    appimage: Option<Arc<appimage::AppImageService>>,
 }
 
 /// A start of the hub under way: `starting` from the moment it is decided
@@ -280,7 +285,7 @@ fn boot_in_background(app: AppHandle, finish: FinishBoot) {
                 });
                 match probation {
                     Some(target) => settle_after_probation(app.clone(), target),
-                    None => shell.updater.start(),
+                    None => came_up(&shell),
                 }
             }
             Err(err) => {
@@ -301,6 +306,31 @@ fn boot_in_background(app: AppHandle, finish: FinishBoot) {
     });
 }
 
+/// This version has come up, past its probation when it had one: an add to the
+/// applications menu is finished first, since from then on the updater swaps
+/// the file the menu opens.
+fn came_up(shell: &Shell) {
+    #[cfg(target_os = "linux")]
+    if let Some(appimage) = &shell.appimage {
+        appimage.on_boot_healthy();
+    }
+    shell.updater.start();
+}
+
+/// As Pill ends, with its hub stopped and the single-instance lock let go: a
+/// staged update goes in, and Pill opens again when the quit was for that. Added
+/// to the applications menu and not opened from there yet, it opens from there,
+/// once the update is in: one restart does both.
+fn hand_over(shell: &Shell) {
+    #[cfg(target_os = "linux")]
+    if let Some(appimage) = &shell.appimage {
+        let reopens = appimage.reopens(shell.updater.reopens());
+        let swap = shell.updater.quitting(!reopens);
+        return appimage.quitting(reopens, swap.map(|helper| helper.id()));
+    }
+    drop(shell.updater.quitting(true));
+}
+
 /// A launch while this computer is connected to another device, or choosing:
 /// no hub is started, and the window opens on the app's own page. A new
 /// version has come up once that page has loaded.
@@ -316,7 +346,7 @@ fn boot_with_no_hub(app: AppHandle, finish: FinishBoot, saved: &workspace::Saved
             });
             match probation {
                 Some(target) => settle_once_loaded(app.clone(), target, true),
-                None => shell.updater.start(),
+                None => came_up(&shell),
             }
         }
         Err(err) => {
@@ -363,7 +393,7 @@ fn settle_once_loaded(app: AppHandle, target: PathBuf, began: bool) {
         if let Err(err) = update::settle(&target, true) {
             hub::say(&shell.data, &format!("dropping the old app: {err}"));
         }
-        shell.updater.start();
+        came_up(&shell);
     });
 }
 
@@ -426,7 +456,7 @@ fn settle_after_probation(app: AppHandle, target: PathBuf) {
                 if let Err(err) = update::settle(&target, true) {
                     hub::say(&shell.data, &format!("dropping the old app: {err}"));
                 }
-                shell.updater.start();
+                came_up(&shell);
             }
         }
     });
@@ -619,6 +649,24 @@ impl Placed {
     }
 }
 
+/// Whether the main window's page is offered the applications menu
+/// (`appimage`): in Pill's own AppImage alone, once it may ask.
+fn offer_appimage(app: &AppHandle, shell: &Shell, port: u16) -> bool {
+    #[cfg(target_os = "linux")]
+    if shell.appimage.is_some() {
+        return match appimage::allow_ipc(app, port) {
+            Ok(()) => true,
+            Err(err) => {
+                // The app still runs; it is not added to the menu from here.
+                hub::say(&shell.data, &err);
+                false
+            }
+        };
+    }
+    let _ = (app, shell, port);
+    false
+}
+
 /// The main window on the page there is now (`workspace::Page`): brought
 /// forward, or made, in the place of the one before it when given one.
 fn show_app(app: &AppHandle, place: Option<Placed>) {
@@ -668,6 +716,7 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
         // The app still runs, and updates at the next quit; its page cannot say how that goes.
         hub::say(&shell.data, &err);
     }
+    let in_appimage = offer_appimage(app, &shell, port);
     // The proof's IPC only when the page is offered the hooks that use it.
     // The Menu Bar popover's page and the companion's settings (never the host proof).
     tray::page_ready(app, &page);
@@ -687,7 +736,7 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
         // drop for itself otherwise.
         .disable_drag_drop_handler()
         .visible(place.is_none())
-        .initialization_script(script::init_script(&page, here_machine))
+        .initialization_script(script::init_script_main(&page, here_machine, in_appimage))
         .on_page_load(|window, load| {
             if matches!(load.event(), tauri::webview::PageLoadEvent::Finished) {
                 window.app_handle().state::<Shell>().workspace.has_loaded();
@@ -900,6 +949,20 @@ fn main() {
             update::pill_updater_cancel,
             update::pill_updater_restart,
             update::pill_updater_set_channel,
+            #[cfg(target_os = "linux")]
+            appimage::pill_appimage_get_state,
+            #[cfg(target_os = "linux")]
+            appimage::pill_appimage_add,
+            #[cfg(target_os = "linux")]
+            appimage::pill_appimage_restart,
+            #[cfg(target_os = "linux")]
+            appimage::pill_appimage_remove,
+            #[cfg(target_os = "linux")]
+            appimage::pill_appimage_undo_remove,
+            #[cfg(target_os = "linux")]
+            appimage::pill_appimage_dismiss,
+            #[cfg(target_os = "linux")]
+            appimage::pill_appimage_ack_notice,
         ])
         // The Menu Bar's menu, heard once here (a tray built again would add its handler again).
         .on_menu_event(tray::on_menu_event)
@@ -917,7 +980,27 @@ fn main() {
             updater.on_state(move |state| {
                 let _ = to_page.emit_to(notify::MAIN, update::STATE_EVENT, state);
             });
-            app.manage(Shell { data, resources, hub: Mutex::new(None), workspace: workspace::State::default(), boot: Arc::default(), quitting: AtomicBool::new(false), instance: Mutex::new(instance), updater });
+            #[cfg(target_os = "linux")]
+            let appimage = appimage::AppImageService::new(&data, &updater);
+            #[cfg(target_os = "linux")]
+            if let Some(appimage) = &appimage {
+                let to_page = app.handle().clone();
+                appimage.on_state(move |state| {
+                    let _ = to_page.emit_to(notify::MAIN, appimage::STATE_EVENT, state);
+                });
+            }
+            app.manage(Shell {
+                data,
+                resources,
+                hub: Mutex::new(None),
+                workspace: workspace::State::default(),
+                boot: Arc::default(),
+                quitting: AtomicBool::new(false),
+                instance: Mutex::new(instance),
+                updater,
+                #[cfg(target_os = "linux")]
+                appimage,
+            });
             app.manage(windows::PopoutState::new(app.handle()));
             app.manage(oauth_capture::for_app(app.handle()));
             start(app.handle().clone());
@@ -992,7 +1075,7 @@ fn main() {
                 // What came on disk while the hub drained.
                 downloads::finish_quitting();
                 release_instance(&shell);
-                shell.updater.quitting();
+                hand_over(&shell);
             }
             // Setup never ran: the lock taken before it is let go here.
             drop(instance.lock().unwrap_or_else(|e| e.into_inner()).take());
@@ -1392,7 +1475,7 @@ mod windows_bundle_tests {
         }
         assert_eq!(win["bundle"]["windows"]["nsis"]["installMode"], "currentUser");
         assert_eq!(win["bundle"]["windows"]["webviewInstallMode"]["type"], "downloadBootstrapper");
-        // Every program the base bundle carries (the 22 sidecars and Cua
+        // Every program the base bundle carries (the 23 sidecars and Cua
         // Driver's two), and the Isolated VM's two.
         let mut want = strings(&base["bundle"]["externalBin"]);
         want.extend(["binaries/pill-vm-krun".to_owned(), "binaries/pill-vm-net".to_owned()]);
@@ -1400,7 +1483,7 @@ mod windows_bundle_tests {
         want.sort();
         have.sort();
         assert_eq!(have, want);
-        assert_eq!(have.len(), 26);
+        assert_eq!(have.len(), 27);
         // The placeholders script makes each one for a Windows triple.
         let script = include_str!("../scripts/placeholders.sh");
         for bin in &have {

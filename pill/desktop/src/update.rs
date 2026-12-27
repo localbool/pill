@@ -22,6 +22,11 @@
 //! - Linux AppImage: the same helper swaps the file `$APPIMAGE` names, when
 //!   this program runs from its mount ([`own_appimage`]), and runs with nothing
 //!   of that mount, which is gone by then ([`leave_mount`]).
+//!   Added to Applications ([`crate::appimage`]), Pill is another file from
+//!   its next start on, and that is the one swapped
+//!   ([`UpdaterService::set_target`]). While it is being added nothing is
+//!   downloaded or restarted for ([`UpdaterService::hold`]), nor the other way
+//!   round.
 //! - Linux .deb and .rpm, and an app where it cannot be written (a disk
 //!   image): nothing is downloaded; the page says how it is updated.
 //!
@@ -127,7 +132,7 @@ pub fn decide(state: &TrustState, channel: &str, bytes: &[u8], sig: &str, now: u
     Ok((manifest, decision))
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
@@ -396,7 +401,7 @@ impl Source {
 
 /// A new file of this user's alone (`0600`; on Windows its folder's own access list is the user's alone). One left there
 /// by a download cut off is taken away first: never written into, nor through a link.
-fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
     match std::fs::remove_file(path) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
         _ => {}
@@ -409,7 +414,7 @@ fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 /// Keeps `bytes` at `path`, whole or not at all, for this user alone.
-fn keep_private(path: &Path, bytes: &[u8]) -> Result<(), pill_release::Error> {
+pub(crate) fn keep_private(path: &Path, bytes: &[u8]) -> Result<(), pill_release::Error> {
     write_atomic(path, bytes)?;
     #[cfg(unix)]
     std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).map_err(|err| pill_release::Error::Io(format!("{}: {err}", path.display())))?;
@@ -468,7 +473,7 @@ pub fn install_mode(target: Option<&Path>) -> InstallMode {
 }
 
 #[cfg(unix)]
-fn writable(path: &Path) -> bool {
+pub(crate) fn writable(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
     // SAFETY: `path` is a NUL-terminated string that outlives the call.
@@ -476,7 +481,7 @@ fn writable(path: &Path) -> bool {
 }
 
 #[cfg(not(unix))]
-fn writable(_path: &Path) -> bool {
+pub(crate) fn writable(_path: &Path) -> bool {
     false
 }
 
@@ -593,9 +598,12 @@ type Tell = Box<dyn Fn(&UpdaterState) + Send + Sync>;
 pub struct UpdaterService {
     data: PathBuf,
     current: String,
-    target: Option<PathBuf>,
+    /// What the swap replaces. Never waits on `inner` while this is held.
+    target: Mutex<Option<PathBuf>>,
     source: Source,
     inner: Mutex<Inner>,
+    /// Pill is being put somewhere else ([`UpdaterService::hold`]): set and asked with `inner` held.
+    held: AtomicBool,
     /// Told each move, in order.
     tell: OnceLock<Tell>,
     /// One look at a time: each reads and writes what is trusted.
@@ -608,6 +616,16 @@ pub struct UpdaterService {
     stood_down: AtomicBool,
 }
 
+/// While there is one, the updater neither downloads a build nor restarts Pill for one ([`UpdaterService::hold`]).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub struct Held(Arc<UpdaterService>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.held.store(false, Ordering::SeqCst);
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -615,6 +633,12 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl UpdaterService {
     pub fn new(data: &Path) -> Arc<UpdaterService> {
         Arc::new(UpdaterService::of(data, current(), swap_target(), Source::default(), std::env::var("PILL_RELEASE_CHANNEL").ok().as_deref()))
+    }
+
+    /// One that asks no server, for the tests of what shares its file (`appimage`).
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn for_tests(data: &Path, current: &str, target: &Path) -> Arc<UpdaterService> {
+        Arc::new(UpdaterService::of(data, current, Some(target.to_path_buf()), Source::default(), None))
     }
 
     fn of(data: &Path, current: &str, target: Option<PathBuf>, source: Source, env: Option<&str>) -> UpdaterService {
@@ -625,8 +649,9 @@ impl UpdaterService {
         UpdaterService {
             data: data.to_path_buf(),
             current: current.to_owned(),
-            target,
+            target: Mutex::new(target),
             source,
+            held: AtomicBool::new(false),
             inner: Mutex::new(Inner { channel, pinned, checked_at, ..Inner::default() }),
             tell: OnceLock::new(),
             looking: Mutex::default(),
@@ -646,6 +671,46 @@ impl UpdaterService {
         self.said(&lock(&self.inner))
     }
 
+    fn target(&self) -> Option<PathBuf> {
+        lock(&self.target).clone()
+    }
+
+    /// [`UpdaterService::quitting`] as the process `pid` ends, for the same tests.
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn quitting_after(&self, pid: u32, reopen: bool) -> Option<std::process::Child> {
+        self.quitting_as(pid, reopen)
+    }
+
+    /// What it swaps now, for the tests of what shares its file (`appimage`).
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn swaps(&self) -> Option<PathBuf> {
+        self.target()
+    }
+
+    /// Swaps `target` from now on: the file Pill opens from next, once it is
+    /// added to Applications. What was staged for the one before goes in there.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn set_target(&self, target: PathBuf) {
+        let inner = lock(&self.inner);
+        if self.target().as_ref() == Some(&target) {
+            return;
+        }
+        *lock(&self.target) = Some(target);
+        self.told(&inner);
+    }
+
+    /// Keeps the updater from starting a download or a restart until what this
+    /// answers is dropped. None while it has one under way, or is held already:
+    /// of the two that move Pill's own file, one runs at a time.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn hold(self: &Arc<Self>) -> Option<Held> {
+        let inner = lock(&self.inner);
+        if inner.busy() || self.held.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        Some(Held(self.clone()))
+    }
+
     fn said(&self, inner: &Inner) -> UpdaterState {
         let offer = inner.offer.as_ref();
         let moving = matches!(inner.phase, Phase::Downloading | Phase::Verifying);
@@ -653,7 +718,7 @@ impl UpdaterService {
             current_version: self.current.clone(),
             channel: inner.channel.clone(),
             channel_pinned: inner.pinned,
-            install_mode: install_mode(self.target.as_deref()),
+            install_mode: install_mode(self.target().as_deref()),
             phase: inner.phase,
             version: inner.known(),
             published_at: offer.map(|o| o.published_at).filter(|at| *at > 0),
@@ -715,7 +780,7 @@ impl UpdaterService {
     /// this install can put it in. Its manifest is held to the channel's root
     /// as it is trusted now: with that unreadable, nothing staged is used.
     fn held(&self, channel: &str, takes: impl Fn(&Version) -> bool) -> Option<Staged> {
-        if install_mode(self.target.as_deref()) != InstallMode::SelfUpdate {
+        if install_mode(self.target().as_deref()) != InstallMode::SelfUpdate {
             return None;
         }
         match self.source.trust(&folder(&self.data).join("trust.json"), channel) {
@@ -737,7 +802,7 @@ impl UpdaterService {
     /// Whether this is a new version that has not proved itself yet: the one
     /// before it is still kept, and nothing may take its place.
     fn unproven(&self) -> bool {
-        self.target.as_deref().is_some_and(|target| on_probation(target).is_some())
+        self.target().is_some_and(|target| on_probation(&target).is_some())
     }
 
     /// A build staged before (by an earlier launch, or before a change of
@@ -901,7 +966,7 @@ impl UpdaterService {
     /// while it goes on, it goes on. The code it is refused with, where this
     /// install cannot take it.
     pub fn download(self: &Arc<Self>) -> Result<UpdaterState, String> {
-        match install_mode(self.target.as_deref()) {
+        match install_mode(self.target().as_deref()) {
             InstallMode::SelfUpdate => {}
             InstallMode::ReadOnly => return Err(Fault::ReadOnly.code().into()),
             InstallMode::PackageManager => return Err(Fault::PackageManager.code().into()),
@@ -912,6 +977,9 @@ impl UpdaterService {
         let mut inner = lock(&self.inner);
         if inner.busy() || inner.phase == Phase::Ready {
             return Ok(self.said(&inner));
+        }
+        if self.held.load(Ordering::SeqCst) {
+            return Err(BUSY.into());
         }
         // Nothing to download (up to date, no build for this system, a look that failed): as it is said. Answered from
         // `inner` itself, still held here: `state` would wait on it for good.
@@ -1091,7 +1159,7 @@ impl UpdaterService {
     /// back to.
     pub fn ready_to_restart(&self) -> Result<(UpdaterState, bool), String> {
         let _one = lock(&self.restarting);
-        match install_mode(self.target.as_deref()) {
+        match install_mode(self.target().as_deref()) {
             InstallMode::SelfUpdate => {}
             InstallMode::ReadOnly => return Err(Fault::ReadOnly.code().into()),
             InstallMode::PackageManager => return Err(Fault::PackageManager.code().into()),
@@ -1111,6 +1179,9 @@ impl UpdaterService {
         if inner.turn != turn || inner.phase != Phase::Ready {
             return Ok((self.said(&inner), false));
         }
+        if self.held.load(Ordering::SeqCst) {
+            return Err(BUSY.into());
+        }
         if !whole {
             self.log("the staged build is gone, or is not the one that was checked");
             inner.at(Phase::Error, Some(Fault::VerifyFailed));
@@ -1127,16 +1198,23 @@ impl UpdaterService {
         self.stood_down.store(true, Ordering::SeqCst);
     }
 
+    /// Whether Pill opens again after this quit, for the update.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn reopens(&self) -> bool {
+        self.relaunch.load(Ordering::SeqCst) && !self.stood_down.load(Ordering::SeqCst)
+    }
+
     /// As Pill ends: the staged build goes in, and Pill opens again when that
-    /// is what the quit was for.
-    pub fn quitting(&self) {
-        drop(self.quitting_as(std::process::id()));
+    /// is what the quit was for, unless `reopen` is false: another helper opens
+    /// it, once the one this answers has ended.
+    pub fn quitting(&self, reopen: bool) -> Option<std::process::Child> {
+        self.quitting_as(std::process::id(), reopen)
     }
 
     /// [`UpdaterService::quitting`], for the process `pid` to end. Exactly the
     /// version said to be ready goes in: never one a newer look has passed by
     /// or taken back, whatever else is on the disk.
-    fn quitting_as(&self, pid: u32) -> Option<std::process::Child> {
+    fn quitting_as(&self, pid: u32, reopen: bool) -> Option<std::process::Child> {
         if self.stood_down.load(Ordering::SeqCst) {
             return None;
         }
@@ -1144,9 +1222,9 @@ impl UpdaterService {
             let inner = lock(&self.inner);
             (inner.channel.clone(), inner.known().filter(|_| matches!(inner.phase, Phase::Ready | Phase::Restarting)))
         };
-        let relaunch = self.relaunch.load(Ordering::SeqCst);
+        let relaunch = reopen && self.relaunch.load(Ordering::SeqCst);
         let build = version.filter(|_| !self.unproven()).and_then(|version| self.held_as(&channel, &version));
-        apply_on_quit(&self.data, build, self.target.as_deref(), |target| self.source.requirement(target), relaunch, pid)
+        apply_on_quit(&self.data, build, self.target().as_deref(), |target| self.source.requirement(target), relaunch, pid)
     }
 
     /// Lets go of what an update before this one staged on `channel`: only
@@ -1174,6 +1252,10 @@ impl UpdaterService {
 /// Why a restart is refused while this version has not proved itself. No
 /// [`Fault`]: nothing is wrong with the update, which is as ready as before.
 const UNPROVEN: &str = "settling";
+
+/// Why a download or a restart is refused while Pill is added to Applications,
+/// and that while one of these goes on. No [`Fault`] either.
+pub const BUSY: &str = "busy";
 
 /// What earlier updates left behind: builds this version is at or past, and
 /// downloads cut short.
@@ -1317,7 +1399,7 @@ pub fn swap_target() -> Option<PathBuf> {
 /// is mounted at (`$APPDIR`). A Pill installed from a package and opened by
 /// another program's AppImage has that one's two variables, and is not in it:
 /// what they name is never Pill's to replace.
-fn own_appimage(appimage: Option<&OsStr>, appdir: Option<&OsStr>, exe: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn own_appimage(appimage: Option<&OsStr>, appdir: Option<&OsStr>, exe: Option<&Path>) -> Option<PathBuf> {
     let mount = mount_of(appdir)?.canonicalize().ok().filter(|mount| mount.parent().is_some())?;
     if !exe?.canonicalize().ok()?.starts_with(mount) {
         return None;
@@ -1330,7 +1412,7 @@ fn own_appimage(appimage: Option<&OsStr>, appdir: Option<&OsStr>, exe: Option<&P
 }
 
 /// `$APPDIR`, when it names a folder an AppImage can be mounted at.
-fn mount_of(appdir: Option<&OsStr>) -> Option<&Path> {
+pub(crate) fn mount_of(appdir: Option<&OsStr>) -> Option<&Path> {
     appdir.map(Path::new).filter(|mount| mount.is_absolute() && mount.parent().is_some())
 }
 
@@ -1365,7 +1447,7 @@ fn outside_mount(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(O
 /// none of its variables or folders, and from beside `target`. The mount is
 /// gone once Pill has ended, and what still reads its libraries, or stands in
 /// it, fails then.
-fn leave_mount(command: &mut std::process::Command, target: &Path, vars: impl IntoIterator<Item = (OsString, OsString)>) {
+pub(crate) fn leave_mount(command: &mut std::process::Command, target: &Path, vars: impl IntoIterator<Item = (OsString, OsString)>) {
     if this_os() != "linux" {
         return;
     }
@@ -1689,7 +1771,7 @@ pub fn allow_ipc<R: Runtime>(app: &AppHandle<R>, port: u16) -> Result<(), String
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use pill_release::keys::test;
     use pill_release::manifest::ProtocolRange;
@@ -2891,16 +2973,16 @@ mod tests {
         assert_eq!(settled(&service).phase, Phase::Ready, "it may be downloaded meanwhile");
         assert_eq!(service.ready_to_restart().unwrap_err(), UNPROVEN);
         assert!(!service.relaunch.load(Ordering::SeqCst));
-        assert!(service.quitting_as(gone_pid()).is_none(), "nor at a quit");
+        assert!(service.quitting_as(gone_pid(), true).is_none(), "nor at a quit");
         assert_eq!(service.state().phase, Phase::Ready, "as ready as before");
         assert_eq!(std::fs::read_to_string(old.join("Contents/version")).unwrap(), "0.0.9");
         // Proved: it goes in at the quit.
         settle(&scratch.app(), true).unwrap();
-        assert!(service.quitting_as(gone_pid()).unwrap().wait().unwrap().success());
+        assert!(service.quitting_as(gone_pid(), true).unwrap().wait().unwrap().success());
         assert_eq!(scratch.version(), "0.2.0");
         // Put back and opened as this one ends: nothing goes in under it.
         service.stand_down();
-        assert!(service.quitting_as(gone_pid()).is_none());
+        assert!(service.quitting_as(gone_pid(), true).is_none());
     }
 
     /// `version`, staged for `stable` by hand, whole and signed.
@@ -2938,7 +3020,7 @@ mod tests {
         let at = folder(&scratch.data()).join("0.2.0");
         let file = service.held("stable", |_| true).unwrap().file;
         let refused = |what: &str| {
-            assert!(service.quitting_as(gone_pid()).is_none(), "{what}: not at a quit");
+            assert!(service.quitting_as(gone_pid(), true).is_none(), "{what}: not at a quit");
             let (state, quit) = service.ready_to_restart().unwrap();
             assert_eq!((state.phase, state.error_code, quit), (Phase::Error, Some("verify_failed"), false), "{what}");
             let next = scratch.service(&source);
@@ -2970,7 +3052,7 @@ mod tests {
         refused("no trust");
         std::fs::write(&trust, was).unwrap();
         ready(2);
-        assert!(service.quitting_as(gone_pid()).unwrap().wait().unwrap().success());
+        assert!(service.quitting_as(gone_pid(), true).unwrap().wait().unwrap().success());
         assert_eq!(scratch.version(), "0.2.0");
     }
 
@@ -3053,7 +3135,7 @@ mod tests {
             service.download().unwrap();
             assert_eq!(settled(&service).phase, Phase::Ready);
             // Not signed here, and with no `codesign` (Linux) nothing says it is: refused all the same.
-            let helper = service.quitting_as(gone_pid());
+            let helper = service.quitting_as(gone_pid(), true);
             assert_eq!(helper.is_some(), begun, "{tag}");
             if let Some(mut helper) = helper {
                 assert!(!helper.wait().unwrap().success());
@@ -3110,7 +3192,7 @@ mod tests {
         let (state, quit) = service.ready_to_restart().unwrap();
         assert_eq!((state.version.as_deref(), quit), (Some("0.2.0"), true));
         service.relaunch.store(false, Ordering::SeqCst);
-        assert!(service.quitting_as(gone_pid()).unwrap().wait().unwrap().success());
+        assert!(service.quitting_as(gone_pid(), true).unwrap().wait().unwrap().success());
         assert_eq!(scratch.version(), "0.2.0");
     }
 
@@ -3134,7 +3216,7 @@ mod tests {
             let state = service.check(None).unwrap();
             assert_eq!((state.phase, state.version, state.error_code), (Phase::Idle, None, code), "{back_to}");
             assert!(!staged.exists(), "{back_to}");
-            assert!(service.quitting_as(gone_pid()).is_none(), "{back_to}");
+            assert!(service.quitting_as(gone_pid(), true).is_none(), "{back_to}");
             assert_eq!(scratch.version(), "0.1.0");
         }
     }
@@ -3147,19 +3229,19 @@ mod tests {
         let scratch = Scratch::new("quit");
         let (server, source) = Server::start();
         let service = scratch.service(&source);
-        assert!(service.quitting_as(gone_pid()).is_none(), "nothing known");
+        assert!(service.quitting_as(gone_pid(), true).is_none(), "nothing known");
         stage_by_hand(&scratch, "0.2.0");
         service.take_staged();
         server.publish(&source, "stable", "0.3.0", 3, Some(b"a build"));
         assert_eq!(service.check(None).unwrap().phase, Phase::Available);
-        assert!(service.quitting_as(gone_pid()).is_none(), "0.3.0 is not here yet");
+        assert!(service.quitting_as(gone_pid(), true).is_none(), "0.3.0 is not here yet");
         assert_eq!(scratch.version(), "0.1.0");
         // Changed on the disk since it was said to be ready: not that either.
         let again = scratch.service(&source);
         again.take_staged();
         assert_eq!(again.state().phase, Phase::Ready);
         std::fs::write(folder(&scratch.data()).join("0.2.0/build.tar.gz"), b"not it").unwrap();
-        assert!(again.quitting_as(gone_pid()).is_none());
+        assert!(again.quitting_as(gone_pid(), true).is_none());
         assert_eq!(scratch.version(), "0.1.0");
     }
 
@@ -3299,6 +3381,65 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(server.asked("/channels/stable.json"), 1);
         assert_eq!(quiet.check(None).unwrap().phase, Phase::Available);
+    }
+
+    /// `image`, staged as `version`'s AppImage by an earlier launch, and the updater that swaps `target` for it
+    /// (`appimage`, which moves the same file).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn ready_with(data: &Path, target: &Path, version: &str, image: &Path) -> Arc<UpdaterService> {
+        let at = folder(data).join(version);
+        std::fs::create_dir_all(&at).unwrap();
+        let file = at.join("build.tar.gz");
+        assert!(std::process::Command::new("tar").arg("-czf").arg(&file).arg("-C").arg(image.parent().unwrap()).arg(image.file_name().unwrap()).status().unwrap().success());
+        let mut build = artifact("build.tar.gz", this_os(), this_arch(), "desktop");
+        (build.sha256, build.size) = (pill_release::trust::sha256_file(&file).unwrap(), std::fs::metadata(&file).unwrap().len());
+        let (manifest, signature) = signed(&manifest(version, 1, vec![build.clone()]), "primary");
+        say_staged(&at, "stable", &build, version, &Signed { manifest, signature }).unwrap();
+        let service = Arc::new(UpdaterService::of(data, "0.1.0", Some(target.to_path_buf()), Server::start().1, None));
+        service.take_staged();
+        assert_eq!(service.state().phase, Phase::Ready);
+        service
+    }
+
+    /// While Pill's file is moved, none is downloaded and no restart begins; and what is swapped after is where it was
+    /// moved to, which the page is told of.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_moved_app_is_swapped_where_it_went_and_not_while_it_moves() {
+        let scratch = Scratch::new("moved");
+        let (server, source) = Server::start();
+        let build = scratch.build("0.2.0");
+        server.put("/build.tar.gz", Answer::Slowly(build.clone()));
+        server.publish(&source, "stable", "0.2.0", 2, Some(&build));
+        // Run from where it cannot be replaced.
+        let gone = scratch.0.join("nowhere/Pill.app");
+        let service = Arc::new(UpdaterService::of(&scratch.data(), "0.1.0", Some(gone), source.clone(), None));
+        let heard = heard(&service);
+        assert_eq!(service.check(None).unwrap().install_mode, InstallMode::ReadOnly);
+        service.set_target(scratch.app());
+        assert_eq!(lock(&heard).last().unwrap().install_mode, InstallMode::SelfUpdate);
+        let told = lock(&heard).len();
+        service.set_target(scratch.app());
+        assert_eq!(lock(&heard).len(), told, "said once");
+
+        let held = service.hold().unwrap();
+        assert!(service.hold().is_none());
+        assert_eq!(service.download().unwrap_err(), BUSY);
+        assert_eq!(service.check(None).unwrap().phase, Phase::Available, "looking goes on");
+        drop(held);
+        service.download().unwrap();
+        assert!(service.hold().is_none(), "nor is it moved while a build comes");
+        assert_eq!(settled(&service).phase, Phase::Ready);
+        let held = service.hold().unwrap();
+        assert_eq!(service.ready_to_restart().unwrap_err(), BUSY);
+        assert_eq!((service.state().phase, service.reopens()), (Phase::Ready, false));
+        drop(held);
+        assert!(service.ready_to_restart().unwrap().1 && service.reopens() && service.hold().is_none());
+        // Another helper opens it: this one swaps, and no more.
+        assert!(service.quitting_as(gone_pid(), false).unwrap().wait().unwrap().success());
+        assert_eq!(scratch.version(), "0.2.0");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!scratch.0.join("ran").exists());
     }
 
     /// The page's words are held to the same codes (`desktopUpdater.test.mjs`).

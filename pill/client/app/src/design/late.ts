@@ -22,4 +22,5 @@ import "./integrations.css";
 import "./vault-list.css";
 import "./vault-item.css";
 import "./cards.css";
+import "./appimage.css";
 import "./whats-new.css";

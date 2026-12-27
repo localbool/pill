@@ -388,14 +388,23 @@ pub fn sha256_file(path: &Path) -> Result<String, Error> {
     digest_file(path).map(|(digest, _)| digest)
 }
 
+/// The SHA-256 of all `from` holds, in lowercase hex: of a file already open,
+/// whatever its path names meanwhile.
+pub fn sha256_of(from: impl Read) -> std::io::Result<String> {
+    digest(from).map(|(digest, _)| digest)
+}
+
 /// A file's SHA-256, in lowercase hex, and how many bytes it is of.
 fn digest_file(path: &Path) -> Result<(String, u64), Error> {
-    let mut file = std::fs::File::open(path).map_err(|err| Error::Io(format!("{}: {err}", path.display())))?;
+    std::fs::File::open(path).and_then(digest).map_err(|err| Error::Io(format!("{}: {err}", path.display())))
+}
+
+fn digest(mut from: impl Read) -> std::io::Result<(String, u64)> {
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
     let mut size = 0u64;
     loop {
-        let n = file.read(&mut buf).map_err(|err| Error::Io(format!("{}: {err}", path.display())))?;
+        let n = from.read(&mut buf)?;
         if n == 0 {
             break;
         }

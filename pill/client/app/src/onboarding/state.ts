@@ -1,8 +1,9 @@
-// The setup guide's pure rules: when it may open by itself, how its screens are written in the address, the tour's
-// sample state, and what the live checklist says from the workspace's real rows. No page, no hub: the tests read it.
+// The setup guide's pure rules: when it may open by itself, the tour's sample state, and what the live checklist says from the workspace's real rows. No page, no hub: the tests read it.
 
-import { ASKS, BEAT_COUNT, CHECKS, DIAL, ONBOARDING_STEPS, STEPS, promptName } from "./data";
+import { ASKS, CHECKS, DIAL, STEPS, promptName } from "./data";
 import type { NavStep, OnboardingStep } from "./data";
+
+export * from "./address";
 
 /** The assistant's name until it is given one (`ASSISTANT_NAME` in ui.tsx). */
 const DEFAULT_NAME = "Pill-E";
@@ -42,32 +43,6 @@ export function shouldAutoOpenOnboarding(f: AutoOpenFacts): "wait" | "open" | "s
   if (f.ready === undefined || f.threads === undefined || f.projects === undefined) return "wait";
   if (f.seen === "1") return "skip";
   return f.ready === false && f.threads === 0 && f.projects === 0 ? "open" : "skip";
-}
-
-// ------------------------------------------------------------ the address
-
-export interface OnboardingPlace {
-  step: OnboardingStep;
-  /** The tour's idea, 1 to 5, on `how`. */
-  beat?: number;
-}
-
-/** The guide's place from the address parts after `onboarding` (`how/3`, `assistant`). Anything else is the welcome. */
-export function onboardingFromParts(parts: readonly string[]): OnboardingPlace {
-  const [a = "", b = ""] = parts;
-  if (a === "how") {
-    const n = Math.min(BEAT_COUNT, Math.max(1, parseInt(b, 10) || 1));
-    return { step: "how", beat: n };
-  }
-  if ((ONBOARDING_STEPS as readonly string[]).includes(a) && a !== "welcome" && a !== "how") return { step: a as OnboardingStep };
-  return { step: "welcome" };
-}
-
-/** The address of a place in the guide, after `#/`: `onboarding`, `onboarding/how/2`, `onboarding/devices`. */
-export function onboardingPath(p: OnboardingPlace): string {
-  if (p.step === "welcome") return "onboarding";
-  if (p.step === "how") return `onboarding/how/${Math.min(BEAT_COUNT, Math.max(1, p.beat ?? 1))}`;
-  return `onboarding/${p.step}`;
 }
 
 // ------------------------------------------------------------ steps

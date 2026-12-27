@@ -2,6 +2,7 @@
 // (Later, Start, Escape) writes `WELCOME_SEEN` so it never opens by itself again, and goes Home or where asked. A name
 // typed on the assistant step and refused holds it open there, the name as typed and the hub's words beside it.
 
+import { createSignal } from "solid-js";
 import { go, place } from "../route";
 import type { Place } from "../route";
 import { WELCOME_SEEN } from "./state";
@@ -11,6 +12,11 @@ import { openOnboarding } from "./parts";
 import { forgetResume } from "./live";
 
 export { openOnboarding };
+
+/** Whether the guide has been opened by itself, or never will be on this page (`useAutoOpen`): what waits for it to be
+ *  out of the way (Home's card for the AppImage) is not put up for the moment before it opens. */
+const [guideDecided, setGuideDecided] = createSignal(false, { ownedWrite: true });
+export { guideDecided, setGuideDecided };
 
 /** The guide is on screen. */
 export const isOnboardingOpen = (): boolean => place().screen.kind === "onboarding";

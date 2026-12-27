@@ -78,6 +78,7 @@ export const PRODUCT_FEATURE_IDS = [
   "ask_dismiss_attachments",
   "update_controls_v2",
   "roles_ux_v2",
+  "linux_appimage_integration",
   "deliverables_library_v2",
   "discussions_answers_only",
   "docx_track_changes_ui",

@@ -4,8 +4,8 @@
 
 import { createSignal } from "solid-js";
 import { the, warm } from "./sync";
-import { onboardingFromParts, onboardingPath } from "./onboarding/state";
-import type { OnboardingStep } from "./onboarding/data";
+import { onboardingFromParts, onboardingPath } from "./onboarding/address";
+import type { OnboardingStep } from "./onboarding/address";
 import { docked, isRoot } from "./shell/dock";
 import { isPopoutWindow } from "./shell/popoutDesktop";
 import { isMobileViewport } from "./thread/deskState";

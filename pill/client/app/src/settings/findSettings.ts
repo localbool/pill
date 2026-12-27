@@ -5,7 +5,7 @@
 
 import type { Row } from "@pill/sync";
 import { PROJECT_TABS, SYSTEM_TABS } from "./tabs";
-import { agentsDrawn, generalDrawn, wordsFound } from "./find";
+import { APPLICATIONS, agentsDrawn, generalDrawn, wordsFound } from "./find";
 import type { PageFind } from "./find";
 import { AGENTS_ADVANCED_FINDS, CHECK_IN_ADVANCED_FINDS, REVIEW_ADVANCED_FINDS } from "./advancedWords";
 import { CATEGORIES, buildCatalog, withoutStaged } from "./integrations/catalog";
@@ -53,9 +53,10 @@ export const MOVED: ReadonlySet<string> = new Set(["Channels", "Plugins", "Conta
  * whether General draws "Disconnect & sign out this device" here (`offersSignOutHere`: never in the desktop app).
  * `companion`: whether it draws "Menu bar & shortcut" (a desktop shell with the companion alone). `connected`: its
  * Connected to row, where it draws one (`connectedToDrawn`: the desktop app alone). `appearance`: whether it draws the
- * mode's row: not where the hub has an Appearance area.
+ * mode's row: not where the hub has an Appearance area. `appimage`: whether it draws "Applications"
+ * (Pill's own AppImage alone).
  */
-export function generalFinds(list: Row[], opts: { signOutHere?: boolean; companion?: boolean; connected?: PageFind | null; appearance?: boolean } = {}): PageFind[] {
+export function generalFinds(list: Row[], opts: { signOutHere?: boolean; companion?: boolean; connected?: PageFind | null; appearance?: boolean; appimage?: boolean } = {}): PageFind[] {
   const d = generalDrawn(list);
   const out: PageFind[] = [];
   if (d.yourName) out.push({ name: "Your name", words: "name member profile", path: [] });
@@ -68,6 +69,7 @@ export function generalFinds(list: Row[], opts: { signOutHere?: boolean; compani
   if (opts.connected) out.push(opts.connected);
   if (opts.appearance !== false) out.push({ name: "Appearance", words: "appearance theme dark light mode", path: [] });
   out.push({ name: "Snooze intervals", words: "snooze intervals later", path: ["snooze"] });
+  if (opts.appimage) out.push({ name: APPLICATIONS, words: "applications apps menu launcher desktop entry appimage install uninstall", path: [] });
   if (opts.companion) {
     out.push({ name: "Menu bar", words: "menu bar system tray icon status bar", path: [] });
     out.push({ name: "Close to menu bar", words: "close to menu bar tray hide on close keep running", path: [] });

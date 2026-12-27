@@ -3,7 +3,7 @@
 // cleared, so it is taken here and never by whichever screen comes first.
 
 import { isTypingActive } from "./typing";
-import { normalizeVersion, stampUpdatedFrom, takeUpdatedFrom } from "./whatsNewLogic";
+import { normalizeVersion, stampUpdatedFrom, takeUpdatedFrom } from "./releaseNotes";
 
 /** The app version this bundle was built as (`vite.config.ts`), or empty. */
 declare const __PILL_APP_VERSION__: string;

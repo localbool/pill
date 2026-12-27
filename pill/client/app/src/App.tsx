@@ -49,6 +49,7 @@ import { hasDraft } from "./drafts";
 
 import { Composer, VaultPicker, mayAutoFocusPointer } from "./thread/Composer";
 import { UpdateBanner } from "./shell/Update";
+import { AppImageCard, AppImageSaid } from "./shell/appImageHome";
 import { UpdatingHub } from "./shell/Updating";
 import { confirmMobileOtaBoot } from "./shell/mobileOtaBoot";
 import { exposeSplitHooks, focusOtherSplitPane, isSplitShortcut, mini, paneFocusKey, splitShown, toggleSplitPane } from "./shell/splitPane";
@@ -368,6 +369,7 @@ function HomeThreads(): JSX.Element {
       <SyncOfflineBar />
       <div class="msgs home-msgs">
         <GettingStarted />
+        <AppImageCard />
         <div class="gl ht-gl">
           <WaitingOnYou project={null} />
           <WorkingNow project={null} />
@@ -748,6 +750,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
           {/* The phone's Home is its list: a workspace with no thread yet shows its first steps under it, not an empty page. */}
           <Show when={phone() && side() && shown().kind === "none" && !shownProject()}>
             <GettingStarted compact />
+            <AppImageCard compact />
           </Show>
           {/* The member and the health at the sidebar's foot; on the phone they are More's (its sheet and its dot). */}
           <Show when={!pop}>
@@ -925,6 +928,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
           <DeliverableOverlayHost />
           <Show when={!pop}>
             <UpdateBanner />
+            <AppImageSaid />
             <WhatsNewHost />
             <MobileOtaHost paused={() => sync().gate || appLocked()} />
           </Show>

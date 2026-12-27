@@ -1,0 +1,228 @@
+/* Pill's AppImage in a Linux desktop's applications menu: the card on Home (`shell/AppImagePrompt.tsx`, `.aip`) and its
+   Settings rows (`settings/DesktopIntegrationSection.tsx`, `.apl-s`). The unified tokens alone (unified.css): a panel's
+   fill, no border, no shadow, and controls as tall as `--u-tap` says (32px, 44px for a finger). */
+
+/* ---------------------------------------------------------------- Home's card */
+
+/* The card's own width says whether its buttons stand beside the words or under them, never the window's: Home's column
+   is as wide as the sidebar leaves it. As it closes it fades, and then the page closes up (its row goes to nothing). */
+.aip {
+  container: aip / inline-size;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-rows: 1fr;
+  width: 100%;
+  margin: 0 0 16px;
+  animation: aip-in var(--u-move) var(--u-ease-out);
+}
+.aip-w {
+  min-height: 0;
+  overflow: hidden;
+}
+/* A panel, so what rests on it takes a panel's steps (unified.css, section 3). */
+.aip-c {
+  --u-surf: var(--u-panel);
+  --u-step: var(--u-control);
+  --u-hover: color-mix(in srgb, var(--u-text) 4%, transparent);
+  box-sizing: border-box;
+  display: grid;
+  grid-template: "t a x" / minmax(0, 1fr) auto auto;
+  align-items: center;
+  column-gap: 8px;
+  min-height: 56px;
+  padding: 8px;
+  padding-inline-start: 16px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-surf);
+  color: var(--u-text);
+}
+.aip-t {
+  grid-area: t;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  min-height: 40px;
+}
+/* In one row the bar takes the second line's place while it adds or restarts, and the title stands where it stood. */
+.aip:is([data-appimage="adding"], [data-appimage="restarting"]) .aip-t {
+  align-content: start;
+}
+.aip:is([data-appimage="adding"], [data-appimage="restarting"]) .aip-s {
+  display: none;
+}
+.aip-t > h2 {
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-name);
+  overflow-wrap: anywhere;
+}
+.aip-s {
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  overflow-wrap: anywhere;
+}
+.aip-s.fault {
+  color: var(--u-fault);
+}
+.aip-a {
+  grid-area: a;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.aip .aip-a > .u-btn.quiet {
+  color: var(--u-text-2);
+}
+.aip-x {
+  grid-area: x;
+}
+.aip-bar {
+  position: relative;
+  grid-area: t;
+  align-self: center;
+  display: block;
+  height: 4px;
+  margin-top: 20px;
+  overflow: hidden;
+  border-radius: var(--u-r-pill);
+  background: color-mix(in srgb, var(--u-text) 14%, transparent);
+}
+.aip-bar > span {
+  position: absolute;
+  inset-block: 0;
+  inset-inline: 0 auto;
+  border-radius: inherit;
+  background: var(--u-text);
+  transition: width var(--u-move) var(--u-ease-out);
+}
+.aip-bar.ind > span {
+  width: 30%;
+  animation: aip-sweep 1.6s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+}
+/* Nothing at its end: the bar goes on to the card's own inset. */
+.aip[data-appimage="restarting"] .aip-bar {
+  grid-column: t / x;
+  margin-inline-end: 8px;
+}
+/* Two rows. The bar stands where the buttons stood, the words over it as they were: nothing moves as it changes. */
+@container aip (max-width: 559.98px) {
+  .aip-c {
+    grid-template: "t x" minmax(max(40px, var(--u-tap)), auto) "a a" minmax(var(--u-tap), auto) / minmax(0, 1fr) auto;
+    row-gap: 8px;
+    padding-block-end: 12px;
+  }
+  .aip:is([data-appimage="adding"], [data-appimage="restarting"]) .aip-s {
+    display: block;
+  }
+  .aip-bar,
+  .aip[data-appimage="restarting"] .aip-bar {
+    grid-area: a;
+    align-self: center;
+    margin: 0;
+    margin-inline-end: 8px;
+  }
+}
+
+/* First on Home, 16 from the header's line (the column gives 10), as it keeps 16 after it. */
+.home-msgs > .aip:first-child:not([data-out]) {
+  margin-top: 6px;
+}
+
+/* Under "Set up Pill" it is as wide as that, and as centred. */
+.home-msgs > .gs ~ .aip {
+  max-width: 680px;
+  margin-inline: auto;
+}
+
+/* The phone's frame, a column of the list, "Set up Pill" and this: those two give up the room, never the card. */
+.bd .app.r27.phn > .aip-phn {
+  flex: none;
+  align-self: stretch;
+  width: auto;
+  margin: 8px 0;
+}
+.aip-phn .aip-x {
+  color: var(--u-text-2);
+}
+
+.aip[data-out],
+.bd .app.r27.phn > .aip-phn[data-out] {
+  grid-template-rows: 0fr;
+  margin-block: 0;
+  opacity: 0;
+  transition: opacity 120ms var(--u-ease-out), grid-template-rows var(--u-move) var(--u-ease-out) 120ms, margin-block var(--u-move) var(--u-ease-out) 120ms;
+}
+
+@keyframes aip-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes aip-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(334%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aip,
+  .aip[data-out],
+  .aip-bar > span {
+    animation: none;
+    transition: none;
+  }
+  .aip-bar.ind > span {
+    width: 100%;
+    opacity: 0.4;
+    animation: none;
+  }
+}
+
+/* ---------------------------------------------------------------- Settings: a path */
+
+/* A path a row ends with. Too long for its room, the folder is cut and the file's name kept; a name too long by itself
+   is cut in its middle, never at its end (`.AppImage`): the plain row's ellipsis took just that. The whole path is its
+   title, and is what a copy of it holds. */
+.apl-p {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  white-space: pre;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.apl-p > span {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.apl-p > .apl-f {
+  flex-shrink: 9999;
+}
+.apl-p > .apl-e {
+  flex: none;
+}
+/* A path takes what its row's name leaves, not the kit's share of it (`--u-row-e-cap`): it is cut only where it must be. */
+html:not([data-u-at="phone"]) .apl-s .us-row:has(.apl-p) > .us-row-t {
+  flex: 1 0 auto;
+}
+html:not([data-u-at="phone"]) .apl-s .us-row:has(.apl-p) > .us-row-e {
+  flex: 0 1 auto;
+  max-width: none;
+}
+/* A reason is never cut: beside its name it takes the lines it needs. */
+.apl-s .us-row-v.fault {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: end;
+  text-wrap: balance;
+}
+/* On the phone it is the row's second line, whole, on as many lines as it takes. */
+.apl-l {
+  user-select: text;
+  -webkit-user-select: text;
+}
