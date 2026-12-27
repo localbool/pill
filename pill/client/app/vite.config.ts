@@ -308,6 +308,8 @@ const OWN_HELPERS =
  * made as written where `Object.prototype` is frozen, and does the same where it is not (but for an object that inherits
  * a setter for the name: it gets a property of its own, and the setter is not called). A value may be a whole function,
  * whose end no pattern finds, so only the name's place is rewritten: `H[pillOwnName(H,"valueOf")]=function…`.
+ * `ownTargets`, `frozenMermaid` and the own-property helpers they inject are, to the extent they modify elkjs, offered
+ * under EPL-2.0 as well as MIT (THIRD_PARTY_NOTICES.md).
  */
 export function ownTargets(script: string): string {
   const next = script.replace(HELD_TARGET, '$1[pillOwnName($1,"$2")]=').replace(ASSIGN, "pillAssign");

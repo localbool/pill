@@ -434,17 +434,21 @@ In particular:
   ([fabiospampinato/khroma](https://github.com/fabiospampinato/khroma)); its
   npm package declares no `license` field, but its repository's license is MIT.
 - elkjs, the graph layout engine built into Mermaid's standalone bundle, is
-  used under the Eclipse Public License 2.0 (it is dual-licensed
-  EPL-2.0 / GPL-3.0-or-later). The build's changes above touch it in two places,
-  given here as in its published package: the assignment to `_.toString` at
-  `lib/elk-worker.js` line 161, and `Object.assign({}, options)` at `lib/main.js`
-  line 35. The source of those changes is `ownTargets` and the helpers beside it
-  in `pill/client/app/vite.config.ts`, in
-  [pill-tech/pill](https://github.com/pill-tech/pill), which are available under
-  the Eclipse Public License 2.0 as well as that repository's own license. The
-  bundle names no ELK version of its own: Mermaid 12.3.0 asks for
-  `elkjs ^0.12.0`, and its own release lockfile
-  (`pnpm-lock.yaml` at the tag `mermaid@12.3.0` of
+  used under the Eclipse Public License 2.0 (it is dual-licensed EPL-2.0 /
+  GPL-3.0-or-later). The build-time rewrite (`frozenMermaid` / `ownTargets` and
+  its injected own-property helpers in `pill/client/app/vite.config.ts` in
+  [pill-tech/pill](https://github.com/pill-tech/pill)) modifies `elkjs` in two
+  places (`lib/elk-worker.js:161` and `lib/main.js:35`). Solely those
+  modifications to `elkjs`—together with `frozenMermaid`, `ownTargets`, and
+  their adjacent own-property helpers in `pill/client/app/vite.config.ts`—are
+  made available under the
+  [Eclipse Public License 2.0](https://www.eclipse.org/legal/epl-2.0/) (in
+  addition to MIT) pursuant to EPL-2.0 § 3.1(a); the rest of `pill-tech/pill`
+  remains solely under the MIT License. (Those lines are as in its published
+  package: the assignment to `_.toString`, and `Object.assign({}, options)`.)
+  The bundle names no ELK version of its own: Mermaid 12.3.0 asks for
+  `elkjs ^0.12.0`, and its own release lockfile (`pnpm-lock.yaml` at the tag
+  `mermaid@12.3.0` of
   [mermaid-js/mermaid](https://github.com/mermaid-js/mermaid)) pins elkjs
   0.12.0, the version its bundle was built from. (The app's own lockfile
   resolves elkjs 0.12.2 for Mermaid's module build, which the app does not

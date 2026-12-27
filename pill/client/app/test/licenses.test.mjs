@@ -84,7 +84,11 @@ test("THIRD_PARTY_NOTICES.md says the build changes Mermaid's bundle, elkjs in i
   assert.match(readFileSync(join(APP, "vite.config.ts"), "utf8"), /export function ownTargets\(/, "the function it names");
   // EPL-2.0 section 3.1(a): the source of elkjs as shipped, its changes with it.
   const elk = /- elkjs, [^]*/.exec(section)?.[0] ?? "";
-  for (const said of ["`lib/elk-worker.js` line 161", "`lib/main.js` line 35", "available under the Eclipse Public License 2.0"]) assert.ok(elk.includes(said), said);
+  for (const said of [
+    "modifies `elkjs` in two places (`lib/elk-worker.js:161` and `lib/main.js:35`).",
+    // What is under EPL-2.0 too, and that nothing else of the repository is.
+    "Solely those modifications to `elkjs`—together with `frozenMermaid`, `ownTargets`, and their adjacent own-property helpers in `pill/client/app/vite.config.ts`—are made available under the [Eclipse Public License 2.0](https://www.eclipse.org/legal/epl-2.0/) (in addition to MIT) pursuant to EPL-2.0 § 3.1(a); the rest of `pill-tech/pill` remains solely under the MIT License.",
+  ]) assert.ok(elk.includes(said), said);
 });
 
 test("THIRD_PARTY_NOTICES.md has IronCalc's Unicode notice as its package gives it", { skip: existsSync(join(APP, "node_modules")) ? false : "no node_modules (npm ci)" }, () => {
