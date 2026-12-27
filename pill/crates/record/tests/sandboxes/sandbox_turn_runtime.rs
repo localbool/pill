@@ -98,7 +98,7 @@ impl Lab {
     /// (neither) in a sandbox of `provider`.
     fn started(&mut self, thread: &ThreadId, node: Option<NodeId>, place: Option<PlaceId>, provider: Option<&SandboxProviderId>) {
         let turn = self.row(thread).turn.expect("a turn, running");
-        let start = TurnStart { thread: thread.clone(), turn, node, harness: None, model: None, after: None, place, message: None, sandbox_provider: provider.cloned(), sandbox_workspace: None, in_vm: false };
+        let start = TurnStart { thread: thread.clone(), turn, node, harness: None, model: None, after: None, place, message: None, sandbox_provider: provider.cloned(), sandbox_workspace: None, in_vm: false, node_begun: false };
         self.w.hub(Command::HubTurnStarted(start)).unwrap();
     }
 

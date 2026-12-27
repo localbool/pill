@@ -81,7 +81,7 @@ fn want(w: &mut World, thread: &ThreadId) {
 }
 
 fn start(thread: &ThreadId, turn: TurnId, node: Option<NodeId>) -> Command {
-    Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })
+    Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false })
 }
 
 /// The hub says `thread`'s running turn is on `node`, and is refused: why,

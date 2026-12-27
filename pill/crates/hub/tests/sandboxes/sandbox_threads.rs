@@ -6100,6 +6100,7 @@ async fn a_start_on_the_machine_it_moved_to_leaves_the_sandbox_its_work_is_in() 
     let _ = release.send(());
     let row = row_until(&m.hub, &thread, "the turn to be placed", |row| !row.turn_unsaid).await;
     assert_eq!((row.state, row.node.clone()), (pill_proto::ThreadState::Running, Some(mac)), "it goes on, on the Mac: {row:?}");
+    assert!(row.holds_work && row.turn_node.is_none(), "its node began it: the hub placed it nowhere: {row:?}");
     assert_eq!((row.turn_in_sandbox, row.turn_sandbox_provider.clone(), row.turn_sandbox_workspace.clone(), row.sandbox_provider.clone()), (false, None, None, None), "{row:?}");
     let runtime = m.hub.record.read(move |s| pill_record::runtime_of(s, &row)).await.unwrap();
     assert!(!matches!(runtime, Some(pill_proto::EffectiveRuntime::Sandbox { .. })), "{runtime:?}");

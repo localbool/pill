@@ -341,7 +341,7 @@ fn a_node_turned_off_stops_a_turn_let_in_over_room() {
     assert_eq!(w.hub(wants(&going)).unwrap().output, Output::Started);
     // The record's own turn, handed to the node.
     let turn = row(&w, &going).turn.clone().unwrap();
-    w.hub(Command::HubTurnStarted(TurnStart { thread: going.clone(), turn, node: Some(local.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: going.clone(), turn, node: Some(local.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false })).unwrap();
     assert!(row(&w, &woken).node.is_none(), "it never ran a turn the hub handed");
     let began = w.hub(begun_on(&woken, &local)).unwrap();
     assert_eq!(began.output, Output::Started);
@@ -775,7 +775,7 @@ fn a_turn_begun_on_another_node_than_its_last_runs_on_that_node() {
     assert_eq!(w.hub(wants(&woken)).unwrap().output, Output::Started);
     assert_eq!(row(&w, &woken).place, Some(at_lab.clone()), "the premise: its last turn at the lab, listed first");
     let turn = row(&w, &woken).turn.clone().unwrap();
-    w.hub(Command::HubTurnStarted(TurnStart { thread: woken.clone(), turn, node: Some(lab.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: woken.clone(), turn, node: Some(lab.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false })).unwrap();
     w.hub(ends(&woken)).unwrap();
     assert_eq!(row(&w, &woken).node, Some(lab.clone()), "the premise: it ran on the lab");
 

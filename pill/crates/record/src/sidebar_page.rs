@@ -430,26 +430,39 @@ pub(crate) fn publisher_owns(ctx: &Ctx, actor: &Actor, node: &NodeId) -> R<bool>
 }
 
 /// Whether `node` is the sandbox or Agent-Managed server `row` lives on, and
-/// stays on: never a machine, nor one revoked. Not once its own target takes
-/// it off it ([`targets::moving_off`]; one it inherits never does), nor in an
-/// Isolated VM: its row still names it until the record takes a turn's
-/// placing elsewhere, so it may be there no longer. Nor while a turn of it
-/// runs in a cloud sandbox of its own ([`containment::runs_off_machines`]).
-/// Nor for a helper its parent's harness runs
-/// ([`containment::placed_on_its_node`]) once its parent is not on it.
+/// stays on: never a machine, nor one revoked. For a helper its parent's
+/// harness runs, only while each thread it helps is there too, up to one the
+/// hub placed there itself ([`containment::placed_on_its_node`], walked as
+/// [`containment::kept_with_helped`] is): one not there, or more of them
+/// than [`HELPER_WALK_LIMIT`], and it is not.
 fn on_its_own(ctx: &Ctx, row: &Thread, node: &NodeId) -> R<bool> {
-    if row.node.as_ref() != Some(node) || !ctx.get::<Node>(node.as_str())?.is_some_and(|n| !n.revoked && !n.is_machine()) {
+    if !ctx.get::<Node>(node.as_str())?.is_some_and(|n| !n.revoked && !n.is_machine()) || !stays_on(ctx, row, node)? {
         return Ok(false);
     }
-    if targets::moving_off(ctx, row)? || targets::in_isolated_vm(ctx, row)? || containment::runs_off_machines(row) {
-        return Ok(false);
-    }
-    match helper_parent(row.parent.as_ref()) {
-        Some(helped) if !containment::placed_on_its_node(row) => {
-            Ok(ctx.get::<Thread>(helped.as_str())?.is_some_and(|up| up.node.as_ref() == Some(node) && !containment::runs_off_machines(&up)))
+    let mut at = row.clone();
+    for _ in 0..HELPER_WALK_LIMIT {
+        let placed = containment::placed_on_its_node(&at);
+        let Some(helped) = helper_parent(at.parent.as_ref()) else { return Ok(true) };
+        let Some(up) = ctx.get::<Thread>(helped.as_str())? else { return Ok(placed) };
+        if placed && !containment::runs_in_vm_of(&at, &up) {
+            return Ok(true);
         }
-        _ => Ok(true),
+        if !stays_on(ctx, &up, node)? {
+            return Ok(false);
+        }
+        at = up;
     }
+    Ok(helper_parent(at.parent.as_ref()).is_none())
+}
+
+/// Whether `row` lives on `node` and stays there, by its own row. Not once
+/// its own target takes it off it ([`targets::moving_off`]; one it inherits
+/// never does), nor in an Isolated VM: its row still names it until the
+/// record takes a turn's placing elsewhere, so it may be there no longer.
+/// Nor while a turn of it runs in a cloud sandbox of its own, or what the
+/// last one left there may ([`containment::left_off_machines`]).
+fn stays_on(ctx: &Ctx, row: &Thread, node: &NodeId) -> R<bool> {
+    Ok(row.node.as_ref() == Some(node) && !targets::moving_off(ctx, row)? && !targets::in_isolated_vm(ctx, row)? && !containment::left_off_machines(row))
 }
 
 /// The member a publish speaks for: the member's own; a thread's, the

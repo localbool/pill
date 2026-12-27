@@ -541,6 +541,7 @@ async fn a_turn_a_vm_begins_ahead_of_the_one_wanted_is_said_to_run_there() {
     let _ = release.send(());
     let row = row_until(&w.hub, &thread, "where it runs", |row| !row.turn_unsaid).await;
     assert!(row.turn_in_vm && row.node.as_ref() == Some(&w.node_id), "{row:?}");
+    assert!(row.turn_node.is_none(), "its node began it: the hub placed it nowhere: {row:?}");
     assert!(row.queued.iter().any(|queued| queued.text == "And then"), "what waited waits on: {:?}", row.queued);
     let kept = w.hub.record.read(move |store| store.thread_kept(&row)).await.unwrap();
     assert_eq!(kept, Some(pill_record::Kept::Vm));

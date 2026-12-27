@@ -34,7 +34,10 @@
 //! starts nothing more (`started` names its frame). A fresh start in place
 //! of a rotation ([`FreshSent::subsumed`]) is told the rotation's handoff
 //! note in its turn's context ([`subsumed_for`]), but for a version's fork,
-//! which goes back before it. What a frame was told is kept by its frame
+//! which goes back before it. A handoff back to a harness that still drains
+//! its background work is no fresh start: its live session is taken up again
+//! ([`FreshSent::reclaimed`]), and the rotation waits for the next one that
+//! is. What a frame was told is kept by its frame
 //! (`{turn}:{message}`), in memory and on disk (`Meta::RotationSent`), so a
 //! frame first sent after its dispatch waited (a lease, a sandbox, a brief)
 //! is stamped as first sent, and one sent again after a restart says what
@@ -610,6 +613,12 @@ pub struct FreshSent {
     /// context ([`subsumed_for`]), never a rotation's brief to a turn sent
     /// again.
     pub subsumed: bool,
+    /// A turn that took up a slot still draining (a handoff back to a harness
+    /// whose background work goes on): its live session goes on, so it starts
+    /// none, and the rotation stays pending, told nothing. The same frame
+    /// sent again starts none either.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reclaimed: bool,
     /// The pending rotation's stamp as the brief (or a subsumed start's
     /// note) told it, 0 when it told none of it: `None` when that is not
     /// known (its brief made anew for a turn the node may have taken
@@ -643,7 +652,7 @@ pub struct Rotated {
 /// known.
 pub fn fresh_or_resent(row: &Thread, frame: &str, by: &Actor, sent: Option<&FreshSent>, first: bool) -> Option<Rotated> {
     let generation = fresh_for(row, by)?;
-    let again = sent.filter(|sent| !sent.subsumed && sent.frame == frame && sent.generation == generation);
+    let again = sent.filter(|sent| !sent.subsumed && !sent.reclaimed && sent.frame == frame && sent.generation == generation);
     let brief = again.map(|sent| sent.brief.clone());
     let kind = again.map_or_else(|| kind_of(row), |sent| sent.kind);
     let stamp = match again {
@@ -848,7 +857,7 @@ mod tests {
         row.rotation.rotation_pending = Some(PendingSessionRotation::asked(T0, None, RotationBy::Policy, true, 0));
         assert_eq!(fresh_or_resent(&row, "m1", &member(), None, true), Some(Rotated { generation: 0, brief: None, kind: RotationKind::Rotated, stamp: Some(0) }), "a brief made anew");
         // Sent, unanswered: still pending in the record.
-        let sent = FreshSent { frame: "m1".into(), generation: 0, brief: "brief".into(), kind: RotationKind::Rotated, subsumed: false, stamp: Some(0) };
+        let sent = FreshSent { frame: "m1".into(), generation: 0, brief: "brief".into(), kind: RotationKind::Rotated, subsumed: false, reclaimed: false, stamp: Some(0) };
         assert_eq!(fresh_or_resent(&row, "m1", &member(), Some(&sent), true), Some(Rotated { generation: 0, brief: Some("brief".into()), kind: RotationKind::Rotated, stamp: Some(0) }), "the same frame again is told the same brief");
         assert_eq!(fresh_or_resent(&row, "m2", &member(), Some(&sent), true), Some(Rotated { generation: 0, brief: None, kind: RotationKind::Rotated, stamp: Some(0) }), "another message's turn is told a brief made anew");
         // Answered as rotated: started, nothing pending, never fresh again.
@@ -905,7 +914,7 @@ mod tests {
         row.rotation.rotation_pending = Some(PendingSessionRotation::asked(T0, None, RotationBy::Routine, false, 0));
         assert_eq!(kind_of(&row), RotationKind::Cleared);
         assert_eq!(fresh_or_resent(&row, "m1", &routine(), None, true), Some(Rotated { generation: 0, brief: None, kind: RotationKind::Cleared, stamp: Some(0) }));
-        let sent = FreshSent { frame: "m1".into(), generation: 0, brief: "cleared".into(), kind: RotationKind::Cleared, subsumed: false, stamp: Some(0) };
+        let sent = FreshSent { frame: "m1".into(), generation: 0, brief: "cleared".into(), kind: RotationKind::Cleared, subsumed: false, reclaimed: false, stamp: Some(0) };
         row.rotation.rotation_pending.as_mut().unwrap().include_recent = true;
         assert_eq!(fresh_or_resent(&row, "m1", &member(), Some(&sent), true), Some(Rotated { generation: 0, brief: Some("cleared".into()), kind: RotationKind::Cleared, stamp: Some(0) }), "the same frame, the same kind");
         assert_eq!(fresh_or_resent(&row, "m2", &member(), Some(&sent), true).map(|r| r.kind), Some(RotationKind::Rotated), "another turn reads what is pending now");
@@ -1042,8 +1051,23 @@ mod tests {
     fn a_subsumed_fresh_start_never_lends_its_empty_brief() {
         let mut row = thread();
         row.rotation.rotation_pending = Some(PendingSessionRotation::asked(T0, None, RotationBy::Policy, true, 0));
-        let sent = FreshSent { frame: "m1".into(), generation: 0, brief: String::new(), kind: RotationKind::Rotated, subsumed: true, stamp: Some(0) };
+        let sent = FreshSent { frame: "m1".into(), generation: 0, brief: String::new(), kind: RotationKind::Rotated, subsumed: true, reclaimed: false, stamp: Some(0) };
         assert_eq!(fresh_or_resent(&row, "m1", &member(), Some(&sent), true), Some(Rotated { generation: 0, brief: None, kind: RotationKind::Rotated, stamp: Some(0) }), "a brief made anew");
+    }
+
+    /// Nor does a turn that took up a slot still draining, told nothing: sent
+    /// again, it lends no brief, and is taken for no fresh start.
+    #[test]
+    fn a_reclaimed_slots_turn_never_lends_its_empty_brief() {
+        let mut row = thread();
+        row.rotation.rotation_pending = Some(PendingSessionRotation::asked(T0, Some("note".into()), RotationBy::Agent, true, 7));
+        let sent = FreshSent { frame: "m1".into(), generation: 0, brief: String::new(), kind: RotationKind::Rotated, subsumed: false, reclaimed: true, stamp: Some(0) };
+        assert_eq!(fresh_or_resent(&row, "m1", &member(), Some(&sent), false), Some(Rotated { generation: 0, brief: None, kind: RotationKind::Rotated, stamp: None }), "a brief made anew");
+        let kept: FreshSent = serde_json::from_value(serde_json::to_value(&sent).unwrap()).unwrap();
+        assert_eq!(kept, sent, "kept on disk as it was");
+        let mut before = serde_json::to_value(&sent).unwrap();
+        before.as_object_mut().unwrap().remove("reclaimed");
+        assert!(!serde_json::from_value::<FreshSent>(before).unwrap().reclaimed, "one kept before this was");
     }
 
     /// RB-1: a brief made now is stamped with the rotation as it stands; the
@@ -1055,7 +1079,7 @@ mod tests {
         row.rotation.rotation_pending = Some(PendingSessionRotation::asked(T0, Some("note 1".into()), RotationBy::Agent, true, 7));
         let first = fresh_or_resent(&row, "m1", &member(), None, true).expect("fresh");
         assert_eq!(first.stamp, Some(7));
-        let sent = FreshSent { frame: "m1".into(), generation: 0, brief: "brief 1".into(), kind: RotationKind::Rotated, subsumed: false, stamp: first.stamp };
+        let sent = FreshSent { frame: "m1".into(), generation: 0, brief: "brief 1".into(), kind: RotationKind::Rotated, subsumed: false, reclaimed: false, stamp: first.stamp };
         // A newer note is taken while the frame is in flight.
         let pending = row.rotation.rotation_pending.as_mut().unwrap();
         pending.handoff_note = Some("note 2".into());
@@ -1078,7 +1102,7 @@ mod tests {
         let note = taken.note.clone().expect("the note is told");
         assert!(note.starts_with("[Handoff note from pill.dev]") && note.contains("Handoff from your previous session:\nfinish the PR"), "{note}");
         // Sent again: the same note and stamp, though a newer one is pending.
-        let sent = FreshSent { frame: "m1".into(), generation: 0, brief: note.clone(), kind: RotationKind::Rotated, subsumed: true, stamp: Some(12) };
+        let sent = FreshSent { frame: "m1".into(), generation: 0, brief: note.clone(), kind: RotationKind::Rotated, subsumed: true, reclaimed: false, stamp: Some(12) };
         row.rotation.rotation_pending.as_mut().unwrap().handoff_note = Some("newer".into());
         row.rotation.rotation_pending.as_mut().unwrap().rev = 13;
         assert_eq!(subsumed_for(&row, "m1", &member(), Some(&sent), false, true), Subsumed { note: Some(note), stamp: Some(12) });
@@ -1110,7 +1134,7 @@ mod tests {
     fn what_was_sent_is_kept_by_its_frame() {
         let mut row = thread();
         row.rotation.rotation_pending = Some(PendingSessionRotation::asked(T0, Some("note".into()), RotationBy::Agent, true, 7));
-        let sent = FreshSent { frame: "t1:m1".into(), generation: 0, brief: "brief".into(), kind: RotationKind::Rotated, subsumed: false, stamp: Some(5) };
+        let sent = FreshSent { frame: "t1:m1".into(), generation: 0, brief: "brief".into(), kind: RotationKind::Rotated, subsumed: false, reclaimed: false, stamp: Some(5) };
         assert_eq!(fresh_or_resent(&row, "t1:m1", &member(), Some(&sent), false).map(|r| (r.brief, r.stamp)), Some((Some("brief".into()), Some(5))));
         assert_eq!(fresh_or_resent(&row, "t2:m1", &member(), Some(&sent), true).map(|r| (r.brief, r.stamp)), Some((None, Some(7))), "another turn's frame");
         let kept = serde_json::to_string(&sent).unwrap();
@@ -1403,7 +1427,7 @@ mod tests {
             }
             let row = self.row(thread).await;
             let turn = row.turn.expect("a turn");
-            let start = pill_proto::command::TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false };
+            let start = pill_proto::command::TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false };
             self.hub(Command::HubTurnStarted(start)).await;
             for message in row.queued.iter().map(|m| m.id.clone()) {
                 self.hub(Command::HubQueuedSent(pill_proto::command::QueuedOne { thread: thread.clone(), message })).await;

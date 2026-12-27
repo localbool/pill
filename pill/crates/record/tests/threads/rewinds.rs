@@ -58,6 +58,7 @@ fn started(thread: &ThreadId, turn: &TurnId, after: u64, message: Option<&str>) 
         sandbox_provider: None,
         sandbox_workspace: None,
         in_vm: false,
+        node_begun: false,
     })
 }
 

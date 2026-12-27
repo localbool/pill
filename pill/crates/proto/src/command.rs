@@ -7490,6 +7490,13 @@ pub struct TurnStart {
     /// false, so a command asked before it existed is the same command still.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
     pub in_vm: bool,
+    /// Its node began it by itself (a helper's run, a harness waking itself):
+    /// the hub says only where it found it running, and placed nothing, so
+    /// `node` is never [`crate::Thread::turn_node`]. Never told by `message`,
+    /// which a carry-on the hub does place may leave out too. Left out when
+    /// false, as `in_vm` is.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
+    pub node_begun: bool,
 }
 
 /// A turn ended, and how.

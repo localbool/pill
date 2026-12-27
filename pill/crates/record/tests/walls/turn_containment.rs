@@ -83,7 +83,7 @@ impl Lab {
 
     fn start(&self, thread: &ThreadId) -> TurnStart {
         let turn = self.row(thread).turn.expect("a turn, running");
-        TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false }
+        TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false }
     }
 
     /// The hub says the running turn is on the machine, in its VM or not.
@@ -543,5 +543,39 @@ fn a_helper_is_on_its_own_node_only_where_the_hub_placed_it() {
         let placed = Thread { turn_node: Some(lab.mac.clone()), ..on_mac };
         assert_eq!(held(&placed), in_vm.then_some(Kept::Vm), "placed by the hub");
         assert_eq!(held(&Thread { helper_of_turn: None, ..placed }), None, "placed by the hub, in no turn of its parent's");
+    }
+}
+
+/// A turn its node began by itself, which the hub says it found on the
+/// machine, is one the hub placed nowhere: work the turn before left in a
+/// sandbox, or its parent's harness in a VM there, may run it. So a helper's
+/// is held beside whom it helps, where one the hub sends there is not.
+#[test]
+fn a_turn_its_node_began_is_placed_nowhere_though_the_hub_names_the_machine() {
+    for node_begun in [true, false] {
+        let mut lab = lab();
+        let parent = lab.thread(Some(ExecTarget::SandboxAuto));
+        lab.wanted(&parent);
+        lab.in_sandbox(&parent);
+        let helps = lab.helper_of(&parent);
+        lab.in_sandbox(&helps);
+        lab.works(&helps, true, Some(lab.provider.clone()));
+        lab.ends(&helps);
+        lab.set(&helps, Some(lab.on()));
+        lab.wanted(&helps);
+        let row = lab.row(&helps);
+        assert!(row.holds_work && row.turn_in_sandbox && row.turn_unsaid, "the premise: {row:?}");
+        for in_vm in [false, true] {
+            let said = TurnStart { node: Some(lab.mac.clone()), in_vm, node_begun, ..lab.start(&helps) };
+            lab.w.hub(Command::HubTurnStarted(said)).unwrap();
+            let row = lab.row(&helps);
+            assert_eq!((row.node.as_ref(), row.turn_node.is_some(), row.turn_in_vm), (Some(&lab.mac), !node_begun, in_vm), "{row:?}");
+            let kept = match (in_vm, node_begun) {
+                (true, _) => Some(Kept::Vm),
+                (false, true) => Some(Kept::Sandbox),
+                (false, false) => None,
+            };
+            assert_eq!(lab.with_helped(&helps), kept, "begun by its node: {node_begun}, in a VM: {in_vm}");
+        }
     }
 }

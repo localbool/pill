@@ -6597,15 +6597,19 @@ pub struct Thread {
     /// (`hub.turn_started`, `hub.turn_begun`), by its id: it runs in a cloud
     /// sandbox even where the thread's target, changed as it was placed,
     /// allows none, so nothing else on the row says one (`turn_in_sandbox`
-    /// stays false). Read only against the turn it names, running or, while
-    /// `holds_work`, just over; never by itself.
+    /// stays false). Read against the turn it names, running or, while
+    /// `holds_work`, just over, for where the thread runs. Kept past that turn
+    /// until the next is placed, for what may be left of it there, or until
+    /// its parent on a machine gives it, idle, a task there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_off_machines: Option<TurnId>,
     /// The node the hub said it placed the turn running now, or the last
-    /// one, on (`hub.turn_started` naming it). None for a turn it placed on
-    /// none, or has not said of yet, and for one its harness or its parent's
-    /// began by itself: such a turn runs wherever that harness does, whatever
-    /// `node` says from before. Unlike `helper_of_turn`, nothing its parent
+    /// one, on (`hub.turn_started` naming it, of a turn it sent). None for a
+    /// turn it placed on none, or has not said of yet, and for one its
+    /// harness or its parent's began by itself, though the hub names the node
+    /// it found it on (`hub.turn_begun`, or `hub.turn_started` with
+    /// `node_begun`): such a turn runs wherever that harness does, whatever
+    /// `node` says. Unlike `helper_of_turn`, nothing its parent
     /// asks for but a new task changes it. What says a helper runs on its
     /// own node, never in the sandbox or Isolated VM of the thread it helps.
     #[serde(default, skip_serializing_if = "Option::is_none")]

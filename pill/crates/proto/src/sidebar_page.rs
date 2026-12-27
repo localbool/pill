@@ -570,14 +570,26 @@ impl SidebarPage {
         self.approved.iter().any(|a| a.closure_sha256 == closure && &a.node == node)
     }
 
-    /// Keeps an approval, once, the oldest dropped past the most kept.
+    /// Keeps an approval, once. Past the most kept, the oldest that none of
+    /// its live actions runs by is dropped first; only with none left, the
+    /// oldest of all. Never the one just given: a publish approves its
+    /// actions before they are the live ones.
     pub fn approve(&mut self, approval: SidebarPageApproval) -> bool {
         if self.approves(&approval.closure_sha256, &approval.node) {
             return false;
         }
+        let mut over = (self.approved.len() + 1).saturating_sub(SIDEBAR_PAGE_APPROVALS_KEPT);
+        if over > 0 {
+            let actions = &self.actions;
+            self.approved.retain(|kept| {
+                let live = actions.iter().any(|a| a.closure_sha256 == kept.closure_sha256 && a.target_node.as_ref() == Some(&kept.node));
+                let drops = over > 0 && !live;
+                over -= usize::from(drops);
+                !drops
+            });
+            self.approved.drain(..over);
+        }
         self.approved.push(approval);
-        let over = self.approved.len().saturating_sub(SIDEBAR_PAGE_APPROVALS_KEPT);
-        self.approved.drain(..over);
         true
     }
 }
@@ -2774,6 +2786,10 @@ mod tests {
         dataset.refreshing_since = None;
         dataset.waiting = Some("Will refresh when Studio is back".into());
         assert_eq!(dataset.state_at(2_500), SidebarPageDatasetState::Fresh);
+    }
+
+    #[test]
+    fn approvals_past_the_most_kept_go_oldest_first_those_a_live_action_runs_by_last() {
         let mut page = SidebarPage {
             id: "spg_01JD0000000000000000000001".parse().unwrap(),
             project: None,
@@ -2802,6 +2818,7 @@ mod tests {
             created_rev: Revision::ZERO,
         };
         let member: MemberId = "mem_01JD0000000000000000000001".parse().unwrap();
+        let closure = |n: usize| format!("sha256:{n:064}");
         for n in 0..(SIDEBAR_PAGE_APPROVALS_KEPT + 3) {
             assert!(page.approve(SidebarPageApproval { closure_sha256: format!("sha256:{n:064}"), node: node(), by: member.clone(), at: 0 }));
         }
@@ -2809,7 +2826,34 @@ mod tests {
         assert!(!page.approves(&format!("sha256:{:064}", 0), &node()), "the oldest went first");
         let newest = format!("sha256:{:064}", SIDEBAR_PAGE_APPROVALS_KEPT + 2);
         assert!(page.approves(&newest, &node()));
-        assert!(!page.approve(SidebarPageApproval { closure_sha256: newest, node: node(), by: member, at: 1 }), "kept once");
+        assert!(!page.approve(SidebarPageApproval { closure_sha256: newest, node: node(), by: member.clone(), at: 1 }), "kept once");
+
+        // One a live action runs by outlasts any number that none does, on
+        // its own node alone.
+        let given = |page: &mut SidebarPage, n: usize| assert!(page.approve(SidebarPageApproval { closure_sha256: closure(n), node: node(), by: member.clone(), at: 0 }));
+        let live = |n: usize, node: NodeId| SidebarPageAction { name: format!("a{n}"), closure_sha256: closure(n), target_node: Some(node), ..Default::default() };
+        let elsewhere: NodeId = "nod_01JD0000000000000000000099".parse().unwrap();
+        page.approved.clear();
+        page.actions = vec![live(0, node()), live(1, elsewhere)];
+        for n in 0..(SIDEBAR_PAGE_APPROVALS_KEPT * 3) {
+            given(&mut page, n);
+            assert!(page.approves(&closure(n), &node()), "the one just given is kept");
+        }
+        assert_eq!(page.approved.len(), SIDEBAR_PAGE_APPROVALS_KEPT);
+        assert!(page.approves(&closure(0), &node()), "a live action's, though the oldest");
+        assert!(!page.approves(&closure(1), &node()), "live on another node");
+        assert!(!page.approves(&closure(SIDEBAR_PAGE_APPROVALS_KEPT * 2), &node()) && page.approves(&closure(SIDEBAR_PAGE_APPROVALS_KEPT * 2 + 1), &node()), "of the rest, the oldest went first");
+
+        // All of them live: the oldest goes, for the one just given, which a
+        // publish approves before its actions are the live ones.
+        page.approved.clear();
+        page.actions = (0..SIDEBAR_PAGE_APPROVALS_KEPT).map(|n| live(n, node())).collect();
+        for n in 0..=SIDEBAR_PAGE_APPROVALS_KEPT {
+            given(&mut page, n);
+        }
+        assert_eq!(page.approved.len(), SIDEBAR_PAGE_APPROVALS_KEPT);
+        assert!(!page.approves(&closure(0), &node()) && page.approves(&closure(1), &node()));
+        assert!(page.approves(&closure(SIDEBAR_PAGE_APPROVALS_KEPT), &node()), "never the one just given");
     }
 
     #[test]

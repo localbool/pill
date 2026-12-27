@@ -11924,6 +11924,7 @@ mod silent_cut_tests {
                     sandbox_provider: None,
                     sandbox_workspace: None,
                     in_vm: false,
+                    node_begun: false,
                 }),
                 _ => Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false }),
             };

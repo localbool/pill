@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use common::*;
 use pill_proto::transcript::EntryBody;
-use pill_proto::wire::{Applied, ContextFrame, EntryFrame, HubFrame, NodeFrame, StartTurn, TurnOutcome, CROSS_HARNESS_HANDOFF_FEATURE, SESSION_ROTATION_FEATURE, THREAD_ENTRY_FEATURE};
+use pill_proto::wire::{Applied, ContextFrame, EntryFrame, HubFrame, NodeFrame, StartTurn, TurnOutcome, CROSS_HARNESS_HANDOFF_FEATURE, DRAINING_SLOTS_FEATURE, SESSION_ROTATION_FEATURE, THREAD_ENTRY_FEATURE};
 use pill_proto::ThreadId;
 use serde_json::{json, Value};
 
@@ -295,8 +295,13 @@ const HANDOFF_FEATURES: &[&str] = &["durable_steer", THREAD_ENTRY_FEATURE, CROSS
 /// A thread in a-harness with one turn run and its reply, on a node that
 /// takes handoffs and rotates sessions; rotated by the member when asked.
 async fn handed_thread(client: &mut Client, node: &mut StandIn, rotate: bool) -> (String, ThreadId) {
+    handed_thread_in(client, node, "a-harness", rotate).await
+}
+
+/// [`handed_thread`], in `harness`.
+async fn handed_thread_in(client: &mut Client, node: &mut StandIn, harness: &str, rotate: bool) -> (String, ThreadId) {
     client.harness("b-harness");
-    let thread = client.created("thread.create", json!({ "title": "The assistant", "harness": "a-harness", "model": "m-1" }));
+    let thread = client.created("thread.create", json!({ "title": "The assistant", "harness": harness, "model": "m-1" }));
     let id: ThreadId = thread.parse().unwrap();
     client.done("thread.send", json!({ "thread": thread, "text": "Start the invoice export" }));
     let first = turn_of(node, &id).await;
@@ -660,6 +665,168 @@ async fn a_handoff_in_place_of_a_rotation_is_told_its_note_and_keeps_a_newer_one
         (generation(&row) == 1).then_some(row)
     });
     assert_eq!(row["rotation_pending"]["handoff_note"], "Newer: ship it.", "the newer note is kept: {row}");
+}
+
+const DRAINING_FEATURES: &[&str] = &["durable_steer", THREAD_ENTRY_FEATURE, CROSS_HARNESS_HANDOFF_FEATURE, SESSION_ROTATION_FEATURE, DRAINING_SLOTS_FEATURE];
+
+/// The node says whether `thread`'s harness works in the background: at rest
+/// with none (a node that says no `holds_background` holds some while warm).
+async fn holds_work(node: &mut StandIn, client: &mut Client, thread: &ThreadId, last_seq: u64, holds: bool) {
+    use pill_proto::wire::{LiveState, StateFrame};
+    node.send(&NodeFrame::State(StateFrame { thread: thread.clone(), state: if holds { LiveState::Warm } else { LiveState::Asleep }, at: now_ms(), last_seq, holds_work: holds, holds_background: holds })).await;
+    node.flush().await;
+    wait("word of its work", QUICK, || (client.thread(thread.as_str()).0["holds_work"].as_bool().unwrap_or(false) == holds).then_some(()));
+}
+
+/// The node says how much context `thread`'s session has in use, and its window.
+async fn in_use(node: &mut StandIn, client: &mut Client, thread: &ThreadId, used: u64, limit: u64) {
+    node.send(&NodeFrame::Context(ContextFrame { thread: thread.clone(), used: Some(used), limit: Some(limit), at: now_ms() })).await;
+    wait("its context, held", QUICK, || (client.thread(thread.as_str()).1["context_used"].as_u64() == Some(used)).then_some(()));
+}
+
+/// Sends `text` to the thread, to run in `harness`, and gives the turn.
+async fn go_on_in(client: &mut Client, node: &mut StandIn, id: &ThreadId, harness: &str, text: &str) -> StartTurn {
+    client.done("thread.send", json!({ "thread": id, "text": text, "execution_target": { "harness": harness, "model": "m-1" } }));
+    let turn = turn_of(node, id).await;
+    assert_eq!((turn.message.text.as_str(), turn.harness.as_deref()), (text, Some(harness)));
+    turn
+}
+
+/// A thread that left the stand-in (a harness that may be left draining,
+/// [`pill_proto::wire::drain_caps`]) working in the background, its slot
+/// draining, for a turn in b-harness now over (its last piece the sixth);
+/// then a rotation asked of it.
+async fn rotated_beside_a_draining_slot(client: &mut Client, node: &mut StandIn) -> (String, ThreadId) {
+    client.harness(STAND_IN);
+    let (thread, id) = handed_thread_in(client, node, STAND_IN, false).await;
+    in_use(node, client, &id, 5_000, 200_000).await;
+    holds_work(node, client, &id, 3, true).await;
+    let away = go_on_in(client, node, &id, "b-harness", "Go on in b").await;
+    let left = away.handoff.as_ref().expect("handed over");
+    assert!(left.drains && left.from_slot.as_deref() == Some("fg:mock"), "the premise: it drains");
+    begun(node, &id, &away, 4, false).await;
+    wait("the session, started by the handoff", QUICK, || (generation(&client.thread(&thread).0) == 1).then_some(()));
+    node.send(&NodeFrame::Entry(reply(&id, 5, "Done in b."))).await;
+    ended_at(node, &id, 6).await;
+    client.at_rest(&thread, 4, SOON);
+    holds_work(node, client, &id, 6, false).await;
+    in_use(node, client, &id, 40_000, 50_000).await;
+    client.done("thread.rotate", json!({ "thread": thread, "handoff": "Export half done." }));
+    (thread, id)
+}
+
+/// A rotation asked while the harness a thread left still drains its
+/// background work: going back takes up that live session, its work never
+/// cut off, so no session started and the rotation is owed still, its note
+/// told to nobody yet. It waits for that work, and the first turn after it
+/// is the fresh one, told the note.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_draining_slot_taken_up_again_leaves_the_rotation_pending() {
+    let (_scratch, _hub, mut client, mut node) = world("session-rotation-draining", DRAINING_FEATURES).await;
+    let (thread, id) = rotated_beside_a_draining_slot(&mut client, &mut node).await;
+    let owed = |client: &mut Client, when: &str| {
+        let (row, _) = client.thread(&thread);
+        assert_eq!((generation(&row), &row["rotation_pending"]["handoff_note"]), (1, &json!("Export half done.")), "{when}: {row}");
+    };
+
+    let back = go_on_in(&mut client, &mut node, &id, STAND_IN, "Back to it").await;
+    let home = back.handoff.as_ref().expect("a handoff back");
+    assert!(home.delta.is_some(), "its live session is taken up again");
+    assert!(!back.fresh_session && back.rotation_brief.is_none(), "no fresh session is asked for");
+    assert!(!context(&back).contains("Handoff note from pill.dev") && !context(&back).contains("Export half done."), "nor told it is one: {}", context(&back));
+    begun(&mut node, &id, &back, 7, false).await;
+    // What that session had in use as it was left, of its own model's window
+    // (one not known has the least assumed), nothing of b-harness's.
+    let (_, hub_side) = client.thread(&thread);
+    assert_eq!((hub_side["context_used"].as_u64(), hub_side["context_limit"].as_u64()), (Some(5_000), Some(128_000)), "{hub_side}");
+    node.send(&NodeFrame::Entry(reply(&id, 8, "Back in it."))).await;
+    ended_at(&mut node, &id, 9).await;
+    client.at_rest(&thread, 7, SOON);
+    owed(&mut client, "taken up again");
+
+    // Its work goes on: so does its session.
+    holds_work(&mut node, &mut client, &id, 9, true).await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Still at it?" }));
+    let busy = turn_of(&mut node, &id).await;
+    assert!(busy.handoff.is_none() && !busy.fresh_session, "never over the work it holds");
+    begun(&mut node, &id, &busy, 10, false).await;
+    ended_at(&mut node, &id, 11).await;
+    client.at_rest(&thread, 10, SOON);
+    owed(&mut client, "its work running");
+
+    // Done: the rotation is taken.
+    holds_work(&mut node, &mut client, &id, 11, false).await;
+    client.done("thread.send", json!({ "thread": thread, "text": "And now?" }));
+    let fresh = turn_of(&mut node, &id).await;
+    assert!(fresh.fresh_session && brief(&fresh).contains("Export half done."), "{}", brief(&fresh));
+    begun(&mut node, &id, &fresh, 12, true).await;
+    let row = wait("the fresh session, noted", QUICK, || {
+        let (row, _) = client.thread(&thread);
+        (generation(&row) == 2).then_some(row)
+    });
+    assert!(row.get("rotation_pending").is_none(), "{row}");
+}
+
+/// The hub started again before the node answered the turn that took up the
+/// draining slot hands that very turn again, knowing of no slot to take up
+/// by then: the node had it already, so its answer starts no session, and
+/// the rotation is owed still.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_draining_slot_taken_up_again_leaves_the_rotation_pending_when_sent_again() {
+    let scratch = Scratch::new("session-rotation-draining-again");
+    let mut hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    let (node_id, node_key) = hub.pair("the laptop");
+    let mut node = match StandIn::hello_full(&hub.address(), &node_id, &node_key, None, false, DRAINING_FEATURES).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    };
+    let (thread, id) = rotated_beside_a_draining_slot(&mut client, &mut node).await;
+    let back = go_on_in(&mut client, &mut node, &id, STAND_IN, "Back to it").await;
+    assert!(back.handoff.as_ref().is_some_and(|home| home.delta.is_some()), "the premise: taken up again");
+    node.close().await;
+    hub.stop();
+    hub.start_again();
+    let mut client = hub.client();
+    let mut node = match StandIn::hello_full(&hub.address(), &node_id, &node_key, Some(std::slice::from_ref(&id)), false, DRAINING_FEATURES).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("not welcomed again: {why}"),
+    };
+    let again = turn_of(&mut node, &id).await;
+    assert_eq!(again.id, back.id, "the same turn, handed again");
+    assert!(!context(&again).contains("Export half done."), "told no note: {}", context(&again));
+    begun(&mut node, &id, &again, 7, false).await;
+    ended_at(&mut node, &id, 8).await;
+    client.at_rest(&thread, 7, SOON);
+    let (row, _) = client.thread(&thread);
+    assert_eq!((generation(&row), &row["rotation_pending"]["handoff_note"]), (1, &json!("Export half done.")), "{row}");
+}
+
+/// The same, its work done before it went back: the session it left there is
+/// from before the rotation, so it is never resumed, however short the
+/// detour. The harness starts afresh, told the note, and the rotation is done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_drained_slot_is_not_resumed_with_a_rotation_pending() {
+    let (_scratch, _hub, mut client, mut node) = world("session-rotation-drained", DRAINING_FEATURES).await;
+    let (thread, id) = rotated_beside_a_draining_slot(&mut client, &mut node).await;
+    let drained = pill_proto::wire::SlotDrained { thread: id.clone(), slot_id: "fg:mock".into(), harness: STAND_IN.into(), tasks: Vec::new(), lost: false, kept: false, generation: 0 };
+    node.send(&NodeFrame::SlotDrained(drained)).await;
+    node.flush().await;
+    // Read behind it, on the same connection.
+    node.send(&NodeFrame::Entry(reply(&id, 7, "Nothing more."))).await;
+    node.until("the piece behind it, acknowledged", |frame| acked(frame, &id, 7)).await;
+
+    let back = go_on_in(&mut client, &mut node, &id, STAND_IN, "Back to it").await;
+    let home = back.handoff.as_ref().expect("a handoff back");
+    assert!(home.delta.is_none(), "never resumed: it was left before the rotation was asked");
+    assert!(home.earlier.contains("Done in b."), "the whole conversation instead: {}", home.earlier);
+    assert!(context(&back).contains("[Handoff note from pill.dev]") && context(&back).contains("Export half done."), "{}", context(&back));
+    begun(&mut node, &id, &back, 8, false).await;
+    let row = wait("the session, started by the handoff", QUICK, || {
+        let (row, _) = client.thread(&thread);
+        (generation(&row) == 2).then_some(row)
+    });
+    assert!(row.get("rotation_pending").is_none(), "{row}");
 }
 
 /// The member's message as the harness was given it, written at `seq`.

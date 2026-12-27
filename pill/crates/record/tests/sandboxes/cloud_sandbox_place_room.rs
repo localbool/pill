@@ -139,7 +139,7 @@ impl Lab {
     fn placed(&mut self, thread: &ThreadId, node: Option<&NodeId>) -> Result<Applied, Rejected> {
         let turn = self.row(thread).turn.expect("a turn, running");
         let sandbox_provider = node.is_none().then(|| self.cloud.clone());
-        self.w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: node.cloned(), harness: None, model: None, after: None, place: None, message: None, sandbox_provider, sandbox_workspace: None, in_vm: false }))
+        self.w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: node.cloned(), harness: None, model: None, after: None, place: None, message: None, sandbox_provider, sandbox_workspace: None, in_vm: false, node_begun: false }))
     }
 
     fn ends(&mut self, thread: &ThreadId) {

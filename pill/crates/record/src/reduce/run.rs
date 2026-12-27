@@ -8092,7 +8092,17 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     let directed = super::direct::down(ctx, parent, &helper)?;
     // Its parent's harness runs the task where it is, though a turn the hub
     // placed runs still: from here the hub's word says nothing of where.
-    if helper.turn_reply_on != on || helper.helper_of_turn != of_turn || helper.directed_by != directed || helper.turn_node.is_some() {
+    // Nor of the cloud sandbox it was last placed in, where it is idle and
+    // its parent is in none: the hub lets no machine run one a sandbox's
+    // link still runs (`Runner::on_helper`), and says nothing of a run on a
+    // machine, so it would be held there for good. Still running or at work
+    // there, or asked for from a sandbox (it may wait in the queue, that link
+    // its runner still, as its parent moves), it stays held.
+    let leaves_sandbox = helper.turn_off_machines.is_some() && helper.state != ThreadState::Running && !helper.holds_work && !super::containment::left_off_machines(parent);
+    if leaves_sandbox {
+        helper.turn_off_machines = None;
+    }
+    if leaves_sandbox || helper.turn_reply_on != on || helper.helper_of_turn != of_turn || helper.directed_by != directed || helper.turn_node.is_some() {
         helper.turn_reply_on = on;
         helper.helper_of_turn = of_turn;
         helper.directed_by = directed;
@@ -9057,7 +9067,9 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     // Said now: what it takes is the message named, or, naming none, nothing
     // that waits in the queue.
     row.turn_unsaid = false;
-    row.turn_node = a.node.clone();
+    // Only where the hub placed it: one its node began runs wherever its
+    // harness does, on that node or in a VM or sandbox there.
+    row.turn_node = a.node.clone().filter(|_| !a.node_begun);
     // Handed on: no longer held for its harness's account lease.
     row.lease_wait = None;
     if let Some(message) = &a.message {
