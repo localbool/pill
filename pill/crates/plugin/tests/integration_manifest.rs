@@ -10407,6 +10407,12 @@ fn a_run_folder_is_an_audited_built_in_clis_alone() {
         assert_eq!(on.runtime.run_folder, Some(rule));
         assert_eq!(on.check(None, true), Ok(()));
         assert_eq!(serde_json::to_value(&on).unwrap()["runtime"]["run_folder"], json!(word));
+        // Never beside a call's own files, which a run starts among.
+        let mut given = with("open_source_cli", true, json!(word));
+        set(&mut given, &["runtime", "allow_input_files"], json!(true));
+        says(&parse(given.clone()).check(None, true).unwrap_err(), "runtime.allow_input_files is never with runtime.run_folder");
+        set(&mut given, &["runtime", "allow_input_files"], json!(false));
+        assert!(parse(given).check(None, true).is_ok(), "{word}: off is no opt-in");
         // The same package, read as one Pill does not ship.
         says(&on.check(None, false).unwrap_err(), RUN_FOLDER_BUILT_IN_ONLY);
         for (tier, built_in) in [("custom", false), ("custom", true), ("open_source_cli", false)] {
@@ -10432,6 +10438,59 @@ fn a_run_folder_is_an_audited_built_in_clis_alone() {
         let audit = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("AUDIT.md")).unwrap();
         assert!(audit.contains("runtime.run_folder") && audit.contains("Traced on"), "{folder}'s AUDIT.md says what it looks for where it starts");
     }
+}
+
+/// `runtime.allow_input_files` (`itm_01MAV1TTW6DE80AX90GWEYV67J`, P1-1) is
+/// a CLI's own word that its runs may be given files: left out it is
+/// `false`; an MCP server never says it, either way; `true` needs a level
+/// above `read_only`, or no list. `runtime.blocked_input_files` goes only
+/// with it, each entry one name or a path from the top. Cloudflare alone
+/// says either among the built-ins.
+#[test]
+fn input_files_are_a_clis_own_word_and_cloudflares_alone() {
+    let with = |mut raw: Value, field: &str, value: Value| {
+        set(&mut raw, &["runtime", field], value);
+        raw
+    };
+    let plain = parse(cli_manifest());
+    assert!(!plain.runtime.allow_input_files() && plain.runtime.blocked_input_files.is_empty(), "left out: none");
+    let written = serde_json::to_value(&plain).unwrap();
+    assert!(written["runtime"].get("allow_input_files").is_none() && written["runtime"].get("blocked_input_files").is_none(), "left out stays out");
+    let on = with(cli_manifest(), "allow_input_files", json!(true));
+    let blocking = parse(with(on.clone(), "blocked_input_files", json!(["tool.config.ts", "/package.json", "/a/b.c"])));
+    for taking in [parse(on.clone()), blocking] {
+        assert!(taking.runtime.allow_input_files());
+        assert_eq!(taking.check(None, false), plain.check(None, false));
+        assert_eq!(serde_json::from_value::<IntegrationManifest>(serde_json::to_value(&taking).unwrap()).unwrap(), taking);
+    }
+    for bad in ["", "/", "a/b", "./a", "../a", "/../a", "/a/../b", "*.ts", "a?", "~/a", "a\\b", "c:a", "a "] {
+        says(&parse(with(on.clone(), "blocked_input_files", json!([bad]))).check(None, false).unwrap_err(), "runtime.blocked_input_files[0]");
+    }
+    says(&parse(with(on.clone(), "blocked_input_files", json!(["a", "a"]))).check(None, false).unwrap_err(), "runtime.blocked_input_files lists an entry twice");
+    let many: Vec<String> = (0..65).map(|n| format!("f{n}")).collect();
+    says(&parse(with(on, "blocked_input_files", json!(many))).check(None, false).unwrap_err(), "runtime.blocked_input_files names 65 files: at most 64");
+    for off in [cli_manifest(), with(cli_manifest(), "allow_input_files", json!(false))] {
+        says(&parse(with(off, "blocked_input_files", json!(["a"]))).check(None, false).unwrap_err(), "runtime.blocked_input_files is only with runtime.allow_input_files true");
+    }
+    // A dead opt-in: no run at read-only is given any.
+    let only_reads = |value: Value| {
+        let mut raw = with(cli_manifest(), "allow_input_files", value);
+        set(&mut raw, &["runtime", "capability_tiers"], json!(["read_only"]));
+        parse(raw).check(None, false).err().unwrap_or_default()
+    };
+    says(&only_reads(json!(true)), "runtime.allow_input_files gives no read_only call any file");
+    assert!(only_reads(json!(false)).iter().all(|why| !why.contains("allow_input_files")));
+    for value in [json!(true), json!(false)] {
+        let mut stdio = with(cli_manifest(), "allow_input_files", value.clone());
+        set(&mut stdio, &["runtime", "mode"], json!("stdio_mcp"));
+        remove(&mut stdio, &["triggers"]);
+        says(&parse(stdio).check(None, false).unwrap_err(), "runtime.allow_input_files is for runtime.mode cli alone");
+        says(&wrong(with(remote_manifest(), "allow_input_files", value)), "runtime.allow_input_files is for runtime.mode cli alone");
+    }
+    assert!(IntegrationManifest::from_value(with(cli_manifest(), "allow_input_files", json!("true"))).is_err(), "a boolean, never text");
+    // The built-ins: whatever else may take files is looked at first.
+    let opted: Vec<String> = shipped().into_iter().filter(|(_, manifest)| manifest.runtime.allow_input_files.is_some() || !manifest.runtime.blocked_input_files.is_empty()).map(|(folder, _)| folder).collect();
+    assert_eq!(opted, vec!["cloudflare".to_owned()]);
 }
 
 /// INT-10 N1: `runtime.allow_read_only_stdin` is a CLI's own word that a

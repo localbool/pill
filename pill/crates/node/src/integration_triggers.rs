@@ -419,7 +419,7 @@ async fn poll_once(runner: &Runner, mcp: Option<&McpHost>, store: &TriggerStore,
 
 /// One run of the integration's program for a trigger, as any call is.
 async fn run_for_trigger(runner: &Runner, spec: IntegrationRunSpec) -> Result<IntegrationRunOutput, PollMiss> {
-    match runner.answer(IntegrationOp::Exec { run: spec, timeout_ms: TRIGGER_POLL_TIMEOUT_MS, max_output_bytes: EXEC_OUTPUT_MOST, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+    match runner.answer(IntegrationOp::Exec { run: spec, timeout_ms: TRIGGER_POLL_TIMEOUT_MS, max_output_bytes: EXEC_OUTPUT_MOST, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
         IntegrationResult::Ran(out) => Ok(out),
         IntegrationResult::Refused { reason } => Err(PollMiss::Failed(runner.redact(&reason))),
         _ => Err(PollMiss::Failed("the poll answered something else".into())),

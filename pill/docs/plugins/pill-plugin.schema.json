@@ -1855,6 +1855,8 @@
           "tier_subcommands",
           "allow_read_only_stdin",
           "run_folder",
+          "allow_input_files",
+          "blocked_input_files",
           "tier_runtime",
           "proxy_max_tier",
           "output_redaction"
@@ -2440,6 +2442,26 @@
           "default": false,
           "description": "For `mode: cli` alone: a call held to `read_only` (its grant, its profile, or a call from elsewhere held down by `proxy_max_tier`) may pipe its own standard input (`integration_exec`'s `stdin`). Left out, a read-only call given any `stdin`, an empty one included, is refused on the hub and again on the hosting node before anything runs: a tool reading a script, a query or a request body from its standard input would act on words no `tier_subcommands.read_only` prefix ever saw. Only for a CLI whose read-only subcommands read their input as data (Betterleaks' `stdin` and `redact`); `true` needs `capability_tiers` to offer `read_only` when it names levels. Never on an MCP server."
         },
+        "allow_input_files": {
+          "type": "boolean",
+          "default": false,
+          "description": "For `mode: cli` alone: a call may give its run files (`integration_exec`'s `input_files`), put in the folder it starts in. Left out, a call given any is refused on the hub before one is read and again on the hosting node: a CLI that runs a configuration file it finds in its working folder, or expands an argument from one (`@file`), would undo every block above. Only for a CLI whose work is files (a build deployed), once what it reads from that folder by itself was looked at, with what must stay out in `blocked_input_files`. Never at `read_only`, never beside a secret lease or a call that waits on a member's approval. `true` needs `capability_tiers` to offer a level above `read_only` when it names levels. Never with `run_folder`, as the run starts where its files are put, and never on an MCP server."
+        },
+        "blocked_input_files": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "description": "With `allow_input_files: true` alone: files no call may give its run, any letters' case. `cloudflare.config.ts`, a bare name, is blocked at any depth; `/package.json`, a path from the top of the run's folder, there alone. Either blocks a folder of that name with all it holds. No wildcards. No run is ever given `.git`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `bunfig.toml`, `.env`, `.env.*` or `.envrc`, at any depth: leave those out.",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "pattern": "^([^/\\\\:*?\\[\\]{}\\x00-\\x1f]*[^/\\\\:*?\\[\\]{}\\s\\x00-\\x1f]|(/[^/\\\\:*?\\[\\]{}\\x00-\\x1f]*[^/\\\\:*?\\[\\]{}\\s\\x00-\\x1f])+)$",
+            "not": {
+              "pattern": "(^|/)\\.+(/|$)|^/?~"
+            }
+          }
+        },
         "tier_runtime": {
           "description": "Per level, the long flags and variables pill pins on an agent's run at that level, the tool's own switch holding the level: `{ \"read_only\": { \"env\": { \"WACLI_READONLY\": \"1\" } } }` (wacli), `{ \"read_only\": { \"args\": [\"--mode=read\"] } }` (a tool whose switch is a flag). The flags go after the profile's own flag, ahead of every word of the caller's; the variables are set beside `env_overrides` (never one it, a profile, a secret, the isolation or the telemetry baseline sets). A run whose caller's level is unknown takes the lowest level offered. A caller may never pass a flag any level pins. Never on the host's own setup steps (sign-in, tests). For a `cli`, or a `stdio_mcp` server, which the hub then hosts once more for each level that pins something (`{ \"read_only\": { \"args\": [\"--read-only\"] } }`, Microsoft 365); its Read-only calls are still held to tools it lists as read-only. With `capability_tiers`.",
           "type": "object",
@@ -2645,7 +2667,9 @@
                   "env_overrides": false,
                   "output_redaction": false,
                   "allow_read_only_stdin": false,
-                  "run_folder": false
+                  "run_folder": false,
+                  "allow_input_files": false,
+                  "blocked_input_files": false
                 }
               }
             ]
@@ -2737,7 +2761,82 @@
               "non_path_flags": false,
               "non_path_positionals": false,
               "allow_read_only_stdin": false,
+              "run_folder": false,
+              "allow_input_files": false,
+              "blocked_input_files": false
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "required": [
+              "blocked_input_files"
+            ],
+            "properties": {
+              "blocked_input_files": {
+                "minItems": 1
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "required": [
+              "allow_input_files"
+            ],
+            "properties": {
+              "allow_input_files": {
+                "const": true
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "allow_input_files": {
+                "const": true
+              }
+            },
+            "required": [
+              "allow_input_files"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
               "run_folder": false
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "allow_input_files": {
+                "const": true
+              },
+              "capability_tiers": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "allow_input_files",
+              "capability_tiers"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "capability_tiers": {
+                "contains": {
+                  "enum": [
+                    "standard",
+                    "admin"
+                  ]
+                }
+              }
             }
           }
         },

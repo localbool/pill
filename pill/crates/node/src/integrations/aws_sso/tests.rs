@@ -405,7 +405,7 @@ async fn a_run_gets_minted_credentials_in_its_environment_and_every_token_is_scr
     let runner = runner(&dir);
     let mock = serve("zz-exec-1", Mock::default()).await;
     keep_session(&runner, "zz-exec-1", 3600, &[]);
-    let out = match runner.answer(IntegrationOp::Exec { run: spec("zz-exec-1"), timeout_ms: 10_000, max_output_bytes: 64 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+    let out = match runner.answer(IntegrationOp::Exec { run: spec("zz-exec-1"), timeout_ms: 10_000, max_output_bytes: 64 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
         IntegrationResult::Ran(out) => out,
         other => panic!("{other:?}"),
     };
@@ -416,7 +416,7 @@ async fn a_run_gets_minted_credentials_in_its_environment_and_every_token_is_scr
     assert!(out.stdout.contains("key=[REDACTED] secret=[REDACTED] token=[REDACTED] region=eu-west-1"), "the credentials reached the program: {}", out.stdout);
     assert!(out.stdout.contains("leaked=[REDACTED] [REDACTED] [REDACTED]"), "{}", out.stdout);
     // A second run within the credentials' time mints nothing again.
-    assert!(matches!(runner.answer(IntegrationOp::Exec { run: spec("zz-exec-1"), timeout_ms: 10_000, max_output_bytes: 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await, IntegrationResult::Ran(_)));
+    assert!(matches!(runner.answer(IntegrationOp::Exec { run: spec("zz-exec-1"), timeout_ms: 10_000, max_output_bytes: 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await, IntegrationResult::Ran(_)));
     assert_eq!(mock.lock().unwrap().roles, 1);
     assert_eq!(mock.lock().unwrap().refreshes, 0);
 }
@@ -454,7 +454,7 @@ async fn a_session_that_has_ended_asks_to_sign_in_again_and_keeps_the_profile() 
     keep_session(&runner, "zz-ended-1", -10, &[]);
     let before = kept(&runner);
     // An agent's run is refused with the plain word.
-    match runner.answer(IntegrationOp::Exec { run: spec("zz-ended-1"), timeout_ms: 10_000, max_output_bytes: 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+    match runner.answer(IntegrationOp::Exec { run: spec("zz-ended-1"), timeout_ms: 10_000, max_output_bytes: 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
         IntegrationResult::Refused { reason } => assert_eq!(reason, EXPIRED),
         other => panic!("{other:?}"),
     }

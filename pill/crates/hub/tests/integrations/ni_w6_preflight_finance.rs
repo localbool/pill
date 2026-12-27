@@ -605,7 +605,7 @@ async fn a_bigcapital_run_through_integration_exec_goes_once_on_its_fitting_yes(
         Greeted::Welcomed(stand_in, _) => stand_in,
         Greeted::Refused(why) => panic!("not welcomed: {why}"),
     };
-    const RUNS: [&str; 4] = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    const RUNS: [&str; 5] = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, pill_proto::integrations_exec::INTEGRATION_EXEC_INPUT_FILES_FEATURE];
     let mut laptop = dial(&RUNS).await;
     common::said_connected(&w.hub, &node).await;
     let made = w.member.created("thread.create", json!({ "title": "Books", "harness": "a-harness", "target": format!("node:{node}") }));
@@ -663,6 +663,25 @@ async fn a_bigcapital_run_through_integration_exec_goes_once_on_its_fitting_yes(
     assert!(refused.contains("takes no secret lease"), "{refused}");
     assert!(no_order(&mut laptop).await);
     assert!(!used(&w).await, "a call given a lease never spends its yes");
+
+    // Its yes, and a lease, are for its words alone: given files
+    // (`itm_01MAV1TTW6DE80AX90GWEYV67J`), it is refused before one is read,
+    // whatever its manifest says of them.
+    let given = async |id: &str, args: &[&str], lease: Option<&Value>| {
+        let mut call = json!({ "integration": "bigcapital", "args": args, "timeout_s": 20, "input_files": ["receipts"] });
+        if let Some(lease) = lease {
+            call["secret_lease"] = lease.clone();
+        }
+        let (_, refused) = Box::pin(w.hub.tools.call_as_thread(&runner, id, pill_hub::integrations::EXEC_TOOL, call)).await;
+        refused.expect("refused")
+    };
+    let refused = given("ni-w6-held-inputs", &journal, None).await;
+    assert!(refused.contains("takes no `input_files`") && refused.contains("a member's yes"), "{refused}");
+    let refused = given("ni-w6-lease-inputs", &["journals", "list"], Some(&lease)).await;
+    assert!(refused.contains("`secret_lease` takes no `input_files`"), "{refused}");
+    let asked = laptop.until("anything", |frame| matches!(frame, HubFrame::Integration(_) | HubFrame::ListFolder(_) | HubFrame::ReadFile(_)).then_some(()));
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(300), asked).await.is_err(), "no file is read and nothing is run");
+    assert!(!used(&w).await, "a call given files never spends its yes");
 
     // The laptop away: said so, the yes kept.
     laptop.close().await;

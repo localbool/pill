@@ -3304,7 +3304,7 @@ impl Worker {
         let profile = used.profile.as_ref().map(|row| row.id.clone());
         tokio::spawn(async move {
             let began = std::time::Instant::now();
-            let op = IntegrationOp::Exec { run: spec, timeout_ms, max_output_bytes: ROUTINE_PAYLOAD_MAX, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+            let op = IntegrationOp::Exec { run: spec, timeout_ms, max_output_bytes: ROUTINE_PAYLOAD_MAX, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
             let answer = files.integration_checked_for_profile(&host, profile.as_ref(), op, Duration::from_millis(timeout_ms) + crate::integrations::ANSWER_GRACE).await;
             let ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
             let _ = tx.send(Msg::PollDone(run, PollEnd { host, gate_node, integration, ms, result: poll_result(answer) }));

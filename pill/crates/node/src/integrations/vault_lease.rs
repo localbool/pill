@@ -1406,7 +1406,7 @@ esac
         unlocked(unlock_bw(&runner, PASSWORD, None, 60).await);
         let mut run = spec("bitwarden", "bw");
         run.argv = vec!["envcheck".into()];
-        match runner.answer(IntegrationOp::Exec { run, timeout_ms: 10_000, max_output_bytes: 4096, stdin: None, raw_stdout: false, ephemeral_secrets: BTreeMap::new() }).await {
+        match runner.answer(IntegrationOp::Exec { run, timeout_ms: 10_000, max_output_bytes: 4096, stdin: None, raw_stdout: false, ephemeral_secrets: BTreeMap::new(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Ran(out) => assert_eq!(out.stdout, "session=none\n"),
             other => panic!("{other:?}"),
         }
@@ -1450,7 +1450,7 @@ esac
     }
 
     async fn exec(runner: &Runner, run: IntegrationRunSpec, leased: BTreeMap<String, SecretString>) -> IntegrationResult {
-        runner.answer(IntegrationOp::Exec { run, timeout_ms: 10_000, max_output_bytes: 64 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: leased }).await
+        runner.answer(IntegrationOp::Exec { run, timeout_ms: 10_000, max_output_bytes: 64 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: leased, input_files: Vec::new(), input_spool: None }).await
     }
 
     #[tokio::test]

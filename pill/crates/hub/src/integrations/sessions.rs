@@ -2371,7 +2371,7 @@ async fn cli_stop(way: &WayIn, session: &IntegrationSessionRow, integration: &st
     let planned = super::plan_profile(&entry, profile.as_ref(), super::plan_run_for_tier(&entry, &slug, CapabilityTier::Standard, argv)?)?;
     let files = way.files().ok_or("the hub is still starting: retry")?;
     const RUN_MS: u64 = 60_000;
-    let op = IntegrationOp::Exec { run: planned, timeout_ms: RUN_MS, max_output_bytes: EXEC_OUTPUT_DEFAULT, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+    let op = IntegrationOp::Exec { run: planned, timeout_ms: RUN_MS, max_output_bytes: EXEC_OUTPUT_DEFAULT, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
     match files.integration_for_profile(&node, profile.as_ref().map(|row| &row.id), op, Duration::from_millis(RUN_MS) + super::ANSWER_GRACE).await? {
         IntegrationResult::Ran(out) if out.exit_code == Some(0) => Ok(Teardown::Stopped),
         IntegrationResult::Ran(out) => {

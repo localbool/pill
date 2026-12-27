@@ -548,7 +548,7 @@ keeps the defaults.
   calls the hosted server itself and never runs a program for it. So it has
   no `command`, `args`, `env_overrides`, `blocked_subcommands`,
   `blocked_flags`, `blocked_arg_prefixes`, `blocked_arg_substrings`, `blocked_flag_value_suffixes`, `block_dotted_flags`, `normalize_blocked_flags`, `block_bare_env_vars`, `block_coder_paths`, `non_path_flags`, `non_path_positionals`, `requires_socket_gate`,
-  `output_redaction`, `allow_read_only_stdin`, `run_folder`, program `install` or `triggers`, and it signs in with `remote_mcp_oauth`,
+  `output_redaction`, `allow_read_only_stdin`, `run_folder`, `allow_input_files`, `blocked_input_files`, program `install` or `triggers`, and it signs in with `remote_mcp_oauth`,
   with an API key (`api_key_guided`, sent as `auth.remote_mcp_api_key`
   says) or not at all (`none`). Its `remote_mcp_url` may name a `select`
   field of the way in, whole or by a `vars` part, for a vendor that runs
@@ -637,7 +637,36 @@ keeps the defaults.
   Pill keeps integrations in. A thread that may write no files, and a
   Windows machine, start it in an empty folder as ever. It needs a node
   that says `integration_run_folder`; to an older one the run is sent
-  without a folder, and a call that names one is told to update it.
+  without a folder, and a call that names one is told to update it. Never
+  with `allow_input_files`.
+- `allow_input_files` (a `cli` only): a call may give its run files
+  (`integration_exec`'s `input_files`), put in the folder it starts in.
+  Left out (`false`), a call given any is refused on the hub before one is
+  read, and again on the hosting node. That folder is otherwise empty, and
+  much rests on it: a tool that runs a configuration file it finds there,
+  or expands an argument from one (Azure's `@file`, ImageMagick's
+  `policy.xml`), would undo every block above. Set it only for a CLI whose
+  work is files (Cloudflare deploys a build), once you have looked at what
+  it reads from its working folder by itself, and at every flag that names
+  a file it then runs. A call given any runs in the OS's own sandbox as one
+  from elsewhere does, on the machine that keeps the integration too: it
+  names no path of that machine's, reaches only `permissions.network`, and
+  starts no shell, package manager or other program but its own and its
+  `exec_helpers`. A machine that cannot hold it there refuses the files.
+  `proxy_max_tier` does not apply to it there. `true` needs `capability_tiers` to offer a level
+  above `read_only` when it names levels: a read-only call is given none,
+  nor is one with a secret lease or one that waits on a member's approval,
+  since both are given for its words. Never with `run_folder`: a run given
+  files starts in the folder they are put in, so a call that names a
+  `folder` too is refused, and the hosting node refuses a run sent both.
+  Never on a `stdio_mcp` or `remote_mcp`.
+- `blocked_input_files` (with `allow_input_files: true`): files no call may
+  give its run, at most 64, any letters' case and never a wildcard. A bare
+  name (`cloudflare.config.ts`) is blocked at any depth; a path from `/`
+  (`/package.json`) at the top of the run's folder alone. Either blocks a
+  folder of that name with all it holds. The hub and the hosting node both
+  hold it. No run is ever given `.git`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`,
+  `bunfig.toml`, `.env`, `.env.*` or `.envrc`, at any depth: leave those out.
 - `proxy_max_tier`: the highest level a call from another machine or a
   sandbox runs at, whatever its grant (`read_only`, `standard` or `admin`).
   The hub holds the grant down to it before it reads `tier_subcommands`,
@@ -3188,9 +3217,17 @@ notes that only what the script prints goes on.
   node runs it as argv, in the profile's environment, and streams back
   scrubbed output.
 - **No credentials leave the hosting node.** The sandbox gets output, never
-  a key, a token or a config folder.
+  a key, a token or a config folder. Scrubbing holds what a program prints,
+  not what code of a caller's does with a key it can read: so a program is
+  given a caller's files only where its manifest takes them
+  (`runtime.allow_input_files`), never those its manifest says it would run
+  as code (`runtime.blocked_input_files`), and only in the sandbox below,
+  whichever machine the call comes from: no list of names covers all a
+  build tool runs, and there it starts no package manager or shell to run
+  them.
 - **A call from elsewhere runs in the OS's own sandbox.** On the hosting
-  node it runs in an empty folder of its own, and the OS holds it there:
+  node it runs in a folder of its own, empty but for the files its caller
+  gave it, and the OS holds it there:
   `sandbox-exec` on macOS (writes only to its own run and profile folders;
   no reads of pill's data or the person's private folders such as `~/.ssh`,
   `~/.aws`, `~/Documents` or `~/Library/Keychains`; `HOME` is moved there

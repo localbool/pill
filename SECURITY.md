@@ -837,6 +837,22 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   request body from its standard input would otherwise act on words no Read-only subcommand list
   ever saw. Only a CLI whose manifest says its Read-only subcommands read their input as data
   (`runtime.allow_read_only_stdin`: Betterleaks scans or scrubs it) takes it at Read-only.
+- **Files given to it.** A call may put files of its own thread's in the folder its program starts
+  in (`input_files`) only where the integration's manifest says so (`runtime.allow_input_files`:
+  Cloudflare alone among the built-ins), above Read-only, and never beside a secret lease or a call
+  that waits on a member's approval, which are given for the call's words. A tool's own
+  configuration read from there could undo what its manifest blocks, or run code beside its
+  credentials: so no run is given `.git`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `bunfig.toml`,
+  `.env`, `.env.*` or `.envrc`, nor what its manifest blocks (`runtime.blocked_input_files`:
+  Cloudflare's `cloudflare.config.*` and a top-level `package.json`). No list of names covers all
+  that a build tool runs as code (`cf deploy` installs what a given lockfile names), so every call
+  given files is held as this section says, one from a thread on the machine that keeps the
+  integration too: its own folder, the network its manifest names, and no shell, `npm` or other
+  program of the machine's. Its own interpreter still starts (Node, for `cf`). The machine refuses
+  files for a run not held so, and one that cannot hold a run is given none. A call there given no
+  files is not held: it runs as that machine's user, on what that user can read. The files are read
+  held to the thread's own folders, refused on the hub before one is read and again on the machine
+  that runs it, never executable, and gone when the run ends.
 - **What is left.** Said plainly:
   - Inside a tunnel's TLS the proxy sees nothing. A request whose `Host` names another site of the
     same CDN than its `server_name` does is the CDN's to refuse.

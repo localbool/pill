@@ -1736,6 +1736,28 @@ pub struct IntegrationRuntime {
     /// its own, removed as it ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_folder: Option<RunFolderRule>,
+    /// A call may give its run files (`integration_exec`'s `input_files`),
+    /// put in the folder it starts in: for a `cli` alone, offering a level
+    /// above `read_only` when it names its levels (none is given any at
+    /// read-only). Left out: `false`, and any call given some is refused on
+    /// the hub and again on the hosting node. Never with `run_folder`: the
+    /// run starts where its files are put. Only for a CLI whose work is
+    /// files (a build deployed), once what it reads from its working folder
+    /// by itself was looked at: a configuration it runs, or an argument it
+    /// expands (`@file`), undoes what the lists above block. See
+    /// [`Self::allow_input_files`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_input_files: Option<bool>,
+    /// Files no call may give its run, beside those no run is ever given
+    /// (`.git`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `bunfig.toml`, `.env`,
+    /// `.env.*`, `.envrc`), only with `allow_input_files`: at most
+    /// [`pill_proto::integrations_exec::BLOCKED_INPUT_FILES_MOST`], each a
+    /// bare name, blocked at any depth (`cloudflare.config.ts`), or a path
+    /// from the top of the run's folder, blocked there alone
+    /// (`/package.json`), any case, never a wildcard
+    /// ([`pill_proto::integrations_exec::blocked_input_file_check`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_input_files: Vec<String>,
     /// Per level, the flags and variables pill pins on a run at that level
     /// (`{"read_only": {"env": {"WACLI_READONLY": "1"}}}` for wacli,
     /// `{"read_only": {"args": ["--mode=read"]}}` for a tool whose switch
@@ -2046,6 +2068,12 @@ impl IntegrationRuntime {
     /// (`allow_read_only_stdin`).
     pub fn allow_read_only_stdin(&self) -> bool {
         self.allow_read_only_stdin.unwrap_or(false)
+    }
+
+    /// Whether a call above `read_only` may give its run files
+    /// (`allow_input_files`).
+    pub fn allow_input_files(&self) -> bool {
+        self.allow_input_files.unwrap_or(false)
     }
 
     /// Whether a caller's dotted flags are refused (`block_dotted_flags`).
@@ -6223,6 +6251,32 @@ impl IntegrationManifest {
         // Refused for a remote server above, with its other program fields.
         if runtime.run_folder.is_some() && runtime.mode == RuntimeMode::StdioMcp {
             wrong.push("runtime.run_folder is for runtime.mode cli alone: an MCP server is no thread's own, and starts in no thread's folder".into());
+        }
+        // Files given to a run: a CLI's own word, at a level above read-only,
+        // and what is blocked of them only where some are taken.
+        if let Some(allowed) = runtime.allow_input_files {
+            if runtime.mode != RuntimeMode::Cli {
+                wrong.push("runtime.allow_input_files is for runtime.mode cli alone: an MCP server is never given a call's files".into());
+            } else if allowed && !runtime.capability_tiers.is_empty() && runtime.capability_tiers.iter().all(|tier| *tier == CapabilityTier::ReadOnly) {
+                wrong.push("runtime.allow_input_files gives no read_only call any file, and runtime.capability_tiers offers nothing else: leave it out".into());
+            }
+            if allowed && runtime.run_folder.is_some() {
+                wrong.push("runtime.allow_input_files is never with runtime.run_folder: a run given files starts in the folder they are put in, never a thread's or a profile's".into());
+            }
+        }
+        if !runtime.blocked_input_files.is_empty() {
+            if !runtime.allow_input_files() {
+                wrong.push("runtime.blocked_input_files is only with runtime.allow_input_files true: without it no call gives its run any file".into());
+            }
+            if runtime.blocked_input_files.len() > pill_proto::integrations_exec::BLOCKED_INPUT_FILES_MOST {
+                wrong.push(format!("runtime.blocked_input_files names {} files: at most {}", runtime.blocked_input_files.len(), pill_proto::integrations_exec::BLOCKED_INPUT_FILES_MOST));
+            }
+            for (i, entry) in runtime.blocked_input_files.iter().enumerate() {
+                if let Err(why) = pill_proto::integrations_exec::blocked_input_file_check(entry) {
+                    wrong.push(format!("runtime.blocked_input_files[{i}]: {why}"));
+                }
+            }
+            unique("runtime.blocked_input_files", &runtime.blocked_input_files, wrong);
         }
         if !runtime.exec_helpers.is_empty() {
             if runtime.mode != RuntimeMode::Cli {

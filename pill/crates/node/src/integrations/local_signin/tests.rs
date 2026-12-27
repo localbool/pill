@@ -1042,7 +1042,7 @@ async fn planetscales_own_sign_in_stands_in_for_a_service_token() {
         ..IntegrationRunSpec::default()
     };
     program(&dir, "pscale", "cat \"$HOME/.config/planetscale/access-token\"");
-    let exec = |run: &IntegrationRunSpec| IntegrationOp::Exec { run: run.clone(), timeout_ms: 20_000, max_output_bytes: 4096, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+    let exec = |run: &IntegrationRunSpec| IntegrationOp::Exec { run: run.clone(), timeout_ms: 20_000, max_output_bytes: 4096, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
     assert!(matches!(runner.answer(exec(&run)).await, IntegrationResult::Refused { .. }), "no sign-in yet");
     assert_eq!(adopted(&runner, run.clone(), LocalSigninSource::PlanetscaleLocalConfig, &home).await, (true, vec![], None));
     let IntegrationResult::Ran(out) = runner.answer(exec(&run)).await else { panic!("it runs") };

@@ -195,7 +195,7 @@ KEEP reason: any `cf` call loads `./cloudflare.config.ts` as JS in node. `build`
 
 The verdicts above were written when an integration was reached from other machines only once the owner turned that on. That is no longer so: every connected integration, Cloudflare included, is reachable from the owner's other machines and sandboxes by default, once a project has an access grant for it, and the owner turns it off for a connection with the "Other machines and sandboxes" switch in Settings. A call from elsewhere still runs on the machine that keeps the connection, in a scratch folder of its own, with network access only to the hosts `permissions.network` names and no programs but its own, its interpreter and its named helpers; its sign-in and saved secrets never leave that machine. The blocks below hold for every caller, the owner's own agents included.
 
-- **No manifest change.** Every `cf` call loads `./cloudflare.config.ts` as JavaScript, and `build`, `deploy` and `init` run project code. From elsewhere a call starts in an empty scratch folder and may run only `cf`'s own programs, so no caller's project config is loaded there, but the CLI is a build tool by design and its everyday commands stay open.
+- **Project code.** Every `cf` call loads `./cloudflare.config.ts` as JavaScript, and `build`, `deploy` and `init` run project code. A call starts in a scratch folder that holds only the files its caller gave it (`input_files`, since 2026-12-27) and, from elsewhere or given any, may run only `cf`'s own programs. No caller's `cloudflare.config.*` or top-level `package.json` can be among those files ("Files given to a run" below), so no caller's project config is loaded there, but the CLI is a build tool by design and its everyday commands stay open.
 - **Still open (trade-off).** What a call may change is bounded by the API token's own permissions and the grant's level. Give the profile's credential the narrowest scope the granted projects need, or turn the switch off.
 
 ## Native sign-in and 1.3.0 (2026-12-23)
@@ -236,3 +236,31 @@ The verdicts above were written when an integration was reached from other machi
 - Printed by a read: `turnstile widgets get`, `images keys list`, `dns zone-transfers tsigs list|get`, `stream webhooks get`, `alerting destinations webhooks list|get`, `realtime moq relays tokens list`, `ssl origin-tls-client-auth zone-certificates list|get`, `zero-trust casb webhooks list|get`.
 
 They stay. Each opens one product and is the everyday way to set it up (a tunnel's connector needs its token), where an API token can be given any of the account's permissions and is blocked for that. cf's default sign-in does not ask for a scope to make OAuth clients. None can be kept for Admin alone today: `blocked_subcommands` holds at every level, and `tier_subcommands` would need Standard's whole list of allowed commands written out.
+
+## Files given to a run (2026-12-27)
+
+`integration_exec` can put files of the calling thread's in a run's folder (`input_files`). It is off for every integration whose manifest does not say `runtime.allow_input_files`; Cloudflare's says it, because a deploy is files.
+
+**The owner's decision, 2026-12-27: `block_js_configs`.** The empty folder was what kept the escape in item 3 of "Calls from elsewhere" shut: `cf` runs a `cloudflare.config.ts` it finds as JavaScript, with `CLOUDFLARE_API_TOKEN` in its environment, and scrubbing cannot stop code that re-encodes a token. The choices were to accept that, to keep files off, or to take files but none that `cf` runs as code. The last was chosen.
+
+What `cf` 1.4.0 does with a caller's files was read in its published bundle and run on a clean cloud sandbox, with a made-up token:
+
+| Given | What happened | Held by |
+|---|---|---|
+| `cloudflare.config.ts` | Run as code by an ordinary call, the token in reach | `blocked_input_files`, any depth and case. `cf` looks for this one name; the five other extensions are blocked for a later release |
+| Any file, with `workers types --config <file>` (`-c`, `--c=`) | Run as code whatever its name (`notes.ts`, `data.mjs`), the token in reach | `blocked_subcommands`: `workers types`. Its only input is a config it runs, and no list of names can hold it |
+| `package.json` at the top | `build` and `deploy` hand over to the project's own Wrangler or Vite, in `node_modules`; Wrangler then runs a `[build] command` in `wrangler.toml` | `blocked_input_files`, `/package.json`. One deeper is allowed, since a Worker's bundle in `.cloudflare/output` holds one; what `cf init` does with one is the next row |
+| `sub/package.json` with a `file:` dependency, to `cf init sub`; or a framework's config, a `package-lock.json` and a tarball, to `cf deploy` or `cf build` | Not held in the sandbox: with no terminal `cf` asks nothing, writes its own `package.json` and runs `npm install`, whose install scripts ran the given code, the token in reach. With `npm` not startable: `spawn npm ENOENT`, and nothing ran | Every run given files is held in the OS's sandbox, where `npm` does not start (below) |
+| `wrangler.toml` or `wrangler.jsonc` alone | `build` and `deploy` stop: "cf can't run this project until its Wrangler config is migrated". The `[build] command` did not run | Allowed |
+| `hugo.toml` with a program in `node_modules/.bin` | `build` started `hugo`, which failed with `EACCES`: files given to a run are never executable | Allowed |
+| `hugo.toml`, `pnpm-lock.yaml` and `.pnpmfile.cjs` | The `.pnpmfile.cjs` did not run | Allowed |
+| `.cloudflare/output` | `deploy --prebuilt` and `workers versions create --prebuilt` read it; none of the bundle ran | Allowed: the way to deploy |
+
+`migrate --wrangler-config` takes `.toml`, `.json` and `.jsonc` alone (source only).
+
+- **No run is ever given** `.git`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `bunfig.toml`, `.env`, `.env.*` or `.envrc`, whatever a manifest says. Names are matched as a disk that ignores case would take them. The hub refuses before it reads a file, and the machine that runs it refuses again.
+- **Never at Read-only**, nor beside a secret lease.
+- **A static folder names its Worker after the run's folder.** `cf deploy site` reads no Wrangler config, and `cloudflare.config.ts` cannot be given, so the Worker gets a random name. `safety_notes` sends agents to the prebuilt output, which carries its own.
+- **`pages deploy` always fails** in this release ("Legacy Pages is not supported in `cf`").
+- **Every run given files is held in the OS's sandbox**, a call from a thread on the machine that keeps the connection as much as one from elsewhere. `cf build`, `cf init`, `cf migrate` and a `cf deploy` without `--prebuilt` detect a framework from the files given, then install its packages or start its build tool by name, and no list of names covers all that feeds them (lockfiles, tarballs, `node_modules`, each framework's own config). So the names above are not what stops that code: in the sandbox `cf` starts no `npm`, shell, `hugo` or other tool of the machine's, and reaches only the hosts `permissions.network` names. What needs one then fails, and the prebuilt output is the way to deploy. The hub marks the run, the machine refuses files for one that is not marked, and a machine that cannot hold a run in a sandbox is given no files.
+- **What is left.** `cf` runs on Node, so Node itself may start in the sandbox. No command was found that hands it a given file, beside the two blocked above (`cloudflare.config.*`, `workers types --config`). Look again at `cf/config` whenever the pinned `cf` version changes: `cf migrate` writes a `cloudflare.config.ts` that imports it, and it would resolve to a given `node_modules/cf`. In 1.4.0 no command loads that file in the run that writes it; one that did would run given code in the sandbox with the token. A local call given no files is not held: `cf init <dir>` or `cf build` on a project of the machine's own runs that project's code with the token, as running `cf` there by hand does.

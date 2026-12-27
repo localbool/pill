@@ -116,7 +116,7 @@ done
     }
 
     async fn env_of(&self, run: &IntegrationRunSpec) -> Result<String, String> {
-        match self.runner.answer(IntegrationOp::Exec { run: IntegrationRunSpec { argv: vec!["env".into()], ..run.clone() }, timeout_ms: 20_000, max_output_bytes: 64 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+        match self.runner.answer(IntegrationOp::Exec { run: IntegrationRunSpec { argv: vec!["env".into()], ..run.clone() }, timeout_ms: 20_000, max_output_bytes: 64 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Ran(out) => Ok(out.stdout),
             IntegrationResult::Refused { reason } => Err(reason),
             other => panic!("{other:?}"),

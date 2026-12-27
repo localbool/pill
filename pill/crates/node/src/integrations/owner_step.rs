@@ -2919,7 +2919,7 @@ sleep "${WAIT:-30}"
             other => panic!("{other:?}"),
         }
         // An agent's run never gets one, whatever the spec says.
-        match runner.answer(IntegrationOp::Exec { run: at, timeout_ms: 30_000, max_output_bytes: 4_096, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+        match runner.answer(IntegrationOp::Exec { run: at, timeout_ms: 30_000, max_output_bytes: 4_096, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Ran(out) => {
                 assert_eq!(out.exit_code, Some(1), "{out:?}");
                 assert!(out.stderr.contains("Pass --phone"), "{out:?}");

@@ -158,6 +158,12 @@ fn away(name: &str) -> String {
     format!("{name}{IS_AWAY}")
 }
 
+/// What a machine from before `input_files` is said to be, before a file is
+/// read for it.
+pub(crate) fn input_files_refused(name: &str) -> String {
+    format!("{name} runs a pill.dev from before integration input files: update pill.dev on that machine, then retry")
+}
+
 /// What a run asked for more output than its machine, one from before
 /// large outputs, gives back is told: before anything is sent there.
 pub(crate) fn large_output_refused(name: &str) -> String {
@@ -383,6 +389,9 @@ pub struct Files {
     /// Which of them give back one past 8 MiB, a piece at a time
     /// ([`pill_proto::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE`]).
     integration_exec_output_file_stream: Mutex<HashMap<NodeId, bool>>,
+    /// Which nodes put files in a run's own folder before it starts
+    /// ([`pill_proto::integrations_exec::INTEGRATION_EXEC_INPUT_FILES_FEATURE`]).
+    integration_exec_input_files: Mutex<HashMap<NodeId, bool>>,
     /// Which cloud sandboxes' links said they save files
     /// ([`pill_proto::wire::FILE_WRITE_FEATURE`]): for `output_file` alone,
     /// written in the sandbox's own folder. Kept apart from
@@ -586,6 +595,7 @@ impl Files {
             integration_exec_stdin: Mutex::new(HashMap::new()),
             integration_exec_output_file: Mutex::new(HashMap::new()),
             integration_exec_output_file_stream: Mutex::new(HashMap::new()),
+            integration_exec_input_files: Mutex::new(HashMap::new()),
             sandbox_file_write: Mutex::new(HashMap::new()),
             integration_owner_step_terminal: Mutex::new(HashMap::new()),
             integration_owner_step_terminal_enter: Mutex::new(HashMap::new()),
@@ -1084,6 +1094,8 @@ impl Files {
         self.integration_exec_output_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), exec_output_file);
         let exec_output_file_stream = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE);
         self.integration_exec_output_file_stream.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), exec_output_file_stream);
+        let exec_input_files = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EXEC_INPUT_FILES_FEATURE);
+        self.integration_exec_input_files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), exec_input_files);
         // A sandbox's link saves files in its own folder for `output_file`
         // alone: never through `self.write`, which stays as it is above.
         let sandbox_saves = sandbox && features.iter().any(|feature| feature == pill_proto::wire::FILE_WRITE_FEATURE);
@@ -1196,6 +1208,7 @@ impl Files {
         drop_from(&self.integration_exec_stdin, node);
         drop_from(&self.integration_exec_output_file, node);
         drop_from(&self.integration_exec_output_file_stream, node);
+        drop_from(&self.integration_exec_input_files, node);
         drop_from(&self.sandbox_file_write, node);
         drop_from(&self.integration_owner_step_terminal, node);
         drop_from(&self.integration_owner_step_terminal_enter, node);
@@ -1271,6 +1284,7 @@ impl Files {
             || has(&self.integration_exec_stdin, node)
             || has(&self.integration_exec_output_file, node)
             || has(&self.integration_exec_output_file_stream, node)
+            || has(&self.integration_exec_input_files, node)
             || has(&self.sandbox_file_write, node)
             || has(&self.integration_owner_step_terminal, node)
             || has(&self.integration_owner_step_terminal_enter, node)
@@ -2346,6 +2360,7 @@ impl Files {
         match self.ask(&node, id.clone(), order(id)).await? {
             NodeFrame::FolderPage(mut page) => {
                 page.node = Some(node);
+                page.withheld = false;
                 Ok(Read::Page(page))
             }
             NodeFrame::FilePiece(mut piece) => {
@@ -2578,6 +2593,9 @@ impl Files {
                 if let Some(why) = &page.error {
                     return Err(with_hint(why, page.failure.hint.as_deref()));
                 }
+                // That a key or a login was left out is the hub's to know,
+                // where it copies a folder whole ([`Files::input_list`]).
+                page.withheld = false;
                 // Held again here, for a node from before the walls.
                 if matches!(actor, Actor::Thread { .. }) {
                     Box::pin(self.wall_page(record, actor, &asked, &mut page)).await?;
@@ -3621,6 +3639,94 @@ impl Files {
         Ok((name, bytes))
     }
 
+    /// Where a file or folder `thread` names for a run (`integration_exec`'s
+    /// `input_files`) is read: where [`Files::thread_file`] would read it (a
+    /// cloud sandbox's thread in its sandbox alone), but always held to the
+    /// thread's own folders, on its machine too: never `unrestricted`.
+    pub(crate) async fn input_source(&self, record: &Record, thread: &ThreadId, from: &str, own_only: bool) -> Result<InputSource, FileError> {
+        let mut route = self.thread_route(record, thread, from, own_only).await?;
+        // The folder it works in itself, named `.`.
+        if let Some(folder) = route.path.strip_suffix("/.") {
+            route.path = folder.to_owned();
+        }
+        let sandbox = self.is_sandbox_link(&route.node);
+        Ok(InputSource { thread: thread.clone(), route, sandbox })
+    }
+
+    /// What the next order for `path` of `source` is held to, worked out
+    /// again for each: the places it may read (its folders, or under
+    /// fine-grained folder access those it is allowed), the threads whose
+    /// folders it may see, and the folder policy itself, for what is said of
+    /// a refusal.
+    async fn input_held(&self, record: &Record, source: &InputSource, path: &str, list: bool) -> Result<(Vec<String>, Vec<String>, Option<crate::folder_access::Held>), FileError> {
+        use FileError::{Machine, Said};
+        let InputSource { thread, route, .. } = source;
+        if route.own_only {
+            return Ok((route.within.clone(), vec![thread.to_string()], None));
+        }
+        let actor = Actor::Thread { thread: thread.clone() };
+        let walls = Box::pin(self.piece_walls(record, thread, path, list)).await.map_err(Machine)?;
+        // Still a machine this thread's work reaches.
+        if let Some(node) = route.walls.as_ref().and_then(|walls| walls.node.as_ref()) {
+            self.managed_read_ok(record, &actor, node).await.map_err(Machine)?;
+        }
+        let held = Box::pin(self.held_to(record, &actor, &route.node, &[path])).await.map_err(Said)?;
+        let within = held.as_ref().map_or_else(|| route.within.clone(), |held| held.roots.clone());
+        Ok((within, walls.allowed, held))
+    }
+
+    /// Asks the machine `source` is on, and says a sandbox gone meanwhile is
+    /// away: never asked of any other in its place.
+    async fn input_asked(&self, source: &InputSource, id: String, order: HubFrame) -> Result<NodeFrame, FileError> {
+        let node = &source.route.node;
+        self.ask_on_connection(node, id, order).await.map_err(|why| FileError::Machine(if source.sandbox && !self.outbox.connected(node) { SANDBOX_AWAY.to_owned() } else { why }))
+    }
+
+    /// One page of the folder `path` of `source`, itself alone: dot folders
+    /// and a build's own listed like the rest, and whether a key or a login
+    /// was left out of it ([`pill_proto::wire::FolderPage::withheld`]).
+    /// Inner `Err`: what the machine said, that it is no folder among it.
+    pub(crate) async fn input_list(&self, record: &Record, source: &InputSource, path: &str, after: Option<String>) -> Result<Result<pill_proto::wire::FolderPage, String>, FileError> {
+        let (within, allowed, held) = self.input_held(record, source, path, true).await?;
+        let id = self.order_id("files");
+        let order = ListFolder { id: id.clone(), path: path.to_owned(), within, after, limit: Some(INPUT_PAGE), unrestricted: false, allowed_threads: Some(allowed), thread: Some(source.thread.clone()), ..ListFolder::default() };
+        let mut page = match self.input_asked(source, id, HubFrame::ListFolder(order)).await? {
+            NodeFrame::FolderPage(page) => page,
+            _ => return Err(FileError::Machine("the machine answered something else".into())),
+        };
+        if let Some(why) = page.error.take() {
+            return Ok(Err(held.map_or_else(|| why.clone(), |held| held.said(path, why.clone()))));
+        }
+        source.own_folder_only(&page.path)?;
+        Ok(Ok(page))
+    }
+
+    /// At most `length` bytes of the file `path` of `source`, from `offset`,
+    /// and the whole file's size. An empty file is one like any other.
+    pub(crate) async fn input_piece(&self, record: &Record, source: &InputSource, path: &str, offset: u64, length: u64) -> Result<(u64, Vec<u8>), FileError> {
+        use FileError::Machine;
+        let (within, allowed, held) = self.input_held(record, source, path, false).await?;
+        let id = self.order_id("files");
+        let order = ReadFile { id: id.clone(), path: path.to_owned(), within, offset, length: Some(length), thread: Some(source.thread.clone()), unrestricted: false, allowed_threads: Some(allowed), ..ReadFile::default() };
+        let piece = match self.input_asked(source, id, HubFrame::ReadFile(order)).await? {
+            NodeFrame::FilePiece(piece) => piece,
+            _ => return Err(Machine("the machine answered something else".into())),
+        };
+        if let Some(why) = piece.error {
+            return Err(Machine(held.map_or_else(|| why.clone(), |held| held.said(path, why.clone()))));
+        }
+        source.own_folder_only(&piece.path)?;
+        let bytes = match (piece.text, piece.base64) {
+            (Some(text), _) => text.into_bytes(),
+            (None, Some(data)) => crate::pictures::base64_decode(&data).map_err(Machine)?,
+            (None, None) => Vec::new(),
+        };
+        if bytes.len() as u64 > length {
+            return Err(Machine("the machine gave back more than was asked of a file".into()));
+        }
+        Ok((piece.size, bytes))
+    }
+
     /// A file to be streamed a piece at a time (a download link's,
     /// `files.download_link`), read as `actor`'s own read. A thread naming
     /// no machine reads where it runs, or in its cloud sandbox, a path not
@@ -4124,6 +4230,25 @@ impl Files {
         self.integration_exec_output_file_stream.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
+    /// Whether `node` said, at its last welcome, that it puts files in a
+    /// run's own folder before it starts (`input_files`)
+    /// ([`pill_proto::integrations_exec::INTEGRATION_EXEC_INPUT_FILES_FEATURE`]).
+    pub fn runs_integration_exec_input_files(&self, node: &NodeId) -> bool {
+        self.integration_exec_input_files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
+    /// Whether `node` is there and takes files for a run: why not, asked
+    /// before any of them is read.
+    pub(crate) fn takes_input_files(&self, node: &NodeId) -> Result<(), String> {
+        if !self.outbox.connected(node) {
+            return Err(away(&self.name_of(node)));
+        }
+        if !self.runs_integration_exec_input_files(node) {
+            return Err(input_files_refused(&self.name_of(node)));
+        }
+        Ok(())
+    }
+
     /// Whether `node`, a cloud sandbox's link, said at its last welcome that
     /// it saves files ([`pill_proto::wire::FILE_WRITE_FEATURE`]): where a
     /// thread in that sandbox writes its `output_file`. Never true of an
@@ -4572,6 +4697,11 @@ impl Files {
         // to be read a piece at a time.
         if op.needs_exec_output_file_stream_feature() && !self.streams_integration_exec_output_file(node) {
             return Err(large_output_refused(&self.name_of(node)));
+        }
+        // An older node would drop a run's files without a word and run the
+        // program in an empty folder, and knows none staged for one.
+        if op.needs_exec_input_files_feature() && !self.runs_integration_exec_input_files(node) {
+            return Err(input_files_refused(&self.name_of(node)));
         }
         // An older node would run a sign-in that opens its window only at a
         // terminal on pipes, where it fails at once.
@@ -5653,6 +5783,34 @@ struct ThreadRoute {
     own_only: bool,
     /// In an Isolated VM: in its own folder in the machine's state alone.
     in_vm: bool,
+}
+
+/// The entries of a folder asked for at a time ([`Files::input_list`]).
+const INPUT_PAGE: u32 = 1_000;
+
+/// A file or folder a thread names for a run, on the machine it was found
+/// to be read on ([`Files::input_source`]).
+pub(crate) struct InputSource {
+    thread: ThreadId,
+    route: ThreadRoute,
+    /// On its cloud sandbox's link.
+    sandbox: bool,
+}
+
+impl InputSource {
+    /// Its path there.
+    pub(crate) fn path(&self) -> &str {
+        &self.route.path
+    }
+
+    /// Where its machine says it read, for a thread in an Isolated VM: in
+    /// that thread's own folder there alone.
+    fn own_folder_only(&self, read: &str) -> Result<(), FileError> {
+        if self.route.in_vm && !in_own_folder(read, &self.thread) {
+            return Err(FileError::Said(VM_SENDS_ITS_OWN.into()));
+        }
+        Ok(())
+    }
 }
 
 /// A file read a piece at a time as an agent's (or the member's) own read,
@@ -7519,7 +7677,7 @@ mod waiting_tests {
         let (line, _sent) = outbox.line();
         outbox.put(&node, 1, line);
         let run = IntegrationRunSpec { integration_id: "telegram".into(), profile: "default".into(), program: "telegram-mcp".into(), proxied: true, allowed_cidrs: vec!["149.154.160.0/20".into()], ..IntegrationRunSpec::default() };
-        let op = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let op = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(!files.reaches_integration_cidrs(&node), "one that said nothing");
         for (said, reaches) in [
             (&[EXEC, PROFILES, SANDBOX, EGRESS, CIDRS][..], true),
@@ -7564,7 +7722,7 @@ mod waiting_tests {
         files.note_agent_managed(&node, None);
         outbox.put(&node, 1, line);
         let run = IntegrationRunSpec { integration_id: "example".into(), profile: "work".into(), program: "example".into(), proxied: true, ..IntegrationRunSpec::default() };
-        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 5_000, max_output_bytes: 64, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 5_000, max_output_bytes: 64, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let hosted = IntegrationRunSpec { allowed_hosts: vec!["api.example.com".into()], ..run.clone() };
         let helped = IntegrationRunSpec { exec_helpers: vec!["node".into()], ..run.clone() };
         let own = IntegrationRunSpec { proxied: false, ..hosted.clone() };
@@ -7628,7 +7786,7 @@ mod waiting_tests {
             seed_files: vec![SeedFile { path: "config/c.toml".into(), parts: vec![SeedPart::Text("[\"".into()), part, SeedPart::Text("\"]".into())], overwrite: true, ..SeedFile::default() }],
             ..IntegrationRunSpec::default()
         };
-        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 5_000, max_output_bytes: 64, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 5_000, max_output_bytes: 64, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(!files.has_integration_secret_env_helper(&node), "not known is no");
         let confines = [EXEC, PROFILES, SANDBOX, EGRESS, HELPERS];
         for (said, proxied, has) in [
@@ -7931,8 +8089,8 @@ mod waiting_tests {
         files.note_agent_managed(&node, None);
         outbox.put(&node, 1, line);
         let run = IntegrationRunSpec { integration_id: "github".into(), profile: "default".into(), program: "gh".into(), argv: vec!["api".into(), "graphql".into(), "--input".into(), "-".into()], ..IntegrationRunSpec::default() };
-        let piped = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 1_024, stdin: Some("{\"query\":\"{viewer{login}}\"}".into()), raw_stdout: false, ephemeral_secrets: Default::default() };
-        let plain = IntegrationOp::Exec { run, timeout_ms: 1_000, max_output_bytes: 1_024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let piped = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 1_024, stdin: Some("{\"query\":\"{viewer{login}}\"}".into()), raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+        let plain = IntegrationOp::Exec { run, timeout_ms: 1_000, max_output_bytes: 1_024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
 
         let older = [INTEGRATION_EXEC_FEATURE.to_owned()];
         files.note_features(&node, &older, false);
@@ -7990,7 +8148,7 @@ mod waiting_tests {
         files.note_agent_managed(&node, None);
         outbox.put(&node, 1, line);
         let run = IntegrationRunSpec { integration_id: "github".into(), profile: "default".into(), program: "gh".into(), argv: vec!["api".into(), "repos/o/r/tarball".into()], ..IntegrationRunSpec::default() };
-        let raw = IntegrationOp::Exec { run, timeout_ms: 1_000, max_output_bytes: 1_024, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default() };
+        let raw = IntegrationOp::Exec { run, timeout_ms: 1_000, max_output_bytes: 1_024, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(raw.needs_exec_output_file_feature());
 
         let older = [INTEGRATION_EXEC_FEATURE.to_owned(), FILE_WRITE_FEATURE.to_owned()];
@@ -8052,7 +8210,7 @@ mod waiting_tests {
         files.note_agent_managed(&node, None);
         outbox.put(&node, 1, line);
         let run = IntegrationRunSpec { integration_id: "github".into(), profile: "default".into(), program: "gh".into(), argv: vec!["api".into(), "user".into()], ..IntegrationRunSpec::default() };
-        let raw = |max_output_bytes: usize| IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default() };
+        let raw = |max_output_bytes: usize| IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let piece = IntegrationOp::ReadOutputPiece { token: "a".repeat(32), offset: 0, length: 1, release: false };
 
         let older = [INTEGRATION_EXEC_FEATURE.to_owned(), INTEGRATION_EXEC_OUTPUT_FILE_FEATURE.to_owned()];
@@ -8073,6 +8231,53 @@ mod waiting_tests {
         }
         files.forget_node(&node);
         assert!(!files.streams_integration_exec_output_file(&node));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A run given files, and files staged for one or let go of, go only to a
+    /// machine that puts them in its folder (`integration_exec_input_files`):
+    /// an older one is told to update, with nothing sent.
+    #[tokio::test]
+    async fn a_run_given_files_goes_only_to_a_machine_that_takes_them() {
+        use pill_proto::integrations_exec::{ExecInputFile, IntegrationOp, IntegrationRunSpec, INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_INPUT_FILES_FEATURE};
+        let dir = std::env::temp_dir().join(format!("pill-files-exec-input-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), Kek::random().unwrap()).unwrap();
+        let node: NodeId = pill_proto::IdGen::new().id(1);
+        let row: pill_proto::Node = serde_json::from_value(serde_json::json!({ "id": node, "name": "studio", "public_key": "", "rev": pill_proto::Revision::ZERO, "created_rev": pill_proto::Revision::ZERO })).unwrap();
+        keys.mirror(&[row], &[]);
+        let outbox = Outbox::default();
+        let files = Files::new(outbox.clone(), Arc::new(keys));
+        files.note_agent_managed(&node, None);
+        assert!(files.takes_input_files(&node).unwrap_err().contains("away"));
+        let (line, mut sent) = outbox.line();
+        outbox.put(&node, 1, line);
+        let run = IntegrationRunSpec { integration_id: "cloudflare".into(), profile: "default".into(), program: "cf".into(), argv: vec!["deploy".into()], ..IntegrationRunSpec::default() };
+        let exec = |input_files: Vec<ExecInputFile>, input_spool: Option<String>| IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 1_024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files, input_spool };
+        let token = "a".repeat(32);
+        let given = [
+            exec(vec![ExecInputFile { path: "a".into(), base64: String::new() }], None),
+            exec(Vec::new(), Some(token.clone())),
+            IntegrationOp::StageInputPiece { token: None, path: "a".into(), offset: 0, base64: String::new(), last: true, sha256: Some("0".repeat(64)) },
+            IntegrationOp::ReleaseInputSpool { token },
+        ];
+        let said = "studio runs a pill.dev from before integration input files: update pill.dev on that machine, then retry";
+        files.note_features(&node, &[INTEGRATION_EXEC_FEATURE.to_owned()], false);
+        assert_eq!(files.takes_input_files(&node).unwrap_err(), said);
+        for op in &given {
+            assert_eq!(files.integration(&node, op.clone(), Duration::from_secs(5)).await.expect_err("never sent to a machine from before"), said);
+        }
+        assert_eq!(files.integration_gates(&node, &exec(Vec::new(), None)), Ok(()), "one given none runs there as before");
+        assert!(sent.try_recv().is_err(), "nothing went to the machine");
+
+        files.note_features(&node, &[INTEGRATION_EXEC_FEATURE.to_owned(), INTEGRATION_EXEC_INPUT_FILES_FEATURE.to_owned()], false);
+        assert_eq!(files.takes_input_files(&node), Ok(()));
+        for op in &given {
+            assert_eq!(files.integration_gates(&node, op), Ok(()));
+        }
+        files.forget_node(&node);
+        assert!(!files.runs_integration_exec_input_files(&node));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -9244,9 +9449,9 @@ mod integration_gate_tests {
     #[test]
     fn a_refusal_says_whether_to_update_or_that_the_system_cannot_confine() {
         let plain = IntegrationRunSpec { integration_id: "your-browser".into(), profile: "work".into(), program: "bsk".into(), ..IntegrationRunSpec::default() };
-        let seeded = IntegrationOp::Exec { run: IntegrationRunSpec { seed_files: vec![SeedFile::default()], ..plain.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
-        let proxied = IntegrationOp::Exec { run: IntegrationRunSpec { proxied: true, allowed_hosts: vec!["api.example.com".into()], ..plain.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
-        let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let seeded = IntegrationOp::Exec { run: IntegrationRunSpec { seed_files: vec![SeedFile::default()], ..plain.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+        let proxied = IntegrationOp::Exec { run: IntegrationRunSpec { proxied: true, allowed_hosts: vec!["api.example.com".into()], ..plain.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+        let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         // Windows, or Linux without Landlock: new enough, cannot confine.
         assert!(integration_gate(&seeded, true, false, false, false, "Studio").is_ok());
         assert!(integration_gate(&bare, true, false, false, false, "Studio").is_ok());
@@ -9270,16 +9475,16 @@ mod integration_gate_tests {
     #[test]
     fn a_call_from_elsewhere_needs_the_sandbox_and_egress_confinement_both() {
         let run = IntegrationRunSpec { integration_id: "github".into(), profile: "work".into(), program: "gh".into(), proxied: true, allowed_hosts: vec!["api.github.com".into()], ..IntegrationRunSpec::default() };
-        let proxied = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let proxied = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let old = integration_gate(&proxied, true, true, false, false, "Studio").unwrap_err();
         assert_eq!(old, "Studio runs a pill.dev from before integrations' network egress confinement: update this machine's pill.dev, then retry");
-        let offline = IntegrationOp::Exec { run: IntegrationRunSpec { allowed_hosts: Vec::new(), ..run.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let offline = IntegrationOp::Exec { run: IntegrationRunSpec { allowed_hosts: Vec::new(), ..run.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(integration_gate(&offline, true, true, false, false, "Studio").unwrap_err().contains("network egress confinement"), "an offline call too: its network is held to none");
         let unsupported = integration_gate(&proxied, true, false, false, false, "Studio").unwrap_err();
         assert!(unsupported.contains("cannot hold a call from another machine") && !unsupported.contains("update"), "{unsupported}");
         assert!(integration_gate(&proxied, true, true, true, false, "Studio").is_ok());
         // The host's own run needs neither.
-        let local = IntegrationOp::Exec { run: IntegrationRunSpec { proxied: false, ..run }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let local = IntegrationOp::Exec { run: IntegrationRunSpec { proxied: false, ..run }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(integration_gate(&local, true, false, false, false, "Studio").is_ok());
     }
 
@@ -9292,15 +9497,15 @@ mod integration_gate_tests {
     #[test]
     fn a_call_from_elsewhere_naming_helpers_needs_a_node_that_runs_them() {
         let run = IntegrationRunSpec { integration_id: "example-cli".into(), profile: "default".into(), program: "example-cli".into(), proxied: true, allowed_hosts: vec!["api.example.com".into()], exec_helpers: vec!["node".into()], ..IntegrationRunSpec::default() };
-        let helped = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let helped = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert_eq!(integration_gate(&helped, true, true, true, false, "Studio").unwrap_err(), "Studio runs a pill.dev from before integrations' helper programs: update this machine's pill.dev, then retry");
         assert!(integration_gate(&helped, true, true, true, true, "Studio").is_ok());
         let unsupported = integration_gate(&helped, true, false, false, false, "Studio").unwrap_err();
         assert!(unsupported.contains("cannot hold a call from another machine") && !unsupported.contains("update"), "{unsupported}");
         assert!(integration_gate(&helped, true, true, false, false, "Studio").unwrap_err().contains("network egress confinement"), "egress first");
-        let none = IntegrationOp::Exec { run: IntegrationRunSpec { exec_helpers: Vec::new(), ..run.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let none = IntegrationOp::Exec { run: IntegrationRunSpec { exec_helpers: Vec::new(), ..run.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(integration_gate(&none, true, true, true, false, "Studio").is_ok(), "a run naming no helper needs nothing new");
-        let local = IntegrationOp::Exec { run: IntegrationRunSpec { proxied: false, ..run }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let local = IntegrationOp::Exec { run: IntegrationRunSpec { proxied: false, ..run }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(integration_gate(&local, true, false, false, false, "Studio").is_ok(), "the host's own run is not held");
     }
 
@@ -9313,7 +9518,7 @@ mod integration_gate_tests {
     fn a_call_from_elsewhere_naming_address_ranges_needs_a_node_that_reaches_them() {
         use super::egress_cidrs_gate;
         let run = IntegrationRunSpec { integration_id: "telegram".into(), profile: "default".into(), program: "telegram-mcp".into(), proxied: true, allowed_cidrs: vec!["149.154.160.0/20".into()], ..IntegrationRunSpec::default() };
-        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert_eq!(
             egress_cidrs_gate(&exec(run.clone()), false, "Studio").unwrap_err(),
             "Studio runs a pill.dev from before integrations could reach a service by its addresses: update this machine's pill.dev, then retry"
@@ -9330,7 +9535,7 @@ mod integration_gate_tests {
     #[test]
     fn a_call_from_elsewhere_naming_ports_needs_a_node_that_reaches_them() {
         use pill_proto::integrations_exec::{EgressPort, EgressPortSecurity};
-        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let named = |proxied: bool, ports: &[u16]| exec(IntegrationRunSpec { integration_id: "emails".into(), proxied, egress_ports: ports.iter().map(|port| EgressPort { port: *port, security: EgressPortSecurity::Tls }).collect(), ..IntegrationRunSpec::default() });
         assert_eq!(egress_ports_gate(&named(true, &[993]), false, "Studio").unwrap_err(), "Studio runs a pill.dev from before integrations' declared network ports: update this machine's pill.dev, then retry");
         assert_eq!(egress_ports_gate(&named(true, &[993]), true, "Studio"), Ok(()));
@@ -9364,8 +9569,8 @@ mod integration_gate_tests {
     fn the_third_runtime_waves_parts_are_never_dropped_by_an_older_node() {
         use pill_proto::integrations_exec::{OutputRedactionRule, OwnerStep, RedactionPreset};
         let plain = IntegrationRunSpec { integration_id: "stripe-link".into(), profile: "work".into(), program: "link-cli".into(), ..IntegrationRunSpec::default() };
-        let filed = IntegrationOp::Exec { run: IntegrationRunSpec { profile_files: [("LINK_AUTH_FILE".to_owned(), "link-cli/session.json".to_owned())].into(), ..plain.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
-        let redacted = IntegrationOp::Exec { run: IntegrationRunSpec { output_redaction: Some(OutputRedactionRule { presets: vec![RedactionPreset::PaymentCard], patterns: Vec::new() }), ..plain.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let filed = IntegrationOp::Exec { run: IntegrationRunSpec { profile_files: [("LINK_AUTH_FILE".to_owned(), "link-cli/session.json".to_owned())].into(), ..plain.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+        let redacted = IntegrationOp::Exec { run: IntegrationRunSpec { output_redaction: Some(OutputRedactionRule { presets: vec![RedactionPreset::PaymentCard], patterns: Vec::new() }), ..plain.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let checked = IntegrationOp::Probe { run: plain.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: [("authenticated".to_owned(), serde_json::json!(true))].into() };
         let logout = IntegrationOp::OwnerStep { run: plain.clone(), step: OwnerStep::Logout, timeout_ms: 1, code: None };
         for op in [&filed, &redacted, &checked, &logout] {
@@ -9374,7 +9579,7 @@ mod integration_gate_tests {
             assert!(runtime_v3_gate(op, true, "Studio").is_ok());
         }
         let login = IntegrationOp::OwnerStep { run: plain.clone(), step: OwnerStep::Login, timeout_ms: 1, code: None };
-        let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         for op in [&login, &bare] {
             assert!(runtime_v3_gate(op, false, "Studio").is_ok(), "{op:?} needs nothing new");
         }
@@ -9390,7 +9595,7 @@ mod integration_gate_tests {
         let plain = IntegrationRunSpec { integration_id: "contabo".into(), profile: "default".into(), program: "cntb".into(), secret_envs: vec!["CNTB_OAUTH2_PASSWORD".into()], ..IntegrationRunSpec::default() };
         let config = SecretConfigFileSpec { flag: "--config".into(), format: SecretConfigFormat::Yaml, entries: [("oauth2-password".to_owned(), SecretConfigValue::SecretEnv("CNTB_OAUTH2_PASSWORD".into()))].into() };
         let filed = IntegrationRunSpec { secret_config_file: Some(config), ..plain.clone() };
-        let exec = IntegrationOp::Exec { run: filed.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = IntegrationOp::Exec { run: filed.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let probe = IntegrationOp::Probe { run: filed.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: Default::default() };
         let login = IntegrationOp::OwnerStep { run: filed, step: OwnerStep::Login, timeout_ms: 1, code: None };
         for op in [&exec, &probe, &login] {
@@ -9399,7 +9604,7 @@ mod integration_gate_tests {
             assert!(runtime_v3_gate(op, true, "Studio").is_ok(), "runtime_v3 alone says nothing of it");
             assert!(secret_config_file_gate(op, true, "Studio").is_ok());
         }
-        let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(secret_config_file_gate(&bare, false, "Studio").is_ok(), "a run with no file needs nothing new");
     }
 
@@ -9414,7 +9619,7 @@ mod integration_gate_tests {
         let plain = IntegrationRunSpec { integration_id: "contabo".into(), profile: "default".into(), program: "cntb".into(), ..IntegrationRunSpec::default() };
         let homed = IntegrationRunSpec { isolate_home: true, ..plain.clone() };
         for op in [
-            IntegrationOp::Exec { run: homed.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() },
+            IntegrationOp::Exec { run: homed.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None },
             IntegrationOp::Probe { run: homed.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: Default::default() },
             IntegrationOp::OwnerStep { run: homed.clone(), step: OwnerStep::Login, timeout_ms: 1, code: None },
             IntegrationOp::OwnerStepStart { session_id: "ostep_01".into(), run: homed, step: OwnerStep::Login, timeout_ms: 1, stdin_pipe: false },
@@ -9424,7 +9629,7 @@ mod integration_gate_tests {
             assert!(secret_config_file_gate(&op, false, "Studio").is_ok() && runtime_v3_gate(&op, false, "Studio").is_ok(), "no other gate says it");
             assert!(isolate_home_gate(&op, true, "Studio").is_ok());
         }
-        let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(isolate_home_gate(&bare, false, "Studio").is_ok(), "a run that asks for none needs nothing new");
     }
 
@@ -9449,7 +9654,7 @@ mod integration_gate_tests {
             assert_eq!(oauth_device_gate(&op, false, "Studio").unwrap_err(), says);
             assert!(oauth_device_gate(&op, true, "Studio").is_ok() && owner_step_terminal_enter_gate(&op, false, "Studio").is_ok());
         }
-        let exec = IntegrationOp::Exec { run: plain.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = IntegrationOp::Exec { run: plain.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         for op in [live(&plain), out(&plain), exec, IntegrationOp::OwnerStepPoll { session_id: "ostep_01".into(), after_seq: 0, wait_ms: 0 }] {
             assert!(owner_step_terminal_enter_gate(&op, false, "Studio").is_ok() && oauth_device_gate(&op, false, "Studio").is_ok(), "{op:?}");
         }
@@ -9472,7 +9677,7 @@ mod integration_gate_tests {
         let keys = Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), Kek::random().unwrap()).unwrap();
         let files = Files::new(crate::outbox::Outbox::default(), std::sync::Arc::new(keys));
         let run = IntegrationRunSpec { integration_id: "railway".into(), profile: "default".into(), program: "railway".into(), isolate_home: true, ..IntegrationRunSpec::default() };
-        let op = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let op = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let node = |n: usize| -> NodeId { format!("nod_01ARZ3NDEKTSV4RRFFQ69G5FA{n}").parse().unwrap() };
         let sent = |node: &NodeId| isolate_home_gate(&op, files.isolates_integration_home(node), "Studio");
         for (n, os, says, runs) in [(0, "Ubuntu 24.04", false, true), (1, "Debian GNU/Linux 13", false, true), (2, "macOS 27.1", false, false), (3, "", false, false), (4, "macOS 27.1", true, true), (5, "Ubuntu 24.04", true, true)] {
@@ -9512,7 +9717,7 @@ mod integration_gate_tests {
         // Every other run, and a poll or cancel, needs nothing new.
         for op in [
             IntegrationOp::OwnerStep { run: run.clone(), step: OwnerStep::Login, timeout_ms: 1, code: None },
-            IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() },
+            IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None },
             IntegrationOp::OwnerStepPoll { session_id: "ostep_01".into(), after_seq: 0, wait_ms: 0 },
             IntegrationOp::OwnerStepCancel { session_id: "ostep_01".into() },
         ] {

@@ -29,9 +29,10 @@
 //!   that needs neither). No variable the hub sends may move any of them
 //!   ([`env_reserved`]).
 //! - **A call from elsewhere is contained** ([`IntegrationRunSpec::proxied`]):
-//!   it runs in an empty folder made for it alone (or, for a tool that keeps
-//!   its own files beside it, one its profile keeps, [`RunFolder::Profile`]),
-//!   and no word of the caller's may name a path out of it ([`escapes`]).
+//!   it runs in a folder made for it alone, empty but for the files the
+//!   caller gave it ([`ExecInputFile`]) (or, for a tool that keeps its own
+//!   files beside it, one its profile keeps, [`RunFolder::Profile`]), and no
+//!   word of the caller's may name a path out of it ([`escapes`]).
 //! - **Extension pairing** ([`ExtensionPairSpec`]): the three live steps of
 //!   an `extension_pair` sign-in (Your Browser's `bsk`) run on the machine
 //!   whose browser it is, for the owner on that machine alone. The one-time
@@ -1363,6 +1364,16 @@ pub const INTEGRATION_EXEC_OUTPUT_FILE_FEATURE: &str = "integration_exec_output_
 /// piece: an older node would cut the output at 8 MiB.
 pub const INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE: &str = "integration_exec_output_file_stream";
 
+/// `integration_exec_input_files`: the node puts files of the calling
+/// thread's in a run's own folder before its program starts
+/// (`integration_exec`'s `input_files`): up to [`EXEC_INPUT_INLINE_MOST`] in
+/// the order itself ([`IntegrationOp::Exec`]'s `input_files`), more staged a
+/// piece at a time first ([`IntegrationOp::StageInputPiece`]) and named by
+/// its `input_spool`. A node without it is never sent any of them: an older
+/// node would drop the files without a word and run the program in an empty
+/// folder.
+pub const INTEGRATION_EXEC_INPUT_FILES_FEATURE: &str = "integration_exec_input_files";
+
 /// The most entries a run's secret config file holds.
 pub const SECRET_CONFIG_ENTRIES_MOST: usize = 32;
 /// The longest one of its keys may be.
@@ -1421,6 +1432,31 @@ pub const EXEC_OUTPUT_FILE_MOST: usize = 64 * 1024 * 1024;
 pub const EXEC_OUTPUT_PIECE_MOST: u64 = 1 << 20;
 /// A run written to a file, its size not asked: all it may give.
 pub const EXEC_OUTPUT_FILE_DEFAULT: usize = EXEC_OUTPUT_FILE_MOST;
+/// The most entries `integration_exec`'s `input_files` names.
+pub const EXEC_INPUT_ENTRIES_MOST: usize = 64;
+/// The most files a run is given in all, folders gone into.
+pub const EXEC_INPUT_FILES_MOST: usize = 512;
+/// How many folders deep one of them may lie, in the folder it is read from
+/// and in the run's own.
+pub const EXEC_INPUT_DEPTH_MOST: usize = 16;
+/// The longest path of one in the run's folder, in bytes.
+pub const EXEC_INPUT_PATH_MOST: usize = 1024;
+/// The longest one part of it, in bytes.
+pub const EXEC_INPUT_SEGMENT_MOST: usize = 255;
+/// The most bytes of files a run's order carries itself: 4 MiB, whose base64
+/// (about 5.4 MiB) beside [`EXEC_STDIN_MOST`] and [`ARGV_BYTES_MOST`] stays
+/// under a node line's 16 MiB frame. More is staged a piece at a time first
+/// ([`IntegrationOp::StageInputPiece`]).
+pub const EXEC_INPUT_INLINE_MOST: usize = 4 * 1024 * 1024;
+/// The most a run is given at all: as much as it may write to an
+/// `output_file` ([`EXEC_OUTPUT_FILE_MOST`]).
+pub const EXEC_INPUT_TOTAL_MOST: usize = 64 * 1024 * 1024;
+/// The most one [`IntegrationOp::StageInputPiece`] carries, before base64.
+pub const EXEC_INPUT_PIECE_MOST: usize = 1 << 20;
+/// How long reading and staging a run's files may take in all before it is
+/// given up on, with nothing run: the hub's bound, which the node that
+/// waits on the call waits past, so no run starts once its caller has gone.
+pub const EXEC_INPUT_STAGE_MOST_MS: u64 = 600_000;
 /// The most arguments a caller may pass.
 pub const ARGV_MOST: usize = 256;
 /// The most bytes all of a caller's arguments may hold together.
@@ -1528,7 +1564,8 @@ pub struct IntegrationRunSpec {
     /// The caller is not on the hosting machine (another machine, a cloud
     /// sandbox, an Isolated VM): the run is held in an empty folder of its
     /// own, and no word of the caller's may name a path out of it
-    /// ([`escapes`]).
+    /// ([`escapes`]). Set too, wherever the caller is, on a run given files
+    /// (`input_files`): the node gives them to no other.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub proxied: bool,
     /// The manifest's opt-out switches (`GH_PROMPT_DISABLED=1`): the
@@ -1781,6 +1818,21 @@ pub struct IntegrationRunSpec {
     /// `stdin`, an empty one included. Left out (`false`) by an older hub.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disallow_stdin: bool,
+    /// The run may be given no files at all (`input_files`, `input_spool`):
+    /// every run of an integration whose manifest does not opt in
+    /// (`runtime.allow_input_files`), since a tool's own configuration read
+    /// from its working folder can undo what the manifest blocks, and every
+    /// run at read-only, by its grant or by its profile's own level,
+    /// whatever its manifest says. The hub refuses such a call before a file
+    /// is read; the node refuses it again. Left out (`false`) by an older
+    /// hub, which sends none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disallow_input_files: bool,
+    /// Files its manifest lets no caller put in the run's folder
+    /// (`runtime.blocked_input_files`), beside those no run is ever given:
+    /// see [`exec_input_allowed`], which holds both, on the hub and here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_input_files: Vec<String>,
     /// Whether the node looks up, once the run has ended well, the live view
     /// of the Browser Use cloud browser its Agent Browser session drives
     /// (`agent-browser` keeps it to itself) and gives it back in [`IntegrationRunOutput::live_view_url`]:
@@ -1792,7 +1844,9 @@ pub struct IntegrationRunSpec {
     /// Where an agent's run starts, for a tool that works on files beside it
     /// or keeps its own there (`runtime.run_folder`: Bruno, MLflow). Left
     /// out: an empty folder of its own, removed as it ends, as every other
-    /// run has. Never honoured on an owner's step. Only to a node with
+    /// run has. Never honoured on an owner's step, and never beside a call's
+    /// own files (`input_files`, `input_spool`), which go in the run's own
+    /// folder: the hub and the node each refuse both. Only to a node with
     /// [`INTEGRATION_RUN_FOLDER_FEATURE`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_folder: Option<RunFolder>,
@@ -2770,6 +2824,19 @@ pub enum IntegrationOp {
         /// [`INTEGRATION_VAULT_LEASE_FEATURE`].
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         ephemeral_secrets: BTreeMap<String, SecretString>,
+        /// Files put in the run's own folder before its program starts, each
+        /// at its `path` there: at most [`EXEC_INPUT_INLINE_MOST`] bytes and
+        /// [`EXEC_INPUT_FILES_MOST`] files in all. Never beside an
+        /// `input_spool`. Only to a node with
+        /// [`INTEGRATION_EXEC_INPUT_FILES_FEATURE`]. Never logged.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        input_files: Vec<ExecInputFile>,
+        /// Or the files staged for it already
+        /// ([`IntegrationOp::StageInputPiece`]), by their token
+        /// ([`input_spool_token_check`]): used once, and gone however the
+        /// run ends, one refused before it starts included.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_spool: Option<String>,
     },
     /// Is the program here, and does its test (`run.argv`, none: found is
     /// enough) pass: answered [`IntegrationResult::Probed`]. The host's own
@@ -3133,6 +3200,29 @@ pub enum IntegrationOp {
         #[serde(default)]
         release: bool,
     },
+    /// A piece of a file staged for a run to come: at most
+    /// [`EXEC_INPUT_PIECE_MOST`] bytes of `path`, from `offset`, each file's
+    /// pieces in turn and one file after another. No `token`: the first of
+    /// all, which the answer names one for ([`IntegrationResult::InputStaged`]).
+    /// `last`: the file's end, with the whole file's SHA-256, lowercase hex,
+    /// which the node holds what it wrote to. Refused, everything staged
+    /// under the token is let go of. The hub's alone; only to a node with
+    /// [`INTEGRATION_EXEC_INPUT_FILES_FEATURE`].
+    StageInputPiece {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+        path: String,
+        offset: u64,
+        base64: String,
+        #[serde(default)]
+        last: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sha256: Option<String>,
+    },
+    /// Staged files let go of, there or not: the run they were for is not to
+    /// be. Answered [`IntegrationResult::InputReleased`]. The hub's alone;
+    /// only to a node with [`INTEGRATION_EXEC_INPUT_FILES_FEATURE`].
+    ReleaseInputSpool { token: String },
     /// An op from a newer hub: answered refused.
     #[serde(other)]
     Unknown,
@@ -3332,6 +3422,16 @@ impl IntegrationOp {
         match self {
             Self::ReadOutputPiece { .. } => true,
             Self::Exec { raw_stdout: true, max_output_bytes, .. } => *max_output_bytes > EXEC_OUTPUT_FILE_INLINE_MOST,
+            _ => false,
+        }
+    }
+
+    /// Whether only a node with [`INTEGRATION_EXEC_INPUT_FILES_FEATURE`] may
+    /// be sent it: a run given files, or files staged for one or let go of.
+    pub fn needs_exec_input_files_feature(&self) -> bool {
+        match self {
+            Self::StageInputPiece { .. } | Self::ReleaseInputSpool { .. } => true,
+            Self::Exec { input_files, input_spool, .. } => !input_files.is_empty() || input_spool.is_some(),
             _ => false,
         }
     }
@@ -3843,6 +3943,189 @@ pub fn output_spool_token_check(token: &str) -> bool {
     token.len() == 32 && token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// A file put in a run's own folder ([`IntegrationOp::Exec`]'s
+/// `input_files`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecInputFile {
+    /// Where, in that folder ([`exec_input_rel_path_check`]).
+    pub path: String,
+    /// Its bytes, as standard base64; empty for an empty file.
+    pub base64: String,
+}
+
+/// Whether `token` names staged files ([`IntegrationOp::StageInputPiece`]):
+/// exactly 32 lowercase hex characters, as [`output_spool_token_check`], so
+/// it is never a path. Checked on both sides.
+pub fn input_spool_token_check(token: &str) -> bool {
+    output_spool_token_check(token)
+}
+
+/// A file's path in a run's own folder, as it is written there: strictly
+/// inside it, whatever system it runs on. Plain parts between single `/`,
+/// none empty, `.` or `..`, each at most [`EXEC_INPUT_SEGMENT_MOST`] bytes;
+/// never from `/` or `~`, never with a `\`, a `:` (a drive, a stream) or a
+/// control character, and no part ending in a space, which a path loses on
+/// its way to a disk (another file would be read for it); at most
+/// [`EXEC_INPUT_PATH_MOST`] bytes. Checked on both sides; what it gives is
+/// the path, as it was.
+pub fn exec_input_rel_path_check(path: &str) -> Result<String, String> {
+    if path.is_empty() {
+        return Err("a path in the run's folder is empty".into());
+    }
+    if path.len() > EXEC_INPUT_PATH_MOST {
+        return Err(format!("a path in the run's folder is {} bytes: at most {EXEC_INPUT_PATH_MOST}", path.len()));
+    }
+    if path.chars().any(char::is_control) {
+        return Err("a path in the run's folder holds a control character".into());
+    }
+    if path.contains(['\\', ':']) {
+        return Err(format!("{path:?} may hold no `\\` or `:`"));
+    }
+    if path.starts_with(['/', '~']) {
+        return Err(format!("{path:?} is not a relative path inside the run's folder"));
+    }
+    for part in path.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err(format!("{path:?} is not a plain path inside the run's folder: no empty, `.` or `..` part"));
+        }
+        if part.ends_with(char::is_whitespace) {
+            return Err(format!("{path:?} has a part that ends in a space: rename it first"));
+        }
+        if part.len() > EXEC_INPUT_SEGMENT_MOST {
+            return Err(format!("a part of a path in the run's folder is {} bytes: at most {EXEC_INPUT_SEGMENT_MOST}", part.len()));
+        }
+    }
+    Ok(path.to_owned())
+}
+
+/// The most entries a manifest's `runtime.blocked_input_files` names.
+pub const BLOCKED_INPUT_FILES_MOST: usize = 64;
+
+/// One part of a path as any disk may take it: letters' case folded, as
+/// macOS and Windows do (`\u{17f}` is an `s` there, `\u{fb02}` an `fl`), what
+/// a disk passes over left out (HFS+'s ignorable characters, Windows'
+/// trailing dots), so no spelling of a name is another name.
+fn folded_part(part: &str) -> String {
+    let folded: String = part
+        .chars()
+        .filter(|c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'))
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .collect();
+    folded.trim_end_matches(['.', ' ']).to_owned()
+}
+
+/// Whether `name`, one part of a path, is one of `names` (lower case) on any
+/// disk ([`folded_part`]).
+pub fn input_name_is(name: &str, names: &[&str]) -> bool {
+    names.contains(&folded_part(name).as_str())
+}
+
+/// Files and folders no run is ever given, whatever its manifest says: a
+/// program, or one it starts, takes them as its own configuration, and they
+/// make it run commands, load code or talk to another server (`.git/config`
+/// names programs Git runs, `bunfig.toml` code Bun loads, `.npmrc` and
+/// `.yarnrc` where packages come from, `.env` any variable).
+fn never_given(folded: &str) -> bool {
+    matches!(folded, ".git" | ".npmrc" | "bunfig.toml" | ".yarnrc" | ".yarnrc.yml" | ".env" | ".envrc") || folded.starts_with(".env.")
+}
+
+/// Whether one entry of `runtime.blocked_input_files` can be read. Two
+/// forms, neither with a wildcard:
+///
+/// - `cloudflare.config.ts`: a bare name, blocked at any depth;
+/// - `/package.json`, `/conf/a.toml`: a path from the top of the run's
+///   folder, blocked there alone.
+///
+/// Either blocks a folder of that name with all it holds.
+pub fn blocked_input_file_check(entry: &str) -> Result<(), String> {
+    let path = entry.strip_prefix('/').unwrap_or(entry);
+    exec_input_rel_path_check(path)?;
+    if path.contains(['*', '?', '[', ']', '{', '}']) {
+        return Err(format!("{entry:?} holds a wildcard: name each file"));
+    }
+    if !entry.starts_with('/') && path.contains('/') {
+        return Err(format!("{entry:?} is neither one name, blocked at any depth, nor a path from the top of the run's folder, which starts with `/`"));
+    }
+    if path.split('/').any(|part| folded_part(part).is_empty()) {
+        return Err(format!("{entry:?} has a part that names nothing"));
+    }
+    Ok(())
+}
+
+/// Whether a run may be given a file (or a folder) at `path` of its own
+/// folder: none of those no run is given ([`never_given`]), nor of its
+/// manifest's own `blocked` ([`blocked_input_file_check`]), by any spelling
+/// a disk takes for them ([`folded_part`]). The one copy: the hub's check
+/// before it reads any, and the node's before it writes any.
+pub fn exec_input_allowed(path: &str, blocked: &[String]) -> Result<(), String> {
+    exec_input_rel_path_check(path)?;
+    let parts: Vec<String> = path.split('/').map(folded_part).collect();
+    if parts.iter().any(|part| never_given(part)) {
+        return Err(format!("{path:?} is never put in a run's folder: programs read Git, package manager and environment files (.git, .npmrc, .yarnrc, bunfig.toml, .env) as their own configuration"));
+    }
+    for entry in blocked {
+        blocked_input_file_check(entry)?;
+        let hit = match entry.strip_prefix('/') {
+            Some(top) => {
+                let top: Vec<String> = top.split('/').map(folded_part).collect();
+                parts.starts_with(&top)
+            }
+            None => parts.contains(&folded_part(entry)),
+        };
+        if hit {
+            return Err(format!("{path:?} is blocked for this integration (`runtime.blocked_input_files`: {entry})"));
+        }
+    }
+    Ok(())
+}
+
+/// The files a run is given, by where each goes, taken one at a time and
+/// held together: each a path of the run's folder
+/// ([`exec_input_rel_path_check`]) at most [`EXEC_INPUT_DEPTH_MOST`] folders
+/// deep, at most [`EXEC_INPUT_FILES_MOST`] of them, and no two at one place:
+/// not the same path twice, nor two a disk that takes `A` for `a` would put
+/// at one, nor a file where another needs a folder. The hub's check before
+/// it sends any and the node's before it writes any, the one copy.
+#[derive(Clone, Debug, Default)]
+pub struct ExecInputPaths {
+    /// Each file, and each folder one lies in, letters' case folded.
+    files: std::collections::HashSet<String>,
+    folders: std::collections::HashSet<String>,
+}
+
+impl ExecInputPaths {
+    pub fn insert(&mut self, path: &str) -> Result<(), String> {
+        exec_input_rel_path_check(path)?;
+        let folded = path.to_ascii_lowercase();
+        let above: Vec<&str> = folded.match_indices('/').map(|(at, _)| &folded[..at]).collect();
+        if above.len() > EXEC_INPUT_DEPTH_MOST {
+            return Err(format!("{path:?} is more than {EXEC_INPUT_DEPTH_MOST} folders deep"));
+        }
+        if self.files.len() >= EXEC_INPUT_FILES_MOST {
+            return Err(format!("a run is given at most {EXEC_INPUT_FILES_MOST} files"));
+        }
+        if self.files.contains(&folded) {
+            return Err(format!("two files would land at {path:?} (letters' case aside)"));
+        }
+        if self.folders.contains(&folded) || above.iter().any(|folder| self.files.contains(*folder)) {
+            return Err(format!("{path:?} would land where another file needs a folder, or a folder a file"));
+        }
+        self.folders.extend(above.into_iter().map(str::to_owned));
+        self.files.insert(folded);
+        Ok(())
+    }
+
+    /// How many files.
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+}
+
 /// How a refusal starts whose program ran to its end, but whose output
 /// could not be scrubbed, so none of it is given back.
 pub const RAN_UNSCRUBBED: &str = "the program ran, but its output could not be scrubbed";
@@ -4177,6 +4460,12 @@ pub enum IntegrationResult {
     /// where it starts, the whole file's size, and its bytes as standard
     /// base64. All empty for one only released.
     OutputPiece { offset: u64, size: u64, base64: String },
+    /// A piece staged ([`IntegrationOp::StageInputPiece`]): the token its
+    /// files go by, and how many bytes are staged under it so far, every
+    /// file's together.
+    InputStaged { token: String, bytes: u64 },
+    /// Staged files let go of ([`IntegrationOp::ReleaseInputSpool`]).
+    InputReleased,
     /// Not run: why, in words.
     Refused { reason: String },
     /// A result from a newer node.
@@ -13758,7 +14047,7 @@ mod tests {
         assert_eq!(wire["required_secret_envs"], json!(["HEROKU_API_KEY"]));
         assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), required);
         assert!(required.needs_profiles_v2_feature() && !required.needs_sandbox_feature() && !required.needs_runtime_v3_feature());
-        let op = IntegrationOp::Exec { run: required, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let op = IntegrationOp::Exec { run: required, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(op.needs_profiles_v2_feature(), "an older node would drop the check");
     }
 
@@ -13974,17 +14263,17 @@ mod tests {
     #[test]
     fn a_runs_standard_input_round_trips_and_needs_its_feature() {
         let run = IntegrationRunSpec { integration_id: "github".into(), profile: "work".into(), program: "gh".into(), argv: v(&["api", "graphql", "--input", "-"]), ..IntegrationRunSpec::default() };
-        let bare = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 10, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let bare = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 10, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let wire = serde_json::to_value(&bare).unwrap();
         assert!(wire.get("stdin").is_none(), "no input, no key: an older node reads it unchanged");
         assert_eq!(serde_json::from_value::<IntegrationOp>(wire).unwrap(), bare);
         assert!(!bare.needs_exec_stdin_feature());
-        let piped = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 10, stdin: Some("{\"query\":\"{ viewer { login } }\"}".into()), raw_stdout: false, ephemeral_secrets: Default::default() };
+        let piped = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 10, stdin: Some("{\"query\":\"{ viewer { login } }\"}".into()), raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let wire = serde_json::to_value(&piped).unwrap();
         assert_eq!(wire["stdin"], "{\"query\":\"{ viewer { login } }\"}");
         assert_eq!(serde_json::from_value::<IntegrationOp>(wire).unwrap(), piped);
         assert!(piped.needs_exec_stdin_feature());
-        let empty = IntegrationOp::Exec { run, timeout_ms: 1_000, max_output_bytes: 10, stdin: Some(String::new()), raw_stdout: false, ephemeral_secrets: Default::default() };
+        let empty = IntegrationOp::Exec { run, timeout_ms: 1_000, max_output_bytes: 10, stdin: Some(String::new()), raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(empty.needs_exec_stdin_feature(), "an empty input is still one an older node would drop");
         assert!(crate::wire::WIRE_FEATURES.contains(&INTEGRATION_EXEC_STDIN_FEATURE));
         assert_eq!(EXEC_STDIN_MOST, 512 * 1024);
@@ -13999,12 +14288,12 @@ mod tests {
     #[test]
     fn a_run_written_to_a_file_asks_for_bytes_only_of_a_node_that_gives_them() {
         let run = IntegrationRunSpec { integration_id: "github".into(), profile: "work".into(), program: "gh".into(), argv: vec!["run".into(), "download".into()], ..IntegrationRunSpec::default() };
-        let inline = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 10, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let inline = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 10, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let wire = serde_json::to_value(&inline).unwrap();
         assert!(wire.get("raw_stdout").is_none(), "inline, no key: an older node reads it unchanged");
         assert_eq!(serde_json::from_value::<IntegrationOp>(wire).unwrap(), inline);
         assert!(!inline.needs_exec_output_file_feature());
-        let raw = IntegrationOp::Exec { run, timeout_ms: 1_000, max_output_bytes: EXEC_OUTPUT_FILE_MOST, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default() };
+        let raw = IntegrationOp::Exec { run, timeout_ms: 1_000, max_output_bytes: EXEC_OUTPUT_FILE_MOST, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let wire = serde_json::to_value(&raw).unwrap();
         assert_eq!(wire["raw_stdout"], true);
         assert_eq!(serde_json::from_value::<IntegrationOp>(wire).unwrap(), raw);
@@ -14031,7 +14320,7 @@ mod tests {
     /// than 8 MiB or for a piece, and an answer without one says nothing.
     #[test]
     fn an_output_past_its_answer_is_read_a_piece_at_a_time() {
-        let exec = |raw_stdout: bool, max_output_bytes: usize| IntegrationOp::Exec { run: IntegrationRunSpec::default(), timeout_ms: 1, max_output_bytes, stdin: None, raw_stdout, ephemeral_secrets: BTreeMap::new() };
+        let exec = |raw_stdout: bool, max_output_bytes: usize| IntegrationOp::Exec { run: IntegrationRunSpec::default(), timeout_ms: 1, max_output_bytes, stdin: None, raw_stdout, ephemeral_secrets: BTreeMap::new(), input_files: Vec::new(), input_spool: None };
         assert!(!exec(true, EXEC_OUTPUT_FILE_INLINE_MOST).needs_exec_output_file_stream_feature());
         assert!(exec(true, EXEC_OUTPUT_FILE_INLINE_MOST + 1).needs_exec_output_file_stream_feature());
         assert!(exec(true, EXEC_OUTPUT_FILE_MOST).needs_exec_output_file_stream_feature());
@@ -14065,6 +14354,153 @@ mod tests {
         assert_eq!(wire["stdout_spool_error"], "no room");
         assert_eq!(serde_json::from_value::<IntegrationRunOutput>(wire).unwrap(), lost);
         assert!(serde_json::to_value(IntegrationRunOutput::default()).unwrap().get("stdout_spool_error").is_none());
+    }
+
+    /// `input_files` (`itm_01MAV1TTW6DE80AX90GWEYV67J`): a run says them on
+    /// the wire only when it has some, and only a node that puts them in its
+    /// folder is sent them, or anything staged for one.
+    #[test]
+    fn a_run_given_files_says_so_and_needs_its_feature() {
+        let exec = |input_files: Vec<ExecInputFile>, input_spool: Option<String>| IntegrationOp::Exec { run: IntegrationRunSpec::default(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: BTreeMap::new(), input_files, input_spool };
+        let back = |op: &IntegrationOp| assert_eq!(&serde_json::from_value::<IntegrationOp>(serde_json::to_value(op).unwrap()).unwrap(), op);
+        let token = "0123456789abcdef0123456789abcdef".to_owned();
+
+        let bare = exec(Vec::new(), None);
+        let wire = serde_json::to_value(&bare).unwrap();
+        assert!(wire.get("input_files").is_none() && wire.get("input_spool").is_none(), "none, no key: an older node reads it unchanged");
+        assert!(!bare.needs_exec_input_files_feature());
+        back(&bare);
+
+        let inline = exec(vec![ExecInputFile { path: ".cloudflare/output/v1/config.json".into(), base64: "e30=".into() }, ExecInputFile { path: "empty".into(), base64: String::new() }], None);
+        assert_eq!(serde_json::to_value(&inline).unwrap()["input_files"], json!([{ "path": ".cloudflare/output/v1/config.json", "base64": "e30=" }, { "path": "empty", "base64": "" }]));
+        let spooled = exec(Vec::new(), Some(token.clone()));
+        assert_eq!(serde_json::to_value(&spooled).unwrap()["input_spool"], json!(token));
+
+        let first = IntegrationOp::StageInputPiece { token: None, path: "dist/a.js".into(), offset: 0, base64: "AP8=".into(), last: false, sha256: None };
+        assert_eq!(serde_json::to_value(&first).unwrap(), json!({ "op": "stage_input_piece", "path": "dist/a.js", "offset": 0, "base64": "AP8=", "last": false }));
+        let last = IntegrationOp::StageInputPiece { token: Some(token.clone()), path: "dist/a.js".into(), offset: 2, base64: String::new(), last: true, sha256: Some("ab".repeat(32)) };
+        let release = IntegrationOp::ReleaseInputSpool { token: token.clone() };
+        assert_eq!(serde_json::to_value(&release).unwrap(), json!({ "op": "release_input_spool", "token": token }));
+        for op in [inline, spooled, first, last, release] {
+            assert!(op.needs_exec_input_files_feature() && !op.needs_exec_stdin_feature() && !op.needs_exec_output_file_feature(), "{op:?}");
+            back(&op);
+        }
+
+        let staged = IntegrationResult::InputStaged { token: token.clone(), bytes: 9 };
+        assert_eq!(serde_json::to_value(&staged).unwrap(), json!({ "kind": "input_staged", "token": token, "bytes": 9 }));
+        for result in [staged, IntegrationResult::InputReleased] {
+            assert_eq!(serde_json::from_value::<IntegrationResult>(serde_json::to_value(&result).unwrap()).unwrap(), result);
+        }
+
+        let plain = IntegrationRunSpec::default();
+        assert!(serde_json::to_value(&plain).unwrap().get("disallow_input_files").is_none(), "off is never sent");
+        let held = IntegrationRunSpec { disallow_input_files: true, ..plain };
+        let wire = serde_json::to_value(&held).unwrap();
+        assert_eq!(wire["disallow_input_files"], true);
+        assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), held);
+        assert!(serde_json::to_value(&held).unwrap().get("blocked_input_files").is_none(), "none, no key");
+        let blocks = IntegrationRunSpec { blocked_input_files: v(&["/package.json"]), ..IntegrationRunSpec::default() };
+        let wire = serde_json::to_value(&blocks).unwrap();
+        assert_eq!(wire["blocked_input_files"], json!(["/package.json"]));
+        assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), blocks);
+
+        // One order's files, input and arguments stay under a line's frame.
+        const { assert!(EXEC_INPUT_INLINE_MOST.div_ceil(3) * 4 + EXEC_STDIN_MOST * 6 + ARGV_BYTES_MOST * 6 + EXEC_INPUT_FILES_MOST * (EXEC_INPUT_PATH_MOST * 2 + 32) < 16 << 20) };
+        const { assert!(EXEC_INPUT_TOTAL_MOST == EXEC_OUTPUT_FILE_MOST && EXEC_INPUT_PIECE_MOST < EXEC_INPUT_INLINE_MOST) };
+    }
+
+    /// Where a run's file goes is strictly inside its own folder, on any
+    /// system, and is never changed on the way.
+    #[test]
+    fn a_runs_file_lands_strictly_inside_its_folder() {
+        for good in ["a", ".cloudflare/output/v1/config.json", ".vercel/output/static/index.html", "dist/a b/c-d_e.js", "..a/b..", "a/.b", " a/ b", "caf\u{e9}/\u{65e5}.txt"] {
+            assert_eq!(exec_input_rel_path_check(good).as_deref(), Ok(good));
+        }
+        let (longest, long) = (vec!["a".repeat(127); 8].join("/"), "a".repeat(1025));
+        assert_eq!(longest.len(), 1023);
+        assert!(exec_input_rel_path_check(&longest).is_ok());
+        assert!(exec_input_rel_path_check(&"a".repeat(255)).is_ok());
+        let (over, wide) = (format!("{longest}/a"), "a".repeat(256));
+        for bad in ["", ".", "..", "/", "/etc/passwd", "~", "~/x", "a/../b", "../a", "a/..", "./a", "a/./b", "a/", "a//b", "a\\b", "..\\a", "C:/x", "a:b", "a\nb", "a\0b", "a\u{85}b", long.as_str(), over.as_str(), wide.as_str()] {
+            assert!(exec_input_rel_path_check(bad).is_err(), "{bad:?}");
+        }
+        // A machine trims a path it reads: `a ` would be filled from `a`.
+        for bad in ["a ", "a\t", "a /b", "a/b ", "a/b\t", "a/b \u{a0}", "a\u{3000}"] {
+            assert!(exec_input_rel_path_check(bad).is_err(), "{bad:?}");
+        }
+        assert!(exec_input_rel_path_check("dist/a ").unwrap_err().contains("ends in a space"));
+    }
+
+    /// Files a program takes as its own configuration are given to no run,
+    /// at any depth and by any spelling a disk takes for theirs.
+    #[test]
+    fn no_run_is_given_git_package_manager_or_environment_files() {
+        for bad in [
+            ".git", ".git/config", "a/.git/hooks/post-checkout", ".GIT/config", "sub/.Git", ".npmrc", "a/.NPMRC", "bunfig.toml", "x/Bunfig.TOML", ".yarnrc", ".yarnrc.yml", ".env", "a/b/.env", ".env.local", ".env.production", ".ENV.Local", ".envrc",
+            // As HFS+, APFS and Windows would open them.
+            ".g\u{200c}it/config", ".git./config", ".env.", "bunfig\u{feff}.toml", ".G\u{131}T/config",
+        ] {
+            let why = exec_input_allowed(bad, &[]).unwrap_err();
+            assert!(why.contains("never put in a run's folder"), "{bad:?}: {why}");
+        }
+        for good in [".cloudflare/output/v1/config.json", "site/index.html", "wrangler.toml", "wrangler.jsonc", ".gitignore", ".github/workflows/ci.yml", "git/config", "env", ".environment", "npmrc", ".vercel/output/config.json", "package.json", "cloudflare.config.ts"] {
+            assert_eq!(exec_input_allowed(good, &[]), Ok(()), "{good}");
+        }
+        assert!(exec_input_allowed("../.env", &[]).is_err() && exec_input_allowed("", &[]).is_err(), "never past the path's own check");
+    }
+
+    /// A manifest's own blocks: a bare name at any depth, a path from `/` at
+    /// the top alone, whatever the case; anything else is no entry, and one
+    /// that cannot be read lets nothing through.
+    #[test]
+    fn a_manifests_blocked_input_files_are_names_or_paths_from_the_top() {
+        let blocked = v(&["cloudflare.config.ts", "/package.json", "/conf/a.toml"]);
+        for bad in ["cloudflare.config.ts", "sub/cloudflare.config.ts", "a/b/CloudFlare.Config.TS", "cloudflare.config.t\u{17f}", "cloud\u{fb02}are.config.ts", "cloudflare.config.ts/x", "package.json", "PACKAGE.json", "package.json/x", "conf/a.toml", "Conf/A.toml"] {
+            assert!(exec_input_allowed(bad, &blocked).unwrap_err().contains("runtime.blocked_input_files"), "{bad:?}");
+        }
+        for good in ["sub/package.json", ".cloudflare/output/v1/worker/package.json", "a.toml", "x/conf/a.toml", "conf/b.toml", "cloudflare.config.json", "my-cloudflare.config.ts", "wrangler.toml"] {
+            assert_eq!(exec_input_allowed(good, &blocked), Ok(()), "{good}");
+        }
+        for ok in ["a", ".a", "/a", "/a/b.c", "with space.txt"] {
+            assert_eq!(blocked_input_file_check(ok), Ok(()), "{ok}");
+        }
+        for bad in ["", "/", "//a", "a/", "a/b", "./a", "../a", "/../a", "/a/../b", "..", ".", "*", "*.ts", "/a/*", "a?", "{a,b}", "[a]", "~/a", "a\\b", "c:a", "a ", "...", "a\nb"] {
+            assert!(blocked_input_file_check(bad).is_err(), "{bad:?}");
+            assert!(exec_input_allowed("ok.txt", &[bad.to_owned()]).is_err(), "{bad:?}: fails closed");
+        }
+    }
+
+    /// A run's files are held together: no two at one place, on a disk that
+    /// tells no letters' case apart either, and no more than its bounds.
+    #[test]
+    fn a_runs_files_never_meet_at_one_place() {
+        let take = |paths: &[&str]| {
+            let mut taken = ExecInputPaths::default();
+            paths.iter().try_for_each(|path| taken.insert(path)).map(|()| taken.len())
+        };
+        assert_eq!(take(&["a/b", "a/c", "A/d", "ab", "a.b"]), Ok(5));
+        assert!(ExecInputPaths::default().is_empty());
+        for met in [["a/b", "a/b"], ["dist/App.js", "dist/app.js"], ["a/b", "a/b/c"], ["a/b/c", "a/b"], ["a", "A/b"], ["X/y/z", "x/Y"]] {
+            assert!(take(&met).is_err(), "{met:?}");
+        }
+        assert!(take(&["ok", "../x"]).is_err());
+        let deep = vec!["d"; EXEC_INPUT_DEPTH_MOST].join("/");
+        assert_eq!(take(&[&format!("{deep}/f")]), Ok(1));
+        assert!(take(&[&format!("{deep}/d/f")]).unwrap_err().contains("16 folders deep"));
+        let mut full = ExecInputPaths::default();
+        for n in 0..EXEC_INPUT_FILES_MOST {
+            full.insert(&format!("f{n}")).unwrap();
+        }
+        assert!(full.insert("one-more").unwrap_err().contains("at most 512 files"));
+    }
+
+    /// Staged files' token is 32 lowercase hex characters and nothing else.
+    #[test]
+    fn staged_files_token_is_never_a_path() {
+        assert!(input_spool_token_check("0123456789abcdef0123456789abcdef"));
+        for bad in ["", "..", "../3456789abcdef0123456789abcdef", "0123456789ABCDEF0123456789ABCDEF", "0123456789abcdef0123456789abcde", "0123456789abcdef0123456789abcdef0"] {
+            assert!(!input_spool_token_check(bad), "{bad:?}");
+        }
     }
 
     /// A refusal is told from one made before the program started by its
@@ -14205,7 +14641,7 @@ mod tests {
     #[test]
     fn orders_and_answers_round_trip_and_newer_ones_read_as_unknown() {
         let run = IntegrationRunSpec { integration_id: "github".into(), profile: "work".into(), program: "gh".into(), argv: v(&["pr", "list"]), ..IntegrationRunSpec::default() };
-        let order = IntegrationOrder { id: "o1".into(), op: IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 10, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() } };
+        let order = IntegrationOrder { id: "o1".into(), op: IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 10, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None } };
         let wire = serde_json::to_value(&order).unwrap();
         assert_eq!(wire["op"], "exec");
         assert_eq!(serde_json::from_value::<IntegrationOrder>(wire).unwrap(), order);
@@ -14527,7 +14963,7 @@ mod tests {
     #[test]
     fn only_a_call_from_elsewhere_needs_a_sandbox_and_a_profiles_new_parts_a_newer_node() {
         let plain = IntegrationRunSpec { integration_id: "github".into(), profile: "work".into(), program: "gh".into(), ..IntegrationRunSpec::default() };
-        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(!exec(plain.clone()).needs_sandbox_feature() && !exec(plain.clone()).needs_profiles_v2_feature());
         let proxied = exec(IntegrationRunSpec { proxied: true, ..plain.clone() });
         assert!(proxied.needs_sandbox_feature() && !proxied.needs_profiles_v2_feature());
@@ -14733,7 +15169,7 @@ mod tests {
             ..IntegrationRunSpec::default()
         };
         let lowered = IntegrationRunSpec { exec_helpers: v(&["node", "printenv"]), seed_files: vec![seed(SeedPart::Text("printenv".into())), fixed], ..run.clone() };
-        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let pair = || ExtensionPairSpec { run: run.clone(), ..ExtensionPairSpec::default() };
         let ops = vec![
             exec(run.clone()),
@@ -15061,7 +15497,7 @@ mod tests {
         let proxied = IntegrationRunSpec { proxied: true, ..local.clone() };
         assert!(proxied.needs_egress_cidrs_feature() && proxied.reaches_network());
         assert!(!IntegrationRunSpec { proxied: true, allowed_hosts: vec!["api.example.com".into()], ..bare }.needs_egress_cidrs_feature());
-        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(exec(proxied.clone()).needs_egress_cidrs_feature() && exec(proxied).reaches_network() && !exec(local).needs_egress_cidrs_feature());
         assert!(!crate::wire::WIRE_FEATURES.contains(&INTEGRATION_EGRESS_CIDRS_FEATURE), "said only where the node can hold it");
         assert!(crate::wire::HOST_FEATURES.contains(&INTEGRATION_EGRESS_CIDRS_FEATURE) && crate::wire::known_features().contains(&INTEGRATION_EGRESS_CIDRS_FEATURE), "a hub takes it from a node's hello");
@@ -15210,9 +15646,9 @@ mod tests {
         let proxied = IntegrationRunSpec { proxied: true, ..helped.clone() };
         assert!(proxied.needs_exec_helpers_feature());
         assert!(!IntegrationRunSpec { proxied: true, ..bare.clone() }.needs_exec_helpers_feature());
-        let op = IntegrationOp::Exec { run: proxied, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let op = IntegrationOp::Exec { run: proxied, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(op.needs_exec_helpers_feature() && op.needs_sandbox_feature());
-        let local = IntegrationOp::Exec { run: helped, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let local = IntegrationOp::Exec { run: helped, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(!local.needs_exec_helpers_feature());
         for feature in [
             INTEGRATION_EXEC_HELPERS_FEATURE,
@@ -15249,7 +15685,7 @@ mod tests {
         let proxied = IntegrationRunSpec { proxied: true, ..named.clone() };
         assert!(proxied.needs_egress_ports_feature());
         assert!(!IntegrationRunSpec { proxied: true, ..bare }.needs_egress_ports_feature());
-        let exec = |run| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = |run| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(exec(proxied).needs_egress_ports_feature() && !exec(named).needs_egress_ports_feature());
     }
 
@@ -15331,7 +15767,7 @@ mod tests {
     fn an_op_says_whether_it_runs_once_and_reaches_the_network() {
         let offline = IntegrationRunSpec { proxied: true, ..IntegrationRunSpec::default() };
         let hosted = IntegrationRunSpec { allowed_hosts: vec!["api.example.com".into()], ..offline.clone() };
-        let exec = |run: &IntegrationRunSpec| IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = |run: &IntegrationRunSpec| IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let probe = |run: &IntegrationRunSpec, mcp: Option<McpProbe>| IntegrationOp::Probe { run: run.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp, expect_json: BTreeMap::new() };
         let asks = |op: IntegrationOp| (op.runs_once(), op.reaches_network());
         assert_eq!(asks(exec(&offline)), (true, false));
@@ -15351,7 +15787,7 @@ mod tests {
     fn the_third_runtime_waves_parts_go_only_to_a_node_that_runs_them() {
         assert!(crate::wire::WIRE_FEATURES.contains(&INTEGRATION_RUNTIME_V3_FEATURE), "every node that runs them says so");
         let plain = IntegrationRunSpec { integration_id: "stripe-link".into(), profile: "work".into(), program: "link-cli".into(), ..IntegrationRunSpec::default() };
-        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(!exec(plain.clone()).needs_runtime_v3_feature());
         let filed = IntegrationRunSpec { profile_files: [("LINK_AUTH_FILE".to_owned(), "link-cli/session.json".to_owned())].into(), ..plain.clone() };
         assert!(exec(filed.clone()).needs_runtime_v3_feature() && !exec(filed.clone()).needs_profiles_v2_feature());
@@ -15747,7 +16183,7 @@ mod tests {
         for folder in [RunFolder::Thread { thread: thread.clone(), root: Some("/work/app".into()), within: Some("api".into()) }, RunFolder::Thread { thread, root: None, within: None }, RunFolder::Profile] {
             let run = IntegrationRunSpec { run_folder: Some(folder), ..plain.clone() };
             assert!(run.needs_run_folder_feature() && !run.needs_isolate_home_feature() && !run.needs_runtime_v3_feature());
-            assert!(IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }.needs_run_folder_feature());
+            assert!(IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }.needs_run_folder_feature());
             assert_eq!(serde_json::from_value::<IntegrationRunSpec>(serde_json::to_value(&run).unwrap()).unwrap(), run);
         }
         let wire = serde_json::to_value(&plain).unwrap();
@@ -15802,7 +16238,7 @@ mod tests {
         assert!(!IntegrationRunSpec { secret_config_file: Some(contabo()), ..plain.clone() }.needs_isolate_home_feature());
         let ops = |run: &IntegrationRunSpec| {
             [
-                IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() },
+                IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None },
                 IntegrationOp::OwnerStep { run: run.clone(), step: OwnerStep::Login, timeout_ms: 1, code: None },
                 IntegrationOp::OwnerStepStart { session_id: "ostep_01".into(), run: run.clone(), step: OwnerStep::Login, timeout_ms: 1, stdin_pipe: false },
                 IntegrationOp::Probe { run: run.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: BTreeMap::new() },
@@ -15831,13 +16267,13 @@ mod tests {
         assert!(!plain.needs_secret_config_file_feature() && filed.needs_secret_config_file_feature());
         assert!(!filed.needs_runtime_v3_feature() && !filed.needs_profiles_v2_feature(), "its own feature, never another's");
         for op in [
-            IntegrationOp::Exec { run: filed.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() },
+            IntegrationOp::Exec { run: filed.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None },
             IntegrationOp::OwnerStep { run: filed.clone(), step: OwnerStep::Login, timeout_ms: 1, code: None },
             IntegrationOp::Probe { run: filed.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: BTreeMap::new() },
         ] {
             assert!(op.needs_secret_config_file_feature(), "{op:?}");
         }
-        assert!(!IntegrationOp::Exec { run: plain.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }.needs_secret_config_file_feature());
+        assert!(!IntegrationOp::Exec { run: plain.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }.needs_secret_config_file_feature());
         let wire = serde_json::to_value(&filed).unwrap();
         assert_eq!(wire["secret_config_file"], json!({ "flag": "--config", "format": "yaml", "entries": { "oauth2-client-secret": { "secret_env": "CNTB_OAUTH2_CLIENT_SECRET" }, "oauth2-clientid": { "literal": "INT-1234567" }, "oauth2-password": { "secret_env": "CNTB_OAUTH2_PASSWORD" }, "oauth2-user": { "literal": "ops@example.com" } } }));
         assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), filed);
@@ -16770,10 +17206,10 @@ mod tests {
         let printed = format!("{unlock:?}");
         assert!(!printed.contains("correct horse"), "{printed}");
         assert_eq!(serde_json::to_value(&lock).unwrap()["vault_kind"], "openbao");
-        let plain = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: BTreeMap::new() };
+        let plain = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: BTreeMap::new(), input_files: Vec::new(), input_spool: None };
         assert!(!plain.needs_vault_lease_feature());
         assert!(serde_json::to_value(&plain).unwrap().get("ephemeral_secrets").is_none(), "an older node reads it as before");
-        let leased = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: BTreeMap::from([("CF_API_TOKEN".to_owned(), SecretString::new("cf-leased-value-123"))]) };
+        let leased = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: BTreeMap::from([("CF_API_TOKEN".to_owned(), SecretString::new("cf-leased-value-123"))]), input_files: Vec::new(), input_spool: None };
         assert!(leased.needs_vault_lease_feature());
         assert!(!format!("{leased:?}").contains("cf-leased-value-123"));
         let item = IntegrationResult::VaultItem { value: SecretString::new("hunter2-leased") };

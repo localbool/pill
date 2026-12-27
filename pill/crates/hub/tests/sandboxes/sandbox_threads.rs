@@ -8136,6 +8136,125 @@ async fn a_sandbox_thread_writes_an_integrations_output_file_in_its_own_sandbox(
     assert!(tokio::time::timeout(Duration::from_millis(300), studio.until("an order it was never sent", |f| if let HubFrame::Integration(order) = f { Some(order.clone()) } else { None })).await.is_err(), "the studio runs nothing more");
 }
 
+/// `integration_exec`'s `input_files` (`itm_01MAV1TTW6DE80AX90GWEYV67J`)
+/// from a thread in a cloud sandbox: read out of that sandbox's own folder,
+/// over its link, dot folders and an empty file too, and given to the run on
+/// the studio, at the same path or remapped; nothing outside the thread's
+/// folder there is read. The sandbox away: refused, never read on an owner's
+/// machine in its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_thread_gives_a_run_files_out_of_its_own_sandbox() {
+    use pill_proto::integrations_exec::{
+        IntegrationAnswer, IntegrationOp, IntegrationResult, IntegrationRunOutput, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_INPUT_FILES_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_SANDBOX_FEATURE,
+    };
+    let mut m = setup_many("sandbox-input-files", &[("Mock Cloud", CLOUD)]).await;
+    let made = std::env::temp_dir().join(format!("pill-sandbox-input-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&made);
+    let (work, beside) = (made.join("workspace"), made.join("beside"));
+    common::made_under(&work, &[(".cloudflare/output/v1/config.json", b"{\"version\":3}"), (".cloudflare/output/v1/empty", b""), ("apps/analytics/.cloudflare/output/worker/index.js", b"export default {}")]);
+    common::made_under(&beside, &[("secret", b"s")]);
+    std::fs::write(m.provs[0].here.join("workspace-at"), format!("{}\n", work.display())).unwrap();
+    let provider = m.provs[0].provider.id.clone();
+    let studio_id = NodeId::parse("nod_01JD0000000000000000000074").unwrap();
+    let key = "the-key-of-the-studio";
+    m.member.done("node.pair", json!({ "id": studio_id, "name": "the studio", "public_key": pill_hub::keys::digest(key) }));
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_EXEC_INPUT_FILES_FEATURE];
+    let mut studio = match common::StandIn::hello_full(&format!("ws://{}", m.hub.node_address()), studio_id.as_str(), key, None, false, &features).await {
+        common::Greeted::Welcomed(stand, _) => stand,
+        common::Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    };
+    let cloudflare = m.member.created("integration.connect", json!({ "integration_id": "cloudflare", "default_node": studio_id }));
+    let signed = m.member.created("integration.profile_add", json!({ "integration_id": "cloudflare", "name": "Work", "slug": "work", "account_label": "octo", "capability_tier": "admin" }));
+    common::signed_in(&m.hub, &signed).await;
+    m.member.done("integration.update", json!({ "connection": cloudflare, "proxy_allowed": true }));
+    m.member.done("integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": "cloudflare", "all_profiles": true, "max_capability_tier": "standard" }));
+
+    let thread = thread_at(&mut m, "Builds", &format!("sandbox:{provider}"));
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let _seq = start_turn(&mut conn, &thread).await;
+    turn_placed(&m.hub, &thread).await;
+
+    for (n, (inputs, want)) in [
+        (json!([".cloudflare/output"]), vec![(".cloudflare/output/v1/config.json", &b"{\"version\":3}"[..]), (".cloudflare/output/v1/empty", b"")]),
+        (json!([{ "from": "apps/analytics/.cloudflare/output", "to": ".cloudflare/output" }]), vec![(".cloudflare/output/worker/index.js", &b"export default {}"[..])]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let call = format!("in-{n}");
+        conn.send(&NodeFrame::ToolCall(pill_proto::wire::ToolCallFrame { call: call.clone(), thread: thread.clone(), tool: "integration_exec".into(), arguments: json!({ "integration": "cloudflare", "args": ["zones", "list"], "input_files": inputs }), at: now_ms() })).await;
+        let gives = async {
+            loop {
+                let (done, answer) = conn
+                    .until("a file asked for, or the run's result", |f| match f {
+                        HubFrame::ToolResult(result) if result.call == call => Some((Some(result.clone()), None)),
+                        f => common::reads_inputs(None, &thread, f).map(|answer| (None, Some(answer))),
+                    })
+                    .await;
+                match (done, answer) {
+                    (Some(result), _) => break result,
+                    (_, Some(answer)) => conn.send(&answer).await,
+                    _ => unreachable!(),
+                }
+            }
+        };
+        let runs = async {
+            let order = studio.until("the studio's order", |f| if let HubFrame::Integration(order) = f { Some(order.clone()) } else { None }).await;
+            let mut taken = common::InputsTaken::default();
+            assert!(taken.take(&order.op).is_none(), "small: in the order itself");
+            assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.proxied), "{:?}", order.op);
+            let ran = IntegrationRunOutput { exit_code: Some(0), stdout: "ok".into(), ..IntegrationRunOutput::default() };
+            studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
+            taken.files
+        };
+        let (result, files) = tokio::join!(gives, runs);
+        assert_eq!(result.error, None, "{result:?}");
+        assert_eq!(files.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice())).collect::<Vec<_>>(), want);
+        let answer: serde_json::Value = serde_json::from_str(&result.content).unwrap();
+        let bytes: usize = want.iter().map(|(_, bytes)| bytes.len()).sum();
+        assert_eq!((answer["staged_files"].as_u64(), answer["staged_bytes"].as_u64()), (Some(want.len() as u64), Some(bytes as u64)), "{answer}");
+    }
+
+    // Beside the thread's folder in its sandbox: the sandbox's own node holds
+    // the read to what the hub said, and nothing runs.
+    let call = "in-beside";
+    conn.send(&NodeFrame::ToolCall(pill_proto::wire::ToolCallFrame { call: call.into(), thread: thread.clone(), tool: "integration_exec".into(), arguments: json!({ "integration": "cloudflare", "args": ["zones", "list"], "input_files": [{ "from": beside.to_str().unwrap(), "to": "x" }] }), at: now_ms() })).await;
+    let refused = loop {
+        let (done, answer) = conn
+            .until("a file asked for, or the refusal", |f| match f {
+                HubFrame::ToolResult(result) if result.call == call => Some((Some(result.clone()), None)),
+                f => common::reads_inputs(None, &thread, f).map(|answer| (None, Some(answer))),
+            })
+            .await;
+        match (done, answer) {
+            (Some(result), _) => break result.error.expect("refused"),
+            (_, Some(answer)) => conn.send(&answer).await,
+            _ => unreachable!(),
+        }
+    };
+    assert!(refused.contains("is not inside a place this request may read"), "{refused}");
+
+    // Its link away: refused, and no machine of the owner's is asked.
+    let link = conn.sandbox.clone();
+    drop(conn);
+    let refused = tokio::time::timeout(WITHIN, async {
+        loop {
+            let (_, error) = Box::pin(m.hub.tools.call_as_thread(&thread, &format!("in-away-{}", now_ms()), "integration_exec", json!({ "integration": "cloudflare", "args": ["zones", "list"], "input_files": [".cloudflare/output"] }))).await;
+            let error = error.expect("refused");
+            // Until the hub sees the link end, a read waits on it.
+            if error.contains(pill_hub::files::SANDBOX_AWAY) {
+                break error;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{link}: never said to be away"));
+    assert!(refused.contains("`input_files`"), "{refused}");
+    assert!(tokio::time::timeout(Duration::from_millis(300), studio.until("an order it was never sent", |f| matches!(f, HubFrame::Integration(_) | HubFrame::ListFolder(_) | HubFrame::ReadFile(_)).then_some(()))).await.is_err(), "the studio is asked for nothing");
+    let _ = std::fs::remove_dir_all(&made);
+}
+
 /// A cloud sandbox whose link says nothing of saving files writes no
 /// `output_file`: refused before anything runs, never on an owner's machine
 /// in its place.

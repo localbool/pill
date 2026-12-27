@@ -239,6 +239,12 @@ pub const BULK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// piece at a time
 /// ([`crate::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE`]).
 /// A node without it is asked for 8 MiB at most, and never for a piece.
+/// `integration_exec_input_files`: the node puts files of the calling
+/// thread's in a run's own folder before its program starts, those past
+/// 4 MiB staged a piece at a time first
+/// ([`crate::integrations_exec::INTEGRATION_EXEC_INPUT_FILES_FEATURE`]). A
+/// node without it is never sent any: an older node would drop them and run
+/// the program in an empty folder.
 /// `integration_appdrop`: the node reads an AppDrop build offline and
 /// uploads it with a one-time token on its driver's stdin alone, to
 /// `https://appdrop.app` alone
@@ -351,6 +357,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_EXEC_STDIN_FEATURE,
     crate::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_FEATURE,
     crate::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE,
+    crate::integrations_exec::INTEGRATION_EXEC_INPUT_FILES_FEATURE,
     HUB_COMPACT_FEATURE,
     crate::integrations_exec::INTEGRATION_APPDROP_FEATURE,
     REMOTE_JOB_FEATURE,
@@ -725,7 +732,8 @@ pub const OAUTH_CALLBACK_ACK_FEATURE: &str = "oauth_callback_ack";
 /// [`crate::vault::VAULT_LOGIN_FILL_FEATURE`] and
 /// [`crate::vault::VAULT_FILL_FRAME_HOST_FEATURE`] where a person may browse, and
 /// [`crate::vault::VAULT_SYNC_FEATURE`] on a machine of the owner's, never
-/// in a cloud sandbox), beside [`WIRE_FEATURES`], which it always says. A hub knows both: it takes
+/// in a cloud sandbox), beside [`WIRE_FEATURES`], which it always says. A
+/// hub knows both: it takes
 /// either from a node's hello ([`known_features`]); one left out here is
 /// dropped from every hello, and the hub tells a machine that says it to
 /// update.
@@ -5992,6 +6000,14 @@ pub struct FolderPage {
     /// that does not know the word, which listed everything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folders_only: Option<bool>,
+    /// A thread's own listing, held to its places, left out an entry of this
+    /// folder for its name or what it is (a key, a login), never which:
+    /// what copies a folder whole refuses it rather than hand on part of it.
+    /// Never set for what a sealed compartment hides, which is never told
+    /// of. For the hub alone, which passes it on to nobody; left out by an
+    /// older node.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withheld: bool,
 }
 
 /// Why a listing or a read failed, when the system says so: a volume gone,
@@ -9528,6 +9544,18 @@ mod tests {
         assert!(WIRE_FEATURES.contains(&INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE) && known_features().contains(&INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE));
     }
 
+    /// A node says it puts files in a run's own folder
+    /// (`itm_01MAV1TTW6DE80AX90GWEYV67J`), so the hub sends it `input_files`
+    /// and never sends any to a node from before.
+    #[test]
+    fn a_node_says_it_puts_files_in_a_runs_folder() {
+        use crate::integrations_exec::INTEGRATION_EXEC_INPUT_FILES_FEATURE;
+        assert_eq!(INTEGRATION_EXEC_INPUT_FILES_FEATURE, "integration_exec_input_files");
+        assert!(WIRE_FEATURES.contains(&INTEGRATION_EXEC_INPUT_FILES_FEATURE) && !HOST_FEATURES.contains(&INTEGRATION_EXEC_INPUT_FILES_FEATURE), "every node says it, whatever its machine");
+        assert!(known_features().contains(&INTEGRATION_EXEC_INPUT_FILES_FEATURE));
+        assert_eq!(crate::version::intersect_features(&known_features(), &[INTEGRATION_EXEC_INPUT_FILES_FEATURE]), [INTEGRATION_EXEC_INPUT_FILES_FEATURE]);
+    }
+
     /// AWS IAM Identity Center (`itm_01M9ZZE2QN5EVTEHCRPE7KBVWX`): a node
     /// says it signs in itself, so the hub sends it a run that carries
     /// `aws_sso`; a GovCloud or China portal is refused on both sides.
@@ -10351,6 +10379,7 @@ mod tests {
                 failure: ReadFailure::default(),
                 truncated: None,
                 folders_only: None,
+                withheld: true,
             }),
             NodeFrame::FolderPage(FolderPage {
                 id: "l4".into(),
@@ -11273,7 +11302,8 @@ mod tests {
         let plain = serde_json::to_value(ListFolder { id: "l".into(), path: "/".into(), unrestricted: true, ..ListFolder::default() }).unwrap();
         assert!(plain.get("folders_only").is_none() && plain.get("thread").is_none(), "{plain}");
         let page = serde_json::to_value(FolderPage { id: "l".into(), path: "/".into(), ..FolderPage::default() }).unwrap();
-        assert!(page.get("folders_only").is_none(), "{page}");
+        assert!(page.get("folders_only").is_none() && page.get("withheld").is_none(), "{page}");
+        assert!(!serde_json::from_value::<FolderPage>(page).unwrap().withheld, "an older node says nothing of it");
         let search = serde_json::to_value(SearchFiles { id: "s".into(), folder: "/".into(), query: "x".into(), ..SearchFiles::default() }).unwrap();
         assert!(search.get("thread").is_none(), "{search}");
         assert!(WIRE_FEATURES.contains(&FILES_FOLDER_POLICY_FEATURE) && known_features().contains(&FILES_FOLDER_POLICY_FEATURE));

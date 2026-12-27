@@ -547,7 +547,12 @@ pub fn take(node: &Arc<Node>, frame: HubFrame) -> Option<HubFrame> {
             let key_file = node.shared.config.key_file.clone();
             let threads = data.join("threads");
             let id = order.id.clone();
+            let looked = node.clone();
             let listing = move || {
+                // One held to `within` for a thread: a path that is not
+                // absolute, and the folder this node gave the thread, are
+                // found as its reads find them ([`for_thread`]).
+                let (order, within_own) = if order.unrestricted || order.folders_only { (order, None) } else { list_for_thread(&data, &state.missing, looked.store(), order) };
                 // An agent's: held to the walls of the sealed compartments
                 // it may not see into ([`agent_walls`]).
                 let walls = agent_walls(&data, key_file.as_deref(), order.allowed_threads.as_deref());
@@ -561,7 +566,7 @@ pub fn take(node: &Arc<Node>, frame: HubFrame) -> Option<HubFrame> {
                     } else if order.unrestricted {
                         pill_files::list_unrestricted_walled(&order, walls.as_ref())
                     } else {
-                        pill_files::list_in(&order, Some(&threads))
+                        pill_files::list_in_walled(&order, within_own.as_deref(), Some(&threads), walls.as_ref())
                     }
                 });
                 // Why, as the app can act on it (a drive gone, a permission
@@ -1038,6 +1043,16 @@ fn packs_folder(data: &std::path::Path, thread: &str) -> Option<std::path::PathB
     let packs = std::fs::canonicalize(data.join(pill_proto::sandbox_jobs::SANDBOX_PACKS_DIR)).ok()?;
     let own = std::fs::canonicalize(packs.join(thread)).ok()?;
     (own.parent() == Some(packs.as_path()) && own.file_name() == Some(std::ffi::OsStr::new(thread)) && own.is_dir()).then_some(own)
+}
+
+/// A listing for a thread, held to its `within`: its path, its places and
+/// the folder this node gave it, all as a read of the same path has them
+/// ([`for_thread`]). One that names no thread is as it was.
+fn list_for_thread(data: &std::path::Path, missing: &MissingFolders, store: &crate::store::Store, mut order: pill_proto::wire::ListFolder) -> (pill_proto::wire::ListFolder, Option<std::path::PathBuf>) {
+    let read = pill_proto::wire::ReadFile { path: order.path.clone(), within: order.within.clone(), thread: order.thread.clone(), allowed_threads: order.allowed_threads.clone(), ..Default::default() };
+    let (read, own) = for_thread(data, missing, store, read);
+    (order.path, order.within) = (read.path, read.within);
+    (order, own)
 }
 
 /// A member's own read of a file a thread names: a path that is not

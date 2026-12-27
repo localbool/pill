@@ -26,7 +26,10 @@
 //!   `XDG_CONFIG_HOME` is a folder it writes (the profile's own), a run
 //!   finding any of those (a folder, a file or a link) does not start
 //!   ([`writable_configure_dirs`]; on Windows the application data folders
-//!   too). `$HOME/.magick` is ImageMagick 6's, looked in all the same.
+//!   too). `$HOME/.magick` is ImageMagick 6's, looked in all the same. It
+//!   reads them from the folder it starts in too, which is empty but for the
+//!   files a caller gave the run (`input_files`, off for ImageMagick): one
+//!   that holds any configure file does not start ([`configure_file_in`]).
 //! - **No program that is a script.** ImageMagick started under a name
 //!   ending in `script` runs its first word as a script, past the
 //!   manifest's blocked `-script`: refused, as the program, what its `#!`
@@ -257,6 +260,33 @@ fn windows_inside(folder: &str, write: &[PathBuf]) -> bool {
         })
 }
 
+/// The configure files ImageMagick looks for by name in each configure
+/// folder and in the folder it starts in (`MagickCore/configure.c`; the
+/// fonts' own, `type-*.xml`, are named by `type.xml`).
+const CONFIGURE_FILES: [&str; 15] = [
+    FILE, "delegates.xml", "type.xml", "coder.xml", "colors.xml", "configure.xml", "english.xml", "francais.xml", "locale.xml", "log.xml", "magic.xml", "mime.xml", "quantization-table.xml", "thresholds.xml", "type.mgk",
+];
+
+/// A configure file ImageMagick would read in `folder`, where its run
+/// starts, by any spelling its disk takes for one: a file, a folder or a
+/// link. None in one that is not there; one that cannot be looked in is an
+/// error.
+fn configure_file_in(folder: &Path) -> Result<Option<String>, String> {
+    let unread = |err: std::io::Error| format!("the run's own folder could not be looked in for ImageMagick's configuration: {err} (the run was not started)");
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(unread(err)),
+    };
+    for entry in entries {
+        let name = entry.map_err(unread)?.file_name().to_string_lossy().into_owned();
+        if pill_proto::integrations_exec::input_name_is(&name, &CONFIGURE_FILES) {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
 /// Whether `dir` is a real folder: one, and no link.
 fn real_folder(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_dir())
@@ -349,7 +379,8 @@ fn keep_temporary_files_in(env: &mut BTreeMap<String, String>, folder: &str, win
 /// A proxied ImageMagick run with no sandbox or no folder of its own, whose
 /// policy cannot be made,
 /// or that finds a configure folder it could have written
-/// ([`writable_configure_dirs`]), does not start; any other run is left as
+/// ([`writable_configure_dirs`]) or a configure file in the folder it starts
+/// in ([`configure_file_in`]), does not start; any other run is left as
 /// it is. Called once `env` is the run's own (`HOME`, the XDG folders).
 pub(crate) fn hold(data: &Path, run: &IntegrationRunSpec, programs: Programs, proxied: bool, env: &mut BTreeMap<String, String>, confine: Option<&mut super::Confine>) -> Result<(), String> {
     if !applies(run, programs, proxied) {
@@ -369,6 +400,11 @@ pub(crate) fn hold(data: &Path, run: &IntegrationRunSpec, programs: Programs, pr
     }
     let temporary = confine.write.first().ok_or("a call from elsewhere to ImageMagick has no folder of its own to keep temporary files in: the run was not started")?;
     let temporary = temporary.to_str().ok_or("the run's own folder is not UTF-8, and ImageMagick keeps its temporary files there: the run was not started")?.to_owned();
+    // So would one in the folder it starts in, its own: what a caller put
+    // there (`input_files`) is the caller's word.
+    if let Some(found) = configure_file_in(Path::new(&temporary))? {
+        return Err(format!("{found} is in the run's own folder, and ImageMagick would read its configuration there: a call from elsewhere may not give it one (the run was not started)"));
+    }
     // A `policy.xml` in a configure folder a call could have written would
     // be read after this one's, and may grant what it denies.
     for found in writable_configure_dirs(env, &confine.write) {
@@ -813,6 +849,36 @@ mod tests {
             let mut env = isolated.clone();
             assert_eq!(hold(&data, &run, super::plain(&run), false, &mut env, None), Ok(()));
             assert!(!env.contains_key(CONFIGURE_ENV));
+        }
+
+        /// A `policy.xml` a caller gave its run (`input_files`) would be
+        /// read from the folder it starts in, after the node's own.
+        #[test]
+        fn a_configure_file_in_the_folder_it_starts_in_holds_the_run() {
+            let dir = scratch("configure-cwd");
+            let data = dir.join("data");
+            let own = dir.join("run");
+            std::fs::create_dir_all(&data).unwrap();
+            std::fs::create_dir_all(&own).unwrap();
+            let run = super::run("dev.pill.imagemagick", "magick");
+            let held = |proxied: bool| {
+                let mut confine = super::super::super::Confine { write: vec![own.clone(), dir.join("profile")], ..super::super::super::Confine::default() };
+                hold(&data, &run, super::plain(&run), proxied, &mut BTreeMap::new(), Some(&mut confine))
+            };
+            std::fs::write(own.join("in.svg"), "<svg/>").unwrap();
+            std::fs::create_dir(own.join("sub")).unwrap();
+            std::fs::write(own.join("sub/policy.xml"), "<policymap/>").unwrap();
+            assert_eq!(held(true), Ok(()), "only what ImageMagick reads there");
+            for name in ["policy.xml", "Policy.XML", "delegates.xml", "type.xml", "coder.xml", "configure.xml", "log.xml", "magic.xml", "type.mgk"] {
+                std::fs::write(own.join(name), "<policymap/>").unwrap();
+                let said = held(true).unwrap_err();
+                assert!(said.contains(name) && said.contains("the run was not started"), "{said}");
+                assert_eq!(held(false), Ok(()), "a run on the member's own machine is never looked at");
+                std::fs::remove_file(own.join(name)).unwrap();
+            }
+            // A link, wherever it leads.
+            std::os::unix::fs::symlink(dir.join("gone"), own.join("policy.xml")).unwrap();
+            assert!(held(true).unwrap_err().contains("policy.xml"));
         }
 
         #[test]
