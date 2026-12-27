@@ -81,6 +81,23 @@ export function appOverrideProblems(src) {
   return problems;
 }
 
+/** What keeps a live stream's frame from playing in place with no tap: an empty list when the override sets both, on what
+ *  `super` gave. */
+export function inlineMediaProblems(src) {
+  const code = swiftCode(src);
+  const [b] = funcBodies(code, "webViewConfiguration");
+  if (!b) return ["no webViewConfiguration(for:)"];
+  const body = code.slice(b.start, b.end);
+  const sup = body.search(/\bsuper\s*\.\s*webViewConfiguration\b/);
+  const problems = [];
+  for (const [name, value] of [["allowsInlineMediaPlayback", "true\\b"], ["mediaTypesRequiringUserActionForPlayback", "\\[\\s*\\]"]]) {
+    const sets = [...body.matchAll(new RegExp(`\\.${name}\\s*=(?!=)\\s*(${value})?`, "g"))];
+    if (!sets.length || sets.some((m) => !m[1])) problems.push(`webViewConfiguration(for:) does not set ${name} so a stream plays in place by itself`);
+    else if (sup < 0 || sets[0].index < sup) problems.push(`${name} is set before super runs`);
+  }
+  return problems;
+}
+
 /** What is wrong with Capacitor's bridge controller: an empty list when it turns Element Fullscreen on only in
  *  `webViewConfiguration(for:)`, which the app's override runs after. */
 export function capacitorProblems(src) {
@@ -213,6 +230,22 @@ test("the Capacitor check allows it on only inside webViewConfiguration(for:)", 
 });
 
 // The real files.
+
+test("MainViewController plays a live stream's media in place, with no tap first", () => {
+  const real = readFileSync(APP_CONTROLLER, "utf8");
+  assert.deepEqual(inlineMediaProblems(real), []);
+  // Each lost, commented out or turned the other way is found.
+  for (const [from, to] of [
+    ["config.allowsInlineMediaPlayback = true", ""],
+    ["config.allowsInlineMediaPlayback = true", "// config.allowsInlineMediaPlayback = true"],
+    ["config.allowsInlineMediaPlayback = true", "config.allowsInlineMediaPlayback = false"],
+    ["config.mediaTypesRequiringUserActionForPlayback = []", ""],
+    ["config.mediaTypesRequiringUserActionForPlayback = []", "config.mediaTypesRequiringUserActionForPlayback = .all"],
+  ]) {
+    assert.ok(real.includes(from), from);
+    assert.equal(inlineMediaProblems(real.replace(from, to)).length, 1, `${from} -> ${to}`);
+  }
+});
 
 test("MainViewController keeps WebKit Element Fullscreen off", () => {
   assert.deepEqual(appOverrideProblems(readFileSync(APP_CONTROLLER, "utf8")), []);

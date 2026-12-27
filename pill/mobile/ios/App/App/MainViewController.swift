@@ -121,9 +121,14 @@ final class MainViewController: CAPBridgeViewController {
     // `MainViewController.parent` is still SwiftUI's `UIHostingController`, crashing UIKit with
     // `UIViewControllerHierarchyInconsistency`. Disabling Element Fullscreen matches iPhone Safari/PWA so Video.js 10 uses
     // native `AVPlayerViewController` fullscreen (`video.webkitSetPresentationMode("fullscreen")`) without detaching `webView`.
+    //
+    // A cloud simulator's or browser's live stream plays in its own frame, in place and with no tap first: both are set
+    // here, never left to what Capacitor happens to give.
     override func webViewConfiguration(for instanceConfiguration: InstanceConfiguration) -> WKWebViewConfiguration {
         let config = super.webViewConfiguration(for: instanceConfiguration)
         config.preferences.isElementFullscreenEnabled = false
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
         return config
     }
 

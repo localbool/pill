@@ -842,6 +842,36 @@ export function nextLiveUrl(last: { seq: number; url: string } | undefined, seq:
 }
 
 /**
+ * How long a live view heard before its session's row is held for the row to come, and how many at most: the line hands
+ * a view on as it comes, the row only once the device's copy has kept it.
+ */
+export const EARLY_LIVE_MS = 15_000;
+export const EARLY_LIVE_MOST = 16;
+
+/** Of the live views no row has named yet (when each was heard, oldest first), those let go now: too old, or too many. */
+export function staleEarly(early: ReadonlyMap<string, number>, now: number): string[] {
+  let over = early.size - EARLY_LIVE_MOST;
+  // A clock that went back never holds one longer.
+  return [...early].filter(([, at]) => over-- > 0 || now < at || now - at >= EARLY_LIVE_MS).map(([id]) => id);
+}
+
+/** The waits between reads for a live view the hub has not given yet: these alone, then no more until the line is back. */
+export const LIVE_RETRY_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000];
+
+/** The wait before the next of them, `tries` made already; none once they are spent. */
+export function liveRetryWait(tries: number): number | null {
+  return LIVE_RETRY_MS[tries] ?? null;
+}
+
+/**
+ * Whether a session should have a live view and has none here: it runs, its provider streams it (Run Cloud, Browser Use),
+ * none is `held`, and its viewer has not said it is over (`dead`: only a new address, which the hub sends, takes its place).
+ */
+export function lacksLiveView(s: Pick<SessionRow, "kind" | "state"> | null | undefined, held: boolean, dead: boolean): boolean {
+  return !!s && s.state === "active" && (isDevice(s.kind) || s.kind === "browser_use_cloud") && !held && !dead;
+}
+
+/**
  * A live view's address as `Open live view` may open it: Browser Use's viewer with nothing after its host, or a Run
  * Cloud simulator's viewer without its signed query (the row's, kept without it), connects to nothing, so it is none.
  * Any other provider's address as given.

@@ -557,9 +557,9 @@ test("N2: frames go only once the rows have loaded, so a second view coming up n
   assert.deepEqual(L.goneIds(before, [], false), [], "a view's first (empty, unloaded) snapshot forgets nothing");
   assert.deepEqual(L.goneIds(before, ["ise_a"], true), ["ise_b"], "loaded: the one let go goes");
   assert.deepEqual(L.goneIds(before, ["ise_a", "ise_b", "ise_c"], true), []);
-  const store = liveSource();
+  const store = code(liveSource());
   assert.match(store, /const \{ rows, loaded \} = useRowsLoaded\("integration_session"/);
-  assert.match(store, /function forgetGone\(ids: readonly string\[\], loaded: boolean\): void \{\s*if \(!loaded\) return;/);
+  assert.match(store, /function forgetGone\(ids: readonly string\[\], loaded: boolean\): void \{\s*for \(const id of ids\) early\.delete\(id\);\s*if \(!loaded\) \{\s*for \(const id of ids\) named\.add\(id\);\s*return;\s*\}/);
 });
 
 test("N3: a failed stop is read out on the pill and its list's trigger, its reason with it", () => {
@@ -758,7 +758,7 @@ test("an open strip reads its 40 frames fresh at each catch-up after the first a
   assert.match(strip, /useFramesOnWake\(id\);/, "wired while the strip is open, unwired as it closes (its owner's cleanup)");
   const store = code(liveSource());
   assert.match(store, /import \{ caughtUps,[^}]*\} from "\.\.\/sync";/);
-  assert.match(store, /export function useFramesOnWake\(session: Accessor<string \| null>, limit = STRIP_MOST\): void \{/, "the strip's 40, not the preview's 1");
+  assert.match(store, /export function useFramesOnWake\(session: Accessor<string \| null>, limit = STRIP_MOST, lacking\?: Accessor<boolean>\): void \{/, "the strip's 40, not the preview's 1");
   assert.match(store, /hearFrames\(\);\s*void hydrateFrames\(id, limit, true\);/, "fresh, through readPlan's join; the live frames heard again first");
   assert.match(store, /createEffect\(caughtUps, \(_, was\) => \{\s*if \(was === undefined\) return;/, "the catch-up the view came up on is already read");
   assert.match(store, /if \(!shownNow\(\) && !inReturn\(returnAt, Date\.now\(\)\)\) return void \(untrack\(session\) && \(owed = true\)\);\s*owed = false;\s*again\(true\);/, "#45355: a catch-up while hidden is owed to the page's next showing, where there is a session to read (m4: one within a return's window is read)");
@@ -878,6 +878,7 @@ async function wakeWorld(t, { kind = "web", hidden = false, open = true, session
         __w.reads.push([session, limit]);
         const frames = [];
         for (let seq = Math.max(1, __w.hub - limit + 1); seq <= __w.hub; seq++) frames.push({ session_id: session, kind: "run_cloud_ios", seq, timestamp_ms: seq, mime_type: "image/png", width: 1, height: 1, data_base64: "AAAA" });
+        if (__w.fail > 0) return __w.fail--, Promise.reject(new Error("the line dropped"));
         if (!__w.hold) return Promise.resolve(frames);
         return new Promise((r) => (__w.release = () => r(frames)));
       };
@@ -886,7 +887,9 @@ async function wakeWorld(t, { kind = "web", hidden = false, open = true, session
         opts?.refreshLiveUrl ? __w.refresh(session) : readIntegrationSessionFrames(session, limit).then((frames) => ({ frames, ...(__w.live ?? {}) }));
       const onIntegrationLiveUrl = (fn) => ((__w.liveUrl = fn), () => {});
       const stopIntegrationSession = () => ({ answer: Promise.resolve({ ok: true }) });
-      const useRowsLoaded = () => ({ rows: __rows, loaded: () => true });`,
+      const [__loading, __setLoading] = __signal(false);
+      __w.loading = (on) => __setLoading(on);
+      const useRowsLoaded = () => ({ rows: __rows, loaded: () => !__loading() });`,
     "../platform": "const getPlatform = () => ({ kind: globalThis.__wake.kind, onResume: (fn) => (globalThis.__wake.resume.add(fn), () => (globalThis.__wake.offResume++, globalThis.__wake.resume.delete(fn))) });",
     "../ui": "const Ic = () => null;",
     "../kit/Toast": "const toast = () => {};",
@@ -2283,10 +2286,421 @@ test("the tile of a session its strip read in full: never a gap's hole; a return
 
 test("the preview wires its tile's wake while its strip is closed, the strip's own while open; only the strip reads holes", () => {
   const store = code(liveSource());
-  assert.match(store, /const tileWake = createMemo\(\(\) => \(props\.shotsOpen === sessionId\(\) \? null : sessionId\(\)\)\);\s*useFramesOnWake\(tileWake, 1\);/);
+  assert.match(store, /const tileWake = createMemo\(\(\) => \(props\.shotsOpen === sessionId\(\) \? null : sessionId\(\)\)\);\s*const lacking = useLiveViewRetry\(current\);\s*useFramesOnWake\(tileWake, 1, lacking\);/);
   assert.match(store, /const strip = limit >= STRIP_MOST;/);
   assert.match(store, /if \(!strip \|\| !id \|\| !gap \|\| reading\.has\(id\) \|\| !lineCaughtUp\(\)\) return;/, "a tile never reads a hole, nor moves the pace");
   assert.match(store, /else if \(next\.back && strip && gapped\.has\(id\)\) fill\(false\);\s*else if \(next\.back\) probe\(id\);/, "a tile's return with a gap open probes");
   assert.match(store, /if \(signal === "hidden"\) returnAt = null;/, "#49890 m-a");
   assert.match(store, /if \(!joined && inReturn\(returnAt, now\)\) joined = true;\s*else paced\.set\(id, nextGapPace\(paced\.get\(id\), now\)\);/, "#49890 m-b");
+});
+
+// ── #80824: a live view missed at the start (a slow line, a relay) is kept early, and asked for again ────────────────
+
+const SIM_VIEW = (token) => `https://ios-prod-20.run.cloud/?device=d&token=${token}`;
+const simRow = (id, more = {}) => ({ id, kind: "run_cloud_ios", state: "active", live_url: "https://ios-prod-20.run.cloud/", ...more });
+
+/**
+ * `wakeWorld` with the store's own waits (1s and more) held by hand: `tick(ms)` moves the clock and runs what came due.
+ * `rows`: the sessions' whole rows. `retry()` draws the preview's own part for `session`; its `dispose` takes it down.
+ */
+async function liveWorld(t, rows = [simRow("ses_a")], { kind = "web", hidden = false } = {}) {
+  const real = { set: globalThis.setTimeout, clear: globalThis.clearTimeout };
+  const waits = new Map();
+  let nth = 0;
+  t.after(() => Object.assign(globalThis, { setTimeout: real.set, clearTimeout: real.clear }));
+  const v = await wakeWorld(t, { kind, hidden, open: false, limit: 1, sessions: [] });
+  globalThis.setTimeout = (fn, ms = 0, ...a) => {
+    if (ms < 1_000) return real.set(fn, ms, ...a);
+    const id = `held-${++nth}`;
+    waits.set(id, { at: v.w.now + ms, fn });
+    return id;
+  };
+  globalThis.clearTimeout = (id) => (waits.delete(id) ? undefined : real.clear(id));
+  const solid = await import(SOLID);
+  const setRows = async (next) => {
+    v.w.setRows(next);
+    await v.settle();
+  };
+  await setRows(rows);
+  return {
+    ...v, waits, setRows,
+    tick: async (ms) => {
+      // What was just changed first: a wait it begins counts from now.
+      await v.settle();
+      const end = v.w.now + ms;
+      for (;;) {
+        const due = [...waits].filter(([, w]) => w.at <= end).sort((x, y) => x[1].at - y[1].at)[0];
+        if (!due) break;
+        waits.delete(due[0]);
+        v.w.now = due[1].at;
+        due[1].fn();
+        await v.settle();
+      }
+      v.w.now = end;
+      await v.settle();
+    },
+    /** The preview's own part: its first read, its retries, its view; `wake`: its tile's wake too, wired as it wires it. */
+    retry: async (row = rows[0], wake = false) => {
+      const [current, setCurrent] = solid.createSignal(row);
+      let part;
+      solid.createRoot((dispose) => {
+        const id = () => current()?.id ?? null;
+        part = { dispose, setCurrent, view: v.Store.useLiveViewUrl(id), lacking: v.Store.useLiveViewRetry(current) };
+        if (wake) v.Store.useFramesOnWake(id, 1, part.lacking);
+      });
+      void v.Store.hydrateFrames(row.id, 1, true);
+      await v.settle();
+      return part;
+    },
+  };
+}
+
+test("#80824: a session should have a live view while it runs, its provider streams it, and none is held or over", () => {
+  for (const kind of ["run_cloud_ios", "run_cloud_android", "browser_use_cloud"]) {
+    assert.equal(L.lacksLiveView({ kind, state: "active" }, false, false), true, kind);
+    assert.equal(L.lacksLiveView({ kind, state: "active" }, true, false), false, "held");
+    assert.equal(L.lacksLiveView({ kind, state: "active" }, false, true), false, "its viewer said it is over");
+    for (const state of ["stopping", "stopped", "reaped", "teardown_failed"]) assert.equal(L.lacksLiveView({ kind, state }, false, false), false, state);
+  }
+  for (const kind of ["vault_unlock", "future_kind"]) assert.equal(L.lacksLiveView({ kind, state: "active" }, false, false), false, kind);
+  assert.equal(L.lacksLiveView(null, false, false), false);
+  assert.deepEqual([0, 1, 2, 3, 4, 99].map(L.liveRetryWait), [1_000, 2_000, 4_000, 8_000, null, null], "four, then no more");
+});
+
+test("#80824: views no row came for go by age, and the oldest first past the most held", () => {
+  const at = (n, more = []) => new Map([...Array.from({ length: n }, (_, i) => [`s${i}`, NOW]), ...more]);
+  assert.deepEqual(L.staleEarly(at(2), NOW + L.EARLY_LIVE_MS - 1), []);
+  assert.deepEqual(L.staleEarly(at(2, [["late", NOW + 1]]), NOW + L.EARLY_LIVE_MS), ["s0", "s1"]);
+  assert.deepEqual(L.staleEarly(at(L.EARLY_LIVE_MOST + 2), NOW), ["s0", "s1"]);
+  assert.deepEqual(L.staleEarly(at(1), NOW - 1), ["s0"], "a clock that went back holds none longer");
+});
+
+test("#80824: a live view heard before its session's row is kept, there as the row draws, and goes with the session", async (t) => {
+  const v = await liveWorld(t, [simRow("ses_b")]);
+  v.w.liveUrl({ session_id: "ses_a", seq: 5, live_url: SIM_VIEW("early") });
+  await v.settle();
+  assert.equal(v.liveView(), SIM_VIEW("early"), "kept, though the rows have loaded without it");
+  await v.setRows([simRow("ses_b"), simRow("ses_a")]);
+  await v.tick(10 * L.EARLY_LIVE_MS);
+  assert.equal(v.liveView(), SIM_VIEW("early"), "its row came: held while it runs");
+  assert.equal(v.reads() + v.probes(), 0, "nothing had to be read");
+  await v.setRows([simRow("ses_b")]);
+  assert.equal(v.liveView(), null, "gone with its session");
+  v.w.live = { live_url: SIM_VIEW("stale"), live_url_seq: 9 };
+  await v.Store.hydrateFrames("ses_a", 1, true);
+  await v.settle();
+  assert.equal(v.liveView(), null, "a read that answers after the end never brings it back");
+  assert.equal(v.waits.size, 0, "no wait left behind");
+});
+
+test("#80824: a live view no row ever comes for is let go by itself, and no more than the most are held", async (t) => {
+  const v = await liveWorld(t, []);
+  v.w.liveUrl({ session_id: "ses_a", seq: 1, live_url: SIM_VIEW("orphan") });
+  await v.tick(L.EARLY_LIVE_MS - 1);
+  assert.equal(v.liveView(), SIM_VIEW("orphan"));
+  await v.tick(1);
+  assert.equal(v.liveView(), null, "let go with nothing else heard");
+  assert.equal(v.waits.size, 0);
+  v.w.liveUrl({ session_id: "ses_a", seq: 2, live_url: SIM_VIEW("first") });
+  for (let i = 0; i < L.EARLY_LIVE_MOST; i++) v.w.liveUrl({ session_id: `ses_${i}`, seq: 1, live_url: SIM_VIEW(i) });
+  await v.settle();
+  assert.equal(v.liveView(), null, "the oldest let go past the most held");
+  await v.tick(L.EARLY_LIVE_MS);
+  assert.equal(v.waits.size, 0);
+});
+
+test("#80824: the live views are heard from the rows' first reader on, before anything draws a session", async (t) => {
+  const store = code(source("thread/sessionStore.ts"));
+  assert.match(store, /export function useSessionRows\(\): Accessor<SessionRow\[\]> \{\s*hearFrames\(\);\s*createEffect\(link, \(\) => hearFrames\(\)\);/);
+  assert.match(code(source("shell/SessionChromePill.tsx")), /const all = useLiveSessions\(\);/, "the chrome's pill, there from the start");
+  const v = await liveWorld(t);
+  assert.equal(typeof v.w.liveUrl, "function");
+});
+
+test("#80824: a first read that failed on a slow line is made again, 1s, 2s, 4s apart, until the live view comes", async (t) => {
+  const v = await liveWorld(t);
+  v.w.fail = 3;
+  const p = await v.retry();
+  assert.deepEqual([v.probes(), p.view(), p.lacking()], [1, null, true], "the first read failed");
+  v.w.live = { live_url: SIM_VIEW("found"), live_url_seq: 3 };
+  await v.tick(999);
+  assert.equal(v.probes(), 1);
+  await v.tick(1);
+  assert.equal(v.probes(), 2, "after 1s");
+  await v.tick(1_999);
+  assert.equal(v.probes(), 2);
+  await v.tick(1);
+  assert.equal(v.probes(), 3, "2s after that");
+  await v.tick(4_000);
+  assert.deepEqual([v.probes(), p.view(), p.lacking()], [4, SIM_VIEW("found"), false], "the line well again");
+  await v.tick(60_000);
+  assert.deepEqual([v.probes(), v.waits.size], [4, 0], "no read once it is held");
+  p.dispose();
+});
+
+test("#80824: a read before the hub had the live view is made again until it does; at most four times on one line", async (t) => {
+  const v = await liveWorld(t);
+  const p = await v.retry();
+  assert.deepEqual([v.probes(), p.lacking()], [1, true], "it answered with no live view");
+  await v.tick(1_000);
+  assert.equal(v.probes(), 2);
+  v.w.live = { live_url: SIM_VIEW("later"), live_url_seq: 3 };
+  await v.tick(2_000);
+  assert.deepEqual([v.probes(), p.view()], [3, SIM_VIEW("later")]);
+  // Another session, whose hub never has one: four, then none until the line is back.
+  v.w.live = null;
+  await v.setRows([simRow("ses_a"), simRow("ses_b")]);
+  p.setCurrent(simRow("ses_b"));
+  await v.tick(10 * MIN);
+  assert.deepEqual([v.probes(), v.waits.size], [7, 0], "spent");
+  // A heartbeat of its row starts nothing anew; a catch-up does.
+  p.setCurrent(simRow("ses_b", { frame_count: 4 }));
+  await v.tick(MIN);
+  assert.equal(v.probes(), 7);
+  v.w.live = { live_url: SIM_VIEW("b"), live_url_seq: 1 };
+  v.w.caughtUp();
+  await v.tick(1_000);
+  assert.equal(p.view(), SIM_VIEW("b"), "read again as the line came back");
+  p.dispose();
+});
+
+test("#80824: the waits end as the view is heard, the session stops or another is shown, the viewer is over, or the preview goes", async (t) => {
+  const ends = {
+    "heard on the line": (v) => v.w.liveUrl({ session_id: "ses_a", seq: 9, live_url: SIM_VIEW("heard") }),
+    "stopping": (v, p) => p.setCurrent(simRow("ses_a", { state: "stopping" })),
+    "none shown": (v, p) => p.setCurrent(null),
+    "unmounted": (v, p) => p.dispose(),
+    "its viewer over": (v) => (v.w.liveUrl({ session_id: "ses_a", seq: 9, live_url: SIM_VIEW("over") }), v.Store.clearLiveUrl("ses_a")),
+  };
+  for (const [what, end] of Object.entries(ends)) {
+    await t.test(what, async (t) => {
+      const v = await liveWorld(t);
+      const p = await v.retry();
+      assert.equal(v.waits.size, 1, "one wait on its way");
+      end(v, p);
+      await v.settle();
+      assert.equal(v.waits.size, 0, "let go");
+      await v.tick(MIN);
+      assert.equal(v.probes(), 1, "no read after");
+      p.dispose();
+    });
+  }
+  // While its read is out: nothing is armed as it ends.
+  const v = await liveWorld(t);
+  v.w.hold = true;
+  const p = await v.retry();
+  p.dispose();
+  v.w.release();
+  await v.settle();
+  assert.equal(v.waits.size, 0);
+});
+
+test("#80824: a line down spends no wait on reads; its catch-up begins them anew", async (t) => {
+  const v = await liveWorld(t);
+  const p = await v.retry();
+  v.w.status = { line: "offline", caughtUp: true };
+  await v.tick(MIN);
+  assert.deepEqual([v.probes(), v.waits.size], [1, 0]);
+  v.w.status = { line: "open", caughtUp: true };
+  v.w.caughtUp();
+  await v.settle();
+  // Only after the catch-up's own read: the retry's to find.
+  assert.deepEqual([v.probes(), p.view()], [2, null]);
+  v.w.live = { live_url: SIM_VIEW("back"), live_url_seq: 3 };
+  await v.tick(1_000);
+  assert.equal(p.view(), SIM_VIEW("back"));
+  p.dispose();
+});
+
+test("#80824: a session drawn while the line still catches up keeps the live view read or heard for it", async (t) => {
+  const v = await liveWorld(t, [simRow("ses_b")]);
+  // The rows are loaded, then the line drops: its catch-up brings the new session's row, not all of them yet.
+  v.w.loading(true);
+  await v.setRows([simRow("ses_b"), simRow("ses_a")]);
+  v.w.live = { live_url: SIM_VIEW("read"), live_url_seq: 3 };
+  await v.Store.hydrateFrames("ses_a", 1, true);
+  await v.settle();
+  assert.equal(v.liveView(), SIM_VIEW("read"), "read for a session on screen");
+  v.w.live = null;
+  v.w.liveUrl({ session_id: "ses_a", seq: 4, live_url: SIM_VIEW("heard") });
+  await v.tick(10 * L.EARLY_LIVE_MS);
+  assert.equal(v.liveView(), SIM_VIEW("heard"), "held however long the catch-up takes");
+  v.w.loading(false);
+  await v.settle();
+  assert.equal(v.liveView(), SIM_VIEW("heard"));
+  await v.setRows([simRow("ses_b")]);
+  assert.equal(v.liveView(), null, "and gone with it");
+});
+
+test("#80824: a wake reads for a session with no live view even a moment after a read; with one, it does not", async (t) => {
+  for (const [lacks, probes] of [[true, 1], [false, 0]]) {
+    await t.test(lacks ? "lacking" : "held", async (t) => {
+      const v = await liveWorld(t);
+      const solid = await import(SOLID);
+      const dispose = solid.createRoot((d) => (v.Store.useFramesOnWake(() => "ses_b", 1, () => lacks), d));
+      await v.setRows([simRow("ses_b")]);
+      await v.Store.hydrateFrames("ses_b", 1, true);
+      v.setSession(null);
+      await v.settle();
+      const before = v.probes();
+      v.later(500);
+      v.w.caughtUp();
+      await v.settle();
+      assert.equal(v.probes() - before, probes);
+      dispose();
+    });
+  }
+});
+
+/** `liveWorld` with the preview's retry and its tile's wake alone, as it wires them (the harness's own wake asleep). */
+async function previewWorld(t, more) {
+  const v = await liveWorld(t, [simRow("ses_a")], more);
+  v.setSession(null);
+  const p = await v.retry(simRow("ses_a"), true);
+  assert.deepEqual([v.probes(), p.lacking()], [1, true], "its first read, with no live view");
+  return { v, p };
+}
+
+test("#81073: no wait for a live view reads in the back; shown again, the owed read goes, then the waits anew", async (t) => {
+  const { v, p } = await previewWorld(t);
+  v.hide();
+  await v.settle();
+  assert.equal(v.waits.size, 0, "the wait on its way let go");
+  v.w.caughtUp();
+  await v.tick(MIN);
+  assert.deepEqual([v.probes(), v.waits.size], [1, 0], "a catch-up in the back reads nothing, a full minute on");
+  // Shown: the wake's owed read, held here on a slow line; the waits only count from its end.
+  v.w.hold = true;
+  v.show();
+  await v.settle();
+  assert.deepEqual([v.probes(), v.waits.size], [2, 0], "the owed read, once, and no wait while it is out");
+  await v.tick(MIN);
+  assert.equal(v.probes(), 2);
+  v.w.hold = false;
+  v.w.release();
+  await v.settle();
+  assert.deepEqual([p.lacking(), v.waits.size], [true, 1], "it had no live view: the waits begin");
+  for (const [i, ms] of L.LIVE_RETRY_MS.entries()) {
+    if (i === L.LIVE_RETRY_MS.length - 1) v.w.live = { live_url: SIM_VIEW("back"), live_url_seq: 3 };
+    await v.tick(ms - 1);
+    assert.equal(v.probes(), 2 + i, `not before ${ms}ms`);
+    await v.tick(1);
+    assert.equal(v.probes(), 3 + i, `after ${ms}ms`);
+  }
+  assert.deepEqual([p.view(), p.lacking(), v.waits.size], [SIM_VIEW("back"), false, 0], "all four were there to spend");
+  p.dispose();
+});
+
+test("#81073: a hide while the waits run lets them go until the page is shown, a retry's read out at the hide too", async (t) => {
+  const { v, p } = await previewWorld(t);
+  await v.tick(1_000);
+  assert.equal(v.probes(), 2, "the first wait's read");
+  await v.tick(1_500);
+  v.hide();
+  await v.tick(MIN);
+  assert.deepEqual([v.probes(), v.waits.size], [2, 0], "the second never comes in the back");
+  v.show();
+  await v.settle();
+  assert.equal(v.probes(), 3, "the return's own read");
+  // The first wait again, its read out as the page hides (put away this time): its end arms nothing.
+  v.w.hold = true;
+  await v.tick(1_000);
+  assert.equal(v.probes(), 4, "begun anew at 1s");
+  v.doc.visibilityState = "hidden";
+  v.fire("pagehide");
+  v.w.hold = false;
+  v.w.release();
+  await v.tick(MIN);
+  assert.deepEqual([v.probes(), v.waits.size], [4, 0]);
+  v.w.live = { live_url: SIM_VIEW("restored"), live_url_seq: 3 };
+  v.doc.visibilityState = "visible";
+  v.fire("pageshow", { persisted: true });
+  await v.settle();
+  assert.equal(p.view(), SIM_VIEW("restored"), "read as the page is restored");
+  await v.tick(MIN);
+  assert.deepEqual([v.probes(), v.waits.size], [5, 0]);
+  p.dispose();
+});
+
+test("#81073: a glance away (no read owed) begins the waits anew; a preview first drawn hidden waits for its showing", async (t) => {
+  const { v, p } = await previewWorld(t);
+  await v.tick(500);
+  v.hide();
+  v.later(1_000);
+  v.show();
+  await v.settle();
+  assert.deepEqual([v.probes(), v.waits.size], [1, 1], "a glance owes no read: the first wait alone");
+  await v.tick(999);
+  assert.equal(v.probes(), 1);
+  await v.tick(1);
+  assert.equal(v.probes(), 2, "a whole 1s from the return");
+  p.dispose();
+  assert.equal(v.waits.size, 0);
+
+  await t.test("drawn hidden", async (t) => {
+    const { v, p } = await previewWorld(t, { hidden: true });
+    await v.tick(MIN);
+    assert.deepEqual([v.probes(), v.waits.size], [1, 0]);
+    v.show();
+    await v.settle();
+    const before = v.probes();
+    v.w.live = { live_url: SIM_VIEW("shown"), live_url_seq: 3 };
+    await v.tick(1_000);
+    assert.deepEqual([v.probes(), p.view()], [before + 1, SIM_VIEW("shown")]);
+    p.dispose();
+  });
+});
+
+test("#81073: on the iOS and Android apps, the app's resume begins the waits while the page still says hidden, for its window alone", async (t) => {
+  for (const kind of ["ios", "android"]) {
+    await t.test(kind, async (t) => {
+      const { v, p } = await previewWorld(t, { kind });
+      v.hide();
+      v.w.caughtUp();
+      await v.tick(MIN);
+      assert.equal(v.probes(), 1, "none in the back");
+      v.resumed();
+      await v.settle();
+      assert.deepEqual([v.probes(), v.waits.size], [2, 1], "the owed read, then the first wait");
+      await v.tick(1_000);
+      await v.tick(2_000);
+      assert.equal(v.probes(), 4, "1s, then 2s, inside the resume's window");
+      await v.tick(MIN);
+      assert.deepEqual([v.probes(), v.waits.size], [4, 0], "still hidden past it: no more");
+      v.show();
+      await v.settle();
+      const before = v.probes();
+      v.w.live = { live_url: SIM_VIEW(kind), live_url_seq: 3 };
+      await v.tick(1_000);
+      assert.deepEqual([v.probes(), p.view()], [before + 1, SIM_VIEW(kind)], "shown at last: anew");
+      p.dispose();
+    });
+  }
+  await t.test("one return, said twice", async (t) => {
+    const { v, p } = await previewWorld(t, { kind: "ios" });
+    v.hide();
+    v.w.caughtUp();
+    await v.tick(MIN);
+    v.resumed();
+    await v.tick(500);
+    v.show();
+    await v.tick(499);
+    assert.equal(v.probes(), 2);
+    await v.tick(1);
+    assert.equal(v.probes(), 3, "the page's late `shown` never starts the first wait over");
+    p.dispose();
+  });
+});
+
+test("#81073: the retry lets go of what it hears of the page and the app as the preview goes", async (t) => {
+  const v = await liveWorld(t, [simRow("ses_a")], { kind: "ios" });
+  const before = [v.doc.listeners, v.win.listeners, v.w.resume.size];
+  const p = await v.retry();
+  assert.deepEqual([v.doc.listeners, v.win.listeners, v.w.resume.size], [before[0] + 1, before[1] + 3, before[2] + 1]);
+  p.dispose();
+  assert.deepEqual([v.doc.listeners, v.win.listeners, v.w.resume.size], before);
+  v.hide();
+  v.show();
+  await v.tick(MIN);
+  assert.equal(v.waits.size, 0);
 });
