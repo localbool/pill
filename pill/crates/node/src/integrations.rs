@@ -8042,7 +8042,9 @@ mod tests {
         other.profile = "personal".into();
         other.secret_envs.clear();
         let out = ran(&runner, other).await;
-        assert!(out.stdout.contains("/personal/home") && !out.stdout.contains("/work/"), "{}", out.stdout);
+        assert!(out.stdout.contains("/personal/config") && !out.stdout.contains("/work/"), "{}", out.stdout);
+        // Its `HOME` is its own only where the first run's was, above.
+        assert_eq!(out.stdout.contains("/personal/home"), isolates_home(), "{}", out.stdout);
         // A secret in the arguments is refused.
         let mut leaking = run.clone();
         leaking.argv = vec!["--token=tok_live_abcdef123456".into()];
