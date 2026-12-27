@@ -211,6 +211,7 @@ export function deleteSnippet(scope: string, id: string): { snippet: Snippet; at
   // Said as removed before it is out of the list, or the hub's own would be put back in.
   if (snippet.hub) keepMark({ ...mark(), gone: [...mark().gone.filter((g) => g !== snippet.hub!.id), snippet.hub.id] });
   write(scope, all.filter((s) => s.id !== id));
+  unrefuse(id);
   if (snippet.hub) tell(id);
   return { snippet, at };
 }
@@ -289,6 +290,11 @@ const saves = new Map<string, number>();
 /** Those being sent, and what of each the hub refused, and why: not sent again until it changes. */
 const sending = new Set<string>();
 const refused = new Map<string, { is: string; why: string }>();
+/** Moved on as `refused` changes, or the hub these are kept on: what reads it follows (`snippetNotSynced`). */
+const [refusals, setRefusals] = runWithOwner(null, () => createSignal(0, { ownedWrite: true }))!;
+const refusalsMoved = () => setRefusals((n) => n + 1);
+const refuse = (id: string, no: { is: string; why: string }) => (refused.set(id, no), refusalsMoved());
+const unrefuse = (id: string) => void (refused.delete(id) && refusalsMoved());
 /** Those whose slug the hub said is another's, with nobody waiting to choose one, and what the copy had come to then: sent
  *  again once it comes on and shows that other, as the same snippet or under a slug of its own. */
 const clashed = new Map<string, { slug: string; rev: number }>();
@@ -378,7 +384,7 @@ export const snippetTooLong = (body: string): boolean => !!port?.on() && new Tex
 function tell(id: string): void {
   if (!port) return;
   mine.add(id);
-  refused.delete(id);
+  unrefuse(id);
   clashed.delete(id);
   // Saved anew: whether the hub took the one before is no news now.
   heard(id, "");
@@ -409,6 +415,19 @@ export const backInForm = (saved: { scope: string }, now: { open: boolean; writi
 
 /** Why, where the hub gave no reason to act on, or did not answer: kept on this device alone. */
 export const NOT_SYNCED = "Not synced";
+/** Why, for one longer than the hub keeps. */
+export const TOO_LONG = "Prompt over 16 KB";
+
+/** Why the hub does not take `s` as it stands here: refused, or longer than it keeps; "" for one it has, or is yet to be
+ *  sent (no line, on its way). Read in a tracked scope, it follows what the hub answers. */
+export function snippetWhyNot(s: Snippet): string {
+  refusals();
+  if (!port?.on() || (s.hub && !changedHere(s))) return "";
+  const no = refused.get(s.id);
+  if (no?.is === says(s)) return no.why;
+  return snippetTooLong(s.body) ? TOO_LONG : "";
+}
+export const snippetNotSynced = (s: Snippet): boolean => !!snippetWhyNot(s);
 
 /** Why the hub did not take one, in a few words. */
 function whyNot(a: SnippetAnswer): string {
@@ -593,7 +612,7 @@ function save(scope: string, s: Snippet): void {
   const no = refused.get(s.id);
   if (no?.is === says(s)) return drop(no.why);
   // From before the hub kept any, longer than it does: this device's alone.
-  if (snippetTooLong(s.body)) return drop("Prompt over 16 KB");
+  if (snippetTooLong(s.body)) return drop(TOO_LONG);
   let now = s;
   const clash = clashed.get(s.id);
   // One the member just saved has its slug from the form, and the member waits to hear of it.
@@ -630,10 +649,11 @@ function save(scope: string, s: Snippet): void {
           if (/own commands/.test(a.reason ?? "")) write(scope, here.map((x) => (x.id === s.id ? { ...x, slug: uniqueSlug(x.slug, here.map((y) => y.slug)) } : x)));
           return settle();
         }
-        refused.set(s.id, { is, why });
+        refuse(s.id, { is, why });
         heard(s.id, why, nth);
         return settle();
       }
+      unrefuse(s.id);
       const made = (a.output as { row?: { id?: unknown } } | null | undefined)?.row?.id;
       const id = now.hub?.id ?? (typeof made === "string" ? made : "");
       if (id) {
@@ -688,6 +708,7 @@ export function snippetsLeft(): void {
 /** Gives this the hub to keep snippets on; null, none any more (this device signed out): what is here is left alone. */
 export function syncSnippetsWith(to: SnippetPort | null): void {
   port = to;
+  refusalsMoved();
   if (to) return;
   for (const id of [...waiting.keys()]) heard(id, "");
   for (const held of [mine, saves, sending, refused, clashed, given, gaveHere, removing, acked, undone]) held.clear();

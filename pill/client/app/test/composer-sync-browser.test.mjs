@@ -193,7 +193,18 @@ test("typed on one device, in the other's composer; sent there, gone from both",
     assert.deepEqual(await app.run(`[document.querySelector('.snp-sheet .snp-b').getAttribute('aria-invalid'), document.querySelector('.snp-sheet .snp-comp').dataset.state ?? null]`), [null, null]);
     await app.run(`(document.querySelector('.snp-sheet .snp-cancel').click(), true)`);
     await app.until(`document.querySelectorAll('.snp-sheet .snp-row').length === 2`, 5_000);
-    await app.run(`([...document.querySelectorAll('.snp-sheet .snp-row')].find((r) => r.querySelector('.snp-t').textContent === 'Refused').querySelector('.snp-rm').click(), true)`);
+    // Back in the list it is said not to be synced; its form, opened again, says why. The one beside it says neither.
+    const row = (refused) => `[...document.querySelectorAll('.snp-sheet .snp-row')].find((r) => (r.querySelector('.snp-t').textContent === 'Refused') === ${refused})`;
+    for (const [refused, token, why] of [[true, "Not synced", "Snippet limit reached"], [false, null, null]]) {
+      assert.equal(await app.run(`${row(refused)}.querySelector('.snp-ns')?.textContent ?? null`), token);
+      await app.run(`(${row(refused)}.querySelector('.snp-ed').click(), true)`);
+      await app.until(`!!document.querySelector('.snp-sheet .snp-b')`, 5_000);
+      await app.until(`document.activeElement === document.querySelector('.snp-sheet .snp-title input')`, 2_000);
+      assert.deepEqual(await app.run(`['.snp-why', '.snp-slugf [role=alert]'].map((s) => document.querySelector('.snp-sheet ' + s)?.textContent ?? null)`), [why, null]);
+      await app.run(`(document.querySelector('.snp-sheet .snp-cancel').click(), true)`);
+      await app.until(`document.querySelectorAll('.snp-sheet .snp-row').length === 2`, 5_000);
+    }
+    await app.run(`(${row(true)}.querySelector('.snp-rm').click(), true)`);
     await app.until(`document.querySelectorAll('.snp-sheet .snp-row').length === 1`, 5_000);
 
     await app.run(`(document.querySelector('.snp-sheet .snp-new').click(), true)`);

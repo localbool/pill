@@ -113,10 +113,13 @@ html[data-u-at="phone"] .snp-sheet.u-sheet-in:has(.snp-search){height:min(640px,
 .snp-slug{flex:0 1 auto;min-width:0;overflow:hidden;padding:0;background:none;color:var(--u-text-2);font-family:var(--u-mono);font-size:12px;
   line-height:20px;text-overflow:ellipsis;white-space:nowrap}
 .snp-l{flex:none;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;white-space:nowrap}
+/* A card the hub did not take, in a word: the slug gives way to it. The fault's red a little toward the text, so it keeps
+   4.5:1 on a lit card too (`--snp-lit`), in both modes. */
+.snp-ns{flex:none;color:color-mix(in srgb,var(--u-fault) 82%,var(--u-text));font:var(--u-t-small);white-space:nowrap}
 .snp-p{display:-webkit-box;overflow:hidden;color:var(--u-text-2);font:400 13px/20px var(--u-sans);overflow-wrap:anywhere;
   text-wrap:pretty;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 /* The face sets its spaces tight: a token's words, and the dots between a card's, stand a little apart. */
-:is(.snp-count,.snp-l){word-spacing:.1em}
+:is(.snp-count,.snp-l,.snp-ns){word-spacing:.1em}
 .snp-p{word-spacing:.05em}
 .snp-x{z-index:1;display:flex;grid-column:2;padding-inline-end:12px}
 .snp-x>.u-ib{color:var(--u-text-2)}

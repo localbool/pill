@@ -11,7 +11,7 @@ const SOLID = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "so
 const { createRoot, createSignal, flush } = await import(SOLID);
 const wipes = (globalThis.__syncLaterWiped = new Set());
 const { startsOnce, syncSlot } = await load("composerSyncLater", {
-  "solid-js": `import { createEffect, createSignal, untrack } from ${JSON.stringify(SOLID)};`,
+  "solid-js": `import { createEffect, createMemo, untrack } from ${JSON.stringify(SOLID)};`,
   "./drafts": "const onDraftsWiped = (fn) => (globalThis.__syncLaterWiped.add(fn), () => {});",
   "./features": "const hasFeature = () => false;",
 });
@@ -148,4 +148,81 @@ test("first in the wave, a chunk that fails to come is said, and the part after 
   assert.equal(next, 1);
   assert.ok(said.mock.callCount() >= 1);
   s.gone();
+});
+
+/** A slot whose chunk never comes, on a hub whose every status is a new one (`status`), as the engine's are. */
+function failing(t, features) {
+  t.mock.method(console, "error", () => {});
+  let asked = 0;
+  const [status, setStatus] = createSignal({ features });
+  const slot = syncSlot(() => (asked++, Promise.reject(new TypeError("Failed to fetch dynamically imported module"))), () => status().features.includes("synced_drafts"));
+  wipes.clear();
+  let gone;
+  createRoot((dispose) => ((gone = dispose), slot.mount()));
+  flush();
+  const says = async (f) => (setStatus({ features: f }), flush(), await tick());
+  return { ...slot, says, asked: () => asked, gone };
+}
+
+test("one that fails to come in its turn is asked for once, however many times the hub says its status; again only as it is offered anew", async (t) => {
+  const s = failing(t, ["synced_drafts"]);
+  await s.part.preload();
+  flush();
+  await tick();
+  assert.equal(s.asked(), 1, "its turn alone, not once more as the page takes in that it came");
+  for (let i = 0; i < 20; i++) await s.says(["synced_drafts"]);
+  assert.equal(s.asked(), 1);
+  await s.says([]);
+  await s.says(["synced_drafts"]);
+  assert.equal(s.asked(), 2);
+  for (let i = 0; i < 20; i++) await s.says(["synced_drafts"]);
+  assert.equal(s.asked(), 2);
+  s.gone();
+});
+
+test("one that fails to come once the hub offers it, after its turn: asked for once too", async (t) => {
+  const s = failing(t, []);
+  await s.part.preload();
+  for (let i = 0; i < 5; i++) await s.says([]);
+  assert.equal(s.asked(), 0);
+  for (let i = 0; i < 20; i++) await s.says(["synced_drafts"]);
+  assert.equal(s.asked(), 1);
+  s.gone();
+});
+
+test("one that did not come is fetched again the next time it is offered, and started once", async () => {
+  const c = chunk();
+  let down = true;
+  const sync = startsOnce(() => (down ? (c.said.asked++, Promise.reject(new TypeError("Failed to fetch dynamically imported module"))) : c.load()));
+  await assert.rejects(sync.offered(), /Failed to fetch/, "told, as ever");
+  down = false;
+  const again = sync.offered();
+  await sync.offered();
+  assert.deepEqual(c.said, { asked: 2, started: 0 }, "once while it is on its way");
+  c.come();
+  await again;
+  await sync.offered();
+  assert.deepEqual(c.said, { asked: 2, started: 1 });
+});
+
+test("one that did not come, and this device signed out since: never fetched again, nor started", async () => {
+  let asked = 0;
+  const sync = startsOnce(() => (asked++, Promise.reject(new Error("offline"))));
+  await assert.rejects(sync.offered());
+  sync.wiped();
+  await sync.offered();
+  assert.equal(asked, 1);
+});
+
+test("one that came and threw as it started is not started a second time", async () => {
+  let started = 0;
+  const sync = startsOnce(async () => ({
+    startComposerSync: () => {
+      started++;
+      throw new Error("half started");
+    },
+  }));
+  await assert.rejects(sync.offered(), /half started/);
+  await sync.offered();
+  assert.equal(started, 1);
 });
