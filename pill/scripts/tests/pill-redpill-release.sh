@@ -242,6 +242,7 @@ case "$1 ${2:-}" in
         SHA256SUMS* | manifest.json* | node-manifest.json*) continue ;;
         "pill-web-ui-v$v.zip") kind=web-ui ;;
         "pill-v$v-"*.tar.gz) kind=cli ;;
+        "pill-desktop-v$v-"*.tar.gz | "pill-desktop-v$v-windows-"*.exe) kind=desktop ;;
         "pill-vm-image-v$v-"*.tar.gz) kind=vm-image ;;
         "pill-vm-source-v$v-"*.json) kind=vm-source ;;
         "pill-vm-gpl-sources-v$v-"*.tar) kind=vm-gpl-sources ;;
