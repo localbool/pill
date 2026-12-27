@@ -979,8 +979,9 @@ const LAST_REPLY_SCANNED: u64 = 2_000;
 /// messages ([`LAST_REPLY_CHARS`]), each held to what Memory would tell as
 /// the messages are. `last_reply` is that last turn's own: left out while a
 /// turn runs or a message waits for one, and where the last turn said
-/// nothing. A member's page is never given either. A routine, the hub
-/// itself or someone outside is refused before anything is read.
+/// nothing. A member's page is never given either. A thread's page is held
+/// to its newest messages that fit ([`newest_messages_fit`]). A routine, the
+/// hub itself or someone outside is refused before anything is read.
 pub(crate) async fn thread_member_messages(record: &Record, with: &ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
     let asked: pill_proto::reads::ThreadMemberMessagesArgs = crate::tool_args::from_args(if args.is_null() { json!({}) } else { args })
         .map_err(|err| format!("the arguments of `{}`: {err}", pill_proto::reads::THREAD_MEMBER_MESSAGES_READ))?;
@@ -1072,7 +1073,36 @@ pub(crate) async fn thread_member_messages(record: &Record, with: &ReadWith<'_>,
         }
         page["first_message_seq"] = Value::Null;
     }
+    if matches!(actor, Actor::Thread { .. }) {
+        newest_messages_fit(&mut page, crate::job_output::AGENT_READ_ESCAPED);
+    }
     Ok(page)
+}
+
+/// A page of [`thread_member_messages`] held to `most` bytes as sent: its
+/// newest messages that fit, still oldest first, each whole (they are what
+/// the member asked for, never cut inside), the newest kept however long.
+/// Any left out are the next page's: `has_more`, from `next_before`, the
+/// oldest kept. One that fits stays as it was.
+fn newest_messages_fit(page: &mut Value, most: usize) {
+    use crate::projection::{cap_json_array_tail, json_bytes};
+    if json_bytes(page) <= most {
+        return;
+    }
+    let Some(messages) = page["messages"].as_array_mut().map(std::mem::take) else { return };
+    // What the page holds besides them, as it is and as it is once some are
+    // left out: with the newest's seq, no shorter than the one it will name.
+    let as_it_is = json_bytes(page);
+    let mut told = page.clone();
+    told["has_more"] = json!(true);
+    told["next_before"] = messages.last().map_or(Value::Null, |newest| newest["seq"].clone());
+    let overhead = as_it_is.max(json_bytes(&told)) - "[]".len();
+    let (kept, left_out) = cap_json_array_tail(messages, most, overhead);
+    if left_out > 0 {
+        page["has_more"] = json!(true);
+        page["next_before"] = kept[0]["seq"].clone();
+    }
+    page["messages"] = json!(kept);
 }
 
 /// Does one of the reads this module answers.
@@ -2836,6 +2866,22 @@ async fn job_output_read(record: &Record, sight: &Sight, asked: &pill_proto::rea
     job_output_answer(record, asked, query, jobs, caller, job, observe, stopper_seen).await
 }
 
+/// The most bytes, as sent, of its command a thread's `job.output` says back:
+/// enough to know the job by, on every page of what it printed.
+const COMMAND_ECHO_BYTES: usize = 256;
+
+/// A job's command as `job.output` says it back, and whether it was cut: to
+/// the member whole, to a thread held to [`COMMAND_ECHO_BYTES`]. The keys of
+/// its links are taken out first: a cut through one would hide it from that.
+fn command_told(command: &str, to_thread: bool) -> (String, bool) {
+    let command = pill_proto::link_tokens::redact(command);
+    if to_thread {
+        crate::projection::truncate_json_bytes(&command, COMMAND_ECHO_BYTES)
+    } else {
+        (command, false)
+    }
+}
+
 /// `job.output` of a job the caller may read, as [`job_output_read`] found
 /// it: what it printed and how it stands, `stopper_seen` saying whether
 /// who stopped it is told, and (`observe`) its end, still waiting on the
@@ -2892,7 +2938,11 @@ async fn job_output_answer(
     crate::job_output::attach_git(&mut out, let_go_git.as_ref());
     out["job"] = json!(job.id);
     out["thread"] = json!(job.thread);
-    out["command"] = json!(pill_proto::link_tokens::redact(&job.command));
+    let (command, cut) = command_told(&job.command, caller.is_some());
+    out["command"] = json!(command);
+    if cut {
+        out["command_truncated"] = json!(true);
+    }
     job_end_fields(&mut out, &job, stopper_seen);
     // A thread that read a job once it ended has seen its end: what
     // would still wake it for that end is let go. Best effort: the
@@ -3010,10 +3060,11 @@ async fn asked_job(record: &Record, sight: &Sight, asked: &pill_proto::reads::Jo
     }
     may_read_job(record, sight, &start.thread, &job).await?;
     let waiting = |state: &str, reason: String| {
+        let (command, cut) = command_told(&start.command, sight.thread.is_some());
         let mut out = json!({
             "job": job,
             "thread": start.thread,
-            "command": pill_proto::link_tokens::redact(&start.command),
+            "command": command,
             "state": state,
             "ask": ask.id,
             "chunks": [],
@@ -3024,6 +3075,9 @@ async fn asked_job(record: &Record, sight: &Sight, asked: &pill_proto::reads::Jo
             "exit_code": null,
             "reason": reason,
         });
+        if cut {
+            out["command_truncated"] = json!(true);
+        }
         // A `grep` read says whether lines were left out: none were.
         if asked.grep.is_some() {
             out["truncated"] = json!(false);
@@ -9665,6 +9719,91 @@ mod thread_member_messages_callers {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Wave 24A: a thread's page of the member's messages is its newest
+    /// whole ones that fit in 8 KB as sent, a longer one alone; read back
+    /// from each `next_before`, they are every message once, in order. The
+    /// member's page is as it ever was, however long.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_threads_pages_of_member_messages_are_bounded_and_miss_none() {
+        use crate::projection::json_bytes;
+        let dir = std::env::temp_dir().join(format!("pill-hub-member-messages-paged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+        let path = dir.join("record.db");
+        let owner = crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
+        let record = Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+        let me = Actor::Member { member: owner.clone() };
+        let create: pill_proto::command::ThreadCreate = serde_json::from_value(json!({ "title": "A long one" })).unwrap();
+        let made = record.apply(Envelope::new("thread", me.clone(), Command::ThreadCreate(create))).await.unwrap();
+        let pill_proto::Output::Created { row } = made.output else { panic!("{:?}", made.output) };
+        let thread: ThreadId = row.id.parse().unwrap();
+        let node: NodeId = IdGen::new().id(1);
+        let piece = |seq: u64, entry: EntryBody| EntryFrame { thread: thread.clone(), seq, at: 1_000 + seq as i64, block: seq, open: false, entry: Some(entry), detail: None, turn: None, ask: None, retract: false };
+        // Sixty messages, three pieces apart, of every size up to 1 KB, their
+        // quotes and lines longer as sent; two past the cap on their own.
+        let texts: Vec<String> = (0..60).map(|n| if n == 20 || n == 41 { format!("{n}: {}", "a long brief\n".repeat(900)) } else { format!("{n}: {}", "say \"yes\"\n".repeat(n * 7 % 90)) }).collect();
+        let mut pieces = Vec::new();
+        let mut all = Vec::new();
+        for (n, text) in texts.iter().enumerate() {
+            let seq = n as u64 * 3 + 1;
+            pieces.push(piece(seq, EntryBody::Message { from: MessageFrom::Member { member: owner.clone() }, text: text.clone(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: true, via_from: None, sender_name: None, attached: None }));
+            pieces.push(piece(seq + 1, EntryBody::Text { text: "working".into() }));
+            pieces.push(piece(seq + 2, EntryBody::Text { text: "\"done\"\n".repeat(60) }));
+            all.push(json!({ "seq": seq, "at": 1_000 + seq, "text": text }));
+        }
+        for piece in pieces {
+            transcripts.take(&node, &piece);
+            transcripts.write(&node, piece).await;
+        }
+        transcripts.flush().await;
+        let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+        let name = pill_proto::reads::THREAD_MEMBER_MESSAGES_READ;
+        // The member's, byte for byte: every message asked for.
+        let whole = crate::board::read(&record, &with, &me, name, json!({ "thread": thread, "limit": 200 })).await.unwrap();
+        assert_eq!(whole.to_string(), json!({ "messages": all, "has_more": false, "next_before": null, "first_message_seq": 1 }).to_string());
+        let last = crate::board::read(&record, &with, &me, name, json!({ "thread": thread })).await.unwrap();
+        assert_eq!(last.to_string(), json!({ "messages": all[10..], "has_more": true, "next_before": 31, "first_message_seq": 1 }).to_string());
+        assert!(json_bytes(&last) > 30_000, "the premise: far past the cap");
+        // A thread's, walked back to the first.
+        let itself = Actor::Thread { thread: thread.clone() };
+        for limit in [1, 7, 50, 200] {
+            let (mut read, mut before, mut alone) = (Vec::new(), None::<u64>, 0);
+            loop {
+                let mut args = json!({ "thread": thread, "limit": limit });
+                if let Some(before) = before {
+                    args["before"] = json!(before);
+                }
+                let page = crate::board::read(&record, &with, &itself, name, args).await.unwrap();
+                let messages = page["messages"].as_array().unwrap().clone();
+                assert!(!messages.is_empty() && messages.len() <= limit, "{page}");
+                if json_bytes(&page) > crate::job_output::AGENT_READ_ESCAPED {
+                    assert_eq!(messages.len(), 1, "only one message on its own is longer: {} B", json_bytes(&page));
+                    alone += 1;
+                }
+                assert_eq!(page.get("last_reply").is_some(), before.is_none(), "{page}");
+                let oldest = messages[0]["seq"].as_u64();
+                read.splice(0..0, messages);
+                if page["has_more"] == false {
+                    assert!(page["next_before"].is_null(), "{page}");
+                    break;
+                }
+                assert_eq!(page["next_before"].as_u64(), oldest, "{page}");
+                before = oldest;
+            }
+            assert_eq!(alone, 2, "limit {limit}: each long one whole");
+            assert!(read == all, "limit {limit}: every message once, in order, whole");
+        }
+        // One that fits is a thread's as it was.
+        let few = crate::board::read(&record, &with, &itself, name, json!({ "thread": thread, "before": 7 })).await.unwrap();
+        assert_eq!(few.to_string(), json!({ "messages": all[..2], "has_more": false, "next_before": null, "first_message_seq": null }).to_string());
+        drop((record, transcripts));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The member reads their own messages of a thread the record holds,
     /// past a long run of the agent's work, paged back; another member's
     /// are never theirs; a thread the record does not hold is refused.
@@ -9775,6 +9914,78 @@ mod tests {
     /// `page.read`'s answer for `content`, before it is a thread's or not.
     fn page_answer(content: &str) -> Value {
         json!({ "rev": 7, "page": { "id": "pag_01JD0000000000000000000099", "title": "plan.md", "versions": [{ "number": 3 }] }, "version": 3, "content": content, "notes": [], "open_notes": 0 })
+    }
+
+    /// Wave 24A: a thread's `job.output` says a command back whole to the
+    /// last byte that fits as sent, and cut past it on a character's
+    /// boundary; the member, whole.
+    #[test]
+    fn a_threads_command_is_cut_by_its_size_as_sent() {
+        let sent = |text: &str| json_bytes(&json!(text)) - 2;
+        assert_eq!(command_told("cargo test", true), ("cargo test".to_owned(), false));
+        for (letter, takes) in [("x", 1), ("\"", 2), ("\n", 2), ("\\", 2), ("\u{1}", 6), ("é", 2), ("…", 3), ("🦀", 4)] {
+            // Each letter falls on the cut at every offset it can.
+            for pad in 0..takes {
+                let fits = "a".repeat(pad) + &letter.repeat((COMMAND_ECHO_BYTES - pad) / takes);
+                assert_eq!(command_told(&fits, true), (fits.clone(), false), "{letter:?} {pad}");
+                let over = fits.clone() + &letter.repeat(400);
+                let (told, cut) = command_told(&over, true);
+                assert!(cut && sent(&told) <= COMMAND_ECHO_BYTES && sent(&told) + takes + 3 > COMMAND_ECHO_BYTES, "{letter:?} {pad}: {} B", sent(&told));
+                assert!(over.starts_with(told.strip_suffix('…').unwrap()), "{letter:?} {pad}: {told}");
+                assert_eq!(command_told(&over, false), (over.clone(), false), "the member's");
+            }
+        }
+    }
+
+    /// Wave 24A: the key of a link the cut goes through is taken out first,
+    /// wherever in it the cut falls: no part of it is ever told.
+    #[test]
+    fn a_threads_cut_command_never_holds_part_of_a_links_key() {
+        let key = "pv-s3cr3t-key-01";
+        for pad in 0..COMMAND_ECHO_BYTES + 8 {
+            let command = format!("{}curl 'https://h/?_token={key}&x=1' && {}", "a".repeat(pad), "make ".repeat(200));
+            assert!(command.contains(key), "the premise");
+            let (told, cut) = command_told(&command, true);
+            assert!(cut && !told.contains("pv-"), "{pad}: {told}");
+        }
+    }
+
+    /// `thread.member_messages`' page of `texts`, numbered 10, 20, ...
+    fn messages_page(texts: &[String]) -> Value {
+        let messages: Vec<Value> = texts.iter().enumerate().map(|(n, text)| json!({ "seq": (n + 1) * 10, "at": 1_000, "text": text })).collect();
+        json!({ "messages": messages, "has_more": false, "next_before": null, "first_message_seq": 10 })
+    }
+
+    /// Wave 24A: a page of the member's messages that fits is left as it
+    /// was, to its last byte; one byte more leaves out the oldest, whole,
+    /// and says where to read on.
+    #[test]
+    fn a_page_of_messages_is_cut_only_past_its_cap() {
+        let texts = |last: usize| vec!["the oldest".to_owned(), "\"quoted\"\n".repeat(20), "x".repeat(last)];
+        let most = json_bytes(&messages_page(&texts(300)));
+        let mut page = messages_page(&texts(300));
+        newest_messages_fit(&mut page, most);
+        assert_eq!(page.to_string(), messages_page(&texts(300)).to_string());
+        let whole = messages_page(&texts(301));
+        let mut page = whole.clone();
+        newest_messages_fit(&mut page, most);
+        assert_eq!(page, json!({ "messages": [whole["messages"][1], whole["messages"][2]], "has_more": true, "next_before": 20, "first_message_seq": 10 }));
+        assert!(json_bytes(&page) <= most);
+        // At any cap: within it or the newest alone, never a text cut.
+        for most in 0..json_bytes(&whole) {
+            let mut page = whole.clone();
+            newest_messages_fit(&mut page, most);
+            let kept = page["messages"].as_array().unwrap();
+            assert!((1..3).contains(&kept.len()) && (json_bytes(&page) <= most || kept.len() == 1), "{most}: {page}");
+            assert_eq!(kept[..], whole["messages"].as_array().unwrap()[3 - kept.len()..], "{most}");
+            assert_eq!((&page["has_more"], &page["next_before"]), (&json!(true), &kept[0]["seq"]), "{most}");
+        }
+        // One long message, or none: as it was.
+        for texts in [vec!["y".repeat(9_000)], vec![]] {
+            let mut page = messages_page(&texts);
+            newest_messages_fit(&mut page, 10);
+            assert_eq!(page.to_string(), messages_page(&texts).to_string());
+        }
     }
 
     /// Wave 22B: a page that fits is a thread's as it was, no field added,
@@ -14480,6 +14691,75 @@ mod tp2_record_rows_walls {
             assert_eq!(holds(&mine), !ended, "{mine}");
         }
         assert_eq!(output(&w, &as_a, &job).await["reason"], json!("no answer from https://h/?_token=[redacted]"));
+        w.finish();
+    }
+
+    /// Wave 24A: a long command is said back to a thread in at most
+    /// `COMMAND_ECHO_BYTES`, on every page of what the job printed and
+    /// whatever `max_bytes` it names, so its default read stays small; a
+    /// short one as it was. The member's answer is as it ever was.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_threads_job_output_says_a_long_command_back_cut() {
+        use crate::job_output::{JobOutputStore, OutputQuery, Snapshot, StoredChunk};
+        use crate::projection::json_bytes;
+        let mut w = World::start("rows-job-command-cut");
+        let launch = w.member("project.create", json!({ "name": "Spring launch" })).await;
+        let a = w.member("thread.create", json!({ "project": launch, "title": "Print run" })).await;
+        let (as_a, me) = (thread_actor(&a), w.me.clone());
+        // Ending in no space: the record trims a command it keeps.
+        let long: String = "echo \"a\tb\" && \\\n".chars().cycle().take(7_999).chain(['x']).collect();
+        let printed = "warning: \"unused\" \\ caf\u{e9}\n".repeat(1_000);
+        let jobs = crate::jobs::Jobs::new(w.record.clone(), crate::outbox::Outbox::with_bound(64), w._transcripts.clone());
+        let mut ids = Vec::new();
+        for command in [long.as_str(), "make"] {
+            let job = w.member("job.start", json!({ "thread": a, "command": command })).await;
+            w.hub("hub.job_state", json!({ "job": job, "state": "running" })).await;
+            let bytes = printed.len() as u64;
+            let chunk = StoredChunk { seq: 0, at: 0, stream: pill_proto::wire::JobStream::Stdout, text: printed.clone() };
+            let snapshot = Snapshot { job: job.clone(), version: 1, total_end: bytes, first_at: 0, kept_bytes: bytes, ended: false, ended_at_ms: None, min_seq: Some(0), chunks: vec![chunk], git: None };
+            assert!(JobOutputStore::open(&w.dir.join("job-output.db")).unwrap().write(&snapshot).unwrap());
+            ids.push(job);
+        }
+        jobs.use_output_store(&w.dir.join("job-output.db")).unwrap();
+        let output = |actor: Actor, job: String, more: Value| {
+            let (record, jobs) = (&w.record, &jobs);
+            async move {
+                let seen = sight(record, &actor).await.unwrap();
+                let mut args = more;
+                args["job"] = json!(job);
+                let asked: pill_proto::reads::JobOutputArgs = serde_json::from_value(args).unwrap();
+                let query = OutputQuery::from_args_for(&asked, seen.thread.is_some()).unwrap();
+                job_output_read(record, &seen, &asked, query, Some(jobs)).await.unwrap()
+            }
+        };
+        let default = output(as_a.clone(), ids[0].clone(), json!({})).await;
+        assert!(json_bytes(&default["chunks"]) > 6_000, "the premise: a full page of output: {default}");
+        assert!(json_bytes(&default) < 10_000, "{} B", json_bytes(&default));
+        for more in [json!({}), json!({ "max_bytes": 65_536 }), json!({ "max_bytes": 100 }), json!({ "after": 500 }), json!({ "grep": "nothing like it" })] {
+            let said = output(as_a.clone(), ids[0].clone(), more.clone()).await;
+            let command = said["command"].as_str().unwrap();
+            assert!(json_bytes(&said["command"]) - 2 <= COMMAND_ECHO_BYTES && long.starts_with(command.strip_suffix('…').unwrap()), "{more}: {command}");
+            assert_eq!(said["command_truncated"], true, "{more}");
+            let short = output(as_a.clone(), ids[1].clone(), more.clone()).await;
+            assert_eq!((&short["command"], short.get("command_truncated")), (&json!("make"), None), "{more}");
+        }
+        // The member's, byte for byte.
+        for (job, command) in [(&ids[0], long.as_str()), (&ids[1], "make")] {
+            let bytes = printed.len();
+            let want = json!({
+                "chunks": [{ "stream": "stdout", "text": printed }],
+                "next": bytes,
+                "end": bytes,
+                "dropped": false,
+                "job": job,
+                "thread": a,
+                "command": command,
+                "state": "running",
+                "exit_code": null,
+                "reason": null,
+            });
+            assert_eq!(output(me.clone(), job.clone(), json!({})).await.to_string(), want.to_string());
+        }
         w.finish();
     }
 

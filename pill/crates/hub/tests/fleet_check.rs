@@ -39,7 +39,7 @@ fn publish(mirror: &Path, version: &str, seq: u64) {
         interrupts_threads: None,
         node_version: String::new(),
         schema_version: 0,
-        notes: format!("{version} for the test"),
+        notes: format!("{version} for the test\n").repeat(100),
         installers: Default::default(),
         artifacts: vec![],
     };
@@ -108,6 +108,19 @@ async fn fleet_check_is_read_by_the_member_and_their_threads_and_refused_to_a_th
     for key in ["running", "channel", "available", "checked_at", "check_code", "looked"] {
         assert!(theirs.get(key).is_some(), "`{key}` is answered: {theirs}");
     }
+
+    // `fleet.status` tells the member the release's notes whole, a thread
+    // their start (Wave 24A), and both the same of the rest of the offer.
+    let notes = format!("{TO} for the test\n").repeat(100);
+    let status = |client: &mut Client| client.get("read", json!({ "name": "fleet.status", "args": {} }))["available"].clone();
+    let (whole, mut cut) = (status(&mut member), status(&mut client));
+    assert_eq!((&whole["notes"], whole.get("notes_bytes"), whole.get("notes_truncated")), (&json!(notes), None, None), "{whole}");
+    let told = cut["notes"].as_str().unwrap().to_owned();
+    assert!(serde_json::to_string(&told).unwrap().len() - 2 <= 512 && notes.starts_with(told.strip_suffix('…').unwrap()), "{told}");
+    let offer = cut.as_object_mut().unwrap();
+    assert_eq!((offer.remove("notes_bytes"), offer.remove("notes_truncated")), (Some(json!(notes.len())), Some(json!(true))));
+    offer.insert("notes".into(), json!(notes));
+    assert_eq!(cut, whole);
 
     // A thread that does not exist: refused, and no look made for it.
     let ghost: ThreadId = IdGen::new().id(9);

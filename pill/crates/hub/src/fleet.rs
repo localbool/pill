@@ -4322,8 +4322,34 @@ pub async fn check(record: &Record, with: &crate::registry::ReadWith<'_>, actor:
 
 /// The read beside the reads: `fleet.status`. The member's and the
 /// hub's, and a thread's, which sees what `places.list` shows it: the
-/// machines its work reaches, never a sandbox's node.
+/// machines its work reaches, never a sandbox's node, and the start of a
+/// long release's notes ([`bound_notes`]).
 pub async fn status(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
+    let mut said = status_whole(record, with, actor, args).await?;
+    if matches!(actor, Actor::Thread { .. }) {
+        bound_notes(&mut said);
+    }
+    Ok(said)
+}
+
+/// The most bytes, as sent, of the notes of the update offered a thread's
+/// `fleet.status` says.
+const NOTES_TOLD_BYTES: usize = 512;
+
+/// The notes of the update offered (`available`) held to
+/// [`NOTES_TOLD_BYTES`], with how long they were (`notes_bytes`) and that
+/// they were cut (`notes_truncated`): neither where they fit.
+fn bound_notes(said: &mut Value) {
+    let Some(notes) = said.pointer("/available/notes").and_then(Value::as_str) else { return };
+    let (whole, (cut, true)) = (notes.len(), crate::projection::truncate_json_bytes(notes, NOTES_TOLD_BYTES)) else { return };
+    let available = &mut said["available"];
+    available["notes"] = json!(cut);
+    available["notes_bytes"] = json!(whole);
+    available["notes_truncated"] = json!(true);
+}
+
+/// [`status`], its notes whole whoever reads.
+async fn status_whole(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
     updates_reader(record, actor).await?;
     let args: pill_proto::fleet::FleetStatusArgs = serde_json::from_value(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `fleet.status`: {err}"))?;
     if let Some(fleet) = with.places.and_then(|p| p.fleet.get()) {
@@ -4673,6 +4699,72 @@ pub(crate) mod tests {
         let status = status(&record, &with, &Actor::Hub, Value::Null).await.unwrap();
         assert_eq!(status["redpill_enabled"], json!(false), "{status}");
         assert_eq!(status["channel"], json!("stable"), "{status}");
+        drop(record);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Wave 24A: a thread's `fleet.status` says the start of a long release's
+    /// notes, by their size as sent, how long they were and that they were
+    /// cut; notes that fit, or none, as they are. The member's answer is as
+    /// it ever was.
+    #[tokio::test]
+    async fn a_threads_fleet_status_says_the_start_of_long_notes() {
+        use crate::projection::json_bytes;
+        let dir = scratch("notes-cut");
+        let clock = Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+        let path = dir.join("record.db");
+        let owner = crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
+        let record = Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+        let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+        let me = Actor::Member { member: owner };
+        let create: pill_proto::command::ThreadCreate = serde_json::from_value(json!({ "title": "Release check" })).unwrap();
+        let made = record.apply(pill_proto::Envelope::new("thread", me.clone(), pill_proto::Command::ThreadCreate(create))).await.unwrap();
+        let pill_proto::Output::Created { row } = made.output else { panic!("{:?}", made.output) };
+        let thread = Actor::Thread { thread: row.id.parse().unwrap() };
+        assert!(status(&record, &with, &thread, Value::Null).await.unwrap()["available"].is_null(), "nothing offered");
+
+        let fits = "\"\n".repeat(128);
+        let long = "## What's New\n\n- \"Faster\" caf\u{e9} \u{1F980}\n".repeat(300);
+        for (n, notes, cut) in [(2, String::new(), false), (3, "Fixes".into(), false), (4, fits.clone(), false), (5, fits + "x", true), (6, "\u{1F980}".repeat(129), true), (7, long, true)] {
+            let version = format!("0.{n}.0");
+            let found = UpdateAvailable { notes: notes.clone(), ..offer(&version, false, true, true) };
+            let checked = UpdateChecked { available: Some(found), running: "0.1.0".into(), channel: None };
+            record.apply(pill_proto::Envelope::new(format!("found-{n}"), Actor::Hub, pill_proto::Command::HubUpdateChecked(checked))).await.unwrap();
+            // The member's, byte for byte.
+            let mut want = json!({
+                "running": "0.1.0",
+                "channel": "stable",
+                "available": { "version": version, "manifest_seq": 1, "published_at": 1, "notes": notes, "checked_at": 1, "interrupts_threads": false, "updates_nodes": true, "updates_hub": true },
+                "rollout": null,
+                "hub": HubEntry::default(),
+                "nodes": [],
+                "total": 0,
+                "artifacts": { "fetches": {} },
+                "checked_at": null,
+                "check_code": null,
+                "redpill_enabled": false,
+                "auto_update": "off",
+                "auto_update_schedule": pill_proto::fleet::AutoUpdateSchedule::default(),
+                "auto_update_download": false,
+                "download": null,
+            });
+            if notes.is_empty() {
+                want["available"].as_object_mut().unwrap().remove("notes");
+            }
+            assert_eq!(status(&record, &with, &me, Value::Null).await.unwrap().to_string(), want.to_string(), "{version}");
+            let mut told = status(&record, &with, &thread, Value::Null).await.unwrap();
+            if cut {
+                let said = told["available"]["notes"].as_str().unwrap().to_owned();
+                assert!(json_bytes(&json!(said)) - 2 <= NOTES_TOLD_BYTES && notes.starts_with(said.strip_suffix('…').unwrap()) && said.len() > 200, "{version}: {said}");
+                let available = told["available"].as_object_mut().unwrap();
+                assert_eq!((available.remove("notes_bytes"), available.remove("notes_truncated")), (Some(json!(notes.len())), Some(json!(true))), "{version}");
+                available["notes"] = json!(notes);
+            }
+            assert_eq!(told.to_string(), want.to_string(), "{version}: the rest as the member's");
+        }
         drop(record);
         let _ = std::fs::remove_dir_all(&dir);
     }

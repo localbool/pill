@@ -151,6 +151,25 @@ async fn a_links_key_in_an_asked_jobs_command_is_never_told_back() {
     cut_for_threads(&mut member, &mut worker, &mut peer);
 }
 
+/// Wave 24A: a long command waiting on the member's yes is said back to a
+/// thread by `job.output` cut, as a started job's is, and to the member whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_long_command_waiting_on_a_yes_is_told_a_thread_cut() {
+    let (_scratch, hub, mut member, t0) = started("gated-jobs-long-command").await;
+    member.harness("a-harness");
+    let thread = member.created("thread.create", json!({ "title": "Build", "harness": "a-harness" }));
+    let mut worker = as_thread(&hub, &thread, t0);
+    let command = "echo \"one\" &&\n".repeat(500) + "true";
+    let (ask, _) = raised(&worker.done("job.start", json!({ "thread": thread, "command": command })));
+    let job = kept_job(&mut member, &ask);
+    let out = read_job(&mut worker, &job)["result"].clone();
+    let told = out["command"].as_str().unwrap_or_else(|| panic!("no command: {out}"));
+    assert!(serde_json::to_string(told).unwrap().len() - 2 <= 256 && command.starts_with(told.strip_suffix('…').unwrap()), "{told}");
+    assert_eq!((&out["state"], &out["command_truncated"]), (&json!("awaiting_approval"), &json!(true)), "{out}");
+    let whole = read_job(&mut member, &job)["result"].clone();
+    assert_eq!((&whole["command"], whole.get("command_truncated")), (&json!(command), None), "{whole}");
+}
+
 /// The line the thread was told that its job did not start.
 fn not_started(words: &str) -> String {
     words.lines().rfind(|l| l.contains("did not start")).unwrap_or_else(|| panic!("not told it did not start: {words}")).to_owned()
