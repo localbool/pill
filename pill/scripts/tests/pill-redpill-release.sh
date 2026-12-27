@@ -1738,9 +1738,11 @@ holds "  ... its values" test -n "$recipe_vars"
 (cd "$tmp/recipe/pill" && bash -c ". scripts/pill-redpill-release && $recipe_vars box_out=\$(cd .. && pwd)/.pill-redpill-out && build_script all") >"$tmp/recipe.sh" 2>"$tmp/recipe.err"
 holds "  ... sourcing the script gives build_script" grep -q '^step=all; ver=0.1.1-redpill.2; ' "$tmp/recipe.sh"
 holds "  ... its output in the work folder, for the pull" grep -qF "out=$tmp/recipe/.pill-redpill-out;" "$tmp/recipe.sh"
-holds "  ... building build-release.sh linux" grep -qF 'bash scripts/build-release.sh --app-dist client/app/dist' "$tmp/recipe.sh"
+holds "  ... building build-release.sh linux" grep -qE 'bash scripts/build-release\.sh --app-dist client/app/dist .*"\$ver" linux "\$out/build"$' "$tmp/recipe.sh"
 holds "  ... the brand icon gate before the web app's build" sh -c "i=\$(grep -n 'node scripts/check-brand-icons.mjs' '$tmp/recipe.sh' | cut -d: -f1); b=\$(grep -n 'npm --prefix client/app run build' '$tmp/recipe.sh' | cut -d: -f1); [ -n \"\$i\" ] && [ -n \"\$b\" ] && [ \"\$i\" -lt \"\$b\" ]"
-holds "  ... setup-musl.sh before build-release.sh" sh -c "m=\$(grep -n 'bash scripts/ci/setup-musl.sh' '$tmp/recipe.sh' | cut -d: -f1); b=\$(grep -n 'bash scripts/build-release.sh' '$tmp/recipe.sh' | cut -d: -f1); [ -n \"\$m\" ] && [ -n \"\$b\" ] && [ \"\$m\" -lt \"\$b\" ]"
+# Two lines run build-release.sh, Linux's and (its own step) Windows's: the
+# first of them, so before either.
+holds "  ... setup-musl.sh before build-release.sh" sh -c "m=\$(grep -n 'bash scripts/ci/setup-musl.sh' '$tmp/recipe.sh' | cut -d: -f1); b=\$(grep -n 'bash scripts/build-release.sh' '$tmp/recipe.sh' | head -n 1 | cut -d: -f1); [ -n \"\$m\" ] && [ -n \"\$b\" ] && [ \"\$m\" -lt \"\$b\" ]"
 holds "  ... a script bash reads" bash -n "$tmp/recipe.sh"
 holds "  ... AG_CLIENT_SECRET_IN re-exported for pill-hub's build" grep -qF 'export PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET="$AG_CLIENT_SECRET_IN"' "$tmp/recipe.sh"
 holds "  ... and unset" grep -qxF 'unset AG_CLIENT_SECRET_IN' "$tmp/recipe.sh"
