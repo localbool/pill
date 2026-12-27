@@ -632,6 +632,21 @@ impl LayerFetch {
     }
 }
 
+/// A fetch of [`LayerFetch`]'s that is under way. However it ends, another may start.
+struct LayerRun {
+    me: Arc<VmManager>,
+    asked: u64,
+    /// Until it came to its end, it failed.
+    failed: bool,
+}
+
+impl Drop for LayerRun {
+    fn drop(&mut self) {
+        self.me.layer_fetch.ended(self.failed, self.asked, self.me.clock.now());
+        self.me.layer_fetch.running.store(false, Ordering::SeqCst);
+    }
+}
+
 /// How long a VM with nothing running keeps its memory before the balloon
 /// gives it back.
 pub const BALLOON_AFTER_MS: u64 = 30_000;
@@ -1226,6 +1241,7 @@ impl VmManager {
             return;
         }
         tokio::spawn(async move {
+            let mut run = LayerRun { me: me.clone(), asked, failed: true };
             let mut failed = false;
             let last = missing.len().saturating_sub(1);
             for (n, pin) in missing.iter().enumerate() {
@@ -1241,8 +1257,8 @@ impl VmManager {
                     }
                 }
             }
-            me.layer_fetch.ended(failed, asked, me.clock.now());
-            me.layer_fetch.running.store(false, Ordering::SeqCst);
+            run.failed = failed;
+            drop(run);
             me.probe().await;
         });
     }
@@ -4370,6 +4386,23 @@ mod tests {
         assert!(!there("0.3.0-redpill.2") && there("0.3.0-redpill.3"));
         drop(w.vm.connect(&id).await.unwrap());
         assert_eq!((boots(&driver, &id), booted_with(&w, &id).as_deref()), (vec![false, false], Some("0.3.0-redpill.3")));
+    }
+
+    /// Nor is a fetch of harnesses that panics under way for good.
+    #[tokio::test]
+    async fn a_fetch_of_harnesses_that_panics_never_stops_the_next() {
+        let w = world(MockDriver::new(), None);
+        assert!(!w.vm.layer_fetch.running.swap(true, Ordering::SeqCst));
+        let run = LayerRun { me: w.vm.clone(), asked: 0, failed: true };
+        assert!(tokio::spawn(async move {
+            let _run = run;
+            panic!("a fetch that panics");
+        })
+        .await
+        .unwrap_err()
+        .is_panic());
+        assert!(!w.vm.layer_fetch.running.load(Ordering::SeqCst) && w.vm.layer_fetch.went_wrong());
+        assert!(!w.vm.layer_fetch.may(w.vm.clock.now()), "it waits as after any other");
     }
 
     /// A fetch that panics, or whose task is cancelled, is a failure as any

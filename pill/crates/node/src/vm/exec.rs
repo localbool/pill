@@ -1048,13 +1048,15 @@ fn says_paths(program: &str, shared: &[&Path]) -> Option<super::translate::Says>
     }
     let shares: Vec<(String, String)> = resolved_shares(shared).iter().filter_map(|dir| Some((dir.to_str()?.to_owned(), super::paths::host_to_guest_path(dir).ok()?))).collect();
     let program = program.to_owned();
-    Some(Box::new(move |line| {
+    let line = Box::new(move |line| {
         super::translate::with_host_paths(&program, line, |path| {
             let there = super::translate::host_path_in(path, &shares)?;
             // Muse Code's driver has its folder as Windows resolves it (`\\?\C:\x`).
             if program == "muse" { std::fs::canonicalize(&there).ok()?.into_os_string().into_string().ok() } else { Some(there) }
         })
-    }))
+    });
+    // (Neither says where a file is in a line too long to hold.)
+    Some(super::translate::Says { line, part: |_| () })
 }
 
 /// The machine's `shared` folders where they really are, as [`guest_path_in`]
@@ -1091,9 +1093,11 @@ fn is_on_a_drive(value: &str) -> bool {
 /// the paths of the machine's as `guest` has them: where a thread works, the
 /// folders it is given, its pictures and its skills. A harness in the guest takes
 /// `C:\x` for a name in its own folder, where no command starts. A field with a
-/// path that a driver sends and this does not name reaches the guest as it is. Every other line is as it was,
-/// byte for byte, and so is a path `guest` has none for, whose field is said on
-/// standard error; and what a prompt says is never changed.
+/// path that a driver sends and this does not name reaches the guest as it is.
+///
+/// Every other line is as it was, byte for byte, and so is a path `guest` has none
+/// for, whose field is said on standard error; and what a prompt says is never
+/// changed.
 #[cfg(any(windows, test))]
 fn with_guest_paths(line: Vec<u8>, guest: impl Fn(&str) -> Option<String>) -> Vec<u8> {
     use serde_json::Value;
@@ -1182,6 +1186,15 @@ fn codex_homes(harness: &str, vars: &std::collections::BTreeMap<String, String>,
     let config = vars.get("CODEX_HOME").filter(|h| !h.is_empty()).and_then(|home| std::fs::read_to_string(Path::new(home).join("config.toml")).ok());
     let config = if keyed { config? } else { config.unwrap_or_default() };
     Some(super::egress::CodexHomes { config, root: std::path::PathBuf::from(tmp), dir: format!("{CODEX_GUEST_HOME}-{}", uuid::Uuid::new_v4().simple()) })
+}
+
+/// What becomes of the pictures of a run of Codex's with `vars`: they go from its
+/// home in the guest (`homes`, in the scratch folder `tmp`) to its own here, the one
+/// its sign-in is read from too. Without either none is taken, and what the guest
+/// says of one is still never passed on.
+fn pictures_of(vars: &std::collections::BTreeMap<String, String>, homes: Option<&super::egress::CodexHomes>, tmp: &Path) -> super::translate::Pictures {
+    let own = super::egress::home_of_run(vars, "CODEX_HOME", ".codex").filter(|home| home.is_absolute());
+    super::translate::Pictures::new(homes.zip(own).map(|(homes, own)| super::translate::Way { scratch: tmp.to_owned(), home: homes.dir.clone(), to: own.join(super::translate::PICTURES) }))
 }
 
 /// As on Unix, through folders held open (`pill_platform::sealed_root`):
@@ -1562,12 +1575,10 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
     if let Some(with) = with_kept_sessions(&name, &guest_tmp, &guest) {
         guest = with;
     }
-    // Codex's pictures, from its home in the guest to its own here.
-    let pictures = codex.as_ref().filter(|_| is_codex_app_server(&name, &argv)).zip(vars.get("CODEX_HOME").filter(|home| !home.is_empty())).map(|(homes, home)| super::translate::Pictures {
-        scratch: Path::new(&tmp).to_owned(),
-        home: homes.dir.clone(),
-        to: Path::new(home).join(super::translate::PICTURES),
-    });
+    let pictures = is_codex_app_server(&name, &argv).then(|| pictures_of(&vars, codex.as_ref(), Path::new(&tmp)));
+    if let Some(pictures) = &pictures {
+        pictures.sweep();
+    }
     let loopback_egress = special.as_ref().filter(|special| special.loopback).map(|_| wire::LoopbackEgress::default());
     // Bound before it starts: its driver may ask at once. Nothing is taken
     // there until its server is told what it must know first.
@@ -1611,7 +1622,7 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
         });
         #[cfg(not(windows))]
         let tells = opens.map(|opens| Box::new(move |line, port| opens.told(line, port)) as Tells);
-        let says = pictures.map(|pictures| Box::new(move |line| pictures.told(line)) as super::translate::Says);
+        let says = pictures.map(super::translate::Pictures::says);
         #[cfg(windows)]
         let says = says.or_else(|| says_paths(super::egress::program_of(&name), &shared));
         runtime.block_on(run_harness(socket, &launch, started, server, tells, says))
@@ -2757,6 +2768,26 @@ mod tests {
         let out = turn(on(&beside, "p.png"), on(&work, r"..\work-beside\skill"));
         assert_eq!(told(&out), out);
         let _ = std::fs::remove_dir_all(&top);
+    }
+
+    /// A run told no home of Codex's has the person's own, as its sign-in does; and one
+    /// with neither, or no home in the guest, has no picture taken, and is still told.
+    #[test]
+    fn a_runs_pictures_go_to_the_home_its_sign_in_is_read_from() {
+        let full = |path: &str| std::env::temp_dir().join(path).display().to_string();
+        let vars = |said: &[(&str, String)]| -> std::collections::BTreeMap<String, String> { said.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect() };
+        let homes = super::super::egress::CodexHomes { config: String::new(), root: "/scratch".into(), dir: "pill-codex-home-1".into() };
+        let to = |said: &[(&str, String)]| pictures_of(&vars(said), Some(&homes), Path::new("/tmp-here")).way().map(|way| (way.scratch.clone(), way.home.clone(), way.to.clone()));
+        let at = |home: std::path::PathBuf| Some((std::path::PathBuf::from("/tmp-here"), "pill-codex-home-1".to_owned(), home.join("generated_images")));
+        let (own, person) = (full("codex"), full("ada"));
+        assert_eq!(to(&[("CODEX_HOME", own.clone()), ("HOME", person.clone())]), at(own.clone().into()));
+        for home in ["HOME", "USERPROFILE"] {
+            assert_eq!(to(&[("CODEX_HOME", String::new()), (home, person.clone())]), at(Path::new(&person).join(".codex")));
+        }
+        for none in [vec![], vec![("CODEX_HOME", "codex".to_owned()), ("HOME", person)]] {
+            assert_eq!(to(&none), None, "{none:?}");
+        }
+        assert!(pictures_of(&vars(&[("CODEX_HOME", own)]), None, Path::new("/tmp-here")).way().is_none());
     }
 
     #[test]

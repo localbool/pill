@@ -514,6 +514,58 @@ EOF
         assert!(failed.is_empty(), "failed: {failed:?}");
     }
 
+    /// A Codex in the guest that makes so many pictures (`pictures=<n>`), and keeps and
+    /// says each as Codex 0.180.0 does. That one draws on a ChatGPT sign-in alone, and
+    /// so for no stand-in model of a test's.
+    const DRAWS: &str = r#"#!/bin/sh
+for said in "$@"; do case "$said" in pictures=*) pictures="${said#pictures=}";; esac; done
+folder="$CODEX_HOME/generated_images/019a9f3c-1d2e-7f40-8a5b-6c7d8e9f0a1b"
+mkdir -p "$folder" || exit 1
+n=0
+while [ "$n" -lt "$pictures" ]; do
+  at="$folder/call_1_$n.png"
+  echo iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg== | base64 -d > "$at" || exit 1
+  printf '{"method":"item/completed","params":{"item":{"type":"imageGeneration","id":"call_1_%s","status":"completed","result":"","failure":null,"savedPath":"%s"}}}\n' "$n" "$at"
+  n=$((n + 1))
+done
+cat > /dev/null
+"#;
+
+    /// The pictures `command`, a Codex in the guest ([`DRAWS`]), makes come out of it:
+    /// each is said to be in the run's own home (`own`), and the engine takes it from
+    /// there as soon as it is told.
+    async fn codex_draws(mut command: tokio::process::Command, own: &Path, uploads: &Path, pictures: usize) {
+        use tokio::io::AsyncBufReadExt;
+        let uploads = zeron_engine::uploads::Uploads::from_root(uploads);
+        let mut child = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let input = child.stdin.take();
+        let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut taken = Vec::new();
+        let said = tokio::time::timeout(SOON, async {
+            while taken.len() < pictures {
+                let line = lines.next_line().await.unwrap()?;
+                let said: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let at = said["params"]["item"]["savedPath"].as_str().map(PathBuf::from);
+                let (uploads, own, key) = (uploads.clone(), own.to_path_buf(), format!("{pictures} {}", taken.len()));
+                taken.push(tokio::task::spawn_blocking(move || (uploads.import_own_generated_image("a-chat", at.as_deref().unwrap_or(Path::new("")), &own, &key).map(|image| image.mime_type).map_err(|err| err.to_string()), at)));
+            }
+            Some(())
+        })
+        .await;
+        drop((input, lines));
+        let out = tokio::time::timeout(SOON, child.wait_with_output()).await.expect("it ends with its input").unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(said, Ok(Some(())), "every picture was said: {err}");
+        let mut came = 0;
+        for taken in taken {
+            let (image, at) = taken.await.unwrap();
+            println!("a picture of codex's: {image:?}, from {at:?}");
+            came += usize::from(image.as_deref() == Ok("image/png"));
+        }
+        println!("codex's pictures: {came} of {pictures} came out of the guest");
+        assert_eq!(came, pictures, "{err}");
+    }
+
     impl World {
         /// What the stand-in model had the agent of `thread` run was run in the
         /// guest (it wrote `file`), and the model was asked with the machine's key alone.
@@ -650,6 +702,14 @@ EOF
                 self.ran_in_the_guest(thread, &file, &format!("codex with {what}: {said}"), &asked);
             }
             self.codex_app_server(&vm, started(&["app-server"]), &at.join("tmp")).await;
+            self.in_vm(&vm, &format!("mkdir -p /home/pill/draws; printf %s {} > /home/pill/draws/codex; chmod +x /home/pill/draws/codex", sh_quote(DRAWS)));
+            // The second run's right after one another: the engine reads the first as
+            // the next is taken.
+            for pictures in [1, 2] {
+                let mut command = started(&["app-server", &format!("pictures={pictures}")]);
+                command.env("PILL_VM_HARNESS_PATH", "/home/pill/draws");
+                codex_draws(command, &home.join("generated_images"), &root.join("uploads"), pictures).await;
+            }
             // What it may not do, of which a turn that goes well says nothing.
             // Its folder is not under /tmp, where `workspace-write` lets a
             // command write whatever its folder.

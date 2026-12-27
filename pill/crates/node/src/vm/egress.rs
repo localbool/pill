@@ -531,12 +531,19 @@ pub fn program_of(harness: &str) -> &str {
     std::path::Path::new(harness).file_name().and_then(|name| name.to_str()).unwrap_or(harness)
 }
 
+/// The home of a harness's own, of a run with `vars`: the one `var` names, else `own`
+/// in the person's.
+pub fn home_of_run(vars: &BTreeMap<String, String>, var: &str, own: &str) -> Option<std::path::PathBuf> {
+    let said = |name: &str| vars.get(name).filter(|dir| !dir.is_empty()).map(std::path::PathBuf::from);
+    said(var).or_else(|| ["HOME", "USERPROFILE"].into_iter().find_map(said).map(|home| home.join(own)))
+}
+
 impl SignIn {
     /// Where the sign-in of `harness` is for a run with `vars`: in the home
     /// they name, else in the person's own. None for a harness whose account
     /// the proxy does not know.
     fn of_run(harness: &str, vars: &BTreeMap<String, String>) -> Option<Self> {
-        let dir = |var: &str, own: &str| vars.get(var).filter(|dir| !dir.is_empty()).map(std::path::PathBuf::from).or_else(|| ["HOME", "USERPROFILE"].iter().find_map(|home| vars.get(*home).filter(|home| !home.is_empty())).map(|home| std::path::Path::new(home).join(own)));
+        let dir = |var: &str, own: &str| home_of_run(vars, var, own);
         match program_of(harness) {
             "claude" => Some(Self { of: AccountOf::Claude, file: dir("CLAUDE_CONFIG_DIR", ".claude")?.join(".credentials.json") }),
             "codex" => Some(Self { of: AccountOf::Codex, file: dir("CODEX_HOME", ".codex")?.join("auth.json") }),
