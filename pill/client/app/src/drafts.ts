@@ -3,7 +3,9 @@
 // back: one per thread's composer and per place a new thread is started from
 // (`new:home`, `new:<project>`). A draft is its words and what waits with
 // them: citations (`thread/cites.ts`), and comments and references
-// (`attach/batch.ts`). Not shared across devices.
+// (`attach/batch.ts`). Where the hub keeps drafts for every device of the
+// member's (`synced_drafts`), `draftSync.ts` carries them there and back; what
+// is here is always this device's own copy, written first.
 //
 // Every change is written at once and counted in a signal of its own key, so
 // the sidebar's Draft marks follow each keystroke while a reader of a draft's
@@ -45,6 +47,8 @@ const GEN_KEY = "pill:drafts:gen";
 const AT_KEY = "pill:drafts:at";
 /** Kept once a draft is written, or every one thrown away, with the journal not read (`Unread`). */
 const UNREAD_KEY = "pill:drafts:unread";
+/** What `draftSync.ts` keeps of what the hub holds, every name of it: it goes with the drafts as this device signs out. */
+export const SYNC_NAMES = "pill:draftsync";
 
 /** What was read or written, so a list's rows keep one array while it is unchanged. */
 const cache = new Map<string, string | null>();
@@ -447,18 +451,31 @@ function noteWrite(name: string, value: string | null, kept: boolean, dropped?: 
   journal(r, kept && hadOver);
 }
 
+/** The number of the last time this device signed out, as this page knows; 0 for never. */
+const outGen = () => Math.max(out.gen, wipedGen ?? 0);
+/** How many of `r.cleared`, its first, went with a sign-out or before it. */
+const pastIn = (r: Written) => (r.gen <= outGen() ? (r.cleared?.length ?? 0) : (r.past ?? 0));
+/** Whether nothing was thrown away under `r`'s name but by this device signing out: no word of the member's on the draft,
+ *  which the hub and their other devices keep. */
+const wentWithAll = (r: Written) => r.value === null && (r.gen <= outGen() || (!!r.cleared && pastIn(r) === r.cleared.length));
+
 /** The most values thrown away under one name that are known again. */
 const CLEARED_MOST = 16;
 
 function record(name: string, value: string | null, gen: number, dropped: (string | null | undefined)[] = [], at = nextAt()): Written {
-  const cleared = new Set(known.get(name)?.cleared);
+  const had = known.get(name);
+  const cleared = new Set(had?.cleared);
+  const before = new Set(had?.cleared?.slice(0, pastIn(had)));
   for (const v of dropped) {
     if (!v) continue;
     const f = fingerprint(v);
     cleared.delete(f);
     cleared.add(f);
+    before.delete(f);
   }
-  const r: Written = { name, value, gen, at, ...(cleared.size ? { cleared: [...cleared].slice(-CLEARED_MOST) } : {}) };
+  const kept = [...cleared].slice(-CLEARED_MOST);
+  const past = kept.filter((f) => before.has(f)).length;
+  const r: Written = { name, value, gen, at, ...(kept.length ? { cleared: kept } : {}), ...(past ? { past } : {}) };
   known.set(name, r);
   if (wipedGen === null) early.add(name);
   return r;
@@ -490,14 +507,33 @@ function putMember(name: string, value: string | null): boolean {
   return putNoted(name, value, timeNow());
 }
 
+const keptFns = new Set<(key: string, began: boolean) => void>();
+/** Set while a draft is written as the hub has it, or moved whole: no change of the member's to tell of. */
+let quiet = false;
+/** `fn` is called each time a draft is changed on this page by the member, with its key: never for a change heard from
+ *  another tab, put right from the journal, or taken from the hub (`putDraft`). `began`: it held nothing before. The
+ *  returned call lets it go. */
+export function onDraftKept(fn: (key: string, began: boolean) => void): () => void {
+  keptFns.add(fn);
+  return () => void keptFns.delete(fn);
+}
+const keyOf = (name: string) => name.slice(PREFIXES.find((p) => name.startsWith(p))?.length ?? 0);
+function tellKept(name: string, began = false): void {
+  if (!quiet) for (const fn of [...keptFns]) fn(keyOf(name), began);
+}
+/** Whether nothing of the draft under `key` is kept, but for a paste no chip names. */
+const isBare = (key: string) => [WORDS, CITES, NOTES, REFS].every((p) => read(p + key) === null);
+
 /** Keeps `value` under `name`, or drops it (null). `asked`: the member threw it away, journaled whatever is held here. */
 function write(name: string, value: string | null, asked = false): void {
   if (value === null) return drop(name, asked);
   // Shown from an older copy put back since, what this page knows is later: words typed as that copy has them are news.
   if (read(name) === value && (known.get(name)?.value ?? value) === value) return;
+  const began = !quiet && isBare(keyOf(name));
   cache.set(name, value);
   noteWrite(name, value, noteKept(name, putMember(name, value)));
   bump(name);
+  tellKept(name, began);
 }
 
 /** Drops what is kept under `name`, whatever this page remembers of it: the stores themselves are looked at. */
@@ -509,6 +545,7 @@ function drop(name: string, asked: boolean): void {
   noteWrite(name, null, noteKept(name, putMember(name, null)), held);
   if (unheard) tellGone(name);
   if (held.length) bump(name);
+  tellKept(name);
 }
 
 const TOMB_MS = 30 * 24 * 60 * 60_000;
@@ -619,6 +656,7 @@ async function reconcile(): Promise<void> {
       // Told with when they were written, not now: words typed since, that the store had no room for, are later.
       const now = record(name, value, ++memGen, value === null ? [raw, theirs?.value] : [], (value === raw && wrote) || undefined);
       if (behind.has(name)) now.over = markOf(rawAny(name));
+      if (gone && now.cleared) now.past = now.cleared.length;
       journal(now, true);
       early.delete(name);
     }
@@ -706,6 +744,12 @@ async function reconcile(): Promise<void> {
   const old = Date.now() - TOMB_MS;
   pruneJournal(tombs.filter((r, i) => i >= TOMBS_MOST || r.at < old));
 }
+
+/** The first look through the store, as the page started. */
+let putRightOnce: Promise<void> = Promise.resolve();
+/** Once this device's copy was looked through against its journal, or there is none to read: before then, what the store
+ *  holds may be an older copy. */
+export const draftsPutRight = (): Promise<void> => putRightOnce;
 
 /** Every draft thrown away in another tab, as it says beside the drafts: those it did not hold, the store gone back to a copy
  *  without them, are told of by nothing else, and this page would put them back. */
@@ -796,7 +840,7 @@ if (typeof window !== "undefined") {
   // A page kept whole by the back-forward cache, or a tab shown again, may have missed another tab's writes.
   window.addEventListener("pageshow", (e) => e.persisted && back());
   document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && back());
-  void reconcile();
+  putRightOnce = reconcile();
 }
 
 export function draftOf(key: string): string {
@@ -853,6 +897,75 @@ export function citesOf<T>(key: string): T[] {
 /** Keeps a draft's citations under `key`; none drops them. */
 export function keepCites<T>(key: string, cites: T[]): void {
   keepPart("cites", key, cites);
+}
+
+/** A draft whole, as this device keeps it. */
+export interface KeptDraft {
+  words: string;
+  dictated: boolean;
+  cites: unknown[];
+  notes: unknown[];
+  refs: unknown[];
+  pastes: unknown[];
+}
+
+/** The draft under `key` whole, as this device keeps it now; tracks nothing. */
+export function keptDraft(key: string): KeptDraft {
+  const list = (part: DraftPart): unknown[] => {
+    try {
+      const got = JSON.parse(read(PART[part] + key) ?? "[]") as unknown;
+      return Array.isArray(got) ? got : [];
+    } catch {
+      return [];
+    }
+  };
+  return { words: read(WORDS + key) ?? "", dictated: read(DICTATED + key) === "1", cites: list("cites"), notes: list("notes"), refs: list("refs"), pastes: list("pastes") };
+}
+
+/** Makes the draft under `key` what the hub has (`draftSync.ts`), or throws it away (null): kept, journaled and drawn as
+ *  any write, but no change of the member's (`onDraftKept`). */
+export function putDraft(key: string, d: KeptDraft | null): void {
+  const was = quiet;
+  quiet = true;
+  try {
+    const list = (items: unknown[] | undefined) => (items?.length ? JSON.stringify(items) : null);
+    // The pastes first, as `PREFIXES` has them: the words that name them are read after.
+    write(PASTES + key, list(d?.pastes));
+    write(WORDS + key, d?.words.trim() ? d.words : null);
+    write(CITES + key, list(d?.cites));
+    write(NOTES + key, list(d?.notes));
+    write(REFS + key, list(d?.refs));
+    write(DICTATED + key, d?.dictated && d.words.trim() ? "1" : null);
+  } finally {
+    quiet = was;
+  }
+}
+
+/** When this device last signed out, by its clock; 0 for never. What was kept of the hub before then says nothing now. */
+export const signedOutAt = (): number => out.at;
+
+/** When the draft under `key` was last written or thrown away on this device, by its clock; 0 for never, or not known.
+ *  Signing out is neither. */
+export function draftTime(key: string): number {
+  let at = 0;
+  for (const p of PREFIXES) {
+    const r = known.get(p + key);
+    // Only found in the store, when it was written not said: by the store's last write, whichever that was.
+    if (r && !wentWithAll(r)) at = Math.max(at, r.at || (r.dated ? r.seen! : Math.min(r.seen ?? 0, storeAt() || Infinity)));
+  }
+  return at;
+}
+
+/** Whether the member threw away these very words under `key` on this device since it last signed out, as its journal
+ *  knows: signing out threw away every one, and none of them is the hub's to let go of. */
+export function threwAway(key: string, words: string): boolean {
+  const r = known.get(WORDS + key);
+  return !!words && !!r?.cleared?.slice(pastIn(r)).includes(fingerprint(words));
+}
+
+/** The keys of every draft this device holds anything of, or knows it threw away. */
+export function draftKeys(): string[] {
+  return [...new Set([...rawNames(), ...known.keys()].map(keyOf))];
 }
 
 /** Whether anything waits unsent under `key`: words, citations, comments or references (a long paste is a chip in the
@@ -964,12 +1077,28 @@ export function transferDraft(fromKey: string, toKey: string): boolean {
   flushDrafts();
   const holds = (key: string) => PREFIXES.some((p) => read(p + key) !== null);
   if (!holds(fromKey) || holds(toKey)) return false;
-  for (const p of PREFIXES) {
-    write(p + toKey, read(p + fromKey));
-    write(p + fromKey, null);
+  const done = [...movedFns].map((fn) => fn(fromKey, toKey));
+  const was = quiet;
+  quiet = true;
+  try {
+    for (const p of PREFIXES) {
+      write(p + toKey, read(p + fromKey));
+      write(p + fromKey, null);
+    }
+  } finally {
+    quiet = was;
   }
   moved.set(fromKey, draftMoves(fromKey) + 1);
+  for (const fn of done) fn();
   return true;
+}
+
+const movedFns = new Set<(from: string, to: string) => () => void>();
+/** `fn` is called as a draft is about to be moved whole (`transferDraft`), and what it gives back once it was. The
+ *  returned call lets it go. */
+export function onDraftMoved(fn: (from: string, to: string) => () => void): () => void {
+  movedFns.add(fn);
+  return () => void movedFns.delete(fn);
 }
 
 /** Each composer's own `flush` (what its field holds, kept as its draft), while it is on screen. */
@@ -1009,7 +1138,23 @@ export function clearDraft(key: string): void {
   for (const p of PREFIXES) write(p + key, null, true);
 }
 
-/** Throws every draft on this device away (this device signed out): each one's words and what it carries, and the snippets. */
+/** What is kept of the hub's copy of the drafts, let go of. */
+function dropSyncNames(): void {
+  try {
+    const l = store("localStorage");
+    const names: string[] = [];
+    for (let i = 0; l && i < l.length; i++) {
+      const k = l.key(i);
+      if (k?.startsWith(SYNC_NAMES)) names.push(k);
+    }
+    for (const name of names) l?.removeItem(name);
+  } catch {
+    // A blocked store holds nothing to drop.
+  }
+}
+
+/** Throws every draft on this device away (this device signed out): each one's words and what it carries, and the
+ *  snippets. This device's copies alone: the hub is told nothing, and the member's other devices keep theirs. */
 export function clearAllDrafts(): void {
   const first = wipedGen === null;
   const from = Math.min(unread?.gen ?? Infinity, readGen());
@@ -1048,6 +1193,7 @@ export function clearAllDrafts(): void {
     if (values.some((v) => v != null)) bump(name);
   }
   tellWiped();
+  dropSyncNames();
   // The prompt snippets kept on this device go with them (`thread/slash/snippets.ts`).
   clearAllSnippets();
 }

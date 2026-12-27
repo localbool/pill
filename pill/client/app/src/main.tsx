@@ -461,7 +461,7 @@ async function begin(c: Config, mode: "ink" | "paper") {
     // Said on the document for its rules (desktop-companion.css): this window is the popover alone.
     document.documentElement.setAttribute("data-tray", "");
     render(() => <TrayApp />, mount());
-  } else
+  } else {
     render(
       () => (
         <>
@@ -472,6 +472,9 @@ async function begin(c: Config, mode: "ink" | "paper") {
       ),
       mount(),
     );
+    // Snippets and unsent drafts, carried between the member's devices where the hub offers it: after the first screen.
+    void import("./composerSync").then((m) => m.startComposerSync()).catch((err) => console.error("composer sync", err));
+  }
   // For the measurements (bench/switch.mjs), the tests and the layout lint: open a screen or the system modal, and when it was put up.
   // Never in a shipped build: only in dev, or when a test harness sets `__PILL_TEST__` before the page loads.
   if (debugHooks()) {

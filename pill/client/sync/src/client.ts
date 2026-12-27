@@ -1426,7 +1426,16 @@ export class Pill {
     const id = opts.id ?? ulid();
     const answer = new Promise<Answer>((resolve) => this.answers.set(id, resolve));
     this.post({ op: "cmd", id, name, args, ...(opts.expect ? { expect: opts.expect } : {}) });
+    for (const fn of [...this.sentListeners]) fn(name, args, answer);
     return { id, answer };
+  }
+
+  private sentListeners = new Set<(name: string, args: Json, answer: Promise<Answer>) => void>();
+
+  /** `fn` is told each command this page sends, as it does, with its answer to come. */
+  onSent(fn: (name: string, args: Json, answer: Promise<Answer>) => void): () => void {
+    this.sentListeners.add(fn);
+    return () => void this.sentListeners.delete(fn);
   }
 
   /** A new row id, for a command that creates a row: `newId("thr_")`. */
