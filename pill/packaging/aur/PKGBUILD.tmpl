@@ -67,7 +67,7 @@ package() {
     echo "the .deb puts cua-driver in /usr/bin" >&2
     return 1
   fi
-  for f in usr/bin/pill-desktop usr/bin/pill-hub usr/bin/pill-node usr/bin/pill-vm-krun usr/lib/pill/cua-driver usr/lib/pill/cua-cursor-theme; do
+  for f in usr/bin/pill-desktop usr/bin/pill-hub usr/bin/pill-node usr/bin/pill-vm-krun usr/lib/pill/cua-driver; do
     if [[ ! -f "${pkgdir}/${f}" || ! -x "${pkgdir}/${f}" ]]; then
       echo "the .deb has no program /${f}" >&2
       return 1

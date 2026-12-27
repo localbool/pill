@@ -5,9 +5,8 @@
 # plugins (plugins/: each one's manifest and icon, not its tests), LICENSE and
 # README.md; on Linux and macOS also the Isolated VM's helpers
 # (pill-vm-krun with lib/libkrun, and pill-vm-darwin on macOS) and libkrun's
-# licence and notice. Cua Driver (cua-driver and cua-cursor-theme, from
-# trycua/cua: pill/packaging/cua-driver.json, taken from <bin-dir>/cua/) is
-# in a folder of Pill's own, cua/, with its MIT licence (LICENSE-cua-driver)
+# licence and notice. Cua Driver (cua-driver, from trycua/cua:
+# pill/packaging/cua-driver.json, taken from <bin-dir>/cua/) is in a folder of Pill's own, cua/, with its MIT licence (LICENSE-cua-driver)
 # and its own third-party notices (THIRD_PARTY_NOTICES-cua-driver.md):
 # install.sh puts it in share/pill/cua/, never on PATH, where a person's own
 # cua-driver may be.
@@ -64,14 +63,12 @@ for bin in pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sen
   fi
 done
 # Cua Driver, in Pill's own cua/ folder.
-for bin in cua-driver cua-cursor-theme; do
-  if [ -f "$bin_dir/cua/$bin$exe" ]; then
-    mkdir -p "$stage/$top/cua"
-    cp "$bin_dir/cua/$bin$exe" "$stage/$top/cua/$bin$exe"
-  else
-    missing+=("cua/$bin$exe")
-  fi
-done
+if [ -f "$bin_dir/cua/cua-driver$exe" ]; then
+  mkdir -p "$stage/$top/cua"
+  cp "$bin_dir/cua/cua-driver$exe" "$stage/$top/cua/cua-driver$exe"
+else
+  missing+=("cua/cua-driver$exe")
+fi
 # PillNode.app (macOS): the node's own app, so macOS charges what it and
 # its Cua Driver do to one app, "Pill Node" (pill/packaging/macos-node).
 # Made and signed by build-release.sh (make-macos-node-app.sh, macos-sign.sh
@@ -155,7 +152,7 @@ cp "$pill/packaging/cua-driver.THIRD_PARTY_NOTICES.md" "$stage/$top/cua/THIRD_PA
 # Fixed modes, whatever the checkout's umask or the runner's filesystem did.
 find "$stage/$top" -type d -exec chmod 0755 {} +
 find "$stage/$top" -type f -exec chmod 0644 {} +
-for bin in pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-darwin pill-vm-net lib/libkrun.so.1 lib/libkrun.1.dylib; do
+for bin in pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph cua/cua-driver pill-vm-krun pill-vm-darwin pill-vm-net lib/libkrun.so.1 lib/libkrun.1.dylib; do
   [ ! -f "$stage/$top/$bin$exe" ] || chmod 0755 "$stage/$top/$bin$exe"
 done
 # PillNode.app: every file in Contents/MacOS and Contents/Helpers is a

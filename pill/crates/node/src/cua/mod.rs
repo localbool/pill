@@ -13,10 +13,11 @@
 //!    desktop at a time, the others queue, first come first served;
 //! 3. says the action in that thread's list, and only there
 //!    ([`EntryBody::CuaAction`]);
-//! 4. passes it to the embedded driver as it is (the driver's own tools,
-//!    listed as the driver lists them, so a newer driver's tools need no
-//!    change here), with no approval of the driver's or the harness's: the
-//!    tools are Pill's own and approved like `mcp__pill`;
+//! 4. passes it to the embedded driver as it is (the driver's own packed
+//!    tools, `apps`, `computer` and `browser`, listed as the driver lists
+//!    them, so a newer driver's tools need no change here), with no approval
+//!    of the driver's or the harness's: the tools are Pill's own and approved
+//!    like `mcp__pill`;
 //! 5. takes a live frame of the desktop afterwards, for the screens that
 //!    have that thread open ([`CuaPipFrameEvent`]).
 //!
@@ -42,6 +43,7 @@ use std::time::Duration;
 
 use pill_proto::cua::{
     ComputerUseSettings, ComputerUseStatus, CuaActionEvent, CuaActionKind, CuaActionStatus, CuaControl, CuaErrorKind, CuaLeaseEvent, CuaLeaseState, CuaPipFrameEvent, CUA_SERVER, LEASE_IDLE_MS, PIP_MAX_EDGE,
+    given_steps, packed_tool,
 };
 use pill_proto::transcript::EntryBody;
 use pill_proto::ThreadId;
@@ -54,7 +56,7 @@ use crate::node::now_ms;
 use lease::{CuaLeaseManager, LeaseChange};
 use mcp::McpError;
 use os_permissions::{Asked, DriverNow, OsPermissionProbe, PermissionCenter, ShapeContext};
-use supervisor::{CuaSupervisor, DriverConfig};
+use supervisor::{CuaSupervisor, DriverConfig, Hold};
 
 /// What the node's relay says in its first line for a computer-use server.
 pub const RELAY_SERVER: &str = "cua";
@@ -63,11 +65,15 @@ pub const RELAY_SERVER: &str = "cua";
 pub const INSTRUCTIONS: &str = "\
 Native computer use is built in: the pill_cua tools drive this machine's desktop and are \
 pre-approved, so don't ask permission just to use them (still follow any rule that says to ask \
-before an action). Prefer accessibility snapshots and element actions (get_window_state, element \
-tokens, invoke_menu) over raw pixel coordinates, and check the screen again after acting. To check \
-again, get_window_state with since: \"latest\" returns only what changed, not the whole tree; batch \
-a known sequence of actions into one run_steps call with observe: {} to see the result once. One \
-thread drives the desktop at a time: a call may wait while another thread finishes. If computer \
+before an action). Start with apps: {} lists the open apps, then select one by its pid, or launch \
+one by name. computer then looks at that app's window ({}) and runs a batch of actions in it, each \
+on the view it last gave you: prefer its numbered rows and names over points, put a known sequence \
+in one call, and check the view that comes back. Pass stop: true when you are done with the app. \
+For web pages use browser, which runs steps (navigate, click, type, scroll, eval) in order: \
+profile \"isolated\" (or \"isolated:<name>\", kept for next time) is a clean browser of its own, \
+\"existing\" the person's running one. The app and page you picked last until your turn ends or \
+you leave the desktop idle: then pick them again. One thread drives the desktop at a time: a call \
+may wait while another thread finishes. If computer \
 use is turned off, lacks an OS permission, or needs a restart on a machine, don't give up or tell \
 the person how to fix it: call ask_raise with a part { \"kind\": \"computer_use\", \"what\": \
 \"<what you mean to do>\", \"permissions\": [<the missing ones, e.g. \"screen_recording\">] } \
@@ -138,7 +144,14 @@ fn echoed_label(label: &str) -> String {
 /// differ only in case, punctuation, letters outside ASCII or past the
 /// first 24 characters) would move one pointer as one garbled gesture, so
 /// the call is refused (`Err`, why) before anything is changed.
+///
+/// A packed tool's ([`packed_tool`]) names none and is left as it is: it
+/// refuses an argument it does not know, and its session is the hold's own
+/// connection ([`CuaSupervisor::agent_for`]).
 pub fn rewrite_sessions(tool: &str, thread: &ThreadId, hold: u64, arguments: &mut Value) -> Result<Vec<String>, String> {
+    if packed_tool(tool) {
+        return Ok(Vec::new());
+    }
     let own = session_for(thread, hold, arguments.get("session").and_then(Value::as_str));
     let mut drag_sessions = Vec::new();
     if tool.trim().eq_ignore_ascii_case("parallel_mouse_drag")
@@ -226,9 +239,22 @@ const SNAPSHOT_TOOLS: [&str; 18] = [
     "page",
 ];
 
-/// The driver's tools that take long by nature.
-const LONG_TOOLS: [&str; 9] =
-    ["run_steps", "run_script", "replay_trajectory", "verify_state", "wait", "browser_prepare", "browser_navigate", "browser_download", "parse_visual_regions"];
+/// The driver's tools that take long by nature. `computer` and `browser` do
+/// even when they only look: the first look at an app starts its capture and
+/// may wake its accessibility, and a browser may be attached to first.
+const LONG_TOOLS: [&str; 11] = [
+    "run_steps",
+    "run_script",
+    "replay_trajectory",
+    "verify_state",
+    "wait",
+    "browser_prepare",
+    "browser_navigate",
+    "browser_download",
+    "parse_visual_regions",
+    "computer",
+    "browser",
+];
 
 /// Whether a call of `tool` with `arguments` may have the OS ask the person
 /// for consent (macOS's Automation or Screen Recording), which it then waits
@@ -243,9 +269,18 @@ fn prompts_user(tool: &str, arguments: &Value) -> bool {
 
 /// Whether a call of the driver's tool `tool` with `arguments` only reads,
 /// however the tool is spelled. One that asks the person something doesn't:
-/// sent again, it would ask twice.
+/// sent again, it would ask twice. A packed tool only reads when it was
+/// given nothing to do: no app to pick, launch or bring forward, no action
+/// or step, no browser, profile or tab to turn to.
 fn only_reads(tool: &str, arguments: &Value) -> bool {
-    SNAPSHOT_TOOLS.contains(&tool.trim().to_ascii_lowercase().as_str()) && !prompts_user(tool, arguments)
+    let tool = tool.trim().to_ascii_lowercase();
+    let none = |keys: &[&str]| keys.iter().all(|key| arguments.get(*key).is_none_or(Value::is_null));
+    match tool.as_str() {
+        "apps" => none(&["select", "launch"]) && arguments.get("focus") != Some(&Value::Bool(true)),
+        "computer" => !actions::stops(arguments) && !given_steps(arguments, "actions"),
+        "browser" => !given_steps(arguments, "steps") && none(&["profile", "pid", "app", "window_id", "tab"]),
+        _ => SNAPSHOT_TOOLS.contains(&tool.as_str()) && !prompts_user(&tool, arguments),
+    }
 }
 
 /// How long each kind of call is waited on.
@@ -271,10 +306,12 @@ impl CallWaits {
     /// its steps' for `run_steps`), up to the most any call may take.
     fn call_wait_for(&self, tool: &str, arguments: &Value) -> Duration {
         let tool = tool.trim().to_ascii_lowercase();
-        let base = if only_reads(&tool, arguments) {
-            self.snapshot
-        } else if LONG_TOOLS.contains(&tool.as_str()) || prompts_user(&tool, arguments) {
+        // A launch waits for the app's first window.
+        let launches = tool == "apps" && arguments.get("launch").is_some_and(|name| !name.is_null());
+        let base = if LONG_TOOLS.contains(&tool.as_str()) || launches || prompts_user(&tool, arguments) {
             self.long
+        } else if only_reads(&tool, arguments) {
+            self.snapshot
         } else {
             self.action
         };
@@ -294,6 +331,9 @@ impl CallWaits {
 const LIST_WAIT: Duration = Duration::from_secs(30);
 /// How long a live frame may take.
 const FRAME_WAIT: Duration = Duration::from_secs(5);
+/// How long finding whose window the agent is in may take: a step's answer
+/// waits for it.
+const OWNER_WAIT: Duration = Duration::from_secs(2);
 /// Live frames keep coming this long after the last call, between calls.
 const PIP_ACTIVE: Duration = Duration::from_secs(10);
 /// How often the holder's turn and idle time are looked at.
@@ -358,6 +398,10 @@ struct ThreadPip {
     /// last said: its frames are that window's, captured by the OS even
     /// behind others. None: the desktop.
     target: Option<(u32, u32)>,
+    /// The app selected for `computer` (by `apps`, or by a `browser` call that
+    /// names its browser), whose calls name a window of it but neither its
+    /// process nor its name. None, or no name: found by the window.
+    selected: Option<(u32, Option<String>)>,
 }
 
 #[derive(Default)]
@@ -399,6 +443,10 @@ pub struct CuaRuntime {
     cursor_set: Mutex<std::collections::HashSet<(u64, String)>>,
     /// Sessions to end, by the generation they were of.
     to_end: Mutex<Vec<(u64, String)>>,
+    /// Holds that ended, whose connection to the driver is to be ended.
+    retired: Mutex<Vec<Hold>>,
+    /// Woken as a hold ends, to end what it kept in the driver at once.
+    tidy: Notify,
     /// The driver's tools: by generation, and kept on disk by the driver's
     /// file, so a harness's start never starts the daemon after the first.
     tools: Mutex<Option<(u64, Vec<Value>)>>,
@@ -617,7 +665,12 @@ fn window_gone(said: &str) -> bool {
 
 /// The first text of a result.
 fn text_of(result: &Value) -> Option<String> {
-    result.get("content")?.as_array()?.iter().find_map(|part| part.get("text").and_then(Value::as_str)).map(|text| text.chars().take(300).collect())
+    result.get("content")?.as_array()?.iter().find_map(|part| part.get("text").and_then(Value::as_str)).map(cut)
+}
+
+/// A failure's words as a step keeps them.
+fn cut(said: &str) -> String {
+    said.chars().take(300).collect()
 }
 
 /// Why the driver refused a call, having run none of it: it takes one at a
@@ -643,7 +696,7 @@ fn busy_refusal(answer: &Result<Value, McpError>) -> Option<Busy> {
     let said = message.trim().to_ascii_lowercase();
     if said.starts_with("previous call still stopping") {
         Some(Busy::Stopping)
-    } else if said.starts_with("a call is in progress") {
+    } else if said.starts_with("a call is in progress") || said.starts_with("a turn is in progress") {
         Some(Busy::InProgress)
     } else {
         None
@@ -704,6 +757,8 @@ impl CuaRuntime {
             sessions: Mutex::default(),
             cursor_set: Mutex::default(),
             to_end: Mutex::default(),
+            retired: Mutex::default(),
+            tidy: Notify::new(),
             tools: Mutex::new(None),
             tools_file,
             changed: broadcast::channel(16).0,
@@ -1008,6 +1063,7 @@ impl CuaRuntime {
             std::mem::replace(&mut *now, settings)
         };
         self.sync_allowed();
+        self.supervisor.set_cursor_highlight(settings.cursor_highlight);
         if old.enabled != settings.enabled {
             tracing::info!(enabled = settings.enabled, "computer use was turned {}", if settings.enabled { "on" } else { "off" });
             let _ = self.changed.send(());
@@ -1024,9 +1080,11 @@ impl CuaRuntime {
                 self.say_changes(changes);
             }
         }
-        // The cursor setting is applied to each session at its next call.
+        // The cursor setting is applied to each session at its next call,
+        // and to the daemon by a restart, now or once the desktop is free.
         if old.cursor_highlight != settings.cursor_highlight {
             locked(&self.cursor_set).clear();
+            self.restart_for_cursor().await;
         }
         // Live frames just turned on (or their rate changed): a watched
         // holder is shown the desktop at once, not at its next action.
@@ -1165,6 +1223,24 @@ impl CuaRuntime {
         }
     }
 
+    /// The driver draws the agent's cursor, or draws none, as it was started
+    /// ([`CuaSupervisor::cursor_waits`]): with no thread holding or waiting
+    /// for the desktop it is restarted now to follow the setting; else once
+    /// the hold ends (the sweep), or before the next one's first call.
+    async fn restart_for_cursor(&self) {
+        if !self.supervisor.cursor_waits() {
+            return;
+        }
+        let Ok(_gate) = self.driver_gate.try_write() else { return };
+        let summary = self.lease.summary();
+        if summary.holder.is_some() || summary.queue_depth() > 0 {
+            return;
+        }
+        if let Err(why) = self.restart_driver().await {
+            tracing::warn!("the computer-use driver could not be restarted for the cursor setting: {why}");
+        }
+    }
+
     /// Ends the driver's generation and starts the next.
     async fn restart_driver(&self) -> Result<u64, String> {
         *locked(&self.tools) = None;
@@ -1236,30 +1312,53 @@ impl CuaRuntime {
 
     /// A thread let go of the desktop: what was kept for it goes (its live
     /// frames' label, app and window, its stop signal, which ends any call of its
-    /// still under way), and its driver sessions are ended.
+    /// still under way), and its connection to the driver and its sessions
+    /// there are ended ([`Self::end_sessions`]).
     fn forget_thread(&self, thread: &ThreadId) {
         locked(&self.pip).threads.remove(thread);
         locked(&self.stops).remove(thread);
         // Its next hold takes new sessions; only this hold's are ended, so
         // the end never reaches a session it took again meanwhile.
-        locked(&self.holds).remove(thread);
+        // Said before its sessions are: whoever takes those knows the hold.
+        if let Some(hold) = locked(&self.holds).remove(thread) {
+            locked(&self.retired).push((thread.clone(), hold));
+        }
         let sessions = locked(&self.sessions).remove(thread).unwrap_or_default();
         locked(&self.to_end).extend(sessions);
+        self.tidy.notify_one();
     }
 
-    /// Ends the sessions of threads that let go, in the daemon they were of.
+    /// Ends what threads that let go kept in the driver: their sessions, then
+    /// the connection their calls went on. The driver takes a session's end
+    /// only from the connection it is of; one already replaced ended its own.
     async fn end_sessions(&self) {
         let ending = std::mem::take(&mut *locked(&self.to_end));
-        if ending.is_empty() {
-            return;
-        }
-        let Some((generation, client)) = self.supervisor.agent_if_running().await else { return };
-        for (of, session) in ending.into_iter().filter(|(of, _)| *of == generation) {
-            locked(&self.cursor_set).remove(&(of, session.clone()));
-            if let Err(err) = client.request("tools/call", json!({ "name": "end_session", "arguments": { "session": session } }), FRAME_WAIT).await {
-                tracing::debug!(error = %err, "a thread's driver session could not be ended");
+        let retired = std::mem::take(&mut *locked(&self.retired));
+        if !ending.is_empty()
+            && let Some((generation, client)) = self.supervisor.agent_serving(&retired).await
+        {
+            for (of, session) in ending.into_iter().filter(|(of, _)| *of == generation) {
+                locked(&self.cursor_set).remove(&(of, session.clone()));
+                if let Err(err) = client.request("tools/call", json!({ "name": "end_session", "arguments": { "session": session } }), FRAME_WAIT).await {
+                    tracing::debug!(error = %err, "a thread's driver session could not be ended");
+                }
             }
         }
+        if !retired.is_empty() {
+            self.supervisor.retire_agent(&retired).await;
+            self.publish();
+        }
+    }
+
+    /// `thread`'s present hold of the desktop, numbered at its first call.
+    /// None when it holds it no longer: read under the lock a hold's end
+    /// takes after it let go, so a later holder's number is always higher.
+    fn hold_of(&self, thread: &ThreadId) -> Option<u64> {
+        let mut holds = locked(&self.holds);
+        if !self.lease.holds(thread) {
+            return None;
+        }
+        Some(*holds.entry(thread.clone()).or_insert_with(|| self.next_hold.fetch_add(1, Ordering::Relaxed)))
     }
 
     fn bump_stop(&self, thread: &ThreadId) {
@@ -1476,6 +1575,18 @@ impl CuaRuntime {
                 let Some(runtime) = weak.upgrade() else { break };
                 runtime.sweep();
                 runtime.end_sessions().await;
+                runtime.restart_for_cursor().await;
+            }
+        });
+        // A hold that ends lets go of the app, its capture and the browser
+        // now, not at the next sweep.
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                let Some(runtime) = weak.upgrade() else { break };
+                if tokio::time::timeout(SWEEP, runtime.tidy.notified()).await.is_ok() {
+                    runtime.end_sessions().await;
+                }
             }
         });
         let weak = Arc::downgrade(self);
@@ -1551,7 +1662,7 @@ impl CuaRuntime {
             "include_accessibility_tree": false,
             "display_only": true,
             "screenshot_format": "jpeg",
-            "max_dimension": PIP_MAX_EDGE,
+            "max_image_dimension": PIP_MAX_EDGE,
         });
         let why = match observer.request("tools/call", json!({ "name": "get_window_state", "arguments": arguments }), FRAME_WAIT).await {
             Ok(result) if !result.get("isError").and_then(Value::as_bool).unwrap_or(false) => match actions::frame_of(&result) {
@@ -1581,6 +1692,9 @@ impl CuaRuntime {
             return false;
         }
         let Some(observer) = self.supervisor.observer().await else { return false };
+        // The node asks the driver how it stands, or a permission's question
+        // waits for the person: no frame this time.
+        let Some(_one) = self.supervisor.try_observe() else { return false };
         let target = {
             let mut pip = locked(&self.pip);
             pip.last_frame = Some(Instant::now());
@@ -1597,7 +1711,10 @@ impl CuaRuntime {
         let frame = match window_frame {
             Some(frame) => frame,
             None => {
-                let result = match observer.request("tools/call", json!({ "name": "get_desktop_state", "arguments": { "max_image_dimension": PIP_MAX_EDGE } }), FRAME_WAIT).await {
+                // For a screen alone, as the window's: the agent's own points
+                // on the desktop stay those of its last look.
+                let arguments = json!({ "max_image_dimension": PIP_MAX_EDGE, "screenshot_format": "jpeg", "display_only": true });
+                let result = match observer.request("tools/call", json!({ "name": "get_desktop_state", "arguments": arguments }), FRAME_WAIT).await {
                     Ok(result) => result,
                     Err(err) => {
                         tracing::debug!(error = %err, "no live frame");
@@ -1636,11 +1753,14 @@ impl CuaRuntime {
 
     // --- the tool server ---------------------------------------------------
 
+    /// What the kept list of tools is of: the driver's file, and which of its
+    /// tools it was asked for (`packed`), so a list kept of its whole
+    /// registry is never taken for the packed one.
     fn binary_key(&self) -> Option<String> {
         let binary = self.supervisor.config().binary.as_ref()?;
         let meta = std::fs::metadata(binary).ok()?;
         let modified = meta.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map(|at| at.as_millis()).unwrap_or(0);
-        Some(format!("{}|{}|{modified}", binary.display(), meta.len()))
+        Some(format!("{}|{}|{modified}|packed-v1", binary.display(), meta.len()))
     }
 
     /// The driver's tools, as it lists them.
@@ -1665,6 +1785,24 @@ impl CuaRuntime {
         }
         self.look_before_start().await;
         let (generation, client) = self.supervisor.agent().await?;
+        let tools = match Self::tools_of(&client).await {
+            // The connection was ended with a hold meanwhile: the next one's.
+            Err(McpError::Transport(_)) => {
+                let (_, client) = self.supervisor.agent().await?;
+                Self::tools_of(&client).await
+            }
+            listed => listed,
+        }
+        .map_err(|err| err.to_string())?;
+        *locked(&self.tools) = Some((generation, tools.clone()));
+        let _ = std::fs::write(&self.tools_file, json!({ "binary": key, "tools": tools }).to_string());
+        self.supervisor.probe(false).await;
+        self.publish();
+        Ok(tools)
+    }
+
+    /// Every tool `client`'s driver lists, but the ones withheld.
+    async fn tools_of(client: &mcp::McpClient) -> Result<Vec<Value>, McpError> {
         let mut tools = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
@@ -1672,18 +1810,13 @@ impl CuaRuntime {
                 Some(cursor) => json!({ "cursor": cursor }),
                 None => json!({}),
             };
-            let page = client.request("tools/list", params, LIST_WAIT).await.map_err(|err| err.to_string())?;
+            let page = client.request("tools/list", params, LIST_WAIT).await?;
             tools.extend(page["tools"].as_array().into_iter().flatten().filter(|tool| !tool["name"].as_str().is_some_and(withheld)).cloned());
             cursor = page.get("nextCursor").and_then(Value::as_str).map(str::to_owned);
             if cursor.is_none() {
-                break;
+                return Ok(tools);
             }
         }
-        *locked(&self.tools) = Some((generation, tools.clone()));
-        let _ = std::fs::write(&self.tools_file, json!({ "binary": key, "tools": tools }).to_string());
-        self.supervisor.probe(false).await;
-        self.publish();
-        Ok(tools)
     }
 
     /// One call of the driver's tool by `thread`'s agent. The result, or why
@@ -1757,11 +1890,12 @@ impl CuaRuntime {
             Some(Ok(_)) => {}
         }
         self.publish();
-        let kind = CuaActionKind::of_tool(&tool);
+        let kind = CuaActionKind::of_call(&tool, &arguments);
         let summary = actions::summary(&tool, kind, &arguments);
         // The thread's own driver sessions for this hold, whatever the agent
-        // named (each drag's of a parallel drag too).
-        let hold = *locked(&self.holds).entry(thread.clone()).or_insert_with(|| self.next_hold.fetch_add(1, Ordering::Relaxed));
+        // named (each drag's of a parallel drag too). A hold that ended
+        // meanwhile has no number (0): its call is never sent.
+        let hold = self.hold_of(thread).unwrap_or(0);
         let mut sent = arguments.clone();
         let sessions = match rewrite_sessions(&tool, thread, hold, &mut sent) {
             Ok(sessions) => sessions,
@@ -1781,7 +1915,7 @@ impl CuaRuntime {
                 tool: tool.clone(),
                 kind,
                 summary: summary.clone(),
-                app_name: actions::app_of(&arguments),
+                app_name: actions::app_of(&arguments).or_else(|| self.selected_for(thread, &tool)),
                 status: CuaActionStatus::Running,
                 started_at: now_ms(),
                 duration_ms: None,
@@ -1807,6 +1941,11 @@ impl CuaRuntime {
             self.say_action(action);
         }
         let wait = self.call_waits.call_wait_for(&tool, &arguments);
+        // What the last hold kept in the driver goes before this one's call.
+        self.end_sessions().await;
+        // Stopped, let go or turned off while it waited: never sent, not
+        // even to be cancelled at once.
+        let over = || stop.has_changed().unwrap_or(true) || !self.lease.holds(thread) || self.off_now();
         // Reset for this call, which is then sent once more.
         let mut again = false;
         // Until when a busy driver is asked again.
@@ -1816,8 +1955,13 @@ impl CuaRuntime {
             // one under way.
             let gate = self.driver_gate.read().await;
             self.look_before_start().await;
-            let (generation, client) = match self.supervisor.agent().await {
-                Ok((generation, client)) => {
+            if hold == 0 {
+                break Err(McpError::Transport("cancelled".into()));
+            }
+            let (generation, client) = match self.supervisor.agent_for(&(thread.clone(), hold)).await {
+                // Another hold has the desktop by now.
+                Ok(None) => break Err(McpError::Transport("cancelled".into())),
+                Ok(Some((generation, client))) => {
                     locked(&self.sessions).entry(thread.clone()).or_default().extend(sessions.iter().map(|session| (generation, session.clone())));
                     for session in &sessions {
                         self.apply_cursor(generation, session, &client).await;
@@ -1842,14 +1986,13 @@ impl CuaRuntime {
                     ));
                 }
             };
-            // Stopped, let go or turned off while it waited: never sent, not
-            // even to be cancelled at once.
-            if stop.has_changed().unwrap_or(true) || !self.lease.holds(thread) || self.off_now() {
+            if over() {
                 break Err(McpError::Transport("cancelled".into()));
             }
             let mut sent = Sent { abandoned: &self.abandoned_generation, generation, answered: false };
             let answer = client.request_until("tools/call", json!({ "name": tool, "arguments": arguments }), wait, stopped(stop.clone())).await;
-            sent.answered = matches!(answer, Ok(_) | Err(McpError::Server { .. }));
+            // One too long was never sent: the driver is at nothing.
+            sent.answered = matches!(answer, Ok(_) | Err(McpError::Server { .. } | McpError::TooLong { .. }));
             drop(sent);
             // It takes calls: whatever was given up on is over. Said before
             // the gate is let go, so no reset misses it.
@@ -1908,6 +2051,7 @@ impl CuaRuntime {
         let result = match answer {
             Ok(result) => {
                 // Where the agent works now: its live frames follow it.
+                self.follow_selection(thread, hold, &tool, &arguments, &result).await;
                 if let Some(target) = actions::target_of(&tool, &arguments, &result) {
                     let target = match target {
                         actions::Target::Window { pid, window_id } => Some((pid, window_id)),
@@ -1933,10 +2077,11 @@ impl CuaRuntime {
                 }
                 let failed = result.get("isError").and_then(Value::as_bool).unwrap_or(false);
                 if failed {
-                    let why = text_of(&result);
+                    // Read whole for a permission it names; kept cut.
+                    let why = if packed_tool(&tool) { actions::packed_failure(&tool, &result) } else { text_of(&result) };
                     let kind = self.error_kind_of(why.as_deref());
                     let guidance = if kind == CuaErrorKind::MissingPermission { access_guidance(&self.status().permissions, why.as_deref().unwrap_or_default(), &machine) } else { None };
-                    call.end(CuaActionStatus::Failed, why, Some(kind));
+                    call.end(CuaActionStatus::Failed, why.as_deref().map(cut), Some(kind));
                     match guidance {
                         Some(guidance) => with_guidance(result, guidance),
                         None => result,
@@ -1956,10 +2101,22 @@ impl CuaRuntime {
                 call.end(CuaActionStatus::Stopped, None, Some(CuaErrorKind::Stopped));
                 tool_error("The person stopped this thread's computer use.")
             }
+            // Refused here, before the driver hung up on it: nothing was run,
+            // and nothing of the hold is lost.
+            Err(err @ McpError::TooLong { .. }) => {
+                let said = format!(
+                    "{} wasn't run on {}: {err}. Nothing was sent, and the app or page you picked is still picked. Send it in smaller parts: split a long text or script over several calls, or put fewer actions or steps in each.",
+                    tool.trim(),
+                    machine.words()
+                );
+                call.end(CuaActionStatus::Failed, Some(said.clone()), Some(CuaErrorKind::Other));
+                tool_error(said)
+            }
             Err(err) => {
                 let why = err.to_string();
-                let kind = if self.supervisor.running() { self.error_kind_of(Some(&why)) } else { CuaErrorKind::Unavailable };
-                call.end(CuaActionStatus::Failed, Some(why.clone()), Some(kind));
+                let kept = actions::kept_refusal(&tool, &why);
+                let kind = if self.supervisor.running() { self.error_kind_of(Some(&kept)) } else { CuaErrorKind::Unavailable };
+                call.end(CuaActionStatus::Failed, Some(kept), Some(kind));
                 let guidance = match kind {
                     CuaErrorKind::MissingPermission => access_guidance(&self.status().permissions, &why, &machine),
                     CuaErrorKind::Unavailable => Some(format!(
@@ -1978,10 +2135,90 @@ impl CuaRuntime {
         drop(call);
         // Reset on the way to this answer: what was lost with it is said.
         let result = if reset { with_guidance(result, RESET_SAID.to_owned()) } else { result };
-        if CuaActionKind::acts_for(&tool) {
+        if CuaActionKind::acts_for_call(&tool, &arguments) {
             self.pip_wake.notify_one();
         }
         result
+    }
+
+    /// The app `thread`'s `computer` calls work in, which they do not name.
+    fn selected_for(&self, thread: &ThreadId, tool: &str) -> Option<String> {
+        if !tool.trim().eq_ignore_ascii_case("computer") {
+            return None;
+        }
+        locked(&self.pip).threads.get(thread)?.selected.as_ref()?.1.clone()
+    }
+
+    /// Whose window `window_id` is, and its app's name, asked of the driver on
+    /// the node's own connection. None when it does not say in time.
+    async fn owner_of(&self, window_id: u32) -> Option<(u32, Option<String>)> {
+        let look = async {
+            let observer = self.supervisor.observer().await?;
+            let _one = self.supervisor.observe().await;
+            let listed = observer.request("tools/call", json!({ "name": "list_windows", "arguments": {} }), OWNER_WAIT).await.ok()?;
+            actions::window_owner(&listed, window_id)
+        };
+        tokio::time::timeout(OWNER_WAIT, look).await.ok().flatten()
+    }
+
+    /// Takes in what a packed call of `thread`'s `hold` says of where the
+    /// agent works: `apps`, and a `browser` call that names its browser,
+    /// select an app; `computer` names only the window it looks at. The two
+    /// together are the window the live frames follow, never a window with
+    /// another app's process: one whose app is not known for sure is asked
+    /// after ([`Self::owner_of`]).
+    async fn follow_selection(&self, thread: &ThreadId, hold: u64, tool: &str, arguments: &Value, result: &Value) {
+        // Only while the hold lasts, as below for the other tools.
+        let lasts = || self.lease.holds(thread) && locked(&self.holds).get(thread) == Some(&hold);
+        let failed = result.get("isError").and_then(Value::as_bool).unwrap_or(false);
+        let tool = tool.trim().to_ascii_lowercase();
+        if tool == "computer" && !actions::stops(arguments) {
+            let Some(window_id) = actions::live_window(arguments, result) else { return };
+            let known = locked(&self.pip).threads.get(thread).and_then(|of| of.selected.clone());
+            let selected = match &known {
+                Some((_, Some(_))) => known.clone(),
+                _ => self.owner_of(window_id).await.or_else(|| known.clone()),
+            };
+            let mut pip = locked(&self.pip);
+            let Some(of) = pip.threads.get_mut(thread).filter(|_| lasts()) else { return };
+            // Another was selected while this one was asked after.
+            if of.selected != known {
+                return;
+            }
+            of.target = selected.as_ref().map(|(pid, _)| (*pid, window_id));
+            of.app = selected.as_ref().and_then(|(_, app)| app.clone());
+            of.selected = selected;
+            return;
+        }
+        let mut pip = locked(&self.pip);
+        let Some(of) = pip.threads.get_mut(thread).filter(|_| lasts()) else { return };
+        match tool.as_str() {
+            "apps" => match actions::selected_app(arguments, result) {
+                Some((pid, app)) => {
+                    if of.target.is_some_and(|(at, _)| at != pid) {
+                        of.target = None;
+                    }
+                    of.app = app.or_else(|| actions::app_of(arguments));
+                    of.selected = Some((pid, of.app.clone()));
+                }
+                // It may have selected the app and then failed to bring it
+                // forward: the next look says which it is.
+                None if failed && actions::selects_app(&tool, arguments) => of.selected = None,
+                None => {}
+            },
+            "browser" if actions::selects_app(&tool, arguments) => {
+                let pid = arguments.get("pid").and_then(Value::as_u64).and_then(|pid| u32::try_from(pid).ok());
+                of.target = None;
+                of.app = actions::app_of(arguments).filter(|_| !failed);
+                of.selected = pid.filter(|_| !failed).map(|pid| (pid, None));
+            }
+            "computer" if !failed => {
+                of.target = None;
+                of.selected = None;
+                of.app = None;
+            }
+            _ => {}
+        }
     }
 
     /// Whether computer use is off here: turned off, or a hub that does not
@@ -2015,7 +2252,7 @@ impl CuaRuntime {
             }
             step.1.clone()
         };
-        let action_kind = CuaActionKind::of_tool(tool);
+        let action_kind = CuaActionKind::of_call(tool, arguments);
         self.say_action(&CuaActionEvent {
             action_id,
             thread_id: thread.clone(),
@@ -2058,7 +2295,7 @@ impl CuaRuntime {
             }
         }
         let on = self.settings().cursor_highlight;
-        let set = json!({ "name": "set_agent_cursor_enabled", "arguments": { "enabled": on, "session": session } });
+        let set = json!({ "name": "set_agent_cursor", "arguments": { "enabled": on, "session": session } });
         match client.request("tools/call", set, FRAME_WAIT).await {
             Ok(result) if !result.get("isError").and_then(Value::as_bool).unwrap_or(false) => return,
             Ok(result) => tracing::debug!(error = text_of(&result).as_deref().unwrap_or_default(), "the agent cursor could not be set"),

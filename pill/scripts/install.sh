@@ -2696,6 +2696,7 @@ for dir in app harnesses plugins cua; do
   rm -rf "$share/.$dir.new.$$" "$share/.$dir.old.$$"
   cp -R "$src/$dir" "$share/.$dir.new.$$"
   if [ "$dir" = cua ]; then
+    # cua-cursor-theme: only a release with a cua-driver before 0.87.0 has it.
     for b in cua-driver cua-cursor-theme; do [ ! -f "$share/.cua.new.$$/$b" ] || chmod 755 "$share/.cua.new.$$/$b"; done
   fi
   [ ! -e "$share/$dir" ] || mv "$share/$dir" "$share/.$dir.old.$$"

@@ -1556,7 +1556,7 @@ test("node builds in pill/, from --dir or from a --ref copied into its cache", {
   const nodeCall = "cargo build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node --bin pill-printenv";
   r = nodeRun();
   const cua = join(r.run, "cua");
-  for (const f of ["cua-driver", "cua-cursor-theme"]) put(cua, f, "cua\n", 0o755);
+  put(cua, "cua-driver", "cua\n", 0o755);
   out = deploy(r, ["node", "--app", "--stage-only", "--allow-adhoc", "--dir", r.repo, "--cua-dir", cua, "--dry-run"], { FAKE_UNAME_S: "Darwin" });
   assert.equal(out.status, 0, out.stderr);
   assert.ok(out.stdout.includes(`(cd pill && ${nodeCall})`), out.stdout);

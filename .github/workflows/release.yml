@@ -1478,21 +1478,19 @@ jobs:
           # (tauri.macos.conf.json), never Contents/MacOS, where a program
           # that starts AppKit is taken for the app itself. Linux:
           # /usr/lib/pill/, beside libkrun (tauri.linux.conf.json).
-          for b in cua-driver cua-cursor-theme; do
-            src="$RUNNER_TEMP/bin/$ARCH/cua/$b"
-            dest="pill/desktop/cua/$b"
-            mkdir -p "$(dirname "$dest")"
-            if [ -f "$src" ]; then
-              cp "$src" "$dest"
-            elif [ "$DRY_RUN" = true ]; then
-              echo "::warning::$b is not staged; this dry run's desktop app ships without it"
-              printf '#!/bin/sh\nexit 1\n' >"$dest"
-            else
-              echo "::error::$b is not staged for $ARCH: a release's desktop app bundles Cua Driver"
-              exit 1
-            fi
-            chmod +x "$dest"
-          done
+          src="$RUNNER_TEMP/bin/$ARCH/cua/cua-driver"
+          dest="pill/desktop/cua/cua-driver"
+          mkdir -p "$(dirname "$dest")"
+          if [ -f "$src" ]; then
+            cp "$src" "$dest"
+          elif [ "$DRY_RUN" = true ]; then
+            echo "::warning::cua-driver is not staged; this dry run's desktop app ships without it"
+            printf '#!/bin/sh\nexit 1\n' >"$dest"
+          else
+            echo "::error::cua-driver is not staged for $ARCH: a release's desktop app bundles Cua Driver"
+            exit 1
+          fi
+          chmod +x "$dest"
           if [ -n "$vm" ]; then
             mkdir -p pill/desktop/lib
             if [ -d "$RUNNER_TEMP/bin/$ARCH/lib" ]; then
@@ -1676,7 +1674,7 @@ jobs:
           find "$app/Contents" -type f -perm -u+x ! -path "*/Contents/MacOS/Pill" ! -name pill-vm-krun ! -name pill-vm-darwin -print0 | while IFS= read -r -d '' f; do
             case "$(basename "$f")" in
               pill-*) PILL_MACOS_SIGN_IDENTITY="$APPLE_SIGNING_IDENTITY" PILL_MACOS_SIGN_KEYCHAIN="$keychain" PILL_MACOS_SIGN_TIMESTAMP=1 bash pill/scripts/macos-sign.sh "$f" ;;
-              cua-driver | cua-cursor-theme) ;; # below, with their entitlements
+              cua-driver) ;; # below, with its entitlements
               *) sign "$f" ;;
             esac
           done

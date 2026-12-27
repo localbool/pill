@@ -1077,7 +1077,7 @@ fn setup_prompt() -> (String, Vec<(String, String)>) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_apps_setup_prompt_is_never_refused_the_command_line() {
     let scratch = Scratch::new("local-key-setup");
-    let (hub, mut client, [own, _], _machines) = two_machines_told(&scratch.dir.join("hub"), |config| config.harnesses = Some(pill_hub::config::HarnessDefaults::Shipped)).await;
+    let (hub, mut client, [own, other], _machines) = two_machines_told(&scratch.dir.join("hub"), |config| config.harnesses = Some(pill_hub::config::HarnessDefaults::Shipped)).await;
     is_the_hubs(&hub, &own).await;
     client.done("device.pair", a_device("a-token-of-his-phone"));
     let mut phone = Screen::signed_in(&mut client, "a-token-of-his-phone").await;
@@ -1086,10 +1086,21 @@ async fn the_apps_setup_prompt_is_never_refused_the_command_line() {
     let run = |kind: &str, name: &str| (kind.to_owned(), name.to_owned());
     assert_eq!(
         runs,
-        [run("read", "hub.status"), run("cmd", "workspace.name_assistant"), run("read", "memory.detect"), run("cmd", "harness.add"), run("cmd", "pill_router.connect"), run("cmd", "harness.set_auth")],
+        [
+            // Its last step, past sessions, is written above the others.
+            run("read", "memory.detect"),
+            run("cmd", "source.add"),
+            run("read", "hub.status"),
+            run("cmd", "workspace.name_assistant"),
+            run("read", "memory.detect"),
+            run("cmd", "harness.add"),
+            run("cmd", "pill_router.connect"),
+            run("cmd", "harness.set_auth"),
+        ],
         "the prompt runs something else now: run it below too, with a device paired"
     );
     assert!(prompt.contains(r#"cmd harness.add ${args({ name: "<harness>", version: "latest" })}"#), "{prompt}");
+    assert!(prompt.contains(r#"cmd source.add ${args({ node: "<node>", path: "<folder>", name: "<harness>", format: { kind: "harness", harness: "<harness>" } })}"#), "{prompt}");
 
     let rows = |client: &mut Client| -> Vec<Value> { client.get("rows", json!({ "kind": "harness" })).as_array().unwrap().iter().map(|row| row["row"].clone()).collect() };
     let offered = rows(&mut client);
@@ -1128,6 +1139,22 @@ async fn the_apps_setup_prompt_is_never_refused_the_command_line() {
         let now = added.iter().find(|now| now["name"] == row["name"]).unwrap();
         assert_eq!((&now["state"], &now["settings"], &now["from"]), (&json!("added"), &row["settings"], &row["from"]), "added as it was offered");
     }
+    // Each one's past sessions, on the hub's own machine alone.
+    let sources = |client: &mut Client| -> Vec<Value> { client.get("rows", json!({ "kind": "source" })).as_array().unwrap().iter().map(|row| row["row"].clone()).collect() };
+    assert_eq!(sources(&mut client), Vec::<Value>::new());
+    for row in &offered {
+        let name = row["name"].as_str().unwrap();
+        let path = scratch.dir.join("sessions").join(name).display().to_string();
+        let source = |node: &str| json!({ "node": node, "path": path, "name": name, "format": { "kind": "harness", "harness": name } });
+        let why = cmd_as(&mut client, "source.add", source(&other)).await.expect_err(name);
+        assert!(why.contains(PAIRED), "{name}: {why}");
+        cmd_as(&mut client, "source.add", source(&own)).await.unwrap_or_else(|why| panic!("{name}: {why}"));
+        let kept = sources(&mut client);
+        let of_it: Vec<&Value> = kept.iter().filter(|kept| kept["path"] == path.as_str()).collect();
+        assert_eq!(of_it.len(), 1, "{name}: {kept:?}");
+        assert_eq!((&of_it[0]["node"], &of_it[0]["name"], &of_it[0]["format"]), (&json!(own), &json!(name), &json!({ "kind": "harness", "harness": name })));
+    }
+    assert_eq!(sources(&mut client).len(), offered.len());
     // Taken out, it is not offered: a device's to add again, which the hub
     // then fills in with what it ships.
     client.done("harness.remove", json!({ "harness": "muse" }));

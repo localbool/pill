@@ -33,6 +33,8 @@ pub enum McpError {
     Transport(String),
     /// No answer to `method` within `wait`: the server may still be at it.
     Timeout { method: String, wait: Duration },
+    /// Never sent: its line of `bytes` is over the `most` the server reads.
+    TooLong { bytes: usize, most: usize },
 }
 
 impl std::fmt::Display for McpError {
@@ -41,6 +43,7 @@ impl std::fmt::Display for McpError {
             McpError::Server { message, .. } => f.write_str(message),
             McpError::Transport(why) => f.write_str(why),
             McpError::Timeout { method, wait } => write!(f, "the computer-use driver did not answer {method} within {} seconds", wait.as_secs().max(1)),
+            McpError::TooLong { bytes, most } => write!(f, "the call is {bytes} bytes, and one call may be {most} at most"),
         }
     }
 }
@@ -50,6 +53,9 @@ pub struct McpClient {
     pending: Arc<Mutex<HashMap<u64, Reply>>>,
     next: AtomicU64,
     closed: Arc<AtomicBool>,
+    /// The longest line the server reads, its newline counted: it hangs up
+    /// on a longer one.
+    line_most: usize,
 }
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -85,10 +91,21 @@ impl McpClient {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
+        Self::over_lines(read, write, usize::MAX)
+    }
+
+    /// [`Self::over`], to a server that hangs up on a line longer than
+    /// `line_most` bytes, its newline counted: a request that would be one is
+    /// refused here ([`McpError::TooLong`]), and never sent.
+    pub fn over_lines<R, W>(read: R, write: W, line_most: usize) -> Arc<Self>
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
         let (out, mut outgoing) = mpsc::unbounded_channel::<String>();
         let pending: Arc<Mutex<HashMap<u64, Reply>>> = Arc::default();
         let closed = Arc::new(AtomicBool::new(false));
-        let client = Arc::new(Self { out, pending: pending.clone(), next: AtomicU64::new(1), closed: closed.clone() });
+        let client = Arc::new(Self { out, pending: pending.clone(), next: AtomicU64::new(1), closed: closed.clone(), line_most });
 
         let close = {
             let (pending, closed) = (pending.clone(), closed.clone());
@@ -166,9 +183,14 @@ impl McpClient {
             return Err(McpError::Transport(GONE.into()));
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let line = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string();
+        // As the writer sends it: these bytes, then one for the newline.
+        let bytes = line.len() + 1;
+        if bytes > self.line_most {
+            return Err(McpError::TooLong { bytes, most: self.line_most });
+        }
         let (reply, answered) = oneshot::channel();
         locked(&self.pending).insert(id, reply);
-        let line = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string();
         if self.out.send(line).is_err() {
             locked(&self.pending).remove(&id);
             return Err(McpError::Transport(GONE.into()));
@@ -269,6 +291,41 @@ pub(crate) mod tests {
         assert_eq!(late.to_string(), "the computer-use driver did not answer tools/call within 1 seconds");
         let cancelled = client.request_until("tools/call", json!({}), Duration::from_secs(5), async {}).await;
         assert_eq!(cancelled, Err(McpError::Transport("cancelled".into())));
+    }
+
+    /// A request whose line is as long as the server reads goes out whole; one
+    /// byte more and nothing is sent, in the bytes of the line, not its
+    /// characters.
+    #[tokio::test]
+    async fn a_line_longer_than_the_server_reads_is_never_sent() {
+        const MOST: usize = 65_536;
+        let (client_side, server_side) = tokio::io::duplex(1 << 20);
+        let (read, write) = tokio::io::split(client_side);
+        let client = McpClient::over_lines(read, write, MOST);
+        let (server_read, mut server_write) = tokio::io::split(server_side);
+        let mut server = BufReader::new(server_read);
+        // What the line holds beside its text, under an id of one digit.
+        let bare = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "text": "" } }).to_string().len() + 1;
+        for (text, sent) in [("a".repeat(MOST - bare), true), ("a".repeat(MOST - bare + 1), false), ("é".repeat((MOST - bare) / 2 + 1), false), ("\n".repeat((MOST - bare) / 2 + 1), false), ("short".to_owned(), true)] {
+            let asked = client.request("tools/call", json!({ "text": text }), Duration::from_secs(5));
+            if !sent {
+                let refused = asked.await.unwrap_err();
+                assert!(matches!(refused, McpError::TooLong { bytes, most: MOST } if bytes > MOST && bytes <= MOST + 2), "{refused:?}");
+                assert!(locked(&client.pending).is_empty(), "nothing is waited for");
+                continue;
+            }
+            let answer = async {
+                let mut line = Vec::new();
+                server.read_until(b'\n', &mut line).await.unwrap();
+                let got: Value = serde_json::from_slice(&line).unwrap();
+                assert_eq!(got["params"]["text"], json!(text), "whole, and with nothing refused before it");
+                server_write.write_all(format!("{}\n", json!({ "jsonrpc": "2.0", "id": got["id"], "result": line.len() })).as_bytes()).await.unwrap();
+            };
+            let (answered, ()) = tokio::join!(asked, answer);
+            let bytes = answered.unwrap();
+            assert!(text == "short" || bytes == json!(MOST), "{bytes}");
+        }
+        assert!(!client.closed());
     }
 
     #[tokio::test]

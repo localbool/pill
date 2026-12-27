@@ -33,7 +33,7 @@
 # Writes <out-dir>/bin/<arch>/ (the binaries, for the desktop app's sidecars)
 # and <out-dir>/dist/pill-v<version>-<os>-<arch>.tar.gz.
 #
-# Cua Driver (cua-driver and cua-cursor-theme, from trycua/cua, MIT) is not
+# Cua Driver (cua-driver, from trycua/cua, MIT) is not
 # built: the release pinned in pill/packaging/cua-driver.json is fetched for
 # each target, checked against its pinned SHA-256 and put in
 # <out-dir>/bin/<arch>/cua/ (pill/scripts/sync-cua-driver.sh --fetch; a warm
@@ -416,7 +416,7 @@ vm_parts() { # arch
 exe=""
 [ "$os" = windows ] && exe=".exe"
 bins=(pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
-cua_bins=("cua/cua-driver$exe" "cua/cua-cursor-theme$exe")
+cua_bins=("cua/cua-driver$exe")
 
 # The node's Linux programs (static_bins) each a static ELF: no program
 # interpreter (PT_INTERP) and no shared library it needs (NEEDED), so they
@@ -956,7 +956,7 @@ fi
 # PillNode.app, for each arch packed, from that arch's finished binaries.
 if [ "$os" = macos ]; then
   for a in "${arches[@]}"; do
-    if [ -f "$out/bin/$a/pill-node" ] && [ -f "$out/bin/$a/cua/cua-driver" ] && [ -f "$out/bin/$a/cua/cua-cursor-theme" ]; then
+    if [ -f "$out/bin/$a/pill-node" ] && [ -f "$out/bin/$a/cua/cua-driver" ]; then
       bash "$here/make-macos-node-app.sh" "$out/bin/$a" "$out/bin/$a" --version "$version"
       bash "$here/macos-sign.sh" --node-app "$out/bin/$a/PillNode.app"
       # Notarized and stapled before it is packed, when it is signed with a

@@ -3,10 +3,10 @@
 # (pill/packaging/cua-driver.json), and that macOS will ask for each thing a
 # node in it may need, in plain words:
 #
-#   Contents/Helpers/cua-driver, cua-cursor-theme      executable files
+#   Contents/Helpers/cua-driver                        an executable file
 #   Contents/Resources/LICENSE-cua-driver,             its MIT licence and the
 #     THIRD_PARTY_NOTICES-cua-driver.md                notices it carries
-#   Contents/MacOS                                     neither program, and
+#   Contents/MacOS                                     no cua-driver, and
 #                                                      nothing but Mach-O code
 #   Contents/Info.plist                                all twelve purposes
 #                                                      (PURPOSES below), none
@@ -47,11 +47,9 @@ failed=0
 fail() { echo "FAIL $*" >&2; failed=1; }
 pass() { echo "ok   $*"; }
 
-for f in cua-driver cua-cursor-theme; do
-  p="$app/Contents/Helpers/$f"
-  if [ -f "$p" ] && [ ! -L "$p" ] && [ -x "$p" ]; then pass "Contents/Helpers/$f is an executable file"; else fail "Contents/Helpers/$f is missing or not an executable file"; fi
-  if [ -e "$app/Contents/MacOS/$f" ] || [ -L "$app/Contents/MacOS/$f" ]; then fail "Contents/MacOS/$f exists: it belongs in Contents/Helpers"; else pass "Contents/MacOS has no $f"; fi
-done
+p="$app/Contents/Helpers/cua-driver"
+if [ -f "$p" ] && [ ! -L "$p" ] && [ -x "$p" ]; then pass "Contents/Helpers/cua-driver is an executable file"; else fail "Contents/Helpers/cua-driver is missing or not an executable file"; fi
+if [ -e "$app/Contents/MacOS/cua-driver" ] || [ -L "$app/Contents/MacOS/cua-driver" ]; then fail "Contents/MacOS/cua-driver exists: it belongs in Contents/Helpers"; else pass "Contents/MacOS has no cua-driver"; fi
 for f in LICENSE-cua-driver THIRD_PARTY_NOTICES-cua-driver.md; do
   if [ -s "$app/Contents/Resources/$f" ]; then pass "Contents/Resources/$f"; else fail "Contents/Resources/$f is missing or empty"; fi
 done

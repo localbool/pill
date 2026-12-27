@@ -612,21 +612,22 @@ fn an_item_not_held_is_refused_saying_where_it_stands() {
     let me = w.me.clone();
     w.apply(me, command("item.drop", json!({ "item": dropped, "note": "No longer owed" })));
     let now = w.now + 1;
-    let standing = |item: &str| item_standing(&w.store, &project, item, now).unwrap();
+    let caller = w.hive.clone();
+    let standing = |item: &str| item_standing(&w.store, &caller, &project, item, now).unwrap();
     assert_eq!(standing(&open), ItemStanding::Unclaimed);
-    assert_eq!(standing(&held), ItemStanding::HeldBy(worker.to_string()));
+    assert_eq!(standing(&held), ItemStanding::HeldBy(Some(worker.clone())));
     assert_eq!(standing(&dropped), ItemStanding::NotOpen("dropped"));
     assert_eq!(standing("itm_01JD00000000000000000NONE"), ItemStanding::Unknown);
     assert_eq!(standing("not an id"), ItemStanding::Unknown);
     // Another project's item is none of this one's: its holder never told.
     let elsewhere: ProjectId = "prj_01JD0000000000000000000002".parse().unwrap();
-    assert_eq!(item_standing(&w.store, &elsewhere, &held, now).unwrap(), ItemStanding::Unknown);
+    assert_eq!(item_standing(&w.store, &caller, &elsewhere, &held, now).unwrap(), ItemStanding::Unknown);
     // A claim whose lease ran out is no one's.
-    assert_eq!(item_standing(&w.store, &project, &held, now + 365 * 24 * 3_600_000).unwrap(), ItemStanding::Unclaimed);
+    assert_eq!(item_standing(&w.store, &caller, &project, &held, now + 365 * 24 * 3_600_000).unwrap(), ItemStanding::Unclaimed);
 
     let said = unheld_item(&open, Some(&ItemStanding::Unclaimed));
     assert!(said.contains(&format!("`{open}` is unclaimed")) && said.contains("claim it first (`item_claim`)"), "{said}");
-    let said = unheld_item(&held, Some(&ItemStanding::HeldBy(worker.to_string())));
+    let said = unheld_item(&held, Some(&ItemStanding::HeldBy(Some(worker.clone()))));
     assert!(said.contains(&format!("held by {worker}")) && said.contains("`item_release`") && said.contains("`item_claim`") && !said.contains("`item_hold`") && !said.contains("claim it first"), "{said}");
     let said = unheld_item(&dropped, Some(&ItemStanding::NotOpen("dropped")));
     assert!(said.contains("is dropped, no longer open") && said.contains("reopen it (`item_reopen`) and claim it (`item_claim`), or pass `item: null`"), "{said}");
@@ -635,7 +636,7 @@ fn an_item_not_held_is_refused_saying_where_it_stands() {
     let parked = filed(&mut w, "Parked");
     let me = w.me.clone();
     w.apply(me, command("item.park", json!({ "item": parked, "until": now + 3_600_000 })));
-    assert_eq!(item_standing(&w.store, &project, &parked, now).unwrap(), ItemStanding::NotOpen("later"));
+    assert_eq!(item_standing(&w.store, &caller, &project, &parked, now).unwrap(), ItemStanding::NotOpen("later"));
     let said = unheld_item(&parked, Some(&ItemStanding::NotOpen("later")));
     assert!(said.contains(&format!("`{parked}` is parked (later)")) && said.contains("its project's Hive brings it back") && said.contains("`item_claim`"), "{said}");
     assert!(!said.contains("item_reopen") && !said.contains("reopen it") && !said.contains("no longer open"), "{said}");
@@ -643,7 +644,7 @@ fn an_item_not_held_is_refused_saying_where_it_stands() {
     assert!(said.contains("is closed, no longer open") && said.contains("`item_reopen`"), "closed keeps its way back: {said}");
     let said = unheld_item("itm_x", Some(&ItemStanding::Unknown));
     assert!(said.contains("no item of this thread's project") && said.contains("`record_rows` with `collection: \"items\"`") && !said.contains("items_list"), "{said}");
-    for standing in [None, Some(ItemStanding::Unclaimed), Some(ItemStanding::HeldBy(worker.to_string())), Some(ItemStanding::NotOpen("closed")), Some(ItemStanding::NotOpen("later")), Some(ItemStanding::Unknown)] {
+    for standing in [None, Some(ItemStanding::Unclaimed), Some(ItemStanding::HeldBy(Some(worker.clone()))), Some(ItemStanding::HeldBy(None)), Some(ItemStanding::NotOpen("closed")), Some(ItemStanding::NotOpen("later")), Some(ItemStanding::Unknown)] {
         let said = unheld_item(&open, standing.as_ref());
         assert!(said.contains("or pass `item: null` to publish without linking an item"), "{standing:?}: {said}");
         // Leaving `item` out links the one item held: never the way to none.
@@ -652,6 +653,159 @@ fn an_item_not_held_is_refused_saying_where_it_stands() {
     // An id is said at most 64 characters, without control characters.
     let said = unheld_item(&format!("itm_\u{1b}[31m{}", "x".repeat(100)), None);
     assert!(!said.contains('\u{1b}') && !said.contains(&"x".repeat(61)), "{said}");
+}
+
+/// The holder of an item is named only to a thread that sees it: one of the
+/// same project started from work that is sealed since, either way across
+/// the wall, and the owner's assistant's own conversation are "another
+/// thread", with no id; a holder that is seen is named as ever.
+#[test]
+fn the_holder_of_an_item_is_named_only_to_a_thread_that_sees_it() {
+    let mut w = world();
+    let (project, me) = (world_project(&w), w.me.clone());
+    let (hive, worker) = (w.hive.clone(), w.workhorse.clone());
+    let hold = |w: &mut World, title: &str, by: &ThreadId| -> String {
+        let item = file_for_agents(w, None, title, &[]);
+        record_command(w, "item.claim", json!({ "item": item, "thread": by, "lease": 3_600_000 }));
+        item
+    };
+    let said = |w: &World, caller: &ThreadId, item: &str| -> (ItemStanding, String) {
+        let standing = item_standing(&w.store, caller, &project, item, w.now).unwrap();
+        let why = unheld_item(item, Some(&standing));
+        (standing, why)
+    };
+    let named = |w: &World, caller: &ThreadId, item: &str, holder: &ThreadId| {
+        let (standing, why) = said(w, caller, item);
+        assert_eq!(standing, ItemStanding::HeldBy(Some(holder.clone())), "{caller}");
+        assert!(why.contains(&format!("held by {holder}, not by this thread")) && why.contains(&format!("({holder} hands it on")), "{why}");
+    };
+    let unnamed = |w: &World, caller: &ThreadId, item: &str| {
+        let (standing, why) = said(w, caller, item);
+        assert_eq!(standing, ItemStanding::HeldBy(None), "{caller}");
+        assert!(why.contains(&format!("`{item}` is held by another thread, not by this thread")) && why.contains("(its holder hands it on by releasing it (`item_release`)"), "{why}");
+        assert!(why.contains("or pass `item: null` to publish without linking an item"), "{why}");
+        assert!(!why.contains("thr_"), "no thread is named: {why}");
+    };
+
+    // A thread of the project's, a helper of another project's thread:
+    // named while that project is open, and not once it is sealed.
+    let client: ProjectId = made(&mut w, "project.create", json!({ "name": "Client A" })).parse().unwrap();
+    let client_hive = made(&mut w, "thread.create", json!({ "project": client, "title": "Hive" }));
+    let walled: ThreadId = made(&mut w, "thread.create", json!({ "project": project, "title": "From Client A", "parent": { "thread": client_hive, "as": "helper" } })).parse().unwrap();
+    let theirs = hold(&mut w, "Held from Client A", &walled);
+    let ours = hold(&mut w, "Held by the worker", &worker);
+    named(&w, &hive, &theirs, &walled);
+    named(&w, &walled, &ours, &worker);
+    let compartment = made(&mut w, "compartment.create", json!({ "name": "Client A work", "sealed": true }));
+    record_command(&mut w, "project.set_compartment", json!({ "project": client, "compartment": compartment }));
+    unnamed(&w, &hive, &theirs);
+    unnamed(&w, &worker, &theirs);
+    unnamed(&w, &walled, &ours);
+    named(&w, &hive, &ours, &worker);
+
+    // The owner's assistant's own conversation, on his line.
+    let plugin = pill_proto::command::PluginInstall {
+        id: "dev.pill.sendblue".into(),
+        name: "iMessage".into(),
+        version: "1.0.0".into(),
+        kind: "channel".into(),
+        manifest_hash: "sha256:1".into(),
+        source: pill_proto::PluginSource::BuiltIn,
+        package: "/hub/plugins/dev.pill.sendblue".into(),
+        permissions: pill_proto::PluginPermissions::default(),
+        offers: pill_proto::PluginOffers { audience: pill_proto::Audience::Groups, addresses: vec!["phone".into()], voices: false, ..Default::default() },
+    };
+    w.apply(Actor::Hub, pill_proto::Command::HubPluginBuiltIn(plugin));
+    let line = pill_proto::command::ChannelAdd {
+        name: "imessage".into(),
+        plugin: Some("dev.pill.sendblue".into()),
+        assistant: true,
+        member_address: Some(pill_proto::ChannelAddress { kind: "phone".into(), address: "+15550100".into() }),
+        ..Default::default()
+    };
+    w.apply(me, pill_proto::Command::ChannelAdd(line));
+    let assistant = w.store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY).unwrap().unwrap().assistant_thread.expect("the owner's assistant thread");
+    let kept = hold(&mut w, "Held by the assistant", &assistant);
+    unnamed(&w, &hive, &kept);
+    unnamed(&w, &worker, &kept);
+}
+
+/// The thread that pushed a branch last is named in a refusal only to a
+/// caller that sees it ([`PushRecord::pusher_seen`]), in every one that
+/// would name it: a push, a replace, a deletion and a batch's, of a
+/// worker's branch, a `wip/<slug>` and the Hive's. All else they say
+/// stays.
+#[tokio::test]
+async fn who_pushed_a_branch_last_is_named_only_to_a_caller_that_sees_it() {
+    /// [`LocalOrigin`], told of no thread, as the trait has it unless said.
+    struct Unsighted(LocalOrigin);
+    impl Remotes for Unsighted {
+        fn remote<'a>(&'a self, origin_url: Option<&'a str>) -> Pin<Box<dyn Future<Output = Result<Origin, String>> + Send + 'a>> {
+            self.0.remote(origin_url)
+        }
+        fn repo_of<'a>(&'a self, repo: Option<&'a str>) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>> {
+            self.0.repo_of(repo)
+        }
+        fn allows_local_origin(&self) -> bool {
+            true
+        }
+    }
+    let tmp = Tmp::new();
+    let (bare, _dev, a, _b0, e1) = origin_world(&tmp);
+    let c1 = commit(&a, "x.txt", "x\n", "C1");
+    let (hive, worker, other) = (thread_n(96), thread_n(98), thread_n(99));
+    let repos: HashMap<ThreadId, PathBuf> = [&hive, &worker, &other].into_iter().map(|t| (t.clone(), a.clone())).collect();
+    let scratch = tmp.0.join("node");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let node = EngineNode { repos, dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let (origin, unsighted) = (LocalOrigin(bare.clone()), Unsighted(LocalOrigin(bare.clone())));
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let flow = |thread: &ThreadId, hive: bool, now: i64| flow_of(&store, &project, &origin, &node, thread, hive, now);
+    let published = publish_with(&flow(&other, false, 1), &json!({}), "gho_1".into()).await.unwrap();
+    let repo = published["repo"].as_str().unwrap();
+    let push = |branch: &str| json!({ "handoff": "gho_1", "remote_branch": branch });
+    let replace = |branch: &str, lease: &str| json!({ "handoff": "gho_1", "remote_branch": branch, "force_with_lease": lease });
+    push_with(&flow(&other, false, 2), &push("feat/s"), "ghp_s".into()).await.unwrap();
+    push_with(&flow(&other, false, 2), &push("wip/s"), "ghp_w".into()).await.unwrap();
+    push_with(&flow(&hive, true, 2), &replace("fix/ext", &e1), "ghp_h".into()).await.unwrap();
+
+    for (branch, pusher) in [("feat/s", &other), ("wip/s", &other), ("fix/ext", &hive)] {
+        for capped in [None, Some(ROUTINE_CAP)] {
+            for (what, delete, args) in [
+                ("push", false, push(branch)),
+                ("force_with_lease", false, replace(branch, &c1)),
+                ("delete", true, json!({ "remote_branch": branch })),
+                ("batch", true, json!({ "remote_branches": [branch] })),
+            ] {
+                let mut said = Vec::new();
+                for remotes in [&origin as &dyn Remotes, &unsighted] {
+                    let flow = Flow { capped, remotes, ..flow(&worker, false, 3) };
+                    let why = if delete { delete_with(&flow, &args, "ghd_n".into()).await } else { push_with(&flow, &args, "ghp_n".into()).await };
+                    said.push(why.unwrap_err());
+                }
+                assert!(said[0].contains(&format!("pushed by thread {pusher}")), "{what} {branch}: {}", said[0]);
+                assert!(!said[1].contains("thr_"), "{what} {branch}: {}", said[1]);
+                assert_eq!(said[1], said[0].replace(&format!("thread {pusher}"), "another thread"), "{what} {branch}");
+            }
+        }
+        // Its own push is its own to see, whoever says so.
+        let own = Flow { remotes: &unsighted, ..flow(pusher, false, 4) };
+        let live = live_push(&own, repo, &push_target(PushPolicy::WipOnly, branch).unwrap()).await.unwrap().expect("pushed");
+        assert!(live.pusher_seen, "{branch}");
+    }
+
+    // A push for no item whose thread is still at work, tied to by a pull
+    // request: the same.
+    let at_work = |seen: bool| {
+        let prior = PushRecord { item: None, pusher_seen: seen, ..push_for(1) };
+        let head = PrTie { host: None, repo: None, branch: Some("feat/x".into()), items: Vec::new() };
+        let lineage = Lineage { pr_ties: vec![head], active_other_threads: vec![prior.thread.clone()], ..Lineage::default() };
+        (not_its_line(&lineage, &prior.repo, "feat/x", &prior), prior.thread)
+    };
+    let ((seen, pusher), (unseen, _)) = (at_work(true), at_work(false));
+    assert!(seen.contains(&format!("thread {pusher} (or the thread that started it) still holds live work")), "{seen}");
+    assert!(unseen.contains("but another thread (or the thread that started it) still holds live work") && !unseen.contains("thr_"), "{unseen}");
 }
 
 /// A publish's `item`: left out, the one held is inherited; `null` or an
@@ -1306,6 +1460,7 @@ fn a_wip_branch_is_moved_on_only_by_its_own_line_of_work() {
         new: "1".repeat(40),
         at: 1,
         any_branch: Some(false),
+        pusher_seen: true,
     };
     let none: &[String] = &[];
     assert!(may_continue(&prior, "thr_a", None, none), "the same thread");
@@ -1335,6 +1490,7 @@ fn the_push_ledger_is_kept_across_a_restart() {
         new: "1".repeat(40),
         at,
         any_branch: Some(false),
+        pusher_seen: true,
     };
     {
         let store = Store::open(&tmp.0).unwrap();
@@ -1615,6 +1771,11 @@ impl Remotes for LocalOrigin {
     fn allows_local_origin(&self) -> bool {
         true
     }
+
+    /// Every thread is seen: what a refusal then names is what is tested.
+    fn sees_pusher<'a>(&'a self, _pusher: &'a str) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>> {
+        Box::pin(async { Ok(true) })
+    }
 }
 
 /// [`LocalOrigin`], for a repository whose project set `no_ai_attribution`.
@@ -1633,6 +1794,11 @@ impl Remotes for StrictOrigin {
 
     fn allows_local_origin(&self) -> bool {
         true
+    }
+
+    /// Every thread is seen: what a refusal then names is what is tested.
+    fn sees_pusher<'a>(&'a self, _pusher: &'a str) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>> {
+        Box::pin(async { Ok(true) })
     }
 }
 
@@ -2054,6 +2220,11 @@ impl Remotes for NotedOrigin {
         let token_note = self.note.map(str::to_owned);
         Box::pin(async move { Ok(Origin { remote, push: PushOptions::default(), token_note, cli_offline: false }) })
     }
+
+    /// Every thread is seen: what a refusal then names is what is tested.
+    fn sees_pusher<'a>(&'a self, _pusher: &'a str) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>> {
+        Box::pin(async { Ok(true) })
+    }
 }
 
 fn noted_flow<'a>(store: &Arc<Store>, project: &ProjectId, node: &'a EngineNode, thread: &ThreadId, remotes: &'a NotedOrigin, now: i64) -> Flow<'a> {
@@ -2280,6 +2451,11 @@ impl Remotes for NoOrigin {
         self.0.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move { Err("this test's origin cannot be reached".to_owned()) })
     }
+
+    /// Every thread is seen: what a refusal then names is what is tested.
+    fn sees_pusher<'a>(&'a self, _pusher: &'a str) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>> {
+        Box::pin(async { Ok(true) })
+    }
 }
 
 /// A node that says it lacks a commit the bundle never named.
@@ -2396,6 +2572,7 @@ fn a_wip_branch_moves_on_for_its_starters_the_items_its_own_wait_on_and_a_closed
         new: "1".repeat(40),
         at: 1,
         any_branch: Some(false),
+        pusher_seen: true,
     };
     let none: &[String] = &[];
     let of = |parents: &[&str], waited_on: &[&str], closed_kin: &[&str]| Lineage {
@@ -2508,6 +2685,7 @@ fn the_record_ties_a_claimed_step_four_back_to_its_closed_step_one_and_closed_ki
         new: "1".repeat(40),
         at: 1,
         any_branch: Some(false),
+        pusher_seen: true,
     };
     assert_eq!(continuation(&pushed_for(&s1), workhorse.as_str(), &claimed, &lineage), Continuation::IfBuiltOn);
     assert_eq!(continuation(&pushed_for(&parallel), workhorse.as_str(), &claimed, &lineage), Continuation::No, "an open item of the same outcome");
@@ -2976,6 +3154,7 @@ fn the_record_reads_a_hub_started_handoff_or_helper_of_step_one_as_its_line_and_
         new: "1".repeat(40),
         at: 1,
         any_branch: Some(false),
+        pusher_seen: true,
     };
     // Its handoff and its helper, each started by the hub, its parent Step 1.
     for (name, parent_as) in [("a handoff", pill_proto::ParentAs::Handoff), ("a helper", pill_proto::ParentAs::Helper)] {
@@ -3065,6 +3244,7 @@ fn a_child_of_a_claim_holding_thread_never_inherits_its_waits_or_its_outcomes_cl
         new: "1".repeat(40),
         at: 1,
         any_branch: Some(false),
+        pusher_seen: true,
     };
     let step1 = thread_n(41);
     assert_eq!(continuation(&pushed(&step1, &s1), step4.as_str(), &own.claimed_items, &own.lineage), Continuation::IfBuiltOn);
@@ -4042,6 +4222,7 @@ fn the_last_push_is_the_one_kept_last_whatever_its_clock_says() {
         new: new.into(),
         at,
         any_branch: Some(false),
+        pusher_seen: true,
     };
     let last = |store: &Store| store.last_push("prj_01JD0000000000000000000001", "https://github.com/o/r", "refs/heads/wip/feat-x").unwrap().unwrap().id;
     // A push, then a deletion kept in the same millisecond: the deletion
@@ -4241,6 +4422,7 @@ async fn a_hive_started_worker_never_inherits_a_branch_the_hive_pushed_but_its_o
         new: c2r.clone(),
         at: 10,
         any_branch: None,
+        pusher_seen: true,
     };
     store.record_push(&legacy).unwrap();
     let why = delete_with(&started(&worker, 11), &json!({ "remote_branch": "feat/legacy" }), "ghd_n".into()).await.unwrap_err();
@@ -4868,7 +5050,7 @@ fn a_threads_unpushed_checkpoints_all_go_and_only_the_hubs_own_are_counted() {
     let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
     assert_eq!(store.auto_bytes_of(&ids(&["gho_a", "gho_b", "gho_pub", "gho_none"])).unwrap(), 200);
     store
-        .record_push(&PushRecord { id: "ghp_1".into(), project: p1.into(), thread: thread.into(), parent: None, item: None, handoff: "gho_pushed".into(), repo: "https://github.com/o/r".into(), remote_ref: "refs/heads/wip/x".into(), old: None, new: "a".repeat(40), at: 1_000, any_branch: Some(false) })
+        .record_push(&PushRecord { id: "ghp_1".into(), project: p1.into(), thread: thread.into(), parent: None, item: None, handoff: "gho_pushed".into(), repo: "https://github.com/o/r".into(), remote_ref: "refs/heads/wip/x".into(), old: None, new: "a".repeat(40), at: 1_000, any_branch: Some(false), pusher_seen: true })
         .unwrap();
     assert_eq!(store.delete_auto_for_thread_unpushed(thread).unwrap(), 2);
     for (id, project, left) in [("gho_a", p1, false), ("gho_b", p2, false), ("gho_pub", p1, true), ("gho_pushed", p1, true), ("gho_theirs", p1, true)] {
@@ -5175,6 +5357,11 @@ impl Remotes for WarmOrigin {
     fn repo_of<'a>(&'a self, repo: Option<&'a str>) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>> {
         let picked = pick_repo(std::slice::from_ref(&self.url), repo);
         Box::pin(async move { picked })
+    }
+
+    /// Every thread is seen: what a refusal then names is what is tested.
+    fn sees_pusher<'a>(&'a self, _pusher: &'a str) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>> {
+        Box::pin(async { Ok(true) })
     }
 }
 
@@ -5884,6 +6071,11 @@ impl Remotes for ProjectOrigin {
     fn project_repos<'a>(&'a self) -> Pin<Box<dyn Future<Output = Result<Vec<String>, String>> + Send + 'a>> {
         let repos = self.repos.clone();
         Box::pin(async move { Ok(repos) })
+    }
+
+    /// Every thread is seen: what a refusal then names is what is tested.
+    fn sees_pusher<'a>(&'a self, _pusher: &'a str) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>> {
+        Box::pin(async { Ok(true) })
     }
 }
 
@@ -7228,6 +7420,7 @@ fn a_pr_tie_covers_its_repository_and_head_branch_exactly() {
         new: "1".repeat(40),
         at: 1,
         any_branch: Some(false),
+        pusher_seen: true,
     };
     let repo = "https://github.com/acme/site";
     let headed = tie(Some("acme/site"), Some("feat/pr-1"), &[]);
@@ -7331,6 +7524,7 @@ fn a_fork_pull_request_ties_no_branch_of_the_base_repository_of_the_same_name() 
         new: "1".repeat(40),
         at: 1,
         any_branch: Some(false),
+        pusher_seen: true,
     };
     assert!(!both.iter().any(|t| pr_tie_matches(t, "https://github.com/acme/site", "feat/lab", &prior)), "GitLab's head never GitHub's branch");
     assert!(both.iter().any(|t| pr_tie_matches(t, "https://gitlab.example.com/acme/site", "feat/lab", &prior)));
@@ -7446,6 +7640,7 @@ fn push_for(item: u32) -> PushRecord {
         new: "1".repeat(40),
         at: 1,
         any_branch: Some(false),
+        pusher_seen: true,
     }
 }
 
@@ -7486,6 +7681,7 @@ fn a_follow_up_moves_a_workers_branch_on_by_its_line_or_its_pull_request_and_nev
         new: "1".repeat(40),
         at: 1,
         any_branch,
+        pusher_seen: true,
     };
     let at = |branch: &str| push_target(PushPolicy::WipOnly, branch).unwrap();
     let s4 = [i4.clone()];
@@ -7665,6 +7861,7 @@ fn a_routine_capped_hive_never_gains_a_workers_branch_for_starting_it_and_its_ow
         new: "1".repeat(40),
         at: 1,
         any_branch: Some(false),
+        pusher_seen: true,
     };
     let line = |f: &Flow<'_>, branch: &str, prior: &PushRecord| line_of(f, repo, &push_target(PushPolicy::WipOnly, branch).unwrap(), prior);
     let capped = Some(ROUTINE_CAP);
@@ -8179,6 +8376,7 @@ async fn a_pr_tie_never_opens_a_branch_the_hive_pushed_one_from_before_the_ledge
         new: c1.clone(),
         at: 5,
         any_branch: None,
+        pusher_seen: true,
     };
     store.record_push(&legacy).unwrap();
     sh(&bare, &["update-ref", "refs/heads/feat/legacy", &c1]);

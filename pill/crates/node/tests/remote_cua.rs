@@ -62,6 +62,12 @@ elif args and args[0] == "mcp":
             name = p.get("name")
             with open(os.path.join(log, "calls.log"), "a") as f:
                 f.write(name + "\n")
+            # As the driver does: a packed tool refuses an argument it does
+            # not know.
+            known = {"apps": {"select", "launch", "focus"}, "computer": {"view", "window", "actions", "stop"}, "browser": {"profile", "steps"}}
+            for key in p.get("arguments") or {}:
+                if name in known and key not in known[name]:
+                    return send({"jsonrpc": "2.0", "id": i, "error": {"code": -32602, "message": "Invalid %s request, nothing sent: unknown field `%s`" % (name, key)}})
             if name == "slow":
                 time.sleep(4)
             if name == "check_permissions":
@@ -98,8 +104,11 @@ impl Folder {
         DriverConfig { binary: driver.then_some(binary), socket: self.0.join("run/d.sock"), run_dir: self.0.join("run"), host_bundle_id: None, home: self.0.join("cua-home") }
     }
 
+    /// The agents' calls, in order: not what the node asks for itself (how
+    /// the driver stands, a session's cursor, its end as a hold ends).
     fn calls(&self) -> Vec<String> {
-        std::fs::read_to_string(self.0.join("log/calls.log")).unwrap_or_default().lines().map(str::to_owned).filter(|c| c != "check_permissions" && c != "health_report" && c != "set_agent_cursor_enabled").collect()
+        const OWN: [&str; 4] = ["check_permissions", "health_report", "set_agent_cursor", "end_session"];
+        std::fs::read_to_string(self.0.join("log/calls.log")).unwrap_or_default().lines().map(str::to_owned).filter(|c| !OWN.contains(&c.as_str())).collect()
     }
 }
 
@@ -299,6 +308,12 @@ async fn a_sandboxs_thread_drives_a_machine_as_one_of_its_own_through_the_hub() 
     let clicked = harness.ask(3, "tools/call", json!({ "name": "click", "arguments": { "x": 1, "machine": "MacBook Pro" } })).await;
     assert_eq!(text(&clicked), "click done", "{clicked}");
     assert_eq!(machine_dir.calls(), ["click"]);
+    // A packed tool, which refuses any argument it does not know, is given
+    // neither the machine nor a session.
+    for (id, name, arguments) in [(31, "apps", json!({ "select": 42, "machine": "MacBook Pro" })), (32, "computer", json!({ "machine": "MacBook Pro" })), (33, "browser", json!({ "steps": [{ "eval": "1" }], "machine": "MacBook Pro" }))] {
+        let done = harness.ask(id, "tools/call", json!({ "name": name, "arguments": arguments })).await;
+        assert_eq!(text(&done), format!("{name} done"), "{done}");
+    }
     // What it did is said to the hub for the sandbox's thread, never in a
     // list of the machine's own.
     let said = until("the call's entries at the hub", || {

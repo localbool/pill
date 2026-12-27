@@ -7,135 +7,100 @@
   "copyright": "Copyright (c) 2025 Cua AI, Inc.",
   "license_file": "pill/packaging/cua-driver.LICENSE",
   "tag_prefix": "cua-driver-rs-v",
-  "tag": "cua-driver-rs-v0.81.1",
-  "version": "0.81.1",
-  "published_at": "2026-12-20T19:16:42Z",
-  "release_url": "https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.81.1",
-  "checksums_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/checksums.txt",
-  "sha256sums_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/SHA256SUMS",
+  "tag": "cua-driver-rs-v0.87.0",
+  "version": "0.87.0",
+  "published_at": "2026-12-27T07:34:36Z",
+  "release_url": "https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.87.0",
+  "checksums_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/checksums.txt",
+  "sha256sums_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/SHA256SUMS",
   "sigstore": {
-    "certificate_identity": "https://github.com/trycua/cua/.github/workflows/cd-rust-cua-driver.yml@refs/tags/cua-driver-rs-v0.81.1",
+    "certificate_identity": "https://github.com/trycua/cua/.github/workflows/cd-rust-cua-driver.yml@refs/tags/cua-driver-rs-v0.87.0",
     "certificate_oidc_issuer": "https://token.actions.githubusercontent.com"
   },
   "targets": {
     "aarch64-apple-darwin": {
-      "asset": "cua-driver-rs-0.81.1-darwin-arm64-binary.tar.gz",
-      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-darwin-arm64-binary.tar.gz",
-      "size": 22366696,
-      "sha256": "c606a8926b83eb23087e5ff7b81515a56070471299c1742d2fb46c5b52fbd994",
+      "asset": "cua-driver-rs-0.87.0-darwin-arm64-binary.tar.gz",
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-darwin-arm64-binary.tar.gz",
+      "size": 18364798,
+      "sha256": "83cd50380a000016da3e90df7fb8a4c69337634d8572573c60f4ae667858dc59",
       "format": "tar.gz",
       "archive_member": "cua-driver",
-      "companions": [
-        {
-          "name": "cua-cursor-theme",
-          "archive_member": "cua-cursor-theme"
-        }
-      ],
-      "sigstore_asset": "cua-driver-rs-0.81.1-darwin-arm64-binary.tar.gz.sigstore.json",
-      "sigstore_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-darwin-arm64-binary.tar.gz.sigstore.json",
-      "sigstore_sha256": "d233fbfd055f2ef1971167a857d54abf249a090c55b4d9f76f1b9001f5b57ea6"
+      "companions": [],
+      "sigstore_asset": "cua-driver-rs-0.87.0-darwin-arm64-binary.tar.gz.sigstore.json",
+      "sigstore_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-darwin-arm64-binary.tar.gz.sigstore.json",
+      "sigstore_sha256": "f7d076c820da4ed1017f4f34d955498d28faf96794196912e02ad4e7c6cd400c"
     },
     "x86_64-apple-darwin": {
-      "asset": "cua-driver-rs-0.81.1-darwin-x86_64-binary.tar.gz",
-      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-darwin-x86_64-binary.tar.gz",
-      "size": 24922080,
-      "sha256": "71ed407009d4962e0b63e3585d0367f75b81e954dc26ef0e96fc67bad7e178be",
+      "asset": "cua-driver-rs-0.87.0-darwin-x86_64-binary.tar.gz",
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-darwin-x86_64-binary.tar.gz",
+      "size": 20222555,
+      "sha256": "1b36ea98599927da5903ead11ea936316f4ca5415325ff102840eb5464e7b370",
       "format": "tar.gz",
       "archive_member": "cua-driver",
-      "companions": [
-        {
-          "name": "cua-cursor-theme",
-          "archive_member": "cua-cursor-theme"
-        }
-      ],
-      "sigstore_asset": "cua-driver-rs-0.81.1-darwin-x86_64-binary.tar.gz.sigstore.json",
-      "sigstore_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-darwin-x86_64-binary.tar.gz.sigstore.json",
-      "sigstore_sha256": "3b9049f1b894e598750ec95e6f5f776618ab67c1dc9c3a0aea7445d7360938ae"
+      "companions": [],
+      "sigstore_asset": "cua-driver-rs-0.87.0-darwin-x86_64-binary.tar.gz.sigstore.json",
+      "sigstore_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-darwin-x86_64-binary.tar.gz.sigstore.json",
+      "sigstore_sha256": "0ce0e365805ad0328ed3ab01096e7e17947c39808f01e7f5d5e8584b5d0e2695"
     },
     "universal-apple-darwin": {
-      "asset": "cua-driver-rs-0.81.1-darwin-universal-binary.tar.gz",
-      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-darwin-universal-binary.tar.gz",
-      "size": 47282311,
-      "sha256": "34c931d2bc803cdc64ecc989844c1ee2775ab1591d4636aa69697b39211ffe67",
+      "asset": "cua-driver-rs-0.87.0-darwin-universal-binary.tar.gz",
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-darwin-universal-binary.tar.gz",
+      "size": 38588745,
+      "sha256": "e76bb4bda0a75246a23b89bf8145975d622545f9a0c79b6e00ef2eba7d34a24d",
       "format": "tar.gz",
       "archive_member": "cua-driver",
-      "companions": [
-        {
-          "name": "cua-cursor-theme",
-          "archive_member": "cua-cursor-theme"
-        }
-      ],
-      "sigstore_asset": "cua-driver-rs-0.81.1-darwin-universal-binary.tar.gz.sigstore.json",
-      "sigstore_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-darwin-universal-binary.tar.gz.sigstore.json",
-      "sigstore_sha256": "9fbc8da3d360d04230bff7c9ab4fec1185ae3892ef9845be96a106732c081080"
+      "companions": [],
+      "sigstore_asset": "cua-driver-rs-0.87.0-darwin-universal-binary.tar.gz.sigstore.json",
+      "sigstore_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-darwin-universal-binary.tar.gz.sigstore.json",
+      "sigstore_sha256": "17a9c33ecd58c070d2ed1f6df5ee7093336473455c54cf91012646cf32bccfa7"
     },
     "aarch64-unknown-linux-gnu": {
-      "asset": "cua-driver-rs-0.81.1-linux-arm64-cli.tar.gz",
-      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-linux-arm64-cli.tar.gz",
-      "size": 17187371,
-      "sha256": "62699d5277108fc980dfc6836c66471beb018bab1c968ed619369b95133da3e8",
+      "asset": "cua-driver-rs-0.87.0-linux-arm64-cli.tar.gz",
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-linux-arm64-cli.tar.gz",
+      "size": 14183442,
+      "sha256": "dd5edb532a7ce8b3697eb6ae3f4f3ef4cb17d09e2d13910e73fe57e2cb2ac409",
       "format": "tar.gz",
       "archive_member": "cua-driver",
-      "companions": [
-        {
-          "name": "cua-cursor-theme",
-          "archive_member": "cua-cursor-theme"
-        }
-      ],
-      "sigstore_asset": "cua-driver-rs-0.81.1-linux-arm64-cli.tar.gz.sigstore.json",
-      "sigstore_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-linux-arm64-cli.tar.gz.sigstore.json",
-      "sigstore_sha256": "18b3a91efcb375560d7ec5f58ec9be15b048cf9be009e8c6e7aa227eaa19ef12"
+      "companions": [],
+      "sigstore_asset": "cua-driver-rs-0.87.0-linux-arm64-cli.tar.gz.sigstore.json",
+      "sigstore_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-linux-arm64-cli.tar.gz.sigstore.json",
+      "sigstore_sha256": "25d93e3a28b83dbdcdc56b34d6b538565573e1bd22951a0cfc2bcd264c787090"
     },
     "x86_64-unknown-linux-gnu": {
-      "asset": "cua-driver-rs-0.81.1-linux-x86_64-cli.tar.gz",
-      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-linux-x86_64-cli.tar.gz",
-      "size": 18287045,
-      "sha256": "ae0f01fd89f91a85f9386071387bfb25a6c4e1e6466dae1e376b94d96cde8d27",
+      "asset": "cua-driver-rs-0.87.0-linux-x86_64-cli.tar.gz",
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-linux-x86_64-cli.tar.gz",
+      "size": 15030486,
+      "sha256": "cfa4e0088dd8d75933021a1335cbec99a426407a6001dcbfb1a716ba798eab64",
       "format": "tar.gz",
       "archive_member": "cua-driver",
-      "companions": [
-        {
-          "name": "cua-cursor-theme",
-          "archive_member": "cua-cursor-theme"
-        }
-      ],
-      "sigstore_asset": "cua-driver-rs-0.81.1-linux-x86_64-cli.tar.gz.sigstore.json",
-      "sigstore_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-linux-x86_64-cli.tar.gz.sigstore.json",
-      "sigstore_sha256": "82c53273746acc3540cc42d8f50a0f9890501fe0762c15e7f2fef1b8c098857e"
+      "companions": [],
+      "sigstore_asset": "cua-driver-rs-0.87.0-linux-x86_64-cli.tar.gz.sigstore.json",
+      "sigstore_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-linux-x86_64-cli.tar.gz.sigstore.json",
+      "sigstore_sha256": "56f35a042b4a0bba5965796e8c6636f6b35299f3e6bdcc953d8a18733e0cd996"
     },
     "aarch64-pc-windows-msvc": {
-      "asset": "cua-driver-rs-0.81.1-windows-arm64-cli.zip",
-      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-windows-arm64-cli.zip",
-      "size": 21916895,
-      "sha256": "456c97102551fbc40eb7426629e62ae1675029b224fc6deddaddd84f86ad8364",
+      "asset": "cua-driver-rs-0.87.0-windows-arm64-cli.zip",
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-windows-arm64-cli.zip",
+      "size": 17227453,
+      "sha256": "9f7c5beb86cb3dc838485ddb5a57bfaff46371f30893a62a574a2ca85da69eb0",
       "format": "zip",
-      "archive_member": "cua-driver-rs-0.81.1-windows-arm64-cli/cua-driver.exe",
-      "companions": [
-        {
-          "name": "cua-cursor-theme.exe",
-          "archive_member": "cua-driver-rs-0.81.1-windows-arm64-cli/cua-cursor-theme.exe"
-        }
-      ],
-      "sigstore_asset": "cua-driver-rs-0.81.1-windows-arm64-cli.zip.sigstore.json",
-      "sigstore_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-windows-arm64-cli.zip.sigstore.json",
-      "sigstore_sha256": "b28e1f097886ef21df1b65e8bf0f62575a5b52d1d05140501002ff619b120ba8"
+      "archive_member": "cua-driver-rs-0.87.0-windows-arm64-cli/cua-driver.exe",
+      "companions": [],
+      "sigstore_asset": "cua-driver-rs-0.87.0-windows-arm64-cli.zip.sigstore.json",
+      "sigstore_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-windows-arm64-cli.zip.sigstore.json",
+      "sigstore_sha256": "5017bd172b7fcb27ada1583362de540da93da5c6d79118608c13316f26a32250"
     },
     "x86_64-pc-windows-msvc": {
-      "asset": "cua-driver-rs-0.81.1-windows-x86_64-cli.zip",
-      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-windows-x86_64-cli.zip",
-      "size": 23501851,
-      "sha256": "8bb0c0bfebf7f369f07945f6696dea2878a22142de5ff92177b9671275f2107f",
+      "asset": "cua-driver-rs-0.87.0-windows-x86_64-cli.zip",
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-windows-x86_64-cli.zip",
+      "size": 18323680,
+      "sha256": "3318de3886c23a0724a31b163daf24260e8ccce78384299cb0e58ad6ea4bd03b",
       "format": "zip",
-      "archive_member": "cua-driver-rs-0.81.1-windows-x86_64-cli/cua-driver.exe",
-      "companions": [
-        {
-          "name": "cua-cursor-theme.exe",
-          "archive_member": "cua-driver-rs-0.81.1-windows-x86_64-cli/cua-cursor-theme.exe"
-        }
-      ],
-      "sigstore_asset": "cua-driver-rs-0.81.1-windows-x86_64-cli.zip.sigstore.json",
-      "sigstore_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-windows-x86_64-cli.zip.sigstore.json",
-      "sigstore_sha256": "00361a6090074a80519b64a7dcd1214c8b0d74edd7e4433745ae2c57f0503fc7"
+      "archive_member": "cua-driver-rs-0.87.0-windows-x86_64-cli/cua-driver.exe",
+      "companions": [],
+      "sigstore_asset": "cua-driver-rs-0.87.0-windows-x86_64-cli.zip.sigstore.json",
+      "sigstore_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-windows-x86_64-cli.zip.sigstore.json",
+      "sigstore_sha256": "cd00b33b7642804f4635c75838a9b862e5b5c1767c7a57709094b3fa98f14469"
     }
   }
 }

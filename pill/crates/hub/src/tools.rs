@@ -4131,7 +4131,7 @@ pub fn held_to(list: Vec<ToolSpec>, caller: &AssistantCaller) -> Vec<ToolSpec> {
 /// name, as calling it would ([`TOOL_RUN`]): read as the node reads them
 /// ([`pill_proto::tool_run`]).
 pub use pill_proto::tool_run::{normalized_name, FIND_NAMES, RUN_DEPTH, RUN_NAMES, TOOL_FIND, TOOL_RUN};
-use pill_proto::tool_run::{run_shape, Shape};
+use pill_proto::tool_run::{reads_from_folder, run_shape, Shape};
 /// The two tools of the tiered surface, made here rather than from the
 /// record's commands and reads.
 pub const META_TOOLS: &[&str] = &[TOOL_FIND, TOOL_RUN];
@@ -5906,7 +5906,7 @@ fn waits_long(tool: &str, args: &Value) -> bool {
     match tool {
         crate::integrations::git_forge::SNAPSHOT_TOOL | crate::integrations::git_forge::REFRESH_TOOL => true,
         "recall_ask" | CHANNEL_SEND | "integration_exec" | crate::integrations::appdrop::PUBLISH_TOOL | crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL => true,
-        crate::file_save::ATTACHMENT_SAVE | crate::file_save::FILES_SAVE_FROM_NODE | crate::file_save::WIKI_ASSET_SAVE | crate::deliverables::SAVE => true,
+        _ if SAVES_TO_FOLDER.contains(&tool) => true,
         "consult_model" => blocking != Some(false),
         crate::ops::WAIT => true,
         crate::git_handoff::REMOTE_REFS => true,
@@ -6125,6 +6125,10 @@ pub fn read_deadline_for(tool_wait_ms: Option<u64>) -> std::time::Duration {
     }
 }
 
+/// The saves into a thread's own folder: a file of up to 64 MiB carried
+/// there a chunk at a time ([`crate::file_save`]).
+const SAVES_TO_FOLDER: [&str; 4] = [crate::file_save::ATTACHMENT_SAVE, crate::file_save::FILES_SAVE_FROM_NODE, crate::file_save::WIKI_ASSET_SAVE, crate::deliverables::SAVE];
+
 /// How many lines of the call log tests read back.
 const CALL_LOG_KEPT: usize = 64;
 
@@ -6162,9 +6166,8 @@ pub fn long_poll(tool: &str, arguments: &Value) -> bool {
         // An approved email or invite sent on the machine that keeps its
         // integration, as `integration_exec` runs there.
         crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL => true,
-        // A file of up to 64 MiB carried into the thread's folder a chunk
-        // at a time (`crate::file_save`) may take minutes.
-        crate::file_save::ATTACHMENT_SAVE | crate::file_save::FILES_SAVE_FROM_NODE | crate::file_save::WIKI_ASSET_SAVE | crate::deliverables::SAVE => true,
+        // A file carried into the thread's folder may take minutes.
+        _ if SAVES_TO_FOLDER.contains(&tool) => true,
         // A branch bundled, carried and fetched (a bridge built first, a
         // first fetch of origin into the hub's cache) may take minutes.
         crate::git_handoff::PUBLISH | crate::git_handoff::FETCH | crate::git_handoff::PUSH | crate::git_handoff::DELETE | crate::git_handoff::REMOTE_REFS | crate::git_handoff::GIT_FETCH | crate::git_handoff::GIT_TAG => true,
@@ -6176,74 +6179,33 @@ pub fn long_poll(tool: &str, arguments: &Value) -> bool {
     }
 }
 
-/// Whether the hub reads (or writes) a file where the thread runs for a call
-/// of `tool` with `arguments`, a piece at a time. The
-/// node judges how long to wait for it alike (`node::tools::reads_from_folder`,
-/// said again there as neither depends on the other: change both).
-/// Content given inline, or a file the hub keeps already, is no such call.
-///
-/// What the arguments cannot tell is taken as one: a `deliverable_commit`
-/// onto a `deliverable` there already, inline too, may read and write back
-/// that machine's file; `deliverable_commit_revision`, and a
-/// `deliverable_register` of a `deliverable`, read a machine's file again to
-/// keep what it holds (`deliverables::warm_node_snapshot`); and a
-/// `thread_send_attached` file with a `node` may be on the thread's own
-/// sandbox.
-fn reads_from_folder(tool: &str, arguments: &Value) -> bool {
-    let named = |field: &str| arguments.get(field).is_some_and(is_named);
-    // `field` of the object at `within`.
-    let named_in = |within: &str, field: &str| arguments.get(within).is_some_and(|value| as_read(value).get(field).is_some_and(is_named));
-    match tool {
-        "wiki_asset_upload" => named("path"),
-        "media_render_update" => named("output_file_path"),
-        "sidebar_page_upsert" => named("path") || named_in("custom_icon", "path"),
-        "deliverable_commit" => named("file_path") || named("deliverable"),
-        "deliverable_register" => named("deliverable") || named_in("source", "path"),
-        "deliverable_commit_revision" => true,
-        "thread_send_attached" => {
-            let file = |file: &Value| as_read(file).get("path").is_some_and(is_named);
-            let listed = arguments.get("files").is_some_and(|files| as_read(files).as_array().is_some_and(|files| files.iter().any(file)));
-            let inline = |text: &str| pill_proto::attach::inline_chips(text).iter().any(|inline| matches!(inline.chip, pill_proto::attach::Chip::File { .. }));
-            listed || arguments.get("text").and_then(Value::as_str).is_some_and(inline)
+/// How a call is let in and judged slow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// A short call.
+    Short,
+    /// A call that waits by design ([`long_poll`]).
+    Waits,
+    /// A call let in as a long one for the file it carries to or from the
+    /// thread's folder ([`reads_from_folder`], [`SAVES_TO_FOLDER`]): its time
+    /// is work, not waiting.
+    CarriesFile,
+}
+
+impl Held {
+    pub fn of(tool: &str, arguments: &Value) -> Held {
+        if !long_poll(tool, arguments) {
+            Held::Short
+        } else if SAVES_TO_FOLDER.contains(&tool) || reads_from_folder(tool, arguments) {
+            Held::CarriesFile
+        } else {
+            Held::Waits
         }
-        "ask_raise" => ["blocks", "parts", "attachments"].iter().any(|field| arguments.get(field).is_some_and(shows_a_file)),
-        _ => false,
     }
-}
 
-/// Whether a field names something: absent, `null` or blank is none.
-fn is_named(value: &Value) -> bool {
-    value.as_str().is_some_and(|text| !text.trim().is_empty())
-}
-
-/// An object or a list, read from its JSON text where a harness sent it so
-/// (as the hub's `tool_args::coerced` reads it).
-fn as_read(value: &Value) -> std::borrow::Cow<'_, Value> {
-    use std::borrow::Cow;
-    match value {
-        Value::String(text) if text.trim_start().starts_with(['{', '[']) => serde_json::from_str(text).map_or(Cow::Borrowed(value), Cow::Owned),
-        _ => Cow::Borrowed(value),
-    }
-}
-
-/// Whether an ask's `blocks`, `parts` or `attachments` name a file where its
-/// thread runs, in each place `pill_proto::command::AskFilesMut` finds one:
-/// a picture's `src`, a small page's `path` (with no `html`), the `at` of a
-/// picture or a file it brings (a bare `att_…` is one the hub keeps).
-fn shows_a_file(value: &Value) -> bool {
-    use pill_proto::command::names_thread_file;
-    match as_read(value).as_ref() {
-        Value::Array(items) => items.iter().any(shows_a_file),
-        Value::Object(fields) => {
-            let file = |field: &str| fields.get(field).and_then(Value::as_str).filter(|at| names_thread_file(at));
-            let shown = match fields.get("kind").and_then(Value::as_str) {
-                Some("html_view") => file("path").is_some() && !fields.get("html").is_some_and(is_named),
-                Some("picture" | "file") => file("at").is_some_and(|at| pill_proto::AttachmentId::parse(at.trim()).is_err()),
-                _ => file("src").is_some(),
-            };
-            shown || ["blocks", "spec", "options", "items", "block"].iter().any(|within| fields.get(*within).is_some_and(shows_a_file))
-        }
-        _ => false,
+    /// Whether it is let in with the long polls.
+    fn long(self) -> bool {
+        self != Held::Short
     }
 }
 
@@ -6349,22 +6311,24 @@ impl BusyLog {
 }
 
 /// The line logged for a call that took longer than `threshold_ms`: a
-/// short call by its whole time; a long poll, which waits by design and
-/// reads again on every wake, by its wait for a turn and its longest single
-/// read or write alone, never their sum over its wakes. None when it was
+/// short call, or one that carries a file, by its whole time; one that
+/// waits by design and reads again on every wake, by its wait for a turn
+/// and its longest single read or write alone, never their sum over its
+/// wakes. Its `long_poll` says which turns it took. None when it was
 /// not slow. `stalled`: the phase a call cut short stood in.
 #[allow(clippy::too_many_arguments)]
-pub fn slow_call_line(tool: &str, thread: &ThreadId, call: &str, long_poll: bool, times: &crate::record::CallTimes, response_bytes: usize, in_flight_now: usize, threshold_ms: u64, stalled: Option<crate::record::CallPhase>) -> Option<String> {
+pub fn slow_call_line(tool: &str, thread: &ThreadId, call: &str, held: Held, times: &crate::record::CallTimes, response_bytes: usize, in_flight_now: usize, threshold_ms: u64, stalled: Option<crate::record::CallPhase>) -> Option<String> {
     use crate::record::CallPhase;
-    let judged = if long_poll { times.admit_ms + times.worst_op_ms } else { times.total_ms };
+    let waits = held == Held::Waits;
+    let judged = if waits { times.admit_ms + times.worst_op_ms } else { times.total_ms };
     if judged <= threshold_ms {
         return None;
     }
     let long_phase = if times.admit_ms > 0 && times.admit_ms >= times.worst_op_ms { CallPhase::QueueWait } else { times.worst_op_phase };
-    let phase = stalled.unwrap_or(if long_poll { long_phase } else { times.dominant });
+    let phase = stalled.unwrap_or(if waits { long_phase } else { times.dominant });
     Some(format!(
-        "pill-hub: slow tool call tool={tool} thread={thread} call={call} phase={phase} total_ms={} queue_wait_ms={} handler_ms={} store_ms={} worst_op_ms={} reads={} writes={} in_flight={} in_flight_now={in_flight_now} response_bytes={response_bytes} long_poll={long_poll}",
-        times.total_ms, times.queue_wait_ms, times.handler_ms, times.store_ms, times.worst_op_ms, times.reads, times.writes, times.in_flight
+        "pill-hub: slow tool call tool={tool} thread={thread} call={call} phase={phase} total_ms={} queue_wait_ms={} handler_ms={} store_ms={} worst_op_ms={} reads={} writes={} in_flight={} in_flight_now={in_flight_now} response_bytes={response_bytes} long_poll={}",
+        times.total_ms, times.queue_wait_ms, times.handler_ms, times.store_ms, times.worst_op_ms, times.reads, times.writes, times.in_flight, held.long()
     ))
 }
 
@@ -7894,7 +7858,8 @@ impl Tools {
     /// it passes; a command is never cut short. A slow call is logged.
     async fn timed_run(&self, frame: &ToolCallFrame, via: &Via, timing: Arc<crate::record::CallTiming>, start: &CallStart) -> Ran {
         let (_active, _) = Counted::enter(&self.active);
-        let long = long_poll(&frame.tool, &frame.arguments);
+        let held = Held::of(&frame.tool, &frame.arguments);
+        let long = held.long();
         let deadline = (self.stoppable(&frame.tool) && !long).then(|| self.read_deadline());
         let run = async {
             let turn = match self.admit(&frame.tool, long).await {
@@ -7938,7 +7903,7 @@ impl Tools {
         let (ran, stalled) = ran;
         let bytes = ran.content.len() + ran.error.as_ref().map_or(0, String::len);
         let threshold = self.slow_call_ms.load(std::sync::atomic::Ordering::Relaxed);
-        if let Some(line) = slow_call_line(&frame.tool, &frame.thread, &frame.call, long, &timing.times(), bytes, self.active_calls(), threshold, stalled) {
+        if let Some(line) = slow_call_line(&frame.tool, &frame.thread, &frame.call, held, &timing.times(), bytes, self.active_calls(), threshold, stalled) {
             self.log_call(line);
         }
         ran
@@ -10427,55 +10392,27 @@ mod tests {
         }
     }
 
-    /// Calls whose file the hub reads where the thread runs, and calls of
-    /// the same tools that name none: the same table in the node's tests
-    /// (`node::tools::folder_reads`), so the two judge alike.
+    /// A few calls whose file the hub reads where the thread runs, and calls
+    /// of the same tools that name none: the whole table is beside
+    /// `pill_proto::tool_run::reads_from_folder`, which judges them.
     fn folder_reads() -> Vec<(&'static str, Value, bool)> {
-        let file = "/w/shots/a.png";
-        let kept = "att_01JD0000000000000000000001";
-        let del = "del_01JD0000000000000000000001";
-        let node = "nod_01JD0000000000000000000001";
         let media = |src: &str| json!({ "kind": "media", "src": src });
         vec![
             ("wiki_asset_upload", json!({ "path": "shots/a.png" }), true),
-            ("wiki_asset_upload", json!({ "data_base64": "iVBORw0KGgo=", "filename": "a.png" }), false),
             ("wiki_asset_upload", json!({ "data_base64": "iVBORw0KGgo=", "filename": "a.png", "path": null }), false),
-            ("wiki_asset_upload", json!({ "attachment": kept, "path": " " }), false),
-            ("wiki_asset_upload", json!({}), false),
-            ("media_render_update", json!({ "render": "rnd_1", "state": "succeeded", "output_file_path": file }), true),
-            ("media_render_update", json!({ "render": "rnd_1", "state": "succeeded", "output_bytes_base64": "AAAA", "output_file_path": "" }), false),
-            ("media_render_update", json!({ "render": "rnd_1", "state": "running", "output_file_path": null }), false),
-            ("sidebar_page_upsert", json!({ "title": "Prices", "path": "view/index.html" }), true),
-            ("sidebar_page_upsert", json!({ "title": "Prices", "html": "<p>1</p>", "custom_icon": { "kind": "file", "path": "icon.svg" } }), true),
-            ("sidebar_page_upsert", json!({ "title": "Prices", "html": "<p>1</p>", "custom_icon": "{\"kind\":\"file\",\"path\":\"icon.svg\"}" }), true),
-            ("sidebar_page_upsert", json!({ "title": "Prices", "html": "<p>1</p>", "path": "", "custom_icon": { "kind": "brand", "brand": "x" } }), false),
-            ("deliverable_commit", json!({ "name": "a", "media_type": "image/png", "summary": "s", "file_path": file }), true),
-            ("deliverable_commit", json!({ "deliverable": del, "summary": "s", "text": "a" }), true),
-            ("deliverable_commit", json!({ "name": "a", "media_type": "text/plain", "summary": "s", "text": "a", "file_path": null }), false),
-            ("deliverable_commit", json!({ "name": "a", "media_type": "image/png", "summary": "s", "bytes_base64": "AAAA", "deliverable": null }), false),
-            ("deliverable_register", json!({ "name": "a", "source": { "kind": "node", "node": node, "path": file } }), true),
-            ("deliverable_register", json!({ "name": "a", "source": json!({ "kind": "node", "node": node, "path": file }).to_string() }), true),
-            ("deliverable_register", json!({ "deliverable": del, "outcome": "out_1" }), true),
-            ("deliverable_register", json!({ "name": "a", "source": { "kind": "artifact", "attachment": kept } }), false),
-            ("deliverable_register", json!({ "name": "a", "source": null, "deliverable": "" }), false),
-            ("deliverable_commit_revision", json!({ "deliverable": del, "content_ref": { "kind": "attachment", "attachment": kept } }), true),
-            ("thread_send_attached", json!({ "thread": "thr_1", "files": [{ "path": file }] }), true),
-            ("thread_send_attached", json!({ "thread": "thr_1", "files": json!([{ "path": file }]).to_string() }), true),
-            ("thread_send_attached", json!({ "thread": "thr_1", "text": format!("See [[pill:file::{file}]]") }), true),
-            ("thread_send_attached", json!({ "thread": "thr_1", "text": format!("See [[pill:att:{kept}:a.png]]"), "files": [], "attachments": [kept] }), false),
-            ("thread_send_attached", json!({ "thread": "thr_1", "text": "hi", "files": null }), false),
-            ("thread_send_attached", json!({ "thread": "thr_1", "text": "hi", "files": [{ "path": "" }] }), false),
-            ("ask_raise", json!({ "title": "t", "blocks": [media(file)] }), true),
-            ("ask_raise", json!({ "title": "t", "blocks": json!([media(file)]).to_string() }), true),
-            ("ask_raise", json!({ "title": "t", "blocks": [{ "kind": "gallery", "items": [media("https://pill.dev/a.png"), media(file)] }] }), true),
-            ("ask_raise", json!({ "title": "t", "blocks": [{ "kind": "compare", "items": [{ "label": "a", "block": media(file) }] }] }), true),
-            ("ask_raise", json!({ "title": "t", "parts": [{ "kind": "choice", "options": [{ "id": "a", "blocks": [{ "kind": "html_view", "path": "a.html" }] }] }] }), true),
-            ("ask_raise", json!({ "title": "t", "parts": [{ "spec": { "kind": "choice", "options": [{ "id": "a", "blocks": [media(file)] }] } }] }), true),
-            ("ask_raise", json!({ "title": "t", "attachments": [{ "kind": "file", "at": "report.pdf" }] }), true),
-            ("ask_raise", json!({ "title": "t", "attachments": [{ "kind": "picture", "at": kept }, { "kind": "file", "at": format!("pill-att://{kept}") }, { "kind": "link", "at": file }] }), false),
-            ("ask_raise", json!({ "title": "t", "blocks": [media("sha256:00"), { "kind": "html_view", "html": "<p>1</p>" }, { "kind": "diff", "path": "src/a.rs", "patch": "x" }] }), false),
-            ("ask_raise", json!({ "title": "t", "parts": [{ "kind": "approve" }], "blocks": [], "attachments": null }), false),
-            ("deliverable_pin", json!({ "path": file }), false),
+            ("thread_send_attached", json!({ "thread": "thr_1", "files": [{ "path": "/w/a.png" }] }), true),
+            ("thread_send_attached", json!({ "thread": "thr_1", "text": "hi", "files": [] }), false),
+            ("ask_raise", json!({ "title": "t", "blocks": [media("/w/a.png")] }), true),
+            ("ask_raise", json!({ "title": "t", "blocks": [media("sha256:00")] }), false),
+            ("ask_update", json!({ "ask": "ask_1", "reason": "r", "blocks": [media("/w/a.png")] }), true),
+            ("ask_update", json!({ "ask": "ask_1", "reason": "r", "add_parts": json!([{ "kind": "choice", "options": [{ "id": "a", "blocks": [media("/w/a.png")] }] }]).to_string() }), true),
+            ("ask_update", json!({ "ask": "ask_1", "reason": "r", "blocks": [media("sha256:00")], "replace_parts": [] }), false),
+            ("deliverable_commit_revision", json!({}), true),
+            ("deliverable_patch", json!({ "deliverable": "del_1" }), true),
+            ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": { "kind": "file", "path": "icon.svg" } }), true),
+            ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": "{\"kind\":\"file\",\"path\":\"icon.svg\"}" }), true),
+            ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": { "kind": "brand", "brand": "x" } }), false),
+            ("sidebar_page_update_meta", json!({ "page": "pag_1", "title": "Prices" }), false),
         ]
     }
 
@@ -10955,27 +10892,79 @@ mod tests {
             writes: 1,
             in_flight: 9,
         };
-        let line = slow_call_line("board_post", &thread, "c1", false, &times, 321, 12, SLOW_CALL_MS, None).expect("slow");
+        let line = slow_call_line("board_post", &thread, "c1", Held::Short, &times, 321, 12, SLOW_CALL_MS, None).expect("slow");
         for part in ["tool=board_post", "thread=thr_01JD0000000000000000000011", "call=c1", "phase=store_read_wait", "total_ms=6200", "queue_wait_ms=4000", "handler_ms=700", "store_ms=1500", "worst_op_ms=3900", "reads=3", "writes=1", "in_flight=9", "in_flight_now=12", "response_bytes=321", "long_poll=false"] {
             assert!(line.contains(part), "{part}: {line}");
         }
         let fast = CallTimes { total_ms: 4_999, ..times };
-        assert_eq!(slow_call_line("board_post", &thread, "c1", false, &fast, 0, 0, SLOW_CALL_MS, None), None);
+        assert_eq!(slow_call_line("board_post", &thread, "c1", Held::Short, &fast, 0, 0, SLOW_CALL_MS, None), None);
         // A long poll that woke 1,500 times over five minutes, each read
         // quick: its summed waits and reads pass the threshold, its longest
         // single one never does. Not slow.
         let parked = CallTimes { total_ms: 300_000, queue_wait_ms: 4_000, store_ms: 6_000, handler_ms: 290_000, dominant: CallPhase::Handler, admit_ms: 2, worst_op_ms: 40, worst_op_phase: CallPhase::StoreRead, reads: 1_500, ..times };
-        assert_eq!(slow_call_line("board_read", &thread, "c2", true, &parked, 10, 1, SLOW_CALL_MS, None), None);
+        assert_eq!(slow_call_line("board_read", &thread, "c2", Held::Waits, &parked, 10, 1, SLOW_CALL_MS, None), None);
         // One of its reads waited six seconds for a reader: slow, and where.
         let stuck = CallTimes { worst_op_ms: 6_000, worst_op_phase: CallPhase::StoreReadWait, ..parked };
-        let line = slow_call_line("board_read", &thread, "c3", true, &stuck, 10, 1, SLOW_CALL_MS, None).expect("one slow read");
+        let line = slow_call_line("board_read", &thread, "c3", Held::Waits, &stuck, 10, 1, SLOW_CALL_MS, None).expect("one slow read");
         assert!(line.contains("phase=store_read_wait") && line.contains("long_poll=true") && line.contains("queue_wait_ms=4000") && line.contains("store_ms=6000"), "{line}");
         // Or it waited for its turn longer than any read took.
         let turned = CallTimes { admit_ms: 5_200, ..parked };
-        let line = slow_call_line("board_read", &thread, "c4", true, &turned, 10, 1, SLOW_CALL_MS, None).expect("a long wait for a turn");
+        let line = slow_call_line("board_read", &thread, "c4", Held::Waits, &turned, 10, 1, SLOW_CALL_MS, None).expect("a long wait for a turn");
         assert!(line.contains("phase=queue_wait"), "{line}");
-        let late = slow_call_line("board_read", &thread, "c5", false, &times, 0, 0, SLOW_CALL_MS, Some(CallPhase::StoreRead)).unwrap();
+        let late = slow_call_line("board_read", &thread, "c5", Held::Short, &times, 0, 0, SLOW_CALL_MS, Some(CallPhase::StoreRead)).unwrap();
         assert!(late.contains("phase=store_read"), "a call cut short says where it stood: {late}");
+    }
+
+    /// A slow call that carries a file to or from the thread's folder is
+    /// logged by its whole time, though it is let in with the long polls and
+    /// no single read or write of the record was slow; one that waits by
+    /// design for as long is not.
+    #[test]
+    fn a_slow_file_carried_to_or_from_the_folder_is_logged() {
+        use crate::record::{CallPhase, CallTimes};
+        let thread = ThreadId::parse("thr_01JD0000000000000000000011").unwrap();
+        let times = CallTimes {
+            total_ms: 180_000,
+            queue_wait_ms: 3,
+            store_ms: 40,
+            handler_ms: 179_957,
+            phase: CallPhase::Handler,
+            dominant: CallPhase::Handler,
+            admit_ms: 2,
+            worst_op_ms: 30,
+            worst_op_phase: CallPhase::StoreWrite,
+            reads: 3,
+            writes: 1,
+            in_flight: 1,
+        };
+        let line = |tool: &str, args: &Value, times: &CallTimes, stalled| slow_call_line(tool, &thread, "c1", Held::of(tool, args), times, 10, 1, SLOW_CALL_MS, stalled);
+        let uploads = folder_reads().into_iter().filter_map(|(tool, args, reads)| reads.then_some((tool, args)));
+        for (tool, args) in uploads.chain(SAVES_TO_FOLDER.map(|tool| (tool, json!({})))) {
+            assert_eq!(Held::of(tool, &args), Held::CarriesFile, "{tool} {args}");
+            assert!(long_poll(tool, &args), "{tool} {args}: let in with the long polls");
+            let slow = line(tool, &args, &times, None).expect("a slow transfer");
+            for part in [format!("tool={tool} "), "phase=handler ".into(), "total_ms=180000 ".into(), "long_poll=true".into()] {
+                assert!(slow.contains(&part), "{part}: {slow}");
+            }
+            assert!(line(tool, &args, &times, Some(CallPhase::StoreRead)).unwrap().contains("phase=store_read "), "{tool}: cut short, where it stood");
+            assert_eq!(line(tool, &args, &CallTimes { total_ms: SLOW_CALL_MS, ..times }, None), None, "{tool}: a quick one is not slow");
+        }
+        for (tool, args) in [
+            ("board_read", json!({ "channel": "a/", "wait": 300 })),
+            ("board_task_claim", json!({ "ready": "a/", "wait": 300 })),
+            ("thread_ask_peer", json!({ "blocking": true })),
+            (crate::consult::TOOL, json!({})),
+            (crate::ops::WAIT, json!({ "id": "cst_1" })),
+            ("job_start", json!({ "command": "make", "wait_ms": 180_000 })),
+            ("recall_ask", json!({ "question": "why" })),
+        ] {
+            assert_eq!(Held::of(tool, &args), Held::Waits, "{tool}");
+            assert_eq!(line(tool, &args, &times, None), None, "{tool} waited by design");
+        }
+        // The same tool given its content inline is a short call.
+        let inline = json!({ "data_base64": "iVBORw0KGgo=", "filename": "a.png" });
+        assert_eq!(Held::of("wiki_asset_upload", &inline), Held::Short);
+        assert!(line("wiki_asset_upload", &inline, &times, None).unwrap().contains("long_poll=false"));
     }
 
     /// Calls turned away busy are logged as a summary at most once every

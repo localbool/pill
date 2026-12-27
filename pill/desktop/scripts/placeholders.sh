@@ -11,7 +11,7 @@
 #
 # For a Windows triple (`*-windows-*`): each sidecar as `<name>-<triple>.exe`,
 # the Isolated VM's (pill-vm-krun, pill-vm-net) and Cua Driver's
-# (cua-driver, cua-cursor-theme) among them, and lib/krun.dll,
+# (cua-driver) among them, and lib/krun.dll,
 # lib/libkrunfw.dll and their notices, which tauri.windows.conf.json takes.
 # For a Mac triple (`*-apple-darwin`): lib/libkrun.1.dylib and the same
 # notices, which tauri.macos.conf.json takes.
@@ -57,7 +57,7 @@ case "$system" in Linux) sidecars="$sidecars pill-vm-krun pill-vm-net" ;; Darwin
 case "$triple" in *-windows-*) sidecars="$sidecars pill-vm-krun pill-vm-net"; exe=".exe" ;; esac
 # Cua Driver: the bundle's files from cua/ (Contents/Helpers on macOS,
 # /usr/lib/pill on Linux); a sidecar on Windows alone.
-case "$system" in Darwin | Linux) cua_dir=cua ;; *) sidecars="$sidecars cua-driver cua-cursor-theme"; cua_dir="" ;; esac
+case "$system" in Darwin | Linux) cua_dir=cua ;; *) sidecars="$sidecars cua-driver"; cua_dir="" ;; esac
 for b in $sidecars; do
   present "binaries/$b-$triple$exe" || { printf '#!/bin/sh\nexit 1\n' >"binaries/$b-$triple$exe"; chmod +x "binaries/$b-$triple$exe"; }
 done
@@ -74,9 +74,7 @@ if [ -n "$libs" ]; then
 fi
 if [ -n "$cua_dir" ]; then
   mkdir -p "$cua_dir"
-  for b in cua-driver cua-cursor-theme; do
-    present "$cua_dir/$b" || { printf '#!/bin/sh\nexit 1\n' >"$cua_dir/$b"; chmod +x "$cua_dir/$b"; }
-  done
+  present "$cua_dir/cua-driver" || { printf '#!/bin/sh\nexit 1\n' >"$cua_dir/cua-driver"; chmod +x "$cua_dir/cua-driver"; }
 fi
 mkdir -p resources/app resources/plugins
 present resources/app/index.html || printf '<!doctype html><title>Pill</title>\n' >resources/app/index.html

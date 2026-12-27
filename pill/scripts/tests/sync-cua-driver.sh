@@ -115,12 +115,13 @@ release("0.2.1-rc.1")
 def thin(cputype):
     # A thin 64-bit Mach-O header: magic, then its cputype, little-endian.
     return b"\xcf\xfa\xed\xfe" + cputype.to_bytes(4, "little") + bytes(8)
-def release_cli(version, drop=(), flat_windows=()):
+def release_cli(version, drop=(), flat_windows=(), theme=True):
     # The layout of cua-driver-rs 0.81.1: thin macOS programs (and the
     # universal one), Linux and Windows -cli archives (Windows' in a folder
     # named for the asset), beside the -binary archives older tags had, the
     # full archives and the macOS -cli app that is never pinned. `drop`
-    # leaves assets out; `flat_windows` lays those -cli zips out flat.
+    # leaves assets out; `flat_windows` lays those -cli zips out flat; without
+    # `theme` no archive holds cua-cursor-theme (0.87.0's layout).
     d = os.path.join(fx, "dl", f"cua-driver-rs-v{version}")
     os.makedirs(d, exist_ok=True)
     def lib(n): return (n, b"lib", "file")
@@ -148,6 +149,7 @@ def release_cli(version, drop=(), flat_windows=()):
         assets[f"windows-{arch}.zip"] = ("zip", [("cua-driver.exe", prog("windows", "full")), ("cua-cursor-theme.exe", prog("windows", "t"))])
     for suf, (kind, body) in assets.items():
         if suf in drop: continue
+        if not theme: body = [entry for entry in body if "cua-cursor-theme" not in entry[0]]
         path = os.path.join(d, f"cua-driver-rs-{version}-{suf}")
         tgz(path, body) if kind == "tgz" else zipf(path, body)
     for f in os.listdir(d):
@@ -156,6 +158,9 @@ release_cli("0.4.0")
 # 0.4.1: no thin Intel macOS program and no Linux arm64 -cli (each target
 # falls back), and a Windows x64 -cli zip laid out flat (a layout change).
 release_cli("0.4.1", drop=("darwin-x86_64-binary.tar.gz", "linux-arm64-cli.tar.gz"), flat_windows=("windows-x86_64-cli.zip",))
+# 0.90.0: 0.87.0's layout, with no cua-cursor-theme. 0.90.1 has it again.
+release_cli("0.90.0", theme=False)
+release_cli("0.90.1")
 # Bad archives, one fault each, all holding a good cua-driver too.
 bad = os.path.join(fx, "bad"); os.makedirs(bad, exist_ok=True)
 good = [("cua-driver", prog("linux", "cua-driver"), "file"), ("cua-cursor-theme", prog("linux", "theme"), "file")]
@@ -181,8 +186,8 @@ done
 
 # The stand-in GitHub API: the tag list, and a release per published tag
 # (0.3.0 is a tag with no release yet, as upstream's newest tags often are).
-# 0.4.0 and 0.4.1 are pinned by --tag alone (they are not in the tag list,
-# so the newest stable release stays 0.2.0).
+# 0.4.0, 0.4.1, 0.90.0 and 0.90.1 are pinned by --tag alone (they are not in
+# the tag list, so the newest stable release stays 0.2.0).
 api="$tmp/api"
 mkdir -p "$api/repos/trycua/cua/git/matching-refs/tags" "$api/repos/trycua/cua/releases/tags"
 jq -n '[ "0.1.0", "0.2.0", "0.3.0", "0.2.1-rc.1", "not-semver" ] | map({ref: ("refs/tags/cua-driver-rs-v" + .)})' \
@@ -195,7 +200,7 @@ release_json() { # version
   done | jq -s --arg v "$1" '{tag_name: ("cua-driver-rs-v" + $v), draft: false, prerelease: true, published_at: "2026-12-08T12:17:09Z",
     html_url: ("https://github.com/trycua/cua/releases/tag/cua-driver-rs-v" + $v), assets: .}'
 }
-for v in 0.1.0 0.2.0 0.2.1-rc.1 0.4.0 0.4.1; do release_json "$v" >"$api/repos/trycua/cua/releases/tags/cua-driver-rs-v$v"; done
+for v in 0.1.0 0.2.0 0.2.1-rc.1 0.4.0 0.4.1 0.90.0 0.90.1; do release_json "$v" >"$api/repos/trycua/cua/releases/tags/cua-driver-rs-v$v"; done
 
 # The stand-in raw host: upstream's LICENSE.md and Cua Driver's notices at
 # each tag, the same as the copies beside the pin, except 0.2.1-rc.1's
@@ -204,7 +209,7 @@ raw="$tmp/raw"
 mkdir -p "$tmp/pindir"
 printf 'MIT License\n\nCopyright (c) 2025 Cua AI, Inc.\n' >"$tmp/pindir/cua-driver.LICENSE"
 printf '# Third-party notices\n\n| trope-cua | MIT |\n' >"$tmp/pindir/cua-driver.THIRD_PARTY_NOTICES.md"
-for v in 0.1.0 0.2.0 0.2.1-rc.1 0.4.0 0.4.1; do
+for v in 0.1.0 0.2.0 0.2.1-rc.1 0.4.0 0.4.1 0.90.0 0.90.1; do
   mkdir -p "$raw/trycua/cua/cua-driver-rs-v$v/libs/cua-driver/rust"
   cp "$tmp/pindir/cua-driver.LICENSE" "$raw/trycua/cua/cua-driver-rs-v$v/LICENSE.md"
   cp "$tmp/pindir/cua-driver.THIRD_PARTY_NOTICES.md" "$raw/trycua/cua/cua-driver-rs-v$v/libs/cua-driver/rust/THIRD_PARTY_NOTICES.md"
@@ -500,6 +505,24 @@ before="$(sha "$pin3")"
 exits "--update --require-sigstore refuses an asset without the files the pin would name" 1 env COSIGN="$tmp/bin/cosign-ok" PILL_CUA_MANIFEST="$pin3" PILL_CUA_CACHE_DIR="$tmp/cache" "$BASH" "$script" --update --tag 0.4.1 --require-sigstore --force
 says_text "  ... and says which" "$tmp/err" "holds 0 entries named cua-driver-rs-0.4.1-windows-x86_64-cli/cua-driver.exe"
 is "  ... the pin is unchanged" "$(sha "$pin3")" "$before"
+
+# ------------------------- the 0.87.0 layout (cua-driver alone in each asset)
+pin4="$tmp/pindir/pin-alone.json"
+run4() { PILL_CUA_MANIFEST="$pin4" PILL_CUA_CACHE_DIR="$tmp/cache" "$BASH" "$script" "$@"; }
+exits "--update --tag 0.90.0 (no cua-cursor-theme since 0.87.0)" 0 run4 --update --tag 0.90.0
+is "  ... no target pins a companion" "$(jq -c '[.targets[].companions] | unique' "$pin4")" "[[]]"
+exits "  ... nor with every asset verified and opened" 0 env COSIGN="$tmp/bin/cosign-ok" PILL_CUA_MANIFEST="$pin4" PILL_CUA_CACHE_DIR="$tmp/cache" "$BASH" "$script" --update --tag 0.90.0 --require-sigstore --force
+is "  ... all seven targets" "$(jq '.targets | length' "$pin4") $(jq -c '[.targets[].companions] | unique' "$pin4")" "7 [[]]"
+for t in x86_64-unknown-linux-gnu aarch64-apple-darwin; do
+  exits "--fetch $t: cua-driver" 0 run4 --fetch --target "$t" --out-dir "$tmp/staged-alone/$t"
+  is "  ... alone" "$(cd "$tmp/staged-alone/$t" && ls | tr '\n' ' ')" "cua-driver "
+done
+exits "--fetch x86_64-pc-windows-msvc: cua-driver.exe" 0 run4 --fetch --target x86_64-pc-windows-msvc --out-dir "$tmp/staged-alone/win"
+is "  ... alone" "$(cd "$tmp/staged-alone/win" && ls | tr '\n' ' ')" "cua-driver.exe "
+before="$(sha "$pin4")"
+exits "--update refuses a later release that has cua-cursor-theme again" 1 env COSIGN="$tmp/bin/cosign-ok" PILL_CUA_MANIFEST="$pin4" PILL_CUA_CACHE_DIR="$tmp/cache" "$BASH" "$script" --update --tag 0.90.1 --require-sigstore
+says_text "  ... and says so" "$tmp/err" "holds cua-cursor-theme, which no release since 0.87.0 has"
+is "  ... the pin is unchanged" "$(sha "$pin4")" "$before"
 
 # ------------------------------------------------------------------- usage
 exits "no mode" 64 "$BASH" "$script"

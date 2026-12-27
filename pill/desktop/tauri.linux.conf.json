@@ -9,7 +9,6 @@
         "files": {
           "/usr/lib/pill/libkrun.so.1": "lib/libkrun.so.1",
           "/usr/lib/pill/cua-driver": "cua/cua-driver",
-          "/usr/lib/pill/cua-cursor-theme": "cua/cua-cursor-theme",
           "/usr/share/doc/pill/LICENSE-libkrun": "lib/LICENSE-libkrun",
           "/usr/share/doc/pill/NOTICE-libkrun": "lib/NOTICE-libkrun",
           "/usr/share/doc/pill/LICENSE-cua-driver": "../packaging/cua-driver.LICENSE",
@@ -29,7 +28,6 @@
         "files": {
           "/usr/lib/pill/libkrun.so.1": "lib/libkrun.so.1",
           "/usr/lib/pill/cua-driver": "cua/cua-driver",
-          "/usr/lib/pill/cua-cursor-theme": "cua/cua-cursor-theme",
           "/usr/share/doc/pill/LICENSE-libkrun": "lib/LICENSE-libkrun",
           "/usr/share/doc/pill/NOTICE-libkrun": "lib/NOTICE-libkrun",
           "/usr/share/doc/pill/LICENSE-cua-driver": "../packaging/cua-driver.LICENSE",
@@ -47,7 +45,6 @@
         "files": {
           "/usr/lib/pill/libkrun.so.1": "lib/libkrun.so.1",
           "/usr/lib/pill/cua-driver": "cua/cua-driver",
-          "/usr/lib/pill/cua-cursor-theme": "cua/cua-cursor-theme",
           "/usr/share/doc/pill/LICENSE-libkrun": "lib/LICENSE-libkrun",
           "/usr/share/doc/pill/NOTICE-libkrun": "lib/NOTICE-libkrun",
           "/usr/share/doc/pill/LICENSE-cua-driver": "../packaging/cua-driver.LICENSE",

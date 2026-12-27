@@ -21,6 +21,7 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::ids::*;
 
@@ -354,6 +355,34 @@ impl ComputerUseStatus {
     }
 }
 
+/// The driver's packed tools (cua-driver 0.87.0 on), the ones agents are
+/// listed: `apps` picks an app, `computer` looks at its window and acts in
+/// it, `browser` runs steps in a web page. Each refuses an argument it does
+/// not know, so nothing is ever added to theirs.
+pub const PACKED_TOOLS: [&str; 3] = ["apps", "computer", "browser"];
+
+/// Whether `tool` is one of [`PACKED_TOOLS`], however it is spelled.
+pub fn packed_tool(tool: &str) -> bool {
+    PACKED_TOOLS.contains(&tool.trim().to_ascii_lowercase().as_str())
+}
+
+/// Whether `args` give `key` a value.
+fn given(args: &Value, key: &str) -> bool {
+    args.get(key).is_some_and(|value| !value.is_null())
+}
+
+/// Whether a packed call's `key` (`actions`, `steps`) gives it anything to
+/// do. One that is no list is not taken for an empty one.
+pub fn given_steps(args: &Value, key: &str) -> bool {
+    given(args, key) && args[key].as_array().is_none_or(|steps| !steps.is_empty())
+}
+
+/// Whether a `browser` call asks for a browser of the driver's own
+/// (`profile: "isolated"`, `"isolated:<name>"`).
+pub fn isolated_browser(args: &Value) -> bool {
+    args.get("profile").and_then(Value::as_str).is_some_and(|profile| profile.starts_with("isolated"))
+}
+
 /// What one computer-use action did, as a person reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -392,8 +421,48 @@ impl CuaActionKind {
             "get_desktop_state" | "screenshot" | "zoom" => CuaActionKind::Screenshot,
             "wait" | "verify_state" => CuaActionKind::Wait,
             "launch_app" | "bring_to_front" | "focus_app" | "invoke_menu" | "set_window_frame" | "navigate" => CuaActionKind::FocusApp,
+            // The packed tools, by what they mostly do: [`Self::of_call`]
+            // tells more from what one was given. `browser` has no kind of
+            // its own, which a reader older than it would refuse.
+            "apps" | "browser" => CuaActionKind::FocusApp,
+            "computer" => CuaActionKind::Click,
             "get_window_state" | "get_accessibility_tree" | "list_windows" | "list_apps" | "get_browser_state" => CuaActionKind::Snapshot,
             _ => CuaActionKind::Other,
+        }
+    }
+
+    /// The kind of one call: [`of_tool`](Self::of_tool)'s, but for a packed
+    /// tool ([`packed_tool`]), whose arguments say what it does: a look, or
+    /// steps that act.
+    pub fn of_call(tool: &str, args: &Value) -> CuaActionKind {
+        let one = |key: &str| match args.get(key).and_then(Value::as_array).map(Vec::as_slice) {
+            Some([one]) => one.as_object().and_then(|step| step.keys().next()).map(String::as_str),
+            _ => None,
+        };
+        match tool.trim().to_ascii_lowercase().as_str() {
+            "apps" if !given(args, "select") && !given(args, "launch") => CuaActionKind::Snapshot,
+            "computer" if args.get("stop") == Some(&Value::Bool(true)) => CuaActionKind::Other,
+            "computer" if !given_steps(args, "actions") => CuaActionKind::Snapshot,
+            "computer" => match one("actions") {
+                Some("double_click") => CuaActionKind::DoubleClick,
+                Some("right_click") => CuaActionKind::RightClick,
+                Some("key" | "shortcut") => CuaActionKind::Hotkey,
+                Some("menu") => CuaActionKind::FocusApp,
+                Some("insert" | "set" | "type") => CuaActionKind::TypeText,
+                Some("scroll") => CuaActionKind::Scroll,
+                Some("hover") => CuaActionKind::Move,
+                Some("drag") => CuaActionKind::Drag,
+                Some("expect") => CuaActionKind::Wait,
+                _ => CuaActionKind::Click,
+            },
+            "browser" if !given_steps(args, "steps") && !isolated_browser(args) => CuaActionKind::Snapshot,
+            "browser" => match one("steps") {
+                Some("click") => CuaActionKind::Click,
+                Some("type") => CuaActionKind::TypeText,
+                Some("scroll") => CuaActionKind::Scroll,
+                _ => CuaActionKind::FocusApp,
+            },
+            _ => Self::of_tool(tool),
         }
     }
 
@@ -410,6 +479,12 @@ impl CuaActionKind {
     /// would be refused by a reader older than it.
     pub fn acts_for(tool: &str) -> bool {
         Self::of_tool(tool).acts() || Self::is_batch(tool)
+    }
+
+    /// [`acts_for`](Self::acts_for), of one call: a packed tool acts only
+    /// when it was given something to do.
+    pub fn acts_for_call(tool: &str, args: &Value) -> bool {
+        if packed_tool(tool) { Self::of_call(tool, args).acts() } else { Self::acts_for(tool) }
     }
 
     /// Whether the driver's tool `tool` runs a batch of other calls in one
@@ -639,6 +714,44 @@ mod tests {
         assert_eq!(CuaActionKind::of_tool("get_desktop_state"), CuaActionKind::Screenshot);
         assert_eq!(CuaActionKind::of_tool("health_report"), CuaActionKind::Other);
         assert!(CuaActionKind::Click.acts() && !CuaActionKind::Snapshot.acts());
+    }
+
+    #[test]
+    fn a_packed_call_has_the_kind_of_what_it_was_given() {
+        use serde_json::json;
+        use CuaActionKind as K;
+        for (tool, args, kind, acts) in [
+            ("apps", json!({}), K::Snapshot, false),
+            ("apps", json!({ "select": null }), K::Snapshot, false),
+            ("apps", json!({ "select": 42 }), K::FocusApp, true),
+            (" Apps ", json!({ "launch": "Notes" }), K::FocusApp, true),
+            ("computer", json!({}), K::Snapshot, false),
+            ("computer", json!({ "window": 7, "query": "Save" }), K::Snapshot, false),
+            ("computer", json!({ "actions": [] }), K::Snapshot, false),
+            ("computer", json!({ "stop": true }), K::Other, false),
+            ("computer", json!({ "view": 1, "actions": [{ "click": { "row": 1 } }] }), K::Click, true),
+            ("computer", json!({ "actions": [{ "type": { "row": 1, "value": "x" } }] }), K::TypeText, true),
+            ("computer", json!({ "actions": [{ "key": "enter" }] }), K::Hotkey, true),
+            ("computer", json!({ "actions": [{ "key": "tab" }, { "insert": "x" }] }), K::Click, true),
+            ("computer", json!({ "actions": "[]" }), K::Click, true),
+            ("browser", json!({}), K::Snapshot, false),
+            ("browser", json!({ "query": "Save", "steps": [] }), K::Snapshot, false),
+            ("browser", json!({ "profile": "existing" }), K::Snapshot, false),
+            ("browser", json!({ "profile": "isolated" }), K::FocusApp, true),
+            ("browser", json!({ "profile": "isolated:work" }), K::FocusApp, true),
+            ("browser", json!({ "steps": [{ "navigate": "https://example.com" }] }), K::FocusApp, true),
+            ("browser", json!({ "steps": [{ "type": { "text": "x" } }] }), K::TypeText, true),
+            ("browser", json!({ "steps": [{ "eval": "1" }, { "eval": "2" }] }), K::FocusApp, true),
+        ] {
+            assert_eq!(CuaActionKind::of_call(tool, &args), kind, "{tool} {args}");
+            assert_eq!(CuaActionKind::acts_for_call(tool, &args), acts, "{tool} {args}");
+        }
+        // Every other tool as before, whatever it was given.
+        for tool in ["click", "run_steps", "get_window_state", "health_report"] {
+            assert_eq!(CuaActionKind::of_call(tool, &json!({ "stop": true })), CuaActionKind::of_tool(tool), "{tool}");
+            assert_eq!(CuaActionKind::acts_for_call(tool, &json!({})), CuaActionKind::acts_for(tool), "{tool}");
+        }
+        assert!(packed_tool(" Computer ") && !packed_tool("computer_use") && !packed_tool("browser_click"));
     }
 
     #[test]

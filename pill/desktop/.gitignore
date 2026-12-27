@@ -10,5 +10,5 @@
 # libkrun and its licence, copied in by the release workflow (lib/libkrun.so.1, lib/libkrun.1.dylib).
 /lib/
 # Cua Driver for Pill.app's Contents/Helpers, staged by the release workflow
-# (pill/scripts/sync-cua-driver.sh --fetch --out-dir cua: cua-driver, cua-cursor-theme).
+# (pill/scripts/sync-cua-driver.sh --fetch --out-dir cua: cua-driver).
 /cua/

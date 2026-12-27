@@ -128,7 +128,7 @@ checkout() { # <dir>: a stand-in checkout; its fixed link is this test's own
   sed "s#/tmp/pill-release-src#$tmp/link#" "$here/build-release.sh" >"$p/scripts/build-release.sh"
   cat >"$p/scripts/sync-cua-driver.sh" <<'FAKE'
 while [ "$#" -gt 0 ]; do case "$1" in --target) t="$2"; shift ;; --out-dir) o="$2"; shift ;; esac; shift; done
-for b in cua-driver cua-cursor-theme; do macho "$o/$b" "$b for $t"; codesign --sign x --identifier "cua.$b" "$o/$b"; done
+macho "$o/cua-driver" "cua-driver for $t"; codesign --sign x --identifier cua.cua-driver "$o/cua-driver"
 FAKE
   cat >"$p/crates/node/vm/krun/libkrun.sh" <<'FAKE'
 echo libkrun >>"$CALLS"; mkdir -p "$2"

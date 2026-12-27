@@ -500,11 +500,11 @@ keychain_has() { # service [account]
 # Paths under <top>, one per line; none for another OS (Windows).
 tarball_helpers() { # top (pill-v<version>-<os>-<arch>)
   case "$1" in
-    *-linux-*) printf '%s\n' cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-net lib/libkrun.so.1 \
+    *-linux-*) printf '%s\n' cua/cua-driver pill-vm-krun pill-vm-net lib/libkrun.so.1 \
       lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt ;;
-    *-macos-aarch64 | *-macos-universal) printf '%s\n' cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-darwin pill-vm-net lib/libkrun.1.dylib \
+    *-macos-aarch64 | *-macos-universal) printf '%s\n' cua/cua-driver pill-vm-krun pill-vm-darwin pill-vm-net lib/libkrun.1.dylib \
       lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt ;;
-    *-macos-x86_64) printf '%s\n' cua/cua-driver cua/cua-cursor-theme pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt ;;
+    *-macos-x86_64) printf '%s\n' cua/cua-driver pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt ;;
   esac
 }
 
@@ -520,7 +520,7 @@ tarball_helpers() { # top (pill-v<version>-<os>-<arch>)
 # Unless this is an --allow-missing dry run (never a ship: --allow-missing
 # needs --dry-run), each also holds what package.sh packs from a build that
 # may leave it out under PILL_PACKAGE_ALLOW_MISSING=1: Cua Driver in cua/
-# (cua/cua-driver and cua/cua-cursor-theme; cua/ alone says nothing, since
+# (cua/cua-driver; cua/ alone says nothing, since
 # package.sh always makes it for Cua Driver's licence) and the Isolated VM's
 # helpers as package.sh lays them out per target (tarball_helpers), so a
 # build that dropped them (a cloud build's tolerated Cua or VM stage, an
@@ -541,7 +541,7 @@ check_tarballs() { # dist version [app-version]
       done ;;
     esac
     case "$top" in *-macos-*)
-      for b in Info.plist MacOS/pill-node Helpers/cua-driver Helpers/cua-cursor-theme; do
+      for b in Info.plist MacOS/pill-node Helpers/cua-driver; do
         grep -qxF "$top/PillNode.app/Contents/$b" <<<"$names" || fail "$(basename "$f") has no PillNode.app/Contents/$b: a macOS release carries the node's own app (pill/scripts/make-macos-node-app.sh)"
       done ;;
     esac

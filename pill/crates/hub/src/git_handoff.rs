@@ -1100,6 +1100,7 @@ fn push_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<PushRecord> {
         new: row.get(9)?,
         at: row.get(10)?,
         any_branch: row.get(11)?,
+        pusher_seen: false,
     })
 }
 
@@ -1129,6 +1130,10 @@ pub struct PushRecord {
     /// moves on, replaces or deletes a branch other than a `wip/<slug>`
     /// whose last push was not `Some(false)` (`line_of`).
     pub any_branch: Option<bool>,
+    /// Whether the caller it was read for sees its pusher (`live_push`):
+    /// only then does a refusal name `thread`. Never kept in the ledger, so
+    /// false as read from it.
+    pub pusher_seen: bool,
 }
 
 /// Whether a push by `thread` (started by `parent`, holding the claims
@@ -2525,18 +2530,31 @@ pub(crate) enum ItemStanding {
     /// Open in the thread's project, its claim no one's (none, or its
     /// lease ran out).
     Unclaimed,
-    /// Open in the thread's project, its claim another thread's.
-    HeldBy(String),
+    /// Open in the thread's project, its claim another thread's: which, when
+    /// the thread asking sees it; `None` when it does not, never told who.
+    HeldBy(Option<ThreadId>),
     /// The thread's project's, but no longer open: its state.
     NotOpen(&'static str),
     /// No item of the thread's project goes by it.
     Unknown,
 }
 
-/// Where `item` stands for a thread of `project` that does not hold it.
-/// An item of another project is [`ItemStanding::Unknown`], as is one
-/// there is none of: who holds another project's is never told.
-fn item_standing(store: &pill_record::SqliteStore, project: &ProjectId, item: &str, now: i64) -> Result<ItemStanding, pill_record::StoreError> {
+/// Whether the thread `caller` sees the thread `other`, as its reads have it
+/// ([`crate::reads::sight_among_bounded`]): not one across a sealed wall, a
+/// conversation of the assistant's held from it, nor one no longer there.
+fn sees_thread(store: &pill_record::SqliteStore, caller: &ThreadId, other: &ThreadId) -> Result<bool, pill_record::StoreError> {
+    if caller == other {
+        return Ok(true);
+    }
+    let Some(row) = store.find::<pill_proto::Thread>(caller.as_str())? else { return Ok(false) };
+    Ok(crate::reads::sight_among_bounded(store, &row, [other.clone()])?.sees_thread_id(other))
+}
+
+/// Where `item` stands for `caller`, a thread of `project` that does not
+/// hold it. An item of another project is [`ItemStanding::Unknown`], as is
+/// one there is none of: who holds another project's is never told, nor a
+/// holder `caller` does not see ([`sees_thread`]).
+fn item_standing(store: &pill_record::SqliteStore, caller: &ThreadId, project: &ProjectId, item: &str, now: i64) -> Result<ItemStanding, pill_record::StoreError> {
     let Some(row) = store.find::<pill_proto::Item>(item)? else { return Ok(ItemStanding::Unknown) };
     if row.project.as_ref() != Some(project) {
         return Ok(ItemStanding::Unknown);
@@ -2545,7 +2563,7 @@ fn item_standing(store: &pill_record::SqliteStore, project: &ProjectId, item: &s
         return Ok(ItemStanding::NotOpen(row.state.as_str()));
     }
     Ok(match row.claim {
-        Some(claim) if claim.lease_until > now => ItemStanding::HeldBy(claim.thread.to_string()),
+        Some(claim) if claim.lease_until > now => ItemStanding::HeldBy(sees_thread(store, caller, &claim.thread)?.then_some(claim.thread)),
         _ => ItemStanding::Unclaimed,
     })
 }
@@ -2558,7 +2576,8 @@ pub(crate) fn unheld_item(item: &str, standing: Option<&ItemStanding>) -> String
     match standing {
         Some(ItemStanding::Unclaimed) => format!("`{item}` is unclaimed, so this thread does not hold it: claim it first (`item_claim`), then publish again, {without}"),
         Some(ItemStanding::HeldBy(holder)) => {
-            format!("`{item}` is held by {holder}, not by this thread (or the thread that started it): only its holder publishes for it ({holder} hands it on by releasing it (`item_release`), then this thread claims it (`item_claim`)); {without}")
+            let (by, holder) = holder.as_ref().map_or(("another thread", "its holder"), |holder| (holder.as_str(), holder.as_str()));
+            format!("`{item}` is held by {by}, not by this thread (or the thread that started it): only its holder publishes for it ({holder} hands it on by releasing it (`item_release`), then this thread claims it (`item_claim`)); {without}")
         }
         // A parked item is neither reopened nor claimed, and a worker never
         // wakes it: it comes back when due, or by its project's Hive.
@@ -3093,6 +3112,14 @@ pub(crate) trait Remotes: Send + Sync {
         Box::pin(async { Ok(Vec::new()) })
     }
 
+    /// Whether the calling thread sees `pusher`, the thread a ledger row of
+    /// one of these repositories names, so a refusal may name it: in the
+    /// hub, [`sees_thread`]. Not unless said so.
+    fn sees_pusher<'a>(&'a self, pusher: &'a str) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>> {
+        let _ = pusher;
+        Box::pin(async { Ok(false) })
+    }
+
     /// Whether a local `origin` (a path, a `file://` address) is one this
     /// hub reaches as it is: never in the hub; in tests, a local origin.
     fn allows_local_origin(&self) -> bool {
@@ -3172,6 +3199,14 @@ impl Remotes for WayRemotes<'_> {
     fn project_repos<'b>(&'b self) -> Pin<Box<dyn Future<Output = Result<Vec<String>, String>> + Send + 'b>> {
         Box::pin(repo_urls(self.way, &self.project, &self.thread, self.write))
     }
+
+    fn sees_pusher<'b>(&'b self, pusher: &'b str) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'b>> {
+        Box::pin(async move {
+            let Ok(pusher) = ThreadId::parse(pusher) else { return Ok(false) };
+            let caller = self.thread.clone();
+            self.way.record.read(move |store| sees_thread(store, &caller, &pusher)).await.map_err(|e| e.to_string())
+        })
+    }
 }
 
 /// One call of a handoff tool by `thread`: its answer, or why not.
@@ -3243,8 +3278,8 @@ async fn flow_call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> 
             RequestedItem::Inherited | RequestedItem::Unlinked => None,
         };
         if let Some(item) = requested.filter(|item| !who.claimed_items.iter().any(|held| held == item)) {
-            let (project, named, now) = (who.project.clone(), item.to_owned(), now_of(way));
-            let standing = way.record.read(move |store| item_standing(store, &project, &named, now)).await.map_err(|e| e.to_string())?;
+            let (caller, project, named, now) = (thread.clone(), who.project.clone(), item.to_owned(), now_of(way));
+            let standing = way.record.read(move |store| item_standing(store, &caller, &project, &named, now)).await.map_err(|e| e.to_string())?;
             return Err(unheld_item(item, Some(&standing)));
         }
     }
@@ -4719,12 +4754,22 @@ fn filter_of(args: &Value) -> Result<Filter, String> {
 /// caller to it.
 const WAY_ON: &str = "push to a wip/<slug> of your own, or have the Hive push it";
 
+/// Who pushed `prior`, as a refusal says it: the thread by its id only when
+/// the caller sees it ([`PushRecord::pusher_seen`]).
+fn pusher_of(prior: &PushRecord) -> String {
+    if prior.pusher_seen {
+        format!("thread {}", prior.thread)
+    } else {
+        "another thread".to_owned()
+    }
+}
+
 /// The refusal of a branch another line of work pushed, and the way on
 /// whatever ties the caller to it. A capped Hive is told it is capped.
 fn another_line(branch: &str, prior: &PushRecord, capped: Option<&str>) -> String {
     match capped {
-        Some(cap) => format!("{branch} was pushed by thread {}, another line of work: this Hive thread is capped as a worker is ({cap}); push to a wip/<slug> of your own", prior.thread),
-        None => format!("{branch} was pushed by thread {}, another line of work: {WAY_ON}", prior.thread),
+        Some(cap) => format!("{branch} was pushed by {}, another line of work: this Hive thread is capped as a worker is ({cap}); push to a wip/<slug> of your own", pusher_of(prior)),
+        None => format!("{branch} was pushed by {}, another line of work: {WAY_ON}", pusher_of(prior)),
     }
 }
 
@@ -4735,7 +4780,7 @@ fn no_line(flow: &Flow<'_>, repo: &str, branch: &str, prior: &PushRecord) -> Str
     if flow.capped.is_some() {
         return another_line(branch, prior, flow.capped);
     }
-    format!("{branch} was pushed by thread {}, another line of work: {}", prior.thread, not_its_line(&flow.lineage, repo, branch, prior))
+    format!("{branch} was pushed by {}, another line of work: {}", pusher_of(prior), not_its_line(&flow.lineage, repo, branch, prior))
 }
 
 /// Whether the line of work that pushed `prior` is still at it, so a pull
@@ -4777,7 +4822,7 @@ fn not_its_line(lineage: &Lineage, repo: &str, branch: &str, prior: &PushRecord)
             Some(item) => format!(
                 "your item's pull request matches it, but `{item}`, which its last push was for, is still owed: parked, held by another thread, or not waiting on your item. Close `{item}`, have the Hive make it wait on your item (open and unclaimed), or have the Hive push it"
             ),
-            None => format!("your item's pull request matches it, but thread {} (or the thread that started it) still holds live work: wait for its claim to end, or have the Hive push it", prior.thread),
+            None => format!("your item's pull request matches it, but {} (or the thread that started it) still holds live work: wait for its claim to end, or have the Hive push it", pusher_of(prior)),
         };
     }
     // Its own open pull requests of this repository, the one nearest to
@@ -4851,7 +4896,7 @@ fn line_of(flow: &Flow<'_>, repo: &str, target: &PushTarget, prior: &PushRecord)
     }
     let own = prior.thread == flow.thread.as_str();
     match prior.any_branch {
-        Some(true) => Err(format!("{} was last pushed by thread {} as the Hive: {}; push to a branch of your own (a new name, or a wip/<slug>)", target.branch, prior.thread, hive_alone(flow.capped, "moves, replaces or deletes it"))),
+        Some(true) => Err(format!("{} was last pushed by {} as the Hive: {}; push to a branch of your own (a new name, or a wip/<slug>)", target.branch, pusher_of(prior), hive_alone(flow.capped, "moves, replaces or deletes it"))),
         None if !own => Err(no_line(flow, repo, &target.branch, prior)),
         None => Ok(Continuation::Yes),
         Some(false) if started_by => Ok(Continuation::Yes),
@@ -4872,13 +4917,17 @@ fn line_of(flow: &Flow<'_>, repo: &str, target: &PushTarget, prior: &PushRecord)
 /// row, not a deletion), whoever made it, for a caller held to wip and its
 /// own branches: what every gate of its push, replace or deletion stands
 /// on, read once each time it is checked, so no two of them see the ledger
-/// apart. None, unread, for any other caller: none of them asks it.
+/// apart. None, unread, for any other caller: none of them asks it. Whether
+/// the caller sees who pushed it is read with it
+/// ([`PushRecord::pusher_seen`]), for what a refusal says.
 async fn live_push(flow: &Flow<'_>, repo: &str, target: &PushTarget) -> Result<Option<PushRecord>, String> {
     if flow.policy != PushPolicy::WipOnly {
         return Ok(None);
     }
     let (store, project, repo, at) = (flow.store.clone(), flow.project.to_string(), repo.to_owned(), target.remote_ref());
-    Ok(blocking(move || store.last_push(&project, &repo, &at)).await?.filter(|prior| prior.new != ZERO_OID))
+    let Some(mut prior) = blocking(move || store.last_push(&project, &repo, &at)).await?.filter(|prior| prior.new != ZERO_OID) else { return Ok(None) };
+    prior.pusher_seen = prior.thread == flow.thread.as_str() || flow.remotes.sees_pusher(&prior.thread).await?;
+    Ok(Some(prior))
 }
 
 /// Refused when `target` is a branch another line of work pushed (`live`,
@@ -5009,6 +5058,7 @@ async fn forget_gone(flow: &Flow<'_>, repo: &str, seen: Vec<PushRecord>, id: &st
                 new: ZERO_OID.to_owned(),
                 at: flow.now,
                 any_branch: Some(flow.policy == PushPolicy::AnyBranch),
+                pusher_seen: true,
             };
             (record, prior.id)
         })
@@ -5224,6 +5274,7 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
             new: pushed.new.clone(),
             at: flow.now,
             any_branch: Some(flow.policy == PushPolicy::AnyBranch),
+            pusher_seen: true,
         };
         let (store, kept) = (flow.store.clone(), record.clone());
         blocking(move || store.record_push(&kept)).await?;
@@ -5338,6 +5389,7 @@ pub(crate) async fn delete_with(flow: &Flow<'_>, args: &Value, delete_id: String
             new: ZERO_OID.to_owned(),
             at: flow.now,
             any_branch: Some(flow.policy == PushPolicy::AnyBranch),
+            pusher_seen: true,
         };
         // Origin has deleted it: a ledger that cannot keep that (busy,
         // locked) is logged, never a finished deletion said as failed; its
@@ -5842,6 +5894,7 @@ pub(crate) async fn delete_batch_with(flow: &Flow<'_>, args: &Value, delete_id: 
             new: ZERO_OID.to_owned(),
             at: flow.now,
             any_branch: Some(flow.policy == PushPolicy::AnyBranch),
+            pusher_seen: true,
         };
         records.push(record);
     }
