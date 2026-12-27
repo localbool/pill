@@ -8,6 +8,7 @@
 mod common;
 
 mod cascade;
+mod claim_wait_resolved_wake;
 mod dangling_waits;
 mod item_closed_wakes;
 mod item_drop_withdraws_asks;

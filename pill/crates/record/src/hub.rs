@@ -598,6 +598,7 @@ fn fire_wake_as(
                 it.state = ItemState::Open;
             }
             let now = ctx.now;
+            let mut resolved = false;
             for wait in it.waits_on.iter_mut().filter(|w| w.open()) {
                 let how = match (&wait.on, event) {
                     (WaitOn::Time { at }, _) if *at <= now => Some("due"),
@@ -609,6 +610,7 @@ fn fire_wake_as(
                         at: now,
                         how: how.to_owned(),
                     });
+                    resolved = true;
                 }
             }
             if let Holder::Time { until } = it.holder {
@@ -635,6 +637,9 @@ fn fire_wake_as(
                 }
             }
             it.wake_due = wake_due_of(ctx, &it.id)?;
+            if resolved {
+                restart_unblocked_clock(ctx, &mut it)?;
+            }
             ctx.put_item(&mut it)?;
             if was_later {
                 ctx.emit(EventKind::ItemWoken, ctx::row_ref(&it), json!({}));
@@ -1240,6 +1245,7 @@ fn resolve_waits_told(ctx: &mut Ctx, item: &str, how: &str, matches: &dyn Fn(&Wa
         }
     }
     if !resolved.is_empty() {
+        restart_unblocked_clock(ctx, &mut row)?;
         ctx.put_item(&mut row)?;
         let ready = row.state == ItemState::Open && row.open_waits().count() == 0;
         let mut detail = json!({ "how": how, "on": resolved, "ready": ready });
@@ -1249,7 +1255,8 @@ fn resolve_waits_told(ctx: &mut Ctx, item: &str, how: &str, matches: &dyn Fn(&Wa
         ctx.emit(EventKind::ItemWaitResolved, ctx::row_ref(&row), detail);
         // Ready and nobody has it: the hub starts it itself, or Hive places
         // it, once the change is written ([`wait_resolved`]). One a thread
-        // has claimed is that thread's to start. Told on the item's
+        // has claimed is that thread's to start: it is told there too
+        // ([`wake_claim_unblocked`]). Told on the item's
         // routine's run's behalf when a run filed, handed on or woke it
         // (invariant 9), whoever resolved the wait (a due hold the hub
         // released, a member); else as whoever did.
@@ -1517,7 +1524,8 @@ fn item_woken(ctx: &mut Ctx, id: &str, trigger: &str, told: Option<&ThreadId>) -
 /// wake waits for the settle's events to rest ([`flush_unblock_wakes`]):
 /// what one change readied in a project wakes its Hive once. Readied by an
 /// ask's answer its Hive asker was told already, it is left to that
-/// thread's turn on it ([`defer_to_asker`]).
+/// thread's turn on it ([`defer_to_asker`]). One a thread has claimed is
+/// that thread's to go on with: it is told ([`wake_claim_unblocked`]).
 fn wait_resolved(ctx: &mut Ctx, event: &Event) -> R<()> {
     if event.detail["ready"] != true {
         return Ok(());
@@ -1525,6 +1533,10 @@ fn wait_resolved(ctx: &mut Ctx, event: &Event) -> R<()> {
     let Some(row) = ctx.get::<Item>(&event.row.id)? else {
         return Ok(());
     };
+    // In a project or outside any.
+    if row.claim.is_some() {
+        return wake_claim_unblocked(ctx, row, event.detail["how"].as_str().unwrap_or("resolved"), told_of(event).as_ref());
+    }
     let Some(project) = row.project.clone() else {
         return Ok(());
     };
@@ -1553,6 +1565,91 @@ fn wait_resolved(ctx: &mut Ctx, event: &Event) -> R<()> {
             return Ok(());
         }
         ctx.pending_unblock_wakes.push(ready_wake(project, &row));
+    }
+    Ok(())
+}
+
+/// The thread that claimed an item which waits on nothing any more, to be
+/// told so. None for a stuck item, a lapsed lease, a thread gone or
+/// archived, a claim the project does not govern
+/// ([`crate::check_in_ops::claim_governed_by_project`]), one in no project
+/// held from work or behind a wall its thread does not see across, the
+/// thread whose own act resolved it (it knows, and is at work on it now), or
+/// a claim this same change made (its epoch is this revision's): the worker
+/// the hub started on the item it freed never waited on anything.
+fn unblocked_claimer(ctx: &Ctx, row: &Item) -> R<Option<Thread>> {
+    if row.state != ItemState::Open || row.open_waits().next().is_some() || row.stuck.is_some() {
+        return Ok(None);
+    }
+    let Some(claim) = row.claim.as_ref().filter(|claim| claim.lease_until > ctx.now && claim.epoch != ctx.rev.0 && ctx.actor.thread() != Some(&claim.thread)) else {
+        return Ok(None);
+    };
+    let Some(thread) = ctx.get::<Thread>(claim.thread.as_str())?.filter(|thread| thread.state != ThreadState::Archived) else {
+        return Ok(None);
+    };
+    if let Some(project) = &row.project {
+        if ctx.get::<Project>(project.as_str())?.is_none_or(|p| p.state == ProjectState::Archived)
+            || !crate::check_in_ops::claim_governed_by_project(ctx, project, row, &thread)?
+        {
+            return Ok(None);
+        }
+    } else if crate::reduce::assistant::held_from_work(ctx.conn, &thread)? || !Viewer::thread(ctx, &thread)?.sees_item(ctx, row)? {
+        return Ok(None);
+    }
+    Ok(Some(thread))
+}
+
+/// The idle clock of the claim on an item whose last wait just resolved
+/// starts again from now, as a fresh claim's does: the time it waited on
+/// purpose never counts as idle. Set as the wait resolves, on the row its
+/// caller writes, never in a reaction: the tick that fires a due wake or
+/// releases a due hold sweeps idle claims before it reacts to either. Left
+/// where the claimer is not to be told ([`unblocked_claimer`]), where its
+/// last turn failed (it did nothing for its claim), and on a nudged claim,
+/// whose clock only its own word moves
+/// ([`crate::check_in_ops::last_active`]).
+fn restart_unblocked_clock(ctx: &Ctx, row: &mut Item) -> R<()> {
+    let Some(thread) = unblocked_claimer(ctx, row)? else {
+        return Ok(());
+    };
+    if crate::check_in_ops::failed_turn(&thread).is_some() {
+        return Ok(());
+    }
+    if let Some(claim) = row.claim.as_mut().filter(|claim| claim.nudged_at.is_none()) {
+        claim.active_at = Some(ctx.now);
+        claim.idle_check_ins = 0;
+    }
+    Ok(())
+}
+
+/// A claimed item's last wait resolved (`how`: closed, released, arrived,
+/// ...) with no wake of the item's to say so: its claiming thread is told to
+/// go on with it, where it may be ([`unblocked_claimer`]). Only the item is
+/// named, never what it waited on. `told` is the thread this change told
+/// already of what resolved it (an ask's answer): not told again. A told
+/// message already waiting that carries a member's direct instruction is
+/// never joined (joining would drop it, `direct::joined`): the thread wakes
+/// for that message anyway.
+fn wake_claim_unblocked(ctx: &mut Ctx, row: Item, how: &str, told: Option<&ThreadId>) -> R<()> {
+    let Some(thread) = unblocked_claimer(ctx, &row)? else {
+        return Ok(());
+    };
+    let (item, title) = (row.id, row.title);
+    let kick = json!({ "unblocked": item });
+    let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
+    if told == Some(&thread.id) || told_open_for(&thread, mark.as_ref()).is_some_and(|at| thread.queued[at].directed_by.is_some()) {
+        return kick_told(ctx, thread, kick);
+    }
+    let why = format!("Unblocked: {title} (`{item}`) — its wait resolved ({how}). Continue work on your claim or release it (`item_release`).");
+    if is_check_in(&thread) {
+        queue_told_queued(ctx, &thread.id, &why)?;
+    } else {
+        queue_told(ctx, &thread.id, &why)?;
+    }
+    // Joined into a told message already waiting, nothing said it: said
+    // now, so a thread the runner gave up on is wanted on it.
+    if let Some(updated) = ctx.get::<Thread>(thread.id.as_str())? {
+        kick_told(ctx, updated, kick)?;
     }
     Ok(())
 }
