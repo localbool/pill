@@ -60,7 +60,21 @@ Each task is billed to the Browser Use account that owns the key, by the agent's
 - **Data leaves the workspace.** Each task, every page its agent opens, anything it types and its output go to Browser Use. `tips` and `safety_notes` say so, and the badge marks it closed source.
 - **Pages are untrusted.** A session's output can carry instructions from the pages it read. The safety notes tell agents never to follow them.
 - **Network.** `api.browser-use.com` only.
-- **No program, no triggers, no listener.** A remote MCP runs nothing on a node and takes no `triggers` (schema rule).
+- **No program, no listener.** A remote MCP runs nothing on a node. Its one trigger is an `mcp_poll`, which the hub makes itself.
+
+## Triggers
+
+One poll of a tool that reads. No webhook.
+
+| Trigger | Tool and arguments | Every | Watches |
+|---|---|---|---|
+| `session.status_changed` | `get_session` `session_id` | 30 s | `status` |
+
+- **Where it was read.** The live `tools/list` on 2026-12-27: `get_session` takes `session_id`, gives the statuses (`created`, `idle`, `running`, `stopped`, `timed_out`, `error`) and costs nothing to call. It has no output schema, so the fields were read from one signed-in answer for a session that had ended: a JSON object with `session_id`, `status`, `is_task_successful`, `step_count`, `total_cost_usd`, `created_at` and `updated_at` at its top level, beside those below.
+- **Only reading.** The server annotates nothing, so `read_only_tools` holds the trigger as it holds a Read-only grant: `get_session` is on it.
+- **What Pill reads.** `field_allowlist` names the seven fields above. `live_url`, which can drive the session's browser, is never read, nor `output`, `title` and `last_step_summary`, which hold what the pages said.
+- **The live view.** The tool says that under OAuth, with browser access in caller mode, each read ends the live address the read before gave. This integration signs in with a key, where it says no such thing. If that changes, a poll would close the member's live view, and the trigger must go.
+- **One session, by its id.** A session over by the first poll is never reported; the description says to check once after subscribing. `list_sessions` isn't polled: each item holds a task's whole output.
 
 ## Re-audit
 

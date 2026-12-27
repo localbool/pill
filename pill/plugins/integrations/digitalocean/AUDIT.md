@@ -45,17 +45,21 @@ None. No subcommand it allows opens an inbound listener or tunnel.
 
 ## Triggers
 
-One poll. No webhook.
+Two polls. No webhook.
 
 | Trigger | Command | Every | Known by |
 |---|---|---|---|
 | `droplets.status_changed` | `doctl compute droplet list --output json` | 60 s | `id`; watches `status` |
+| `apps.deploy_changed` | `doctl apps list --output json` | 60 s | `id`; watches `active_deployment.id`, `in_progress_deployment.id` and `spec.name` |
 
 - **A list compared with the last one.** The first poll takes note; then each item is `added`, `changed` or `removed`. A removal has only `previous`, so a filter on `current` or `snapshot` never passes one on. Over 1,000 items the poll fails rather than miss any.
 - **Every page is read**, and an empty account prints `[]`. Run on the pinned 2.17.0 against a local stand-in for the API.
 - **GPU Droplets are left out**: `droplet list` shows them only with `--gpus`, and then shows nothing else.
-- The whole item reaches whoever waits on it in `snapshot`, as it reaches an agent that runs the command. It stays on the routine's run; the machine keeps only the watched fields.
-- **`apps.deploy_changed` is held back.** `doctl apps list --output json` prints each app's `spec`, and again inside each deployment, with every environment variable not marked `SECRET` in clear. `--format` picks columns of the text output alone, so nothing leaves them out. It waits until a trigger can name the fields it passes on.
+- The whole Droplet reaches whoever waits on it in `snapshot`, as it reaches an agent that runs the command. It stays on the routine's run; the machine keeps only the watched fields.
+- **An app's secrets are never read.** `doctl apps list --output json` prints each app's `spec`, and again inside each deployment, with every environment variable not marked `SECRET` in clear. `apps.deploy_changed` reads only what its `field_allowlist` names: ids, the app's name and address, and each deployment's id, phase and date. It never names `spec` or a deployment whole.
+- **How `apps.deploy_changed` was checked.** Run on 2026-12-27 on the pinned 2.17.0 (Linux x86-64) in a network namespace whose only way out was a `CONNECT` proxy taking port 443 alone, as a trigger's network is, against a local stand-in for the API. No DigitalOcean account was used. No apps prints `[]`.
+- **The name is watched too** because it is always there. `doctl` leaves a deployment out where there is none, so an account whose apps never had one go live would print nothing that is watched, which can't be told from an answer whose shape has changed. It also says which app a removal was.
+- **A deployment that failed** ends with `in_progress_deployment` gone and `active_deployment` as it was. The list doesn't say why, and the description tells the agent to look it up.
 
 ## Profiles
 

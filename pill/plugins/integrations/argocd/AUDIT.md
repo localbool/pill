@@ -87,15 +87,22 @@ Argo CD's server components, not the CLI.
 
 ## Webhooks and listeners
 
-None. No triggers; `admin dashboard` (the one local listener) is blocked with
+None. The one trigger is a poll; `admin dashboard` (the one local listener) is blocked with
 `admin`.
 
 ## Triggers
 
-None yet. `apps.status_changed`, a poll of `argocd app list -o json`, is held back.
+One poll, on the Read-only list. No webhook.
 
-- It prints whole apps. Their Helm `parameters`, `values` and `valuesObject` and their plugins' `env` can hold secrets in clear, and the app's history repeats them. `-o` takes `wide`, `name`, `json` or `yaml` alone, so nothing leaves them out.
-- It waits until a trigger can name the fields it passes on: `metadata`, `spec.project`, `status.sync.status` and `status.health.status`.
+| Trigger | Command | Every | Known by |
+|---|---|---|---|
+| `apps.status_changed` | `argocd app list --project {param:project} --grpc-web -o json` | 60 s | `metadata.uid`; watches `status.sync.status`, `status.health.status` and `metadata.name` |
+
+- **How it was checked.** Run on 2026-12-27 on the pinned 3.6.7 (Linux x86-64) in a network namespace whose only way out was a `CONNECT` proxy taking port 443 alone, as a trigger's network is, against a local stand-in for the API. No Argo CD account was used. With no apps it prints `[]`.
+- **`--grpc-web` is needed.** Argo CD's own gRPC connection takes no HTTP proxy (`util/grpc/grpc.go` dials through `golang.org/x/net/proxy`), so a confined run can't make it. Over gRPC-Web the CLI uses ordinary HTTPS, which goes through.
+- **What Pill reads.** `field_allowlist` names every field; the rest goes as the answer is read, before anything is compared, kept or passed on. An app's Helm `parameters`, `values` and `valuesObject`, its plugins' `env` and its history can hold secrets in clear. So can `metadata`: the `kubectl.kubernetes.io/last-applied-configuration` annotation repeats the whole spec. Only `metadata.uid`, `name` and `namespace`, `spec.project` and the two statuses are read, never `metadata` whole.
+- **Public servers on 443 alone.** Unlike `kubectl` and `helm`, whose cluster address is in the machine's kubeconfig, the server is the profile's own `host` field, so a trigger may reach it. A private address, another port or a certificate the machine doesn't trust fails the poll. The description says so.
+- **A list compared with the last one.** The first poll takes note; then each app is `added`, `changed` or `removed`. An app's name never changes; it is watched so that a removal, which has only `previous`, says which one went. `--project` is optional and goes with its flag when it is not set.
 
 ## Profiles
 

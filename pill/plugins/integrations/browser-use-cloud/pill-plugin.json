@@ -60,6 +60,53 @@
       "read_only_tools": ["get_session", "get_session_messages", "list_sessions", "list_browser_profiles"]
     }
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "mcp_poll",
+      "id": "session.status_changed",
+      "name": "Session status changed",
+      "description": "One Browser Use session starts, goes idle, stops, times out or fails. A task may already be over at the first poll, and that is never reported: check the session once after subscribing. The event says how it ended, never its output or its live view address.",
+      "tool_name": "get_session",
+      "tool_args": { "session_id": "{param:session}" },
+      "params": {
+        "session": {
+          "type": "string",
+          "description": "The session's id, as run_session and list_sessions give it in session_id",
+          "required": true,
+          "pattern": "[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
+          "max_len": 36
+        }
+      },
+      "poll_interval_secs": 30,
+      "diff_fields": ["status"],
+      "field_allowlist": ["session_id", "status", "is_task_successful", "step_count", "total_cost_usd", "created_at", "updated_at"],
+      "filter_fields": ["changed_fields", "current.status", "previous.status", "snapshot.is_task_successful"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "previous": { "type": ["object", "null"], "description": "The watched fields before." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "The fields Pill reads of it now, and no others.",
+            "properties": {
+              "session_id": { "type": "string" },
+              "status": { "type": "string", "description": "created, idle, running, stopped, timed_out or error." },
+              "is_task_successful": { "type": ["boolean", "null"], "description": "Browser Use's own judgement; null while it is not known." },
+              "step_count": { "type": "integer" },
+              "total_cost_usd": { "type": ["number", "null"] },
+              "created_at": { "type": "string" },
+              "updated_at": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Browser Use Cloud (hosted): hand a whole web task to a cloud browser agent, then poll its status, steps and output.",
     "recommend_when": "Use to hand off a whole web task to a hosted browser agent (research, form filling, data collection, sites that need a residential proxy in another country) and poll for the result. For step-by-step browsing yourself, use Web Browser.",

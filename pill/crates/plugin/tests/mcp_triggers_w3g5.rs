@@ -115,7 +115,7 @@ fn answers(folder: &str, id: &str) -> (Value, Option<Value>) {
         ("growthbook", "flag.published") => (
             json!({ "feature": {
                 "id": "new-checkout", "dateCreated": at, "dateUpdated": at, "archived": false, "description": "", "owner": "u_1", "project": "", "valueType": "boolean", "defaultValue": "false", "tags": [], "rules": [], "environments": { "production": { "enabled": true } },
-                "revision": { "version": 4, "comment": "", "date": at, "createdBy": "", "publishedBy": "" }
+                "revision": { "version": 4, "comment": "", "date": at, "createdBy": { "type": "dashboard", "id": "u_1", "name": "A", "email": "a@example.com" }, "publishedBy": { "type": "dashboard", "id": "u_1", "name": "A", "email": "a@example.com" } }
             } }),
             None,
         ),

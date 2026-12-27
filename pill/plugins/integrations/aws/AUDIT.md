@@ -157,7 +157,7 @@ Two ways to connect, IAM Identity Center listed first.
 - Where it lives: the sign-in, its client secret and the role's credentials stay in the profile's private secrets file on that machine, never sent to the hub and never written to `~/.aws`. Each token is removed from anything a run prints. The sign-in itself is never given to a program.
 - `test_args`: `aws sts get-caller-identity --output json`, in the profile's own region.
 - A profile keeps its way to connect: one that uses IAM Identity Center cannot be switched to an access key, or back. Add another profile instead.
-- No triggers: their credentials are made for a run, not for a long watch.
+- Triggers are polls alone: the credentials are made for one run, and each poll is one (see [Triggers](#triggers)). A stream would outlive them.
 
 ### Access key
 
@@ -261,7 +261,19 @@ macOS differs: on Linux each profile's `HOME` is its own `home/` folder. On macO
 
 ## Triggers
 
-None (none assigned).
+Two polls, both on the Read-only list. No webhook, SNS topic or EventBridge rule.
+
+| Trigger | Command | Every | Known by |
+|---|---|---|---|
+| `alarms.state_changed` | `aws cloudwatch describe-alarms --region {param:region} --output json` | 60 s | `AlarmArn`; watches `StateValue` |
+| `stacks.status_changed` | `aws cloudformation describe-stacks --region {param:region} --output json` | 60 s | `StackId`; watches `StackStatus` |
+
+- **How it was checked.** Run on 2026-12-27 on the pinned 2.43.7 (Linux x86-64) in a network namespace whose only way out was a `CONNECT` proxy taking port 443 alone, as a trigger's network is, against a local stand-in for the API. No AWS account was used. With nothing to list, both print an empty list, never a missing key.
+- **What Pill reads.** `field_allowlist` names every field; the rest goes as the answer is read, before anything is compared, kept or passed on. A stack's `Parameters` (`ResolvedValue` included) and `Outputs` are printed as declared, and can hold secrets: neither is read, nor `StackStatusReason`, which can quote a property's value, nor `Description` or `Tags`. Of an alarm, `AlarmDescription`, its actions and its dimensions are left out.
+- **IAM Identity Center.** Each poll is a run of its own, so the role's credentials are made for it as for any run. When the sign-in has ended, the poll fails and says so. Five in a row, about 12 minutes at this pace, stop the trigger, and a stopped routine stays off until someone turns it on again: signing in doesn't. Both descriptions say so.
+- **A list compared with the last one.** The first poll takes note; then each item is `added`, `changed` or `removed`. The CLI reads every page. Over 1,000 items the poll fails rather than miss any.
+- **What it misses.** Composite alarms are under another key (`CompositeAlarms`) and are not watched. What changes and changes back between two polls is not seen. `describe-stacks` leaves out deleted stacks, so a deletion is a `removed` event.
+- `--region` is optional and goes with its flag when it is not set. A profile with no region of its own needs it.
 
 ## Agent safety
 

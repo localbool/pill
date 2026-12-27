@@ -29,14 +29,20 @@
   the safety notes ask for confirmation of cost.
 - **Network.** `huggingface.co`, `*.huggingface.co` and `*.hf.co` (Xet and
   CDN storage).
-- **No triggers yet.** See [below](#triggers).
+- **Triggers.** One poll: see [below](#triggers).
 
 ## Triggers
 
-None yet. One was tried and is held back: `jobs.status_changed`, `hf jobs ps --all --namespace <name> --limit 100 --format json` every 30 s, knowing a job by `id` and watching `status`.
+One poll of a read. No webhook.
 
-- **Why it is held.** That output has each job's `environment` as it was set, and an event carries the whole item: it is kept with the routine's run and given to an agent. A value put there and not in the job's `secrets` would go with it. In 2.7.0 `--format json` prints every field of every job (`cli/_output.py`, `table`), and no option drops one. It waits until a trigger can name the fields it passes on.
-- **What is known for then.** `ps` is an alias of `list`, and an empty list prints `[]`. `--all` is needed: without it a job that ends goes off the list and never says how. Run in the sandbox a trigger runs in, on Linux with a made-up token, it started and Hugging Face answered 401 (2026-12-26).
+| Trigger | Command | Every | Known by |
+|---|---|---|---|
+| `jobs.status_changed` | `hf jobs ps --all --namespace {param:namespace} --limit 100 --format json` | 30 s | `id`; watches `status` |
+
+- **How it was checked.** Run on 2026-12-27 on the pinned 2.7.0 (Linux x86-64) in a network namespace whose only way out was a `CONNECT` proxy taking port 443 alone, as a trigger's network is, against a local stand-in for the API. No Hugging Face account was used. An empty list prints `[]`, and the hint about a longer list goes to stderr.
+- **What Pill reads.** `field_allowlist` names every field; the rest goes as the answer is read, before anything is compared, kept or passed on. Each job's `environment` is printed as it was set, and a value put there and not in `secrets` is in clear; `command` and `arguments` can hold one too. None of the three is read, nor `secrets`, `labels` or the job's SSH address.
+- **`--all` is needed**: without it a job that ends goes off the list and never says how. `ps` is an alias of `list`. The CLI replaces `status` with its stage, one word.
+- **The first 100 alone** (`emit_removed: false`): a job that goes off the list is no event. The order isn't documented; newest first is assumed, and is still to be checked on a live account.
 
 ## Re-audit
 

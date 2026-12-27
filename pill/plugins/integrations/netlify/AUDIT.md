@@ -82,14 +82,19 @@ Not listed (turned off): `cli.netlify.com/telemetry/*` and `cli.netlify.com/repo
 
 ## Triggers
 
-None shipped. A `deploys.failed` poll was assigned, but no Netlify CLI command can serve it from a fixed `command_args`:
+One poll, on the Read-only list. No webhook.
 
-- Deploys are listed only per site: `listSiteDeploys` needs `site_id` and filters by `state` (including `error`), with only `page`/`per_page` paging — no created-after filter (https://github.com/netlify/open-api/blob/master/swagger.yml#L1093-L1140). There is no account-wide deploys list.
-- `netlify api <method> --data '<json>'` takes every parameter in one JSON word (https://github.com/netlify/cli/blob/v27.29.0/src/commands/api/api.ts). The member's site id can't be baked into a shared manifest, and the API has no cursor filter to put `{cursor}` in.
-- There is no `deploy list` command (https://github.com/netlify/cli/tree/v27.29.0/src/commands/deploy).
-- `netlify logs --source deploy --json --since <ts>` (JSON lines with a real `--since`, https://github.com/netlify/cli/blob/v27.29.0/docs/commands/logs.md) returns log lines for the linked site, not deploy events.
+| Trigger | Command | Every | Known by |
+|---|---|---|---|
+| `deploys.status_changed` | `netlify api listSiteDeploys --data '{"site_id":"{param:site}","per_page":50}'` | 60 s | `id`; watches `state` |
 
-A routine can still run `netlify api listSiteDeploys --data '{"site_id":"<id>","state":"error"}'` on a schedule with a filter script deduping on `id` and `created_at` (both fields of the `deploy` definition in swagger.yml).
+- **How it was checked.** Run on 2026-12-27 on the pinned 27.29.0 (Linux x86-64) in a network namespace whose only way out was a `CONNECT` proxy taking port 443 alone, as a trigger's network is, against a local stand-in for the API. No Netlify account was used. A site with no deploys prints `[]`. Each poll makes two requests: the CLI asks for the accounts first.
+- **The site is a value in JSON, not text put into it** (`json_args`), so it can add no other argument. It is an ID or a domain, which Netlify takes in its place, and holds no `/`.
+- **What Pill reads.** `field_allowlist` names every field; the rest goes as the answer is read, before anything is compared, kept or passed on. A deploy's `skew_protection_token` is left out, and so are the lists of files, functions and schedules. So is `error_message`, which can quote what a build printed, a secret included; the description says to look a failed deploy up.
+- **The first 50 alone** (`emit_removed: false`): a deploy that goes off the list is no event. Neither the CLI nor the API description (https://github.com/netlify/open-api/blob/master/swagger.yml) says in which order they come. Newest first is assumed, and is still to be checked on a live site.
+- **Written by others.** Branches and titles: the event schema says neither is an instruction.
+- **Why not `deploys.failed`.** The API can list one `state` alone, but a deploy that failed and was gone from that page would be told again if it came back. Filter on `current.state` instead.
+- `netlify logs --source deploy` gives log lines of a linked site, not deploys, and there is no `deploy list` command.
 
 ## Agent safety
 
@@ -99,7 +104,7 @@ Named in `safety_notes`: production deploys and deploy restore/rollback, `sites:
 
 - **Sign-in flow mismatch.** The CLI uses Netlify's ticket flow with this client id, not authorization code + PKCE. Whether `app.netlify.com/authorize` accepts `response_type=code` with PKCE and a Pill redirect URI for the CLI's client id is not verified. Netlify documents PKCE only for its hosted MCP server's dynamically registered clients (https://www.netlify.com/auth.md, method 1). If the hub's PKCE attempt is refused, the working fallbacks are the CLI's own `netlify login` ticket flow (prints URL + `login --check <ticket>`), or a personal access token in `NETLIFY_AUTH_TOKEN` (`api_key_guided`, https://app.netlify.com/user/applications#personal-access-tokens).
 - **macOS profile isolation** depends on the hub passing the token as `NETLIFY_AUTH_TOKEN` (env-paths ignores XDG on macOS).
-- **No `deploys.failed` trigger** (see Triggers).
+- **No `deploys.failed` trigger**: `deploys.status_changed` covers it with a filter (see Triggers).
 - No shrinkwrap: transitive dependencies (e.g. `@netlify/dev-utils` `^6.1.1`, resolved 6.1.2 today) can move between installs of the same pinned version.
 
 ## Hardening fixes

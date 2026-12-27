@@ -157,6 +157,42 @@
       "-format=json"
     ]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "vault.seal_changed",
+      "name": "Vault sealed or unsealed",
+      "description": "An OpenBao server is sealed or unsealed, or answers with another version. It reads `bao status` alone, never a secret. It works only for a server at a public address on port 443: the network a trigger runs in reaches no other port (8200, OpenBao's own, included) and no private address. A server that can't be reached is a failed poll, not an event, and five in a row stop the trigger.",
+      "command_args": ["status", "-format=json"],
+      "poll_interval_secs": 60,
+      "accepted_exit_codes": [2],
+      "diff_fields": ["sealed", "version"],
+      "field_allowlist": ["sealed", "initialized", "version", "cluster_name", "ha_enabled"],
+      "filter_fields": ["changed_fields", "current.sealed", "previous.sealed", "current.version", "previous.version"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "previous": { "type": ["object", "null"], "description": "The watched fields before." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "The fields Pill reads of it now, and no others.",
+            "properties": {
+              "sealed": { "type": "boolean" },
+              "initialized": { "type": "boolean" },
+              "version": { "type": "string" },
+              "cluster_name": { "type": "string", "description": "Left out while it is sealed." },
+              "ha_enabled": { "type": "boolean" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "OpenBao: read and write secrets (KV), issue certificates (PKI), encrypt (transit), manage tokens and policies.",
     "recommend_when": "Use when a team's secrets live in OpenBao or HashiCorp Vault: read and write KV secrets, issue TLS certificates (PKI), encrypt and decrypt with transit, manage tokens and policies. Not for personal passwords (Bitwarden).",

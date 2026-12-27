@@ -1000,11 +1000,15 @@ fn the_cloud_clis_triggers_run_read_only_words_of_their_own() {
         }
         assert!(of.trigger_args(trigger, &params(given), Some(&filter("nothing.like.it"))).is_err(), "{folder} {id}");
     }
-    // Every trigger they declare is one of these: Azure's activity log, whose
-    // entries can hold a request's body, and DigitalOcean's apps are not.
+    // Every trigger they declare is one of these, or DigitalOcean's of its
+    // apps, whose call `mcp_triggers_w3v3.rs` holds. Azure's activity log,
+    // whose entries can hold a request's body, is not.
     for folder in CLOUD_CALLS.iter().map(|call| call.0) {
-        let known = CLOUD_CALLS.iter().filter(|call| call.0 == folder).count();
-        assert_eq!(bundled(folder)["triggers"].as_array().unwrap().len(), known, "{folder}");
+        let mut known: Vec<&str> = CLOUD_CALLS.iter().filter(|call| call.0 == folder).map(|call| call.1).collect();
+        known.extend((folder == "digitalocean").then_some("apps.deploy_changed"));
+        let of = bundled(folder);
+        let declared: Vec<&str> = of["triggers"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
+        assert_eq!(declared, known, "{folder}");
     }
 }
 
@@ -1028,7 +1032,8 @@ fn a_cloud_clis_parameter_is_never_a_flag_a_path_or_another_word() {
 /// An event hands on the whole item its command printed, whatever fields the
 /// trigger watches. So a command known to print configured values in clear is
 /// not polled; what a kept one prints is said in its AUDIT.md (a dyno's
-/// command line is among it).
+/// command line is among it). The one exception reads only the fields named
+/// here, word for word, and none of them holds a configured value.
 #[test]
 fn the_cloud_clis_triggers_poll_no_command_known_to_print_configured_values() {
     for (folder, never) in [
@@ -1041,13 +1046,22 @@ fn the_cloud_clis_triggers_poll_no_command_known_to_print_configured_values() {
         ("heroku", &["releases:info", "config"]),
     ] {
         for trigger in &checked(bundled(folder)).unwrap().triggers {
+            if (folder, trigger.id.as_str()) == ("digitalocean", "apps.deploy_changed") {
+                // Never `spec` or a deployment whole: each holds the environment.
+                let read = [
+                    "id", "spec.name", "live_url", "updated_at", "active_deployment.id", "active_deployment.phase", "active_deployment.created_at", "in_progress_deployment.id", "in_progress_deployment.phase",
+                    "in_progress_deployment.created_at",
+                ];
+                assert_eq!(trigger.field_allowlist, read, "{folder} {}", trigger.id);
+                continue;
+            }
             assert!(!trigger.command_args.iter().any(|word| never.contains(&word.as_str())), "{folder} {}: {:?}", trigger.id, trigger.command_args);
         }
     }
 }
 
 /// Held back, each for what its AUDIT.md says: it cannot run confined, as a
-/// trigger does, or it prints values no trigger can leave out yet. Its
+/// trigger does, or it prints no JSON. Its
 /// manifest says nothing of triggers, and never that it has none for good.
 #[test]
 fn a_cli_whose_triggers_wait_says_so_in_its_audit_alone() {
@@ -1057,9 +1071,6 @@ fn a_cli_whose_triggers_wait_says_so_in_its_audit_alone() {
         ("helm", "kubeconfig is out of reach"),
         ("proxmox", "public addresses on ports 80 and 443 alone"),
         ("gcp", "cannot start gcloud's Python"),
-        ("argocd", "name the fields it passes on"),
-        ("vultr", "name the fields it passes on"),
-        ("huggingface", "name the fields it passes on"),
         ("apple-notes", "prints no JSON"),
     ] {
         let raw = bundled(folder);

@@ -41,14 +41,20 @@ No other flag reaches another host or loads code. `instance create --userdata-fi
 
 ## Webhooks and listeners
 
-None. The manifest declares no triggers, and no subcommand opens an inbound listener or tunnel.
+None. The one trigger is a poll, and no subcommand opens an inbound listener or tunnel.
 
 ## Triggers
 
-None yet. `instances.status_changed`, a poll of `vultr-cli instance list -o json`, is held back.
+One poll of a read. No webhook.
 
-- Vultr's API schema gives each listed instance a `default_password`, readable for ten minutes after it is made, and a `kvm` link to its console. `govultr`'s `Instance` has both, and `vultr-cli` prints the whole of it (`cmd/instance/printer.go`, v3.12.0), with no flag that leaves a field out.
-- A trigger hands the whole item on in `snapshot`, so the event for a new instance could carry its root password into a routine. It waits until a trigger can name the fields it passes on.
+| Trigger | Command | Every | Known by |
+|---|---|---|---|
+| `instances.status_changed` | `vultr-cli instance list --per-page 500 -o json` | 60 s | `id`; watches `status`, `power_status`, `server_status` and `label` |
+
+- **How it was checked.** Run on 2026-12-27 on the pinned 3.12.0 (Linux x86-64) in a network namespace whose only way out was a `CONNECT` proxy taking port 443 alone, as a trigger's network is, against a local stand-in for the API. No Vultr account was used. An empty account prints `"instances": []`.
+- **What Pill reads.** `field_allowlist` names every field; the rest goes as the answer is read, before anything is compared, kept or passed on. Vultr's API gives each instance a `default_password`, readable for ten minutes after it is made, and a `kvm` link to its console, and the CLI prints both. Neither is read, nor its addresses.
+- **A list compared with the last one.** The first poll takes note; then each instance is `added`, `changed` or `removed`. `label` is watched so that a removal, which has only `previous`, says which one went; a new label is an event too.
+- **500 at most.** The CLI reads one page, 100 unless told, and 500 is the longest it takes. Past that the account is followed in part, and an instance that only moves onto or off the page reads as created or destroyed. The description says so.
 
 ## Levels
 

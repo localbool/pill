@@ -68,6 +68,20 @@ The runner refuses these flags when a caller passes them, before anything starts
 
 Verified against the pinned OpenBao 2.7.3 binary: `-address` and `-tls-skip-verify` are global flags, and Go's flag package takes them with one dash or two, so both spellings are blocked. `-agent-address` is added with them: it, too, sends the token to another address. The autocomplete flags work after any command: `bao version -autocomplete-install` added a line to the real `~/.bashrc`, with `HOME` set elsewhere. The address comes from the profile's `BAO_ADDR`; TLS stays verified.
 
+## Triggers
+
+One poll, on the Read-only list. No webhook.
+
+| Trigger | Command | Every | Known by |
+|---|---|---|---|
+| `vault.seal_changed` | `bao status -format=json` | 60 s | one server; watches `sealed` and `version` |
+
+- **How it was checked.** Run on 2026-12-27 on the pinned 2.7.3 (Linux x86-64) in a network namespace whose only way out was a `CONNECT` proxy taking port 443 alone, as a trigger's network is, against a local stand-in for the API. No OpenBao account was used. Unsealed it ends with 0; sealed it ends with 2 and prints the same JSON (`accepted_exit_codes: [2]`). An error ends with 1, prints no JSON and is a failed poll.
+- **Never a secret.** `status` reads `sys/seal-status` and `sys/leader`, which need no token. `kv`, `read` and `list` are never polled.
+- **What Pill reads.** `field_allowlist` names every field; the rest goes as the answer is read, before anything is compared, kept or passed on. `leader_address`, `leader_cluster_address`, the unseal `nonce` and the key counts are left out.
+- **No `standby` field.** `bao status` has none: it says `is_self`, left out when false or sealed. It isn't watched, since behind a load balancer each poll may reach another server.
+- **Public servers on 443 alone.** A trigger runs confined to the server its profile names, at a public address, on port 443. `https://bao.example.com:8200`, OpenBao's own port, was refused in the same run, and a private address is refused too. The trigger's description says so. Reaching 8200 would take `runtime.egress_ports`, which changes what every call from elsewhere needs of its machine, so it isn't done here.
+
 ## Read-only (2026-12-24)
 
 Before this, a profile kept at Read-only ran anything not blocked: with no `runtime.tier_subcommands.read_only`, Pill relied on the token itself being read-only, and nothing checks that it is. A Read-only grant on a Standard or Admin profile ran nothing at all. Both now run the list, and only the list. It is matched word for word from the call's first word, so flags go after the subcommand.

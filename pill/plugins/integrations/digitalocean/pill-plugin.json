@@ -181,6 +181,49 @@
         }
       },
       "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "apps.deploy_changed",
+      "name": "App deployment changed",
+      "description": "An App Platform app starts a deployment, or another one goes live, or an app is created, renamed or deleted. One in progress that ends with the live one unchanged was canceled or failed: look it up to know which. A deployment that starts and ends between two polls without going live is not seen. An app's spec holds its environment variables: Pill never reads them.",
+      "command_args": ["apps", "list", "--output", "json"],
+      "poll_interval_secs": 60,
+      "dedupe_key": "id",
+      "diff_fields": ["active_deployment.id", "in_progress_deployment.id", "spec.name"],
+      "field_allowlist": ["id", "spec.name", "live_url", "updated_at", "active_deployment.id", "active_deployment.phase", "active_deployment.created_at", "in_progress_deployment.id", "in_progress_deployment.phase", "in_progress_deployment.created_at"],
+      "filter_fields": ["change", "changed_fields", "snapshot.id", "snapshot.spec.name", "snapshot.active_deployment.id"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "The fields Pill reads of it now, and no others. Null for one no longer listed.",
+            "properties": {
+              "id": { "type": "string" },
+              "spec": { "type": "object", "properties": { "name": { "type": "string", "description": "The app's name." } } },
+              "live_url": { "type": "string" },
+              "updated_at": { "type": "string" },
+              "active_deployment": {
+                "type": "object",
+                "description": "The one that is live. Left out before the first.",
+                "properties": { "id": { "type": "string" }, "phase": { "type": "string" }, "created_at": { "type": "string" } }
+              },
+              "in_progress_deployment": {
+                "type": "object",
+                "description": "Left out when none is under way.",
+                "properties": { "id": { "type": "string" }, "phase": { "type": "string", "description": "Such as PENDING_BUILD, BUILDING or DEPLOYING." }, "created_at": { "type": "string" } }
+              }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
     }
   ],
   "agent_hints": {
