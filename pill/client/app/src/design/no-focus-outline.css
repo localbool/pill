@@ -139,7 +139,7 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   :is(.row,.u-row,.us-row,.us-side-row,.wk-row,.wk-nn,.wk-shl,.wk-nc,.ait,.ia-card,.u-more-b,.u-dock-b,.nst-b,.sb-split,.u-bar-back):focus-visible,
   :is(.atabs,.rbk-tabs) [data-slot="tabs-tab"]:focus-visible,
   :is(.us-step,.u-search,.fld,.srch,.um-secret-box,.iac-field) button:focus-visible,
-  :is(.sh,.col,.thh,.u-bar-tools) :is(button,a):focus-visible,
+  :is(.sh,.col,.thh,.u-bar-tools,.tf-bar) :is(button,a):focus-visible,
   :is(.pgh,.amh)>.ib:focus-visible,
   .bd .app.r27>.rail>button:focus-visible,
   /* A choice in a track, and the older kind's face: outside, it ran over the track's own line and into the next. */
@@ -152,6 +152,7 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   :is(.wk-shr,.wk-nr)[data-current] :is(.wk-shl,.wk-nn,.wk-nc):focus-visible,
   .bd .app.r27>.rail>button[aria-current]:focus-visible,
   .u-seg>button[aria-checked="true"]:focus-visible,
+  .tf-t[aria-pressed="true"]:focus-visible,
   .aseg>:is(button,[data-slot="segmented-control-item"]):is([aria-pressed="true"],[aria-checked="true"]):focus-visible,
   :is(.onb-seg,.onb-opts)>[data-slot="segmented-control-item"][aria-checked="true"]:focus-visible{outline-color:HighlightText !important;outline-offset:-4px !important}
   /* A tab whose fill is less than its box: the Assistant's (under a finger) has it over the fill itself; the dock's round
@@ -204,6 +205,9 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   .mnp .mni[data-highlighted],
   .u-mp-row.u-mp-kb{--step:Highlight !important;--surf:Highlight !important;--panel:Highlight !important;--control:Highlight !important;--control-g:Highlight !important;--ground:Highlight !important;--u-step:Highlight !important;--u-control:Highlight !important;--u-hover:Highlight !important;--text:HighlightText !important;--text-2:HighlightText !important;--u-text:HighlightText !important;--u-text-2:HighlightText !important;--fault:HighlightText !important;--u-fault:HighlightText !important;--yours:HighlightText !important;--on-yours:Highlight !important;forced-color-adjust:none;outline:none !important;background:Highlight !important;color:HighlightText !important}
   .ntp-o.on>.ntp-lead{background:none}
+  /* A screenshot's row is the selection because it is the one shown, the focus on it or not: there a ring in its ink says
+     the keyboard is on it too. */
+  .ssp-f[aria-selected="true"]:focus-visible{outline:2px solid HighlightText !important;outline-offset:-4px !important}
 }
 
 /* In Windows' forced colors the version picked in a page's history is marked only by its outline (asks-pages.css):
