@@ -1068,14 +1068,14 @@ describe("the wiring, read from its source", () => {
     const head = px(/\n\.te-ol \.te-hd\{min-height:(\d+)px/);
     const filter = px(/\n\.te-ol \.te-seg>\.te-pill\{[^}]*;height:(\d+)px/);
     const row = px(/\n\.te-row,\.te-earlier\{[^}]*min-height:(\d+)px/);
-    assert.match(rules, /\.te-ol \.te-ol-list\{[^}]*gap:0;min-height:0;padding-block:8px;/);
+    assert.match(rules, /\n\.te-ol \.te-list\{[^}]*gap:0;padding-block:8px;/);
     assert.deepEqual(S.OUTLINE_PARTS.fine, { head, filter, pad: 16, row });
     assert.equal(S.OUTLINE_MOST, head + filter + 16 + 15 * row);
     assert.match(src, /"max-height": `\$\{outlineMost\(b\.height, props\.coarse\(\), pills\(\)\.length > 2\)\}px`/);
     // Under a finger its rows and its filter are 44px, its list's room 4 over and 8 under.
     const under = rules.slice(rules.indexOf("@media (pointer:coarse){\n"));
     const touch = (re) => Number(under.match(re)?.[1]);
-    assert.match(under, /\.te-ol \.te-ol-list\{--_ri:4px;padding-block:4px 8px\}/);
+    assert.match(under, /\.te-ol \.te-list\{--_ri:4px;padding-block:4px 8px\}/);
     assert.deepEqual(S.OUTLINE_PARTS.coarse, { head, filter: touch(/\.te-ol \.te-seg>\.te-pill\{height:(\d+)px/), pad: 12, row: touch(/\.te-row\{min-height:(\d+)px\}/) });
     // A whole number of rows in any pane, by a mouse and a finger, with the filter and without; never past the pane.
     for (const coarse of [false, true]) for (const kinds of [false, true]) {
@@ -1100,6 +1100,23 @@ describe("the wiring, read from its source", () => {
     assert.ok(row + 8 > 16);
   });
 
+  // itm_01MAM9CD: the mark, still gliding from a row further down than a filtered list goes, made that list scroll, and it was
+  // measured so. What the browser does with it is the browser test's; here, what holds it.
+  test("the mark is cut at the rows' own list, inside the box that scrolls, and never glides across a change of filter", () => {
+    const rules = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const src = code(scrub);
+    assert.match(src, /<div class="te-ol-list" ref=\{\(el: HTMLDivElement\) => \(listEl = el\)\} onScroll=\{edges\}>\s*<ol class="te-list" aria-label="Landmarks"/);
+    const list = src.slice(src.indexOf('<ol class="te-list"'), src.indexOf("</ol>"));
+    for (const held of ['class="te-earlier"', 'class="te-here"', "<For each={shown()}"]) assert.ok(list.includes(held), held);
+    // Positioned and cut there; the box itself neither, nor with a room of its own that `offsetTop` would miss.
+    assert.match(rules, /\n\.te-ol \.te-list\{[^}]*position:relative;[^}]*overflow:clip\}/);
+    const box = rules.match(/\n\.te-ol \.te-ol-list\{([^}]*)\}/)[1];
+    assert.match(box, /overflow-y:auto/);
+    assert.doesNotMatch(box, /position:|(?:^|;)padding/);
+    const keep = src.slice(src.indexOf("const keepFirst = "), src.indexOf("const reveal = "));
+    assert.match(keep, /if \(by \|\| \(first && first\.filter !== filter\)\) \{\s*box\.dataset\.still = "";/);
+  });
+
   test("round 2: one grid, three sizes, two inks; the mark alone in the capsule, no word stood on end", () => {
     const rules = css.replace(/\/\*[\s\S]*?\*\//g, "");
     const src = code(scrub);
@@ -1110,7 +1127,7 @@ describe("the wiring, read from its source", () => {
     assert.match(rules, /\n\.te-ol \.te-hd\{min-height:44px;padding-block:4px 0;padding-inline:20px\}/);
     assert.match(rules, /\n\.te-seg\{[^}]*justify-content:space-between;[^}]*padding-inline:2px\}/);
     assert.match(rules, /\n\.te-ol \.te-seg>\.te-pill\{[^}]*padding:6px 10px;/);
-    assert.match(rules, /\n\.te-ol \.te-ol-list\{[^}]*padding-inline:8px var\(--_end\);/);
+    assert.match(rules, /\n\.te-ol \.te-list\{[^}]*padding-inline:8px var\(--_end\);/);
     const row = rules.match(/\n\.te-row,\.te-earlier\{([^}]*)\}/)[1];
     assert.match(row, /grid-template-columns:max\(16px,calc\(var\(--_dg,2\)\*1ch\)\) minmax\(0,1fr\) auto;column-gap:10px;/, "Show earlier on the rows' own columns");
     assert.match(row, /padding-inline:12px;/);
@@ -1131,7 +1148,7 @@ describe("the wiring, read from its source", () => {
     assert.equal(src.split('setProperty("--_sb"').length, 2);
     // Under a finger 44px to press, 36 of a row and 32 of the filter drawn.
     const finger = rules.slice(rules.indexOf("@media (pointer:coarse){\n"));
-    assert.match(finger, /\.te-ol \.te-ol-list\{--_ri:4px;/);
+    assert.match(finger, /\.te-ol \.te-list\{--_ri:4px;/);
     assert.match(finger, /\.te-seg\{--_tr:6px\}\s*\.te-ol \.te-seg>\.te-pill\{height:44px;/);
     assert.doesNotMatch(rules, /\.phn \.te-row/, "a phone's rows are a finger's");
     // A phone's frame in a narrow window has a mouse and Close's 44px alike: its glyph is on the grid there too.

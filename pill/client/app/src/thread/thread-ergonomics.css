@@ -130,7 +130,10 @@ html[data-mode="paper"] .th>.te-ol:is([data-mode="over"],[data-mode="sheet"]),ht
 .te-ol .te-pill-n{font-size:11px;color:var(--u-text-2,var(--text-2));opacity:1}
 
 /* The rows: the landmark's number, the words, and the mark of what an ask or a deliverable is. */
-.te-ol .te-ol-list{--_ri:1px;--_end:max(0px,8px - var(--_sb,0px));--_up:8px;--_dn:8px;position:relative;flex:1 1 auto;gap:0;min-height:0;padding-block:8px;padding-inline:8px var(--_end);overflow-y:auto;overflow-anchor:none;overscroll-behavior:contain;scroll-padding-block:min(25%,var(--u-tap,32px) + 12px);mask-image:linear-gradient(to bottom,transparent,black var(--_up),black calc(100% - var(--_dn)),transparent)}
+.te-ol .te-ol-list{--_up:8px;--_dn:8px;flex:1 1 auto;min-height:0;overflow-y:auto;overflow-anchor:none;overscroll-behavior:contain;scroll-padding-block:min(25%,var(--u-tap,32px) + 12px);mask-image:linear-gradient(to bottom,transparent,black var(--_up),black calc(100% - var(--_dn)),transparent)}
+/* The list in that box, with the room round the rows its own: what `offsetTop` and the mark are measured from, and where the
+   mark is cut (`clip`: never a scroll of its own), so a glide never makes the box scroll. */
+.te-ol .te-list{--_ri:1px;--_end:max(0px,8px - var(--_sb,0px));position:relative;gap:0;padding-block:8px;padding-inline:8px var(--_end);overflow:clip}
 /* An end with more past it fades up to where a whole row's words begin: a row cut by a scroll goes quietly, a whole one
    there keeps its full ink. */
 .te-ol .te-ol-list[data-above]{--_up:16px}
@@ -246,7 +249,7 @@ html[data-mode="paper"] .th>.te-ol:is([data-mode="over"],[data-mode="sheet"]),ht
   /* The same grid under a finger: 44px to press, 36 and 32 of it drawn. */
   .te-row{min-height:44px}
   .te-earlier{min-height:44px}
-  .te-ol .te-ol-list{--_ri:4px;padding-block:4px 8px}
+  .te-ol .te-list{--_ri:4px;padding-block:4px 8px}
   .te-seg{--_tr:6px}
   .te-ol .te-seg>.te-pill{height:44px;padding-block:14px}
   .te-ol:not([data-mode="pop"]) .te-hd{padding-inline-end:5px}
