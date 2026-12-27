@@ -989,7 +989,14 @@ test("N1: a plugin's technical details, the same on its page, in Approve's confi
   assert.equal(W.visible("e\u0301 \u2801"), "e\u0301 \u2801", "a combining mark, and Braille that draws, are left as they are");
   // m-a: a trigger's line is what the node runs: the program, its own arguments, then the trigger's.
   assert.equal(W.runLine({ mode: "cli", command: "example", args: [...runs.args, ...runs.triggers[0].args] }), "example --no-color --api-url=https://api.example.com 'two words' deploys list --after={cursor}");
-  assert.ok(W2src().includes("runWords({ command: runs.command, args: [...runs.args, ...t.args] })"));
+  assert.equal(W.triggerCall(runs.triggers[0]), undefined, "it runs the program: no tool is called");
+  // An MCP server's calls a tool, as the hub says it in `args`: the tool and what it passes, on which of several servers.
+  assert.deepEqual(W.triggerCall({ kind: "mcp_poll", args: ["tools/call", "list_storms", '{"city":"\u202eOslo","limit":50}'] }), ["list_storms", '{"city":"\\u{202e}Oslo","limit":50}']);
+  assert.deepEqual(W.triggerCall({ kind: "mcp_poll", args: ["tools/call", "eu", "list_tides", "{}"] }), ["list_tides", "on", "eu"], "a call that passes nothing says no {}");
+  assert.deepEqual(W.triggerCall({ kind: "mcp_poll", args: ["tools/call", "list_tides", "{}"] }), ["list_tides"]);
+  assert.deepEqual(W.triggerCall({ kind: "mcp_poll", args: ["something", "new"] }), ["something", "new"], "words in no order it knows, as they are");
+  assert.deepEqual(W.triggerCall({ kind: "mcp_poll", args: ["a", "b", "c"] }), ["a", "b", "c"], "three of them too: no server is read out of them");
+  assert.deepEqual(W.triggerCall({ kind: "mcp_poll", args: ["a", "b", "{}"] }), ["a", "b", "{}"]);
   // P2-1: setup steps, by their way in, and an MCP server's check tool.
   assert.deepEqual(runs.setup.map(W.setupSays), ["Sign in", "Check \u00b7 gmail", "Check"]);
   assert.deepEqual(W.setupWords(runs, runs.setup[0]), ["example", "--no-color", "--api-url=https://api.example.com", "'two words'", "auth", "login"], "an argument with a space in it is one word");
@@ -1182,6 +1189,32 @@ test("R1-P2-1: other machines, in test and approved, for each way the plugin's m
   assert.ok(plugin.includes('<LRow name="Level" line={pluginCan(p())} value={x()} />'));
 });
 
+test("a plugin's ask goes on below a long line past where any of its lines starts", async () => {
+  const { firstWord, hangOf, wordsKept } = await loadTsx("md/Code");
+  assert.equal(hangOf("New station\n  Calls list_stations"), 4, "at least 4");
+  assert.equal(hangOf("Scopes\n  team:\n    Read-only: files.read\n    Standard: files.write"), 6, "past the levels under a way in, the deepest the hub sets in");
+  assert.equal(hangOf("if x:\n\t\t\treturn y"), 8, "a tab is 2");
+  assert.equal(hangOf(`a\n${" ".repeat(40)}b`), 16, "and at most 16, on a phone too");
+  assert.equal(hangOf(`a\n${" ".repeat(40)}\n`), 4, "a line of spaces alone starts nothing");
+  // Its first word goes on below as the line does (a long host, alone on its line), unless the line starts past that.
+  const flows = ["k3j9x7q2ab.execute-api.eu-central-1.amazonaws.com", "https://www.googleapis.com/auth/drive.readonly", "    Read-only: files.read", "--output x"];
+  assert.deepEqual(flows.map((line) => firstWord(line, 6)), flows.map(() => "flows"), "broken after a hyphen or a slash");
+  const anywhere = ["New storm-warning", `  ${"0".repeat(64)}`, `  ${"LONG_NAME_".repeat(4)}=a-b`, "\t\t\treturn y"];
+  assert.deepEqual(anywhere.map((line) => firstWord(line, 8)), anywhere.map(() => "anywhere"), "none near the word's own start");
+  assert.equal(firstWord(`${" ".repeat(40)}--output`, 16), "", "less room on its first row than below: kept whole, or `--` stands alone");
+  assert.ok(["a", `${" ".repeat(14)}b`].every((line) => firstWord(line, hangOf(`a\n${" ".repeat(14)}b`))), "every line up to the most does");
+  // So does any word that starts no further in than that, or a short word before it is drawn under its first row.
+  const kept = (line, hang = 4) => wordsKept([line].flat(), hang).flat().filter(([, k]) => k !== undefined).map(([, k]) => k);
+  const path = "/Users/sam/projects/harbor/reports/archive/old.csv";
+  assert.deepEqual(kept(`rm ${path} --verbose`), ["anywhere", "flows", ""], "a short command's long path, not what follows it");
+  assert.deepEqual([kept(`ssh ${path}`), kept(`curl ${path}`), kept(`echo --flag ${path}`)], [["anywhere", "flows"], ["anywhere", ""], ["anywhere", "", ""]], "at the hang, and one past it");
+  assert.deepEqual([kept(`rm\t${path}`), kept(`cat\t${path}`), kept(`\trm ${path}`, 5)], [["anywhere", "flows"], ["anywhere", ""], ["anywhere", "flows"]], "a tab is 2");
+  assert.deepEqual(kept(`  rm ${path}`, 4), ["anywhere", ""], "counted from the line's edge, not its first word");
+  assert.deepEqual(kept(["rm", ` ${path}`, " -v"]), ["anywhere", "flows", ""], "and on through a line drawn in several pieces");
+  assert.deepEqual(kept(`${" ".repeat(40)}rm ${path}`, 16), ["", ""], "none, of a line that starts past it");
+  assert.equal(wordsKept([`rm  ${path}\t-v`], 4)[0].map(([part]) => part).join(""), `rm  ${path}\t-v`, "its words as they were");
+});
+
 test("itm_01MAQ6RNZBWMRJPTDRY3C134K0: a plugin's helper programs and extra ports, in its technical details", async () => {
   // Its JSX drawn as a tree here, so what a fact shows is read, not only that it is there.
   const W = await loadTsx(
@@ -1208,6 +1241,15 @@ test("itm_01MAQ6RNZBWMRJPTDRY3C134K0: a plugin's helper programs and extra ports
   assert.deepEqual(args(fact(cmds, "Sign-in: Steps").v), ["mailroom", "'two words'", "auth", "--json"]);
   assert.equal(says(all(fact(cmds, "What it runs: Triggers").v, "code")), "mailroom 'two words' list --status failed", "copied, it is the command");
   assert.deepEqual([says(all(fact(cmds, "What it runs: Triggers").v, "um-int-runs-k")), says(all(fact(cmds, "Sign-in: Steps").v, "um-int-runs-k"))], ["Deploy failed \u00b7 Polls every 1 min", "Check \u00b7 work"]);
+  // An MCP server's trigger and check: the tool each calls, its server's program in front of neither.
+  const polls = { ...cmds, mode: "stdio_mcp", triggers: [{ id: "t", name: "Storm near", kind: "mcp_poll", every_secs: 300, args: ["tools/call", "list_storms", '{"city":"Oslo", "near":["a", "b"]}'] }], setup: [{ step: "test", mcp_tool: "whoami", args: ["{}"] }] };
+  assert.equal(says(fact(polls, "What it runs: Triggers").v), 'Storm near \u00b7 Polls every 5 minCalls list_storms {"city":"Oslo", "near":["a", "b"]}');
+  assert.equal(says(fact(polls, "Sign-in: Steps").v), "CheckCalls whoami {}");
+  assert.deepEqual([args(fact(polls, "What it runs: Triggers").v), args(fact(polls, "Sign-in: Steps").v)], [["list_storms", '{"city":"Oslo",', '"near":["a",', '"b"]}'], ["whoami", "{}"]], "the call's own words are code, broken between its fields; \"Calls\" is not");
+  // On a phone it stacks as the facts around it do, whatever it installs.
+  assert.equal(fact(polls, "What it runs: Installs").long, true);
+  const hostedPolls = { ...polls, mode: "remote_mcp", command: undefined, args: [], remote_mcp_url: "https://mcp.example.com" };
+  assert.equal(says(fact(hostedPolls, "What it runs: Triggers").v), says(fact(polls, "What it runs: Triggers").v), "hosted, the same");
   assert.deepEqual(args(fact(base, "Plugin file: File", { file: "/Users/sam/x-y/pill-plugin.json" }).v), ["/", "Users/", "sam/", "x-y/", "pill-plugin.json"]);
   // A variable too wide for its line breaks after its `=`, never a letter from its end; read or copied, it is as it is written.
   const env = fact({ ...base, env_overrides: { API_HOST: "api.example.com/a=b c", EMPTY: "", ODD: "x\u202ey" } }, "What it runs: Variables").v;

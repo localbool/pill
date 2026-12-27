@@ -1500,8 +1500,9 @@ impl PluginFact {
 /// character, format mark (bidi marks, zero-width ones), line and paragraph
 /// separator, and filler that draws as blank (Hangul's, Braille's) as
 /// `\u{…}`, so nothing is hidden, reordered or on a line it is not. The same
-/// set as Settings' (`PluginRuns.tsx`, `visible`), and the mid-dot, which no
-/// ask says. Spaces are kept, every one.
+/// set as Settings' (`PluginRuns.tsx`, `visible`), and the mid-dot: the only
+/// one a plugin's ask says is the hub's own, between a trigger or a step and
+/// what follows it. Spaces are kept, every one.
 pub(crate) fn visible(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -1591,6 +1592,31 @@ fn every_words(kind: &str, every_secs: Option<u64>) -> String {
         Some(secs) if secs % 60 == 0 => format!("Polls every {} min", secs / 60),
         Some(secs) => format!("Polls every {secs} s"),
     }
+}
+
+/// A call of an MCP server's tool: its name, then what it is passed as JSON.
+fn calls<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
+    format!("Calls {}", words.into_iter().map(visible).collect::<Vec<_>>().join(" "))
+}
+
+/// The kind of trigger that polls a tool of an MCP server.
+const MCP_POLL: &str = "mcp_poll";
+
+/// The tool an [`MCP_POLL`] trigger calls, on which of several servers where
+/// there are, and what it passes, where it passes any: the hub says them in
+/// its `args`, after `tools/call` (`trigger_words`, `custom_plugins.rs`).
+/// Words in no order known here are said as they are.
+fn trigger_call(args: &[String]) -> String {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let ["tools/call", call @ ..] = words.as_slice() else { return calls(words) };
+    let mut call = match call {
+        [server, tool, passes] => vec![*tool, "on", *server, *passes],
+        _ => call.to_vec(),
+    };
+    if call.len() > 1 && call.last() == Some(&"{}") {
+        call.pop();
+    }
+    calls(call)
 }
 
 /// A setup step, as a member reads it.
@@ -1785,21 +1811,30 @@ fn plugin_runs(run: &PluginExecution, machine: &str) -> Vec<PluginFact> {
     // each trigger and step says its own alone, so an ask never grows past
     // what its manifest holds.
     let own = |args: String| (!args.is_empty()).then(|| format!("  {args}"));
+    // An MCP server's call its tools (`mcp_poll`, the only kind it takes) and
+    // run no program: nothing is added to one.
+    let note = if triggers.iter().any(|trigger| trigger.kind == MCP_POLL) { "" } else { "Each runs the program with these arguments added." };
     let triggers = triggers
         .iter()
         // Its id is the name routines use for it; its name says it here.
-        .flat_map(|PluginTriggerRun { id: _, name, kind, args, every_secs }| std::iter::once(format!("{}. {}", visible(name), every_words(kind, *every_secs))).chain(own(command_line(args))))
+        .flat_map(|PluginTriggerRun { id: _, name, kind, args, every_secs }| {
+            let runs = if kind == MCP_POLL { trigger_call(args) } else { command_line(args) };
+            std::iter::once(format!("{} · {}", visible(name), every_words(kind, *every_secs))).chain(own(runs))
+        })
         .collect();
-    facts.push(PluginFact { note: "Each runs the program with these arguments added.", ..PluginFact::new(G::Triggers, "Triggers", triggers) });
+    facts.push(PluginFact { note, ..PluginFact::new(G::Triggers, "Triggers", triggers) });
+    // The same of its steps: an MCP server's check calls a tool, though a
+    // sign-in beside it may run the program.
+    let note = if !setup.is_empty() && setup.iter().all(|step| step.mcp_tool.is_some()) { "Run when you set it up, outside the limits agents are held to." } else { "Run when you set it up, with these arguments added, outside the limits agents are held to." };
     let setup = setup.iter().flat_map(|PluginSetupStep { step, provider, args, mcp_tool }| {
         let step = step_words(step);
         let runs = match mcp_tool {
-            Some(tool) => format!("Calls {}", std::iter::once(tool).chain(args).map(|word| visible(word)).collect::<Vec<_>>().join(" ")),
+            Some(tool) => calls(std::iter::once(tool).chain(args).map(String::as_str)),
             None => command_line(args),
         };
-        std::iter::once(provider.as_deref().map_or_else(|| step.clone(), |way| format!("{step}, {}", visible(way)))).chain(own(runs))
+        std::iter::once(provider.as_deref().map_or_else(|| step.clone(), |way| format!("{step} · {}", visible(way)))).chain(own(runs))
     });
-    facts.push(PluginFact { note: "Run when you set it up, with these arguments added, outside the limits agents are held to.", ..PluginFact::new(G::Setup, "Sign in and checks", setup.collect()) });
+    facts.push(PluginFact { note, ..PluginFact::new(G::Setup, "Sign in and checks", setup.collect()) });
     facts.extend(sign_in_facts(sign_ins));
     facts.push(PluginFact::new(G::Reaches, "Profile files", seed_files.iter().map(|path| visible(path)).collect()));
     // What a call from another machine is allowed: the hub makes a hosted

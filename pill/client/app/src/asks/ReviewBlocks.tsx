@@ -186,7 +186,7 @@ function Block(props: { block: Row; at: At }): JSX.Element {
       </Match>
       <Match when={k() === "code" && str(b().text)}>
         <Titled title={b().title} caption={b().caption} class="rbk-code" label="Code">
-          <Code name={str(b().path) || "code.txt"} text={str(b().text)} label={str(b().title) || "Code"} overflow="scroll" />
+          <Code name={str(b().path) || "code.txt"} text={str(b().text)} label={str(b().title) || "Code"} overflow={str(b().path) ? "scroll" : "wrap"} list={!str(b().path)} />
         </Titled>
       </Match>
       <Match when={k() === "page" && str(b().page)}>

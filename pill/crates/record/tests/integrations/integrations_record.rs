@@ -2233,7 +2233,7 @@ fn a_threads_ask_for_a_plugin_says_all_it_runs() {
         assert_eq!(facts.contains(&("Written by", "agent's word: Scout")), adds);
         assert_eq!(code_of(&blocks, "What it runs"), "Variables\n  DO_NOT_TRACK=1\n\nVariables for each way in (Only when signed in this way)\n  browser:\n    WEATHER_WEB=yes\n\nMore variables\n  WEATHER_HOME\n\nSecret variables (Names only. Values stay in the keystore)\n  WEATHER_TOKEN");
         assert_eq!(code_of(&blocks, "Installs"), format!("Downloads version 1.4.2, checked by SHA-256\nLinux, x86-64: https://example.com/weather.tar.gz\n  SHA-256 {}", "ab".repeat(32)));
-        assert_eq!(code_of(&blocks, "Triggers"), "Storm near. Polls every 2 min\n  storms --json");
+        assert_eq!(code_of(&blocks, "Triggers"), "Storm near · Polls every 2 min\n  storms --json");
         assert_eq!(code_of(&blocks, "Sign in and checks"), "Check\n  auth status");
         let sign_in = code_of(&blocks, "Browser sign in");
         for line in [
@@ -2253,7 +2253,9 @@ fn a_threads_ask_for_a_plugin_says_all_it_runs() {
         for part in ["Plugin: Weatherdesk", HASH, "DO_NOT_TRACK=1", "WEATHER_TOKEN", "https://example.com/weather.tar.gz", "storms --json", "auth status", "prompt=consent", "config.toml", "api.weather.example"] {
             assert!(after.contains(part), "{part}: {after}");
         }
-        assert!(!after.contains('\u{00B7}') && !serde_json::to_string(&blocks).unwrap().contains('\u{00B7}'));
+        // A middle dot parts a trigger's name from how often it runs, once,
+        // and nothing else ([`visible`] says a manifest's own as an escape).
+        assert_eq!((after.matches('\u{00B7}').count(), serde_json::to_string(&blocks).unwrap().matches('\u{00B7}').count()), (1, 1));
         match kept {
             Command::IntegrationPluginAdd(a) => assert_eq!((a.manifest_sha256, a.canonical_file.as_deref(), a.pinned_sha256.as_deref(), a.preview), (None, Some("/home/sam/w/pill-plugin.json"), Some(HASH), None)),
             Command::IntegrationPluginApprove(a) => assert_eq!((a.manifest_sha256.as_deref(), a.node, a.file.as_deref(), a.preview), (Some(HASH), Some(studio.clone()), Some("/home/sam/w/pill-plugin.json"), None)),
@@ -2429,13 +2431,62 @@ fn a_plugins_ask_grows_no_faster_than_its_manifest() {
             assert!(serde_json::to_string(&blocks).unwrap().len() <= BLOCKS_BYTES_MOST);
             // Each is still said, the program once.
             assert_eq!(after.matches("weather ").count(), 1);
-            assert!(after.contains("T1999. Listens\n  on1999") && after.contains("Check, w499\n  check499"));
+            assert!(after.contains("T1999 · Listens\n  on1999") && after.contains("Check · w499\n  check499"));
         }
     }
     // An MCP server's check says the tool it calls.
     let run = PluginExecution { mode: "stdio_mcp".into(), command: Some("weather".into()), setup: vec![PluginSetupStep { step: "test".into(), args: words_of(&["{}"]), mcp_tool: Some("whoami".into()), ..PluginSetupStep::default() }], ..PluginExecution::default() };
     let (_, _, blocks, _) = asked(&mut w, &home, plugin_approve(preview(&studio, run)));
     assert_eq!(code_of(&blocks, "Sign in and checks"), "Check\n  Calls whoami {}");
+}
+
+/// An MCP server's trigger is said as the tool it calls and what it passes,
+/// as its check is, and never as arguments added to the program; a
+/// command-line tool's still is, under the note that says so.
+#[test]
+fn a_plugins_polled_tool_is_said_as_a_call_in_its_ask() {
+    const NOTE: &str = "Each runs the program with these arguments added.";
+    const CHECKED: &str = "Run when you set it up, outside the limits agents are held to.";
+    const RAN: &str = "Run when you set it up, with these arguments added, outside the limits agents are held to.";
+    let mut w = World::new();
+    let studio = node(&mut w, "Studio", 1);
+    let home = w.thread(None, "Set Weatherdesk up");
+    let block_of = |blocks: &[ReviewBlock], title: &str| {
+        let found = blocks.iter().find_map(|block| match block {
+            ReviewBlock::Code(code) if code.title == title => Some((code.text.clone(), code.caption.clone())),
+            _ => None,
+        });
+        found.unwrap_or_else(|| panic!("no {title}: {blocks:?}"))
+    };
+    let check = PluginSetupStep { step: "test".into(), args: words_of(&["{}"]), mcp_tool: Some("whoami".into()), ..PluginSetupStep::default() };
+    let polled = |name: &str, args: &[&str]| PluginTriggerRun { id: "storm".into(), name: name.into(), kind: "mcp_poll".into(), args: words_of(args), every_secs: Some(300) };
+    let passes = "{\"region\":\"north \u{202E}sea\", \"limit\":50}";
+    let approve: fn(&NodeId, Option<Box<PluginAskPreview>>) -> Command = |_, shown| plugin_approve(shown);
+    for (mode, command) in [("stdio_mcp", Some("weather".to_owned())), ("remote_mcp", None)] {
+        let run = PluginExecution {
+            mode: mode.into(),
+            command,
+            args: Vec::new(),
+            triggers: vec![polled("Storm near", &["tools/call", "list_storms", passes]), polled("Tide high", &["tools/call", "eu", "list_tides", "{}"]), polled("Wind up", &["tools/call", "list_winds", "{}"]), polled("Odd \u{00B7} one", &["a", "b", "{}"])],
+            setup: vec![check.clone()],
+            ..everything()
+        };
+        for ask in [plugin_add, approve] {
+            let (_, after, blocks, _) = asked(&mut w, &home, ask(&studio, preview(&studio, run.clone())));
+            let said = "Storm near · Polls every 5 min\n  Calls list_storms {\"region\":\"north \\u{202e}sea\", \"limit\":50}\nTide high · Polls every 5 min\n  Calls list_tides on eu\nWind up · Polls every 5 min\n  Calls list_winds\nOdd \\u{b7} one · Polls every 5 min\n  Calls a b {}";
+            assert_eq!(block_of(&blocks, "Triggers"), (said.to_owned(), String::new()), "{mode}");
+            assert_eq!(block_of(&blocks, "Sign in and checks"), ("Check\n  Calls whoami {}".to_owned(), CHECKED.to_owned()), "{mode}");
+            assert!(after.contains(said) && !after.contains("tools/call") && !after.contains("arguments added.") && !after.contains("weather list_storms"), "{after}");
+        }
+    }
+    // A command-line tool's, and a sign-in that runs the program beside a
+    // check that calls a tool: arguments added, as ever.
+    let (_, _, blocks, _) = asked(&mut w, &home, plugin_approve(preview(&studio, everything())));
+    assert_eq!(block_of(&blocks, "Triggers"), ("Storm near · Polls every 2 min\n  storms --json".to_owned(), NOTE.to_owned()));
+    assert_eq!(block_of(&blocks, "Sign in and checks").1, RAN);
+    let both = PluginExecution { setup: vec![PluginSetupStep { step: "login".into(), args: words_of(&["login"]), ..PluginSetupStep::default() }, check], ..everything() };
+    let (_, _, blocks, _) = asked(&mut w, &home, plugin_approve(preview(&studio, both)));
+    assert_eq!(block_of(&blocks, "Sign in and checks").1, RAN);
 }
 
 /// A call told again under its own id after the file changed is still that

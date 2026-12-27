@@ -7593,8 +7593,9 @@ pub enum RoutineWhen {
     // sets the routine off. Nothing calls in: the node runs it and reports.
     Watch(crate::routine_script::RoutineWatch),
     // One of an integration's `triggers[]` (an outbound `stream` or a cursor
-    // `poll`, never a webhook), run on the node that keeps its profile:
-    // each event sets the routine off as a watcher's line does. In the
+    // `poll`, never a webhook), run on the node that keeps its profile, or
+    // by the hub for a hosted server's (`remote_mcp`): each event sets the
+    // routine off as a watcher's line does. In the
     // routine tools' schemas; each field's default and rules are documented
     // in `docs/plugins/integration.md` ("Routines: the trigger and gate JSON
     // shapes").

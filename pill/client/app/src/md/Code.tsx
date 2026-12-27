@@ -119,9 +119,89 @@ export function reachScroller(name: () => string, on: () => boolean, marked?: (s
   };
 }
 
+/** Words with no file of their own (a plugin's triggers, what it installs), read whole: no numbers, and what goes on
+ * below a long line set in past every line's own start (`hangOf`), so no part of it reads as a line, or a label, beside
+ * it. Should a line ever not wrap, it scrolls: never cut with no way to it. */
+let listSheet: CSSStyleSheet | undefined;
+const LIST = "[data-code]{overflow:auto hidden;scrollbar-gutter:auto;padding-block:10px}[data-line]{padding-inline:calc(14px + var(--_hang)) 14px;text-indent:calc(-1*var(--_hang))}[data-word]{display:inline-block;vertical-align:top;max-width:100%;text-indent:0;overflow-wrap:anywhere}[data-word=flows],[data-word=anywhere]{display:inline}[data-word=anywhere]{word-break:break-all}";
+
+/** How wide words are, in characters: a tab is 2. */
+const widthOf = (words: string): number => words.replaceAll("\t", "  ").length;
+/** How far in a line starts. */
+const startOf = (line: string): number => widthOf(/^\s*/.exec(line)![0]);
+
+/** How far in, in characters, a line of `text` goes on below: 2 past the deepest any of them starts (a tab is 2), at
+ * least 4. At most 16, a third of a phone's line: past every label the record sets in (4), whatever a manifest holds. */
+export function hangOf(text: string): number {
+  let most = 4;
+  for (const line of text.split("\n")) if (line.trim()) most = Math.max(most, startOf(line) + 2);
+  return Math.min(most, 16);
+}
+
+type Kept = "" | "flows" | "anywhere";
+
+/**
+ * How a line's first word is kept (`[data-word]`). In the line's own flow, so that one longer than a line goes on below as
+ * the line does, `hang` in, never back where it starts; its first row has as much room as any below, so a word that fits
+ * one is whole on it. `flows`: broken after a hyphen or a slash; `anywhere`: with none near its start, wherever its row
+ * ends, or an indented one would leave that row empty. Of a line that starts past the hang (its most), which has less
+ * room, none: kept whole as the rest are.
+ */
+export function firstWord(line: string, hang: number): Kept {
+  if (startOf(line) > hang) return "";
+  return /^[^\s/-]{0,32}[/-]/.test(line.trimStart()) ? "flows" : "anywhere";
+}
+
+/**
+ * A line's `texts` in their words and the spaces between, each word with how it is kept. One that starts no further in
+ * than the hang is in the line's flow, as its first is: it has as much room there as on any row below, so it is whole if
+ * it fits one, and a longer one starts beside the word before it. Boxed (`""`), it would wrap there within its box, the
+ * word before it down by the box's last row: `rm /a/long/old.csv` read as `rm old.csv`. Further in, a box too long for
+ * the rest of its row starts the next.
+ */
+export function wordsKept(texts: string[], hang: number): [part: string, kept?: Kept][][] {
+  let at = 0;
+  let first = firstWord(texts.join(""), hang);
+  return texts.map((text) =>
+    text.split(/(\s+)/).filter(Boolean).map((part) => {
+      const starts = at;
+      at += widthOf(part);
+      if (!part.trim()) return [part];
+      const kept = first || (starts <= hang ? "flows" : "");
+      first = "";
+      return [part, kept];
+    }),
+  );
+}
+
+/** Each word of the lines in `root` whole on its line, as Settings says a command (PluginRuns.tsx, `worded`): `--output`
+ * never splits after its dashes, where `--` alone means something else. One longer than a line breaks inside, after a
+ * slash where it has one (an address, a path), as `slashed` there. */
+function wholeWords(root: ShadowRoot, hang: number): void {
+  for (const line of root.querySelectorAll("[data-line]")) {
+    if (line.querySelector("[data-word]")) continue;
+    const texts = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    const found: Text[] = [];
+    while (texts.nextNode()) found.push(texts.currentNode as Text);
+    const parts = wordsKept(found.map((text) => text.data), hang);
+    for (const [i, text] of found.entries()) {
+      text.replaceWith(
+        ...parts[i]!.map(([part, kept]) => {
+          if (kept === undefined) return part;
+          const word = document.createElement("span");
+          word.dataset.word = kept;
+          for (const piece of part.split(/(?<=\/)(?!\/)/)) word.append(piece, document.createElement("wbr"));
+          return word;
+        }),
+      );
+    }
+  }
+}
+
 /** A file's text, to read: its line numbers and highlighting (by its name's type). Code scrolls sideways, or wraps where
- * the member chose it (over `overflow` too); writing wraps. */
-export function Code(props: { name: string; text: string; label?: string; overflow?: "wrap" | "scroll" }): JSX.Element {
+ * the member chose it (over `overflow` too); writing wraps. `list`: words with no file (`LIST`), given with
+ * `overflow="wrap"`. */
+export function Code(props: { name: string; text: string; label?: string; overflow?: "wrap" | "scroll"; list?: boolean }): JSX.Element {
   const wraps = createMemo(() => prefsInForce().code_wrap === true);
   const overflow = () => (wraps() ? "wrap" : (props.overflow ?? overflowFor(props.name)));
   const name = () => props.label ?? props.name;
@@ -143,8 +223,19 @@ export function Code(props: { name: string; text: string; label?: string; overfl
         themeType: themeType(),
         disableFileHeader: true,
         overflow: overflow(),
+        disableLineNumbers: props.list === true,
         onPostRender: (node, view, phase) => {
           reach(node, view, phase);
+          const root = node.shadowRoot;
+          if (props.list && root && phase !== "unmount") {
+            listSheet ??= (() => {
+              const s = new CSSStyleSheet();
+              s.replaceSync(LIST);
+              return s;
+            })();
+            if (!root.adoptedStyleSheets.includes(listSheet)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, listSheet];
+            wholeWords(root, hangOf(props.text));
+          }
           if (phase !== "unmount") posted();
         },
       });
@@ -156,6 +247,7 @@ export function Code(props: { name: string; text: string; label?: string; overfl
   return (
     <div
       class="pz-d pz-c"
+      style={props.list ? { "--_hang": `${hangOf(props.text)}ch` } : undefined}
       data-scroll-x={overflow() === "scroll" ? "" : undefined}
       ref={(el: HTMLDivElement) => ref((box = el))}
       tabindex={inner() ? undefined : "0"}

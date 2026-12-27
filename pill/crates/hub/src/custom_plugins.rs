@@ -188,7 +188,7 @@ fn setup_of(manifest: &IntegrationManifest) -> Vec<PluginSetupStep> {
             }
         }
         if let Some(tool) = way.test_mcp_tool {
-            let args = if tool.arguments.is_empty() { Vec::new() } else { vec![Value::Object(tool.arguments.clone()).to_string()] };
+            let args = if tool.arguments.is_empty() { Vec::new() } else { vec![spaced(&tool.arguments)] };
             steps.push(PluginSetupStep { step: "test".to_owned(), provider: provider.clone(), args, mcp_tool: Some(tool.name.clone()) });
         }
     }
@@ -419,12 +419,44 @@ pub fn execution_of(manifest: &IntegrationManifest) -> PluginExecution {
     }
 }
 
+/// JSON on one line as a person reads it: a space after each `,`, so a long
+/// one breaks between its fields, each with its value.
+struct Spaced;
+
+impl serde_json::ser::Formatter for Spaced {
+    fn begin_array_value<W: ?Sized + std::io::Write>(&mut self, out: &mut W, first: bool) -> std::io::Result<()> {
+        if first {
+            Ok(())
+        } else {
+            out.write_all(b", ")
+        }
+    }
+
+    fn begin_object_key<W: ?Sized + std::io::Write>(&mut self, out: &mut W, first: bool) -> std::io::Result<()> {
+        if first {
+            Ok(())
+        } else {
+            out.write_all(b", ")
+        }
+    }
+}
+
+/// What a tool is passed, as [`Spaced`] writes it.
+fn spaced(passes: &serde_json::Map<String, Value>) -> String {
+    let mut out = Vec::new();
+    // A map of JSON written to memory: neither can fail.
+    let _ = serde::Serialize::serialize(passes, &mut serde_json::Serializer::with_formatter(&mut out, Spaced));
+    String::from_utf8(out).unwrap_or_default()
+}
+
 /// What a trigger runs, for whoever approves the plugin: its command's own
 /// words, or the tool it calls (on which of a bundle's servers) and what it
 /// passes, as JSON. JSON a command passes (`json_args`) is said where it goes.
+/// The ask (`trigger_call`, `plain.rs`) and Settings (`triggerCall`,
+/// `PluginRuns.tsx`) read a tool's back in this order.
 fn trigger_words(trigger: &pill_plugin::integration::TriggerSpec) -> Vec<String> {
     match &trigger.tool_name {
-        Some(tool) => ["tools/call".to_owned()].into_iter().chain(trigger.server_id.clone()).chain([tool.clone(), serde_json::to_string(&trigger.tool_args).unwrap_or_default()]).collect(),
+        Some(tool) => ["tools/call".to_owned()].into_iter().chain(trigger.server_id.clone()).chain([tool.clone(), spaced(&trigger.tool_args)]).collect(),
         None => trigger.command_args.iter().map(|word| trigger.json_args.iter().fold(word.clone(), |word, (name, json)| word.replace(&format!("{}{name}}}", pill_proto::integrations_exec::JSON_PLACEHOLDER_START), &json.to_string()))).collect(),
     }
 }
@@ -1612,6 +1644,31 @@ mod tests {
         assert!(mcp_run.setup.iter().any(|s| s.mcp_tool.is_some() && s.step == "test"), "{:?}", mcp_run.setup);
 
         assert!(mcp_run.sign_ins.is_empty() && run.sign_ins.is_empty(), "no browser sign-in, none said");
+
+        // An MCP server's trigger: the tool it calls and what it passes, in
+        // the order the ask and Settings read them back.
+        let mut polls = mcp_manifest("com.example.askdesk");
+        for none in ["triggers_policy", "triggers_none_reason"] {
+            polls.as_object_mut().unwrap().remove(none);
+        }
+        polls["triggers"] = json!([{ "kind": "mcp_poll", "id": "answers.new", "name": "New answer", "tool_name": "list_answers", "tool_args": { "limit": 50, "tags": ["a,b", "c"], "to": { "x": 1, "y": {} } }, "poll_interval_secs": 60, "dedupe_key": "id" }]);
+        polls["auth"]["test_mcp_tool"] = json!({ "name": "whoami", "arguments": { "a": 1, "b": 2 } });
+        let polls = custom_entry(&polls.to_string(), &Catalog::default()).unwrap_or_else(|why| panic!("{why}"));
+        let run = execution_of(&polls.manifest);
+        let said = &run.triggers[0];
+        // A space after each comma of the JSON's own, never in a value.
+        assert_eq!((said.kind.as_str(), said.every_secs, said.args.clone()), ("mcp_poll", Some(60), ["tools/call", "list_answers", r#"{"limit":50, "tags":["a,b", "c"], "to":{"x":1, "y":{}}}"#].map(str::to_owned).to_vec()));
+        assert_eq!(serde_json::from_str::<Value>(&said.args[2]).unwrap(), json!({ "limit": 50, "tags": ["a,b", "c"], "to": { "x": 1, "y": {} } }), "the same JSON");
+        let check = run.setup.iter().find(|s| s.step == "test").unwrap();
+        assert_eq!((check.mcp_tool.as_deref(), check.args.clone()), (Some("whoami"), vec![r#"{"a":1, "b":2}"#.to_owned()]));
+        // Of several servers behind one sign-in, which one stands before the
+        // tool: a built-in's alone (the owner's own names one server).
+        let mut bundle = remote_manifest("com.example.notes");
+        bundle["runtime"].as_object_mut().unwrap().remove("remote_mcp_url");
+        bundle["runtime"]["remote_mcp_servers"] = json!([{ "id": "notes", "url": "https://mcp.notion.com/mcp" }, { "id": "tasks", "url": "https://mcp.example.com/mcp" }]);
+        bundle["triggers"] = json!([{ "kind": "mcp_poll", "id": "tasks.new", "name": "New task", "server_id": "tasks", "tool_name": "list_tasks", "tool_args": { "limit": 50 }, "poll_interval_secs": 60, "dedupe_key": "id" }]);
+        let said = execution_of(&IntegrationManifest::from_json(&bundle.to_string()).unwrap()).triggers.remove(0);
+        assert_eq!(said.args, ["tools/call", "tasks", "list_tasks", r#"{"limit":50}"#]);
 
         // Left out in the manifest: other machines call it all the same (`#26009`), until its owner turns that off.
         let plain = custom_entry(&manifest("com.example.weatherdesk").to_string(), &Catalog::default()).unwrap();

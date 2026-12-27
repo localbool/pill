@@ -77,6 +77,19 @@ export function setupWords(r: Pick<PluginRuns, "command" | "args">, s: PluginRun
   return runWords({ command: r.command, args: [...r.args, ...s.args] });
 }
 
+/**
+ * The tool an `mcp_poll` trigger calls, on which of several servers where there are, and what it passes it, a word each;
+ * none for one that runs the program. The hub says them in its `args`, after `tools/call`; a call that passes nothing says
+ * no `{}`. Words in no order known here are left as they are.
+ */
+export function triggerCall(t: Pick<PluginRuns["triggers"][number], "kind" | "args">): string[] | undefined {
+  if (t.kind !== "mcp_poll") return undefined;
+  if (t.args[0] !== "tools/call") return t.args.map(visible);
+  const call = t.args.slice(1);
+  const words = call.length === 3 ? [call[1]!, "on", call[0]!, call[2]!] : call;
+  return (words.length > 1 && words.at(-1) === "{}" ? words.slice(0, -1) : words).map(visible);
+}
+
 /** A platform as a member reads it. */
 export const PLATFORM_WORDS: Record<string, string> = {
   darwin_arm64: "macOS, Apple silicon",
@@ -246,6 +259,26 @@ type Line = JSX.Element | string;
 /** Words already escaped, as code: each whole on its line, never split at a hyphen (`--status`), unless it is longer than one. */
 const worded = (words: readonly string[]) => <code>{words.map((w, i) => [i > 0 ? " " : "", <span class="arg">{w}</span>])}</code>;
 
+/**
+ * A tool called: its name and what it is passed, as code; each word's space the code's own, "Calls" set back from them.
+ * What it is passed breaks at its spaces, which the hub writes between its fields.
+ */
+const called = (words: readonly string[]): Line => (
+  <>
+    <span class="um-int-runs-meta">Calls</span>
+    <code>{words.flatMap((w) => w.split(" ")).map((w) => [" ", <span class="arg">{w}</span>])}</code>
+  </>
+);
+
+/** What a trigger does each time: the tool it calls, or the program with its own arguments and the trigger's. */
+const triggerLine = (r: PluginRuns, t: PluginRuns["triggers"][number]): Line => {
+  const call = triggerCall(t);
+  return call ? called(call) : worded(runWords({ command: r.command, args: [...r.args, ...t.args] }));
+};
+
+/** What a setup step does: the tool it calls, or the program with its own arguments and the step's. */
+const setupLine = (r: PluginRuns, s: PluginRuns["setup"][number]): Line => (s.mcp_tool ? called : worded)(setupWords(r, s));
+
 /** A value of the manifest's as it is written, unseen characters shown. */
 const code = (s: string) => worded(visible(s).split(" "));
 
@@ -383,13 +416,13 @@ export function detailGroups(runs: PluginRuns | undefined, opts: { machine: stri
       ...(hosted ? lines("Address", servers(runs).map(slashed)) : [{ k: "Command", v: worded(runWords(runs)), long: true }]),
       ...lines("Variables", setLines(runs.env_overrides).map(setting)),
       ...wayVariables(runs).flatMap((w) => lines(w.k, w.lines.map(setting), { help: WAY_HELP })),
-      { k: "Installs", v: downloads.length ? <Lines lines={[installSays(i, runs.command), ...downloads]} /> : installSays(i, runs.command), long: downloads.length > 0 },
-      ...lines("Triggers", runs.triggers.flatMap((t) => [...named(visible(t.name), everySays(t)), worded(runWords({ command: runs.command, args: [...runs.args, ...t.args] }))])),
+      { k: "Installs", v: downloads.length ? <Lines lines={[installSays(i, runs.command), ...downloads]} /> : installSays(i, runs.command), long: true },
+      ...lines("Triggers", runs.triggers.flatMap((t) => [...named(visible(t.name), everySays(t)), triggerLine(runs, t)])),
       ...lines("Profile files", runs.seed_files.map(code)),
       ...lines("More variables", moreVariables(runs).map(code)),
       ...lines("Secret variables", runs.secret_envs.map(code), { help: SECRETS_HELP }),
     );
-    signIn.push(...lines("Steps", runs.setup.flatMap((x) => [...named(setupSays(x)), worded(setupWords(runs, x))]), { help: SETUP_HELP }), ...signInFacts(runs.sign_ins ?? []));
+    signIn.push(...lines("Steps", runs.setup.flatMap((x) => [...named(setupSays(x)), setupLine(runs, x)]), { help: SETUP_HELP }), ...signInFacts(runs.sign_ins ?? []));
     others.push({ k: "Access", ...otherMachinesSays(opts.others, opts.machine, runs, opts.shut) });
     if (!hosted) {
       const helpers = runs.exec_helpers ?? [];

@@ -1024,12 +1024,13 @@ pub const TRIGGER_POLL_TIMEOUT_MS: u64 = 120_000;
 /// The longest a rate limit (`Retry-After`) may hold a poll back.
 pub const TRIGGER_RETRY_AFTER_MOST_SECS: u64 = 3_600;
 
-/// One of an integration's `triggers[]`, run on the node that keeps its
-/// profile: each event sets the routine off.
+/// One of an integration's `triggers[]`, run by its profile's node or the
+/// hub: each event sets the routine off.
 ///
-/// A supervised outbound `stream` or a cursor `poll`, never a webhook. Each
-/// event comes wrapped ([`NormalizedTriggerEvent`]) and debounces like a
-/// watcher's line.
+/// The hub polls a hosted server's (`remote_mcp`), whose sign-in it holds;
+/// any other runs on the node that keeps its profile. A supervised outbound
+/// `stream` or a cursor `poll`, never a webhook. Each event comes wrapped
+/// ([`NormalizedTriggerEvent`]) and debounces like a watcher's line.
 ///
 /// Rollback: a hub from before `params` and `match_filter` reads neither,
 /// and writes the row back without them at the routine's next change. So one

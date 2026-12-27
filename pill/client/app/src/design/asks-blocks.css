@@ -194,11 +194,13 @@
 .apchg{display:flex;align-items:center;gap:8px;margin:0 0 8px;padding:6px 6px 6px 10px;border-radius:10px;background:var(--step);color:var(--u-text);font:var(--u-t-ui)}
 .apchg>span{flex:1;min-width:0}
 
-/* Asks v2, slice 3c: the record's own asks. A quiet word for what one is about, and code read as it is, scrolling
-   sideways inside its block, never the page. Ink only. */
+/* Asks v2, slice 3c: the record's own asks. A quiet word for what one is about, and code read as it is: a
+   file's scrolls sideways inside its block, never the page; words with no file of their own (`list`, md/Code.tsx) wrap.
+   Ink only. */
 .ntc-r{margin:2px 0 0}
 .ntc{display:inline-flex;align-items:center;min-height:20px;padding:0 8px;border-radius:var(--u-r-pill);background:var(--step);color:var(--u-text-2);font:600 11px/20px var(--u-sans)}
-.rbk-code .pz-d{max-width:100%;overflow-x:auto;overflow-y:hidden;border-radius:10px}
+/* Letter for letter, as Settings says it: `--status` is never one long dash. */
+.rbk-code .pz-d{--diffs-font-features:"calt" 0,"liga" 0;max-width:100%;overflow-x:auto;overflow-y:hidden;border-radius:10px}
 .ask .rbks{margin:8px 0 0}
 .ask .rbk-diff .pz-d,.ask .rbk-code .pz-d{max-height:min(420px,60vh);overflow:auto;overscroll-behavior-x:contain;overscroll-behavior-y:auto}
 .aop-o+.rbks{margin:-2px 0 6px 30px}
