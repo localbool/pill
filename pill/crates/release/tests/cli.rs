@@ -1111,6 +1111,56 @@ fn publish_stubbed(dir: &Path, more: &[&str]) -> Out {
     pr_stubbed(dir, &[&["publish", "v1.7.0", "--dist", "dist", "--root", "root.json", "--no-whats-new"][..], more].concat())
 }
 
+/// `--progress` says how far `sign` and `publish` are, on stderr alone, and
+/// changes nothing else; without it, or in a dry run, nothing is said.
+#[cfg(unix)]
+#[test]
+fn progress_is_said_when_asked_for_and_changes_nothing_else() {
+    let (dir, _) = stubbed_release("progress");
+    let split = |out: &Out| {
+        let (said, rest): (Vec<&str>, Vec<&str>) = out.stderr.lines().partition(|l| l.starts_with("PILL_PROGRESS "));
+        let said: Vec<serde_json::Value> = said.iter().map(|l| serde_json::from_str(&l["PILL_PROGRESS ".len()..]).unwrap()).collect();
+        (said, rest.join("\n"))
+    };
+    let checked = |item: &str, done: u64| serde_json::json!({ "phase": "verify", "done": done, "total": 2, "item": item });
+    let verified = [checked("SHA256SUMS", 0), checked("SHA256SUMS", 1), checked(TARBALL, 1), checked(TARBALL, 2)];
+
+    let sign = |more: &[&str]| pr_stubbed(&dir, &[&["sign", "v1.7.0", "--dist", "dist", "--seq", "1", "--test-key", "primary", "--root", "root.json", "--protocol", "1..1", "--commit", COMMIT, "--now", "1800000000"][..], more].concat());
+    let (plain, asked_plain) = (sign(&[]), calls(&dir));
+    let manifest = std::fs::read(dir.join("dist/manifest.json")).unwrap();
+    let (loud, asked_loud) = (sign(&["--progress"]), calls(&dir));
+    assert!(plain.ok && loud.ok, "{}\n{}", plain.stderr, loud.stderr);
+    assert_eq!((split(&plain).0.len(), split(&loud).0), (0, verified.to_vec()));
+    assert_eq!((&plain.stdout, split(&plain).1, asked_plain), (&loud.stdout, split(&loud).1, asked_loud));
+    assert_eq!(std::fs::read(dir.join("dist/manifest.json")).unwrap(), manifest);
+
+    assert!(sign_stubbed(&dir).ok);
+    calls(&dir);
+    let (plain, asked_plain) = (publish_stubbed(&dir, &[]), calls(&dir));
+    let (loud, asked_loud) = (publish_stubbed(&dir, &["--progress"]), calls(&dir));
+    assert!(plain.ok && loud.ok, "{}\n{}", plain.stderr, loud.stderr);
+    assert_eq!((split(&plain).0.len(), &plain.stdout, split(&plain).1, asked_plain), (0, &loud.stdout, split(&loud).1, asked_loud));
+    let said = split(&loud).0;
+    assert_eq!(said[..4], verified);
+    // Two of each step: before it, and after with its bytes.
+    let (uploads, steps) = (&said[4..], 8);
+    assert_eq!(uploads.len(), steps * 2, "{uploads:?}");
+    let total = uploads[0]["total_bytes"].as_u64().unwrap();
+    let mut bytes = 0;
+    for (n, event) in uploads.iter().enumerate() {
+        assert_eq!((&event["phase"], &event["done"], &event["total"], &event["total_bytes"]), (&"upload".into(), &n.div_ceil(2).into(), &steps.into(), &total.into()), "{event}");
+        assert!(event["bytes"].as_u64().unwrap() >= bytes, "{uploads:?}");
+        bytes = event["bytes"].as_u64().unwrap();
+    }
+    assert_eq!(bytes, total);
+    let items: Vec<&str> = uploads.iter().step_by(2).filter_map(|e| e["item"].as_str()).collect();
+    assert_eq!(items, ["GitHub release assets", "Publish GitHub release", TARBALL, "SHA256SUMS", "manifest.json", "manifest.json.sig", "channels/stable.json", "channels/stable.json.sig"]);
+
+    let dry = publish_stubbed(&dir, &["--progress", "--dry-run"]);
+    assert!(dry.ok && split(&dry).0.is_empty() && dry.stdout == plain.stdout.replace("noise\n", ""), "{}\n{}", dry.stdout, dry.stderr);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[cfg(unix)]
 #[test]
 fn an_installer_is_signed_for_only_with_its_provenance() {

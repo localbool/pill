@@ -34,7 +34,9 @@ if (opt.shots) mkdirSync(opt.shots, { recursive: true });
 
 for (const d of ["gh/dist", "bin", "work", "up"]) mkdirSync(at(d), { recursive: true });
 const files = ["pill-v1.2.3-linux-x86_64.tar.gz", "pill-v1.2.3-linux-aarch64.tar.gz", "pill-v1.2.3-macos-universal.tar.gz", "Pill-v1.2.3-macos-universal.dmg", "Pill-v1.2.3-linux-x86_64.deb", "Pill-v1.2.3-linux-x86_64.rpm", "Pill-v1.2.3-linux-x86_64.AppImage", "pill-vm-image-v1.2.3-linux-x86_64.tar.gz"];
-for (const f of files) writeFileSync(at("gh/dist", f), f.repeat(40_000));
+// The disk image is large enough to be watched on its way.
+const DMG = "Pill-v1.2.3-macos-universal.dmg";
+for (const f of files) writeFileSync(at("gh/dist", f), f.repeat(f === DMG ? 800_000 : 40_000));
 execFileSync(join(bin, "pill-release"), ["sums", "--dist", at("gh/dist")]);
 const draft = (isDraft) => writeFileSync(at("gh/view"), JSON.stringify({ tagName: "v1.2.3", isDraft, isPrerelease: false, targetCommitish: COMMIT }));
 draft(true);
@@ -43,7 +45,7 @@ writeFileSync(at("gh/stable.json"), JSON.stringify({ schema: 1, channel: "stable
 writeFileSync(at("gh/ota-compat.json"), JSON.stringify({ schema_version: 1, min_native_version: "1.0.0", current_native_version: "1.0.2" }));
 program(at("bin/gh"), `#!/bin/sh
 case "$1 $2" in
-  "release view") case "$*" in *"--json assets") cat '${at("gh/assets")}' ;; *) cat '${at("gh/view")}' ;; esac ;;
+  "release view") while [ -e '${at("view-waits")}' ]; do sleep 0.05; done; case "$*" in *"--json assets") cat '${at("gh/assets")}' ;; *) cat '${at("gh/view")}' ;; esac ;;
   "auth token") echo test-token ;;
   "release upload") cp "$4" "$5" '${at("up")}/' ;;
   "release edit" | "attestation verify") ;;
@@ -65,11 +67,22 @@ done
 [ -n "$id" ] || { printf 404; exit; }
 set -- '${at("gh/dist")}/'*
 shift $((id - 1))
+case "$1" in *.dmg)
+  n=0
+  while [ "$(cat '${at("download")}' 2>/dev/null)" = moves ]; do
+    dd if="$1" bs=100000 skip=$n count=1 2>/dev/null >>"$to"; n=$((n+1)); sleep 0.25
+  done
+  while [ -e '${at("download")}' ]; do sleep 0.05; done ;;
+esac
 cp "$1" "$to"; printf 200
 `);
 const held = execFileSync("sh", ["-c", 'for f in "$1"/*; do echo "$f"; done', "sh", at("gh/dist")]).toString().trim().split("\n");
 writeFileSync(at("gh/assets"), JSON.stringify({ assets: held.map((f, i) => ({ name: basename(f), size: statSync(f).size, apiUrl: `https://api.github.com/repos/pill-tech/pill/releases/assets/${i + 1}`, state: "uploaded" })) }));
-program(at("bin/aws"), "#!/bin/sh\nexit 0\n");
+// As `aws s3 cp` says how far it is: over the same line, again and again.
+const aws = `#!/bin/sh
+case "$3" in *.dmg) n=0; while [ -e '${at("upload")}' ]; do n=$((n+1)); printf 'Completed %s.0 KiB/23.7 MiB (0.8 MiB/s) with 1 file(s) remaining\\r' $((n*100)); sleep 0.25; done ;; esac
+`;
+program(at("bin/aws"), aws);
 
 // The site: HTTPS on its own name, in front of the console's loopback port.
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", `/CN=${RP}`, "-addext", `subjectAltName=DNS:${RP}`, "-keyout", at("key.pem"), "-out", at("cert.pem")], { stdio: "ignore" });
@@ -141,6 +154,9 @@ try {
         assert.deepEqual(seen.wrapped, [], `${name} ${size}: a chip or a button on two lines`);
         assert.ok(seen.asks.length <= 1, `${name} ${size}: asks for more than one thing: ${seen.asks}`);
         assert.equal(seen.ground, theme === "dark" ? "rgb(18, 19, 17)" : "rgb(244, 244, 241)");
+        // The bar's own movement is not among the animations above: it gets to
+        // where it is said to be.
+        if (opt.shots && (await page.run(`[...document.querySelectorAll(".meter")].some((e) => e.getClientRects().length)`))) await new Promise((r) => setTimeout(r, 650));
         if (opt.shots) await page.screenshot(join(opt.shots, `${name}-${size}-${theme}.png`), { fullPage: true });
         looked++;
       }
@@ -189,14 +205,68 @@ try {
   assert.match(await text("fault"), /^v1\.2\.3 is not a draft/);
   assert.equal(await faultIn(), "check");
   await look("release-failed");
-  // A tablet that loses the network while it checks finds it again after.
-  draft(true);
+  // How far it is: not known at first, then of the files on their way, one
+  // of which stops coming.
+  const shown = (id, part) => page.run(`(() => { const e = document.querySelector(${JSON.stringify(`#${id} ${part}`)}); return e.getClientRects().length ? e.textContent.replace(/\\u00a0/g, " ") : null; })()`);
+  const bar = (id) => page.run(`document.querySelector("#${id} .meter").position`);
+  const stage = () => page.run(`document.getElementById("stage").textContent`);
   const offline = (is) => page.send("Network.emulateNetworkConditions", { offline: is, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   await page.send("Network.enable");
+  draft(true);
+  writeFileSync(at("download"), "moves");
   await click("prepare");
-  await page.until(`!document.getElementById("step").hidden`);
+  await page.until(`document.querySelector("#checking code").textContent === ${JSON.stringify(DMG)} && document.querySelector("#checking .metrics").textContent.includes("left")`, 30_000);
+  assert.equal(await shown("checking", ".phase b"), "Downloading files");
+  assert.equal(await text("checking-count"), "3/5");
+  assert.match(await shown("checking", ".metrics"), /^8 \/ 9 files\d+\.\d \/ \d+\.\d MB[\d.]+ [KM]B\/s~\d+[sm] left$/);
+  assert.equal(await shown("checking", ".file code"), DMG);
+  assert.equal(await shown("checking", ".stalled"), null);
+  assert.match(await stage(), /^Checking · \d+%$/);
+  const before = await bar("checking");
+  assert.ok(before > 0 && before < 1, `${before}`);
+  await look("release-checking-download");
+  assert.ok((await bar("checking")) > before, "the bar moves");
+  // With no network it says so, in the step that runs alone, and goes on after.
   await offline(true);
+  await page.until(`!document.querySelector("#checking .stalled").hidden`);
+  assert.equal(await shown("checking", ".stalled"), "Reconnecting");
+  assert.equal(await shown("checking", ".pace"), null);
+  assert.equal(await page.run(`document.querySelector("#publishing .stalled").textContent`), "");
+  await look("release-reconnecting");
+  await offline(false);
+  await page.until(`document.querySelector("#checking .stalled").hidden`);
+  assert.match(await shown("checking", ".pace"), /left$/);
+  writeFileSync(at("download"), "stops");
+  await page.until(`!document.querySelector("#checking .stalled").hidden`, 45_000);
+  assert.match(await shown("checking", ".stalled"), /^Stalled · \d+s$/);
+  assert.doesNotMatch(await shown("checking", ".metrics"), /left|\/s/);
+  await look("release-checking-stalled");
+  // Another check begun elsewhere ends this one: how far it was is not left.
+  await page.run(`fetch("/api/release/1.2.3/prepare", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).then((r) => r.ok)`);
+  await page.until(`!document.getElementById("fault").hidden`);
+  assert.match(await text("fault"), /start again/);
+  assert.equal(await page.run(`document.getElementById("stage").getClientRects().length`), 0);
+  assert.equal(await shown("checking", ".phase b"), null);
+  assert.equal(await page.run(`document.body.innerText.includes("%")`), false);
+  await look("release-gone");
+  rmSync(at("download"));
+  await click("prepare");
+  await page.until(`document.getElementById("stage").getClientRects().length > 0`);
+  await ready("sign-manifest", 60_000);
+  assert.equal(await shown("checking", ".phase b"), null);
+  assert.equal(await stage(), "Ready to sign");
+  // A tablet that loses the network while it checks finds it again after.
+  writeFileSync(at("view-waits"), "");
+  await click("prepare");
+  await page.until(`!document.getElementById("checking").hidden`);
+  assert.equal(await shown("checking", ".phase b"), "Checking draft");
+  assert.match(await shown("checking", ".amount"), /^\d:\d\d$/);
+  assert.equal(await bar("checking"), -1, "not known how far");
+  assert.equal(await stage(), "Checking");
   await look("release-checking");
+  await offline(true);
+  await page.until(`!document.querySelector("#checking .stalled").hidden`);
+  rmSync(at("view-waits"));
   await offline(false);
   await ready("sign-manifest", 60_000);
   assert.equal(await text("oldest-app"), "1.0.0", "the commit's own");
@@ -239,7 +309,7 @@ try {
   assert.match(await text("fault"), /Signed files kept in /);
   assert.equal(await faultIn(), "publish");
   await look("release-publish-failed");
-  program(at("bin/aws"), "#!/bin/sh\nexit 0\n");
+  program(at("bin/aws"), aws);
   await click("prepare");
   await ready("sign-manifest", 60_000);
   assert.equal(await page.run(`document.getElementById("fault").hidden`), true);
@@ -247,7 +317,16 @@ try {
   await ready("sign-whats-new");
   await click("sign-whats-new");
   await ready("go");
+  writeFileSync(at("upload"), "");
   await click("go");
+  await page.until(`document.querySelector("#publishing code").textContent === ${JSON.stringify(DMG)} && document.querySelector("#publishing .metrics").textContent.includes("left")`, 60_000);
+  assert.equal(await shown("publishing", ".phase b"), "Uploading files");
+  assert.equal(await text("publishing-count"), "2/2");
+  assert.match(await shown("publishing", ".metrics"), /^5 \/ \d+ steps\d+\.\d \/ \d+\.\d MB[\d.]+ [KM]B\/s~\d+[sm] left$/);
+  assert.equal(await shown("publishing", ".file code"), DMG);
+  assert.match(await stage(), /^Publishing · \d+%$/);
+  await look("release-publishing");
+  rmSync(at("upload"));
   await page.until(`document.getElementById("stage").textContent === "Published"`, 60_000);
   await look("release-published");
   assert.deepEqual(faults, []);

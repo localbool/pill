@@ -18,6 +18,7 @@
 //! signed as it is, for `pill-release publish` by hand.
 
 use std::collections::HashSet;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -28,7 +29,8 @@ use pill_release::trust::{Check, TrustState};
 use pill_release::{keys, Manifest, ProtocolRange, Version, WhatsNewFeed, MANIFEST_NAMESPACE, WHATS_NEW_NAMESPACE};
 use serde_json::{json, Value};
 
-use crate::tools::{run, run_any, run_any_with_stdin, tail, WorkDir};
+use crate::progress::{downloaded, Phase, Tracker};
+use crate::tools::{run, run_any, run_any_with_stdin, run_streaming, tail, WorkDir};
 use crate::{challenge_of, now_secs, random_id, sign_with, App, Assertion, Refusal, TTL};
 
 const QUICK: Duration = Duration::from_secs(60);
@@ -41,6 +43,8 @@ const MAX_STALLED_ATTEMPTS: u32 = 6;
 const MAX_TOTAL_ATTEMPTS: u32 = 40;
 /// Times a file is begun again from nothing, which costs all that came of it.
 const MAX_RESTARTS: u32 = 3;
+/// How often the files being downloaded are looked at.
+const LOOK: Duration = Duration::from_millis(500);
 /// Signatures that did not verify, before the release is started again.
 const TRIES: u32 = 5;
 /// The files of an earlier signing a draft may still hold: made again here.
@@ -59,9 +63,9 @@ pub struct Release {
 }
 
 enum Stage {
-    Checking(String),
+    Checking(Tracker),
     Open(Box<Open>),
-    Publishing,
+    Publishing(Tracker),
     Published,
     Failed { error: String, kept: Option<PathBuf> },
 }
@@ -119,7 +123,14 @@ impl Release {
     }
 
     pub fn is_publishing(&self) -> bool {
-        matches!(self.stage, Stage::Publishing)
+        matches!(self.stage, Stage::Publishing(_))
+    }
+
+    /// Follows what is being done now, if anything is.
+    fn follow(&mut self, change: impl FnOnce(&mut Tracker, Instant)) {
+        if let Stage::Checking(tracker) | Stage::Publishing(tracker) = &mut self.stage {
+            change(tracker, Instant::now());
+        }
     }
 
     fn said(&self, app: &App) -> Value {
@@ -128,9 +139,11 @@ impl Release {
             out[key] = value;
         };
         match &self.stage {
-            Stage::Checking(step) => {
-                say("stage", json!("checking"));
-                say("step", json!(step));
+            Stage::Checking(tracker) | Stage::Publishing(tracker) => {
+                let progress = tracker.progress(Instant::now());
+                say("stage", json!(if self.is_publishing() { "publishing" } else { "checking" }));
+                say("step", json!(progress.label));
+                say("progress", json!(progress));
             }
             Stage::Open(open) => {
                 let next = if open.manifest_by.is_none() { "sign_manifest" } else if open.feed_by.is_none() { "sign_whats_new" } else { "signed" };
@@ -146,7 +159,6 @@ impl Release {
                     say("ask", json!({ "challenge": challenge, "credentials": app.credentials() }));
                 }
             }
-            Stage::Publishing => say("stage", json!("publishing")),
             Stage::Published => say("stage", json!("published")),
             Stage::Failed { error, kept } => {
                 say("stage", json!("failed"));
@@ -177,7 +189,7 @@ pub fn open(app: &Arc<App>, version: &str, wanted: Wanted) -> Result<Value, Refu
     }
     // The one before goes first: its programs stop and its folder with them.
     *held = None;
-    let mut release = Release { id: id.clone(), version: version.to_owned(), opened: Instant::now(), stage: Stage::Checking("Starting".into()), task: None };
+    let mut release = Release { id: id.clone(), version: version.to_owned(), opened: Instant::now(), stage: Stage::Checking(Tracker::check(Phase::Draft, Instant::now())), task: None };
     let (app2, version) = (app.clone(), version.to_owned());
     let task = tokio::spawn(async move {
         let stage = match check(&app2, &id, &version, wanted).await {
@@ -301,16 +313,17 @@ pub async fn publish(app: &Arc<App>, version: &str, session: &str, dry_run: bool
             }
             let release = held.as_mut().ok_or_else(Refusal::gone)?;
             // From here the session holds nothing to publish a second time.
-            let Stage::Open(mut open) = std::mem::replace(&mut release.stage, Stage::Publishing) else { return Err(Refusal::gone()) };
+            let Stage::Open(mut open) = std::mem::replace(&mut release.stage, Stage::Publishing(Tracker::publish(Phase::Verify, Instant::now()))) else { return Err(Refusal::gone()) };
             let (app2, id, args, tag) = (app.clone(), release.id.clone(), args(&dir), format!("v{version}"));
             // Not the release's to stop: once begun, it is let end.
             tokio::spawn(async move {
-                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                let args: Vec<&str> = args.iter().map(String::as_str).chain(["--progress"]).collect();
+                let hear = |line: &str| app2.with_release(&id, |release| release.follow(|tracker, now| tracker.hear(line, now)));
                 // GitHub is asked again: the draft may have changed in the
                 // time it took to sign, and publishing one of another commit
                 // would tag that commit for good.
                 let stage = match draft_commit(&app2, &tag).await {
-                    Ok(commit) if open.summary["commit"] == commit.as_str() => match run(&app2.config.pill_release, &args, open.dir.path(), LONG).await {
+                    Ok(commit) if open.summary["commit"] == commit.as_str() => match run_streaming(&app2.config.pill_release, &args, open.dir.path(), LONG, hear).await {
                         Ok(_) => Stage::Published,
                         Err(error) => Stage::Failed { error, kept: Some(open.dir.keep()) },
                     },
@@ -413,9 +426,9 @@ async fn on_a_release_line(app: &App, commit: &str, main: &str, tag: &str) -> Re
 async fn check(app: &App, id: &str, version: &str, wanted: Wanted) -> Result<Open, String> {
     let config = &app.config;
     let (gh, repo, tag) = (config.gh.as_path(), config.repo.as_str(), format!("v{version}"));
-    let say = |step: &str| app.with_release(id, |release| release.stage = Stage::Checking(step.to_owned()));
+    let begin = |phase: Phase| app.with_release(id, |release| release.stage = Stage::Checking(Tracker::check(phase, Instant::now())));
 
-    say("Finding the draft");
+    begin(Phase::Draft);
     let commit = draft_commit(app, &tag).await?;
     let main = run(gh, &["api", &format!("repos/{repo}"), "--jq", ".default_branch"], &config.work, QUICK).await?;
     let main = String::from_utf8_lossy(&main).trim().to_owned();
@@ -425,16 +438,16 @@ async fn check(app: &App, id: &str, version: &str, wanted: Wanted) -> Result<Ope
     on_a_release_line(app, &commit, &main, &tag).await?;
 
     let dir = WorkDir::new(&config.work, &format!("{tag}-{}", &random_id().map_err(|e| e.error)?[..12]))?;
-    say("Reading the live release");
+    begin(Phase::Live);
     let seq = next_seq(app, &dir, wanted.seq).await?;
 
-    say("Downloading the draft's files");
+    begin(Phase::Download);
     let dist = dir.path().join("dist");
-    download_assets(app, &tag, dir.path()).await?;
+    download_assets(app, id, &tag, dir.path()).await?;
     let dist_text = dist.display().to_string();
     only_listed_files(&dist)?;
 
-    say("Reading its What's New and protocol");
+    begin(Phase::Notes);
     let raw = "Accept: application/vnd.github.raw+json";
     let feed = run(gh, &["api", "-H", raw, &format!("repos/{repo}/contents/pill/changelog/stable.json?ref={commit}")], dir.path(), QUICK).await?;
     // The protocol the release's own programs speak, not the one this console
@@ -451,10 +464,10 @@ async fn check(app: &App, id: &str, version: &str, wanted: Wanted) -> Result<Ope
 
     let oldest = oldest_app(app, &dir, &commit, wanted.min_native_version).await?;
 
-    say("Checking every file and where it was built");
+    begin(Phase::Verify);
     let (seq_text, days, feed_text) = (seq.to_string(), wanted.expires_days.unwrap_or(30).to_string(), feed_path.display().to_string());
     let protocol_text = format!("{}..{}", protocol.min, protocol.max);
-    let mut args = vec!["sign", &tag, "--unsigned", "--protocol", &protocol_text, "--dist", &dist_text, "--seq", &seq_text, "--expires-days", &days, "--commit", &commit, "--whats-new", &feed_text, "--repo", repo, "--deny-self-hosted-runners"];
+    let mut args = vec!["sign", &tag, "--unsigned", "--protocol", &protocol_text, "--dist", &dist_text, "--seq", &seq_text, "--expires-days", &days, "--commit", &commit, "--whats-new", &feed_text, "--repo", repo, "--deny-self-hosted-runners", "--progress"];
     let root = config.root_file.as_ref().map(|p| p.display().to_string());
     if let Some(root) = &root {
         args.extend(["--root", root]);
@@ -462,7 +475,7 @@ async fn check(app: &App, id: &str, version: &str, wanted: Wanted) -> Result<Ope
     if let Some(min) = &oldest {
         args.extend(["--min-native-version", min]);
     }
-    run(&config.pill_release, &args, dir.path(), LONG).await?;
+    run_streaming(&config.pill_release, &args, dir.path(), LONG, |line| app.with_release(id, |release| release.follow(|tracker, now| tracker.hear(line, now)))).await?;
 
     let path = dist.join("manifest.json");
     let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
@@ -584,15 +597,16 @@ fn redacted(text: &str, token: &str) -> String {
 }
 
 /// Downloads the draft's files into `<dir>/dist`, three at a time. Each comes
-/// in `<dir>/parts`, and is moved only once it is all there.
-async fn download_assets(app: &App, tag: &str, dir: &Path) -> Result<(), String> {
+/// in `<dir>/parts`, and is moved only once it is all there. How far they are
+/// is seen in the two folders, not asked of curl.
+async fn download_assets(app: &App, id: &str, tag: &str, dir: &Path) -> Result<(), String> {
     let config = &app.config;
     let view = run(&config.gh, &["release", "view", tag, "--repo", &config.repo, "--json", "assets"], dir, QUICK).await?;
     let assets = assets_of(&view, &config.repo)?;
     let token = github_token(app).await?;
     let files = assets.iter().map(|asset| Ok((asset, curl_config(&token, &asset.url)?))).collect::<Result<Vec<_>, String>>()?;
-    let parts = dir.join("parts");
-    for folder in [&parts, &dir.join("dist")] {
+    let (parts, dist) = (dir.join("parts"), dir.join("dist"));
+    for folder in [&parts, &dist] {
         std::fs::create_dir(folder).map_err(|err| format!("{}: {err}", folder.display()))?;
     }
     let next = AtomicUsize::new(0);
@@ -602,11 +616,28 @@ async fn download_assets(app: &App, tag: &str, dir: &Path) -> Result<(), String>
         }
         Ok::<(), String>(())
     };
+    let sizes: Vec<(&str, u64)> = assets.iter().map(|asset| (asset.name.as_str(), asset.size)).collect();
+    let look = || {
+        let seen = downloaded(&parts, &dist, &sizes);
+        app.with_release(id, |release| release.follow(|tracker, now| tracker.see(seen, now)));
+    };
     // Not tasks of their own: when one fails, or the release is let go of,
     // every curl is sent SIGKILL (`kill_on_drop`) before the folder they write
     // in is removed. Their end is not waited for.
-    tokio::try_join!(some(), some(), some())?;
+    looking(look, async { tokio::try_join!(some(), some(), some()) }).await?;
     std::fs::remove_dir(&parts).map_err(|err| format!("{}: {err}", parts.display()))
+}
+
+/// Does `work`, calling `look` every [`LOOK`] until it ends.
+async fn looking<T>(look: impl Fn(), work: impl Future<Output = T>) -> T {
+    let mut work = std::pin::pin!(work);
+    let mut every = tokio::time::interval(LOOK);
+    loop {
+        tokio::select! {
+            done = &mut work => return done,
+            _ = every.tick() => look(),
+        }
+    }
 }
 
 /// Downloads one file, going on from what it has each time it is cut short.

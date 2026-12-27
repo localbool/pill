@@ -9,7 +9,7 @@
 //!     [--base-url https://releases.pill.dev] [--repo pill-tech/pill] [--protocol 1..1]
 //!     [--min-node-version <v>] [--min-native-version <v>] [--schema-version <n>] [--now <unix>] [--no-attestation] [--github-release]
 //!     [--interrupts-threads | --no-interrupts-threads] [--node-version <v>] [--node-manifest <f> [--node-seq <n>]]
-//!     [--deny-self-hosted-runners]
+//!     [--deny-self-hosted-runners] [--progress]
 //! pill-release sign <vX.Y.Z> --dist <dir> --seq <n> --commit <sha> --unsigned …
 //!     the same checks and the same manifest.json, left for `pill-release-sign` to have signed in a browser
 //! pill-release verify --manifest <f> --sig <f> [--sig <f>] [--root <f>] [--state <f>] [--channel stable|redpill]
@@ -18,7 +18,7 @@
 //!      [--source-digest <sha>] [--deny-self-hosted-runners] [--bundle <slsa-provenance.sigstore.json>]]
 //! pill-release publish <vX.Y.Z> --dist <dir> [--repo pill-tech/pill] [--bucket releases-pill-dev]
 //!     (--whats-new <changelog.json> [--whats-new-sig <f>] | --no-whats-new) [--github-release] [--dry-run]
-//!     [--deny-self-hosted-runners]
+//!     [--deny-self-hosted-runners] [--progress]
 //! pill-release installers <install.sh> <install.ps1> [--root <f>] [--channel stable]
 //!     checks the installers as `publish` does before it puts them where pill.dev serves them from
 //! pill-release whats-new validate <changelog.json>
@@ -96,6 +96,13 @@
 //! never expires before the release naming it, so machines behind can
 //! always catch up (pill/docs/distribution.md, "Hub-only releases").
 //!
+//! `sign` and `publish` say how far they are with `--progress`, for
+//! `pill-release-sign` to show: a line on stderr before and after each file
+//! checked and each step published, and as `aws` uploads one, each
+//! `PILL_PROGRESS ` and a JSON object (`phase`, `done`, `total`, `item`, and
+//! of an upload `bytes` and `total_bytes`). It changes nothing they check or
+//! do, nor the order; a dry run has none to say.
+//!
 //! No private key is read by this program. `--key` names an SSH key file,
 //! usually a YubiKey's key handle (`ssh-keygen -K`): `ssh-keygen -Y sign`
 //! does the signing, on the YubiKey, and asks for the touch and the PIN.
@@ -106,8 +113,11 @@
 //! and the e2e alone; `publish` refuses anything signed under a test root.
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, ExitStatus, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use pill_release::github_notes::render_github_release_notes;
 use pill_release::keygen;
@@ -134,7 +144,7 @@ const VALUED: &[&str] = &[
 /// by a name mistyped is never one passed over.
 const SWITCHES: &[&str] = &[
     "accept", "allow-downgrade", "deny-self-hosted-runners", "dry-run", "github-release", "interrupts-threads", "no-attestation",
-    "no-interrupts-threads", "no-whats-new", "require-uv", "slsa", "unsigned",
+    "no-interrupts-threads", "no-whats-new", "progress", "require-uv", "slsa", "unsigned",
 ];
 
 /// The re-signed manifest of the older node build a hub-only release names,
@@ -545,6 +555,144 @@ fn cmd_sums(args: &Args) -> Result<(), String> {
     std::fs::write(dist.join("SHA256SUMS"), out).map_err(|err| err.to_string())
 }
 
+/// What a line of `--progress` starts with, on stderr.
+const PROGRESS: &str = "PILL_PROGRESS ";
+
+/// The longest line of `aws`'s held to be read: the rest of it is passed on
+/// as another.
+const LINE: usize = 64 * 1024;
+
+/// How often `aws` is passed on as it uploads one file.
+const UPLOAD_EVERY: Duration = Duration::from_millis(250);
+
+/// Says one line of progress: in one write, which nothing a program run
+/// beside this one says on the same stderr can come in the middle of. One
+/// that cannot be said stops nothing.
+fn say_progress(event: &serde_json::Value) {
+    let _ = std::io::stderr().write_all(format!("{PROGRESS}{event}\n").as_bytes());
+}
+
+/// The files checked so far, said with `--progress`.
+struct Checked {
+    on: bool,
+    done: usize,
+    total: usize,
+}
+
+impl Checked {
+    fn begin(&self, item: &str) {
+        if self.on {
+            say_progress(&json!({ "phase": "verify", "done": self.done, "total": self.total, "item": item }));
+        }
+    }
+
+    fn end(&mut self, item: &str) {
+        self.done += 1;
+        self.begin(item);
+    }
+}
+
+/// What a step of `publish` is called, and the bytes it uploads: 0 for one of
+/// `gh`'s, which says nothing as it goes.
+fn step_progress(step: &[String], bucket: &str) -> (String, u64) {
+    let words: Vec<&str> = step.iter().map(String::as_str).collect();
+    match words[..] {
+        ["aws", "s3", "cp", file, to, ..] => {
+            let key = to.strip_prefix(&format!("s3://{bucket}/")).unwrap_or(to);
+            // The channel's own files by their whole key: a release's are
+            // named the same.
+            let label = if key.starts_with("channels/") { key } else { key.rsplit('/').next().unwrap_or(key) };
+            (label.to_owned(), std::fs::metadata(file).map(|meta| meta.len()).unwrap_or(0))
+        }
+        ["gh", "release", "upload", ..] => ("GitHub release assets".into(), 0),
+        ["gh", "release", "edit", ..] => ("Publish GitHub release".into(), 0),
+        _ => (words.first().copied().unwrap_or_default().to_owned(), 0),
+    }
+}
+
+/// `1.5 MiB`, `512 Bytes`, `~6.8 GiB` (a total `aws` is still adding up), as
+/// `aws` writes a size, in bytes. What follows it is left.
+fn aws_size(text: &str) -> Option<u64> {
+    let mut words = text.trim_start().trim_start_matches('~').split_whitespace();
+    let number: f64 = words.next()?.parse().ok()?;
+    let unit: f64 = match words.next()? {
+        "B" | "Byte" | "Bytes" => 1.0,
+        "KB" => 1e3,
+        "MB" => 1e6,
+        "GB" => 1e9,
+        "KiB" => 1024.0,
+        "MiB" => 1_048_576.0,
+        "GiB" => 1_073_741_824.0,
+        _ => return None,
+    };
+    (number.is_finite() && number >= 0.0).then_some((number * unit) as u64)
+}
+
+/// The bytes `aws s3 cp` says are uploaded: `Completed 256.0 KiB/1.5 MiB
+/// (1.2 MiB/s) with 1 file(s) remaining`. None for any other line.
+fn aws_completed(line: &str) -> Option<u64> {
+    let (done, total) = line.trim().strip_prefix("Completed ")?.split_once('/')?;
+    aws_size(total)?;
+    aws_size(done)
+}
+
+/// Passes on what `aws` says, but for how far it is, which goes to `seen`: it
+/// writes that over itself, each ended by a carriage return alone.
+fn pass_on(from: impl Read, mut to: impl Write, seen: &mpsc::Sender<u64>) {
+    let mut line = Vec::new();
+    let mut end = |line: &mut Vec<u8>, by: &[u8]| {
+        match aws_completed(&String::from_utf8_lossy(line)) {
+            Some(bytes) => drop(seen.send(bytes)),
+            None if line.iter().all(u8::is_ascii_whitespace) => {}
+            None => {
+                line.extend_from_slice(by);
+                let _ = to.write_all(line);
+            }
+        }
+        line.clear();
+    };
+    for byte in BufReader::new(from).bytes().map_while(Result::ok) {
+        match byte {
+            b'\r' | b'\n' => end(&mut line, b"\n"),
+            _ => line.push(byte),
+        }
+        if line.len() >= LINE {
+            end(&mut line, b"");
+        }
+    }
+    end(&mut line, b"");
+}
+
+/// Runs an `aws s3 cp`, giving `seen` the bytes it has uploaded as it says
+/// them, no more often than [`UPLOAD_EVERY`]. One that says none is only
+/// waited for.
+fn run_upload(step: &[String], mut seen: impl FnMut(u64)) -> std::io::Result<ExitStatus> {
+    let mut child = Command::new(&step[0]).args(&step[1..]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    let (send, said) = mpsc::channel();
+    std::thread::scope(|scope| {
+        if let Some(out) = out {
+            let send = send.clone();
+            scope.spawn(move || pass_on(out, std::io::stdout(), &send));
+        }
+        if let Some(err) = err {
+            let send = send.clone();
+            scope.spawn(move || pass_on(err, std::io::stderr(), &send));
+        }
+        // Only theirs are left: `said` ends once both have been read to their
+        // end.
+        drop(send);
+        let mut last: Option<Instant> = None;
+        for bytes in said {
+            if last.is_none_or(|at| at.elapsed() >= UPLOAD_EVERY) {
+                last = Some(Instant::now());
+                seen(bytes);
+            }
+        }
+    });
+    child.wait()
+}
+
 fn cmd_sign(args: &Args) -> Result<(), String> {
     let version = args.words.get(1).ok_or("sign <vX.Y.Z>")?.trim_start_matches('v').to_owned();
     let channel = args.one("channel").unwrap_or(keys::STABLE_CHANNEL);
@@ -598,14 +746,19 @@ fn cmd_sign(args: &Args) -> Result<(), String> {
     // that commit: the sums too, then, and the bundle the release ships must
     // say the same of them.
     let slsa = Slsa::of(args, given_commit);
-    if attest {
+    let bundle = slsa_bundle(&dist).filter(|_| attest);
+    let sums_checked = attest && (slsa.commit.is_some() || bundle.is_some());
+    let mut checked = Checked { on: args.on("progress"), done: 0, total: usize::from(sums_checked) + sums.len() };
+    if sums_checked {
         let sums_path = dist.join("SHA256SUMS");
+        checked.begin("SHA256SUMS");
         if slsa.commit.is_some() {
             slsa.check(&sums_path, "SHA256SUMS", None)?;
         }
-        if let Some(bundle) = slsa_bundle(&dist) {
-            slsa.check(&sums_path, "SHA256SUMS", Some(&bundle))?;
+        if let Some(bundle) = &bundle {
+            slsa.check(&sums_path, "SHA256SUMS", Some(bundle))?;
         }
+        checked.end("SHA256SUMS");
     }
     // The installers a stable release is signed for with, held to all that
     // `publish` holds them to: a release it would refuse is not signed.
@@ -616,6 +769,7 @@ fn cmd_sign(args: &Args) -> Result<(), String> {
     };
     let mut artifacts = Vec::new();
     for (hash, name) in &sums {
+        checked.begin(name);
         let path = dist.join(name);
         let got = sha256_file(&path).map_err(|e| e.to_string())?;
         if &got != hash {
@@ -628,6 +782,7 @@ fn cmd_sign(args: &Args) -> Result<(), String> {
         if unsigned || (attest && (known.is_some() || installer)) {
             slsa.check(&path, name, None)?;
         }
+        checked.end(name);
         if installer {
             continue;
         }
@@ -1022,28 +1177,36 @@ fn cmd_publish(args: &Args) -> Result<(), String> {
     } else {
         Vec::new()
     };
+    let progress = args.on("progress") && !dry;
     if stable && !dry {
         let slsa = Slsa::of(args, Some(&manifest.commit));
+        let mut checked = Checked { on: progress, done: 0, total: usize::from(sums.is_some()) + manifest.artifacts.len() + installers.len() };
         if let Some(sums) = &sums {
+            checked.begin("SHA256SUMS");
             slsa.check(sums, "SHA256SUMS", None)?;
             if let Some(bundle) = &bundle {
                 slsa.check(sums, "SHA256SUMS", Some(bundle))?;
             }
+            checked.end("SHA256SUMS");
         }
         for artifact in &manifest.artifacts {
+            checked.begin(&artifact.name);
             let path = dist.join(&artifact.name);
             trust::verify_file(&path, artifact).map_err(fail)?;
             slsa.check(&path, &artifact.name, None)?;
             if let Some(bundle) = &bundle {
                 slsa.check(&path, &artifact.name, Some(bundle))?;
             }
+            checked.end(&artifact.name);
         }
         for (name, _) in &installers {
+            checked.begin(name);
             let path = dist.join(name);
             slsa.check(&path, name, None)?;
             if let Some(bundle) = &bundle {
                 slsa.check(&path, name, Some(bundle))?;
             }
+            checked.end(name);
         }
     }
     let tag = format!("v{version}");
@@ -1139,15 +1302,31 @@ fn cmd_publish(args: &Args) -> Result<(), String> {
     for (name, _) in &installers {
         steps.push(put_installer(name, "channels/stable", "public, max-age=60, must-revalidate"));
     }
-    for step in &steps {
+    let sizes: Vec<(String, u64)> = if progress { steps.iter().map(|step| step_progress(step, bucket)).collect() } else { Vec::new() };
+    let total_bytes: u64 = sizes.iter().map(|(_, bytes)| bytes).sum();
+    let mut done_bytes = 0;
+    for (n, step) in steps.iter().enumerate() {
         println!("{}", step.join(" "));
         if dry {
             continue;
         }
-        let status = Command::new(&step[0]).args(&step[1..]).status().map_err(|err| format!("{}: {err}", step[0]))?;
+        let size = sizes.get(n);
+        let say = |done: usize, bytes: u64| {
+            if let Some((item, _)) = size {
+                say_progress(&json!({ "phase": "upload", "done": done, "total": steps.len(), "bytes": bytes, "total_bytes": total_bytes, "item": item }));
+            }
+        };
+        say(n, done_bytes);
+        let ran = match size {
+            Some((_, bytes)) if step[0] == "aws" => run_upload(step, |in_file| say(n, done_bytes + in_file.min(*bytes))),
+            _ => Command::new(&step[0]).args(&step[1..]).status(),
+        };
+        let status = ran.map_err(|err| format!("{}: {err}", step[0]))?;
         if !status.success() {
             return Err(format!("`{}` failed ({status})", step.join(" ")));
         }
+        done_bytes += size.map_or(0, |(_, bytes)| *bytes);
+        say(n + 1, done_bytes);
     }
     Ok(())
 }
@@ -1296,6 +1475,60 @@ mod tests {
         for bad in [String::new(), min.into(), max.into(), format!("{min}{max}{max}"), min.replace("= 2", "= 4") + max, min.replace("= 2", "= 0") + max, min.replace("= 2", "= x") + max] {
             assert!(of(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn how_far_aws_is_is_read_from_what_it_says() {
+        use super::aws_completed;
+        for (line, bytes) in [
+            ("Completed 1 Byte/512 Bytes (1.2 KiB/s) with 1 file(s) remaining", 1),
+            ("Completed 512 Bytes/512 Bytes (1.2 KiB/s) with 1 file(s) remaining   ", 512),
+            ("Completed 256.0 KiB/1.5 MiB (1.2 MiB/s) with 1 file(s) remaining", 262_144),
+            ("Completed 1.5 MiB/~6.8 GiB (9 MiB/s) with ~2 file(s) remaining (calculating...)", 1_572_864),
+            ("Completed 2.0 GiB/6.8 GiB (9 MiB/s) with 1 file(s) remaining", 2_147_483_648),
+            ("Completed 5 B/9 B", 5),
+            ("Completed 2 KB/3 MB", 2_000),
+            ("Completed 2.5 MB/3 GB", 2_500_000),
+            ("Completed 1.2 GB/3 GB", 1_200_000_000),
+        ] {
+            assert_eq!(aws_completed(line), Some(bytes), "{line}");
+        }
+        for line in ["", "Completed", "Completed 1 file(s) with 2 file(s) remaining", "Completed x MiB/3 MiB", "Completed 1 MiB/much", "Completed 1 furlong/2 MiB", "Completed -1 MiB/2 MiB", "Completed NaN MiB/2 MiB", "upload: a to s3://b/a", "upload failed: a to s3://b/a Completed 1 MiB/2 MiB"] {
+            assert_eq!(aws_completed(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn what_aws_says_is_passed_on_but_for_how_far_it_is() {
+        let (send, seen) = std::sync::mpsc::channel();
+        let mut out = Vec::new();
+        super::pass_on(&b"warning: slow\nCompleted 1.0 KiB/2.0 KiB (1 KiB/s) with 1 file(s) remaining\rCompleted 2.0 KiB/2.0 KiB (1 KiB/s) with 1 file(s) remaining\r      \nupload: a to s3://b/a\ncut short"[..], &mut out, &send);
+        drop(send);
+        assert_eq!(seen.iter().collect::<Vec<_>>(), [1024, 2048]);
+        assert_eq!(String::from_utf8(out).unwrap(), "warning: slow\nupload: a to s3://b/a\ncut short");
+    }
+
+    #[test]
+    fn a_line_with_no_end_is_passed_on_whole() {
+        let (send, seen) = std::sync::mpsc::channel();
+        let (long, mut out) = (vec![b'x'; 3 * super::LINE + 7], Vec::new());
+        super::pass_on(&long[..], &mut out, &send);
+        drop(send);
+        assert!(out == long && seen.iter().next().is_none());
+    }
+
+    #[test]
+    fn a_step_is_named_for_what_it_publishes() {
+        let file = std::env::temp_dir().join(format!("pill-release-step-{}", std::process::id()));
+        std::fs::write(&file, "12345").unwrap();
+        let path = file.display().to_string();
+        let of = |step: &[&str]| super::step_progress(&step.iter().map(|w| w.to_string()).collect::<Vec<_>>(), "b");
+        assert_eq!(of(&["aws", "s3", "cp", &path, "s3://b/v1.2.3/Pill.dmg", "--endpoint-url", "x"]), ("Pill.dmg".into(), 5));
+        assert_eq!(of(&["aws", "s3", "cp", &path, "s3://b/channels/stable.json"]), ("channels/stable.json".into(), 5));
+        assert_eq!(of(&["aws", "s3", "cp", &path, "s3://b/channels/stable/install.sh"]), ("channels/stable/install.sh".into(), 5));
+        assert_eq!(of(&["gh", "release", "upload", "v1.2.3"]), ("GitHub release assets".into(), 0));
+        assert_eq!(of(&["gh", "release", "edit", "v1.2.3"]), ("Publish GitHub release".into(), 0));
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]
