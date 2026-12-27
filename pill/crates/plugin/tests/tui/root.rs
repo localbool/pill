@@ -11,7 +11,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use super::rig::Scratch;
@@ -28,6 +28,12 @@ fn user() -> (String, u32) {
     let id = String::from_utf8(id.stdout).unwrap().trim().parse().expect("a user here");
     assert_ne!(id, 0);
     (name, id)
+}
+
+/// The machine's own units are one test's at a time.
+fn alone() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// What came to a socket: from whom, what they ran under, and their words.
@@ -154,6 +160,7 @@ fn root_sends_no_file_of_its_own_to_a_service_users_socket() {
 #[test]
 #[ignore = "run as root in a machine to throw away (this file's own words)"]
 fn root_sets_a_hub_up_as_a_user_of_its_own_and_runs_it() {
+    let _alone = alone();
     let (name, uid) = user();
     let unit = Path::new("/etc/systemd/system/pill-hub.service");
     assert!(!unit.exists(), "there is a hub here already");
@@ -237,6 +244,7 @@ fn root_sets_a_hub_up_as_a_user_of_its_own_and_runs_it() {
 #[test]
 #[ignore = "run as root in a machine to throw away (this file's own words)"]
 fn root_never_runs_a_hub_as_itself_in_another_users_folder() {
+    let _alone = alone();
     let (name, uid) = user();
     let unit = Path::new("/etc/systemd/system/pill-hub.service");
     assert!(!unit.exists(), "there is a hub here already");
