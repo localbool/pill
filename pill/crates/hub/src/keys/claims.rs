@@ -99,7 +99,7 @@ impl Keys {
     /// with the claim it went to, so none is taken up twice and none lost.
     pub fn claim_for(&self, account: &str, reset_id: &str, spend: &str, fresh_id: impl FnOnce() -> String, expect_left: Option<u32>, now: Millis) -> Result<Claim, String> {
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(|err| err.to_string())?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let find = |tx: &rusqlite::Transaction<'_>, request_id: &str| {
             tx.query_row(&format!("SELECT {COLUMNS} FROM reset_claim WHERE request_id = ?1"), params![request_id], claim_of).optional().map_err(|err| err.to_string())
         };

@@ -72,7 +72,7 @@ pub mod templates;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use pill_proto::ask::{AnswerValue, Ask, AskState, ChoiceOption, PartSpec};
@@ -1970,22 +1970,8 @@ pub fn listen(way: &Arc<WayIn>) {
     });
     let weak = Arc::downgrade(way);
     tokio::spawn(async move {
-        let missed = match weak.upgrade().and_then(|way| way.cards_kept()) {
-            Some(cards) => cards.blocking(|store| store.asked_about_cards()).await.and_then(|asks| asks).unwrap_or_else(|why| {
-                eprintln!("pill-hub: cards: the approvals still kept were not read: {why}");
-                Vec::new()
-            }),
-            None => Vec::new(),
-        };
-        if let Some(way) = weak.upgrade() {
-            always_back_everywhere(&way).await;
-        }
-        for ask in missed {
-            let Some(way) = weak.upgrade() else { return };
-            keep_in_app(&way, &ask).await;
-            if let Err(why) = retire(&way, &ask).await {
-                eprintln!("pill-hub: cards: whether {ask} is over was not read: {why}");
-            }
+        if !try_catch_up(&weak).await {
+            catch_up_later(&weak);
         }
         while let Some((ask, answer)) = rx.recv().await {
             let Some(way) = weak.upgrade() else { return };
@@ -2009,14 +1995,60 @@ pub(crate) fn burn_links(way: &WayIn, ask: &AskId) {
     }
 }
 
-/// How long the hub waits before each new try at a link it could not take
-/// down ([`keep_in_app`]). After the last, the hub's next start tries again
-/// ([`listen`]).
-const TAKE_DOWN_AGAIN: [Duration; 5] = [Duration::from_secs(1), Duration::from_secs(5), Duration::from_secs(30), Duration::from_secs(120), Duration::from_secs(600)];
+/// Carries out every answer no hub heard, as the hub starts ([`listen`]).
+async fn catch_up(weak: &Weak<WayIn>) -> Result<(), String> {
+    let Some(way) = weak.upgrade().filter(|way| way.has_cards()) else { return Ok(()) };
+    let missed = way.cards()?.blocking(|store| store.asked_about_cards()).await??;
+    let undone = always_back_everywhere(&way).await;
+    drop(way);
+    for ask in missed {
+        let Some(way) = weak.upgrade() else { return Ok(()) };
+        keep_in_app(&way, &ask).await;
+        if let Err(why) = retire(&way, &ask).await {
+            eprintln!("pill-hub: cards: whether {ask} is over was not read: {why}");
+        }
+    }
+    undone
+}
+
+/// One try of [`catch_up`]: false when it failed, and is to be made again.
+async fn try_catch_up(weak: &Weak<WayIn>) -> bool {
+    catch_up(weak).await.map_err(|why| eprintln!("pill-hub: cards: the answers given while the hub was stopped were not all carried out: {why}")).is_ok()
+}
+
+/// The later tries of [`catch_up`], in a task of their own: answers given
+/// meanwhile are heard all the same.
+fn catch_up_later(weak: &Weak<WayIn>) {
+    let Some(trying) = weak.upgrade().map(|way| way.card_tries.clone()) else { return };
+    let weak = weak.clone();
+    tokio::spawn(async move {
+        let _trying = trying;
+        for wait in TRY_AGAIN {
+            tokio::time::sleep(wait).await;
+            if try_catch_up(&weak).await {
+                return;
+            }
+        }
+        eprintln!("pill-hub: cards: the answers given while the hub was stopped are not tried again till its next start");
+    });
+}
+
+/// How many tasks wait to try again what an answer says of a card, or what
+/// the hub missed while it was stopped ([`TRY_AGAIN`]): none once each has
+/// been carried out, or given up on.
+pub fn tries_waiting(way: &WayIn) -> usize {
+    Arc::strong_count(&way.card_tries) - 1
+}
+
+/// How long the hub waits before each new try at what an answer says that it
+/// could not carry out ([`keep_in_app`], [`catch_up`]). After the last, the
+/// hub's next start tries again ([`listen`]).
+const TRY_AGAIN: [Duration; 5] = [Duration::from_secs(1), Duration::from_secs(5), Duration::from_secs(30), Duration::from_secs(120), Duration::from_secs(600)];
 
 /// Carries `ask`'s answer out on its card's link ([`kept_in_app`]). One that
 /// fails is tried again on its own, the caller never held up: left, the link
-/// would stay public against the member's word till the hub's next start.
+/// would stay public, or blanket approval on, against the member's word till
+/// the hub's next start.
 async fn keep_in_app(way: &WayIn, ask: &AskId) {
     if !try_keep_in_app(way, ask).await {
         keep_in_app_later(way, ask.clone());
@@ -2026,8 +2058,10 @@ async fn keep_in_app(way: &WayIn, ask: &AskId) {
 /// The later tries of [`keep_in_app`], in a task of their own.
 fn keep_in_app_later(way: &WayIn, ask: AskId) {
     let Some(me) = way.me.get().cloned() else { return };
+    let trying = way.card_tries.clone();
     tokio::spawn(async move {
-        for wait in TAKE_DOWN_AGAIN {
+        let _trying = trying;
+        for wait in TRY_AGAIN {
             tokio::time::sleep(wait).await;
             // Each try reads the answer anew: a yes given since stands.
             let Some(way) = me.upgrade() else { return };
@@ -2035,22 +2069,13 @@ fn keep_in_app_later(way: &WayIn, ask: AskId) {
                 return;
             }
         }
-        eprintln!("pill-hub: cards: the link {ask} keeps in Pill is not tried again till the hub's next start");
+        eprintln!("pill-hub: cards: what {ask} says now is not tried again till the hub's next start");
     });
 }
 
 /// One try of [`keep_in_app`]: false when it failed, and is to be made again.
 async fn try_keep_in_app(way: &WayIn, ask: &AskId) -> bool {
-    match kept_in_app(way, ask).await {
-        // Its native app cards say it is no longer shared.
-        Ok(Some(card)) => channel::push_live(way, &card.id),
-        Ok(None) => {}
-        Err(why) => {
-            eprintln!("pill-hub: cards: the link {ask} keeps in Pill was not taken down: {why}");
-            return false;
-        }
-    }
-    true
+    kept_in_app(way, ask).await.map_err(|why| eprintln!("pill-hub: cards: what {ask} says now was not carried out: {why}")).is_ok()
 }
 
 /// How long a *Decline* on an ask about a card may still be taken back and
@@ -2136,64 +2161,88 @@ async fn keep_voided_always(way: &WayIn, voided: Vec<(AskId, ThreadId)>) {
 /// *Decline*, or no answer any more (taken back), where this ask's yes let
 /// the link out ([`store::Approval::opened_at`]), never on one that opened
 /// nothing. The card's public link, if it has one, is off from here on, and
-/// the card is in Pill alone; answers the card then. Every other approval
-/// about it is spent with it. A link the member said yes to later stays out:
-/// after *Keep in-app only*, or after the yes a *Decline* or an undo takes
-/// back. An *Always* that is his answer no more takes the blanket approval
-/// it turned on with it ([`always_back`]).
-async fn kept_in_app(way: &WayIn, ask: &AskId) -> Result<Option<Card>, String> {
+/// the card is in Pill alone. Every other approval about it is spent with
+/// it. A link the member said yes to later stays out: after *Keep in-app
+/// only*, or after the yes a *Decline* or an undo takes back. An *Always*
+/// that is his answer no more takes the blanket approval it turned on with
+/// it ([`always_back`]). Either of the two that fails never keeps the other
+/// from being done.
+async fn kept_in_app(way: &WayIn, ask: &AskId) -> Result<(), String> {
     if !way.has_cards() {
-        return Ok(None);
+        return Ok(());
     }
     // Not opened is a failure, tried again: never "no card".
     let cards = way.cards()?;
     let key = ask.clone();
-    let Some(id) = cards.blocking(move |store| store.asks_about(&key)).await?? else { return Ok(None) };
+    let Some(id) = cards.blocking(move |store| store.asks_about(&key)).await?? else { return Ok(()) };
     // Held from the read to the write, as every change of the card is.
     let _held = cards.lock_card(&id).await;
     let key = ask.clone();
-    let Some(row) = way.record.read(move |store| store.find::<Ask>(key.as_str())).await.map_err(|err| err.to_string())? else { return Ok(None) };
+    let Some(row) = way.record.read(move |store| store.find::<Ask>(key.as_str())).await.map_err(|err| err.to_string())? else { return Ok(()) };
     let says = share_answer(&row, ask).ok().map(|(how, _)| how);
     let (key, about) = (ask.clone(), id.clone());
     let (card, spent) = cards.blocking(move |store| Ok::<_, String>((store.get(&about)?, store.approval(&key)?))).await??;
-    if let Some(card) = card.filter(|_| says != Some(Answered::Always)) {
-        always_back(way, card.project.as_ref()).await;
-    }
+    let undone = match card.filter(|_| says != Some(Answered::Always)) {
+        Some(card) => always_back(way, card.project.as_ref()).await,
+        None => Ok(()),
+    };
     let keeps = says == Some(Answered::InAppOnly);
     let since = match says {
-        Some(Answered::AllowOnce | Answered::Always) => return Ok(None),
-        Some(Answered::InAppOnly) => answered_at(&row),
-        None => match spent.and_then(|spent| spent.opened_at) {
-            Some(at) => at,
-            None => return Ok(None),
-        },
+        Some(Answered::AllowOnce | Answered::Always) => None,
+        Some(Answered::InAppOnly) => Some(answered_at(&row)),
+        None => spent.and_then(|spent| spent.opened_at),
     };
+    let off = match since {
+        Some(since) => take_in(way, &cards, &id, ask, keeps, since, row.thread.as_ref().filter(|_| keeps)).await,
+        None => Ok(false),
+    };
+    if off == Ok(true) {
+        // Its native app cards say it is no longer shared.
+        channel::push_live(way, &id);
+    }
+    match (off, undone) {
+        (Err(link), Err(blanket)) => Err(format!("{link}; {blanket}")),
+        (off, undone) => off.and(undone),
+    }
+}
+
+/// The part of [`kept_in_app`] on the card itself, held by the caller:
+/// whether its link was out and is off now. `keeps`: `ask` says *Keep in-app
+/// only* now; else its yes was taken back. `since`: when he said the one, or
+/// gave the other. `told`: as [`withdraw_spent`] takes it.
+async fn take_in(way: &WayIn, cards: &Cards, id: &CardId, ask: &AskId, keeps: bool, since: Millis, told: Option<&ThreadId>) -> Result<bool, String> {
     let (now, key, about) = (cards.now(), ask.clone(), id.clone());
-    let (kept, voided) = cards
+    let (off, voided) = cards
         .blocking(move |store| {
             let (ask, id) = (key, about);
             if store.shared_since(&id, since)? {
-                return store.spend_approval(&ask, &id).map(|()| (None, Vec::new()));
+                return store.spend_approval(&ask, &id).map(|()| (false, Vec::new()));
             }
             // In Pill already since that yes was taken back: what was asked
             // about it after is not this answer's to end.
             if !keeps && store.kept_in(&id)? {
-                return Ok((None, Vec::new()));
+                return Ok((false, Vec::new()));
+            }
+            // Nor where it was kept in Pill since he said so (`kept_since`
+            // is after a time; the same millisecond counts here): by an
+            // earlier try, or by the agent's own call on this answer.
+            if keeps && store.kept_since(&id, since.saturating_sub(1))? {
+                return store.spend_approval(&ask, &id).map(|()| (false, Vec::new()));
             }
             let voided = store.unspent_about(&id)?;
             let out = match store.get(&id)? {
                 Some(card) if card.visibility == CardVisibility::PublicLink && card.revoked_at.is_none() && !store.released(&id)? => card,
-                _ => return store.say_kept(&id, now).map(|()| (None, voided)),
+                _ => return store.say_kept(&id, now).map(|()| (false, voided)),
             };
             let read = out.version;
             let card = Card { visibility: CardVisibility::InAppOnly, password_epoch: out.password_epoch.saturating_add(1), version: read.saturating_add(1), updated_at: now, ..out };
             let word = store::Word { approval: Some(&ask), again: true, ..store::Word::default() };
-            store.put_over(&card, Some(read), None, word).map(|kept| (Some(kept), voided)).map_err(|why| why.to_string())
+            store.put_over(&card, Some(read), None, word).map(|_| (true, voided)).map_err(|why| why.to_string())
         })
         .await??;
     keep_voided_always(way, voided).await;
-    withdraw_spent(way, &cards, &id, row.thread.as_ref().filter(|_| keeps), ask).await;
-    Ok(kept)
+    withdraw_spent(way, cards, id, told, ask).await;
+    Ok(off)
 }
 
 /// Whether the approval a change names was *Keep in-app only* for this very
@@ -2278,7 +2327,11 @@ async fn keep_always(way: &WayIn, project: Option<&ProjectId>, ask: &AskId) {
         mark_always(way, ask, None).await;
     }
     // Taken back as it was turned on: heard before there was any to end.
-    always_back(way, project).await;
+    // Where that fails, the later tries of this ask's answer end it.
+    if let Err(why) = always_back(way, project).await {
+        eprintln!("pill-hub: cards: whether {ask} still allows a blanket approval was not carried out: {why}");
+        keep_in_app_later(way, ask.clone());
+    }
 }
 
 /// Keeps which answer's *Always* was carried out ([`store::Store::mark_always`]).
@@ -2297,19 +2350,14 @@ async fn mark_always(way: &WayIn, ask: &AskId, given: Option<u64>) {
 /// nothing on, the one that turned it on no less. That one alone stands with
 /// no mark too, as from before they were kept: else a hub's first start with
 /// them would turn off what he allowed. One he set himself since stays as he
-/// set it.
-async fn always_back(way: &WayIn, project: Option<&ProjectId>) {
+/// set it. An error leaves it on: the caller sees that it is tried again.
+async fn always_back(way: &WayIn, project: Option<&ProjectId>) -> Result<(), String> {
+    if !way.has_cards() {
+        return Ok(());
+    }
     // Each was marked before it turned anything on.
-    let carried = match way.cards_kept() {
-        Some(cards) => {
-            let scope = project.cloned();
-            match cards.blocking(move |store| store.always_in(scope.as_ref())).await.and_then(|carried| carried) {
-                Ok(carried) => carried,
-                Err(why) => return eprintln!("pill-hub: cards: the approvals a blanket approval stands on were not read: {why}"),
-            }
-        }
-        None => return,
-    };
+    let scope = project.cloned();
+    let carried = way.cards()?.blocking(move |store| store.always_in(scope.as_ref())).await.and_then(|carried| carried).map_err(|why| format!("the approvals a blanket approval stands on were not read: {why}"))?;
     let scope = project.cloned();
     let over = way
         .record
@@ -2333,27 +2381,24 @@ async fn always_back(way: &WayIn, project: Option<&ProjectId>) {
             }
             Ok(Some((set.actor, ask)))
         })
-        .await;
-    let (by, ask) = match over {
-        Ok(Some(over)) => over,
-        Ok(None) => return,
-        Err(why) => return eprintln!("pill-hub: cards: whether a blanket approval was taken back was not read: {why}"),
-    };
-    if let Err(why) = way.send(by, Some(format!("{ALWAYS_BACK_COMMAND}{ask}")), "card.set_public_links", json!({ "project": project, "allow": false }), Vec::new()).await {
-        eprintln!("pill-hub: cards: a blanket approval taken back was not turned off: {why}");
-    }
+        .await
+        .map_err(|why| format!("whether a blanket approval was taken back was not read: {why}"))?;
+    let Some((by, ask)) = over else { return Ok(()) };
+    let off = way.send(by, Some(format!("{ALWAYS_BACK_COMMAND}{ask}")), "card.set_public_links", json!({ "project": project, "allow": false }), Vec::new()).await;
+    off.map(|_| ()).map_err(|why| format!("a blanket approval taken back was not turned off: {why}"))
 }
 
-/// [`always_back`] in every scope, for one taken back that no hub heard.
-async fn always_back_everywhere(way: &WayIn) {
+/// [`always_back`] in every scope, for one taken back that no hub heard. One
+/// that fails keeps no other from being looked at; the first is the error.
+async fn always_back_everywhere(way: &WayIn) -> Result<(), String> {
     let on = way.record.read(|store| Ok(store.all::<Project>()?.into_iter().filter(|project| project.settings.allow_public_pill_links).map(|project| project.id).collect::<Vec<_>>())).await;
-    let on = on.unwrap_or_else(|why| {
-        eprintln!("pill-hub: cards: the projects with blanket approval on were not read: {why}");
-        Vec::new()
-    });
+    let on = on.map_err(|why| format!("the projects with blanket approval on were not read: {why}"))?;
+    let mut all = Ok(());
     for project in on.iter().map(Some).chain([None]) {
-        always_back(way, project).await;
+        let one = always_back(way, project).await;
+        all = all.and(one);
     }
+    all
 }
 
 fn asked_answer(ask: &AskId, tool: &str) -> String {

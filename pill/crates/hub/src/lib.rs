@@ -854,6 +854,7 @@ impl Hub {
             mcp: std::sync::OnceLock::new(),
             deliverable_providers: std::sync::OnceLock::new(),
             cards: std::sync::OnceLock::new(),
+            card_tries: Arc::default(),
             deliverables: std::sync::OnceLock::new(),
             tool_payloads: Arc::default(),
             stood_down: stale_work::StoodDownLedger::new(),

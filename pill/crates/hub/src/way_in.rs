@@ -247,6 +247,9 @@ pub struct WayIn {
     /// The hub's `pill.link` cards, opened the first time they are wanted
     /// (`crate::cards`).
     pub(crate) cards: OnceLock<Arc<crate::cards::Cards>>,
+    /// Held once more by each task that waits to try again what an answer
+    /// says of a card ([`crate::cards::tries_waiting`]).
+    pub(crate) card_tries: Arc<()>,
     /// Deliverables' bytes as the tools read them, once the tools are made:
     /// a deliverable with no revision yet is given its first from them
     /// ([`crate::deliverables::ensure_initial_revisions`]).

@@ -135,7 +135,7 @@ impl Keys {
             return Err("a synced item names its source".into());
         }
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(|err| err.to_string())?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let existed: bool = tx.query_row("SELECT 1 FROM secret WHERE name = ?1", [name], |_| Ok(())).optional().map_err(|err| err.to_string())?.is_some();
         let version = Self::next_version(&tx, name)?;
         let (sealed, locked) = self.sealed_for_vault(&tx, name, version, value, None)?;
