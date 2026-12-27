@@ -969,6 +969,44 @@ fn every_built_ins_blocked_substring_holds_split_by_a_break_and_multi_line_value
     assert!(read > 0, "a built-in that names one was read");
 }
 
+/// Every built-in's `runtime.blocked_arg_prefixes`, read from its own
+/// manifest: each one split at any place by a tab, CR or LF is refused, and
+/// queries, messages, JSON and rules over several lines still pass.
+#[test]
+fn every_built_ins_blocked_prefix_holds_split_by_a_break_and_multi_line_values_pass() {
+    let query = "SELECT account,\n\tsum(position) AS total\nFROM year = 2026\nWHERE account ~ '^Expenses:'\nGROUP BY account\nORDER BY total DESC;\n";
+    let body = "Hi Sam,\r\n\r\nThe total is $50 (was $45).\r\n\t* {name}: see https://example.com/notes\r\n/start\r\n.done\r\n\r\nThanks,\r\nAlex\r\n";
+    let front = "---\ntitle: $x\nlink: /start\n---\nHello\n";
+    let json = "{\n\t\"displayName\": \"Costs $5\",\n\t\"path\": \"/a\"\n}\n";
+    let rule = "# One rule.\nrules:\n  - id: no-eval\n    pattern: eval(...)\n    message: Never eval.\n    languages: [python]\n";
+    let mut read = 0;
+    for entry in std::fs::read_dir(integrations_dir()).unwrap().flatten().filter(|entry| entry.path().join("pill-plugin.json").is_file()) {
+        let folder = entry.file_name().to_string_lossy().into_owned();
+        let (manifest, _) = load(&folder);
+        if manifest.runtime.blocked_arg_prefixes.is_empty() {
+            continue;
+        }
+        read += 1;
+        for prefix in &manifest.runtime.blocked_arg_prefixes {
+            for at in (0..=prefix.len()).filter(|at| prefix.is_char_boundary(*at)) {
+                for dropped in ["\t", "\r", "\n", "\r\n\t"] {
+                    let value = format!("{}{dropped}{}y", &prefix[..at], &prefix[at..]);
+                    for word in [value.clone(), format!("--value={value}"), format!("-v{value}")] {
+                        let argv = vec!["cmd".to_owned(), word];
+                        assert!(matches!(check_blocked_arg_prefixes(&manifest, &argv), Err(RunnerError::BlockedArgPrefix { .. })), "{folder}: {argv:?} is refused");
+                    }
+                }
+            }
+        }
+        for text in [query, body, front, json, rule] {
+            for argv in [vec!["cmd".to_owned(), text.to_owned()], vec!["cmd".to_owned(), format!("--value={text}")]] {
+                assert!(check_blocked_arg_prefixes(&manifest, &argv).is_ok(), "{folder}: {argv:?} passes");
+            }
+        }
+    }
+    assert!(read > 0, "a built-in that names one was read");
+}
+
 /// Only Pandoc names `runtime.blocked_flag_value_suffixes` (its no-dot Lua
 /// writer, `read_only_output_fences_hold`): a new one is looked at here.
 #[test]

@@ -110,6 +110,10 @@ const REFUSED: &[&[&str]] = &[
     &["seq", "http://example.com/x.fa"],
     &["seq", "HTTPS://example.com/x.fa"],
     &["grep", "--pattern-file=https://example.com/p.txt", "x.fa"],
+    // Split by what a URL parser drops, or after what it trims.
+    &["seq", "ht\ttp://example.com/x.fa"],
+    &["grep", "--pattern-file=https:\n//example.com/p.txt", "x.fa"],
+    &["seq", "\u{1}|touch x"],
 ];
 
 const RUN: &[&[&str]] = &[&["seq", "x.fa"], &["faidx", "x.fa", "-l", "regions.txt"], &["grep", "-p", "a|b", "x.fa"], &["seq", "-"], &["seq", "--quiet", "./https:/x.fa"]];

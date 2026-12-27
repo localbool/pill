@@ -7883,7 +7883,7 @@ fn the_any_node_scheme_audit_refuses_each_tools_schemes_and_keeps_its_words() {
         ),
         (
             "beancount",
-            &["csv:/etc/passwd", "csv:/etc/passwd?name=x", "beancount:/books/main.beancount", "csv:~/x.csv", "csv:../x.csv", "csv:\t/etc/passwd", "cs\tv:/etc/passwd", "beancount:\n/etc/passwd", "csv:.\r./x.csv", "CREATE TABLE x (a text) USING 'csv:/etc/passwd'", "CREATE TABLE x (a text) USING '/etc/passwd'"],
+            &["csv:/etc/passwd", "csv:/etc/passwd?name=x", "beancount:/books/main.beancount", "csv:~/x.csv", "csv:../x.csv", "csv:\t/etc/passwd", "cs\tv:/etc/passwd", "beancount:\n/etc/passwd", "csv:.\r./x.csv", "CREATE TABLE x (a text) USING 'csv:/etc/passwd'", "CREATE TABLE x (a text) USING '/etc/passwd'", "CREATE TABLE x (a text) USING ' /tmp/host/x.csv'", "CREATE TABLE x (a text) USING '\u{1}/tmp/host/x.csv'", "\u{1}/etc/passwd"],
             &[
                 ".errors",
                 "-f",

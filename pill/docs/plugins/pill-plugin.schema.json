@@ -2088,7 +2088,7 @@
         },
         "blocked_arg_prefixes": {
           "type": "array",
-          "description": "Value prefixes no word of a call may start with, alone or as a value inside it: `[\"|\", \"http://\", \"https://\"]` for a program that runs a file name starting with `|` as a command, or fetches one naming an address, wherever it opens a file (SeqKit's `xopen`). A word is refused when it, what follows any `=` or `@` in it, or (a single-dash word) what follows any of its characters starts with one, any ASCII case: `|cmd`, `--list=|cmd`, `-l|cmd`, `-jl|cmd`, `HTTPS://x`. Only the call's own words are read. A file name the program reads out of a file (a list of inputs) is not seen: block that flag with `blocked_flags`.",
+          "description": "Value prefixes no word of a call may start with, alone or as a value inside it: `[\"|\", \"http://\", \"https://\"]` for a program that runs a file name starting with `|` as a command, or fetches one naming an address, wherever it opens a file (SeqKit's `xopen`). A word is refused when it, what follows any `=` or `@` in it, or (a single-dash word) what follows any of its characters starts with one, any ASCII case: `|cmd`, `--list=|cmd`, `-l|cmd`, `-jl|cmd`, `HTTPS://x`. One split by a tab or a line break is refused too, since a URL parser drops them. Only the call's own words are read. A file name the program reads out of a file (a list of inputs) is not seen: block that flag with `blocked_flags`.",
           "uniqueItems": true,
           "items": {
             "type": "string",
@@ -2098,7 +2098,7 @@
         },
         "blocked_arg_substrings": {
           "type": "array",
-          "description": "For `mode: cli` alone: substrings no word of a call may hold anywhere, any ASCII case: `[\"${\"]` for a program that expands a value mid-word (the Stripe CLI reads `x${.env:STRIPE_API_KEY}` from `.env` and the environment), where no prefix rule sees it. Only the call's own words are read, and `--` hides nothing; the refusal names the substring alone, never the word.",
+          "description": "For `mode: cli` alone: substrings no word of a call may hold anywhere, any ASCII case: `[\"${\"]` for a program that expands a value mid-word (the Stripe CLI reads `x${.env:STRIPE_API_KEY}` from `.env` and the environment), where no prefix rule sees it. A word is also read with its tabs and line breaks dropped, as a URL parser reads it, so a substring split by one is refused too. Only the call's own words are read, and `--` hides nothing; the refusal names the substring alone, never the word.",
           "uniqueItems": true,
           "items": {
             "type": "string",

@@ -367,12 +367,13 @@ keeps the defaults.
   is refused there, as on `remote_mcp`.
 - `blocked_arg_prefixes` lists value prefixes no word of a call may start
   with (`["|", "http://", "https://"]`), for a program that reads a file
-  name as a command or an address. See
-  [blocked value prefixes](#security-and-packaging-rules).
+  name as a command or an address. One split by a tab or a line break is
+  refused too. See [blocked value prefixes](#security-and-packaging-rules).
 - `blocked_arg_substrings` (a `cli` only) lists substrings no word of a
   call may hold anywhere (`["${"]`), for a program that expands a value
   mid-word (the Stripe CLI's `x${.env:KEY}`), where no prefix rule sees
-  it. See [blocked substrings](#security-and-packaging-rules).
+  it. One split by a tab or a line break is refused too. See
+  [blocked substrings](#security-and-packaging-rules).
 - `blocked_flag_value_suffixes` (a `cli` only) lists flag values no call
   may pass ending in a suffix (`{"flag": "-t", "suffix": "lua",
   "strip_after": ["+", "-"]}`), for a program that picks what to run from
@@ -1437,9 +1438,11 @@ sheet.
   is 1 to 32 characters with no whitespace, never starting with `-`. A
   word of the call is refused when it, what follows any `=` or `@` in it,
   or (a single-dash word) what follows any of its characters starts with
-  one, without regard to ASCII case and after leading whitespace: so
-  `|cmd`, `--region-file=|cmd`, `-l|cmd`, `-jl|cmd` and `HTTPS://x` are
-  refused, while `a|b`, `--pattern=a|b` and `regions.txt` run. A
+  one, without regard to ASCII case and after leading whitespace and
+  control characters: so `|cmd`, `--region-file=|cmd`, `-l|cmd`, `-jl|cmd`
+  and `HTTPS://x` are refused, while `a|b`, `--pattern=a|b` and `regions.txt` run. A prefix
+  split by a tab or a line break is refused as well, since a URL parser
+  drops them (`ht<TAB>tp://x` is read as `http://x`). A
   single-dash word holding a prefix anywhere is refused too, since any of
   its characters may start an attached value: `-pa|b` is refused, so pass
   `-p a|b` instead. `--` hides nothing. Only the call's own words are
@@ -1456,7 +1459,9 @@ sheet.
   subcommand in `blocked_subcommands` too. For a `cli` alone,
   each entry is 1 to 64 characters with no whitespace, each once. A word
   of the call holding one anywhere, without regard to ASCII case, is
-  refused, naming only the substring, never the word. `--` hides
+  refused, naming only the substring, never the word. Each word is also
+  read with its tabs and line breaks dropped, as a URL parser reads it, so
+  a substring split by one (`/pr<TAB>oc/`) is refused too. `--` hides
   nothing. Only the call's own words are read: the manifest's own
   `runtime.args`, the profile's flag and the host's setup steps (sign-in,
   pairing) are never refused. The plugin runner, the hub and the hosting

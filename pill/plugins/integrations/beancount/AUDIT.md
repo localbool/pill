@@ -126,9 +126,9 @@ One thing these rules do not catch is a link made first (`ln -s /proc/self/envir
 
 ## Prefixed paths from another machine (`runtime.block_coder_paths`)
 
-`bean-query` takes a file with a prefix saying how to read it: `beancount:/books/main.beancount`, or `csv:/etc/passwd`, which reads any CSV-like file as a table (`CREATE TABLE ... USING 'csv:/x'` opens one too). A call from another machine or a sandbox was already refused a word starting with a host path, but `csv:/etc/passwd` starts with a letter and passed that check, leaving only the sandbox the run is held in. With `"block_coder_paths": true` such a call is refused any prefix aimed at a host path, any `:` or quote before one, and any `scheme://` address.
+`bean-query` takes a file with a prefix saying how to read it: `beancount:/books/main.beancount`, or `csv:/etc/passwd`, which reads any CSV-like file as a table (`CREATE TABLE ... USING 'csv:/x'` opens one too). A call from another machine or a sandbox was already refused a word starting with a host path, but `csv:/etc/passwd` starts with a letter and passed that check, leaving only the sandbox the run is held in. With `"block_coder_paths": true` such a call is refused any prefix aimed at a host path, any `:` or quote before one, and any `scheme://` address. Spaces and control characters before a path, at the start of a word or after a quote, hide nothing: `bean-query` drops them, so `USING ' /x.csv'` is refused as `USING '/x.csv'` is.
 
-Reports still pass, account names and dates included. From elsewhere, a query whose quoted text starts with `/`, `\`, `~` or `..` is refused as a path would be. A call on the member's own machine is not held to this. The manifest declares no `triggers`.
+Reports still pass, account names and dates included. From elsewhere, a query whose quoted text starts with `/`, `\`, `~` or `..`, after any spaces, is refused as a path would be. A call on the member's own machine is not held to this. The manifest declares no `triggers`.
 
 ## Encrypted files
 
