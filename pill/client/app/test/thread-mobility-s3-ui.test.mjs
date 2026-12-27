@@ -74,7 +74,7 @@ async function openVms(app, node) {
 
 async function openThread(app, thread) {
   await app.run(`__pill.go({ project: ${J(thread.project ?? null)}, screen: { kind: "thread", id: ${J(thread.id)} } })`);
-  await app.until(`!!document.querySelector('#th-title') && !!document.querySelector('.comp')`, 25_000);
+  await app.until(`!!document.querySelector('#th-title') && !!document.querySelector('.comp:not([data-parked] *)')`, 25_000);
 }
 
 /** The page as a person reads it: never "Node", never an id, never wider than the screen. */
@@ -100,7 +100,7 @@ function clean(m, what) {
  * name is cut short; and its padding, from its lock to one edge and from its name to the other.
  */
 const REST = `(() => {
-  const c = document.querySelector('.comp .pkc-lock'), n = c.querySelector('.u-mp-place-n'), r = c.getBoundingClientRect();
+  const c = document.querySelector('.comp:not([data-parked] *) .pkc-lock'), n = c.querySelector('.u-mp-place-n'), r = c.getBoundingClientRect();
   return {
     seen: c.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && r.width > 0,
     cut: n.scrollWidth > n.clientWidth,
@@ -374,22 +374,22 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
     step("the composer: a thread on Studio offers Where it runs mid-thread; the Isolated VM's discussion is locked, with why");
     // The demo's own threads stand on Studio and the others are in reach: the thread is never held to Studio by the page.
     await openThread(app, homeThread);
-    await app.until(`!!document.querySelector('.comp .pkc.plc') && !document.querySelector('.comp .pkc-lock')`, 20_000);
-    await app.run(`document.querySelector('.comp .pkc.plc').click(); true`);
+    await app.until(`!!document.querySelector('.comp:not([data-parked] *) .pkc.plc') && !document.querySelector('.comp:not([data-parked] *) .pkc-lock')`, 20_000);
+    await app.run(`document.querySelector('.comp:not([data-parked] *) .pkc.plc').click(); true`);
     await app.until(`[...document.querySelectorAll('.pkp.plp .pkh')].some((h) => h.textContent === 'Where it runs') && !!document.querySelector('.pkp.plp [role=listbox]')`, 15_000);
-    await app.run(`document.querySelector('.comp .pkc.plc').click(); true`);
+    await app.run(`document.querySelector('.comp:not([data-parked] *) .pkc.plc').click(); true`);
     await app.until(`!document.querySelector('.pkp.plp')`, 10_000);
     await openThread(app, discussion);
-    await app.until(`!!document.querySelector('.comp .pkc-lock[data-locked=vm]')`, 20_000);
-    const lock = await app.run(`(() => { const c = document.querySelector('.comp .pkc-lock'); return { label: c.getAttribute('aria-label'), text: c.textContent.trim(), icon: c.querySelector('use')?.getAttribute('href') }; })()`);
+    await app.until(`!!document.querySelector('.comp:not([data-parked] *) .pkc-lock[data-locked=vm]')`, 20_000);
+    const lock = await app.run(`(() => { const c = document.querySelector('.comp:not([data-parked] *) .pkc-lock'); return { label: c.getAttribute('aria-label'), text: c.textContent.trim(), icon: c.querySelector('use')?.getAttribute('href') }; })()`);
     assert.equal(lock.text, "Studio server · Isolated VM");
     assert.equal(lock.icon, "#i-lock");
     assert.match(lock.label, /^Where it runs: Studio server · Isolated VM, locked\. Stays in its Isolated VM$/);
-    await app.run(`document.querySelector('.comp .pkc-lock').click(); true`);
+    await app.run(`document.querySelector('.comp:not([data-parked] *) .pkc-lock').click(); true`);
     await app.until(`!!document.querySelector('.pkp-lock .pklk')`, 10_000);
     assert.deepEqual(await app.run(`[...document.querySelectorAll('.pkp-lock .pklk dd')].map((d) => d.textContent.trim())`), ["Studio server · Isolated VM", "Stays in its Isolated VM"]);
     assert.equal(await app.run(`document.querySelectorAll('.pkp-lock [role=listbox]').length`), 0, "nothing to pick");
-    await app.run(`document.querySelector('.comp .pkc-lock').click(); true`);
+    await app.run(`document.querySelector('.comp:not([data-parked] *) .pkc-lock').click(); true`);
     await app.until(`!document.querySelector('.pkp-lock')`, 10_000);
 
     step("the task's one-off target: a badge by name");
@@ -431,31 +431,31 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
         await tall(app, v, `04-provider-access-${tag}.png`);
 
         await openThread(app, homeThread);
-        await app.until(`!!document.querySelector('.comp .pkc.plc')`, 20_000);
+        await app.until(`!!document.querySelector('.comp:not([data-parked] *) .pkc.plc')`, 20_000);
         await openComposer(app);
-        await app.run(`document.querySelector('.comp .pkc.plc').click(); true`);
+        await app.run(`document.querySelector('.comp:not([data-parked] *) .pkc.plc').click(); true`);
         await app.until(`!!document.querySelector('.pkp.plp [role=listbox]')`, 15_000);
         await pause(300);
         clean(await app.run(CLEAN(`document.querySelector('.pkp.plp')`)), `${tag} Where it runs`);
         await app.shot(join(SHOTS, `05-composer-mobility-${tag}.png`));
-        await app.run(`document.querySelector('.comp .pkc.plc').click(); true`);
+        await app.run(`document.querySelector('.comp:not([data-parked] *) .pkc.plc').click(); true`);
         await app.until(`!document.querySelector('.pkp.plp')`, 10_000);
 
         await openThread(app, discussion);
-        await app.until(`!!document.querySelector('.comp .pkc-lock')`, 20_000);
+        await app.until(`!!document.querySelector('.comp:not([data-parked] *) .pkc-lock')`, 20_000);
         await openComposer(app);
-        const fit = await app.run(`(() => { const c = document.querySelector('.comp .pkc-lock'), r = c.getBoundingClientRect(); return { inside: r.left >= 0 && r.right <= innerWidth, h: Math.round(r.height) }; })()`);
+        const fit = await app.run(`(() => { const c = document.querySelector('.comp:not([data-parked] *) .pkc-lock'), r = c.getBoundingClientRect(); return { inside: r.left >= 0 && r.right <= innerWidth, h: Math.round(r.height) }; })()`);
         assert.equal(fit.inside, true, `${tag}: the locked chip inside the screen`);
         if (v.finger) assert.ok(fit.h >= 40, `${tag}: the locked chip takes a finger: ${fit.h}`);
         await pause(300);
         await app.shot(join(SHOTS, `06-composer-locked-vm-rest-${tag}.png`));
         assert.deepEqual(await app.run(REST), { seen: true, cut: false, ...EVEN(v) }, `${tag}: the Isolated VM's chip at rest`);
-        await app.run(`document.querySelector('.comp .pkc-lock').click(); true`);
+        await app.run(`document.querySelector('.comp:not([data-parked] *) .pkc-lock').click(); true`);
         await app.until(`!!document.querySelector('.pkp-lock .pklk')`, 10_000);
         await pause(300);
         clean(await app.run(CLEAN(`document.querySelector('.pkp-lock')`)), `${tag} locked`);
         await app.shot(join(SHOTS, `06-composer-locked-vm-${tag}.png`));
-        await app.run(`document.querySelector('.comp .pkc-lock').click(); true`);
+        await app.run(`document.querySelector('.comp:not([data-parked] *) .pkc-lock').click(); true`);
         await app.until(`!document.querySelector('.pkp-lock')`, 10_000);
 
         await app.run(`__pill.go({ project: ${J(item.project)}, screen: { kind: "outcome", id: ${J(item.outcome)}, item: ${J(item.id)} } })`);
@@ -476,7 +476,7 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
       const v = VIEWS[2], tag = `${v.name}-${theme}`;
       await at(app, v, mode);
       await openThread(app, homeThread);
-      await app.until(`!!document.querySelector('.comp .pkc-lock[data-locked=vm]') && !!document.querySelector('.comp .u-mp-chip')`, 20_000);
+      await app.until(`!!document.querySelector('.comp:not([data-parked] *) .pkc-lock[data-locked=vm]') && !!document.querySelector('.comp:not([data-parked] *) .u-mp-chip')`, 20_000);
       await openComposer(app);
       await pause(300);
       await app.shot(join(SHOTS, `08-composer-locked-vm-beside-model-${tag}.png`));
@@ -484,7 +484,7 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
       assert.deepEqual(rest, { seen: true, ...EVEN(v) }, `${tag}: the lock beside the model's chip`);
       // A long name may end in an ellipsis here, never past the chip's edge: the chip's own name and its sheet say it whole.
       const row = await app.run(`(() => {
-        const c = document.querySelector('.comp .pkc-lock'), n = c.querySelector('.u-mp-place-n'), m = document.querySelector('.comp .u-mp-chip'), a = m.getBoundingClientRect(), b = c.getBoundingClientRect();
+        const c = document.querySelector('.comp:not([data-parked] *) .pkc-lock'), n = c.querySelector('.u-mp-place-n'), m = document.querySelector('.comp:not([data-parked] *) .u-mp-chip'), a = m.getBoundingClientRect(), b = c.getBoundingClientRect();
         return { apart: a.right <= b.left || b.right <= a.left, inside: Math.min(a.left, b.left) >= 0 && Math.max(a.right, b.right) <= innerWidth, ends: getComputedStyle(n).textOverflow, whole: c.getAttribute('aria-label').includes('Studio server · Isolated VM'), shown: n.clientWidth, name: n.scrollWidth, model: m.textContent.trim() };
       })()`);
       step(`${tag}: ${row.shown} of the name's ${row.name}px shown beside ${row.model}${cut ? ", cut short" : ""}`);
@@ -558,17 +558,17 @@ test("a contact on the hub's own machine, named by its container: their conversa
         const tag = `${v.name}-${theme}`;
         await at(app, v, mode);
         await openThread(app, talk());
-        await app.until(`!!document.querySelector('.comp .pkc-lock[data-locked=contact]')`, 20_000);
+        await app.until(`!!document.querySelector('.comp:not([data-parked] *) .pkc-lock[data-locked=contact]')`, 20_000);
         await openComposer(app);
         // At rest first: on a phone the open sheet covers the composer.
         await pause(300);
         await app.shot(join(SHOTS, `08-composer-locked-contact-rest-${tag}.png`));
         assert.deepEqual(await app.run(REST), { seen: true, cut: false, ...EVEN(v) }, `${tag}: the chip at rest`);
-        await app.run(`document.querySelector('.comp .pkc-lock').click(); true`);
+        await app.run(`document.querySelector('.comp:not([data-parked] *) .pkc-lock').click(); true`);
         await app.until(`!!document.querySelector('.pkp-lock .pklk')`, 10_000);
         await pause(300);
         await app.shot(join(SHOTS, `08-composer-locked-contact-${tag}.png`));
-        const said = await app.run(`(() => { const c = document.querySelector('.comp .pkc-lock'), r = c.getBoundingClientRect(); return { chip: c.textContent.trim(), label: c.getAttribute('aria-label'), rows: [...document.querySelectorAll('.pkp-lock .pklk dd')].map((d) => d.textContent.trim()), inside: r.left >= 0 && r.right <= innerWidth }; })()`);
+        const said = await app.run(`(() => { const c = document.querySelector('.comp:not([data-parked] *) .pkc-lock'), r = c.getBoundingClientRect(); return { chip: c.textContent.trim(), label: c.getAttribute('aria-label'), rows: [...document.querySelectorAll('.pkp-lock .pklk dd')].map((d) => d.textContent.trim()), inside: r.left >= 0 && r.right <= innerWidth }; })()`);
         assert.deepEqual(said, { chip: "Pill hub", label: "Where it runs: Pill hub, locked. Set by the contact", rows: ["Pill hub", "Set by the contact"], inside: true }, tag);
         clean(await app.run(CLEAN(`document.querySelector('.pkp-lock')`)), `${tag} locked`);
 

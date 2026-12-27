@@ -7,14 +7,15 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import type { Json, Row } from "@pill/sync";
-import { lineReady, send, status, the, useHealth, usePage, usePicksLoaded, useRow, useRows, useRowsLoaded } from "../sync";
+import { lineReady, send, status, the, useHealth, usePage, usePicksLoaded, useRow, useRowsLoaded } from "../sync";
 import { sendSaid } from "../shell/sendSaid";
 import { needsPinOnReply, noteJoined } from "./messageable";
 import { effectiveThreadRole, inheritedTarget, placeWaitsOnRole, projectHiveRole } from "./execLocation";
 import { forgetPendingCreate, notePendingCreate, pendingCreate } from "./pendingCreate";
 import { STILL_SENDING, UNREACHED, watchSlowSend } from "./slowSend";
 import type { SlowSend } from "./slowSend";
-import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu";
+import { MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu";
+import { PaneMenu as Menu } from "./PaneMenu";
 import {
   TriggerMenu,
   TriggerMenuContent,
@@ -56,6 +57,8 @@ import type { Choice } from "./Picker";
 import { createdOn, effectiveEffort, effectiveSpeed, handoffOf, shownChoice, unaskedSpeed } from "./effortChoice";
 import { speedsOf } from "./pickRows";
 import { usePickerData } from "./pickerData";
+import { useSharedRows } from "./sharedRows";
+import { onPark, onUnpark, useParked, whileShown } from "./parked";
 import { shownHarness } from "../kit/modelPick";
 import { Bolts } from "../kit/ModelPicker";
 import { fallbacksOf } from "../settings/effortPick";
@@ -90,7 +93,7 @@ import { carried as carriedBy, refChip, vaultChip, vaultsAsLinks, withoutVaultCh
 import { holdComposer, registerComposer } from "./composerHold";
 import type { HeldComposer } from "./composerHold";
 import { openVaultAdd } from "../settings/vaultAddState";
-import { later, nothing } from "../kit/later";
+import { host, later, nothing } from "../kit/later";
 import { hubUpdating } from "../shell/Updating";
 import { MODIFIERS, focusGivenBack, watchKeysTaken } from "./keysTaken";
 import { MODAL } from "../shell/whatsNewState";
@@ -143,7 +146,6 @@ import { onSlashRegistryChange, scoreSlash, slashCommands } from "./slash/regist
 import type { SlashCommand, SlashContext, SlashEffects } from "./slash/registry";
 import { linesWord, snippetScope, snippetsOf } from "./slash/snippets";
 import type { Snippet } from "./slash/snippets";
-import { SnippetModal } from "./slash/SnippetModal";
 import type { SnippetStart } from "./slash/SnippetModal";
 import { addPaste, changePaste, clearPastes, ensurePastesInDraft, expandInlinePastes, forgetPastes, heldDraft, holdDraft, holdSentPastes, isSmartPaste, makePaste, normalizeLines, pasteChipFor, pasteMetrics, pasteOf, pastesFor, pastesIn, pruneOrphanPastes, restorePastes, takePastes } from "./smartPaste";
 import type { SmartPaste } from "./smartPaste";
@@ -172,6 +174,8 @@ type SlashData = { type: "group"; label: string; items: SlashItem[] }[];
 
 /** The `/vault` list: fetched after the first screen (`App.tsx`), its marks and the vault's with it. */
 export const VaultPicker = later(() => import("./slash/VaultPicker"), "VaultPicker", nothing);
+/** The snippets' modal: drawn only once opened, so it comes after the first screen too, or as it is opened if that is sooner. */
+export const SnippetModal = host(() => import("./slash/SnippetModal"), "SnippetModal");
 
 // A deliverable's notes that did not go to the thread Start made: they stay on the file, as drafts and queued replies.
 const NOTES_NOT_SENT = "Notes not sent. They're still on the file.";
@@ -955,6 +959,9 @@ export function Composer(props: {
    */
   onSent?: (resent?: boolean) => void;
 }): JSX.Element {
+  // Its thread's pane is kept out of sight (`parked.ts`): it hears no key or paste, takes no focus, and is no composer to
+  // put a chip in, until it is back on screen.
+  const parked = useParked();
   // Written from the draft's effect too.
   const [text, setText] = createSignal("", { ownedWrite: true });
   // Whether the words in the field were spoken (`dictation/signature.ts`): the draft's mark, kept with it (`drafts.ts`),
@@ -1012,6 +1019,17 @@ export function Composer(props: {
   // `onCleanup` inside a ref callback (CLEANUP_IN_FORBIDDEN_SCOPE, which halts a dev build).
   let unbox: (() => void) | undefined;
   onCleanup(() => unbox?.());
+  // The box's ring goes with a drag that ends anywhere on the page.
+  let ringOff: () => void = () => {};
+  whileShown(parked, () => {
+    const off = () => ringOff();
+    window.addEventListener("drop", off, true);
+    window.addEventListener("dragend", off, true);
+    return () => {
+      window.removeEventListener("drop", off, true);
+      window.removeEventListener("dragend", off, true);
+    };
+  });
   // A new discussion opened (or a thread with nothing in it yet), on a screen with a mouse or a trackpad: the words take
   // the focus as they are drawn, so typing starts at once, with no click first. Once only, never on a phone or a tablet
   // (its keyboard would slide up over what was just opened), and never from a field, a dialog or a menu that has it: a
@@ -1020,7 +1038,8 @@ export function Composer(props: {
   // The member went into a field, a dialog or a menu since the composer was drawn, or an inline rename gave the focus
   // back to its row or title (begun before the composer came or after): the focus is theirs, wherever it is by the
   // time the field is ready or the composer is told to try (`keysTaken.ts`).
-  const keysTaken = typeof document === "undefined" ? undefined : watchKeysTaken(document, TAKES_KEYS, (el) => !!box?.contains(el));
+  const watchKeys = () => (typeof document === "undefined" ? undefined : watchKeysTaken(document, TAKES_KEYS, (el) => !!box?.contains(el)));
+  let keysTaken = watchKeys();
   onCleanup(() => keysTaken?.stop());
   // Once it has taken the focus or given up, for good: nothing is watched for it any more. A composer not yet asked, or
   // still waiting for its field, keeps watching: it may be told to try later (a thread read in after it was drawn).
@@ -1080,7 +1099,7 @@ export function Composer(props: {
   // the frame is painted), and again each frame for a moment until the focus is in it: the field not there yet, or not
   // able to take it yet (the page inert while it first syncs, the editor not yet attached).
   const autoFocus = (tries: number) => {
-    if (autoFocused) return;
+    if (autoFocused || untrack(parked)) return;
     if (keysTaken?.taken() || focusGivenBack(document.activeElement)) {
       settle();
       return;
@@ -1110,6 +1129,17 @@ export function Composer(props: {
       queueMicrotask(() => autoFocus(0));
     },
   );
+  // Opened again from where it was kept: a thread with nothing in it yet takes the focus as it did when first opened.
+  onPark(parked, () => {
+    unmark?.();
+    settle();
+  });
+  onUnpark(parked, () => {
+    if (untrack(() => props.autoFocus) !== true) return;
+    autoFocused = false;
+    keysTaken = watchKeys();
+    queueMicrotask(() => autoFocus(0));
+  });
   // A phone's composer rests as one line while nobody writes in it, and opens its row of controls once the words have
   // the focus. A press on one of them takes the focus off the words (iOS gives it to no button), so it closes a moment
   // later, and never while something the composer opened is up.
@@ -1139,7 +1169,7 @@ export function Composer(props: {
       for (const f of files) field?.uploadPending(f);
     },
   };
-  onCleanup(takeStrayPastes(taker));
+  whileShown(parked, () => takeStrayPastes(taker));
   // The messages waiting for a turn to finish. One the thread draws as sent (sent while no turn ran, on its way to
   // the next) is not waiting.
   const queued = () => {
@@ -1168,7 +1198,7 @@ export function Composer(props: {
   const projectId = () => (props.thread ? (props.row ? str(props.row.project) : str(sentWith()?.project) || str(place().project)) : str(props.project)) || null;
   // The workspace's roles (and whether they are read yet): who a thread runs as decides where it runs, and in a project's
   // thread its roles are the tags (@) offered. Read before anything below reads them.
-  const rolesRead = useRowsLoaded("role", () => ({ kind: "role", order: [{ field: "name" }] }));
+  const rolesRead = useSharedRows("role");
   const roles = rolesRead.rows;
   // A new discussion in a project runs as its Hive (the hub starts every member's there), so it inherits Hive's
   // target before the project's; where the project's discussions are set to start (`home`) still comes first.
@@ -1390,8 +1420,8 @@ export function Composer(props: {
   // Tags (@): in a project's thread its roles, outside any its models, and in either the projects it can see. The text
   // decides what is tagged; a pick from the list says which of two with one name (a model two harnesses run, a role
   // and a project) it is.
-  const harnesses = useRows("harness", () => ({ kind: "harness", order: [{ field: "name" }] }));
-  const accountsRead = useRowsLoaded("account", () => ({ kind: "account" }));
+  const harnesses = useSharedRows("harness").rows;
+  const accountsRead = useSharedRows("account");
   const tagAccounts = accountsRead.rows;
   // Once read they stay known while they read again (a reconnect, a phone resumed), as the roles do above: the list is
   // not loaded then, but holds what it had. With any of them or the workspace row gone, they are not known until all are
@@ -1426,7 +1456,7 @@ export function Composer(props: {
       }),
     );
   });
-  const { rows: compartments, loaded: compartmentsLoaded } = useRowsLoaded("compartment", () => ({ kind: "compartment" }));
+  const { rows: compartments, loaded: compartmentsLoaded } = useSharedRows("compartment");
   const firstCandidates = createMemo(() =>
     inProject()
       ? roleCandidates(roles(), projectId())
@@ -1528,8 +1558,10 @@ export function Composer(props: {
   };
   /** Whether the list keeps this key. By the menu's own word for its own keys: `enterPast` may have shut it in this same press. */
   const listKeeps = (e: KeyboardEvent) => (isListKey(e) ? menu.isOpen() : listing());
-  window.addEventListener("keydown", enterPast, true);
-  onCleanup(() => window.removeEventListener("keydown", enterPast, true));
+  whileShown(parked, () => {
+    window.addEventListener("keydown", enterPast, true);
+    return () => window.removeEventListener("keydown", enterPast, true);
+  });
   /**
    * The list's own keys stop on every row it holds, those that wait for a name (`citeWaits`) too, which nobody sees: a
    * step that ended on one (the list has moved by now, `data-highlighted`) is taken again, the same way, until it ends on
@@ -1553,7 +1585,9 @@ export function Composer(props: {
     }
   };
   // Counted as shown while it is (`draftShown`): one more for each composer showing it, one less as it goes or moves on.
-  createEffect(draftKey, (key) => {
+  // Not while its pane is kept out of sight: the draft is then one of a thread not on screen.
+  createEffect(createMemo(() => (parked() ? null : draftKey())), (key) => {
+    if (key === null) return;
     shownDrafts.set(key, (shownDrafts.get(key) ?? 0) + 1);
     return () => {
       const n = (shownDrafts.get(key) ?? 1) - 1;
@@ -1694,6 +1728,7 @@ export function Composer(props: {
   };
   // The snippets' modal: shut, or open on the list or on the draft saved as a new one.
   const [snippetsOpen, setSnippetsOpen] = createSignal<SnippetStart | null>(null, { ownedWrite: true });
+  createEffect(snippetsOpen, (on) => void (on && SnippetModal.preload().catch(() => undefined)));
   // The vault's picker (`/vault`), over the composer.
   const [vaultOpen, setVaultOpen] = createSignal(false, { ownedWrite: true });
   // This composer, for what is opened over it and puts a chip back (`composerHold.ts`).
@@ -1706,7 +1741,7 @@ export function Composer(props: {
     insert: (chip, at) => field?.insertChip(chip, at),
     focus: (at) => field?.focus(true, at),
   };
-  onCleanup(registerComposer(held));
+  whileShown(parked, () => registerComposer(held));
   // Another draft shown under it (a new thread's place switched): the picker was the last one's.
   createEffect(draftKey, () => void setVaultOpen(false));
   // The model picker's own open (`Picker` `opener`), and whether `/model` opened it: its close gives the words the focus.
@@ -1980,6 +2015,9 @@ export function Composer(props: {
   // (and after a reload); the one left is kept first.
   createEffect(draftKey, (key) => {
     if (key !== shownKey) (flush(), flushDraftSync(shownKey));
+    openDraft(key);
+  });
+  function openDraft(key: string) {
     setHist(IDLE);
     histGen++;
     shownKey = key;
@@ -1993,6 +2031,12 @@ export function Composer(props: {
     setText(words);
     setEditing(null);
     field?.load(words);
+  }
+  // Back on screen, as opened again: the draft, never a past message left showing, and with what was written in it
+  // elsewhere meanwhile. A file still going into it, or a queued message being edited, is no draft yet: as it was left.
+  onUnpark(parked, () => {
+    if (untrack(editing) || field?.serialized().pending) return;
+    untrack(() => openDraft(shownKey));
   });
   // The draft's pastes changed in the store (here, in another tab, or an older copy put right): their chips follow.
   createEffect(
@@ -2050,15 +2094,29 @@ export function Composer(props: {
   const onHidden = () => document.visibilityState === "hidden" && flush();
   // Kept at once before a draft is moved (`transferDraft`), a word still being composed included (m5).
   onCleanup(onDraftFlush(flush));
-  window.addEventListener("pagehide", flush);
-  document.addEventListener("visibilitychange", onHidden);
-  onCleanup(() => {
+  // Kept as its thread goes out of sight, as when it closes; what the composer had opened over the page goes with it.
+  const putAway = () => {
     histGen++;
     flush();
     flushDraftSync(shownKey);
-    window.removeEventListener("pagehide", flush);
-    document.removeEventListener("visibilitychange", onHidden);
+  };
+  whileShown(parked, () => {
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", onHidden);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", onHidden);
+    };
   });
+  onPark(parked, () => {
+    putAway();
+    clearTimeout(restTimer);
+    setWriting(false);
+    setVaultOpen(false);
+    setSnippetsOpen(null);
+    if (untrack(listing)) menu.close();
+  });
+  onCleanup(putAway);
   const cites = () => citesFor(draftKey());
   // Passages quoted for this draft (`cites.ts`: from a selection in the thread, or a deliverable read beside it, maybe
   // while this composer was not drawn): each goes into the words at the caret, on its own line, the reply typed under
@@ -2066,7 +2124,8 @@ export function Composer(props: {
   // (the draft is stashed meanwhile): they wait for the draft to come back.
   const [fieldOn, setFieldOn] = createSignal(false, { ownedWrite: true });
   createEffect(
-    () => ({ list: cites(), key: draftKey(), on: fieldOn(), busy: !!editing() || browsingNow() }),
+    // Nor out of sight: they go in, and the caret after them, as the thread is back.
+    () => ({ list: cites(), key: draftKey(), on: fieldOn() && !parked(), busy: !!editing() || browsingNow() }),
     ({ list, key, on, busy }) => {
       if (!list.length || !on || busy || !field) return;
       let took = 0;
@@ -3211,9 +3270,13 @@ export function Composer(props: {
   // setup banner of a send refused then). Each is said once per appearance: a refusal cleared before its next try is said
   // again when refused again, and one that is not (the hub out of reach, `UNREACHED`) by `refuseAgain`.
   const sayNote = (words: () => string, urgent: (w: string) => boolean = () => false) =>
-    createEffect(words, (w, was) => {
-      if (w && w !== was) announce(w, urgent(w) ? { urgent: true } : undefined);
-    });
+    // Never for a thread kept out of sight: said as it comes back, with the note it is.
+    createEffect(
+      () => (parked() ? "" : words()),
+      (w, was) => {
+        if (w && w !== was) announce(w, urgent(w) ? { urgent: true } : undefined);
+      },
+    );
   sayNote(whyHandoff);
   sayNote(whyTarget);
   sayNote(whySent, (w) => w !== STILL_SENDING);
@@ -3374,8 +3437,7 @@ export function Composer(props: {
           el.addEventListener("focusout", left, true);
           el.addEventListener("compositionstart", composes, true);
           el.addEventListener("compositionend", composes, true);
-          window.addEventListener("drop", unring, true);
-          window.addEventListener("dragend", unring, true);
+          ringOff = unring;
           unbox = () => {
             el.removeEventListener("keydown", pastWaiting);
             sized.disconnect();
@@ -3385,8 +3447,6 @@ export function Composer(props: {
             el.removeEventListener("compositionstart", composes, true);
             el.removeEventListener("compositionend", composes, true);
             el.removeEventListener("drop", unring, true);
-            window.removeEventListener("drop", unring, true);
-            window.removeEventListener("dragend", unring, true);
           };
         }}
         class={[over() ? "comp drop" : "comp", props.palIn ? "desk-in" : "", voiceOn() ? "comp-rec" : "", steers() || props.ranAhead || stopping() ? "comp-run" : "", hasExtras() ? "comp-has" : "", rests() ? "comp-rest" : "", expanded() ? "comp-tall" : "", tall() || expanded() ? "comp-long" : ""].filter(Boolean).join(" ")}
@@ -3439,7 +3499,8 @@ export function Composer(props: {
             </button>
           </Show>
           <RichEditor
-            id="msg"
+            // One field on screen by that name: a composer kept out of sight gives it up.
+            id={parked() ? undefined : "msg"}
             label={`Message ${props.name}`}
             draft={draftKey()}
             // What a chip opens is shown for this thread, its notes on its draft; a new discussion's, only shown.

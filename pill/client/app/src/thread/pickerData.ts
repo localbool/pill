@@ -15,6 +15,7 @@ import type { Accessor } from "solid-js";
 import type { Row } from "@pill/sync";
 import type { Model } from "../model";
 import { useRows } from "../sync";
+import { SHARED_GRACE_MS, useSharedRows } from "./sharedRows";
 import { useAuthOf } from "../settings/accountsRead";
 import type { Auth } from "../settings/harnessAuth";
 import { routingRead } from "../settings/sourcesOn";
@@ -58,8 +59,8 @@ interface Kept {
 const shared = new WeakMap<Model, Kept>();
 
 function make(m: Model): PickerData {
-  const accounts = useRows("account", () => ({ kind: "account" }));
-  const harnesses = useRows("harness", () => ({ kind: "harness", order: [{ field: "name" }] }));
+  const accounts = useSharedRows("account").rows;
+  const harnesses = useSharedRows("harness").rows;
   const added = createMemo(() => harnesses().filter((h) => h.state !== "available").map((h) => str(h.name)));
   const icons = createMemo(() => new Map(harnesses().map((h) => [str(h.name), str(h.icon) || null] as const)));
   // By what the catalogue reads of it (on or off, where it answers, and the models it routes): the workspace row changes for many
@@ -107,12 +108,14 @@ export function usePickerData(m: Model): PickerData {
   k.users++;
   onCleanup(() => {
     k.users--;
-    // A screen that swaps one picker for another (a tab changed) keeps the watch: it stops only if none comes back.
-    setTimeout(() => {
+    // A screen that swaps one picker for another (a tab changed, a thread opened from a list) keeps the watch and the
+    // catalogue worked out from it: they go only if none comes back.
+    const gone = setTimeout(() => {
       if (k.users > 0 || shared.get(m) !== k) return;
       shared.delete(m);
       k.dispose();
-    }, 0);
+    }, SHARED_GRACE_MS);
+    (gone as { unref?: () => void }).unref?.();
   });
   return k.data;
 }

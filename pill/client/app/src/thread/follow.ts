@@ -640,6 +640,8 @@ export function createThreadFollow(o: {
     });
   };
   const mount = (opts: { end?: boolean } = {}) => {
+    // Mounted again (a pane come back on screen): laid out again, as far as is known, until its watch says otherwise.
+    paneShown = true;
     if (opts.end !== false) toEnd(true);
     // Every part of the thread is watched, not only its box: a reply's words as they stream and as their markdown and
     // code are drawn, a status row coming and going, the Desk and the composer growing. A resize is seen after layout
@@ -927,6 +929,12 @@ export function createThreadFollow(o: {
     el.addEventListener("focusin", focused, { passive: true });
     return () => {
       reads.delete(el);
+      // No longer heard: a finger or a button down now is lifted unheard, and holds nothing once it is mounted again; nor
+      // is the thread put at its end meanwhile.
+      paneShown = false;
+      pressed = false;
+      touching = 0;
+      touch = undefined;
       watchEnd = undefined;
       rehold = undefined;
       ro.disconnect();

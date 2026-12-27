@@ -778,7 +778,7 @@ describe("P2-2: a yes is checked against the hub's pins before it goes (#29370)"
     // The revision approved is the head as it is here, the hub's newer one included.
     assert.match(carry, /head: livePinOf\(l\.pin, loaded\(\)\.get\(l\.pin\.deliverable\), me\(\)\)\.pin\.head_revision \?\? loaded\(\)\.get\(l\.pin\.deliverable\)\?\.head\?\.id/);
     // Back to the tab: the pins read again at once, and the listeners let go with the pin.
-    assert.match(pin, /document\.addEventListener\("visibilitychange", refresh\);\s*window\.addEventListener\("focus", refresh\);\s*onCleanup\(\(\) => \{\s*document\.removeEventListener\("visibilitychange", refresh\);\s*window\.removeEventListener\("focus", refresh\);/);
+    assert.match(pin, /document\.addEventListener\("visibilitychange", refresh\);\s*window\.addEventListener\("focus", refresh\);\s*return \(\) => \{\s*document\.removeEventListener\("visibilitychange", refresh\);\s*window\.removeEventListener\("focus", refresh\);/);
     assert.match(pin, /if \(document\.visibilityState !== "visible" \|\| Date\.now\(\) - refreshedAt < REFRESH_GAP_MS\) return;\s*refreshedAt = Date\.now\(\);\s*setAgain\(\(n\) => n \+ 1\);/);
   });
 

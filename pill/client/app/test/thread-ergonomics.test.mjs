@@ -767,7 +767,7 @@ describe("the wiring, read from its source", () => {
     // A session's screenshot enlarged covers the pane though its strip stands beside it (`aria-modal="false"`).
     assert.match(hop, /if \(untrack\(stripPanel\) && sectionEl\?\.querySelector\("\.ssp-big"\)\) return;/);
     // Follow-up 3 N2: of two panes side by side, only the active one hops, the focus on the page too.
-    assert.match(hop, /if \(!dir \|\| covered\(\) \|\| untrack\(paneIdle\) \|\| !scroller\?\.isConnected \|\| untrack\(landmarks\)\.length === 0\) return;/);
+    assert.match(hop, /if \(!dir \|\| untrack\(hidden\) \|\| untrack\(paneIdle\) \|\| !scroller\?\.isConnected \|\| untrack\(landmarks\)\.length === 0\) return;/);
     // Ahead of the focus checks, so a focus on <body> (a tap on iPad that focuses nothing) never reaches the hop.
     const at = hop.indexOf("const at = ");
     const keys = hop.indexOf("e.preventDefault();");

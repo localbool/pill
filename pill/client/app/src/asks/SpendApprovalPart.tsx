@@ -28,6 +28,7 @@ import { release } from "./held";
 import { ANSWER_EARLIER, isInactiveRefusal } from "./refusal";
 import type { BeforeSend, EnsureActive } from "./AskCard";
 import { actionWord, amountWords, answeredStatus, countdown, howOften, readLinkSpend, resumesChip, settled, statusWord } from "./spendApproval";
+import { useParked } from "../thread/parked";
 import "../design/stripe-link.css";
 
 export { isLinkSpendPart } from "./spendApproval";
@@ -68,7 +69,8 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
   // The clock: once a second, only while it is open, unsettled and has an end.
   // Written in the effect below as it starts ticking (as `AskCard`'s clock is), so its first second is never stale.
   const [now, setNow] = createSignal(Date.now(), { ownedWrite: true });
-  const ticking = createMemo(() => !answer() && !settled(status()) && x().expiresAt !== null);
+  const parked = useParked();
+  const ticking = createMemo(() => !parked() && !answer() && !settled(status()) && x().expiresAt !== null);
   createEffect(ticking, (on) => {
     if (!on) return;
     setNow(Date.now());

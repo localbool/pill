@@ -10,10 +10,13 @@ import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { ThreadPane } from "../thread/Thread";
 import { useModel } from "../model";
-import { useRows } from "../sync";
+import { cancelWarmIntent, useRows, warm, warmIntent } from "../sync";
 import { Ic, now, str } from "../ui";
 import { shortAgo, lastTurnAt } from "./threadOrder";
 import { shieldHolder } from "./dragShield";
+import { onHubSwitch } from "./hubSwitch";
+import { KEEP_ALIVE_DESKTOP, KEEP_ALIVE_PHONE, NO_PANES, dropParked, keepPanes } from "./keptPanes";
+import type { KeptPanes } from "./keptPanes";
 import { searchableThread } from "../thread/search/model";
 import {
   activePane,
@@ -68,9 +71,27 @@ function contextOf(role: PaneRole): SplitPaneContext {
 export const primarySplit: SplitPaneContext = contextOf("primary");
 const secondarySplit: SplitPaneContext = contextOf("secondary");
 
-/** The thread the address opens, alone or as the first of two panes: what App.tsx draws at a thread. */
-export function PrimaryThreadPane(props: { id: string }): JSX.Element {
-  return <ThreadPane id={props.id} split={splitShown() ? primarySplit : undefined} />;
+/**
+ * The thread the address opens, alone or as the first of two panes, and those opened before it, kept mounted out of sight
+ * (`keptPanes.ts`) so going back to one draws it at once: what App.tsx draws, on every screen (`id` null where the screen
+ * is no thread's: all are out of sight then, and back from there is as fast).
+ *
+ * A thread is mounted once: one opened in the second pane is let go of here in the same moment. Another hub, or a
+ * sign-out, lets go of every one out of sight.
+ */
+export function PrimaryThreadPane(props: { id: string | null }): JSX.Element {
+  const active = createMemo(() => props.id);
+  const beside = createMemo(() => (splitShown() ? (shownSecondary()?.id ?? null) : null));
+  const [dropped, setDropped] = createSignal(0, { ownedWrite: true });
+  onCleanup(onHubSwitch(() => setDropped((n) => n + 1)));
+  let seen = untrack(dropped);
+  const kept = createMemo<KeptPanes>((was) => {
+    const now = dropped();
+    const from = now === seen ? (was ?? NO_PANES) : dropParked(was ?? NO_PANES, active());
+    seen = now;
+    return keepPanes(from, active(), phone() ? KEEP_ALIVE_PHONE : KEEP_ALIVE_DESKTOP, beside());
+  });
+  return <For each={kept().order}>{(id) => <ThreadPane id={id} parked={() => active() !== id} split={active() === id && splitShown() ? primarySplit : undefined} />}</For>;
 }
 
 /** A thread's project, in words: its project's name, or Home. */
@@ -171,6 +192,12 @@ function SplitPicker(props: { onClose: () => void; slot?: boolean }): JSX.Elemen
     return rankThreads(open, q(), recent(), [primary()?.id ?? null, shownSecondary()?.id ?? null]).slice(0, 40);
   });
   createEffect(q, (_, was) => void (was !== undefined && setSel(null)));
+  // The row the arrow keys rest on is the one Enter opens: warmed as a pointer resting on it would.
+  createEffect(sel, (id) => {
+    if (!id) return;
+    warmIntent(id);
+    return () => cancelWarmIntent(id);
+  });
   const at = createMemo(() => {
     const id = sel();
     const i = id ? items().findIndex((it) => it.id === id) : -1;
@@ -236,6 +263,9 @@ function SplitPicker(props: { onClose: () => void; slot?: boolean }): JSX.Elemen
               role="option"
               aria-selected={i() === at() ? "true" : "false"}
               onPointerMove={() => i() !== at() && setAt(i())}
+              onPointerEnter={() => warmIntent(it().id)}
+              onPointerLeave={() => cancelWarmIntent(it().id)}
+              onPointerDown={() => warm(it().id)}
               onClick={() => pick(i())}
             >
               <span class="sp-opt-t one">{it().title}</span>

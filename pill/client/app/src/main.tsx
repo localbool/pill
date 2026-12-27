@@ -589,7 +589,7 @@ async function begin(c: Config, mode: "ink" | "paper") {
       stage: async (phase: string | null, opts: { who?: string; since?: number; text?: string; said?: string; levels?: "demo" | null } = {}) => {
         const r = await import("./dictation/record");
         if (opts.levels !== undefined) r.standInLevels(opts.levels);
-        const who = opts.who ?? document.querySelector<HTMLElement>("form.comp [data-mic]")?.dataset.mic ?? null;
+        const who = opts.who ?? document.querySelector<HTMLElement>("form.comp:not([data-parked] *) [data-mic]")?.dataset.mic ?? null;
         return r.stage(phase as never, who, { since: opts.since, text: opts.text, said: opts.said });
       },
       levels: async (levels: "demo" | null) => (await import("./dictation/record")).standInLevels(levels),

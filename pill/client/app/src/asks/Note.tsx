@@ -179,7 +179,8 @@ function LeadBox(props: { text: string; id: string }): JSX.Element {
   const [more, setMore] = createSignal(false);
   let box: HTMLDivElement | undefined;
   const measure = () => {
-    if (box && !open()) setMore(box.scrollHeight > box.clientHeight + 1);
+    // Not laid out (out of sight): what it last measured stands.
+    if (box && box.clientHeight > 0 && !open()) setMore(box.scrollHeight > box.clientHeight + 1);
   };
   onSettled(() => {
     if (!box) return;

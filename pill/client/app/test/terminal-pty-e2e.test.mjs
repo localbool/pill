@@ -95,7 +95,7 @@ test("the standalone Terminal on a real PTY: shell, cd across routes, Ctrl+C, co
     if (threadId) {
       const t = rows(app.hub, "thread").find((r) => r.id === threadId);
       await app.run(`__pill.go({ project: ${J(t?.project ?? null)}, screen: { kind: "thread", id: ${J(threadId)} } })`);
-      await app.until(`!!document.querySelector('.thh [aria-label="More"]')`, 20_000);
+      await app.until(`!!document.querySelector('.th .thh [aria-label="More"]')`, 20_000);
       assert.ok(await press(app, ".thh button", /^More$/), ".thh button" + " pressed");
       await app.until(`!!document.querySelector('[data-slot=menu-content]:popover-open .mi')`, 8_000);
       const items = await app.run(`[...document.querySelectorAll('[data-slot=menu-content]:popover-open .mi')].map((m) => m.textContent.trim())`);
@@ -817,7 +817,7 @@ test("on a hub that does not offer the Terminal: no way to it, its address drawn
     const thread = await (async () => {
       for (const t of rows(app.hub, "thread").filter((t) => t.project && !t.archived).slice(0, 12)) {
         await app.run(`__pill.go({ project: ${J(t.project)}, screen: { kind: "thread", id: ${J(t.id)} } })`);
-        if (!(await app.until(`!!document.querySelector('.thh [aria-label="More"]')`, 10_000).then(() => true, () => false))) continue;
+        if (!(await app.until(`!!document.querySelector('.th .thh [aria-label="More"]')`, 10_000).then(() => true, () => false))) continue;
         assert.ok(await press(app, ".thh button", /^More$/), "More pressed");
         await app.until("!!document.querySelector('[data-slot=menu-content]:popover-open .mi')", 8_000);
         if (await app.run("!!document.querySelector('[data-slot=menu-content]:popover-open .mi[value=terminal], [data-slot=menu-content]:popover-open .mi[data-value=terminal]') || [...document.querySelectorAll('[data-slot=menu-content]:popover-open .mi')].some((m) => m.textContent.trim() === 'Terminal')")) return t.id;

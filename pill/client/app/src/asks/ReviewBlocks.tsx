@@ -663,7 +663,7 @@ function Compare(props: { block: Row; at: At }): JSX.Element {
       setMeasured(true);
     }
     const watch = new ResizeObserver(([e]) => {
-      if (!e) return;
+      if (!e || e.contentRect.width <= 0) return;
       setRoom(Math.round(e.contentRect.width));
       setMeasured(true);
     });

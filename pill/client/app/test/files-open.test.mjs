@@ -13,7 +13,7 @@ import { pageDrawn } from "./pdf-page-drawn.mjs";
 const lastAgent = `[...document.querySelectorAll('.th .ag')].at(-1)`;
 /** The turn that made the files: the one with the page drawn in it. */
 const lampTurn = `[...document.querySelectorAll('.th .ag')].find((a) => a.querySelector('.fdv iframe'))`;
-const comp = `document.querySelector('form.comp:has(button[aria-label="Attach"])')`;
+const comp = `document.querySelector('form.comp:not([data-parked] *):has(button[aria-label="Attach"])')`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const typeIn = (sel, value) => `(() => { const t = ${sel}; t.value = ${JSON.stringify(value)}; t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`;
 const button = (scope, text) => `[...${scope}.querySelectorAll('button')].find((b) => b.textContent.trim() === ${JSON.stringify(text)})`;

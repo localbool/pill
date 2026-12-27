@@ -218,7 +218,7 @@ test("P2-3: every recogniser that can lead to a frame reads the hub's shape; a r
   const t = source("thread/Thread.tsx");
   assert.match(t, /const tid = \(\) => \(isThreadId\(props\.id\) \? props\.id : null\);\s*const row = useRow\("thread", tid\);/);
   assert.match(t, /useThread\(tid\)/);
-  assert.match(t, /opensDiscussions\(\) && tid\(\) \?/);
+  assert.match(t, /opensDiscussions\(\) && hubTid\(\) \?/);
   assert.match(t, /const isolated = useIsolated\(tid\);/, "R2-M1: the Isolated VM read asks only for an id the hub parses");
   const oc = source("outcome/Outcome.tsx");
   assert.match(oc, /const real = \(\) => !isOther\(\) && isOutcomeId\(props\.id\);/);

@@ -25,6 +25,7 @@ import { ModelPicker } from "../kit/ModelPicker";
 import { readValue, sameValue } from "../kit/modelPick";
 import type { PickRow, PickValue } from "../kit/modelPick";
 import { isOn, serves } from "./modelHarnesses";
+import { onPark, useParked } from "./parked";
 import { usePickerData } from "./pickerData";
 import { rowsFor, withModel, withPlace } from "./pickRows";
 import { holdPage } from "./scrollHold";
@@ -351,8 +352,11 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
   // fits, whenever its width or their words change. Alone (no model to pick) the place's chip is never wider than its
   // row, so it is its name being cut short that says it does not fit, and the word is the one thing to give. A model's
   // name with no room to say it goes last, for its mark.
+  // Compared first (a memo: an effect runs again on any change it reads, equal or not): the rows behind these words are
+  // told again and again as threads are switched, and each fitting is several layouts.
+  const chipWords = createMemo(() => (placeShown() ? [props.modelless ? "alone" : "", props.value.model, props.value.effort, props.allowSpeed === false ? null : props.value.speed, props.allowSource ? props.value.source : null, placeChain()?.full ?? placeName()].join("\u0001") : null));
   createEffect(
-    () => (placeShown() ? [props.modelless ? "alone" : "", props.value.model, props.value.effort, props.allowSpeed === false ? null : props.value.speed, props.allowSource ? props.value.source : null, placeChain()?.full ?? placeName()].join("\u0001") : null),
+    chipWords,
     (words) => {
       if (words === null) return;
       const alone = words.startsWith("alone");
@@ -370,7 +374,15 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
       // Cut to a stub ("Choos…"), the model's name says nothing: its mark stands for it (`data-pk-mark`), in a row that
       // draws it so (a composer's, composer-next.css). So does the place's for its own, alone in its row.
       const stub = (e: HTMLElement | null) => cut(e) && e!.clientWidth < NAME_LEAST;
+      // Out of sight (a thread kept for coming back to, shell/keptPanes.ts) it has no width to fit: what it had is kept, and
+      // back at the same size nothing is tried again, each try being a layout. Asked meanwhile, it is fitted once back.
+      let away = false, asked = false, box = "";
       const fit = () => {
+        if (!row.getClientRects().length) {
+          asked = true;
+          return;
+        }
+        asked = false;
         let n = 0;
         row.dataset.pkFit = "0";
         delete row.dataset.pkMark;
@@ -381,7 +393,14 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
       // A web font that comes after the first paint changes the chips' widths, not the row's: read again once the faces
       // are in, and as any face loads later (`ready` may have settled before the chips' own face started, #51924 m1).
       const faces = afterFonts(row, fit);
-      const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => fit());
+      const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(([e]) => {
+        const { width, height } = e!.contentRect;
+        if (!width && !height) return void (away = true);
+        const same = away && !asked && box === `${width}x${height}`;
+        away = false;
+        box = `${width}x${height}`;
+        if (!same) fit();
+      });
       ro?.observe(row);
       return () => {
         faces();
@@ -393,6 +412,11 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
     },
   );
   const [lockOpen, setLockOpen] = createSignal(false);
+  // Its thread out of sight: closed, so a phone's sheet never holds the page still under the thread in its place.
+  onPark(useParked(), () => {
+    setPopOpen(false);
+    setLockOpen(false);
+  });
   // The lock gone (the thread moved, or its row came), its popover goes with it and never opens again by itself.
   createEffect(
     () => !!lock(),

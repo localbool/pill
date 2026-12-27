@@ -241,7 +241,7 @@ const PNG = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13];
 /** A file pasted into the words, as a screenshot is. */
 const paste = (name, mime = "image/png", size = 0) =>
   `(() => { const t = document.querySelector('#msg'); t.focus(); const d = new DataTransfer(); d.items.add(new File([${size ? `new Uint8Array(${size})` : `new Uint8Array(${J(PNG)})`}], ${J(name)}, { type: ${J(mime)} })); t.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); return true; })()`;
-const submit = `(document.querySelector('form.comp').requestSubmit(), true)`;
+const submit = `(document.querySelector('form.comp:not([data-parked] *)').requestSubmit(), true)`;
 const bubble = `document.querySelector('.th .msgs .me-up')`;
 const liveInside = `document.querySelectorAll(':is(#msg, .th-foot) :is([aria-live]:not([aria-live=off]), [role=status], [role=alert], [role=log], output)').length`;
 const pendingChip = `document.querySelector('#msg .ich[data-pending]')`;

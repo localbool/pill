@@ -49,6 +49,9 @@ export function the(): Pill {
   return pill;
 }
 
+/** The engine running now, or null before the first starts: to tell a watch of one from a watch of the one after it. */
+export const engine = (): Pill | null => pill;
+
 const [status, setStatus] = createSignal<Status | null>(null, { ownedWrite: true });
 export { status };
 
@@ -1250,7 +1253,7 @@ export function useHealth(): Accessor<Row | null | undefined> {
 
 /**
  * Threads the pointer rests on or the keyboard reaches are put on the worker's screen a moment early, so opening one
- * draws what is already here (`hive/warm.ts`): at most six held, each for 20 seconds after it was last warmed. A
+ * draws what is already here (`hive/warm.ts`): at most sixteen held, each for a minute after it was last warmed. A
  * pointer passing over waits 65ms (`warmIntent`) before it warms, so a sweep across the list opens nothing; focus and a
  * press warm at once (`warm`).
  */

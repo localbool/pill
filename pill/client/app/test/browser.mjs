@@ -835,7 +835,8 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
 export async function openComposer(app) {
   await app.until(`!!document.querySelector('.cmp > form.comp #msg')`, 15_000);
   await app.run(`(document.querySelector('.app.phn .cmp > form.comp #msg')?.focus(), true)`);
-  await app.until(`!document.querySelector('form.comp.comp-rest')`, 5_000);
+  // On screen alone: a thread kept out of sight for coming back to (`data-parked`) keeps its composer at rest.
+  await app.until(`!document.querySelector('form.comp.comp-rest:not([data-parked] *)')`, 5_000);
 }
 
 /** The `room` for a test or a screenshot script that wakes turns: the lean seed's first turns and its own, at once. */

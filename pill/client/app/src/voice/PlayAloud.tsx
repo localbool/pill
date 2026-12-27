@@ -3,7 +3,7 @@
 // answer (unless Settings says not to). The answer goes where a typed one
 // would: the thread's composer send, or the ask's answer in words.
 
-import { Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useModel } from "../model";
 import { send, useRow } from "../sync";
@@ -15,6 +15,7 @@ import type { SpokenFrom } from "../dictation/context";
 import { cancel, configured, owner, phase, since, stop, toggle } from "../dictation/record";
 import { withDictationSignature } from "../dictation/signature";
 import { canSpeak, speak, speaker, stopSpeaking } from "./speak";
+import { onPark, useParked } from "../thread/parked";
 
 let made = 0;
 
@@ -59,10 +60,13 @@ export function PlayAloud(props: { text: () => string; thread?: string; from?: S
     const t = setInterval(() => setNow(Date.now()), 500);
     return () => clearInterval(t);
   });
-  onCleanup(() => {
-    if (reading()) stopSpeaking();
-    if (owner() === me) cancel();
-  });
+  // Gone, or its thread put out of sight (another opened over it): nothing is read out, nor listened for, from there.
+  const hush = () => {
+    if (untrack(reading)) stopSpeaking();
+    if (untrack(owner) === me) cancel();
+  };
+  onCleanup(hush);
+  onPark(useParked(), hush);
   const plan = () => playAloudPlan({ thread: props.thread, from: props.from, onAnswer: props.onAnswer });
   const answer = (text: string) => {
     const t = text.trim();

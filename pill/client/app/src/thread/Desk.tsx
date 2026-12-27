@@ -120,6 +120,8 @@ export function Desk(props: DeskProps): JSX.Element {
       const sideW = widthFor(DESK.side, !!props.owner.harness);
       const anchor = host.querySelector<HTMLElement>(":scope>.cmp .comp") ?? box;
       const hr = host.getBoundingClientRect();
+      // Its pane out of sight: where it stood is where it stands as the pane is back.
+      if (hr.width === 0) return;
       const dr = box.getBoundingClientRect();
       const ar = anchor.getBoundingClientRect();
       // From the Desk's own box (the side owner is placed in it): the composer's left, and its floor below the Desk.

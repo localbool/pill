@@ -91,6 +91,8 @@ button.lnr-x:hover{background:var(--u-hover,var(--control));color:var(--u-text,v
    The thread's own parts stay mounted under it, hidden, so its place in the flow, its draft and what it watches are
    kept for Back. */
 .th[data-covered]>:not(.lns):not(.th-run):not(.th-run-flow):not(.tf-run):not(.lnp):not(.lnp-scrim){display:none !important}
+/* A thread kept mounted for coming back to (shell/keptPanes.ts): never drawn, whatever else says how it is laid out. */
+[data-parked]{display:none !important}
 .th .run-asked .sys-body{padding-inline-start:24px}
 /* "Asked by …": right to left its from arrow stands at the words' right, mirrored so it still points at them (as the
    provenance chips' arrow, legibility.css). Its line opens nothing, so thread-unified.css's open-fold rule never meets

@@ -22,7 +22,8 @@ function useWidth(initial = 560): [() => number, (el: HTMLElement) => void] {
     w,
     (el: HTMLElement) => {
       if (typeof ResizeObserver !== "function") return;
-      ro = new ResizeObserver(([e]) => e && setW(Math.max(200, Math.round(e.contentRect.width))));
+      // Out of sight (its thread kept for coming back to) it has no width: the one it was drawn at stands.
+      ro = new ResizeObserver(([e]) => e && e.contentRect.width > 0 && setW(Math.max(200, Math.round(e.contentRect.width))));
       ro.observe(el);
     },
   ];

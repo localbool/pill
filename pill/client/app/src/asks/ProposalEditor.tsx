@@ -22,6 +22,7 @@ import { pickedSpeed, speedWord } from "../kit/modelPick";
 import type { PickValue } from "../kit/modelPick";
 import { AtOnceStepper } from "../kit/AtOnceStepper";
 import { IconGrid } from "../shell/IconPicker";
+import { onPark, useParked } from "../thread/parked";
 import { usePickerData } from "../thread/pickerData";
 import type { PickerData } from "../thread/pickerData";
 import { heldOf, hold } from "./held";
@@ -188,6 +189,7 @@ export function AtOnceField(props: { label: string; role: string; value: number 
 export function IconChoice(props: { name: string; value: Row | null; onChange: (icon: Row | null) => void; disabled?: boolean }): JSX.Element {
   const icon = () => shownIcon(props.value);
   const [open, setOpen] = createSignal(false);
+  onPark(useParked(), () => setOpen(false));
   return (
     <Popover open={open()} onOpenChange={(o: boolean) => setOpen(o)} modal={phone() ? true : "trap-focus"} presentation={phone() ? "sheet" : "popover"}>
       <PopoverTrigger class="aki-icon" aria-label="Choose an icon" title="Choose an icon" aria-haspopup="dialog" disabled={props.disabled}>

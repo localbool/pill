@@ -135,7 +135,7 @@ test("a new workspace: the Assistant's first-run card, and a message sent before
     assert.equal(await app.run(`document.querySelector('#msg').value`), "Plan my week");
     assert.ok(!(await app.run(`location.hash.includes('/t/')`)), "still on Home");
     assert.equal(rows(app.hub, "thread").length, threadsBefore, "no dead thread");
-    assert.equal(await app.run(`document.querySelector('.cmpw[data-refused]')?.textContent ?? ''`), "", "no error beside the banner");
+    assert.equal(await app.run(`document.querySelector('.cmpw:not([data-parked] *)[data-refused]')?.textContent ?? ''`), "", "no error beside the banner");
     // Its button opens where the missing part is connected: Models' page in Settings, and Back home to the draft.
     await app.run(`document.querySelector('.sub-setup .btn').click()`);
     await app.until(`location.hash.startsWith('#/settings/models') && document.querySelector('.us-page #us-t')?.textContent.trim() === 'Models'`, 15_000);
@@ -161,7 +161,7 @@ test("a new workspace: the Assistant's first-run card, and a message sent before
     assert.equal(await app.run(`document.querySelector('#msg').value`), "Plan my week");
     assert.ok(!(await app.run(`location.hash.includes('/t/')`)), "still on Home");
     assert.equal(rows(app.hub, "thread").length, threadsBefore, "no dead thread");
-    assert.equal(await app.run(`document.querySelector('.cmpw[data-refused]')?.textContent ?? ''`), "", "no error beside the banner");
+    assert.equal(await app.run(`document.querySelector('.cmpw:not([data-parked] *)[data-refused]')?.textContent ?? ''`), "", "no error beside the banner");
 
     step("a late yes to a Home send: the words go, but nothing the member has since is taken or opened");
     // The hub's answer held back 1.5 s; what reaches the thread is counted, nothing else is sent to the hub.

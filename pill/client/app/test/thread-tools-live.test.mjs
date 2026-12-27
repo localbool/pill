@@ -136,6 +136,9 @@ async function liveThread(app, title, text = LIVE_ASK) {
 async function reopen(app, thread) {
   await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
   await app.until(`!document.querySelector('#th-title')`, 15_000);
+  // Made anew, not the pane kept for coming back to (shell/keptPanes.ts), which stands as it was left.
+  await app.run(`__pill.line.hubSwitched().then(() => true)`);
+  await app.until(`!document.querySelector('[data-parked]')`, 5_000);
   await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${JSON.stringify(thread)} } })`);
   await app.until(`!!document.querySelector('#th-title') && !!${fold}`, 15_000);
 }

@@ -662,7 +662,7 @@ test("discussion lines are never paired onto the wrong action while the device m
   assert.notEqual(withDiscussions(turns, two, { whole: false }), turns, "every one known: paired");
   const thread = source("thread/Thread.tsx");
   assert.match(thread, /withDiscussions\(withBackground\(readTurns\(\), jobs\(\)\), started\(\), \{ whole: !workingSetActive\(\) \|\| originComplete\(\) \}\)/);
-  assert.match(thread, /useHydrateChildren\(tid, \(\) => new Set\(started\(\)\.map\(\(t\) => t\.thread\)\), \{ archived: true \}\)/);
+  assert.match(thread, /useHydrateChildren\(hubTid, \(\) => new Set\(started\(\)\.map\(\(t\) => t\.thread\)\), \{ archived: true \}\)/);
 });
 
 test("a malformed thread route asks the hub for none of its children: both hooks read the parsed tid, never props.id", () => {
@@ -671,7 +671,8 @@ test("a malformed thread route asks the hub for none of its children: both hooks
   // The route's id as the hub parses it, null for a malformed one.
   assert.match(pane, /const tid = \(\) => \(isThreadId\(props\.id\) \? props\.id : null\);/);
   assert.match(pane, /useChildThreadsLoaded\(\s*tid,\s*\(\) => new Set<string>\(\),\s*\)/);
-  assert.match(pane, /useHydrateChildren\(tid, /);
+  assert.match(pane, /const hubTid = \(\) => \(painted\(\) \? tid\(\) : null\);/, "asked of the hub once the pane is drawn");
+  assert.match(pane, /useHydrateChildren\(hubTid, /);
   assert.doesNotMatch(pane, /useChildThreadsLoaded\(\s*\(\) => props\.id/, "never the raw route id");
   assert.doesNotMatch(pane, /useHydrateChildren\(\(\) => props\.id/, "never the raw route id");
   // And a null id reads nothing: no rows watched, no `threads.index` (`threadsStartedBy`) asked.

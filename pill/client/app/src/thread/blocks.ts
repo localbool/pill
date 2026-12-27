@@ -575,6 +575,23 @@ export function isLegacyChannelThread(row: Row | null | undefined): boolean {
   return typeof asst?.contact_id === "string" && asst.contact_id.length > 0 && asst.contact_tier !== "owner";
 }
 
+/**
+ * Each transcript's turns as last read, by the very list of pieces they were read from: the engine hands the page a new
+ * list with every change and never writes into one it gave, so the same list is the same transcript. A thread opened
+ * again, or read by two parts of its pane, is read once. Gone with the list itself.
+ */
+const readOf = new WeakMap<Piece[], { thread: string | undefined; legacy: boolean; turns: Turn[] }>();
+
+/** `read`, kept for the list of pieces it was read from. What it gives is shared: laid over (`keepTurns`), never written into. */
+export function readKept(pieces: Piece[], threadId?: string, opts?: ReadOpts): Turn[] {
+  const legacy = opts?.legacyChannel ?? false;
+  const had = readOf.get(pieces);
+  if (had && had.thread === threadId && had.legacy === legacy) return had.turns;
+  const turns = read(pieces, threadId, opts);
+  readOf.set(pieces, { thread: threadId, legacy, turns });
+  return turns;
+}
+
 export function read(pieces: Piece[], threadId?: string, opts?: ReadOpts): Turn[] {
   const legacyChannel = opts?.legacyChannel ?? false;
   const out: Turn[] = [];

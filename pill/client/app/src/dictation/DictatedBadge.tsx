@@ -5,6 +5,7 @@
 import { Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
+import { onPark, useParked } from "../thread/parked";
 import { Ic } from "../ui";
 
 /** What the mark's word says, heading and body. */
@@ -25,6 +26,7 @@ let made = 0;
 export function DictatedBadge(props: { class?: string }): JSX.Element {
   const id = `dict-${(++made).toString(36)}`;
   const [open, setOpen] = createSignal(false);
+  onPark(useParked(), () => setOpen(false));
   return (
     <Popover open={open()} onOpenChange={setOpen}>
       <PopoverTrigger

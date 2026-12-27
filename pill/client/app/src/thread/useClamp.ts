@@ -64,6 +64,8 @@ export function useClamp(open: () => boolean, reveal?: () => void) {
   const measure = () => {
     asked = 0;
     if (!el || !el.isConnected || open()) return;
+    // Not laid out (its thread out of sight): it holds neither more nor less than when it was last seen.
+    if (typeof el.getClientRects === "function" && el.getClientRects().length === 0) return;
     // Measured clamped: a box drawn whole for its few lines more is asked again as the clamp would have it.
     el.removeAttribute("data-whole");
     const over = height(el) - el.clientHeight;

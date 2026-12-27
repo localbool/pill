@@ -227,7 +227,7 @@ async function atRest(app) {
 }
 
 for (const d of CELLS) {
-  test(`${d.name} ${d.width}x${d.height}: Back from an ask read in full lands where the thread was being read; left for elsewhere, the thread opens at its end`, { skip: NO_CHROME, timeout: 480_000 }, async (t) => {
+  test(`${d.name} ${d.width}x${d.height}: Back from an ask read in full lands where the thread was being read; left for elsewhere, the thread is found there too`, { skip: NO_CHROME, timeout: 480_000 }, async (t) => {
     const { openApp } = await import("./browser.mjs");
     const { askView, backOf, cardOf, device, hubOf, raiseAsk } = await import("./ask-cite-lib.mjs");
     const app = await openApp({ width: d.width, height: d.height, hover: !d.finger, long: 1, signal: t.signal });
@@ -265,6 +265,8 @@ for (const d of CELLS) {
       const was = await app.run(READING);
       assert.ok(was?.gap > 1_000, `${d.name}: scrolled up from the end: ${J(was)}`);
 
+      // Where the turn that was being read stands now.
+      const HERE = `(() => { const el = ${MSGS}; const n = el.querySelector(${J(`[data-k="${was.key}"]`)}); return n && { offset: Math.round(n.getBoundingClientRect().top - el.getBoundingClientRect().top), gap: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight) }; })()`;
       for (const [how, back] of [["the app's Back", `${backOf(ask)}.click()`], ["the browser's Back", `(history.back(), true)`]]) {
         step(`${d.name}: ${how} lands on the turn read`);
         await readInFull();
@@ -272,18 +274,19 @@ for (const d of CELLS) {
         await app.until(`location.hash.endsWith(${J(`/t/${thread}`)}) && !!${MSGS}?.querySelector(${J(`[data-k="${was.key}"]`)})`, 30_000);
         // Past the moment the thread holds the turn while those around it settle (READING_SETTLE_MS).
         await sleep(3_000);
-        const now = await app.run(`(() => { const el = ${MSGS}; const n = el.querySelector(${J(`[data-k="${was.key}"]`)}); return n && { offset: Math.round(n.getBoundingClientRect().top - el.getBoundingClientRect().top), gap: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight) }; })()`);
+        const now = await app.run(HERE);
         assert.ok(now && Math.abs(now.offset - was.offset) <= 6 && now.gap > 1_000, `${d.name}, ${how}: ${J({ was, now })}`);
       }
 
-      step(`${d.name}: left from the ask for another screen, the thread opens at its end`);
+      // Its pane is kept for coming back to (shell/keptPanes.ts): scrolled up, it is where the reader left it.
+      step(`${d.name}: left from the ask for another screen, the thread is where it was being read`);
       await readInFull();
       await app.run(`__pill.go(${J({ project: null, screen: { kind: "runs" } })})`);
       await app.until(`!document.querySelector('.main.akv') && !${MSGS}`, 15_000);
       await toThread();
       await sleep(1_000);
-      const again = await app.run(AT_END);
-      assert.ok(isAtEnd(again), `${d.name}: at its end: ${J(again)}`);
+      const again = await app.run(HERE);
+      assert.ok(again && Math.abs(again.offset - was.offset) <= 6 && again.gap > 1_000, `${d.name}: ${J({ was, again })}`);
       assert.deepEqual(errorsOf(app), [], "no errors on the console");
     } finally {
       await app.close();

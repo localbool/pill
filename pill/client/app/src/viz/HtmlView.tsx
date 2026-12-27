@@ -41,6 +41,7 @@ import { announce } from "../shell/Announcer";
 import { KEEP_LIVE, inertAround } from "../asks/PinFrame";
 import { toast } from "../kit/Toast";
 import { openAsk } from "../asks/openAsk";
+import { onPark, useParked } from "../thread/parked";
 import { middleOf, panTo, zoomFit } from "./zoomFit";
 import { keepRefusedPageNote, refusedPageRev, takeRefusedPageNote } from "./refusedPageNotes";
 
@@ -325,7 +326,8 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     steadyW = 0;
     placedAt = null;
     stageWatch = new ResizeObserver(([e]) => {
-      if (!e) return;
+      // Out of sight (its thread kept for coming back to) it has no width: the page stays laid out for the one it had.
+      if (!e || e.contentRect.width <= 0) return;
       setStageW(Math.round(e.contentRect.width));
       putMiddle(el);
     });
@@ -430,6 +432,13 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
       else props.onLeaveFull?.();
     });
   };
+  // Its thread out of sight: full screen stands over the whole app, not in the pane, so it goes at once and what it made
+  // inert is live again. The keyboard is the next thread's.
+  onPark(useParked(), () => {
+    if (!untrack(full)) return;
+    freeAround();
+    setFull(false);
+  });
   // A host with a bar of its own is told how the view is drawn, and handed full screen and its Pick.
   createEffect(
     () => ({ narrow: narrow(), dark: dark(), gone: gone(), picking: picking() }),

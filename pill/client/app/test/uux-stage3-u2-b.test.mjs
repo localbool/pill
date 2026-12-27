@@ -609,7 +609,7 @@ test("P1 (owner, #15422): the enlarged view never opens on a band measured while
   // Wired: the thread measures again when the slot row resizes or the preview comes or goes, and as the view opens.
   const th = source("thread/Thread.tsx");
   assert.match(th, /if \(slotEl\) ro\.observe\(slotEl\);/, "the slot row is watched as the pane and the scroller are");
-  assert.match(th, /const slotShown = createMemo\(\(\) => cuaActive\(\) && pipOn\(\) && !previewHidden\(\) && !covered\(\)\);\n\s*createEffect\(slotShown, \(\) => void queueMicrotask\(measurePane\)\);/);
+  assert.match(th, /const slotShown = createMemo\(\(\) => cuaActive\(\) && pipOn\(\) && !previewHidden\(\) && !hidden\(\)\);\n\s*createEffect\(slotShown, \(\) => void queueMicrotask\(measurePane\)\);/);
   assert.match(th, /onBeforeExpand=\{measurePane\}/);
   const pv = source("thread/CuaPreview.tsx");
   assert.match(pv, /opener = from;\n(?:\s*\/\/.*\n)*\s*props\.onBeforeExpand\?\.\(\);\n\s*measureEnd\(\);\n\s*setBig\(true\);/, "measured before the view opens");
@@ -640,7 +640,7 @@ test("P2-1: the head holds two tools; Copy thread ID, Terminal, Snooze and Settl
 
 test("P2-2: the room going with the focus in the panel keeps it over the pane, read before the width is written", () => {
   const lay = source("thread/ThreadLayout.tsx");
-  assert.match(lay, /const measured = \(width: number\) => \{\s*if \(width < BESIDE && untrack\(mode\) === "beside" && focusIn\(\)\) setHeld\(true\);\s*setHost\(width\);/);
+  assert.match(lay, /const measured = \(width: number\) => \{\s*(?:\/\/[^\n]*\s*)?if \(untrack\(parked\)\) return;\s*if \(width < BESIDE && untrack\(mode\) === "beside" && focusIn\(\)\) setHeld\(true\);\s*setHost\(width\);/);
   assert.match(lay, /new ResizeObserver\(\(\) => measured\(el\.clientWidth\)\)/);
   assert.equal(L.panelMode({ phone: false, host: 800, saved: true, visit: false, held: true }), "over");
 });

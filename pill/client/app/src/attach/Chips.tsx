@@ -2,7 +2,7 @@
 // chip taken off in place, a comment's words changed in place; and Attach
 // reference, the keyboard's way to what a drag does.
 
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from "@ui-sdk/solid/dialog";
@@ -13,7 +13,8 @@ import { go, phone } from "../route";
 import { usePage, useRowsLoaded } from "../sync";
 import { Ic, str } from "../ui";
 import { hubCheckIn } from "../thread/messageable";
-import { NoteEditCard, flushNoteEdits } from "../thread/NoteEditCard";
+import { NoteEditCard, flushNoteEdits, persistNoteEdits } from "../thread/NoteEditCard";
+import { onPark, useParked } from "../thread/parked";
 import { addRef, changeNote, dropNote, dropRef, notesFor, refsFor } from "./batch";
 import { notePlace, refIcon } from "./format";
 import type { PendingNote, PendingRef } from "./format";
@@ -38,6 +39,12 @@ export function startWith(project: string | null, ref: PendingRef): void {
  */
 function NoteChip(props: { draft: string; note: PendingNote }): JSX.Element {
   const [editing, setEditing] = createSignal(false);
+  // Its thread out of sight: what is typed is kept, and it is a chip again.
+  onPark(useParked(), () => {
+    if (!untrack(editing)) return;
+    persistNoteEdits(props.draft);
+    setEditing(false);
+  });
   let chip: HTMLLIElement | undefined;
   const where = () => notePlace(props.note.anchor, props.note.title);
   // Once the chip is drawn again: its own button takes the focus back.

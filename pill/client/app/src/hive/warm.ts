@@ -9,8 +9,8 @@
 // At most `WARM_CAP` threads are held warm, the oldest let go first; each is let go `WARM_TTL_MS` after it was last
 // warmed. Pure but for the watch it is handed and the clock: `createWarmer` takes both, so tests drive it.
 
-export const WARM_CAP = 6;
-export const WARM_TTL_MS = 20_000;
+export const WARM_CAP = 16;
+export const WARM_TTL_MS = 60_000;
 export const WARM_INTENT_MS = 65;
 
 type Timer = ReturnType<typeof setTimeout>;

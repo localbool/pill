@@ -5,7 +5,7 @@
 // (`media_renders.list`), read as the thread opens, every 2s while one is under way (backed off to 30s while nothing
 // moves), and again as a turn settles or a render's call returns.
 
-import { For, Show, createEffect, createSignal, onCleanup, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { link, read, send } from "../sync";
@@ -39,7 +39,12 @@ import {
   warningsOf,
 } from "./mediaRender";
 import type { MediaRenderJob, Planned } from "./mediaRender";
+import { threadCache } from "./threadCache";
+import { afterPaint } from "../kit/afterPaint";
 import "./media-render.css";
+
+/** Each thread's renders as this page last read them. */
+const threadRenders = threadCache<readonly MediaRenderJob[]>();
 
 /**
  * A thread's renders, oldest first: read as the thread opens and as the line comes back, while one is under way every
@@ -49,10 +54,18 @@ import "./media-render.css";
  *
  * Only while the hub shows renders (`feat:media_renders`, `useMediaRenders`): without it nothing is read and the list is
  * empty, so no card, no tray row and no Approve or Cancel. Said later, it reads then; taken back, it lets go of all.
+ *
+ * A thread opened again draws the list this page last read of it (`threadRenders`) until its own read lands, which waits
+ * for the pane's first frame (`afterPaint`). `parked`: the pane is kept out of sight: nothing is read and nothing waits,
+ * and back on screen it reads again.
  */
-export function useThreadRenders(thread: () => string, settle: () => unknown): { list: Accessor<readonly MediaRenderJob[]>; refresh: () => void } {
-  const [list, setList] = createSignal<readonly MediaRenderJob[]>([], { ownedWrite: true });
+export function useThreadRenders(thread: () => string, settle: () => unknown, parked: () => boolean = () => false): { list: Accessor<readonly MediaRenderJob[]>; refresh: () => void } {
   const enabled = useMediaRenders();
+  const kept = (id: string) => (untrack(enabled) ? threadRenders.get(id) : undefined) ?? [];
+  const [list, setList] = createSignal<readonly MediaRenderJob[]>(
+    untrack(() => kept(thread())),
+    { ownedWrite: true },
+  );
   let asked = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let gone = false;
@@ -61,7 +74,7 @@ export function useThreadRenders(thread: () => string, settle: () => unknown): {
   const schedule = (renders: readonly MediaRenderJob[]) => {
     clearTimeout(timer);
     const ms = nextReadIn(renders, wait);
-    if (ms === null || gone) return;
+    if (ms === null || gone || untrack(parked)) return;
     timer = setTimeout(() => (seen() ? void readNow() : undefined), ms);
   };
   /** Nothing waits, no answer under way lands, and nothing is shown. */
@@ -83,7 +96,9 @@ export function useThreadRenders(thread: () => string, settle: () => unknown): {
       if (gone || n !== asked || id !== untrack(thread)) return;
       const next = mergeRenders(recent.renders ?? [], active.renders ?? []);
       wait = nextDelay(wait, moved(untrack(list), next));
-      setList((was) => keepRenders(was, next));
+      const now = keepRenders(untrack(list), next);
+      setList(() => now);
+      threadRenders.set(id, now);
       schedule(next);
     } catch {
       // A hub before renders, or the line down a moment: what was there stays, and is asked again, later each time.
@@ -94,18 +109,24 @@ export function useThreadRenders(thread: () => string, settle: () => unknown): {
   };
   /** Read now, and soon again: a press or a switch moves something. */
   const fresh = () => {
+    if (untrack(parked)) return;
     wait = POLL_MS;
     void readNow();
   };
   createEffect(
     () => [thread(), link(), enabled()] as const,
     ([id], was) => {
-      if (was && was[0] !== id) setList([]);
-      fresh();
+      if (was && was[0] !== id) setList(kept(id));
+      if (was) return void fresh();
+      return afterPaint(fresh);
     },
   );
   createEffect(settle, (_, was) => {
     if (was !== undefined) fresh();
+  });
+  createEffect(createMemo(parked), (away, was) => {
+    if (away) return void clearTimeout(timer);
+    return was === true ? afterPaint(fresh) : undefined;
   });
   const onSeen = () => void (seen() && fresh());
   if (typeof document !== "undefined") document.addEventListener("visibilitychange", onSeen);

@@ -62,7 +62,7 @@ async function watch(app, words) {
       }
       if (why === 'frame') {
         const rests = (row?.state === 'asleep' || row?.state === 'warm') && !!row.queued?.[0]?.text?.includes(words) && w.handoff === 0;
-        const word = document.querySelector('.th-word')?.textContent.trim();
+        const word = document.querySelector('.th .th-word')?.textContent.trim();
         if (rests && w.rested && word && !w.words.includes(word)) w.words.push(word);
         w.rested = rests;
       }

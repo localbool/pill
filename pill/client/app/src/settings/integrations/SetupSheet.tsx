@@ -100,6 +100,7 @@ import { importSources, refusedSignIn } from "./profileImport";
 import type { ImportSource } from "./profileImport";
 import type { Answer, CatalogList, HostBlocked, OwnerStepEnd, OwnerStepRun, PromptKind, StepFound, TelegramMode } from "./api";
 import type { AuthKind, ConnectionRow, Entry, Level, Machine, ProfileRow, RawWay, Stage } from "./types";
+import { useParked, whileShown } from "../../thread/parked";
 
 // ------------------------------------------------------------------ what a kind and the frame say to each other
 
@@ -536,7 +537,8 @@ let hostSeq = 0;
  */
 export function SetupHost(): JSX.Element {
   const me = ++hostSeq;
-  onSettled(() => {
+  // Never a host in a thread kept out of sight: the first on the page draws the sheet, and that one would draw it unseen.
+  whileShown(useParked(), () => {
     setHosts((h) => [...h, me]);
     return () => setHosts((h) => h.filter((x) => x !== me));
   });

@@ -41,6 +41,7 @@ import type { LeaseStatus, Verifier, VaultState } from "./secretLease";
 import type { Fact } from "./preflightApproval";
 import { Facts, answerOnce } from "./PreflightApprovalPart";
 import type { BeforeSend, EnsureActive } from "./AskCard";
+import { useParked } from "../thread/parked";
 import "../design/ni-p3-asks.css";
 
 export { isSecretLeasePart } from "./secretLease";
@@ -124,7 +125,9 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
   // phase then moves on by itself, and the timer stops). Written as it starts, so its first second is never stale.
   const [now, setNow] = createSignal(Date.now(), { ownedWrite: true });
   const phase = createMemo(() => leasePhase(x(), answer(), now()));
+  const parked = useParked();
   const ticking = createMemo(() => {
+    if (parked()) return false;
     const until = runningUntil(x(), phase());
     return until !== null && until > now();
   });

@@ -42,7 +42,7 @@ export function dropBehind(file: string): void {
   if (kept?.file === file) kept = null;
 }
 /** Where `file` stands in a picture of the screen it was opened from: beside its thread if it was, else its card. */
-export const cardIn = (el: Element | null | undefined, file: string): Element | null => el?.querySelector("section.dlv[data-placement=panel]") ?? [...(el?.querySelectorAll(`[data-deliverable="${CSS.escape(file)}"]`) ?? [])].at(-1) ?? null;
+export const cardIn = (el: Element | null | undefined, file: string): Element | null => el?.querySelector("section.dlv[data-placement=panel]") ?? [...(el?.querySelectorAll(`[data-deliverable="${CSS.escape(file)}"]`) ?? [])].filter((c) => !c.closest("[data-parked]")).at(-1) ?? null;
 
 /** What a card still shows while its file is read. */
 const WAITING = ".dlv-skel, .dla-media-wait";

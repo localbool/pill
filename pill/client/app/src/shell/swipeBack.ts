@@ -458,6 +458,8 @@ function heldBack(overlay: Element | null): boolean {
 
 /** An overlay a system Back's Escape left on screen: the next Back within `UNCLOSED_TTL_MS` goes past it (`systemBack`). */
 let unclosed: { el: Element } | null = null;
+/** The pane swiped away is gone: taken off the page, or a thread's, kept there out of sight for coming back to. */
+const offPage = (el: Element) => el.isConnected === false || el.hasAttribute?.("data-parked") === true;
 const onScreen = (el: Element) => el.isConnected !== false && el.getClientRects().length > 0;
 
 /**
@@ -639,7 +641,7 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
       if (!went) clearSwipeBackCommit();
       // Landed already (a Back that draws its screen in the same turn): nothing to hold, not a frame.
       if (went && landedSide(t)) return dropTrack(t);
-      if (went && loc && loc.hash === was && t.pane.isConnected !== false) return holdTrack(t, was);
+      if (went && loc && loc.hash === was && !offPage(t.pane)) return holdTrack(t, was);
       dropTrack(t);
     };
     const onEnd = (e: Event) => {
@@ -688,7 +690,7 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
     };
     const watch = () => {
       if (done) return;
-      if (t.pane.isConnected === false || landedSide(t)) return end();
+      if (offPage(t.pane) || landedSide(t)) return end();
       frame(watch);
     };
     held = end;

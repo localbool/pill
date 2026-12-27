@@ -4,7 +4,7 @@
 // Its question and answer are drawn as the thread's own words are (`renderQuestion`, `renderAnswer`: code as code, ids
 // as live chips), six lines of each until opened.
 
-import { Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { Show, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { openThread, place } from "../route";
@@ -13,6 +13,7 @@ import { Ic, cap, str } from "../ui";
 import { formatClock, formatElapsed, formatWait, isRawId } from "./peerConsultBlocks";
 import type { PeerAnswerBlock, PeerAskBlock } from "./peerConsultBlocks";
 import { useClamp } from "./useClamp";
+import { useParked, whileShown } from "./parked";
 
 /** Reads the other session's thread row: the record's, unless a caller (a test, a preview) stands one in. */
 export type ResolvePeer = (thread: string) => Row | null | undefined;
@@ -80,8 +81,12 @@ function PeerLink(props: { thread: string; title: string; project: string | null
 /** The time waited so far, moved on every second while it is drawn and never after. */
 function Waited(props: { from: number; now?: () => number; class?: string }): JSX.Element {
   const [tick, setTick] = createSignal(Date.now(), { ownedWrite: true });
-  const timer = setInterval(() => setTick(Date.now()), 1000);
-  onCleanup(() => clearInterval(timer));
+  // Not in a thread kept out of sight: said afresh as it comes back.
+  whileShown(useParked(), () => {
+    setTick(Date.now());
+    const timer = setInterval(() => setTick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  });
   const now = () => (props.now ? (tick(), props.now()) : tick());
   // A timer, not news: a screen reader is not told every second.
   return (

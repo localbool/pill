@@ -61,7 +61,7 @@ const media = (app, hover, pointer, anyHover, anyPointer) =>
 async function discussion(app) {
   const project = app.world.projects[0];
   await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "new" } })`);
-  await app.until(`!!document.querySelector('form.comp #msg')`);
+  await app.until(`!!document.querySelector('form.comp:not([data-parked] *) #msg')`);
   return project;
 }
 
@@ -84,24 +84,24 @@ const toolLabels = () => ["Attach"];
 async function toolsShown(app, phone, where) {
   const got = await app.run(`(() => {
     const tools = ${J(toolLabels())}.map((label) => {
-      const b = document.querySelector('form.comp .comp-t .tools button[aria-label="' + label + '"]');
+      const b = document.querySelector('form.comp:not([data-parked] *) .comp-t .tools button[aria-label="' + label + '"]');
       const r = b?.getBoundingClientRect();
       if (!r) return { label, w: 0, h: 0 };
       const x = r.left + r.width / 2, y = r.top + r.height / 2;
       const hit = document.elementFromPoint(x, y);
       return { label, w: r.width, h: r.height, x, y, l: r.left, r: r.right, top: !!hit && b.contains(hit), display: getComputedStyle(b.closest('.tools')).display };
     });
-    const labels = [...document.querySelectorAll('form.comp .comp-t .tools button')].map((b) => b.getAttribute('aria-label'));
-    const tl = document.querySelector('form.comp .comp-t .tools');
-    const icons = { plus: tl.querySelectorAll('button[aria-label="Attach"] use[href="#i-plus"]').length, link: tl.querySelectorAll('use[href="#i-link"]').length, clip: tl.querySelectorAll('use[href="#i-clip"]').length, atf: tl.querySelectorAll(':scope > .atf button[aria-label="Attach"]').length, other: document.querySelectorAll('form.comp [aria-label="Attach file"], form.comp button[aria-label="Attach reference"]').length };
-    const row = document.querySelector('form.comp').getBoundingClientRect();
-    const past = [...document.querySelector('form.comp .comp-t').children].map((c) => ({ c: c.className, r: c.getBoundingClientRect().right })).filter((c) => c.r > row.right + 0.5);
+    const labels = [...document.querySelectorAll('form.comp:not([data-parked] *) .comp-t .tools button')].map((b) => b.getAttribute('aria-label'));
+    const tl = document.querySelector('form.comp:not([data-parked] *) .comp-t .tools');
+    const icons = { plus: tl.querySelectorAll('button[aria-label="Attach"] use[href="#i-plus"]').length, link: tl.querySelectorAll('use[href="#i-link"]').length, clip: tl.querySelectorAll('use[href="#i-clip"]').length, atf: tl.querySelectorAll(':scope > .atf button[aria-label="Attach"]').length, other: document.querySelectorAll('form.comp:not([data-parked] *) [aria-label="Attach file"], form.comp:not([data-parked] *) button[aria-label="Attach reference"]').length };
+    const row = document.querySelector('form.comp:not([data-parked] *)').getBoundingClientRect();
+    const past = [...document.querySelector('form.comp:not([data-parked] *) .comp-t').children].map((c) => ({ c: c.className, r: c.getBoundingClientRect().right })).filter((c) => c.r > row.right + 0.5);
     const mid = (el) => { const r = el.getBoundingClientRect(); return Math.round(r.top + r.height / 2); };
-    const sendc = document.querySelector('form.comp .comp-t .sendc');
-    const form = document.querySelector('form.comp'), words = form.querySelector('.rte-w').getBoundingClientRect(), box = form.getBoundingClientRect(), bar = form.querySelector('.comp-t');
+    const sendc = document.querySelector('form.comp:not([data-parked] *) .comp-t .sendc');
+    const form = document.querySelector('form.comp:not([data-parked] *)'), words = form.querySelector('.rte-w').getBoundingClientRect(), box = form.getBoundingClientRect(), bar = form.querySelector('.comp-t');
     const rest = form.classList.contains('comp-rest');
     const over = rest ? null : { over: Math.round(bar.getBoundingClientRect().top - words.bottom), room: Math.round(box.width - words.width) };
-    return { rest, over, tools, labels, icons, sw: document.documentElement.scrollWidth, w: innerWidth, past, toolsMid: mid(document.querySelector('form.comp .comp-t .tools')), sendMid: mid(sendc), busy: !!sendc.querySelector('[aria-label="Stop"], [aria-label="Stopping"]'), desk: !!document.querySelector('form.comp.desk-in'), form: Math.round(document.querySelector('form.comp').getBoundingClientRect().height), words: Math.round(document.querySelector('form.comp .rte-w').getBoundingClientRect().width) };
+    return { rest, over, tools, labels, icons, sw: document.documentElement.scrollWidth, w: innerWidth, past, toolsMid: mid(document.querySelector('form.comp:not([data-parked] *) .comp-t .tools')), sendMid: mid(sendc), busy: !!sendc.querySelector('[aria-label="Stop"], [aria-label="Stopping"]'), desk: !!document.querySelector('form.comp:not([data-parked] *).desk-in'), form: Math.round(document.querySelector('form.comp:not([data-parked] *)').getBoundingClientRect().height), words: Math.round(document.querySelector('form.comp:not([data-parked] *) .rte-w').getBoundingClientRect().width) };
   })()`);
   console.log(`measured: ${where}: ${J({ desk: got.desk, busy: got.busy, form: got.form, words: got.words, toolsMid: got.toolsMid, sendMid: got.sendMid, sw: got.sw, w: got.w })}`);
   assert.deepEqual(got.labels, toolLabels(), `${where}: the composer's tools`);
@@ -133,7 +133,7 @@ async function chooseFile(app, phone, t) {
   const label = "Attach";
   // Where the button stands now: a thread's lines may still arrive (a busy turn's cards, its background line) and move
   // the composer after its tools were measured. On top there, as a press would find it.
-  const at = await app.run(`(() => { const b = document.querySelector('form.comp .comp-t .tools button[aria-label=${J(label)}]'); const r = b?.getBoundingClientRect(); if (!r) return null; const x = r.left + r.width / 2, y = r.top + r.height / 2; const hit = document.elementFromPoint(x, y); return { x, y, w: r.width, h: r.height, top: !!hit && b.contains(hit), hit: hit ? hit.tagName + '.' + String(hit.className?.baseVal ?? hit.className).slice(0, 60) : null, was: ${J({ x: t.Attach.x, y: t.Attach.y })} }; })()`);
+  const at = await app.run(`(() => { const b = document.querySelector('form.comp:not([data-parked] *) .comp-t .tools button[aria-label=${J(label)}]'); const r = b?.getBoundingClientRect(); if (!r) return null; const x = r.left + r.width / 2, y = r.top + r.height / 2; const hit = document.elementFromPoint(x, y); return { x, y, w: r.width, h: r.height, top: !!hit && b.contains(hit), hit: hit ? hit.tagName + '.' + String(hit.className?.baseVal ?? hit.className).slice(0, 60) : null, was: ${J({ x: t.Attach.x, y: t.Attach.y })} }; })()`);
   assert.ok(at?.top, `${label} on top where it stands, as it is pressed: ${J(at)}`);
   assert.ok(at.w >= (phone ? 44 : 32) && at.h >= (phone ? 44 : 32), `${label}${phone ? ", a finger's size" : ""}: ${J(at)}`);
   const before = app.choosers.length;
@@ -165,7 +165,7 @@ async function threadTools(app, phone) {
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(thread)} } })`);
     await app.until(`!!document.querySelector('.th form.comp #msg')`, 15_000);
     await sleep(250);
-    return app.run(`!!document.querySelector('form.comp .sendc [aria-label="Stop"], form.comp .sendc [aria-label="Stopping"]')`);
+    return app.run(`!!document.querySelector('form.comp:not([data-parked] *) .sendc [aria-label="Stop"], form.comp:not([data-parked] *) .sendc [aria-label="Stopping"]')`);
   };
   for (const thread of app.world.threads.slice(0, 2)) {
     step(`a thread's composer at ${phone ? "a phone's" : "this"} width: ${toolLabels().join(" and ")}`);
@@ -212,7 +212,7 @@ async function composerChecks(app, phone, mode = "ink") {
   await app.run(`(document.querySelector('.scr').setAttribute('data-mode', ${J(mode)}), true)`);
 
   step(`the toolbar has ${toolLabels().join(" and ")}, and no @ button`);
-  assert.equal(await app.run(`document.querySelectorAll('form.comp .comp-t .tools use[href="#i-at"]').length`), 0);
+  assert.equal(await app.run(`document.querySelectorAll('form.comp:not([data-parked] *) .comp-t .tools use[href="#i-at"]').length`), 0);
   // Drawn, not only in the page: a click from script reaches a button that is not shown.
   const shown = await toolsShown(app, phone, "a new discussion");
 
@@ -221,7 +221,7 @@ async function composerChecks(app, phone, mode = "ink") {
 
   step("the composer has no ring round it with the focus");
   await app.run(`document.querySelector('#msg').focus()`);
-  const ring = await app.run(`(() => { const s = getComputedStyle(document.querySelector('form.comp')); return { style: s.outlineStyle, width: s.outlineWidth, caret: getComputedStyle(document.querySelector('#msg')).caretColor }; })()`);
+  const ring = await app.run(`(() => { const s = getComputedStyle(document.querySelector('form.comp:not([data-parked] *)')); return { style: s.outlineStyle, width: s.outlineWidth, caret: getComputedStyle(document.querySelector('#msg')).caretColor }; })()`);
   assert.ok(ring.style === "none" || ring.width === "0px", J(ring));
   assert.notEqual(ring.caret, "transparent");
 
@@ -232,7 +232,7 @@ async function composerChecks(app, phone, mode = "ink") {
   await sleep(250);
   const at = await app.run(`(() => {
     const c = document.querySelector('${menu}').getBoundingClientRect();
-    const f = document.querySelector('form.comp').getBoundingClientRect();
+    const f = document.querySelector('form.comp:not([data-parked] *)').getBoundingClientRect();
     const rows = [...document.querySelectorAll('${menu} [role=option]:not([hidden])')].map((o) => {
       const m = o.querySelector('.mnm')?.getBoundingClientRect(), n = o.querySelector('.pkn')?.getBoundingClientRect(), a = o.querySelector('.mnm > .ab-av');
       // A project (the Projects group, projectCandidates) leads with its own icon; every other row is a role.
@@ -260,7 +260,7 @@ test("a finger alone: Enter is a new line and Ctrl+Enter sends; with no finger E
   // A mouse from the launch (`hover`), for the pass with no finger.
   const app = await openApp({ width: 390, height: 844, hover: true, signal: t.signal });
   try {
-    const field = `document.querySelector('form.comp #msg')`;
+    const field = `document.querySelector('form.comp:not([data-parked] *) #msg')`;
     const sends = `window.__sent.filter(([n]) => n === 'thread.create' || n === 'thread.send' || n === 'thread.send_attached').length`;
     const hook = `(() => { const p = __pill.the(); if (!p.__hooked) { const o = p.send.bind(p); p.send = (n, a, x) => (window.__sent.push([n, a]), o(n, a, x)); p.__hooked = true; } window.__sent = []; return true; })()`;
 
@@ -471,7 +471,7 @@ test("iPad: a trackpad hovers as a Mac does, a finger alone keeps the swipe; the
     const open = `(() => { const c = document.querySelector(${J(LIST)})?.getBoundingClientRect(); return !!c && c.width > 0 && !document.querySelector('.app.sb-off'); })()`;
     await composerChecks(app, false);
     assert.ok(await app.run(open), "the sidebar open");
-    assert.ok(await app.run(`document.querySelector('form.comp').getBoundingClientRect().width < 640`), "a column under 640px");
+    assert.ok(await app.run(`document.querySelector('form.comp:not([data-parked] *)').getBoundingClientRect().width < 640`), "a column under 640px");
     await threadTools(app, false);
     assert.ok(await app.run(open), "the sidebar open");
   } finally {
@@ -543,7 +543,7 @@ test("phone: the root list's column on the bottom edge, no dot on a project's ic
     step("the composer's screen reaches the bottom edge, the composer on it, the keyboard down");
     await app.run(`document.activeElement?.blur?.()`);
     await app.until(`!document.documentElement.style.getPropertyValue('--app-h')`, 3000);
-    const comp = await app.run(`(() => { const f = document.querySelector('form.comp'); const s = f?.closest('.th, .main'); if (!f || !s) return null; const r = s.getBoundingClientRect(), b = f.getBoundingClientRect(); return { screen: Math.round(r.bottom), form: Math.round(b.bottom), h: innerHeight }; })()`);
+    const comp = await app.run(`(() => { const f = document.querySelector('form.comp:not([data-parked] *)'); const s = f?.closest('.th, .main'); if (!f || !s) return null; const r = s.getBoundingClientRect(), b = f.getBoundingClientRect(); return { screen: Math.round(r.bottom), form: Math.round(b.bottom), h: innerHeight }; })()`);
     assert.ok(comp, "the composer and its screen");
     assert.ok(Math.abs(comp.screen - comp.h) <= 1 && comp.form <= comp.h && comp.form > comp.h - 200, J(comp));
 

@@ -15,14 +15,19 @@ import type { ConsultBlock, ConsultTurn } from "./peerConsultBlocks";
 import { RETRY_MS } from "./stopping";
 import type { SendFn } from "./stopping";
 import { useClamp } from "./useClamp";
+import { useParked, whileShown } from "./parked";
 
 let made = 0;
 
 /** The time a consult has run, moved on every second while it runs and never after. */
 function Running(props: { from: number; now?: () => number }): JSX.Element {
   const [tick, setTick] = createSignal(Date.now(), { ownedWrite: true });
-  const timer = setInterval(() => setTick(Date.now()), 1000);
-  onCleanup(() => clearInterval(timer));
+  // Not in a thread kept out of sight: said afresh as it comes back.
+  whileShown(useParked(), () => {
+    setTick(Date.now());
+    const timer = setInterval(() => setTick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  });
   const now = () => (props.now ? (tick(), props.now()) : tick());
   return (
     <span class="num" role="timer" aria-live="off">

@@ -18,6 +18,7 @@ import type { Accessor } from "solid-js";
 import { render } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
+import { onPark, useParked } from "../thread/parked";
 import { drawer, openThread, phone, place } from "../route";
 import { Ic } from "../ui";
 import { sidebarOff } from "./SidebarResize";
@@ -64,6 +65,7 @@ function ChromePill(props: { at: ChromeAt; live: Accessor<SessionRow[]> }): JSX.
   const count = createMemo(() => props.live().length);
   const needsList = createMemo(() => count() > 1 || !props.live()[0]?.thread_id);
   createEffect(needsList, (yes) => void (!yes && setOpen(false)));
+  onPark(useParked(), () => setOpen(false));
   const jump = (thread: string | null, project: string | null) => {
     if (!thread) return;
     setOpen(false);

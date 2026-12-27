@@ -141,7 +141,7 @@ test("the live end: Stopping, then the stream, then the lease wait, then the san
   const comp = readFileSync(resolve(SRC, "thread/LeaseWait.tsx"), "utf8");
   assert.match(comp, /<Show when=\{props\.stop\}>\s*<button type="button" class="btn lsw-stop"/, "its single Stop, only with no composer");
   assert.match(comp, /visibilitychange/, "its clock rests while the page is hidden");
-  assert.match(comp, /onCleanup\(\(\) => \{\s*document\.removeEventListener\("visibilitychange", follow\);\s*halt\(\);/, "and stops once it is gone");
+  assert.match(comp, /whileShown\(useParked\(\), \(\) => \{\s*document\.addEventListener\("visibilitychange", follow\);\s*follow\(\);\s*return \(\) => \{\s*document\.removeEventListener\("visibilitychange", follow\);\s*halt\(\);/, "and stops once it is gone, or its thread is out of sight");
   assert.doesNotMatch(comp, /class="[^"]*\bpls\b/, "no pulse");
   const css = readFileSync(resolve(SRC, "design/thread-unified.css"), "utf8");
   const lsw = css.slice(css.indexOf("/* ================= .lsw:"), css.indexOf("/* ================= .tray:"));

@@ -177,9 +177,9 @@ describe("the wiring, read from the source", () => {
   test("#31183: the reading is kept as the thread goes for Expanded, and put back as it mounts", () => {
     assert.match(thread, /keepForBack\(props\.id, readingNow\(\), [^\n]*\);\s*if \(t\.kind === "deliverable"\) go\(/);
     // The end let go of before the first frame, and the follow mounted without its forced end (Review 1 P1-1).
-    assert.match(thread, /const back = takeReading\(props\.id\);\s*if \(back\) \{\s*follow\.stuck = false;\s*follow\.upAt = performance\.now\(\);\s*if \(!away\(\)\) setAway\(true\);\s*follow\.watchEnd\(\);\s*\}\s*const unmount = follow\.mount\(\{ end: !back \}\);\s*if \(back\) queueMicrotask\(\(\) => void toReading\(back\)\);\s*return unmount;/);
+    assert.match(thread, /const back = takeReading\(props\.id\);\s*if \(back\) \{\s*follow\.stuck = false;\s*follow\.upAt = performance\.now\(\);\s*if \(!away\(\)\) setAway\(true\);\s*follow\.watchEnd\(\);\s*\}\s*unfollow = follow\.mount\(\{ end: !back \}\);\s*if \(back\) queueMicrotask\(\(\) => void toReading\(back\)\);\s*return \(\) => unfollow\?\.\(\);/);
     const follow = read("thread/follow.ts");
-    assert.match(follow, /const mount = \(opts: \{ end\?: boolean \} = \{\}\) => \{\s*if \(opts\.end !== false\) toEnd\(true\);/);
+    assert.match(follow, /const mount = \(opts: \{ end\?: boolean \} = \{\}\) => \{\s*(?:\/\/[^\n]*\s*)?paneShown = true;\s*if \(opts\.end !== false\) toEnd\(true\);/);
     // Files (its own reader) keeps the reading only once its close steps said go on.
     assert.match(thread, /if \(!\(await mayLeaveBeside\(props\.id\)\)\) return;\s*keepForBack\(props\.id, readingNow\(\),/);
     // At its end, nothing is kept: Back opens it at its end, as before.

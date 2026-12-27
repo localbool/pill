@@ -111,6 +111,14 @@ async function leave(app, page, id, what) {
   // Both clocks past the mark: what is said next is later than it on any of them (reading.ts, SAME_MS).
   await sleep(1_700);
 }
+/**
+ * To the thread's end, from where the reader had left it: a thread gone back to stands where it was scrolled
+ * (shell/keptPanes.ts), with what came meanwhile under it.
+ */
+async function toLatest(page) {
+  await page.until(`!!document.querySelector('.th .desk-dn')`, 10_000);
+  await page.run(`(document.querySelector('.th .desk-dn').click(), true)`);
+}
 /** Nothing new is said for a while, however late a mark comes. */
 async function nothingNew(page, why) {
   for (let i = 0; i < 12; i++) {
@@ -154,6 +162,7 @@ test("two devices: New stands where the member had read to on whichever they rea
       step("the member writes on the first device: what was new on the second goes");
       await say(app, D, "The fourth finding.");
       await go(other, D);
+      await toLatest(other);
       await other.until(drawn("The fourth finding"), 15_000);
       await other.until(`document.querySelector('.th .fsh > span')?.textContent === '1 reply'`, 10_000);
       await go(app, D);
@@ -235,6 +244,9 @@ test("more unread than a thread opens with: the head counts none of it, and read
     await leave(app, app, D, "the member leaving");
     const REPLIES = 20;
     for (let n = 1; n <= REPLIES; n++) await say(app, D, ...Array.from({ length: 45 }, (_, i) => `Reply ${n}, part ${i + 1}.`));
+    // Opened by a page begun since: the one it was left on has read on as they came (shell/keptPanes.ts, hive/warmTop.ts).
+    await app.send("Page.reload", {});
+    await app.until(`typeof __pill !== 'undefined' && __pill.the().status.caughtUp && !!document.querySelector('.col')`, 30_000);
     await go(app, D);
     await app.until(drawn(`Reply ${REPLIES}, part 45.`), 20_000);
     await headCountsNothing(app, "more new than the window holds");
@@ -531,6 +543,7 @@ test("a long discussion: one card of helpers, the question docked, one width, it
     await say(app, D, LONG("The first late finding"));
     await say(app, D, LONG("The second late finding"));
     await go(app, D, project);
+    await toLatest(app);
     await app.until(`${drawn("Line 40 of The second late finding")} && !!document.querySelector('.th .rdk[data-on]')`, 20_000);
     await headCountsNothing(app, "two late findings above");
     const rests = await upToSeam(app);

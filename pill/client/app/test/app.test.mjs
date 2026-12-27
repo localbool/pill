@@ -754,7 +754,7 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
 
     step("roles: Refine with Hive and Discuss with Hive open a new discussion carrying the brief");
     /** Types into the composer and sends, as the member does. */
-    const sendWords = (words) => `(() => { const t = document.querySelector('#msg'); (t instanceof HTMLTextAreaElement ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ${JSON.stringify(words)}) : (t.value = ${JSON.stringify(words)})); t.dispatchEvent(new Event('input', { bubbles: true })); (document.querySelector('.comp .snd-start') ?? document.querySelector('.comp .snd')).click(); return true; })()`;
+    const sendWords = (words) => `(() => { const t = document.querySelector('#msg'); (t instanceof HTMLTextAreaElement ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ${JSON.stringify(words)}) : (t.value = ${JSON.stringify(words)})); t.dispatchEvent(new Event('input', { bubbles: true })); (document.querySelector('.comp:not([data-parked] *) .snd-start') ?? document.querySelector('.comp:not([data-parked] *) .snd')).click(); return true; })()`;
     // A role's Refine with Hive: the new discussion's card names it and what it is now; nothing is sent until Send.
     await app.run(`__pill.go({ project: ${JSON.stringify(project)}, screen: { kind: "settings", part: "Roles" } })`);
     await app.until(`!!document.querySelector('.main.rlp [aria-label="More for Tester"]')`);
@@ -777,7 +777,7 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
     await app.until(`document.querySelector('.brc .brt').getAttribute('aria-expanded') === 'true' && document.querySelector('.brc .bre').getClientRects().length > 0`);
     await app.run(`document.querySelector('.brc .brt').click()`);
     await app.until(`document.querySelector('.brc .brt').getAttribute('aria-expanded') === 'false'`);
-    assert.equal(await app.run(`document.querySelector('.comp .snd-start')?.textContent.trim()`), "Start");
+    assert.equal(await app.run(`document.querySelector('.comp:not([data-parked] *) .snd-start')?.textContent.trim()`), "Start");
     assert.deepEqual(await app.run(internals(".brc")), [], "an id or a command's name in the brief");
     assert.deepEqual(made(), madeBefore, "nothing made before Send");
     await app.run(sendWords("Have it flag flaky tests too."));
@@ -792,7 +792,7 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
     // A later message that happens to begin "Brief: " is the member's words as written, never folded: given to the
     // turn, or queued behind it while Hive is still on the first.
     // Queued when a turn runs (Send would steer that turn, not write a message of the member's), else sent.
-    await app.run(`(() => { const t = document.querySelector('#msg'); (t instanceof HTMLTextAreaElement ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ${JSON.stringify("Brief: not one of the app's\n\nBrief: just words.")}) : (t.value = ${JSON.stringify("Brief: not one of the app's\n\nBrief: just words.")})); t.dispatchEvent(new Event('input', { bubbles: true })); const q = [...document.querySelectorAll('.comp .sendc .btn')].find((b) => b.textContent.trim() === 'Queue'); (q ?? document.querySelector('.comp .snd')).click(); return true; })()`);
+    await app.run(`(() => { const t = document.querySelector('#msg'); (t instanceof HTMLTextAreaElement ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ${JSON.stringify("Brief: not one of the app's\n\nBrief: just words.")}) : (t.value = ${JSON.stringify("Brief: not one of the app's\n\nBrief: just words.")})); t.dispatchEvent(new Event('input', { bubbles: true })); const q = [...document.querySelectorAll('.comp:not([data-parked] *) .sendc .btn')].find((b) => b.textContent.trim() === 'Queue'); (q ?? document.querySelector('.comp:not([data-parked] *) .snd')).click(); return true; })()`);
     await app.until(`[...document.querySelectorAll('.th .me, .qs .qt')].some((m) => m.textContent.includes("not one of the app's"))`, 45_000);
     assert.equal(await app.run(`document.querySelectorAll('.th .me details.brs').length`), 1, "only the first message folds a brief");
     // Discuss with Hive: no form in the page, a new discussion with the New role brief.
@@ -1087,7 +1087,7 @@ async function projectMenu(app, words) {
 }
 /** A tool in the thread head's More (U2-B, 7.2: the head holds Lineage and More), by its words. */
 async function headMore(app, words) {
-  await app.run(`document.querySelector('.thh [aria-label=More]').click()`);
+  await app.run(`document.querySelector('.th .thh [aria-label=More]').click()`);
   const find = `[...document.querySelectorAll('[data-slot=menu-content]:popover-open .mi')].find((m) => m.textContent.trim() === ${JSON.stringify(words)})`;
   await app.until(`!!${find}`);
   await app.run(`${find}.click()`);
@@ -1436,15 +1436,15 @@ test("drafts edited and split, an ask discussed, threads settled and snoozed", a
     // From its header: Settled under its title, and Restore.
     await app.run(`__pill.go({ project: ${JSON.stringify(project)}, screen: { kind: "thread", id: ${JSON.stringify(manager)} } })`);
     // The head's tools are in its More (U2-B, 7.2): Settle, then Restore in its place.
-    await app.until(`document.querySelector('#th-title')?.textContent === ${JSON.stringify(SETTLE)} && !!document.querySelector('.thh [aria-label=More]')`);
+    await app.until(`document.querySelector('#th-title')?.textContent === ${JSON.stringify(SETTLE)} && !!document.querySelector('.th .thh [aria-label=More]')`);
     await headMore(app, "Settle");
     // Said once: the quiet line's state word, never a second line above it.
-    await app.until(`document.querySelector('.thh .th-word')?.textContent === 'Settled'`);
-    assert.equal(await app.run(`[...document.querySelectorAll('.thh .sub')].filter((p) => p.textContent.includes('Settled')).length`), 1);
+    await app.until(`document.querySelector('.th .thh .th-word')?.textContent === 'Settled'`);
+    assert.equal(await app.run(`[...document.querySelectorAll('.th .thh .sub')].filter((p) => p.textContent.includes('Settled')).length`), 1);
     // The header says it at once, before the hub has it.
     await waitFor("settled from More", () => state(manager)?.state === "archived");
     await headMore(app, "Restore");
-    await app.until(`document.querySelector('.thh .th-word')?.textContent !== 'Settled' && !document.querySelector('.thh .tst')`);
+    await app.until(`document.querySelector('.th .thh .th-word')?.textContent !== 'Settled' && !document.querySelector('.th .thh .tst')`);
     await waitFor("restored from More", () => state(manager)?.state !== "archived");
     // Dragged onto Settle, which shows only while a row is dragged.
     await app.run(`__pill.go({ project: ${JSON.stringify(project)}, screen: { kind: "none" } })`);
@@ -1467,12 +1467,12 @@ test("drafts edited and split, an ask discussed, threads settled and snoozed", a
     // From its header: the presets, each with when it wakes.
     await app.run(`__pill.go({ project: ${JSON.stringify(project)}, screen: { kind: "thread", id: ${JSON.stringify(plan)} } })`);
     // The presets are in the head's More (U2-B, 7.2), each with when it wakes.
-    await app.until(`document.querySelector('#th-title')?.textContent === ${JSON.stringify(SNOOZE)} && !!document.querySelector('.thh [aria-label=More]')`);
+    await app.until(`document.querySelector('#th-title')?.textContent === ${JSON.stringify(SNOOZE)} && !!document.querySelector('.th .thh [aria-label=More]')`);
     // The settles above left their toast up (Undo), in the window's top-right corner, raised over every popup by design
     // (kit/Toast.tsx, P1-3): taken down first, so the menu's own surface is what is read below, not the toast over it.
     await app.run(`(document.querySelectorAll('.u-toasts .u-toast-item:not([data-leaving]) .u-toast-x').forEach((x) => x.click()), true)`);
     await app.until(`!document.querySelector('.u-toasts .u-toast-item')`, 10_000);
-    await app.run(`document.querySelector('.thh [aria-label=More]').click()`);
+    await app.run(`document.querySelector('.th .thh [aria-label=More]').click()`);
     await app.until(`!!document.querySelector('[data-slot=menu-content]:popover-open .snzi')`);
     const presets = await app.run(`[...document.querySelectorAll('[data-slot=menu-content]:popover-open .snzi')].map((m) => m.firstElementChild.textContent)`);
     assert.ok(presets.includes("Snooze 1 hour") && presets.includes("Snooze tomorrow morning") && presets.includes("Snooze next week"), JSON.stringify(presets));
@@ -1481,7 +1481,7 @@ test("drafts edited and split, an ask discussed, threads settled and snoozed", a
     await app.run(`[...document.querySelectorAll('[data-slot=menu-content]:popover-open .snzi')].find((m) => m.firstElementChild.textContent === 'Snooze tomorrow morning').click()`);
     const tomorrow = await app.run(`(() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 9).getTime(); })()`);
     await waitFor("snoozed", () => state(plan)?.snoozed_until === tomorrow);
-    await app.until(`(document.querySelector('.thh .tst')?.textContent ?? '').startsWith('Snoozed until ')`);
+    await app.until(`(document.querySelector('.th .thh .tst')?.textContent ?? '').startsWith('Snoozed until ')`);
     // It leaves the list for Snoozed, with its wake time.
     await app.until(`!(${listed}).includes(${JSON.stringify(SNOOZE)}) && !!document.querySelector('.col .tfl[aria-label=Snoozed] .fh')`);
     await app.run(`document.querySelector('.col .tfl[aria-label=Snoozed] .fh').click()`);

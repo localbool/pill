@@ -198,7 +198,7 @@ test("the widths a drag writes are registered as not inherited, with no initial 
   assert.deepEqual(given, [], "no sheet sets the share, nor takes it from a parent");
   const workspace = src("shell/SplitWorkspace.tsx");
   assert.match(workspace, /\bshare: splitStyle,/, "both thread panes are handed the share");
-  assert.match(src("thread/Thread.tsx"), /class="th pane"(?:(?!<Show)[\s\S])*?\sstyle=\{\{[^\n]*\.\.\.props\.split\?\.share\(\) \}\}/, "a thread pane has the share on its own style");
+  assert.match(src("thread/Thread.tsx"), /"th pane"\}(?:(?!<Show)[\s\S])*?\sstyle=\{\{[^\n]*\.\.\.props\.split\?\.share\(\) \}\}/, "a thread pane has the share on its own style");
   for (const cls of ["sp-div", "sp-pick-slot"]) assert.match(workspace, new RegExp(`class="${cls}"\\s+style=\\{splitStyle\\(\\)\\}`), `.${cls} has the share on its own style`);
 });
 

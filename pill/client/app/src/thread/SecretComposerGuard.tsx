@@ -9,6 +9,7 @@ import type { JSX } from "@solidjs/web";
 import { looksSecret } from "../asks/secretGuard";
 import { LOOKS_IN_THREAD, SAY } from "../asks/secretWords";
 import { announce } from "../shell/Announcer";
+import { onPark, useParked } from "./parked";
 import { withoutVaultChips } from "./composerModel";
 
 /** The words held, and in which thread's composer. In memory only: never a draft, never on the device. */
@@ -43,8 +44,9 @@ export function SecretComposerGuard(props: {
   /** The words sent as they are. */
   onSend: () => void;
 }): JSX.Element {
-  // Left (the thread closed, another opened): what was held goes, so no stale guard stands there on return.
+  // Left (the thread closed, another opened over it): what was held goes, so no stale guard stands there on return.
   onCleanup(() => calmSecretGuard(props.thread));
+  onPark(useParked(), () => calmSecretGuard(props.thread));
   const mine = () => {
     const h = held();
     return h && props.thread && h.thread === props.thread ? h : null;

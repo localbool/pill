@@ -503,6 +503,35 @@ describe("shown only where the hub says so (feat:media_renders)", () => {
     }
   });
 
+  test("kept out of sight a thread's renders are neither read nor waited on; opened again they are drawn as last read", async (t) => {
+    const h = await onHub([FEAT]);
+    h.hub.answer = () => ({ renders: [job()] });
+    const [away, setAway] = createSignal(false, { ownedWrite: true });
+    let r;
+    let dispose = createRoot((d) => ((r = h.C.useThreadRenders(() => "thr_kept", () => 0, away)), d));
+    try {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      await settled();
+      assert.equal(h.reads.length, 2);
+      assert.equal(r.list().length, 1, "one under way: its next read waits on a timer");
+      setAway(true);
+      await settled();
+      h.line();
+      r.refresh();
+      t.mock.timers.tick(120_000);
+      await settled();
+      assert.equal(h.reads.length, 2, "nothing read out of sight, whatever moves");
+      setAway(false);
+      await settled();
+      assert.equal(h.reads.length, 4, "read as it is back");
+      dispose();
+      dispose = createRoot((d) => ((r = h.C.useThreadRenders(() => "thr_kept", () => 0)), d));
+      assert.equal(r.list().length, 1, "opened again: drawn before it is read");
+    } finally {
+      dispose();
+    }
+  });
+
   test("a Deliverable's working assets: no read without it; read once said, let go once not", async () => {
     const h = await onHub(["catch_up_parts"]);
     h.hub.answer = () => ({ deliverables: [{ id: "del_01MA7RAAAAAAAAAAAAAAAAAAA2", name: "Stem.wav", role: "working_asset" }] });

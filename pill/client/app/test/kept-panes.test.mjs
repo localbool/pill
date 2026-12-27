@@ -1,0 +1,354 @@
+// A thread pane kept mounted out of sight for coming back to (shell/keptPanes.ts, thread/parked.ts): which are kept, in
+// what order, and what stops while one is out of sight; the workspace's short lists watched once for every pane
+// (thread/sharedRows.ts); what a pane last read of the hub, kept by thread (thread/threadCache.ts); the first threads of a
+// list warmed (hive/warmTop.ts); and a transcript read once for one list of its pieces (thread/blocks.ts `readKept`).
+
+import { test, mock } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { resolve } from "node:path";
+import { SYNC_FRAMES, load, loadMany } from "./ts.mjs";
+
+const J = JSON.stringify;
+// Node resolves solid-js to its server build, which runs no effects: these tests need the browser's.
+const SOLID = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
+const solid = await import(SOLID);
+const { createRoot, createSignal, createMemo, flush } = solid;
+const source = (rel) => readFileSync(resolve(import.meta.dirname, "../src", rel), "utf8");
+
+const K = await load("shell/keptPanes");
+
+/** The pool after each of `moves` (a thread's id, or null for another screen). */
+const after = (moves, cap = 3, beside = null) => moves.reduce((was, id) => K.keepPanes(was, id, cap, beside), K.NO_PANES);
+
+// ── The pool ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test("the pool is bounded, and lets go of the pane shown longest ago", () => {
+  assert.equal(K.KEEP_ALIVE_DESKTOP, 6);
+  assert.equal(K.KEEP_ALIVE_PHONE, 3);
+  assert.deepEqual(after(["a", "b", "c"]).order, ["c", "b", "a"]);
+  assert.deepEqual(after(["a", "b", "c", "d"]).order, ["d", "c", "b"], "a, the first shown, goes");
+  assert.deepEqual(after(["a", "b", "c", "a", "d"]).order, ["d", "c", "a"], "a was gone back to: b goes instead");
+  assert.equal(after(Array.from({ length: 40 }, (_, i) => `t${i}`), K.KEEP_ALIVE_DESKTOP).order.length, 6);
+  assert.deepEqual(after(["a", "b", "c"], 0).order, ["c"], "never less than the one on screen");
+});
+
+test("a kept pane never moves in the page as another takes the screen, and a new one goes in before it", () => {
+  const three = after(["a", "b", "c"]);
+  const back = K.keepPanes(three, "a", 3);
+  assert.equal(back.order.join(), "c,b,a", "going back moves no pane");
+  assert.deepEqual(back.recent, ["a", "c", "b"], "only how lately each was shown changes");
+  // What stays keeps its order whatever goes.
+  assert.deepEqual(K.keepPanes(back, "d", 3).order, ["d", "c", "a"]);
+});
+
+test("a screen that is no thread's parks every pane and lets go of none", () => {
+  const was = after(["a", "b"]);
+  assert.equal(K.keepPanes(was, null, 3), was, "the very same pool: nothing is drawn again");
+  assert.deepEqual(K.keepPanes(K.keepPanes(was, null, 3), "a", 3).order, ["b", "a"]);
+});
+
+test("a thread opened in the second pane is let go of here in the same step, and never kept while it is there", () => {
+  const was = after(["a", "b", "c"]);
+  assert.deepEqual(K.keepPanes(was, "c", 3, "a").order, ["c", "b"]);
+  // The route moved onto the second pane's thread: it is the first pane's now, and the one it took the place of steps across.
+  assert.deepEqual(K.keepPanes(K.keepPanes(was, "c", 3, "a"), "a", 3, "c").order, ["a", "b"]);
+  assert.deepEqual(K.keepPanes(was, "c", 3, "c").order, ["c", "b", "a"], "the one on screen is never let go of for it");
+});
+
+test("a smaller pool (a window turned to a phone's) lets go at once; another hub keeps the one on screen alone", () => {
+  const was = after(["a", "b", "c", "d", "e", "f"], 6);
+  assert.deepEqual(K.keepPanes(was, "f", 3).order, ["f", "e", "d"]);
+  assert.deepEqual(K.dropParked(was, "f"), { order: ["f"], recent: ["f"] });
+  assert.deepEqual(K.dropParked(was, null), { order: [], recent: [] });
+  const one = after(["a"]);
+  assert.equal(K.dropParked(one, "a"), one);
+});
+
+// ── Out of sight ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const P = await load("thread/parked", { "solid-js": `import { createContext, createEffect, useContext } from ${J(SOLID)};` });
+
+test("what takes hold of the page starts as the pane is shown, stops as it goes out of sight, and never twice", () => {
+  const log = [];
+  const [away, setAway] = createSignal(false);
+  const [active, setActive] = createSignal("a");
+  const dispose = createRoot((d) => {
+    // As a pane has it: a memo, so another thread taking the screen from a third starts nothing here.
+    const parked = createMemo(() => away() || active() !== "a");
+    P.whileShown(parked, () => (log.push("start"), () => log.push("stop")));
+    P.onPark(parked, () => log.push("park"));
+    P.onUnpark(parked, () => void log.push("back"));
+    return d;
+  });
+  flush();
+  assert.deepEqual(log.splice(0), ["start"], "made on screen: neither told gone nor told back");
+  (setActive("b"), flush());
+  assert.deepEqual(log.splice(0).sort(), ["park", "stop"]);
+  (setActive("c"), flush());
+  assert.deepEqual(log.splice(0), [], "still out of sight: nothing again");
+  (setActive("a"), flush());
+  assert.deepEqual(log.splice(0).sort(), ["back", "start"]);
+  dispose();
+  flush();
+  assert.deepEqual(log, ["stop"], "gone with the pane");
+});
+
+test("a part drawn in no kept pane is never parked", () => {
+  createRoot((d) => {
+    assert.equal(P.useParked()(), false);
+    d();
+  });
+});
+
+test("everything of a pane that hears the whole page lets go of it out of sight", () => {
+  for (const [file, starts] of [
+    ["thread/Thread.tsx", 4],
+    ["thread/Composer.tsx", 5],
+    ["thread/ThreadLayout.tsx", 1],
+    ["thread/RichEditor.tsx", 1],
+    ["thread/LeaseWait.tsx", 1],
+    ["thread/search/useThreadSearch.ts", 1],
+    ["settings/integrations/SetupSheet.tsx", 1],
+  ]) {
+    const n = source(file).match(/\bwhileShown\(/g)?.length ?? 0;
+    assert.ok(n >= starts, `${file}: ${n} of ${starts}`);
+  }
+  const thread = source("thread/Thread.tsx");
+  const pane = thread.slice(thread.indexOf("function Pane("));
+  // Every listener the pane itself puts on the page is inside a `whileShown`.
+  for (const m of pane.matchAll(/^( *)(document|globalThis|window)\.addEventListener\(/gm)) assert.ok(m[1].length >= 4, `at the pane's own level: ${m[0].trim()}`);
+  const composer = source("thread/Composer.tsx");
+  assert.match(composer, /whileShown\(parked, \(\) => takeStrayPastes\(taker\)\);/);
+  assert.match(composer, /whileShown\(parked, \(\) => registerComposer\(held\)\);/);
+  assert.match(composer, /if \(autoFocused \|\| untrack\(parked\)\) return;/);
+});
+
+test("a pane out of sight is no `.th`, is inert and hidden, and is never drawn", () => {
+  const thread = source("thread/Thread.tsx");
+  assert.match(thread, /class=\{parked\(\) \? "th-parked" : "th pane"\}\s*data-parked=\{parked\(\) \? "" : undefined\}\s*aria-hidden=\{parked\(\) \? "true" : undefined\}\s*inert=\{parked\(\) \? true : undefined\}/);
+  assert.match(source("thread/thread-lineage.css"), /^\[data-parked\]\{display:none !important\}$/m);
+  assert.match(source("App.tsx"), /<ThreadPane id=\{shownThread\(\)\} \/>/);
+  // The frame's own look at its panes hears a kept one put back: no part of the frame comes or goes then.
+  assert.match(source("shell/viewport.ts"), /attributeFilter: \["class", "data-screen"\]/);
+});
+
+// ── Shared watches ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+async function sharedOn() {
+  const watches = [];
+  const engine = { is: {} };
+  globalThis.__shared = { watches, engine, made: solid };
+  const [S, H] = await loadMany(["thread/sharedRows", "shell/hubSwitch"], {
+    "solid-js": `import { createRoot, onCleanup, runWithOwner } from ${J(SOLID)};`,
+    "../sync": `import { onCleanup as gone } from ${J(SOLID)};
+      const engine = () => globalThis.__shared.engine.is;
+      const useRowsLoaded = (kind, spec) => {
+        const w = { kind, spec: spec(), live: true };
+        globalThis.__shared.watches.push(w);
+        gone(() => (w.live = false));
+        return { rows: () => [], loaded: () => true };
+      };`,
+  });
+  return { S, H, watches, engine };
+}
+
+test("the workspace's short lists are watched once however many panes read them, and outlive a move between screens", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const { S, watches } = await sharedOn();
+    const panes = [];
+    const read = [];
+    for (let i = 0; i < 6; i++) createRoot((d) => (panes.push(d), read.push(S.useSharedRows("role"), S.useSharedRows("account"))));
+    assert.deepEqual(watches.map((w) => w.kind), ["role", "account"], "one watch a list");
+    assert.deepEqual(watches[0].spec, { kind: "role", order: [{ field: "name" }] });
+    assert.equal(read[0], read[2], "one data for every pane");
+    assert.deepEqual(S.sharedRowsHeld(), { role: 6, account: 6 });
+    for (const d of panes) d();
+    mock.timers.tick(S.SHARED_GRACE_MS - 1);
+    assert.ok(watches.every((w) => w.live), "kept a while after the last goes");
+    let last;
+    createRoot((d) => ((last = d), S.useSharedRows("role")));
+    mock.timers.tick(S.SHARED_GRACE_MS);
+    assert.deepEqual(watches.map((w) => w.live), [true, false], "the one read again stays, the other goes");
+    last();
+    mock.timers.tick(S.SHARED_GRACE_MS);
+    assert.deepEqual(S.sharedRowsHeld(), {});
+    assert.ok(watches.every((w) => !w.live));
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("another hub lets go of the watches nobody reads; another engine is never handed the last one's", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const { S, H, watches, engine } = await sharedOn();
+    let one, two;
+    createRoot((d) => ((one = d), S.useSharedRows("node")));
+    createRoot((d) => ((two = d), S.useSharedRows("harness")));
+    two();
+    H.hubSwitched();
+    assert.deepEqual(watches.map((w) => w.live), [true, false], "the one read stays, the one waiting to go goes now");
+    engine.is = {};
+    let three;
+    createRoot((d) => ((three = d), S.useSharedRows("node")));
+    assert.equal(watches.length, 3, "a watch of its own on the new engine");
+    one();
+    mock.timers.tick(S.SHARED_GRACE_MS);
+    assert.deepEqual(watches.map((w) => w.live), [false, false, true], "the last engine's goes with its own reader");
+    assert.deepEqual(S.sharedRowsHeld(), { node: 1 });
+    three();
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("no pane, composer or picker watches one of those lists on its own", () => {
+  for (const file of ["thread/Thread.tsx", "thread/Composer.tsx", "thread/pickerData.ts"])
+    assert.doesNotMatch(source(file), /useRows(?:Loaded)?\("(?:role|harness|account|compartment|node)"/, file);
+});
+
+// ── Kept by thread ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+test("what a thread last read is kept for the threads used last, and forgotten with the hub", async () => {
+  const [C, H] = await loadMany(["thread/threadCache", "shell/hubSwitch"]);
+  assert.equal(C.THREADS_CACHED, 64);
+  const c = C.threadCache(3);
+  for (const k of ["a", "b", "c"]) c.set(k, k.toUpperCase());
+  assert.equal(c.get("a"), "A");
+  c.set("d", "D");
+  assert.equal(c.get("b"), undefined, "b, used longest ago, goes; a was just read");
+  assert.equal(c.size(), 3);
+  H.hubSwitched();
+  assert.equal(c.size(), 0);
+  assert.equal(c.get("a"), undefined);
+});
+
+test("work put off past the first frame runs once after it, in a background page all the same, and can be taken back", async () => {
+  const had = [globalThis.requestAnimationFrame, globalThis.cancelAnimationFrame];
+  const A = await load("kit/afterPaint");
+  let ran = 0;
+  delete globalThis.requestAnimationFrame;
+  A.afterPaint(() => ran++);
+  assert.equal(ran, 1, "no frames here: at once");
+  const frames = new Map();
+  let n = 0;
+  globalThis.requestAnimationFrame = (fn) => (frames.set(++n, fn), n);
+  globalThis.cancelAnimationFrame = (id) => frames.delete(id);
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    A.afterPaint(() => ran++);
+    [...frames.values()].forEach((f) => f());
+    assert.equal(ran, 1, "not in the frame's own callback, which comes before it is painted");
+    mock.timers.tick(1);
+    assert.equal(ran, 2);
+    mock.timers.tick(1000);
+    assert.equal(ran, 2, "once");
+    frames.clear();
+    A.afterPaint(() => ran++);
+    mock.timers.tick(400);
+    assert.equal(ran, 3, "a page that paints nothing");
+    A.afterPaint(() => ran++)();
+    [...frames.values()].forEach((f) => f());
+    mock.timers.tick(1000);
+    assert.equal(ran, 3, "taken back");
+  } finally {
+    mock.timers.reset();
+    [globalThis.requestAnimationFrame, globalThis.cancelAnimationFrame] = had;
+  }
+});
+
+// ── A transcript read once ──────────────────────────────────────────────────────────────────────────────────────────
+
+test("the same list of pieces is read once; another list, thread or kind of thread is read again", async () => {
+  const B = await load("thread/blocks", SYNC_FRAMES);
+  const pieces = [{ seq: 1, at: 1000, entry: { kind: "member", text: "Hello", member: "mem_1" } }];
+  const first = B.readKept(pieces, "thr_a");
+  assert.equal(B.readKept(pieces, "thr_a"), first, "the very same turns");
+  assert.equal(B.readKept(pieces, "thr_a", { legacyChannel: false }), first, "said or left out, the same");
+  assert.deepEqual(first, B.read(pieces, "thr_a"), "what a plain read gives");
+  assert.notEqual(B.readKept([...pieces], "thr_a"), first, "a new list is a changed transcript");
+  assert.notEqual(B.readKept(pieces, "thr_a", { legacyChannel: true }), first);
+  assert.notEqual(B.readKept(pieces, "thr_b"), first);
+  assert.match(source("thread/Thread.tsx"), /^  readKept as read,$/m, "the pane reads its transcript through it alone");
+});
+
+// ── Warmed ahead ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test("a list's first threads are warmed once it settles, never the one on screen, nor for the same ones in another order", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const warmed = (globalThis.__warmed = []);
+  const [status, setStatus] = createSignal(null);
+  globalThis.__warmStatus = status;
+  const W = await load("hive/warmTop", {
+    "solid-js": `import { createEffect, createMemo } from ${J(SOLID)};`,
+    "../sync": "const status = () => globalThis.__warmStatus(), warm = (id) => globalThis.__warmed.push(id);",
+  });
+  const [ids, setIds] = createSignal(["a", "b", "c", "d", "e", "f", "g"]);
+  const settle = () => (flush(), mock.timers.tick(W.WARM_TOP_MS), mock.timers.tick(1));
+  const dispose = createRoot((d) => (W.useWarmTop(ids, () => "b"), d));
+  try {
+    settle();
+    assert.deepEqual(warmed.splice(0), [], "not before the copy has caught up");
+    setStatus({ caughtUp: true });
+    settle();
+    assert.deepEqual(warmed.splice(0), ["a", "c", "d", "e", "f"]);
+    setIds(["c", "a", "b", "f", "e", "d", "g"]);
+    settle();
+    assert.deepEqual(warmed.splice(0), [], "the same five, moved about");
+    setIds(["x", "y"]);
+    flush();
+    mock.timers.tick(W.WARM_TOP_MS - 1);
+    setIds(["z"]);
+    settle();
+    assert.deepEqual(warmed.splice(0), ["z"], "a list passed through warms nothing");
+  } finally {
+    dispose();
+    mock.timers.reset();
+  }
+});
+
+test("Agent Activity, Search and the split's picker warm a thread as the sidebar does", () => {
+  const agents = source("agents/AgentDiscussions.tsx");
+  assert.equal(agents.match(/\{\.\.\.near\}/g)?.length, 2, "the table's rows and the folded ones");
+  for (const file of ["agents/AgentDiscussions.tsx", "search/Search.tsx", "shell/SplitWorkspace.tsx"]) {
+    const s = source(file);
+    for (const on of [/onPointerEnter[^\n]*warmIntent\(/, /onPointerLeave[^\n]*cancelWarmIntent\(/, /onPointerDown[^\n]*\bwarm\(/]) assert.match(s, on, file);
+  }
+});
+
+test("a composer out of sight keeps its chips as they were fitted, and fits them again only if something changed", () => {
+  const s = source("thread/Picker.tsx");
+  assert.match(s, /const fit = \(\) => \{\s*if \(!row\.getClientRects\(\)\.length\) \{\s*asked = true;\s*return;\s*\}\s*asked = false;/);
+  assert.match(s, /if \(!width && !height\) return void \(away = true\);\s*const same = away && !asked && box === `\$\{width\}x\$\{height\}`;/);
+  assert.match(s, /if \(!same\) fit\(\);\s*\}\);\s*ro\?\.observe\(row\);/);
+  // Its words compared before its chips are fitted again: a row told anew that says the same tries nothing.
+  assert.match(s, /const chipWords = createMemo\(\(\) => \(placeShown\(\) \? \[[^\n]*\n\s*createEffect\(\s*chipWords,/);
+});
+
+test("each menu, popover and full screen of a pane's own closes as the pane goes out of sight", () => {
+  // The library's own menu would stay open under the hidden pane, its layer still taking the next Escape and press.
+  for (const file of ["thread/Thread.tsx", "thread/Composer.tsx", "asks/DismissAsk.tsx"]) {
+    const s = source(file);
+    assert.match(s, /import \{ PaneMenu as Menu \} from "[^"]*\/PaneMenu";/, file);
+    assert.doesNotMatch(s, /import \{ Menu,[^}]*\} from "@ui-sdk\/solid\/menu";/, file);
+  }
+  assert.match(source("thread/PaneMenu.tsx"), /onPark\(useParked\(\), \(\) => setOpen\(false\)\);/);
+  // The library's popovers a thread can draw: each says what closes it. `later` is one the composer closes itself.
+  const later = { "thread/slash/VaultPicker.tsx": ["thread/Composer.tsx", /onPark\(parked, \(\) => \{[^}]*setVaultOpen\(false\);/] };
+  for (const file of ["thread/Picker.tsx", "thread/RichEditor.tsx", "thread/slash/VaultPicker.tsx", "dictation/DictatedBadge.tsx", "asks/ProposalEditor.tsx", "shell/SessionChromePill.tsx", "attach/Chips.tsx", "viz/HtmlView.tsx"]) {
+    const [where, how] = later[file] ?? [file, /onPark\(useParked\(\), \(\) =>/];
+    assert.match(source(where), how, file);
+  }
+  const drawn = readdirSync(resolve(import.meta.dirname, "../src/thread"), { recursive: true }).map(String).filter((f) => f.endsWith(".tsx") && /@ui-sdk\/solid\/(?:popover|menu)"/.test(source(`thread/${f}`)));
+  assert.deepEqual(drawn.sort(), ["Composer.tsx", "PaneMenu.tsx", "Picker.tsx", "PromptCacheItems.tsx", "RichEditor.tsx", "Thread.tsx", "slash/VaultPicker.tsx"], "a new one says how it closes, here too");
+});
+
+test("what a pane says, holds or was typed a secret goes with it as it goes out of sight, as when it was taken down", () => {
+  assert.match(source("thread/SecretComposerGuard.tsx"), /onPark\(useParked\(\), \(\) => calmSecretGuard\(props\.thread\)\);/, "no stale guard on the way back");
+  assert.match(source("asks/SecretPart.tsx"), /onPark\(useParked\(\), \(\) => \{\s*field\?\.clear\(false\);\s*typedFields\?\.wipe\(\);\s*if \(words\) words\.value = "";\s*lastWords = "";\s*wordsBack = "";\s*\}\);/, "no value left in a field that is not on the screen");
+  assert.match(source("thread/Tray.tsx"), /\(\) => \[parked\(\) \? "" : props\.thread, !parked\(\) && props\.ready !== false,/, "the background group counts unsaid");
+  assert.match(source("thread/Thread.tsx"), /\(\) => \[parked\(\) \? null : props\.id, window\(\) as Window \| undefined\] as const,\s*\(\[id, w\]\) => news\.see\(id, w\),/, "a turn that failed meanwhile is history");
+  assert.match(source("thread/Composer.tsx"), /onUnpark\(parked, \(\) => \{\s*if \(untrack\(editing\) \|\| field\?\.serialized\(\)\.pending\) return;\s*untrack\(\(\) => openDraft\(shownKey\)\);\s*\}\);/, "the draft, as opened again");
+});

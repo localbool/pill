@@ -16,7 +16,7 @@ import { Command, CommandGroup, CommandGroupLabel, CommandInput, CommandItem, Co
 import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from "@ui-sdk/solid/dialog";
 import { useModel } from "../model";
 import { type Place, type Screen, asJump, back, canGoBack, canGoForwardHistory, go, goForward, openThread, phone, place, settingsAt, taskPlace } from "../route";
-import { lineReady, status, the, useListLoaded, usePage, usePicks, useRow, useRows, useRowsLoaded, workingSetActive } from "../sync";
+import { cancelWarmIntent, lineReady, status, the, useListLoaded, usePage, usePicks, useRow, useRows, useRowsLoaded, warm, warmIntent, workingSetActive } from "../sync";
 import { hasFeature } from "../features";
 import { toast } from "../kit/Toast";
 import { announce } from "../shell/Announcer";
@@ -499,8 +499,17 @@ function useHits(query: () => string, choice: () => ProjectChoice, text: ReturnT
 /** A hit's row: its project's mark, its name, a second line (the place, a task's outcome, a state, what was said) and a thread's time. */
 function HitRow(props: { h: Hit; projects: Map<string, Row> }): JSX.Element {
   const h = () => props.h;
+  const thread = () => (h().kind === "thread" || h().kind === "text" ? h().id : null);
   return (
-    <CommandItem class={h().second || h().snippet ? "rr r2" : "rr"} value={`${h().kind}:${h().id}`} label={h().name}>
+    <CommandItem
+      class={h().second || h().snippet ? "rr r2" : "rr"}
+      value={`${h().kind}:${h().id}`}
+      label={h().name}
+      // A thread, or a line said in one: warmed as the pointer rests on it or presses it, as a sidebar row is (`hive/warm.ts`).
+      onPointerEnter={() => thread() && warmIntent(thread()!)}
+      onPointerLeave={() => thread() && cancelWarmIntent(thread()!)}
+      onPointerDown={() => thread() && warm(thread()!)}
+    >
       <ProjectMark project={h().project ? props.projects.get(h().project!) : undefined} icon={h().kind === "start" ? "i-compose" : undefined} />
       <span class="rn one">
         <Show when={h().lead} fallback={h().name}>
