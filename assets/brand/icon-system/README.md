@@ -11,8 +11,8 @@ The brand already says it: every stroke is a pill, one capsule, one dose of red.
 | `glyphs/` | 33 bare signs: arrows, chevrons, letters, dots |
 | `editor/` | 88 icons of the PDF, Docs, Sheets and Slides editors, the data grids and the tapbacks |
 | `editions/` | Built from the masters: `tone`, `signal-on-dark`, `signal-on-light` |
-| `inventory/` | Every icon Pill drew before the system (`INVENTORY.md`, `icons.json`), the first round's drawings the proof sheet compares with, the maps from master to symbol, `foreign-symbols.json`: the 14 drawings in the sprite that are not Pill's, each by its id and its drawing, and `outside-sprite.json`: what may be drawn outside the sprite, and why |
-| `tools/` | `check-icons.mjs` (the rules), `build.mjs` (editions and sprite), `audit-icons.mjs` (the count, and what escapes), `drawings.mjs` (finds every drawing in the source), `render-proofs.mjs`, `app-shots.mjs`, `app-shots-full.mjs` |
+| `inventory/` | Every icon Pill drew before the system (`INVENTORY.md`, `icons.json`), the first round's drawings the proof sheet compares with, the maps from master to symbol, `foreign-symbols.json`: the 14 drawings in the sprite that are not Pill's, each by its id and its drawing, `outside-sprite.json`: what may be drawn outside the sprite, and why; and `icon-weights.json`: the few line weights a stylesheet may set for itself, and why |
+| `tools/` | `check-icons.mjs` (the rules), `build.mjs` (editions and sprite), `audit-icons.mjs` (the count, and what escapes), `drawings.mjs` (finds every drawing in the source), `weights.mjs` (finds every line weight a stylesheet sets on an icon), `render-proofs.mjs`, `app-shots.mjs`, `app-shots-full.mjs` |
 
 Proof sheets and screenshots are drawn on demand (`--out <dir>`) and never committed.
 
@@ -90,7 +90,7 @@ Hallmarks never flip. These line icons and glyphs do, because they point along t
 
 1. **One source.** Masters live here. `build.mjs --sprite` writes the app's sprite. No path data in components.
 2. **One place to draw.** `<Ic i="…">` only. The drawings kept outside the sprite move in or go. A page that cannot reach the sprite (a View's own frame, the releases site) may keep a copy of a symbol, at rest, as `build.mjs --sprite` writes it.
-3. **One weight.** Sizes and weights come from `--ic-w` and `--ic-w-s`, never a local `stroke-width`.
+3. **One weight.** Sizes and weights come from `--ic-w` and `--ic-w-s`, never a local `stroke-width`: the audit fails on one. The few that are no icon of Pill's (a gauge, Git's own signs) are in `icon-weights.json`, each with its why.
 4. **Other companies' marks stay theirs.** Harness, integration, channel and password-manager marks keep their geometry and colour. Pill sets only the box they sit in.
 5. **A menu's icons come for every row or for none.** One row with an icon among rows of words breaks the column its words stand in. A row that opens another menu ends on the 14px arrow, pulled to the edge its neighbours' keys end on (`--ic-go`).
 6. **A word is never cut for an icon.** Where a column is too narrow for both, the icon goes.
@@ -106,7 +106,7 @@ CI's "Icon system" step (`.github/workflows/ci.yml`, the web job) runs all of th
 | `node --test tools/icon-tools.test.mjs` | A check below lets through what it should not |
 | `node tools/check-icons.mjs` | A master breaks a drawing rule |
 | `node tools/build.mjs --check` | The sprite, an edition, a View's icons or the releases site's are not what the masters draw |
-| `node tools/audit-icons.mjs --check-coverage` | A symbol has no master and is not in `foreign-symbols.json`, or is there and was redrawn; the app names a symbol that is not there; or something is drawn outside the sprite and `outside-sprite.json` does not account for it. An arrow made of a box's borders is a drawing, in one rule or several, and so is an arrow typed as a character, or as its escape (`\u203a`, `\25BE`, `&rsaquo;`), where an icon would stand. The Views the hub ships are read too |
+| `node tools/audit-icons.mjs --check-coverage` | A symbol has no master and is not in `foreign-symbols.json`, or is there and was redrawn; the app names a symbol that is not there; or something is drawn outside the sprite and `outside-sprite.json` does not account for it. An arrow made of a box's borders is a drawing, in one rule or several, and so is an arrow typed as a character, or as its escape (`\u203a`, `\25BE`, `&rsaquo;`), where an icon would stand. The Views the hub ships are read too. Or a stylesheet gives an icon a `stroke-width` that is not `var(--ic-w)` or `var(--ic-w-s)`, by any class an `<Ic>` is given, or sets either token again, and `icon-weights.json` does not account for it |
 | `node pill/mobile/scripts/gen-widget-assets.mjs --check`, and `gen-share-assets.mjs --check` | The phone glyphs are not what the sprite draws |
 
 `node tools/audit-icons.mjs --diff-baseline inventory/icons.json --at origin/main` is the catch-up before a merge: every icon added or changed since the inventory was written, and which still needs a master.

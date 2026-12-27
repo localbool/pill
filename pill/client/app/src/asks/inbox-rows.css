@@ -94,7 +94,7 @@
    tall as a one-line pill at any text size, by a line of its own with nothing on it. */
 .bd .akr-mk{position:relative;display:inline-flex;flex:none;align-items:center;padding-block:2px;color:var(--u-text-2);line-height:20px}
 .bd .akr-mk::before{content:"\200b"}
-.bd .akr-mk>.ic.s{flex:none;width:16px;height:16px;stroke-width:1.8}
+.bd .akr-mk>.ic.s{flex:none;width:16px;height:16px;stroke-width:var(--ic-w,2)}
 .bd .akr-mk>.ic.s+.ic.s{margin-inline-start:4px}
 .bd .app .akr-an.is-mk.is-mk{flex-wrap:nowrap}
 .bd .akr-ch{display:inline-flex;align-items:center;justify-content:center;flex:0 1 auto;box-sizing:border-box;min-width:0;margin-block:calc(-1 * var(--ch-t)) calc(-1 * var(--ch-b));padding:var(--ch-t) 0 var(--ch-b);border:0;border-radius:var(--u-r-pill);background:none;color:var(--u-text);font:var(--u-t-ui);cursor:pointer}

@@ -401,7 +401,7 @@ html[data-u-at="phone"] .ap-tray {
 .ap-acc-c > .u-ic {
   width: 14px;
   height: 14px;
-  stroke-width: 2.4;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 /* Default's two halves: the check stands on the text's. */
 .ap-acc-c[data-split] {

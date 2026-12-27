@@ -15,7 +15,7 @@
 .bd form.comp>.comp-bar>.comp-r{display:flex;flex:1 1 0;align-items:center;gap:4px;min-width:0;margin:0;padding:0}
 .bd form.comp>.comp-bar>.comp-r:empty{display:none}
 /* Drawn as the kit draws its icons, its class its own: the chip's first `.u-ic` is its chevron. */
-.u-mp-place>.u-mp-place-i{display:none;flex:none;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2)}
+.u-mp-place>.u-mp-place-i{display:none;flex:none;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2)}
 .bd form.comp>.comp-bar>.comp-r.has-vcd{flex-wrap:nowrap}
 /* Where they do not fit, the place gives up its name for its mark first, then the model's its arrow and its last letters.
    A place that stands for an order of them keeps how many are behind it beside its mark (thread/FailoverBadge.tsx). Alone

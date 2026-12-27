@@ -38,7 +38,7 @@
 .seal .um-int-ic>*{width:24px;height:24px}
 .seal-k{position:absolute;inset-inline-end:-3px;bottom:-3px;display:grid;place-items:center;width:20px;height:20px;border-radius:var(--u-r-pill);background:var(--u-text);color:var(--u-ground);box-shadow:0 0 0 3px var(--_seal-on,var(--u-surf,var(--u-ground)))}
 .seal.lg .seal-k{inset-inline-end:0;bottom:0;width:24px;height:24px}
-.seal-k>.ic{width:12px;height:12px;stroke-width:2.5}
+.seal-k>.ic{width:12px;height:12px;stroke-width:var(--ic-w-s,2.25)}
 .seal.lg .seal-k>.ic{width:14px;height:14px}
 .seal-row{display:flex;align-items:center;gap:16px;min-width:0}
 .seal-say{display:grid;gap:2px;min-width:0;margin:0;font:var(--u-t-ui);color:var(--u-text-2)}
