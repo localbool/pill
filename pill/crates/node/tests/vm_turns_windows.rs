@@ -460,7 +460,9 @@ EOF
         let (home, system) = (home.to_str().unwrap().to_owned(), format!("{}\\System32", std::env::var("SystemRoot").unwrap()));
         let node = NodeProcess::start(root, &hub.address(), free_port(), &[("PILL_VM_AUTO_FETCH", "1"), ("USERPROFILE", &home), ("APPDATA", &home), ("LOCALAPPDATA", &home), ("PATH", &system)]);
         hub.hellos(1, SOON).await;
-        let pi = include_str!("../../../harnesses/pi.json").replace(r#""body_from": "pi/pill.ts""#, &format!(r#""body": {}"#, serde_json::json!(include_str!("../../../harnesses/pi/pill.ts"))));
+        // As the hub sends it (`with_bodies`): marked to be written as it is.
+        let body = serde_json::json!(format!("{}{}", pill_proto::wire::VERBATIM, include_str!("../../../harnesses/pi/pill.ts")));
+        let pi = include_str!("../../../harnesses/pi.json").replace(r#""body_from": "pi/pill.ts""#, &format!(r#""body": {body}"#));
         // Each with its launchers, and where its sessions are kept as its VM stops.
         let all: [(&str, HarnessSettings, &[&str], &str); 5] = [
             ("opencode", table(include_str!("../../../harnesses/opencode.json")), &["opencode"], "pill-opencode-sessions"),

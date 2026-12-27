@@ -2942,11 +2942,17 @@ mod tests {
 
     /// Every shipped harness's defaults, as the hub sends them.
     fn shipped() -> Vec<HarnessSettings> {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses");
         let mut tables = Vec::new();
-        for name in ["claude-code", "codex", "opencode", "antigravity", "muse", "codex-security"] {
-            let text = std::fs::read_to_string(folder.join(format!("{name}.json"))).unwrap();
-            let mut table: HarnessSettings = serde_json::from_str(&text).unwrap();
+        // Kept in the program: it may be tried on a machine without the sources.
+        for (name, text) in [
+            ("claude-code", include_str!("../../../harnesses/claude-code.json")),
+            ("codex", include_str!("../../../harnesses/codex.json")),
+            ("opencode", include_str!("../../../harnesses/opencode.json")),
+            ("antigravity", include_str!("../../../harnesses/antigravity.json")),
+            ("muse", include_str!("../../../harnesses/muse.json")),
+            ("codex-security", include_str!("../../../harnesses/codex-security.json")),
+        ] {
+            let mut table: HarnessSettings = serde_json::from_str(text).unwrap();
             // The hub's row names the default model; the files ask for it.
             table.models.insert("default".into(), "a-model".into());
             assert!(table.tools.as_ref().and_then(|tools| tools.mcp.as_ref()).is_some(), "{name} says where it reads MCP servers and skills");

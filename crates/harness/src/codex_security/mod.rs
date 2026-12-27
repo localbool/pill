@@ -882,9 +882,10 @@ mod tests {
         std::fs::write(&wrapper, format!("#!/bin/sh\n# pill-harness-target: /pkg/codex-security.mjs\n# pill-harness-node: {}\n", node.display())).unwrap();
         f.install.cli = wrapper;
         let tools = f.install.codex_path.clone().unwrap();
-        let mut env = BTreeMap::from([(crate::PATH_AHEAD_ENV.to_owned(), "/host/first".to_owned())]);
+        let first = f.dir.path().join("first");
+        let mut env = BTreeMap::from([(crate::PATH_AHEAD_ENV.to_owned(), first.display().to_string())]);
         put_tools_on_path(&mut env, &f.install);
-        assert_eq!(crate::path_ahead(&env), [tools.clone(), "/host/first".into(), node.parent().unwrap().to_path_buf()]);
+        assert_eq!(crate::path_ahead(&env), [tools.clone(), first, node.parent().unwrap().to_path_buf()]);
         put_tools_on_path(&mut env, &f.install);
         assert_eq!(crate::path_ahead(&env).len(), 3, "each once");
         // A launcher that is no wrapper of Pill's: as before.
@@ -904,9 +905,10 @@ mod tests {
         let (ready, install, homes) = h.prepare(given).unwrap();
         assert_eq!(install.codex, f.install.codex);
         // Home, state: the node's, outside the repository, made private.
-        assert_eq!(homes.home, f.data.join("homes/codex-security"));
-        assert_eq!(ready.env[home::HOME_ENV], f.data.join("homes/codex-security").to_string_lossy());
-        assert_eq!(ready.env[home::STATE_ENV], f.data.join("homes/codex-security/state").to_string_lossy());
+        let home = f.data.join("homes").join("codex-security");
+        assert_eq!(homes.home, home);
+        assert_eq!(ready.env[home::HOME_ENV], home.to_string_lossy());
+        assert_eq!(ready.env[home::STATE_ENV], home.join("state").to_string_lossy());
         assert!(homes.state.is_dir());
         #[cfg(unix)]
         {
@@ -929,7 +931,7 @@ mod tests {
         assert_eq!(server("startup_timeout_sec"), json!(120));
         assert_eq!(server("tool_timeout_sec"), json!(349_200));
         assert_eq!(server("default_tools_approval_mode"), json!("approve"));
-        assert_eq!(server("env")[home::STATE_ENV], json!(f.data.join("homes/codex-security/state")));
+        assert_eq!(server("env")[home::STATE_ENV], json!(home.join("state")));
         assert!(server("env").get("OPENAI_API_KEY").is_none());
         assert_eq!(config["analytics.enabled"], json!(false));
         assert_eq!(config["otel.exporter"], json!("none"));
