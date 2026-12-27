@@ -319,7 +319,7 @@ describe("Iter 3B · Find and replace", () => {
     assert.match(fill, /window\.addEventListener\("keydown", cancel, true\);/, "on the capture phase: before the grid's own Escape");
     assert.match(fill, /const stop = \(\) => \{[\s\S]*?window\.removeEventListener\("keydown", cancel, true\);/, "let go with the drag");
     assert.match(fill, /onCleanup\(\(\) => fillDrag\?\.\(\)\);/, "and if the editor goes mid-drag");
-    assert.match(fill, /const end = \(ev: PointerEvent\) => \{\s*const t = live;\s*stop\(\);\s*if \(t\)/, "a release after Escape finds no target");
+    assert.match(fill, /const end = \(ev: PointerEvent\) => \{\s*const t = live;\s*stop\(\);\s*if \(!t\) return;\s*const to = ordered\(t\);\s*press\(to\.r1, to\.c1\);\s*void runFill\(from, t,/, "a release after Escape finds no target: nothing pressed, nothing filled");
   });
 
   test("its layout: floating over the grid, a row of its own only on a narrow container (never by device)", () => {

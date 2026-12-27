@@ -300,7 +300,8 @@ test("cells: Shift+click, no stray selection, a drag's end heard anywhere, the f
   assert.match(td, /focus\.focus\(\{ preventScroll: true \}\);/);
   assert.match(td, /onMouseEnter=\{\(e\) => \{\s*if \(fillDrag\) return;/);
   // A drag stretches from where it began as Shift does (its anchor kept over a merge), never re-picked top-left first.
-  assert.match(td, /if \(dragFrom && e\.buttons & 1\) stretchTo\(extendSel\(dragFrom, r, c, liveMerges\(\)\), dragFrom\);/);
+  // Only with a drag under way and its button down; the cell reached is the one pressed (`press`), before the stretch.
+  assert.match(td, /if \(!dragFrom \|\| !\(e\.buttons & 1\)\) return;\s*press\(r, c\);\s*stretchTo\(extendSel\(dragFrom, r, c, liveMerges\(\)\), dragFrom\);\s*\}\}/);
   assert.doesNotMatch(td, /void pick\(grown\(\{ r0: dragFrom\.r/);
   // The active cell is the stretch's anchor (Review 1 P2-2): the focus, the bar's text, its commit, Enter/F2/typing.
   assert.match(src, /const shiftAnchor = \(s: Sel\) => stretchActive\(s, shiftFrom\);/);
