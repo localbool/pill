@@ -29,6 +29,13 @@
 //!   fields' values, held to their types, only once the approval is a yes;
 //!   `decline` for a no, or for an answer that does not fit its field; and
 //!   `cancel` where nobody answered in time or the ask was withdrawn.
+//!
+//! A server of 2026-07-28 sends no request of its own: it answers a call
+//! with what it asks (`resultType: "input_required"`, [`read_asked`]), and
+//! the hub sends the call again with the owner's answers ([`answering`]).
+//! Each form in it is read, asked and answered by the same rules. Anything
+//! else it asks for (a model's words, the harness's folders) has the call
+//! refused, with nobody asked anything.
 
 use pill_proto::command::AskRaise;
 use pill_proto::{AnswerValue, Ask, AskState, ChoiceOption, MemberId, NewPart, PartSpec, ThreadId};
@@ -50,6 +57,12 @@ pub const MESSAGE_MOST: usize = 2000;
 pub const WORDS_MOST: usize = 200;
 /// The longest an ask's title and its approval's action are.
 const TITLE_MOST: usize = 80;
+/// The most a 2026-07-28 server may ask for at once.
+pub const ASKED_MOST: usize = 8;
+/// The most bytes of its own state it may have the hub carry back to it.
+pub const STATE_MOST: usize = 16 * 1024;
+/// The methods whose answer may ask for something first.
+const ASKING: [&str; 3] = ["tools/call", "prompts/get", "resources/read"];
 
 /// What one field takes.
 #[derive(Clone, Debug, PartialEq)]
@@ -212,7 +225,12 @@ pub fn read_request(request: &Value, secrets: &[String]) -> Result<Form, String>
     if !is_request(request) {
         return Err("not an elicitation request".into());
     }
-    let params = request.get("params").and_then(Value::as_object).ok_or("an elicitation names no params")?;
+    read_params(request.get("params"), secrets)
+}
+
+/// [`read_request`] of an elicitation's `params` alone.
+pub fn read_params(params: Option<&Value>, secrets: &[String]) -> Result<Form, String> {
+    let params = params.and_then(Value::as_object).ok_or("an elicitation names no params")?;
     match params.get("mode").and_then(Value::as_str) {
         None | Some("form") => {}
         Some(_) => return Err("only form elicitation is answered".into()),
@@ -411,14 +429,84 @@ pub fn reply_of(form: &Form, row: &Ask) -> Reply {
     Reply::Accept(content)
 }
 
-/// The JSON-RPC response to a server's elicitation `id`.
-pub fn response(id: &Value, reply: &Reply) -> Value {
-    let result = match reply {
+/// What the server is told, bare.
+pub fn reply_value(reply: &Reply) -> Value {
+    match reply {
         Reply::Accept(content) => json!({ "action": "accept", "content": content }),
         Reply::Decline => json!({ "action": "decline" }),
         Reply::Cancel => json!({ "action": "cancel" }),
+    }
+}
+
+/// The JSON-RPC response to a server's elicitation `id`.
+pub fn response(id: &Value, reply: &Reply) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": reply_value(reply) })
+}
+
+/// What a 2026-07-28 server asks before it goes on with a request.
+#[derive(Clone, PartialEq)]
+pub struct Asked {
+    /// Each elicitation's `params`, under the server's own key for it. None:
+    /// it only asks to be asked again.
+    pub forms: Vec<(String, Value)>,
+    /// Its own state, carried back to it as it is: never read, shown or
+    /// logged.
+    pub state: Option<String>,
+}
+
+/// An answer of `resultType: "input_required"` to a request of `method`,
+/// read strictly: at most [`ASKED_MOST`] elicitations and nothing else, and
+/// a state of at most [`STATE_MOST`] bytes, one of the two at least. An
+/// error says why the request is refused, before anyone is asked.
+pub fn read_asked(method: &str, result: &Value) -> Result<Asked, &'static str> {
+    if !ASKING.contains(&method) {
+        return Err("a method that may not ask for anything");
+    }
+    let state = match result.get("requestState") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(state)) if state.len() <= STATE_MOST => Some(state.clone()),
+        Some(_) => return Err("a state that is no string, or too long"),
     };
-    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+    let none = Map::new();
+    let asked = match result.get("inputRequests") {
+        None | Some(Value::Null) => &none,
+        Some(Value::Object(asked)) => asked,
+        Some(_) => return Err("requests that are no object"),
+    };
+    if asked.len() > ASKED_MOST || (asked.is_empty() && state.is_none()) {
+        return Err("too many requests, or none");
+    }
+    let mut forms = Vec::with_capacity(asked.len());
+    for (key, request) in asked {
+        if key.chars().count() > WORDS_MOST {
+            return Err("a request under a long key");
+        }
+        if request.get("method").and_then(Value::as_str) != Some(METHOD) {
+            return Err("something other than an elicitation");
+        }
+        forms.push((key.clone(), request.get("params").cloned().unwrap_or(Value::Null)));
+    }
+    Ok(Asked { forms, state })
+}
+
+/// Whether a message answers what a 2026-07-28 server asks, or carries its
+/// state: the hub's alone to send ([`answering`]).
+pub fn answers_asked(message: &Value) -> bool {
+    message.get("params").is_some_and(|params| ["inputResponses", "requestState"].iter().any(|key| params.get(key).is_some()))
+}
+
+/// `message` sent again under `id` with what the server asked for: `replies`
+/// under its own keys, and its state as it gave it.
+pub fn answering(message: &Value, id: &str, replies: Map<String, Value>, state: Option<String>) -> Value {
+    let mut message = message.clone();
+    message["id"] = json!(id);
+    if !replies.is_empty() {
+        message["params"]["inputResponses"] = Value::Object(replies);
+    }
+    if let Some(state) = state {
+        message["params"]["requestState"] = Value::String(state);
+    }
+    message
 }
 
 #[cfg(test)]
@@ -615,6 +703,43 @@ mod tests {
         assert_eq!(bad(&folder, AnswerValue::Chosen { options: vec!["o9".into()] }), Reply::Decline, "no such option");
         assert_eq!(bad(&note, AnswerValue::Text { text: "x".repeat(21) }), Reply::Decline, "past maxLength");
         assert_eq!(response(&json!("e1"), &Reply::Cancel), json!({ "jsonrpc": "2.0", "id": "e1", "result": { "action": "cancel" } }));
+    }
+
+    /// What a 2026-07-28 server asks in an answer: elicitations alone, held
+    /// to their bounds, its state carried whole; anything else refuses the
+    /// request with nobody asked.
+    #[test]
+    fn what_a_stateless_server_asks_is_read_strictly() {
+        let form = json!({ "method": METHOD, "params": { "message": "Go on?" } });
+        let asked = read_asked("tools/call", &json!({ "resultType": "input_required", "inputRequests": { "confirm": form }, "requestState": "s-1" })).ok().unwrap();
+        assert_eq!((asked.forms.as_slice(), asked.state.as_deref()), (&[("confirm".to_owned(), form["params"].clone())][..], Some("s-1")));
+        assert_eq!(read_params(Some(&asked.forms[0].1), &[]).unwrap().message, "Go on?");
+        let again = read_asked("tools/call", &json!({ "requestState": "s-2" })).ok().unwrap();
+        assert!(again.forms.is_empty() && again.state.is_some(), "only asked again");
+
+        let many: Map<String, Value> = (0..=ASKED_MOST).map(|n| (n.to_string(), form.clone())).collect();
+        for (method, result) in [
+            ("tools/list", json!({ "inputRequests": { "a": form } })),
+            ("tools/call", json!({})),
+            ("tools/call", json!({ "inputRequests": {} })),
+            ("tools/call", json!({ "inputRequests": [form] })),
+            ("tools/call", json!({ "inputRequests": many })),
+            ("tools/call", json!({ "inputRequests": { "a": form, "b": { "method": "sampling/createMessage", "params": {} } } })),
+            ("tools/call", json!({ "inputRequests": { "a": { "method": "roots/list" } } })),
+            ("tools/call", json!({ "inputRequests": { "a": {} } })),
+            ("tools/call", json!({ "inputRequests": { "a": form }, "requestState": { "a": 1 } })),
+            ("tools/call", json!({ "requestState": "s".repeat(STATE_MOST + 1) })),
+        ] {
+            assert!(read_asked(method, &result).is_err(), "{method} {result}");
+        }
+        assert!(read_params(Some(&json!({ "mode": "url", "message": "Open", "url": "https://example.com" })), &[]).is_err());
+
+        let call = json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "send", "arguments": { "to": "lee" } } });
+        assert!(!answers_asked(&call));
+        let sent = answering(&call, "again-1", Map::from_iter([("confirm".to_owned(), reply_value(&Reply::Accept(Map::new())))]), Some("s-1".into()));
+        assert_eq!(sent, json!({ "jsonrpc": "2.0", "id": "again-1", "method": "tools/call", "params": { "name": "send", "arguments": { "to": "lee" }, "inputResponses": { "confirm": { "action": "accept", "content": {} } }, "requestState": "s-1" } }));
+        assert!(answers_asked(&sent));
+        assert!(!answers_asked(&json!({ "method": "tools/call", "params": { "arguments": { "requestState": "a tool's own" } } })), "a tool's own argument is its own");
     }
 
     /// A field whose schema says no `maxLength` takes words of any length:

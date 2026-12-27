@@ -75,8 +75,8 @@ use serde_json::{json, Value};
 
 use crate::integrations::{Entry, RemoteMcpAuth};
 use crate::remote_mcp::{
-    discover, exchange_code, mcp_delete, mcp_post, percent_decode, plan_client, register_client, same_resource, scopes_to_request, scrub_text, start_authorization_with_params, verify_token_audience, AuthorizationStart, ClientPlan, GrantedScope, HyperTransport, KeptGrant, McpAuth,
-    RegisterError, RemoteMcpTokenStore, RemoteMcpTokens, SharedTransport, SignInHosts, TokenClient, Tokens, Transport, CLIENT_NAME, PROBE_PROTOCOL_VERSION,
+    client_info, discover, discover_message, discovered_stateless, exchange_code, failure, mcp_delete, mcp_post, mirrored_params, percent_decode, plan_client, register_client, same_resource, scopes_to_request, scrub_text, start_authorization_with_params, verify_token_audience, AuthorizationStart, ClientPlan, GrantedScope, HyperTransport, KeptGrant, McpAuth, McpEra, McpMessage,
+    RegisterError, RemoteMcpTokenStore, RemoteMcpTokens, SharedTransport, SignInHosts, TokenClient, Tokens, Transport, VersionsNamed, CLIENT_NAME, PROBE_PROTOCOL_VERSION,
 };
 use crate::way_in::WayIn;
 
@@ -1712,7 +1712,10 @@ pub async fn probe_tools_as<T: Transport + Sync>(transport: &T, url: &str, heade
 /// through at the server's own list ([`crate::remote_mcp::authorize_tool_call`]),
 /// and passing only where its answer is neither a JSON-RPC error nor
 /// `isError`. A `401` anywhere is "it refused the key". No error repeats
-/// the secret or what the server said.
+/// the secret or what the server said. A server that speaks 2026-07-28
+/// alone ([`crate::remote_mcp::McpEra`]) is listed and called with no
+/// session opened or ended; one that asks for something first has not
+/// answered.
 pub async fn probe_session<T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, headers: &BTreeMap<String, String>, call: Option<(&pill_plugin::integration::McpTestTool, &crate::remote_mcp::ToolPolicy)>) -> Result<Vec<Value>, String> {
     let refused = if auth.is_none_or(|auth| auth.header() == "authorization") && call.is_none() { "it refused the token" } else { "it refused the key" };
     let init = json!({
@@ -1721,16 +1724,36 @@ pub async fn probe_session<T: Transport + Sync>(transport: &T, url: &str, auth: 
         "method": "initialize",
         "params": { "protocolVersion": PROBE_PROTOCOL_VERSION, "capabilities": {}, "clientInfo": { "name": CLIENT_NAME, "version": env!("CARGO_PKG_VERSION") } }
     });
-    let opened = mcp_post(transport, url, auth, headers, None, None, &init, PROBE_MOST).await?;
-    if opened.unauthorized() {
-        return Err(refused.into());
+    let client = client_info(CLIENT_NAME);
+    let (mut era, mut session, mut protocol) = (McpEra::Legacy, None, None);
+    match mcp_post(transport, url, auth, headers, None, None, &init, PROBE_MOST).await {
+        Ok(opened) if opened.unauthorized() => return Err(refused.into()),
+        Ok(opened) => {
+            let answer = opened.answers.iter().find(|answer| answer.get("id").and_then(Value::as_str) == Some("pill-hub-probe-init"));
+            let Some(result) = answer.filter(|answer| answer.get("error").is_none()).and_then(|answer| answer.get("result")) else { return Err("it did not open a session".into()) };
+            protocol = result.get("protocolVersion").and_then(Value::as_str).filter(|version| version.len() <= 32 && version.bytes().all(|b| b.is_ascii_graphic())).map(str::to_owned);
+            session = opened.session_id;
+            let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+            let _ = mcp_post(transport, url, auth, headers, session.as_deref(), protocol.as_deref(), &initialized, PROBE_MOST).await;
+        }
+        Err(why) => {
+            match failure::versions_named(&why) {
+                Some(VersionsNamed::Stateless) => {}
+                Some(VersionsNamed::Unsaid) => {
+                    let discover = discover_message("pill-hub-probe-discover", &client, false);
+                    let said = mcp_post(transport, url, auth, headers, None, None, &discover, PROBE_MOST).await?;
+                    if said.unauthorized() {
+                        return Err(refused.into());
+                    }
+                    if !discovered_stateless(&said, "pill-hub-probe-discover") {
+                        return Err(why);
+                    }
+                }
+                Some(VersionsNamed::Others) | None => return Err(why),
+            }
+            era = McpEra::Stateless2026;
+        }
     }
-    let answer = opened.answers.iter().find(|answer| answer.get("id").and_then(Value::as_str) == Some("pill-hub-probe-init"));
-    let Some(result) = answer.filter(|answer| answer.get("error").is_none()).and_then(|answer| answer.get("result")) else { return Err("it did not open a session".into()) };
-    let protocol = result.get("protocolVersion").and_then(Value::as_str).filter(|version| version.len() <= 32 && version.bytes().all(|b| b.is_ascii_graphic())).map(str::to_owned);
-    let session = opened.session_id.clone();
-    let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
-    let _ = mcp_post(transport, url, auth, headers, session.as_deref(), protocol.as_deref(), &initialized, PROBE_MOST).await;
     let mut tools: Vec<Value> = Vec::new();
     let mut bytes = 0usize;
     let mut cursor: Option<Value> = None;
@@ -1739,7 +1762,7 @@ pub async fn probe_session<T: Transport + Sync>(transport: &T, url: &str, auth: 
         let id = format!("pill-hub-probe-list-{page}");
         let params = cursor.as_ref().map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list", "params": params });
-        let posted = match mcp_post(transport, url, auth, headers, session.as_deref(), protocol.as_deref(), &message, PROBE_MOST).await {
+        let posted = match mcp_post(transport, url, auth, headers, session.as_deref(), protocol.as_deref(), era.dressed(&message, &client, false).as_ref(), PROBE_MOST).await {
             Ok(posted) => posted,
             Err(why) => {
                 listed = Err(why);
@@ -1750,9 +1773,10 @@ pub async fn probe_session<T: Transport + Sync>(transport: &T, url: &str, auth: 
             listed = Err(refused.into());
             break;
         }
+        let refusal = posted.refused_code();
         let answer = posted.answers.into_iter().find(|answer| answer.get("id").and_then(Value::as_str) == Some(id.as_str()));
-        let Some(result) = answer.as_ref().filter(|answer| answer.get("error").is_none()).and_then(|answer| answer.get("result")) else {
-            listed = Err("it did not list its tools".into());
+        let Some(result) = answer.as_ref().filter(|answer| answer.get("error").is_none() && era.settles(answer)).and_then(|answer| answer.get("result")) else {
+            listed = Err(refusal.map_or_else(|| "it did not list its tools".to_owned(), |code| format!("it did not list its tools (JSON-RPC error {code})")));
             break;
         };
         let full = crate::mcp_proxy::take_page(&mut tools, &mut bytes, result);
@@ -1763,7 +1787,7 @@ pub async fn probe_session<T: Transport + Sync>(transport: &T, url: &str, auth: 
         }
     }
     if let (Ok(()), Some((tool, policy))) = (&listed, call) {
-        listed = probe_call(transport, url, auth, headers, session.as_deref(), protocol.as_deref(), &tools, tool, policy, refused).await;
+        listed = probe_call(transport, url, auth, headers, (era, &client), session.as_deref(), protocol.as_deref(), &tools, tool, policy, refused).await;
     }
     if let Some(session) = &session {
         mcp_delete(transport, url, auth, headers, session).await;
@@ -1773,15 +1797,17 @@ pub async fn probe_session<T: Transport + Sync>(transport: &T, url: &str, auth: 
 
 /// The probe's one tool call ([`probe_session`]).
 #[allow(clippy::too_many_arguments)]
-async fn probe_call<T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, tools: &[Value], tool: &pill_plugin::integration::McpTestTool, policy: &crate::remote_mcp::ToolPolicy, refused: &str) -> Result<(), String> {
+async fn probe_call<T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, headers: &BTreeMap<String, String>, (era, client): (McpEra, &Value), session: Option<&str>, protocol: Option<&str>, tools: &[Value], tool: &pill_plugin::integration::McpTestTool, policy: &crate::remote_mcp::ToolPolicy, refused: &str) -> Result<(), String> {
     crate::remote_mcp::authorize_tool_call(&tool.name, tools, policy).map_err(|_| format!("its check tool {} is not one this server lists for reading", tool.name))?;
     let message = json!({ "jsonrpc": "2.0", "id": "pill-hub-probe-call", "method": "tools/call", "params": { "name": tool.name, "arguments": tool.arguments } });
-    let posted = mcp_post(transport, url, auth, headers, session, protocol, &message, PROBE_MOST).await?;
+    let sent = era.dressed(&message, client, false);
+    let mirrored = mirrored_params(tools, &message);
+    let posted = mcp_post(transport, url, auth, headers, session, protocol, McpMessage::mirroring(&sent, &mirrored), PROBE_MOST).await?;
     if posted.unauthorized() {
         return Err(refused.into());
     }
     let answer = posted.answers.into_iter().find(|answer| answer.get("id").and_then(Value::as_str) == Some("pill-hub-probe-call"));
-    match answer.as_ref().and_then(|answer| if answer.get("error").is_some() { None } else { answer.get("result") }) {
+    match answer.as_ref().and_then(|answer| if answer.get("error").is_some() || !era.settles(answer) { None } else { answer.get("result") }) {
         Some(result) if result.get("isError").and_then(Value::as_bool) != Some(true) => Ok(()),
         _ => Err(format!("its check ({}) did not pass", tool.name)),
     }
@@ -2209,6 +2235,53 @@ pub(crate) mod tests {
             };
             let body = json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string().into_bytes();
             Ok(crate::remote_mcp::HttpResponse { status: 200, headers: vec![("content-type".into(), "application/json".into())], body })
+        }
+    }
+
+    /// A server that speaks 2026-07-28 alone is probed as any other: every
+    /// page listed and the key's check called, each request on its own and
+    /// saying it can be asked nothing; a check that asks for something
+    /// first has not passed, and one that speaks neither revision is not
+    /// probed.
+    #[tokio::test]
+    async fn a_stateless_server_is_listed_and_its_key_checked() {
+        use crate::remote_mcp::strict::{Strict, ECHOED};
+        use crate::remote_mcp::{HttpRequest, HttpResponse, ToolPolicy, Transport};
+        let url = "https://api.example.com/v3/mcp";
+        let policy = ToolPolicy::for_api_key(CapabilityTier::ReadOnly, Some(&["list_things".to_owned()]));
+        let check = pill_plugin::integration::McpTestTool { name: "list_things".into(), arguments: serde_json::Map::from_iter([("zone".to_owned(), json!("a"))]) };
+        let things = || vec![vec![json!({ "name": "make_thing" })], vec![json!({ "name": "list_things", "inputSchema": { "type": "object", "properties": { "zone": { "type": "string", "x-mcp-header": "Zone" } } } })]];
+        for names in [true, false] {
+            let mut server = Strict::new(things(), |_, _| json!({ "content": [] }));
+            server.names = names;
+            *server.takes.lock().unwrap() = Some("good-key-123".into());
+            let tools = probe_session(&server, url, Some(McpAuth::bearer("good-key-123")), &BTreeMap::new(), Some((&check, &policy))).await.unwrap();
+            assert_eq!(tools.len(), 2);
+            let mut methods = vec!["initialize", "server/discover", "tools/list", "tools/list", "tools/call"];
+            if names {
+                methods.remove(1);
+            }
+            assert_eq!(server.methods(), methods);
+            server.assert_stateless(|_| false);
+            let wrong = probe_session(&server, url, Some(McpAuth::bearer("bad-key-456")), &BTreeMap::new(), Some((&check, &policy))).await.unwrap_err();
+            assert_eq!(wrong, "it refused the key");
+        }
+        for asks in [json!({ "requestState": "s", "resultType": "input_required" }), json!({ "resultType": "input_required", "inputRequests": { "a": { "method": "elicitation/create", "params": { "message": "?" } } } }), json!({ "resultType": "task" })] {
+            let server = Strict::new(things(), move |_, _| asks.clone());
+            assert_eq!(probe_session(&server, url, None, &BTreeMap::new(), Some((&check, &policy))).await.unwrap_err(), "its check (list_things) did not pass");
+        }
+
+        /// Refuses every version, naming `0`.
+        struct Neither(Value);
+        impl Transport for Neither {
+            async fn send(&self, _: HttpRequest) -> Result<HttpResponse, String> {
+                let body = json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32022, "message": ECHOED, "data": self.0 } }).to_string().into_bytes();
+                Ok(HttpResponse { status: 400, headers: vec![("content-type".into(), "application/json".into())], body })
+            }
+        }
+        for data in [json!({ "supported": ["2025-03-26"] }), Value::Null] {
+            let why = probe_session(&Neither(data), url, None, &BTreeMap::new(), None).await.unwrap_err();
+            assert!(why.contains("-32022") && why.ends_with("answered 400") && !why.contains(ECHOED), "{why}");
         }
     }
 

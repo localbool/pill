@@ -69,6 +69,16 @@
 //! [`pill_proto::MCP_PROXY_REPLY_MOST`]), and no error repeats a secret, a code, a
 //! verifier or a token.
 //!
+//! **Revisions.** A server is opened with `initialize` first, as every
+//! revision to 2025-11-25 is. One that speaks 2026-07-28 alone refuses it
+//! (`400`, JSON-RPC `-32022`, naming what it speaks:
+//! [`failure::versions_named`]) and is then spoken to as that revision asks
+//! ([`McpEra::Stateless2026`]): each request says its version, the client
+//! and what it can do in its own `_meta` ([`stateless_message`]), its headers
+//! repeat what its body says ([`mcp_post_request`]), and there is no
+//! session to open, name or end. Of any refusal, only its JSON-RPC code is
+//! ever said on, never the server's words.
+//!
 //! **Tools.** What a server lists is never trusted as is:
 //!
 //! - A tool whose `_meta.ui.visibility` is given and does not list
@@ -113,6 +123,9 @@ pub const META: &str = "_meta";
 pub const CLIENT_NAME: &str = "Pill";
 /// The MCP protocol version the unauthenticated probe says.
 pub const PROBE_PROTOCOL_VERSION: &str = "2025-11-25";
+/// The revision that holds no session: no `initialize`, each request on its
+/// own ([`McpEra::Stateless2026`]).
+pub const STATELESS_PROTOCOL_VERSION: &str = "2026-07-28";
 
 // ------------------------------------------------------------- transport
 
@@ -2971,9 +2984,333 @@ impl McpPosted {
     }
 
     /// The session named is no longer the server's (`404` with one given):
-    /// its caller opens it again.
+    /// its caller opens it again. A `404` that says a JSON-RPC error of its
+    /// own is an answer (2026-07-28's to a method it does not know).
     pub fn session_gone(&self) -> bool {
-        self.status == 404
+        self.status == 404 && self.answers.is_empty()
+    }
+
+    /// The code of the JSON-RPC error a 2026-07-28 request was refused with
+    /// before it ran (`400` or `404`).
+    pub fn refused_code(&self) -> Option<i64> {
+        if !matches!(self.status, 400 | 404) {
+            return None;
+        }
+        self.answers.iter().find_map(|answer| answer.pointer("/error/code").and_then(Value::as_i64))
+    }
+}
+
+// ---------------------------------------------------- 2026-07-28, stateless
+
+/// The method that says what a 2026-07-28 server is and speaks.
+pub const DISCOVER: &str = "server/discover";
+/// The header each 2026-07-28 request repeats its method in.
+pub const MCP_METHOD_HEADER: &str = "mcp-method";
+/// The header it repeats what it acts on in ([`NAMED_BY`]).
+pub const MCP_NAME_HEADER: &str = "mcp-name";
+/// What the headers a tool's own schema asks for begin with
+/// ([`mirrored_params`]).
+const MCP_PARAM_PREFIX: &str = "mcp-param-";
+/// A request's `_meta` keys the revision keeps for itself.
+const META_PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+const META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
+const META_CLIENT_INFO: &str = "io.modelcontextprotocol/clientInfo";
+/// The key of a result's `_meta` a server names itself under.
+pub const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
+/// JSON-RPC's code for a protocol version the server does not speak.
+pub const UNSUPPORTED_VERSION: i64 = -32022;
+/// Its code for a request that needs a capability the client did not say it
+/// has (a tool that asks the person, called where nobody can be asked).
+pub const MISSING_CAPABILITY: i64 = -32021;
+/// Its code for headers that do not say what the body does: a tool's schema
+/// asks for other ones than when it was listed.
+pub const HEADER_MISMATCH: i64 = -32020;
+/// The most versions a server's list is read for, and the longest one.
+const VERSIONS_MOST: usize = 16;
+const VERSION_LEN_MOST: usize = 32;
+/// The parameter [`MCP_NAME_HEADER`] repeats, by method (SEP-2243, and
+/// SEP-2663's and SEP-3415's own rows).
+const NAMED_BY: [(&str, &str); 10] = [
+    ("tools/call", "name"),
+    ("prompts/get", "name"),
+    ("resources/read", "uri"),
+    ("tasks/get", "taskId"),
+    ("tasks/update", "taskId"),
+    ("tasks/cancel", "taskId"),
+    ("events/poll", "name"),
+    ("events/stream", "name"),
+    ("events/subscribe", "name"),
+    ("events/unsubscribe", "name"),
+];
+/// How long a refusal's body is waited for: it adds a word to an error
+/// already known by its status.
+const REFUSAL_WITHIN: Duration = Duration::from_secs(5);
+
+/// How a hosted server is spoken to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum McpEra {
+    /// Every revision to 2025-11-25: a session opened with `initialize`.
+    #[default]
+    Legacy,
+    /// [`STATELESS_PROTOCOL_VERSION`]: no session, each request on its own.
+    Stateless2026,
+}
+
+impl McpEra {
+    pub fn stateless(self) -> bool {
+        self == McpEra::Stateless2026
+    }
+
+    /// Whether an answer from a server of this era is its request's last
+    /// word: never one that asks for something first ([`asks_for_input`],
+    /// [`unfinished`]).
+    pub fn settles(self, answer: &Value) -> bool {
+        !asks_for_input(answer) && !(self.stateless() && unfinished(answer))
+    }
+
+    /// `message` as it goes to a server of this era ([`stateless_message`]).
+    pub fn dressed<'a>(self, message: &'a Value, client: &Value, forms: bool) -> std::borrow::Cow<'a, Value> {
+        match self {
+            McpEra::Legacy => std::borrow::Cow::Borrowed(message),
+            McpEra::Stateless2026 => std::borrow::Cow::Owned(stateless_message(message, client, forms)),
+        }
+    }
+}
+
+/// What a caller of the hub's own is named to a server as.
+pub fn client_info(name: &str) -> Value {
+    json!({ "name": name, "version": env!("CARGO_PKG_VERSION") })
+}
+
+/// A client as it named itself (`clientInfo`): its name and version, where
+/// both are short words.
+pub fn read_client_info(said: Option<&Value>) -> Option<Value> {
+    let word = |key: &str| said?.get(key)?.as_str().filter(|word| !word.is_empty() && word.chars().count() <= 200);
+    Some(json!({ "name": word("name")?, "version": word("version")? }))
+}
+
+fn request_meta(message: &Value) -> Option<&Value> {
+    message.get("params")?.get(META)
+}
+
+/// The client a 2026-07-28 request says it is from.
+pub fn claimed_client(message: &Value) -> Option<Value> {
+    read_client_info(request_meta(message)?.get(META_CLIENT_INFO))
+}
+
+/// Whether `message` is a 2026-07-28 one, by its own `_meta`.
+pub fn is_stateless(message: &Value) -> bool {
+    message.get("method").is_some() && request_meta(message).and_then(|meta| meta.get(META_PROTOCOL_VERSION)).and_then(Value::as_str) == Some(STATELESS_PROTOCOL_VERSION)
+}
+
+/// `message` as 2026-07-28 asks: its version, the `client` and what it can
+/// do said in its `_meta`, over anything said there under those keys, the
+/// rest kept. `forms`: it can answer a form (`elicitation`, form mode
+/// alone); else it can do nothing.
+pub fn stateless_message(message: &Value, client: &Value, forms: bool) -> Value {
+    let mut message = message.clone();
+    let Some(object) = message.as_object_mut() else { return message };
+    fn object_at<'a>(within: &'a mut Map<String, Value>, key: &str) -> Option<&'a mut Map<String, Value>> {
+        let held = within.entry(key).or_insert_with(|| json!({}));
+        if !held.is_object() {
+            *held = json!({});
+        }
+        held.as_object_mut()
+    }
+    if let Some(meta) = object_at(object, "params").and_then(|params| object_at(params, META)) {
+        meta.insert(META_PROTOCOL_VERSION.to_owned(), json!(STATELESS_PROTOCOL_VERSION));
+        meta.insert(META_CLIENT_CAPABILITIES.to_owned(), if forms { json!({ "elicitation": { "form": {} } }) } else { json!({}) });
+        meta.insert(META_CLIENT_INFO.to_owned(), client.clone());
+    }
+    message
+}
+
+/// `message` with nothing said under the keys 2026-07-28 keeps for itself,
+/// where it said any: in a session, they would have a server that speaks
+/// both revisions take it as a request of that one, under the caller's word
+/// for what it can do.
+pub fn without_claim(message: &Value) -> Option<Value> {
+    let keys = [META_PROTOCOL_VERSION, META_CLIENT_CAPABILITIES, META_CLIENT_INFO];
+    let meta = request_meta(message)?;
+    if !keys.iter().any(|key| meta.get(key).is_some()) {
+        return None;
+    }
+    let mut message = message.clone();
+    let meta = message.get_mut("params")?.get_mut(META)?.as_object_mut()?;
+    keys.iter().for_each(|key| drop(meta.remove(*key)));
+    Some(message)
+}
+
+/// The hub's own [`DISCOVER`], as `client`.
+pub fn discover_message(id: &str, client: &Value, forms: bool) -> Value {
+    stateless_message(&json!({ "jsonrpc": "2.0", "id": id, "method": DISCOVER }), client, forms)
+}
+
+fn names_stateless(versions: &[Value]) -> bool {
+    versions.iter().take(VERSIONS_MOST).filter_map(Value::as_str).filter(|version| version.len() <= VERSION_LEN_MOST && version.bytes().all(|b| b.is_ascii_graphic())).any(|version| version == STATELESS_PROTOCOL_VERSION)
+}
+
+/// Whether what came back to [`discover_message`] under `id` says the server
+/// speaks 2026-07-28.
+pub fn discovered_stateless(posted: &McpPosted, id: &str) -> bool {
+    let answer = posted.answers.iter().find(|answer| answer.get("id").and_then(Value::as_str) == Some(id));
+    answer.and_then(|answer| answer.get("result")).is_some_and(names_stateless_in)
+}
+
+/// Whether a [`DISCOVER`] result names 2026-07-28 among what its server
+/// speaks.
+pub fn names_stateless_in(discovered: &Value) -> bool {
+    discovered.get("supportedVersions").and_then(Value::as_array).is_some_and(|versions| names_stateless(versions))
+}
+
+/// Whether an answer asks its caller for something before it goes on
+/// (`resultType: "input_required"`).
+pub fn asks_for_input(answer: &Value) -> bool {
+    answer.pointer("/result/resultType").and_then(Value::as_str) == Some("input_required")
+}
+
+/// Whether a 2026-07-28 answer is not the request's last word: it asks for
+/// something ([`asks_for_input`]), says it would have had to
+/// ([`MISSING_CAPABILITY`]), or is of a kind the hub does not know.
+pub fn unfinished(answer: &Value) -> bool {
+    answer.pointer("/result/resultType").is_some_and(|kind| kind.as_str() != Some("complete")) || answer.pointer("/error/code").and_then(Value::as_i64) == Some(MISSING_CAPABILITY)
+}
+
+/// A value as a header carries it: as it is where it is plain ASCII with no
+/// space at either end, else its UTF-8 in Base64 between `=?base64?` and
+/// `?=` (as is one that already looks so).
+fn header_value(value: &str) -> String {
+    use base64::Engine as _;
+    let plain = !value.is_empty() && value.trim() == value && value.bytes().all(|b| b == b'\t' || (0x20..=0x7e).contains(&b)) && !(value.starts_with("=?base64?") && value.ends_with("?="));
+    if plain { value.to_owned() } else { format!("=?base64?{}?=", base64::engine::general_purpose::STANDARD.encode(value)) }
+}
+
+/// The headers a 2026-07-28 request repeats its body in: its version, its
+/// method and what it acts on. Refused where its method is no plain word.
+fn stateless_headers(message: &Value) -> Result<Vec<(String, String)>, String> {
+    let method = message.get("method").and_then(Value::as_str).filter(|method| !method.is_empty() && method.bytes().all(|b| b.is_ascii_graphic())).ok_or("the message names no method a header can carry")?;
+    let mut headers = vec![(MCP_PROTOCOL_HEADER.to_owned(), STATELESS_PROTOCOL_VERSION.to_owned()), (MCP_METHOD_HEADER.to_owned(), method.to_owned())];
+    let named = NAMED_BY.iter().find(|(named, _)| *named == method).and_then(|(_, by)| message.get("params")?.get(by)?.as_str());
+    if let Some(name) = named {
+        headers.push((MCP_NAME_HEADER.to_owned(), header_value(name)));
+    }
+    Ok(headers)
+}
+
+/// The headers a `tools/call` repeats some of its arguments in, where the
+/// tool's own `inputSchema` (in `tools`, as listed) marks them
+/// `x-mcp-header` (SEP-2243): a server refuses a call without them
+/// ([`HEADER_MISMATCH`]). Only a string, a number or a boolean the call
+/// gives, under a header name that is one, and never the same one twice.
+pub fn mirrored_params(tools: &[Value], message: &Value) -> Vec<(String, String)> {
+    fn text(value: &Value) -> Option<String> {
+        /// The largest whole number the other side reads exactly.
+        const WHOLE_MOST: f64 = 9_007_199_254_740_991.0;
+        match value {
+            Value::String(text) => Some(text.clone()),
+            Value::Bool(yes) => Some(yes.to_string()),
+            Value::Number(number) => number.as_f64().filter(|n| n.is_finite() && (n.fract() != 0.0 || n.abs() <= WHOLE_MOST)).map(|n| n.to_string()),
+            _ => None,
+        }
+    }
+    fn walk(schema: &Value, given: &Value, out: &mut Vec<(String, String)>) {
+        let Some(properties) = schema.get("properties").and_then(Value::as_object) else { return };
+        for (name, property) in properties {
+            let Some(value) = given.get(name) else { continue };
+            let header = property.get("x-mcp-header").and_then(Value::as_str).filter(|header| !header.is_empty() && header.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)));
+            let typed = matches!(property.get("type").and_then(Value::as_str), Some("string" | "integer" | "boolean" | "number"));
+            if let (Some(header), true, Some(text)) = (header, typed, text(value)) {
+                let header = format!("{MCP_PARAM_PREFIX}{}", header.to_ascii_lowercase());
+                if !out.iter().any(|(on, _)| *on == header) {
+                    out.push((header, header_value(&text)));
+                }
+            }
+            walk(property, value, out);
+        }
+    }
+    let mut out = Vec::new();
+    if message.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return out;
+    }
+    let tool = message.pointer("/params/name").and_then(|name| tools.iter().find(|tool| tool.get("name") == Some(name)));
+    if let (Some(schema), Some(given)) = (tool.and_then(|tool| tool.get("inputSchema")), message.pointer("/params/arguments")) {
+        walk(schema, given, &mut out);
+    }
+    out
+}
+
+/// A message as it is posted: a JSON-RPC one, and, for a 2026-07-28
+/// `tools/call`, the arguments its headers repeat ([`mirrored_params`]).
+#[derive(Clone, Copy)]
+pub struct McpMessage<'a> {
+    body: &'a Value,
+    mirrored: &'a [(String, String)],
+}
+
+impl<'a> McpMessage<'a> {
+    pub fn mirroring(body: &'a Value, mirrored: &'a [(String, String)]) -> McpMessage<'a> {
+        McpMessage { body, mirrored }
+    }
+}
+
+impl<'a> From<&'a Value> for McpMessage<'a> {
+    fn from(body: &'a Value) -> McpMessage<'a> {
+        McpMessage { body, mirrored: &[] }
+    }
+}
+
+/// What a server that refuses a protocol version says it speaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VersionsNamed {
+    /// [`STATELESS_PROTOCOL_VERSION`] among them.
+    Stateless,
+    /// Others alone.
+    Others,
+    /// None named: [`DISCOVER`] says.
+    Unsaid,
+}
+
+/// A refusal's JSON-RPC error, as far as it is ever read: its code, and the
+/// versions an [`UNSUPPORTED_VERSION`] names. Never its message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RpcRefusal {
+    code: i32,
+    versions: Option<VersionsNamed>,
+}
+
+impl RpcRefusal {
+    fn read(body: &[u8]) -> Option<RpcRefusal> {
+        let said: Value = serde_json::from_slice(body).ok()?;
+        let error = said.get("error")?;
+        let code = i32::try_from(error.get("code")?.as_i64()?).ok()?;
+        let versions = (i64::from(code) == UNSUPPORTED_VERSION).then(|| match error.pointer("/data/supported").and_then(Value::as_array) {
+            None => VersionsNamed::Unsaid,
+            Some(versions) if names_stateless(versions) => VersionsNamed::Stateless,
+            Some(_) => VersionsNamed::Others,
+        });
+        Some(RpcRefusal { code, versions })
+    }
+
+    /// The refusal in `chunks`, of at most `most` bytes and within
+    /// [`REFUSAL_WITHIN`]; none where it is anything else.
+    async fn of(mut chunks: BodyChunks, most: usize) -> Option<RpcRefusal> {
+        let read = async {
+            let mut body = Vec::new();
+            while let Some(chunk) = chunks.recv().await {
+                let chunk = chunk.ok()?;
+                if body.len().saturating_add(chunk.len()) > most {
+                    return None;
+                }
+                body.extend_from_slice(&chunk);
+            }
+            RpcRefusal::read(&body)
+        };
+        tokio::time::timeout(REFUSAL_WITHIN, read).await.ok().flatten()
+    }
+
+    /// It as the answer to the request `id`, in the hub's own words.
+    fn answer(&self, id: &Value) -> Value {
+        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": self.code, "message": format!("the server refused this request (JSON-RPC error {})", self.code) } })
     }
 }
 
@@ -3057,18 +3394,22 @@ fn add_new_headers(headers: &mut Vec<(String, String)>, extra: &BTreeMap<String,
 /// key where there is one ([`McpAuth`]), the session and protocol version
 /// once known, and the manifest's fixed headers (`extra_headers`, a
 /// [`pill_plugin::integration::RemoteMcpEndpoint`]'s): an error, and
-/// nothing sent, where one may not be.
-pub fn mcp_post_request(url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: &Value) -> Result<HttpRequest, String> {
+/// nothing sent, where one may not be. A 2026-07-28 message
+/// ([`is_stateless`]) goes in no session: its headers are read from its own
+/// body ([`stateless_headers`]), so the two never disagree.
+pub fn mcp_post_request<'a>(url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: impl Into<McpMessage<'a>>) -> Result<HttpRequest, String> {
+    let McpMessage { body: message, mirrored } = message.into();
     check_runtime_public_https("remote_mcp_url", url)?;
     let mut headers = vec![("content-type".to_owned(), "application/json".to_owned()), ("accept".to_owned(), "application/json, text/event-stream".to_owned())];
     if let Some(auth) = auth {
         headers.push(auth.pair());
     }
-    if let Some(session) = session {
-        headers.push((MCP_SESSION_HEADER.to_owned(), session.to_owned()));
-    }
-    if let Some(protocol) = protocol {
-        headers.push((MCP_PROTOCOL_HEADER.to_owned(), protocol.to_owned()));
+    if is_stateless(message) {
+        headers.extend(stateless_headers(message)?);
+        headers.extend_from_slice(mirrored);
+    } else {
+        headers.extend(session.map(|session| (MCP_SESSION_HEADER.to_owned(), session.to_owned())));
+        headers.extend(protocol.map(|protocol| (MCP_PROTOCOL_HEADER.to_owned(), protocol.to_owned())));
     }
     add_extra_headers(&mut headers, extra_headers)?;
     let body = serde_json::to_vec(message).map_err(|err| err.to_string())?;
@@ -3216,20 +3557,32 @@ struct Answered {
 /// `message` sent to a hosted MCP server and its answer begun: never a
 /// redirect, a body of at most `most` bytes. A `401` or `404` is said in
 /// [`McpPosted::status`]; any other status outside 2xx is an error that says
-/// only the status, `refused` told of it and its `Retry-After` first.
+/// only the status, and a `400`'s JSON-RPC code ([`failure::refused`]),
+/// `refused` told of it and its `Retry-After` first. A 2026-07-28 request
+/// refused with a JSON-RPC error (`400`, or `404` for a method the server
+/// does not know) is answered with that error's code
+/// ([`McpPosted::refused_code`]).
 #[allow(clippy::too_many_arguments)]
-async fn post_message<T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: &Value, most: usize, refused: impl Fn(u16, Option<&str>)) -> Result<Answered, String> {
+async fn post_message<T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: McpMessage<'_>, most: usize, refused: impl Fn(u16, Option<&str>)) -> Result<Answered, String> {
     let at = shown(url);
+    let stateless = is_stateless(message.body);
     let (response, chunks) = transport.open(mcp_post_request(url, auth, extra_headers, session, protocol, message)?).await?;
     no_redirect(&response, &at)?;
-    let session_id = response.headers_named(MCP_SESSION_HEADER).next().map(str::trim).filter(|id| (1..=MCP_SESSION_ID_MOST).contains(&id.len()) && id.bytes().all(|b| (0x21..=0x7e).contains(&b))).map(str::to_owned);
+    let session_id = response.headers_named(MCP_SESSION_HEADER).next().map(str::trim).filter(|_| !stateless).filter(|id| (1..=MCP_SESSION_ID_MOST).contains(&id.len()) && id.bytes().all(|b| (0x21..=0x7e).contains(&b))).map(str::to_owned);
     let mut posted = McpPosted { status: response.status, session_id, ..McpPosted::default() };
-    if posted.unauthorized() || posted.session_gone() {
+    if posted.unauthorized() || (posted.session_gone() && !stateless) {
         return Ok(Answered { posted, events: None });
     }
     if !(200..300).contains(&response.status) {
+        let said = if matches!(response.status, 400 | 404) { RpcRefusal::of(chunks, most).await } else { None };
+        if let (true, Some(said), Some(id)) = (stateless, said, awaited(message.body)) {
+            posted.answers.push(said.answer(id));
+        }
+        if posted.session_gone() || !posted.answers.is_empty() {
+            return Ok(Answered { posted, events: None });
+        }
         refused(response.status, response.headers_named("retry-after").next().map(str::trim));
-        return Err(failure::answered(&at, response.status));
+        return Err(said.map_or_else(|| failure::answered(&at, response.status), |said| failure::refused(&at, response.status, said.code, said.versions)));
     }
     let mut body = McpEvents { chunks, reader: SseReader::new(most), read: 0, most, at };
     let kind = response.headers_named("content-type").next().unwrap_or_default().to_ascii_lowercase();
@@ -3297,10 +3650,11 @@ fn awaited(message: &Value) -> Option<&Value> {
 /// [`McpPosted::notices`]) or it ends. Every bound of [`post_message`]
 /// holds. `extra_headers`: as [`mcp_post_request`] sends them.
 #[allow(clippy::too_many_arguments)]
-pub async fn mcp_post<T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: &Value, most: usize) -> Result<McpPosted, String> {
+pub async fn mcp_post<'m, T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: impl Into<McpMessage<'m>>, most: usize) -> Result<McpPosted, String> {
+    let message = message.into();
     let Answered { mut posted, events } = post_message(transport, url, auth, extra_headers, session, protocol, message, most, |_, _| ()).await?;
     let Some(mut events) = events else { return Ok(posted) };
-    let wanted = awaited(message);
+    let wanted = awaited(message.body);
     let mut answered = false;
     while !answered {
         let Some(items) = events.next().await? else { break };
@@ -3343,6 +3697,51 @@ pub mod failure {
 
     pub fn answered(at: &str, status: u16) -> String {
         format!("{at}{ANSWERED}{status}")
+    }
+
+    /// `<at> refused it with JSON-RPC error <code>[ (…)] and answered
+    /// <status>`: the status is still the last word.
+    pub const REFUSED_WITH: &str = " refused it with JSON-RPC error ";
+    const SPEAKS_STATELESS: &str = " (it speaks 2026-07-28)";
+    const SPEAKS_UNSAID: &str = " (it does not say what it speaks)";
+
+    /// A refusal said by its JSON-RPC code, never by its server's words.
+    pub fn refused(at: &str, status: u16, code: i32, versions: Option<super::VersionsNamed>) -> String {
+        let speaks = match versions {
+            Some(super::VersionsNamed::Stateless) => SPEAKS_STATELESS,
+            Some(super::VersionsNamed::Unsaid) => SPEAKS_UNSAID,
+            Some(super::VersionsNamed::Others) | None => "",
+        };
+        format!("{at}{REFUSED_WITH}{code}{speaks} and{ANSWERED}{status}")
+    }
+
+    /// The JSON-RPC code a refusal said, where it said one.
+    pub fn code(why: &str) -> Option<i32> {
+        why.rsplit_once(REFUSED_WITH)?.1.split(' ').next()?.parse().ok()
+    }
+
+    /// What a server that refused the version it was spoken to in (`400`,
+    /// [`super::UNSUPPORTED_VERSION`]) says it speaks; none of any other
+    /// failure.
+    pub fn versions_named(why: &str) -> Option<super::VersionsNamed> {
+        if super::PostFailure::of(why) != super::PostFailure::Status(400) || code(why).map(i64::from) != Some(super::UNSUPPORTED_VERSION) {
+            return None;
+        }
+        let said = why.rsplit_once(REFUSED_WITH)?.1;
+        Some(if said.contains(SPEAKS_STATELESS) {
+            super::VersionsNamed::Stateless
+        } else if said.contains(SPEAKS_UNSAID) {
+            super::VersionsNamed::Unsaid
+        } else {
+            super::VersionsNamed::Others
+        })
+    }
+
+    /// How a failure is logged: its category, and its JSON-RPC code where it
+    /// said one.
+    pub fn logged(why: &str) -> String {
+        let kind = super::PostFailure::of(why).kind();
+        code(why).map_or_else(|| kind.to_owned(), |code| format!("{kind} code={code}"))
     }
 
     pub fn tls_failed(at: &str) -> String {
@@ -3498,14 +3897,19 @@ pub trait ServerRequests: Send + Sync {
 /// answer is read (a request's), or as it ends. Every bound of
 /// [`mcp_post`] holds: every frame and the whole at most `most` bytes, no
 /// redirect. Each answer carries `extra_headers` too, as the message did.
+/// A 2026-07-28 server asks in its result ([`asks_for_input`]), never so: a
+/// request of its own there is answered by nothing, and is among
+/// [`McpPosted::notices`].
 #[allow(clippy::too_many_arguments)]
-pub async fn mcp_post_answering<T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: &Value, most: usize, requests: &dyn ServerRequests) -> Result<McpPosted, String> {
+pub async fn mcp_post_answering<'m, T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: impl Into<McpMessage<'m>>, most: usize, requests: &dyn ServerRequests) -> Result<McpPosted, String> {
+    let message = message.into();
+    let stateless = is_stateless(message.body);
     let Answered { mut posted, events } = post_message(transport, url, auth, extra_headers, session, protocol, message, most, |status, retry_after| requests.refused(status, retry_after)).await?;
     let Some(mut events) = events else { return Ok(posted) };
     // Where an answer to the server's request goes: the session it named
     // now, else the one this message went in.
     let answering = posted.session_id.clone().or_else(|| session.map(str::to_owned));
-    let wanted = awaited(message);
+    let wanted = awaited(message.body);
     // An answer goes in the call's own header, its secret renewed as it goes.
     let header = auth.unwrap_or(McpAuth::bearer(""));
     let mut answering_bearer = auth.map(|auth| auth.secret().to_owned());
@@ -3514,7 +3918,7 @@ pub async fn mcp_post_answering<T: Transport + Sync>(transport: &T, url: &str, a
         let Some(items) = events.next().await? else { break };
         for item in items {
             let asks = item.get("method").is_some() && item.get("id").is_some_and(|id| !id.is_null());
-            if asks && requests.answers(&item) {
+            if asks && !stateless && requests.answers(&item) {
                 let reply = requests.answer(&item).await;
                 // Under a sign-in fresh as it goes, never one that ran
                 // out while the owner was asked.
@@ -3548,10 +3952,209 @@ pub async fn mcp_delete<T: Transport>(transport: &T, url: &str, auth: Option<Mcp
     }
 }
 
+/// A server that speaks 2026-07-28 alone, for every path's tests: as strict
+/// of a request as MCP's own SDK's (2.6.0, `legacy: 'reject'`), and that
+/// SDK's own, where it is installed ([`strict::Sdk`]).
+#[cfg(test)]
+pub(crate) mod strict {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    /// What it says in every refusal's words, never to be said on.
+    pub(crate) const ECHOED: &str = "Bearer at-echoed-0123456789";
+    pub(crate) const TOKENS_AT: &str = "https://auth.example.com/token";
+
+    type Tool = Box<dyn Fn(&Value, usize) -> Value + Send + Sync>;
+
+    pub(crate) struct Strict {
+        pub(crate) seen: Mutex<Vec<HttpRequest>>,
+        /// Whether it names what it speaks as it refuses a version.
+        pub(crate) names: bool,
+        /// The one token it takes; none: any, or none.
+        pub(crate) takes: Mutex<Option<String>>,
+        /// The token a renewal gives, where it is not the one it takes.
+        pub(crate) renews: Mutex<Option<String>>,
+        /// Its tools, by page.
+        pub(crate) pages: Mutex<Vec<Vec<Value>>>,
+        /// What a call is answered with (its result), by its `params` and how
+        /// many calls came before it.
+        tool: Tool,
+        /// Refuses the version from now on, as one put back to an older
+        /// release would.
+        pub(crate) reverted: std::sync::atomic::AtomicBool,
+        /// How its next calls are turned away, in order (none: that one is
+        /// answered).
+        pub(crate) turns: Mutex<std::collections::VecDeque<Option<HttpResponse>>>,
+    }
+
+    impl Strict {
+        pub(crate) fn new(pages: Vec<Vec<Value>>, tool: impl Fn(&Value, usize) -> Value + Send + Sync + 'static) -> Strict {
+            Strict { seen: Mutex::default(), names: true, takes: Mutex::default(), renews: Mutex::default(), pages: Mutex::new(pages), tool: Box::new(tool), reverted: Default::default(), turns: Mutex::default() }
+        }
+
+        /// A refusal of the version, as [`Strict::turns`] gives it.
+        pub(crate) fn unspoken() -> HttpResponse {
+            Strict::refuse(400, &Value::Null, UNSUPPORTED_VERSION, json!({ "supported": ["2025-11-25"] }))
+        }
+
+        pub(crate) fn requests(&self) -> Vec<HttpRequest> {
+            self.seen.lock().unwrap().clone()
+        }
+
+        /// What it was sent, by method (a renewal as `renew`).
+        pub(crate) fn methods(&self) -> Vec<String> {
+            self.requests().iter().map(|request| if request.url == TOKENS_AT { "renew".to_owned() } else { serde_json::from_slice::<Value>(&request.body).ok().and_then(|body| body["method"].as_str().map(str::to_owned)).unwrap_or_else(|| request.method.to_owned()) }).collect()
+        }
+
+        pub(crate) fn bodies(&self, method: &str) -> Vec<Value> {
+            self.requests().iter().filter_map(|request| serde_json::from_slice::<Value>(&request.body).ok()).filter(|body| body["method"] == method).collect()
+        }
+
+        /// Every request after the first, `initialize`, was whole on its own:
+        /// in no session, none opened or ended, `clientCapabilities` as
+        /// `forms` says.
+        pub(crate) fn assert_stateless(&self, forms: impl Fn(&str) -> bool) {
+            for request in self.requests().iter().filter(|request| request.url != TOKENS_AT) {
+                assert_eq!(request.method, "POST", "no session to end");
+                assert_eq!(request.header(MCP_SESSION_HEADER), None);
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                let method = body["method"].as_str().unwrap();
+                assert_ne!(method, "notifications/initialized");
+                if method == "initialize" {
+                    assert!(request.header(MCP_METHOD_HEADER).is_none() && !is_stateless(&body));
+                    continue;
+                }
+                assert_eq!((request.header(MCP_PROTOCOL_HEADER), request.header(MCP_METHOD_HEADER)), (Some(STATELESS_PROTOCOL_VERSION), Some(method)));
+                let can = if forms(method) { json!({ "elicitation": { "form": {} } }) } else { json!({}) };
+                assert_eq!(body["params"][META][META_CLIENT_CAPABILITIES], can, "{method}");
+            }
+        }
+
+        fn refuse(status: u16, id: &Value, code: i64, data: Value) -> HttpResponse {
+            let mut error = json!({ "code": code, "message": format!("no: {ECHOED}") });
+            if !data.is_null() {
+                error["data"] = data;
+            }
+            Strict::says(status, json!({ "jsonrpc": "2.0", "id": id, "error": error }))
+        }
+
+        fn says(status: u16, body: Value) -> HttpResponse {
+            // A session id of its own is nothing to a stateless client.
+            HttpResponse { status, headers: vec![("content-type".into(), "application/json".into()), (MCP_SESSION_HEADER.into(), "never-kept".into())], body: body.to_string().into_bytes() }
+        }
+
+        fn answer(&self, request: &HttpRequest) -> HttpResponse {
+            if request.url == TOKENS_AT {
+                let token = self.renews.lock().unwrap().clone().or_else(|| self.takes.lock().unwrap().clone()).unwrap_or_default();
+                return Strict::says(200, json!({ "access_token": token, "token_type": "Bearer", "refresh_token": "rt-2-0123456789", "expires_in": 3600 }));
+            }
+            if self.takes.lock().unwrap().as_ref().is_some_and(|token| request.header("authorization") != Some(format!("Bearer {token}").as_str())) {
+                return HttpResponse { status: 401, ..HttpResponse::default() };
+            }
+            if request.method != "POST" {
+                return HttpResponse { status: 405, ..HttpResponse::default() };
+            }
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let (id, method, params) = (&body["id"], body["method"].as_str().unwrap_or_default(), &body["params"]);
+            if !is_stateless(&body) || self.reverted.load(std::sync::atomic::Ordering::SeqCst) {
+                if id.is_null() {
+                    return HttpResponse { status: 202, ..HttpResponse::default() };
+                }
+                return Strict::refuse(400, id, UNSUPPORTED_VERSION, if self.names { json!({ "supported": [STATELESS_PROTOCOL_VERSION], "requested": params["protocolVersion"] }) } else { Value::Null });
+            }
+            if method == "tools/call" {
+                if let Some(turned) = self.turns.lock().unwrap().pop_front().flatten() {
+                    return turned;
+                }
+            }
+            let named = NAMED_BY.iter().find(|(named, _)| *named == method).and_then(|(_, by)| params[*by].as_str());
+            let mut headers = vec![(MCP_PROTOCOL_HEADER.to_owned(), STATELESS_PROTOCOL_VERSION.to_owned()), (MCP_METHOD_HEADER.to_owned(), method.to_owned())];
+            headers.extend(named.map(|name| (MCP_NAME_HEADER.to_owned(), header_value(name))));
+            headers.extend(mirrored_params(&self.pages.lock().unwrap().concat(), &body));
+            if headers.iter().any(|(name, value)| request.header(name) != Some(value.as_str())) {
+                return Strict::refuse(400, id, HEADER_MISMATCH, Value::Null);
+            }
+            let whole = |mut result: Value| {
+                result.as_object_mut().unwrap().entry("resultType").or_insert_with(|| "complete".into());
+                Strict::says(200, json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+            };
+            match method {
+                DISCOVER => whole(json!({
+                    "supportedVersions": [STATELESS_PROTOCOL_VERSION],
+                    "capabilities": { "tools": { "listChanged": true }, "logging": {}, "resources": { "subscribe": true } },
+                    "instructions": "Read first.",
+                    META: { META_SERVER_INFO: { "name": "strict", "version": "9" } },
+                })),
+                "tools/list" => {
+                    let pages = self.pages.lock().unwrap();
+                    let at = params["cursor"].as_str().map_or(0, |cursor| cursor.parse().unwrap());
+                    let mut result = json!({ "tools": pages[at], "ttlMs": 0, "cacheScope": "private" });
+                    if at + 1 < pages.len() {
+                        result["nextCursor"] = json!((at + 1).to_string());
+                    }
+                    whole(result)
+                }
+                "tools/call" => {
+                    let result = (self.tool)(params, self.bodies("tools/call").len() - 1);
+                    let elicits = result["inputRequests"].as_object().is_some_and(|asked| asked.values().any(|asked| asked["method"] == "elicitation/create"));
+                    if elicits && params[META][META_CLIENT_CAPABILITIES].pointer("/elicitation/form").is_none() {
+                        return Strict::refuse(400, id, MISSING_CAPABILITY, Value::Null);
+                    }
+                    whole(result)
+                }
+                _ => Strict::refuse(404, id, -32601, Value::Null),
+            }
+        }
+    }
+
+    impl Transport for Strict {
+        async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+            self.seen.lock().unwrap().push(request.clone());
+            Ok(self.answer(&request))
+        }
+    }
+
+    /// The SDK's own server (`tests/fixtures/mcp-sdk-server.mjs`), run by
+    /// `node` in the folder `PILL_MCP_SDK_DIR` names, where the SDK is
+    /// installed: whatever address a request is for goes to it.
+    pub(crate) struct Sdk {
+        _server: tokio::process::Child,
+        at: String,
+        pub(crate) seen: Mutex<Vec<(HttpRequest, u16)>>,
+    }
+
+    impl Sdk {
+        pub(crate) async fn start(legacy: &str) -> Sdk {
+            use tokio::io::AsyncBufReadExt as _;
+            let folder = std::env::var("PILL_MCP_SDK_DIR").expect("PILL_MCP_SDK_DIR names a folder with the SDK installed");
+            let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp-sdk-server.mjs");
+            let mut server = tokio::process::Command::new("node").arg(script).current_dir(folder).env("LEGACY", legacy).stdout(std::process::Stdio::piped()).kill_on_drop(true).spawn().expect("node");
+            let port = tokio::io::BufReader::new(server.stdout.take().unwrap()).lines().next_line().await.unwrap().expect("its port");
+            Sdk { _server: server, at: format!("127.0.0.1:{port}"), seen: Mutex::default() }
+        }
+
+        pub(crate) fn methods(&self) -> Vec<(String, u16)> {
+            self.seen.lock().unwrap().iter().map(|(request, status)| (request.header(MCP_METHOD_HEADER).map_or_else(|| serde_json::from_slice::<Value>(&request.body).ok().and_then(|body| body["method"].as_str().map(str::to_owned)).unwrap_or_else(|| request.method.to_owned()), str::to_owned), *status)).collect()
+        }
+    }
+
+    impl Transport for Sdk {
+        async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+            let line = tokio::net::TcpStream::connect(&self.at).await.map_err(|err| err.to_string())?;
+            let answer = exchange(line, request.clone(), &self.at, "/mcp", 1024 * 1024, &self.at).await?;
+            self.seen.lock().unwrap().push((request, answer.status));
+            Ok(answer)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    const AT: &str = "https://mcp.example.com/mcp";
 
     /// Answers from a table, by method and address; records what it was
     /// sent. Anything not in the table is a 404.
@@ -4956,6 +5559,102 @@ mod tests {
         let stream = happy_eyeballs(&[refusing, listening], Duration::from_secs(3), Duration::from_secs(5), tokio::net::TcpStream::connect).await.expect("connected");
         assert_eq!(stream.peer_addr().unwrap(), listening);
         assert!(at.elapsed() < Duration::from_secs(2), "never its stagger: {:?}", at.elapsed());
+    }
+
+    /// A `400` is said by its JSON-RPC code alone, never its server's words,
+    /// and still classed by its status; what an unsupported version's server
+    /// speaks is read from what it lists, within its bounds.
+    #[test]
+    fn a_refusal_is_said_by_its_code_and_names_what_its_server_speaks() {
+        let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" });
+        let refused = |status: u16, body: &str| block(mcp_post(&Mock::default().on("POST", AT, status, &[("content-type", "application/json")], body), AT, None, &BTreeMap::new(), None, None, &list, 1024)).unwrap_err();
+        let said = |data: Value| refused(400, &json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32022, "message": "token at-secret-0123", "data": data } }).to_string());
+        for (data, names) in [
+            (json!({ "supported": ["2026-07-28"] }), VersionsNamed::Stateless),
+            (json!({ "supported": ["2025-11-25", 7, "2026-07-28"] }), VersionsNamed::Stateless),
+            (json!({ "supported": ["2025-11-25"] }), VersionsNamed::Others),
+            (json!({ "supported": [] }), VersionsNamed::Others),
+            (json!({ "supported": vec!["x"; VERSIONS_MOST].into_iter().chain(["2026-07-28"]).collect::<Vec<_>>() }), VersionsNamed::Others),
+            (json!({ "requested": "2025-11-25" }), VersionsNamed::Unsaid),
+            (Value::Null, VersionsNamed::Unsaid),
+        ] {
+            let why = said(data.clone());
+            assert_eq!(failure::versions_named(&why), Some(names), "{data}: {why}");
+            assert_eq!((PostFailure::of(&why), failure::code(&why), failure::logged(&why)), (PostFailure::Status(400), Some(-32022), "http_4xx code=-32022".to_owned()));
+            assert!(!why.contains("secret") && !PostFailure::of(&why).retryable(), "{why}");
+        }
+        let other = refused(400, &json!({ "error": { "code": -32000, "message": "no session", "data": { "supported": ["2026-07-28"] } } }).to_string());
+        assert_eq!((failure::versions_named(&other), failure::code(&other), PostFailure::of(&other)), (None, Some(-32000), PostFailure::Status(400)));
+        for body in ["", "<html>", "[]", "{}", "{\"error\":{\"code\":\"-32022\"}}", "{\"error\":{\"code\":99999999999}}", &format!("{{\"error\":{{\"code\":-32022,\"message\":\"{}\"}}}}", "x".repeat(2048))] {
+            assert_eq!(refused(400, body), failure::answered(AT, 400), "{body}");
+        }
+        assert_eq!(refused(500, &json!({ "error": { "code": -32022 } }).to_string()), failure::answered(AT, 500), "a `400`'s alone");
+    }
+
+    /// A 2026-07-28 message goes in no session, its headers what its own
+    /// body says, whatever its caller said of itself.
+    #[test]
+    fn a_stateless_message_is_whole_on_its_own() {
+        let client = client_info("test");
+        let said = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "a", "_meta": { "progressToken": 7, META_PROTOCOL_VERSION: "1999-01-01", META_CLIENT_CAPABILITIES: { "elicitation": { "url": {} }, "sampling": {} } } } });
+        let sent = McpEra::Stateless2026.dressed(&said, &client, true).into_owned();
+        assert_eq!(sent["params"], json!({ "name": "a", "_meta": { "progressToken": 7, META_PROTOCOL_VERSION: "2026-07-28", META_CLIENT_CAPABILITIES: { "elicitation": { "form": {} } }, META_CLIENT_INFO: client } }));
+        assert_eq!(McpEra::Stateless2026.dressed(&json!({ "id": 1, "method": "tools/list", "params": null }), &client, false)["params"]["_meta"][META_CLIENT_CAPABILITIES], json!({}));
+        assert_eq!(*McpEra::Legacy.dressed(&said, &client, true), said);
+        assert_eq!(without_claim(&said).unwrap()["params"], json!({ "name": "a", "_meta": { "progressToken": 7 } }));
+        assert_eq!(without_claim(&json!({ "method": "ping", "params": { "_meta": { "progressToken": 1 } } })), None);
+
+        let request = mcp_post_request(AT, Some(McpAuth::bearer("at-1")), &BTreeMap::new(), Some("srv-1"), Some("2025-06-18"), &sent).unwrap();
+        assert_eq!((request.header("mcp-session-id"), request.header("mcp-protocol-version"), request.header("mcp-method"), request.header("mcp-name")), (None, Some("2026-07-28"), Some("tools/call"), Some("a")));
+        assert_eq!(request.header("authorization"), Some("Bearer at-1"));
+        for (method, by, value, header) in [
+            ("resources/read", "uri", "file:///a b", Some("file:///a b")),
+            ("resources/read", "uri", "file:///\u{e9}", Some("=?base64?ZmlsZTovLy/DqQ==?=")),
+            ("prompts/get", "name", " padded", Some("=?base64?IHBhZGRlZA==?=")),
+            ("tools/call", "name", "a\r\nx-evil: 1", Some("=?base64?YQ0KeC1ldmlsOiAx?=")),
+            ("tools/call", "name", "=?base64?YQ==?=", Some("=?base64?PT9iYXNlNjQ/WVE9PT89?=")),
+            ("tools/call", "name", "", Some("=?base64??=")),
+            ("tasks/get", "taskId", "t-1", Some("t-1")),
+            ("tools/list", "name", "a", None),
+        ] {
+            let sent = stateless_message(&json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": { by: value } }), &client, false);
+            assert_eq!(mcp_post_request(AT, None, &BTreeMap::new(), None, None, &sent).unwrap().header("mcp-name"), header, "{method} {value:?}");
+        }
+        let split = stateless_message(&json!({ "jsonrpc": "2.0", "id": 1, "method": "a\r\nx-evil: 1" }), &client, false);
+        assert!(mcp_post_request(AT, None, &BTreeMap::new(), None, None, &split).is_err(), "never a header of its own");
+    }
+
+    /// The arguments a tool's schema has its headers repeat, by its own
+    /// marks: at any depth of `properties`, plain values alone, none given
+    /// none sent.
+    #[test]
+    fn a_calls_marked_arguments_are_repeated_in_its_headers() {
+        let schema = json!({ "type": "object", "properties": {
+            "region": { "type": "string", "x-mcp-header": "Region" },
+            "limit": { "type": "integer", "x-mcp-header": "Limit" },
+            "dry": { "type": "boolean", "x-mcp-header": "Dry" },
+            "big": { "type": "integer", "x-mcp-header": "Big" },
+            "absent": { "type": "string", "x-mcp-header": "Absent" },
+            "null": { "type": "string", "x-mcp-header": "Null" },
+            "list": { "type": "array", "x-mcp-header": "List" },
+            "split": { "type": "string", "x-mcp-header": "a: b" },
+            "again": { "type": "string", "x-mcp-header": "REGION" },
+            "plain": { "type": "string" },
+            "within": { "type": "object", "properties": { "zone": { "type": "string", "x-mcp-header": "Zone" } } }
+        } });
+        let args = json!({ "region": "eu\nx", "limit": 5, "dry": false, "big": 9_007_199_254_740_993_i64, "null": null, "list": [1], "split": "s", "again": "z", "plain": "p", "within": { "zone": "a" } });
+        let call = json!({ "method": "tools/call", "params": { "name": "t", "arguments": args } });
+        let mut headers = mirrored_params(&[json!({ "name": "t", "inputSchema": schema })], &call);
+        headers.sort();
+        let named = |name: &str| headers.iter().find(|(on, _)| on == name).map(|(_, value)| value.as_str());
+        assert_eq!((named("mcp-param-limit"), named("mcp-param-dry"), named("mcp-param-zone")), (Some("5"), Some("false"), Some("a")));
+        assert!(named("mcp-param-region").is_some());
+        assert_eq!(headers.len(), 4, "{headers:?}");
+        assert!(headers.iter().all(|(_, value)| value.bytes().all(|b| (0x20..=0x7e).contains(&b))), "{headers:?}");
+        assert!(mirrored_params(&[], &call).is_empty());
+        let sent = stateless_message(&call, &client_info("test"), false);
+        assert_eq!(mcp_post_request(AT, None, &BTreeMap::new(), None, None, McpMessage::mirroring(&sent, &headers)).unwrap().header("mcp-param-limit"), Some("5"));
+        assert_eq!(mcp_post_request(AT, None, &BTreeMap::new(), None, None, McpMessage::mirroring(&call, &headers)).unwrap().header("mcp-param-limit"), None, "2026-07-28's alone");
     }
 
     /// What each failure the transport and [`mcp_post_answering`] give is

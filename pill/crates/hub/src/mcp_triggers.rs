@@ -49,7 +49,7 @@ use tokio::time::Instant;
 use crate::clock::Clock;
 use crate::integrations::hub_trigger_host;
 use crate::mcp_proxy::{kept_tools, remote_policy, take_page, McpHub, RemotePlan, Renewal, HYDRATE_PAGES_MOST, SIGNED_OUT};
-use crate::remote_mcp::{McpPosted, PostFailure, RemoteMcpTokens, SharedTransport};
+use crate::remote_mcp::{failure, McpEra, McpMessage, McpPosted, PostFailure, RemoteMcpTokens, SharedTransport, VersionsNamed};
 use crate::routines::Msg;
 
 /// How long one session with a hosted server is kept between a trigger's
@@ -387,6 +387,7 @@ async fn call_tool(mcp: &Arc<McpHub>, run: &IntegrationTriggerRun, args: &serde_
             Err(Asked::Gone) if again => *kept = None,
             Err(Asked::Gone) => return Err(PollMiss::Failed("its server ended the session before it answered".into())),
             Err(Asked::Renewed) => return Err(PollMiss::Failed(SIGNED_OUT.to_owned())),
+            Err(Asked::OtherEra { why, .. }) => return Err(PollMiss::Failed(why)),
             Err(Asked::Miss(miss)) => return Err(miss),
             Ok(result) => return Ok((result, session.secrets.clone())),
         }
@@ -403,11 +404,15 @@ fn renewal_miss(why: Renewal) -> PollMiss {
 
 /// How a message in a session went unanswered.
 enum Asked {
-    /// The session is no longer its server's (`404`).
+    /// The session is no longer its server's (`404`), or no longer in a
+    /// revision it speaks.
     Gone,
     /// A call was refused its token (`401`), which was renewed: not sent
     /// again before the tool is held to the new sign-in.
     Renewed,
+    /// An `initialize` refused for its version by a server that may speak
+    /// 2026-07-28: `named`, it says it does.
+    OtherEra { why: String, named: bool },
     Miss(PollMiss),
 }
 
@@ -450,9 +455,12 @@ struct HostedSession {
     /// The session's id, where the server gave one.
     id: Option<String>,
     protocol: Option<String>,
+    era: McpEra,
     opened: Instant,
     /// The tool was held to what the server lists, under this sign-in.
     checked: bool,
+    /// It, as listed then.
+    tool: Vec<Value>,
     asked: u64,
     unattended: Unattended,
 }
@@ -461,13 +469,28 @@ impl HostedSession {
     async fn open(mcp: &Arc<McpHub>, plan: RemotePlan, tokens: Option<RemoteMcpTokens>, deadline: Instant) -> Result<HostedSession, PollMiss> {
         let transport = mcp.transport().ok_or_else(|| PollMiss::Failed("the hub has no HTTPS client for hosted servers".into()))?;
         let secrets = tokens.as_ref().map(RemoteMcpTokens::secrets).unwrap_or_default();
-        let mut session = HostedSession { mcp: mcp.clone(), plan, transport, tokens, secrets, id: None, protocol: None, opened: Instant::now(), checked: false, asked: 0, unattended: Unattended::default() };
+        let mut session = HostedSession { mcp: mcp.clone(), plan, transport, tokens, secrets, id: None, protocol: None, era: McpEra::Legacy, opened: Instant::now(), checked: false, tool: Vec::new(), asked: 0, unattended: Unattended::default() };
         let hello = json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "pill-hub-trigger", "version": env!("CARGO_PKG_VERSION") } });
-        let opened = session.ask("initialize", hello, deadline).await.map_err(|asked| match asked {
+        let missed = |asked: Asked| match asked {
             Asked::Gone => PollMiss::Failed("its server is not at its address".into()),
             Asked::Renewed => PollMiss::Failed(SIGNED_OUT.to_owned()),
+            Asked::OtherEra { why, .. } => PollMiss::Failed(why),
             Asked::Miss(miss) => miss,
-        })?;
+        };
+        let opened = match session.ask("initialize", hello, deadline).await {
+            // It speaks 2026-07-28: nothing to open, or end.
+            Err(Asked::OtherEra { why, named }) => {
+                session.era = McpEra::Stateless2026;
+                if !named {
+                    let said = session.ask(crate::remote_mcp::DISCOVER, json!({}), deadline).await.map_err(missed)?;
+                    if !crate::remote_mcp::names_stateless_in(&said) {
+                        return Err(PollMiss::Failed(why));
+                    }
+                }
+                return Ok(session);
+            }
+            opened => opened.map_err(missed)?,
+        };
         session.protocol = opened.get("protocolVersion").and_then(Value::as_str).filter(|v| v.len() <= 32 && v.bytes().all(|b| b.is_ascii_graphic())).map(str::to_owned);
         // A notification: whatever comes of it, the next message says more.
         let _ = session.post(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), deadline).await;
@@ -521,6 +544,7 @@ impl HostedSession {
         let tools = kept_tools(None, given);
         crate::remote_mcp::authorize_tool_call(&call.tool_name, &tools, &remote_policy(&self.plan, self.tokens.as_ref())).map_err(failed)?;
         check_polled_tool(call, &tools).map_err(failed)?;
+        self.tool = tools.iter().filter(|tool| tool.get("name").and_then(Value::as_str) == Some(call.tool_name.as_str())).cloned().collect();
         self.checked = true;
         Ok(())
     }
@@ -530,6 +554,14 @@ impl HostedSession {
         self.asked += 1;
         let id = format!("pill-trigger-{}", self.asked);
         let posted = self.post(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }), deadline).await?;
+        match posted.refused_code() {
+            // It no longer speaks 2026-07-28: opened again, as a session it
+            // let go of is.
+            Some(crate::remote_mcp::UNSUPPORTED_VERSION) => return Err(Asked::Gone),
+            // Its tool asks for other headers than as listed.
+            Some(crate::remote_mcp::HEADER_MISMATCH) => self.checked = false,
+            _ => {}
+        }
         if method == "initialize" {
             self.id = posted.session_id.clone();
         }
@@ -539,6 +571,9 @@ impl HostedSession {
         }
         let answer = posted.answers.into_iter().find(|answer| answer.get("id").and_then(Value::as_str) == Some(id.as_str()));
         let Some(mut answer) = answer else { return Err(failed(format!("its server gave no answer to `{method}`"))) };
+        if !self.era.settles(&answer) {
+            return Err(failed(ASKED_THE_PERSON));
+        }
         crate::remote_mcp::scrub_secrets(&mut answer, &self.secrets);
         if let Some(error) = answer.get("error") {
             let said = error.get("message").and_then(Value::as_str).unwrap_or("no reason given");
@@ -553,11 +588,22 @@ impl HostedSession {
     /// ([`Asked::Renewed`]).
     async fn post(&mut self, message: &Value, deadline: Instant) -> Result<McpPosted, Asked> {
         let mut renewed = false;
+        let mirrored = crate::remote_mcp::mirrored_params(&self.tool, message);
+        let wired = self.era.dressed(message, &crate::remote_mcp::client_info("pill-hub-trigger"), false);
         loop {
             let bearer = self.tokens.as_ref().map(|tokens| tokens.access_token.clone());
-            let sent = tokio::time::timeout_at(deadline, crate::remote_mcp::mcp_post_answering(&self.transport, &self.plan.url, self.plan.auth.credential(bearer.as_deref()), &self.plan.headers, self.id.as_deref(), self.protocol.as_deref(), message, EXEC_OUTPUT_MOST, &self.unattended)).await;
+            let wired = McpMessage::mirroring(&wired, &mirrored);
+            let sent = tokio::time::timeout_at(deadline, crate::remote_mcp::mcp_post_answering(&self.transport, &self.plan.url, self.plan.auth.credential(bearer.as_deref()), &self.plan.headers, self.id.as_deref(), self.protocol.as_deref(), wired, EXEC_OUTPUT_MOST, &self.unattended)).await;
             let posted = match sent {
                 Err(_) => return Err(failed("its server took too long to answer")),
+                Ok(Err(why)) if message.get("id").is_some() && matches!(failure::versions_named(&why), Some(VersionsNamed::Stateless | VersionsNamed::Unsaid)) => {
+                    // Come to speak it alone since the session was opened.
+                    if message.get("method").and_then(Value::as_str) != Some("initialize") {
+                        return Err(Asked::Gone);
+                    }
+                    let named = failure::versions_named(&why) == Some(VersionsNamed::Stateless);
+                    return Err(Asked::OtherEra { why, named });
+                }
                 Ok(Err(why)) => return Err(Asked::Miss(self.unanswered(&why))),
                 Ok(Ok(posted)) => posted,
             };
@@ -739,7 +785,7 @@ mod tests {
         }
     }
 
-    async fn bench(name: &str, server: &Arc<Server>) -> Bench {
+    async fn bench<T: Transport + Send + Sync + 'static>(name: &str, server: &Arc<T>) -> Bench {
         let dir = crate::nodes::door_tests::scratch(&format!("mcp-triggers-{name}"));
         let (record, owner, _node, transcripts) = crate::nodes::door_tests::with_a_node(&dir).await;
         let connection = applied(&record, &owner, "connect", json!({ "integration_id": "better-stack" })).await;
@@ -883,6 +929,75 @@ mod tests {
         eventually("it polls", || server.count("tools/call") > 2).await;
         assert_eq!(server.count("tools/list"), 1);
         b.triggers.sync(Vec::new()).await;
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// A server that speaks 2026-07-28 alone is polled as any other, its
+    /// tool listed once, with no session opened or ended; one that asks the
+    /// person something is given up on, never answered.
+    #[tokio::test]
+    async fn a_stateless_server_is_polled() {
+        use crate::remote_mcp::strict::Strict;
+        let monitor = || vec![vec![json!({ "name": "other" })], vec![json!({ "name": "monitor", "annotations": { "readOnlyHint": true }, "inputSchema": { "type": "object", "properties": { "id": { "type": "string", "x-mcp-header": "Monitor" } } } })]];
+        for names in [true, false] {
+            let mut server = Strict::new(monitor(), |_, n| record(if n < 3 { "up" } else { "down" }));
+            server.names = names;
+            let server = Arc::new(server);
+            let mut b = bench(&format!("stateless-{names}"), &server).await;
+            b.triggers.sync(vec![spec(RTN)]).await;
+            b.report("it runs", running).await;
+            assert_eq!(b.events().await[0].payload["current"], json!({ "status": "down" }));
+            b.triggers.sync(Vec::new()).await;
+            b.report("it stopped", |r| matches!(r, RoutineWatchReport::Stopped { .. })).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!((server.bodies("initialize").len(), server.bodies("server/discover").len(), server.bodies("tools/list").len()), (1, usize::from(!names), 2));
+            server.assert_stateless(|_| false);
+            let _ = std::fs::remove_dir_all(&b.dir);
+        }
+        for asks in [json!({ "resultType": "input_required", "requestState": "s" }), json!({ "resultType": "input_required", "inputRequests": { "a": { "method": "elicitation/create", "params": { "message": "?" } } } })] {
+            let server = Arc::new(Strict::new(monitor(), move |_, _| asks.clone()));
+            let mut b = bench("stateless-asks", &server).await;
+            b.triggers.sync(vec![spec(RTN)]).await;
+            let failed = b.report("it fails", |r| matches!(r, RoutineWatchReport::Failed { .. })).await;
+            assert!(matches!(&failed, RoutineWatchReport::Failed { error, .. } if error.contains(ASKED_THE_PERSON)), "{failed:?}");
+            let _ = std::fs::remove_dir_all(&b.dir);
+        }
+    }
+
+    /// A server that stops speaking the revision its session is in is opened
+    /// again within the same poll, either way round; one whose tool asks for
+    /// other headers than as listed has it listed again.
+    #[tokio::test]
+    async fn a_session_whose_server_moved_on_is_opened_again() {
+        use crate::remote_mcp::strict::Strict;
+        let monitor = |marked: bool| {
+            let zone = if marked { json!({ "type": "string", "x-mcp-header": "Zone" }) } else { json!({ "type": "string" }) };
+            vec![vec![json!({ "name": "monitor", "annotations": { "readOnlyHint": true }, "inputSchema": { "type": "object", "properties": { "zone": zone } } })]]
+        };
+        let server = Arc::new(Strict::new(monitor(false), |_, _| record("up")));
+        let b = bench("stateless-moved", &server).await;
+        let run = spec(RTN).integration.unwrap();
+        let args = json!({ "zone": "a" }).as_object().unwrap().clone();
+        let mut kept: Option<HostedSession> = None;
+        let poll = async |kept: &mut Option<HostedSession>| call_tool(&b.triggers.mcp, &run, &args, kept, Instant::now() + SOON).await;
+        assert!(poll(&mut kept).await.is_ok());
+
+        *server.pages.lock().unwrap() = monitor(true);
+        assert!(matches!(poll(&mut kept).await, Err(PollMiss::Failed(why)) if why.contains("-32020")));
+        assert!(!kept.as_ref().unwrap().checked);
+        assert!(poll(&mut kept).await.is_ok(), "listed again");
+        assert_eq!((server.bodies("initialize").len(), server.bodies("tools/list").len()), (1, 2));
+
+        server.turns.lock().unwrap().push_back(Some(Strict::unspoken()));
+        assert!(poll(&mut kept).await.is_ok(), "opened again");
+        assert_eq!(server.bodies("initialize").len(), 2);
+
+        // One opened the older way, before its server moved on.
+        let session = kept.as_mut().unwrap();
+        (session.era, session.protocol) = (McpEra::Legacy, Some("2025-06-18".into()));
+        assert!(poll(&mut kept).await.is_ok(), "opened again");
+        assert!(kept.as_ref().unwrap().era.stateless());
+        assert_eq!(server.bodies("initialize").len(), 3);
         let _ = std::fs::remove_dir_all(&b.dir);
     }
 

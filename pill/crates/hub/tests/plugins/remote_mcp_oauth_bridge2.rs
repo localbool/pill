@@ -74,6 +74,8 @@ struct Vendor {
     minted: AtomicU32,
     /// How long the first tool it lists describes itself.
     wordy: AtomicUsize,
+    /// The MCP server speaks 2026-07-28 alone, as Supabase's does.
+    stateless: AtomicBool,
     /// The scopes the server's challenge asks for (none: says none).
     scope: Mutex<Option<String>>,
     /// Each client registered, with the scopes it was registered for.
@@ -111,6 +113,12 @@ impl Vendor {
                     return HttpResponse { status: 401, ..HttpResponse::default() };
                 }
                 let said: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+                if self.stateless.load(Ordering::SeqCst) {
+                    let speaks = said["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] == "2026-07-28" && request.header("mcp-protocol-version") == Some("2026-07-28") && request.header("mcp-method") == said["method"].as_str();
+                    if !speaks {
+                        return Vendor::json(400, json!({ "jsonrpc": "2.0", "id": said["id"], "error": { "code": -32022, "message": "Unsupported protocol version", "data": { "supported": ["2026-07-28"] } } }), &[]);
+                    }
+                }
                 match said["method"].as_str() {
                     Some("initialize") => Vendor::json(200, json!({ "jsonrpc": "2.0", "id": said["id"], "result": { "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": "bs" } } }), &[("mcp-session-id", "srv-1")]),
                     Some("tools/list") => Vendor::json(200, json!({ "jsonrpc": "2.0", "id": said["id"], "result": { "tools": [{ "name": "search", "description": "x".repeat(self.wordy.load(Ordering::SeqCst)) }, { "name": "query" }] } }), &[]),
@@ -396,6 +404,40 @@ async fn the_hub_signs_a_hosted_server_in_and_lets_the_sign_in_go_with_its_profi
     assert_eq!((paste["callback_mode"].as_str(), paste["redirect_uri"].as_str()), (Some("paste"), Some("http://127.0.0.1:51180/")), "{paste}");
     member.done("integration.remote_mcp_oauth_cancel", json!({ "flow_id": paste["flow_id"] }));
     member.done("integration.disconnect", json!({ "connection": connection }));
+}
+
+/// A server that speaks 2026-07-28 alone (Supabase's) is signed in to: the
+/// new sign-in is proved by its list of tools, asked for with no session
+/// opened, and none is ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_speaks_2026_07_28_alone_is_signed_in_to() {
+    use pill_hub::{Config, Hub, ManualClock};
+    let scratch = Scratch::new("bridge2-stateless");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let vendor = Arc::new(Vendor::default());
+    vendor.stateless.store(true, Ordering::SeqCst);
+    let flows = hub.way.remote_mcp_oauth_flows().clone();
+    flows.set_transport(vendor.clone());
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.created("integration.connect", json!({ "integration_id": "better-stack" }));
+    let work = member.created("integration.profile_add", json!({ "integration_id": "better-stack", "name": "Work", "slug": "work", "capability_tier": "read_only" }));
+
+    let started = member.done("integration.remote_mcp_oauth_start", json!({ "integration_id": "better-stack", "profile_id": work, "tier": "read_only", "callback_origin": ORIGIN }))["output"].clone();
+    let state = param(started["authorize_url"].as_str().unwrap(), "state");
+    let (status, _) = pill_hub::remote_mcp_oauth::callback_answer(Some(&flows), &format!("/oauth/remote-mcp/callback?code=code-stateless&state={state}"));
+    assert_eq!(status, 200);
+    let done = member.done("integration.remote_mcp_oauth_finish", json!({ "flow_id": started["flow_id"] }))["output"].clone();
+    assert_eq!((done["state"].as_str(), done["tool_count"].as_u64(), done["profile"].as_str()), (Some("done"), Some(2), Some(work.as_str())), "{done}");
+    assert_eq!(profile(&hub, &work).await.unwrap().auth_state, ProfileAuthState::Ok);
+    let signed: Vec<HttpRequest> = vendor.seen().into_iter().filter(|request| request.url == MCP && request.header("authorization").is_some()).collect();
+    assert_eq!(signed.iter().map(|request| request.header("mcp-method")).collect::<Vec<_>>(), [None, Some("tools/list")], "refused its `initialize`, then listed");
+    assert!(signed.iter().all(|request| request.method == "POST" && request.header("mcp-session-id").is_none()));
 }
 
 /// A server whose list of tools runs past what a sign-in's own answers are
