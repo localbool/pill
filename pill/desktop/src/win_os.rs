@@ -85,6 +85,15 @@ pub fn folder_id(dir: &Path) -> io::Result<(u64, u64)> {
     Ok((u64::from(info.dwVolumeSerialNumber), (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
 }
 
+/// Whether this user may add files and folders to the folder `dir`, and take
+/// them away: asked of Windows by opening it for that, and nothing written.
+pub fn may_change(dir: &Path) -> bool {
+    const FILE_ADD_FILE: u32 = 0x2;
+    const FILE_ADD_SUBDIRECTORY: u32 = 0x4;
+    const FILE_DELETE_CHILD: u32 = 0x40;
+    OpenOptions::new().access_mode(FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_DELETE_CHILD).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(dir).is_ok_and(|held| held.metadata().is_ok_and(|meta| meta.is_dir()))
+}
+
 /// Opens `file` in its default app: the shell's own `open` verb on that one
 /// file, no arguments, no folder and no program between. Says whether the
 /// shell took it. For a thread that may wait (never the main one): COM is

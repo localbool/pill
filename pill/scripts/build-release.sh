@@ -28,7 +28,20 @@
 #            pill-vm-krun) stay this runner's glibc
 #   macos    aarch64 and x86_64, and universal (lipo) of the two; or one
 #            Mac's arch alone (PILL_MACOS_ARCHES, Redpill builds alone)
-#   windows  x86_64 (MSVC); not in v1's release
+#   windows  x86_64 (MSVC), cross-built on Linux with cargo-xwin and Clang 19
+#            (pins: pill/scripts/ci/check-windows-msvc.sh, whose setup is run
+#            here): private pre-releases alone (pill-redpill-release
+#            --include-windows), in no public release. Every program, the
+#            Isolated VM's (pill/crates/node/vm/krun/build-windows.sh) among
+#            them, links the C runtime in (+crt-static): one that imports its
+#            DLLs, or whose imports cannot be read, fails the build
+#            (check-windows-crt.py, held to llvm-readobj). Beside the tarball
+#            it makes the desktop app's installer
+#            (pill/scripts/build-windows-desktop.sh):
+#            <out-dir>/dist/pill-desktop-v<version>-windows-x86_64.exe, and
+#            the SHA-256 of both in pill-v<version>-windows-x86_64.sums. The
+#            tarball is a .tar.gz as every other: install.ps1 takes no other
+#            name and unpacks it with Windows' own tar.exe
 #
 # Writes <out-dir>/bin/<arch>/ (the binaries, for the desktop app's sidecars)
 # and <out-dir>/dist/pill-v<version>-<os>-<arch>.tar.gz.
@@ -266,6 +279,9 @@ RUSTFLAGS="--remap-path-prefix=$(native "$repo")=/build ${src_link:+--remap-path
 export RUSTFLAGS
 
 case "$os" in
+  windows) [ "$(uname -s)" = Linux ] || [ "${PILL_RELEASE_PLAN_ONLY:-0}" = 1 ] || { echo "build-release.sh: windows is cross-built on Linux (cargo-xwin), not on $(uname -s)" >&2; exit 2; } ;;
+esac
+case "$os" in
   linux)
     case "$(uname -m)" in x86_64) linux_arch=x86_64 ;; aarch64 | arm64) linux_arch=aarch64 ;; *) echo "build-release.sh: no linux target for $(uname -m)" >&2; exit 2 ;; esac
     targets=("$linux_arch-unknown-linux-gnu")
@@ -351,6 +367,13 @@ if [ "$os" = linux ]; then
   # hub's workspace.
   static_bins=(pill-node pill-shim pill-printenv pill-zoho-cliq pill-dropbox-sign pill-quickbooks)
 fi
+# Windows: the C runtime linked in, and no PDB named in what is shipped. In
+# the target's own flags, which cargo-xwin adds its linker's to: RUSTFLAGS
+# would take their place, so it is not set.
+if [ "$os" = windows ]; then
+  export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/DEBUG:NONE ${RUSTFLAGS% }"
+  unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+fi
 
 # GNU tar, as package.sh finds it (gtar on macOS): a part's.
 gnu_tar() {
@@ -404,11 +427,12 @@ if [ "$os" = macos ] && [ "$mac_arches" = all ] && [ "${#targets[@]}" -eq 2 ]; t
 # arch, joined by +: libkrun runs on Linux and on Apple silicon (its macOS
 # backend is arm64 only), so a Mac's is aarch64's alone; pill-vm-darwin is
 # built for each Mac, and pill-vm-net (each VM's network process, Go,
-# static) for every one. Nothing for windows.
+# static) for every one. Windows' libkrun is its own build (WHP).
 vm_parts() { # arch
   case "$os" in
     linux) echo "libkrun+net" ;;
     macos) if [ "$1" = aarch64 ]; then echo "libkrun+darwin+net"; else echo "darwin+net"; fi ;;
+    windows) echo "libkrun+net" ;;
     *) echo "" ;;
   esac
 }
@@ -417,6 +441,8 @@ exe=""
 [ "$os" = windows ] && exe=".exe"
 bins=(pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
 cua_bins=("cua/cua-driver$exe")
+# The hub workspace's packages that build those of bins that are Windows'.
+windows_pkgs=(pill-plugin pill-hub pill-gateway pill-watchdog pill-shim pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
 
 # The node's Linux programs (static_bins) each a static ELF: no program
 # interpreter (PT_INTERP) and no shared library it needs (NEEDED), so they
@@ -495,7 +521,12 @@ if [ "${PILL_RELEASE_PLAN_ONLY:-0}" = 1 ]; then
   echo "vm: ${vm:-none}"
   echo "cua-driver: $(jq -r '.tag // "none"' "$cua_pin" 2>/dev/null || echo none)"
   echo "cua-driver provenance: $cua_sigstore"
-  echo "RUSTFLAGS=$RUSTFLAGS"
+  if [ "$os" = windows ]; then
+    echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=$CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"
+    echo "desktop installer: pill-desktop-v$version-windows-x86_64.exe"
+  else
+    echo "RUSTFLAGS=$RUSTFLAGS"
+  fi
   if [ "$os" != windows ]; then
     for t in "${targets[@]}" ${c_flag_targets[@]+"${c_flag_targets[@]}"}; do
       for v in CFLAGS CXXFLAGS; do var="${v}_${t//-/_}"; echo "$var=${!var}"; done
@@ -661,6 +692,35 @@ for lock in "$pill/Cargo.lock" "$pill/crates/node/Cargo.lock" "$pill/desktop/Car
   fi
 done
 
+# Windows' tools: Rust's target, Clang 19, lld and cargo-xwin as the compile
+# ratchet sets them up and pins them, then the installer's (makensis, 7z, the
+# Tauri CLI release.yml has) and the Go pill-vm-net is built with.
+TAURI_CLI_VERSION=2.13.0
+if [ "$os" = windows ]; then
+  bash "$here/ci/check-windows-msvc.sh" --setup-only
+  if [ -r "$HOME/.cargo/env" ]; then
+    # shellcheck disable=SC1091 # rustup's own, on a box that installed it
+    . "$HOME/.cargo/env"
+  fi
+  for v in XWIN_VERSION XWIN_CRT_VERSION XWIN_SDK_VERSION; do
+    pin="$(sed -n "s/^$v=//p" "$here/ci/check-windows-msvc.sh")"
+    [ -n "$pin" ] || { echo "build-release.sh: check-windows-msvc.sh sets no $v" >&2; exit 1; }
+    export "$v=$pin"
+  done
+  export XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64
+  export XWIN_CACHE_DIR="${PILL_XWIN_CACHE:-$HOME/.cache/pill-xwin}/vs$XWIN_VERSION-crt$XWIN_CRT_VERSION-sdk$XWIN_SDK_VERSION"
+  llvm_bin="${PILL_LLVM_BIN:-/usr/lib/llvm-19/bin}"
+  export PATH="$llvm_bin:$PATH" PILL_READOBJ="$llvm_bin/llvm-readobj"
+  [ -x "$PILL_READOBJ" ] || { echo "build-release.sh: no llvm-readobj in $llvm_bin to read what the Windows programs import" >&2; exit 1; }
+  bash "$here/ci/apt-install.sh" nsis p7zip-full jq python3 >&2
+  if [ "$(cargo tauri --version 2>/dev/null | awk '{ print $NF }')" != "$TAURI_CLI_VERSION" ]; then
+    cargo install tauri-cli --version "=$TAURI_CLI_VERSION" --locked --force >&2
+  fi
+  bash "$here/ci/setup-go.sh" >&2
+  if ! command -v go >/dev/null 2>&1; then export PATH="$HOME/.local/go/bin:$PATH"; fi
+  GOTOOLCHAIN="$(sed -n 's/^toolchain \(go[0-9.]*\)$/\1/p' "$pill/crates/node/vm/net/go.mod")"
+  export GOTOOLCHAIN
+fi
 if [ "$mac_part" != join ]; then
   rustc --version
   cargo --version
@@ -782,11 +842,24 @@ for t in ${build_targets[@]+"${build_targets[@]}"}; do
         fi
       fi
     fi
+    # Windows: the packages whose programs are shipped, alone (the others,
+    # the maintainers' own tools among them, are not built for it).
+    if [ "$os" = windows ]; then
+      pkgs=()
+      for p in "${windows_pkgs[@]}"; do pkgs+=(-p "$p"); done
+      cd "$pill" && exec cargo xwin build --release --locked --target "$t" "${pkgs[@]}" --bins --manifest-path "$src/pill/Cargo.toml"
+    fi
     # Without pill-workspace-hack (.config/hakari.toml): picked, it would give
     # these programs the features only tests ask for.
     (cd "$pill" && cargo build --release --locked --target "$t" --workspace --exclude pill-workspace-hack --bins --manifest-path "$src/pill/Cargo.toml")
   )
-  if ! (cd "$pill" && ${node_cargo_env[@]+"${node_cargo_env[@]}"} cargo build --release --locked --target "$nt" --bins --manifest-path "$src/pill/crates/node/Cargo.toml"); then
+  node_built=1
+  if [ "$os" = windows ]; then
+    (cd "$pill" && cargo xwin build --release --locked --target "$nt" --bins --manifest-path "$src/pill/crates/node/Cargo.toml") || node_built=0
+  elif ! (cd "$pill" && ${node_cargo_env[@]+"${node_cargo_env[@]}"} cargo build --release --locked --target "$nt" --bins --manifest-path "$src/pill/crates/node/Cargo.toml"); then
+    node_built=0
+  fi
+  if [ "$node_built" = 0 ]; then
     # A dry run packs what builds; a release needs every program.
     [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] || exit 1
     echo "build-release.sh: warning: pill-node's workspace does not build for $nt; left out (dry run)" >&2
@@ -839,6 +912,15 @@ vm_helpers() {
   for t in "${targets[@]}"; do
     a="$(arch_of "$t")"
     parts="+$(vm_parts "$a")+"
+    case "$os$parts" in windows*+libkrun+*)
+      # libkrun's own build for Windows: its DLLs beside the helper, where
+      # Windows looks for them, and its notices in lib/ as elsewhere.
+      mkdir -p "$out/libkrun/$a" "$out/bin/$a/lib"
+      bash "$krun/build-windows.sh" --out "$out/libkrun/$a" || return 1
+      cp "$out/libkrun/$a/pill-vm-krun.exe" "$out/libkrun/$a/krun.dll" "$out/libkrun/$a/libkrunfw.dll" "$out/bin/$a/" || return 1
+      cp "$out/libkrun/$a/LICENSE-libkrun" "$out/libkrun/$a/NOTICE-libkrun" "$out/bin/$a/lib/" || return 1
+      parts="+net+" ;;
+    esac
     case "$parts" in *+libkrun+*)
       # Never an inherited cache (--cache-dir alone, and for a fast
       # Redpill build alone), and never libkrun.sh's test stand-ins for
@@ -859,7 +941,7 @@ vm_helpers() {
     esac
     case "$parts" in *+darwin+*) PILL_VM_DARWIN_ARCH="$a" bash "$pill/crates/node/vm/darwin/build.sh" --out "$out/bin/$a" ;; esac
     case "$parts" in *+net+*)
-      if [ "$os" = macos ]; then goos=darwin; else goos=linux; fi
+      case "$os" in macos) goos=darwin ;; windows) goos=windows ;; *) goos=linux ;; esac
       bash "$net/build.sh" --out "$out/bin/$a" --goos "$goos" --goarch "$(goarch "$a")" ;;
     esac
   done
@@ -973,6 +1055,29 @@ if [ "$os" = macos ]; then
   done
 fi
 
+# Nothing for Windows needs a C runtime DLL: what was built, and Cua Driver,
+# which was not.
+if [ "$os" = windows ]; then
+  python3 -I "$here/check-windows-crt.py" --readobj "$PILL_READOBJ" "$out/bin/x86_64" || exit 1
+fi
+
 for a in "${arches[@]}"; do
   bash "$here/package.sh" "$version" "$os" "$a" "$out/bin/$a" "$app_dist" "$out/dist"
 done
+
+# The desktop app's installer, around the same programs.
+if [ "$os" = windows ]; then
+  tarball="pill-v$version-windows-x86_64.tar.gz" installer="pill-desktop-v$version-windows-x86_64.exe"
+  rm -f "$out/dist/$installer"
+  if ! bash "$here/build-windows-desktop.sh" "$version" "$out/bin/x86_64" "$app_dist" "$out/dist"; then
+    [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] || exit 1
+    echo "build-release.sh: warning: no Windows installer; left out (dry run)" >&2
+  fi
+  (
+    cd "$out/dist"
+    echo "# updates from ${PILL_DESKTOP_RELEASES_BASE:-https://releases.pill.dev}"
+    sha256sum "$tarball"
+    [ ! -f "$installer" ] || sha256sum "$installer"
+  ) >"$out/dist/pill-v$version-windows-x86_64.sums"
+  cat "$out/dist/pill-v$version-windows-x86_64.sums"
+fi

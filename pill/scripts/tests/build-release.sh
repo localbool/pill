@@ -170,7 +170,20 @@ says "  ... darwin and net, no libkrun" "$tmp/out" "vm: x86_64=darwin+net"
 exits "linux" 0 plan -- 0.1.1 linux
 says "  ... libkrun and net on this host's arch, no darwin" "$tmp/out" "vm: $la=libkrun+net"
 exits "windows" 0 plan -- 0.1.1 windows
-says "  ... none" "$tmp/out" "vm: none"
+says "  ... libkrun's Windows build and net" "$tmp/out" "vm: x86_64=libkrun+net"
+says_text "  ... the C runtime linked in, no PDB named" "$tmp/out" "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=/DEBUG:NONE --remap-path-prefix="
+if grep -q '^RUSTFLAGS=' "$tmp/out"; then bad "  ... and no RUSTFLAGS, which would take their place"; else ok "  ... and no RUSTFLAGS, which would take their place"; fi
+says "  ... and the desktop app's installer" "$tmp/out" "desktop installer: pill-desktop-v0.1.1-windows-x86_64.exe"
+# Every program packed for Windows is one a package named for it builds.
+for p in $(sed -n 's/^windows_pkgs=(\(.*\))$/\1/p' "$script"); do
+  toml="$(grep -lxF "name = \"$p\"" "$here"/../crates/*/Cargo.toml | head -n 1)"
+  sed -n '/^\[\[bin\]\]/,/^name/s/^name = "\(.*\)"/\1/p' "$toml"
+done | sort -u >"$tmp/windows-bins"
+sed -n '/^\[\[bin\]\]/,/^name/s/^name = "\(.*\)"/\1/p' "$here/../crates/node/Cargo.toml" >>"$tmp/windows-bins"
+for b in $(sed -n 's/^bins=(\(.*\))$/\1/p' "$script"); do
+  grep -qxF "$b" "$tmp/windows-bins" || bad "windows builds no $b"
+done
+check "windows builds every program that is packed" test "$(sed -n 's/^bins=(\(.*\))$/\1/p' "$script" | wc -w)" -ge 24
 
 # ------------------------------- the paths remapped, rustc's and C/C++'s
 # cc-rs (ring, libsqlite3-sys, luau0-src, ...) is given the same three maps

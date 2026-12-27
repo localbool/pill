@@ -52,6 +52,8 @@ mod permissions;
 mod port;
 mod script;
 mod single_instance;
+#[cfg(any(windows, test))]
+mod swap_dir;
 #[cfg(all(unix, test))]
 mod test_programs;
 mod tray;
@@ -60,6 +62,8 @@ mod windows;
 mod workspace;
 #[cfg(windows)]
 mod win_os;
+#[cfg(windows)]
+mod win_swap;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -490,7 +494,7 @@ fn put_back(app: &AppHandle, target: &std::path::Path, finish: Option<FinishBoot
         begin_shutdown(&shell);
         stop_hub(&shell);
         release_instance(&shell);
-        update::relaunch(target)
+        update::reopen(&shell.data, target)
     });
     match relaunched {
         Ok(()) => {
@@ -915,6 +919,11 @@ fn should_begin_shutdown_on_exit_requested(prevented: bool) -> bool {
 }
 
 fn main() {
+    // The copy of this program that puts an update in: no app, no lock, no hub.
+    #[cfg(windows)]
+    if let Some(code) = win_swap::run_helper() {
+        std::process::exit(code);
+    }
     // Filled once the single-instance lock is taken, between `build` and
     // `run`: Tauri runs `setup` inside `run` (on the event loop's `Ready`).
     let instance: Arc<Mutex<Option<single_instance::Guard>>> = Arc::default();

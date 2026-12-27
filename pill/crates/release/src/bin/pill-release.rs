@@ -550,7 +550,9 @@ fn classify(name: &str, version: &str) -> Option<(String, String, String)> {
     let (os, arch) = target.split_once('-')?;
     let kind = match (prefix, ext) {
         ("pill", "tar.gz") | ("pill", "zip") => "cli",
-        ("pill-desktop", "tar.gz") => "desktop",
+        // Windows' is its installer, which an installed Pill updates itself
+        // with (`pill/desktop/src/win_swap.rs`) and a person installs it by.
+        ("pill-desktop", "tar.gz") | ("pill-desktop", "exe") => "desktop",
         // The Isolated VM's guest image (`pill-node vm image install
         // --release`), and where its kernel's and packages' sources are.
         ("pill-vm-image", "tar.gz") => "vm-image",
@@ -1680,6 +1682,12 @@ mod tests {
             assert_eq!(kind(&shell), Some(format!("desktop linux {arch}")), "{shell}");
         }
         assert_eq!(kind("pill-desktop-v1.2.3-macos-universal.tar.gz").as_deref(), Some("desktop macos universal"));
+        // Windows' installer is what its app updates itself with; no other `.exe` is a release's.
+        assert_eq!(kind("pill-desktop-v1.2.3-windows-x86_64.exe").as_deref(), Some("desktop windows x86_64"));
+        assert_eq!(kind("pill-v1.2.3-windows-x86_64.tar.gz").as_deref(), Some("cli windows x86_64"));
+        for name in ["pill-v1.2.3-windows-x86_64.exe", "Pill-v1.2.3-windows-x86_64.exe", "pill-v1.2.3-windows-x86_64.sums"] {
+            assert_eq!(kind(name), None, "{name}");
+        }
         // Another version's, and a kind of file no release has, are not taken.
         assert_eq!(kind("Pill-v1.2.4-linux-x86_64.rpm"), None);
         assert_eq!(kind("Pill-v1.2.3-linux-x86_64.snap"), None);

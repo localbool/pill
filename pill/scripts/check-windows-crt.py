@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Checks that no Windows program or library needs a C runtime DLL.
+
+    python3 -I pill/scripts/check-windows-crt.py [--readobj <llvm-readobj>] <path>...
+
+A clean Windows has no Visual C++ Redistributable: a program that imports
+VCRUNTIME140.dll does not start there (0xC0000135). So everything shipped for
+Windows links the C runtime in (+crt-static), and this reads each PE file's
+import tables, load-time and delay-loaded, and fails on a CRT DLL in either.
+
+<path> is a file, a folder (every PE file under it) or a .tar.gz (every PE file
+in it, read without unpacking). A path that holds no PE file fails, and so does
+a file whose tables name no DLL at all: a check that read nothing passes nothing.
+
+Reads the files itself, so it runs wherever Python does. --readobj also has
+`llvm-readobj --coff-imports` read each one, and fails where the two disagree
+(pill/scripts/build-release.sh, where LLVM is).
+"""
+
+import os
+import re
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+CRT = re.compile(r"^(vcruntime|msvcp|msvcr|ucrtbase|concrt|vcomp|api-ms-win-crt-)", re.I)
+PROGRAM = (".exe", ".dll")
+
+
+class NotRead(Exception):
+    pass
+
+
+def u16(b, at):
+    return struct.unpack_from("<H", b, at)[0]
+
+
+def u32(b, at):
+    return struct.unpack_from("<I", b, at)[0]
+
+
+def imports(b):
+    """The DLL names of a PE file's (load-time, delay) import tables."""
+    try:
+        if b[:2] != b"MZ":
+            raise NotRead("not a PE file")
+        pe = u32(b, 0x3C)
+        if b[pe : pe + 4] != b"PE\0\0":
+            raise NotRead("not a PE file")
+        sections, opt_size = u16(b, pe + 6), u16(b, pe + 20)
+        opt = pe + 24
+        magic = u16(b, opt)
+        if magic == 0x20B:
+            base, count_at = struct.unpack_from("<Q", b, opt + 24)[0], opt + 108
+        elif magic == 0x10B:
+            base, count_at = u32(b, opt + 28), opt + 92
+        else:
+            raise NotRead(f"an optional header of an unknown kind ({magic:#x})")
+        count = u32(b, count_at)
+        table = [struct.unpack_from("<IIII", b, opt + opt_size + 40 * i + 8) for i in range(sections)]
+
+        def offset(rva):
+            for vsize, vaddr, rsize, raw in table:
+                if vaddr <= rva < vaddr + max(vsize, rsize):
+                    if rva - vaddr >= rsize:
+                        break
+                    return raw + rva - vaddr
+            raise NotRead(f"no bytes at {rva:#x}")
+
+        def directory(i):
+            return u32(b, count_at + 4 + 8 * i) if i < count else 0
+
+        def name(rva):
+            at = offset(rva)
+            return b[at : b.index(b"\0", at)].decode("ascii")
+
+        load, delay = set(), set()
+        if directory(1):
+            at = offset(directory(1))
+            while any(b[at : at + 20]):
+                load.add(name(u32(b, at + 12)))
+                at += 20
+        if directory(13):
+            at = offset(directory(13))
+            while any(b[at : at + 32]):
+                rva = u32(b, at + 4)
+                # An old linker's table holds addresses, not offsets from the base.
+                delay.add(name(rva if u32(b, at) & 1 else rva - base))
+                at += 32
+        return load, delay
+    except (struct.error, IndexError, ValueError) as err:
+        raise NotRead(f"its import tables cannot be read ({err})") from err
+
+
+def said_by_readobj(readobj, path):
+    out = subprocess.run([readobj, "--coff-imports", path], check=True, capture_output=True, text=True).stdout
+    tables, now = {"Import {": set(), "DelayImport {": set()}, None
+    for line in out.splitlines():
+        if line in tables:
+            now = tables[line]
+        elif now is not None and line.startswith("  Name: "):
+            now.add(line[len("  Name: ") :].strip())
+    return tables["Import {"], tables["DelayImport {"]
+
+
+def programs(path):
+    """(name, bytes) of every PE file at `path`."""
+    if os.path.isdir(path):
+        for top, dirs, files in os.walk(path):
+            dirs.sort()
+            for file in sorted(files):
+                at = os.path.join(top, file)
+                if os.path.islink(at):
+                    continue
+                with open(at, "rb") as f:
+                    if file.lower().endswith(PROGRAM) or f.read(2) == b"MZ":
+                        f.seek(0)
+                        yield os.path.relpath(at, path), f.read()
+    elif path.endswith(".tar.gz"):
+        with tarfile.open(path, "r:gz") as tar:
+            for member in tar:
+                if not member.isreg():
+                    continue
+                data = tar.extractfile(member).read()
+                if member.name.lower().endswith(PROGRAM) or data[:2] == b"MZ":
+                    yield member.name, data
+    else:
+        with open(path, "rb") as f:
+            yield os.path.basename(path), f.read()
+
+
+def main(args):
+    readobj = None
+    if args[:1] == ["--readobj"]:
+        if len(args) < 2:
+            sys.exit("check-windows-crt.py: --readobj needs a program")
+        readobj, args = args[1], args[2:]
+    if not args or args[0].startswith("-"):
+        sys.exit("usage: check-windows-crt.py [--readobj <llvm-readobj>] <file, folder or .tar.gz>...")
+    bad = 0
+
+    def wrong(name, why):
+        nonlocal bad
+        bad += 1
+        print(f"check-windows-crt.py: {name}: {why}", file=sys.stderr)
+
+    total = 0
+    for path in args:
+        found = 0
+        try:
+            for name, data in programs(path):
+                found += 1
+                try:
+                    load, delay = imports(data)
+                except NotRead as err:
+                    wrong(name, err)
+                    continue
+                if not load:
+                    wrong(name, "names no DLL it loads: its import table was not read")
+                crt = sorted(d for d in load | delay if CRT.match(d))
+                if crt:
+                    wrong(name, f"needs the C runtime's DLLs ({', '.join(crt)}): it must link it in (+crt-static)")
+                if readobj:
+                    with tempfile.NamedTemporaryFile(suffix=".bin") as copy:
+                        copy.write(data)
+                        copy.flush()
+                        said = said_by_readobj(readobj, copy.name)
+                    if said != (load, delay):
+                        wrong(name, f"llvm-readobj reads {sorted(said[0])} and {sorted(said[1])}, not {sorted(load)} and {sorted(delay)}")
+        except (OSError, EOFError, tarfile.TarError, subprocess.CalledProcessError) as err:
+            wrong(path, err)
+        if not found:
+            wrong(path, "holds no Windows program or library")
+        total += found
+    if bad:
+        sys.exit(1)
+    print(f"check-windows-crt.py: none of {total} programs and libraries needs a C runtime DLL" + (", as llvm-readobj reads them too" if readobj else ""))
+
+
+main(sys.argv[1:])

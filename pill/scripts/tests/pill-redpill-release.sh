@@ -920,7 +920,80 @@ holds "  ... macOS aarch64 the same, beside its dylib" \
 holds "  ... macOS universal the same" test "$(tarball_helpers_of pill-v1-macos-universal)" = "$(tarball_helpers_of pill-v1-macos-aarch64)"
 holds "  ... macOS x86_64 no libkrun's, pill-vm-net's alone" \
   test "$(tarball_helpers_of pill-v1-macos-x86_64)" = "cua/cua-driver pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt "
-holds "  ... Windows none" test -z "$(tarball_helpers_of pill-v1-windows-x86_64)"
+holds "  ... Windows its libkrun's two DLLs beside the helper" \
+  test "$(tarball_helpers_of pill-v1-windows-x86_64)" = "cua/cua-driver.exe pill-vm-krun.exe pill-vm-net.exe krun.dll libkrunfw.dll lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt "
+
+# --------------------------------------------- --include-windows, --feed-out
+# The two Windows files, in a --dist beside Linux's: programs a PE reader
+# takes (fake-pe.py), and the sums their build writes.
+windist() { # dir [missing] [crt-dll]
+  local d="$1" v=0.1.1-redpill.2 top f
+  top="pill-v$v-windows-x86_64"
+  rm -rf "$d" "$tmp/winstage"; cp -R "$dist" "$d"
+  mkdir -p "$tmp/winstage"
+  tar -xzf "$d/pill-v$v-linux-x86_64.tar.gz" -C "$tmp/winstage"
+  mv "$tmp/winstage/pill-v$v-linux-x86_64" "$tmp/winstage/$top"
+  for f in pill pill-hub pill-node pill-gateway pill-shim pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-vm-krun pill-vm-net cua/cua-driver; do
+    rm -f "$tmp/winstage/$top/$f"
+    python3 -I "$here/tests/fake-pe.py" "$tmp/winstage/$top/$f.exe" KERNEL32.dll
+  done
+  rm -f "$tmp/winstage/$top/lib/libkrun.so.1"
+  python3 -I "$here/tests/fake-pe.py" "$tmp/winstage/$top/krun.dll" KERNEL32.dll ${3:+"$3"}
+  python3 -I "$here/tests/fake-pe.py" "$tmp/winstage/$top/libkrunfw.dll" KERNEL32.dll
+  [ -z "${2:-}" ] || rm -f "$tmp/winstage/$top/$2"
+  tar -czf "$d/$top.tar.gz" -C "$tmp/winstage" "$top"
+  python3 -I "$here/tests/fake-pe.py" "$d/pill-desktop-v$v-windows-x86_64.exe" KERNEL32.dll USER32.dll
+  winsums "$d" https://releases.pill.dev
+}
+winsums() { # dir updates-from
+  (cd "$1" && echo "# updates from $2" && sha256sum pill-v0.1.1-redpill.2-windows-x86_64.tar.gz pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe) >"$1/pill-v0.1.1-redpill.2-windows-x86_64.sums"
+}
+winargs=(--version 0.1.1-redpill.2 --changelog "$feed" --key "$key")
+windist "$tmp/windist"
+: >"$log"
+exits "--include-windows with no --dry-run is refused" 2 run "${winargs[@]}" --dist "$tmp/windist" --include-windows
+says "  ... saying nothing of Windows is published" "$tmp/err" "Windows is a private pre-release, and no file of it is published"
+exits "  ... a build too" 2 run "${winargs[@]}" --allow-dirty --build --include-windows
+check "  ... no call at all" test ! -s "$log"
+exits "--dist with Windows files and no --include-windows" 0 run "${winargs[@]}" --dist "$tmp/windist" --dry-run
+says "  ... leaves the installer out" "$tmp/err" "pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe in --dist is left out (no --include-windows)"
+says_not "  ... and the tarball" "$tmp/out" "windows-x86_64"
+exits "--include-windows --dist --dry-run takes both" 0 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows --feed-out "$tmp/winfeed"
+says "  ... held to their sums and imports" "$tmp/out" "as their build summed them, no C runtime DLL needed"
+says_not "  ... nothing published" "$log" "PUBLISHED"
+for f in v0.1.1-redpill.2/pill-v0.1.1-redpill.2-windows-x86_64.tar.gz v0.1.1-redpill.2/pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe v0.1.1-redpill.2/manifest.json.sig \
+  channels/redpill.json channels/redpill.json.sig channels/redpill-whats-new.json channels/redpill-whats-new.json.sig; do
+  check "  ... --feed-out keeps $f" test -f "$tmp/winfeed/$f"
+done
+check "  ... the channel names Windows' app" jq -e 'any(.artifacts[]; .os == "windows" and .arch == "x86_64" and .kind == "desktop")' "$tmp/winfeed/channels/redpill.json"
+check "  ... and its programs" jq -e 'any(.artifacts[]; .os == "windows" and .arch == "x86_64" and .kind == "cli")' "$tmp/winfeed/channels/redpill.json"
+check "  ... the sums are no release file" test ! -e "$tmp/winfeed/v0.1.1-redpill.2/pill-v0.1.1-redpill.2-windows-x86_64.sums"
+exits "--feed-out never writes into a folder with files in it" 2 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows --feed-out "$tmp/winfeed"
+exits "--feed-out needs --dry-run" 2 run "${winargs[@]}" --dist "$dist" --feed-out "$tmp/winfeed2"
+printf 'x' >>"$tmp/windist/pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe"
+exits "an installer that is not the one summed is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+says "  ... naming it" "$tmp/err" "pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe is not the one its build summed"
+windist "$tmp/windist"; rm "$tmp/windist/pill-v0.1.1-redpill.2-windows-x86_64.sums"
+exits "Windows files with no sums are refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+windist "$tmp/windist"; rm "$tmp/windist/pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe"
+exits "a tarball with no installer is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+says "  ... saying what is missing" "$tmp/err" "no pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe"
+windist "$tmp/windist" "" VCRUNTIME140.dll
+exits "a DLL that needs the C runtime's is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+says "  ... naming both" "$tmp/err" "krun.dll: needs the C runtime's DLLs (VCRUNTIME140.dll)"
+for missing in krun.dll libkrunfw.dll pill-vm-net.exe cua/cua-driver.exe; do
+  windist "$tmp/windist" "$missing"
+  exits "a Windows tarball with no $missing is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+  says "  ... naming it" "$tmp/err" "has no $missing"
+done
+windist "$tmp/windist"; winsums "$tmp/windist" http://127.0.0.1:8899
+exits "an app built to look elsewhere for updates is taken for a test" 0 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+says "  ... and said" "$tmp/err" "looks for its updates at http://127.0.0.1:8899"
+exits "--print-job --include-windows" 0 run "${winargs[@]}" --allow-dirty --print-job --include-windows
+says "  ... a job of its own for Windows" "$tmp/out" "build_script windows-all"
+says "  ... shipped by a dry run alone" "$tmp/out" "--include-windows --dry-run --feed-out"
+exits "--print-job without it" 0 run "${winargs[@]}" --allow-dirty --print-job
+says_not "  ... says nothing of Windows" "$tmp/out" "windows"
 
 # ------------------------------------- --allow-missing: a dry run's alone
 # A real release ships every program it builds (Cua Driver in cua/ and the

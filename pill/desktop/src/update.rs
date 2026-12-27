@@ -27,6 +27,10 @@
 //!   ([`UpdaterService::set_target`]). While it is being added nothing is
 //!   downloaded or restarted for ([`UpdaterService::hold`]), nor the other way
 //!   round.
+//! - Windows, installed by its installer for this user: the build is that
+//!   installer, which a copy of this program runs once Pill has ended
+//!   (`win_swap`), the files it put there before moved aside first and moved
+//!   back when it fails (`swap_dir`).
 //! - Linux .deb and .rpm, and an app where it cannot be written (a disk
 //!   image): nothing is downloaded; the page says how it is updated.
 //!
@@ -55,7 +59,13 @@ use tauri::{AppHandle, Manager, Runtime, Url, WebviewWindow};
 use crate::notify::MAIN;
 
 /// Where each channel's manifest is published (`channels/<channel>.json`).
-pub const RELEASES_BASE: &str = "https://releases.pill.dev";
+/// `PILL_DESKTOP_RELEASES_BASE`, as this is compiled, names another, for a
+/// test of the updater alone (`pill/scripts/build-windows-desktop.sh`):
+/// nothing at run time does, and what is there is held to the same keys.
+pub const RELEASES_BASE: &str = match option_env!("PILL_DESKTOP_RELEASES_BASE") {
+    Some(base) => base,
+    None => "https://releases.pill.dev",
+};
 /// The channel the shell follows until told another.
 pub const DEFAULT_CHANNEL: &str = pill_release::keys::STABLE_CHANNEL;
 /// How long after a look that went through the next one is due, in seconds.
@@ -313,7 +323,8 @@ impl Source {
         let only = self.test.is_none();
         #[cfg(not(test))]
         let only = true;
-        only
+        // A test build's releases, on this machine.
+        only && !RELEASES_BASE.starts_with("http://127.0.0.1:") && !RELEASES_BASE.starts_with("http://localhost:")
     }
 
     fn channel_url(&self, channel: &str) -> String {
@@ -458,7 +469,7 @@ pub enum InstallMode {
     SelfUpdate,
     /// It would, but cannot write where it is.
     ReadOnly,
-    /// A `.deb`, an `.rpm`, Windows or a build run by hand.
+    /// A `.deb`, an `.rpm` or a build run by hand.
     PackageManager,
 }
 
@@ -480,9 +491,9 @@ pub(crate) fn writable(path: &Path) -> bool {
     unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
 }
 
-#[cfg(not(unix))]
-pub(crate) fn writable(_path: &Path) -> bool {
-    false
+#[cfg(windows)]
+pub(crate) fn writable(path: &Path) -> bool {
+    crate::win_os::may_change(path)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -632,7 +643,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl UpdaterService {
     pub fn new(data: &Path) -> Arc<UpdaterService> {
-        Arc::new(UpdaterService::of(data, current(), swap_target(), Source::default(), std::env::var("PILL_RELEASE_CHANNEL").ok().as_deref()))
+        let target = swap_target();
+        // What ran still when an update before this one let go of it.
+        #[cfg(windows)]
+        if let Some(target) = &target {
+            crate::swap_dir::sweep(target, &old_of(target));
+        }
+        Arc::new(UpdaterService::of(data, current(), target, Source::default(), std::env::var("PILL_RELEASE_CHANNEL").ok().as_deref()))
     }
 
     /// One that asks no server, for the tests of what shares its file (`appimage`).
@@ -1231,7 +1248,7 @@ impl UpdaterService {
         };
         let relaunch = reopen && self.relaunch.load(Ordering::SeqCst);
         let build = version.filter(|_| !self.unproven()).and_then(|version| self.held_as(&channel, &version));
-        apply_on_quit(&self.data, build, self.target().as_deref(), |target| self.source.requirement(target), relaunch, pid)
+        apply_on_quit(&self.data, &self.current, build, self.target().as_deref(), |target| self.source.requirement(target), relaunch, pid)
     }
 
     /// Lets go of what an update before this one staged on `channel`: only
@@ -1387,7 +1404,15 @@ fn staged(data: &Path, channel: &str, current: &str, state: &TrustState, os: &st
     found.into_iter().find(|(_, build, artifact)| verify_file(&build.file, artifact).is_ok()).map(|(_, build, _)| build)
 }
 
+/// What the swap replaces on this system, if the shell can replace itself: on
+/// Windows the folder Pill's installer put it in.
+#[cfg(windows)]
+pub fn swap_target() -> Option<PathBuf> {
+    crate::win_swap::installed_folder(&std::env::current_exe().ok()?)
+}
+
 /// What the swap replaces on this system, if the shell can replace itself.
+#[cfg(not(windows))]
 pub fn swap_target() -> Option<PathBuf> {
     match this_os() {
         "macos" => {
@@ -1406,6 +1431,7 @@ pub fn swap_target() -> Option<PathBuf> {
 /// is mounted at (`$APPDIR`). A Pill installed from a package and opened by
 /// another program's AppImage has that one's two variables, and is not in it:
 /// what they name is never Pill's to replace.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn own_appimage(appimage: Option<&OsStr>, appdir: Option<&OsStr>, exe: Option<&Path>) -> Option<PathBuf> {
     let mount = mount_of(appdir)?.canonicalize().ok().filter(|mount| mount.parent().is_some())?;
     if !exe?.canonicalize().ok()?.starts_with(mount) {
@@ -1419,6 +1445,7 @@ pub(crate) fn own_appimage(appimage: Option<&OsStr>, appdir: Option<&OsStr>, exe
 }
 
 /// `$APPDIR`, when it names a folder an AppImage can be mounted at.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn mount_of(appdir: Option<&OsStr>) -> Option<&Path> {
     appdir.map(Path::new).filter(|mount| mount.is_absolute() && mount.parent().is_some())
 }
@@ -1426,6 +1453,7 @@ pub(crate) fn mount_of(appdir: Option<&OsStr>) -> Option<&Path> {
 /// What an AppImage's own start says of itself, which is not so of a program
 /// it starts. `APPIMAGE_EXTRACT_AND_RUN` stays: it is the person's, on a
 /// system that cannot mount one, and the new app needs it as much.
+#[cfg_attr(windows, allow(dead_code))]
 const APPIMAGE_VARS: [&str; 5] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "APPIMAGE_COMMAND"];
 
 /// How `vars` differ for a program that outlives this one's mount: each
@@ -1433,6 +1461,7 @@ const APPIMAGE_VARS: [&str; 5] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "APPIMAG
 /// entry of a list (`PATH`, `LD_LIBRARY_PATH`, `GTK_PATH`…, whichever the
 /// AppImage's start put its folders in) that lies in the mount, with the empty
 /// ones its joining left. Any other variable is as it was.
+#[cfg_attr(windows, allow(dead_code))]
 fn outside_mount(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(OsString, Option<OsString>)> {
     let vars: Vec<(OsString, OsString)> = vars.into_iter().collect();
     let appdir = vars.iter().find(|(name, _)| name == "APPDIR").map(|(_, value)| value.as_os_str());
@@ -1469,6 +1498,7 @@ pub(crate) fn host_env(vars: impl IntoIterator<Item = (OsString, OsString)>) -> 
 /// none of its variables or folders, and from beside `target`. The mount is
 /// gone once Pill has ended, and what still reads its libraries, or stands in
 /// it, fails then.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn leave_mount(command: &mut std::process::Command, target: &Path, vars: impl IntoIterator<Item = (OsString, OsString)>) {
     if this_os() != "linux" {
         return;
@@ -1494,11 +1524,11 @@ pub(crate) fn drop_mount(command: &mut std::process::Command, vars: impl IntoIte
 
 /// Beside a staged build the swap could not put in place, until Pill has said
 /// so ([`UpdaterService::take_staged`]).
-const SWAP_FAILED: &str = "swap-failed";
+pub(crate) const SWAP_FAILED: &str = "swap-failed";
 
 /// In [`folder`], the version of a build the swap refused and dropped, until
 /// Pill has said so ([`UpdaterService::take_staged`]).
-const SWAP_REFUSED: &str = "swap-refused";
+pub(crate) const SWAP_REFUSED: &str = "swap-refused";
 
 /// The helper that swaps after this process exits: `sh -c <script> pill-swap <pid> <tarball> <target> <stage dir> <sha-256> <requirement> <relaunch>`.
 /// The old app is kept as `.<name>.pill-old` beside the new one, for
@@ -1517,6 +1547,7 @@ const SWAP_REFUSED: &str = "swap-refused";
 /// until the new one is whole beside it, and again if the last rename fails.
 /// With `relaunch` `1` the app there is opened in every case, so a person who
 /// pressed "Restart to update" is never left with none.
+#[cfg(not(windows))]
 pub const SWAP_SCRIPT: &str = r#"set -eu
 pid="$1" tarball="$2" target="$3" stage="$4" sum="$5" requirement="$6" relaunch="${7:-0}"
 dir="$(dirname "$target")"
@@ -1583,6 +1614,7 @@ rm -rf "$stage" || :
 "#;
 
 /// [`SWAP_SCRIPT`], to put `build` in once the process `pid` has ended.
+#[cfg(not(windows))]
 fn swap_command(pid: u32, build: &Staged, target: &Path, stage: &Path, requirement: &str, relaunch: bool) -> std::process::Command {
     let mut command = std::process::Command::new("/bin/sh");
     command.arg("-c").arg(SWAP_SCRIPT).arg("pill-swap").arg(pid.to_string()).arg(&build.file).arg(target).arg(stage).arg(&build.sha256).arg(requirement).arg(if relaunch { "1" } else { "0" });
@@ -1631,13 +1663,35 @@ pub fn old_of(target: &Path) -> PathBuf {
 }
 
 /// The old app, when this is the first launch of a new one.
+#[cfg(not(windows))]
 pub fn on_probation(target: &Path) -> Option<PathBuf> {
     let old = old_of(target);
     (old.exists() || old.is_symlink()).then_some(old)
 }
 
+/// The old app, when this is the first launch of a new one: its journal says
+/// so, as files of it that still run may outlast it.
+#[cfg(windows)]
+pub fn on_probation(target: &Path) -> Option<PathBuf> {
+    Some(old_of(target)).filter(|old| crate::swap_dir::on_probation(old))
+}
+
+/// Ends the probation: the old app is dropped when the new one came up, else
+/// asked back. It is put back by [`reopen`]'s helper, once this one, which
+/// runs from the same folder, has ended.
+#[cfg(windows)]
+pub fn settle(target: &Path, came_up: bool) -> Result<(), String> {
+    let Some(old) = on_probation(target) else { return Ok(()) };
+    if came_up {
+        crate::swap_dir::keep(target, &old)
+    } else {
+        crate::swap_dir::ask_put_back(&old)
+    }
+}
+
 /// Ends the probation: the old app is dropped when the new one came up,
 /// else put back in its place (the new one kept nowhere).
+#[cfg(not(windows))]
 pub fn settle(target: &Path, came_up: bool) -> Result<(), String> {
     let Some(old) = on_probation(target) else { return Ok(()) };
     let remove = |path: &Path| {
@@ -1664,11 +1718,30 @@ pub fn settle(target: &Path, came_up: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Opens the version [`settle`] put back at `target`, in place of this one:
+/// on Windows a helper puts it back first, once this process has ended.
+pub fn reopen(data: &Path, target: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    if crate::swap_dir::put_back_asked(&old_of(target)) {
+        return crate::win_swap::put_back_after(data, target).map(|_| ()).map_err(|e| format!("{}: {e}", target.display()));
+    }
+    let _ = data;
+    relaunch(target)
+}
+
 /// Starts the app at `target` again, apart from this process.
+#[cfg(windows)]
+pub fn relaunch(target: &Path) -> Result<(), String> {
+    crate::win_swap::open(target).map(|_| ()).map_err(|e| format!("{}: {e}", target.display()))
+}
+
+/// Starts the app at `target` again, apart from this process.
+#[cfg(not(windows))]
 pub fn relaunch(target: &Path) -> Result<(), String> {
     relaunch_command(target).spawn().map(|_| ()).map_err(|e| format!("{}: {e}", target.display()))
 }
 
+#[cfg(not(windows))]
 fn relaunch_command(target: &Path) -> std::process::Command {
     let mut command = if this_os() == "macos" {
         let mut c = std::process::Command::new("open");
@@ -1687,12 +1760,19 @@ fn relaunch_command(target: &Path) -> std::process::Command {
 /// nothing is swapped in, and the next launch says so. With `relaunch` the app
 /// opens again after; with nothing to hand over, it is opened as it is. The
 /// helper, once it has begun.
-fn apply_on_quit(data: &Path, build: Option<Staged>, target: Option<&Path>, requirement: impl Fn(&Path) -> Result<String, String>, relaunch: bool, pid: u32) -> Option<std::process::Child> {
+fn apply_on_quit(data: &Path, current: &str, build: Option<Staged>, target: Option<&Path>, requirement: impl Fn(&Path) -> Result<String, String>, relaunch: bool, pid: u32) -> Option<std::process::Child> {
     let say = |line: String| crate::hub::say(data, &format!("shell update: {line}"));
     let target = target?;
+    #[cfg(not(windows))]
+    let _ = current;
     let swapping = build.and_then(|build| {
         let stage = build.file.parent()?;
-        let begun = requirement(target).and_then(|requirement| swap_command(pid, &build, target, stage, &requirement, relaunch).spawn().map_err(|err| format!("could not start the swap: {err}")));
+        #[cfg(not(windows))]
+        let begin = |requirement: String| swap_command(pid, &build, target, stage, &requirement, relaunch).spawn();
+        // Its installer names no team to be held to: its digest, in the signed manifest, is what it is held to.
+        #[cfg(windows)]
+        let begin = |_: String| crate::win_swap::install_after(pid, data, target, current, &build.version, &build.file, &build.sha256, relaunch);
+        let begun = requirement(target).and_then(|requirement| begin(requirement).map_err(|err| format!("could not start the swap: {err}")));
         begun
             .map_err(|err| {
                 say(format!("{} is not applied: {err}", build.version));
@@ -2021,6 +2101,8 @@ pub(crate) mod tests {
         assert_eq!(decide(&state, "beta", &sb, &ss, now, "0.2.0", "linux", "x86_64").unwrap_err().code(), "unknown_channel");
     }
 
+    // Windows': `swap_dir`'s own tests.
+    #[cfg(not(windows))]
     #[test]
     fn the_old_app_is_kept_until_the_new_one_comes_up() {
         let dir = std::env::temp_dir().join(format!("pill-desktop-settle-{}", std::process::id()));
