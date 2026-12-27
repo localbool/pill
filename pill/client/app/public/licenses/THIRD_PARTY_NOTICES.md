@@ -154,6 +154,14 @@ The password managers' marks in Settings, Vault (`pill/client/app/src/settings/v
 1Password, Apple, Bitwarden, Dashlane, KeePassXC, Keeper and Proton) reuse path geometry from
 the same version, in one colour, under the same terms.
 
+The marks of brands no integration carries, which a View may wear as its icon
+(`pill/client/app/brand-icons/*.svg`: Anthropic, Apple, Discord, Gmail, Google, Instagram,
+Kubernetes, npm, PostgreSQL, Python, Reddit, Redis, TikTok, WhatsApp, X and YouTube), reuse
+path geometry and brand colours from the same version, under the same terms. LinkedIn,
+Rust and Twilio there are drawn by pill.dev (Simple Icons `16.41.0` holds no LinkedIn or
+Twilio, and its Rust icon is under CC BY-SA 4.0), and OpenAI's is the mark the app already
+draws for Codex.
+
 ## Codex native voice protocol
 
 The bounded helper control protocol and native runtime environment in

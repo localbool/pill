@@ -813,6 +813,7 @@ export function bootFrame(
     confirm: (opts: unknown) => call("confirm", [opts]),
     select: (opts: unknown) => call("select", [opts]),
     toast: (message: unknown, action?: unknown) => call("toast", action === undefined ? [String(message)] : [String(message), action]),
+    badge: freeze({ set: (badge: unknown) => call("badge.set", [badge]), clear: () => call("badge.clear", []) }),
     discuss: (brief: unknown) => call("discuss", [brief]),
     charts: charts(),
     ui: ui(),

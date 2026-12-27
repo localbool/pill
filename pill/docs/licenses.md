@@ -161,6 +161,7 @@ and license text, and releases ship that file beside the binary.
 | `keepass` 0.18.9 (KeePassXC databases) | `pill/vendor/keepass/`, with one fix of ours (`PILL.md` there) | MIT, `LICENSE` beside it |
 | pill.link relay crates | `pill/vendor/pill-link/` (`crates/crypto` at `5922668`, the rest at `c04d06e` with later parts; see its `README.md`) | MIT, pill.dev's own |
 | Most built-in integration icons (rescaled and recoloured from Simple Icons `16.41.0`); the rest, among them every icon Simple Icons licenses separately, are pill.dev's own | `pill/plugins/integrations/*/icon.svg` | CC0 1.0 Universal for the Simple Icons ones, MIT (pill.dev's own) for the rest; see `THIRD_PARTY_NOTICES.md` |
+| Brand marks for a View's icon (rescaled from Simple Icons `16.41.0`); LinkedIn, Rust and Twilio are pill.dev's own, and OpenAI's is the app's own copy of its mark | `pill/client/app/brand-icons/*.svg` | CC0 1.0 Universal for the Simple Icons ones, MIT (pill.dev's own) for the rest; see `THIRD_PARTY_NOTICES.md` |
 | Theme palettes and other engine data | `crates/` | See `THIRD_PARTY_NOTICES.md` |
 | libkrun (modified) | built by `pill/crates/node/vm/krun/libkrun.sh` | Apache-2.0, shipped with `LICENSE-libkrun` and `NOTICE-libkrun` |
 | Guest kernel, Debian packages and Node.js | the Isolated VM's image | Separate programs, never linked. Kernel GPL-2.0-only; source pointers published with each image |

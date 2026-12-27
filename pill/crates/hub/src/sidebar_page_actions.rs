@@ -1367,6 +1367,8 @@ pub async fn before_publish(actions: Option<&Arc<Actions>>, record: &Record, act
         slug: up.slug.clone().unwrap_or_default(),
         title: up.title.clone().unwrap_or_default(),
         icon: String::new(),
+        icon_custom: None,
+        badge: None,
         layout: Default::default(),
         rank: pill_proto::Rank::first(),
         status: SidebarPageStatus::Draft,

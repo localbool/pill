@@ -9,7 +9,7 @@ import type { JSX } from "@solidjs/web";
 import { Menu, type MenuLine } from "../kit/Menu";
 import { Ic } from "../ui";
 import { ICON_NAMES } from "../sidebar-pages/icons";
-import { ViewIcon } from "./SidebarSlot";
+import { ViewIcon } from "./ViewIcon";
 import { iconOf, inScope, pinnedIn, titleOf } from "./model";
 import { openView, openViews, useViews, useWikiSlugs } from "./data";
 
@@ -30,7 +30,7 @@ export function ViewSwitcher(props: { id: string; project: string | null }): JSX
   });
   const total = () => views().filter((v) => inScope(v, props.project)).length;
   const items = (): MenuLine[] => [
-    ...rows().map((v) => ({ value: v.id, label: titleOf(v), mark: <ViewIcon name={iconOf(v, ICON_NAMES)} class="vw-ic u-ic" />, checked: v.id === props.id })),
+    ...rows().map((v) => ({ value: v.id, label: titleOf(v), mark: <ViewIcon name={iconOf(v, ICON_NAMES)} own={v.own} class="vw-ic u-ic" place="u-menu-mark" />, checked: v.id === props.id })),
     "-",
     { value: ALL, label: "All views", icon: "i-layers", hint: String(total()) },
   ];

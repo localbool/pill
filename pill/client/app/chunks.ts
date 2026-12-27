@@ -248,6 +248,7 @@ export const AFTER: readonly string[] = [
   // The `pill.link/secret` form's own page.
   "secret-form/standalone.css",
   "shell/MobileOtaModal.css",
+  "views/icon-choice.css",
 ];
 
 /** A run's file name: its rank in two digits, then its name (`s09-base`). */

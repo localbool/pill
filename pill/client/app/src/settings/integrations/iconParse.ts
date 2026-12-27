@@ -28,10 +28,33 @@ const NUM = /^-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
 // The roster's own paints (`tools/gen-integrations-roster.mjs` PAINT, byte for byte): none, currentColor, hex,
 // numeric rgb()/rgba().
 export const PAINT = /^(?:none|currentColor|#[0-9a-fA-F]{3,4}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(?:,\s*(?:0|1|0?\.\d+)\s*)?\))$/;
-const TRANSFORM = /^(?:\s*(?:rotate|translate|scale|matrix)\(\s*-?[\d.]+(?:[\s,]+-?[\d.]+){0,5}\s*\)\s*)+$/;
+/** A number in a transform: digits, one point at most, no exponent (the hub's `is_transform`). */
+const PLAIN = /^-?(?:\d+(?:\.\d*)?|\.\d+)$/;
+/**
+ * `rotate(...)`, `translate(...)`, `scale(...)` and `matrix(...)`, one or more, each of one to six plain numbers. Read
+ * once from its start to its end, never by one pattern over the whole: a long one that is wrong at its end would have
+ * such a pattern try every way of splitting it, and hold the page while it did.
+ */
+function isTransform(text: string): boolean {
+  if (!text || /[^a-z\d.,()\- \t\r\n]/.test(text)) return false;
+  const OPEN = /\s*(?:rotate|translate|scale|matrix)\(/y;
+  let at = 0;
+  do {
+    OPEN.lastIndex = at;
+    if (!OPEN.test(text)) return false;
+    const from = OPEN.lastIndex;
+    const end = text.indexOf(")", from);
+    if (end < 0) return false;
+    // A comma at either end leaves an empty one, which is no number.
+    const numbers = text.slice(from, end).trim().split(/[\s,]+/);
+    if (numbers.length > 6 || !numbers.every((n) => PLAIN.test(n))) return false;
+    at = end + 1;
+  } while (text.slice(at).trim());
+  return true;
+}
 const POINTS = /^[\d\s.,eE+-]+$/;
 
-type Rule = RegExp | "paint";
+type Rule = RegExp | "paint" | ((value: string) => boolean);
 const PRESENT: Readonly<Record<string, Rule>> = {
   fill: "paint",
   stroke: "paint",
@@ -56,7 +79,7 @@ const GEOMETRY: Readonly<Record<IconShape, Readonly<Record<string, Rule>>>> = {
 };
 // A group's opacity is never folded into its shapes (each would fade alone, overlaps showing through): refused.
 const { opacity: _o, "fill-opacity": _fo, "stroke-opacity": _so, ...FOLDABLE } = PRESENT;
-const GROUP: Readonly<Record<string, Rule>> = { ...FOLDABLE, transform: TRANSFORM };
+const GROUP: Readonly<Record<string, Rule>> = { ...FOLDABLE, transform: isTransform };
 /** A root's size: a number, in pixels or none (the viewBox decides how it is drawn). */
 const SIZE = /^(?:\d+\.?\d*|\.\d+)(?:px)?$/;
 const ROOT: Readonly<Record<string, Rule>> = { xmlns: /^http:\/\/www\.w3\.org\/2000\/svg$/, viewBox: /^[\d\s.,eE+-]+$/, width: SIZE, height: SIZE, ...PRESENT };
@@ -114,7 +137,7 @@ function parse(text: string): PluginIconDef {
         else fail(`<${tag} ${k}> is not a paint it may hold`);
         continue;
       }
-      if (!(rule as RegExp).test(val)) fail(`<${tag} ${k}> is not a value it may hold`);
+      if (!(typeof rule === "function" ? rule(val) : (rule as RegExp).test(val))) fail(`<${tag} ${k}> is not a value it may hold`);
       out[k] = val;
     }
     return out;
@@ -174,7 +197,7 @@ function parse(text: string): PluginIconDef {
     }
     if (!(SHAPES as readonly string[]).includes(tag)) fail(`<${tag}> is not a shape an icon may draw`);
     const shape = tag as IconShape;
-    const own = attrsOf(raw, { ...PRESENT, ...GEOMETRY[shape], transform: TRANSFORM }, tag);
+    const own = attrsOf(raw, { ...PRESENT, ...GEOMETRY[shape], transform: isTransform }, tag);
     const up = groups.at(-1) ?? {};
     const merged = { ...up, ...own };
     if (up.transform && own.transform) merged.transform = `${up.transform} ${own.transform}`;
@@ -218,4 +241,13 @@ export function parsePluginIcon(svg: string | null | undefined): PluginIconDef |
   if (oldest !== undefined) read.delete(oldest);
   read.set(svg, def);
   return def;
+}
+
+/**
+ * An icon read, written again as the hub keeps a View's own (`page_icon_svg`): its shapes alone, what its groups said on
+ * each. That is the text held to `PLUGIN_ICON_MOST` there, so a small file of many groups may be too long once written.
+ */
+export function pluginIconSvg(def: PluginIconDef): string {
+  const tag = (name: string, attrs: Readonly<Record<string, string>>, end: string) => `<${name}${Object.entries(attrs).map(([k, v]) => ` ${k}="${v}"`).join("")}${end}`;
+  return `${tag("svg", { xmlns: "http://www.w3.org/2000/svg", viewBox: def.viewBox ?? "0 0 24 24", ...def.attrs }, ">")}${def.nodes.map(([shape, attrs]) => tag(shape, attrs, "/>")).join("")}</svg>`;
 }

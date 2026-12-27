@@ -1,10 +1,12 @@
 // Views, pinned Deliverables and pinned Wiki docs in the sidebar's own nav list (Sidebar Pages S4, Surface 1): no heading of their own
 // (owner-locked), straight after the scope's built-in rows (under Roles in a project, under Usage at Home on the
 // desktop, directly under Home on a phone), interleaved by the member's order, at most five rows (three on a phone),
-// the one open kept in sight, and `All views (N)` when anything is left out. No badge, no count, no dot on a row. Each
-// is a peer of the built-in rows (Hive #22269): its name on their label column, its stroke icon at the row's end where
-// their counts sit, never a leading icon that indents it like a child of Roles or Usage. A pinned Wiki doc is one of
-// them (never nested under Wiki): it opens its doc in the Wiki, and is the open row while that doc is.
+// the one open kept in sight, and `All views (N)` when anything is left out. Each is a peer of the built-in rows (Hive
+// #22269), on their own grid (`nvw`): its icon leads it, its name stands on their label column, and what waits in it
+// ends it where their counts sit (`ViewBadge`). A badge is its own row's alone: nothing is summed onto `All views (N)`,
+// the phone's More or the rail. On a hub that keeps no badges its icon stands at the row's end, as it did before them. A
+// pinned Wiki doc is one of them (never nested under Wiki): it opens its doc in the Wiki, and is the open row while
+// that doc is.
 //
 // Reordered by drag (a mouse after 4px, a finger after a short hold so a scroll stays a scroll) or by Alt+Arrow on a
 // focused row: each move is one `sidebar_page.update_meta` with `before` or `after` (the record works out the rank).
@@ -15,17 +17,13 @@ import type { JSX } from "@solidjs/web";
 import { phone, place } from "../route";
 import { announce } from "../shell/Announcer";
 import { toast } from "../kit/Toast";
-import { ICON_NAMES, ICON_SYMBOLS } from "../sidebar-pages/icons";
+import { ICON_NAMES } from "../sidebar-pages/icons";
 import { Ic } from "../ui";
 import { iconOf, pinnedIn, reorderOf, slotOf, stepOf, titleOf, viewCap, type ViewRow } from "./model";
 import { openView, openViews, useOpenView, useWikiSlugs } from "./data";
 import { reorderView } from "./commands";
 import { nameDir } from "../hive/provenance";
-
-/** One of the kit's icons (never a picture, never an emoji), in the text colour: the symbol its `<pill-icon>` copies. */
-export function ViewIcon(props: { name: string; class?: string }): JSX.Element {
-  return <Ic i={ICON_SYMBOLS[props.name] ?? "i-overview"} class={props.class ?? "vw-ic"} />;
-}
+import { ViewBadge, ViewIcon, viewBadges } from "./ViewIcon";
 
 /**
  * The row a finger holds, once its hold lifts it. A row lets a finger scroll the sidebar (`touch-action: pan-y`), so the
@@ -181,7 +179,7 @@ export function SidebarSlot(props: { project: string | null; views: Accessor<Vie
           <li class="vw-li" data-lifted={lifted() === v().id ? "" : undefined} data-drop={landing()?.id === v().id ? landing()!.side : undefined}>
             <button
               type="button"
-              class="row vw-row"
+              class={viewBadges() ? "row nvw vw-row" : "row vw-row"}
               data-view={v().id}
               ref={(el: HTMLButtonElement) => keepNoPan(el)}
               aria-current={open() === v().id ? "page" : undefined}
@@ -190,21 +188,36 @@ export function SidebarSlot(props: { project: string | null; views: Accessor<Vie
               onKeyDown={(e) => onKey(e, v())}
               onPointerDown={(e) => onDown(e, v())}
             >
+              <Show when={viewBadges()}>
+                <ViewIcon name={iconOf(v(), ICON_NAMES)} own={v().own} class="ic" place="nvi" />
+              </Show>
               <span class="one" dir={nameDir(titleOf(v()))}>{titleOf(v())}</span>
-              <span class="vw-trail" aria-hidden="true">
-                <ViewIcon name={iconOf(v(), ICON_NAMES)} />
-              </span>
+              <Show
+                when={viewBadges()}
+                fallback={
+                  <span class="vw-trail" aria-hidden="true">
+                    <ViewIcon name={iconOf(v(), ICON_NAMES)} />
+                  </span>
+                }
+              >
+                <ViewBadge badge={v().badge} />
+              </Show>
             </button>
           </li>
         )}
       </For>
       <Show when={slot().all !== null}>
         <li class="vw-li vw-all">
-          <button type="button" class="row vw-row" aria-current={place().screen.kind === "views" && (place().project ?? null) === props.project ? "page" : undefined} onClick={() => openViews(props.project)}>
+          <button type="button" class={viewBadges() ? "row nvw vw-row" : "row vw-row"} aria-current={place().screen.kind === "views" && (place().project ?? null) === props.project ? "page" : undefined} onClick={() => openViews(props.project)}>
+            <Show when={viewBadges()}>
+              <Ic i="i-layers" class="ic nvi" />
+            </Show>
             <span class="one" dir="ltr">{`All views (${slot().all})`}</span>
-            <span class="vw-trail" aria-hidden="true">
-              <Ic i="i-layers" class="vw-ic" />
-            </span>
+            <Show when={!viewBadges()}>
+              <span class="vw-trail" aria-hidden="true">
+                <Ic i="i-layers" class="vw-ic" />
+              </span>
+            </Show>
           </button>
         </li>
       </Show>

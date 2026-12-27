@@ -1014,6 +1014,12 @@ mod embedded {
     include!(concat!(env!("OUT_DIR"), "/embedded_integrations.rs"));
 }
 
+/// The folder of each built-in integration this hub was built with, sorted:
+/// each holds a mark (`icon.svg`) the app draws by that name.
+pub fn built_in_folders() -> impl Iterator<Item = &'static str> {
+    embedded::EMBEDDED_INTEGRATIONS.iter().map(|(folder, _)| *folder)
+}
+
 /// Where the built-in integrations are read from: the folder `given`
 /// (`PILL_HUB_PLUGINS`, trimmed, not empty) when it holds `integrations/`
 /// (tests and custom deployments, an empty one too); else none, and the hub

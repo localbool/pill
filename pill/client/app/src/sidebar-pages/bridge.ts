@@ -11,8 +11,8 @@
 // `store.subscribe`, or pushed with `syncLocalStorage`) is sent to the frame (`{ t: "ls_sync" }`), never its own
 // writes coming back.
 
-import { AUTH_KINDS, CALLS, CLIPBOARD_BYTES_MOST, CONTRACT_CODES, CONTRACT_FEEDS_MOST, CONTRACT_INPUT_MOST, CONTRACT_KEY_MOST, CONTRACT_OP, CONTRACT_READS_MOST, CONTRACT_RETRY_MS, CONTRACT_SLOT, DATA_FIELDS_MOST, DISCUSS_MOST, FEEDS, LS_PREFIX } from "./types";
-import type { AuthKind, AuthScope, AuthStatus, CallName, ContractCallOpts, ContractCode, ContractEvent, ContractResult, DataQuery, DiscussBrief, FeedName, Fault, HostApi, LsOp, PageError, Picked, StoreChange, StoreScope } from "./types";
+import { AUTH_KINDS, BADGE_MOST, CALLS, CLIPBOARD_BYTES_MOST, CONTRACT_CODES, CONTRACT_FEEDS_MOST, CONTRACT_INPUT_MOST, CONTRACT_KEY_MOST, CONTRACT_OP, CONTRACT_READS_MOST, CONTRACT_RETRY_MS, CONTRACT_SLOT, DATA_FIELDS_MOST, DISCUSS_MOST, FEEDS, LS_PREFIX } from "./types";
+import type { AuthKind, AuthScope, AuthStatus, BadgeOpts, CallName, ContractCallOpts, ContractCode, ContractEvent, ContractResult, DataQuery, DiscussBrief, FeedName, Fault, HostApi, LsOp, PageError, Picked, StoreChange, StoreScope } from "./types";
 
 /** How long a Page has to say `pill.ready()` before the app shows its fallback. */
 export const READY_MS = 5000;
@@ -489,6 +489,23 @@ function route(host: HostApi, m: CallName, a: unknown[], memberStore: boolean, p
       };
       const f = need(host.select, m);
       return () => f.call(host, opts);
+    }
+    case "badge.set": {
+      const o = isObj(a[0]) ? a[0] : bad("a badge as { count?, tone?, icon?, label? }");
+      only(o, ["count", "tone", "icon", "label"], "a badge");
+      const M = BADGE_MOST;
+      const badge: BadgeOpts = {};
+      if (o.count !== undefined) badge.count = typeof o.count === "number" && Number.isInteger(o.count) && o.count >= 0 && o.count <= M.count ? o.count : bad(`\`count\` as a whole number from 0 to ${M.count}`);
+      if (o.tone !== undefined) badge.tone = o.tone === "attention" || o.tone === "neutral" ? o.tone : bad('`tone` as "attention" or "neutral"');
+      if (o.icon !== undefined) badge.icon = o.tone === "neutral" ? bad("no `icon` in a neutral badge") : str(o.icon, "`icon` as one of pill.icons", M.icon);
+      const label = o.label === undefined ? "" : plainWords(str(o.label, `\`label\` as 1 to ${M.label} characters`, M.label));
+      if (label) badge.label = label;
+      const f = need(host.badge?.set, m);
+      return () => f.call(host.badge, badge);
+    }
+    case "badge.clear": {
+      const f = need(host.badge?.clear, m);
+      return () => f.call(host.badge);
     }
     case "clipboard.write": {
       const text = typeof a[0] === "string" && a[0].length > 0 && a[0].length <= CLIPBOARD_BYTES_MOST && utf8Bytes(a[0]) <= CLIPBOARD_BYTES_MOST ? a[0] : bad("text of 1 byte to 256 KiB");

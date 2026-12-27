@@ -365,7 +365,7 @@ fn boot(hello: &str) -> String {
 /// call it would refuse is a rejection here too, so a page that leaves one
 /// unhandled is refused. Every `subscribe` throws `frame.ts`'s
 /// `TypeError` without a callback (`store.subscribe(key, cb)` takes one
-/// key's changes); `auth`, `contract` and `clipboard` are all there.
+/// key's changes); `auth`, `contract`, `clipboard` and `badge` are all there.
 /// `client/app/test/sidebar-views-sdk-parity.test.mjs` runs this stub and
 /// the app's own frame and bridge on the same calls.
 /// Before any of the page runs it also marks `<html>` with the frame's
@@ -577,6 +577,10 @@ if(!(isArr(given)&&given.length>0&&given.length<=40))bad("a list of 1 to 40 menu
 confirm:checked("confirm",function(a,bad){var o=isObj(a[0])?a[0]:bad("{ title, body?, confirm?, danger? }");var label=o.confirm===undefined?o.confirmLabel:o.confirm;str(o.title,"a title",120,bad);if(o.body!==undefined)str(o.body,"a body",1000,bad);if(label!==undefined)str(label,"a confirm label",40,bad);return false;}),
 select:checked("select",function(a,bad){var o=isObj(a[0])?a[0]:bad("{ options }");var options=isArr(o.options)&&o.options.length>0&&o.options.length<=500?o.options:bad("1 to 500 options");if(o.title!==undefined)str(o.title,"a title",120,bad);options.forEach(function(x){var i=isObj(x)?x:bad("options as { id, label }");str(i.id,"an option id",200,bad);str(i.label,"an option label",200,bad);});return null;}),
 toast:function(message,action){return action===undefined?toast(Str(message)):toast(Str(message),action);},
+badge:freeze({set:checked("badge.set",function(a,bad){var o=isObj(a[0])?a[0]:bad("a badge as { count?, tone?, icon?, label? }");only(o,["count","tone","icon","label"],"a badge",bad);
+if(o.count!==undefined&&!(typeof o.count==="number"&&Num.isInteger(o.count)&&o.count>=0&&o.count<=999999))bad("`count` as a whole number from 0 to 999999");if(o.tone!==undefined&&o.tone!=="attention"&&o.tone!=="neutral")bad("`tone` as \"attention\" or \"neutral\"");
+if(o.icon!==undefined){if(o.tone==="neutral")bad("no `icon` in a neutral badge");str(o.icon,"`icon` as one of pill.icons",40,bad);}if(o.label!==undefined)str(o.label,"`label` as 1 to 80 characters",80,bad);return null;}),
+clear:checked("badge.clear",function(a,bad){return null;})}),
 discuss:checked("discuss",function(a,bad){var words=function(v,what,most,bad){str(v,what,most,bad);if(!String(v).replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,"").trim())bad(what);};var o=isObj(a[0])?a[0]:bad("a brief as { title, subject?, kind?, facts?, instruction?, prompt?, context? }");only(o,["title","subject","kind","facts","instruction","prompt","context"],"a brief",bad);
 words(o.title,"`title` as 1 to 120 characters",120,bad);if(o.subject!==undefined)words(o.subject,"`subject` as 1 to 120 characters",120,bad);if(o.kind!==undefined)words(o.kind,"`kind` as 1 to 40 characters",40,bad);
 if(o.facts!==undefined){if(!(isArr(o.facts)&&o.facts.length<=12))bad("`facts` as at most 12 [label, value] pairs");o.facts.forEach(function(p){if(!(isArr(p)&&p.length===2))bad("each fact as a [label, value] pair");words(p[0],"fact labels and values of 1 to 160 characters",160,bad);words(p[1],"fact labels and values of 1 to 160 characters",160,bad);});}
@@ -1988,7 +1992,7 @@ mod tests {
             assert!(BOOT.contains(boot), "the stub does not say: {boot}");
         }
         assert!(frame.contains("clipboard: freeze({ write: (text: unknown) => call(\"clipboard.write\", [text]) })"));
-        for surface in ["auth:freeze({status:", "contract:freeze({call:", "clipboard:freeze({write:", "subscribe:function(p,opts,cb){return follow(\"auth\",typeof opts===\"function\"?opts:cb);}"] {
+        for surface in ["auth:freeze({status:", "contract:freeze({call:", "clipboard:freeze({write:", "badge:freeze({set:", "clear:checked(\"badge.clear\",", "subscribe:function(p,opts,cb){return follow(\"auth\",typeof opts===\"function\"?opts:cb);}"] {
             assert!(BOOT.contains(surface), "{surface}");
         }
         // No call answers without looking at what it was given.

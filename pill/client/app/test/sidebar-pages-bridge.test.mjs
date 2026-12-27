@@ -122,6 +122,7 @@ test("every call a Page may make reaches the app's own method, its arguments che
     confirm: rec("confirm"),
     select: rec("select"),
     toast: rec("toast"),
+    badge: { set: rec("badge.set"), clear: rec("badge.clear") },
     discuss: rec("discuss"),
   };
   const { say, replies } = rig(host);
@@ -149,6 +150,8 @@ test("every call a Page may make reaches the app's own method, its arguments che
     toast: ["Saved", { label: "Undo" }],
     "contract.call": ["tasks", "set_state", { id: "a", state: "done" }, { key: "k1", expectedRev: "r1" }],
     "clipboard.write": ["https://example.invalid/a"],
+    "badge.set": [{ count: 4, tone: "attention", icon: "git-pull-request", label: " Pull \u202erequests\u2069 to decide " }],
+    "badge.clear": [],
     discuss: [{ title: "FND-014", facts: [["Severity", "Critical"]] }],
   };
   assert.deepEqual(Object.keys(args).sort(), [...CALLS].sort(), "every call is tried");
@@ -163,6 +166,9 @@ test("every call a Page may make reaches the app's own method, its arguments che
   assert.deepEqual(by["data.list"], ["items", { limit: 20, fields: ["id", "body"] }]);
   assert.deepEqual(by["export.csv"], [{ filename: "ledger.csv", rows: [["a", 1]], csv: "a,1\r\n" }], "the app gets the rows as safe CSV too");
   assert.deepEqual(by["route.set"], [{ tab: "done", page: "2" }], "route values are strings");
+  // Its label as text alone, no invisible or direction-changing character with it.
+  assert.deepEqual(by["badge.set"], [{ count: 4, tone: "attention", icon: "git-pull-request", label: "Pull requests to decide" }]);
+  assert.deepEqual(by["badge.clear"], [], "nothing of the View's goes with it");
   assert.deepEqual(by["files.pick"], [{ accept: ["text/csv"], multiple: true }]);
   assert.deepEqual(by["contract.call"], ["tasks", "set_state", { id: "a", state: "done" }, { key: "k1", expectedRev: "r1" }]);
   assert.deepEqual(by.menu, [[{ id: "a", label: "Archive", danger: true }]]);

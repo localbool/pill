@@ -878,6 +878,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::SidebarPageReportError(_)
         | Command::SidebarPageStoreSet(_)
         | Command::SidebarPageDatasetPut(_)
+        | Command::SidebarPageSetBadge(_)
         | Command::SidebarPageActionApprove(_)
         | Command::HubSidebarPageRefresh(_)
         | Command::HubSidebarPageCalled(_) => false,

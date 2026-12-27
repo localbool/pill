@@ -1,37 +1,44 @@
 // Rename and icon (Sidebar Pages S4, Surface 3): a View's or a pin's sidebar title (one line, at most 60) and its
-// icon, one of the kit's 24 strokes, picked from a grid (never an emoji, never a picture). Saved together, once.
+// icon, one of the kit's strokes picked from a grid; where the hub keeps icons of a View's own, a brand's mark or the
+// member's own file too (`IconChoice`). Never an emoji. Saved together, once.
 
-import { For, createSignal } from "solid-js";
+import { For, Show, createSignal, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Sheet } from "../kit/Sheet";
 import { Btn } from "../kit/Button";
 import { Field } from "../kit/Field";
 import { toast } from "../kit/Toast";
 import { ICON_NAMES } from "../sidebar-pages/icons";
-import { ViewIcon } from "./SidebarSlot";
-import { iconOf, renameOf, titleOf, VIEW_TITLE_MOST, type ViewRow } from "./model";
+import { ViewIcon, viewBadges } from "./ViewIcon";
+import { IconChoice } from "./IconChoice";
+import { iconOf, iconWords, ownIconChange, renameOf, titleOf, VIEW_TITLE_MOST, type ViewRow } from "./model";
 import { renameView } from "./commands";
-
-/** An icon's name as a person reads it: `git-pull-request` is "Git pull request". */
-export const iconWords = (name: string): string => {
-  const w = name.replace(/-/g, " ");
-  return w.charAt(0).toUpperCase() + w.slice(1);
-};
+import "./icon-choice.css";
 
 export function RenameSheet(props: { open: boolean; view: ViewRow; onClose: () => void }): JSX.Element {
-  const [title, setTitle] = createSignal(titleOf(props.view));
-  const [icon, setIcon] = createSignal(iconOf(props.view, ICON_NAMES));
+  // As the sheet opened, which is what was changed here is told from: a name or an icon an agent gives the View meanwhile
+  // is never put back by a save that did not touch it.
+  const was = untrack(() => ({ id: props.view.id, title: props.view.title, shown: titleOf(props.view), icon: iconOf(props.view, ICON_NAMES), own: props.view.own }));
+  const [title, setTitle] = createSignal(was.shown);
+  const [icon, setIcon] = createSignal(was.icon);
+  const [own, setOwn] = createSignal(was.own);
   const [why, setWhy] = createSignal("");
+  /** A picture is on its way to the hub: Save waits, or it would close without it. */
+  const [sending, setSending] = createSignal(false);
+  const waits = () => viewBadges() && sending();
   const save = () => {
+    if (waits()) return;
     // Only an icon picked here is sent: one stored off the list (or none) stays as it is on a title-only rename.
-    const i = icon() !== iconOf(props.view, ICON_NAMES) ? icon() : null;
+    const i = icon() !== was.icon ? icon() : null;
     // A refusal is said here, the sheet and the words kept.
-    const r = renameOf(title(), props.view.title, i);
+    const r = renameOf(title(), was.title, i);
     if ("why" in r) return void setWhy(r.why);
-    if (!r.send) return props.onClose();
+    const mine = viewBadges() ? ownIconChange(was.own, own()) : null;
+    const change = r.send || mine ? { ...r.send, ...(mine ? { custom_icon: mine } : {}) } : null;
+    if (!change) return props.onClose();
     // Saved at once (OPT-1): the new name is drawn before the hub answers, so the sheet closes now. A refusal turns
     // the toast to a fault, in plain words, as the old name comes back.
-    const done = renameView(props.view.id, r.send);
+    const done = renameView(was.id, change);
     props.onClose();
     const id = toast("Saved");
     void done.then((d) => {
@@ -48,7 +55,7 @@ export function RenameSheet(props: { open: boolean; view: ViewRow; onClose: () =
       foot={
         <>
           <Btn onClick={props.onClose}>Cancel</Btn>
-          <Btn kind="pri" onClick={save}>
+          <Btn kind="pri" disabled={waits()} onClick={save}>
             Save
           </Btn>
         </>
@@ -62,18 +69,25 @@ export function RenameSheet(props: { open: boolean; view: ViewRow; onClose: () =
       >
         <Field label="Name" value={title()} onInput={(v) => (setTitle(v.slice(0, VIEW_TITLE_MOST)), setWhy(""))} error={why() || undefined} required />
       </form>
-      <fieldset class="vw-icons">
-        <legend>Icon</legend>
-        <div class="vw-igrid" role="radiogroup" aria-label="Icon">
-          <For each={ICON_NAMES as string[]}>
-            {(name) => (
-              <button type="button" class="vw-ibtn" role="radio" aria-checked={icon() === name ? "true" : "false"} aria-label={iconWords(name)} title={iconWords(name)} onClick={() => setIcon(name)}>
-                <ViewIcon name={name} />
-              </button>
-            )}
-          </For>
-        </div>
-      </fieldset>
+      <Show
+        when={viewBadges()}
+        fallback={
+          <fieldset class="vw-icons">
+            <legend>Icon</legend>
+            <div class="vw-igrid" role="radiogroup" aria-label="Icon">
+              <For each={ICON_NAMES as string[]}>
+                {(name) => (
+                  <button type="button" class="vw-ibtn" role="radio" aria-checked={icon() === name ? "true" : "false"} aria-label={iconWords(name)} title={iconWords(name)} onClick={() => setIcon(name)}>
+                    <ViewIcon name={name} />
+                  </button>
+                )}
+              </For>
+            </div>
+          </fieldset>
+        }
+      >
+        <IconChoice icon={icon()} own={own()} onIcon={(name) => (setIcon(name), setOwn(null))} onOwn={setOwn} onBusy={setSending} />
+      </Show>
     </Sheet>
   );
 }

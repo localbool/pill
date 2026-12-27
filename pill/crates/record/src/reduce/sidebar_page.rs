@@ -146,6 +146,39 @@ fn contracts_of(a: &SidebarPageUpsert, home: bool, had: &[ViewContractSlot]) -> 
     }
 }
 
+/// The icon of its own a new page is made with, if any.
+fn own_icon_of(a: &SidebarPageUpsert) -> R<Option<SidebarPageCustomIcon>> {
+    match &a.custom_icon {
+        Some(own) => own.resolved().or_else(invalid),
+        None => Ok(None),
+    }
+}
+
+/// Whether whoever sends `command` (an upsert or an `update_meta`) reaches
+/// what it names, by the rules those two hold it to: the page, else the
+/// sidebar a new one goes on, and for a pin what it pins. Asked by the hub
+/// before it reads a file or looks for a picture for the page's icon, so one
+/// who may not touch the page hears of the page alone, as one not there.
+pub(crate) fn icon_target(ctx: &Ctx, command: &Command) -> R<()> {
+    let caller = caller_of(ctx.conn, &ctx.actor)?;
+    match command {
+        Command::SidebarPageUpdateMeta(a) => page_for(ctx.conn, &caller, &a.page).map(drop),
+        Command::SidebarPageUpsert(a) => {
+            if let Some(page) = &a.page {
+                return page_for(ctx.conn, &caller, page).map(drop);
+            }
+            if let Some(wiki) = &a.wiki_page {
+                return wiki_doc_for(ctx, &caller, wiki).map(drop);
+            }
+            if let Some(deliverable) = &a.deliverable {
+                crate::reduce::deliverable::visible_to(ctx.conn, &ctx.actor, deliverable)?;
+            }
+            scope_for(ctx.conn, &caller, a.project.as_ref(), a.home).map(drop)
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The refusal to a thread that would pin a page on its own: a page an
 /// agent suggested (`draft`) goes on the sidebar when the member says so.
 const MEMBER_PINS: &str = "a suggested page goes on the sidebar when the member pins it: leave it a draft";
@@ -283,6 +316,9 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &SidebarPageUpsert) -> R<Output> {
     }
     if let Some(icon) = &a.icon {
         page.icon = sidebar_page_icon(icon).or_else(invalid)?;
+    }
+    if let Some(own) = &a.custom_icon {
+        page.icon_custom = own.resolved().or_else(invalid)?;
     }
     if let Some(layout) = a.layout {
         page.layout = layout;
@@ -479,6 +515,9 @@ fn pin(ctx: &mut Ctx, caller: &Caller, a: &SidebarPageUpsert, deliverable: &Deli
     if let Some(icon) = &a.icon {
         page.icon = sidebar_page_icon(icon).or_else(invalid)?;
     }
+    if let Some(own) = &a.custom_icon {
+        page.icon_custom = own.resolved().or_else(invalid)?;
+    }
     if let Some(layout) = a.layout {
         page.layout = layout;
     }
@@ -589,6 +628,9 @@ fn pin_wiki(ctx: &mut Ctx, caller: &Caller, a: &SidebarPageUpsert, wiki: &WikiPa
     if let Some(icon) = &a.icon {
         page.icon = sidebar_page_icon(icon).or_else(invalid)?;
     }
+    if let Some(own) = &a.custom_icon {
+        page.icon_custom = own.resolved().or_else(invalid)?;
+    }
     if let Some(layout) = a.layout {
         page.layout = layout;
     }
@@ -674,6 +716,7 @@ fn pin_wiki_create(ctx: &mut Ctx, caller: &Caller, a: &SidebarPageUpsert, doc: &
         Some(icon) => sidebar_page_icon(icon).or_else(invalid)?,
         None => SIDEBAR_PAGE_WIKI_ICON.to_owned(),
     };
+    let icon_custom = own_icon_of(a)?;
     let slug = match &a.slug {
         Some(slug) => {
             let slug = sidebar_page_slug(slug).or_else(invalid)?;
@@ -697,6 +740,8 @@ fn pin_wiki_create(ctx: &mut Ctx, caller: &Caller, a: &SidebarPageUpsert, doc: &
         slug,
         title,
         icon,
+        icon_custom,
+        badge: None,
         layout: a.layout.unwrap_or_default(),
         rank,
         status,
@@ -767,6 +812,7 @@ fn pin_create(ctx: &mut Ctx, caller: &Caller, a: &SidebarPageUpsert, del: &Deliv
         Some(icon) => sidebar_page_icon(icon).or_else(invalid)?,
         None => sidebar_page_pin_icon(&del.media_type, &del.name, &del.source).to_owned(),
     };
+    let icon_custom = own_icon_of(a)?;
     let slug = match &a.slug {
         Some(slug) => {
             let slug = sidebar_page_slug(slug).or_else(invalid)?;
@@ -797,6 +843,8 @@ fn pin_create(ctx: &mut Ctx, caller: &Caller, a: &SidebarPageUpsert, del: &Deliv
         slug,
         title,
         icon,
+        icon_custom,
+        badge: None,
         layout: a.layout.unwrap_or_default(),
         rank,
         status,
@@ -837,6 +885,7 @@ fn create(ctx: &mut Ctx, a: &SidebarPageUpsert, project: Option<ProjectId>, slug
         Some(icon) => sidebar_page_icon(icon).or_else(invalid)?,
         None => SIDEBAR_PAGE_ICON_DEFAULT.to_owned(),
     };
+    let icon_custom = own_icon_of(a)?;
     let actions = sidebar_page_actions(a.actions.as_deref().unwrap_or_default()).or_else(invalid)?;
     let contracts = contracts_of(a, project.is_none(), &[])?;
     // Built in only as the hub makes it, of the stock bundle it ships.
@@ -860,6 +909,8 @@ fn create(ctx: &mut Ctx, a: &SidebarPageUpsert, project: Option<ProjectId>, slug
         slug,
         title,
         icon,
+        icon_custom,
+        badge: None,
         layout: a.layout.unwrap_or_default(),
         rank,
         status: status.unwrap_or_default(),
@@ -893,6 +944,9 @@ pub(crate) fn update_meta(ctx: &mut Ctx, a: &SidebarPageUpdateMeta) -> R<Output>
     }
     if let Some(icon) = &a.icon {
         page.icon = sidebar_page_icon(icon).or_else(invalid)?;
+    }
+    if let Some(own) = &a.custom_icon {
+        page.icon_custom = own.resolved().or_else(invalid)?;
     }
     if let Some(layout) = a.layout {
         page.layout = layout;
@@ -1300,6 +1354,36 @@ pub(crate) fn store_set(ctx: &mut Ctx, a: &SidebarPageStoreSet) -> R<Output> {
     Ok(Output::SidebarPageStore { page: page.id, key, entry_rev: kept.entry_rev, scope })
 }
 
+/// `sidebar_page.badge_set`: a View's badge, by whoever may change the View,
+/// or by the View itself (`Actor::Page`): its own alone, never another's.
+/// A pin wears none. When the View was last updated stays as it was: a
+/// badge says what waits in it, not that it changed.
+pub(crate) fn set_badge(ctx: &mut Ctx, a: &SidebarPageSetBadge) -> R<Output> {
+    let mut page = match &ctx.actor {
+        Actor::Page { page, .. } if *page == a.page => ctx.need::<SidebarPage>(page.as_str())?,
+        Actor::Page { .. } => return no_page(&a.page),
+        actor => {
+            let caller = caller_of(ctx.conn, actor)?;
+            page_for(ctx.conn, &caller, &a.page)?
+        }
+    };
+    if page.is_pin() {
+        return pin_refuses(&page, "a badge");
+    }
+    let badge = match &a.badge {
+        Some(badge) => sidebar_page_badge(badge).or_else(invalid)?,
+        None => None,
+    };
+    // The same again, or cleared with none there: nothing written.
+    if page.badge == badge {
+        return Ok(output(&page, false));
+    }
+    page.badge = badge;
+    ctx.put(&mut page)?;
+    ctx.emit(EventKind::SidebarPageBadgeSet, ctx::row_ref(&page), json!({ "page": page.id, "project": page.project, "badge": page.badge, "by": ctx.actor }));
+    Ok(output(&page, false))
+}
+
 pub(crate) fn dataset_put(ctx: &mut Ctx, a: &SidebarPageDatasetPut) -> R<Output> {
     let caller = caller_of(ctx.conn, &ctx.actor)?;
     let page = page_for(ctx.conn, &caller, &a.page)?;
@@ -1669,6 +1753,9 @@ pub(crate) fn page_may(ctx: &Ctx, page: &SidebarPageId, member: &MemberId, comma
             let found: Outcome = ctx.need(outcome.as_str())?;
             own(Some(&found.project))
         }
+        // Its own badge alone, never another view's: not there to it.
+        Command::SidebarPageSetBadge(a) if a.page == *page => Ok(()),
+        Command::SidebarPageSetBadge(a) => no_page(&a.page),
         _ => not_allowed(format!("a page does not send `{name}` as itself")),
     }
 }

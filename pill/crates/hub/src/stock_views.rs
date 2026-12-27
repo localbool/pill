@@ -461,6 +461,8 @@ mod tests {
             slug: "budget".into(),
             title: spec.title.into(),
             icon: spec.icon.into(),
+            icon_custom: None,
+            badge: None,
             layout: spec.layout,
             rank: Rank::first(),
             status: SidebarPageStatus::Pinned,

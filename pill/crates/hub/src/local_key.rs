@@ -183,7 +183,7 @@ const COMMANDS_OPEN: &[&str] = &[
     "sandbox_provider.remove", "sandbox_provider.reorder",
     "secret.store",
     "settings.propose",
-    "sidebar_page.archive", "sidebar_page.auth_disconnect", "sidebar_page.dataset_put", "sidebar_page.delete", "sidebar_page.ready_ack", "sidebar_page.report_error", "sidebar_page.revert", "sidebar_page.store_set", "sidebar_page.unarchive", "sidebar_page.update_meta",
+    "sidebar_page.archive", "sidebar_page.auth_disconnect", "sidebar_page.badge_set", "sidebar_page.dataset_put", "sidebar_page.delete", "sidebar_page.ready_ack", "sidebar_page.report_error", "sidebar_page.revert", "sidebar_page.store_set", "sidebar_page.unarchive", "sidebar_page.update_meta",
     "skill.delete",
     "snippet.remove",
     "source.remove",

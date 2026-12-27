@@ -50,6 +50,8 @@ export const CALLS = [
   "confirm",
   "select",
   "toast",
+  "badge.set",
+  "badge.clear",
   "contract.call",
   "clipboard.write",
   "discuss",
@@ -69,6 +71,20 @@ export interface DataQuery {
   /** The keys of a whole row to give (at most `DATA_FIELDS_MOST`); left out, rows are the hub's brief ones. */
   fields?: string[];
 }
+
+/** A View's own status badge on its sidebar row (`pill.badge.set`), as the hub keeps it. */
+export interface BadgeOpts {
+  /** 0 with no `icon` clears it. */
+  count?: number;
+  /** `attention` (left out): something waits on the member. `neutral`: a quiet total. */
+  tone?: "attention" | "neutral";
+  /** One of the kit's icons, in an `attention` badge alone. */
+  icon?: string;
+  label?: string;
+}
+
+/** The most a badge counts to, and its longest icon name and label (`SIDEBAR_PAGE_BADGE_COUNT_MOST`, `_LABEL_MOST`). */
+export const BADGE_MOST = { count: 999999, icon: 40, label: 80 } as const;
 
 /** The most `fields` a `pill.data` read names. */
 export const DATA_FIELDS_MOST = 64;
@@ -314,6 +330,8 @@ export interface HostApi {
   confirm?(opts: ConfirmOpts): Promise<boolean> | boolean;
   select?(opts: SelectOpts): Promise<unknown> | unknown;
   toast?(message: string, action?: { label: string }): Promise<unknown> | unknown;
+  /** The View's own status badge, never another View's. Left out where the hub keeps none: refused `unsupported`. */
+  badge?: { set(badge: BadgeOpts): Promise<unknown> | unknown; clear(): Promise<unknown> | unknown };
   /** A new discussion about what the View shows, its brief prefilled and never sent (`pill.discuss`). */
   discuss?(brief: DiscussBrief): Promise<unknown> | unknown;
 }

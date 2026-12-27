@@ -11,12 +11,17 @@
 // geometric shapes alone (path, rect, circle, line, polyline, polygon, ellipse), each attribute named and its value
 // checked; anything else (a script, a foreignObject, a style, an event handler, a link, text) stops the run.
 //
+// And `src/views/brandIcons.gen.ts`: the marks of the brands a View may wear that no integration carries
+// (`client/app/brand-icons/<slug>.svg`), the same way and to the same allowlist. A slug an integration has already is
+// refused: a brand has one mark. The hub's list of them is `PAGE_ICON_BRAND_EXTRAS` (`crates/proto/src/page_icon.rs`),
+// held to the same files by its tests.
+//
 // One manifest (and one icon) to a line, so two branches that each add or change an integration touch different lines
 // and merge without a conflict (`pill/.gitattributes` merges both files as a union; a line both changed is the next
 // run's to rewrite, and `--check` refuses it until that is committed).
 //
-//   node pill/client/app/tools/gen-integrations-roster.mjs             write both (each left alone when up to date)
-//   node pill/client/app/tools/gen-integrations-roster.mjs --check     exit 1 when either is not what the plugins say
+//   node pill/client/app/tools/gen-integrations-roster.mjs             write all three (each left alone when up to date)
+//   node pill/client/app/tools/gen-integrations-roster.mjs --check     exit 1 when any is not what its files say
 //   node pill/client/app/tools/gen-integrations-roster.mjs --prebuild  `npm run build`'s step: under CI (`CI` set, not
 //                                                                      `0` or `false`) `--check`, else write. CI and the
 //                                                                      merge train never build a stale roster unseen;
@@ -30,6 +35,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const PLUGINS = resolve(here, "../../../plugins/integrations");
 const OUT = resolve(here, "../src/settings/integrations/roster.gen.ts");
 const ICONS_OUT = resolve(here, "../src/settings/integrations/icons.gen.ts");
+const BRANDS = resolve(here, "../brand-icons");
+const BRANDS_OUT = resolve(here, "../src/views/brandIcons.gen.ts");
 
 // ------------------------------------------------------------------ icons: a strict allowlist, read as data
 
@@ -186,6 +193,20 @@ ${lines.join("\n")}
 `;
 }
 
+/** `brandIcons.gen.ts` from the marks of `brand-icons/` (by file, which is the brand's slug). */
+export function brandsText(icons) {
+  const lines = Object.entries(icons).map(([id, icon]) => `  ${JSON.stringify(id)}: ${JSON.stringify(icon)},`);
+  return `// Written by tools/gen-integrations-roster.mjs from pill/client/app/brand-icons/*.svg. Do not edit.
+// The marks of the brands a View may wear that no built-in integration carries, by slug, as data (see icons.gen.ts).
+
+import type { IconDef } from "../settings/integrations/icons.gen";
+
+export const EXTRA_BRAND_ICONS: Readonly<Record<string, IconDef>> = {
+${lines.join("\n")}
+};
+`;
+}
+
 const pick = (o, keys) => {
   const out = {};
   for (const k of keys) if (o && o[k] !== undefined && o[k] !== null) out[k] = o[k];
@@ -319,6 +340,20 @@ for (const f of folders) {
     refused.push(e.message);
   }
 }
+const brands = {};
+const brandFiles = existsSync(BRANDS) ? readdirSync(BRANDS).filter((f) => f.endsWith(".svg")).sort() : [];
+for (const f of brandFiles) {
+  const slug = f.slice(0, -".svg".length);
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) refused.push(`brand-icons/${f}: not a slug`);
+  else if (folders.includes(slug)) refused.push(`brand-icons/${f}: the ${slug} integration has this brand's mark already`);
+  else {
+    try {
+      brands[slug] = parseIcon(readFileSync(join(BRANDS, f), "utf8"), `brand-icons/${f}`);
+    } catch (e) {
+      refused.push(e.message);
+    }
+  }
+}
 if (refused.length) {
   console.error(`icons refused:\n  ${refused.join("\n  ")}`);
   process.exit(1);
@@ -330,6 +365,7 @@ const check = process.argv.includes("--check") || (process.argv.includes("--preb
 const outputs = [
   [OUT, text, "roster.gen.ts", `${all.length} manifests`],
   [ICONS_OUT, iconText, "icons.gen.ts", `${Object.keys(icons).length} icons`],
+  [BRANDS_OUT, brandsText(brands), "brandIcons.gen.ts", `${Object.keys(brands).length} brands`],
 ];
 const upToDate = (file, want) => existsSync(file) && readFileSync(file, "utf8") === want;
 

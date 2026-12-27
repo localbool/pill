@@ -1786,6 +1786,15 @@ export const PREDICT: Record<string, Predict> = {
       if (!VIEW_ICONS.includes(icon)) return [];
       next.icon = icon;
     }
+    // Its own icon as chosen here; a `file` is the hub's to read, so it waits.
+    if (a.custom_icon != null) {
+      const own = obj(a.custom_icon);
+      if (own.kind === "none") delete next.icon_custom;
+      else if (own.kind === "brand" && typeof own.brand === "string") next.icon_custom = { kind: "brand", brand: own.brand };
+      else if (own.kind === "picture" && typeof own.at === "string") next.icon_custom = { kind: "picture", at: own.at };
+      else if (own.kind === "svg" && typeof own.svg === "string") next.icon_custom = { kind: "svg", svg: own.svg };
+      else return [];
+    }
     if (a.layout !== undefined) {
       if (a.layout !== "reading" && a.layout !== "wide" && a.layout !== "full") return [];
       next.layout = a.layout;

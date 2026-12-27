@@ -302,6 +302,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // changes and margin comments whatever is said here: unsaid, the app
     // draws neither on the page, and says both are kept as they are.
     redpill("docx_track_changes_ui", "A Word file's tracked changes and margin comments, reviewed in the app"),
+    // The record takes a View's badge and its own icon whatever is said here,
+    // its standard icon kept beside them; a hub from before them reads neither,
+    // so the app draws and sends them only where this is said, and agents are
+    // offered them only there (`tools::Catalog::without_view_badges`).
+    redpill("sidebar_view_badges", "Views: status badges on the sidebar, icons that lead their rows, and brand, picture and SVG icons"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -652,6 +657,18 @@ mod tests {
         let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:appearance_customization");
         assert!(says(Redpill, None) && !says(Redpill, Some("-appearance_customization")));
         assert!(!says(Stable, None) && says(Stable, Some("appearance_customization")) && says(Stable, Some("redpill")));
+    }
+
+    /// Until it has been lived with on Redpill, a public build draws a
+    /// View's row as it was, with no badge and no icon of its own.
+    #[test]
+    fn view_badges_are_offered_by_a_redpill_build_and_no_public_one() {
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == "sidebar_view_badges").map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:sidebar_view_badges");
+        assert!(offers("1.0.2-redpill.3", None) && !offers("1.0.2-redpill.3", Some("-sidebar_view_badges")));
+        for public in ["0.1.1", "1.0.2", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some("sidebar_view_badges")), "{public}");
+        }
     }
 
     #[test]

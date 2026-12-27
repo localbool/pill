@@ -2642,6 +2642,7 @@ test("touchesIntegrations: a manifest under the integrations, or the roster gene
   assert.equal(ROSTER_GEN, "pill/client/app/tools/gen-integrations-roster.mjs");
   assert.equal(touchesIntegrations([ROSTER_GEN]), true);
   assert.equal(touchesIntegrations(["pill/plugins/integrations/beta/pill-plugin.json"]), true);
+  assert.equal(touchesIntegrations(["pill/client/app/brand-icons/x.svg"]), true, "a brand's mark is the generator's to read");
   assert.equal(touchesIntegrations(["pill/client/app/tools/other.mjs", "README.md"]), false);
   assert.equal(touchesIntegrations([]), false);
 });

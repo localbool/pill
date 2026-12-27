@@ -4006,7 +4006,7 @@ async function viewsPages(app, project, vp, findings, shot) {
       const roles = lis.findIndex((li) => li.querySelector('.row .one')?.textContent.trim() === 'Roles');
       const heads = [...document.querySelectorAll('.col h2, .col h3')].map((h) => h.textContent.trim()).filter((w) => /^Views$/i.test(w));
       const rows = [...ul.querySelectorAll('li.vw-li:not(.vw-all) > .vw-row')];
-      return { rows: rows.length, all: !!ul.querySelector('li.vw-all'), afterRoles: roles < 0 || firstView > roles, heads: heads.length, badges: rows.filter((r) => r.querySelector('.rc, .np, .mk, .dft')).length };
+      return { rows: rows.length, all: !!ul.querySelector('li.vw-all'), afterRoles: roles < 0 || firstView > roles, heads: heads.length, badges: rows.filter((r) => r.querySelector('.mk, .dft, :is(.rc, .np):not(.vw-badge)')).length, summed: !!ul.querySelector('li.vw-all :is(.rc, .np)') };
     })()`))
     .catch(() => null);
   if (!slot) findings.push({ view, rule: "missing-view", detail: "no pinned View in the project's sidebar" });
@@ -4016,7 +4016,8 @@ async function viewsPages(app, project, vp, findings, shot) {
     if (!slot.afterRoles) findings.push({ view, rule: "views-order", detail: "the pinned rows are not after Roles" });
     // The open one past the fold takes the cap's last place, never a row of its own (#23868).
     if (slot.rows > cap) findings.push({ view, rule: "views-cap", detail: `${slot.rows} pinned rows drawn (cap ${cap}, the open one included)` });
-    if (slot.badges) findings.push({ view, rule: "views-badge", detail: `${slot.badges} pinned rows carry a count or a mark` });
+    if (slot.badges) findings.push({ view, rule: "views-badge", detail: `${slot.badges} pinned rows carry a count or a mark that is not the View's own badge` });
+    if (slot.summed) findings.push({ view, rule: "views-badge", detail: "a count on All views: a badge is its own row's alone" });
   }
   await app.run(`window.__pill.go({ project: ${JSON.stringify(project)}, screen: { kind: "views" } })`);
   n++;
@@ -4758,9 +4759,9 @@ async function main() {
     return report(findings, await waveBWalk(findings), { partial: true });
   }
   // The demo's hub is told to offer Inbox History, a project's folders by machine, folder access, Routines' new parts,
-  // the redesigned Roles and Appearance by name (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted
+  // the redesigned Roles, Appearance and Views' badges and icons by name (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted
   // by its address offers it or not, and is walked as it is.
-  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy,routines_ux_v2,roles_ux_v2,appearance_customization", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
+  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy,routines_ux_v2,roles_ux_v2,appearance_customization,sidebar_view_badges", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
   // --mobile-ota-only: the iOS / Android app's own update alone (mobileOtaWalk).
   if (args.includes("--mobile-ota-only")) {
     const findings = [];

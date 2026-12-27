@@ -8400,8 +8400,8 @@ commands! {
     "composer_draft.put" => ComposerDraftPut(crate::composer::ComposerDraftPut), Member, None, "Keep what one of the member's composers holds now, not sent yet, for every device of his. Nothing in it lets the draft go. One older than the draft kept (`client_updated_at`) is skipped as `stale`; one no later than when the draft there was let go, as `cleared`: say what was typed since again, stamped anew.";
     "composer_draft.clear" => ComposerDraftClear(crate::composer::ComposerDraftClear), Member, None, "Let the member's draft in one composer go, on every device of his: sent, or thrown away. One changed after `client_updated_at` stays.";
     "composer_draft.transfer" => ComposerDraftTransfer(crate::composer::ComposerDraftTransfer), Member, None, "Move the member's draft of a new thread whole to another place's composer that holds none (`new:home`, `new:prj_...`).";
-    "sidebar_page.upsert" => SidebarPageUpsert(crate::sidebar_page::SidebarPageUpsert), Anyone, None, "Publish a persistent sidebar View the owner returns to, never a throwaway diff, test or review: one linted `index.html` (read `sidebar_page_guide` first), or pin a `deliverable` or `wiki_page`. Needs a `slug`; the same: new version. `status: draft` suggests it once.";
-    "sidebar_page.update_meta" => SidebarPageUpdateMeta(crate::sidebar_page::SidebarPageUpdateMeta), Anyone, None, "Rename a View or pinned deliverable or wiki doc, change its icon, layout or slug, move it to another project (`project`) or Home (`home`; never a wiki doc), or reorder it (`before`/`after` another).";
+    "sidebar_page.upsert" => SidebarPageUpsert(crate::sidebar_page::SidebarPageUpsert), Anyone, None, "Publish a persistent sidebar View the owner returns to, never a throwaway diff, test or review: one linted `index.html` (read `sidebar_page_guide` first), or pin a `deliverable` or `wiki_page`. Needs a `slug`; the same: new version. `status: draft` suggests it once. Pick a fitting icon: a service's brand or your own file (`custom_icon`), else a standard `icon`.";
+    "sidebar_page.update_meta" => SidebarPageUpdateMeta(crate::sidebar_page::SidebarPageUpdateMeta), Anyone, None, "Rename a View or pinned deliverable or wiki doc, change its icon, layout or slug, move it to another project (`project`) or Home (`home`; never a wiki doc), or reorder it (`before`/`after` another). Pick a fitting icon: a service's brand or your own file (`custom_icon`), else a standard `icon`.";
     "sidebar_page.archive" => SidebarPageArchive(crate::sidebar_page::SidebarPageOn), Anyone, None, "Hide a View or pinned deliverable or wiki doc from the sidebar, kept with its history.";
     "sidebar_page.unarchive" => SidebarPageUnarchive(crate::sidebar_page::SidebarPageOn), Anyone, None, "Put a hidden or draft View or pinned deliverable or wiki doc back on the sidebar.";
     "sidebar_page.delete" => SidebarPageDelete(crate::sidebar_page::SidebarPageOn), Member, None, "Delete a View with its store, datasets and diagnostics, or unpin a deliverable or wiki doc (kept itself).";
@@ -8410,6 +8410,7 @@ commands! {
     "sidebar_page.report_error" => SidebarPageReportError(crate::sidebar_page::SidebarPageReportError), Member, None, "Report what went wrong when a View's version ran: its error, stack and console tail, kept for `sidebar_page_diagnostics`.";
     "sidebar_page.store_set" => SidebarPageStoreSet(crate::sidebar_page::SidebarPageStoreSet), Anyone, None, "Set one key of a View's store (`null` removes it); with `expected_rev`, only if the key is still at that revision.";
     "sidebar_page.dataset_put" => SidebarPageDatasetPut(crate::sidebar_page::SidebarPageDatasetPut), Anyone, None, "Fill a View's named dataset with JSON (`data`, 1 MiB at most), or say an attempt to fill it failed (`error`); the View shows it with its freshness.";
+    "sidebar_page.badge_set" => SidebarPageSetBadge(crate::sidebar_page::SidebarPageSetBadge), Anyone, None, "Set a View's status badge on the sidebar: a `count` waiting on the owner (`attention`, or an `icon`), or a quiet `neutral` total. Left out or `count: 0` clears it.";
     "sidebar_page.action_approve" => SidebarPageActionApprove(crate::sidebar_page::SidebarPageActionApprove), Member, None, "Approve a View action's closure, as it is now, to run on its target node: the node's owner alone. Kept with the View, so bringing an earlier version back never asks again.";
     "sidebar_page.auth_disconnect" => SidebarPageAuthDisconnect(SidebarPageAuthDisconnect), Member, None, "Let go of one of your own sign-ins for Views: a View's own (`page`), or every View's (`scope: workspace`). A thread sends it through `sidebar_page_auth`, which reads how they stand too.";
     "hub.sidebar_page_refresh" => HubSidebarPageRefresh(crate::sidebar_page::SidebarPageRefreshMark), Hub, None, "The hub marks a View dataset's refresh under way, waiting for its node, or called off.";
@@ -10192,7 +10193,7 @@ mod tests {
             ("composer_draft", vec!["put", "clear", "transfer"]),
             (
                 "sidebar_page",
-                vec!["upsert", "update_meta", "archive", "unarchive", "delete", "revert", "ready_ack", "report_error", "store_set", "dataset_put", "action_approve", "auth_disconnect"],
+                vec!["upsert", "update_meta", "archive", "unarchive", "delete", "revert", "ready_ack", "report_error", "store_set", "dataset_put", "badge_set", "action_approve", "auth_disconnect"],
             ),
             ("deliverable", vec!["register", "commit_revision", "resolve_proposal", "note_add", "note_update", "note_send_batch", "note_discard", "archive", "promote", "pin", "answer_review"]),
             (
@@ -10421,7 +10422,8 @@ mod tests {
         // `snippet.save`, `snippet.remove`, `composer_draft.put`, `.clear`
         // and `.transfer` (+5, C12 and C13: the composer's snippets and
         // drafts on every screen).
-        assert_eq!(wanted.len(), 480);
+        // `sidebar_page.badge_set` (+1, a View's status badge).
+        assert_eq!(wanted.len(), 481);
         let have: Vec<String> = registry()
             .iter()
             .filter(|spec| !spec.name.starts_with("hub."))

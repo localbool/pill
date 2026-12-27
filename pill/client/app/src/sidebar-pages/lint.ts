@@ -105,6 +105,7 @@ export const KIT_API: Readonly<Record<string, readonly string[]>> = {
   confirm: [],
   select: [],
   toast: [],
+  badge: ["set", "clear"],
   discuss: [],
   charts: ["bar", "stackedBar", "line", "sparkline", "render", "readout", "format", "MAX_SERIES"],
   ui: ["num", "windowOf", "shownColumns", "virtualTable", "kanban", "filterBar", "dataGrid", "splitPane", "diffViewer", "timeline"],
