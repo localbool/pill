@@ -6,8 +6,10 @@ libkrun and Pill's own Cua Driver in `/usr/lib/pill`. The app does not replace i
 comes with the package.
 
 - [`PKGBUILD.tmpl`](PKGBUILD.tmpl) and [`.SRCINFO.tmpl`](.SRCINFO.tmpl) are the package, for any version.
-- [`render-aur-pkgbuild.sh`](../../scripts/render-aur-pkgbuild.sh) fills them in for one release.
-- [`tests/aur-pkgbuild.sh`](../../scripts/tests/aur-pkgbuild.sh) tests both.
+- [`pill-bin.install`](pill-bin.install) is what pacman runs as the package is installed, upgraded or removed.
+- [`render-aur-pkgbuild.sh`](../../scripts/render-aur-pkgbuild.sh) fills the templates in for one release, and
+  puts `pill-bin.install` beside them.
+- [`tests/aur-pkgbuild.sh`](../../scripts/tests/aur-pkgbuild.sh) tests all of it.
 
 Change the two templates together: `.SRCINFO` must be what `makepkg --printsrcinfo` prints for the
 `PKGBUILD`, byte for byte. Never edit the rendered files in the AUR by hand.
@@ -45,7 +47,7 @@ and publish it. The AUR takes the `master` branch alone, and only from an SSH ke
 maintainers:
 
 ```sh
-git -C aur-pill-bin add PKGBUILD .SRCINFO
+git -C aur-pill-bin add PKGBUILD .SRCINFO pill-bin.install
 git -C aur-pill-bin commit -m "pill-bin $v-$(sed -n 's/^pkgrel=//p' aur-pill-bin/PKGBUILD)"
 git -C aur-pill-bin push origin HEAD:master
 ```
@@ -66,8 +68,10 @@ bash pill/scripts/tests/aur-pkgbuild.sh --arch   # in archlinux:latest: makepkg,
 
 ## AppArmor
 
-The package puts the Isolated VM's profile in `/etc/apparmor.d/pill-vm-krun`, but unlike the `.deb` it does
-not load it. Where AppArmor is on, it is loaded at the next start, or at once with:
+The package puts the profiles of the Isolated VM's helpers in `/etc/apparmor.d/pill-vm-krun`. As the `.deb`'s
+scripts do, `pill-bin.install` loads them on an install or an upgrade, and unloads them on a removal, where
+AppArmor is on. Where it is not, or where they cannot be loaded, pacman goes on and the helpers run without
+them. If AppArmor is turned on later, they are loaded at the next start, or at once with:
 
 ```sh
 sudo apparmor_parser -r /etc/apparmor.d/pill-vm-krun

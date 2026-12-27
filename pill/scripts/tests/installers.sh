@@ -241,6 +241,12 @@ exits "cask: not a version (letters)" 2 "$bash_bin" "$cask" --version 'x"; syste
 exits "cask: no checksum" 2 "$bash_bin" "$cask" --version 1.2.3
 exits "cask: a short checksum" 2 "$bash_bin" "$cask" --version 1.2.3 --sha256 abc123
 exits "cask: a checksum that is not hex" 2 "$bash_bin" "$cask" --version 1.2.3 --sha256 "$(printf 'z%.0s' $(seq 64))"
+for f in "$sha"$'\n' "$sha"$'\n\n' " $sha" "$sha " "${sha%????}"$'\n'"${sha#????}" "$sha"$'\n'"$sha"; do
+  exits "cask: a SHA-256 with whitespace: $(printf '%q' "$f")" 2 "$bash_bin" "$cask" --version 1.2.3 --sha256 "$f" --out "$tmp/no-cask.rb"
+  grep -qF "is not a SHA-256" "$tmp/err" && [ ! -e "$tmp/no-cask.rb" ] && ok "  ... said, and no cask is written" || bad "  ... $(cat "$tmp/err")"
+done
+exits "cask: --version v, of an empty variable" 2 "$bash_bin" "$cask" --version v --sha256 "$sha"
+grep -qF "v is not a version" "$tmp/err" && ok "  ... said" || bad "  ... $(cat "$tmp/err")"
 exits "cask: both --sha256 and --sums" 2 "$bash_bin" "$cask" --version 1.2.3 --sha256 "$sha" --sums "$tmp/SHA256SUMS"
 exits "cask: unreadable sums" 2 "$bash_bin" "$cask" --version 1.2.3 --sums "$tmp/none"
 exits "cask: an unknown flag" 2 "$bash_bin" "$cask" --version 1.2.3 --sha256 "$sha" --tap x
@@ -361,6 +367,7 @@ cv_calls "after both were asked" "$cv_verify" "$cv_gh"
 [ -L "$cv/out/pill.rb" ] && [ "$(cat "$co/target.rb")" = old ] && [ "$(ls -A "$cv/out")" = pill.rb ] && ok "  ... the link left as it was, nothing written" || bad "  ... $(ls -lA "$cv/out")"
 check "cask: --out a regular file there already" "$bash_bin" "$cask" --version 1.2.3 --sha256 "$sha" --out "$co/target.rb"
 grep -qF 'version "1.2.3"' "$co/target.rb" && ok "  ... is replaced" || bad "  ... is not replaced"
+exits "cask, verified: --version v, of an empty variable" 2 cv_run --version v; cv_none
 exits "cask, verified: another version than asked for" 1 cv_run --version 1.2.4; cv_none
 echo 1.2.4 >"$cv/version"
 exits "cask, verified: a manifest of another version than the disk image's" 1 cv_run; cv_none
