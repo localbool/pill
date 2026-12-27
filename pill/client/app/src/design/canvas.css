@@ -342,8 +342,9 @@ button.acb:focus-visible{outline:2px solid var(--text);outline-offset:2px;border
 .acm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:28ch;color:var(--text-2)}
 .chn .acw{font-family:var(--pd-mono);font-size:11.5px}
 /* A comment opened in place (thread/NoteEditCard.tsx): the chip takes the strip's whole width, a card rather than a
-   pill, the file's place kept above its words. */
-.ach.chn.is-editing{display:block;flex:1 1 100%;width:100%;box-sizing:border-box;padding:8px;border-radius:12px;background:var(--surf,var(--step))}
+   pill, the file's place kept above its words. In as far as a quote's popover is (inline-composer.css `.icq-pop`): the
+   words have no box of their own in either. */
+.ach.chn.is-editing{display:block;flex:1 1 100%;width:100%;box-sizing:border-box;padding:12px;border-radius:var(--u-r-panel,12px);background:var(--surf,var(--step))}
 /* Under a finger and on a phone: a chip in the composer's strip, its Remove and an open comment's controls are each a
    44px target. The composer's strip alone: chips on a sent message (.acs.sent, its upload and its brief) keep their own
    height and hit area. */

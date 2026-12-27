@@ -185,19 +185,23 @@ html[data-u-at="phone"] .u-set-voice .u-set-vimp > .u-set-mode > .u-seg {
 .ctq{display:block;overflow:hidden;color:var(--text);font:var(--t-ui);font-style:italic;white-space:nowrap;text-overflow:ellipsis;quotes:"\201C" "\201D"}
 
 /* --------------------------------------------- a comment changed in place (thread/NoteEditCard.tsx)
-   What it is on above the words (a quote, left-ruled as a sent citation is; a file's place), the words wrapping and
-   growing in their own well, and one row of plain actions under them: Voice, Remove … Cancel, Save. */
-.nec{display:flex;flex-direction:column;gap:8px;min-width:0;width:100%;box-sizing:border-box}
+   What it is on above the words and level with them (a quote, quieter, as in the cite box; a file's place), the words wrapping and
+   growing under it, and one row of plain actions under them: Voice, Remove … Cancel, Save. The quote's popover
+   (inline-composer.css `.icq-pop`) or the opened chip (canvas.css `.is-editing`) is its one container, as the cite box is
+   its comment's: the field has no fill or edge of its own. */
+.nec{display:flex;flex-direction:column;gap:12px;min-width:0;width:100%;box-sizing:border-box}
 .nec-c{min-width:0}
-.nec-q.ctq{padding:0;padding-inline-start:10px;border-inline-start:2px solid var(--line);color:var(--text-2);white-space:normal;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.nec-q.ctq{padding:0;color:var(--text-2);white-space:normal;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow-wrap:anywhere}
 .nec-at{display:flex;align-items:center;gap:6px;min-width:0;color:var(--text-2)}
 .nec-at>.ic{flex:none}
 .nec-w{min-width:0;overflow:hidden;font-family:var(--pd-mono);font-size:11.5px;white-space:nowrap;text-overflow:ellipsis}
 .nec-f{display:flex;flex-direction:column;gap:8px;min-width:0}
-.nec-t{display:block;width:100%;box-sizing:border-box;min-height:52px;max-height:160px;margin:0;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--control,var(--step));color:var(--text);font:var(--t-read,var(--t-ui));line-height:1.45;white-space:pre-wrap;overflow-wrap:break-word;overflow-x:hidden;overflow-y:auto;resize:none;field-sizing:content}
-.nec-t:focus-visible{outline:2px solid var(--text);outline-offset:1px}
+.nec-t{display:block;width:100%;box-sizing:border-box;min-height:44px;max-height:160px;margin:0;padding:0;border:0;border-radius:0;background:transparent;color:var(--text);font:var(--t-read,var(--t-ui));line-height:1.45;white-space:pre-wrap;overflow-wrap:break-word;overflow-x:hidden;overflow-y:auto;resize:none;field-sizing:content}
+.nec-t::placeholder{color:var(--text-2);opacity:1}
 .nec-a{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
-.nec-a>.btn{height:32px}
+.nec-a>.btn{height:32px;border-radius:var(--u-r-pill,999px)}
+/* The mic as quiet as the cite box's: Save alone at full strength. */
+.nec-a .vb>.ib{border-radius:var(--u-r-pill,999px);color:var(--text-2)}
 .nec-a>.nec-rm{display:inline-flex;align-items:center;gap:6px;background:none;color:var(--text-2)}
 .nec-a>.nec-no{background:none;color:var(--text)}
 .nec-a>:is(.nec-rm,.nec-no):hover{background:var(--step);color:var(--text)}
@@ -207,10 +211,12 @@ html[data-u-at="phone"] .u-set-voice .u-set-vimp > .u-set-mode > .u-seg {
 
 /* Under a finger, and on a phone: every control a 44px target, the words as they are. */
 @media (pointer:coarse){
-  .nec-a>.btn{height:44px;min-width:44px}
+  .nec-a>.btn{height:44px;min-width:44px;padding-inline:16px}
   .nec-a .vb button{min-width:44px;min-height:44px}
 }
-.phn .nec-a>.btn{height:44px;min-width:44px}
+.phn .nec-a>.btn{height:44px;min-width:44px;padding-inline:16px}
+/* A phone narrower than 390 has no room for that on the row: the two with no fill draw in. */
+@media (max-width:389.98px){.phn .nec-a>:is(.nec-rm,.nec-no){padding-inline:8px}}
 
 /* --------------------------------------------- what a selection offers */
 .slm{position:fixed;z-index:40;transform:translateY(-100%);max-width:min(440px,calc(100vw - 24px))}
@@ -218,18 +224,35 @@ html[data-u-at="phone"] .u-set-voice .u-set-vimp > .u-set-mode > .u-seg {
 .slm.slm-below{transform:none}
 /* Never taller than what can be seen: the screen less the keys, the pan under them and the status bar. Short of its
    whole height (a phone on its side with the keys up), the quote gives up its lines first, then the box scrolls. */
-.slm.cit{display:flex;flex-direction:column;width:min(400px,calc(100vw - 24px));max-height:calc(100dvh - var(--kb,0px) - var(--vv-top,0px) - var(--u-safe-t,0px) - var(--slm-lift,0px) - 24px)}
+.slm.cit{display:flex;flex-direction:column;width:min(400px,calc(100vw - 24px));max-height:calc(100dvh - var(--kb,0px) - var(--vv-top,0px) - var(--u-safe-t,0px) - 24px)}
 /* Writing the cite's comment with the keys up: the box stands on them (`--kb`, shell/viewport.ts), not at the
    selection it may be under, and slides there with the keyboard. */
-html[data-u-kb] .slm.cit{top:auto !important;bottom:calc(var(--kb,0px) + var(--slm-lift,0px) + 8px);transform:none}
+html[data-u-kb] .slm.cit{top:auto !important;bottom:calc(var(--kb,0px) + var(--slm-lift,0px) + 8px);max-height:calc(100dvh - var(--kb,0px) - var(--vv-top,0px) - var(--u-safe-t,0px) - var(--slm-lift,0px) - 16px);transform:none}
 /* And there it takes the place of the composer it hides, at its left and as wide (SelectionMenu.tsx `slot`), never a
    narrower box in a blank band. Only with a composer measured: unset, `left` would be `auto`, not the inline one. */
 html[data-u-kb] .slm.cit[data-cite-slot]{left:var(--cite-l) !important;width:var(--cite-w);max-width:none !important}
 /* There the thread's foot stands behind the box, and is the taller with a short comment: the composer's top edge and Jump
    to latest would show past it. It steps aside while the cite is written (SelectionMenu.tsx `data-citing`), its room
    kept, so the thread never moves; never a composer that records, its own words or a file's comment (`.vcb-rec`), whose
-   bar is the recording's only way out. */
+   bar is the recording's only way out: the box stands over that one (`--slm-lift`), level with its edges, as over an
+   ask's bar below. */
 html[data-u-kb] .th[data-citing]>:is(.desk,.th-foot,.cmp:not(:has(.comp-rec,.vcb-rec))){visibility:hidden}
+/* The fade over the Desk (thread-reading.css) alone stays: a short comment's box is lower than the foot it stands in for,
+   and the thread's words would end in a hard cut above it. */
+html[data-u-kb] .th[data-citing]>.desk::before{visibility:visible}
+/* A window too short for the box over a file's comment that records (a phone on its side): the message box under that
+   comment, which nobody writes in then, gives up its room (SelectionMenu.tsx `folds`), and the comment's strip is the
+   composer's whole shape. */
+html[data-u-kb] .bd .app.r27>.th[data-cite-fold]>.cmp>form.comp{display:none}
+html[data-u-kb] .bd .app.r27>.th[data-cite-fold]>.cmp.cmp-one.cmp-one>.acs{padding-bottom:8px;border-radius:var(--u-r-window,16px)}
+/* On its side a phone has 190px or so. A draft whose dictation goes on gives up its words to that recording's bar, which
+   they pushed under the keys; a file's comment has the composer's foot as upright; and the question docked over the
+   thread, which the box covers, is never over the bar (discussions.css: its fade is taller than the thread is there). */
+@media (max-height:500px){
+  html[data-u-kb] .bd .app.r27.phn>.th[data-cite-fold]>.cmp{padding-bottom:12px}
+  html[data-u-kb] .bd .app.r27.phn>.th[data-citing]>.cmp>form.comp.comp-rec>.comp-w{display:none}
+  html[data-u-kb] .bd .app.r27.phn>.th[data-citing]>.rdk{visibility:hidden}
+}
 /* An ask's answer bar docks on that same foot (asks-focus.css; a secret's own, secret.css), in the box's own tone, its Send
    under the box's Attach: it steps aside while the comment is written, and is back with the keys gone or the box closed.
    Hidden, never taken out: the page keeps its length and its place, and an answer begun in the bar its words. A phone's
@@ -298,7 +321,12 @@ html[data-u-kb] .bd .app.r27:not(.phn)>.main.akv[data-citing] :is(.akb,.um-secre
 .slr>.fld,.bd .slr>.fld{display:block;flex:1;box-sizing:border-box;min-width:0;height:auto;min-height:0;padding:0;border:0;border-radius:0;background:transparent;overflow:hidden}
 .slr>.fld>textarea{display:block;box-sizing:border-box;width:100%;min-height:var(--slh);max-height:120px;margin:0;padding-block:calc((var(--slh) - 24px)/2);padding-inline:0 8px;color:var(--text);resize:none;white-space:pre-wrap;overflow-wrap:break-word;overflow-x:hidden;overflow-y:auto;font:var(--t-read,var(--t-ui));line-height:24px;field-sizing:content}
 .slr>.fld>textarea::placeholder{color:var(--text-2);opacity:1}
-/* High Contrast draws no shadow and one ground: the box and its field keep an edge there (forms.css leaves the field's to it). */
+/* High Contrast draws no shadow and one ground: the box and its field keep an edge there (forms.css leaves the field's to it).
+   So do the floating toolbar (docked, its own rule's border stands) and the note editor's two containers and its field. */
+@media (forced-colors:active){
+  .slb,:is(.icq-pop,.bd .upop.icq-pop).icq-pop,.bd .app.r27 .cmp>.acs:not(.sent)>.ach.chn.is-editing{border:1px solid CanvasText}
+  .nec-t{padding:6px 8px;border:1px solid var(--u-rule);border-radius:10px}
+}
 @media (forced-colors:active){.slc{border:1px solid CanvasText}.slr>.fld,.bd .slr>.fld{border:1px solid var(--u-rule);border-radius:12px;background:var(--control)}.slr>.fld>textarea{padding-inline:8px}}
 /* Cleanup's "Short under" row: the count's stepper and its unit, "words", quiet beside it, as one end control that
    never wraps or shrinks. */

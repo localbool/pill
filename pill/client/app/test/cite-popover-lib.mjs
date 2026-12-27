@@ -12,6 +12,11 @@ export const CITE_DEVICES = [
   { name: "tablet-landscape", width: 1194, height: 834, touch: true, mobile: false, keys: 470 },
   { name: "phone", width: 390, height: 844, touch: true, mobile: true, keys: PHONE_KEYS },
 ];
+/** Windows the keys leave short: a phone on its side (190px of it), and an iPad on its side under its status bar. */
+export const SHORT_DEVICES = [
+  { name: "phone-side", width: 844, height: 390, touch: true, mobile: true, keys: 200 },
+  { name: "tablet-landscape-bar", width: 1194, height: 834, touch: true, mobile: false, keys: 470, bar: 24 },
+];
 /** Three lines typed, the second long enough to wrap in every box. */
 export const THREE_LINES = "Is this still true?\nThe gateway restarts on its own after an update now, so the second step may no longer be needed.\nSay where it is written down.";
 
@@ -37,7 +42,7 @@ const menuButton = (words) => `[...(document.querySelector('.slm')?.querySelecto
 
 /** Selects a passage (its first `chars` alone, when given), held at `block` of the thread (its top, middle or foot), until
  *  Cite is offered: `offer` is true (the toolbar's button, or the system's menu told it may). */
-async function selectPassage(app, block = "center", chars = 0, offer = `!!${menuButton("Cite")}`) {
+export async function selectPassage(app, block = "center", chars = 0, offer = `!!${menuButton("Cite")}`) {
   let offered = false;
   for (let i = 0; i < 6 && !offered; i++) {
     // Wheeled first, as a reader does: the thread lets go of its end, and keeps where it is put.
@@ -82,10 +87,13 @@ export const CITE_BOX = `(() => {
   const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
   const paint = (colour, alpha = 1) => { c.globalAlpha = alpha; c.fillStyle = colour; c.fillRect(0, 0, 1, 1); return [...c.getImageData(0, 0, 1, 1).data].slice(0, 3).map((v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((n, v, i) => n + v * [0.2126, 0.7152, 0.0722][i], 0) + 0.05; };
   const ground = paint(s.backgroundColor), hint = paint(h.color, Number(h.opacity));
-  const comp = document.querySelector('.th>.cmp>.comp');
+  // The composer's edges: its message box's, or folded away (data-cite-fold) the room it had.
+  let comp = document.querySelector('.th>.cmp>.comp');
+  comp &&= e(comp);
+  if (comp && !comp.w) { const p = document.querySelector('.th>.cmp'), r = e(p), g = getComputedStyle(p), l = parseFloat(g.paddingLeft); comp = { ...r, left: r.left + l, w: r.w - l - parseFloat(g.paddingRight) }; }
   return {
     hint: Math.round((Math.max(ground, hint) / Math.min(ground, hint)) * 100) / 100,
-    comp: comp && e(comp), slot: m.hasAttribute('data-cite-slot'), keys: document.documentElement.hasAttribute('data-u-kb'),
+    comp, slot: m.hasAttribute('data-cite-slot'), keys: document.documentElement.hasAttribute('data-u-kb'),
     box: e(m), card: e(slc), quote: e(m.querySelector('.ctq')), field: e(fld), words: e(t),
     seen: Math.min(innerHeight, visualViewport.height), wide: innerWidth,
     sideways: t.scrollWidth - t.clientWidth, more: t.scrollHeight - t.clientHeight, cardMore: slc.scrollHeight - slc.clientHeight, font: getComputedStyle(t).fontSize,
@@ -95,6 +103,62 @@ export const CITE_BOX = `(() => {
     coarse: matchMedia('(pointer: coarse)').matches,
   };
 })()`;
+
+/** What of the thread's foot shows round the cite box over the keys: the Desk, the fade over it, Jump to latest. */
+export const FOOT_FADE = `(() => {
+  const d = document.querySelector('.th>.desk'), dn = d?.querySelector('.desk-dn'), f = d && getComputedStyle(d, '::before');
+  return { desk: d && getComputedStyle(d).visibility, fade: f && f.content !== 'none' && parseFloat(f.height) > 0 ? f.visibility : null, jump: dn ? getComputedStyle(dn).visibility : 'hidden' };
+})()`;
+
+/** Where the cite box stands to a composer that records: how far over it and over the recording's bar in it, whether the
+ *  message box is folded away, and whether what stops the recording can be pressed. */
+export const OVER_RECORDER = `(() => {
+  const m = document.querySelector('.slm.cit'), c = document.querySelector('.th>.cmp');
+  const b = m.getBoundingClientRect(), r = c.getBoundingClientRect();
+  const hit = (sel) => { const e = c.querySelector(sel); if (!e) return null; const q = e.getBoundingClientRect(); return e.contains(document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2)); };
+  return { gap: r.top - b.bottom, bar: c.querySelector('.vcb').getBoundingClientRect().top - b.bottom, folded: !c.querySelector(':scope>.comp').getClientRects().length, top: b.top, lift: m.style.getPropertyValue('--slm-lift'), slot: m.hasAttribute('data-cite-slot'), cancel: hit('.vcb-cancel'), done: hit('.vcb-done'), at: [c.parentElement, c, c.querySelector('.vcb')].map((x) => { const q = x.getBoundingClientRect(); return [Math.round(q.top), Math.round(q.bottom)]; }) };
+})()`;
+/** `short`: a window with no room for the box over the whole composer, where it may cover all but the recording's bar.
+ *  `folds`: one where a longer draft leaves none, and the message box may be folded away. */
+export const recorderFaults = (o, { short = false, folds = short } = {}) => [
+  ...(o.gap < -1 && !short ? [`the box lies ${-o.gap}px over the composer that records`] : []),
+  ...(o.bar < -1 ? [`the box lies ${-o.bar}px over the recording's bar`] : []),
+  // Its card is 8px in from the composer's own top: the 8px seen between the two.
+  ...(o.gap > 1 ? [`the box stands ${o.gap}px off the composer that records`] : []),
+  ...(o.folded && !folds ? ["the message box is folded away with room for it"] : []),
+  ...(o.top < 0 ? ["the box runs off the top"] : []),
+  ...(o.slot ? [] : ["not level with the composer's edges"]),
+  ...(o.cancel ? [] : ["the recording's Cancel cannot be pressed"]),
+  ...(o.done ? [] : ["the recording's Done cannot be pressed"]),
+];
+
+/** A comment changed in place (`.nec`) in `host`, a quote's popover or an opened chip: its field, and the placeholder as
+ *  painted on the host (the field has no fill). */
+export const noteField = (host) => `(() => {
+  const o = document.querySelector(${J(host)}), t = o.querySelector('.nec-t');
+  const f = getComputedStyle(t), s = getComputedStyle(o), h = getComputedStyle(t, '::placeholder');
+  const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const paint = (colour, alpha = 1) => { c.globalAlpha = alpha; c.fillStyle = colour; c.fillRect(0, 0, 1, 1); return [...c.getImageData(0, 0, 1, 1).data].slice(0, 3).map((v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((n, v, i) => n + v * [0.2126, 0.7152, 0.0722][i], 0) + 0.05; };
+  const ground = paint(s.backgroundColor), hint = paint(h.color, Number(h.opacity));
+  const e = o.getBoundingClientRect(), w = t.getBoundingClientRect();
+  return {
+    edge: f.borderTopWidth, fill: f.backgroundColor, inset: f.paddingLeft, around: s.borderTopWidth, host: s.backgroundColor,
+    hint: Math.round((Math.max(ground, hint) / Math.min(ground, hint)) * 100) / 100,
+    level: (() => { const q = o.querySelector('.nec-q, .nec-at'); return Math.abs(q.getBoundingClientRect().left + parseFloat(getComputedStyle(q).borderLeftWidth) + parseFloat(getComputedStyle(q).paddingLeft) - w.left) <= 1; })(),
+    in: [Math.round(w.left - e.left), Math.round(e.right - w.right)],
+    row: new Set([...o.querySelectorAll('.nec-a>:is(.vb,.btn)')].map((b) => { const r = b.getBoundingClientRect(); return Math.round((r.top + r.bottom) / 2); })).size === 1,
+    round: [...o.querySelectorAll('.nec-a>.btn')].every((b) => parseFloat(getComputedStyle(b).borderTopLeftRadius) >= b.getBoundingClientRect().height / 2),
+  };
+})()`;
+export const noteFaults = (n) => [
+  ...(n.edge === "0px" && n.fill === "rgba(0, 0, 0, 0)" && n.inset === "0px" ? [] : [`the field is a box of its own: ${J(n)}`]),
+  ...(n.around === "0px" && n.host !== "rgba(0, 0, 0, 0)" ? [] : [`its container is not one flat fill: ${J(n)}`]),
+  ...(n.in[0] === 12 && n.in[1] === 12 ? [] : [`the words are ${J(n.in)}px in, not 12`]),
+  ...(n.level ? [] : ["what it is on is not level with the words"]),
+  ...(n.hint >= 4.5 ? [] : [`the placeholder is ${n.hint}:1`]),
+  ...(n.row ? [] : ["the actions do not fit on one row"]),
+  ...(n.round ? [] : ["an action is not a pill"]),
+];
 
 /** What is wrong with a cite box as measured (`CITE_BOX`), in words: none when it holds. `lines`: its comment runs on. */
 export function citeFaults(b, { touch, lines = true } = {}) {

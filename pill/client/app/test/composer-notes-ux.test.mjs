@@ -12,8 +12,8 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 import { openApp } from "./browser.mjs";
-import { CITE_BOX, CITE_DEVICES, THREE_LINES, citeFaults, keysDown, keysUp, openCiteBox, openCiteFromSystem, openOn, typeComment } from "./cite-popover-lib.mjs";
-import { stage } from "./dictation-inputs-lib.mjs";
+import { CITE_BOX, CITE_DEVICES, FOOT_FADE, OVER_RECORDER, SHORT_DEVICES, THREE_LINES, citeFaults, keysDown, keysUp, noteFaults, noteField, openCiteBox, openCiteFromSystem, openOn, recorderFaults, selectPassage, typeComment } from "./cite-popover-lib.mjs";
+import { settle, stage } from "./dictation-inputs-lib.mjs";
 import { nativeApp } from "./selection-menu-lib.mjs";
 
 const J = JSON.stringify;
@@ -111,9 +111,11 @@ test("source: no blur trap, one shared editor (a quote's popover and a file's no
   assert.match(css, /html\[data-u-kb\] \.slm\.cit\[data-cite-slot\]\{left:var\(--cite-l\) !important;/, "the composer's place only once measured");
   assert.doesNotMatch(css, /\.slr[^{}]*\{[^}]*font-size:16px/, "no touch size of its own: the shell keeps iOS from zooming (viewport.ts guardFieldZoom)");
   assert.match(css, /html\[data-u-kb\] \.th\[data-citing\]>:is\(\.desk,\.th-foot,\.cmp:not\(:has\(\.comp-rec,\.vcb-rec\)\)\)\{visibility:hidden\}/, "the thread's foot never shows past the cite box over the keys, a recording composer kept");
+  assert.match(css, /html\[data-u-kb\] \.th\[data-citing\]>\.desk::before\{visibility:visible\}/, "the fade over the Desk stays when the Desk steps aside");
+  assert.match(css, /\n\.nec-t\{[^}]*padding:0;border:0;border-radius:0;background:transparent;/, "the note editor's field has no box of its own");
   assert.doesNotMatch(css, /\.cts[-{ .>:]/, "no rule of the tray is left");
   assert.doesNotMatch(css, /\.cte\{/, "a sent quote is drawn by inline-composer.css alone");
-  assert.match(css, /@media \(pointer:coarse\)\{\n\s*\.nec-a>\.btn\{height:44px;min-width:44px\}/, "the editor's actions 44px under a finger");
+  assert.match(css, /@media \(pointer:coarse\)\{\n\s*\.nec-a>\.btn\{height:44px;min-width:44px;padding-inline:16px\}/, "the editor's actions 44px under a finger");
   const ic = SRC("design/inline-composer.css");
   assert.match(ic, /\.icq-pop,\.bd \.upop\.icq-pop\{[^}]*border:0;border-radius:16px;/, "the quote's popover flat, without the popover's hairline");
 });
@@ -182,6 +184,7 @@ test("browser: quotes in the words, a quote's comment in its popover, a file's n
     assert.ok(await app.run(`!!document.querySelector('.icq-pop .nec .vb')`), "the mic is there");
     const flat = await app.run(`(() => { const p = document.querySelector('.icq-pop'); const cs = getComputedStyle(p); return { border: cs.borderTopWidth, radius: cs.borderTopLeftRadius }; })()`);
     assert.deepEqual(flat, { border: "0px", radius: "16px" }, "flat, no hairline");
+    assert.deepEqual(noteFaults(await app.run(noteField(".icq-pop"))), [], "the popover is the comment's one container");
 
     // Escape lets the words go.
     await app.run(typeInto(".icq-pop .nec textarea", "thrown away"));
@@ -256,6 +259,7 @@ test("browser: quotes in the words, a quote's comment in its popover, a file's n
     assert.ok(chip.li >= chip.strip - 24, `full width: ${J(chip)}`);
     assert.match(chip.at, /Shortcuts\.tsx/);
     assert.equal(chip.v, "Shortcut off by default, enabled in settings.");
+    assert.deepEqual(noteFaults(await app.run(noteField(".acs .chn.is-editing"))), [], "the opened chip is the comment's one container");
     await key(app, "Enter");
     assert.ok(await app.run(`!!document.querySelector('.acs .nec')`), "Enter is a new line in a file's note");
     await app.run(typeInto(".acs .nec textarea", "Shortcut off by default.\nTurn it on in Settings."));
@@ -500,6 +504,22 @@ const wrapsNarrower = (by) => `(() => {
 /** What of the thread's foot is seen. */
 const FOOT_SHOWN = `[...document.querySelectorAll('.th>:is(.desk,.th-foot,.cmp)')].filter((e) => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden').map((e) => e.classList[0])`;
 
+/** The keys brought up, and what the cite box stands at in each frame the composer slides up with them. */
+const slideUp = (h) => `new Promise((done) => {
+  const seen = [];
+  ${keysUp(h)};
+  let n = 0;
+  const frame = () => {
+    const slides = document.querySelector('.th>.cmp').getAnimations().some((a) => a.id === 'pill-kb' && a.playState === 'running');
+    if (slides) seen.push(document.querySelector('.slm.cit').style.getPropertyValue('--slm-lift'));
+    if (++n < 60 && seen.length < 6) requestAnimationFrame(frame);
+    else done(seen);
+  };
+  requestAnimationFrame(frame);
+})`;
+/** Whether the cite box's own button is the one a press on its middle meets. */
+const pressable = (name) => `(() => { const b = document.querySelector('.slm.cit [aria-label=${name}]'), r = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); })()`;
+
 for (const device of CITE_DEVICES)
   test(`browser: the cite box holds a comment of several lines, whole on the screen, with a way out (${device.name})`, async (t) => {
     const app = await openApp({ width: device.width, height: device.height, threads: 1, hover: !device.touch, signal: t.signal });
@@ -535,6 +555,7 @@ for (const device of CITE_DEVICES)
           await app.run(typeComment(""));
           await holds(`one line over the keys`, false);
           assert.deepEqual(await app.run(FOOT_SHOWN), [], "nothing of the thread's foot shows past the box");
+          assert.deepEqual(await app.run(FOOT_FADE), { desk: "hidden", fade: "visible", jump: "hidden" }, "but the fade the thread's words end in");
           await app.run(typeComment(THREE_LINES));
           await app.run(keysDown);
           await app.run(`(document.querySelector('.slm.cit textarea').blur(), true)`);
@@ -713,22 +734,50 @@ for (const device of CITE_DEVICES)
 
       if (touch) {
         const cmp = `getComputedStyle(document.querySelector('.th>.cmp')).visibility`;
-        // The composer recording as a cite is written over the keys: it stays in sight, and the box keeps its own place.
+        // The composer recording as a cite is written over the keys: it stays in sight, the box over it and level with its edges.
         await stage(app, `document.querySelector('.th>.cmp')`, "recording");
         await app.until(`!!document.querySelector('.th>.cmp .comp-rec')`, 5_000);
         await openCiteBox(app);
-        await app.run(keysUp(device.height - device.keys));
+        const sliding = await settle(app, slideUp(device.height - device.keys));
         await app.until(`document.documentElement.hasAttribute('data-u-kb')`, 5_000);
         await sleep(500);
         assert.equal(await app.run(cmp), "visible", "a composer that records stays");
-        await holds("beside a composer that records", false);
-        const own = await app.run(CITE_BOX);
-        assert.ok(!own.slot && Math.abs(own.box.w - Math.min(400, device.width - 24)) <= 1, `its own place and width: ${J(own.box)}`);
+        await holds("over a composer that records", false);
+        // Where it comes to rest from the first frames of the keys' slide, never on the recording's bar and then up.
+        const rest = (await app.run(OVER_RECORDER)).lift;
+        assert.ok(sliding.length > 2 && parseInt(rest) > 0, `the composer slid: ${J([sliding, rest])}`);
+        assert.deepEqual([...new Set(sliding.slice(1))], [rest], "over the bar all the way up");
+        const over = async (what, folds = false) => {
+          const o = await app.run(OVER_RECORDER);
+          assert.deepEqual(recorderFaults(o, { folds }), [], `${what}: ${J(o)}`);
+          return o;
+        };
+        const stood = await over("over a composer that records");
+        // Taller, and the thread's words and the message box as they were (the Desk gives it the room), so nothing but the
+        // composer itself says it: the box goes up with it.
+        const words = `document.querySelector('.th>.msgs').getBoundingClientRect().height`;
+        const read = await app.run(words);
+        await app.run(`(document.querySelector('.th>.cmp').style.paddingTop = '40px', document.querySelector('.th>.desk').style.marginBottom = '-32px', true)`);
+        await sleep(300);
+        assert.equal(await app.run(words), read, "the thread's words kept their height");
+        const taller = await over("over a taller one");
+        assert.ok(parseInt(taller.lift) > parseInt(stood.lift) && Math.abs(taller.gap - stood.gap) <= 1, `it follows the composer's height: ${J([stood, taller])}`);
+        await app.run(`(document.querySelector('.th>.cmp').style.removeProperty('padding-top'), document.querySelector('.th>.desk').style.removeProperty('margin-bottom'), true)`);
         // Escape is the recording's: the composer steps aside, and the box takes its place.
-        await key(app, "Escape");
-        await app.until(`!document.querySelector('.th>.cmp .comp-rec') && document.querySelector('.slm.cit')?.hasAttribute('data-cite-slot')`, 5_000);
-        await sleep(200);
-        assert.equal(await app.run(cmp), "hidden", "the composer steps aside once it no longer records");
+        const stepsAside = async (gone, what) => {
+          await key(app, "Escape");
+          await app.until(`!document.querySelector(${J(gone)}) && document.querySelector('.slm.cit')?.style.getPropertyValue('--slm-lift') === '0px'`, 5_000);
+          await sleep(200);
+          assert.equal(await app.run(cmp), "hidden", what);
+          await holds("down on the keys again, in the composer's place", false);
+        };
+        await stepsAside(".th>.cmp .comp-rec", "the composer steps aside once it no longer records");
+        // One begun with the box open already lifts it as well, and lets it down.
+        await stage(app, `document.querySelector('.th>.cmp')`, "recording");
+        await app.until(`!!document.querySelector('.th>.cmp .comp-rec') && document.querySelector('.slm.cit').style.getPropertyValue('--slm-lift') !== '0px'`, 5_000);
+        await sleep(300);
+        await over("over a composer that begins to record under it");
+        await stepsAside(".th>.cmp .comp-rec", "and steps aside again");
 
         // Attached over the keys: the quote lands in the words, the composer back in sight.
         await app.run(typeComment(THREE_LINES));
@@ -752,25 +801,117 @@ for (const device of CITE_DEVICES)
         await app.until(`document.documentElement.hasAttribute('data-u-kb')`, 5_000);
         await sleep(500);
         assert.equal(await app.run(cmp), "visible", "a composer whose file comment records stays");
-        assert.equal((await app.run(CITE_BOX)).slot, false, "and the box keeps its own place");
-        await key(app, "Escape");
-        await app.until(`!document.querySelector('.th>.cmp .vcb-rec') && document.querySelector('.slm.cit')?.hasAttribute('data-cite-slot')`, 5_000);
-        await sleep(200);
-        assert.equal(await app.run(cmp), "hidden", "and steps aside once it no longer does");
+        await holds("over a file's comment that records", false);
+        for (const name of ["Cancel", "Attach"]) assert.ok(await app.run(pressable(name)), `the box's ${name} can be pressed`);
+        // A quote in the draft too: with the comment, more than an iPad on its side has room for.
+        await over("over a file's comment that records", device.name === "tablet-landscape");
+        await stepsAside(".th>.cmp .vcb-rec", "and steps aside once it no longer does");
       }
     } finally {
       await app.close();
     }
   });
 
+for (const device of SHORT_DEVICES)
+  test(`browser: in a window the keys leave short, the recording's bar comes first, then the whole cite box (${device.name})`, async (t) => {
+    const app = await openApp({ width: device.width, height: device.height, threads: 1, signal: t.signal });
+    const stands = async (what, folded) => {
+      const o = await app.run(OVER_RECORDER);
+      assert.deepEqual(recorderFaults(o, { short: true }), [], `${what}: ${J(o)}`);
+      if (folded !== undefined) assert.equal(o.folded, folded, `${what}: the message box ${folded ? "folded away" : "there"}`);
+      const b = await app.run(CITE_BOX);
+      assert.deepEqual(citeFaults(b, { touch: true, lines: false }), [], `${what}: the box whole, none of it scrolled: ${J(o)}`);
+      assert.ok(b.box.top >= (device.bar ?? 0), `${what}: clear of the status bar: ${J(b.box)}`);
+      for (const name of ["Cancel", "Attach"]) assert.ok(await app.run(pressable(name)), `${what}: the box's ${name} can be pressed`);
+    };
+    const up = async () => {
+      await app.run(keysUp(device.height - device.keys));
+      await app.until(`document.documentElement.hasAttribute('data-u-kb')`, 5_000);
+      await sleep(500);
+    };
+    const open = async () => {
+      await openOn(app, device);
+      if (device.bar) await app.run(`(document.documentElement.style.setProperty('--u-safe-t', '${device.bar}px'), true)`);
+    };
+    try {
+      // The composer's own words recording under a draft: the box may stand over the draft, never the bar.
+      await open();
+      const draft = (words) => app.run(`(() => { const t = document.querySelector('#msg'); t.value = ${J(words)}; t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+      await draft("Two lines of a draft\nabove the bar");
+      await stage(app, `document.querySelector('.th>.cmp')`, "recording");
+      await app.until(`!!document.querySelector('.th>.cmp .comp-rec')`, 5_000);
+      await openCiteBox(app);
+      await up();
+      await stands("the composer's own words", false);
+      await key(app, "Escape");
+      await app.until(`!document.querySelector('.th>.cmp .comp-rec')`, 5_000);
+      assert.equal(await app.run(`document.querySelector('#msg').value`), "Two lines of a draft\nabove the bar", "the draft as it was");
+      assert.ok(await app.run(`document.querySelector('.th>.cmp .comp-w').getClientRects().length > 0`), "and its words have their room again");
+      await draft("");
+
+      // A file's comment recording: its bar is over the message box, which gives up its room where the box needs it.
+      await open();
+      await app.run(`__pill.drafts.note(${J(app.world.threads[0])}, "Check this line", { path: "src/plan.ts", line: 12 }).then(() => true)`);
+      await app.until(`!!document.querySelector('.acs .chn .acb')`, 5_000);
+      await app.run(`(document.querySelector('.acs .chn .acb').click(), true)`);
+      await app.until(`!!document.querySelector('.acs .chn.is-editing .nec textarea')`, 5_000);
+      await stage(app, `document.querySelector('.acs .nec')`, "recording");
+      await app.until(`!!document.querySelector('.th>.cmp .nec-f.vcb-rec')`, 5_000);
+      await openCiteBox(app);
+      await up();
+      await stands("a file's comment", device.mobile ? true : undefined);
+      // It stays put: no folding and unfolding in turn.
+      const fold = `document.querySelector('.th').hasAttribute('data-cite-fold')`;
+      const was = await app.run(fold);
+      const turns = await settle(app, `new Promise((done) => { let n = 0; const th = document.querySelector('.th'); const o = new MutationObserver((l) => (n += l.length)); o.observe(th, { attributes: true, attributeFilter: ['data-cite-fold'] }); setTimeout(() => (o.disconnect(), done(n)), 500); })`);
+      assert.deepEqual([turns, await app.run(fold)], [0, was], "at rest");
+      // The recording over, the message box is back as it was.
+      await key(app, "Escape");
+      await app.until(`!document.querySelector('.th>.cmp .vcb-rec') && !${fold}`, 5_000);
+      assert.ok(await app.run(`document.querySelector('.th>.cmp>.comp').getClientRects().length > 0`), "the message box has its room again");
+    } finally {
+      await app.close();
+    }
+  });
+
+test("browser: the note editor's actions fit on one row on a narrow phone, a quote's popover as far in as the composer", async (t) => {
+  const app = await openApp({ width: 390, height: 844, threads: 1, signal: t.signal });
+  try {
+    const thread = app.world.threads[0];
+    for (const width of [390, 375, 360]) {
+      await openOn(app, { width, height: 780, touch: true, mobile: true });
+      if (!(await app.run(`${QUOTES}.length`))) await app.run(`__pill.drafts.cite(${J(thread)}, "The shortcut is off by default, with a key recorder", "In settings.").then(() => true)`);
+      await app.until(`${QUOTES}.length === 1`);
+      await app.run(`(${QUOTES}[0].click(), true)`);
+      await app.until(`!!document.querySelector('.icq-pop .nec textarea')`);
+      await sleep(200);
+      assert.deepEqual(noteFaults(await app.run(noteField(".icq-pop"))), [], `a quote's popover at ${width}`);
+      const at = await app.run(`(() => { const p = document.querySelector('.icq-pop').getBoundingClientRect(), c = document.querySelector('.th>.cmp>.comp').getBoundingClientRect(); return [p.left, innerWidth - p.right, c.left, innerWidth - c.right].map(Math.round); })()`);
+      assert.deepEqual(at, [16, 16, 16, 16], `16px in on both sides, as the composer is, at ${width}`);
+      await app.run(`${btnText(".icq-pop .nec", "Cancel")}.click()`);
+      await app.until(`!document.querySelector('.icq-pop')`);
+      if (!(await app.run(`!!document.querySelector('.acs .chn .acb')`))) await app.run(`__pill.drafts.note(${J(thread)}, "Check this line", { path: "src/plan.ts", line: 12 }).then(() => true)`);
+      await app.until(`!!document.querySelector('.acs .chn .acb')`);
+      await press(app, ".acs .chn .acb");
+      await app.until(`!!document.querySelector('.acs .chn.is-editing .nec textarea')`);
+      assert.deepEqual(noteFaults(await app.run(noteField(".acs .chn.is-editing"))), [], `a file's note at ${width}`);
+      await app.run(`${btnText(".acs .nec", "Cancel")}.click()`);
+      await app.until(`!document.querySelector('.acs .nec')`);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 test("browser: Cite from the toolbar and from the system's own menu open the same box", async (t) => {
   const device = CITE_DEVICES.find((d) => d.name === "phone");
   const app = await openApp({ width: device.width, height: device.height, threads: 1, signal: t.signal });
-  /** The box as it opens and with three lines in it: its parts' sizes and looks, wherever it stands. */
+  /** The box as it opens, before a word is typed (a typed one measures the field again), and with three lines in it: its
+   *  parts' sizes and looks, wherever it stands. */
   const drawn = async (what) => {
     const out = [];
     for (const words of ["", THREE_LINES]) {
-      await app.run(typeComment(words));
+      if (words) await app.run(typeComment(words));
       const b = await app.run(CITE_BOX);
       assert.deepEqual(citeFaults(b, { touch: true, lines: !!words }), [], `${what}: ${words ? "three lines" : "as it opens"}`);
       out.push({ box: [b.box.w, b.box.h], field: [b.field.w, b.field.h], quote: b.quote.h, flat: b.flat, font: b.font, hint: b.hint, buttons: b.buttons.map((x) => [x.name, x.w, x.h]) });
@@ -788,6 +929,74 @@ test("browser: Cite from the toolbar and from the system's own menu open the sam
       assert.deepEqual(await drawn(`${kind}'s menu`), toolbar, `${kind}: the same box`);
       await app.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
     }
+  } finally {
+    await app.close();
+  }
+});
+
+test("browser: over a phone's composer at rest, one empty line, the cite box takes its place with nothing of it past the box", async (t) => {
+  const device = CITE_DEVICES.find((d) => d.name === "phone");
+  const app = await openApp({ width: device.width, height: device.height, threads: 1, signal: t.signal });
+  const holds = async (what) => assert.deepEqual(citeFaults(await app.run(CITE_BOX), { touch: true, lines: false }), [], what);
+  const REST = `(() => { const c = document.querySelector('.th>.cmp>.comp'); return { rests: c.classList.contains('comp-rest'), words: document.querySelector('#msg').value, writing: !!document.activeElement?.closest('#msg'), h: Math.round(c.getBoundingClientRect().height) }; })()`;
+  try {
+    await openOn(app, device);
+    const rest = await app.run(REST);
+    assert.ok(rest.rests && rest.words === "" && !rest.writing && rest.h < 64, `one line, empty, nobody writing in it: ${J(rest)}`);
+    await openCiteBox(app);
+    await holds("the keys down");
+    assert.deepEqual(await app.run(REST), rest, "the composer rests on under it");
+    assert.ok((await app.run(FOOT_SHOWN)).includes("cmp"), "in sight");
+    await app.run(keysUp(device.height - device.keys));
+    await app.until(`document.documentElement.hasAttribute('data-u-kb')`, 5_000);
+    await sleep(500);
+    await holds("the keys up");
+    const box = await app.run(CITE_BOX);
+    assert.ok(box.slot, "in the composer's place");
+    assert.equal((await app.run(REST)).rests, true, "which rests still");
+    assert.deepEqual(await app.run(FOOT_SHOWN), [], "nothing of the thread's foot shows past it");
+    assert.deepEqual(await app.run(FOOT_FADE), { desk: "hidden", fade: "visible", jump: "hidden" }, "but the fade the thread's words end in");
+    await app.run(keysDown);
+    await app.run(`(document.querySelector('.slm.cit textarea').blur(), true)`);
+    await app.until(`!document.documentElement.hasAttribute('data-u-kb')`, 5_000);
+    await sleep(300);
+    assert.ok((await app.run(FOOT_SHOWN)).includes("cmp"), "back with the keys away");
+  } finally {
+    await app.close();
+  }
+});
+
+test("browser: High Contrast keeps an edge on the floating toolbar, the note editor's two containers and its field", async (t) => {
+  const device = CITE_DEVICES.find((d) => d.name === "desktop");
+  const app = await openApp({ width: device.width, height: device.height, threads: 1, hover: true, signal: t.signal });
+  const edge = (sel) => app.run(`(() => { const s = getComputedStyle(document.querySelector(${J(sel)})); return ['Top', 'Right', 'Bottom', 'Left'].map((e) => s['border' + e + 'Width'] + ' ' + s['border' + e + 'Style']).join(', '); })()`);
+  const ONE = "1px solid, 1px solid, 1px solid, 1px solid";
+  const contrast = (on) => app.send("Emulation.setEmulatedMedia", { features: on ? [{ name: "forced-colors", value: "active" }] : [] });
+  try {
+    const thread = app.world.threads[0];
+    await openOn(app, device);
+    await selectPassage(app);
+    assert.match(await edge(".slm>.slb"), /^0px/, "flat without it");
+    await contrast(true);
+    assert.equal(await app.run(`matchMedia('(forced-colors: active)').matches`), true);
+    assert.equal(await edge(".slm>.slb"), ONE, "the toolbar");
+    await app.run(`(getSelection().removeAllRanges(), true)`);
+    await app.run(`__pill.drafts.cite(${J(thread)}, "The shortcut is off by default", "In settings.").then(() => true)`);
+    await app.until(`${QUOTES}.length === 1`);
+    await pressQuote(app, 1);
+    await app.until(`!!document.querySelector('.icq-pop .nec textarea')`);
+    assert.equal(await edge(".icq-pop"), ONE, "a quote's popover");
+    assert.equal(await edge(".icq-pop .nec-t"), ONE, "its field");
+    await app.run(`${btnText(".icq-pop .nec", "Cancel")}.click()`);
+    await app.until(`!document.querySelector('.icq-pop')`);
+    await app.run(`__pill.drafts.note(${J(thread)}, "Check this line", { path: "src/plan.ts", line: 12 }).then(() => true)`);
+    await app.until(`!!document.querySelector('.acs .chn .acb')`);
+    await press(app, ".acs .chn .acb");
+    await app.until(`!!document.querySelector('.acs .chn.is-editing .nec textarea')`);
+    assert.equal(await edge(".acs .chn.is-editing"), ONE, "an opened chip");
+    assert.equal(await edge(".acs .nec-t"), ONE, "its field");
+    await contrast(false);
+    assert.match(await edge(".acs .chn.is-editing"), /^0px/, "and none without it");
   } finally {
     await app.close();
   }
