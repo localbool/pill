@@ -120,6 +120,10 @@ pub const STALL_TIMEOUT_MS: Millis = 120_000;
 /// How long a node staging or draining when its rollout is called off has
 /// to stop and say so before it fails, counted from the cancel.
 pub const CANCEL_TIMEOUT_MS: Millis = 60_000;
+/// How long a node that said it swaps may be away before that is a fault
+/// ([`restarting`]): its old process has 30 s to stop, its new one 90 s to
+/// be welcomed, then a rollback starts the old one again.
+pub const RESTART_GRACE_MS: Millis = 3 * 60_000;
 
 /// The bounds a step holds a node's update to. Each of the shorter ones is
 /// at most the deadline. Made from a deadline alone (`From<Millis>`), the
@@ -1080,6 +1084,27 @@ fn clear_settled_progress(book: &mut Book) {
     }
 }
 
+/// The nodes away at `now` only because they restart into their update:
+/// each said it swaps, has not been welcomed since, and went away no longer
+/// than [`RESTART_GRACE_MS`] ago. Never past the update's own deadline, so
+/// a part left swapping in an old book excuses nothing.
+fn restarting(book: &Book, nodes: &[crate::nodes::NodeReport], now: Millis, deadline_ms: Millis) -> HashSet<NodeId> {
+    nodes
+        .iter()
+        .filter(|node| !node.now.connected)
+        .filter(|node| {
+            book.nodes.get(node.id.as_str()).is_some_and(|entry| {
+                entry.state == NodeUpdateState::Swapping
+                    && node.now.since.is_none_or(|since| since <= entry.at)
+                    && now - entry.at <= deadline_ms
+                    // Not seen to go: the hub itself started since.
+                    && now - node.now.away_since.unwrap_or(entry.at) <= RESTART_GRACE_MS
+            })
+        })
+        .map(|node| node.id.clone())
+        .collect()
+}
+
 /// What a node's part shows: an update under way that the node is seen to
 /// have come back from on the target (the machines' build, `node_target`)
 /// is done, though the next step has not marked it yet.
@@ -1997,6 +2022,16 @@ impl Fleet {
         entry.progress = None;
         entry.at = now;
         self.keep_book(book);
+    }
+
+    /// Which of `nodes` are away at `now` only because they restart into
+    /// their update ([`restarting`]): no fault of theirs.
+    pub fn restarting(&self, nodes: &[crate::nodes::NodeReport], now: Millis) -> HashSet<NodeId> {
+        // Asked every second: the book is waited for only when one is away.
+        if nodes.iter().all(|node| node.now.connected) {
+            return HashSet::new();
+        }
+        restarting(&self.lock(), nodes, now, self.timeouts.deadline_ms)
     }
 
     /// The release cloud sandboxes take now, when it is not the hub's own
@@ -4676,6 +4711,35 @@ pub(crate) mod tests {
             // Told: answered as it was told, as a node does at once.
             moved_at: ordered.map(|_| at),
         }
+    }
+
+    #[test]
+    fn a_node_away_is_restarting_only_from_its_swap_until_its_grace_ends_or_it_is_back() {
+        use crate::nodes::{NodeNow, NodeReport};
+        let id: NodeId = pill_proto::IdGen::new().id(1);
+        let (said, away) = (1_000_000, 1_002_000);
+        let node = |now: NodeNow| [NodeReport { id: id.clone(), name: "laptop".into(), revoked: false, paired_at: 0, now }];
+        let gone = NodeNow { since: Some(said - 60_000), away_since: Some(away), ..NodeNow::default() };
+        let is = |state: NodeUpdateState, now: NodeNow, at: Millis| {
+            let mut book = Book::default();
+            book.nodes.insert(id.to_string(), part(state, Some("u1"), said));
+            restarting(&book, &node(now), at, DEFAULT_DEADLINE_MS).contains(&id)
+        };
+        let swapping = NodeUpdateState::Swapping;
+        assert!(is(swapping, gone.clone(), away));
+        assert!(is(swapping, gone.clone(), away + RESTART_GRACE_MS), "the whole grace");
+        assert!(!is(swapping, gone.clone(), away + RESTART_GRACE_MS + 1), "then it is a fault");
+        for state in [NodeUpdateState::Waiting, NodeUpdateState::Staging, NodeUpdateState::Draining, NodeUpdateState::Done, NodeUpdateState::Failed, NodeUpdateState::RolledBack] {
+            assert!(!is(state, gone.clone(), away), "{state:?} restarts nothing");
+        }
+        assert!(!is(swapping, NodeNow { connected: true, ..gone.clone() }, away), "it is up");
+        assert!(!is(swapping, NodeNow { since: Some(said + 1_000), ..gone.clone() }, away), "it came back, then went away again");
+        let late = said + DEFAULT_DEADLINE_MS + 1;
+        assert!(!is(swapping, NodeNow { away_since: Some(late), ..gone.clone() }, late), "a swap long over excuses nothing");
+        // The hub started since: it never saw the node go.
+        assert!(is(swapping, NodeNow::default(), said + RESTART_GRACE_MS));
+        assert!(!is(swapping, NodeNow::default(), said + RESTART_GRACE_MS + 1));
+        assert!(restarting(&Book::default(), &node(gone), away, DEFAULT_DEADLINE_MS).is_empty(), "no update of it");
     }
 
     fn cancelled_rollout() -> FleetRollout {

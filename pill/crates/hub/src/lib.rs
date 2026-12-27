@@ -1700,7 +1700,7 @@ impl Hub {
             tasks.push(usage_ticks(usage_store.clone(), clock.clone(), move |tick| {
                 feed.usage_tick(tick);
             }));
-            tasks.push(health::keep(clock.clone(), record.clone(), gateway.clone(), nodes.clone(), clients.feed.clone(), Some(config.data.join("sessions.db"))));
+            tasks.push(health::keep(clock.clone(), record.clone(), gateway.clone(), nodes.clone(), fleet.clone(), clients.feed.clone(), Some(config.data.join("sessions.db"))));
         }
         // Branch handoffs kept past their 14 days, and what a transfer left
         // on the way, swept.
