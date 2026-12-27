@@ -174,6 +174,12 @@ says "  ... libkrun's Windows build and net" "$tmp/out" "vm: x86_64=libkrun+net"
 says_text "  ... the C runtime linked in, no PDB named" "$tmp/out" "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=/DEBUG:NONE --remap-path-prefix="
 if grep -q '^RUSTFLAGS=' "$tmp/out"; then bad "  ... and no RUSTFLAGS, which would take their place"; else ok "  ... and no RUSTFLAGS, which would take their place"; fi
 says "  ... and the desktop app's installer" "$tmp/out" "desktop installer: pill-desktop-v0.1.1-windows-x86_64.exe"
+# The Tauri CLI on Linux packs nothing, for Windows either, where pkg-config
+# finds no tray library: put there, and looked for before anything is built.
+tray="$(grep -n 'apt-install.sh" nsis .*pkg-config.* libayatana-appindicator3-dev' "$script" | cut -d: -f1)"
+looked="$(grep -n '^  pkg-config --exists ayatana-appindicator3-0.1 || .*exit 1' "$script" | cut -d: -f1)"
+built="$(grep -n '^  rustc --version$' "$script" | cut -d: -f1)"
+check "windows' tools have what the Tauri CLI packs with, before anything is built" test "${tray:-0}" -gt 0 -a "${tray:-0}" -lt "${looked:-0}" -a "${looked:-0}" -lt "${built:-0}"
 # Every program packed for Windows is one a package named for it builds.
 for p in $(sed -n 's/^windows_pkgs=(\(.*\))$/\1/p' "$script"); do
   toml="$(grep -lxF "name = \"$p\"" "$here"/../crates/*/Cargo.toml | head -n 1)"

@@ -712,7 +712,10 @@ if [ "$os" = windows ]; then
   llvm_bin="${PILL_LLVM_BIN:-/usr/lib/llvm-19/bin}"
   export PATH="$llvm_bin:$PATH" PILL_READOBJ="$llvm_bin/llvm-readobj"
   [ -x "$PILL_READOBJ" ] || { echo "build-release.sh: no llvm-readobj in $llvm_bin to read what the Windows programs import" >&2; exit 1; }
-  bash "$here/ci/apt-install.sh" nsis p7zip-full jq python3 >&2
+  # The tray's library is Linux's and nothing of it goes to Windows, but the
+  # Tauri CLI on Linux asks pkg-config for it whatever it packs, and dies
+  # without it once the app is built.
+  bash "$here/ci/apt-install.sh" nsis p7zip-full jq python3 pkg-config libayatana-appindicator3-dev >&2
   if [ "$(cargo tauri --version 2>/dev/null | awk '{ print $NF }')" != "$TAURI_CLI_VERSION" ]; then
     cargo install tauri-cli --version "=$TAURI_CLI_VERSION" --locked --force >&2
   fi
@@ -727,6 +730,7 @@ if [ "$os" = windows ]; then
   for tool in jq makensis 7z cargo-tauri cargo-xwin go; do
     command -v "$tool" >/dev/null 2>&1 || { echo "build-release.sh: $tool is not on PATH once Windows' tools are set up" >&2; exit 1; }
   done
+  pkg-config --exists ayatana-appindicator3-0.1 || { echo "build-release.sh: pkg-config finds no ayatana-appindicator3-0.1, which the Tauri CLI does not pack without on Linux" >&2; exit 1; }
 fi
 if [ "$mac_part" != join ]; then
   rustc --version
