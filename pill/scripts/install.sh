@@ -2117,15 +2117,25 @@ yubikey-web-backup release-sign.pill.dev 1 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEo
 # END PILL WEBAUTHN KEYS
 KEYS
 
-# How this looks at a terminal (design/headless-tui): the mark, bold and dim,
-# with colour alone where there is some, and no sign the terminal's locale
-# cannot show.
+# How this looks at a terminal (design/headless-tui/setup): bold, dim and
+# reversed, with colour alone where there is some, and no sign the terminal's
+# locale cannot show. The capsule is three rows of half cells, orange over
+# cream, for the header to stand beside: none where it cannot be drawn. The
+# terminal's own background is left as it is: this does not know it.
 tty_looks() {
-  mark="" bold="" dim="" off="" tick="*" dot=","
+  local orange cream
+  bold="" dim="" back="" green="" off="" tick="*" dot="," capsule=("" "" "")
   case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in *[Uu][Tt][Ff]*8*) tick=$'\342\234\223' dot=$' \302\267' ;; esac
   if [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
-    bold=$'\033[1m' dim=$'\033[2m' off=$'\033[0m'
-    if [ "$dot" != , ]; then mark=$'\033[38;5;202;48;5;253m\342\226\200\033[0m '; fi
+    bold=$'\033[1m' dim=$'\033[2m' back=$'\033[1;7m' green=$'\033[32m' off=$'\033[0m'
+    if [ "$dot" != , ]; then
+      orange=$'\033[38;5;202m' cream=$'\033[38;5;253m'
+      capsule=(
+        "$orange"$'\342\226\204\033[48;5;202m  \033[49m\342\226\204'"$off  "
+        "$orange"$'\033[48;5;253m\342\226\200\342\226\200\342\226\200\342\226\200'"$off  "
+        "$cream"$'\342\226\200\033[48;5;253m  \033[49m\342\226\200'"$off  "
+      )
+    fi
   fi
 }
 
@@ -2139,7 +2149,7 @@ wait_for() {
 }
 
 # A step done, said at a terminal: <what> <with what>.
-step() { printf '  %s  %-18s%s\n' "$tick" "$1" "$2" >/dev/tty; }
+step() { printf '  %s%s%s  %-25s%s%s%s\n' "$green" "$tick" "$off" "$1" "$dim" "$2" "$off" >/dev/tty; }
 
 # 1. The manifest and its signature, checked before a field is read.
 if [ -n "${PILL_VERSION:-}" ]; then
@@ -2434,11 +2444,13 @@ desktop_install() {
 }
 
 # A row of the menu: <number> <name> <what it is, or what is there already>
-# <the default's number>. The default's number and name alone are bold.
+# <the default's number>. The default's is turned round, over its number and
+# its name alone. An empty third is left out, for a narrow terminal.
 choice() {
   local on="" out=""
-  if [ "$1" = "$4" ]; then on="$bold" out="$off"; fi
-  printf '  %s%s  %-18s%s%s%s%s\n' "$on" "$1" "$2" "$out" "$dim" "$3" "$off" >/dev/tty
+  if [ "$1" = "$4" ]; then on="$back" out="$off"; fi
+  if [ -z "$3" ]; then printf '  %s %s  %-22s%s\n' "$on" "$1" "$2" "$out" >/dev/tty
+  else printf '  %s %s  %-22s%s  %s%s%s\n' "$on" "$1" "$2" "$out" "$dim" "$3" "$off" >/dev/tty; fi
 }
 
 # Asked at a terminal, once the release is known to be good: what to install,
@@ -2446,7 +2458,7 @@ choice() {
 # updated as its own option would; else the desktop app where there is a
 # desktop, and the hub on a server or over SSH. The numbers never move.
 choose() {
-  local pick said best="" app hub_row="Always on, used from your other devices" node_row="Adds this machine to a hub you already run" had="" hub_had=0 node_had_unit=0
+  local pick said best="" app hub_row="Always on, opened from your phone or browser" node_row="Lets your hub run agents on this machine" had="" wide="" default others hub_had=0 node_had_unit=0
   app="Pill in its own window on this computer"
   if [ "$os" = macos ]; then app="Pill in its own window on this Mac"; fi
   if [ -x "$install_dir/pill" ]; then had="$("$install_dir/pill" --version 2>/dev/null | sed -n 's/^pill \([^ ]*\).*/\1/p' | head -n 1)" || had=""; fi
@@ -2463,14 +2475,27 @@ choose() {
     if [ -z "${SSH_CONNECTION:-}${SSH_TTY:-}" ] && { [ "$os" = macos ] || [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; }; then best=1; fi
   fi
   waited
-  printf '%s%spill.dev%s  %sv%s%s Signature verified%s\n\n' "$mark" "$bold" "$off" "$dim" "$version" "$dot" "$off" >/dev/tty
+  # The capsule's own row has nothing beside it, and goes with it.
+  echo >/dev/tty
+  if [ -n "${capsule[0]}" ]; then printf '  %s\n' "${capsule[0]%  }" >/dev/tty; fi
+  printf '  %s%spill.dev%s\n' "${capsule[1]}" "$bold" "$off" >/dev/tty
+  printf '  %s%sv%s%s Signature verified%s\n\n' "${capsule[2]}" "$dim" "$version" "$dot" "$off" >/dev/tty
+  # Its rows and columns; 0 where a terminal does not say.
+  wide="$(stty size </dev/tty 2>/dev/null)" || wide=""
+  wide="${wide##* }"
+  if [[ "$wide" =~ ^[1-9][0-9]*$ ]] && [ "$wide" -lt 76 ]; then app="" hub_row="" node_row=""; fi
   choice 1 "Desktop app" "$app" "$best"
-  choice 2 "Headless server" "$hub_row" "$best"
-  choice 3 "Join a hub" "$node_row" "$best"
+  choice 2 "Server" "$hub_row" "$best"
+  choice 3 "Join an existing hub" "$node_row" "$best"
+  case "$best" in
+    1) default="Desktop app" others="2 or 3" ;;
+    2) default="Server" others="1 or 3" ;;
+    *) default="Join an existing hub" others="1 or 2" ;;
+  esac
   echo >/dev/tty
   trap 'printf "\n  Nothing was installed.\n" >/dev/tty; exit 130' INT
   while :; do
-    printf '  Choose 1, 2 or 3 [%s] ' "$best" >/dev/tty
+    printf '  Press Enter for %s, or type %s: ' "$default" "$others" >/dev/tty
     if ! IFS= read -r said </dev/tty; then
       printf '\n  Nothing was installed.\n' >/dev/tty
       exit 130

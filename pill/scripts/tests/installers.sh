@@ -2114,7 +2114,7 @@ STUB
   chmod 755 "$un/stubs/"*
   # Only the tools it needs, so that what package manager is found is said
   # here (un_pm), never by the machine the test runs on.
-  for c in bash sh env cat sed grep awk cut tr head tail mktemp rm mkdir mv cp chmod ln ls date sleep wc dirname basename tar gzip ssh-keygen ssh sha256sum shasum perl stat find cmp od openssl readlink sort touch fold tty true; do
+  for c in bash sh env cat sed grep awk cut tr head tail mktemp rm mkdir mv cp chmod ln ls date sleep wc dirname basename tar gzip ssh-keygen ssh sha256sum shasum perl stat find cmp od openssl readlink sort touch fold tty stty true; do
     p="$(type -P "$c")" && ln -sf "$p" "$un/bin/$c"
   done
   un_pm() { # <programs...>: the package managers there are; each logs its call
@@ -2196,7 +2196,7 @@ STUB
 # <out> [<wait for> <then type>]... -- <command...>: the command on a new
 # terminal that is its controlling one. Exits as it does; 124 when it has
 # not ended in 40 s (it waited for a key it was not given).
-import os, pty, select, signal, sys, time
+import fcntl, os, pty, select, signal, struct, sys, termios, time
 out, rest = sys.argv[1], sys.argv[2:]
 cut = rest.index("--")
 steps, cmd = [rest[i:i + 2] for i in range(0, cut, 2)], rest[cut + 1:]
@@ -2205,6 +2205,7 @@ if pid == 0:
     # As a login shell starts it: a run in the background (CI) has Ctrl-C
     # ignored, which bash can then never trap.
     signal.signal(signal.SIGINT, signal.SIG_DFL)
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, int(os.environ.get("un_columns", "0")), 0, 0))
     os.execvp(cmd[0], cmd)
 said, seen, end = b"", 0, time.time() + 40
 while True:
@@ -2241,13 +2242,13 @@ PY
       [ "$#" = 0 ] || shift
       un_env "$home" ${tty_env[@]+"${tty_env[@]}"} "$py" -I "$un/pty.py" "$un/tty" ${steps[@]+"${steps[@]}"} -- "$bash_bin" -c 'cat "$0" | "$BASH" -s -- "$@"' "$hs/install.sh" "$@"
     }
-    q="Choose 1, 2 or 3 ["
+    q="  Press Enter for "
     fresh Linux
     h="$tmp/uni-tty"
     tty_env=()
-    exits "install.sh at a terminal: 2, Run Headless" 0 un_tty "$h" "$q" "2
+    exits "install.sh at a terminal: 2, Server" 0 un_tty "$h" "$q" "2
 "
-    grep -qF 'pill.dev  v9.9.9, Signature verified' "$un/tty" && grep -qF '  1  Desktop app       Pill in its own window' "$un/tty" && grep -qF '  2  Headless server   Always on' "$un/tty" && grep -qF '  3  Join a hub        Adds this machine' "$un/tty" && ok "  ... offered the three, and the version checked" || bad "  ... $(cat "$un/tty")"
+    grep -qxF '  pill.dev' "$un/tty" && grep -qxF '  v9.9.9, Signature verified' "$un/tty" && grep -qF '   1  Desktop app             Pill in its own window' "$un/tty" && grep -qF '   2  Server                  Always on' "$un/tty" && grep -qF '   3  Join an existing hub    Lets your hub' "$un/tty" && ok "  ... offered the three, and the version checked" || bad "  ... $(cat "$un/tty")"
     un_programs "$h" && grep -qxF 'pill setup --from-installer tty=yes' "$hlog" && ok "  ... the programs, then pill setup --from-installer on the terminal" || bad "  ... $(cat "$un/tty" "$hlog")"
     ! ls -d "$tmp"/tmp.* >/dev/null 2>&1 && ok "  ... its work folder removed before it hands over" || bad "  ... left: $(ls -d "$tmp"/tmp.*)"
     fresh Linux
@@ -2268,19 +2269,21 @@ PY
     tty_env=(TERM=xterm LC_ALL=C.UTF-8)
     exits "install.sh at a terminal with colour and UTF-8" 0 un_tty "$tmp/uni-ttyc" "$q" "3
 "
-    grep -qF "$(printf '\033[38;5;202;48;5;253m\342\226\200')" "$un/tty" && grep -qF "$(printf '\342\234\223')  Verified" "$un/tty" && grep -qF "$(printf '\n  \033[1m2  Headless server   \033[0m\033[2mAlways on')" "$un/tty" && grep -qF "$(printf '  1  Desktop app       \033[2mPill in')" "$un/tty" && grep -qF "$(printf '  3  Join a hub        \033[2mAdds this')" "$un/tty" && grep -qF "Downloading Pill 9.9.9 $(printf '\302\267 1 MB\033[0m\r\033[K')" "$un/tty" && ok "  ... the mark, a tick, the default row alone bold, and what is waited for taken back" || bad "  ... $(cat "$un/tty")"
+e="$(printf '\033')" up="$(printf '\342\226\200')" low="$(printf '\342\226\204')"
+    grep -qxF "  ${e}[38;5;202m${low}${e}[48;5;202m  ${e}[49m${low}${e}[0m" "$un/tty" && grep -qxF "  ${e}[38;5;202m${e}[48;5;253m${up}$up${up}$up${e}[0m  ${e}[1mpill.dev${e}[0m" "$un/tty" && grep -qF "  ${e}[38;5;253m${up}${e}[48;5;253m  ${e}[49m${up}${e}[0m  ${e}[2mv9.9.9" "$un/tty" && ok "  ... the capsule beside the name" || bad "  ... $(cat "$un/tty")"
+    grep -qF "  ${e}[32m$(printf '\342\234\223')${e}[0m  Verified                 ${e}[2mSignature" "$un/tty" && grep -qF "  ${e}[1;7m 2  Server                ${e}[0m  ${e}[2mAlways on" "$un/tty" && grep -qF "   1  Desktop app             ${e}[2mPill in" "$un/tty" && grep -qF "   3  Join an existing hub    ${e}[2mLets your" "$un/tty" && grep -qF "Downloading Pill 9.9.9 $(printf '\302\267 1 MB\033[0m\r\033[K')" "$un/tty" && ok "  ... a tick, the default row alone turned round, and what is waited for taken back" || bad "  ... $(cat "$un/tty")"
     tty_env=(TERM=xterm LC_ALL=C.UTF-8 NO_COLOR=1)
     exits "install.sh at a terminal with NO_COLOR" 0 un_tty "$tmp/uni-ttyc" "$q" "3
 "
     ! grep -q "$(printf '\033')" "$un/tty" && ok "  ... no escape at all" || bad "  ... $(cat "$un/tty")"
     dot="$(printf '\302\267')" tick="$(printf '\342\234\223')"
-    printf '%s\n' "  Checking the release" "pill.dev  v9.9.9 $dot Signature verified" "" \
-      "  1  Desktop app       Pill in its own window on this computer" \
-      "  2  Headless server   Always on, used from your other devices" \
-      "  3  Join a hub        Adds this machine to a hub you already run" "" \
-      "  Choose 1, 2 or 3 [2] 3" "" "  Downloading Pill 9.9.9 $dot 1 MB" \
-      "  $tick  Downloaded        Pill 9.9.9 $dot 1 MB" "  $tick  Verified          Signature and checksum" >"$un/want"
-    head -n 12 "$un/tty" | cmp -s - "$un/want" && ok "  ... the menu, word for word as designed" || bad "  ... $(diff "$un/want" "$un/tty")"
+    printf '%s\n' "  Checking the release" "" "  pill.dev" "  v9.9.9 $dot Signature verified" "" \
+      "   1  Desktop app             Pill in its own window on this computer" \
+      "   2  Server                  Always on, opened from your phone or browser" \
+      "   3  Join an existing hub    Lets your hub run agents on this machine" "" \
+      "  Press Enter for Server, or type 1 or 3: 3" "" "  Downloading Pill 9.9.9 $dot 1 MB" \
+      "  $tick  Downloaded               Pill 9.9.9 $dot 1 MB" "  $tick  Verified                 Signature and checksum" >"$un/want"
+    head -n 14 "$un/tty" | cmp -s - "$un/want" && ok "  ... the menu, word for word as designed" || bad "  ... $(diff "$un/want" "$un/tty")"
     # What is set up here already is the default, and is updated.
     tty_env=(DISPLAY=:0)
     fresh Linux
@@ -2288,32 +2291,38 @@ PY
     : >"$hlog"
     exits "install.sh at a terminal: a hub set up here before" 0 un_tty "$tmp/uni-ttyu" "$q" "
 "
-    grep -qF '2  Headless server   Installed, v9.9.9' "$un/tty" && grep -qF "$q"2 "$un/tty" && logged "reload pill-hub.service" && ! logged from-installer && grep -qxF 'Environment="PILL_HUB_LOCAL_NODE=off"' "$tmp/uni-ttyu/.config/systemd/user/pill-hub.service" \
+    grep -qF '2  Server                  Installed, v9.9.9' "$un/tty" && grep -qF "${q}Server, or type 1 or 3: " "$un/tty" && logged "reload pill-hub.service" && ! logged from-installer && grep -qxF 'Environment="PILL_HUB_LOCAL_NODE=off"' "$tmp/uni-ttyu/.config/systemd/user/pill-hub.service" \
       && ok "  ... said, the default, and updated as --hub does, still the hub alone" || bad "  ... $(cat "$un/tty" "$hlog")"
     fresh Linux
     un_run "$tmp/uni-ttyn3" --node --hub-url ws://hub.test:7801 --join-file "$tmp/token" >/dev/null 2>&1
     : >"$hlog"
     exits "install.sh at a terminal: a node set up here before" 0 un_tty "$tmp/uni-ttyn3" "$q" "
 "
-    grep -qF '3  Join a hub        Installed, v9.9.9' "$un/tty" && grep -qF 'already running 9.9.9' "$un/tty" && ! logged from-installer && ok "  ... said, the default, and updated as --node does" || bad "  ... $(cat "$un/tty" "$hlog")"
+    grep -qF '3  Join an existing hub    Installed, v9.9.9' "$un/tty" && grep -qF "${q}Join an existing hub, or type 1 or 2: " "$un/tty" && grep -qF 'already running 9.9.9' "$un/tty" && ! logged from-installer && ok "  ... said, the default, and updated as --node does" || bad "  ... $(cat "$un/tty" "$hlog")"
     un_run "$tmp/uni-ttya" --desktop >/dev/null 2>&1
     tty_env=()
     exits "install.sh at a terminal: the desktop app here before, no display" 0 un_tty "$tmp/uni-ttya" "$q" "
 "
     ! grep -qF 'Open Pill now?' "$un/tty" && ok "  ... not asked to open it, there being no display" || bad "  ... $(cat "$un/tty")"
-    grep -qF '1  Desktop app       Installed, v9.9.9' "$un/tty" && grep -qF 'Installed         '"$tmp/uni-ttya/.local/bin/Pill.AppImage" "$un/tty" && ok "  ... said, the default, and installed again" || bad "  ... $(cat "$un/tty")"
+    grep -qF '1  Desktop app             Installed, v9.9.9' "$un/tty" && grep -qF 'Installed                '"$tmp/uni-ttya/.local/bin/Pill.AppImage" "$un/tty" && ok "  ... said, the default, and installed again" || bad "  ... $(cat "$un/tty")"
     # The default: the hub with no desktop or over SSH, else the app.
-    for c in "2||a server" "1|DISPLAY=:0|a Linux desktop" "2|DISPLAY=:0 SSH_CONNECTION=x|a Linux desktop over SSH"; do
+    for c in "Server||a server" "Desktop app|DISPLAY=:0|a Linux desktop" "Server|DISPLAY=:0 SSH_CONNECTION=x|a Linux desktop over SSH"; do
       b="${c#*|}"
       # shellcheck disable=SC2206 # words of its own
       tty_env=(${b%%|*})
       exits "install.sh at a terminal: the default on ${b#*|}" 130 un_tty "$tmp/uni-ttyd" "$q" "$(printf '\003')"
-      grep -qF "$q${c%%|*}]" "$un/tty" && ok "  ... is ${c%%|*}" || bad "  ... $(cat "$un/tty")"
+      grep -qF "$q${c%%|*}, or type" "$un/tty" && ok "  ... is ${c%%|*}" || bad "  ... $(cat "$un/tty")"
     done
     tty_env=()
     fresh Darwin
     exits "install.sh at a terminal: the default on a Mac" 130 un_tty "$tmp/uni-ttyd" "$q" "$(printf '\003')"
-    grep -qF "${q}1]" "$un/tty" && ok "  ... is 1" || bad "  ... $(cat "$un/tty")"
+    grep -qF "${q}Desktop app, or type 2 or 3: " "$un/tty" && ok "  ... is 1" || bad "  ... $(cat "$un/tty")"
+    # A narrow terminal is given the names alone.
+    fresh Linux
+    tty_env=(un_columns=60)
+    exits "install.sh at a terminal of 60 columns" 130 un_tty "$tmp/uni-ttyd" "$q" "$(printf '\003')"
+    grep -q '^   2  Server *$' "$un/tty" && ! grep -qF 'Always on' "$un/tty" && ok "  ... no descriptions" || bad "  ... $(cat "$un/tty")"
+    tty_env=()
     # Never asked, a terminal there or not: told what, or told not to.
     fresh Linux
     for c in --cli-only --non-interactive; do
@@ -2410,12 +2419,12 @@ $two
 " "Open Pill now? [Y/n] " "
 "
     for _ in 1 2 3 4 5; do [ ! -e "$hs/st/opened" ] || break; sleep 1; done
-    [ -e "$hs/st/opened" ] && grep -qF "  $(printf '\342\234\223')  Installed         $tmp/uni-ttyo/.local/bin/Pill.AppImage" "$un/tty" && ok "  ... installed, and opened when asked" || bad "  ... $(cat "$un/tty")"
+    [ -e "$hs/st/opened" ] && grep -qF "  $(printf '\342\234\223')  Installed                $tmp/uni-ttyo/.local/bin/Pill.AppImage" "$un/tty" && ok "  ... installed, and opened when asked" || bad "  ... $(cat "$un/tty")"
     tty_env=()
     fresh Linux; un_pm dpkg dpkg-query apt apt-get; : >"$hs/st/sudo_asks"
     exits "install.sh at a terminal: 1, Desktop App on Debian" 0 un_tty "$tmp/uni-deb1" "$q" "1
 "
-    grep -q '^sudo apt install -y ' "$hlog" && grep -q '^  sudo apt install -y /.*\.deb$' "$un/tty" && grep -qF '  Installed         /usr/bin/pill-desktop' "$un/tty" && ok "  ... with sudo, which may ask for a password there, its command shown first" || bad "  ... $(cat "$un/tty" "$hlog")"
+    grep -q '^sudo apt install -y ' "$hlog" && grep -q '^  sudo apt install -y /.*\.deb$' "$un/tty" && grep -qF '  Installed                /usr/bin/pill-desktop' "$un/tty" && ok "  ... with sudo, which may ask for a password there, its command shown first" || bad "  ... $(cat "$un/tty" "$hlog")"
     un_pm
   else
     echo "skip install.sh at a terminal (no python3)"

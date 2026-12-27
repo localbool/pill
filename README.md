@@ -50,9 +50,9 @@ It asks what to install, and nothing downloaded runs until the release's signatu
 check out:
 
 1. **Desktop app:** Pill in its own window on this computer.
-2. **Headless server:** an always-on hub for a server, a VM or a Mac with no screen, used from your
-   other devices.
-3. **Join a hub:** adds this machine to a hub you already run.
+2. **Server:** an always-on hub for a server, a VM or a Mac with no screen, opened from your phone or
+   browser.
+3. **Join an existing hub:** lets a hub you already run use this machine for its agents.
 
 Or install the desktop app by hand:
 
