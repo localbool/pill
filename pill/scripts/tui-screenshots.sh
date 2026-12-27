@@ -52,12 +52,14 @@ for path in codes:
     picture = Image.open(path)
     for by in (1, 2):
         sized = picture.resize((picture.width // by, picture.height // by), Image.BOX)
-        read = [found.text for found in zxingcpp.read_barcodes(sized)]
+        # QR codes alone, as a phone looks for: in rows of text it can take a
+        # few strokes for a bar code of digits.
+        read = [found.text for found in zxingcpp.read_barcodes(sized, formats=zxingcpp.BarcodeFormat.QRCode)]
         assert read == [link], f"ZXing, {path} at 1/{by}: {read}"
         if zbar:
             with tempfile.NamedTemporaryFile(suffix=".png") as half:
                 sized.save(half.name)
-                read = subprocess.run([zbar, "-q", "--raw", half.name], capture_output=True, text=True).stdout.strip()
+                read = subprocess.run([zbar, "-q", "--raw", "-Sdisable", "-Sqrcode.enable", half.name], capture_output=True, text=True).stdout.strip()
             assert read == link, f"zbar, {path} at 1/{by}: {read!r}"
 print(f"rqrr, ZXing{' and zbar' if zbar else ''} read all {len(codes)} codes, whole and at half their size")
 PY
