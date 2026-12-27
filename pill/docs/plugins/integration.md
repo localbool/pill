@@ -1433,7 +1433,11 @@ sheet.
   checks the whole argument list it is about to run (the profile's own
   arguments, `args` and the call's), and refuses it when the entry's words
   appear there in order:
-  - Words are compared without regard to case.
+  - Words are compared without regard to case, or to whitespace around
+    them: some CLIs (urfave/cli v3: OSV-Scanner, OpenTofu, Forgejo's `tea`)
+    trim each word before they read it, so `" listen"` and `"listen\n"` are
+    `listen`. That is any Unicode whitespace, at the word's ends alone:
+    `"listen to this"` is another word.
   - Flags are skipped wherever they are: `-x`, `--flag` and `--flag=value`.
     Any number of the words after a flag, `--flag=value` included, may be
     that flag's values (commander `<x...>`, argparse `nargs`, yargs arrays,
@@ -1446,9 +1450,9 @@ sheet.
     (Go's `flag`: `-- extension -v install`), or, under cobra's
     `TraverseChildren` (docker), take the next word itself
     (`docker -- x login`). All of these are blocked.
-  - An empty word and a lone `-` are skipped, as cobra skips them looking
-    for a subcommand, and close no flag's values: `stripe - listen` and
-    `-f "" F migrate` are blocked.
+  - An empty word, one of whitespace alone and a lone `-` are skipped, as
+    cobra skips an empty word and a `-` looking for a subcommand, and close
+    no flag's values: `stripe - listen` and `-f "" F migrate` are blocked.
 
   So `["listen"]` blocks `stripe listen`, `stripe --live listen` and
   `stripe --api-key sk_x listen`, and `["status"]` blocks
@@ -1474,14 +1478,24 @@ sheet.
     `=`, without regard to case: `--webhook`, `--WEBHOOK=x`, but not
     `--webhook-secret`; and `-rc` is not `--rc`. List both spellings if
     the program takes both.
-  - `--` hides no flag: every word of the call that starts with `-`
-    (other than `-` and `--`) is read as a flag, before or after a `--`.
+  - Whitespace around a word hides no flag: each word is read as written
+    and trimmed, and refused when either is the flag (`" --webhook"`,
+    `"--webhook "`, `"\t-sL"`). Only the whole word's ends are trimmed, and
+    a flag's name must follow its dashes at once, so text given as a value
+    (`"\n- fix the login"`, `" -- a note"`, front matter) still runs.
+  - `--` hides no flag, with whitespace around it or not: every word of
+    the call that starts with `-` (other than `-` and `--`) is read as a
+    flag, before or after a `--`.
     A `--` may be a flag's value (`wacli sync --format -- --webhook`),
     may end only the parent's options of a CLI that parses each
     subcommand's flags itself (`wacli -- sync --webhook x` under Go's
     `flag`), or may follow a flag `args` ends with. So
     `wacli sync -- --webhook` is refused too. A file whose name starts
     with `-` is passed as `./-L`, which is never read as a flag.
+  - Where a flag or a word *allows* something instead (`unless_flag`, a
+    level's list of subcommands, a value of `non_path_flags` or
+    `non_path_positionals`), whitespace around it earns nothing, and an
+    `unless_flag` after a `--`, padded or not, is not read.
 
   Not seen: a program's own abbreviations of long flags (`--web` for
   `--webhook`), `@file` response files, flags set through the environment

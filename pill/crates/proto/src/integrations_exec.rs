@@ -7126,6 +7126,13 @@ fn same_word(a: &str, b: &str) -> bool {
 /// list --search listen` runs no `listen`. So a caller who wants a flag
 /// near a blocked word puts it after the subcommand.
 ///
+/// Each word is read past the whitespace around it ([`padded_flag`] says
+/// why): `" listen"` is `listen`, any word whose first character past its
+/// blanks is `-` opens a value list (`" --pair"`, `" -- "`, `" - x"`: what
+/// it is to the CLI is not known, so it hides nothing), and a word of blanks
+/// alone is skipped as an empty one is. This only ever runs more prefixes
+/// than the words as written do, never fewer.
+///
 /// The manifest's words are its own: a bare flag at the end of
 /// `runtime.args` never takes the caller's words as its values. The
 /// profile's own flag and value (`Role::Fixed`) never match and take
@@ -7158,14 +7165,17 @@ fn matches(prefix: &[String], words: &[(&str, Role)]) -> bool {
             close(&mut plain, &mut after_flag);
             continue;
         }
-        // An empty word or a lone `-` (stdin) is skipped, as cobra skips
-        // them looking for a subcommand; it never closes an open value list.
-        if token.is_empty() || token == "-" {
+        // An empty (or blank) word or a lone `-` (stdin) is skipped, as cobra
+        // skips them looking for a subcommand; it never closes an open value
+        // list.
+        let text = token.trim();
+        if text.is_empty() || token == "-" {
             continue;
         }
         // Every flag word opens a value list, `--flag=value` too: click
-        // `nargs=N` and yargs arrays read further words after the `=`.
-        if token.starts_with('-') && token.len() > 1 {
+        // `nargs=N` and yargs arrays read further words after the `=`. A
+        // padded lone `-` or `--` does too: read as the stricter of the two.
+        if text.starts_with('-') {
             for (p, a) in plain.iter_mut().zip(after_flag.iter_mut()) {
                 *a |= *p;
                 *p = false;
@@ -7174,7 +7184,7 @@ fn matches(prefix: &[String], words: &[(&str, Role)]) -> bool {
         }
         // Highest first, so one word never advances two steps.
         for k in (0..m).rev() {
-            if (plain[k] || after_flag[k]) && same_word(token, &prefix[k]) {
+            if (plain[k] || after_flag[k]) && same_word(text, &prefix[k]) {
                 if k + 1 == m {
                     return true;
                 }
@@ -7212,13 +7222,13 @@ pub fn blocked_prefix<'a>(prefixes: &'a [Vec<String>], fixed: &[String], manifes
 }
 
 /// Whether the caller's words start with a flag: its first word that is
-/// not empty and not a lone `-` (skipped, as [`blocked_prefix`] skips
-/// them) is one (`-v`, `--flag=value`, `--`). Such a flag may take the
+/// not blank and not a lone `-` (skipped, as [`blocked_prefix`] skips
+/// them) is one (`-v`, `--flag=value`, `--`, `" -v"`). Such a flag may take the
 /// next words as its values, so [`blocked_prefix`] errs toward blocking,
 /// and [`blocked_subcommand_reason`] then says to put flags after the
 /// subcommand.
 pub fn starts_with_flag(caller: &[String]) -> bool {
-    caller.iter().find(|w| !w.is_empty() && w.as_str() != "-").is_some_and(|w| w.starts_with('-') && w.len() > 1)
+    caller.iter().find(|w| !w.trim().is_empty() && w.as_str() != "-").is_some_and(|w| w.trim_start().starts_with('-'))
 }
 
 /// What a refused subcommand ([`blocked_prefix`]) is said as. With
@@ -7333,13 +7343,17 @@ pub fn flag_key(word: &str) -> Option<String> {
 
 /// Each value `flag` takes in `argv`, in order: `--flag value` or
 /// `--flag=value`, in any spelling ([`flag_key`]). Only the words before a
-/// lone `--`: a CLI reads every word after it as a word, never a flag.
+/// lone `--`, whitespace around it or not ([`ends_flags`]): a CLI reads
+/// every word after it as a word, never a flag. A flag with whitespace
+/// around it (`" --output-file"`) is not read: most CLIs do not read it
+/// either, and a caller of this trusts what it finds (that a card's number
+/// goes to a file).
 pub fn flag_values<'a>(argv: &'a [String], flag: &str) -> Vec<&'a str> {
     let Some(want) = flag_key(flag) else { return Vec::new() };
     let mut out = Vec::new();
     let mut it = argv.iter();
     while let Some(word) = it.next() {
-        if word == "--" {
+        if ends_flags(word) {
             break;
         }
         if flag_key(word).as_deref() != Some(want.as_str()) {
@@ -7357,20 +7371,21 @@ pub fn flag_values<'a>(argv: &'a [String], flag: &str) -> Vec<&'a str> {
     out
 }
 
-/// Whether `argv` names `flag` at all, in any spelling, before a lone `--`.
+/// Whether `argv` names `flag` at all, in any spelling, before a lone `--`,
+/// whitespace around it or not ([`ends_flags`]).
 pub fn names_flag(argv: &[String], flag: &str) -> bool {
     let Some(want) = flag_key(flag) else { return false };
-    argv.iter().take_while(|w| *w != "--").any(|w| flag_key(w).as_deref() == Some(want.as_str()))
+    argv.iter().take_while(|w| !ends_flags(w)).any(|w| flag_key(w).as_deref() == Some(want.as_str()))
 }
 
 /// Whether a call asks for a card's number: `--include card`,
 /// `--include=card`, `card` in a list (`--include card,shipping`), in any
-/// spelling of the flag and anywhere in `argv` (a lone `--` included: read
-/// as asking, never as not).
+/// spelling of the flag, whitespace around it or not (`" --include"`), and
+/// anywhere in `argv` (a lone `--` included: read as asking, never as not).
 pub fn includes_card(argv: &[String]) -> bool {
     let mut it = argv.iter().peekable();
     while let Some(word) = it.next() {
-        if flag_key(word).as_deref() != Some("include") {
+        if flag_key(word.trim()).as_deref() != Some("include") {
             continue;
         }
         let value = match word.split_once('=') {
@@ -7404,11 +7419,62 @@ pub fn private_output_path_ok(path: &str) -> bool {
 /// drops them as separators (`--allow-\nnet` is `allowNet`).
 pub const FLAG_LINE_TERMINATORS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
 
+/// The flag a caller's `word` is to a CLI that trims each word before it
+/// decides what the word is; `None` for a word with no whitespace around it
+/// (it is read as written) and for one that is no flag trimmed.
+///
+/// `urfave/cli` v3 (OSV-Scanner, `tea`, OpenTofu) reads a word through Go's
+/// `strings.TrimSpace`, so `" --serve"`, `"\t-serve"`, `"--serve "` and
+/// `"\u{a0}--serve=true"` are all `--serve` to it. `str::trim` drops the same
+/// characters (Unicode `White_Space`: `U+0085`, `U+00A0`, `U+2003`, `U+3000`
+/// and the rest among them).
+///
+/// The invariants every rule on a caller's words keeps:
+///
+/// 1. **Both readings.** A word is read as written and as this, and refused
+///    when either is: trimming only ever adds a refusal. Where a rule *lets*
+///    something by for what a word says ([`allowlisted`], a binding's
+///    `unless_flag`, [`flag_values`], a `non_path_flags` value), a padded
+///    word never earns it.
+/// 2. **Only the whole word's ends.** What is inside a word is not trimmed,
+///    as the CLI does not: the name must follow its dashes at once. So a
+///    list item or a comment given as a value (`"\n- fix login"`,
+///    `" -- note"`, `"\n---\ntitle: x"`) is no flag, and runs.
+/// 3. **A `--` only ever takes leave away**, bare or padded (`" -- "`, which
+///    ends the flags of a CLI that trims its words and is a plain word to
+///    any other). A rule that refuses never stops at one ([`blocked_flag`]):
+///    a flag after it is refused still. A rule that lets something by for a
+///    flag (`unless_flag`, [`flag_values`], [`names_flag`]) does stop at one
+///    ([`ends_flags`]): a flag after it earns nothing.
+fn padded_flag(word: &str) -> Option<&str> {
+    let text = word.trim();
+    if text.len() == word.len() || !text.starts_with('-') {
+        return None;
+    }
+    text.trim_start_matches('-').starts_with(|c: char| !c.is_whitespace()).then_some(text)
+}
+
+/// Whether `word` ends the flags for a rule that lets something by: a lone
+/// `--`, whitespace around it or not (invariant 3 of [`padded_flag`]). Never
+/// for a rule that refuses, which reads past it.
+fn ends_flags(word: &str) -> bool {
+    word.trim() == "--"
+}
+
+/// `word` from its first dash where it is a flag behind leading whitespace
+/// ([`padded_flag`]), else as it is: always a tail of `word`, its own
+/// trailing whitespace kept, for a reader of the values inside it.
+fn from_flag(word: &str) -> &str {
+    if padded_flag(word).is_some() { word.trim_start() } else { word }
+}
+
 /// Whether `token` is one of a caller's flag words the blocked-flag rules
 /// read: it starts with `-` and is longer than one character, and is not
-/// `--` itself (which hides nothing after it).
+/// `--` itself (which hides nothing after it); or it is one once the
+/// whitespace around it is dropped (`" --serve"`, never `" - item"`:
+/// [`padded_flag`]).
 pub fn is_flag_word(token: &str) -> bool {
-    token != "--" && token.starts_with('-') && token.len() > 1
+    (token != "--" && token.starts_with('-') && token.len() > 1) || padded_flag(token).is_some()
 }
 
 /// The letter of a one-letter short flag (`-L`), `None` for any other
@@ -7446,14 +7512,19 @@ fn short_letter(flag: &str) -> Option<char> {
 /// `--process-command`, as do `--CONFIG-PATH:x` and
 /// `--process-command\n:sh`. A one-letter flag's cluster already reads
 /// the whole name before `=` (`-L:x` passes `-L`).
+///
+/// A word with whitespace around it is read without it too
+/// ([`padded_flag`]): `" --sandbox"`, `"\t--sandbox=1"`, `"--sandbox "` and
+/// `" -sL"` pass as their trimmed selves do.
 pub fn passes_flag(token: &str, flag: &str) -> bool {
-    passes_flag_cut(token, flag, !flag.contains(':'))
+    let at_colon = !flag.contains(':');
+    passes_flag_cut(token, flag, at_colon) || padded_flag(token).is_some_and(|text| passes_flag_cut(text, flag, at_colon))
 }
 
 /// [`passes_flag`], a longer flag's name cut at `=` alone, or at `=` and
 /// `:` (`at_colon`: `--process-command:sh` is `--process-command`, as
 /// `aliyun` splits a flag word at either). A one-letter flag's cluster is
-/// read up to `=` either way.
+/// read up to `=` either way. The word is read as written alone.
 fn passes_flag_cut(token: &str, flag: &str, at_colon: bool) -> bool {
     let name = token.split('=').next().unwrap_or(token);
     match short_letter(flag) {
@@ -7463,6 +7534,26 @@ fn passes_flag_cut(token: &str, flag: &str, at_colon: bool) -> bool {
             let before_lt = name.split(FLAG_LINE_TERMINATORS).next().unwrap_or(name);
             name.eq_ignore_ascii_case(flag) || before_lt.eq_ignore_ascii_case(flag)
         }
+    }
+}
+
+/// Whether the caller's `word` is the flag `unless`, for a rule that lets
+/// something by for it (a binding's `unless_flag`). The strict counterpart
+/// of [`passes_flag`], which refuses and so reads a word every way a CLI
+/// may: here only a word every CLI reads as the flag counts. Its name is
+/// what is before `=` alone (`--session:x` is no `--session`), never cut at
+/// a line terminator (`--session\n`, `--session\u{2028}=s-1`), and a word
+/// with whitespace around it or in its name (`" --session"`, `"-s "`,
+/// `"-s\t=x"`) is none. A one-letter flag is found in a single-dash cluster,
+/// in its case; a longer one is its whole name, any ASCII case.
+fn earns_unless(word: &str, unless: &str) -> bool {
+    let name = word.split('=').next().unwrap_or(word);
+    if word.trim().len() != word.len() || name.chars().any(char::is_whitespace) {
+        return false;
+    }
+    match short_letter(unless) {
+        Some(letter) => name.strip_prefix('-').is_some_and(|body| !body.starts_with('-') && body.contains(letter)),
+        None => name.eq_ignore_ascii_case(unless),
     }
 }
 
@@ -7594,7 +7685,15 @@ fn deburred(ch: char) -> Option<&'static str> {
 ///   case-sensitively, before `=`, `:` or a line terminator (`--L`,
 ///   `--L=x`, `--L:x`, `--L\u{2028}x`; never `--l` or `--lua-filter`):
 ///   `yargs` reads `--L` as `-L`.
+///
+/// A word with whitespace around it is read without it too, as
+/// [`passes_flag`] reads it.
 pub fn passes_normalized_flag(token: &str, flag: &str) -> bool {
+    passes_normalized_flag_as_written(token, flag) || padded_flag(token).is_some_and(|text| passes_normalized_flag_as_written(text, flag))
+}
+
+/// [`passes_normalized_flag`], the word read as written alone.
+fn passes_normalized_flag_as_written(token: &str, flag: &str) -> bool {
     if let Some(letter) = short_letter(flag) {
         let Some(body) = token.strip_prefix("--") else {
             return false;
@@ -7871,6 +7970,8 @@ pub fn render_secret_config(format: SecretConfigFormat, values: &BTreeMap<String
 /// (`--Body-FILE:/etc/passwd`: PowerShell's and some Go and .NET parsers'
 /// way to attach a value) also has what follows that `:` as a part, its
 /// leading blanks dropped (`#19020` P1-2).
+/// A flag behind leading whitespace is read from its dash ([`from_flag`]):
+/// `" -l|cmd"` has the parts `-l|cmd` has.
 /// So a long word is read in time linear in its length. [`escapes`] and
 /// [`blocked_arg_prefix`] both read words this way.
 fn value_parts(arg: &str) -> Vec<&str> {
@@ -7886,10 +7987,11 @@ fn value_parts_tagged(arg: &str) -> Vec<(&str, bool)> {
         .chain(arg.char_indices().filter(|(_, c)| *c == '=' || *c == '@').map(|(at, _)| &arg[at + 1..]))
         .map(|part| (without_leading_blanks(part), true))
         .collect();
+    let flag = from_flag(arg);
     if let Some(value) = long_colon_value(arg) {
         parts.push((without_leading_blanks(value), true));
-    } else if arg.starts_with('-') && !arg.starts_with("--") {
-        parts.extend(arg.char_indices().skip(1).map(|(at, _)| (&arg[at..], false)));
+    } else if flag.starts_with('-') && !flag.starts_with("--") {
+        parts.extend(flag.char_indices().skip(1).map(|(at, _)| (&flag[at..], false)));
     }
     parts
 }
@@ -7905,9 +8007,10 @@ fn without_leading_blanks(text: &str) -> &str {
 /// What follows a double-dash word's flag name when that name (any
 /// characters but whitespace, `:`, `=`, `/` and `\`) ends at a `:`
 /// (`--Body-FILE:/etc/passwd` gives `/etc/passwd`), as it is. None for any
-/// other word (`--:x`, `--/a:/b`, `-- :/x`, `-o:x`).
+/// other word (`--:x`, `--/a:/b`, `-- :/x`, `-o:x`). Whitespace ahead of
+/// the flag is passed over ([`from_flag`]).
 fn long_colon_value(arg: &str) -> Option<&str> {
-    let flag = arg.strip_prefix("--")?;
+    let flag = from_flag(arg).strip_prefix("--")?;
     let name = flag.find(|c: char| c.is_whitespace() || matches!(c, ':' | '=' | '/' | '\\')).unwrap_or(flag.len());
     (name > 0 && flag[name..].starts_with(':')).then(|| &flag[name + 1..])
 }
@@ -8058,6 +8161,8 @@ pub struct FlagValueSuffixHit<'a, 'w> {
 ///   it does not (`-twlua`, `-st./wlua`, `-t=wlua`). Every place it appears
 ///   in the word is read, so a cluster holding the letter fails safe
 ///   (`-Vtitle=wlua`: write `-V title=wlua`).
+/// - A flag with whitespace around it is read without it ([`padded_flag`]):
+///   `" -t"` and `"--to "` take the next word as `-t` and `--to` do.
 /// - A value breaks the rule when it, or it with trailing whitespace
 ///   dropped, ends in `suffix` (any ASCII case), or does so before any
 ///   occurrence of a `strip_after` delimiter in it, overlapping ones
@@ -8074,29 +8179,32 @@ pub fn blocked_flag_value_suffix<'a, 'w>(rules: &'a [BlockedFlagValueSuffixRule]
     }
     for (i, word) in caller.iter().enumerate() {
         let next = caller.get(i + 1);
+        // A value's own trailing whitespace is dropped by `max_suffix_end`
+        // either way, so the trimmed word breaks whatever the written one does.
+        let text = padded_flag(word).unwrap_or(word);
         for &rule in &rules {
             let breaks = |value: &str| max_suffix_end(value, &rule.suffix, &rule.strip_after).is_some();
             let hit = |word: &'w String, attached_short: bool| Some(FlagValueSuffixHit { rule, word, attached_short });
             if rule.flag.starts_with("--") {
-                if word.eq_ignore_ascii_case(&rule.flag) {
+                if text.eq_ignore_ascii_case(&rule.flag) {
                     if let Some(value) = next.filter(|value| breaks(value.as_str())) {
                         return hit(value, false);
                     }
-                } else if let Some((lhs, rhs)) = word.split_once('=') {
+                } else if let Some((lhs, rhs)) = text.split_once('=') {
                     if lhs.eq_ignore_ascii_case(&rule.flag) && breaks(rhs) {
                         return hit(word, false);
                     }
                 }
-            } else if word.starts_with('-') && !word.starts_with("--") && word.len() >= 2 {
+            } else if text.starts_with('-') && !text.starts_with("--") && text.len() >= 2 {
                 // `non_path_flag_ok`: `-` then one ASCII letter or digit.
                 let letter = rule.flag.as_bytes()[1];
-                let bytes = word.as_bytes();
+                let bytes = text.as_bytes();
                 // The first place the letter starts an attached value is the
                 // widest: any later one's value is a tail of it, so one
                 // furthest suffix end decides them all.
                 if let Some(at) = bytes[1..bytes.len() - 1].iter().position(|b| *b == letter) {
                     let after = 1 + at + 1;
-                    if max_suffix_end(word, &rule.suffix, &rule.strip_after).is_some_and(|end| end >= after + rule.suffix.len()) {
+                    if max_suffix_end(text, &rule.suffix, &rule.strip_after).is_some_and(|end| end >= after + rule.suffix.len()) {
                         return hit(word, true);
                     }
                 }
@@ -8179,10 +8287,12 @@ pub fn blocked_flag_value_suffix_reason(rule: &BlockedFlagValueSuffixRule, attac
 ///   attached dotted value (`-ab.c`, `-d1.5`) is refused too: pass the
 ///   value as its own word (`-d 1.5`). Only a negative number (`-1.5`,
 ///   `-.5`), which the parser leaves as one, passes.
+/// - A flag with whitespace around it is read without it too
+///   ([`padded_flag`]): `" --sandbox.x=1"` is dotted, `" -1.5"` is a number.
 ///
 /// One rule for the plugin runner, the hub and the node.
 pub fn dotted_flag(caller: &[String]) -> Option<&String> {
-    caller.iter().find(|word| is_dotted_flag(word))
+    caller.iter().find(|word| is_dotted_flag(word) || padded_flag(word).is_some_and(is_dotted_flag))
 }
 
 fn is_dotted_flag(word: &str) -> bool {
@@ -8239,14 +8349,16 @@ impl IntegrationTierRules {
 /// and an unknown subcommand is never allowed: a `--flag=value` may still
 /// take the next words as values (click `nargs=N`, yargs arrays), so
 /// `--pair=a status listen` runs `listen`, not `status`. A caller puts its
-/// flags after the subcommand.
+/// flags after the subcommand. A first word that starts with `-` once its
+/// leading whitespace is dropped (`" -v"`, `" --"`) is read as such a flag.
 fn allowlist_start(caller: &[String]) -> Option<usize> {
     let first = caller.first()?;
-    (!first.starts_with('-')).then_some(0)
+    (!first.trim_start().starts_with('-')).then_some(0)
 }
 
 /// Whether `caller` starts with one of `allowed`, word for word (case and
-/// spacing exact), the subcommand first with no flag before it
+/// spacing exact: `" list"` is never `list` here, as no padded word may earn
+/// a level's leave), the subcommand first with no flag before it
 /// ([`allowlist_start`]). The one copy: the hub's [`tier_allows`] and the
 /// plugin runtime's `tier_allows`
 /// (`pill_plugin::integration::IntegrationRuntime::tier_allows`) call
@@ -8364,15 +8476,17 @@ pub fn arg_id_check(what: &str, id: &str) -> Result<(), String> {
 }
 
 /// Where in `caller` a binding's subcommand ends: after its last word, as
-/// the matcher reads it (flags skipped); none when it is not there.
+/// the matcher reads it (flags skipped, whitespace around a word dropped);
+/// none when it is not there.
 fn subcommand_end(subcommand: &[String], caller: &[String]) -> Option<usize> {
     let mut want = subcommand.iter().peekable();
     for (i, word) in caller.iter().enumerate() {
         let Some(next) = want.peek() else { break };
-        if word.starts_with('-') {
+        let text = word.trim();
+        if text.starts_with('-') {
             continue;
         }
-        if same_word(word, next) {
+        if same_word(text, next) {
             want.next();
             if want.peek().is_none() {
                 return Some(i + 1);
@@ -8385,8 +8499,9 @@ fn subcommand_end(subcommand: &[String], caller: &[String]) -> Option<usize> {
 /// `caller` with each binding the vector runs filled in (`profiles.arg_bindings`):
 /// on a call that runs its subcommand (the matcher's own reading of
 /// `fixed ++ manifest ++ caller`), its flag and the profile's value, right
-/// after the subcommand (before any `--`). A caller passing the flag itself
-/// is refused here too: it would name another profile's. A value is a
+/// after the subcommand (before any `--`, whitespace around it or not: a CLI
+/// that trims its words would read what follows as no flag). A caller
+/// passing the flag itself is refused here too: it would name another profile's. A value is a
 /// plain id ([`arg_id_check`]), and a binding that applies with no value
 /// (a profile not bound yet) refuses the call; a flag is one flag word, no
 /// `=`.
@@ -8404,10 +8519,10 @@ pub fn bind_args(bindings: &[ArgBinding], fixed: &[String], manifest: &[String],
             if !(unless.len() > 1 && unless.starts_with('-') && !unless.contains('=')) {
                 return Err("a bound argument's `unless_flag` is not one flag".into());
             }
-            // Read up to `=` alone: a skip never widens with the colon
-            // form a blocked flag is read by (`--session:x` is no
-            // `--session`, and its binding still applies).
-            if caller.iter().take_while(|word| *word != "--").any(|word| passes_flag_cut(word, unless, false)) {
+            // A skip never widens with the forms a blocked flag is read by
+            // (a colon, a line terminator, whitespace), nor with a flag
+            // after a `--`, bare or padded: the binding still applies.
+            if caller.iter().take_while(|word| !ends_flags(word)).any(|word| earns_unless(word, unless)) {
                 continue;
             }
         }
@@ -8420,7 +8535,7 @@ pub fn bind_args(bindings: &[ArgBinding], fixed: &[String], manifest: &[String],
             return Err(format!("`{}` needs this profile's own `{}`, and it has none yet: the owner pairs (or binds) it in Settings, Integrations, then retry", binding.subcommand.join(" "), binding.flag));
         }
         arg_id_check(&binding.flag, &binding.value)?;
-        let end = out.iter().position(|word| word == "--").unwrap_or(out.len());
+        let end = out.iter().position(|word| ends_flags(word)).unwrap_or(out.len());
         let at = subcommand_end(&binding.subcommand, &out[..end]).unwrap_or(end);
         out.splice(at..at, [binding.flag.clone(), binding.value.clone()]);
     }
@@ -8520,10 +8635,22 @@ pub fn escapes(arg: &str) -> bool {
 /// path: `fi\tle:///etc/passwd`, `.\t./etc/passwd` and `x://\t/etc/passwd`
 /// are held to exactly what they are without the tab. Every part is read
 /// past its leading blanks, control characters among them
-/// ([`without_leading_blanks`]): `\x01/etc/passwd` is `/etc/passwd`. Linear
-/// in the word's length.
+/// ([`without_leading_blanks`]): `\x01/etc/passwd` is `/etc/passwd`. And the
+/// word is read without the whitespace it ends with too, as a CLI that trims
+/// its words hands it on: `".. "` and `"-chdir=.. "` are `..` (`.. | .name`
+/// and `wait... ` are not). Linear in the word's length.
 pub fn escapes_with(arg: &str, opts: EscapeOptions) -> bool {
-    word_escapes(arg, opts) || without_tabs_and_breaks(arg).is_some_and(|joined| word_escapes(&joined, opts))
+    any_spelling(arg, |word| word_escapes(word, opts))
+}
+
+/// Whether `escapes` holds for any way a program may read a caller's `word`:
+/// as written, without the whitespace it ends with, and either with its tabs
+/// and line breaks dropped ([`without_tabs_and_breaks`]). What it starts with
+/// is each check's own to pass over ([`without_leading_blanks`]).
+fn any_spelling(word: &str, escapes: impl Fn(&str) -> bool) -> bool {
+    let read = |word: &str| escapes(word) || without_tabs_and_breaks(word).is_some_and(|joined| escapes(&joined));
+    let text = word.trim_end();
+    read(word) || (text.len() != word.len() && read(text))
 }
 
 /// [`escapes_with`] on one spelling of a word.
@@ -8621,10 +8748,11 @@ pub fn escapes_non_path_value(val: &str, opts: EscapeOptions) -> bool {
 /// `/..`). Under the plain reading (both off), exactly
 /// [`escapes_non_path_value`]. Like [`escapes_with`], the value is read as
 /// written and with its tabs and line breaks dropped, and refused when
-/// either names such a path (`@fi\tle:/x`, `/\t/host/x`); a filter or a
-/// template over several lines names none either way. Linear in its length.
+/// either names such a path (`@fi\tle:/x`, `/\t/host/x`), and without the
+/// whitespace it ends with (`".. "`); a filter or a template over several
+/// lines names none either way. Linear in its length.
 pub fn escapes_non_path_value_with(val: &str, opts: EscapeOptions, reading: NonPathReading) -> bool {
-    non_path_value_escapes(val, opts, reading) || without_tabs_and_breaks(val).is_some_and(|joined| non_path_value_escapes(&joined, opts, reading))
+    any_spelling(val, |val| non_path_value_escapes(val, opts, reading))
 }
 
 /// [`escapes_non_path_value_with`] on one spelling of a value.
@@ -8746,11 +8874,12 @@ impl<'r> PositionalReading<'r> {
 
     /// Whether `word` is a flag with its value attached, so it takes no
     /// other word: any long one with an `=` (`--limit=30`), or a short value
-    /// flag (`-L30`), never a cluster only holding it (`-wL`).
+    /// flag (`-L30`), never a cluster only holding it (`-wL`), nor one with
+    /// only whitespace after it (`"-L "`: `-L` to a CLI that trims it).
     fn attached(&self, word: &str) -> bool {
         match word.strip_prefix("--") {
             Some(rest) => rest.find('=').is_some_and(|at| at > 0),
-            None => self.value_flags.iter().any(|flag| flag.len() == 2 && word.len() > 2 && word.starts_with(flag)),
+            None => self.value_flags.iter().any(|flag| flag.len() == 2 && word.strip_prefix(flag).is_some_and(|value| !value.trim().is_empty())),
         }
     }
 }
@@ -8773,6 +8902,12 @@ impl<'r> PositionalReading<'r> {
 /// always are. After a standalone `--`, a word is positional unless it
 /// starts with `-` or the full check already holds; a `--` in a flag's
 /// value place puts every word after it under that check.
+///
+/// Whitespace around a word earns it no relaxed reading, here or for what
+/// follows it: `" --input"` ([`padded_flag`]) is an unknown flag, so is a
+/// short flag with only whitespace attached (`"-L "`, `"-q\t"`), and
+/// `" -- "`, which ends the flags of a CLI that trims its words and is a
+/// plain word to any other, puts every word from it on under the full check.
 pub fn proxied_escaping_word_with<'a>(argv: &'a [String], opts: EscapeOptions, non_path_flags: &[NonPathFlagRule], non_path_positionals: &[NonPathPositionalRule]) -> Option<&'a String> {
     let mut active: Vec<(&str, NonPathReading)> = Vec::new();
     for rule in non_path_flags.iter().filter(|rule| {
@@ -8798,6 +8933,7 @@ pub fn proxied_escaping_word_with<'a>(argv: &'a [String], opts: EscapeOptions, n
     // Sticky: a flag that may or may not take the next word was passed, so
     // which later words are positional is not known.
     let mut unknown_flag = false;
+    let dashed = |word: &str| word.starts_with('-') || padded_flag(word).is_some();
     let reading_of = |name: &str| active.iter().find(|(flag, _)| *flag == name).map(|(_, reading)| *reading);
     let mut i = 0;
     while i < argv.len() {
@@ -8811,16 +8947,19 @@ pub fn proxied_escaping_word_with<'a>(argv: &'a [String], opts: EscapeOptions, n
         }
         let positional = positionals.as_ref().filter(|_| !unknown_flag).map(|positionals| positionals.reading);
         let positional_escapes = |word: &str| match positional {
-            Some(reading) if !word.starts_with('-') => escapes_non_path_value_with(word, opts, reading),
+            Some(reading) if !dashed(word) => escapes_non_path_value_with(word, opts, reading),
             _ => escapes_with(word, opts),
         };
         if word == "--" {
             return argv[i..].iter().find(|word| positional_escapes(word));
         }
+        if word.trim() == "--" {
+            return argv[i..].iter().find(|word| escapes_with(word, opts));
+        }
         let reading = reading_of(word);
         if let Some(reading) = reading.filter(|reading| reading.multiple) {
             let mut j = i + 1;
-            while let Some(value) = argv.get(j).filter(|value| !value.starts_with('-')) {
+            while let Some(value) = argv.get(j).filter(|value| !dashed(value) && value.trim() != "--") {
                 if escapes_non_path_value_with(value, opts, reading) {
                     return Some(value);
                 }
@@ -8830,14 +8969,14 @@ pub fn proxied_escaping_word_with<'a>(argv: &'a [String], opts: EscapeOptions, n
             continue;
         }
         if let Some((value, reading)) = argv.get(i + 1).zip(reading) {
-            if value == "--" {
+            if value.trim() == "--" {
                 return argv[i + 2..].iter().find(|word| escapes_with(word, opts));
             }
-            let escapes = if value.starts_with('-') { escapes_with(value, opts) } else { escapes_non_path_value_with(value, opts, reading) };
+            let escapes = if dashed(value) { escapes_with(value, opts) } else { escapes_non_path_value_with(value, opts, reading) };
             if escapes {
                 return Some(value);
             }
-            unknown_flag |= value.starts_with('-');
+            unknown_flag |= dashed(value);
             i += 2;
             continue;
         }
@@ -8846,13 +8985,13 @@ pub fn proxied_escaping_word_with<'a>(argv: &'a [String], opts: EscapeOptions, n
                 return Some(word);
             }
             if let Some(value) = argv.get(i + 1) {
-                if value == "--" {
+                if value.trim() == "--" {
                     return argv[i + 2..].iter().find(|word| escapes_with(word, opts));
                 }
                 if escapes_with(value, opts) {
                     return Some(value);
                 }
-                unknown_flag |= value.starts_with('-');
+                unknown_flag |= dashed(value);
             }
             i += 2;
             continue;
@@ -8861,14 +9000,14 @@ pub fn proxied_escaping_word_with<'a>(argv: &'a [String], opts: EscapeOptions, n
             Some((name, value)) if name.starts_with("--") => reading_of(name).map(|reading| (value, reading)),
             _ => None,
         };
-        let short = active.iter().filter(|(flag, _)| flag.len() == 2).find_map(|(flag, reading)| word.strip_prefix(*flag).map(|value| (value, *reading))).filter(|(value, _)| !value.is_empty());
+        let short = active.iter().filter(|(flag, _)| flag.len() == 2).find_map(|(flag, reading)| word.strip_prefix(*flag).map(|value| (value, *reading))).filter(|(value, _)| !value.trim().is_empty());
         let escapes = match (long, short) {
             (Some((value, reading)), _) => escapes_non_path_value_with(value, opts, reading),
             (None, Some((value, reading))) => {
                 escapes_non_path_value_with(value, opts, reading) || without_leading_blanks(value).strip_prefix(['=', ':']).is_some_and(|rest| escapes_non_path_value_with(rest, opts, reading))
             }
             (None, None) => {
-                if word.starts_with('-') && word != "-" {
+                if dashed(word) && word != "-" {
                     unknown_flag |= !positionals.as_ref().is_some_and(|positionals| positionals.attached(word));
                 }
                 positional_escapes(word)
@@ -9100,7 +9239,8 @@ fn expands_to_path(bytes: &[u8], opts: EscapeOptions) -> bool {
 /// way through: a space after the `:`.
 pub fn escape_reason(word: &str) -> String {
     let mut reason = format!("`{word}` names a path outside this run's own folder: a call from another machine or a sandbox never reaches the host's files");
-    if word.starts_with('-') && !word.starts_with("--") {
+    let flag = from_flag(word);
+    if flag.starts_with('-') && !flag.starts_with("--") {
         reason.push_str(". If it is a flag with its value attached, pass a flag's value as its own word (`-R owner/repo`)");
     }
     if word.contains(tab_or_break) {
@@ -9370,8 +9510,8 @@ pub fn whole_value_pattern(pattern: &str) -> String {
 /// What a parameter's value must be whoever declares it: not empty (one
 /// not set is left out), at most [`TRIGGER_PARAM_LEN_MAX`] bytes, on one
 /// line with no control character (a tab or a NUL included), and never
-/// starting with `-`, where it would read as a flag, but for a whole
-/// number.
+/// starting with `-`, whitespace before it or not (a CLI may trim it),
+/// where it would read as a flag, but for a whole number.
 pub fn trigger_param_text_ok(name: &str, value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err(format!("the parameter `{name}` is empty: leave it out instead"));
@@ -9382,7 +9522,7 @@ pub fn trigger_param_text_ok(name: &str, value: &str) -> Result<(), String> {
     if value.chars().any(char::is_control) {
         return Err(format!("the parameter `{name}` holds no line break, tab, NUL or other control character"));
     }
-    if value.starts_with('-') && !whole_number(value) {
+    if value.trim_start().starts_with('-') && !whole_number(value) {
         return Err(format!("the parameter `{name}` starts with `-`, which would read as a flag"));
     }
     Ok(())
@@ -9414,7 +9554,7 @@ impl TriggerParamSpec {
             TriggerParamKind::Boolean if value != "true" && value != "false" => return Err(format!("the parameter `{name}` is `true` or `false`")),
             _ => {}
         }
-        if !in_json && value.starts_with('-') && (self.kind != TriggerParamKind::Integer || self.flag.is_none()) {
+        if !in_json && value.trim_start().starts_with('-') && (self.kind != TriggerParamKind::Integer || self.flag.is_none()) {
             return Err(format!("the parameter `{name}` starts with `-`, which would read as a flag"));
         }
         if self.kind == TriggerParamKind::String {
@@ -9619,7 +9759,7 @@ pub fn fill_trigger_args(
     specs: &BTreeMap<String, TriggerParamSpec>,
     json_args: &BTreeMap<String, serde_json::Value>,
 ) -> Result<Vec<String>, String> {
-    if cursor.starts_with('-') || cursor.contains(['\n', '\r', '\0']) {
+    if cursor.trim_start().starts_with('-') || cursor.contains(['\n', '\r', '\0']) {
         return Err(format!("cursor {cursor:?} starts with - or holds a line break or NUL"));
     }
     let mut out: Vec<String> = Vec::with_capacity(args.len());
@@ -9760,7 +9900,7 @@ impl TriggerHow {
         for template in self.json_args.values() {
             json_params(template, self.cursor_start.is_some())?;
         }
-        if self.cursor_start.as_deref().is_some_and(|start| start.is_empty() || start.len() > crate::TRIGGER_KEY_MAX || start.starts_with('-') || start.chars().any(char::is_control)) {
+        if self.cursor_start.as_deref().is_some_and(|start| start.is_empty() || start.len() > crate::TRIGGER_KEY_MAX || start.trim_start().starts_with('-') || start.chars().any(char::is_control)) {
             return Err("cursor_start is one line, not empty, and starts with no `-`".into());
         }
         Ok(())
@@ -11961,7 +12101,7 @@ mod tests {
         for good in ["octo/app", "a b; rm -rf", "$(id)", "x=1", "naïve", "{cursor}", "a-b"] {
             assert!(check(&a_param(String), good).is_ok(), "one argument, never a shell's: {good:?}");
         }
-        for bad in ["", "-x", "--hostname=evil", "-1", "a\nb", "a\rb", "a\tb", "a\0b", "\u{85}", "/etc/passwd", "~/.ssh", "../x", "a/../../b", "file:/etc/hosts", "x=/etc/passwd"] {
+        for bad in ["", "-x", "--hostname=evil", "-1", "a\nb", "a\rb", "a\tb", "a\0b", "\u{85}", " -x", "\u{a0}--hostname=evil", "\u{2003}-1", " - x", "/etc/passwd", "~/.ssh", "../x", "a/../../b", "file:/etc/hosts", "x=/etc/passwd"] {
             assert!(check(&a_param(String), bad).is_err(), "{bad:?}");
         }
         // Its length, in bytes: the default, its own, and never past the most.
@@ -11976,7 +12116,7 @@ mod tests {
         let flagged = TriggerParamSpec { flag: Some("--offset".into()), ..a_param(Integer) };
         assert!(check(&flagged, "-5").is_ok() && check(&flagged, "42").is_ok());
         assert!(check(&a_param(Integer), "-5").is_err(), "a word of its own would read as a flag");
-        for bad in ["042", "+42", "4.2", "1e3", "x", " 4", "99999999999999999999"] {
+        for bad in ["042", "+42", "4.2", "1e3", "x", " 4", " -4", "99999999999999999999"] {
             assert!(check(&flagged, bad).is_err(), "{bad:?}");
         }
         assert!(check(&a_param(Boolean), "true").is_ok() && check(&a_param(Boolean), "false").is_ok());
@@ -12097,6 +12237,8 @@ mod tests {
             serde_json::json!({ "json_args": { "Body": {} } }),
             serde_json::json!({ "json_args": { "body": { "a": "{param:x} {cursor}" } } }),
             serde_json::json!({ "cursor_start": "-1" }),
+            serde_json::json!({ "cursor_start": " -1" }),
+            serde_json::json!({ "cursor_start": "\u{a0}--all" }),
             serde_json::json!({ "cursor_start": "" }),
         ] {
             assert!(how(bad.clone()).check().is_err(), "{bad}");
@@ -12768,6 +12910,7 @@ mod tests {
             "-temporary-account.x=1",
             "-ab.c",
             "-d1.5",
+            " --a.b",
         ] {
             let call = v(&["run", "req.bru", bad]);
             assert_eq!(dotted_flag(&call).map(String::as_str), Some(bad), "{bad} passed");
@@ -12788,7 +12931,7 @@ mod tests {
             "-.5",
             "-x=a.b",
             "-d",
-            " --a.b",
+            " - see a.b",
             "",
         ] {
             assert!(dotted_flag(&v(&["run", ok])).is_none(), "{ok:?} refused");
@@ -12881,6 +13024,336 @@ mod tests {
             assert!(check_argv(&argv).is_ok(), "{why}: a caller passes it");
         }
         assert!(!passes_flag("--sandboxed\nx", "--sandbox") && !passes_flag("--sand\nbox", "--sandbox"), "the exact rule folds nothing");
+    }
+
+    /// The whitespace a CLI that trims its words (Go's `strings.TrimSpace`)
+    /// drops around one: ASCII and Unicode, alone and mixed.
+    const PADS: [&str; 12] = [" ", "\t", "\n", "\r", "\r\n", "\u{b}", "\u{85}", "\u{a0}", "\u{2003}", "\u{2028}", "\u{3000}", " \t\u{a0}\u{3000}"];
+
+    /// `word` with each of [`PADS`] before it, after it and on both sides.
+    fn padded(word: &str) -> Vec<String> {
+        PADS.iter().flat_map(|pad| [format!("{pad}{word}"), format!("{word}{pad}"), format!("{pad}{word}{pad}")]).collect()
+    }
+
+    /// Text given as a value that starts with a dash past its blanks and is
+    /// no flag to any CLI: a dash, then whitespace, or dashes alone.
+    const PADDED_TEXT: [&str; 10] = [" - fix the login flag", "\n- serve\n- login", "\n--- \ntitle: x", "\n---\nserve: true\n---", " -- serve the page", " -\u{a0}serve", " -", " --", "\t---", "  "];
+
+    /// A blocked flag with whitespace around it is what `urfave/cli` v3
+    /// reads as the flag itself: refused in every form its bare self is, by
+    /// the exact and the normalized rule, before or after a `--`.
+    #[test]
+    fn a_blocked_flag_with_whitespace_around_it_is_refused_as_its_bare_self() {
+        let none: Vec<String> = Vec::new();
+        let rules = flag_rules(&["--serve", "-install-autocomplete", "--login", "-l"]);
+        for (word, flag) in [
+            ("--serve", "--serve"),
+            ("--SERVE", "--serve"),
+            ("--serve=true", "--serve"),
+            ("--serve= x", "--serve"),
+            ("--serve:x", "--serve"),
+            ("--serve\u{2028}x", "--serve"),
+            ("-install-autocomplete", "-install-autocomplete"),
+            ("-install-autocomplete=true", "-install-autocomplete"),
+            ("--login", "--login"),
+            ("--login=other", "--login"),
+            ("-l", "-l"),
+            ("-l=other", "-l"),
+            ("-lother", "-l"),
+            ("-al", "-l"),
+        ] {
+            for spelt in std::iter::once(word.to_owned()).chain(padded(word)) {
+                assert!(is_flag_word(&spelt), "{spelt:?}");
+                for call in [vec![spelt.clone()], vec!["scan".into(), spelt.clone(), "x".into()], vec!["--".into(), spelt.clone()], vec![" -- ".into(), spelt.clone()], vec!["\u{a0}--".into(), "scan".into(), spelt.clone()]] {
+                    let hit = blocked_flag(&rules, &none, &none, &call).unwrap_or_else(|| panic!("{call:?} runs"));
+                    // `-install-autocomplete` and `-login` hold an `l` too:
+                    // whichever rule is first, never none.
+                    assert!(hit.flag == flag || hit.flag == "-l", "{call:?}: {}", hit.flag);
+                }
+            }
+        }
+        // A one-letter flag keeps its case, and its value is not read.
+        for word in ["-L", "-s=l", "--l", "--lo", "--serve-dir", "--xserve", "-"] {
+            for spelt in std::iter::once(word.to_owned()).chain(padded(word)) {
+                assert!(blocked_flag(&rules, &none, &none, std::slice::from_ref(&spelt)).is_none(), "{spelt:?}");
+            }
+        }
+        let folded = flag_rules(&["--allow-net", "-L"]);
+        for word in ["--allowNet", "--allow_net=x", "-allownet", "--ALLOW.NET:x", "--L", "--L=x"] {
+            for spelt in padded(word) {
+                assert!(normalized_blocked_flag(&folded, &none, &none, std::slice::from_ref(&spelt)).is_some(), "{spelt:?}");
+            }
+        }
+        // A run's own config file flag is held by the same rule.
+        let config = SecretConfigFileSpec { flag: "--config=".into(), ..SecretConfigFileSpec::default() };
+        for spelt in padded("--config=/tmp/x") {
+            assert!(secret_config_flag_override(&config, &none, &none, std::slice::from_ref(&spelt)).is_some(), "{spelt:?}");
+        }
+    }
+
+    /// Whitespace inside a word is the word's own: text that only starts
+    /// like a flag past its blanks (a list item, front matter) is none, and
+    /// neither is a word holding a flag's name further in.
+    #[test]
+    fn padded_text_that_is_no_flag_still_runs() {
+        let none: Vec<String> = Vec::new();
+        let rules = flag_rules(&["--serve", "-serve", "--login", "-l", "-f", "-s", "-t"]);
+        for text in PADDED_TEXT.into_iter().chain([" fix --serve", "the --login flag ", "\nserve -l\n", " a-l", "\u{200b}--serve"]) {
+            assert!(!is_flag_word(text), "{text:?}");
+            for call in [v(&["commit", "-m", text]), v(&["commit", "--message", text, "--", text]), v(&[text])] {
+                assert!(blocked_flag(&rules, &none, &none, &call).is_none(), "{call:?}");
+                assert!(normalized_blocked_flag(&rules, &none, &none, &call).is_none(), "{call:?}");
+                assert!(dotted_flag(&call).is_none(), "{call:?}");
+            }
+        }
+        // A value attached to another flag is never read for one.
+        assert!(blocked_flag(&rules, &none, &none, &v(&["--body= --serve", "--title=\n-l"])).is_none());
+        assert!(dotted_flag(&v(&["\n- see report.json", " -1.5", "\t-.5 ", " --env=prod.env"])).is_none());
+        // As written, a word starting with a dash is read as it ever was.
+        assert!(is_flag_word("- item") && is_flag_word("-- note") && !is_flag_word("--") && !is_flag_word("-"));
+    }
+
+    /// Reading a word trimmed only ever adds a refusal: whatever a vector
+    /// runs or passes as written, it does with whitespace around any word.
+    #[test]
+    fn whitespace_around_a_word_never_hides_a_blocked_subcommand() {
+        let none: Vec<String> = Vec::new();
+        let blocked = vec![v(&["listen"]), v(&["pr", "checkout"])];
+        for call in [
+            v(&["listen"]),
+            v(&["LISTEN", "x"]),
+            v(&["--live", "listen"]),
+            v(&["--pair", "a", "b", "listen"]),
+            v(&["--pair=a", "b", "listen"]),
+            v(&["--", "listen"]),
+            v(&["-", "listen"]),
+            v(&["", "listen"]),
+            v(&["pr", "checkout", "3"]),
+            v(&["pr", "-R", "o/r", "checkout"]),
+            v(&["-v", "x", "pr", "checkout"]),
+        ] {
+            assert!(blocked_prefix(&blocked, &none, &none, &call).is_some(), "{call:?}");
+            for at in 0..call.len() {
+                for spelt in padded(&call[at]) {
+                    let mut call = call.clone();
+                    call[at] = spelt;
+                    assert!(blocked_prefix(&blocked, &none, &none, &call).is_some(), "{call:?}");
+                }
+            }
+        }
+        // A blank word is skipped as an empty one is.
+        assert!(blocked_prefix(&blocked, &none, &none, &v(&[" ", "\u{a0}", "listen"])).is_some());
+        assert!(blocked_prefix(&blocked, &none, &none, &v(&["pr", "\t", "checkout"])).is_some());
+        // Only a word in a subcommand's place: another word before it, or
+        // one that only holds its name, runs.
+        for call in [v(&["pr", "list", " listen "]), v(&["note", "add", "\nlisten\n"]), v(&[" listen to this"]), v(&["pr", "view", " checkout"]), v(&["\u{a0}listeners"])] {
+            assert!(blocked_prefix(&blocked, &none, &none, &call).is_none(), "{call:?}");
+        }
+        // A flag's scope is read the same way, and so is what the hub follows.
+        let scoped = [BlockedFlagRule { subcommand: Some(v(&["alias", "set"])), flag: "--shell".into() }];
+        assert!(blocked_flag(&scoped, &none, &none, &v(&["alias", " set", "\t--shell"])).is_some());
+        assert!(blocked_flag(&scoped, &none, &none, &v(&["alias", "list", " --shell"])).is_none());
+        assert!(runs_subcommand(&v(&[" spend-request", "create\n"]), &["spend-request", "create"]));
+        assert!(starts_with_flag(&v(&[" ", "\t-v", "listen"])) && !starts_with_flag(&v(&[" listen", "-v"])));
+    }
+
+    /// A level's list is earned by the exact words alone: whitespace around
+    /// one never makes it a listed one, nor hides a flag ahead of it.
+    #[test]
+    fn a_padded_word_never_earns_a_levels_leave() {
+        let allowed = vec![v(&["scan"]), v(&["pr", "list"])];
+        assert!(allowlisted(&allowed, &v(&["scan", "."])) && allowlisted(&allowed, &v(&["pr", "list", " text "])));
+        for word in padded("scan") {
+            assert!(!allowlisted(&allowed, &[word.clone(), ".".into()]), "{word:?}");
+        }
+        for word in padded("list") {
+            assert!(!allowlisted(&allowed, &["pr".into(), word.clone()]), "{word:?}");
+        }
+        for word in padded("-v").into_iter().chain(padded("--")).chain(padded("-")).chain(PADS.map(str::to_owned)) {
+            assert_eq!(allowlist_start(std::slice::from_ref(&word)).is_none(), !word.trim().is_empty(), "{word:?}");
+            assert!(!allowlisted(&allowed, &[word.clone(), "scan".into()]), "{word:?}");
+        }
+        let rules = IntegrationTierRules { read_only: Some(allowed), ..IntegrationTierRules::default() };
+        assert!(tier_allows(&rules, CapabilityTier::ReadOnly, CapabilityTier::Standard, &v(&[" scan"])).is_err());
+    }
+
+    /// The values inside a padded flag word are read as its bare self's:
+    /// prefixes, suffixes, dotted names and host paths.
+    #[test]
+    fn a_padded_flags_values_and_dots_are_read_as_its_bare_selfs() {
+        let prefixes = v(&["|", "https://"]);
+        for word in ["-l|cmd", "-jl|cmd", "--list=|cmd", "--list:|cmd", "-uhttps://x.example"] {
+            for spelt in padded(word) {
+                assert!(blocked_arg_prefix(&prefixes, std::slice::from_ref(&spelt)).is_some(), "{spelt:?}");
+            }
+        }
+        for text in [" - a|b", "\n- see https://x.example", " a|b"] {
+            assert!(blocked_arg_prefix(&prefixes, &v(&["--pattern", text])).is_none(), "{text:?}");
+        }
+        let suffix = |flag: &str| BlockedFlagValueSuffixRule { flag: flag.into(), suffix: "lua".into(), strip_after: v(&["+", "-"]) };
+        let suffixes = [suffix("-t"), suffix("--to")];
+        for (word, next) in [("-t", "./wlua"), ("-st", "wlua+smart"), ("--to", "wlua"), ("--TO", "wlua "), ("--to=wlua", "x"), ("-twlua", "x"), ("-t=wlua+smart", "x")] {
+            for spelt in std::iter::once(word.to_owned()).chain(padded(word)) {
+                assert!(blocked_flag_value_suffix(&suffixes, &[spelt.clone(), next.into()]).is_some(), "{spelt:?} {next:?}");
+            }
+        }
+        assert!(blocked_flag_value_suffix(&suffixes, &v(&[" - about t", "wlua", " -T", "wlua", " --title=wlua"])).is_none());
+        for word in ["--sandbox.x=1", "--no-analytics.x", "-s.x", "-ab.c"] {
+            for spelt in padded(word) {
+                assert!(dotted_flag(std::slice::from_ref(&spelt)).is_some(), "{spelt:?}");
+            }
+        }
+        assert!(dotted_flag(&v(&["-1.5 "])).is_some(), "as written it is no number, as before");
+        let opts = EscapeOptions::default();
+        for word in ["-o/etc/passwd", "-rf/etc/passwd", "--out=/etc/passwd", "--Body-FILE:/etc/passwd", "-o${a.b:-/etc/passwd}"] {
+            for spelt in padded(word) {
+                assert!(escapes_with(&spelt, opts), "{spelt:?}");
+            }
+        }
+        assert!(!escapes_with(" - owner/repo and a/b", opts), "text is no cluster");
+        // A program given the word trimmed opens the parent folder. As the
+        // value of a filter flag it is held to the same.
+        let relaxed = NonPathReading { allow_leading_slash: true, multiple: true };
+        for word in ["..", "a/..", "./..", "-chdir=..", "--dir=..", "-C=.."] {
+            for spelt in std::iter::once(word.to_owned()).chain(padded(word)) {
+                assert!(escapes_with(&spelt, opts), "{spelt:?}");
+            }
+        }
+        assert!(escapes_with(".\t. ", opts) && escapes_non_path_value(".\n. ", opts), "trimmed, then joined");
+        for word in ["..", "a/..", "@..", "/a/.."] {
+            for spelt in padded(word) {
+                assert!(escapes_non_path_value(&spelt, opts), "{spelt:?}");
+                assert!(escapes_non_path_value_with(&spelt, opts, relaxed), "{spelt:?}");
+            }
+        }
+        for text in [".. | .name", ".. | .name ", "wait... ", "a..b ", "...\n", " .. and on ", ". . "] {
+            assert!(!escapes_with(text, opts), "{text:?}");
+            assert!(!escapes_non_path_value(text, opts) && !escapes_non_path_value_with(text, opts, relaxed), "{text:?}");
+        }
+    }
+
+    /// Whitespace around a flag never loosens how the words after it are
+    /// read for a host path.
+    #[test]
+    fn a_padded_flag_earns_no_relaxed_path_reading() {
+        let opts = EscapeOptions::default();
+        let jq = |multiple: bool| [NonPathFlagRule { subcommand: Some(v(&["search", "code"])), flag: "--jq".into(), allow_leading_slash: true, multiple }];
+        let positional = [NonPathPositionalRule { subcommand: v(&["search", "code"]), allow_leading_slash: true, value_flags: v(&["--owner"]) }];
+        let refused = |argv: &[&str], multiple: bool| proxied_escaping_word_with(&v(argv), opts, &jq(multiple), &positional).cloned();
+        assert_eq!(refused(&["search", "code", "/tx/info", "--jq", "/x"], false), None);
+        assert_eq!(refused(&["search", "code", " - item", "/tx/info"], false), None, "text is a positional word");
+        for multiple in [false, true] {
+            for call in [
+                &["search", "code", " --input", "/etc/passwd"][..],
+                &["search", "code", "\t-F", "/etc/passwd"],
+                &["search", "code", " --jq", "/etc/passwd"],
+                &["search", "code", " --jq=/etc/passwd"],
+                &["search", "code", "--jq", " --input", "/etc/passwd"],
+                &["search", "code", "--jq", " -- ", "/etc/passwd"],
+                &["search", "code", "--owner", " -- ", "/etc/passwd"],
+                &["search", "code", "--owner", "\u{a0}--input", "/etc/passwd"],
+                &["search", "code", " -- ", "--jq", "/etc/passwd"],
+                &["search", "code", "--jq", "x", " -- ", "/etc/passwd"],
+            ] {
+                assert!(refused(call, multiple).is_some(), "{call:?} {multiple}");
+            }
+        }
+        // Whitespace alone is no attached value: the next word may be the
+        // flag's, of a rule's value flags and of its filter flags alike.
+        let short_jq = [NonPathFlagRule { subcommand: Some(v(&["search", "code"])), flag: "-q".into(), allow_leading_slash: false, multiple: false }];
+        let short_value = [NonPathPositionalRule { subcommand: v(&["search", "code"]), allow_leading_slash: true, value_flags: v(&["-L"]) }];
+        let refused = |argv: &[&str]| proxied_escaping_word_with(&v(argv), opts, &short_jq, &short_value).cloned();
+        for flag in ["-L", "-q"] {
+            for pad in PADS {
+                let spelt = format!("{flag}{pad}");
+                assert_eq!(refused(&["search", "code", &spelt, "/etc/passwd"]).as_deref(), Some("/etc/passwd"), "{spelt:?}");
+            }
+        }
+        for attached in ["-L30", "-L30 ", "-q.x", "-q .x"] {
+            assert_eq!(refused(&["search", "code", attached, "/tx/info"]), None, "{attached:?}");
+        }
+    }
+
+    /// A binding holds against a padded spelling of its own flag, its
+    /// subcommand or a `--`, and no padded `unless_flag` lifts it.
+    #[test]
+    fn a_padded_word_never_unbinds_a_profiles_argument() {
+        let bind = vec![ArgBinding { subcommand: v(&["session", "start"]), flag: "--browser".into(), value: "b-2".into(), unless_flag: Some("--session".into()) }];
+        let bound = |argv: &[&str]| bind_args(&bind, &[], &[], &v(argv));
+        for spelt in padded("--browser").into_iter().chain(padded("--browser=b-9")) {
+            assert!(bound(&["session", "start", &spelt, "b-9"]).is_err(), "{spelt:?}");
+        }
+        assert_eq!(bound(&["session", " start", "x"]).unwrap(), v(&["session", " start", "--browser", "b-2", "x"]));
+        assert_eq!(bound(&["session", "start", " -- ", "x"]).unwrap(), v(&["session", "start", "--browser", "b-2", " -- ", "x"]));
+        assert_eq!(bound(&[" -- ", "session", "start"]).unwrap(), v(&["--browser", "b-2", " -- ", "session", "start"]), "never behind what may end the flags");
+        assert_eq!(bound(&["session", "start", " --session", "s-1"]).unwrap(), v(&["session", "start", "--browser", "b-2", " --session", "s-1"]));
+        for named in [&["--session", "s-1"][..], &["--session=s-1"], &["--session=a b"], &["--SESSION", "s-1"]] {
+            let call = [&["session", "start"][..], named].concat();
+            assert_eq!(bound(&call).unwrap(), v(&call), "the flag itself lifts it");
+        }
+        let holds = |bind: &[ArgBinding], rest: &[&str]| {
+            let call = [&["session", "start"][..], rest].concat();
+            let want = [&["session", "start", "--browser", "b-2"][..], rest].concat();
+            assert_eq!(bind_args(bind, &[], &[], &v(&call)).unwrap(), v(&want), "{rest:?}");
+        };
+        // No spelling a CLI may not read as the flag lifts it.
+        for spelt in padded("--session").into_iter().chain(padded("--session=s-1")) {
+            holds(&bind, &[&spelt, "s-1"]);
+        }
+        for spelt in ["--session\n=s-1", "--session\r=s-1", "--session\u{2028}=s-1", "--session\u{2029}x", "--session =s-1", "--session:s-1", "--sess\nion"] {
+            holds(&bind, &[spelt, "s-1"]);
+        }
+        // Nor the flag behind a `--`, bare or padded.
+        for end in std::iter::once("--".to_owned()).chain(padded("--")) {
+            holds(&bind, &[&end, "--session", "s-1"]);
+            holds(&bind, &[&end, "--session=s-1"]);
+        }
+        // A one-letter flag, alone or in a cluster.
+        let short = vec![ArgBinding { unless_flag: Some("-s".into()), ..bind[0].clone() }];
+        for named in [&["-s", "s-1"][..], &["-s=s-1"], &["-vs", "s-1"], &["-ss-1"]] {
+            let call = [&["session", "start"][..], named].concat();
+            assert_eq!(bind_args(&short, &[], &[], &v(&call)).unwrap(), v(&call));
+        }
+        for spelt in padded("-s").into_iter().chain(padded("-vs")).chain(["-s\n=s-1", "-v\ns", "-v s", "-S", "--s", "-v=s"].map(str::to_owned)) {
+            holds(&short, &[&spelt, "s-1"]);
+        }
+        for end in std::iter::once("--".to_owned()).chain(padded("--")) {
+            holds(&short, &[&end, "-s", "s-1"]);
+        }
+    }
+
+    /// A refused short flag is told to pass its value as its own word, with
+    /// whitespace around it or not; a refused path is not.
+    #[test]
+    fn a_padded_short_flag_keeps_its_attached_value_hint() {
+        const HINT: &str = "pass a flag's value as its own word";
+        for word in std::iter::once("-Rowner/repo".to_owned()).chain(padded("-Rowner/repo")) {
+            assert!(escapes(&word) && escape_reason(&word).contains(HINT), "{word:?}");
+        }
+        for word in ["../secret", " /etc/passwd", "--out=/etc/x", " --out=/etc/x", " - see a/../x"] {
+            assert!(escapes(word) && !escape_reason(word).contains(HINT), "{word:?}");
+        }
+    }
+
+    /// Asking for a card is read past whitespace; naming the private file it
+    /// goes to is not, as the CLI may not read it.
+    #[test]
+    fn a_padded_include_asks_for_a_card_and_a_padded_output_file_names_none() {
+        for spelt in padded("--include") {
+            assert!(includes_card(&[spelt.clone(), "card".into()]), "{spelt:?}");
+        }
+        for spelt in padded("--include=shipping,card") {
+            assert!(includes_card(std::slice::from_ref(&spelt)), "{spelt:?}");
+        }
+        assert_eq!(output_file(&v(&["--include", "card", " --output-file", "/tmp/c.json"])), None);
+        // Nor is one behind a `--`, bare or padded, which may end the flags.
+        for end in std::iter::once("--".to_owned()).chain(padded("--")) {
+            let call = v(&["--include", "card", &end, "--output-file", "/tmp/c.json"]);
+            assert_eq!(output_file(&call), None, "{end:?}");
+            assert!(!names_flag(&call, "--output-file") && names_flag(&call, "--include"), "{end:?}");
+            assert_eq!(output_file(&v(&["--output-file", "/tmp/c.json", &end, "x"])), Some("/tmp/c.json"), "{end:?}");
+            assert!(includes_card(&v(&[&end, "--include", "card"])), "asking is read past it: {end:?}");
+        }
     }
 
     /// `aliyun` splits a flag word at `=` or `:` (`--process-command:sh`
@@ -15282,7 +15755,7 @@ mod tests {
         assert_eq!(substitute_cursor(&words(&["list", "{cursor}"]), "").unwrap(), words(&["list"]), "a subcommand is never dropped");
         assert_eq!(substitute_cursor(&words(&["search", "--created", ">{cursor}", "--limit", "100"]), "").unwrap(), words(&["search", "--limit", "100"]));
         assert_eq!(substitute_cursor(&words(&["api", "--raw-field", "created_after={cursor}", "--raw-field", "per_page=100"]), "").unwrap(), words(&["api", "--raw-field", "per_page=100"]));
-        for bad in ["-x", "--all", "a\nb", "a\rb", "a\0b"] {
+        for bad in ["-x", "--all", " -x", "\t--all", "\u{a0}--all", "a\nb", "a\rb", "a\0b"] {
             assert!(substitute_cursor(&args, bad).is_err(), "{bad:?}");
         }
     }

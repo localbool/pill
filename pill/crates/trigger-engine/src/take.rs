@@ -34,7 +34,8 @@ pub fn id_key(id: &str) -> String {
     if key.len() <= TRIGGER_KEY_MAX { key } else { format!("idsha256:{}", sha256_hex(id)) }
 }
 
-/// A cursor a later run may be given: never one read as a flag, nor one
+/// A cursor a later run may be given: never one read as a flag (whitespace
+/// before its dash or not, as a CLI may trim it), nor one
 /// naming a path a call held in its sandbox is refused, under the run's own
 /// switches and this machine's OS (`opts`,
 /// [`pill_proto::integrations_exec::escapes_with`]: a bare `$NAME` where the
@@ -42,7 +43,7 @@ pub fn id_key(id: &str) -> String {
 /// Windows): kept, it would have every later poll refused until a reset.
 pub fn cursor_ok(cursor: &str, opts: EscapeOptions) -> bool {
     !cursor.is_empty()
-        && !cursor.starts_with('-')
+        && !cursor.trim_start().starts_with('-')
         && cursor.len() <= TRIGGER_KEY_MAX
         && !cursor.chars().any(char::is_control)
         && !pill_proto::integrations_exec::escapes_with(cursor, opts)
