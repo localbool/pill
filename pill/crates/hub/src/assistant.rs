@@ -611,11 +611,12 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
                     pieces = read.into_iter().map(|p| serde_json::to_value(&p).unwrap_or(Value::Null)).collect();
                 }
                 // In the chat, what the thread sent on a channel is what was said to them: its
-                // `channel.send`s as the record kept them, from the oldest piece read on when there are
-                // older pieces still (an earlier page brings those before it).
+                // `channel.send`s as the record kept them, from about the oldest piece read on when there
+                // are older pieces still (`sent_window_from`; an earlier page brings those before it), and
+                // `sent_from` says from when exactly. A thread `before` leaves out is not read for them.
                 // Its sub-threads' sends too (`conversation_sends`): a helper may have written them on
                 // this conversation's line, though the helper is never listed among their threads.
-                let sent = match agent {
+                let sent = match agent || before.is_none() {
                     true => None,
                     false => {
                         let root = t.id.clone();
@@ -625,13 +626,16 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
                             .read(move |store| conversation_sends(store, &root, owners.as_ref(), |c| sight.as_ref().is_none_or(|s| s.sees_thread(c))))
                             .await
                             .map_err(|err| err.to_string())?;
-                        let from = if more { pieces.first().and_then(|p| p["at"].as_i64()) } else { None };
-                        Some(sent_json(&events, from))
+                        let from = sent_window_from(&pieces, more, with.now);
+                        Some((sent_json(&events, from), from))
                     }
                 };
                 let mut entry = thread_entry(t, current.contains(&t.id));
-                if let Some(sent) = sent {
+                if let Some((sent, from)) = sent {
                     entry["sent"] = Value::Array(sent);
+                    if let Some(from) = from {
+                        entry["sent_from"] = json!(from);
+                    }
                 }
                 entry["pieces"] = Value::Array(pieces);
                 entry["more"] = Value::Bool(more);
@@ -711,6 +715,25 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
         }
         other => Err(format!("`{other}` is not one of the reads")),
     }
+}
+
+/// How far (ms) a node's clock and the hub's may disagree before a page of a
+/// chat leaves out a send of its own ([`sent_window_from`]).
+const SENT_SKEW_MS: i64 = 60_000;
+
+/// From when on a page's sends are read: none (every one) with no older
+/// pieces left, else from its oldest piece on. A send is stamped by the hub's
+/// clock and a piece by its node's, so it is `SENT_SKEW_MS` earlier than that
+/// piece, and earlier still by as much as the page's newest piece is ahead of
+/// the hub's now. Never before 0, unless the piece itself is.
+fn sent_window_from(pieces: &[Value], more: bool, hub_now: i64) -> Option<i64> {
+    if !more {
+        return None;
+    }
+    let oldest = pieces.first().and_then(|p| p["at"].as_i64())?;
+    let newest = pieces.last().and_then(|p| p["at"].as_i64()).unwrap_or(oldest);
+    let ahead = if hub_now > 0 { newest.saturating_sub(hub_now).max(0) } else { 0 };
+    Some(oldest.saturating_sub(ahead).saturating_sub(SENT_SKEW_MS).max(oldest.min(0)))
 }
 
 /// What a thread sent on a channel (`channel.sent` events), oldest first, as
@@ -1427,6 +1450,31 @@ mod tests {
         assert_eq!(sent[3]["attachments"], json!(["brief.png"]));
         let page = sent_json(&events, Some(400));
         assert_eq!(page.iter().map(|s| s["seq"].as_u64().unwrap()).collect::<Vec<_>>(), [4, 5], "only from the oldest piece read on");
+    }
+
+    #[test]
+    fn a_pages_sends_go_back_past_its_oldest_piece_by_what_the_two_clocks_may_disagree() {
+        const T: i64 = 1_900_000_000_000;
+        let at = |times: &[i64]| times.iter().map(|at| json!({ "at": at })).collect::<Vec<_>>();
+        let page = at(&[T, T + 5_000, T + 10_000]);
+        // Everything of the thread is there: every send, whenever.
+        assert_eq!(sent_window_from(&page, false, T + 10_000), None);
+        // The node's clock at the hub's or behind it: the margin alone, for an earlier page long past too.
+        for now in [T + 10_000, T + 12_000, T + 86_400_000] {
+            assert_eq!(sent_window_from(&page, true, now), Some(T - 60_000), "{now}");
+        }
+        // Three minutes ahead of the hub: that much further.
+        assert_eq!(sent_window_from(&page, true, T + 10_000 - 180_000), Some(T - 180_000 - 60_000));
+        // No clock of the hub's to go by, one piece, none, and one that says no time.
+        assert_eq!(sent_window_from(&page, true, 0), Some(T - 60_000));
+        assert_eq!(sent_window_from(&at(&[T]), true, T), Some(T - 60_000));
+        assert_eq!(sent_window_from(&[], true, T), None);
+        assert_eq!(sent_window_from(&[json!({ "seq": 1 })], true, T), None);
+        assert_eq!(sent_window_from(&[json!({ "at": T }), json!({ "seq": 2 })], true, T), Some(T - 60_000));
+        // Never before the epoch for a piece after it, nor past any number.
+        assert_eq!(sent_window_from(&at(&[1_000]), true, 2_000), Some(0));
+        assert_eq!(sent_window_from(&at(&[-5]), true, 2_000), Some(-5));
+        assert_eq!(sent_window_from(&at(&[i64::MIN, i64::MAX]), true, 1), Some(i64::MIN));
     }
 
     fn on_line(id: &str, name: &str, address: &str, kind: &str, tier: Tier) -> Contact {

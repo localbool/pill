@@ -56,8 +56,14 @@ test("a read that does not reach back into the page (a device long asleep) leave
   assert.deepEqual([late.more, late.cursors], [true, { a: 301 }]);
   const filled = L.withEarlier(late, read(thread("a", 101, 300, { more: true })), late.cursors);
   assert.deepEqual(texts(filled), range("a", 1, 500));
-  // Next to it, or steps of the thread's own between (nothing said here): not one skipped, so nothing to read again.
-  assert.deepEqual(L.withLatest(whole, read(thread("a", 101, 300, { more: true }))).cursors, {});
+  // Only next to it: a send made between the two would be in neither, so its place is kept for Earlier messages.
+  const next = L.withLatest(whole, read(thread("a", 101, 300, { more: true })));
+  assert.deepEqual([next.more, next.cursors], [true, { a: 101 }]);
+  const between = L.withEarlier(next, read(thread("a", 1, 100, { sent: [send(1, 1005, "Between")] })), next.cursors);
+  assert.deepEqual([texts(between), between.more, between.cursors], [[...range("a", 1, 100), "Between", ...range("a", 101, 300)], false, {}]);
+  // One piece in both, or steps of the thread's own there (nothing said here): not one skipped, so nothing to read again.
+  const over = L.withLatest(whole, read(thread("a", 100, 299, { more: true })));
+  assert.deepEqual([over.more, over.cursors], [false, {}]);
   const quiet = read(thread("a", 1, 100, { said: (seq) => seq < 5 }));
   assert.deepEqual(L.withLatest(quiet, read(thread("a", 90, 289, { more: true, said: (seq) => seq > 280 }))).cursors, {});
 });
@@ -71,6 +77,37 @@ test("earlier messages that come once the page has moved on go in it as it is, a
   // Two presses at once: the one answered last never takes the place back.
   const once = L.withEarlier(asked, read(thread("a", 98, 100, { more: true })), asked.cursors);
   assert.deepEqual(L.withEarlier(once, read(thread("a", 98, 100, { more: true })), asked.cursors).cursors, { a: 98 });
+});
+
+test("earlier messages of a thread gone meanwhile bring none of it back: its messages, its sends and its place", () => {
+  const asked = read(thread("a", 101, 103, { more: true }), thread("b", 301, 303, { more: true }));
+  const older = read(thread("a", 98, 100), thread("b", 298, 300, { more: true, sent: [send(4, 2995, "Sent on b")] }));
+  assert.deepEqual([older.more, older.cursors], [true, { b: 298 }], "the premise: b has more yet");
+  const gone = L.withLatest(asked, read(thread("a", 102, 104, { more: true })));
+  for (const cursors of [asked.cursors, undefined]) {
+    const page = L.withEarlier(gone, older, cursors);
+    assert.deepEqual(texts(page), range("a", 98, 104));
+    assert.deepEqual([page.more, page.cursors], [false, {}], "nothing is left to read");
+  }
+  // Another with more yet keeps its place, and the button.
+  const both = L.withEarlier(gone, read(thread("a", 98, 100, { more: true }), thread("b", 298, 300, { more: true })), asked.cursors);
+  assert.deepEqual([both.more, both.cursors], [true, { a: 98 }]);
+  // Every thread of theirs gone.
+  const none = L.withEarlier({ ...asked, messages: [], threads: [], cursors: {}, more: false }, older, asked.cursors);
+  assert.deepEqual([none.messages, none.more, none.cursors], [[], false, {}]);
+  // A page that names no threads takes all it is given, as ever.
+  const flat = L.withEarlier({ messages: [], more: true }, older);
+  assert.deepEqual([flat.messages.length, flat.more, flat.cursors], [7, true, { b: 298 }]);
+  assert.equal(L.withEarlier({ messages: [], more: true }, { messages: [], more: true }).more, true, "nor does an answer that names none");
+});
+
+test("a thread read to its start while its earlier messages were on their way is not given its place back", () => {
+  const asked = read(thread("a", 101, 103, { more: true }), thread("b", 301, 303, { more: true }));
+  const settled = L.withLatest(asked, read(thread("a", 90, 103), thread("b", 301, 303, { more: true })));
+  assert.deepEqual(settled.cursors, { b: 301 }, "the premise");
+  const page = L.withEarlier(settled, read(thread("a", 95, 100, { more: true }), thread("b", 298, 300)), asked.cursors);
+  assert.deepEqual([page.more, page.cursors], [false, {}]);
+  assert.deepEqual(texts(page), [...range("a", 90, 103), ...range("b", 298, 303)]);
 });
 
 test("a flat list (no threads named) is put in too, and says nothing of where it stands", () => {
@@ -167,6 +204,43 @@ test("read for one thread alone: the others are as they were, never by the sends
   // With their agent too, whose answer gives no sends.
   const agent = L.threadFromAnswer({ threads: answer.threads.map(({ sent, ...t }) => t) }, "agent", 50, { contact: NOOR, owner: false }, ["a"]);
   assert.deepEqual([Object.keys(agent.covers), agent.covers.a.sentAt], [["a"], null]);
+});
+
+test("read for some alone, a hub that says no sends of the others: as one that lists them; none of those still there: how the rest are now", () => {
+  const { sent: _, ...unread } = thread("b", 1, 0, { oldest_seq: null, running: true });
+  const only = (threads, ids) => L.threadFromAnswer({ contact: NOOR, view: "messages", threads }, "messages", L.LIVE_LIMIT, { contact: NOOR, owner: false }, ids);
+  const a = thread("a", 103, 104, { more: true, sent: [] });
+  // Its own words are never the chat's, though it is said to have sent nothing: `sent` is there for the one read.
+  a.pieces.push({ seq: 105, at: 1050, entry: { kind: "text", text: "Thinking" } });
+  const latest = only([a, unread], ["a"]);
+  assert.deepEqual(latest, only([a, { ...unread, sent: [send(2, 15, "Long ago on b")] }], ["a"]), "the same from either hub");
+  assert.deepEqual([texts(latest), Object.keys(latest.covers)], [["a 103", "a 104"], ["a"]]);
+  const page = read(thread("a", 101, 103, { more: true, sent: [send(5, 1025, "On a")] }), thread("b", 301, 303, { more: true, sent: [send(6, 3025, "On b")] }));
+  assert.deepEqual(texts(L.withLatest(page, latest)), ["a 101", "a 102", "On a", "a 103", "a 104", "b 301", "b 302", "On b", "b 303"]);
+  // a was taken off just now: asked for, and not there.
+  for (const rest of [unread, { ...unread, sent: [send(6, 3025, "On b")] }]) {
+    const none = only([rest], ["a"]);
+    assert.deepEqual({ ...none, threads: none.threads.map((t) => t.id) }, { messages: [], more: false, threads: ["b"], cursors: {}, newest: {}, covers: {} });
+    const now = L.withLatest(page, none);
+    assert.deepEqual([texts(now), now.more, now.cursors, now.newest], [["b 301", "b 302", "On b", "b 303"], true, { b: 301 }, { b: 303 }]);
+  }
+});
+
+test("a read's sends go back to the time it says, before its first piece; an older hub's, to that piece", () => {
+  const page = read(thread("a", 101, 110, { more: true, sent: [send(1, 1025, "Before"), send(2, 1045, "Gone"), send(3, 1055, "Kept")] }));
+  const again = { more: true, sent: [send(3, 1055, "Kept")] };
+  const now = read(thread("a", 106, 111, { ...again, sent_from: 1040 }));
+  assert.deepEqual(now.covers, { a: { seq: 106, sentAt: 1040 } });
+  const sends = (p) => texts(p).filter((t) => !t.startsWith("a "));
+  assert.deepEqual(sends(L.withLatest(page, now)), ["Before", "Kept"], "one it would hold and does not is gone");
+  // At that very time it is held; from an older hub nothing before its first piece is said to be gone.
+  assert.deepEqual(sends(L.withLatest(page, read(thread("a", 106, 111, { ...again, sent_from: 1045 })))), ["Before", "Kept"]);
+  assert.deepEqual(sends(L.withLatest(page, read(thread("a", 106, 111, { ...again, sent_from: 1046 })))), ["Before", "Gone", "Kept"]);
+  const old = read(thread("a", 106, 111, again));
+  assert.deepEqual([old.covers, sends(L.withLatest(page, old))], [{ a: { seq: 106, sentAt: 1060 } }, ["Before", "Gone", "Kept"]]);
+  // With no sends given it says nothing of them, whatever time it names.
+  const { sent: _, ...bare } = thread("a", 106, 111, { more: true, sent_from: 1040 });
+  assert.equal(L.threadFromAnswer({ threads: [bare] }, "agent").covers.a.sentAt, null);
 });
 
 test("more came in than one live read holds: what it skips is still to be read, and nothing before it goes", () => {
@@ -368,11 +442,15 @@ test("another chat opened, or this one left: what was under way is dropped, its 
 
 // ------------------------------------------------------------------------------- more came in than a live read holds
 
+/** How far before a page's first piece its sends go, on the hub below (assistant.rs `SENT_SKEW_MS`), in its own ticks. */
+const SKEW = 5;
+
 /**
  * An open chat as Approved.tsx keeps it, on a hub that answers as assistant.rs does: `limit` pieces of each thread
- * asked for, and of the others none, with every send they ever made. `fails`: which reads are refused.
+ * asked for with its sends from `SKEW` before the first, and of the others neither. `older`: a hub from before that,
+ * its sends from the first piece on, and of the others every one they ever made. `fails`: which reads are refused.
  */
-function openChat(t, names) {
+function openChat(t, names, { older = false } = {}) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const hub = Object.fromEntries(names.map((id) => [id, { pieces: [], sent: [] }]));
   let clock = 0;
@@ -381,9 +459,11 @@ function openChat(t, names) {
   const answer = ({ before, limit }) => ({
     contact: NOOR, view: "messages",
     threads: Object.entries(hub).map(([id, { pieces, sent }], i) => {
-      const got = !before || id in before ? pieces.slice(-limit) : [];
+      const asked = !before || id in before;
+      const got = asked ? pieces.filter((p) => !before || p.seq < before[id]).slice(-limit) : [];
       const more = got.length >= limit;
-      return { thread: id, origin: "channel", line: "iMessage", state: "asleep", current: true, created_rev: 10 + i, last_line: String(pieces.length), pieces: got, more, oldest_seq: got[0]?.seq ?? null, sent: sent.filter((x) => !more || x.at >= got[0].at) };
+      const from = more ? got[0].at - (older ? 0 : SKEW) : 0;
+      return { thread: id, origin: "channel", line: "iMessage", state: "asleep", current: true, created_rev: 10 + i, last_line: String(pieces.length), pieces: got, more, oldest_seq: got[0]?.seq ?? null, ...(asked || older ? { sent: sent.filter((x) => x.at >= from) } : {}), ...(more && !older ? { sent_from: from } : {}) };
     }),
   });
   const read = async (only, limit) => {
@@ -405,23 +485,32 @@ function openChat(t, names) {
     failed: () => {},
     online: () => on.online,
   });
+  /** Earlier messages pressed: read from the page's cursors and put in it. */
+  const earlier = async () => {
+    const asked = on.page.cursors;
+    const older = L.threadFromAnswer(answer({ before: asked, limit: L.THREAD_LIMIT }), "messages", L.THREAD_LIMIT, { contact: NOOR, owner: false }, Object.keys(asked));
+    on.page = L.withEarlier(on.page, older, asked);
+  };
   const settle = async () => {
     for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
   };
   return {
-    on, live, settle, read,
+    on, live, settle, read, earlier,
     begin: (id) => (hub[id] = { pieces: [], sent: [] }),
     says: (id, text) => add(id, { kind: "message", from: { kind: "contact", contact: NOOR }, via: "iMessage", text }),
     works: (id, n) => { for (let i = 0; i < n; i++) add(id, { kind: "text", text: "..." }); },
     sends: (id, text) => hub[id].sent.push(send(1_000 + clock, ++clock, text)),
+    /** The hub's clock goes on, and nothing is said. */
+    passes: (n) => void (clock += n),
     /** Time goes by, and whatever is read in it is answered. */
     after: async (ms) => (t.mock.timers.tick(ms), settle()),
     shown: () => texts(on.page),
     asks: () => on.asked.splice(0).map(({ only, limit }) => [only, limit]),
   };
 }
-const opened = async (t, ...names) => {
-  const c = openChat(t, names);
+const opened = (t, ...names) => openedOn(t, {}, ...names);
+const openedOn = async (t, hub, ...names) => {
+  const c = openChat(t, names, hub);
   for (const id of names) c.says(id, `${id} first`);
   c.live.open();
   await c.settle();
@@ -452,7 +541,7 @@ test("51 to 199 pieces came in while a read failed: the next one through goes ba
 });
 
 test("as many came in while the line was down and no read had failed: the same, of the thread that moved", async (t) => {
-  for (const n of [50, 51, 199]) {
+  for (const n of [49, 50, 51, 199]) {
     await t.test(`${n} pieces`, async (t) => {
       const c = await opened(t, "a", "b");
       c.on.online = false;
@@ -465,11 +554,43 @@ test("as many came in while the line was down and no read had failed: the same, 
       c.live.moved(new Set(["a"]));
       await c.after(L.LIVE_MS);
       assert.deepEqual(c.shown(), ["a first", "b first", "Are you there?"]);
-      // Fifty reach back to what was read before: a live read is enough.
-      assert.deepEqual(c.asks(), n === 50 ? [[["a"], 50]] : [[["a"], 50], [["a"], 200]]);
+      // With 49, the fiftieth read is one read before: a live read is enough.
+      assert.deepEqual(c.asks(), n === 49 ? [[["a"], 50]] : [[["a"], 50], [["a"], 200]]);
       assert.deepEqual(c.on.page.cursors, {});
     });
   }
+});
+
+test("a send made just before exactly as many pieces as a live read holds is shown: read back to the one before it, once", async (t) => {
+  for (const older of [false, true]) {
+    for (const n of [49, 50]) {
+      await t.test(`${n} pieces, ${older ? "an older hub" : "this one"}`, async (t) => {
+        const c = await openedOn(t, { older }, "a");
+        // Longer before them than the clocks may disagree, so no live read that begins at the next piece gives it.
+        c.sends("a", "On my way");
+        c.passes(SKEW * 10);
+        c.works("a", n);
+        c.live.moved(new Set(["a"]));
+        await c.after(L.LIVE_MS);
+        assert.deepEqual(c.shown(), ["a first", "On my way"]);
+        assert.deepEqual(c.asks(), n === 49 ? [[["a"], 50]] : [[["a"], 50], [["a"], 200]]);
+        assert.deepEqual([c.on.page.more, c.on.page.cursors, c.on.page.newest], [false, {}, { a: n + 1 }]);
+      });
+    }
+  }
+});
+
+test("a send made just before exactly 200 pieces is behind Earlier messages, never lost", async (t) => {
+  const c = await opened(t, "a");
+  c.sends("a", "On my way");
+  c.passes(SKEW * 10);
+  c.works("a", 200);
+  c.live.moved(new Set(["a"]));
+  await c.after(L.LIVE_MS);
+  assert.deepEqual(c.asks(), [[["a"], 50], [["a"], 200]]);
+  assert.deepEqual([c.shown(), c.on.page.more, c.on.page.cursors], [["a first"], true, { a: 2 }]);
+  await c.earlier();
+  assert.deepEqual([c.shown(), c.on.page.more, c.on.page.cursors], [["a first", "On my way"], false, {}]);
 });
 
 test("one thread skips and another does not: the other's is shown at once, and stays if the fuller read fails; the next try finds the same skipped", async (t) => {
