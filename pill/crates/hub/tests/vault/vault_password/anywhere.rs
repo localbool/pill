@@ -552,8 +552,8 @@ async fn stamped(h: &Hubbed, ask: &str) -> Vec<Option<SecretKind>> {
 }
 
 /// A job's variable may be a login's password or a key: the hub stamps
-/// which on the ask, raised or changed, so it is shown as what it is with
-/// the vault shut. Nobody else says it.
+/// which on the ask as it is raised, so it is shown as what it is with the
+/// vault shut. Nobody else says it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unlock_is_stamped_with_its_items_kind_by_the_hub_alone() {
     let h = start_hub("va-kind").await;
@@ -589,11 +589,11 @@ async fn an_unlock_is_stamped_with_its_items_kind_by_the_hub_alone() {
         let refused = said(agent.cmd("ask.update", update(change)));
         assert!(refused.contains(hubs_alone), "{refused}");
     }
+    // Nor is one changed to another item under the kind it was stamped
+    // with: the record takes no change of an unlock, only a new ask.
+    let refused = said(agent.cmd("ask.update", update(json!({ "replace_parts": [unlock_part("DEPLOY_KEY", "secret_env")] }))));
+    assert!(refused.contains("withdraw the ask and raise a new one"), "{refused}");
     assert_eq!(stamped(&h, &asks[0]).await, [Some(SecretKind::Password)], "as it was");
-
-    // Changed to another item, it is stamped again.
-    agent.cmd("ask.update", update(json!({ "replace_parts": [unlock_part("DEPLOY_KEY", "secret_env")], "add_parts": [over(unlock_part("GH_LOGIN", "secret_env"), json!({ "id": "k" }))] }))).expect("changed");
-    assert_eq!(stamped(&h, &asks[0]).await, [Some(SecretKind::ApiKey), Some(SecretKind::Password)]);
     h.hub.stop().await;
 }
 
