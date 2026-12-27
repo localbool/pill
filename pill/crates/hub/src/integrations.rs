@@ -13597,11 +13597,16 @@ pub(crate) mod tests {
         assert_eq!(os_refusal(shopify, "macOS 27").as_deref(), Some("Runs on Linux only"));
         assert_eq!(os_refusal(shopify, "Ubuntu 24.04"), None);
         // Macs and Linux: either, never refused; Windows told both.
-        let github = catalog.get("github").unwrap();
+        let aws = catalog.get("aws").unwrap();
         for os in ["macOS 27", "Ubuntu 24.04"] {
+            assert_eq!(os_refusal(aws, os), None, "{os}");
+        }
+        assert_eq!(os_refusal(aws, "Windows 11").as_deref(), Some("Runs on Macs and Linux only"));
+        // All three: refused on none.
+        let github = catalog.get("github").unwrap();
+        for os in ["macOS 27", "Ubuntu 24.04", "Windows 11"] {
             assert_eq!(os_refusal(github, os), None, "{os}");
         }
-        assert_eq!(os_refusal(github, "Windows 11").as_deref(), Some("Runs on Macs and Linux only"));
         // On the wire, beside the step.
         let wire = serde_json::to_value(plan_install(catalog.get("apple-notes").unwrap()).unwrap()).unwrap();
         assert_eq!(wire["os_support"], json!(["macos"]));
