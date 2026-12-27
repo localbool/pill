@@ -873,6 +873,19 @@ pub const PACK_NO_STATE_SAID: &str = "this machine runs a Pill node too old to p
 /// [`pull_unpack_line`]).
 pub const PULL_NO_STATE_SAID: &str = "this machine runs a Pill node too old to bring a sandbox's files back to it: update that machine's Pill node, then start the job again";
 
+/// What every line run in a thread's folder on its machine starts with (a
+/// pack, a pull's pieces, its unpack, their clean-ups: [`pack_dir`]): `PATH`
+/// kept to its absolute entries, in their order; the system's own folders
+/// where it has none. An empty (`:/usr/bin`) or relative (`.`) entry is taken
+/// from the folder a line is in, whose writer could put a `git`, `find` or
+/// `tar` there; one after the system's is enough for a program that is not
+/// installed (the `git-lfs` Git runs itself). As
+/// `pill_git_confine::absolute_only` keeps it, but in the line itself, as the
+/// hub sends it to nodes of any version, and by what a shell does without
+/// running a program. Never an empty `PATH`, which is the folder again.
+const ABSOLUTE_PATH: &str =
+    "ap=; pr=\"$PATH:\"; while [ -n \"$pr\" ]; do pd=${pr%%:*}; pr=${pr#*:}; case \"$pd\" in /*) ap=\"${ap:+$ap:}$pd\";; esac; done; PATH=${ap:-/usr/bin:/bin}; export PATH; ";
+
 /// Where a pack writes its archive, as `sh` sets `o`: the thread's own
 /// folder for them in the node's state ([`SANDBOX_PACKS_VAR`]) where the
 /// node gives one, for the same thread as its folder in the node's state
@@ -880,10 +893,11 @@ pub const PULL_NO_STATE_SAID: &str = "this machine runs a Pill node too old to b
 /// [`SANDBOX_PACKS_VAR`]). Never in the folder it runs in, which may be the
 /// folder packed or a Git working tree: where the node gives no folder in
 /// its state at all, `otherwise` runs (a pack refuses, its clean-up has
-/// nothing to remove).
+/// nothing to remove). It comes first in each line that uses it, so it
+/// starts with [`ABSOLUTE_PATH`], before any program is run.
 fn pack_dir(otherwise: &str) -> String {
     format!(
-        "if [ -n \"${THREAD_STATE_VAR}\" ]; then if [ -n \"${SANDBOX_PACKS_VAR}\" ] && [ \"${{{SANDBOX_PACKS_VAR}##*/}}\" = \"${{{THREAD_STATE_VAR}##*/}}\" ]; then o=\"${SANDBOX_PACKS_VAR}\"; else o=\"${THREAD_STATE_VAR}/.pill\"; fi; else {otherwise}; fi"
+        "{ABSOLUTE_PATH}if [ -n \"${THREAD_STATE_VAR}\" ]; then if [ -n \"${SANDBOX_PACKS_VAR}\" ] && [ \"${{{SANDBOX_PACKS_VAR}##*/}}\" = \"${{{THREAD_STATE_VAR}##*/}}\" ]; then o=\"${SANDBOX_PACKS_VAR}\"; else o=\"${THREAD_STATE_VAR}/.pill\"; fi; else {otherwise}; fi"
     )
 }
 
@@ -960,7 +974,9 @@ const PACK_NO_METADATA: &str =
 /// says nothing of Git. Git is run without the repository's own config or
 /// hooks, and a repository that leads out of its folder is refused
 /// ([`PACK_GIT_CONFINE`]); a name that does is left out
-/// ([`PACK_NAMES_WITHIN`]). A pack that ends any other way (refused,
+/// ([`PACK_NAMES_WITHIN`]). Every program is looked for in the absolute
+/// entries of `PATH` alone ([`ABSOLUTE_PATH`]), never in the folder. A pack
+/// that ends any other way (refused,
 /// failed, or stopped by a signal: `HUP`, `INT`, `TERM`) removes its
 /// archive itself as it exits, with the list it was made from: only one
 /// that said where it is leaves it for the hub to read.
@@ -3108,6 +3124,125 @@ mod tests {
             let git = pack_sent(&dir, &hostile.root, &[".gitattributes", ".gitmodules", "a.txt", "b.cmd", "c.proc", "d.inc", "new.txt", "plain.md"]);
             assert_eq!(hostile.ran(), Default::default(), "a pack fetched what the repository lacks");
             assert!(git.dirty, "what it cannot compare is dirty");
+        }
+    }
+
+    /// Where `shell` is, to start it with a `PATH` of the test's own: by its
+    /// bare name it would be looked for there.
+    #[cfg(unix)]
+    fn whole_path(shell: &str) -> String {
+        let found = std::process::Command::new("sh").args(["-c", "command -v \"$1\"", "sh", shell]).output().unwrap();
+        String::from_utf8(found.stdout).unwrap().trim().to_owned()
+    }
+
+    /// The `PATH` a line runs with: the absolute entries it was given, in
+    /// their order, and never an empty one.
+    #[cfg(unix)]
+    #[test]
+    fn a_line_keeps_the_absolute_entries_of_its_path_alone() {
+        const SYSTEM: &str = "/usr/bin:/bin";
+        // As a program the line starts is given it, not the shell alone.
+        let path_of = |program: &str, given: Option<&str>| {
+            let mut sh = std::process::Command::new(program);
+            sh.args(["-c", &format!("{ABSOLUTE_PATH}/usr/bin/env")]).env_remove("PATH");
+            if let Some(given) = given {
+                sh.env("PATH", given);
+            }
+            let out = String::from_utf8(sh.output().unwrap().stdout).unwrap();
+            out.lines().find_map(|l| l.strip_prefix("PATH=")).unwrap().to_owned()
+        };
+        for shell in shells() {
+            let program = whole_path(shell);
+            for (given, kept) in [
+                ("/usr/bin:/bin", SYSTEM),
+                ("/opt/a b/bin:/usr/bin:/opt/*:/bin", "/opt/a b/bin:/usr/bin:/opt/*:/bin"),
+                (":/usr/bin", "/usr/bin"),
+                (".:/usr/bin", "/usr/bin"),
+                ("/usr/bin:", "/usr/bin"),
+                ("/usr/bin:.", "/usr/bin"),
+                ("/usr/bin::/bin", SYSTEM),
+                ("bin:./bin:/usr/bin:../bin:~/bin:/bin:node_modules/.bin", SYSTEM),
+                ("", SYSTEM),
+                (":", SYSTEM),
+                (".:bin", SYSTEM),
+            ] {
+                assert_eq!(path_of(&program, Some(given)), kept, "{shell}: {given:?}");
+            }
+            // Given none, a shell may take a default of its own (bash does),
+            // which is kept as any other is.
+            let own = path_of(&program, None);
+            assert!(own.split(':').all(|dir| dir.starts_with('/')), "{shell}: {own}");
+        }
+        // Each line starts with it, before it runs any program.
+        for line in [
+            pack_line(None, SELF, "a.tgz"),
+            pack_clean_line("a.tgz"),
+            pull_piece_line("a.tgz", 0, "eA=="),
+            pull_unpack_line(None, SELF, "a.tgz", 1, 1, "00", &[]),
+            pull_clean_line("a.tgz"),
+        ] {
+            assert!(line.starts_with(ABSOLUTE_PATH), "{line}");
+        }
+    }
+
+    /// Whoever writes the folder may put programs in it by the names a pack
+    /// or Git runs: none is run, wherever in `PATH` an empty or relative
+    /// entry is, and the pack is as it would be without them. Without
+    /// [`ABSOLUTE_PATH`] each of those `PATH`s runs one.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_runs_no_program_planted_in_its_folder() {
+        if !has_git() {
+            return;
+        }
+        // One Git runs by its bare name and no machine has, as `git-lfs` where
+        // it is not installed: an entry after the system's finds it.
+        const HELPER: &str = "pill-test-absent-helper";
+        const PLANTED: [&str; 14] = ["git", "find", "tar", "tr", "sed", "awk", "wc", "grep", "head", "mktemp", "sha256sum", "shasum", "rm", HELPER];
+        let dir = Scratch::new("planted");
+        let work = dir.0.join("work");
+        let ran = dir.0.join("ran");
+        let script = format!("#!/bin/sh\necho \"$0\" >> {}\nexit 1\n", sh_quote(&ran.to_string_lossy()));
+        for at in [work.clone(), work.join("bin")] {
+            std::fs::create_dir_all(&at).unwrap();
+            for name in PLANTED {
+                // Written by a process of its own, as `packed_by` does.
+                let wrote = std::process::Command::new("sh").args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", &script]).arg(at.join(name)).status().unwrap();
+                assert!(wrote.success());
+            }
+        }
+        dir.write("work/.gitattributes", b"*.dat filter=absent\n");
+        dir.write("work/a.dat", b"kept\n");
+        git_in(&work, &["init", "-q"]);
+        git_in(&work, &["add", "-A"]);
+        git_in(&work, &["commit", "-q", "-m", "one"]);
+        // The member's own filter, as `git lfs install` sets it; the file is
+        // written again, so Git reads it through the filter to compare it.
+        dir.write("home/.gitconfig", format!("[filter \"absent\"]\n\tclean = {HELPER}\n").as_bytes());
+        std::fs::remove_file(work.join("a.dat")).unwrap();
+        dir.write("work/a.dat", b"kept\n");
+
+        let path = std::env::var("PATH").unwrap();
+        let (home, node) = (dir.0.join("home"), dir.0.join("node"));
+        let (state, packs) = node_folders(&node);
+        let line = pack_line(None, SELF, "sandbox-job_PLANTED.tgz");
+        let bare = line.strip_prefix(ABSOLUTE_PATH).unwrap();
+        let pack = |shell: &str, line: &str, path: &str| {
+            let _ = std::fs::remove_file(&ran);
+            let out = pack_command(&whole_path(shell), line, &work, &home, Some(&state), Some(&packs)).env("PATH", path).output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout).into_owned();
+            let names = pack_said(&said).map(|(_, _, archive)| listed(&archive)).unwrap_or_default();
+            let _ = std::fs::remove_dir_all(&packs);
+            (out.status.code(), names, pack_git_said(&said), std::fs::read_to_string(&ran).unwrap_or_default())
+        };
+        for shell in shells() {
+            let plain = pack(shell, &line, &path);
+            assert_eq!((plain.0, plain.3.as_str()), (Some(0), ""), "{shell}");
+            assert!(plain.1.contains(&"a.dat".to_owned()) && plain.2.is_some(), "{shell}: {plain:?}");
+            for given in [format!(":{path}"), format!(".:{path}"), format!("bin:{path}"), format!("{path}:"), format!("{path}:."), format!("{path}:./bin"), format!("/nowhere::{path}")] {
+                assert_ne!(pack(shell, bare, &given).3, "", "{shell}: {given}: nothing planted would run");
+                assert_eq!(pack(shell, &line, &given), plain, "{shell}: {given}");
+            }
         }
     }
 
