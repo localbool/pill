@@ -8,8 +8,8 @@
 //!
 //! B96 follow-up 4: agy streams any other execution error it gives up on
 //! (`Agent execution error: could not find doneCh for checkpoint`) the
-//! same way; a turn whose whole reply is that one line, with no tool call,
-//! fails and retires the process too.
+//! same way; a turn whose last run of reply text is that one line, alone or
+//! after tool calls (bugs #55601), fails and retires the process too.
 //!
 //! B96 follow-up 6: the same for Google's passing `404 NOT_FOUND`, which
 //! agy streams as `Requested entity was not found.`, on its own or after
@@ -371,12 +371,41 @@ async fn an_execution_error_streamed_as_the_whole_reply_fails_the_turn_and_retir
     assert_retired(run).await;
 }
 
-/// The same line after a tool call, or opening a reply that goes on to
-/// explain it, stays an answer on a warm process; and another agent saying
-/// it is never read as agy's.
+const UNREACHABLE: &str = "Agent execution error: model unreachable: Error 502, Message: Bad Gateway: Failed to connect to backend API, Status: 502 Bad Gateway";
+
+/// bugs #55601: the same line as the only text after tool calls fails the
+/// turn and retires the process too, in words the hub runs again; read as
+/// an answer, the turn completed and nothing resumed it.
 #[tokio::test]
-async fn an_execution_error_line_in_a_working_or_explaining_reply_completes() {
-    for scenario in ["tool-then-done-ch", "explains-done-ch"] {
+async fn an_execution_error_after_tool_calls_fails_the_turn_and_retires_the_process() {
+    for (scenario, said) in [
+        ("tool-then-unreachable", UNREACHABLE),
+        ("tool-then-done-ch", DONE_CH),
+    ] {
+        let mut run = start(antigravity(), scenario).await;
+        let events = until_done(&mut run.stream).await;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::ToolResult { id, .. } if id == "c1")),
+            "{scenario}: {events:?}"
+        );
+        assert_eq!(
+            text(&events),
+            said,
+            "{scenario}: the reply text still shows as sent"
+        );
+        assert_execution_failed(&events, said);
+        assert_retired(run).await;
+    }
+}
+
+/// The same line in a reply that explains it, with or without a tool call
+/// before, stays an answer on a warm process; and another agent saying it
+/// is never read as agy's.
+#[tokio::test]
+async fn an_execution_error_line_in_an_explaining_reply_completes() {
+    for scenario in ["tool-then-explains-done-ch", "explains-done-ch"] {
         let mut run = start(antigravity(), scenario).await;
         let events = until_done(&mut run.stream).await;
         assert!(text(&events).contains(DONE_CH), "{scenario}");
@@ -388,13 +417,13 @@ async fn an_execution_error_line_in_a_working_or_explaining_reply_completes() {
     assert_completed_and_warm(&mut run, &events).await;
 }
 
-/// One process, two turns: the first runs a tool and then says the line
+/// One process, two turns: the first runs a tool and then quotes the line
 /// (an answer, the process kept warm); the second says the line alone and
 /// fails, retiring the same process. The first turn's tool call never
 /// carries over to mask the second's bare error.
 #[tokio::test]
 async fn a_tool_in_one_turn_never_hides_the_next_turns_execution_error() {
-    let mut run = start(antigravity(), "tool-then-done-ch").await;
+    let mut run = start(antigravity(), "tool-then-explains-done-ch").await;
     let first = until_done(&mut run.stream).await;
     assert!(
         first.iter().any(|e| matches!(e, AgentEvent::ToolResult { id, .. } if id == "c1")),

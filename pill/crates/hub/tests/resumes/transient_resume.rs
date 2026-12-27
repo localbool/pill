@@ -21,6 +21,9 @@
 //! missing `thought_signature`): each run again goes at once, as the node's
 //! engine carries the conversation into a fresh session after two.
 //!
+//! bugs #55601: the same for a turn its harness never answered, ended by the
+//! node's silence watchdog with nothing out of it.
+//!
 //! Run with `cargo test -p pill-hub --test resumes transient_resume::`.
 
 use crate::common;
@@ -189,6 +192,227 @@ async fn a_fault_before_its_harness_wrote_runs_again_with_its_own_message() {
     assert_eq!(row["last_turn"]["how"], "completed", "{row}");
     assert_eq!(row["queued"].as_array().map(Vec::len).unwrap_or(0), 0, "taken once: {row}");
     no_turn(&mut node).await;
+}
+
+/// bugs #55601: a turn the silence watchdog ended with nothing out of it
+/// runs again with its own message, a bounded number of times in a row,
+/// then fails with why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_never_answered_runs_again_with_its_own_message_up_to_its_budget() {
+    let scratch = Scratch::new("transient-silence");
+    let (_hub, mut client, mut node, thread, tid, _, _) = a_thread(&scratch).await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Continue" }));
+    let mut turn = a_turn(&mut node).await;
+    let mut seq = 1;
+    for n in 0..MOST {
+        node.applied(&turn.id).await;
+        shown(&mut node, &tid, seq, failed(SILENT)).await;
+        seq += 2;
+        turn = a_turn(&mut node).await;
+        assert_eq!(turn.message.text, "Continue", "run again {}", n + 1);
+    }
+    let events = client.events();
+    let ends = events_of(&events, "thread.turn_ended", &thread);
+    assert!(ends.iter().any(|end| end.to_string().contains("its harness never answered") && end.to_string().contains("1 of 3")), "why is said: {ends:?}");
+    node.applied(&turn.id).await;
+    shown(&mut node, &tid, seq, failed(SILENT)).await;
+    let row = at_rest(&mut client, &thread);
+    assert_eq!(row["last_turn"]["how"], "failed", "{row}");
+    assert!(row["last_turn"].to_string().contains("didn't respond for 10 min"), "{row}");
+    no_turn(&mut node).await;
+}
+
+/// bugs #55601: a turn that went silent after it had begun fails, as
+/// before: what it started may still be running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_silent_after_it_began_is_not_run_again() {
+    let scratch = Scratch::new("transient-silence-midway");
+    let (_hub, mut client, mut node, thread, tid, _, _) = a_thread(&scratch).await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
+    let first = a_turn(&mut node).await;
+    node.applied(&first.id).await;
+    shown_writing(&mut node, &tid, 1, failed("Antigravity stopped responding for 10 min, so the turn was ended.")).await;
+    let row = at_rest(&mut client, &thread);
+    assert_eq!(row["last_turn"]["how"], "failed", "{row}");
+    no_turn(&mut node).await;
+}
+
+/// The watchdog's words for a prompt nothing came back on.
+const SILENT: &str = "Antigravity didn't respond for 10 min, so the turn was ended.";
+
+/// A [`SILENT`] end, its prompt written into its harness's session or not.
+fn silent(prompt_persisted: bool) -> TurnMark {
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(SILENT.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted }
+}
+
+/// A message in the thread's list, as the node puts a turn's opener or a
+/// steer it accepted.
+fn message_piece(thread: &ThreadId, seq: u64, text: &str) -> EntryFrame {
+    EntryFrame {
+        entry: Some(EntryBody::Message { from: MessageFrom::System { summary: None }, text: text.into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None }),
+        ..text_piece(thread, seq, seq, false, "")
+    }
+}
+
+/// Runs again after a silence, blaming no provider.
+fn carries_on_after_silence(turn: &StartTurn) -> bool {
+    turn.message.text.contains("nothing came back") && turn.message.text.contains("Carry on") && !turn.message.text.contains("provider")
+}
+
+/// The pieces of a turn from `seq`: its opener, its start, work of its own
+/// where it `worked`, and the steer it was sent. Answers the next seq.
+async fn begun_and_steered(node: &mut StandIn, tid: &ThreadId, seq: u64, worked: bool) -> u64 {
+    let mut pieces = vec![message_piece(tid, seq, "opener"), mark_piece(tid, seq + 1, started())];
+    if worked {
+        pieces.push(text_piece(tid, seq + 2, seq + 2, false, "Working on it"));
+    }
+    let next = seq + pieces.len() as u64;
+    pieces.push(message_piece(tid, next, "Skip the docs"));
+    for piece in pieces {
+        node.send(&NodeFrame::Entry(piece)).await;
+    }
+    next + 1
+}
+
+/// Review 1 P2-1 (a) (#55971): a steer starts the watchdog over, so a turn
+/// steered and then silent ends on the same words, maybe with its first
+/// prompt persisted. The node's engine sends that steer again itself: the
+/// hub runs nothing beside it, whether the turn had worked, had only been
+/// opened, or was the hub's own carry-on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_silent_after_a_steer_is_left_to_the_engine() {
+    for (name, worked, persisted) in [("worked-persisted", true, true), ("worked", true, false), ("idle-persisted", false, true)] {
+        let scratch = Scratch::new(&format!("silence-steer-{name}"));
+        let (_hub, mut client, mut node, thread, tid, _, _) = a_thread(&scratch).await;
+        client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
+        let first = a_turn(&mut node).await;
+        node.applied(&first.id).await;
+        let end = begun_and_steered(&mut node, &tid, 1, worked).await;
+        node.send(&NodeFrame::Entry(mark_piece(&tid, end, silent(persisted)))).await;
+        node.until("the end, acknowledged", |frame| acked(frame, &tid, end)).await;
+        let row = at_rest(&mut client, &thread);
+        assert_eq!(row["last_turn"]["how"], "failed", "{name}: {row}");
+        no_turn(&mut node).await;
+    }
+}
+
+/// Review 1 P2-1 (b): the hub's own carry-on, never answered, runs again;
+/// one that worked and was steered first does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carry_on_never_answered_runs_again_unless_it_was_steered() {
+    let scratch = Scratch::new("silence-carry-on");
+    let (_hub, mut client, mut node, thread, tid, _, _) = a_thread(&scratch).await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
+    let first = a_turn(&mut node).await;
+    node.applied(&first.id).await;
+    shown_writing(&mut node, &tid, 1, failed("502 Bad Gateway")).await;
+    let carry_on = a_turn(&mut node).await;
+    assert!(carries_on(&carry_on), "{:?}", carry_on.message.text);
+    node.applied(&carry_on.id).await;
+    shown(&mut node, &tid, 4, silent(false)).await;
+    let again = a_turn(&mut node).await;
+    assert!(carries_on_after_silence(&again), "{:?}", again.message.text);
+
+    node.applied(&again.id).await;
+    let end = begun_and_steered(&mut node, &tid, 6, true).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, end, silent(true)))).await;
+    node.until("the end, acknowledged", |frame| acked(frame, &tid, end)).await;
+    let row = at_rest(&mut client, &thread);
+    assert_eq!(row["last_turn"]["how"], "failed", "{row}");
+    no_turn(&mut node).await;
+}
+
+/// Review 1 P2-1 (c): a silent turn whose message its harness wrote into
+/// its session runs again told to carry on, never with that message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_silent_turn_with_its_prompt_persisted_carries_on() {
+    let scratch = Scratch::new("silence-persisted");
+    let (_hub, mut client, mut node, thread, tid, _, _) = a_thread(&scratch).await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
+    let first = a_turn(&mut node).await;
+    node.applied(&first.id).await;
+    node.send(&NodeFrame::Entry(message_piece(&tid, 1, "Build the release"))).await;
+    shown(&mut node, &tid, 2, silent(true)).await;
+    let again = a_turn(&mut node).await;
+    assert!(carries_on_after_silence(&again), "{:?}", again.message.text);
+    assert!(!again.message.text.contains("Build the release"), "{:?}", again.message.text);
+    node.applied(&again.id).await;
+    shown(&mut node, &tid, 4, ended(TurnOutcome::Completed)).await;
+    let row = at_rest(&mut client, &thread);
+    assert_eq!(row["last_turn"]["how"], "completed", "{row}");
+    no_turn(&mut node).await;
+}
+
+/// How the turn of [`untold_silence`] stood as it went silent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Untold {
+    Unanswered,
+    Persisted,
+    CarryOn,
+    SteeredAfterWork,
+}
+
+/// A silent end that never reaches the runner
+/// (`PILL_HUB_TEST_DROP_END_MARKS`), read first by a reconcile
+/// (`settle_untold_end`) as its node comes back, or as the hub starts again.
+async fn untold_silence(name: &str, how: Untold, restart: bool) {
+    let scratch = Scratch::new(name);
+    let dropped = scratch.dir.join("dropped-ends");
+    std::fs::create_dir_all(&dropped).unwrap();
+    let dropped_env = dropped.display().to_string();
+    let (mut hub, mut client, mut node, thread, tid, node_id, key) = a_thread_with(&scratch, &[LEAST[0], ("PILL_HUB_TEST_DROP_END_MARKS", dropped_env.as_str())]).await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
+    let mut turn = a_turn(&mut node).await;
+    node.applied(&turn.id).await;
+    let mut seq = 1;
+    if how == Untold::CarryOn {
+        shown_writing(&mut node, &tid, seq, failed("502 Bad Gateway")).await;
+        seq += 3;
+        turn = a_turn(&mut node).await;
+        assert!(carries_on(&turn), "{:?}", turn.message.text);
+        node.applied(&turn.id).await;
+    }
+    std::fs::write(dropped.join(tid.as_str()), b"").unwrap();
+    if how == Untold::SteeredAfterWork {
+        let end = begun_and_steered(&mut node, &tid, seq, true).await;
+        node.send(&NodeFrame::Entry(mark_piece(&tid, end, silent(true)))).await;
+        node.until("the end, acknowledged", |frame| acked(frame, &tid, end)).await;
+    } else {
+        shown(&mut node, &tid, seq, silent(how == Untold::Persisted)).await;
+    }
+    drop(node);
+    if restart {
+        hub.stop();
+        hub.start_again();
+        client = hub.client();
+    }
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    if how == Untold::SteeredAfterWork {
+        let row = at_rest(&mut client, &thread);
+        assert_eq!(row["last_turn"]["how"], "failed", "{how:?} restart {restart}: {row}");
+        no_turn(&mut node).await;
+    } else {
+        let again = a_turn(&mut node).await;
+        assert!(carries_on_after_silence(&again), "{how:?} restart {restart}: {:?}", again.message.text);
+        assert_eq!(client.thread(&thread).0["state"], "running", "{how:?} restart {restart}");
+    }
+}
+
+/// Review 1 P2-1 (d), Step 3 M4 (#55987): a reconcile runs a silent turn
+/// again on the same terms as when its end is told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_untold_silence_runs_again_on_the_same_terms_as_a_told_one() {
+    for how in [Untold::Unanswered, Untold::Persisted, Untold::CarryOn, Untold::SteeredAfterWork] {
+        untold_silence(&format!("silence-untold-{how:?}"), how, false).await;
+    }
+}
+
+/// The same read by a hub that started again, with nothing left in memory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_silence_untold_as_the_hub_restarted_runs_again_on_the_same_terms() {
+    for how in [Untold::Unanswered, Untold::Persisted, Untold::CarryOn, Untold::SteeredAfterWork] {
+        untold_silence(&format!("silence-restart-{how:?}"), how, true).await;
+    }
 }
 
 /// What no fresh process changes fails at once, as before; so does a

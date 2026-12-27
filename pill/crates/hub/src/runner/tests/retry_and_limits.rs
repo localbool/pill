@@ -2149,6 +2149,91 @@ fn a_passing_provider_fault_is_told_from_permanent_failures() {
     }
 }
 
+/// bugs #55601: a turn the node's silence watchdog ended with nothing out
+/// of it at all runs again, from the same bounded count, and is no outage
+/// of its provider's; one that went silent after it had begun, or a prompt
+/// lost after a cancel, does not. The words are zeron-harness's and
+/// zeron-proto's.
+#[test]
+fn a_turn_never_answered_runs_again_and_one_silent_midway_does_not() {
+    const PROTO: &str = include_str!("../../../../../../crates/proto/src/agent.rs");
+    const WATCHDOG: &str = include_str!("../../../../../../crates/harness/src/watchdog.rs");
+    assert!(PROTO.contains("pub const TURN_SILENCE_ENDED: &str = \", so the turn was ended.\";"), "zeron-proto's words moved");
+    assert!(WATCHDOG.contains("Self::FirstProgress => \"didn't respond\","), "zeron-harness's words moved");
+    for said in [
+        "Antigravity didn't respond for 10 min, so the turn was ended.",
+        "Claude didn't respond for 27 min 13 s, so the turn was ended.",
+    ] {
+        assert!(transient_resume(said), "{said}");
+        assert_eq!(ResumeKind::of(said), ResumeKind::Silence, "{said}");
+        assert!(!retryable(said) && !signin_refused(said) && stop_kind_of(said).is_none(), "{said}");
+    }
+    for said in [
+        "Antigravity stopped responding for 10 min, so the turn was ended.",
+        "Codex stalled without progress for 30 min, so the turn was ended.",
+        "Antigravity didn't respond for 1 min after cancelling the earlier turn.",
+        "The server didn't respond for 10 min, so the turn was ended.\nAPI key not valid.",
+        "The server didn't respond for 10 min\r, so the turn was ended.",
+    ] {
+        assert!(!transient_resume(said), "{said}");
+    }
+}
+
+/// Review 1 P2-1 (#55971): what the watchdog says of a prompt says nothing
+/// of the turn. Only one with nothing done in it, and no message in it but
+/// the one that opened it, was never touched.
+#[test]
+fn a_silent_turn_is_untouched_only_with_no_work_and_no_steer() {
+    use pill_proto::transcript::{EntryBody, MessageFrom};
+    use pill_proto::wire::EntryFrame;
+    let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+    let piece = |seq: u64, entry: Option<EntryBody>, turn: Option<TurnMark>| EntryFrame { thread: thread.clone(), seq, at: 0, block: 0, open: false, entry, detail: None, turn, ask: None, retract: false };
+    let message = |seq: u64| {
+        piece(
+            seq,
+            Some(EntryBody::Message { from: MessageFrom::System { summary: None }, text: "Go on".into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None }),
+            None,
+        )
+    };
+    let words = |seq: u64| piece(seq, Some(EntryBody::Text { text: "Done.".into() }), None);
+    let start = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }));
+    let end = |seq: u64| piece(seq, None, Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: None, how: None, grant: None, prompt_persisted: true }));
+    let untouched = |pieces: &[EntryFrame], started: u64, ended: u64| silent_untouched(pieces, started, ended, Some("Antigravity didn't respond for 10 min, so the turn was ended."));
+
+    assert!(untouched(&[start(1), end(2)], 1, 2), "its opener not shown");
+    assert!(untouched(&[message(1), start(2), end(3)], 2, 3), "opened above its start");
+    assert!(untouched(&[start(1), message(2), end(3)], 1, 3), "opened below its start");
+    // An earlier turn's messages and words are not this one's.
+    assert!(untouched(&[message(1), start(2), words(3), message(4), end(5), message(6), start(7), end(8)], 7, 8));
+
+    assert!(!untouched(&[message(1), start(2), words(3), message(4), end(5)], 2, 5), "worked, then steered");
+    assert!(!untouched(&[message(1), start(2), message(3), end(4)], 2, 4), "steered before anything came");
+    assert!(!untouched(&[message(1), start(2), words(3), end(4)], 2, 4), "worked");
+}
+
+/// Review 1 M1: the prompt of a turn never answered is one of the hub's
+/// own everywhere the others are, and blames no provider.
+#[test]
+fn the_silence_run_again_prompt_is_one_of_the_hubs_own() {
+    let config = crate::config::Config::at("/nowhere");
+    assert_eq!(system_summary(SILENCE_AGAIN), "Thread was resumed after error");
+    assert!(!SILENCE_AGAIN.contains("provider"), "{SILENCE_AGAIN}");
+    let prompts = run_again_prompts_of(&config);
+    assert!(is_run_again_prompt(&prompts, SILENCE_AGAIN));
+    assert!(coalesces_run_again(&prompts, &config.transient_again, None, &hubs("again-1", SILENCE_AGAIN), true));
+    assert!(pure_run_again(&prompts, &hubs("failed-req-1", SILENCE_AGAIN), &Folded::of([&Actor::Hub])));
+    assert!(is_hub_carry_on(&hubs("again-1", SILENCE_AGAIN), &carry_ons_of(&config)));
+}
+
+/// bugs #55601: the gateway failure agy streamed after its tool calls, as
+/// the ACP harness now ends the turn on it, runs again as a passing fault.
+#[test]
+fn a_model_unreachable_execution_error_runs_again() {
+    let said = "Antigravity hit an internal error and ended the turn: Agent execution error: model unreachable: Error 502, Message: Bad Gateway: Failed to connect to backend API, Status: 502 Bad Gateway";
+    assert_eq!(transient_resume_kind(said), Some(ResumeKind::Provider));
+    assert!(!retryable(said) && !signin_refused(said));
+}
+
 /// B96 follow-up 6: Google's passing `404 NOT_FOUND`, as Antigravity
 /// streams it and the ACP harness ends the turn on it, runs again
 /// though its own words say `not found`; anything permanent, a limit or

@@ -2413,7 +2413,8 @@ pub fn is_agent_execution_error(error: &str) -> bool {
 /// More reply text than this is never agy's bare refusal ([`bare_refusal`]).
 pub const BARE_REFUSAL_CAP: usize = 2048;
 
-/// More than this in a whole reply is never agy's bare execution error
+/// More than this in a whole run of reply text is never agy's bare
+/// execution error
 /// ([`bare_execution_error`]).
 pub const BARE_EXECUTION_ERROR_CAP: usize = 512;
 
@@ -2956,9 +2957,9 @@ pub fn is_cancelled_mcp_init_error(error: &str) -> bool {
 /// words for an MCP server that failed to start ([`bare_mcp_init_failure`],
 /// any cause).
 ///
-/// The ACP harness fails a turn on a bare refusal or MCP start failure
-/// when the reply's last run of text is one, after tool calls too, and on
-/// a bare execution error or executor fault only in a message with no tool
+/// The ACP harness fails a turn on a bare refusal, execution error or MCP
+/// start failure when the reply's last run of text is one, after tool
+/// calls too, and on a bare executor fault only in a message with no tool
 /// call. The engine leaves the text a reply ends on, after its last tool
 /// call (or its whole text, with none), out of the history it replays to a
 /// fresh session when it is one (B96 follow-up 4 for a tool-free reply,

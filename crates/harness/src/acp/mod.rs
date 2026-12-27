@@ -12397,14 +12397,16 @@ async fn run_session(session: Session) {
                 // (#31717): no server failed, and the steers it was cancelled
                 // for are waiting. Read as the preempt it is, never as an MCP
                 // start failure (which retired the process and had the
-                // engine cool a healthy server down, looping the steer).
-                let preempt_cancelled_mcp = preempt_sent
+                // engine cool a healthy server down, looping the steer). So
+                // is an execution error that says only that the run was
+                // cancelled (`Agent execution error: context canceled`).
+                let preempt_cancelled = preempt_sent
                     && !interrupted
                     && !stopping
                     && res.is_ok()
                     && quota_banner.is_none()
                     && !queued_steers.is_empty()
-                    && refusal.as_deref().is_some_and(zeron_proto::is_cancelled_mcp_init_error);
+                    && refusal.as_deref().is_some_and(provider_error::is_our_cancel);
                 // The prompt went out right after a stray cancel of ours
                 // (see `stray_cancel`), and agy spent that cancel aborting
                 // the session's MCP start (`context canceled`), whatever
@@ -12426,11 +12428,11 @@ async fn run_session(session: Session) {
                 if !release_mcp_init!(mcp_caught, refusal) {
                     break 'main;
                 }
-                if preempt_cancelled_mcp {
+                if preempt_cancelled {
                     tracing::info!(
                         target: "zeron_harness::acp",
                         steers = queued_steers.len(),
-                        "preempting cancel aborted MCP init; continuing with queued steers"
+                        "preempting cancel ended the prompt; continuing with queued steers"
                     );
                     refusal = None;
                 }
@@ -12446,10 +12448,11 @@ async fn run_session(session: Session) {
                 // on a `session/cancel`: a cancel of ours this turn took
                 // (a preempt, a stop) raced its end and reached the session
                 // idle (see `stray_cancel`). Not where the cancel aborted
-                // agy's MCP start: it took the cancel, whatever stop reason
-                // it gave, and has none left over for the next prompt.
+                // agy's MCP start or its run: it took the cancel, whatever
+                // stop reason it gave, and has none left over for the next
+                // prompt.
                 let ended_of_itself =
-                    !preempt_cancelled_mcp && !stop_aborted_mcp && settled_of_itself;
+                    !preempt_cancelled && !stop_aborted_mcp && settled_of_itself;
                 // The prompt went out right after such a stray cancel, and
                 // the agent spent the cancel on it: it answered only "Stopped
                 // waiting…" (Hermes), or settled `cancelled` or failed with
@@ -12716,7 +12719,7 @@ async fn run_session(session: Session) {
                     && !res.as_ref().is_err_and(is_auth_required)
                     && refusal
                         .as_deref()
-                        .is_some_and(|said| !zeron_proto::is_cancelled_mcp_init_error(said));
+                        .is_some_and(|said| !provider_error::is_our_cancel(said));
                 preempt_pending = false;
                 // The usage-limit banner ends the run: the adapter process
                 // holds the exhausted grant in memory, so the retry must
@@ -13349,13 +13352,13 @@ async fn run_session(session: Session) {
                         // server down). Its caught words were dropped above;
                         // the exit still ends the turn as below.
                         if preempted_with_steers
-                            && refusal.as_deref().is_some_and(zeron_proto::is_cancelled_mcp_init_error)
+                            && refusal.as_deref().is_some_and(provider_error::is_our_cancel)
                         {
                             tracing::info!(
                                 target: "zeron_harness::acp",
                                 steers = queued_steers.len(),
-                                "preempting cancel aborted MCP init before an exit; \
-                                 no MCP failure"
+                                "preempting cancel ended the prompt before an exit; \
+                                 no failure of the agent's"
                             );
                             refusal = None;
                         }
@@ -14389,12 +14392,12 @@ async fn run_session(session: Session) {
                         // the turn closes clean and the steers resume the
                         // session in a fresh process.
                         .filter(|message| {
-                            let ours = zeron_proto::is_cancelled_mcp_init_error(message);
+                            let ours = provider_error::is_our_cancel(message);
                             if ours {
                                 tracing::info!(
                                     target: "zeron_harness::acp",
                                     steers = queued_steers.len(),
-                                    "preempting cancel aborted MCP init and the agent never \
+                                    "preempting cancel ended the prompt and the agent never \
                                      settled; closing the turn clean"
                                 );
                             }

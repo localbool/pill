@@ -754,10 +754,11 @@ pub(super) fn gateway_no_room(error: &str) -> Option<NoRoom> {
 /// The hub's own prompts for a turn run again, as `config` says them
 /// ([`Runner::run_again_prompts`]): after a limit, a passing fault, a
 /// refused sign-in, a cut, a file its provider could not decode
-/// ([`FILE_DECODE_AGAIN`]), and a reply its content safety filters blocked
-/// ([`CONTENT_BLOCKED_AGAIN`]).
-pub(crate) fn run_again_prompts_of(config: &crate::config::Config) -> [&str; 6] {
-    [config.retry_text.as_str(), config.transient_again.as_str(), config.signin_again.as_str(), config.carry_on.as_str(), FILE_DECODE_AGAIN, CONTENT_BLOCKED_AGAIN]
+/// ([`FILE_DECODE_AGAIN`]), a reply its content safety filters blocked
+/// ([`CONTENT_BLOCKED_AGAIN`]), and a turn never answered
+/// ([`SILENCE_AGAIN`]).
+pub(crate) fn run_again_prompts_of(config: &crate::config::Config) -> [&str; 7] {
+    [config.retry_text.as_str(), config.transient_again.as_str(), config.signin_again.as_str(), config.carry_on.as_str(), FILE_DECODE_AGAIN, CONTENT_BLOCKED_AGAIN, SILENCE_AGAIN]
 }
 
 /// Whether `text`, trimmed, is one of `prompts` (the hub's own prompts for
@@ -1215,6 +1216,40 @@ pub(crate) enum ResumeKind {
     /// rotation after another, hours apart, and a run that wrote anything of
     /// its own ran on a good lease.
     LeaseRotated,
+    /// Its harness never answered: the node's turn-silence watchdog ended
+    /// it with nothing out of it at all ([`never_answered`]).
+    Silence,
+}
+
+/// How the node's turn-silence watchdog says a turn produced nothing at
+/// all, lowercase, between the agent's name and how long it waited:
+/// `zeron-harness`'s `Tier::FirstProgress`.
+const NEVER_ANSWERED: &str = " didn't respond for ";
+
+/// How every turn that watchdog ended closes: zeron-proto's
+/// `TURN_SILENCE_ENDED`.
+const SILENCE_ENDED: &str = ", so the turn was ended.";
+
+/// What a turn its harness never answered ([`never_answered`]) is told when
+/// it runs again and has no message of its own to send again: no provider
+/// is blamed, as nothing says one failed.
+pub(crate) const SILENCE_AGAIN: &str = "Your last turn failed before it finished: nothing came back for so long that it was ended, and it now runs on a fresh process. Carry on from where it stopped. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.";
+
+/// Whether a turn's error (lowercase) is its harness's watchdog ending a
+/// prompt nothing at all came back on (`Antigravity didn't respond for 10
+/// min, so the turn was ended.`, the whole error, one line). A turn that
+/// went silent after its prompt had begun (`stopped responding`, `stalled
+/// without progress`) is not one: a command of its own may still be
+/// running. Nor is a prompt lost after a cancel (`… after cancelling the
+/// earlier turn.`), which the node's engine resumes itself.
+///
+/// It speaks of the last prompt, not the turn: a steer's prompt starts the
+/// watchdog over, so a turn that ran tools before it ends on these words
+/// too. Whether the turn is the hub's to run again is
+/// [`Runner::silence_is_the_hubs`]'s to say.
+pub(super) fn never_answered(error: &str) -> bool {
+    let error = error.trim();
+    !error.contains(['\n', '\r']) && error.ends_with(SILENCE_ENDED) && error.contains(NEVER_ANSWERED)
 }
 
 impl ResumeKind {
@@ -1336,12 +1371,13 @@ pub(crate) const FILE_DECODE_AGAIN: &str = "Your last turn failed before it fini
 pub(crate) const CONTENT_BLOCKED_AGAIN: &str = "Your last turn failed before it finished: its model's content safety filters blocked its last reply (often a false positive), and it now runs on a fresh process. Carry on from where it stopped, but do not send the same reply again: word it differently, and sum up raw output or quoted text rather than repeat it. If you cannot help with the request, say so briefly. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.";
 
 /// What a turn run again for `kind` is told, when its harness read its
-/// message already: a file or a blocked reply as what it was, anything else
-/// as a passing error ([`crate::config::Config::transient_again`]).
+/// message already: a file, a blocked reply or a turn never answered as what
+/// it was, anything else as a passing error ([`crate::config::Config::transient_again`]).
 pub(super) fn run_again_words(kind: ResumeKind, config: &crate::config::Config) -> &str {
     match kind {
         ResumeKind::FileDecode => FILE_DECODE_AGAIN,
         ResumeKind::ContentBlocked => CONTENT_BLOCKED_AGAIN,
+        ResumeKind::Silence => SILENCE_AGAIN,
         _ => &config.transient_again,
     }
 }
@@ -1486,6 +1522,12 @@ pub(crate) fn antigravity_runs_again(row_harness: Option<&str>, default_harness:
 /// same message twice. The hub's own vetoes above (a rejected context, a
 /// limit, a refused sign-in, `no_room`) still come first: there the engine
 /// may retire a session the hub never runs again.
+///
+/// A turn the node's silence watchdog ended with nothing out of it at all
+/// ([`never_answered`], bugs #55601) runs again too: the node retires the
+/// wedged process, and its engine the session (Antigravity's after one such
+/// silence, any other harness's after two), but neither runs the turn
+/// again, so its message went unanswered until a person wrote.
 pub(crate) fn transient_resume(error: &str) -> bool {
     transient_resume_kind(error).is_some()
 }
@@ -1500,7 +1542,8 @@ pub(crate) fn transient_resume(error: &str) -> bool {
 /// ([`ResumeKind::PoisonedHistory`]), a file or image the provider could
 /// not decode in the harness's headline (`None`: no passing fault of the
 /// provider's, whatever envelope wraps it; only Antigravity runs it again,
-/// [`file_decode_runs_again`]), a passing fault of the provider
+/// [`file_decode_runs_again`]), a turn its harness never answered
+/// ([`ResumeKind::Silence`]), a passing fault of the provider
 /// ([`ResumeKind::Provider`], or [`ResumeKind::LeaseRotated`] where its
 /// headline is the node's own proxy refusing a rotated-out lease), and last a refused history said lower down
 /// with nothing else passing beside it ([`ResumeKind::PoisonedHistory`]).
@@ -1562,6 +1605,9 @@ pub(crate) fn transient_resume_kind(error: &str) -> Option<ResumeKind> {
     // passing cause's headline (a `502`), it is that cause's.
     if FILE_DECODE_PHRASES.iter().any(|said| first.contains(said)) && file_decode_refusal(&error) {
         return None;
+    }
+    if never_answered(&error) {
+        return Some(ResumeKind::Silence);
     }
     if passing_provider_fault(&error, first) {
         // The node's own proxy refusing a rotated-out lease is worded as a
@@ -2639,7 +2685,9 @@ pub(super) fn turned_away(lower: &str) -> bool {
 /// Pill's own relay away, or anything waiting never changes. Its words
 /// below a passing provider fault's own headline (a `502`, a cut stream)
 /// run again as that fault ([`ResumeKind::Provider`]), and are watched as
-/// its outage too once its runs again are spent.
+/// its outage too once its runs again are spent. Nor is a turn its harness
+/// never answered ([`never_answered`]): a wedged process says nothing of
+/// the provider, and must not park the harness's other threads.
 pub(crate) fn outage_stop(error: &str) -> bool {
     let error = stream_chunk_headline(error).unwrap_or(error);
     match compaction_failure(error) {
@@ -2655,7 +2703,7 @@ pub(crate) fn outage_stop(error: &str) -> bool {
     // A refused history is no outage: a fresh session gets past it, never
     // a wait. Below another passing cause's headline, it is that cause's.
     let refused_history = poisoned_history(first_line) || transient_resume_kind(&lower) == Some(ResumeKind::PoisonedHistory);
-    if mcp_init_failure(first_line) || local_gateway_relay_fault(&lower) || refused_history {
+    if mcp_init_failure(first_line) || local_gateway_relay_fault(&lower) || refused_history || never_answered(&lower) {
         return false;
     }
     (retryable(&lower) && !limit_of_account(&lower)) || transient_resume(&lower)
@@ -3143,9 +3191,10 @@ impl Runner {
     /// them: after a limit ([`Config::retry_text`]), a passing fault
     /// ([`Config::transient_again`]), a refused sign-in
     /// ([`Config::signin_again`]), a cut ([`Config::carry_on`]), a file
-    /// its provider could not decode ([`FILE_DECODE_AGAIN`]), and a reply
-    /// its content safety filters blocked ([`CONTENT_BLOCKED_AGAIN`]).
-    pub(super) fn run_again_prompts(&self) -> [&str; 6] {
+    /// its provider could not decode ([`FILE_DECODE_AGAIN`]), a reply its
+    /// content safety filters blocked ([`CONTENT_BLOCKED_AGAIN`]), and a
+    /// turn never answered ([`SILENCE_AGAIN`]).
+    pub(super) fn run_again_prompts(&self) -> [&str; 7] {
         run_again_prompts_of(&self.config)
     }
 

@@ -143,6 +143,30 @@ pub(super) fn harness_wrote(pieces: &[wire::EntryFrame], ended: u64, error: Opti
     }
 }
 
+/// How many pieces before a turn's start its opening message is looked for
+/// in ([`silent_untouched`]): the node puts it right above the start.
+const OPENER_WITHIN: u64 = 32;
+
+/// Whether the turn that began at piece `started` and failed at `ended` had
+/// nothing done in it and nothing steered into it, over the pieces read
+/// from [`OPENER_WITHIN`] before its start: its harness wrote nothing
+/// ([`harness_wrote`]), and at most one message (the one that opened it) is
+/// there since the turn before it ended. A second one is a steer, which the
+/// node's engine sends again itself where its harness never took it.
+pub(super) fn silent_untouched(pieces: &[wire::EntryFrame], started: u64, ended: u64, error: Option<&str>) -> bool {
+    use pill_proto::transcript::EntryBody;
+    let mut messages = 0;
+    for piece in pieces.iter().take_while(|piece| piece.seq < ended) {
+        if piece.turn.is_some() && piece.seq != started {
+            // Another turn's mark: what came before it was not this turn's.
+            messages = 0;
+        } else if matches!(piece.entry, Some(EntryBody::Message { .. })) {
+            messages += 1;
+        }
+    }
+    messages <= 1 && !harness_wrote(pieces, ended, error)
+}
+
 /// `more` added to `tags`: each tag once, and no more than a message carries.
 pub(super) fn merge_tags(tags: &mut Vec<pill_proto::TurnMention>, more: &[pill_proto::TurnMention]) {
     if more.is_empty() {
@@ -2323,6 +2347,11 @@ impl Runner {
         if kept.is_some_and(|kept| kept.seq == seq) {
             return true;
         }
+        // Not on the silence of a steer the node's engine sends again.
+        if kind == ResumeKind::Silence && unanswered.is_none() && !Box::pin(self.silence_is_the_hubs(thread, seq, error)).await {
+            eprintln!("pill-hub: thread {thread} went silent after it had begun or been steered; it is not run again");
+            return false;
+        }
         let most_runs = kind.most();
         // A rotated-out lease is counted apart ([`super::retry::rotated_step`]).
         let (count, next) = if kind == ResumeKind::LeaseRotated {
@@ -2343,6 +2372,7 @@ impl Runner {
             ResumeKind::FileDecode => "a file or image its model's provider could not decode",
             ResumeKind::ContentBlocked => "a reply its model's content safety filters blocked",
             ResumeKind::LeaseRotated => "its node's Antigravity lease moved to another account",
+            ResumeKind::Silence => "its harness never answering",
             ResumeKind::Provider => "a passing provider error",
         };
         let Some(next) = next else {
@@ -2366,6 +2396,7 @@ impl Runner {
             ResumeKind::FileDecode => format!("its model's provider could not decode a file or image it opened ({said}); it runs again on a fresh session without that file ({attempt} of {MAX_TRANSIENT_RESUMES})"),
             ResumeKind::ContentBlocked => format!("its model's content safety filters blocked the reply ({said}); it runs again once on a fresh process"),
             ResumeKind::LeaseRotated => format!("its node's Antigravity lease moved to another account ({said}); it runs again at once on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
+            ResumeKind::Silence => format!("its harness never answered ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
             ResumeKind::Provider => format!("its model's provider hit a passing error ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
         };
         // A handoff its turn carried settles first, so the turn run again is
@@ -2376,7 +2407,8 @@ impl Runner {
             None => {
                 // A file its provider could not decode is told as that: the
                 // fresh session never saw it, and should not reopen it as
-                // it is. So is a blocked reply, to be worded differently.
+                // it is. So is a blocked reply, to be worded differently. One
+                // never answered blames no provider.
                 let text = run_again_words(kind, &self.config).to_owned();
                 self.cut_as(thread, seq, Some(reason), text).await
             }
@@ -2408,7 +2440,7 @@ impl Runner {
                 // A rotated-out lease too: the node holds the new one
                 // already, and a fresh process reads it.
                 ResumeKind::PoisonedHistory | ResumeKind::FileDecode | ResumeKind::ContentBlocked | ResumeKind::LeaseRotated => Duration::ZERO,
-                ResumeKind::Provider | ResumeKind::GatewayRelay => resume_wait(attempt, least, most, thread.as_str()),
+                ResumeKind::Provider | ResumeKind::GatewayRelay | ResumeKind::Silence => resume_wait(attempt, least, most, thread.as_str()),
             };
             if !wait.is_zero() {
                 // Bound to this end and the claims the thread holds now:
@@ -2424,6 +2456,7 @@ impl Runner {
                 ResumeKind::FileDecode => "had a file or image refused by the provider",
                 ResumeKind::ContentBlocked => "had its reply blocked by the model's content safety filters",
                 ResumeKind::LeaseRotated => "ran on an Antigravity lease its node was moved off",
+                ResumeKind::Silence => "was never answered by its harness",
                 ResumeKind::Provider => "failed on a passing provider error",
             };
             let fresh = if kind == ResumeKind::FileDecode { "session" } else { "process" };
@@ -2433,6 +2466,38 @@ impl Runner {
             self.transcripts.set_durable(thread, Meta::Resumed(kept)).await;
         }
         again
+    }
+
+    /// Whether a turn its harness's silence watchdog ended at `seq`
+    /// ([`never_answered`]), with no message of its own to put back, is the
+    /// hub's to run again: the hub handed the running turn what opened it (a
+    /// message its harness wrote into its session, or the hub's own
+    /// carry-on), and nothing was done in it nor steered into it since
+    /// ([`silent_untouched`]).
+    ///
+    /// The watchdog's words alone do not say so. A steer cancels the prompt
+    /// in flight and starts the watchdog over, so a turn that ran tools, was
+    /// steered and then went silent ends on them too; the node's engine
+    /// sends that steer again as a turn of its own, and a run again of the
+    /// hub's beside it would run the thread twice. Nor does
+    /// `prompt_persisted`: it is said where any prompt of the turn was
+    /// written, the first one included. Read from what is kept on disk
+    /// alone, so it reads the same when the end is told, and at a reconcile
+    /// after a restart. Not read, it is not the hub's.
+    async fn silence_is_the_hubs(&self, thread: &ThreadId, seq: u64, error: &str) -> bool {
+        let Some(view) = self.transcripts.view(thread) else { return false };
+        let Some(turn) = self.thread(thread).await.and_then(|row| row.turn) else { return false };
+        // A turn its node began on its own (a wake) was handed nothing.
+        if sent_parts(&view.sent).0 != Some(turn.as_str()) {
+            return false;
+        }
+        let started = view.started_seq;
+        if started == 0 || started > seq || seq - started > dead_turns::MOST_PIECES {
+            return false;
+        }
+        let after = started.saturating_sub(OPENER_WITHIN + 1);
+        let (transcripts, id, error) = (self.transcripts.clone(), thread.clone(), error.to_owned());
+        tokio::task::spawn_blocking(move || transcripts.read(&id, after, (seq - after) as usize, false).is_ok_and(|pieces| silent_untouched(&pieces, started, seq, Some(&error)))).await.unwrap_or(false)
     }
 
     /// Watches the end, at piece `seq`, of a turn of a project's Hive or an
@@ -4128,7 +4193,8 @@ impl Runner {
                     // Taken up after a crash or a cut (HC-R2), it is
                     // told to pick up as it was.
                     let crashed = view.outcome == Some(TurnOutcome::Interrupted) || view.error.as_deref().is_some_and(|error| !transient_resume(error) && !file_decode_refusal(error) && !content_blocked(error) && is_unplanned_crash(error));
-                    let kind = match view.error.as_deref().filter(|error| !transient_resume(error)) {
+                    let kind = match view.error.as_deref() {
+                        Some(error) if transient_resume(error) => ResumeKind::of(error),
                         Some(error) if file_decode_refusal(error) => ResumeKind::FileDecode,
                         Some(error) if content_blocked(error) => ResumeKind::ContentBlocked,
                         _ => ResumeKind::Provider,
