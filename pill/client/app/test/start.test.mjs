@@ -494,11 +494,14 @@ test("the phone app: the code is scanned first, the field a press away and ready
         if (size.rtl) await short.run(`(document.documentElement.dir = 'rtl', true)`);
         for (const typing of [false, true]) {
           if (typing) await short.run(pressed("Use a pairing link"));
-          const m = await short.run(`(() => { const r = (s) => { const b = document.querySelector(s).getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom }; }; return { mark: r('.gate .wmk'), words: r('.gate .si-w'), acts: r('.gate .si-a'), first: Math.min(...[...document.querySelectorAll('.gate .si-a > *')].map((e) => e.getBoundingClientRect().top)), foot: r('.gate .gft'), w: innerWidth }; })()`);
+          const m = await short.run(`(() => { const r = (s) => { const b = document.querySelector(s).getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom }; }; return { mark: r('.gate .wmk'), words: r('.gate .si-w'), acts: r('.gate .si-a'), first: Math.min(...[...document.querySelectorAll('.gate .si-a > *')].map((e) => e.getBoundingClientRect().top)), foot: r('.gate .gft'), links: [...document.querySelectorAll('.gate .gft a')].map((a) => a.getBoundingClientRect().top), w: innerWidth }; })()`);
           const at = `${size.width}x${size.height}${size.rtl ? ", right to left" : ""}${typing ? ", the field" : ""}: ${JSON.stringify(m)}`;
           assert.ok(m.words.b <= Math.min(m.acts.t, m.first) + 0.5 && m.acts.b <= m.foot.t + 0.5, `words, actions, foot, in that order (${at})`);
           assert.ok(m.words.t >= m.mark.b || m.words.l >= m.mark.r || m.words.r <= m.mark.l, `the words clear of the lockup (${at})`);
           assert.ok(m.acts.l >= 0 && m.acts.r <= m.w, `inside the window (${at})`);
+          // The foot's links on one row: a second one takes the room the capsule stands in on the smallest phone.
+          assert.ok(m.links.length > 1 && m.links.every((t) => Math.abs(t - m.links[0]) < 0.5), `the foot's links on one row (${at})`);
+          if (size.width === 320 && !typing) await short.until(`(() => { const c = document.querySelector('.gate .gcp'); return !!c.dataset.how && !c.hasAttribute('data-none') && getComputedStyle(c).visibility === 'visible' && c.clientHeight >= 132; })()`, 10_000);
         }
       } finally {
         await short.close();

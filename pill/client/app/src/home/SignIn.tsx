@@ -28,7 +28,7 @@ export * from "./pair";
 
 /**
  * The frame the sign-in page and the pairing screens share. The lockup stands where the app's own does, so it does not
- * move as this screen signs in, and pill.dev's own pages (privacy, terms, support) are at the foot of each.
+ * move as this screen signs in, and the links on pill.dev (privacy, terms, support, Discord) are at the foot of each.
  */
 function Frame(props: { phone: boolean; mode: "ink" | "paper"; children: JSX.Element }): JSX.Element {
   return (

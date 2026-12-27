@@ -1905,7 +1905,7 @@ test("the F-Droid landing page names this build, loads nothing from elsewhere, a
   assert.ok(page.includes(` script-src 'sha256-${createHash("sha256").update(script).digest("base64")}';`), "the policy runs the page's one script alone");
   assert.doesNotMatch(page, /<script[^>]+src=|<link[^>]+stylesheet|@import|<iframe|fetch\(|sendBeacon|XMLHttpRequest/);
   for (const [, url] of page.matchAll(/(?:src|srcset)="([^"]*)"|url\(([^)]{0,40})/g)) if (url) assert.doesNotMatch(url, /^(https?:)?\/\//, url);
-  assert.deepEqual([...page.matchAll(/ href="(https:[^"]+)"/g)].map((m) => m[1]).sort(), ["https://f-droid.org/", "https://github.com/pill-tech/pill", "https://github.com/pill-tech/pill/blob/main/LICENSE", "https://pill.dev/", "https://pill.dev/privacy/"]);
+  assert.deepEqual([...page.matchAll(/ href="(https:[^"]+)"/g)].map((m) => m[1]).sort(), ["https://f-droid.org/", "https://github.com/pill-tech/pill", "https://github.com/pill-tech/pill/blob/main/LICENSE", "https://pill.dev/", "https://pill.dev/discord", "https://pill.dev/privacy/"]);
   const css = read("fdroid/index.html.tmpl").split("<style>")[1].split("</style>")[0];
   assert.match(css, /prefers-color-scheme: dark/);
   for (const colour of ["#121311", "#F4F4F1", "#FF4019"]) assert.ok(css.includes(colour), colour);

@@ -119,10 +119,10 @@ button.gr:hover{background:var(--u-hover,var(--control-g))}
 .grl{display:inline-block;max-width:100%}
 .gra{display:grid}
 
-/* the foot: pill.dev's privacy policy, terms and support, centred on the bottom edge: a row of the frame's own on every
-   layout, under the actions, never over them (a phone held sideways is short: the frame scrolls instead). Small, and a
-   clear step away from what is pressed above it, so a thumb never takes one for the other */
-.gft{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 8px;padding:20px 16px 12px}
+/* the foot: pill.dev's privacy policy, terms, support and Discord, centred on the bottom edge: a row of the frame's own
+   on every layout, under the actions, never over them (a phone held sideways is short: the frame scrolls instead).
+   Small, and a clear step away from what is pressed above it, so a thumb never takes one for the other */
+.gft{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 8px;padding:20px 8px 12px}
 .gft>a{display:inline-flex;align-items:center;min-height:32px;padding:0 12px;border-radius:var(--u-r-pill);color:var(--text-2);text-decoration:none;font:var(--u-t-small)}
 .gft>a:hover{color:var(--text);background:var(--control-g)}
 .gate.phn>.gft{padding-bottom:0}
