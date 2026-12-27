@@ -212,9 +212,21 @@ async fn the_owners_own_threads_read_post_and_recall_on_boards_they_may_see() {
         assert!(board.contains("Heron invoice 0"), "{who}: {recalled}");
         assert!(!board.contains("Heron invoice 1") && !board.contains("Heron invoice 2"), "{who}: {recalled}");
     }
-    // Home's other threads have no board, as before.
+    // Home's other threads have no board, so none of its tools...
     let mut client = as_thread(&hub, &home, t0);
-    assert!(refusal(&mut client, "board.read", json!({ "project": launch })).contains("a thread outside any project has no board"));
-    let posted = client.ask(json!({ "do": "command", "name": "board.post", "args": { "project": launch, "channel": "inbox", "body": "Peek" } }));
+    assert!(refusal(&mut client, "board.read", json!({ "project": launch })).contains("`board_read` is not one of this thread's tools"));
+    let peek = json!({ "project": launch, "channel": "inbox", "body": "Peek" });
+    let posted = client.ask(json!({ "do": "command", "name": "board.post", "args": peek.clone() }));
     assert_eq!(posted["ok"], false, "{posted}");
+    assert!(posted.to_string().contains("`board_post` is not one of this thread's tools"), "{posted}");
+    // ...and, were one to reach them, the hub's reads and the record refuse
+    // it themselves.
+    let actor = Actor::Thread { thread: home.clone() };
+    for (name, args) in [("board.read", json!({ "project": launch })), ("board.list_channels", json!({ "project": launch })), ("board.tasks", json!({ "project": launch }))] {
+        let why = Box::pin(pill_hub::board::read(&hub.record, &with, &actor, name, args)).await.unwrap_err();
+        assert!(why.contains("a thread outside any project has no board"), "{name}: {why}");
+    }
+    let peek: BoardPostArgs = serde_json::from_value(peek).unwrap();
+    let refused = hub.record.apply(Envelope::new("home-peek", actor, Command::BoardPost(peek))).await.unwrap_err();
+    assert!(refused.to_string().contains("a thread works on its own project's board"), "{refused}");
 }

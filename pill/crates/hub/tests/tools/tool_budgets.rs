@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use pill_hub::tools::{
     allowed, caller_in, compact_schema, listed_for_as, listed_for_with, Listing, cli_omitted, CHECK_IN_CLI_OMITTED, CHECK_IN_LISTED, CLI_INTEGRATIONS_LISTED, SANDBOX_FILES_LISTED, family_of, first_paragraph, flat_only, held_to, hub_tools, listed, listed_for, names_integrations, offered, read_tools, AssistantCaller, CHANGES_RAISED_ELSEWHERE, FIELD_DESCRIPTION_CHARS,
-    CARDS_SET_OMITTED, FIND_INDEX_BYTES, HIVE_EXCLUDED, HIVE_ONLY_TOOLS, HIVE_TOOLS, ITEM_FILE_OMITTED, SKILLS_OMITTED, META_TOOLS, OUTWARD_TOOLS, OWNER_ONLY_TOOLS, RETIRED_TOOLS, THREADS_INDEX_ADVERTISED, THREADS_INDEX_FLATTENED, THREADS_INDEX_SAYS, THREAD_CREATE_OMITTED,
+    CARDS_SET_OMITTED, FIND_INDEX_BYTES, HIVE_EXCLUDED, HIVE_ONLY_TOOLS, HIVE_TOOLS, HOME_BOARD_TOOLS, ITEM_FILE_OMITTED, SKILLS_OMITTED, META_TOOLS, OUTWARD_TOOLS, OWNER_ONLY_TOOLS, RETIRED_TOOLS, THREADS_INDEX_ADVERTISED, THREADS_INDEX_FLATTENED, THREADS_INDEX_SAYS, THREAD_CREATE_OMITTED,
     TOOL_DESCRIPTION_CHARS, TOOL_FIND, TOOL_RUN, WIKI_REVIEW_CORE, WIKI_REVIEW_HELD, WORKER_TOOLS,
 };
 use pill_hub::ToolSurface;
@@ -914,10 +914,13 @@ fn a_worker_is_offered_its_tier_within_its_budget() {
     assert!(as_sent(&worker) * 100 <= as_sent(&all) * 38, "the worker's list is {} of {} bytes", as_sent(&worker), as_sent(&all));
     let names = |list: &[ToolSpec]| list.iter().map(|tool| tool.name.clone()).collect::<HashSet<_>>();
     let (worker_names, hive_names, home_names) = (names(&worker), names(&hive), names(&home));
-    // The Hive's own (`HIVE_ONLY_TOOLS`, refused outside a project) apart,
-    // each tier's list holds the one below it.
+    // The Hive's own (`HIVE_ONLY_TOOLS`, refused outside a project) and the
+    // board's (Home has no project, so no board: Hill-Climb 20C) apart, each
+    // tier's list holds the one below it.
     let hive_only: HashSet<String> = HIVE_ONLY_TOOLS.iter().map(|name| name.to_string()).collect();
-    assert!(worker_names.is_subset(&hive_names) && hive_names.difference(&hive_only).all(|name| home_names.contains(name)) && home.len() < all.len());
+    let of_no_board = |name: &str| name.starts_with("board_") && !HOME_BOARD_TOOLS.contains(&name);
+    assert!(worker_names.is_subset(&hive_names) && hive_names.difference(&hive_only).all(|name| home_names.contains(name) != of_no_board(name)) && home.len() < all.len());
+    assert!(!home_names.iter().any(|name| of_no_board(name)), "Home is offered no board tool but who may use one");
     assert!(hive_only.is_subset(&hive_names) && hive_only.is_disjoint(&home_names));
     for wanted in ["item_claim", "item_close", "item_file", "item_stuck", "board_post", "board_reply", "board_task_claim", "board_watch", "board_unwatch", "board_watches", "board_schedule", "board_schedule_cancel", "board_schedules", "wiki_write", "wiki_asset_upload", "wiki_asset_list", "recall_ask", "thread_register", "thread_ask_peer", "ask_raise", "job_start", "page_create", "assistant_a2a_send", "entities_resolve"] {
         assert!(worker_names.contains(wanted), "a worker is offered {wanted}");
@@ -2476,17 +2479,23 @@ fn every_caller_is_listed_its_core_within_its_quotas() {
     assert_eq!(quotas::HOME, (45, 56 * 1024));
 }
 
-/// Each tier's core list holds the one below it, and a writer's is a
-/// worker's with the channel's outward tools.
+/// Each tier's core list holds the one below it (Home's, all but the
+/// board's tools: it has no board), and a writer's is a worker's with the
+/// channel's outward tools.
 #[test]
 fn each_tiers_core_holds_the_one_below_it() {
     let names = |caller: &AssistantCaller| tiered(caller).into_iter().map(|tool| tool.name).collect::<HashSet<String>>();
     let (worker, writer, hive, home, owner) =
         (names(&AssistantCaller::Worker { drafts_outward: false }), names(&AssistantCaller::Worker { drafts_outward: true }), names(&AssistantCaller::Hive), names(&AssistantCaller::Work), names(&AssistantCaller::Owner));
-    assert!(worker.is_subset(&writer) && worker.is_subset(&hive) && hive.is_subset(&home), "worker {worker:?}\nhive {hive:?}\nhome {home:?}");
-    // The owner's own assistant: Home's core and its answer to every
-    // agent-to-agent message, which only the owner is allowed.
-    assert_eq!(owner.difference(&home).map(String::as_str).collect::<Vec<_>>(), ["assistant_a2a_reply"], "{owner:?}");
+    let of_board = |list: &HashSet<String>| list.iter().filter(|name| name.starts_with("board_")).cloned().collect::<HashSet<String>>();
+    assert!(worker.is_subset(&writer) && worker.is_subset(&hive), "worker {worker:?}\nhive {hive:?}");
+    assert_eq!(hive.difference(&home).cloned().collect::<HashSet<_>>(), of_board(&hive), "hive {hive:?}\nhome {home:?}");
+    assert!(of_board(&home).is_empty(), "{home:?}");
+    // The owner's own assistant: Home's core, the board's tools a Hive is
+    // listed (it reads and posts on any board it sees) and its answer to
+    // every agent-to-agent message, which only the owner is allowed.
+    assert_eq!(of_board(&owner), of_board(&hive), "{owner:?}");
+    assert_eq!(owner.difference(&home).filter(|name| !name.starts_with("board_")).map(String::as_str).collect::<Vec<_>>(), ["assistant_a2a_reply"], "{owner:?}");
     assert!(home.is_subset(&owner));
     let outward: HashSet<String> = writer.difference(&worker).cloned().collect();
     assert!(outward.iter().all(|name| OUTWARD_TOOLS.contains(&name.as_str())), "{outward:?}");

@@ -2293,7 +2293,8 @@ pub enum AssistantCaller {
     /// The owner's own assistant: every tool.
     Owner,
     /// A thread of work outside every project (Home): every tool but the
-    /// Assistant's management, which is the owner's.
+    /// Assistant's management, which is the owner's, and the board's (but
+    /// [`HOME_BOARD_TOOLS`]), as it has no project whose board to use.
     Work,
     /// A project's Hive, its coordinator: the worker's tools and the
     /// project's orchestration ([`HIVE_TOOLS`], [`HIVE_PREFIXES`]), and
@@ -3377,6 +3378,12 @@ pub fn reads_only_refused(tool: &str) -> &'static str {
 /// too, a path no agent is offered a tool for yet.
 pub const HIVE_ONLY_TOOLS: &[&str] = &["project_set_check_in_ledger", "project_set_check_in_policy", "project_set_description", "item_batch", "item_set_scope", "item_decide_overlap"];
 
+/// The board tools of a thread outside every project (Home). It has no
+/// board, so the hub's reads and the record refuse it all the others; who may
+/// use a project's board is a setting, asked of the member and made as he
+/// says yes (`record::reduce::setting::by_thread`), from Home as well.
+pub const HOME_BOARD_TOOLS: &[&str] = &["board_grant_set"];
+
 /// Whether a caller may use a tool of this name.
 pub fn allowed(name: &str, caller: &AssistantCaller) -> bool {
     if RETIRED_TOOLS.contains(&name) {
@@ -3384,7 +3391,7 @@ pub fn allowed(name: &str, caller: &AssistantCaller) -> bool {
     }
     match caller {
         AssistantCaller::Owner => !HIVE_ONLY_TOOLS.contains(&name),
-        AssistantCaller::Work => !OWNER_ONLY_TOOLS.contains(&name) && !HIVE_ONLY_TOOLS.contains(&name) && (!name.starts_with("assistant_") || A2A_TOOLS.contains(&name)),
+        AssistantCaller::Work => !OWNER_ONLY_TOOLS.contains(&name) && !HIVE_ONLY_TOOLS.contains(&name) && (!name.starts_with("board_") || HOME_BOARD_TOOLS.contains(&name)) && (!name.starts_with("assistant_") || A2A_TOOLS.contains(&name)),
         // `ask_` is one of the Hive's prefixes: the owner's own ask tools
         // are taken out first.
         AssistantCaller::Hive => {
@@ -12921,7 +12928,9 @@ mod tests {
             assert!(named.contains(*name), "`{name}` is a tool threads are made");
             assert!(WORKER_TOOLS.contains(name) && !HIVE_ONLY_TOOLS.contains(name) && !OWNER_ONLY_TOOLS.contains(name) && !HIVE_EXCLUDED.contains(name), "{name}");
             for caller in [WORKER, writer.clone(), AssistantCaller::Hive, AssistantCaller::Work, AssistantCaller::Owner] {
-                assert!(allowed(name, &caller), "`{name}`: {caller:?}");
+                // Home has no board, so none of its tools.
+                let offered = caller != AssistantCaller::Work || !name.starts_with("board_");
+                assert_eq!(allowed(name, &caller), offered, "`{name}`: {caller:?}");
                 assert!(!listed(name, &caller), "`{name}` is deferred, in no core list: {caller:?}");
             }
         }
@@ -13182,6 +13191,112 @@ mod tests {
         }
     }
 
+    /// Hill-Climb Wave 20C: a thread outside every project has no board
+    /// (the hub's reads and the record refuse it those `board_` tools), so it
+    /// is offered none: not held, listed, found or run. The one it keeps asks
+    /// the member for a setting ([`HOME_BOARD_TOOLS`]). Nothing else goes
+    /// with them, and no other caller loses one.
+    #[test]
+    fn wave_20c_home_is_offered_no_dead_board_tool_and_no_other_caller_loses_one() {
+        let all = all_registered();
+        let names = |list: &[ToolSpec]| -> HashSet<String> { list.iter().map(|tool| tool.name.clone()).collect() };
+        let board: HashSet<String> = names(&all).into_iter().filter(|name| name.starts_with("board_")).collect();
+        for kept in HOME_BOARD_TOOLS {
+            assert!(board.contains(*kept) && allowed(kept, &AssistantCaller::Work) && !listed(kept, &AssistantCaller::Work), "{kept}");
+        }
+        // Every board tool that is a setting, asked of the member, is kept.
+        for name in &board {
+            assert_eq!(pill_proto::settings::is_setting(&name.replacen('_', ".", 1)), HOME_BOARD_TOOLS.contains(&name.as_str()), "{name}");
+        }
+        let dead: HashSet<String> = board.iter().filter(|name| !HOME_BOARD_TOOLS.contains(&name.as_str())).cloned().collect();
+        assert!(dead.len() > 30 && board.contains("board_read") && board.contains("board_post") && board.contains("board_task_claim"), "{board:?}");
+
+        let home = held_to(all.clone(), &AssistantCaller::Work);
+        assert!(names(&home).is_disjoint(&dead), "Home holds a dead board tool");
+        for surface in [crate::config::ToolSurface::Full, crate::config::ToolSurface::Tiered] {
+            assert!(names(&listed_for(home.clone(), &AssistantCaller::Work, surface)).is_disjoint(&dead), "{surface:?}");
+        }
+        // `tool_find`: by name, by words, and by the family.
+        let (listed_now, unlisted) = split(home.clone(), &AssistantCaller::Work);
+        for (query, family) in [("board_read", None), ("post on the board", None), ("claim a board task", None), ("board", None), ("", Some("board"))] {
+            let found = find(&unlisted, &listed_now, query, family);
+            assert!(found["matches"].as_array().unwrap().iter().all(|one| !dead.contains(one["name"].as_str().unwrap())), "`{query}` {family:?}: {found}");
+        }
+        // Called or run anyway: refused, with no dead one as its nearest.
+        for name in &dead {
+            assert!(!allowed(name, &AssistantCaller::Work) && !listed(name, &AssistantCaller::Work), "{name}");
+            let refused = not_one_of(name, &home, &AssistantCaller::Work);
+            assert!(refused.starts_with(&format!("`{name}` is not one of this thread's tools")) && dead.iter().filter(|dead| refused.contains(&format!("`{dead}`"))).count() == 1, "{refused}");
+            eprintln!("WAVE20C {refused}");
+        }
+
+        // Only the board's went: the rest of Home's is as the rule before
+        // it (the owner's own, the Hive's own, the Assistant's management).
+        let before = |name: &str| !RETIRED_TOOLS.contains(&name) && !OWNER_ONLY_TOOLS.contains(&name) && !HIVE_ONLY_TOOLS.contains(&name) && (!name.starts_with("assistant_") || A2A_TOOLS.contains(&name));
+        let had: HashSet<String> = names(&all).into_iter().filter(|name| before(name)).collect();
+        assert_eq!(had.difference(&names(&home)).cloned().collect::<HashSet<_>>(), dead);
+        assert!(names(&home).is_subset(&had));
+        let sent = |keep: &dyn Fn(&str) -> bool| -> usize { all.iter().filter(|tool| keep(&tool.name)).map(|tool| serde_json::to_vec(&json!({ "name": tool.name, "description": tool.description, "input": tool.input })).unwrap().len()).sum() };
+        let (was, now) = (sent(&before), sent(&|name| allowed(name, &AssistantCaller::Work)));
+        eprintln!("WAVE20C home: {} tools, {was} B -> {} tools, {now} B ({} tools, {} B fewer)", had.len(), home.len(), had.len() - home.len(), was - now);
+        assert!(now < was);
+
+        // Every other caller's board tools are as they were.
+        let boards = |caller: &AssistantCaller| -> HashSet<String> { names(&held_to(all.clone(), caller)).intersection(&board).cloned().collect() };
+        assert_eq!(boards(&AssistantCaller::Owner), board, "the owner's assistant reads and posts on any board it sees");
+        assert_eq!(boards(&AssistantCaller::Hive), board.iter().filter(|name| !HIVE_EXCLUDED.contains(&name.as_str())).cloned().collect::<HashSet<_>>());
+        let workers: HashSet<String> = WORKER_TOOLS.iter().filter(|name| name.starts_with("board_")).map(|name| name.to_string()).collect();
+        assert!(!workers.is_empty());
+        for caller in [WORKER, AssistantCaller::Worker { drafts_outward: true }] {
+            assert_eq!(boards(&caller), workers, "{caller:?}");
+        }
+    }
+
+    /// Hill-Climb Wave 20C: who a thread is, is read from its row at each
+    /// call: moved into a project it has that project's board tools, and
+    /// moved out of it none.
+    #[test]
+    fn wave_20c_a_thread_moved_in_or_out_of_a_project_gains_or_loses_the_boards_tools() {
+        use pill_proto::{Envelope, Output};
+        use pill_record::{RecordStore, SqliteStore};
+        let mut store = SqliteStore::in_memory().unwrap();
+        let now: pill_proto::Millis = 1_800_000_000_000;
+        let me = Actor::Member { member: store.init("A workspace", "The owner", now).unwrap() };
+        let mut n = 0;
+        let mut send = |store: &mut SqliteStore, name: &str, args: Value| -> Output {
+            n += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|why| panic!("{name}: {why}"));
+            store.apply(&Envelope::new(format!("c{n}"), me.clone(), command), now).unwrap_or_else(|why| panic!("{name}: {why:?}")).output
+        };
+        let made = |output: Output| match output {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let project = made(send(&mut store, "project.create", json!({ "name": "Shop" })));
+        let thread = made(send(&mut store, "thread.create", json!({ "title": "At home" })));
+        let caller = |store: &SqliteStore| {
+            let row = store.find::<pill_proto::Thread>(&thread).unwrap().unwrap();
+            let caller = caller_for_row(store, &row).unwrap();
+            assert_eq!(caller, caller_in(store, &row.id).unwrap());
+            caller
+        };
+        let has_board = |caller: &AssistantCaller| {
+            let held = held_to(all_registered(), caller);
+            let (read, post) = (allowed("board_read", caller), allowed("board_post", caller));
+            assert_eq!(read, held.iter().any(|tool| tool.name.starts_with("board_") && !HOME_BOARD_TOOLS.contains(&tool.name.as_str())), "{caller:?}");
+            assert_eq!(read, post, "{caller:?}");
+            read
+        };
+        assert_eq!(caller(&store), AssistantCaller::Work);
+        assert!(!has_board(&caller(&store)));
+        send(&mut store, "thread.move", json!({ "thread": thread, "project": project }));
+        assert_eq!(caller(&store), AssistantCaller::Hive, "a thread with no role that comes into a project is with its Hive");
+        assert!(has_board(&caller(&store)));
+        send(&mut store, "thread.move", json!({ "thread": thread, "project": null }));
+        assert_eq!(caller(&store), AssistantCaller::Work);
+        assert!(!has_board(&caller(&store)));
+    }
+
     /// The tiers of a project's threads: a worker's allowlist, every name
     /// in it a tool; the Hive's a superset with orchestration and none of
     /// the workspace's setup.
@@ -13195,7 +13310,7 @@ mod tests {
         for name in &names {
             if allowed(name, &WORKER) {
                 assert!(allowed(name, &AssistantCaller::Hive), "{name}: the Hive has every worker's tool");
-                assert!(allowed(name, &AssistantCaller::Work), "{name}: Home has every worker's tool");
+                assert_eq!(allowed(name, &AssistantCaller::Work), !name.starts_with("board_") || HOME_BOARD_TOOLS.contains(name), "{name}: Home has every worker's tool but the board's");
             }
             if allowed(name, &AssistantCaller::Hive) && !HIVE_ONLY_TOOLS.contains(name) {
                 assert!(allowed(name, &AssistantCaller::Owner), "{name}");
@@ -13251,7 +13366,7 @@ mod tests {
             assert!(!allowed("project_set_description", &caller), "{caller:?}");
         }
         // The owner's own say on asks and notices: his assistant's alone,
-        // though `ask_` is a Hive prefix and Home has every other tool.
+        // though `ask_` is a Hive prefix and Home has all but the board's.
         for name in OWNER_ONLY_TOOLS {
             assert!(names.contains(name), "`{name}` is no tool");
             assert!(allowed(name, &AssistantCaller::Owner), "{name} is the owner's");
