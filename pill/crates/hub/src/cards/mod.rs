@@ -1996,19 +1996,29 @@ pub(crate) fn burn_links(way: &WayIn, ask: &AskId) {
 }
 
 /// Carries out every answer no hub heard, as the hub starts ([`listen`]).
+/// Nothing that fails keeps the rest from being done: approvals that cannot
+/// be listed never leave on a blanket approval taken back. The first is the
+/// error, and all of it is tried again together ([`catch_up_later`]), no ask
+/// in a task of its own: each new pass would start one more.
 async fn catch_up(weak: &Weak<WayIn>) -> Result<(), String> {
     let Some(way) = weak.upgrade().filter(|way| way.has_cards()) else { return Ok(()) };
-    let missed = way.cards()?.blocking(|store| store.asked_about_cards()).await??;
+    let missed = way.cards()?.blocking(|store| store.asked_about_cards()).await.and_then(|missed| missed);
     let undone = always_back_everywhere(&way).await;
     drop(way);
+    let (missed, mut all) = match missed {
+        Ok(missed) => (missed, undone),
+        Err(why) => (Vec::new(), Err(format!("the approvals about cards were not listed: {why}"))),
+    };
     for ask in missed {
         let Some(way) = weak.upgrade() else { return Ok(()) };
-        keep_in_app(&way, &ask).await;
+        if let Err(why) = kept_in_app(&way, &ask).await {
+            all = all.and(Err(format!("what {ask} says now: {why}")));
+        }
         if let Err(why) = retire(&way, &ask).await {
             eprintln!("pill-hub: cards: whether {ask} is over was not read: {why}");
         }
     }
-    undone
+    all
 }
 
 /// One try of [`catch_up`]: false when it failed, and is to be made again.
@@ -2162,7 +2172,8 @@ async fn keep_voided_always(way: &WayIn, voided: Vec<(AskId, ThreadId)>) {
 /// the link out ([`store::Approval::opened_at`]), never on one that opened
 /// nothing. The card's public link, if it has one, is off from here on, and
 /// the card is in Pill alone. Every other approval about it is spent with
-/// it. A link the member said yes to later stays out: after *Keep in-app
+/// it, but where its link was off already: there, only what was asked by the
+/// time he said so. A link the member said yes to later stays out: after *Keep in-app
 /// only*, or after the yes a *Decline* or an undo takes back. An *Always*
 /// that is his answer no more takes the blanket approval it turned on with
 /// it ([`always_back`]). Either of the two that fails never keeps the other
@@ -2178,7 +2189,8 @@ async fn kept_in_app(way: &WayIn, ask: &AskId) -> Result<(), String> {
     // Held from the read to the write, as every change of the card is.
     let _held = cards.lock_card(&id).await;
     let key = ask.clone();
-    let Some(row) = way.record.read(move |store| store.find::<Ask>(key.as_str())).await.map_err(|err| err.to_string())? else { return Ok(()) };
+    let read = way.record.read(move |store| Ok((store.find::<Ask>(key.as_str())?, said_last(store, &key)?))).await.map_err(|err| err.to_string())?;
+    let (Some(row), said) = read else { return Ok(()) };
     let says = share_answer(&row, ask).ok().map(|(how, _)| how);
     let (key, about) = (ask.clone(), id.clone());
     let (card, spent) = cards.blocking(move |store| Ok::<_, String>((store.get(&about)?, store.approval(&key)?))).await??;
@@ -2193,7 +2205,7 @@ async fn kept_in_app(way: &WayIn, ask: &AskId) -> Result<(), String> {
         None => spent.and_then(|spent| spent.opened_at),
     };
     let off = match since {
-        Some(since) => take_in(way, &cards, &id, ask, keeps, since, row.thread.as_ref().filter(|_| keeps)).await,
+        Some(since) => take_in(way, &cards, &id, ask, keeps, since, said.unwrap_or_else(|| cards.now()), row.thread.as_ref().filter(|_| keeps)).await,
         None => Ok(false),
     };
     if off == Ok(true) {
@@ -2206,11 +2218,20 @@ async fn kept_in_app(way: &WayIn, ask: &AskId) -> Result<(), String> {
     }
 }
 
+/// When the share of an approval ask was last answered, or its answer taken
+/// back.
+fn said_last(store: &SqliteStore, ask: &AskId) -> Result<Option<Millis>, StoreError> {
+    let said = store.events_of_kinds(&RowRef::new(RowKind::Ask, ask.as_str()), &[EventKind::AskPartAnswered, EventKind::AskTakenBack])?;
+    Ok(said.into_iter().rev().find(|event| event.detail["part"] == json!(APPROVAL_PART)).map(|event| event.at))
+}
+
 /// The part of [`kept_in_app`] on the card itself, held by the caller:
 /// whether its link was out and is off now. `keeps`: `ask` says *Keep in-app
 /// only* now; else its yes was taken back. `since`: when he said the one, or
-/// gave the other. `told`: as [`withdraw_spent`] takes it.
-async fn take_in(way: &WayIn, cards: &Cards, id: &CardId, ask: &AskId, keeps: bool, since: Millis, told: Option<&ThreadId>) -> Result<bool, String> {
+/// gave the other. `said`: when he said the one, or took the other back.
+/// `told`: as [`withdraw_spent`] takes it.
+#[allow(clippy::too_many_arguments)]
+async fn take_in(way: &WayIn, cards: &Cards, id: &CardId, ask: &AskId, keeps: bool, since: Millis, said: Millis, told: Option<&ThreadId>) -> Result<bool, String> {
     let (now, key, about) = (cards.now(), ask.clone(), id.clone());
     let (off, voided) = cards
         .blocking(move |store| {
@@ -2229,11 +2250,14 @@ async fn take_in(way: &WayIn, cards: &Cards, id: &CardId, ask: &AskId, keeps: bo
             if keeps && store.kept_since(&id, since.saturating_sub(1))? {
                 return store.spend_approval(&ask, &id).map(|()| (false, Vec::new()));
             }
-            let voided = store.unspent_about(&id)?;
             let out = match store.get(&id)? {
                 Some(card) if card.visibility == CardVisibility::PublicLink && card.revoked_at.is_none() && !store.released(&id)? => card,
-                _ => return store.say_kept(&id, now).map(|()| (false, voided)),
+                // Off already, maybe by the agent's own change between two
+                // tries, which says nothing of the member's: what was asked
+                // about the card since he spoke is not this answer's to end.
+                _ => return store.say_kept(&id, said, &ask).map(|voided| (false, voided)),
             };
+            let voided = store.unspent_about(&id)?;
             let read = out.version;
             let card = Card { visibility: CardVisibility::InAppOnly, password_epoch: out.password_epoch.saturating_add(1), version: read.saturating_add(1), updated_at: now, ..out };
             let word = store::Word { approval: Some(&ask), again: true, ..store::Word::default() };
