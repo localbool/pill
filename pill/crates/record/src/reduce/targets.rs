@@ -387,10 +387,10 @@ pub(crate) fn discussion_target(ctx: &Ctx, project: &Project, thread: &Thread, s
     // this discussion's to say.
     if let Some(starter) = starter {
         if super::assistant::is_contact_thread(starter) {
-            if !isolating(target) && isolated_target(ctx, starter)?.is_some() {
+            if !isolating(target) && caller_isolated(ctx, starter)? {
                 return Ok(None);
             }
-        } else if !is_vm_target(target) && in_isolated_vm(ctx, starter)? {
+        } else if !is_vm_target(target) && caller_in_vm(ctx, starter)? {
             return Ok(None);
         }
     }
@@ -658,21 +658,53 @@ pub(crate) fn placed_in_vm(ctx: &Ctx, thread: &Thread) -> R<bool> {
     Ok(placed_target(ctx, thread)?.is_some_and(|t| is_vm_target(&t)))
 }
 
-/// Whether the caller is a thread inside an Isolated VM. A calling thread
-/// the record does not have is refused as not there, never taken for one
-/// outside a VM.
+/// Whether `by` is held to an Isolated VM in where it puts work, as the
+/// thread calling: in one now ([`in_isolated_vm`]), or left in one by its last
+/// turn (`containment::left_in_vm`), whatever it was set to run on since. What
+/// may be left of that turn still calls the hub as it, and would get out of
+/// the VM by a thread or a task it starts outside one.
+///
+/// Of the caller alone, never of a thread it moves: one left in a VM is moved
+/// out by the member, or by a thread outside, so that its next turn is placed
+/// there and lets go of it.
+pub(crate) fn caller_in_vm(ctx: &Ctx, by: &Thread) -> R<bool> {
+    Ok(super::containment::left_in_vm(by) || in_isolated_vm(ctx, by)?)
+}
+
+/// The Isolated VM [`caller_in_vm`] says of, as the target that names it: the
+/// one it is in ([`vm_of`]), else the one on the machine its last turn left it
+/// on. In step with it: left in one on no machine known, it is refused, never
+/// read as outside one.
+pub(crate) fn caller_vm_of(ctx: &Ctx, by: &Thread) -> R<Option<ExecTarget>> {
+    match (vm_of(ctx, by)?, &by.node) {
+        (Some(vm), _) => Ok(Some(vm)),
+        (None, _) if !super::containment::left_in_vm(by) => Ok(None),
+        (None, Some(node)) => Ok(Some(ExecTarget::Vm { node: node.clone() })),
+        (None, None) => not_allowed(VM_CONFINED),
+    }
+}
+
+/// Whether `by`, starting a thread, is kept isolated: where it runs
+/// ([`isolated_target`]), or left in an Isolated VM ([`caller_in_vm`]).
+pub(crate) fn caller_isolated(ctx: &Ctx, by: &Thread) -> R<bool> {
+    Ok(super::containment::left_in_vm(by) || isolated_target(ctx, by)?.is_some())
+}
+
+/// Whether the caller is a thread held to an Isolated VM ([`caller_in_vm`]).
+/// A calling thread the record does not have is refused as not there, never
+/// taken for one outside a VM.
 pub(crate) fn actor_in_isolated_vm(ctx: &Ctx) -> R<bool> {
     Ok(actor_vm(ctx)?.is_some())
 }
 
-/// The Isolated VM the caller runs in ([`vm_of`]), when it is a thread inside one: the
-/// work it files, hands on, dispatches or moves is held to an Isolated VM
-/// ([`confine_work`], [`work_held_to_vm`]). A calling thread the record does
-/// not have is refused as not there.
+/// The Isolated VM the caller is held to ([`caller_vm_of`]), when it is a
+/// thread in one, or left in one: the work it files, hands on, dispatches or
+/// moves is held to an Isolated VM ([`confine_work`], [`work_held_to_vm`]). A
+/// calling thread the record does not have is refused as not there.
 pub(crate) fn actor_vm(ctx: &Ctx) -> R<Option<ExecTarget>> {
     let Actor::Thread { thread } = &ctx.actor else { return Ok(None) };
     let by: Thread = ctx.need(thread.as_str())?;
-    vm_of(ctx, &by)
+    caller_vm_of(ctx, &by)
 }
 
 /// Whether a task's one-off `target`, moved with it into `project`, still
@@ -936,7 +968,7 @@ pub(crate) fn check_task_target(ctx: &Ctx, project: Option<&ProjectId>, target: 
             if super::assistant::is_contact_thread(&by) {
                 return not_allowed("a contact's conversation names no target for a task: it runs where the contact is set to run");
             }
-            if !is_vm_target(target) && in_isolated_vm(ctx, &by)? {
+            if !is_vm_target(target) && caller_in_vm(ctx, &by)? {
                 return not_allowed(VM_CONFINED);
             }
             if let ExecTarget::Node { node } = target {
@@ -979,7 +1011,8 @@ pub(crate) fn task_places_ok(ctx: &Ctx, item: &Item, target: Option<&ExecTarget>
 ///   ([`VM_CONFINED`]): one it names must be `vm:<node>` (checked against
 ///   the reach by the caller), and with none named the new thread runs in
 ///   the starter's VM unless its role, its project or the workspace already
-///   puts it in one.
+///   puts it in one. One its last turn left in a VM is held the same
+///   ([`caller_in_vm`]), a contact's conversation too.
 /// - Any other thread (the owner's own, on a machine or in a cloud
 ///   sandbox) starts one wherever it names that reaches the work, or, with
 ///   none named, where the new thread's role, project or the workspace says.
@@ -988,7 +1021,11 @@ pub(crate) fn task_places_ok(ctx: &Ctx, item: &Item, target: Option<&ExecTarget>
 /// cannot start there fails with the reason, never runs elsewhere instead.
 pub(crate) fn for_started(ctx: &Ctx, starter: &Thread, project: Option<&ProjectId>, role: Option<&Role>, named: Option<&ExecTarget>) -> R<Option<ExecTarget>> {
     if super::assistant::is_contact_thread(starter) {
-        let Some(theirs) = isolated_target(ctx, starter)? else {
+        let theirs = match isolated_target(ctx, starter)? {
+            Some(theirs) => Some(theirs),
+            None => caller_vm_of(ctx, starter)?,
+        };
+        let Some(theirs) = theirs else {
             return Ok(named.cloned());
         };
         return match named {
@@ -1004,7 +1041,7 @@ pub(crate) fn for_started(ctx: &Ctx, starter: &Thread, project: Option<&ProjectI
             },
         };
     }
-    let Some(theirs) = vm_of(ctx, starter)? else {
+    let Some(theirs) = caller_vm_of(ctx, starter)? else {
         return Ok(named.cloned());
     };
     match named {
@@ -1042,13 +1079,14 @@ pub(crate) fn thread_set_target(ctx: &mut Ctx, a: &ThreadSetTarget) -> R<Output>
     // A thread inside an Isolated VM never takes itself, or a thread under
     // it, out of one (to a machine or a cloud sandbox, or by clearing its
     // own target to one that is not a VM): that is the member's to do. Nor
-    // does a thread inside one move a thread under it out of one.
+    // does a thread inside one, or left in one by its last turn, move a thread
+    // under it out of one.
     let now = effective_target(ctx, &thread)?;
     let then = effective_with(ctx, thread.project.as_ref(), thread.role.as_ref(), a.target.as_ref(), Some(&thread))?;
     let vm_now = now.as_ref().is_some_and(is_vm_target);
     if let Actor::Thread { thread: by } = &ctx.actor {
         let by_in_vm = match ctx.get::<Thread>(by.as_str())? {
-            Some(row) => in_isolated_vm(ctx, &row)?,
+            Some(row) => caller_in_vm(ctx, &row)?,
             None => false,
         };
         if (vm_now || by_in_vm) && !then.as_ref().is_some_and(is_vm_target) {

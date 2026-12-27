@@ -719,7 +719,8 @@ fn a_cloud_sandboxs_hive_gets_past_no_closed_machine_by_moving_its_helpers_targe
 
 /// Nor does a worker's turn still running in the closed machine's VM, the
 /// worker set to run on no target since, make a job for it touch no machine:
-/// one that does is refused outright until that turn is over.
+/// one that does is refused outright until that turn is over, and past it,
+/// for what may be left of it there, until its next is placed on the machine.
 #[test]
 fn a_cloud_sandboxs_hive_gets_past_no_closed_machine_by_a_helpers_turn_in_its_vm() {
     for remote in [false, true] {
@@ -730,24 +731,35 @@ fn a_cloud_sandboxs_hive_gets_past_no_closed_machine_by_a_helpers_turn_in_its_vm
         let worker = r.w.thread(Some(&web), "Print quotes");
         remote_commands(&mut r, remote);
         r.w.ok(r.w.member(), set_target(&worker, ExecTarget::Vm { node: r.mac.clone() }));
-        turn_wanted(&mut r, &worker);
-        let turn = row(&r, &worker).turn.expect("a turn");
-        r.w.hub(Command::HubTurnStarted(TurnStart { thread: worker.clone(), turn, node: Some(r.mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: true, node_begun: false })).unwrap();
+        let runs = |r: &mut Rig, in_vm: bool| {
+            turn_wanted(r, &worker);
+            let turn = row(r, &worker).turn.expect("a turn");
+            r.w.hub(Command::HubTurnStarted(TurnStart { thread: worker.clone(), turn, node: Some(r.mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm, node_begun: false })).unwrap();
+        };
+        runs(&mut r, true);
         r.w.ok(r.w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: worker.clone(), target: None, continue_with: None }));
         let now = row(&r, &worker);
         assert!(now.turn_in_vm && now.target.is_none() && now.node.as_ref() == Some(&r.mac), "the premise: {now:?}");
         // None that touches the machine is even asked about: the turn in its VM
         // has nothing done on it, closed or open.
-        for (kind, job) in jobs_on_its_machine(&worker) {
-            let jobs = r.w.store.all::<Job>().unwrap().len();
-            for by in [World::agent(&r.talk), r.w.member()] {
-                let refused = r.w.refused(by, job.clone());
-                assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("run only in its Isolated VM")), "{kind}, open {remote}: {refused:?}");
+        let none_touches_it = |r: &mut Rig, why: &str| {
+            for (kind, job) in jobs_on_its_machine(&worker) {
+                let jobs = r.w.store.all::<Job>().unwrap().len();
+                for by in [World::agent(&r.talk), r.w.member()] {
+                    let refused = r.w.refused(by, job.clone());
+                    assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains(why)), "{kind}, open {remote}: {refused:?}");
+                }
+                assert_eq!(r.w.store.all::<Job>().unwrap().len(), jobs, "{kind}, open {remote}: none was started");
             }
-            assert_eq!(r.w.store.all::<Job>().unwrap().len(), jobs, "{kind}, open {remote}: none was started");
-        }
-        r.applies(&format!("neither, open {remote}"), command("job.start", json!({ "thread": worker, "command": "make", "sandbox": { "upload": false } })));
-        // Its turn over, it is the machine's own thread: held to it as any is.
+            r.applies(&format!("neither, open {remote}"), command("job.start", json!({ "thread": worker, "command": "make", "sandbox": { "upload": false } })));
+        };
+        none_touches_it(&mut r, "run only in its Isolated VM");
+        // Its turn over, what is left of it there holds it still.
+        turn_ends(&mut r, &worker);
+        none_touches_it(&mut r, "ran in its Isolated VM: until");
+        // Its next run on the machine, it is the machine's own thread: held to
+        // it as any is.
+        runs(&mut r, false);
         turn_ends(&mut r, &worker);
         held_to_the_machine(&mut r, "out of its VM", &worker, remote);
     }

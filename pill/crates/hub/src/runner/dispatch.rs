@@ -5557,7 +5557,7 @@ impl Runner {
     /// Notes the node whose Isolated VM `thread`'s turn is sent to, or that
     /// it is sent to none ([`ThreadView::sent_to_vm`]); written only as it
     /// changes.
-    fn note_sent_to_vm(&self, thread: &ThreadId, node: Option<&NodeId>) {
+    pub(super) fn note_sent_to_vm(&self, thread: &ThreadId, node: Option<&NodeId>) {
         let known = self.transcripts.view(thread).and_then(|view| view.sent_to_vm);
         if known.as_deref() != node {
             self.transcripts.set(thread, Meta::SentToVm(node.cloned()));

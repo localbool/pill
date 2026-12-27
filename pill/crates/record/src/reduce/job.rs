@@ -110,8 +110,26 @@ pub const ISOLATED: &str = "Commands for this thread run only in its Isolated VM
 
 /// [`ISOLATED`], for an idle thread set to run elsewhere since: only the
 /// background work its last turn left in the VM holds it there
-/// ([`only_works_in_vm`]).
-pub const STILL_WORKS_IN_VM: &str = "Background work this thread started is still running in its Isolated VM: until it finishes, or is stopped, commands for the thread run on no machine outside that VM";
+/// ([`only_works_in_vm`]). Its next turn, started outside the VM, lets go of
+/// it; the work's end alone does not ([`LEFT_IN_VM`]).
+pub const STILL_WORKS_IN_VM: &str = "Background work this thread started is still running in its Isolated VM: until it finishes, or is stopped, and the thread's next turn starts outside that VM, commands for the thread run on no machine outside it";
+
+/// [`ISOLATED`], for a thread whose last turn ran in its Isolated VM and that
+/// is set to run elsewhere since, with nothing said to be at work there
+/// (`containment::left_in_vm`): what may be left of that turn still calls the
+/// hub as it. Told to that thread, or to the member of one it is for; to
+/// another thread, of the one it is for, [`ITS_THREAD_LEFT_IN_VM`].
+pub const LEFT_IN_VM: &str = "This thread's last turn ran in its Isolated VM: until its next turn starts outside that VM, commands for it, or that it starts, run on no machine outside it";
+
+/// [`LEFT_IN_VM`], for a thread asking for another's command (its worker's).
+pub const ITS_THREAD_LEFT_IN_VM: &str = "The last turn of the thread this command is for ran in its Isolated VM: until that thread's next turn starts outside that VM, commands for it run on no machine outside it";
+
+/// Whether the thread asking, if one is, is in an Isolated VM now
+/// (`targets::in_isolated_vm`): one only left in one is told so instead.
+fn asker_in_vm(ctx: &Ctx) -> R<bool> {
+    let Actor::Thread { thread } = &ctx.actor else { return Ok(false) };
+    super::targets::in_isolated_vm(ctx, &ctx.need::<Thread>(thread.as_str())?)
+}
 
 /// Whether `thread` is idle, set to run in no Isolated VM any more, and held
 /// in one by the background work of its last turn alone
@@ -121,7 +139,7 @@ fn only_works_in_vm(ctx: &Ctx, thread: &Thread) -> R<bool> {
         return Ok(false);
     }
     let its_own = matches!(&ctx.actor, Actor::Thread { thread: by } if by == &thread.id);
-    Ok(its_own || !super::targets::actor_in_isolated_vm(ctx)?)
+    Ok(its_own || !asker_in_vm(ctx)?)
 }
 
 /// What a job must be, checked before the member is asked of one and again
@@ -192,11 +210,19 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
     // caller in an Isolated VM starts nothing on a machine, not even for a
     // thread outside it that it answers for (its Hive's worker, a helper
     // it started before it was moved in), on the thread's own machine or
-    // another's alike.
+    // another's alike. And either's last turn left in a VM holds it as
+    // strictly until its next is placed outside, whatever it is set to since:
+    // the node refuses a job on that VM's own host alone.
     let on_machine = a.sandbox.as_ref().is_none_or(JobSandbox::on_machine);
     let target = super::targets::effective_target(ctx, &thread)?;
-    if on_machine && (super::targets::in_isolated_vm(ctx, &thread)? || super::targets::actor_in_isolated_vm(ctx)?) {
+    if on_machine && (super::targets::in_isolated_vm(ctx, &thread)? || asker_in_vm(ctx)?) {
         return not_allowed(if only_works_in_vm(ctx, &thread)? { STILL_WORKS_IN_VM } else { ISOLATED });
+    }
+    if on_machine && super::containment::actor_left_in_vm(ctx)? {
+        return not_allowed(LEFT_IN_VM);
+    }
+    if on_machine && super::containment::left_in_vm(&thread) {
+        return not_allowed(if matches!(&ctx.actor, Actor::Thread { .. }) { ITS_THREAD_LEFT_IN_VM } else { LEFT_IN_VM });
     }
     if let Some(place) = &a.place {
         check_place(ctx, a, &thread, target.as_ref(), place)?;

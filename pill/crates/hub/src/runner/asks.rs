@@ -26,6 +26,28 @@ pub(super) async fn pool_leave(record: &Record, node: &NodeId, thread: &ThreadId
     refused.map_or(Ok(()), Err)
 }
 
+/// Whether `helper`, given leave to run a task of `parent`'s, runs it on the
+/// bare machine as the record has both now: a helper of that very thread, and
+/// neither it nor a thread it helps in an Isolated VM, on a server or in a
+/// cloud sandbox, set to run in one, or left in one by its last turn
+/// (`SqliteStore::thread_kept_with_helped`; `run::helper_again` lets go of the
+/// last as the task is asked for from a bare machine). False where that cannot
+/// be read. Short reads alone ([`Record::read_fast`]), as [`pool_leave`]'s.
+pub(super) async fn runs_bare(record: &Record, helper: &ThreadId, parent: &ThreadId) -> bool {
+    let (id, under) = (helper.clone(), parent.clone());
+    let bare = record
+        .read_fast(move |store| {
+            let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok(false) };
+            let helps = row.parent.as_ref().is_some_and(|p| p.thread == under && p.parent_as == pill_proto::ParentAs::Helper);
+            Ok(helps && store.thread_kept_with_helped(&row)?.is_none())
+        })
+        .await;
+    bare.unwrap_or_else(|err| {
+        eprintln!("pill-hub: whether {helper} runs on the bare machine could not be read, so it is held as in the Isolated VM it last ran in: {err}");
+        false
+    })
+}
+
 impl Runner {
     /// A node asks whether a run one thread's agent started in another may
     /// go ahead. The record decides; the node is told, with the thread's
@@ -52,7 +74,7 @@ impl Runner {
         // turn ended failed, and never told it may go (`#19755` P2-1).
         if let HelperAnswer::Granted { thread, .. } = &answer {
             let thread = thread.clone();
-            if let Err(reason) = self.given_leave(&node, &thread).await {
+            if let Err(reason) = self.given_leave(&node, &thread, &frame.parent).await {
                 self.end_turn(&thread, format!("turn-ended:{thread}:refused-leave:{}", ask.at), HowEnded::Failed, Some(reason.clone())).await;
                 answer = HelperAnswer::Refused { asked: frame.thread.clone(), reason };
             }
@@ -174,7 +196,15 @@ impl Runner {
     /// the caller refuses the leave ([`Self::note_begun_on_link`]). So is one
     /// on a provider's pool sandbox that may not run its work now
     /// (`SqliteStore::pool_helper_refused`).
-    pub(super) async fn given_leave(&mut self, node: &NodeId, thread: &ThreadId) -> Result<(), String> {
+    ///
+    /// Its last turn sent to that machine's Isolated VM, and this run, a task
+    /// of `parent`'s, outside it: it is noted as sent to none, as the hub sends
+    /// no turn of a helper's run that would say so
+    /// ([`ThreadView::sent_to_vm`]). Else the run would be taken for one in the
+    /// VM as its node begins it, and all it calls with it. Never while `parent`
+    /// was itself sent there, nor unless the record says the helper runs on the
+    /// bare machine ([`runs_bare`]).
+    pub(super) async fn given_leave(&mut self, node: &NodeId, thread: &ThreadId, parent: &ThreadId) -> Result<(), String> {
         // An Agent-Managed server that does not take its work is given
         // neither its token nor the thread: one that waited in the queue may
         // have left the server's project, or the thread over it, since. Noted
@@ -212,6 +242,9 @@ impl Runner {
         if self.outbox.is_sandbox_link(node) {
             return self.note_begun_on_link(thread).await;
         }
+        if self.sent_to_vm_of(thread, node) && !self.sent_to_vm_of(parent, node) && runs_bare(&self.record, thread, parent).await {
+            self.note_sent_to_vm(thread, None);
+        }
         Ok(())
     }
 
@@ -228,7 +261,7 @@ impl Runner {
             None
         };
         match granted.as_ref().and_then(|answer| answer.frame(ask.at)) {
-            Some(frame) => match self.given_leave(&ask.node, thread).await {
+            Some(frame) => match self.given_leave(&ask.node, thread, &ask.parent).await {
                 Ok(()) => {
                     let frame = self.said_reads_only(frame).await;
                     self.transcripts.send_after(&ask.node, &frame);

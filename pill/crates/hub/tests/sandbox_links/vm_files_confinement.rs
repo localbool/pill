@@ -22,7 +22,7 @@ use pill_proto::integrations_exec::{
     INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SANDBOX_FEATURE,
 };
 use pill_proto::vm::{VmDriverKind, VmReport, VmSettings};
-use pill_proto::wire::{FilePiece, FoundFrame, HarnessSignInAction, HarnessSignInStateFrame, HarnessUpdatesAction, HarnessUpdatesState, HubFrame, NodeFrame, ReadFile, FILES_AGENT_READS_FEATURE, FILES_REVEAL_FEATURE, FILES_V2_FEATURE, HARNESS_SIGN_IN_FEATURE, HARNESS_UPDATES_FEATURE};
+use pill_proto::wire::{CAP_PAGE_ACTIONS, FilePiece, FoundFrame, HarnessSignInAction, HarnessSignInStateFrame, HarnessUpdatesAction, HarnessUpdatesState, HubFrame, NodeFrame, ReadFile, FILES_AGENT_READS_FEATURE, FILES_REVEAL_FEATURE, FILES_V2_FEATURE, HARNESS_SIGN_IN_FEATURE, HARNESS_UPDATES_FEATURE};
 use pill_proto::{Actor, Command, Envelope, IdGen, NodeId, ThreadId};
 use serde_json::{json, Value};
 
@@ -68,6 +68,7 @@ async fn line_of(hub: &Hub, node_id: &NodeId) -> StandIn {
         INTEGRATION_OWNER_STEP_INPUT_FEATURE,
         HARNESS_SIGN_IN_FEATURE,
         HARNESS_UPDATES_FEATURE,
+        CAP_PAGE_ACTIONS,
     ];
     match StandIn::hello_full(&format!("ws://{}", hub.node_address()), node_id.as_str(), KEY, None, false, &features).await {
         Greeted::Welcomed(node, _) => node,
@@ -617,6 +618,99 @@ async fn a_hub_started_again_knows_a_turn_the_vm_begins_from_one_elsewhere() {
     other.send(&NodeFrame::Entry(mark_piece(&left, 3, started()))).await;
     let row = row_until(&w.hub, &left, "the turn the rack began", |row| row.state == pill_proto::ThreadState::Running).await;
     assert_eq!((row.node.as_ref(), row.turn_in_vm), (Some(&rack), false), "{row:?}");
+}
+
+/// An idle helper whose last turn ran in the VM, given a task by the thread it
+/// helps. By one on the machine, its run is on the machine: the hub notes it
+/// as sent to no VM, so its node begins the turn outside one, and the View it
+/// publishes there approves its own action on that machine. By one in the VM,
+/// it is there still, and so is what it publishes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_left_in_the_vm_is_out_of_it_once_given_a_task_on_the_machine_alone() {
+    use pill_proto::wire::{HelperFrame, PageActionResult, ToolCallFrame};
+    const PAGE: &str = "<!doctype html><html><head><style>.u-page{padding:16px;color:var(--u-text)}</style></head>\
+<body><main class=\"u-page\"><h2>Release board</h2></main><script>pill.ready();</script></body></html>";
+    for parent_in_vm in [false, true] {
+        let what = format!("its parent in the VM: {parent_in_vm}");
+        let mut w = world(&format!("vm-helper-again-{parent_in_vm}")).await;
+        let mac = w.node_id.clone();
+        let sent_to_vm = |w: &World, thread: &ThreadId| w.hub.transcripts.view(thread).and_then(|view| view.sent_to_vm).map(|node| *node);
+        let helper = moved_out_of_the_vm(&mut w, &mac).await;
+
+        // The thread it helps, its turn running.
+        let at = if parent_in_vm { "vm" } else { "node" };
+        let parent = ThreadId::parse(&w.member.created("thread.create", json!({ "title": "Leads", "harness": "a-harness", "target": format!("{at}:{mac}") }))).unwrap();
+        w.member.done("thread.send", json!({ "thread": parent, "text": "Go on" }));
+        let turn = w.node.until("the parent's turn", |frame| if let HubFrame::StartTurn(turn) = frame { Some(turn.clone()) } else { None }).await;
+        assert_eq!((&turn.thread, turn.isolated.is_some()), (&parent, parent_in_vm), "{what}, the premise");
+        w.node.applied(&turn.id).await;
+        w.node.send(&NodeFrame::Entry(mark_piece(&parent, 1, started()))).await;
+        row_until(&w.hub, &parent, "the parent's turn", |row| row.state == pill_proto::ThreadState::Running && !row.turn_unsaid).await;
+        let raw = rusqlite::Connection::open(w.hub.config.record_path()).unwrap();
+        raw.busy_timeout(Duration::from_secs(5)).unwrap();
+        let under = json!({ "parent": { "thread": parent, "as": "helper" } });
+        assert_eq!(raw.execute("UPDATE r_thread SET body = json_patch(body, ?1) WHERE id = ?2", [under.to_string().as_str(), helper.as_str()]).unwrap(), 1);
+        drop(raw);
+        w.hub.settle().await;
+        let before = row_until(&w.hub, &helper, "the helper", |_| true).await;
+        assert!(before.turn.is_none() && before.turn_placed_in_vm.is_some(), "{what}, the premise: idle, left in the VM: {before:?}");
+        assert_eq!(sent_to_vm(&w, &helper), Some(mac.clone()), "{what}, the premise");
+
+        let asked = HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Moves out".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+        w.node.send(&NodeFrame::Helper(asked)).await;
+        let leave = w
+            .node
+            .until("its leave", |frame| match frame {
+                HubFrame::HelperGranted(given) if given.helper == helper => Some(Ok(())),
+                HubFrame::HelperRefused(no) if no.helper == helper => Some(Err(no.reason.clone())),
+                HubFrame::HelperQueued(waits) if waits.helper == helper => Some(Err(waits.reason.clone())),
+                _ => None,
+            })
+            .await;
+        assert_eq!(leave, Ok(()), "{what}");
+        assert_eq!(sent_to_vm(&w, &helper), parent_in_vm.then(|| mac.clone()), "{what}");
+
+        // Its node begins the run.
+        w.node.send(&NodeFrame::Entry(mark_piece(&helper, 3, started()))).await;
+        let until = tokio::time::Instant::now() + Duration::from_secs(20);
+        while !w.hub.transcripts.view(&helper).is_some_and(|view| view.turn_open && view.started_seq == 3) {
+            assert!(tokio::time::Instant::now() < until, "{what}: its start is written");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        w.hub.settle().await;
+        let row = row_until(&w.hub, &helper, "its run", |row| row.state == pill_proto::ThreadState::Running).await;
+        assert_eq!((row.turn_in_vm, row.turn_placed_in_vm.is_some()), (parent_in_vm, parent_in_vm), "{what}: {row:?}");
+        let kept = w.hub.record.read(move |store| store.thread_kept_with_helped(&row)).await.unwrap();
+        assert_eq!(kept, parent_in_vm.then_some(pill_record::Kept::Vm), "{what}");
+
+        // The View it publishes, by its harness's call.
+        let args = json!({ "home": true, "slug": "board", "title": "Board", "html": PAGE, "actions": [{ "name": "prs", "script": "#!/bin/sh\ncat\n", "target_node": mac }] });
+        w.node.send(&NodeFrame::ToolCall(ToolCallFrame { call: "c-view".into(), thread: helper.clone(), tool: "sidebar_page_upsert".into(), arguments: args, at: now_ms() })).await;
+        let mut checked = false;
+        let result = loop {
+            let frame = w
+                .node
+                .until("the call's result", |frame| match frame {
+                    HubFrame::PageActionRun(_) | HubFrame::ToolResult(_) => Some(frame.clone()),
+                    _ => None,
+                })
+                .await;
+            match frame {
+                HubFrame::PageActionRun(order) => {
+                    assert!(order.preflight, "{what}: only checked");
+                    checked = true;
+                    let ran = PageActionResult { id: order.id, ok: true, exit_code: Some(0), timed_out: false, stdout: "{}".into(), stdout_over: false, stderr_tail: String::new(), error: None, ms: 1, checks: Vec::new(), auth_updates: Vec::new() };
+                    w.node.send(&NodeFrame::PageActionResult(ran)).await;
+                }
+                HubFrame::ToolResult(result) => break result,
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!((result.call.as_str(), result.error.as_deref()), ("c-view", None), "{what}: {result:?}");
+        let page = w.hub.record.read(|store| store.all::<pill_proto::SidebarPage>()).await.unwrap().into_iter().find(|page| page.slug == "board").expect("published");
+        let approved = page.approves(&page.actions[0].closure_sha256, &mac);
+        assert_eq!((checked, approved), (!parent_in_vm, !parent_in_vm), "{what}: checked on the machine, and approved there: {:?}", page.approved);
+    }
 }
 
 /// A thread in a VM is listed no tool that reaches a machine, and the two

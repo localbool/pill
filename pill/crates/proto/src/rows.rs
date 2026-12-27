@@ -6681,7 +6681,8 @@ pub struct Thread {
     /// `turn_off_machines` is to a cloud sandbox: kept past that turn, though
     /// `turn_in_vm` goes with it, until the next is placed, for what may be
     /// left of it in the VM, or until its parent on a machine gives it, idle,
-    /// a task there. A row written before it was kept says none.
+    /// a task there. A row written before it was kept says none, but for a
+    /// turn still in the VM then: named as it ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_placed_in_vm: Option<TurnId>,
     /// The node the hub said it placed the turn running now, or the last

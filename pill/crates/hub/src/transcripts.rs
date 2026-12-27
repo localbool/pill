@@ -243,12 +243,13 @@ pub struct ThreadView {
     /// The node whose Isolated VM the last turn sent ran in, when it ran in
     /// one: a turn that node then begins by itself runs there too, though the
     /// thread was set to run elsewhere since (`TurnBegun::in_vm`); one another
-    /// node begins does not. Kept until a turn is sent elsewhere or the thread
-    /// is removed: one archived or parked may go on in its VM. Written before
-    /// the turn's frame goes, and kept on disk, so a hub that restarts still
-    /// knows it. None in a store from before it was kept, where the record's
-    /// own word stands (`Thread::turn_in_vm`). Boxed, as `user_stopped_turn`
-    /// is.
+    /// node begins does not. Kept until a turn is sent elsewhere, the thread it
+    /// helps gives it a task on the bare machine (`Runner::given_leave`) or the
+    /// thread is removed: one archived or parked may go on in its VM. Written
+    /// before the turn's frame goes, and kept on disk, so a hub that restarts
+    /// still knows it. None in a store from before it was kept, where the
+    /// record's own word stands (`Thread::turn_in_vm`). Boxed, as
+    /// `user_stopped_turn` is.
     pub sent_to_vm: Option<Box<NodeId>>,
 }
 
