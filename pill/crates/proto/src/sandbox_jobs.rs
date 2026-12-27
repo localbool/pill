@@ -1410,8 +1410,11 @@ if [ \"$gd\" = 1 ] && [ -n \"$gs\" ]; then printf '%s\\n' \"$gs\" | LC_ALL=C awk
 pub const PULL_PIECE: usize = 64 * 1024;
 
 /// The line that writes piece `n` of a pulled archive, `b64` its base64,
-/// beside the thread's packs ([`pack_dir`]), as `<archive>.<n>.part`. The
-/// pieces are put together, checked and unpacked by [`pull_unpack_line`];
+/// beside the thread's packs ([`pack_dir`]), as `<archive>.<n>.part`:
+/// written whole under a name of its own (`<archive>.<n>.<pid>.part`, which
+/// the unpack's and the clean-up's `*.part` remove too) and only then moved
+/// there, so a piece sent again is never torn by its first try running
+/// late. The pieces are put together, checked and unpacked by [`pull_unpack_line`];
 /// any left behind are swept as a pack's are ([`PACK_STALE_MINUTES`]).
 /// Where the node gives no folder in its state, it writes nothing and is
 /// refused ([`PACK_REFUSED`]), saying why ([`PULL_NO_STATE_SAID`]).
@@ -1419,7 +1422,8 @@ pub fn pull_piece_line(archive: &str, n: u64, b64: &str) -> String {
     format!(
         "{dir}; (umask 077 && mkdir -p \"$o\") || exit 1; \
 if printf 'eA==' | base64 -d > /dev/null 2>&1; then b='base64 -d'; else b='base64 -D'; fi; \
-printf %s {b64} | $b > \"$o\"/{archive}.{n}.part",
+t=\"$o\"/{archive}.{n}.$$.part; trap 'rm -f \"$t\"' EXIT; \
+printf %s {b64} | $b > \"$t\" && mv -f \"$t\" \"$o\"/{archive}.{n}.part",
         dir = pack_dir_or_refuse(PULL_NO_STATE_SAID),
         archive = sh_quote(archive),
         b64 = sh_quote(b64),
@@ -1523,11 +1527,35 @@ pub fn pulled_said(stdout: &str) -> Option<(u64, String)> {
     at.starts_with('/').then_some((files, at))
 }
 
+/// How the name of a pulled archive on a thread's machine ends.
+const PULL_ARCHIVE_END: &str = ".pull.tgz";
+
+/// The name on a thread's machine of what `job` pulled back, as its `k`th
+/// hand-over stages it: `sandbox-<job>.pull.tgz`, then
+/// `sandbox-<job>-<k>.pull.tgz`. What tells them apart comes before
+/// `.pull.tgz`, never after it: an unpack removes `<archive>.*.part` as it
+/// ends, so one stopped late never touches another's pieces.
+/// [`pull_clean_line`] of the first removes them all.
+pub fn pull_archive(job: &str, k: u32) -> String {
+    match k {
+        0 | 1 => format!("sandbox-{job}{PULL_ARCHIVE_END}"),
+        k => format!("sandbox-{job}-{k}{PULL_ARCHIVE_END}"),
+    }
+}
+
 /// The line that removes what a pull left beside the thread's packs: its
-/// archive, its pieces, its list and any folder it was unpacked into. Run
-/// as a job of the hub's own, however the pull went.
+/// archive, its pieces, its list and any folder it was unpacked into, under
+/// `archive` and every later name its job's hand-overs took
+/// ([`pull_archive`]; a job's id is of one length, so never another job's).
+/// Run as a job of the hub's own, however the pull went.
 pub fn pull_clean_line(archive: &str) -> String {
-    format!("{}; rm -f -- \"$o\"/{a} \"$o\"/{a}.*.part \"$o\"/{a}.files \"$o\"/{a}.lower; rm -rf -- \"$o\"/{a}.unpack.*", pack_dir("exit 0"), a = sh_quote(archive))
+    let mut names = vec![sh_quote(archive)];
+    if let Some(stem) = archive.strip_suffix(PULL_ARCHIVE_END) {
+        names.push(format!("{}-*{PULL_ARCHIVE_END}", sh_quote(stem)));
+    }
+    let files: String = names.iter().map(|a| format!(" \"$o\"/{a} \"$o\"/{a}.*.part \"$o\"/{a}.files \"$o\"/{a}.lower")).collect();
+    let folders: String = names.iter().map(|a| format!(" \"$o\"/{a}.unpack.*")).collect();
+    format!("{}; rm -f --{files}; rm -rf --{folders}", pack_dir("exit 0"))
 }
 
 /// The line that removes a pack's archive, and the list it was made from
@@ -4743,10 +4771,81 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
             assert_eq!(code, Some(0), "{err}");
             assert_eq!(std::fs::read(packs.join(format!("sandbox-job_P.pull.tgz.{n}.part"))).unwrap(), bytes);
         }
-        // A piece the line could carry: its base64 under the kernel's 128 KiB for one argument.
-        assert!(PULL_PIECE.div_ceil(3) * 4 < 128 * 1024);
+        assert_eq!(names_in(&packs), ["sandbox-job_P.pull.tgz.0.part", "sandbox-job_P.pull.tgz.1.part"], "nothing it was written under first is left");
+        // A piece the line could carry: the whole line, a full piece's base64
+        // in it, under the kernel's 128 KiB for one argument.
+        let full = pull_piece_line("sandbox-job_01JD0000000000000000000001.pull.tgz", u64::MAX, &"A".repeat(PULL_PIECE.div_ceil(3) * 4));
+        assert!(full.len() < 128 * 1024, "{}", full.len());
         let (code, _, _) = run_pack_with("sh", &pull_clean_line("sandbox-job_P.pull.tgz"), &state, &home, Some(&state), Some(&packs));
         assert_eq!((code, names_in(&packs)), (Some(0), Vec::<String>::new()));
+    }
+
+    /// A piece is there whole or not at all: one that could not be written
+    /// leaves the piece sent before it as it was, and nothing of its own;
+    /// what one killed half way left is removed with the pieces.
+    #[test]
+    fn a_pulled_archives_piece_is_moved_into_place_whole_or_not_at_all() {
+        let dir = Scratch::new("pull-piece-whole");
+        let (home, data) = (dir.0.join("home"), dir.0.join("node"));
+        let state = data.join("threads").join(SELF);
+        let packs = data.join(SANDBOX_PACKS_DIR).join(SELF);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        let write = |b64: &str| run_pack_with("sh", &pull_piece_line("sandbox-job_W.pull.tgz", 0, b64), &state, &home, Some(&state), Some(&packs)).0;
+        let part = packs.join("sandbox-job_W.pull.tgz.0.part");
+        assert_eq!(write("aGVsbG8K"), Some(0));
+        // Sent again: the same piece, in place of the first.
+        assert_eq!(write("aGVsbG8K"), Some(0));
+        assert_eq!(std::fs::read(&part).unwrap(), b"hello\n");
+        // Its decoder fails part of the way through what it was given (a
+        // Mac's passes over what is no base64).
+        if cfg!(target_os = "linux") {
+            assert_ne!(write("aGVsbG8K!!!!"), Some(0));
+        }
+        assert_eq!(std::fs::read(&part).unwrap(), b"hello\n", "the piece there is never torn");
+        assert_eq!(names_in(&packs), ["sandbox-job_W.pull.tgz.0.part"], "nothing of the one that failed is left");
+        // One killed before it was moved, its trap never run.
+        std::fs::write(packs.join("sandbox-job_W.pull.tgz.1.4242.part"), "hel").unwrap();
+        let (code, _, err) = run_pack_with("sh", &pull_clean_line("sandbox-job_W.pull.tgz"), &state, &home, Some(&state), Some(&packs));
+        assert_eq!((code, names_in(&packs)), (Some(0), Vec::<String>::new()), "{err}");
+    }
+
+    /// One clean-up removes what every hand-over of a job's pull left, under
+    /// each name they took, and nothing of another job's.
+    #[test]
+    fn a_pulls_clean_up_removes_what_every_hand_over_of_it_left_and_no_other_jobs() {
+        let (x, y) = ("job_01JD0000000000000000000001", "job_01JD0000000000000000000002");
+        assert_eq!(pull_archive(x, 1), format!("sandbox-{x}.pull.tgz"));
+        assert_eq!(pull_archive(x, 2), format!("sandbox-{x}-2.pull.tgz"));
+        let dir = Scratch::new("pull-clean-all");
+        let (home, data) = (dir.0.join("home"), dir.0.join("node"));
+        let state = data.join("threads").join(SELF);
+        let packs = data.join(SANDBOX_PACKS_DIR).join(SELF);
+        for at in [&home, &state, &packs] {
+            std::fs::create_dir_all(at).unwrap();
+        }
+        let leave = |archive: &str| {
+            for end in ["", ".0.part", ".11.part", ".3.4242.part", ".files", ".lower"] {
+                std::fs::write(packs.join(format!("{archive}{end}")), "x").unwrap();
+            }
+            std::fs::create_dir_all(packs.join(format!("{archive}.unpack.Ab12Cd/dist"))).unwrap();
+            std::fs::write(packs.join(format!("{archive}.unpack.Ab12Cd/dist/app")), "x").unwrap();
+        };
+        for k in [1, 2] {
+            leave(&pull_archive(y, k));
+        }
+        // What the same job packed to send is not the pull's.
+        std::fs::write(packs.join(format!("sandbox-{x}.tgz")), "x").unwrap();
+        let others = names_in(&packs);
+        for k in [1, 2, 3, 240] {
+            leave(&pull_archive(x, k));
+        }
+        assert_eq!(names_in(&packs).len(), others.len() + 4 * 7);
+        let (code, _, err) = run_pack_with("sh", &pull_clean_line(&pull_archive(x, 1)), &state, &home, Some(&state), Some(&packs));
+        assert_eq!((code, names_in(&packs)), (Some(0), others.clone()), "{err}");
+        // Nothing left to remove: as well.
+        let (code, _, err) = run_pack_with("sh", &pull_clean_line(&pull_archive(x, 1)), &state, &home, Some(&state), Some(&packs));
+        assert_eq!((code, names_in(&packs)), (Some(0), others), "{err}");
     }
 
     /// A pulled archive as the hub hands it to the thread's machine: its

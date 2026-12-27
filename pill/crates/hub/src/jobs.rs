@@ -152,12 +152,27 @@ fn without_sent(why: &str) -> &str {
 
 /// How long a thread's machine has to write one such piece.
 const PULL_PIECE_WITHIN: Duration = Duration::from_secs(60);
+/// How many times, at most, one such piece is sent in one hand-over, when
+/// its machine does not start or finish writing it in time on a connection
+/// that is still up ([`piece_is_sent_again`]).
+const PULL_PIECE_ATTEMPTS: u32 = 3;
+/// What an order its machine did not start in time ([`START_WITHIN`]) fails
+/// with.
+const NOT_STARTED: &str = "Its machine did not start it";
+
+/// Whether a piece that failed for `why` may be sent again on the same
+/// connection: its machine was slow to start or to finish writing it, never
+/// where it said why it could not.
+fn piece_is_sent_again(why: &str) -> bool {
+    why == NOT_STARTED || why.starts_with("it took more than ")
+}
+
 /// How long it has to put them together, check and unpack them.
 const PULL_UNPACK_WITHIN: Duration = Duration::from_secs(15 * 60);
 /// How many times, at least, what a sandbox job brought back is handed to
 /// its thread's machine, from the archive kept whole on the hub, when its
-/// machine (or its cloud sandbox's link) goes away meanwhile, or cannot be
-/// woken for now.
+/// machine (or its cloud sandbox's link) goes away meanwhile, does not start
+/// what it is sent, or cannot be woken for now.
 const DELIVER_ATTEMPTS: u32 = 3;
 /// How many times, at most, a job's folder is packed when its files change
 /// as they are read ([`FetchOnceErr::Retryable`]), counted apart from the
@@ -2554,6 +2569,9 @@ struct Handing<'a> {
     /// Whether its start is said (a large one's): not again at each try of
     /// a parked one at the same machine.
     say_start: bool,
+    /// Set as its unpack is sent: from then on that unpack may run, and
+    /// removes what goes by its archive's name as it ends.
+    unpacking: &'a AtomicBool,
 }
 
 pub struct Jobs {
@@ -6594,10 +6612,14 @@ impl Jobs {
     /// ([`Jobs::ensure_delivery_link`]: a cloud sandbox woken and pinned
     /// awake, one gone replaced ([`LinkRoute::SandboxOrNext`]), a machine
     /// waited for). A hand-over its machine went away
-    /// from (or that could not wake it for now) is tried again
-    /// [`DELIVER_ATTEMPTS`] times, its pauses growing
-    /// ([`DeliverPace::backoff`]), from the same archive on the hub, never
-    /// made again. One failing for a known passing reason
+    /// from, or did not start ([`NOT_STARTED`]: a line stalled and not yet
+    /// dropped looks so; never parked for that alone), or that could not
+    /// wake it for now, is tried again [`DELIVER_ATTEMPTS`] times, its
+    /// pauses growing ([`DeliverPace::backoff`]), from the same archive on
+    /// the hub, never made again. Once an unpack was sent, the next try goes
+    /// by a name of its own there ([`pill_proto::sandbox_jobs::pull_archive`]):
+    /// that unpack, given up on, may still run, and removes its pieces by
+    /// name as it ends. One failing for a known passing reason
     /// ([`delivery_waits_out`]: its provider paused by its operator, out of
     /// room or busy, its machine away) is then parked (once parked, given
     /// up on for a reason not known to pass only once [`DELIVER_ATTEMPTS`]
@@ -6610,7 +6632,7 @@ impl Jobs {
     /// `Err(None)` when the job was stopped.
     #[allow(clippy::too_many_arguments)]
     async fn deliver_pull(self: &Arc<Self>, row: &Job, node: &NodeId, asked: &JobSandbox, isolated: bool, setup: &SandboxSetup, pull_held: &Mutex<Option<Box<dyn Send>>>, hide: &(dyn Fn(&str) -> String + Sync), stop: &mut watch::Receiver<bool>) -> Result<String, Option<String>> {
-        use pill_proto::sandbox_jobs::{pull_clean_line, PULL_PIECE};
+        use pill_proto::sandbox_jobs::{pull_archive, pull_clean_line, PULL_PIECE};
         let (raw, remade) = (pulled_on_hub(setup, &row.id), remade_on_hub(setup, &row.id));
         // Where it goes and lands, once the record is read for it; and what
         // was made again for where it lands. Made before any try, and once
@@ -6626,7 +6648,12 @@ impl Jobs {
             let passes = again && delivery_waits_out(&why, false);
             (why, again, passes)
         };
-        let archive = format!("sandbox-{}.pull.tgz", row.id);
+        // The try its name on the machine is after: a new one only once an
+        // unpack was sent under the last. A try whose pieces alone failed
+        // leaves them to the next, which writes over them (each moved into
+        // place whole), so many tries never fill the machine's disk.
+        let mut named = 1u32;
+        let unpacking = AtomicBool::new(false);
         let pace = self.deliver_pace();
         // Where the last try handed it, and its pin there: kept for the
         // clean-up after the last try alone.
@@ -6698,7 +6725,11 @@ impl Jobs {
                             };
                             let parts = archived.size.div_ceil(PULL_PIECE as u64).max(1);
                             let say_start = !(parked && last.as_ref().is_some_and(|(was, _)| *was == at));
-                            let handing = Handing { archive: archive.as_str(), remade: remade.as_path(), parts, size: archived.size, sha: archived.sha.as_str(), lands_in: landing.lands_in.as_deref(), roots: landing.roots.as_slice(), isolated, say_start };
+                            if unpacking.swap(false, Ordering::AcqRel) {
+                                named = attempt;
+                            }
+                            let archive = pull_archive(row.id.as_str(), named);
+                            let handing = Handing { archive: archive.as_str(), remade: remade.as_path(), parts, size: archived.size, sha: archived.sha.as_str(), lands_in: landing.lands_in.as_deref(), roots: landing.roots.as_slice(), isolated, say_start, unpacking: &unpacking };
                             let sent_on = self.outbox.connection(&at);
                             let got = self.hand_over(row, &at, &handing, hide, stop).await;
                             made = Some((landing.dest, archived));
@@ -6707,7 +6738,13 @@ impl Jobs {
                             match got {
                                 Ok(said) => break Ok(said),
                                 Err(None) => break Err(None),
-                                Err(Some(why)) => (why, went_away, went_away),
+                                // Not started on a connection still up: its
+                                // line may be about to drop, so tried again
+                                // quickly, but never parked for it.
+                                Err(Some(why)) => {
+                                    let again = went_away || why == NOT_STARTED;
+                                    (why, again, went_away)
+                                }
                             }
                         }
                     }
@@ -6772,15 +6809,16 @@ impl Jobs {
         };
         // Removed however it went, once every try is done, where the last
         // one went: the pieces, the archive and any folder it was being
-        // unpacked into. Its sandbox kept awake until then. Not on an
-        // Agent-Managed server its thread has left: it is sent nothing more.
+        // unpacked into, under every name its tries took. Its sandbox kept
+        // awake until then. Not on an Agent-Managed server its thread has
+        // left: it is sent nothing more.
         let went = last.as_ref().map(|(at, _)| at.clone());
         let left = match went {
             Some(at) => crate::runner::server_refuses(&self.record, &row.thread, &at).await,
             None => false,
         };
         if let Some((at, pin)) = last.filter(|_| !left) {
-            let clean = pull_clean_line(&archive);
+            let clean = pull_clean_line(&pull_archive(row.id.as_str(), 1));
             let (jobs, thread) = (self.clone(), row.thread.clone());
             tokio::spawn(async move {
                 let _pin = pin;
@@ -6852,8 +6890,10 @@ impl Jobs {
     /// ([`Jobs::deliver_turn`], taken here, after any wake or wait for
     /// it): sent in pieces ([`pill_proto::sandbox_jobs::pull_piece_line`],
     /// [`PULL_SENDS_AT_ONCE`] at once), each overwriting its own on the
-    /// machine, put together there, checked again by its size and SHA-256
-    /// and unpacked where it lands
+    /// machine and sent again there, at most [`PULL_PIECE_ATTEMPTS`] times,
+    /// when it is slow to take it ([`piece_is_sent_again`]), put together
+    /// there, checked again by its size and SHA-256 and unpacked where it
+    /// lands
     /// ([`pill_proto::sandbox_jobs::pull_unpack_line`]), saying how far it
     /// got as it goes. Leaves the clean-up to its caller. `Err(None)` when
     /// the job was stopped.
@@ -6867,6 +6907,10 @@ impl Jobs {
         if crate::runner::server_refuses(&self.record, &row.thread, node).await {
             return Err(Some(ON_NO_MACHINE.into()));
         }
+        // The connection its pieces go on: one is sent again only while it
+        // is up. Gone, its caller reaches the machine again first.
+        let piece_conn = self.outbox.connection(node);
+        let pace = self.deliver_pace();
         let large = handing.parts > PULL_SAID_PARTS;
         let machine = if large { self.machine_named(node).await } else { String::new() };
         if large && handing.say_start {
@@ -6890,7 +6934,7 @@ impl Jobs {
                         }
                         let piece = read_piece(&remade, n * PULL_PIECE as u64, PULL_PIECE).await.map_err(|err| Some(format!("the hub could not read it: {err}")));
                         let done = match piece {
-                            Ok(piece) => match jobs.node_command(&thread, &node, pull_piece_line(&archive, n, &crate::pictures::base64_encode(&piece)), isolated, PULL_PIECE_WITHIN, &mut stop).await {
+                            Ok(piece) => match jobs.send_piece(&thread, &node, pull_piece_line(&archive, n, &crate::pictures::base64_encode(&piece)), isolated, piece_conn, pace, &failed, &mut stop).await {
                                 Ok((_, _, Some(0))) => {
                                     // Said once the lock is let go.
                                     let now_sent = {
@@ -6938,6 +6982,7 @@ impl Jobs {
         if large {
             self.printed(&row.id, JobStream::Stderr, hide(&format!("sandbox: unpacking pulled files on {machine}\n")));
         }
+        handing.unpacking.store(true, Ordering::Release);
         match self.node_command(&row.thread, node, pull_unpack_line(handing.lands_in, row.thread.as_str(), handing.archive, handing.parts, handing.size, handing.sha, handing.roots), isolated, PULL_UNPACK_WITHIN, stop).await {
             Ok((out, _, Some(0))) => match pulled_said(&out) {
                 Some((files, at)) => Ok(format!("brought back {files} file{} to {at}", if files == 1 { "" } else { "s" })),
@@ -6954,6 +6999,36 @@ impl Jobs {
                 }))
             }
             Err(why) => Err(why),
+        }
+    }
+
+    /// One piece of a hand-over (`command`, the line that writes it) run on
+    /// its thread's machine, sent again after a pause ([`DeliverPace::backoff`])
+    /// when it is slow to take it ([`piece_is_sent_again`]), at most
+    /// [`PULL_PIECE_ATTEMPTS`] times: only while the connection the hand-over
+    /// began on (`conn`) is up, no other piece has `failed` and the job is
+    /// not stopped (`Err(None)`).
+    #[allow(clippy::too_many_arguments)]
+    async fn send_piece(&self, thread: &ThreadId, node: &NodeId, command: String, isolated: bool, conn: Option<u64>, pace: DeliverPace, failed: &AtomicBool, stop: &mut watch::Receiver<bool>) -> NodeSaid {
+        let goes_on = || self.outbox.connected(node) && self.outbox.connection(node) == conn && !failed.load(Ordering::Acquire);
+        let mut attempt = 1;
+        loop {
+            let why = match self.node_command(thread, node, command.clone(), isolated, PULL_PIECE_WITHIN, stop).await {
+                Err(Some(why)) if attempt < PULL_PIECE_ATTEMPTS && piece_is_sent_again(&why) && goes_on() => why,
+                got => return got,
+            };
+            // A stop first: never sent again once stopped, however short the
+            // pause.
+            tokio::select! {
+                biased;
+                _ = crate::sandboxes::stop_asked(stop) => return Err(None),
+                _ = tokio::time::sleep(pace.backoff(attempt)) => {}
+            }
+            // Its line gone, or another piece failed, as it waited.
+            if !goes_on() {
+                return Err(Some(why));
+            }
+            attempt += 1;
         }
     }
 
@@ -7780,7 +7855,7 @@ impl Jobs {
                     None => break Err(Some("Its machine is away".into())),
                 },
                 _ = crate::sandboxes::stop_asked(stop) => break Err(None),
-                _ = tokio::time::sleep_until(start_by), if !started => break Err(Some("Its machine did not start it".into())),
+                _ = tokio::time::sleep_until(start_by), if !started => break Err(Some(NOT_STARTED.into())),
                 _ = tokio::time::sleep_until(until) => break Err(Some(format!("it took more than {} minutes on its machine", within.as_secs() / 60))),
             }
         };
@@ -8052,6 +8127,9 @@ mod tests {
         runs: VecDeque<RunJob>,
         /// The record's clock, moved by the test alone.
         clock: Arc<ManualClock>,
+        /// How long its machine has to start an order of the jobs
+        /// [`World::sandboxed`] makes.
+        start_within: Duration,
     }
 
     impl World {
@@ -8070,7 +8148,7 @@ mod tests {
             let node: NodeId = IdGen::new().id(7);
             let (line, rx) = outbox.line();
             outbox.put(&node, 1, line);
-            World { dir, record, outbox, transcripts, owner, node, rx, n: 0, runs: VecDeque::new(), clock }
+            World { dir, record, outbox, transcripts, owner, node, rx, n: 0, runs: VecDeque::new(), clock, start_within: START_WITHIN }
         }
 
         fn jobs(&self, start_within: Duration) -> Arc<Jobs> {
@@ -10440,7 +10518,7 @@ esac
             let out = self.member(add).await;
             assert!(matches!(out, pill_proto::Output::Done | pill_proto::Output::Created { .. }), "{out:?}");
             let keys = Arc::new(Keys::open(&self.dir.join("keys.db"), &self.dir.join("local.key")).unwrap());
-            let jobs = self.jobs(START_WITHIN);
+            let jobs = self.jobs(self.start_within);
             jobs.use_sandboxes_with(keys, &self.dir.join("data"), &self.dir.join("state").to_string_lossy(), pace, self.clock.clone());
             let folder = self.dir.join("thread");
             std::fs::create_dir_all(&folder).unwrap();
@@ -20766,9 +20844,345 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
             assert_eq!(cleans.len(), 1, "{ran:?}");
             assert!(cleans[0] > last_unpack, "never cleaned under the try that lands: {ran:?}");
             assert!(ran.iter().filter(|c| is_unpack(c)).count() >= 1);
+            // A name of its own only after a try whose unpack was sent: one
+            // whose pieces alone failed is written over.
+            let second = pill_proto::sandbox_jobs::pull_archive(job.as_str(), 2);
+            assert_eq!(ran.iter().any(|c| c.contains(&second)), n == 1, "{ran:?}");
             let left: Vec<String> = std::fs::read_dir(w.machine_packs(&row.thread)).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
             assert!(left.is_empty(), "left on the machine: {left:?}");
             nothing_left_on_the_hub(&w, &jobs);
+        }
+    }
+
+    /// Answers every order as [`answer_until_pulled`] does, each said
+    /// started as it comes, but those `never` picks: its machine, on the
+    /// same connection all along, says nothing of them, kept here as `not
+    /// started: <command>`.
+    async fn answer_not_starting(w: &mut World, jobs: &Arc<Jobs>, job: &JobId, folder: &std::path::Path, mut never: impl FnMut(&str) -> bool) -> Vec<String> {
+        let home = w.dir.clone();
+        let conn = w.outbox.connection(&w.node);
+        let mut ran = Vec::new();
+        let clean = pill_proto::sandbox_jobs::pull_clean_line(&format!("sandbox-{job}.pull.tgz"));
+        for _ in 0..1_500 {
+            let mut starts: Vec<RunJob> = Vec::new();
+            for frame in w.sent() {
+                let HubFrame::RunJob(order) = frame else { continue };
+                if never(&order.command) {
+                    ran.push(format!("not started: {}", order.command));
+                } else {
+                    jobs.out(&w.node, said(&order.job, JobOutKind::Started)).await;
+                    starts.push(order);
+                }
+            }
+            for order in starts {
+                ran.push(order.command.clone());
+                w.run_on_the_machine(jobs, &order, folder, &home).await;
+            }
+            if ran.iter().any(|c| c.ends_with(&clean)) && w.row(job).await.state.ended() {
+                assert_eq!(w.outbox.connection(&w.node), conn, "its connection was up all along");
+                return ran;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the job's pull never ended and was cleaned up: {ran:?}");
+    }
+
+    #[cfg(unix)]
+    /// One piece of many its machine does not start, its connection up all
+    /// along: that piece alone is sent again, the hand-over going on.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pulls_piece_its_machine_did_not_start_is_sent_again_alone() {
+        let mut w = World::new("pull-piece-unstarted").await;
+        w.start_within = Duration::from_secs(1);
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        jobs.set_deliver_pace(Duration::from_secs(5), Duration::from_millis(20));
+        let folder = machine.folder.clone();
+        let to = folder.join("landed");
+        let job = w.sandbox_job("mkdir -p dist && head -c 307200 /dev/urandom > dist/big.bin && sha256sum < dist/big.bin > dist/sum", json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } })).await;
+        jobs.start(job.clone()).await;
+        let mut held = 0;
+        let ran = answer_not_starting(&mut w, &jobs, &job, &folder, |c| {
+            let hold = held == 0 && is_piece(c);
+            held += usize::from(hold);
+            hold
+        })
+        .await;
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text}");
+        let big = std::fs::read(to.join("dist/big.bin")).unwrap();
+        assert_eq!(big.len(), 300 * 1024);
+        assert!(std::fs::read_to_string(to.join("dist/sum")).unwrap().starts_with(&sha256_hex(&big)), "byte for byte");
+        // The piece not started was sent once more, every other once.
+        let unstarted: Vec<&str> = ran.iter().filter_map(|c| c.strip_prefix("not started: ")).collect();
+        assert_eq!(unstarted.len(), 1);
+        let pieces: Vec<&str> = ran.iter().map(String::as_str).filter(|c| is_piece(c) && !c.starts_with("not started: ")).collect();
+        assert!(pieces.len() > 1, "a pull of many pieces");
+        assert_eq!(pieces.iter().filter(|c| **c == unstarted[0]).count(), 1);
+        assert_eq!(pieces.iter().collect::<std::collections::HashSet<_>>().len(), pieces.len(), "no other piece is sent again");
+        assert_eq!(ran.iter().filter(|c| is_unpack(c)).count(), 1);
+        assert!(!text.contains("trying again"), "one hand-over: {text}");
+        assert_eq!(jobs.remakes.load(Ordering::Acquire), 1);
+        assert!(names_in(&w.machine_packs(&row.thread)).is_empty());
+        nothing_left_on_the_hub(&w, &jobs);
+    }
+
+    #[cfg(unix)]
+    /// Its machine does not start the unpack, its connection up all along:
+    /// handed over again from the archive the hub keeps, never made again,
+    /// and cleaned up once, after the try that lands.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pull_whose_unpack_its_machine_did_not_start_is_handed_over_again() {
+        let mut w = World::new("pull-unpack-unstarted").await;
+        w.start_within = Duration::from_secs(1);
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        jobs.set_deliver_pace(Duration::from_secs(5), Duration::from_millis(20));
+        let folder = machine.folder.clone();
+        let to = folder.join("landed");
+        let job = w.sandbox_job("mkdir -p dist && echo built > dist/app.txt", json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } })).await;
+        jobs.start(job.clone()).await;
+        let mut held = 0;
+        let ran = answer_not_starting(&mut w, &jobs, &job, &folder, |c| {
+            let hold = held == 0 && is_unpack(c);
+            held += usize::from(hold);
+            hold
+        })
+        .await;
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text}");
+        assert_eq!(std::fs::read_to_string(to.join("dist/app.txt")).unwrap(), "built\n");
+        assert_eq!(text.matches("sandbox: bringing back its files stopped (Its machine did not start it); trying again (2 of 3)\n").count(), 1, "{text}");
+        assert_eq!(text.matches("trying again").count(), 1, "{text}");
+        assert_eq!(jobs.remakes.load(Ordering::Acquire), 1, "never made again");
+        let clean = pill_proto::sandbox_jobs::pull_clean_line(&format!("sandbox-{job}.pull.tgz"));
+        assert_eq!(ran.iter().filter(|c| **c == clean).count(), 1);
+        assert_eq!(ran.last(), Some(&clean), "cleaned once, after the try that landed");
+        assert!(names_in(&w.machine_packs(&row.thread)).is_empty());
+        nothing_left_on_the_hub(&w, &jobs);
+    }
+
+    #[cfg(unix)]
+    /// An unpack its machine started, the hub never told so: given up on,
+    /// it runs on as the next try's pieces are written, and is stopped once
+    /// they all are, removing what is its own as it ends. The next try goes
+    /// by another name, so it lands whole; one clean-up removes what both
+    /// left.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pulls_unpack_stopped_late_never_takes_the_next_trys_pieces() {
+        use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+        let mut w = World::new("pull-unpack-late").await;
+        w.start_within = Duration::from_secs(1);
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        jobs.set_deliver_pace(Duration::from_secs(5), Duration::from_millis(20));
+        let folder = machine.folder.clone();
+        let home = w.dir.clone();
+        let to = folder.join("landed");
+        let job = w.sandbox_job("mkdir -p dist && head -c 307200 /dev/urandom > dist/big.bin && sha256sum < dist/big.bin > dist/sum", json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } })).await;
+        // The first unpack stays at its check of the archive until stopped.
+        let (bin, held) = (w.dir.join("slow-bin"), w.dir.join("unpack-held"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("sha256sum"), format!("#!/bin/sh\n: > '{}'\nexec sleep 600\n", held.display())).unwrap();
+        std::fs::set_permissions(bin.join("sha256sum"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let slow_path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let [first, second] = [1, 2].map(|k| pill_proto::sandbox_jobs::pull_archive(job.as_str(), k));
+        let clean = pill_proto::sandbox_jobs::pull_clean_line(&first);
+        jobs.start(job.clone()).await;
+
+        let mut late: Option<(JobId, std::process::Child)> = None;
+        let (mut unpacks, mut told_to_stop, mut ran) = (0, false, Vec::new());
+        let (mut second_unpack, mut there) = (String::new(), Vec::new());
+        for _ in 0..1_500 {
+            for frame in w.sent() {
+                let order = match frame {
+                    HubFrame::RunJob(order) => order,
+                    HubFrame::StopJob(stop) => {
+                        told_to_stop |= late.as_ref().is_some_and(|(id, _)| *id == stop.job);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let packs = w.machine_packs(&order.thread);
+                if is_unpack(&order.command) {
+                    unpacks += 1;
+                }
+                if is_unpack(&order.command) && unpacks == 1 {
+                    // Run, in a group of its own as a node runs it; the hub
+                    // hears nothing of it.
+                    assert!(order.command.contains(&first), "{}", order.command);
+                    let mut sh = w.machine_command(&order, &folder, &home);
+                    let child = sh.env("PATH", &slow_path).process_group(0).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+                    for _ in 0..400 {
+                        if held.exists() {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    assert!(held.exists() && packs.join(&first).exists(), "it put its pieces together: {:?}", names_in(&packs));
+                    late = Some((order.job.clone(), child));
+                    continue;
+                }
+                if is_unpack(&order.command) {
+                    // Every piece of the second try is there: only now is
+                    // the first unpack stopped, as a node stops one.
+                    second_unpack = order.command.clone();
+                    assert!(told_to_stop, "the hub gave it up");
+                    let (_, mut child) = late.take().expect("the first unpack runs on");
+                    assert!(child.try_wait().unwrap().is_none(), "the first unpack ran on until now");
+                    // SAFETY: a signal to the group this test started and
+                    // has not waited for; no memory is touched.
+                    unsafe { libc::kill(-(child.id() as i32), libc::SIGTERM) };
+                    assert_eq!(child.wait().unwrap().code(), Some(pill_proto::sandbox_jobs::PACK_SIGNALLED_TERM), "its trap ran");
+                    there = names_in(&packs);
+                }
+                if order.command == clean {
+                    // As tries killed before their traps ran leave them.
+                    for archive in [&first, &second] {
+                        std::fs::write(packs.join(format!("{archive}.0.part")), "x").unwrap();
+                        std::fs::write(packs.join(format!("{archive}.files")), "x").unwrap();
+                        std::fs::create_dir_all(packs.join(format!("{archive}.unpack.Ab12Cd/dist"))).unwrap();
+                    }
+                }
+                ran.push(order.command.clone());
+                w.run_on_the_machine(&jobs, &order, &folder, &home).await;
+            }
+            if ran.contains(&clean) && w.row(&job).await.state.ended() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text}");
+        let big = std::fs::read(to.join("dist/big.bin")).unwrap();
+        assert_eq!(big.len(), 300 * 1024);
+        assert!(std::fs::read_to_string(to.join("dist/sum")).unwrap().starts_with(&sha256_hex(&big)), "byte for byte");
+        assert_eq!(unpacks, 2);
+        assert!(second_unpack.contains(&second), "{second_unpack}");
+        assert!(there.len() > 1 && there.iter().all(|name| name.starts_with(&format!("{second}.")) && name.ends_with(".part")), "the first try's are gone, the second's all there: {there:?}");
+        assert_eq!(text.matches("trying again").count(), 1, "{text}");
+        assert_eq!(jobs.remakes.load(Ordering::Acquire), 1, "never made again");
+        assert_eq!(ran.iter().filter(|c| **c == clean).count(), 1, "cleaned once");
+        assert_eq!(ran.last(), Some(&clean));
+        assert_eq!(names_in(&w.machine_packs(&row.thread)), Vec::<String>::new(), "of both tries");
+        nothing_left_on_the_hub(&w, &jobs);
+    }
+
+    #[cfg(unix)]
+    /// Its machine starts nothing it is sent, its connection up all along:
+    /// given up after its quick tries, never parked though there is a
+    /// window to be, and nothing of it is left on the hub.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pull_to_a_machine_that_starts_nothing_is_given_up_after_its_quick_tries() {
+        let mut w = World::new("pull-wedged").await;
+        w.start_within = Duration::from_millis(200);
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        jobs.set_deliver_pace_within(Duration::from_secs(5), Duration::from_millis(10), Duration::from_secs(120));
+        let folder = machine.folder.clone();
+        let to = folder.join("landed");
+        let job = w.sandbox_job("mkdir -p dist && echo built > dist/app.txt", json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } })).await;
+        jobs.start(job.clone()).await;
+        let ran = answer_not_starting(&mut w, &jobs, &job, &folder, |_| true).await;
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!((row.state, row.exit_code), (JobState::Failed, Some(0)), "{text}");
+        assert!(row.log.as_deref().unwrap_or_default().ends_with("could not be brought back to its machine: Its machine did not start it"), "{row:?}");
+        assert_eq!(ran.iter().filter(|c| is_piece(c)).count(), (DELIVER_ATTEMPTS * PULL_PIECE_ATTEMPTS) as usize, "{ran:?}");
+        assert!(!ran.iter().any(|c| is_unpack(c)), "{ran:?}");
+        assert!(text.contains("trying again (2 of 3)") && text.contains("trying again (3 of 3)"), "{text}");
+        assert_eq!(text.matches("trying again").count(), DELIVER_ATTEMPTS as usize - 1, "never parked: {text}");
+        assert_eq!(jobs.remakes.load(Ordering::Acquire), 1);
+        assert!(!to.exists());
+        nothing_left_on_the_hub(&w, &jobs);
+    }
+
+    /// A piece its machine is slow to take is sent again only while the
+    /// connection its hand-over began on is up and no other piece failed,
+    /// and never once the job is stopped; what its machine said of one is
+    /// never tried again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_piece_is_sent_again_only_on_its_own_connection() {
+        assert!(piece_is_sent_again(NOT_STARTED) && piece_is_sent_again("it took more than 1 minutes on its machine"));
+        for said in [format!("{PIECE_FAILED}exited 1: no room"), "Its machine is away".into(), "Its machine lost it while it was away".into(), pill_proto::wire::JOB_DRAINING_REFUSED.into()] {
+            assert!(!piece_is_sent_again(&said), "{said}");
+        }
+        let mut w = World::new("piece-again").await;
+        let jobs = w.jobs(Duration::from_millis(50));
+        let _line = relined(&mut w);
+        let thread: ThreadId = IdGen::new().id(9);
+        let conn = w.outbox.connection(&w.node);
+        let quick = DeliverPace { retry_backoff: Duration::from_millis(5), ..DeliverPace::default() };
+        let (stopping, mut stop) = watch::channel(false);
+        for (on, failed, sends) in [(conn, false, PULL_PIECE_ATTEMPTS as usize), (Some(1), false, 1), (conn, true, 1)] {
+            let got = jobs.send_piece(&thread, &w.node, "true".into(), false, on, quick, &AtomicBool::new(failed), &mut stop).await;
+            assert_eq!(got, Err(Some(NOT_STARTED.into())));
+            let sent = w.sent();
+            assert_eq!(sent.iter().filter(|f| matches!(f, HubFrame::RunJob(_))).count(), sends, "{on:?} {failed}");
+            assert_eq!(sent.iter().filter(|f| matches!(f, HubFrame::StopJob(_))).count(), sends, "its machine is told to run none of them late");
+        }
+        // Stopped as it waits to be sent again: at once.
+        let slow = DeliverPace { retry_backoff: Duration::from_secs(600), ..DeliverPace::default() };
+        let going = {
+            let (jobs, node) = (jobs.clone(), w.node.clone());
+            tokio::spawn(async move { jobs.send_piece(&thread, &node, "true".into(), false, conn, slow, &AtomicBool::new(false), &mut stop).await })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!going.is_finished(), "it waits to be sent again");
+        stopping.send(true).unwrap();
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), going).await.expect("a stop is not waited out").unwrap(), Err(None));
+    }
+
+    /// A piece its machine starts and does not finish in time is stopped
+    /// there and sent again, and is written by the try that does.
+    #[tokio::test]
+    async fn a_piece_its_machine_does_not_finish_in_time_is_sent_again() {
+        let mut w = World::new("piece-times-out").await;
+        let jobs = w.jobs(START_WITHIN);
+        let _line = relined(&mut w);
+        let thread: ThreadId = IdGen::new().id(9);
+        let (conn, node) = (w.outbox.connection(&w.node), w.node.clone());
+        tokio::time::pause();
+        for finishes_at in [Some(2), None] {
+            let begun = tokio::time::Instant::now();
+            let sending = {
+                let (jobs, node, thread) = (jobs.clone(), node.clone(), thread.clone());
+                tokio::spawn(async move {
+                    let (_keep, mut stop) = watch::channel(false);
+                    jobs.send_piece(&thread, &node, "true".into(), false, conn, DeliverPace::default(), &AtomicBool::new(false), &mut stop).await
+                })
+            };
+            let (mut sends, mut stops) = (0, 0);
+            while !sending.is_finished() {
+                for frame in w.sent() {
+                    match frame {
+                        HubFrame::RunJob(order) => {
+                            sends += 1;
+                            jobs.out(&node, said(&order.job, JobOutKind::Started)).await;
+                            if finishes_at == Some(sends) {
+                                jobs.out(&node, said(&order.job, JobOutKind::Ended { exit_code: Some(0), stopped: false })).await;
+                            }
+                        }
+                        HubFrame::StopJob(_) => stops += 1,
+                        _ => {}
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            stops += w.sent().iter().filter(|f| matches!(f, HubFrame::StopJob(_))).count();
+            let got = sending.await.unwrap();
+            if finishes_at.is_some() {
+                assert_eq!(got, Ok((String::new(), String::new(), Some(0))));
+                assert_eq!((sends, stops), (2, 1));
+                assert!(begun.elapsed() >= PULL_PIECE_WITHIN);
+            } else {
+                assert_eq!(got, Err(Some("it took more than 1 minutes on its machine".into())));
+                assert_eq!((sends, stops), (PULL_PIECE_ATTEMPTS as usize, PULL_PIECE_ATTEMPTS as usize));
+                assert!(begun.elapsed() >= PULL_PIECE_WITHIN * PULL_PIECE_ATTEMPTS);
+            }
         }
     }
 
