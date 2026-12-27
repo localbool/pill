@@ -3598,6 +3598,23 @@ pub const WIKI_REVIEW_UNREACHED: &[&str] = &[
 pub const WIKI_REVIEW_FILES_REFUSED: &str =
     "a wiki review only reads files on the owner's machines: it never writes, edits, moves, deletes or makes them. Keep the wiki true to them with the wiki tools, and say in your report what a file needs changed";
 
+/// Why a write of the owner's files is refused a thread whose row could not
+/// be read: it may be a wiki review, which changes none.
+const FILES_WRITE_SEAT_UNREAD: &str = "the hub could not check whether this thread may change files on the owner's machines, so nothing was changed: try again";
+
+/// Why [`Tools::dispatch`] refuses a thread `tool` for being a Hive Review
+/// of the wiki, or for perhaps being one: a write of the owner's files is
+/// refused where its `flags` could not be read too, never let through.
+fn wiki_review_refused(tool: &str, flags: Option<ThreadFlags>) -> Option<&'static str> {
+    let writes_files = crate::file_write::is_agent_write_tool(tool);
+    match flags {
+        Some(flags) if !flags.wiki_review => None,
+        Some(_) if writes_files => Some(WIKI_REVIEW_FILES_REFUSED),
+        Some(_) => WIKI_REVIEW_HELD.contains(&tool).then_some(WIKI_REVIEW_DELEGATION_REFUSED),
+        None => writes_files.then_some(FILES_WRITE_SEAT_UNREAD),
+    }
+}
+
 /// Why [`TOOL_RUN`] refuses a wiki review a tool of
 /// [`WIKI_REVIEW_UNREACHED`].
 fn wiki_review_unreached_refused(tool: &str) -> &'static str {
@@ -3914,9 +3931,12 @@ pub fn held_to_workspace_routine(mut list: Vec<ToolSpec>) -> Vec<ToolSpec> {
 }
 
 /// A list held as a Hive Review of the wiki is: nothing of
-/// [`WIKI_REVIEW_HELD`].
+/// [`WIKI_REVIEW_HELD`], and no write of the owner's files
+/// (`file_write::AGENT_WRITE_TOOLS`), each refused it on either surface
+/// ([`Tools::dispatch`]): so none is listed whole on the full one, nor said
+/// as the nearest to a name it may not call.
 pub fn held_to_wiki_review(mut list: Vec<ToolSpec>) -> Vec<ToolSpec> {
-    list.retain(|tool| !WIKI_REVIEW_HELD.contains(&tool.name.as_str()));
+    list.retain(|tool| !WIKI_REVIEW_HELD.contains(&tool.name.as_str()) && !crate::file_write::is_agent_write_tool(&tool.name));
     list
 }
 
@@ -7364,15 +7384,23 @@ impl Tools {
     /// read of its row. Unread: neither (the record still refuses what it
     /// may not send, and it finds what it is not listed).
     async fn thread_flags(&self, thread: &ThreadId) -> ThreadFlags {
+        self.thread_flags_read(thread).await.unwrap_or_default()
+    }
+
+    /// [`Tools::thread_flags`], or `None` where they could not be read or
+    /// the record has no such thread: for a check that must refuse then.
+    async fn thread_flags_read(&self, thread: &ThreadId) -> Option<ThreadFlags> {
         let id = thread.clone();
-        self.way.record.read_fast(move |store| thread_flags(store, &id)).await.unwrap_or_default()
+        let read = self.way.record.read_fast(move |store| store.find::<pill_proto::Thread>(id.as_str())?.map(|row| thread_flags_of(store, &row)).transpose());
+        read.await.ok().flatten()
     }
 
     /// Every tool a thread may call: the hub's, held to its caller and to
     /// what its channels do, for a workspace routine's run (`flags.routine`,
     /// [`Tools::thread_flags`]) to no channel tool, its channels not
     /// read at all, and for a Hive Review of the wiki (`flags.wiki_review`)
-    /// to nothing of [`WIKI_REVIEW_HELD`]. What it is listed is this, or
+    /// to nothing of [`WIKI_REVIEW_HELD`] nor a write of the owner's files
+    /// ([`held_to_wiki_review`]). What it is listed is this, or
     /// under the tiered surface its advertised part ([`listed_for`]).
     async fn held_for(&self, thread: &ThreadId, caller: &AssistantCaller, flags: ThreadFlags) -> Vec<ToolSpec> {
         // What its row says of its list, in one read on the short readers
@@ -7413,7 +7441,7 @@ impl Tools {
     /// The hub's tools held to `caller` and to what its channels do
     /// (`actions`; none for a workspace routine's run, `flags.routine`,
     /// which is held to no channel tool), for a Hive Review of the wiki
-    /// (`flags.wiki_review`) to nothing of [`WIKI_REVIEW_HELD`], with a
+    /// (`flags.wiki_review`) to what [`held_to_wiki_review`] leaves, with a
     /// sandbox's own tools for any caller but a contact's:
     /// [`Tools::held_for`] before what only a thread's lineage says
     /// (whether it only reads, or is kept from skills).
@@ -8273,11 +8301,12 @@ impl Tools {
         }
         // A Hive Review of the wiki carries out its changes itself, however
         // it calls: it never hands them on as outcomes, items or threads,
-        // nor changes a file on the owner's machines.
-        let writes_files = crate::file_write::is_agent_write_tool(&frame.tool);
-        if (writes_files || WIKI_REVIEW_HELD.contains(&frame.tool.as_str())) && self.thread_flags(&frame.thread).await.wiki_review {
-            let why = if writes_files { WIKI_REVIEW_FILES_REFUSED } else { WIKI_REVIEW_DELEGATION_REFUSED };
-            return (String::new(), Some(why.to_owned()), ArgsWrong::None);
+        // nor changes a file on the owner's machines. Whether it is one
+        // unread: a write is refused.
+        if crate::file_write::is_agent_write_tool(&frame.tool) || WIKI_REVIEW_HELD.contains(&frame.tool.as_str()) {
+            if let Some(why) = wiki_review_refused(&frame.tool, self.thread_flags_read(&frame.thread).await) {
+                return (String::new(), Some(why.to_owned()), ArgsWrong::None);
+            }
         }
         // A thread that only reads writes no deliverable, however it calls
         // (by name, or through `tool_run`): held from its list, and refused
@@ -11506,11 +11535,11 @@ mod tests {
             assert_eq!(review[2..], wanted, "in a sandbox: {in_sandbox}");
             assert!(!review.iter().any(|name| crate::file_write::is_agent_write_tool(name)), "in a sandbox: {in_sandbox}: {review:?}");
             // Whole on the full surface; on the tiered nothing held is lost
-            // but what speaks on a channel or writes the owner's files.
+            // but what speaks on a channel.
             assert_eq!(names(&listed_for_as(held.clone(), &hive, crate::config::ToolSurface::Full, &listing)), names(&held));
             let (listed_now, unlisted) = split_as(held.clone(), &hive, &listing);
             let unreached = held.iter().filter(|tool| WIKI_REVIEW_UNREACHED.contains(&tool.name.as_str())).count();
-            assert_eq!((unreached, listed_now.len() + unlisted.len()), (WIKI_REVIEW_UNREACHED.len(), held.len() - unreached));
+            assert_eq!((unreached, listed_now.len() + unlisted.len()), (WIKI_REVIEW_UNSPOKEN.len(), held.len() - unreached));
             for name in ["job_start", "item_claim", "board_post", "thread_send", "thread_answer_peer", "wiki_check_watch_paths"] {
                 assert!(unlisted.iter().any(|tool| tool.name == name), "{name} is found");
                 let found = find(&unlisted, &listed_now, name, None);
@@ -11551,6 +11580,49 @@ mod tests {
         for caller in callers() {
             let held = held_to(every(), &caller);
             assert_eq!(listed_for_as(held.clone(), &caller, tiered, &Listing::default()), listed_for(held, &caller, tiered), "{caller:?}");
+        }
+    }
+
+    /// #67083: a Hive Review of the wiki is held no write of the owner's
+    /// files, and nothing else is lost with them; so a name near one's is
+    /// never answered with it, as any other Hive thread's is.
+    #[test]
+    fn a_wiki_review_is_held_no_write_of_the_owners_files_nor_told_one_is_near() {
+        use crate::file_write::{is_agent_write_tool, AGENT_WRITE_TOOLS};
+        let hive = AssistantCaller::Hive;
+        let theirs = held_to(every().into_iter().chain(hub_tools(None)).collect(), &hive);
+        let review = held_to_wiki_review(theirs.clone());
+        let lost: HashSet<&str> = theirs.iter().map(|tool| tool.name.as_str()).filter(|name| !review.iter().any(|tool| tool.name == *name)).collect();
+        assert_eq!(lost, WIKI_REVIEW_HELD.iter().copied().chain(AGENT_WRITE_TOOLS).collect());
+        for write in AGENT_WRITE_TOOLS {
+            let asked = write.trim_end_matches("_on_node");
+            let said = not_one_of(asked, &theirs, &hive);
+            assert!(said.contains(&format!("`{write}`")), "the premise: any other Hive thread is told it: {said}");
+            let said = not_one_of(asked, &review, &hive);
+            assert!(!AGENT_WRITE_TOOLS.iter().any(|write| said.contains(write)), "{asked}: {said}");
+        }
+        assert!(!review.iter().any(|tool| is_agent_write_tool(&tool.name)));
+    }
+
+    /// #67083: what a wiki review is refused, by its flags as read. Unread,
+    /// it may be one: a write of the owner's files is refused, and any other
+    /// tool goes on as before.
+    #[test]
+    fn a_write_of_the_owners_files_is_refused_where_the_seat_is_unread() {
+        let review = ThreadFlags { wiki_review: true, ..ThreadFlags::default() };
+        for write in crate::file_write::AGENT_WRITE_TOOLS {
+            assert_eq!(wiki_review_refused(write, Some(review)), Some(WIKI_REVIEW_FILES_REFUSED), "{write}");
+            assert_eq!(wiki_review_refused(write, None), Some(FILES_WRITE_SEAT_UNREAD), "{write}");
+            assert_eq!(wiki_review_refused(write, Some(ThreadFlags::default())), None, "{write}");
+        }
+        for held in WIKI_REVIEW_HELD {
+            assert_eq!(wiki_review_refused(held, Some(review)), Some(WIKI_REVIEW_DELEGATION_REFUSED), "{held}");
+            assert_eq!(wiki_review_refused(held, None), None, "{held}");
+            assert_eq!(wiki_review_refused(held, Some(ThreadFlags::default())), None, "{held}");
+        }
+        for free in ["files_read_from_node", "wiki_write"] {
+            assert_eq!(wiki_review_refused(free, Some(review)), None, "{free}");
+            assert_eq!(wiki_review_refused(free, None), None, "{free}");
         }
     }
 
@@ -16213,6 +16285,39 @@ mod tests {
         let frame = ToolCallFrame { call: call.into(), thread: thread.clone(), tool: tool.into(), arguments, at: 1_900_000_000_000 };
         let Ran { content, error, .. } = Box::pin(tools.timed_run(&frame, &Via::Direct, Arc::new(crate::record::CallTiming::new()), &CallStart::default())).await;
         (content, error)
+    }
+
+    /// #67083: a write of the owner's files is refused, its seat unread,
+    /// when the thread's row cannot be read or is not there, whatever was
+    /// read of it as the call came in; a thread whose row reads as no wiki
+    /// review is not refused so.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_write_is_refused_when_its_threads_row_cannot_be_read() {
+        let (hub, dir, thread, _roots) = a_hub_with_a_wiki_and_a_board("seat-unread").await;
+        let missing: ThreadId = "thr_01M97EWDP5QCEZDEZM20FGYDE9".parse().unwrap();
+        let writes = async |thread: &ThreadId| {
+            let mut said = Vec::new();
+            for tool in crate::file_write::AGENT_WRITE_TOOLS {
+                let frame = ToolCallFrame { call: format!("w-{tool}"), thread: thread.clone(), tool: tool.into(), arguments: json!({ "node": "nod_01M97EWDP5QCEZDEZM20FGYDE9", "path": "/tmp/guide.md" }), at: 1_900_000_000_000 };
+                let (_, error, _) = hub.tools.dispatch_on_heap(&frame, &AssistantCaller::Hive, &CallStart::default()).await;
+                said.push(error.unwrap_or_else(|| panic!("{tool}: no such machine")));
+            }
+            said
+        };
+        for why in writes(&thread).await {
+            assert_ne!(why, FILES_WRITE_SEAT_UNREAD, "the premise: its row reads");
+        }
+        assert_eq!(writes(&missing).await, [FILES_WRITE_SEAT_UNREAD; 5], "no such thread");
+        {
+            let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+            raw.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+            assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, '$.origin', 7) WHERE id = ?1", [thread.as_str()]).unwrap(), 1);
+        }
+        let id = thread.clone();
+        assert!(hub.record.read_fast(move |store| store.find::<pill_proto::Thread>(id.as_str())).await.is_err(), "the premise: its row no longer reads");
+        assert_eq!(writes(&thread).await, [FILES_WRITE_SEAT_UNREAD; 5], "its row unread");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #52771 (the Crpko burst): with every shared reader held by a long
