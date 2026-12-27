@@ -55,11 +55,11 @@ export function Project(props: { id: string }): JSX.Element {
   const items = useRows("item", () => ({ kind: "item", where: { project: props.id } }));
   // On a working set (Wave S3b) the project's open tasks are read a page at a time: four on their own as the page opens,
   // so each outcome's counts are whole for most projects, then "Load more".
-  const itemsPage = usePage("items", () => ({ project: props.id }), { pages: 4, held: () => owed().length });
+  const itemsPage = usePage("items", () => ({ project: props.id }), { pages: 4, held: () => owed().length, past: () => pastOwed() });
   const hubOtherCount = useOtherItemCount(() => props.id);
   // The tasks in no outcome on pages of their own, on a hub that has them: past the project's first pages when its
   // outcomes hold more than those, they would not be read at all. None to read while the hub counts none.
-  usePage("items", () => (itemsPageNoOutcome() && hubOtherCount() !== 0 ? { project: props.id, noOutcome: true } : null), { pages: 4 });
+  const otherPage = usePage("items", () => (itemsPageNoOutcome() && hubOtherCount() !== 0 ? { project: props.id, noOutcome: true } : null), { pages: 4 });
   const top = createMemo(() => outcomes().filter((o) => !o.parent && o.state === "open"));
   const later = createMemo(() => outcomes().filter((o) => !o.parent && o.state === "later"));
   // Each outcome's own id and its parts' ids, all the way down.
@@ -70,6 +70,15 @@ export function Project(props: { id: string }): JSX.Element {
     return (id: string) => new Set(all(id));
   });
   const owed = createMemo(() => items().filter((i) => i.state === "open" || i.state === "later"));
+  /**
+   * The owed tasks "Load more" reads past: not those that came by Other's pages alone, which may stand behind every
+   * outcome's task in the project's own order. Counted, they would have one press read page after page to reach them.
+   */
+  const pastOwed = () => {
+    const own = new Set(itemsPage.state().ids);
+    const others = new Set(otherPage.state().ids.filter((id) => !own.has(id)));
+    return owed().filter((i) => !others.has(str(i.id))).length;
+  };
   const tallyOf = (ids: ReadonlySet<string>): Tally => {
     const me = status()?.member ?? null;
     return tally(owed().filter((i) => ids.has(str(i.outcome))), (i) => stand(i, me));

@@ -8,9 +8,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { load } from "./ts.mjs";
+
+// `usePage` runs in effects: Node resolves solid-js to its server build, which runs none, so the browser's is used.
+const solidUrl = pathToFileURL(join(dirname(createRequire(import.meta.url).resolve("solid-js/package.json")), "dist/solid.js")).href;
+const { createRoot, flush } = await import(solidUrl);
 
 const P = await load("paging");
 const R = await load("asks/rowAnswer");
@@ -37,6 +42,24 @@ function fakeWire(opts = {}) {
     later: (fn, ms) => w.laters.push({ fn, ms }),
   };
   return w;
+}
+/** `sync.ts` as the app has it, over a stand-in engine whose line is ready and whose copy is a working set. */
+async function syncOver(pill) {
+  const status = { line: "open", caughtUp: true, workingSetActive: true, sync: { phase: "ready" } };
+  const had = globalThis.Worker;
+  globalThis.Worker = class {};
+  globalThis.__pagingPill = { start: async () => ({ status, onLineOpen() {}, onStatus() {}, onCaughtUp() {}, watchOtherItemCounts() {}, until: (ok) => (ok(status) ? Promise.resolve() : new Promise(() => {})), ...pill }) };
+  try {
+    const sync = await load("sync", {
+      "@pill/sync": "const Pill = globalThis.__pagingPill;",
+      "solid-js": `import {${source("sync.ts").match(/import\s*\{([^}]*)\}\s*from\s*"solid-js";/)[1]}} from "${solidUrl}";`,
+    });
+    await sync.start("wss://hub.test", "token", null);
+    return sync;
+  } finally {
+    globalThis.Worker = had;
+    delete globalThis.__pagingPill;
+  }
 }
 const rowsOf = (kind, n, from = 0) => Array.from({ length: n }, (_, i) => ({ kind, row: { id: `${kind}_${from + i}` } }));
 const pageOf = (kind, n, { from = 0, total = 120, cursor = "c1", held = true, extra = 0 } = {}) => ({
@@ -191,6 +214,45 @@ test("a working set holds some rows before any page: the count says what a press
     await tick();
   }
   assert.equal(w3.asks.length, 1 + P.CHASE_PAGES, `at most ${P.CHASE_PAGES} pages past the first a press`);
+});
+
+test("usePage's press reads past what its screen shows, or past fewer (`past`) while the count and the button keep to all it shows", async () => {
+  // The hub's 500 tasks of a project, 50 a page. The device shows `held` of them; the first `pages` are read on their own.
+  const asks = [];
+  const sync = await syncOver({
+    itemsPage: async (q) => {
+      asks.push(q);
+      const from = Number(q.after ?? 0);
+      return { ...pageOf("item", 50, { from, total: 500 }), hasMore: from + 50 < 500, nextCursor: String(from + 50) };
+    },
+  });
+  const settle = async () => {
+    for (let n = 0; n < 5; n++) {
+      flush();
+      await tick();
+    }
+  };
+  /** A list of its own (`outcome`) on screen, its four pages in; what a press then reads. */
+  const pressed = async (outcome, opts) => {
+    let page;
+    const dispose = createRoot((d) => {
+      page = sync.usePage("items", () => ({ project: "prj_a", outcome }), { pages: 4, ...opts });
+      return d;
+    });
+    await settle();
+    assert.equal(asks.length, 4, "the premise: four pages on their own");
+    const [label, offered] = [page.label(), page.hasMore()];
+    page.more();
+    await settle();
+    dispose();
+    return { label, offered, read: asks.splice(0).slice(4).map((q) => Number(q.after)) };
+  };
+  assert.deepEqual(await pressed("out_a", { held: () => 400 }), { label: "Load more · 100", offered: true, read: [200, 250, 300, 350, 400] }, "past the 400 shown");
+  assert.deepEqual(await pressed("out_b", { held: () => 400, past: () => 200 }), { label: "Load more · 100", offered: true, read: [200] }, "one page; the count is of the 400 all the same");
+  assert.deepEqual(await pressed("out_c", { held: () => 400, past: () => 260 }), { label: "Load more · 100", offered: true, read: [200, 250] });
+  assert.deepEqual(await pressed("out_d", {}), { label: "Load more · 300", offered: true, read: [200] }, "none said: a page a press");
+  const whole = await pressed("out_e", { held: () => 500, past: () => 200 });
+  assert.deepEqual([whole.label, whole.offered], ["Load more", false], "gone once every one is shown, however few a press reads past");
 });
 
 test("one request at a time per list: screens and presses asking the same list at once send one", async () => {
@@ -770,7 +832,6 @@ test("every surface of #23664 pages its list while the copy is a working set, wi
   const mobile = source("asks/MobileInbox.tsx");
   assert.match(mobile, /page=\{props\.noticesPage\}/);
 
-  assert.match(source("project/Project.tsx"), /usePage\("items", \(\) => \(\{ project: props\.id \}\), \{ pages: 4, held: \(\) => owed\(\)\.length \}\)/);
   const outcome = source("outcome/Outcome.tsx");
   assert.match(outcome, /const own = createMemo\(\(\) => mine\(\)\.filter\(\(i\) => str\(i\.outcome\) === props\.id\)\.length\);/, "own tasks only");
   assert.match(outcome, /\{ held: own \}/);
@@ -804,7 +865,6 @@ test("every surface of #23664 pages its list while the copy is a working set, wi
 
   // "Load more" is words of the app's quiet chrome: a count, never a sentence, said through `loadMoreLabel`.
   assert.match(source("sync.ts"), /label: \(\) => \(state\(\)\.loading \? "Loading" : loadMoreLabel\(state\(\), opts\.held\?\.\(\) \?\? 0\)\)/);
-  assert.match(source("sync.ts"), /paging\.more\(kind, q, \{ atLeast: untrack\(\(\) => opts\.held\?\.\(\) \?\? 0\) \+ 1 \}\)/);
   for (const path of ["shell/Sidebar.tsx", "asks/NeedsYou.tsx", "asks/MobileInbox.tsx", "project/Project.tsx", "outcome/Outcome.tsx"]) {
     assert.match(source(path), /\.label\(\)/, `${path} says Load more through the page's label`);
   }

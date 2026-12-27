@@ -615,10 +615,11 @@ export interface PageHandle {
  * page once per line as the screen shows it (`pages` more on their own, while the hub has more), then a page at each
  * "Load more". `eager: false` reads nothing until the first "Load more". `held`: how many of the list's rows the screen
  * shows already (a working set holds some before any page): the count says what a press adds, a press reads past them,
- * and "Load more" goes once the screen shows them all. Its rows go into the copy, so the screen's own lists draw them;
- * on an older hub nothing is asked and nothing is offered.
+ * and "Load more" goes once the screen shows them all. `past`: how many of those a press reads past, when some came by
+ * another list's pages and may stand further down this one (left out: all of `held`). Its rows go into the copy, so the
+ * screen's own lists draw them; on an older hub nothing is asked and nothing is offered.
  */
-export function usePage(kind: PageKind, query: () => PageQuery | null | undefined, opts: { pages?: number; eager?: boolean; held?: () => number } = {}): PageHandle {
+export function usePage(kind: PageKind, query: () => PageQuery | null | undefined, opts: { pages?: number; eager?: boolean; held?: () => number; past?: () => number } = {}): PageHandle {
   // Through a memo, so a query built from busier rows that asks the same list does not ask again.
   const asked = createMemo(() => query() ?? null, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
   const on = createMemo(workingSetActive);
@@ -651,7 +652,7 @@ export function usePage(kind: PageKind, query: () => PageQuery | null | undefine
     },
     more: () => {
       const q = untrack(asked);
-      if (q) void paging.more(kind, q, { atLeast: untrack(() => opts.held?.() ?? 0) + 1 });
+      if (q) void paging.more(kind, q, { atLeast: untrack(() => (opts.past ?? opts.held)?.() ?? 0) + 1 });
     },
   };
 }

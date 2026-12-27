@@ -747,6 +747,14 @@ export class Engine {
    * or the count would go back up. One drawn back where they have it (its command refused) is moved no longer.
    */
   private otherMovesHeld = new Map<Place, OtherMove>();
+  /**
+   * While they wait: the project whose "Other" counts each item the catch-up brought or took, by place, as the counts
+   * held have it (null: none's). The copy is past those counts there: a task filed since is in none of them, so one
+   * closed here before the catch-up ends takes nothing off (`keepOtherWas`). Kept over a line cut short, as they are.
+   */
+  private otherWas = new Map<Place, string | null>();
+  /** The revision the counts held are of, as the last catch-up began or they were said. Zero: not known. */
+  private otherCountsAt = 0;
   /** The counts moved since the last save. */
   private otherCountsDirty = false;
   /** What the page is to be told of the counts may have moved; and what it was last told. */
@@ -1667,7 +1675,7 @@ export class Engine {
         this.line.welcomed();
         this.welcomes++;
         // A catch-up follows: said so before anything below posts a status, so none says `ready` in between.
-        this.copy.beginCatchUp();
+        this.beginCatchUp();
         this.threadsWhole = this.openWhole = false;
         // Moved to another way without closing, the copy caught up: what it missed is a moment's, and `caughtUp` stays
         // true while it comes, as on `behind`. After a drop, or on a first line, it is not caught up until it says so.
@@ -1717,7 +1725,7 @@ export class Engine {
       case "behind":
         // A catch-up again on a line already caught up: `caughtUp` stays true (the copy is whole as of before) while
         // `copy.catching` is, so the phase says `history`, as for the rest of a first catch-up.
-        this.copy.beginCatchUp();
+        this.beginCatchUp();
         this.threadsWhole = this.openWhole = false;
         // The catch-up says nothing of jobs that came and went in threads the working set does not hold.
         this.forgetJobsAsked();
@@ -1725,6 +1733,7 @@ export class Engine {
         this.status();
         break;
       case "rows": {
+        this.keepOtherWas(frame);
         const applied = this.copy.applyRows(frame, undefined, !this.bloated);
         let nowWhole = false;
         if (frame.to === undefined && frame.reset) {
@@ -2448,12 +2457,47 @@ export class Engine {
     this.schedule();
   }
 
-  /** The counts are these from now on, and none wait for a catch-up's end: nor does what was held against those before. */
-  private standOtherCounts(counts: Record<string, number> | null) {
+  /** The counts are these from now on, of revision `at`, and none wait for a catch-up's end: nor does what was held against those before. */
+  private standOtherCounts(counts: Record<string, number> | null, at = 0) {
     if (this.otherCountsNext) this.otherCountsOwed = true;
     this.otherCountsNext = null;
     this.otherMovesHeld.clear();
+    this.otherWas.clear();
+    this.otherCountsAt = at;
     this.setOtherCounts(counts);
+  }
+
+  /** A catch-up follows. The counts held are of the copy's revision, unless one before it was cut short: then as they were. */
+  private beginCatchUp() {
+    const { core, open, threads } = this.copy.have;
+    if (core === open && open === threads) this.otherCountsAt = open;
+    this.copy.beginCatchUp();
+  }
+
+  /**
+   * Before a catch-up's rows are taken, while its counts wait for its end: where the counts held have each item they
+   * bring or take (`otherWas`), the first time alone, as a second catch-up finds the copy moved by one cut short. An item
+   * the copy does not hold is in none of them when it was made since; one made before was only not held here (a working
+   * set), and is counted where its row has it.
+   */
+  private keepOtherWas(frame: Rows) {
+    if (!this.otherCountsNext || frame.to !== undefined) return;
+    const keep = (key: string, held: Row | undefined, came?: Row) => {
+      const place = placeOf("item", key);
+      if (this.otherWas.has(place)) return;
+      const since = !held && this.otherCountsAt > 0 && Number(came?.created_rev ?? 0) > this.otherCountsAt;
+      this.otherWas.set(place, since ? null : otherProjectOf(held ?? came));
+    };
+    const items = this.copy.kind("item");
+    // Sent whole: those held may go at once (`applyRows`).
+    if (frame.reset?.includes("open")) for (const [key, row] of items) keep(key, row);
+    for (const change of frame.changes) {
+      if (heldKind(change.row.kind) !== "item") continue;
+      if (change.change === "put") {
+        const key = keyOf("item", change.row.row);
+        keep(key, items.get(key), change.row.row);
+      } else if (change.change === "gone") keep(change.row.id, items.get(change.row.id));
+    }
   }
 
   /**
@@ -2470,15 +2514,15 @@ export class Engine {
         this.otherCountsNext = said;
         // Those of now, before any row of the catch-up.
         this.otherMoves();
-      } else this.standOtherCounts(said);
+      } else this.standOtherCounts(said, frame.rev);
     }
-    if (!frame.part && this.otherCountsNext) this.standOtherCounts(this.otherCountsNext);
+    if (!frame.part && this.otherCountsNext) this.standOtherCounts(this.otherCountsNext, frame.rev);
   }
 
   /**
    * The items in no outcome that the waiting commands draw elsewhere than the counts held have them: the project each
    * leaves, and comes to. That is where the copy holds the item, or, while a catch-up's counts wait for its end, where
-   * it was held as they began to (`otherMovesHeld`): the copy may be past the counts held by then.
+   * it was held as they began to (`otherMovesHeld`, `otherWas`): the copy may be past the counts held by then.
    */
   private otherMoves(): OtherMove[] {
     const out = this.otherCountsNext ? this.otherMovesHeld : new Map<Place, OtherMove>();
@@ -2486,7 +2530,8 @@ export class Engine {
       const [kind, key] = splitPlace(place);
       if (kind !== "item") continue;
       const held = out.get(place);
-      const was = held ? held.was : otherProjectOf(this.copy.get(kind, key));
+      const kept = this.otherWas.get(place);
+      const was = held ? held.was : kept !== undefined ? kept : otherProjectOf(this.copy.get(kind, key));
       const is = otherProjectOf(this.read(kind, key));
       if (was !== is) out.set(place, { was, is });
       else out.delete(place);
