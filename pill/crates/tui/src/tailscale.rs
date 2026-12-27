@@ -319,7 +319,6 @@ mod tests {
     /// step would be the wrong one.
     #[test]
     fn a_tailscale_that_does_not_answer_is_told_from_one_signed_out() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("pill-tui-tailscale-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let ready = r#"[ "$1" = status ] && echo '{"BackendState":"Running","Self":{"DNSName":"atlas.ts.net."}}' && exit 0"#;
@@ -333,8 +332,10 @@ mod tests {
             ("ready", format!("{ready}\necho '{{}}'"), Tailscale::NotSharing),
         ] {
             let path = dir.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Never open for writing in this process: a program another test
+            // starts just then would hold it so, and it could not be run.
+            let wrote = Command::new("/bin/sh").args(["-c", r#"printf '#!/bin/sh\n%s\n' "$1" >"$0" && chmod 755 "$0""#]).arg(&path).arg(&script).status();
+            assert!(wrote.unwrap().success());
             assert_eq!(look_with(&["/no/such/tailscale", path.to_str().unwrap()], within, 7420), wanted, "{name}");
         }
         assert_eq!(look_with(&["/no/such/tailscale"], within, 7420), Tailscale::NotInstalled);
