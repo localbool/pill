@@ -24,8 +24,9 @@
 // waves, sandboxes, roles, record ids, internal wiki pages, people or
 // machines): AUDIT_JARGON, with upstream's look-alikes exempted phrase by
 // phrase in AUDIT_JARGON_ALLOWED.
-// A download comes from a GitHub release, or from the vendor's own release
-// host this integration was audited with (OFFICIAL_DOWNLOADS). An icon that is there is held to a
+// A download comes from a GitHub release of its upstream, or from the vendor's
+// release host or mirror this integration was audited with
+// (OFFICIAL_DOWNLOADS). An icon that is there is held to a
 // strict SVG allowlist; a missing one is a warning unless --require-icons
 // (icons for some catalog slices land in a later wave). The same manifests
 // are read by the Rust validator
@@ -1709,9 +1710,10 @@ function legalPolicy({ group, read_only: reads, network }) {
 }
 for (const [folder, spec] of Object.entries(LEGAL)) POLICIES[`dev.pill.${folder}`] = legalPolicy(spec);
 
-// Downloads from a vendor's own release host rather than GitHub, by
-// integration: each was audited with the vendor's published sums or
-// signatures (see its AUDIT.md, which must name the host).
+// Downloads from somewhere other than a GitHub release of upstream_repo, by
+// integration: a vendor's own release host, audited with the vendor's
+// published sums or signatures (see its AUDIT.md, which must name the host),
+// or a mirror's GitHub releases, audited as its AUDIT.md says.
 const OFFICIAL_DOWNLOADS = {
   'dev.pill.aws': ['https://awscli.amazonaws.com/'],
   'dev.pill.docker': ['https://download.docker.com/'],
@@ -1726,6 +1728,9 @@ const OFFICIAL_DOWNLOADS = {
   // (`@stripe/link-cli@1.7.1`) holds a slash, so the address has one more
   // path part than the GitHub rule above reads.
   'dev.pill.stripe-link': ['https://github.com/stripe/link-cli/releases/download/%40stripe/link-cli%40'],
+  // Its Windows program alone: Pill's build of upstream's unchanged sources
+  // with the C runtime linked in (upstream's needs VCRUNTIME140.dll).
+  'dev.pill.your-browser': ['https://github.com/pill-tech/pill-browserskill/releases/download/'],
 };
 
 // A release of `upstream_repo` itself (owner/repo, lower case), or null.
@@ -1738,9 +1743,9 @@ function githubRepo(url) {
 // It is read exactly as it is written (a `..` or `%2e%2e` that a URL parser
 // folds away, a default port, upper-case host: all refused), carries no
 // user, port, query or fragment, and is either a GitHub release of the
-// manifest's own upstream_repo or under the vendor's own release address
-// this integration was audited with (OFFICIAL_DOWNLOADS), compared by
-// origin and path, never by text prefix.
+// manifest's own upstream_repo or under a release address this integration
+// was audited with (OFFICIAL_DOWNLOADS: the vendor's own host, or a mirror's
+// GitHub releases), compared by origin and path, never by text prefix.
 function downloadProblem(manifest, url) {
   let u;
   try {
@@ -1752,18 +1757,20 @@ function downloadProblem(manifest, url) {
   if (u.protocol !== 'https:') return 'is not https';
   if (u.username || u.password || u.port || u.search || u.hash) return 'carries a user name, a port, a query or a fragment';
   if (/%(2e|2f|5c)/i.test(u.pathname)) return 'has an encoded dot or slash in its path';
+  let other = null;
   if (u.origin === 'https://github.com') {
     const parts = u.pathname.split('/');
     if (parts.length === 7 && parts[3] === 'releases' && parts[4] === 'download' && parts[5] && parts[6]) {
       const repo = `${parts[1]}/${parts[2]}`.toLowerCase();
-      return repo === githubRepo(manifest.upstream_repo) ? null : `is a release of ${parts[1]}/${parts[2]}, not of its upstream_repo`;
+      if (repo === githubRepo(manifest.upstream_repo)) return null;
+      other = `is a release of ${parts[1]}/${parts[2]}, neither its upstream_repo nor a mirror this integration was audited with`;
     }
   }
   for (const prefix of OFFICIAL_DOWNLOADS[manifest.id] ?? []) {
     const p = new URL(prefix);
     if (u.origin === p.origin && u.pathname.startsWith(p.pathname)) return null;
   }
-  return "is neither a GitHub release of its upstream_repo nor the vendor's own download address this integration was audited with";
+  return other ?? "is neither a GitHub release of its upstream_repo nor the vendor's own download address this integration was audited with";
 }
 
 function hostOf(url) {
@@ -3162,12 +3169,15 @@ function repoOf(url) {
   return m?.[1] ?? null;
 }
 
-function releaseTagOf(install) {
-  const url = Object.values(install.download_urls ?? {})[0];
+function releaseTag(url) {
   // Everything between `download/` and the asset: a changesets tag
   // (`%40stripe/link-cli%401.7.1`) spans two path parts.
   const m = /\/releases\/download\/(.+)\/[^/]+$/.exec(url ?? '');
   return m ? decodeURIComponent(m[1]) : null;
+}
+
+function releaseTagOf(install) {
+  return releaseTag(Object.values(install.download_urls ?? {})[0]);
 }
 
 async function latestUpstream(m, http = request) {
@@ -3766,38 +3776,57 @@ async function releaseFiles(ctx, repo, tag) {
   return release.assets.map((a) => a.name);
 }
 
+// The GitHub release a pinned file is on: its own, which may be a mirror's
+// rather than upstream's. A vendor's own host has none, and is looked up in
+// upstream's repository.
+function releaseOf(m, url) {
+  const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/releases\/download\//.exec(url ?? '')?.[1];
+  return repo ? { repo, tag: releaseTag(url) } : { repo: repoOf(m.upstream_repo), tag: null };
+}
+
 async function githubProvenance(m, ctx) {
   const install = m.install;
   const urls = Object.entries(install.download_urls ?? {});
-  const from = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/releases\/download\//.exec(urls[0]?.[1] ?? '')?.[1] ?? null;
-  const repo = from ?? repoOf(m.upstream_repo);
+  const { repo } = releaseOf(m, urls[0]?.[1]);
   if (!repo) return { status: 'not_applicable', summary: `released on ${hostOf(urls[0]?.[1]) ?? 'no known host'}, not GitHub`, errors: [] };
   if (!urls.length) return { status: 'unknown', summary: 'no pinned files to look up', errors: ['install.download_urls is empty'] };
   const errors = [];
-  // A vendor's own host has no release file list to read.
-  let names = [];
-  if (from) {
-    try {
-      names = await releaseFiles(ctx, repo, releaseTagOf(install));
-    } catch (err) {
-      errors.push(err.message);
+  // Each release's file list, read once however many pinned files are on it.
+  const releases = new Map();
+  const releaseAt = async ({ repo: from, tag }) => {
+    const key = `${from}@${tag}`;
+    if (!releases.has(key)) {
+      // A vendor's own host has no release file list to read.
+      let names = [];
+      let unread = false;
+      if (tag) {
+        try {
+          names = await releaseFiles(ctx, from, tag);
+        } catch (err) {
+          errors.push(err.message);
+          unread = true;
+        }
+      }
+      const files = names.filter((n) => !SIDECAR.test(n));
+      releases.set(key, { unread, sidecarFiles: names.filter((n) => SIDECAR.test(n)).map((name) => ({ name, about: sidecarNames(name, files), sums: null })) });
     }
-  }
-  const unread = errors.length > 0;
-  const files = names.filter((n) => !SIDECAR.test(n));
-  const sidecarFiles = names.filter((n) => SIDECAR.test(n)).map((name) => ({ name, about: sidecarNames(name, files), sums: null }));
+    return releases.get(key);
+  };
   const assets = [];
   for (const [platform, url] of urls) {
+    const at = releaseOf(m, url);
+    const { unread, sidecarFiles } = await releaseAt(at);
     const sha256 = install.sha256?.[platform];
     const file = decodeURIComponent(url.slice(url.lastIndexOf('/') + 1));
-    const a = /^[0-9a-f]{64}$/.test(sha256 ?? '') ? await assetAttestations(ctx, repo, sha256) : { attestations: 0, predicate_types: [], workflows: [], signers: [], issuers: [], errors: [`${platform} has no pinned SHA-256`] };
+    const problem = !at.repo ? `${platform} is on ${hostOf(url)}, with no GitHub repository to look it up in` : /^[0-9a-f]{64}$/.test(sha256 ?? '') ? null : `${platform} has no pinned SHA-256`;
+    const a = problem ? { attestations: 0, predicate_types: [], workflows: [], signers: [], issuers: [], errors: [problem] } : await assetAttestations(ctx, at.repo, sha256);
     const attested = a.predicate_types.some((t) => t.startsWith(SLSA_PROVENANCE));
     const sidecars = sidecarFiles.filter((x) => x.about.includes(file)).map((x) => x.name);
     // Read what no name settles, once for the release and only if it matters.
     if (!attested && !a.errors.length && !sidecars.length) {
       for (const x of sidecarFiles.filter((y) => !y.about.length)) {
         try {
-          x.sums ??= readSidecar(ctx, repo, releaseTagOf(install), x.name);
+          x.sums ??= readSidecar(ctx, at.repo, at.tag, x.name);
           if ((await x.sums).has(sha256)) sidecars.push(x.name);
         } catch (err) {
           a.errors.push(err.message);
@@ -3806,7 +3835,7 @@ async function githubProvenance(m, ctx) {
     }
     const status = attested ? 'attested' : a.errors.length ? 'unknown' : sidecars.length ? 'sigstore_asset' : unread ? 'unknown' : 'none';
     errors.push(...a.errors);
-    assets.push({ platform, file, sha256, status, attestations: a.attestations, predicate_types: a.predicate_types, workflows: a.workflows, signers: a.signers, issuers: a.issuers, sidecars });
+    assets.push({ platform, file, repo: at.repo, tag: at.tag, sha256, status, attestations: a.attestations, predicate_types: a.predicate_types, workflows: a.workflows, signers: a.signers, issuers: a.issuers, sidecars });
   }
   // The integration is as good as its worst pinned file.
   const count = (s) => assets.filter((a) => a.status === s).length;
@@ -5229,6 +5258,31 @@ async function selfTest() {
   ok(downloadProblem(gh, 'https://github.com/cli/cli/releases/download/v2/../../../evil/x/releases/download/v1/y') !== null, 'a release path that folds elsewhere is refused');
   ok(downloadProblem({ id: 'dev.pill.helm' }, 'https://user@get.helm.sh/helm.tar.gz') !== null && downloadProblem({ id: 'dev.pill.helm' }, 'https://get.helm.sh:8443/helm.tar.gz') !== null && downloadProblem({ id: 'dev.pill.helm' }, 'https://get.helm.sh/helm.tar.gz?x=1') !== null, 'no user, port or query');
   ok(downloadProblem({ id: 'dev.pill.blender' }, 'https://get.helm.sh/helm.tar.gz') !== null, 'official hosts are per integration');
+  // A mirror's GitHub releases: the one audited for this integration alone.
+  const bsk = { id: 'dev.pill.your-browser', upstream_repo: 'https://github.com/Tencent/BrowserSkill' };
+  const bskZip = 'cli-v0.6.0-pill.1/bsk-v0.6.0-x86_64-pc-windows-msvc.zip';
+  const bskMirror = `https://github.com/pill-tech/pill-browserskill/releases/download/${bskZip}`;
+  ok(downloadProblem(bsk, bskMirror) === null, 'a release of the mirror it was audited with');
+  ok(downloadProblem(bsk, 'https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/bsk-v0.6.0-aarch64-apple-darwin.tar.gz') === null, 'a release of its own repo beside a mirror');
+  ok(downloadProblem(gh, bskMirror)?.includes('pill-tech/pill-browserskill'), "another integration's mirror is refused, by name");
+  for (const [what, url] of [
+    ['an unlisted repo', `https://github.com/evil/pill-browserskill/releases/download/${bskZip}`],
+    ['another repo of the same owner', `https://github.com/pill-tech/pill-browserskill-x/releases/download/${bskZip}`],
+    ['a path that folds out of the mirror', `https://github.com/pill-tech/pill-browserskill/releases/download/../../../../evil/x/releases/download/${bskZip}`],
+    ['an encoded slash in the mirror', 'https://github.com/pill-tech/pill-browserskill/releases/download/cli-v0.6.0-pill.1/..%2f..%2fx'],
+    ['a query on the mirror', `${bskMirror}?x=1`],
+    ['a file of the mirror outside its releases', 'https://github.com/pill-tech/pill-browserskill/raw/main/bsk.zip'],
+    ['the mirror over http', bskMirror.replace('https:', 'http:')],
+  ]) ok(downloadProblem(bsk, url) !== null, `${what} is refused`);
+  // The shipped manifest: Windows from the mirror (upstream's program there
+  // needs the Visual C++ Redistributable), every other platform from upstream.
+  const bskPath = join(ROOT, 'your-browser', 'pill-plugin.json');
+  if (existsSync(bskPath)) {
+    for (const [platform, url] of Object.entries(JSON.parse(readFileSync(bskPath, 'utf8')).install.download_urls)) {
+      const want = platform.startsWith('windows_') ? 'pill-tech/pill-browserskill' : 'Tencent/BrowserSkill';
+      ok(downloadProblem(bsk, url) === null && releaseOf(bsk, url).repo === want, `Your Browser's ${platform} program is a release of ${want} (${url})`);
+    }
+  }
   // The ElevenLabs rule: the shipped manifest passes; each weakening is caught.
   const elevenPath = join(ROOT, 'elevenlabs', 'pill-plugin.json');
   if (existsSync(elevenPath)) {
@@ -6396,6 +6450,25 @@ async function selfTest() {
     const vendor = () => gh({ download_urls: { linux_x86_64: 'https://get.example.com/tool.tar.gz' }, sha256: { linux_x86_64: SHA } });
     p = await look(vendor(), github(listed(bundle(slsa))));
     ok(p.status === 'attested' && p.repo === 'o/tool', "a vendor's download is looked up in its GitHub repository");
+    // A mirror beside upstream: each file is looked up on its own release.
+    const mirrorAt = 'https://github.com/m/tool-mirror/releases/download/v1.0.0-m.1/';
+    const mixed = () => gh({ download_urls: { linux_x86_64: `${at}tool-linux.tar.gz`, linux_arm64: `${at}tool-arm.tar.gz`, windows_x86_64: `${mirrorAt}tool-win.zip` }, sha256: { linux_x86_64: SHA, linux_arm64: 'c'.repeat(64), windows_x86_64: SHA2 } });
+    const two = ({ upstream = ['tool-linux.tar.gz', 'tool-arm.tar.gz'], mirror = () => yes([{ tag_name: 'v1.0.0-m.1', assets: [{ name: 'tool-win.zip' }] }]), attest = () => no(404) } = {}) => async (url) => {
+      asked.push(url);
+      if (url.includes('/attestations/')) return attest(url);
+      if (url.startsWith('https://api.github.com/repos/m/tool-mirror/releases')) return mirror(url);
+      return url.startsWith('https://api.github.com/repos/o/tool/releases?') ? yes([{ tag_name: 'v1.0.0', assets: upstream.map((name) => ({ name })) }]) : no(500);
+    };
+    const on = (platform) => p.assets.find((a) => a.platform === platform);
+    asked = [];
+    p = await look(mixed(), two({ attest: (url) => (url.includes(`/repos/m/tool-mirror/attestations/sha256:${SHA2}`) ? yes({ attestations: [{ bundle: bundle(slsa, [SHA2]) }] }) : no(404)) }));
+    ok(p.status === 'none' && p.summary.startsWith('1/3 files') && p.assets.map((a) => a.status).join() === 'none,none,attested' && !p.errors.length, `a mirror's attestation counts for its own file alone (${JSON.stringify(p)})`);
+    ok(on('windows_x86_64').repo === 'm/tool-mirror' && on('windows_x86_64').tag === 'v1.0.0-m.1' && on('linux_arm64').repo === 'o/tool' && on('linux_arm64').tag === 'v1.0.0' && p.repo === 'o/tool', 'each file says the release it is on');
+    ok(asked.filter((u) => u.includes('/releases')).length === 2 && asked.filter((u) => u.includes('/repos/m/tool-mirror/attestations/')).length === 1, `each release is read once (${asked.join(' ')})`);
+    p = await look(mixed(), two({ upstream: ['tool-linux.tar.gz', 'tool-arm.tar.gz', 'checksums.txt.sigstore.json'] }));
+    ok(p.assets.map((a) => a.status).join() === 'sigstore_asset,sigstore_asset,none', `upstream's checksum signature never covers a mirror's file (${JSON.stringify(p.assets)})`);
+    p = await look(mixed(), two({ mirror: () => no(500) }));
+    ok(p.status === 'unknown' && p.assets.map((a) => a.status).join() === 'none,none,unknown', `an unread mirror leaves only its own file unknown (${JSON.stringify(p.assets)})`);
     const lab = vendor();
     lab.manifest.upstream_repo = 'https://gitlab.com/o/tool';
     ok((await look(lab, down)).status === 'not_applicable', 'a release outside GitHub has no GitHub attestations to ask for');

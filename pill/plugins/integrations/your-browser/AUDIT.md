@@ -22,13 +22,24 @@ Strategy `github_release`: Pill downloads the platform's archive over HTTPS and 
 | darwin_x86_64 | [bsk-v0.6.0-x86_64-apple-darwin.tar.gz](https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/bsk-v0.6.0-x86_64-apple-darwin.tar.gz) | `ffc4b1108a81048d8779900b7915e1235b495366babf2fe73c100eebd5b3201d` |
 | linux_x86_64 | [bsk-v0.6.0-x86_64-unknown-linux-musl.tar.gz](https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/bsk-v0.6.0-x86_64-unknown-linux-musl.tar.gz) | `59a4ead3ef8ec6e9239a71dd2afc5dd8c8f6a455e08881d78f28778be3ecedb7` |
 | linux_arm64 | [bsk-v0.6.0-aarch64-unknown-linux-musl.tar.gz](https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/bsk-v0.6.0-aarch64-unknown-linux-musl.tar.gz) | `4466b7f663fcb68309422d3f3b401e6e615108a2893558eb3b1deefb0435029d` |
-| windows_x86_64 | [bsk-v0.6.0-x86_64-pc-windows-msvc.zip](https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/bsk-v0.6.0-x86_64-pc-windows-msvc.zip) | `0eced2d87fc33a9abb072544eb983d5155f6ab3a81bcd78c10f3ad07bf0d4541` |
+| windows_x86_64 | [bsk-v0.6.0-x86_64-pc-windows-msvc.zip](https://github.com/pill-tech/pill-browserskill/releases/download/cli-v0.6.0-pill.1/bsk-v0.6.0-x86_64-pc-windows-msvc.zip) (Pill's static build, below) | `d6b19f520ecf8a14215767082fb339196be086ea31860c939222417860f0a725` |
 
-- **Where each sum came from:** the release's `version.json` (https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/version.json), which upstream's installer reads. Every sum also matches the SHA-256 digest GitHub reports for the asset.
-- **Recomputed, not copied:** all five archives were downloaded on 2026-12-14 and hashed with `shasum -a 256`; all matched. Nothing in them was run.
+- **Where each sum came from:** for macOS and Linux, the release's `version.json` (https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/version.json), which upstream's installer reads. Every sum also matches the SHA-256 digest GitHub reports for the asset.
+- **Recomputed, not copied:** upstream's archives were downloaded on 2026-12-14 and hashed with `shasum -a 256`; all matched. Nothing in them was run. The Windows archive was downloaded from its release and hashed on 2026-12-27.
 - **Program inside the archive:** `bsk` at the archive's root in the four `.tar.gz` builds (listed with `tar -tzf`), `bsk.exe` in the Windows `.zip` (listed with `unzip -l`).
 - **`asset_pattern`:** left out, since the program's name differs on Windows (`bsk.exe`) and the install contract takes one pattern for all platforms. A per-platform `asset_pattern` is a tracked follow-up, as for Blender.
-- Upstream publishes no signature for `cli-v0.6.0`; the pins above are the integrity check.
+- Upstream publishes no signature file or build attestation for `cli-v0.6.0`; the pins above are the integrity check.
+
+### Windows: Pill's static build
+
+Upstream's Windows program imports `VCRUNTIME140.dll` and the `api-ms-win-crt-*` libraries, so on a Windows without the Microsoft Visual C++ Redistributable it stops before it starts (`0xC0000135`). Pill builds the same sources with the C runtime linked in, in a public mirror, [`pill-tech/pill-browserskill`](https://github.com/pill-tech/pill-browserskill), and pins that build for `windows_x86_64` alone. macOS and Linux stay on upstream's own releases.
+
+- **Sources:** tag [`cli-v0.6.0-pill.1`](https://github.com/pill-tech/pill-browserskill/releases/tag/cli-v0.6.0-pill.1) is one commit on upstream's `cli-v0.6.0` commit [`84e3a245ad27e0482ec2763d623ac6e0fd885f92`](https://github.com/Tencent/BrowserSkill/commit/84e3a245ad27e0482ec2763d623ac6e0fd885f92). It adds a release workflow and a notice at the top of the README, and nothing else: the workflow refuses to build if `crates/`, `Cargo.toml` or `Cargo.lock`, or any other file, differs from upstream's.
+- **Build:** [GitHub Actions run](https://github.com/pill-tech/pill-browserskill/actions/runs/52148853893) on `windows-latest`: `cargo build --release --locked -p bsk --target x86_64-pc-windows-msvc` with `RUSTFLAGS="-C target-feature=+crt-static"`, on Rust 1.100.1. The job that runs the crates' build scripts holds no write or signing permission; another one attests and publishes.
+- **No C runtime import:** the workflow fails if `bsk.exe` imports `vcruntime*`, `msvcp*`, `ucrtbase*`, `api-ms-win-crt-*` or `concrt*`. Read again from the published archive with `objdump -p`, its imports are `advapi32.dll`, `api-ms-win-core-synch-l1-2-0.dll`, `bcrypt.dll`, `bcryptprimitives.dll`, `crypt32.dll`, `kernel32.dll`, `ntdll.dll`, `ole32.dll`, `shell32.dll` and `ws2_32.dll`: all part of Windows.
+- **Provenance:** the archive has a GitHub build attestation (SLSA provenance v1) naming that workflow and tag, and its SHA-256 matches the release's `SHA256SUMS.txt` and the digest GitHub reports.
+- **Not Authenticode-signed:** upstream's `bsk.exe` is signed by Tencent Technology (Shenzhen) Company Limited; a rebuild cannot carry that signature, and Pill's has none. The pinned SHA-256 and the attestation are what vouch for it.
+- **Updating:** a new version needs a new build in the mirror first. Upstream's own Windows archive goes back in only once it imports no C runtime.
 
 ## Runtime
 
