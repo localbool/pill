@@ -83,14 +83,20 @@ impl Write for Length {
     }
 }
 
+/// How many bytes `value` takes as JSON, counted with none of them kept.
+pub(crate) fn json_len<T: Serialize>(value: &T) -> usize {
+    let mut length = Length(0);
+    // Plain data always has a JSON form.
+    let _ = serde_json::to_writer(&mut length, value);
+    length.0
+}
+
 /// A message from a frame that may hold what is told once: written over in
 /// memory when its last holder lets it go. Never deflated, and measured
 /// first, so making it leaves no other copy (a buffer outgrown, the
 /// deflater's own).
 pub fn encode_wiped<T: Serialize>(frame: &T) -> Bytes {
-    let mut length = Length(0);
-    let _ = serde_json::to_writer(&mut length, frame);
-    let mut out = WipedBytes(Vec::with_capacity(HEADER_LEN + length.0.max(2)));
+    let mut out = WipedBytes(Vec::with_capacity(HEADER_LEN + json_len(frame).max(2)));
     out.0.extend_from_slice(&header(false));
     // A frame is plain data: it always has a JSON form.
     if serde_json::to_writer(&mut out.0, frame).is_err() {

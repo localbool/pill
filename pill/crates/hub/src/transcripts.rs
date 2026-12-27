@@ -825,6 +825,19 @@ impl Shared {
         self.forgotten().contains(thread)
     }
 
+    /// Lets the listeners of `threads` go: pieces they heard were written
+    /// over in the store, so what they keep of them is not to be served to
+    /// anyone new. Called once that is on disk: one that listens again reads
+    /// it.
+    fn let_listeners_go<'a>(&self, threads: impl IntoIterator<Item = &'a ThreadId>) {
+        let mut mems = self.threads();
+        for thread in threads {
+            if let Some(mem) = mems.get_mut(thread) {
+                mem.listeners.clear();
+            }
+        }
+    }
+
     /// Lets go of everything held in memory of a thread whose transcript
     /// was dropped.
     fn let_go(&self, thread: &ThreadId) {
@@ -3410,7 +3423,9 @@ impl Transcripts {
     /// it is written, in order. Gives the number of the last piece taken
     /// so far, so every piece numbered above it follows. `room` is how many
     /// pieces may wait for the listener: one more, and it is let go, its
-    /// receiver ends, and it listens again and reads what passed.
+    /// receiver ends, and it listens again and reads what passed. It is let
+    /// go too when pieces of the thread are written over in place
+    /// ([`Transcripts::redact_retention`], [`Transcripts::rewrite_text_block`]).
     ///
     /// A thread whose transcript was dropped has nothing to hear: its
     /// receiver ends at once, and nothing is kept of it.
@@ -6428,6 +6443,9 @@ impl Writer {
             format!("the transcript store could not write: {err}")
         })?;
         let Rewritten { said, relined, applied } = done;
+        if applied {
+            self.shared.let_listeners_go([&rewrite.thread]);
+        }
         if let Some(flushed) = said {
             self.behind.took(flushed);
         }
@@ -6579,6 +6597,7 @@ impl Writer {
             self.shared.counts.failed_writes.fetch_add(1, Ordering::Relaxed);
             format!("the transcript store could not write: {err}")
         })?;
+        self.shared.let_listeners_go(&done.threads);
         self.behind.took(flushed);
         if !relined.is_empty() {
             let mut threads = self.shared.threads();
@@ -15059,7 +15078,9 @@ mod tests {
         assert_eq!(changes.iter().map(|(seq, _, _)| *seq).collect::<Vec<_>>(), [2, 4], "only the pieces a whole destination lies in");
         let kept_atts: Vec<String> = kept.iter().map(|(_, att)| att.clone()).collect();
         let rewrite = TextBlockRewrite { thread: thread.clone(), block: 3, pieces: changes.clone(), kept: kept.clone(), kept_atts: kept_atts.clone(), at: 5_000 };
+        let (_, mut heard) = store.listen(&thread, 4);
         assert!(store.rewrite_text_block(rewrite.clone()).await.unwrap());
+        assert!(heard.recv().await.is_none(), "a listener keeps pieces that were said again");
         store.flush().await;
         let read = read_all(&store, &thread);
         let text_of = |frames: &[EntryFrame], seq: u64| match &frames.iter().find(|f| f.seq == seq).unwrap().entry {
@@ -16168,9 +16189,13 @@ mod tests {
             tools.include_tools = true;
             assert_eq!(store.find(&tools).unwrap().hits.len(), 3);
 
+            let untouched: ThreadId = ids.id(1);
+            let ((_, mut heard), (_, mut elsewhere)) = (store.listen(&thread, 4), store.listen(&untouched, 4));
             let done = store.redact_retention(order(gws(), RetentionSpan::default())).await.unwrap();
             assert_eq!((done.blocks, done.pieces, done.details, done.said_rows), (2, 2, 2, 2), "{done:?}");
             assert_eq!(done.threads, vec![thread.clone()]);
+            assert!(heard.recv().await.is_none(), "a listener keeps pieces that were redacted");
+            assert_eq!(elsewhere.try_recv(), Err(mpsc::error::TryRecvError::Empty), "another thread's listener was let go");
             let hits: Vec<u64> = store.find(&tools).unwrap().hits.iter().map(|hit| hit.seq).collect();
             assert_eq!(hits, vec![2], "only another integration's action is found");
             assert!(store.action_detail(&thread, 3).unwrap().is_none() && store.action_detail(&thread, 4).unwrap().is_none());

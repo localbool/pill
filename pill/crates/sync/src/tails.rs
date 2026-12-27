@@ -13,9 +13,15 @@
 //!
 //! A tail is bounded by pieces and by bytes. What falls off its start is
 //! still in the hub and is asked for by range.
+//!
+//! A tail the last client let go of is idle: kept, and kept current, for
+//! whoever comes back to the thread, so that opens with no read either. The
+//! idle ones are bounded by number and by bytes; past either, the one idle
+//! longest goes first. Kept only while it is what the hub's store says: one
+//! that was never read, or whose listener the hub let go, is not.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -26,7 +32,7 @@ use pill_proto::ThreadId;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use crate::codec::{encode, Packing};
+use crate::codec::{encode, json_len, Packing};
 use crate::conn::{Conn, Counts};
 use crate::needs::{Listening, Pieces};
 
@@ -42,6 +48,10 @@ pub(crate) struct Keeping {
     pub fill_tries: u32,
     pub fill_wait: Duration,
     pub packing: Packing,
+    /// The most tails kept that no client holds, and the most bytes of
+    /// them. None: a tail goes with its last client.
+    pub idle_tails: usize,
+    pub idle_bytes: usize,
 }
 
 /// Whether a tail has been read.
@@ -66,18 +76,26 @@ pub(crate) struct Inner {
     read: bool,
     /// The clients that have the thread on screen.
     open: HashMap<u64, Arc<Conn>>,
+    /// The whole tail as the message a client is sent, warm and live, once
+    /// one was. Let go of with any change to what is held.
+    whole: [Option<Bytes>; 2],
 }
 
 impl Inner {
+    fn new() -> Inner {
+        Inner { after: 0, held: VecDeque::new(), bytes: 0, read: false, open: HashMap::new(), whole: [None, None] }
+    }
+
     fn last(&self) -> u64 {
         self.held.back().map_or(self.after, |held| held.piece.seq)
     }
 
     fn push(&mut self, piece: Piece, keeping: &Keeping) {
+        self.whole = [None, None];
         if piece.retract && piece.block != 0 {
             self.retract(piece.block);
         }
-        let size = serde_json::to_vec(&piece).map_or(64, |json| json.len());
+        let size = json_len(&piece);
         self.bytes += size;
         self.held.push_back(Held { piece, size });
         while self.held.len() > 1 && (self.held.len() > keeping.pieces || self.bytes > keeping.bytes) {
@@ -101,7 +119,7 @@ impl Inner {
             piece.entry = None;
             piece.open = false;
             piece.retract = true;
-            let size = serde_json::to_vec(&*piece).map_or(64, |json| json.len());
+            let size = json_len(piece);
             self.bytes = self.bytes - held.size + size;
             held.size = size;
         }
@@ -109,6 +127,7 @@ impl Inner {
 
     /// Starts the tail anew after `after`.
     fn restart(&mut self, after: u64) {
+        self.whole = [None, None];
         self.held.clear();
         self.bytes = 0;
         self.after = after;
@@ -154,7 +173,13 @@ impl Tail {
         }
     }
 
-    fn frame(&self, inner: &Inner, from: u64, live: bool) -> Bytes {
+    /// What the tail holds above `from`, as a message. The whole tail is
+    /// made once for as long as it stays the same.
+    fn frame(&self, inner: &mut Inner, from: u64, live: bool) -> Bytes {
+        let whole = from == inner.after;
+        if let Some(made) = inner.whole[usize::from(live)].as_ref().filter(|_| whole) {
+            return made.clone();
+        }
         let frame = FeedFrame::Pieces(PiecesFrame {
             thread: self.thread.clone(),
             after: from,
@@ -165,7 +190,11 @@ impl Tail {
             has_newer: false,
             window: false,
         });
-        encode(&frame, self.keeping.packing)
+        let bytes = encode(&frame, self.keeping.packing);
+        if whole {
+            inner.whole[usize::from(live)] = Some(bytes.clone());
+        }
+        bytes
     }
 
     /// Puts the thread on a client's screen: sends what the client lacks
@@ -205,7 +234,8 @@ impl Tail {
             cursor.claim = 0;
             cursor.sent = last.max(from);
         }
-        let bytes = self.frame(&inner, from.max(inner.after), true);
+        let from = from.max(inner.after);
+        let bytes = self.frame(&mut inner, from, true);
         inner.open.insert(conn.id, conn.clone());
         // Queued with the tail still locked, so no live piece can be
         // queued ahead of it.
@@ -224,8 +254,8 @@ impl Tail {
 
     /// Sends a client what it lacks of the tail, if anything.
     pub(crate) fn top_up(&self, conn: &Conn) {
-        let inner = self.lock();
-        conn.top_up(&self.thread, inner.after, inner.last(), |from, live| self.frame(&inner, from, live));
+        let mut inner = self.lock();
+        conn.top_up(&self.thread, inner.after, inner.last(), |from, live| self.frame(&mut inner, from, live));
     }
 
     /// What the tail holds: the piece before its first, its last, how
@@ -234,18 +264,81 @@ impl Tail {
         let inner = self.lock();
         (inner.after, inner.last(), inner.held.len(), inner.bytes)
     }
+
+    /// The bytes it takes: its pieces, and the messages made of them.
+    fn weight(&self) -> usize {
+        let inner = self.lock();
+        inner.bytes + inner.whole.iter().flatten().map(Bytes::len).sum::<usize>()
+    }
 }
 
 struct Kept {
     tail: Arc<Tail>,
     /// How many clients hold it, on screen or warm.
     held_by: usize,
+    /// Set while none does.
+    idle: Option<Idle>,
+    /// The hub let its listener go: what it holds may since have been
+    /// written over in the store, so it goes with its last client.
+    stale: bool,
     task: JoinHandle<()>,
+}
+
+/// An idle tail's place in the order they became idle, and the bytes counted
+/// for it.
+#[derive(Clone, Copy)]
+struct Idle {
+    since: u64,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct All {
+    by_thread: HashMap<ThreadId, Kept>,
+    /// The idle ones, the one idle longest first, and their bytes.
+    idle: BTreeMap<u64, ThreadId>,
+    idle_bytes: usize,
+    /// The last place given out in that order.
+    since: u64,
+    /// The feed stopped: nothing is kept idle any more.
+    stopped: bool,
+}
+
+impl All {
+    /// Ends a tail, held or not.
+    fn end(&mut self, thread: &ThreadId) {
+        if let Some(gone) = self.by_thread.remove(thread) {
+            gone.task.abort();
+            if let Some(idle) = gone.idle {
+                self.no_longer_idle(idle);
+            }
+        }
+    }
+
+    fn no_longer_idle(&mut self, idle: Idle) {
+        self.idle.remove(&idle.since);
+        self.idle_bytes -= idle.bytes;
+    }
+
+    /// Ends idle tails, the one idle longest first, until the rest fit.
+    fn fit(&mut self, keeping: &Keeping) {
+        while self.idle.len() > keeping.idle_tails || self.idle_bytes > keeping.idle_bytes {
+            let Some(oldest) = self.idle.values().next().cloned() else {
+                return;
+            };
+            self.end(&oldest);
+        }
+    }
+}
+
+fn all_of(all: &Mutex<All>) -> MutexGuard<'_, All> {
+    all.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Every tail the feed keeps.
 pub(crate) struct Tails {
-    kept: Mutex<HashMap<ThreadId, Kept>>,
+    /// Locked before a tail, never while one is.
+    all: Arc<Mutex<All>>,
     pieces: Arc<dyn Pieces>,
     keeping: Keeping,
     counts: Arc<Counts>,
@@ -253,66 +346,132 @@ pub(crate) struct Tails {
 
 impl Tails {
     pub(crate) fn new(pieces: Arc<dyn Pieces>, keeping: Keeping, counts: Arc<Counts>) -> Tails {
-        Tails { kept: Mutex::new(HashMap::new()), pieces, keeping, counts }
+        Tails { all: Arc::default(), pieces, keeping, counts }
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashMap<ThreadId, Kept>> {
-        self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, All> {
+        all_of(&self.all)
     }
 
-    /// A client takes an interest in a thread. The tail is read if this is
-    /// the first.
+    /// A client takes an interest in a thread. The tail is read if none is
+    /// kept, held or idle.
     pub(crate) fn hold(&self, thread: &ThreadId) -> Arc<Tail> {
-        let mut kept = self.lock();
-        if let Some(found) = kept.get_mut(thread) {
+        let mut all = self.lock();
+        if let Some(found) = all.by_thread.get_mut(thread) {
             found.held_by += 1;
-            return found.tail.clone();
+            let tail = found.tail.clone();
+            if let Some(idle) = found.idle.take() {
+                all.no_longer_idle(idle);
+            }
+            return tail;
         }
         let tail = Arc::new(Tail {
             thread: thread.clone(),
-            inner: Mutex::new(Inner { after: 0, held: VecDeque::new(), bytes: 0, read: false, open: HashMap::new() }),
+            inner: Mutex::new(Inner::new()),
             ready: watch::channel(Ready::Reading).0,
             keeping: self.keeping,
         });
-        let task = tokio::spawn(keep(tail.clone(), self.pieces.clone(), self.counts.clone()));
-        kept.insert(thread.clone(), Kept { tail: tail.clone(), held_by: 1, task });
+        let task = tokio::spawn(keep(tail.clone(), self.pieces.clone(), self.counts.clone(), Arc::downgrade(&self.all)));
+        all.by_thread.insert(thread.clone(), Kept { tail: tail.clone(), held_by: 1, idle: None, stale: false, task });
         tail
     }
 
-    /// A client's interest in a thread ended. The tail is let go with the
-    /// last.
+    /// A client's interest in a thread ended. With the last, the tail
+    /// becomes idle; one that is not whole, or may not be what the store
+    /// says, ends.
     pub(crate) fn release(&self, thread: &ThreadId) {
-        let mut kept = self.lock();
-        let Some(found) = kept.get_mut(thread) else {
+        let mut guard = self.lock();
+        let all = &mut *guard;
+        let Some(found) = all.by_thread.get_mut(thread) else {
             return;
         };
         found.held_by = found.held_by.saturating_sub(1);
-        if found.held_by == 0 {
-            if let Some(gone) = kept.remove(thread) {
-                gone.task.abort();
-            }
+        if found.held_by > 0 || found.idle.is_some() {
+            return;
         }
+        if all.stopped || found.stale || *found.tail.ready.borrow() != Ready::Yes {
+            all.end(thread);
+            return;
+        }
+        all.since += 1;
+        let idle = Idle { since: all.since, bytes: found.tail.weight() };
+        found.idle = Some(idle);
+        all.idle.insert(idle.since, thread.clone());
+        all.idle_bytes += idle.bytes;
+        all.fit(&self.keeping);
+    }
+
+    /// Ends a thread's tail if no client holds it: nobody is likely to come
+    /// back to the thread.
+    pub(crate) fn evict_idle(&self, thread: &ThreadId) {
+        let mut all = self.lock();
+        if all.by_thread.get(thread).is_some_and(|kept| kept.idle.is_some()) {
+            all.end(thread);
+        }
+    }
+
+    /// The threads whose tails are idle, the one idle longest first.
+    pub(crate) fn idle(&self) -> Vec<ThreadId> {
+        self.lock().idle.values().cloned().collect()
     }
 
     pub(crate) fn get(&self, thread: &ThreadId) -> Option<Arc<Tail>> {
-        self.lock().get(thread).map(|kept| kept.tail.clone())
+        self.lock().by_thread.get(thread).map(|kept| kept.tail.clone())
     }
 
-    /// How many tails are kept, and the bytes of their pieces.
-    pub(crate) fn size(&self) -> (usize, usize) {
-        let kept = self.lock();
-        (kept.len(), kept.values().map(|kept| kept.tail.holds().3).sum())
+    /// How many tails are kept, how many of them are idle, and the bytes of
+    /// the pieces of all.
+    pub(crate) fn size(&self) -> (usize, usize, usize) {
+        let all = self.lock();
+        (all.by_thread.len(), all.idle.len(), all.by_thread.values().map(|kept| kept.tail.holds().3).sum())
     }
 
     pub(crate) fn stop(&self) {
-        for (_, gone) in self.lock().drain() {
-            gone.task.abort();
+        let mut all = self.lock();
+        for kept in all.by_thread.values() {
+            kept.task.abort();
         }
+        *all = All { stopped: true, ..All::default() };
     }
 }
 
+/// Counts an idle tail's bytes again after it took a piece, and ends idle
+/// tails if they no longer fit.
+fn recount(all: &Weak<Mutex<All>>, tail: &Arc<Tail>) {
+    let Some(all) = all.upgrade() else {
+        return;
+    };
+    let mut guard = all_of(&all);
+    let all = &mut *guard;
+    let Some(idle) = all.by_thread.get_mut(&tail.thread).filter(|kept| Arc::ptr_eq(&kept.tail, tail)).and_then(|kept| kept.idle.as_mut()) else {
+        return;
+    };
+    let bytes = tail.weight();
+    all.idle_bytes = all.idle_bytes - idle.bytes + bytes;
+    idle.bytes = bytes;
+    all.fit(&tail.keeping);
+}
+
+/// The hub let a tail's listener go. An idle tail ends; one that is held is
+/// kept for those who hold it and no longer. Returns whether it is held.
+fn unheard(all: &Weak<Mutex<All>>, tail: &Arc<Tail>) -> bool {
+    let Some(all) = all.upgrade() else {
+        return true;
+    };
+    let mut all = all_of(&all);
+    let Some(kept) = all.by_thread.get_mut(&tail.thread).filter(|kept| Arc::ptr_eq(&kept.tail, tail)) else {
+        return false;
+    };
+    if kept.idle.is_some() {
+        all.end(&tail.thread);
+        return false;
+    }
+    kept.stale = true;
+    true
+}
+
 /// Reads a thread's tail and keeps it current until the task is ended.
-async fn keep(tail: Arc<Tail>, pieces: Arc<dyn Pieces>, counts: Arc<Counts>) {
+async fn keep(tail: Arc<Tail>, pieces: Arc<dyn Pieces>, counts: Arc<Counts>, all: Weak<Mutex<All>>) {
     let mut wait = LISTEN_AGAIN;
     loop {
         // Listening before reading, so nothing arrives between the two
@@ -337,9 +496,14 @@ async fn keep(tail: Arc<Tail>, pieces: Arc<dyn Pieces>, counts: Arc<Counts>) {
             let born = Instant::now();
             Counts::add(&counts.pieces_in, 1);
             take(&tail, &pieces, &counts, &piece, born).await;
+            recount(&all, &tail);
         }
-        // The hub let the listener go: it had no room for a piece, or its
-        // own side started again. Listen again, which reads what passed in
+        if !unheard(&all, &tail) {
+            return;
+        }
+        // The hub let the listener go: it had no room for a piece, pieces
+        // it had passed on were written over, or its own side started
+        // again. Listen again, which reads what passed in
         // between. A listener let go again and again is taken up more
         // slowly.
         tokio::time::sleep(wait).await;
@@ -535,6 +699,8 @@ mod tests {
             fill_tries: 1,
             fill_wait: Duration::from_millis(1),
             packing: Packing::default(),
+            idle_tails: 128,
+            idle_bytes: 16 << 20,
         }
     }
 
@@ -556,7 +722,7 @@ mod tests {
     #[test]
     fn a_tail_keeps_the_last_pieces_and_says_where_it_starts() {
         let keeping = keeping(3, 1 << 20);
-        let mut inner = Inner { after: 0, held: VecDeque::new(), bytes: 0, read: false, open: HashMap::new() };
+        let mut inner = Inner::new();
         for seq in 1..=5 {
             inner.push(text(seq, 1, "w "), &keeping);
         }
@@ -576,7 +742,7 @@ mod tests {
     #[test]
     fn a_retract_leaves_the_tail_whole_with_nothing_of_its_block_drawn() {
         let keeping = keeping(100, 1 << 20);
-        let mut inner = Inner { after: 0, held: VecDeque::new(), bytes: 0, read: false, open: HashMap::new() };
+        let mut inner = Inner::new();
         let mut thinking = text(1, 1, "hmm");
         thinking.entry = Some(EntryBody::Thinking { text: "hmm".into() });
         inner.push(thinking, &keeping);
@@ -608,7 +774,7 @@ mod tests {
     #[test]
     fn a_tail_is_bounded_by_bytes_and_always_keeps_its_last_piece() {
         let keeping = keeping(100, 200);
-        let mut inner = Inner { after: 0, held: VecDeque::new(), bytes: 0, read: false, open: HashMap::new() };
+        let mut inner = Inner::new();
         inner.push(text(1, 1, &"a".repeat(1_000)), &keeping);
         assert_eq!((inner.after, inner.held.len()), (0, 1));
         inner.push(text(2, 1, "b"), &keeping);
@@ -631,7 +797,7 @@ mod tests {
             ask: None,
             retract: false,
         };
-        let mut inner = Inner { after: 0, held: VecDeque::new(), bytes: 0, read: false, open: HashMap::new() };
+        let mut inner = Inner::new();
         seed(&mut inner, &[stored(7), stored(8), stored(10)], &keeping(10, 1 << 20), None);
         assert_eq!((inner.after, inner.last()), (6, 8));
         seed(&mut inner, &[], &keeping(10, 1 << 20), None);
@@ -710,7 +876,7 @@ mod tests {
     fn a_tail(read: bool) -> Arc<Tail> {
         Arc::new(Tail {
             thread: the_thread(),
-            inner: Mutex::new(Inner { after: 0, held: VecDeque::new(), bytes: 0, read, open: HashMap::new() }),
+            inner: Mutex::new(Inner { read, ..Inner::new() }),
             ready: watch::channel(Ready::Reading).0,
             keeping: keeping(100, 1 << 20),
         })
@@ -787,5 +953,315 @@ mod tests {
         let pieces: Arc<dyn Pieces> = stub.clone();
         read_end(&fresh, &pieces, &counts, 43).await.unwrap();
         assert_eq!(stamps(&fresh), vec![(40, None), (41, None), (42, None), (43, Some(0))]);
+    }
+
+    /// A hub that counts the times the end of a thread is read and passes
+    /// pieces on to whoever listens. Each thread begins with two pieces.
+    #[derive(Default)]
+    struct Passing {
+        written: Mutex<HashMap<ThreadId, Vec<EntryFrame>>>,
+        listeners: Mutex<HashMap<ThreadId, tokio::sync::mpsc::Sender<Arc<EntryFrame>>>>,
+        reads: std::sync::atomic::AtomicUsize,
+        fails: std::sync::atomic::AtomicBool,
+    }
+
+    impl Passing {
+        fn reads(&self) -> usize {
+            self.reads.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn written(&self, thread: &ThreadId) -> Vec<EntryFrame> {
+            let first = || (1..=2).map(|seq| EntryFrame { thread: thread.clone(), ..said(seq) }).collect();
+            self.written.lock().unwrap().entry(thread.clone()).or_insert_with(first).clone()
+        }
+
+        /// The thread's next piece, `words` long, written and passed on.
+        fn say(&self, thread: &ThreadId, words: usize) -> u64 {
+            let seq = self.written(thread).len() as u64 + 1;
+            let piece = EntryFrame { thread: thread.clone(), entry: Some(EntryBody::Text { text: "w".repeat(words) }), ..said(seq) };
+            self.written.lock().unwrap().get_mut(thread).unwrap().push(piece.clone());
+            if let Some(listener) = self.listeners.lock().unwrap().get(thread) {
+                let _ = listener.try_send(Arc::new(piece));
+            }
+            seq
+        }
+
+        /// Lets the thread's listener go, as when its pieces are written over.
+        fn let_go(&self, thread: &ThreadId) {
+            self.listeners.lock().unwrap().remove(thread);
+        }
+
+        /// Whether the thread's tail still listens.
+        fn heard(&self, thread: &ThreadId) -> bool {
+            self.listeners.lock().unwrap().get(thread).is_some_and(|listener| !listener.is_closed())
+        }
+    }
+
+    impl Pieces for Passing {
+        fn after(&self, thread: ThreadId, after: u64, limit: usize) -> crate::needs::Fut<'_, Result<Vec<EntryFrame>, String>> {
+            let found = self.written(&thread).into_iter().filter(|p| p.seq > after).take(limit).collect();
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn before(&self, thread: ThreadId, before: u64, limit: usize) -> crate::needs::Fut<'_, Result<Vec<EntryFrame>, String>> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let below: Vec<EntryFrame> = self.written(&thread).into_iter().filter(|p| p.seq < before).collect();
+            let skip = below.len().saturating_sub(limit);
+            let fails = self.fails.load(std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move { if fails { Err("out of reach".into()) } else { Ok(below[skip..].to_vec()) } })
+        }
+
+        fn detail(&self, _thread: ThreadId, _seq: u64) -> crate::needs::Fut<'_, Result<Option<pill_proto::wire::ActionDetail>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn live(&self, thread: &ThreadId) -> Listening {
+            let (listener, pieces) = tokio::sync::mpsc::channel(1_024);
+            let last = self.written(thread).len() as u64;
+            self.listeners.lock().unwrap().insert(thread.clone(), listener);
+            Listening { last, pieces }
+        }
+
+        fn sent_seq(&self, _thread: &ThreadId) -> crate::needs::Fut<'_, Option<u64>> {
+            Box::pin(async { None })
+        }
+    }
+
+    fn nth(n: u64) -> ThreadId {
+        ThreadId::from_ulid(ulid::Ulid::from_parts(n, 1))
+    }
+
+    fn tails_of(idle_tails: usize, idle_bytes: usize) -> (Arc<Passing>, Tails) {
+        let hub = Arc::new(Passing::default());
+        let keeping = Keeping { idle_tails, idle_bytes, ..keeping(100, 1 << 20) };
+        (hub.clone(), Tails::new(hub, keeping, Arc::new(Counts::default())))
+    }
+
+    /// Holds a thread until its tail is read.
+    async fn held(tails: &Tails, thread: &ThreadId) -> Arc<Tail> {
+        let tail = tails.hold(thread);
+        tail.ready(Duration::from_secs(5)).await.unwrap();
+        tail
+    }
+
+    /// Waits for what other tasks bring about.
+    async fn soon(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..1_000 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        panic!("never came: {what}");
+    }
+
+    /// The idle tails' bytes as counted one by one are those they take.
+    fn assert_counted(tails: &Tails) {
+        let all = tails.lock();
+        let kept: Vec<&Kept> = all.by_thread.values().filter(|kept| kept.idle.is_some()).collect();
+        assert_eq!(kept.len(), all.idle.len());
+        assert!(kept.iter().all(|kept| kept.held_by == 0));
+        assert_eq!(all.idle_bytes, kept.iter().map(|kept| kept.tail.weight()).sum::<usize>());
+    }
+
+    #[tokio::test]
+    async fn a_tail_let_go_of_stays_current_and_is_taken_up_again_with_no_read() {
+        let (hub, tails) = tails_of(4, 1 << 20);
+        let thread = nth(1);
+        let tail = held(&tails, &thread).await;
+        assert!(Arc::ptr_eq(&tail, &tails.hold(&thread)));
+        tails.release(&thread);
+        assert_eq!(tails.size().1, 0, "one client holds it still");
+        tails.release(&thread);
+        assert_eq!((tails.size().0, tails.size().1), (1, 1));
+        assert_counted(&tails);
+        // Released once more than it was held: nothing changes.
+        tails.release(&thread);
+        assert_counted(&tails);
+        assert_eq!(hub.reads(), 1);
+
+        // Its pieces come to it still, and count.
+        let last = hub.say(&thread, 500);
+        soon("the piece", || tail.holds().1 == last).await;
+        soon("its count", || tails.lock().idle_bytes == tail.weight()).await;
+
+        let again = tails.hold(&thread);
+        assert!(Arc::ptr_eq(&tail, &again) && *again.ready.borrow() == Ready::Yes);
+        assert_eq!(again.holds().1, last);
+        assert_eq!(hub.reads(), 1, "taking it up again read the hub");
+        assert_eq!((tails.size().1, tails.lock().idle_bytes), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn past_their_number_the_tail_idle_longest_goes_and_none_that_is_held() {
+        let (hub, tails) = tails_of(2, 1 << 20);
+        for n in 1..=4 {
+            held(&tails, &nth(n)).await;
+        }
+        // The first stays held. The second is gone back to, so the third is
+        // idle longest.
+        for n in [2, 3] {
+            tails.release(&nth(n));
+        }
+        tails.hold(&nth(2));
+        tails.release(&nth(2));
+        assert_eq!(tails.idle(), vec![nth(3), nth(2)]);
+        tails.release(&nth(4));
+        assert_eq!(tails.idle(), vec![nth(2), nth(4)]);
+        assert!(tails.get(&nth(1)).is_some() && tails.get(&nth(3)).is_none());
+        assert_counted(&tails);
+        soon("the end of its task", || !hub.heard(&nth(3))).await;
+        // None are kept where none may be.
+        let (_, tails) = tails_of(0, 1 << 20);
+        held(&tails, &nth(1)).await;
+        tails.release(&nth(1));
+        assert_eq!(tails.size().0, 0);
+    }
+
+    #[tokio::test]
+    async fn past_their_bytes_the_tail_idle_longest_goes_also_as_one_grows() {
+        let (hub, tails) = tails_of(100, 4_000);
+        for n in 1..=4 {
+            let tail = held(&tails, &nth(n)).await;
+            let last = hub.say(&nth(n), 1_000);
+            soon("the piece", || tail.holds().1 == last).await;
+        }
+        for n in 1..=3 {
+            tails.release(&nth(n));
+        }
+        assert_eq!(tails.idle(), vec![nth(1), nth(2), nth(3)]);
+        tails.release(&nth(4));
+        assert_eq!(tails.idle(), vec![nth(2), nth(3), nth(4)]);
+        assert_counted(&tails);
+        // A tail that grows while idle makes room for itself.
+        hub.say(&nth(4), 1_000);
+        soon("room", || tails.idle() == vec![nth(3), nth(4)]).await;
+        assert_counted(&tails);
+        // One too large for the bound by itself is not kept; one held is,
+        // whatever its size.
+        let tail = held(&tails, &nth(5)).await;
+        let last = hub.say(&nth(5), 9_000);
+        soon("the piece", || tail.holds().1 == last).await;
+        assert_eq!(tails.size().0, 3);
+        tails.release(&nth(5));
+        assert!(tails.get(&nth(5)).is_none());
+        assert_counted(&tails);
+    }
+
+    #[tokio::test]
+    async fn an_idle_tail_ends_when_told_to_and_all_do_when_the_feed_stops() {
+        let (hub, tails) = tails_of(4, 1 << 20);
+        for n in 1..=3 {
+            held(&tails, &nth(n)).await;
+        }
+        tails.release(&nth(1));
+        tails.release(&nth(2));
+        tails.evict_idle(&nth(1));
+        tails.evict_idle(&nth(3));
+        assert_eq!(tails.idle(), vec![nth(2)]);
+        assert!(tails.get(&nth(3)).is_some(), "one that is held was ended");
+        assert_counted(&tails);
+        tails.stop();
+        assert_eq!(tails.size(), (0, 0, 0));
+        soon("the end of every task", || (1..=3).all(|n| !hub.heard(&nth(n)))).await;
+        // A client on its way out as the feed stops leaves nothing behind.
+        held(&tails, &nth(4)).await;
+        tails.release(&nth(4));
+        assert_eq!(tails.size().0, 0);
+    }
+
+    /// What was written over in the store is never served from an idle tail:
+    /// the hub lets the listener go, and the thread is read again.
+    #[tokio::test]
+    async fn a_tail_whose_listener_was_let_go_is_read_again_for_whoever_comes_back() {
+        let (hub, tails) = tails_of(4, 1 << 20);
+        let write_over = |thread: &ThreadId| {
+            for piece in hub.written.lock().unwrap().get_mut(thread).unwrap() {
+                piece.entry = Some(EntryBody::Text { text: "redacted".into() });
+            }
+            hub.let_go(thread);
+        };
+        let says_only = |tail: &Tail, words: &str| tail.lock().held.iter().all(|held| matches!(&held.piece.entry, Some(EntryBody::Text { text }) if text == words));
+        // While idle: it ends.
+        let (idle, open) = (nth(1), nth(2));
+        held(&tails, &idle).await;
+        tails.release(&idle);
+        write_over(&idle);
+        soon("its end", || tails.get(&idle).is_none()).await;
+        assert_counted(&tails);
+        assert!(says_only(&*held(&tails, &idle).await, "redacted"));
+        // While held: it goes on for those who hold it, and ends with the
+        // last.
+        let tail = held(&tails, &open).await;
+        write_over(&open);
+        soon("a new listener", || hub.heard(&open)).await;
+        let last = hub.say(&open, 3);
+        soon("the piece", || tail.holds().1 == last).await;
+        tails.release(&open);
+        assert!(tails.get(&open).is_none(), "a tail written over was kept");
+    }
+
+    #[tokio::test]
+    async fn a_tail_that_was_never_read_is_not_kept() {
+        let (hub, tails) = tails_of(4, 1 << 20);
+        hub.fails.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(tails.hold(&nth(1)).ready(Duration::from_secs(5)).await.is_err());
+        tails.release(&nth(1));
+        assert_eq!(tails.size().0, 0);
+        // Nor one let go of before its read ended.
+        hub.fails.store(false, std::sync::atomic::Ordering::SeqCst);
+        tails.hold(&nth(2));
+        tails.release(&nth(2));
+        assert_eq!(tails.size().0, 0);
+    }
+
+    #[test]
+    fn the_whole_tail_is_made_into_a_message_once_until_it_changes() {
+        let tail = a_tail(true);
+        let keeping = tail.keeping;
+        let mut inner = tail.lock();
+        let read = |bytes: &Bytes| match crate::codec::decode(bytes, 1 << 20).unwrap() {
+            FeedFrame::Pieces(pieces) => pieces,
+            other => panic!("{other:?}"),
+        };
+        for seq in 1..=3 {
+            inner.push(text(seq, seq, "words"), &keeping);
+        }
+        let live = tail.frame(&mut inner, 0, true);
+        assert_eq!(live.as_ptr(), tail.frame(&mut inner, 0, true).as_ptr(), "made again");
+        // A warm client's says it is not live: another message.
+        let warm = tail.frame(&mut inner, 0, false);
+        assert_eq!(warm.as_ptr(), tail.frame(&mut inner, 0, false).as_ptr(), "made again");
+        assert_eq!(live.as_ptr(), tail.frame(&mut inner, 0, true).as_ptr(), "one took the other's place");
+        assert!(read(&live).live && !read(&warm).live);
+        // A part of the tail is made for who asks, and is never the whole.
+        assert_eq!(read(&tail.frame(&mut inner, 2, true)).pieces.len(), 1);
+        assert_eq!(live.as_ptr(), tail.frame(&mut inner, 0, true).as_ptr());
+        // Each way the tail changes: a piece, a block taken back, a new start.
+        inner.push(text(4, 4, "more"), &keeping);
+        let more = read(&tail.frame(&mut inner, 0, true));
+        assert_eq!(more.pieces.last().map(|piece| piece.seq), Some(4));
+        assert_eq!(read(&tail.frame(&mut inner, 0, false)).pieces.len(), 4);
+        inner.push(Piece { entry: None, open: false, retract: true, ..text(5, 4, "") }, &keeping);
+        let back = read(&tail.frame(&mut inner, 0, true));
+        assert!(back.pieces.iter().filter(|piece| piece.block == 4).all(|piece| piece.entry.is_none()));
+        inner.restart(9);
+        let anew = read(&tail.frame(&mut inner, 9, true));
+        assert_eq!((anew.after, anew.pieces.len()), (9, 0));
+    }
+
+    /// A piece's size is what its JSON takes, whatever it says.
+    #[test]
+    fn a_piece_is_counted_as_its_json() {
+        let mut inner = Inner::new();
+        let keeping = keeping(100, 1 << 20);
+        let action = serde_json::json!({ "seq": 2, "at": 1, "block": 2, "entry": { "kind": "note", "text": "a \"note\"\n\u{1F48A}" } });
+        let pieces = [text(1, 1, "\u{0}\\ \"quoted\"\n caf\u{e9}"), serde_json::from_value(action).unwrap(), Piece::of(&ended(3))];
+        let mut bytes = 0;
+        for piece in pieces {
+            bytes += serde_json::to_vec(&piece).unwrap().len();
+            inner.push(piece, &keeping);
+            assert_eq!(inner.bytes, bytes);
+        }
     }
 }
