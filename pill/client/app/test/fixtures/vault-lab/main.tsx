@@ -24,6 +24,9 @@
 //                    `__vaultGo(path)` leaves the page drawn for another of the vault's, as an address moved does.
 //                    `delay=` ms before each answer, `echo=` ms from an answer to its row, `line=offline` the line down.
 //   ?surface=project a project's settings, Cards
+// On any: `__vaultSet({ lock: true })` a Vault password on, `__vaultUnlock()` this screen's unlock, `__vaultAgain()` the vault read
+// again by the app's own doing, `__vaultAskAgain()` the ask's own list (`__vault.askSaid`) read again. `lock=1` a Vault
+// password on from the start; `asked=wait` the ask's own list not answered until `__vaultAskIn()`.
 // `mode=` ink|paper, `dir=rtl` right to left. `window.__vaultLab` says what it drew once it is drawn. Sample card numbers are the networks'
 // published test numbers, put together when the page runs.
 
@@ -34,7 +37,11 @@ import sprite from "../../../src/design/sprite.svg?raw";
 import { SecretForm } from "../../../src/secret-form/SecretForm";
 import type { SecretFormState } from "../../../src/secret-form/SecretForm";
 import { SecretPart } from "../../../src/asks/SecretPart";
-import { SpendCardBadge, refreshVault } from "../../../src/settings/vaultParts";
+import { refreshPartSecrets } from "../../../src/asks/secretNames";
+import { vaultLockedBy } from "../../../src/asks/vaultLocked";
+import { unlockVault } from "../../../src/settings/vaultLock";
+import { refreshVault } from "../../../src/settings/vaultParts";
+import { AskItem } from "../../../src/settings/vaultItem";
 import { ProjectCards, VaultArea, vaultArea, vaultTitle } from "../../../src/settings/VaultSection";
 import { showSourceItems } from "../../../src/settings/vaultPlace";
 import { Page } from "../../../src/kit/Page";
@@ -209,6 +216,7 @@ const ENTRIES = [
         { name: "bw/wiki", kind: "password", label: "Wiki", meta: { username: "alex", urls: ["https://wiki.example"], domains: ["wiki.example"] } },
         { name: "kpx/print-server", kind: "password", label: "Print server", meta: { username: "admin", urls: ["http://localhost:631/admin", "http://printer/"], domains: ["localhost", "printer"], has_totp: true }, source_id: "vs_kpx01", provider: "keepassxc", sync_state: "synced", synced_at: NOW - 12 * MIN },
         { name: "DEPLOY_NOTE", kind: "generic", label: null, meta: null },
+        { name: "LINEAR_API_KEY", kind: "api_key", label: "Linear", meta: null },
       ]
     : []),
   ...SYNCED,
@@ -240,6 +248,22 @@ const CUSTOM = [
   { key: "memo", label: "Memo", input: "multiline", required: false },
 ];
 
+/** What the hub answers for the lab's ask, over nothing kept: `__vault.askSaid`, read again by `__vaultAskAgain()`. */
+const askSaid = (): object => (globalThis as { __vault?: { askSaid?: object } }).__vault?.askSaid ?? {};
+const askIn = q.get("asked") === "wait" ? new Promise<void>((r) => Object.assign(globalThis, { __vaultAskIn: () => r() })) : Promise.resolve();
+// A Vault password on (`__vaultSet({ lock: true })`), and this screen's unlock of it (`__vaultUnlock()`).
+vaultLockedBy(() => ((globalThis as { __vaultTick?: () => number }).__vaultTick?.(), (globalThis as { __vault?: { lock?: boolean } }).__vault?.lock === true));
+Object.assign(globalThis, {
+  __vaultUnlock: () => unlockVault({ password: "lab" }),
+  __vaultAgain: () => refreshVault(true, { passive: true }).then(() => {}),
+  __vaultAskAgain: () => refreshPartSecrets("ask_01LAB0000000000000000000001", "s", { force: true }).then(() => {}),
+});
+/** What is still kept, as the hub lists it after a delete. */
+const left = <E extends { name?: unknown }>(all: E[]): E[] => {
+  const gone = (globalThis as { __vault?: { deleted?: unknown[] } }).__vault?.deleted ?? [];
+  return gone.length ? all.filter((e) => !gone.includes(e.name)) : all;
+};
+
 (globalThis as { __vault?: unknown }).__vault = {
   rows: { thread: { thr_01LAB0000000000000000000001: { id: "thr_01LAB0000000000000000000001", title: "Book the Lisbon offsite", project: PRJ_A } } },
   list: {
@@ -269,9 +293,10 @@ const CUSTOM = [
       ],
     },
     "vault.source_add": { kind: "vault_source_kept", id: "vs_new01" },
+    "vault.settings_unlock": { settings_token: "vsu_lab" },
     "vault.source_sync": { kind: "vault_synced", pulled: held ? 6 : 12, changed: 0, conflicts: 0, tombstoned: held ? 312 : 0, pushed: 0, failed: 0 },
   },
-  reads: { "secrets.list": (args: { ask?: string }) => (args?.ask ? { secrets: [] } : readFails ? Promise.reject(new Error("not the owner")) : { secrets: empty ? [] : noSources ? ENTRIES.filter((e) => !("source_id" in e)) : ENTRIES }) },
+  reads: { "secrets.list": (args: { ask?: string }) => (args?.ask ? askIn.then(() => ({ secrets: [], ...askSaid() })) : readFails ? Promise.reject(new Error("not the owner")) : { secrets: left(empty ? [] : noSources ? ENTRIES.filter((e) => !("source_id" in e)) : ENTRIES) }) },
   refuse: {},
   workspace: {
     id: "workspace",
@@ -288,6 +313,7 @@ const CUSTOM = [
   ],
   sent: [],
   went: [],
+  lock: q.get("lock") === "1",
   offline,
   rev: 0,
   wait: q.get("wait") === "1",
@@ -422,7 +448,7 @@ function SpendSurface() {
       <div class="vt-spend-r">
         <dt>Card</dt>
         <dd>
-          <SpendCardBadge name="TRAVEL_CARD" />
+          <AskItem name="TRAVEL_CARD" kind="card" />
         </dd>
       </div>
     </dl>
@@ -437,7 +463,7 @@ function SpendSurface() {
           <p class="q wh">Assistant in this thread</p>
           <div class="pt">
             <p class="vt-spend-l">
-              <SpendCardBadge name="TRAVEL_CARD" />
+              <AskItem name="TRAVEL_CARD" kind="card" />
             </p>
             <p class="akm">TAP Air Portugal 4 return flights LIS</p>
             <div class="acts">
@@ -470,11 +496,17 @@ function SpendSurface() {
 
 function VaultSurface() {
   const [parts, setParts] = createSignal<string[]>(src ? ["sources", src] : path ? [path] : []);
-  (globalThis as { __vaultGo?: (to: string[]) => void }).__vaultGo = (to) => void setParts(to);
+  (globalThis as { __vaultGo?: (to: string[]) => void }).__vaultGo = (to) => {
+    setParts(to);
+    // As the app's: whatever floats over the page is closed by the address moving under it.
+    (globalThis as { __vaultMoved?: () => void }).__vaultMoved?.();
+  };
+  // As Settings has it (SettingsAt): no Back from what is shown within the list's own page.
+  const up = () => parts().length > 0 && !vaultArea.within?.(parts());
   (globalThis as { __vaultIndex?: () => unknown }).__vaultIndex = () => vaultArea.index?.() ?? [];
   return (
     <div class={{ main: true, "us-main": true, mm: phone }} style={{ "grid-area": "auto", height: "auto", overflow: "visible" }}>
-      <Page title={vaultTitle(parts())} layout="wide" class="us-page" titleId="us-t" back={parts().length ? () => {} : undefined} backLabel="Vault" deskBack={parts().length > 0}>
+      <Page title={vaultTitle(parts())} layout="wide" class="us-page" titleId="us-t" back={up() || phone ? () => {} : undefined} backLabel="Vault" deskBack={up()}>
         <VaultArea path={parts()} go={(a, p) => (globalThis as { __vault: { went: unknown[] } }).__vault.went.push([a, p])} />
       </Page>
     </div>
@@ -640,10 +672,14 @@ async function vaultSettle() {
     press(".vt-sync-b");
     await wait(400);
   }
-  if (disconnect) {
-    press(".us-danger button");
-    await wait(400);
+  // A source's own page ends in Disconnect; an entry's Delete is behind its More.
+  if (disconnect && document.querySelector(".us-danger button")) press(".us-danger button");
+  else if (disconnect) {
+    press(".vt-more-b");
+    await wait(200);
+    press(".u-menu-i.danger");
   }
+  if (disconnect) await wait(400);
 }
 
 async function settle() {

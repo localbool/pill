@@ -806,7 +806,7 @@ test("the workspace row's policies and sources are never read for drawing while 
   assert.match(code("settings/vaultParts.tsx"), /vaultEntries = \(\): VaultEntry\[\] \| null => \(vaultShut\(\) \? null : entries\(\)\)/);
   const area = code("settings/VaultSection.tsx");
   assert.match(area, /<Show when=\{!vaultShut\(\)\} fallback=\{<VaultGate \/>\}>/);
-  assert.match(area, /if \(!name \|\| vaultShut\(\)\) return "Vault";/);
+  assert.match(area, /if \(!name \|\| vaultShut\(\) \|\| beside\(path\)\) return "Vault";/);
   // The recovery key's sheet stands outside what the gate shuts.
   assert.ok(area.indexOf("<VaultLockSheets") > area.indexOf("fallback={<VaultGate />}"));
   assert.equal((area.match(/vaultPasswordOffered\(\)/g) ?? []).length, 2, "the rows and the sheets, both behind the hub's word");

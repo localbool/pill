@@ -17,7 +17,7 @@ import { CELLS, setCell } from "./ask-answer-bar-lib.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
 import { away, pointAt, tone } from "./light-control-tone-lib.mjs";
 import { SONNET, seedSources, startRouter } from "./multi-source-seed.mjs";
-import { PASSWORD, openVault, press, setPassword, keySaved, stock, unlockSettings, vaultApp } from "./vault-password-world.mjs";
+import { PASSWORD, openLock, openVault, press, setPassword, keySaved, stock, unlockSettings, vaultApp } from "./vault-password-world.mjs";
 
 const J = JSON.stringify;
 const SHOTS = process.env.LIGHT_SHOTS ? resolve(process.env.LIGHT_SHOTS) : "";
@@ -243,6 +243,8 @@ test("the vault password's field in focus, on Settings' page and on a sheet: qui
       await openVault(app);
       await read(`${mode} page`, q("#vt-gate-pw"), 1.15);
       await unlockSettings(app);
+      // Its rows stand behind the vault's gear.
+      await openLock(app, true);
       await app.run(press(".vt-lock", "Change"));
       await read(`${mode} sheet`, q("#vt-lk-pw"), 1.07);
       await shot(app, "vault-password-sheet-desktop", mode);

@@ -852,6 +852,13 @@ html[data-u-at="phone"] .u-kbd {
 .u-seg.u-seg > button {
   color: var(--u-text-2);
 }
+/* A mark before a choice's words (`SegOption.icon`): the small cut, in the words' own ink. */
+.u-seg > button > .u-ic {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
+}
 .u-seg > button[aria-checked="true"] {
   background: var(--u-surf);
   color: var(--u-text);

@@ -91,8 +91,14 @@ export function Field(props: FieldProps): JSX.Element {
   );
 }
 
+/** One choice of a `Seg`. `icon`: a mark before its words, for a state it is in (a grant that waits). */
+export interface SegOption<T extends string> {
+  value: T;
+  name: string;
+  icon?: string;
+}
 /** One choice of two to four that fit on one line, one always chosen. */
-export function Seg<T extends string>(props: { label: string; value: T; options: ReadonlyArray<{ value: T; name: string }>; onChange: (v: T) => void; disabled?: boolean; class?: string }): JSX.Element {
+export function Seg<T extends string>(props: { label: string; value: T; options: ReadonlyArray<SegOption<T>>; onChange: (v: T) => void; disabled?: boolean; class?: string }): JSX.Element {
   return (
     <SegmentedControl
       class={props.class ? `u-seg ${props.class}` : "u-seg"}
@@ -101,7 +107,15 @@ export function Seg<T extends string>(props: { label: string; value: T; options:
       disabled={props.disabled}
       onValueChange={(v: string | null) => v !== null && v !== props.value && props.onChange(v as T)}
     >
-      <For each={props.options}>{(o) => <SegmentedControlItem value={o.value}>{o.name}</SegmentedControlItem>}</For>
+      {/* By its value: one whose words or mark change keeps its button, and the focus on it. */}
+      <For each={props.options} keyed={(o) => o.value}>
+        {(o) => (
+          <SegmentedControlItem value={o().value}>
+            <Show when={o().icon}>{(i) => <Ic i={i()} class="u-ic" />}</Show>
+            {o().name}
+          </SegmentedControlItem>
+        )}
+      </For>
     </SegmentedControl>
   );
 }

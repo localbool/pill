@@ -44,7 +44,7 @@ export function AuthorFacts(props: { entry: VaultEntry }): JSX.Element {
   const now = useNow();
   return (
     <Show when={agentMade(props.entry)}>
-      <Fact name="Origin">
+      <Fact name="Origin" tall={!!props.entry.created_by_thread}>
         <span class="vt-by" data-vault="origin">
           <span class="vt-by-l">
             <AuthorChip by="agent" />
@@ -56,7 +56,7 @@ export function AuthorFacts(props: { entry: VaultEntry }): JSX.Element {
       </Fact>
       <Show when={props.entry.updated_by_kind}>
         {(by) => (
-          <Fact name="Updated">
+          <Fact name="Updated" tall={!!props.entry.updated_by_thread}>
             <span class="vt-by" data-vault="updated">
               <span class="vt-by-l">
                 <AuthorChip by={by() as SecretAuthor} />
@@ -133,7 +133,7 @@ export function ScopeSection(props: { entry: VaultEntry; owner: SecretOwner }): 
       if (mine !== turn) return;
       if (no) return setAhead(null), void setWhy(no);
       // A read that failed gives back what was read before: the very entry this page has.
-      if (read.find((e) => e.name === name) === was) setWhy("Changed. Couldn't refresh this page");
+      if (read.entries.find((e) => e.name === name) === was) setWhy("Changed. Couldn't refresh this page");
     });
   };
   return (

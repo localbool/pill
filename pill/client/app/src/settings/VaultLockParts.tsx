@@ -3,10 +3,11 @@
 //
 // - `VaultGate`: in the vault's place while it is shut. It says that it is locked and takes the password; nothing of
 //   what the vault holds, nor how much.
-// - `VaultLockRows`: at the top of the list: whether a password is on, and what is done about it.
+// - `VaultLockBtn`: beside the list's search: Lock in one press while a password is on, and the way to `VaultLockRows`
+//   (whether one is on, and what is done about it), which never stand over the list.
 // - `VaultLockSheets`: set it, change it, turn it off. They stand over the gate, never in what it shuts: the recovery key
 //   is told once, and is not taken away by the vault locking under it.
-// - `Paused`: beside a grant that does nothing while a password is on.
+// - `PausedRow`: over the grants that do nothing while a password is on.
 //
 // A password lives in its field alone (`secret-form/VaultPassword.tsx`), emptied as it is sent. The recovery key is held
 // while its sheet shows it, and let go with it.
@@ -16,7 +17,7 @@ import type { JSX } from "@solidjs/web";
 import { useModel } from "../model";
 import { beforeLeave } from "../route";
 import { onHubSwitch } from "../shell/hubSwitch";
-import { Btn } from "../kit/Button";
+import { Btn, IconBtn } from "../kit/Button";
 import { Sheet } from "../kit/Sheet";
 import { toast } from "../kit/Toast";
 import { Ic } from "../ui";
@@ -32,19 +33,19 @@ import { NO_LINE, lineUp, useLineAway } from "./vaultParts";
 export type LockSheet = "" | "set" | "change" | "off";
 
 /**
- * Beside a grant that does nothing while a Vault password is on; nothing while none is. `brief`: why is said already, by
- * the one over it.
+ * Over a list of grants of which one or more does nothing while a Vault password is on (`when`): said once, on a line of
+ * the list's own, never under each name. Each one that waits bears the pause's mark on its choice (`data-paused` on its
+ * row, vault-password.css).
  */
-export function Paused(props: { brief?: boolean }): JSX.Element {
+export function PausedRow(props: { when: boolean }): JSX.Element {
   return (
-    <Show when={vaultLockOn()}>
-      <span class="u-chip vt-paused">
-        <Ic i="i-pause" class="u-ic" />
-        <span>Paused</span>
-      </span>
-      <Show when={!props.brief}>
-        <span class="vt-paused-w">Vault password on</span>
-      </Show>
+    <Show when={props.when && vaultLockOn()}>
+      <SetRow name="Vault password on" data={{ "data-vault": "paused" }}>
+        <span class="vt-paused">
+          <Ic i="i-pause" class="u-ic" />
+          <span>Always allow paused</span>
+        </span>
+      </SetRow>
     </Show>
   );
 }
@@ -120,7 +121,25 @@ const LockName = (props: { on: boolean }): JSX.Element => (
   </span>
 );
 
-/** Whether a Vault password is on, and what is done about it: the first rows of the list. */
+/** The vault's own settings, beside its search: Lock while a password is on, and the rows behind the gear. `onSheet`: set, change or turn off, whose sheet stands over the gate too, so this one makes way for it. */
+export function VaultLockBtn(props: { onSheet: (sheet: LockSheet) => void }): JSX.Element {
+  const [open, setOpen] = createSignal(false);
+  return (
+    <>
+      <Show when={vaultLockOn()}>
+        <Btn icon="i-lock" class="vt-lock-b" aria-label="Lock vault" onClick={lockVault}>
+          Lock
+        </Btn>
+      </Show>
+      <IconBtn icon="i-gear" class="vt-gear" label="Vault settings" onClick={() => setOpen(true)} />
+      <Sheet open={open()} title="Vault settings" onClose={() => setOpen(false)} class="vt-sets">
+        <VaultLockRows onSheet={(sheet) => (setOpen(false), props.onSheet(sheet))} />
+      </Sheet>
+    </>
+  );
+}
+
+/** Whether a Vault password is on, and what is done about it. */
 export function VaultLockRows(props: { onSheet: (sheet: LockSheet) => void }): JSX.Element {
   const m = useModel();
   const allowed = () => vaultLockOf(m.workspace()).channels_may_unlock;

@@ -10,11 +10,12 @@ import { Portal } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
 import { Command, CommandInput, CommandItem, CommandList } from "@ui-sdk/solid/command";
 import { Popover, PopoverContent } from "@ui-sdk/solid/popover";
-import { KIND_NAMES, VAULT_PAGE, byTitle, cardMetaOf, entryTitle, filterEntries, searchIndex } from "@pill/sync";
+import { entryTitle } from "@pill/sync";
 import type { SecretKind, VaultEntry } from "@pill/sync";
 import { Ic } from "../../ui";
 import { Btn, Spin } from "../../kit/Button";
-import { EntryMark } from "../../settings/vaultMarks";
+import { VaultItem } from "../../settings/vaultItem";
+import { nearest, vaultIndex } from "../../settings/vaultFind";
 import { refreshVault, useLineAway, useVaultOwner, vaultEntries, vaultFault } from "../../settings/vaultParts";
 import { attachable } from "./vaultItems";
 
@@ -36,6 +37,9 @@ export interface VaultPickerProps {
   onClose: (back: boolean) => void;
 }
 
+/** Rows drawn: a few letters bring any other among them. */
+const MOST = 60;
+
 /** The last row's value: no entry's name holds a space. */
 const ADD = "add item";
 
@@ -56,9 +60,10 @@ function Picker(props: VaultPickerProps): JSX.Element {
   let box: HTMLElement | undefined;
   // What was read before shows at once; what the vault holds now takes its place.
   void refreshVault(true);
-  const all = createMemo(() => attachable(vaultEntries()).sort(byTitle));
-  const index = createMemo(() => searchIndex(all()));
-  const found = createMemo(() => filterEntries(index(), query(), "all"));
+  const index = createMemo(() => vaultIndex(attachable(vaultEntries())));
+  const all = () => index().map((x) => x.e);
+  // Nearest first, as the finder in an ask has them.
+  const found = createMemo(() => nearest(index(), query()));
   const loaded = () => vaultEntries() !== null;
   const away = useLineAway();
   const owner = useVaultOwner();
@@ -76,7 +81,7 @@ function Picker(props: VaultPickerProps): JSX.Element {
   let moved = false;
   let was = "";
   createEffect(
-    () => ({ q: query(), unread: !["rows", "none"].includes(state()), rows: [...found().slice(0, VAULT_PAGE).map((e) => e.name), ...(owner() ? [ADD] : [])] }),
+    () => ({ q: query(), unread: !["rows", "none"].includes(state()), rows: [...found().slice(0, MOST).map((e) => e.name), ...(owner() ? [ADD] : [])] }),
     ({ q, unread, rows }) => {
       if (q !== was) moved = false;
       was = q;
@@ -143,14 +148,14 @@ function Picker(props: VaultPickerProps): JSX.Element {
               <Ic i="i-search" class="ic s" />
             </span>
             <CommandInput aria-label="Search vault" placeholder="Search vault" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" />
-            <Show when={found().length > VAULT_PAGE}>
-              <span class="vpk-n num">{`${VAULT_PAGE} of ${found().length}`}</span>
+            <Show when={found().length > MOST}>
+              <span class="vpk-n num">{`${MOST} of ${found().length}`}</span>
             </Show>
           </div>
           <CommandList class="vpk-l" aria-label="Vault">
             <div class="vpk-s" role="presentation">
               <Show when={state() === "rows"}>
-                <For each={found().slice(0, VAULT_PAGE)} keyed={(e) => e.name}>
+                <For each={found().slice(0, MOST)} keyed={(e) => e.name}>
                   {(e) => <EntryRow e={e()} />}
                 </For>
               </Show>
@@ -187,25 +192,11 @@ function Picker(props: VaultPickerProps): JSX.Element {
   );
 }
 
-/** An entry: its mark, what it is called, then what it is in tokens: its kind, a card's end, the name asked for by. */
+/** An entry, told apart as it is everywhere else (`VaultItem`). */
 function EntryRow(props: { e: VaultEntry }): JSX.Element {
-  const title = () => entryTitle(props.e);
-  const last4 = () => (props.e.kind === "card" ? (cardMetaOf(props.e.meta)?.last4 ?? "") : "");
   return (
-    <CommandItem class="mni vpk-r" value={props.e.name} label={title()} data-secret={props.e.name}>
-      <EntryMark entry={props.e} size={28} />
-      <span class="vpk-t">
-        <span class="pkn">{title()}</span>
-        <span class="vpk-k">
-          <span>{KIND_NAMES[props.e.kind]}</span>
-          <Show when={last4()}>
-            <span class="num">{`•••• ${last4()}`}</span>
-          </Show>
-          <Show when={props.e.name !== title()}>
-            <code>{props.e.name}</code>
-          </Show>
-        </span>
-      </span>
+    <CommandItem class="mni vpk-r" value={props.e.name} label={entryTitle(props.e)} data-secret={props.e.name}>
+      <VaultItem e={props.e} size={28} />
     </CommandItem>
   );
 }

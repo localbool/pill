@@ -1218,22 +1218,23 @@ test("Vault: every kind of secret says its Kind on its own page, the list all bu
       const a = await app.run(`__pill.the().send("secret.save", ${J({ name, kind, value })}).answer.then((a) => ({ ok: a.ok, reason: a.reason }), (e) => ({ ok: false, reason: String(e) }))`);
       assert.ok(a.ok, `${name} kept: ${J(a)}`);
     }
-    const chipOf = `document.querySelector('.us-page [data-vault="facts"] .vt-kind')`;
+    // In the head of what is open: under its name beside the table, and on a phone under whose or which it is, or alone.
+    const headOf = `document.querySelector('.us-page [data-vault="entry-head"]')`;
     for (const phone of [false, true]) {
       if (phone) await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: false });
       await app.run(`(location.hash = '#/settings/vault', true)`);
       await app.until(`document.documentElement.dataset.uAt === ${J(phone ? "phone" : "desk")} && !!document.querySelector('.us-page [data-secret="DEPLOY_NOTE"]')`, 15_000);
       // By name: the demo's channels keep secrets of their own here. A fact in its column (a phone's line under the name),
-      // never a chip: a login says whose it is and where, a key its kind, a plain one nothing more.
-      const listed = await app.run(`Object.fromEntries(${J(secrets.slice(1).map(([name]) => name))}.map((n) => [n, [...document.querySelectorAll('.us-page [data-secret="' + n + '"] :is(.vt-c-acc, .vt-c-det, .vt-pl)')].map((e) => e.textContent.trim()).filter(Boolean)]))`);
-      assert.deepEqual(listed, { STRIPE_KEY: ["API key"], GITHUB_LOGIN: phone ? ["sam"] : ["sam", "github.com"], DEPLOY_NOTE: [] }, `the list's facts (phone ${phone})`);
+      // never a chip: a login says whose it is; on a phone, where no group's column stands over it, a key says its kind.
+      const listed = await app.run(`Object.fromEntries(${J(secrets.slice(1).map(([name]) => name))}.map((n) => [n, [...document.querySelectorAll('.us-page [data-secret="' + n + '"] :is(.vt-c-acc, .vi-s > *)')].map((e) => e.textContent.trim()).filter(Boolean)]))`);
+      assert.deepEqual(listed, phone ? { STRIPE_KEY: ["API key"], GITHUB_LOGIN: ["sam", "github.com"], DEPLOY_NOTE: ["Secret"] } : { STRIPE_KEY: [], GITHUB_LOGIN: ["sam"], DEPLOY_NOTE: [] }, `the list's facts (phone ${phone})`);
       // This hub says nothing of password manager sync (`feat:vault_sync_ui`), as any hub does until it is turned on.
-      assert.deepEqual(await app.run(`[...document.querySelectorAll('.vt-tab .um-int-tab-t')].map((t) => t.textContent)`), ["All", "Passwords", "Cards", "Keys"]);
+      assert.deepEqual(await app.run(`[...document.querySelectorAll('.vt-tab .um-int-tab-t')].map((t) => t.textContent)`), ["All", "Passwords", "Keys", "Cards"]);
       assert.equal(await app.run(`document.querySelectorAll('.vt-strip, .vt-c-src').length`), 0, "no source, and nothing that offers one");
-      for (const [name, kind, word] of secrets) {
+      for (const [name, , word] of secrets) {
         await app.run(`(location.hash = ${J(`#/settings/vault/${name}`)}, true)`);
-        await app.until(`document.querySelector('.us-page #us-t')?.textContent.trim() === ${J(name)} && !!document.querySelector('.us-page [data-vault="facts"] > div')`, 15_000);
-        assert.deepEqual(await app.run(`${chipOf} && { kind: ${chipOf}.dataset.kind, word: ${chipOf}.textContent.trim(), drawn: ${chipOf}.getClientRects().length > 0 }`), { kind, word, drawn: true }, `${name}'s Kind (phone ${phone})`);
+        await app.until(`document.querySelector(${J(phone ? ".us-page #us-t" : ".us-page .vt-head-n")})?.textContent.trim() === ${J(name)} && !!document.querySelector('.us-page [data-vault="facts"] > div')`, 15_000);
+        assert.equal(await app.run(`[...${headOf}.querySelectorAll(".vt-head-n, .vt-head-s")].filter((e) => e.getClientRects().length).at(-1)?.textContent.trim()`), word, `${name}'s Kind (phone ${phone})`);
       }
     }
 

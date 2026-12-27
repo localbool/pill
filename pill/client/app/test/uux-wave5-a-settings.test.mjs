@@ -511,7 +511,7 @@ test("P1-3: Back from every Memory page lands on a page, never on Nothing at thi
   assert.match(settings, /memory: \{ Area: [^\n]*up: memoryUp \}/);
   // SettingsAt asks the area where Back goes, and guards an area it does not know.
   const at = fn(settings, "SettingsAt");
-  assert.match(at, /def\(\) && rest\(\)\.length \? \(def\(\)!\.up\?\.\(rest\(\)\) \?\? rest\(\)\.slice\(0, -1\)\) : null/);
+  assert.match(at, /def\(\) && rest\(\)\.length && !def\(\)!\.within\?\.\(rest\(\)\) \? \(def\(\)!\.up\?\.\(rest\(\)\) \?\? rest\(\)\.slice\(0, -1\)\) : null/);
   assert.match(at, /if \(!u \|\| !def\(\)\) return "Settings";/);
 });
 

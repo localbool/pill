@@ -169,6 +169,8 @@ test("who can use it, before and after, as the hub keeps it", () => {
   assert.equal(W.whoCanUse(at(null, null), false), "Every project that is not sealed");
   assert.equal(W.whoCanUse(at("Atlas", "Atlas"), true), "Atlas is added. Whatever can use it now still can.");
   assert.equal(W.whoCanUse(at(null, null), true), "Whatever can use it now still can.");
+  // One picked from the vault: who gains it, in a word; nothing where no project does.
+  assert.deepEqual([W.whoGains(at("Atlas", "Atlas")), W.whoGains(at(null, null)), W.whoGains(at(null, null, false, true))], ["Atlas added", "", "This project added"]);
   assert.equal(W.reachDone("saved", at("Atlas", "Atlas")), "Atlas can use it.");
   assert.equal(W.reachDone("saved", at(null, "Atlas")), "Every project that is not sealed can use it.");
   assert.equal(W.reachDone("replaced", at("Atlas", "Atlas")), "Atlas can use it now.");
@@ -269,9 +271,16 @@ test("the primary says what a press will do, and why it cannot be pressed", () =
   assert.equal(W.looksLine("Workhorse"), "This looks like a secret. Words are kept with the ask, and Workhorse reads them.");
   assert.equal(W.looksLine("The assistant"), "This looks like a secret. Words are kept with the ask, and the assistant reads them.");
   assert.equal(W.trustLine("The assistant", true), "The assistant is told its name, never the value, and only the name is written in the thread.", "a sentence's start keeps its capital");
+  // The vault is named where the member picks from it, and nowhere else (owner, VUX-1: "From vault"): the two ways to
+  // answer, and that this screen has it locked. What an ask says of itself never names a store.
+  assert.equal(W.SAY.useSaved, "From vault");
+  assert.equal(W.SAY.pasteOne, "New value");
+  assert.equal(W.SAY.locked, "Vault locked");
+  const SAID = new Set([W.SAY.useSaved, W.SAY.locked]);
   // Never a key store, and the Inbox by its name.
   for (const file of ["asks/secretWords.ts", "asks/SecretPart.tsx", "kit/SealedSecretField.tsx", "thread/SecretComposerGuard.tsx"]) {
-    const words = [...src(file).matchAll(/"([^"\n]*)"|`([^`\n]*)`/g)].map((m) => m[1] ?? m[2]).join("\n");
+    // Words alone: where a module is read from, and the hub's own names in code, are nothing a person sees.
+    const words = [...src(file).replace(/^import [^;]*;$/gm, "").matchAll(/"([^"\n]*)"|`([^`\n]*)`/g)].map((m) => m[1] ?? m[2]).filter((w) => !SAID.has(w)).join("\n");
     assert.doesNotMatch(words, /keychain|vault|key store|overwrite|rotate|reveal|\bmask\b/i, `${file}: no store named, the spec's words`);
     assert.doesNotMatch(words, /\bNeeds you\b/, `${file}: the Inbox by its name`);
   }
@@ -343,6 +352,23 @@ test("savedOf leaves the hub's own out and keeps names alone", () => {
   assert.equal(N.savedHas(got, "a"), true);
 });
 
+test("savedOf keeps what a person knows a secret by, and nothing else an answer holds", () => {
+  const [login, plain] = N.savedOf({ secrets: [{ name: "l", kind: "password", label: "GitHub", meta: { username: "a-member" }, source_id: "vs_1", provider: "onepassword", origin: "agent", created_by_project: "prj_1", policy: { mode: "blanket" }, value: "never", secret: "never" }, { name: "p", label: null }] });
+  assert.deepEqual(login.told, { label: "GitHub", meta: { username: "a-member" }, source_id: "vs_1", provider: "onepassword", origin: "agent" });
+  assert.equal(JSON.stringify(login).includes("never"), false);
+  assert.equal("told" in plain, false);
+});
+
+test("nothing is picked for the member but the very name asked for", () => {
+  const part = src("asks/SecretPart.tsx");
+  const opens = part.slice(part.indexOf("createEffect(names, (n) => {"), part.indexOf("const answerMode"));
+  assert.equal([...opens.matchAll(/setPicked\(/g)].length, 1, "one pick, of one name");
+  assert.match(part, /createEffect\(names, \(now\) => \{\s*if \(pickedNow && !now\.includes\(pickedNow\)\) setPicked\(""\);/, "and one offered no more is let go");
+  assert.match(opens, /if \(n\.includes\(s\(\)\.name\) && modeNow === "paste"\) \{[\s\S]*?setPicked\(s\(\)\.name\);\s*\} else if \(modeNow === "paste" && suggest\(/, "what is only likely opens the vault, and is left to them");
+  // The line that says where a new value is saved is never said of one that is saved already.
+  assert.match(part, /help: inWords\(\) \|\| \(open && mode\(\) === "saved"\) \? undefined : aliasHelp\(who\(\)\)/);
+});
+
 test("savedOf keeps the hub's word of each name's reach, and partSecretsOf where an answer goes", () => {
   const listed = {
     secrets: [{ name: "b", version: 2, reachable: true }, { name: "a", version: 1, reachable: false }, { name: "c", version: 1 }, { name: "d", reachable: "yes" }, { name: "x", hub_owned: true, reachable: true }],
@@ -364,6 +390,11 @@ test("savedOf keeps the hub's word of each name's reach, and partSecretsOf where
   assert.equal(N.partSecretsOf({ secrets: [] }).target, null);
   assert.equal(N.partSecretsOf(null).target, null);
   assert.deepEqual(N.partSecretsOf(null).secrets, []);
+  // Locked is the hub's own word, and no other's: names alone to a paired screen, nothing at all to its own bare key.
+  assert.equal(got.locked, false);
+  assert.equal(N.partSecretsOf(null).locked, false);
+  assert.deepEqual(N.partSecretsOf({ vault_locked: true, secrets: [], items: [], total: 0 }), { secrets: [], target: null, locked: true });
+  assert.equal(N.partSecretsOf({ vault_locked: "yes", secrets: [] }).locked, false);
   for (const bad of [
     { name: "", owner: { kind: "workspace" }, sealed: false, name_blocked: false },
     { name: "n", owner: { kind: "project" }, sealed: false, name_blocked: false },
@@ -474,7 +505,7 @@ test("who can use it: the hub's target for the name asked now, else the copy's r
 // Minor 4: a name refused as no longer saved is offered again once any answer the hub gives since lists it again.
 test("a name refused as no longer saved is weighed again on every answer taken since", () => {
   const refused = { blocked: new Set(["walled"]), missing: new Set(["gone", "back"]) };
-  const said = (...names) => ({ secrets: names.map((name) => ({ name, reachable: true })), target: null });
+  const said = (...names) => ({ secrets: names.map((name) => ({ name, reachable: true })), target: null, locked: false });
   assert.equal(N.reconcileMissing(refused, null), refused, "no answer: unchanged");
   assert.equal(N.reconcileMissing(refused, said("other")), refused, "nothing listed again: the same, so no write");
   assert.equal(N.reconcileMissing(N.NONE_REFUSED, said("gone")), N.NONE_REFUSED);
@@ -750,7 +781,7 @@ test("a secret is sent in one ask.answer of its own: no note, never in a batch, 
   assert.match(src("thread/Composer.tsx"), /if \(!a \|\| secretAskBlocked\(str\(a\.id\)\)\) return;\s*handOverToAsk/);
   // Minors: the name in the code face in "Replace NAME?" and the primary; a value that is not "given" is not "Using saved".
   assert.match(part, /Replace \{code\(s\(\)\.name\)\}\?/);
-  assert.match(part, /<>Use \{code\(picked\(\)\)\}<\/>/);
+  assert.match(part, /<span class="um-secret-use">\{`Use \$\{titleOf\(picked\(\)\)\}`\}<\/span>/);
   assert.match(part, /<Show when=\{str\(value\(\)\.kind\) === "given"\} fallback=\{doneLine\("Answered"\)\}>/);
   assert.equal(W.secretDoneWords({ spec: { kind: "secret", name: "n" }, answer: { value: { kind: "yes" } } }), "Answered");
   assert.match(part, /if \(n === nameNow\) return;\s*nameNow = n;\s*field\?\.clear\(false\);/, "rewritten under another name, the field is emptied");

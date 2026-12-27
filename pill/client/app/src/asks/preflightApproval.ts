@@ -25,7 +25,7 @@ export function clean(v: unknown, most = 240): string {
 export type PreflightCategory = "mutation" | "signature" | "finance" | "deploy" | "pull_request";
 const CATEGORIES: readonly PreflightCategory[] = ["mutation", "signature", "finance", "deploy", "pull_request"];
 
-export type FactTone = "normal" | "emphasis" | "fault";
+export type FactTone = "normal" | "emphasis" | "fault" | "code";
 export interface Fact {
   label: string;
   value: string;

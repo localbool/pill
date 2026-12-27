@@ -72,7 +72,7 @@ import { SpendApprovalPart, VaultSpendPart, isLinkSpendPart } from "./SpendAppro
 import { VaultUnlockPart } from "./VaultUnlockPart";
 import { unlockDone } from "./vaultUnlock";
 import { isLockedSpendPart, isVaultUnlockPart } from "./vaultLocked";
-import { SpendCardBadge } from "../settings/vaultParts";
+import { AskItem } from "../settings/vaultItem";
 import { ConnectPart, drawsAsConnect } from "./ConnectPart";
 import { OutwardDraftPart, isOutwardDraftPart } from "./OutwardDraftPart";
 import { PreflightApprovalPart, isPreflightPart } from "./PreflightApprovalPart";
@@ -1292,7 +1292,7 @@ function Part(props: { ask: string; askRow?: Row; title: string; part: Row; firs
       {/* A spend naming a vault card (VC-3): the card as a badge, its brand, last four and label. */}
       <Show when={str(s().kind) === "spend" && str(s().card)}>
         <p class="vt-spend-l">
-          <SpendCardBadge name={str(s().card)} />
+          <AskItem name={str(s().card)} kind="card" />
         </p>
       </Show>
       {/* Shown by an option picked above and not yet sent: read now, answered once that answer is in. */}

@@ -245,8 +245,8 @@ async function typed(app, words) {
 const value = `document.querySelector('#msg').value`;
 const inWords = `document.querySelector('#msg').contains(document.activeElement)`;
 const chips = `[...document.querySelectorAll('.rte .ich[data-type="vault"]')].map((c) => c.querySelector('.icht').textContent)`;
-const rows = `[...document.querySelectorAll('.vpk .vpk-r')].map((r) => r.querySelector('.pkn').textContent)`;
-const lit = `document.querySelector('.vpk .vpk-r[data-highlighted] .pkn')?.textContent`;
+const rows = `[...document.querySelectorAll('.vpk .vpk-r')].map((r) => r.querySelector('.pkn, .vi-t').textContent)`;
+const lit = `document.querySelector('.vpk .vpk-r[data-highlighted] :is(.pkn, .vi-t)')?.textContent`;
 const sheet = `document.querySelector('.vt-add')`;
 const fill = (sel, v) => `(() => { const i = document.querySelector(${J(sel)}); const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(i), 'value').set; set.call(i, ${J(v)}); i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`;
 const spy = `(() => { const p = __pill.the(); if (p.__spy) return true; const o = p.send.bind(p); p.__spy = true; window.__sent = []; p.send = (n, a, x) => { window.__sent.push([n, a]); return o(n, a, x); }; return true; })()`;
@@ -274,14 +274,14 @@ test("in the app: /vault attaches an entry, its Add row and the palette's save o
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "new" } })`);
     await until(`!!document.querySelector('.comp #msg')`, "the composer");
 
-    step("/vault opens the picker: every entry by what it is called, its kind and a card's end, never a value");
+    step("/vault opens the picker: every entry told apart as Settings tells it: whose it is, a card's end, never a value");
     await typed(app, "Deploy with /vault");
     await until(`!!document.querySelector('.slp [role=option]:not([hidden])')`, "the / list");
     await key(app, "Enter");
     await until(`${rows}.length === 4 && document.activeElement?.matches('.vpk input')`, "the picker");
     assert.deepEqual(await app.run(rows), ["GitHub", "npm_PUBLISH_TOKEN_1", "Travel card", "Add item to vault"]);
     const words = await app.run(`document.querySelector('.vpk').textContent`);
-    assert.ok(words.includes("•••• 4242") && words.includes("API key") && words.includes("TRAVEL_CARD"), words);
+    assert.ok(words.includes("Visa 4242") && words.includes("API key") && words.includes("sam"), words);
     for (const v of VALUES) assert.ok(!words.includes(v), "no value drawn");
 
     step("the keys walk it, Escape gives the words back with the caret where it was");

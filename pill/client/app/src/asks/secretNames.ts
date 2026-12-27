@@ -26,6 +26,9 @@ export interface SavedSecret {
   reachable?: boolean;
   /** Its kind as the hub lists it (`card`, `password`…), when it says one (VC-3); none is a plain secret. */
   kind?: string;
+  /** What a person knows it by, where the hub said it: its label, its safe metadata (username, websites, last four), the
+   *  manager it came from, that an agent made it. These fields alone, whatever else an answer holds: never a value. */
+  told?: Record<string, unknown>;
 }
 
 /** Who a secret is kept for, as the hub says it. */
@@ -48,6 +51,8 @@ export interface SecretAskTarget {
 export interface PartSecrets {
   secrets: SavedSecret[];
   target: SecretAskTarget | null;
+  /** The hub has the vault locked for whoever asked (`vault_locked`): names and kinds alone, or to its own bare key nothing. */
+  locked: boolean;
 }
 
 /** One side of the work an ask is for: a project, and whether it is in a sealed compartment. */
@@ -146,6 +151,13 @@ export function askReach(args: { chain: ReadonlyArray<string | null>; askProject
   return { own, sealed, sides, newOwner: newOwnerOf({ scope: args.scope, sealed, own }) };
 }
 
+/** The fields of a listed secret the finder tells it apart by, and no other. */
+const TOLD = ["label", "meta", "source_id", "provider", "origin"] as const;
+function toldOf(s: Record<string, unknown>): Pick<SavedSecret, "told"> {
+  const told = Object.fromEntries(TOLD.filter((k) => s[k] !== undefined && s[k] !== null).map((k) => [k, s[k]]));
+  return Object.keys(told).length ? { told } : {};
+}
+
 /** The names a `secrets.list` read gave back, but those the hub keeps for itself (`hub_owned`): each once. */
 export function savedOf(listed: unknown): SavedSecret[] {
   const secrets = (listed as { secrets?: unknown } | null)?.secrets;
@@ -156,7 +168,7 @@ export function savedOf(listed: unknown): SavedSecret[] {
     const name = text(s?.name);
     if (!name || s?.hub_owned === true || seen.has(name)) continue;
     seen.add(name);
-    out.push({ name, version: typeof s?.version === "number" ? s.version : undefined, reachable: typeof s?.reachable === "boolean" ? s.reachable : undefined, ...(text(s?.kind) ? { kind: text(s?.kind) } : {}) });
+    out.push({ name, version: typeof s?.version === "number" ? s.version : undefined, reachable: typeof s?.reachable === "boolean" ? s.reachable : undefined, ...(text(s?.kind) ? { kind: text(s?.kind) } : {}), ...toldOf(s!) });
   }
   return out;
 }
@@ -172,8 +184,8 @@ function targetOf(listed: unknown): SecretAskTarget | null {
   return { name, owner, sealed: t.sealed, name_blocked: t.name_blocked };
 }
 
-/** A `secrets.list { ask, part }` answer: the saved ones (as `savedOf`) and where an answer goes. */
-export const partSecretsOf = (listed: unknown): PartSecrets => ({ secrets: savedOf(listed), target: targetOf(listed) });
+/** A `secrets.list { ask, part }` answer: the saved ones (as `savedOf`), where an answer goes, and whether the vault is locked. */
+export const partSecretsOf = (listed: unknown): PartSecrets => ({ secrets: savedOf(listed), target: targetOf(listed), locked: (listed as { vault_locked?: unknown } | null)?.vault_locked === true });
 
 /** Whether a secret of this name is kept already (by the hub's list, before any reach is weighed). */
 export const savedHas = (saved: readonly SavedSecret[], name: string): boolean => saved.some((s) => s.name === name);

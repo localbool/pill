@@ -6,6 +6,7 @@
 // - locked, the page says nothing of what the vault holds: no entry, no card's end, no policy, no source, in the page or
 //   its title, nor does its line to the hub (but for what the workspace's row names); and a wrong password says so;
 // - the line gone while a new recovery key is on its way: said, and only then can the sheet be left;
+// - a grant that waits is filled inside its track on a tablet, a phone and a desktop, and in High Contrast;
 // - where the keyboard is shows as a tone on the field and every answer beside it, Dark and Light;
 // - an ask's item unlocked, a purchase approved with its card unlocked, each in one press; one denied;
 // - a link's unlock through a wrong password, an answer lost and too many tries with others, and a link's first setup;
@@ -16,7 +17,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { J, NEXT, PASSWORD, askSpend, askUnlock, cmd, connectSource, focusFaults, goTo, keySaved, lineText, linkFor, lit, openAsk, openInbox, openVault, partOf, press, rows, setPassword, sleep, stock, type, unlockSettings, vaultApp, vaultAt } from "./vault-password-world.mjs";
+import { J, NEXT, PASSWORD, UNLOCKED, askSpend, askUnlock, cmd, connectSource, focusFaults, goTo, keySaved, lineText, linkFor, lit, openAsk, openInbox, openLock, openVault, partOf, press, rows, setPassword, sleep, stock, type, unlockSettings, vaultApp, vaultAt } from "./vault-password-world.mjs";
 
 const text = (app, sel) => app.run(`document.querySelector(${J(sel)})?.innerText ?? ""`);
 const THIRD = "the longest vault password";
@@ -38,6 +39,28 @@ const UNDROP = `(() => { const p = __pill.the(); p.statusListeners.clear(); for 
  */
 const HOLD_CHANGES = `(() => { const p = __pill.the(); const send = p.send; window.__sent = []; window.__held = []; window.__came = 0; p.send = function (name, ...rest) { window.__sent.push(name); const sent = send.call(p, name, ...rest); if (!window.__holding || name !== "vault.password_change") return sent; window.__holding = false; void sent.answer.then((a) => (window.__came += a.ok ? 1 : 0)); return { id: sent.id, answer: new Promise((r) => window.__held.push(() => void sent.answer.then(r))) }; }; return true; })()`;
 
+/** The window at a size, under a finger or a mouse, in High Contrast or not; the page stays loaded (a reload locks the vault). */
+async function frame(app, { width, height, finger = false, forced = false }) {
+  await app.send("Emulation.setTouchEmulationEnabled", finger ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
+  const coarse = [["hover", "none"], ["pointer", "coarse"], ["any-hover", "none"], ["any-pointer", "coarse"]].map(([name, value]) => ({ name, value }));
+  await app.send("Emulation.setEmulatedMedia", { features: [...(finger ? coarse : []), ...(forced ? [{ name: "forced-colors", value: "active" }] : [])] });
+  await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: width <= 600 });
+  await app.until(`innerWidth === ${width} && matchMedia("(pointer: coarse)").matches === ${finger} && matchMedia("(forced-colors: active)").matches === ${forced} && (document.documentElement.dataset.uAt === "phone") === ${width <= 600}`);
+}
+
+/** Where a choice's track and the fill of the one taken are painted, their transparent edges left out where the ground is clipped to them; and the fill. */
+async function painted(app, sel) {
+  await app.until(`!!document.querySelector(${J(`${sel} > button[aria-checked="true"]`)})?.getClientRects().length`, 20_000);
+  await app.run(`(document.querySelector(${J(sel)}).scrollIntoView({ block: "center" }), true)`);
+  await sleep(400);
+  return app.run(`(() => {
+    const track = document.querySelector(${J(sel)});
+    const of = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); const cut = s.backgroundClip === "border-box" ? [0, 0] : [parseFloat(s.borderTopWidth), parseFloat(s.borderBottomWidth)]; const [top, bottom] = [r.top + cut[0], r.bottom - cut[1]]; return { top, bottom, high: Math.round(bottom - top) }; };
+    const fill = track.querySelector(':scope > [aria-checked="true"]');
+    return { track: of(track), fill: of(fill), ground: getComputedStyle(fill).backgroundColor };
+  })()`);
+}
+
 /** Every string the page keeps on the device: both storages, every IndexedDB store, and the address. */
 const KEPT = `(async () => {
   const out = [location.href, J(localStorage), J(sessionStorage)];
@@ -58,8 +81,8 @@ test("a hub that does not offer it: nothing of it is drawn, and a card's purchas
   try {
     const { thread } = stock(app);
     await openVault(app);
-    await app.until("document.querySelectorAll('.vt-table tbody tr').length >= 4", 20_000);
-    assert.equal(await app.run("document.querySelectorAll('.vt-lock, .vt-gate, .vt-lk, .vt-paused, .vpf').length"), 0);
+    await app.until("document.querySelectorAll('.vt-r').length >= 4", 20_000);
+    assert.equal(await app.run("document.querySelectorAll('.vt-lock, .vt-lock-b, .vt-gear, .vt-gate, .vt-lk, .vt-paused, .vpf').length"), 0);
     await openVault(app, "TRAVEL_CARD");
     await app.until("!!document.querySelector('[data-vault=access]')", 20_000);
     assert.equal(await app.run("document.querySelectorAll('.vt-paused').length"), 0);
@@ -82,8 +105,10 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
 
     await t.test("set in Settings: the recovery key is told once, and held until it is said to be saved", async () => {
       await openVault(app);
-      await app.until("document.querySelectorAll('.vt-table tbody tr').length >= 4", 20_000);
-      await app.until("!!document.querySelector('.vt-lock [data-lock=off]')");
+      await app.until("document.querySelectorAll('.vt-r').length >= 4", 20_000);
+      // Never over the list: behind the gear.
+      assert.equal(await app.run("document.querySelectorAll('.vt-lock').length"), 0);
+      await openLock(app, false);
       // What the hub would refuse is said before it is sent.
       await app.run(press(".vt-lock", "Set password"));
       await app.until("!!document.querySelector('#vt-lk-np-new')");
@@ -122,23 +147,64 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
       await app.until("!/settings\\/vault/.test(location.hash) && !document.querySelector('.vpf-key-c')", 10_000);
       await openVault(app);
       assert.equal(await app.run("document.querySelectorAll('.vpf-key-c').length"), 0);
-      await app.until("!!document.querySelector('.vt-lock [data-lock=on]')", 20_000);
-      await app.until("document.querySelectorAll('.vt-table tbody tr').length >= 4", 20_000);
+      await app.until(UNLOCKED, 20_000);
+      await app.until("document.querySelectorAll('.vt-r').length >= 4", 20_000);
       assert.equal(rows(app.hub, "workspace")[0].vault_lock?.enabled, true);
     });
 
     await t.test("on: a grant that does nothing says so", async () => {
       await openVault(app, "TRAVEL_CARD");
-      await app.until("document.querySelectorAll('[data-vault=access] .vt-paused').length === 2", 20_000);
+      await app.until("document.querySelectorAll('[data-vault=access] li[data-paused]').length === 2", 20_000);
+      // Why is said once for them all, on a line of its own: under no name, and nothing of the list is set in.
+      assert.equal(await app.run("document.querySelectorAll('[data-vault=access] .vt-paused').length"), 1);
+      assert.equal(await app.run("document.querySelectorAll('[data-vault=access] li[data-paused] .vt-set-l').length"), 0);
+      const edges = (sel, side) => app.run(`[...new Set([...document.querySelectorAll(${J(sel)})].filter((e) => e.getClientRects().length).map((e) => Math.round(e.getBoundingClientRect().${side})))]`);
+      for (const page of ["[data-vault=access]", "[data-vault=project]"]) {
+        if (page === "[data-vault=project]") {
+          await app.run(`(location.hash = ${J(`#/settings/projects/${app.world.projects[0]}`)}, true)`);
+          await app.until("!!document.querySelector('[data-vault=project] li[data-paused]')", 20_000);
+        }
+        assert.equal((await edges(`${page} .vt-set-n`, "left")).length, 1, `${page}: every name on one edge`);
+        assert.equal((await edges(`${page} :is(.vt-seg, .vt-cap-in)`, "left")).length, 1, `${page}: every choice and limit starts on one edge`);
+        assert.equal((await edges(`${page} :is(.vt-seg, .vt-cap-in, .vt-cur)`, "right")).length, 1, `${page}: and ends on one`);
+      }
       // Unlocked, the manager it syncs from is there to see: what the locked page is held to below.
       await openVault(app, "sources", source.id);
       await app.until(`!!document.querySelector("[data-vault=source-head]") && document.querySelector(".us-page, .main").innerText.includes(${J(source.label)})`, 20_000);
     });
 
+    await t.test("a paused grant's choice is filled inside its track, as one in use is: a tablet, a phone, a mouse, High Contrast", async () => {
+      const as = { login: ["SUPPLIER_LOGIN", "[data-vault=access] li:not([data-paused]) .vt-seg"], card: ["TRAVEL_CARD", "[data-vault=access] li[data-paused] .vt-seg"] };
+      const project = "[data-vault=project] li[data-paused] .vt-seg";
+      const faults = [];
+      try {
+        for (const [at, width, height, finger, forced] of [["tablet", 834, 1194, true, false], ["tablet, High Contrast", 834, 1194, true, true], ["phone", 390, 844, true, false], ["desktop", 1440, 900, false, false]]) {
+          await frame(app, { width, height, finger, forced });
+          const seen = {};
+          for (const [name, [entry, sel]] of Object.entries(as)) {
+            await openVault(app, entry);
+            seen[name] = await painted(app, sel);
+          }
+          await app.run(`(location.hash = ${J(`#/settings/projects/${app.world.projects[0]}`)}, true)`);
+          seen.project = await painted(app, project);
+          for (const [name, { track, fill, ground }] of Object.entries(seen)) {
+            if (track.high !== (finger ? 36 : 32)) faults.push(`${at}, ${name}: a track ${track.high} high`);
+            if (fill.top < track.top - 0.1 || fill.bottom > track.bottom + 0.1) faults.push(`${at}, ${name}: the fill ${J(fill)} is out of its track ${J(track)}`);
+            if (fill.high !== seen.login.fill.high) faults.push(`${at}, ${name}: filled ${fill.high} high, one in use ${seen.login.fill.high}`);
+            // Paused is said by the fill's tone; High Contrast has the system's one for both.
+            if (name !== "login" && (ground === seen.login.ground) !== forced) faults.push(`${at}, ${name}: its fill ${ground}, one in use ${seen.login.ground}`);
+          }
+        }
+      } finally {
+        await frame(app, { width: 1440, height: 900 });
+      }
+      assert.deepEqual(faults, []);
+    });
+
     await t.test("Lock: the page says nothing of what the vault holds", async () => {
       await openVault(app);
-      await app.until("!!document.querySelector('.vt-lock [data-lock=on]')");
-      await app.run(press(".vt-lock", "Lock"));
+      await app.until(UNLOCKED);
+      await app.run("(document.querySelector('.vt-lock-b').click(), true)");
       await app.until("!!document.querySelector('[data-vault=gate]')");
       const LEAK = /TRAVEL|Travel card|4242|Visa|SUPPLIER|Supplier portal|GITHUB|GitHub|DEPLOY|Deploy key|accounts@|Household|Bitwarden|\b\d+ (card|secret|password)s?\b/i;
       assert.equal(rows(app.hub, "workspace")[0].vault_sources?.[0]?.label, source.label, "the row names it still");
@@ -148,7 +214,7 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
         await sleep(300);
         const shown = await app.run("document.querySelector('.us-page, .main')?.innerText + '\\n' + document.title + '\\n' + [...document.querySelectorAll('.us-page [aria-label], .us-page [title]')].map((e) => (e.getAttribute('aria-label') ?? '') + ' ' + (e.getAttribute('title') ?? '')).join('\\n')");
         assert.doesNotMatch(shown, LEAK, `#/settings/vault/${path.join("/")}`);
-        assert.equal(await app.run("document.querySelectorAll('.vt-root, .vt-col, .vt-table, .vt-lock, .vt-tab, [data-vault^=source]').length"), 0);
+        assert.equal(await app.run("document.querySelectorAll('.vt-root, .vt-col, .vt-table, .vt-lock, .vt-lock-b, .vt-gear, .vt-tab, [data-vault^=source]').length"), 0);
         assert.ok(!(await app.run("document.documentElement.outerHTML")).includes(source.label), `#/settings/vault/${path.join("/")}: the manager's label is nowhere in the page`);
       }
     });
@@ -200,8 +266,8 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
       await app.run(type("[data-vault=gate] .vpf-in", key.toLowerCase()));
       await sleep(50);
       await app.run(press("[data-vault=gate]", "Unlock"));
-      await app.until("!!document.querySelector('.vt-lock [data-lock=on]')", 20_000);
-      await app.until("document.querySelectorAll('.vt-table tbody tr').length >= 4", 20_000);
+      await app.until(UNLOCKED, 20_000);
+      await app.until("document.querySelectorAll('.vt-r').length >= 4", 20_000);
       // A change goes with this screen's unlock.
       cmd(app.hub, "thread.create", { title: "Something else", harness: "claude-code" });
       await openVault(app, "TRAVEL_CARD");
@@ -314,7 +380,7 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
       // The wrong tries on the links wait on their own; Settings' are the app's.
       await openVault(app);
       if (await app.run("!!document.querySelector('[data-vault=gate]')")) await unlockSettings(app);
-      await app.until("!!document.querySelector('.vt-lock [data-lock=on]')", 20_000);
+      await openLock(app, true);
       await app.run(press(".vt-lock", "Change"));
       await app.until("!!document.querySelector('#vt-lk-pw')");
       for (const mode of ["ink", "paper"]) {
@@ -330,7 +396,7 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
       await app.until("!document.querySelector('.vt-lk .vpf-in')", 30_000);
       await sleep(300);
       assert.equal(await app.run("!!document.querySelector('[data-vault=gate]')"), false);
-      await app.until("document.querySelectorAll('.vt-table tbody tr').length >= 4", 20_000);
+      await app.until("document.querySelectorAll('.vt-r').length >= 4", 20_000);
       await app.send("Page.reload", {});
       await app.until("!!document.querySelector('[data-vault=gate]')", 30_000);
       await unlockSettings(app, NEXT);
@@ -343,6 +409,7 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
       const unlocks = () => app.run("window.__sent.filter((n) => n === 'vault.settings_unlock').length");
       /** A change with a new key, made at the hub, its answer kept from the page. */
       const change = async (from, to, came) => {
+        await openLock(app, true);
         await app.run(press(".vt-lock", "Change"));
         await app.until("!!document.querySelector('#vt-lk-rk')");
         await app.run(type("#vt-lk-pw", from));
@@ -398,7 +465,7 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
     let turned = "";
     await t.test("a new recovery key: Done once it is saved; and it goes from the screen with its hub", async () => {
       const rotate = async (from, to) => {
-        await app.until("!!document.querySelector('.vt-lock [data-lock=on]')", 20_000);
+        await openLock(app, true);
         await app.run(press(".vt-lock", "Change"));
         await app.until("!!document.querySelector('#vt-lk-rk')");
         await app.run(type("#vt-lk-pw", from));
@@ -430,13 +497,15 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
     });
 
     await t.test("turned off: the vault is as it was", async () => {
+      await openLock(app, true);
       await app.run(press(".vt-lock", "Turn off"));
       await app.until("!!document.querySelector('#vt-lk-pw')");
       await app.run(type("#vt-lk-pw", NEXT));
       await sleep(50);
       await app.run(press(".vt-lk", "Turn off"));
-      await app.until("!!document.querySelector('.vt-lock [data-lock=off]')", 30_000);
-      await app.until("document.querySelectorAll('.vt-table tbody tr').length >= 4", 20_000);
+      await app.until("!document.querySelector('.vt-lk .vpf-in') && !document.querySelector('.vt-lock-b')", 30_000);
+      await openLock(app, false);
+      await app.until("document.querySelectorAll('.vt-r').length >= 4", 20_000);
     });
 
     await t.test("a link that sets it for the first time gives its recovery key on its page alone", async () => {

@@ -9,7 +9,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HOVER_FLAGS } from "./browser.mjs";
-import { J, PASSWORD, askSpend, askUnlock, cmd, goTo, keySaved, linkFor, openAsk, openInbox, openVault, press, rows, setPassword, sleep, stock, type, vaultApp } from "./vault-password-world.mjs";
+import { J, PASSWORD, askSpend, askUnlock, cmd, goTo, keySaved, linkFor, openAsk, openInbox, UNLOCKED, openLock, openVault, press, rows, setPassword, sleep, stock, type, vaultApp } from "./vault-password-world.mjs";
 
 const argv = process.argv.slice(2);
 const flag = (name, fallback) => (argv.includes(`--${name}`) ? argv[argv.indexOf(`--${name}`) + 1] : fallback);
@@ -40,8 +40,7 @@ const MEASURE = `(() => {
   const out = [];
   if (document.documentElement.scrollWidth > innerWidth + 1) out.push("sideways scroll: " + document.documentElement.scrollWidth);
   const scope = [...document.querySelectorAll(".vt-area, .vt-lk, .nip[data-kind=vault_unlock], [data-vault-card], .vf-page")];
-  // A switch at a row's end reaches 6px past it for a finger (settings2.css), and a project's remove button 8 (.vt-x,
-  // vault.css): room to press, nothing drawn.
+  // A switch at a row's end reaches 6px past it for a finger (settings2.css): room to press, nothing drawn.
   for (const el of scope) {
     if (el.textContent.includes("\\u00b7")) out.push("mid-dot in " + el.className);
     if (el.getClientRects().length && el.scrollWidth > el.clientWidth + 8) out.push("overflow inside " + el.className);
@@ -111,7 +110,8 @@ for (const finger of [false, true]) {
       await at(f, mode);
       await ready(mode);
       await openVault(app);
-      await app.until("!!document.querySelector('.vt-lock [data-lock=off]') && !!document.querySelector('.vt-table tbody tr, .vt-rows .us-row')", 20_000);
+      await app.until("!!document.querySelector('.vt-r')", 20_000);
+      await openLock(app, false);
       await save("settings-off", f, mode);
       await app.run(press(".vt-lock", "Set password"));
       await app.until("!!document.querySelector('#vt-lk-np-new')");
@@ -128,7 +128,9 @@ for (const finger of [false, true]) {
       await app.run("(document.querySelector('#vt-lk-key-saved').click(), true)");
       await keySaved(app);
       // On, and unlocked.
-      await app.until("!!document.querySelector('.vt-lock [data-lock=on]') && !!document.querySelector('.vt-table tbody tr, .vt-rows .us-row')", 20_000);
+      await app.until(`${UNLOCKED} && !!document.querySelector('.vt-r')`, 20_000);
+      await save("list-unlocked", f, mode);
+      await openLock(app, true);
       await save("settings-unlocked", f, mode);
       await app.run(press(".vt-lock", "Change"));
       await app.until("!!document.querySelector('#vt-lk-pw')");
@@ -136,6 +138,7 @@ for (const finger of [false, true]) {
       await save("sheet-change", f, mode);
       await app.run(press(".vt-lk", "Cancel"));
       await app.until("!document.querySelector('.vt-lk .vpf-in')");
+      await openLock(app, true);
       await app.run(press(".vt-lock", "Turn off"));
       await app.until("!!document.querySelector('#vt-lk-pw')");
       await save("sheet-turn-off", f, mode);
@@ -147,7 +150,7 @@ for (const finger of [false, true]) {
       await save("access-paused", f, mode);
       // The gate, and a wrong password on it.
       await openVault(app);
-      await app.run(press(".vt-lock", "Lock"));
+      await app.run("(document.querySelector('.vt-lock-b').click(), true)");
       await app.until("!!document.querySelector('[data-vault=gate]')");
       await save("gate", f, mode);
       await type_("[data-vault=gate] .vpf-in", "not the password");

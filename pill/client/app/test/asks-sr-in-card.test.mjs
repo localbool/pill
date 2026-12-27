@@ -151,7 +151,7 @@ for (const [width, height, finger] of [
         await app.until(`${sec}?.dataset.mode === 'saved'`, 20_000);
         await check(`${tag} secret, saved ones`, view(s.secret));
         await shot(`secret-saved-${width}-${mode}`);
-        await press(".um-secret-seg [data-slot=segmented-control-item]", "Paste a new one");
+        await press(".um-secret-seg [data-slot=segmented-control-item]", "New value");
         await app.until(`${sec}?.dataset.mode === 'paste'`, 10_000);
         await check(`${tag} secret, a new one`, view(s.secret));
         await shot(`secret-paste-${width}-${mode}`);
@@ -207,7 +207,7 @@ for (const [width, height, finger] of [
       }
       console.log(`screen reader words read:\n  ${seen.join("\n  ")}`);
       // The hosts this guards were drawn and read, so a change that stops drawing one is said rather than passed.
-      for (const h of ["label.akf", "span.hx", "p.ol", "section.akv-scp", "fieldset.aop", "table.fg", "p.vsd", "fieldset.um-secret-pick", "label.um-secret-f", "div.um-secret-new", "label.um-secret-wf", "div.cua-ap", "button.u-ib", "div.aki-prop", "section.aki-ps", "span.num"]) assert.ok(hostsSeen.has(h), `${h} read: ${[...hostsSeen].join(", ")}`);
+      for (const h of ["label.akf", "span.hx", "p.ol", "section.akv-scp", "fieldset.aop", "table.fg", "p.vsd", "label.um-secret-f", "div.um-secret-new", "label.um-secret-wf", "div.cua-ap", "button.u-ib", "div.aki-prop", "section.aki-ps", "span.num"]) assert.ok(hostsSeen.has(h), `${h} read: ${[...hostsSeen].join(", ")}`);
       assert.deepEqual(found, [], "every screen reader's words placed by a box of their own on the card");
     } finally {
       await app.close();

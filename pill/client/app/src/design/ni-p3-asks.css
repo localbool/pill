@@ -66,7 +66,7 @@
 .nip-item {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   min-width: 0;
 }
 .nip-item > .ic {
@@ -127,6 +127,9 @@
 }
 .nip-kv dd.nip-fault {
   color: var(--u-fault);
+}
+.nip-kv dd.nip-code {
+  font: var(--u-t-code);
 }
 
 /* ── the draft's fields, on its card from before NI-W5 (`OutwardDraftPartLegacy.tsx`) ──────────────────────────────────────────────────────────────────────────────────────── */
@@ -672,21 +675,22 @@ button.nip-file:hover {
 
 /* ── a secret lease on little room (NI-W4) ───────────────────────────────────────────────────────────────────── */
 /* Its facts are short (a name, a path, a host, a time): each keeps its label beside it, the rows closed up on a card and
-   in a narrow column, so the heading, the credential and the answers stand on one phone screen. */
+   in a narrow column, so the heading, the credential and the answers stand on one phone screen. Its columns tell them
+   apart, with no rule between, as a secret's and a purchase's facts are told (an unlock's too, `.nip-sl`). */
+.nip-sl .nip-kv > div {
+  border-top: 0;
+}
+.nip-sl .nip-kv :is(dt, dd) {
+  padding: 4px 0;
+}
 .nip-sl .nip-kv dd {
   text-wrap: pretty;
-}
-.nip-inl.nip-sl .nip-kv :is(dt, dd) {
-  padding: 4px 0;
 }
 @container (max-width: 540px) {
   .nip-sl .nip-kv > div {
     grid-template-columns: 88px minmax(0, 1fr);
     column-gap: 12px;
     row-gap: 0;
-  }
-  .nip-sl .nip-kv :is(dt, dd) {
-    padding: 4px 0;
   }
 }
 /* While the credential is asked for, and to a member who is not the owner, Deny is the one answer here: a card's own ways
@@ -706,9 +710,6 @@ button.nip-file:hover {
 }
 /* A phone on its side: two facts a line, the last alone across both. */
 @media (max-height: 500px) {
-  .nip-sl .nip-kv :is(dt, dd) {
-    padding: 4px 0;
-  }
   @container (min-width: 541px) {
     .nip-sl .nip-kv {
       grid-template-columns: repeat(2, minmax(0, 1fr));

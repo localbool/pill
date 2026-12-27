@@ -29,9 +29,10 @@ export const SAY = {
   asWords: "Send as words",
   moved: "Moved to the secret field. Check it, then save.",
   howLabel: "How to answer",
-  pasteOne: "Paste a new one",
-  useSaved: "Use a saved one",
-  savedLegend: "Saved secrets",
+  pasteOne: "New value",
+  useSaved: "From vault",
+  locked: "Vault locked",
+  namesOnly: "Names only",
   replaceLead: "Everything that uses it gets the new value from now on. This cannot be undone.",
   keepSaved: "Keep the saved one",
   replace: "Replace",
@@ -62,6 +63,9 @@ export const whoMid = (who: string): string => (/^The\s/.test(who) ? `t${who.sli
 
 /** The help under "Used as": the asker's intent, never a promise (Open point 4). */
 export const aliasHelp = (who: string): string => `The environment variable ${whoMid(who)} means to use it as. It is saved under the name above.`;
+
+/** Who gains it when a saved one is used: the asking project alone, as whatever could use it still can. "" where that is no one. */
+export const whoGains = (at: ReachAt): string => (at.own ? `${at.own} added` : at.ownPending ? "This project added" : "");
 
 /** The guard's sentence in a secret part's answer bar, where words answer the ask. */
 export const looksLine = (who: string): string => `This looks like a secret. Words are kept with the ask, and ${whoMid(who)} reads them.`;

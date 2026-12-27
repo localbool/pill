@@ -20,6 +20,10 @@
 // - with password manager sync off on the hub, none of its commands can be reached, and the vault is as it was;
 // - Apple Passwords is offered nowhere, though a machine still says it is ready; a source of it kept from before opens and
 //   is disconnected as any other, and its logins still read;
+// - several deleted at once: Cancel, the page left and the line down each stop it where it is, and say how far it got; what is
+//   folded away, on another tab or synced since is never among them; the bar says whose grant and of how many at every width;
+// - an item is called not found only by a read that was one; one replaced keeps its name, its label, a code its issuer;
+// - an ask lets go of an item picked and no longer offered, and says the vault is locked as the hub says it;
 // - Dashlane is offered, and found by a search of Settings, only where the hub says it syncs it.
 //
 //   CHROME=/path/to/chrome node --test test/vault-sources-browser.test.mjs
@@ -43,6 +47,8 @@ let base;
 let proc;
 let profile;
 let send;
+/** What the page being drawn threw, or asked for and did not get. */
+const wrong = [];
 
 const run = async (expression) => {
   const r = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
@@ -60,8 +66,21 @@ const until = async (expression, ms = 5000) => {
 };
 async function open(query, width = 1440, height = 900) {
   await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
-  await send("Page.navigate", { url: `${base}?${new URLSearchParams({ surface: "vault", mode: "ink", ...query })}` });
-  assert.ok(await until("!!window.__vaultLab", 45_000), "the lab drew");
+  // The page is hundreds of modules as Vite serves them, and the browser may refuse some while the last page's are still
+  // let go of (ERR_INSUFFICIENT_RESOURCES): that page never draws, so it is asked for again. Any other failure stands.
+  for (let again = 0; ; again++) {
+    wrong.length = 0;
+    await send("Page.navigate", { url: `${base}?${new URLSearchParams({ surface: "vault", mode: "ink", ...query })}` });
+    const refused = () => wrong.some((w) => w.includes("ERR_INSUFFICIENT_RESOURCES"));
+    const t0 = Date.now();
+    while (Date.now() - t0 < 45_000 && !refused()) if (await until("!!window.__vaultLab", 250)) return;
+    if (!refused() || again === 3) break;
+    await send("Page.navigate", { url: "about:blank" });
+    await sleep(500 * (again + 1));
+  }
+  // Why it did not: what the page got to, and whether it still answers at all (a page stuck in a loop does not).
+  const why = await Promise.race([run(`JSON.stringify({ ready: document.readyState, asked: performance.getEntriesByType("resource").length, last: performance.getEntriesByType("resource").slice(-3).map((r) => r.name.split("/").slice(-2).join("/") + " " + Math.round(r.startTime)), now: Math.round(performance.now()), root: document.querySelector("#root")?.childElementCount, text: document.body?.innerText.slice(0, 160) })`).catch((e) => String(e)), sleep(5000).then(() => "the page does not answer")]);
+  assert.fail(`the lab did not draw ${J(query)} at ${width}: ${why}; ${wrong.slice(0, 6).join(" | ") || "no error said"}`);
 }
 /** A press where the mouse would make it: the field left first, then the press. */
 async function click(sel) {
@@ -84,7 +103,9 @@ const key = async (k, more = {}) => {
 const has = (sel) => run(`!!document.querySelector(${J(sel)})`);
 const gone = (sel) => until(`!document.querySelector(${J(sel)})`);
 const toastSays = (words) => until(`[...document.querySelectorAll(".u-toast, [class*=toast]")].some((t) => t.textContent.includes(${J(words)}))`);
+const toastSaysNow = (words) => run(`[...document.querySelectorAll(".u-toast, [class*=toast]")].some((t) => t.textContent.includes(${J(words)}))`);
 const world = (change) => run(`void globalThis.__vaultSet(${J(change)})`);
+const middlesDown = (sel) => run(`[...new Set([...document.querySelectorAll(${J(sel)})].filter((e) => e.getClientRects().length).map((e) => { const r = e.getBoundingClientRect(); return Math.round((r.top + r.height / 2) * 2) / 2; }))]`);
 const pressWords = (within, words) => run(`(() => { const b = [...document.querySelectorAll(${J(`${within} button`)})].find((x) => x.textContent.trim() === ${J(words)}); b?.click(); return !!b; })()`);
 const sent = async (name) => JSON.parse(await run(`JSON.stringify(globalThis.__vault.sent.filter(([c]) => c === ${J(name)}).map(([, a]) => a))`));
 const step = (n) => until(`document.querySelector(".vt-wz-b")?.dataset.step === ${J(String(n))}`);
@@ -96,7 +117,7 @@ before(async () => {
   await server.listen();
   base = `http://127.0.0.1:${port}/test/fixtures/vault-lab/index.html`;
   profile = await mkdtemp(join(tmpdir(), "pill-vault-sources-"));
-  proc = spawn(chrome, ["--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", ...HOVER_FLAGS, ...(process.env.PILL_CHROME_SANDBOX === "1" ? [] : ["--no-sandbox"]), "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+  proc = spawn(chrome, ["--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-dev-shm-usage", ...HOVER_FLAGS, ...(process.env.PILL_CHROME_SANDBOX === "1" ? [] : ["--no-sandbox"]), "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   const url = await new Promise((resolve, reject) => {
     let text = "";
     proc.stderr.on("data", (d) => {
@@ -112,6 +133,8 @@ before(async () => {
   const waiting = new Map();
   ws.onmessage = (e) => {
     const m = JSON.parse(String(e.data));
+    if (m.method === "Runtime.exceptionThrown") wrong.push(String(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text).replace(/\s*\n\s*/g, " ").slice(0, 1500));
+    if (m.method === "Log.entryAdded" && m.params.entry.level === "error") wrong.push(`${m.params.entry.text} ${m.params.entry.url ?? ""}`.slice(0, 300));
     const w = waiting.get(m.id);
     if (!w) return;
     waiting.delete(m.id);
@@ -128,6 +151,12 @@ before(async () => {
   send = (method, params) => raw(method, params, sessionId);
   await send("Page.enable");
   await send("Runtime.enable");
+  await send("Log.enable");
+  // A server just started finds its packages as the first page asks for them, so that page may hold two copies of one and
+  // stop ("Cannot read properties of undefined"). It is drawn once for nobody.
+  await send("Page.navigate", { url: `${base}?surface=vault&mode=ink` });
+  await until("!!window.__vaultLab", 60_000);
+  await sleep(1000);
 });
 after(async () => {
   proc?.kill();
@@ -209,7 +238,7 @@ test("Reset to source default lets the login's own policy go, and the change aft
   assert.equal(next.assistant.mode, "ask_each_time");
 });
 
-test("a project is allowed from the menu, listed, and asks again in one press", async () => {
+test("a project is allowed from the menu, listed, asks again in one press, and stays to be allowed again", async () => {
   await open({ path: "GITHUB_LOGIN" });
   assert.equal(await run(`document.querySelectorAll('${ACCESS} [data-project]').length`), 0, "none is listed while all ask");
   await click(".vt-allow");
@@ -218,9 +247,11 @@ test("a project is allowed from the menu, listed, and asks again in one press", 
   await until(`document.querySelector('${ACCESS} [data-project]')`);
   const [first] = await sent("secret.set_policy");
   assert.deepEqual(Object.values(first.projects).map((g) => g.mode), ["blanket"]);
-  await click(`${ACCESS} [data-project] .vt-x`);
+  assert.ok(await pressWords(`${ACCESS} [data-project]`, "Ask each time"));
   await until(`globalThis.__vault.sent.filter(([c]) => c === "secret.set_policy").length === 2`);
   assert.deepEqual(Object.values((await sent("secret.set_policy"))[1].projects).map((g) => g.mode), ["ask_each_time"]);
+  await sleep(100);
+  assert.equal(await run(`document.querySelectorAll('${ACCESS} [data-project]').length`), 1, "its row stands till the page is left");
 });
 
 test("each version's press keeps that version; a pull-only Apple login offers no Edit", async () => {
@@ -241,9 +272,9 @@ test("each version's press keeps that version; a pull-only Apple login offers no
 test("a page opened before its line is up says nothing wrong, and fills the moment the line opens", async () => {
   await open({ offline: "1" });
   assert.equal(await run(`document.querySelector('[data-vault="fault"]')`), null, "never `Couldn't read`");
-  assert.equal(await run(`document.querySelectorAll(".vt-table tbody tr").length`), 0);
+  assert.equal(await run(`document.querySelectorAll(".vt-r").length`), 0);
   await run("void globalThis.__vaultLine()");
-  assert.ok(await until(`document.querySelectorAll(".vt-table tbody tr").length === 100`), "the first page of it, with no press");
+  assert.ok(await until(`document.querySelectorAll(".vt-r").length === 60`), "as much of it as is looked at, with no press");
   // A refusal is another matter: said, with a way to try again.
   await open({ fault: "1" });
   assert.match(await words('[data-vault="fault"]'), /Couldn't read your vault/);
@@ -259,35 +290,474 @@ test("the strip leads to the fix: one source its own, several to Sources; one so
   await click(".vt-strip-b");
   assert.ok(await until(`document.querySelector('.vt-tab[data-tab="sources"]').getAttribute("aria-selected") === "true"`));
   await open({ source: "vs_pp01" });
-  assert.equal(await run(`document.querySelectorAll(".vt-table tbody tr").length`), 6);
-  await click(".vt-on");
-  assert.equal(await run(`document.querySelectorAll(".vt-table tbody tr").length`), 100);
+  assert.equal(await run(`document.querySelectorAll(".vt-r").length`), 6);
+  await click(".vt-filter-d");
+  await until(`document.querySelector(".u-menu-i")`);
+  await click(".u-menu-i");
+  await sleep(200);
+  assert.equal(await run(`document.querySelectorAll(".vt-r").length >= 60`), true);
 });
 
-test("the ledger's columns run straight down the page and hold their place from tab to tab", async () => {
+const lefts = (sel) => run(`[...new Set([...document.querySelectorAll(${J(sel)})].filter((e) => e.getClientRects().length).map((e) => Math.round(e.getBoundingClientRect().left)))]`);
+const middles = (sel) => run(`[...new Set([...document.querySelectorAll(${J(sel)})].filter((e) => e.getClientRects().length).map((e) => { const r = e.getBoundingClientRect(); return Math.round(r.left + r.width / 2); }))]`);
+const right = (sel) => run(`(() => { const r = [...document.querySelectorAll(${J(sel)})].filter((e) => e.getClientRects().length).at(-1)?.getBoundingClientRect(); return r ? Math.round(r.right) : null; })()`);
+test("two edges run down the table, group to group and tab to tab; the tools keep one line and end where it does", async () => {
+  // A desktop, an iPad on its side, one held upright: with nothing open, then with an entry beside it.
+  for (const width of [1440, 1194, 834]) for (const path of ["", "TRAVEL_CARD"]) {
+    if (path && width === 834) continue;
+    await open(path ? { path } : {}, width, 900);
+    const at = `${width}${path ? ", one open" : ""}`;
+    const edges = async () => {
+      const col = {};
+      for (const c of ["acc", "key", "alw", "src"]) col[c] = await lefts(`.vt-table .vt-c-${c}`);
+      for (const [c, xs] of Object.entries(col)) assert.ok(xs.length <= 1, `${at}: ${c} is one line down the page: ${xs}`);
+      const outer = await lefts("#us-t, .vt-search, .vt-tabs, .vt-table, .vt-r");
+      assert.equal(outer.length, 1, `${at}: the title, the search, the tabs and the rows start on one edge: ${outer}`);
+      const inner = await lefts(".vt-h .vt-c-name, .vt-g-n, .vt-r-b > .vt-mk");
+      assert.equal(inner.length, 1, `${at}: Name, a group's name and every mark start on one edge: ${inner}`);
+      const checks = await middles(".vt-ck-b, .vt-g-b > .u-ic");
+      assert.equal(checks.length, 1, `${at}: Select all, every check and every chevron stand on one middle: ${checks}`);
+      const ends = [await right(".vt-add-b"), await right(".vt-tools > *, .vt-view"), await right(".vt-r")];
+      assert.equal(new Set(ends).size, 1, `${at}: Add, the tools and the rows end on one edge: ${ends}`);
+      // Access and Source say one of a few things: their columns are as wide as the longest of them.
+      const cut = await run(`[...document.querySelectorAll(".vt-c-alw, .vt-who-t, .vt-src-t")].filter((e) => e.getClientRects().length && e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent)`);
+      assert.deepEqual(cut, [], `${at}: who may use one, and where it came from, are never cut short`);
+      const lines = await run(`new Set([...document.querySelectorAll(".vt-tab, .vt-tool")].filter((e) => e.getClientRects().length).map((e) => { const r = e.getBoundingClientRect(); return Math.round(r.top + r.height / 2); })).size`);
+      assert.equal(lines, 1, `${at}: one line of tools`);
+      return [inner, col];
+    };
+    const all = await edges();
+    await click('.vt-tab[data-tab="passwords"]');
+    assert.deepEqual(await edges(), all, `${at}: nothing shifts from one tab to the next`);
+  }
+});
+
+test("an entry opens beside the table, the next is a press away, and Close leaves the list where it was", async () => {
   await open({});
-  const lefts = `(() => { const t = document.querySelector(".vt-table"); return [...t.querySelectorAll("thead th")].map((h, i) => [h.textContent.trim(), [...new Set([...t.querySelectorAll("tr > :nth-child(" + (i + 1) + ")")].map((c) => Math.round(c.getBoundingClientRect().left)))]]); })()`;
-  const all = await run(lefts);
-  for (const [name, xs] of all) assert.equal(xs.length, 1, `${name || "Status"} is one line down the page: ${xs}`);
-  await click('.vt-tab[data-tab="passwords"]');
-  const own = await run(lefts);
-  assert.deepEqual(own.map(([, xs]) => xs), all.map(([, xs]) => xs), "nothing shifts from one tab to the next");
-  // Its start edge is the page title's own.
-  const edge = await run(`[document.querySelector(".vt-table th").getBoundingClientRect().left, document.querySelector("#us-t").getBoundingClientRect().left].map(Math.round)`);
-  assert.ok(Math.abs(edge[0] - edge[1]) <= 1, `the ledger starts under the title: ${edge}`);
+  const names = await run(`[...document.querySelectorAll(".vt-r")].slice(0, 3).map((r) => r.dataset.secret)`);
+  await click(`[data-secret=${J(names[0])}] .vt-r-b`);
+  assert.deepEqual((await wentTo()).at(-1).slice(0, 2), ["vault", [names[0]]]);
+  await open({ path: names[1] });
+  assert.ok(await has(".vt-ins .vt-detail") && (await has(".vt-table")), "both are there");
+  assert.equal(await run(`document.querySelector('.vt-r[aria-current="true"]')?.dataset.secret`), names[1]);
+  // Its name, what it is and every press of its head stand on one middle, its mark first.
+  const mids = await middlesDown(".vt-head > *");
+  assert.equal(mids.length, 1, `the head is one line: ${mids}`);
+  await click('.vt-ins [aria-label="Next item"]');
+  assert.deepEqual((await wentTo()).at(-1)[1], [names[2]]);
+  await open({ path: "TRAVEL_CARD" });
+  for (const [sel, what] of [[".vt-head > .vt-mk, .vt-facts dt, .vt-ins .us-sec-h > h2, .vt-set-r:not([data-sub]) .vt-set-n", "names"], [".vt-fact-v", "values"], [".vt-fact-e > .u-btn", "presses"], [".vt-seg, .vt-cap-in", "a grant's controls"], [".vt-set-r[data-sub] .vt-set-n", "what is under a grant"]]) {
+    const xs = await lefts(`.vt-ins :is(${sel})`);
+    assert.equal(xs.length, 1, `the panel's ${what} start on one edge: ${xs}`);
+  }
+  const heights = await run(`[...new Set([...document.querySelectorAll(".vt-ins .vt-seg, .vt-ins .vt-cap-in > *")].map((e) => Math.round(e.getBoundingClientRect().height)))]`);
+  assert.equal(heights.length, 1, `a limit's amount and currency are as tall as the choice over them: ${heights}`);
+  await click(".vt-ins .vt-shut");
+  assert.deepEqual((await wentTo()).at(-1)[1], []);
+});
+
+test("several at once: a check takes one, the one over them all of them; their grant is changed in one press", async () => {
+  await open({ q: "" });
+  await click(".vt-h .vt-ck");
+  const all = Number(await run(`document.querySelector(".vt-tab-n").textContent`));
+  assert.equal(await words(".vt-bulk-n"), `${all} selected`, "all of them, drawn or not");
+  await click(".vt-h .vt-ck");
+  assert.ok(await gone(".vt-bulk"));
+  // The cards stand last: looked at to the end, the list draws itself on.
+  assert.ok(await until(`(() => { const p = document.querySelector(".vt-root"); p.scrollTop = p.scrollHeight; return !!document.querySelector('[data-secret="TRAVEL_CARD"]'); })()`));
+  await click('[data-secret="TRAVEL_CARD"] .vt-ck');
+  await click('[data-secret="GITHUB_LOGIN"] .vt-ck');
+  assert.equal(await words(".vt-bulk-n"), "2 selected");
+  assert.equal(await run(`getComputedStyle(document.querySelector(".vt-r:not([data-on]) .vt-ck-b")).opacity`), "1", "while any is taken, every row shows it can be");
+  assert.equal(await run(`document.querySelector(".vt-h .vt-ck input").indeterminate`), true, "part of them");
+  assert.ok(await pressWords(".vt-bulk", "Ask each time"));
+  await until(`globalThis.__vault.sent.filter(([c]) => c === "secret.set_policy").length === 2`);
+  const grants = await sent("secret.set_policy");
+  assert.deepEqual(grants.map((g) => [g.secret, g.assistant.mode]).sort(), [["GITHUB_LOGIN", "ask_each_time"], ["TRAVEL_CARD", "ask_each_time"]]);
+  assert.ok(Object.keys(grants.find((g) => g.secret === "TRAVEL_CARD").projects).length, "its projects' grants stand as they were");
+  assert.ok(await gone(".vt-bulk"), "done, let go of");
+});
+
+const says = (sel, text) => until(`(document.querySelector(${J(sel)})?.textContent ?? "").replace(/\\s+/g, " ").trim() === ${J(text)}`);
+/** The items picked now, as their rows say it. */
+const pickedNow = async () => (await run(`[...document.querySelectorAll(".vt-r[data-on]")].map((r) => r.dataset.secret)`)).sort();
+const pickRows = async (...names) => {
+  for (const n of names) assert.ok(await run(`(() => { const c = document.querySelector('[data-secret=${J(n)}] .vt-ck input'); c?.click(); return !!c; })()`), n);
+  await until(`document.querySelectorAll(".vt-r[data-on]").length >= ${names.length}`);
+};
+const fold = (name) => run(`(() => { const b = [...document.querySelectorAll(".vt-g-b")].find((x) => x.querySelector(".vt-g-n").textContent === ${J(name)}); b?.click(); return !!b; })()`);
+const deleted = async () => (await sent("secret.delete")).map((a) => a.name);
+/** Delete pressed on the bar, and again in its question. */
+const deletePicked = async (title) => {
+  assert.ok(await pressWords(".vt-bulk", "Delete"));
+  assert.ok(await says(".u-confirm h2", title), `${title}: ${await words(".u-confirm h2")}`);
+  assert.ok(await pressWords(".u-confirm", "Delete"));
+};
+// Six of the owner's own: one login, three keys, two cards.
+const OWN = { nosources: "1" };
+
+test("several deleted at once: each goes out once, in turn, and they are let go of", async () => {
+  await open({ ...OWN, delay: "60" });
+  await pickRows("GITHUB_LOGIN", "TRAVEL_CARD");
+  await deletePicked("Delete 2 items?");
+  assert.ok(await toastSays("2 deleted"));
+  assert.deepEqual(await deleted(), ["GITHUB_LOGIN", "TRAVEL_CARD"]);
+  assert.ok((await gone(".u-confirm")) && (await gone(".vt-bulk")));
+  assert.ok(!(await has('[data-secret="GITHUB_LOGIN"]')) && !(await has('[data-secret="TRAVEL_CARD"]')), "and out of the list");
+  // Pressed twice in one moment, it still goes out once.
+  await open({ ...OWN, delay: "200" });
+  await pickRows("GITHUB_LOGIN");
+  assert.ok(await pressWords(".vt-bulk", "Delete"));
+  await until(`document.querySelector(".u-confirm .u-btn.danger")`);
+  await run(`(() => { const b = document.querySelector(".u-confirm .u-btn.danger"); b.click(); b.click(); return true; })()`);
+  assert.ok(await toastSays("1 deleted"));
+  assert.deepEqual(await deleted(), ["GITHUB_LOGIN"]);
+});
+
+test("several at once, one refused: those done are let go of, the one that was not stays picked", async () => {
+  await open(OWN);
+  await run(`(globalThis.__vault.refuse["secret.delete"] = (a) => (a.name === "TRAVEL_CARD" ? "Not now" : ""), true)`);
+  await pickRows("GITHUB_LOGIN", "STRIPE_SECRET_KEY", "TRAVEL_CARD");
+  await deletePicked("Delete 3 items?");
+  assert.ok(await toastSays("2 of 3 deleted"));
+  assert.ok(await says(".vt-bulk-n", "1 selected"));
+  assert.deepEqual(await pickedNow(), ["TRAVEL_CARD"]);
+  // Their grants the same way.
+  await open(OWN);
+  await run(`(globalThis.__vault.refuse["secret.set_policy"] = (a) => (a.secret === "OPS_AMEX" ? "Not now" : ""), true)`);
+  await pickRows("GITHUB_LOGIN", "OPS_AMEX", "TRAVEL_CARD");
+  assert.ok(await pressWords(".vt-bulk", "Always allow"));
+  assert.ok(await toastSays("2 of 3 set to Always allow"));
+  assert.ok(await says(".vt-bulk-n", "1 selected"));
+  assert.deepEqual(await pickedNow(), ["OPS_AMEX"]);
+});
+
+test("Cancel stops a delete of several: no other goes out, and it says how many did", async () => {
+  await open({ ...OWN, delay: "500" });
+  await click(".vt-h .vt-ck");
+  assert.ok(await says(".vt-bulk-n", "6 selected"));
+  await deletePicked("Delete 6 items?");
+  assert.ok(await until(`globalThis.__vault.sent.filter(([c]) => c === "secret.delete").length === 2`));
+  assert.equal(await words(".u-confirm h2"), "Delete 6 items?", "it says what was asked for till it is done");
+  assert.ok(await pressWords(".u-confirm", "Cancel"));
+  assert.ok(await gone(".u-confirm"), "closed at once");
+  assert.ok(await toastSays("2 of 6 deleted, cancelled"));
+  await sleep(1300);
+  assert.equal((await deleted()).length, 2, "not one after it");
+  assert.equal((await pickedNow()).length, 4, "the rest stay picked");
+});
+
+test("a delete of several stops as its page is left, and as the line drops, and is not taken up again", async () => {
+  await open({ delay: "500" });
+  await run(`(() => { document.querySelector('.vt-tab[data-tab="cards"]').click(); return true; })()`);
+  await until(`document.querySelectorAll(".vt-r").length === 2`);
+  await click(".vt-h .vt-ck");
+  await deletePicked("Delete 2 items?");
+  await until(`globalThis.__vault.sent.some(([c]) => c === "secret.delete")`);
+  await leave("sources", "vs_1p01");
+  assert.ok(await toastSays("1 of 2 deleted, stopped"), "said where the person is");
+  await sleep(800);
+  assert.equal((await deleted()).length, 1);
+  assert.deepEqual(await wentTo(), [], "and it takes them nowhere");
+
+  await open({ ...OWN, delay: "500" });
+  await click(".vt-h .vt-ck");
+  await deletePicked("Delete 6 items?");
+  await until(`globalThis.__vault.sent.some(([c]) => c === "secret.delete")`);
+  await world({ line: "offline" });
+  await sleep(100);
+  await world({ line: "open" });
+  assert.ok(await toastSays("1 of 6 deleted, connection lost"));
+  await sleep(800);
+  assert.equal((await deleted()).length, 1, "back up, it does not go on by itself");
+});
+
+test("what is out of sight is never picked with the rest: a folded group, another tab, a search", async () => {
+  await open(OWN);
+  assert.ok(await fold("Cards"));
+  await click(".vt-h .vt-ck");
+  assert.ok(await says(".vt-bulk-n", "4 selected"), "the two cards are folded away");
+  await deletePicked("Delete 4 items?");
+  assert.ok(await toastSays("4 deleted"));
+  assert.deepEqual((await deleted()).filter((n) => /CARD|AMEX/.test(n)), []);
+  assert.equal(await run(`document.querySelector(".vt-h .vt-ck input").checked`), false, "all there is folded: nothing is all of it");
+  assert.ok(await fold("Cards"));
+  assert.deepEqual([await until(`document.querySelectorAll(".vt-r").length`), await pickedNow()], [2, []], "both are there, neither picked");
+  // Folded with one picked in it: let go of, for good.
+  await pickRows("TRAVEL_CARD");
+  assert.ok(await fold("Cards"));
+  assert.ok(await gone(".vt-bulk"));
+  assert.ok(await fold("Cards"));
+  assert.deepEqual(await pickedNow(), []);
+
+  await open(OWN);
+  await pickRows("GITHUB_LOGIN", "TRAVEL_CARD");
+  await click('.vt-tab[data-tab="cards"]');
+  assert.ok(await says(".vt-bulk-n", "1 selected"));
+  await click('.vt-tab[data-tab="all"]');
+  assert.deepEqual(await pickedNow(), ["TRAVEL_CARD"], "back on All, the login does not come back picked");
+  await click("#vt-q");
+  await type("github");
+  assert.ok(await gone(".vt-bulk"));
+  await run(`document.querySelector("#vt-q").select()`);
+  await key("Backspace");
+  await until(`document.querySelectorAll(".vt-r").length === 6`);
+  assert.deepEqual(await pickedNow(), []);
+
+  // Sources has no list at all: what was picked is let go of there too.
+  await pickRows("GITHUB_LOGIN", "TRAVEL_CARD");
+  await click('.vt-tab[data-tab="sources"]');
+  assert.ok(await until(`document.querySelector('.vt-tab[data-tab="sources"]').getAttribute("aria-selected") === "true"`));
+  await click('.vt-tab[data-tab="all"]');
+  assert.equal(await until(`document.querySelectorAll(".vt-r").length === 6`), true);
+  assert.deepEqual([await pickedNow(), await has(".vt-bulk")], [[], false], "back from Sources, none comes back picked");
+});
+
+test("the open item deleted with others closes its panel and lets its address go", async () => {
+  await open({ ...OWN, path: "TRAVEL_CARD", delay: "60" });
+  assert.ok(await has(".vt-ins .vt-detail"));
+  await pickRows("OPS_AMEX", "TRAVEL_CARD");
+  await deletePicked("Delete 2 items?");
+  assert.ok(await toastSays("2 deleted"));
+  assert.deepEqual((await wentTo()).at(-1).slice(0, 2), ["vault", []]);
+  assert.ok(await gone(".vt-ins"));
+  assert.ok(!(await toastSaysNow("not found")));
+  // One that is not among them stays open.
+  await open({ ...OWN, path: "TRAVEL_CARD" });
+  await pickRows("OPS_AMEX");
+  await deletePicked("Delete 1 item?");
+  assert.ok(await toastSays("1 deleted"));
+  assert.deepEqual(await wentTo(), []);
+  assert.ok(await has(".vt-ins .vt-detail"));
+});
+
+test("an item that came to be synced is never deleted with the rest", async () => {
+  const synced = (name) => run(`(() => { const r = globalThis.__vault.reads, was = r["secrets.list"]; r["secrets.list"] = (a) => { const out = was(a); return out.secrets ? { ...out, secrets: out.secrets.map((e) => (e.name === ${J(name)} ? { ...e, source_id: "vs_1p01", provider: "onepassword", sync_state: "synced" } : e)) } : out; }; return globalThis.__vaultAgain().then(() => true); })()`);
+  // While it is asked: nothing is left to delete, so nothing is asked.
+  await open(OWN);
+  await pickRows("GITHUB_LOGIN");
+  assert.ok(await pressWords(".vt-bulk", "Delete"));
+  assert.ok(await until(`document.querySelector(".u-confirm .u-btn.danger")`));
+  await synced("GITHUB_LOGIN");
+  assert.ok(await gone(".u-confirm"));
+  assert.deepEqual(await deleted(), []);
+  // While the one before it is on its way.
+  await open({ ...OWN, delay: "500" });
+  await pickRows("GITHUB_LOGIN", "TRAVEL_CARD");
+  await deletePicked("Delete 2 items?");
+  await until(`globalThis.__vault.sent.some(([c]) => c === "secret.delete")`);
+  await synced("TRAVEL_CARD");
+  assert.ok(await toastSays("1 of 2 deleted, Travel card is synced now"));
+  assert.deepEqual(await deleted(), ["GITHUB_LOGIN"]);
+});
+
+test("the bar says whose grant it changes, and of how many, at every width, with nothing cut", async () => {
+  for (const [width, height, path] of [[1440, 900, ""], [1440, 900, "TRAVEL_CARD"], [1194, 834, ""], [1194, 834, "TRAVEL_CARD"], [834, 1194, ""], [610, 1194, ""], [390, 844, ""]]) for (const dir of ["ltr", "rtl"]) {
+    const at = `${width}${path && " beside an item"} ${dir}`;
+    await open({ ...OWN, dir, ...(path ? { path } : {}) }, width, height);
+    await world({ lock: true });
+    await run("globalThis.__vaultUnlock().then(() => true)");
+    assert.ok(await until(`document.querySelector(".vt-r")`), at);
+    if (width < 600) {
+      await click(".vt-view");
+      await until(`document.querySelector(".u-menu-i")`);
+      await run(`[...document.querySelectorAll(".u-menu-i")].find((x) => x.textContent.trim() === "Select items").click()`);
+      await until(`document.querySelector(".vt-r .vt-ck")`);
+    }
+    await pickRows("GITHUB_LOGIN", "STRIPE_SECRET_KEY", "TRAVEL_CARD");
+    const seen = await run(`(() => {
+      const bar = document.querySelector(".vt-bulk"), b = bar.getBoundingClientRect(), box = (e) => e.getBoundingClientRect();
+      const parts = [...bar.querySelectorAll(".vt-bulk-n, .vt-bulk-k > span, .u-btn, .u-ib")];
+      const boxes = parts.map(box);
+      return {
+        says: [...bar.querySelectorAll(".vt-bulk-k > span")].filter((e) => box(e).width > 0 && getComputedStyle(e).visibility === "visible").map((e) => e.textContent),
+        cut: parts.filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline").map((e) => e.textContent),
+        out: parts.filter((e) => box(e).left < b.left - 0.5 || box(e).right > b.right + 0.5 || box(e).top < b.top || box(e).bottom > b.bottom).map((e) => e.textContent || e.ariaLabel),
+        over: boxes.some((x, i) => boxes.some((y, j) => i < j && x.left < y.right - 0.5 && y.left < x.right - 0.5 && x.top < y.bottom - 0.5 && y.top < x.bottom - 0.5)),
+        whole: b.left >= 0 && b.right <= innerWidth && b.bottom <= innerHeight,
+        presses: [...bar.querySelectorAll(".u-btn")].map((e) => e.textContent.trim()).filter((t) => !/^Select/.test(t)),
+        paused: [bar.querySelector(".vt-bulk-free use")?.getAttribute("href"), bar.querySelector(".vt-bulk-free").getAttribute("aria-label")],
+      };
+    })()`);
+    assert.deepEqual(seen, { says: ["Personal Assistant", "2 of 3"], cut: [], out: [], over: false, whole: true, presses: ["Ask each time", "Always allow", "Delete"], paused: ["#i-pause", "Always allow, paused"] }, at);
+  }
+  // No room for both: the open item stands over the table, and the bar is as gone as the table is, for a keyboard too.
+  await open({ ...OWN, path: "TRAVEL_CARD" }, 610, 1194);
+  await run(`document.querySelector('[data-secret="GITHUB_LOGIN"] .vt-ck input').click()`);
+  assert.ok(await until(`document.querySelector(".vt-bulk")`));
+  assert.equal(await run(`(document.querySelector(".vt-bulk .u-btn").focus(), !!document.activeElement.closest(".vt-bulk"))`), false);
+  // With no Vault password on nothing waits, and nothing says so.
+  await open(OWN);
+  await pickRows("TRAVEL_CARD");
+  assert.ok(!(await has(".vt-bulk .u-ic use[href='#i-pause']")));
+});
+
+test("not found is said only by a read that was one: locked, or refused, the address stays", async () => {
+  await open({ path: "NOT_THERE" });
+  assert.ok(await toastSays("NOT_THERE not found"));
+  assert.deepEqual((await wentTo()).at(-1).slice(0, 2), ["vault", []]);
+  // The hub ended this screen's unlock (it was restarted): the open item's read is the first to hear of it.
+  await open({});
+  await world({ lock: true });
+  await run("globalThis.__vaultUnlock().then(() => true)");
+  assert.ok(await until(`document.querySelector(".vt-r")`));
+  await run(`(globalThis.__vault.reads["secrets.list"] = () => ({ vault_locked: true, secrets: [], items: [], total: 0 }), true)`);
+  await leave("GITHUB_LOGIN");
+  assert.ok(await until(`document.querySelector(".vt-gate")`), "the gate");
+  await sleep(300);
+  assert.ok(!(await toastSaysNow("not found")));
+  assert.deepEqual(await wentTo(), [], "unlocked, it opens where it was");
+  // The very first read refused.
+  await open({ path: "GITHUB_LOGIN", fault: "1" });
+  assert.ok(await until(`document.querySelector('[data-vault="fault"]')`), "said as what it is");
+  await sleep(300);
+  assert.ok(!(await toastSaysNow("not found")));
+  assert.deepEqual(await wentTo(), []);
+});
+
+test("an item opened is read once, on a hub whose agents keep secrets too", async () => {
+  await open({});
+  await world({ features: ["feat:vault_sync_ui", "feat:agent_vault_writes"] });
+  await run(`(() => { const r = globalThis.__vault.reads, was = r["secrets.list"]; globalThis.__reads = 0; r["secrets.list"] = (a) => (globalThis.__reads++, was(a)); return true; })()`);
+  await leave("GITHUB_LOGIN");
+  assert.ok(await until(`document.querySelector(".vt-ins .vt-detail")`));
+  await sleep(300);
+  assert.equal(await run("globalThis.__reads"), 1);
+});
+
+test("whatever Pill keeps is replaced here, of any kind, its name and label with it", async () => {
+  const card = ["4242", "4242", "4242", "4242"].join("");
+  const seed = ["JBSWY3DP", "EHPK3PXP"].join("");
+  for (const [name, kind, label, fields, holds] of [
+    ["LINEAR_API_KEY", "api_key", "Linear", { value: SECRET }, SECRET],
+    ["TRAVEL_CARD", "card", "Travel card", { cardholder: "Alex Member", number: card, expiry: "1231", cvv: "123" }, { number: card }],
+    // Its issuer and account go with it though only the key was typed: the hub keeps them as they are sent.
+    ["AWS_ROOT_TOTP", "totp", "AWS root", { secret: seed }, { secret: seed, issuer: "AWS", account: "root" }],
+    ["BANK_PORTAL", "custom", "Bank portal", { customer_id: "88120931", pin: "0000", memo: "None" }, null],
+  ]) {
+    await open({ gate: "off", kept: "1", path: name });
+    assert.equal(await words(".vt-edit-b"), "Replace");
+    await click(".vt-edit-b");
+    assert.ok(await until(`document.querySelector(".vt-replace .vf-in")`), name);
+    assert.ok(await pressWords(".vt-replace", "Replace"));
+    assert.deepEqual(await sent("secret.save"), [], `${name}: nothing goes out with nothing typed`);
+    for (const [k, v] of Object.entries(fields)) {
+      await click(`.vt-replace .vf-f[data-key="${k}"] .vf-in`);
+      await type(v);
+    }
+    assert.ok(await pressWords(".vt-replace", "Replace"));
+    assert.ok(await toastSays(`${label} replaced`), name);
+    const all = await sent("secret.save");
+    assert.equal(all.length, 1, name);
+    const { value, ...rest } = all[0];
+    assert.deepEqual(rest, { name, kind, label, replace: true });
+    if (typeof holds === "string") assert.equal(value, holds, name);
+    else {
+      const got = JSON.parse(value);
+      for (const [k, v] of Object.entries(holds ?? {})) assert.equal(got[k], v, `${name}: ${k}`);
+      if (!holds) for (const v of Object.values(fields)) assert.ok(value.includes(v), `${name}: ${v}`);
+    }
+    assert.ok(await gone(".vt-replace"));
+  }
+  // A link for another account brings its own; a refusal empties the key alone.
+  await open({ gate: "off", path: "AWS_ROOT_TOTP" });
+  await click(".vt-edit-b");
+  await until(`document.querySelector(".vt-replace .vf-in")`);
+  const at = (k) => run(`document.querySelector('.vt-replace .vf-f[data-key="${k}"] .vf-in').value`);
+  assert.deepEqual([await at("secret"), await at("issuer"), await at("account")], ["", "AWS", "root"]);
+  await click(`.vt-replace .vf-f[data-key="secret"] .vf-in`);
+  await type(`otpauth://totp/Example:ops?secret=${seed}&issuer=Example`);
+  assert.deepEqual([await at("issuer"), await at("account")], ["Example", "ops"]);
+  await run(`(globalThis.__vault.refuse["secret.save"] = "Not now", true)`);
+  assert.ok(await pressWords(".vt-replace", "Replace"));
+  assert.ok(await until(`document.querySelector(".vt-replace .u-note.fault:not([hidden])")`));
+  assert.deepEqual([await at("secret"), await at("issuer"), await at("account")], ["", "AWS", "root"]);
+});
+
+// ---- The ask that picks from it ----
+
+const askSays = (said) => run(`(globalThis.__vault.askSaid = ${J(said)}, globalThis.__vaultAskAgain().then(() => true))`);
+const login = (name, label, more = {}) => ({ name, label, kind: "password", version: 1, reachable: true, meta: { username: "ops@example.com" }, ...more });
+const PRIMARY = ".um-secret-acts .u-btn.pri";
+
+test("an ask: one picked and no longer offered is let go; locked is said as the hub says it", async () => {
+  await open({ surface: "ask", kind: "password" });
+  await world({ features: ["feat:vault_sync_ui", "feat:agent_vault_writes"] });
+  await askSays({ secrets: [login("OPS_LOGIN", "Operations"), login("FORUM", "Forum", { origin: "agent" })] });
+  await pressWords(".um-secret-seg", "From vault");
+  assert.ok(await until(`document.querySelector('.vfd-r[data-name="OPS_LOGIN"]')`));
+  assert.equal(await run(`document.querySelectorAll(".vi-made").length`), 1, "one an agent made says so");
+  assert.equal(await words('.vfd-r[data-name="FORUM"] .vi-made'), "Agent-created");
+  await click('.vfd-r[data-name="OPS_LOGIN"]');
+  assert.ok(await says(PRIMARY, "Use Operations"));
+  await askSays({ secrets: [login("FORUM", "Forum", { origin: "agent" })] });
+  assert.ok(await until(`document.querySelector(${J(PRIMARY)}).getAttribute("aria-disabled") === "true"`), "nothing is left to send");
+  await click(PRIMARY);
+  assert.deepEqual(await sent("ask.answer"), []);
+  // Enter that ends a word being composed picks nothing (Safari says it by the key's code alone).
+  await click(".vfd-f input");
+  await type("forum");
+  await run(`document.querySelector(".vfd-f input").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true }))`);
+  await sleep(100);
+  assert.ok(!(await has('.vfd-r[aria-selected="true"]')));
+  await enter();
+  assert.ok(await until(`document.querySelector('.vfd-r[data-name="FORUM"][aria-selected="true"]')`));
+  // None left at all: the way on is a new value.
+  await askSays({ secrets: [] });
+  assert.ok(await until(`document.querySelector(".um-secret").dataset.mode === "paste"`));
+  assert.ok(!(await has(".um-secret-shut")));
+
+  // Locked: names alone say so; nothing told at all says so over the field, not that there is nothing.
+  await askSays({ vault_locked: true, secrets: [{ name: "OPS_LOGIN", kind: "password", label: "Operations", version: 1, reachable: true }] });
+  await pressWords(".um-secret-seg", "From vault");
+  assert.ok(await until(`/Vault locked/.test(document.querySelector(".vfd-w")?.textContent ?? "")`));
+  await askSays({ vault_locked: true, secrets: [], items: [], total: 0 });
+  assert.ok(await until(`/Vault locked/.test(document.querySelector(".um-secret-shut")?.textContent ?? "")`));
+  await askSays({ secrets: [login("OPS_LOGIN", "Operations")] });
+  assert.ok(await gone(".um-secret-shut"));
+  await pressWords(".um-secret-seg", "From vault");
+  assert.ok(await until(`document.querySelector('.vfd-r[data-name="OPS_LOGIN"]')`));
+  assert.ok(!(await has(".vfd-w")));
+});
+
+test("an ask says the vault is locked only once told of nothing in it: not while it waits, nor where none is of its kind", async () => {
+  await open({ surface: "ask", kind: "password", lock: "1", asked: "wait" });
+  assert.ok(await until(`document.querySelector(".um-secret")?.dataset.mode === "paste"`));
+  await sleep(200);
+  assert.ok(!(await has(".um-secret-shut")), "nothing has been said yet");
+  await run(`(globalThis.__vault.askSaid = { vault_locked: true, secrets: [], items: [], total: 0 }, globalThis.__vaultAskIn(), true)`);
+  assert.ok(await until(`/Vault locked/.test(document.querySelector(".um-secret-shut")?.textContent ?? "")`));
+  await askSays({ vault_locked: true, secrets: [{ name: "TRAVEL_CARD", kind: "card", version: 1, reachable: true }] });
+  assert.ok(await gone(".um-secret-shut"), "it holds some, and no login: a new one is what is asked for");
+  assert.ok(!(await has(".um-secret-seg")));
+});
+
+test("an ask reads its list again as a Vault password goes on or off, and draws no more than is said since", async () => {
+  await open({ surface: "ask", kind: "password" });
+  await askSays({ secrets: [login("OPS_LOGIN", "Operations")] });
+  await pressWords(".um-secret-seg", "From vault");
+  assert.ok(await until(`/ops@example.com/.test(document.querySelector(".vfd-l")?.textContent ?? "")`));
+  await run(`(globalThis.__vault.askSaid = { vault_locked: true, secrets: [{ name: "OPS_LOGIN", kind: "password", label: "Operations", version: 1, reachable: true }] }, true)`);
+  await world({ lock: true });
+  assert.ok(await until(`/Vault locked/.test(document.querySelector(".vfd-w")?.textContent ?? "")`));
+  assert.ok(!/ops@example.com/.test(await words(".vfd-l")));
+  await run(`(globalThis.__vault.askSaid = ${J({ secrets: [login("OPS_LOGIN", "Operations")] })}, true)`);
+  await world({ lock: false });
+  assert.ok(await until(`/ops@example.com/.test(document.querySelector(".vfd-l")?.textContent ?? "")`), "read again");
+  assert.ok(!(await has(".vfd-w")));
 });
 
 test("a phone's five tabs stand on one line, all in sight, and its first entry above the fold", async () => {
   for (const dir of ["ltr", "rtl"]) {
     await open({ dir }, 390, 844);
-    const at = await run(`(() => { const s = document.querySelector(".vt-tabs"); const t = [...s.children].map((x) => x.getBoundingClientRect()); return { rows: new Set(t.map((b) => Math.round(b.top))).size, cut: t.some((b) => b.left < 0 || b.right > innerWidth), page: document.documentElement.scrollWidth - document.documentElement.clientWidth, first: Math.round(document.querySelector(".vt-rows > li").getBoundingClientRect().top) }; })()`);
+    const at = await run(`(() => { const s = document.querySelector(".vt-tabs"); const t = [...s.children].map((x) => x.getBoundingClientRect()); return { rows: new Set(t.map((b) => Math.round(b.top))).size, cut: t.some((b) => b.left < 0 || b.right > innerWidth), page: document.documentElement.scrollWidth - document.documentElement.clientWidth, first: Math.round(document.querySelector(".vt-r").getBoundingClientRect().top) }; })()`);
     assert.deepEqual([at.rows, at.cut, at.page], [1, false, 0], dir);
     assert.ok(at.first < 422, `the first entry is in the upper half of the screen: ${at.first}`);
   }
 });
 
-test("at a tablet's width no name is cut: a source gives up where it syncs from and when, an entry its account", async () => {
-  for (const [query, sel] of [[{ tab: "sources" }, ".vt-table-src .vt-name-n"], [{}, ".vt-table .vt-name-n"], [{ path: "apw/stripe-0" }, ".vt-stat-t"], [{ path: "1p/github" }, ".vt-stat-t"]]) {
+test("at a tablet's width no name is cut: a source gives up where it syncs from and when", async () => {
+  for (const [query, sel] of [[{ tab: "sources" }, ".vt-table-src .vt-name-n"], [OWN, ".vt-table .vt-name-n"], [{ path: "apw/stripe-0" }, ".vt-stat-t"], [{ path: "1p/github" }, ".vt-stat-t"]]) {
     // Settings beside its list on an iPad held upright: a pane 500 wide.
     await open(query, 610, 900);
     const cut = await run(`[...document.querySelectorAll(${J(sel)})].filter((n) => n.scrollWidth > n.clientWidth + 1).map((n) => n.textContent.trim() + " " + n.clientWidth)`);
@@ -424,25 +894,38 @@ test("where a source syncs from is said once in its row, however wide the list",
   }
 });
 
+/** Whether an entry's More offers to delete it. */
+const deletes = async () => {
+  if (!(await has(".vt-more-b"))) return false;
+  await click(".vt-more-b");
+  await until(`document.querySelector(".u-menu-i")`);
+  const offered = await has(".u-menu-i.danger");
+  await key("Escape");
+  await gone(".u-menu-i");
+  return offered;
+};
+
 test("P1-3: a login kept after its source went is edited here as one made by hand: the hub keeps its code and notes", async () => {
   for (const path of ["bw/old-forum", "bw/wiki", "GITHUB_LOGIN"]) {
     await open({ kept: "1", path });
     assert.ok(await has('[data-vault="entry-head"]'), path);
     assert.ok(await has(".vt-edit-b"), `${path}: Edit`);
-    assert.ok(await has(".us-danger"), `${path}: the owner's to delete`);
+    assert.ok(await deletes(), `${path}: the owner's to delete`);
   }
 });
 
-test("P2-1: a search finds across everything, whatever source was picked, and the pick comes back with the tabs", async () => {
+test("P2-1: a search keeps to the source and the tab picked, says so, and looks through everything in one press", async () => {
   await open({ source: "vs_kpx01" });
   assert.match(await words(".vt-on"), /Archive\.kdbx/);
   await click("#vt-q");
   await type("travel");
-  assert.ok(await until(`document.querySelector('.vt-table [data-secret="TRAVEL_CARD"]')`), "a card is no item of that source, and is found");
-  assert.ok(!(await has(".vt-on")) && !(await has(".vt-filter-b:not([hidden])")), "nothing says it is narrowed: it is not");
-  await run(`document.querySelector(".vt-search .u-search-x").click()`);
-  assert.ok(await until(`document.querySelector(".vt-on")`), "emptied, the list is as it was");
-  assert.ok(!(await has('[data-secret="TRAVEL_CARD"]')));
+  assert.ok(await until(`document.querySelector('[data-vault="none"]')`), "a card is no item of that source");
+  assert.match(await words(".vt-on"), /Archive\.kdbx/, "what holds it back is still there to see");
+  assert.ok(await pressWords('[data-vault="none"]', "Search everything"));
+  assert.ok(await until(`document.querySelector('.vt-table [data-secret="TRAVEL_CARD"]')`), "found, with what was typed kept");
+  assert.equal(await run(`document.querySelector("#vt-q").value`), "travel");
+  // Each tab counts what is typed.
+  assert.equal(await run(`document.querySelector('.vt-tab[data-tab="passwords"] .vt-tab-n')?.textContent ?? "0"`), "0");
 });
 
 test("P2-2: two changes made at once both stand: each is made to the source as the other leaves it", async () => {
@@ -606,7 +1089,7 @@ test("P2-6: nothing is said missing before the workspace's row is in", async () 
   await world({ wait: false });
   assert.ok(await until(`document.querySelector('[data-vault="connect"]')`));
   await open({ path: "apw/stripe-0", wait: "1" });
-  assert.ok(!(await has(".us-danger")) && !(await has('[data-vault="access"]')), "a synced login's source is not taken for gone");
+  assert.ok(!(await deletes()) && !(await has('[data-vault="access"]')), "a synced login's source is not taken for gone");
   await open({ src: "vs_none" });
   assert.match(await words(".vt-area"), /Not found/, "known to be none, it is said");
 });
@@ -641,11 +1124,11 @@ test("one source's Resolve lists its own conflicts; a project asked again keeps 
   assert.ok(await until(`document.querySelector('[data-vault="attention"]')?.textContent.includes("2 conflicts")`));
   await until(`document.querySelector('[data-secret="apw/a"]')`);
   await click(".vt-strip-b");
-  assert.ok(await until(`document.querySelectorAll(".vt-table tbody tr").length === 2`), "its two, none of the others'");
+  assert.ok(await until(`document.querySelectorAll(".vt-r").length === 2`), "its two, none of the others'");
   assert.match(await words(".vt-on"), /Apple Passwords conflicts/);
 
   await open({ path: "TRAVEL_CARD" });
-  await click(`${ACCESS} [data-project] .vt-x`);
+  assert.ok(await pressWords(`${ACCESS} [data-project]`, "Ask each time"));
   await until(`globalThis.__vault.sent.some(([c]) => c === "secret.set_policy")`);
   const [grant] = Object.values((await sent("secret.set_policy"))[0].projects);
   assert.deepEqual([grant.mode, grant.max_amount_minor, grant.currency], ["ask_each_time", 20000, "EUR"]);
@@ -688,7 +1171,7 @@ test("with the line down from the start, the list says so calmly, and fills once
   assert.ok(!(await has('[data-vault="fault"]')), "nothing is wrong with the vault");
   await world({ line: "open" });
   await run("void globalThis.__vaultLine()");
-  assert.ok(await until(`document.querySelectorAll(".vt-table tbody tr").length === 100`));
+  assert.ok(await until(`document.querySelectorAll(".vt-r").length === 60`));
   assert.ok(!(await has('[data-vault="away"]')));
 });
 
@@ -880,7 +1363,7 @@ test("r4 P2: so does a project's limit, though the hub keeps the projects in ano
   await allow("Accounting");
   assert.ok(await until(`globalThis.__vault.workspace.rev === 1`));
   await allow("pill");
-  const cap = await run(`"#" + [...document.querySelectorAll('${ACCESS} [data-project]')].find((r) => r.textContent.includes("pill")).querySelector("input").id`);
+  const cap = await run(`"#" + [...document.querySelectorAll('${ACCESS} [data-project]')].find((r) => r.textContent.includes("pill")).nextElementSibling.querySelector(".vt-amt").id`);
   await click(cap);
   await typeSlowly("50", 60);
   assert.ok(await until(`globalThis.__vault.workspace.rev === 2`));
@@ -965,8 +1448,8 @@ const sentNames = async () => JSON.parse(await run("JSON.stringify(globalThis.__
 
 test("sync off: no source, state, strip or sheet is drawn, and none of its commands can be reached", async () => {
   await open({ gate: "off" });
-  assert.deepEqual(await run(`[...document.querySelectorAll(".vt-tab .um-int-tab-t")].map((t) => t.textContent)`), ["All", "Passwords", "Cards", "Keys"]);
-  for (const sel of [".vt-strip", ".vt-c-src", ".vt-c-st", ".vt-filter-d", ".vt-filter-b", "[data-sync]"]) assert.ok(!(await has(sel)), sel);
+  assert.deepEqual(await run(`[...document.querySelectorAll(".vt-tab .um-int-tab-t")].map((t) => t.textContent)`), ["All", "Passwords", "Keys", "Cards"]);
+  for (const sel of [".vt-strip", ".vt-c-src", ".vt-r-st", ".vt-filter-d", "[data-sync]"]) assert.ok(!(await has(sel)), sel);
   await click(".vt-add-b");
   await until(`document.querySelector(".u-menu-i")`);
   assert.deepEqual(await run(`[...document.querySelectorAll(".u-menu-i")].map((x) => x.textContent.trim())`), ["Password", "Card", "API key", "One-time code"]);
@@ -974,20 +1457,22 @@ test("sync off: no source, state, strip or sheet is drawn, and none of its comma
   // None connected either: still nothing offers to connect one.
   await open({ gate: "off", nosources: "1" });
   assert.ok(!(await has('[data-vault="connect"]')));
-  // A source's own address is the list; a conflicted login has no Resolve, no Edit, no Delete (the hub would delete it in
-  // its manager), nothing of its source and no Access.
+  // A source's own address is the list; a synced login has no Resolve, no Edit, no Delete (the hub would delete it in its
+  // manager), nothing of its source and no Access. The owner's own is changed and deleted here all the same.
   await open({ gate: "off", src: "vs_1p01" });
   assert.ok((await has(".vt-table")) && !(await has('[data-vault="source-head"]')));
   for (const path of ["1p/github", "kpx/stripe-0", "bw/old-forum", "GITHUB_LOGIN"]) {
     await open({ gate: "off", kept: "1", path });
     assert.ok(await has('[data-vault="entry-head"]'), path);
-    for (const sel of [".vt-resolve", ".vt-edit-b", '[data-vault="provenance"]', '[data-vault="access"]']) assert.ok(!(await has(sel)), `${path}: ${sel}`);
-    assert.equal(await has(".us-danger"), !/^(1p|kpx)/.test(path), `${path}: Delete only where it is the owner's own`);
+    const own = !/^(1p|kpx)/.test(path);
+    for (const sel of [".vt-resolve", '[data-vault="provenance"]', '[data-vault="access"]']) assert.ok(!(await has(sel)), `${path}: ${sel}`);
+    assert.equal(await has(".vt-edit-b"), own, `${path}: Edit only where it is the owner's own`);
+    assert.equal(await deletes(), own, `${path}: Delete only where it is the owner's own`);
     for (const c of await sentNames()) assert.ok(!FORBIDDEN.test(c), c);
   }
   // Everything there is to press on the list, pressed: nothing of a source's goes out.
   await open({ gate: "off" });
-  await run(`(() => { for (const b of [...document.querySelectorAll(".vt-area button")]) if (!b.closest("tbody")) b.click(); return true; })()`);
+  await run(`(() => { for (const b of [...document.querySelectorAll(".vt-area button")]) if (!b.closest("tbody") && !b.closest(".vt-bulk")) b.click(); return true; })()`);
   await sleep(300);
   for (const c of await sentNames()) assert.ok(!FORBIDDEN.test(c), c);
 });
@@ -1005,7 +1490,9 @@ test("sync off: a card, a secret and a one-time code are added, allowed and dele
   await until(`globalThis.__vault.sent.some(([c]) => c === "secret.set_policy")`);
   assert.equal((await sent("secret.set_policy"))[0].assistant.mode, "ask_each_time");
   await open({ gate: "off", path: "AWS_ROOT_TOTP", delay: LATE });
-  await click(".us-danger button");
+  await click(".vt-more-b");
+  await until(`document.querySelector(".u-menu-i.danger")`);
+  await click(".u-menu-i.danger");
   await until(`document.querySelector(".u-confirm")`);
   assert.ok(await pressWords(".u-confirm", "Delete secret"));
   await until(`globalThis.__vault.sent.some(([c]) => c === "secret.delete")`);

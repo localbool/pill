@@ -73,6 +73,12 @@
 //! credential; a job given secrets prints them, for the hub to hide. A profile's check passes; any other integration order is
 //! refused. Unset, it says none of it, as before.
 //!
+//! `PILL_STAND_IN_LOGINS=<file>`: it says it syncs password managers
+//! (`vault_sync`), each one the file names found ready, and answers a
+//! source's pull with that manager's items (`{"bitwarden": [ExternalItem,
+//! ...]}`), so the hub's own sync keeps them. It writes nothing back. The
+//! file is read anew at each pull. Unset, it says none of it, as before.
+//!
 //! `--auto <count>:<every_ms>` streams every turn the hub starts on its own,
 //! as soon as it is started: its start, `count` pieces of text one every
 //! `every_ms` (at least 1), all of one block, its end. A turn the hub sends
@@ -739,6 +745,17 @@ async fn read(node: Arc<Node>, mut incoming: futures_util::stream::SplitStream<W
                 });
                 continue;
             }
+            HubFrame::VaultSyncProbe(order) if logins().is_some() => {
+                use pill_proto::vault::{ProbeState, ProviderProbe};
+                let found = logins().unwrap_or_default().into_keys().filter(|p| order.provider.is_none_or(|only| only == *p)).map(|provider| ProviderProbe { provider, state: ProbeState::Ready, detail: None, supports_writeback: true, node: None }).collect();
+                let _ = node.send(&NodeFrame::VaultSyncProbed(pill_proto::wire::VaultSyncProbed { id: order.id.clone(), ok: true, found, error: None })).await;
+                continue;
+            }
+            HubFrame::VaultSyncPull(order) if logins().is_some() => {
+                let items = logins().and_then(|mut all| all.remove(&order.provider)).unwrap_or_default();
+                let _ = node.send(&NodeFrame::VaultSyncBatch(pill_proto::wire::VaultSyncBatch { id: order.id.clone(), ok: true, items, complete: true, supports_writeback: true, truncated: false, error: None, detail: None })).await;
+                continue;
+            }
             HubFrame::ToolResult(result) => {
                 node.threads.lock().unwrap().results.insert(result.call.clone(), (result.content.clone(), result.error.clone()));
             }
@@ -833,6 +850,12 @@ async fn read(node: Arc<Node>, mut incoming: futures_util::stream::SplitStream<W
 /// Whether it keeps vaults (`PILL_STAND_IN_VAULTS=1`).
 fn vaults() -> bool {
     std::env::var("PILL_STAND_IN_VAULTS").is_ok_and(|v| v == "1")
+}
+
+/// The made-up logins it syncs, by manager (`PILL_STAND_IN_LOGINS`): none
+/// where it is unset, or its file cannot be read.
+fn logins() -> Option<HashMap<pill_proto::vault::VaultProvider, Vec<pill_proto::vault::ExternalItem>>> {
+    serde_json::from_slice(&std::fs::read(std::env::var_os("PILL_STAND_IN_LOGINS")?).ok()?).ok()
 }
 
 /// How long an unlock whose credential starts with `hold` is thought about.
@@ -1178,6 +1201,7 @@ async fn main() {
                     .into_iter()
                     .flatten(),
             )
+            .chain(logins().is_some().then(|| pill_proto::vault::VAULT_SYNC_FEATURE.to_owned()))
             .chain(cua.then(|| [pill_proto::cua::CUA_FEATURE.to_owned(), pill_proto::remote_cua::REMOTE_CUA_FEATURE.to_owned()]).into_iter().flatten())
             .collect(),
         node: node_id.clone(),

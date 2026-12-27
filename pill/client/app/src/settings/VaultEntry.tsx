@@ -1,37 +1,45 @@
-// One entry's page, `#/settings/vault/<name>` (VC-3, VS-3R): what it is at its head (its mark, whose it is, that it is
-// sealed), its facts as one short list with every value on the same edge, where it came from in one strip, then who may
-// use it. No value is ever read back or shown: the page says "Sealed" where a password would stand.
+// One entry in full (VC-3, VS-3R, VUX-1): `EntryDetail`, in the panel beside the vault's table and, on a phone, on a page of
+// its own (`VaultEntryPage`, `#/settings/vault/<name>`). What it is at its head; then its facts as one list on three
+// edges, each a name, a value and what a press does with that value (Copy; Edit or Replace beside the one that is sealed);
+// then who may use it. No value is ever read back or shown: "Sealed" stands where one would.
 //
 // A synced login says its source, its state, its direction and when it last came in; one changed on both sides leads
-// with its conflict. It is edited here only where its manager takes the change (`loginEdits`), and deleted here only
-// where the delete reaches its manager too (`loginDeletes`), or where it is the owner's own.
+// with its conflict. It is changed here only where its manager takes the change (`loginEdits`), and deleted here only
+// where the delete reaches its manager too (`loginDeletes`). What Pill keeps itself is the owner's to change and delete
+// whatever its kind, with password manager sync on or off.
 //
-// With password manager sync off (`vaultSyncEnabled`) the page is what it was before it: no Edit, no conflict, nothing of
-// a source, Access for cards alone. A synced login has no Delete either: the hub would delete it in its manager.
+// With sync off (`vaultSyncEnabled`) there is no conflict, nothing of a source, and Access for cards alone. A synced login
+// has no Edit and no Delete either: the hub would delete it in its manager.
 //
 // On a hub whose agents keep secrets (`agentWritesOn`, AVW-2), one an agent made says so, and who wrote it last; a login
 // and an agent's one-time code say who may use them whether or not sync is on; a key says who reaches it; and one with
 // earlier versions lists them (`VaultAuthor.tsx`).
 
-import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { KIND_NAMES, PROVIDER_INFO, buildLoginEdit, cardMetaOf, entryFacts, entryHosts, entryTitle, lastSyncWords, loginDeletes, loginDirection, loginEdits } from "@pill/sync";
-import type { VaultEntry } from "@pill/sync";
+import { KIND_NAMES, PROVIDER_INFO, buildLoginEdit, buildPayload, cardMetaOf, entryFacts, entryHosts, entryTitle, lastSyncWords, loginDeletes, loginDirection, loginEdits, payloadText } from "@pill/sync";
+import type { SecretFieldSpec, VaultEntry } from "@pill/sync";
 import { useModel } from "../model";
+import { phone } from "../route";
 import { Ic, str } from "../ui";
 import { Confirm, Sheet } from "../kit/Sheet";
 import { Btn } from "../kit/Button";
+import { Menu } from "../kit/Menu";
+import type { MenuLine } from "../kit/Menu";
 import { SealedSecretField } from "../kit/SealedSecretField";
 import type { SealedSecretFieldHandle } from "../kit/SealedSecretField";
 import { toast } from "../kit/Toast";
-import { LDanger, LEmpty, LPage } from "./DetailParts";
+import { LEmpty, LPage } from "./DetailParts";
 import type { GoTo } from "./Settings";
 import { plainWords } from "../shell/refusals";
-import { CardChip, Fact, HubAway, KindChip, NO_LINE, agentMade, agentWritesOn, lineUp, refreshVault, syncStateBad, syncStateWords, useLineAway, useNow, useSourcesIn, vaultEntries, vaultSourcesOf, vaultSyncEnabled } from "./vaultParts";
+import { CardChip, Fact, HubAway, NO_LINE, agentWritesOn, lineUp, refreshVault, syncStateBad, syncStateWords, useLineAway, useNow, useSourcesIn, vaultEntries, vaultSourcesOf, vaultSyncEnabled } from "./vaultParts";
 import { vaultSend } from "./vaultLock";
 import { EntryMark, ManagerGlyph } from "./vaultMarks";
 import { FieldWhy } from "./vaultForm";
-import { AccessSection } from "./VaultAccess";
+import { TypedSecretFields } from "../secret-form/TypedSecretFields";
+import type { TypedSecretHandle } from "../secret-form/TypedSecretFields";
+import { CopyBtn, VaultItem } from "./vaultItem";
+import { AccessSection, hasGrants } from "./VaultAccess";
 import { AuthorFacts, HistorySection, ScopeSection } from "./VaultAuthor";
 import { VaultConflictSheet } from "./VaultConflictSheet";
 
@@ -166,36 +174,146 @@ function EditLoginSheet(props: { entry: VaultEntry | null; /** Its manager takes
   );
 }
 
-export function VaultEntryPage(props: { name: string; go: GoTo }): JSX.Element {
+/** The fields a custom secret was kept with, by their keys: its labels are not kept, nor how each was typed. */
+const customFields = (e: VaultEntry): SecretFieldSpec[] => {
+  const keys = (e.meta as { field_keys?: unknown } | null)?.field_keys;
+  return (Array.isArray(keys) ? keys : []).filter((k): k is string => typeof k === "string" && !!k).map((key) => ({ key, label: key, input: "secret" }));
+};
+
+/** What a new value starts from: a one-time code's issuer and account, which the hub keeps as they are sent. Nothing sealed. */
+const startOf = (e: VaultEntry): Record<string, string> => {
+  const m = (e.meta ?? {}) as Record<string, unknown>;
+  return e.kind === "totp" ? { issuer: str(m.issuer), account: str(m.account) } : {};
+};
+
+/** A new value in place of the one kept, for every kind but a login (`EditLoginSheet`): sealed fields, sent once, under the same name and label. */
+function ReplaceSheet(props: { entry: VaultEntry | null; onClose: () => void }): JSX.Element {
+  let fields: TypedSecretHandle | undefined;
+  const [busy, setBusy] = createSignal(false, { ownedWrite: true });
+  const [why, setWhy] = createSignal("", { ownedWrite: true });
+  // Which opening a save belongs to, as `EditLoginSheet`'s.
+  let session = 0;
+  onCleanup(() => (session++, fields?.wipe()));
+  const close = () => {
+    session++;
+    fields?.wipe();
+    setBusy(false);
+    setWhy("");
+    props.onClose();
+  };
+  const save = async () => {
+    const e = props.entry;
+    if (!e || busy()) return;
+    const built = buildPayload(e.kind, fields?.read() ?? {}, customFields(e));
+    if (!built.ok) return void fields?.show(built.problems);
+    if (!lineUp()) return void setWhy(NO_LINE);
+    const mine = session;
+    setBusy(true);
+    setWhy("");
+    let no = "Not saved";
+    try {
+      const a = await vaultSend("secret.save", { name: e.name, kind: e.kind, ...(e.label ? { label: e.label } : {}), value: payloadText(built.payload), replace: true }).answer;
+      if (a.ok) {
+        void refreshVault(true);
+        toast({ text: `${entryTitle(e)} replaced` });
+        if (mine === session) close();
+        return;
+      }
+      no = plainWords(str((a as { reason?: unknown }).reason), no) || no;
+    } catch {
+      no = "Not sent. Enter it again.";
+    }
+    if (mine !== session) return void toast({ text: `${entryTitle(e)} not replaced`, tone: "fault" });
+    fields?.wipe();
+    setBusy(false);
+    setWhy(no);
+  };
+  return (
+    <Sheet
+      open={!!props.entry}
+      title="Replace value"
+      onClose={close}
+      class="vt-add vt-replace"
+      initialFocus=".vt-replace .vf-in"
+      foot={
+        <>
+          <Btn onClick={close}>Cancel</Btn>
+          <Btn kind="pri" aria-busy={busy() ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} onClick={() => void save()}>
+            {busy() ? "Replacing" : "Replace"}
+          </Btn>
+        </>
+      }
+    >
+      <div class="vt-add-f">
+        <Show when={props.entry}>
+          {(e) => (
+            <>
+              <p class="vt-whose">
+                <VaultItem e={e()} size={32} />
+              </p>
+              <TypedSecretFields kind={e().kind} fields={customFields(e())} start={startOf(e())} id="vt-rp" busy={busy()} handleRef={(h) => (fields = h)} onEnter={() => void save()} />
+            </>
+          )}
+        </Show>
+        <p class="u-note fault" role="alert" hidden={!why()}>
+          <Ic i="i-fault" class="u-ic" />
+          <span>{why()}</span>
+        </p>
+      </div>
+    </Sheet>
+  );
+}
+
+/** Where a secret value would stand: that it is kept, and never shown. */
+function Sealed(): JSX.Element {
+  return (
+    <span class="vt-sealed">
+      <Ic i="i-lock" class="u-ic" />
+      Sealed
+    </span>
+  );
+}
+
+/** A username read whole. An address too long for its line goes on after its @, never in the middle of a word. */
+function Address(props: { text: string }): JSX.Element {
+  const at = () => props.text.indexOf("@") + 1;
+  return (
+    <span>
+      {props.text.slice(0, at())}
+      <wbr />
+      {props.text.slice(at())}
+    </span>
+  );
+}
+
+/** An entry in full. `tools`: what ends its head where it stands beside the table (the one before, the one after, Close). */
+export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.Element }): JSX.Element {
   const m = useModel();
-  if (vaultEntries() === null) void refreshVault();
-  // Agents write in the background: opened with what was read before, it is read again, by the app's own doing.
-  else if (agentWritesOn()) void refreshVault(true, { passive: true });
-  const entry = createMemo(() => (vaultEntries() ?? []).find((e) => e.name === props.name) ?? null);
+  const entry = () => props.entry;
   const source = createMemo(() => {
-    const id = entry()?.source_id;
+    const id = entry().source_id;
     return id ? (vaultSourcesOf(m.workspace()).find((x) => x.id === id) ?? null) : null;
   });
-  const isLogin = () => entry()?.kind === "password";
-  const isCard = () => entry()?.kind === "card";
-  const synced = () => !!entry()?.source_id;
-  const gone = () => entry()?.sync_state === "tombstoned" || entry()?.upstream_deleted === true;
-  const conflict = () => vaultSyncEnabled() && entry()?.sync_state === "conflict";
+  const isLogin = () => entry().kind === "password";
+  const isCard = () => entry().kind === "card";
+  const synced = () => !!entry().source_id;
+  const gone = () => entry().sync_state === "tombstoned" || entry().upstream_deleted === true;
+  const conflict = () => vaultSyncEnabled() && entry().sync_state === "conflict";
   const sourcesIn = useSourcesIn();
-  const away = useLineAway();
   // A synced login whose source is gone is the owner's own again (gone, never only not read yet); one its manager will not
   // take a delete of (pull only, Apple Passwords) is deleted there alone.
-  const deletable = () => !synced() || (vaultSyncEnabled() && (source() ? !entry()!.read_only && loginDeletes(source()) : sourcesIn()));
+  const deletable = () => !synced() || (vaultSyncEnabled() && (source() ? !entry().read_only && loginDeletes(source()) : sourcesIn()));
   const clock = useNow();
-  // Changed here: a login kept by hand, or one whose manager takes the change back (`loginEdits`: never pull only, live
-  // fetched, or 1Password's, which a write would cost its passkey). What the sheet cannot show (notes, a code key), the hub
-  // carries over.
-  const editable = () => vaultSyncEnabled() && isLogin() && !gone() && !conflict() && (!synced() || (!entry()!.read_only && loginEdits(source()) !== "none"));
-  // The entry as it was when Edit was pressed: one read again meanwhile (its page just opened, a source that synced) never
-  // writes over what is being typed.
-  const [editing, setEditing] = createSignal<VaultEntry | null>(null);
-  const [resolving, setResolving] = createSignal(false);
-  const [deleting, setDeleting] = createSignal(false);
+  // Changed here: whatever Pill keeps itself, of any kind; a synced login only where its manager takes the change back
+  // (`loginEdits`: never pull only, live fetched, or 1Password's, which a write would cost its passkey). What a login's sheet
+  // cannot show (notes, a code key), the hub carries over; of any other kind it keeps what is sent (`startOf`).
+  const editable = () => !gone() && !conflict() && (!synced() || (vaultSyncEnabled() && !entry().read_only && loginEdits(source()) !== "none"));
+  const [sheet, setSheet] = createSignal<"" | "resolve" | "delete">("");
+  // The entry as it was when Edit or Replace was pressed: one read again meanwhile (an agent's write, a source that synced)
+  // never writes over what is being typed.
+  const [changing, setChanging] = createSignal<VaultEntry | null>(null);
+  // A key has no grants: who reaches it is who may use it. A synced one is the workspace's, and stays so.
+  const scope = () => (agentWritesOn() && !synced() && ["api_key", "generic", "custom"].includes(entry().kind) ? entry().owner : undefined);
   const [delBusy, setDelBusy] = createSignal(false);
   const [delWhy, setDelWhy] = createSignal("");
   // Which opening of Delete an answer belongs to: one that comes after Cancel, or once the page is left, is said where the
@@ -204,13 +322,12 @@ export function VaultEntryPage(props: { name: string; go: GoTo }): JSX.Element {
   onCleanup(() => session++);
   const shut = () => {
     session++;
-    setDeleting(false);
+    setSheet("");
     setDelBusy(false);
     setDelWhy("");
   };
   const del = async () => {
     const e = entry();
-    if (!e) return;
     if (!lineUp()) return void setDelWhy(NO_LINE);
     const called = entryTitle(e);
     let mine = session;
@@ -224,11 +341,10 @@ export function VaultEntryPage(props: { name: string; go: GoTo }): JSX.Element {
         if (mine === session) {
           shut();
           mine = session;
-          // The list it goes to is read first, so the login is never seen in it again.
+          // Gone from the list only once that is read again; the address goes first, so it is never one that is not found.
+          props.go("vault", [], { replace: !phone() });
           await read;
-        }
-        if (mine === session) props.go("vault");
-        else toast({ text: `${called} deleted` });
+        } else toast({ text: `${called} deleted` });
         return;
       }
       no = plainWords(str((a as { reason?: unknown }).reason), no) || no;
@@ -239,183 +355,202 @@ export function VaultEntryPage(props: { name: string; go: GoTo }): JSX.Element {
     setDelBusy(false);
     setDelWhy(no);
   };
-  const meta = () => (entry()?.meta ?? {}) as Record<string, unknown>;
-  const hosts = () => (entry() ? entryHosts(entry()!) : []);
-  // The page's title says its name: the head says whose it is or which (a username, a card), then where or until when.
-  const facts = createMemo(() => (entry() ? entryFacts(entry()!) : { account: "", detail: "", code: false }));
-  const main = () => facts().account || (isLogin() ? facts().detail : "") || KIND_NAMES[entry()!.kind];
-  const under = () => (isCard() && facts().detail ? `Expires ${facts().detail}` : facts().detail !== main() ? facts().detail : "");
-  // Who may use it: a card's, a login's, and an agent's one-time code's. A synced login follows its source's default: it is
-  // drawn once that is known, never guessed.
-  const granted = () => {
-    const e = entry();
-    if (!e) return false;
-    // With sync off its source is not known here, though the hub still goes by it: nothing is said of a synced one.
-    if (isLogin()) return synced() ? vaultSyncEnabled() && (!!source() || sourcesIn()) : vaultSyncEnabled() || agentWritesOn();
-    return isCard() || (e.kind === "totp" && agentMade(e));
-  };
-  // A key has no grants: who reaches it is who may use it. A synced one is the workspace's, and stays so.
-  const scope = () => {
-    const e = entry();
-    return e && agentWritesOn() && !synced() && ["api_key", "generic", "custom"].includes(e.kind) ? e.owner : undefined;
-  };
+  const meta = () => (entry().meta ?? {}) as Record<string, unknown>;
+  const hosts = () => entryHosts(entry());
+  const facts = createMemo(() => entryFacts(entry()));
+  const kind = () => KIND_NAMES[entry().kind];
+  // On a page of its own the bar over it says its name: the head says what it is, and whose or which is said once, below.
+  const main = () => (phone() ? kind() : entryTitle(entry()));
   const noun = () => (isCard() ? "card" : isLogin() ? "login" : "secret");
+  const more = (): MenuLine[] => [
+    ...(source() ? [{ value: "source", label: `Open ${source()!.label}`, icon: "i-loop" }] : []),
+    ...(source() && deletable() ? (["-"] as const) : []),
+    ...(deletable() ? [{ value: "delete", label: `Delete ${noun()}`, icon: "i-trash", danger: true }] : []),
+  ];
+  const act = (v: string) => (v === "delete" ? setSheet("delete") : props.go("vault", ["sources", source()!.id]));
+  /** The press beside what is sealed: a new one in its place. */
+  const change = () => (
+    <Show when={editable()}>
+      <Btn class="vt-edit-b" onClick={() => setChanging(entry())}>
+        {isLogin() ? "Edit" : "Replace"}
+      </Btn>
+    </Show>
+  );
+  return (
+    <div class="vt-detail" data-detail={entry().name}>
+      <header class="vt-head" data-vault="entry-head">
+        <EntryMark entry={entry()} size={44} />
+        <div class="vt-head-t">
+          <h2 class="vt-head-n">{main()}</h2>
+          <Show when={main() !== kind()}>
+            <p class="vt-head-s">{kind()}</p>
+          </Show>
+        </div>
+        <div class="vt-head-a">
+          <Show when={more().length}>
+            <Menu label={`More for ${entryTitle(entry())}`} triggerClass="u-ib vt-more-b" trigger={<Ic i="i-more" class="u-ic" />} items={more()} onSelect={act} align="end" />
+          </Show>
+          {props.tools}
+        </div>
+      </header>
+
+      <Show when={conflict()}>
+        <section class="vt-strip" data-vault="conflict" aria-label="Conflict">
+          <span class="vt-strip-t">
+            <span class="vt-strip-n fault">Conflict</span>
+            <span class="vt-strip-s">{`Pill and ${source()?.label ?? "its source"} differ`}</span>
+          </span>
+          <Btn kind="pri" class="vt-strip-b vt-resolve" onClick={() => setSheet("resolve")}>
+            Resolve
+          </Btn>
+        </section>
+      </Show>
+
+      <dl class="vt-facts" data-vault="facts">
+        <Fact name="Agents ask for" end={<CopyBtn text={entry().name} label={`Copy ${entry().name}`} />}>
+          <code class="vt-nm">{entry().name}</code>
+        </Fact>
+        <Show when={isLogin()}>
+          <Show when={str(meta().username)}>
+            {(user) => (
+              <Fact name="Username" end={<CopyBtn text={user()} label="Copy username" />}>
+                <Address text={user()} />
+              </Fact>
+            )}
+          </Show>
+          <Fact name="Password" end={change()}>
+            <Sealed />
+          </Fact>
+          <Show when={meta().has_totp === true}>
+            <Fact name="One-time code">
+              <Sealed />
+            </Fact>
+          </Show>
+          <Show when={hosts().length}>
+            <Fact name={hosts().length > 1 ? "Websites" : "Website"}>{hosts().join(", ")}</Fact>
+          </Show>
+        </Show>
+        <Show when={isCard()}>
+          <Show when={cardMetaOf(entry().meta)}>
+            {(c) => (
+              <>
+                <Fact name="Card">
+                  <span class="num">{facts().account}</span>
+                </Fact>
+                <Fact name="Expires">
+                  <span class="num">{facts().detail}</span>
+                </Fact>
+                <Show when={c().cardholder}>
+                  <Fact name="Cardholder">{c().cardholder}</Fact>
+                </Show>
+              </>
+            )}
+          </Show>
+          <Fact name="Number, CVV" end={change()}>
+            <Sealed />
+          </Fact>
+        </Show>
+        <Show when={entry().kind === "totp"}>
+          <Show when={str(meta().issuer)}>
+            <Fact name="Issuer">{str(meta().issuer)}</Fact>
+          </Show>
+          <Show when={str(meta().account)}>
+            <Fact name="Account">{str(meta().account)}</Fact>
+          </Show>
+          <Fact name="Code">
+            <span class="num">{`${Number(meta().digits) || 6} digits, every ${Number(meta().period) || 30}s`}</span>
+          </Fact>
+          <Fact name="Key" end={change()}>
+            <Sealed />
+          </Fact>
+        </Show>
+        <Show when={!isLogin() && !isCard() && entry().kind !== "totp"}>
+          <Show when={customFields(entry()).length}>
+            <Fact name="Fields">
+              {customFields(entry())
+                .map((f) => f.key)
+                .join(", ")}
+            </Fact>
+          </Show>
+          <Fact name="Value" end={change()}>
+            <Sealed />
+          </Fact>
+        </Show>
+        <AuthorFacts entry={entry()} />
+      </dl>
+
+      <Show when={vaultSyncEnabled() && synced()}>
+        <dl class="vt-facts" data-vault="provenance" aria-label="Sync">
+          <Fact name="Source">
+            <Show when={source()} fallback={entry().provider ? PROVIDER_INFO[entry().provider!].name : "Gone"}>
+              {(s) => (
+                <button type="button" class="vt-stat-b" data-detail-key={`vault:src:${s().id}`} onClick={() => props.go("vault", ["sources", s().id])}>
+                  <ManagerGlyph provider={s().provider} />
+                  <span class="vt-stat-t">{s().label}</span>
+                  <Ic i="i-chev" class="ic s" />
+                </button>
+              )}
+            </Show>
+          </Fact>
+          <Fact name="Sync">
+            <span class={syncStateBad(entry().sync_state) ? "fault" : undefined}>{syncStateWords(entry().sync_state) || "Synced"}</span>
+            <span class="num">{lastSyncWords(entry().synced_at, clock())}</span>
+            <span>{loginDirection(source(), entry())}</span>
+          </Fact>
+        </dl>
+      </Show>
+
+      {/* A synced login follows its source's default: who may use it is drawn once that is known, never guessed. */}
+      <Show when={hasGrants(entry()) && (!synced() || !!source() || sourcesIn())}>
+        <AccessSection entry={entry()} source={source()} />
+      </Show>
+      <Show when={scope()}>{(owner) => <ScopeSection entry={entry()} owner={owner()} />}</Show>
+      <Show when={agentWritesOn() && entry().history_count}>
+        <HistorySection entry={entry()} />
+      </Show>
+
+      {/* A pull-only synced login is deleted in its manager, never here (the hub refuses it). */}
+      <Confirm
+        open={sheet() === "delete"}
+        title={`Delete ${entryTitle(entry())}?`}
+        lead={synced() && source() ? `It leaves the vault and ${PROVIDER_INFO[source()!.provider].name}.` : "It leaves the vault with its permissions. Nothing can bring it back."}
+        ok={`Delete ${noun()}`}
+        danger
+        busy={delBusy()}
+        why={delWhy()}
+        onOk={() => void del()}
+        onCancel={shut}
+      >
+        <Show when={isCard() && cardMetaOf(entry().meta)}>
+          {(c) => (
+            <p class="vt-del-c">
+              <CardChip meta={c()} />
+            </p>
+          )}
+        </Show>
+      </Confirm>
+      <EditLoginSheet entry={changing()?.kind === "password" ? changing() : null} passwordOnly={synced() && loginEdits(source()) === "password"} onClose={() => setChanging(null)} />
+      <ReplaceSheet entry={changing() && changing()!.kind !== "password" ? changing() : null} onClose={() => setChanging(null)} />
+      <VaultConflictSheet entry={sheet() === "resolve" ? entry() : null} onClose={() => setSheet("")} />
+    </div>
+  );
+}
+
+/** An entry's own page, on a phone. */
+export function VaultEntryPage(props: { name: string; go: GoTo }): JSX.Element {
+  // Agents write in the background: opened with what was read before, it is read again, by the app's own doing. (Beside the
+  // table the list reads as each is opened, `VaultList`: never twice.)
+  if (vaultEntries() === null) void refreshVault();
+  else if (agentWritesOn()) void refreshVault(true, { passive: true });
+  const entry = createMemo(() => (vaultEntries() ?? []).find((e) => e.name === props.name) ?? null);
+  const away = useLineAway();
   return (
     <LPage label={props.name} wide>
       <div class="vt-col">
         <Show when={entry()} fallback={<Show when={vaultEntries() !== null} fallback={<Show when={away()}>{<HubAway />}</Show>}>{<LEmpty text="Not found" />}</Show>}>
-          {(e) => (
-            <>
-              <header class="vt-head" data-vault="entry-head">
-                <EntryMark entry={e()} size={44} />
-                <div class="vt-head-t">
-                  <h2 class="vt-head-n">{main()}</h2>
-                  <Show when={under()}>
-                    <p class="vt-head-s">{under()}</p>
-                  </Show>
-                </div>
-                <div class="vt-head-a">
-                  <Show when={conflict()}>
-                    <Btn kind="pri" class="vt-resolve" onClick={() => setResolving(true)}>
-                      Resolve conflict
-                    </Btn>
-                  </Show>
-                  <Show when={editable()}>
-                    <Btn icon="i-edit" class="vt-edit-b" onClick={() => setEditing(e())}>
-                      Edit
-                    </Btn>
-                  </Show>
-                </div>
-              </header>
-
-              <dl class="vt-facts" data-vault="facts">
-                <Fact name="Kind">
-                  <KindChip kind={e().kind} />
-                </Fact>
-                <Show when={isCard() && cardMetaOf(e().meta)}>
-                  {(c) => (
-                    <Show when={c().cardholder}>
-                      <Fact name="Cardholder">{c().cardholder}</Fact>
-                    </Show>
-                  )}
-                </Show>
-                <Show when={isLogin()}>
-                  <Fact name="Password">
-                    <Sealed />
-                  </Fact>
-                  <Show when={meta().has_totp === true}>
-                    <Fact name="One-time code">
-                      <Sealed />
-                    </Fact>
-                  </Show>
-                  <Show when={hosts().length > 1}>
-                    <Fact name="Websites">
-                      <ul class="vt-sites">
-                        <For each={hosts()}>{(h) => <li>{h}</li>}</For>
-                      </ul>
-                    </Fact>
-                  </Show>
-                </Show>
-                <Show when={e().kind === "totp"}>
-                  <Show when={str(meta().issuer)}>
-                    <Fact name="Issuer">{str(meta().issuer)}</Fact>
-                  </Show>
-                  <Fact name="Code">
-                    <span class="num">{`${Number(meta().digits) || 6} digits, every ${Number(meta().period) || 30}s`}</span>
-                  </Fact>
-                </Show>
-                <Show when={e().kind === "custom" && Array.isArray(meta().field_keys)}>
-                  <Fact name="Fields">{(meta().field_keys as string[]).join(", ")}</Fact>
-                </Show>
-                <Show when={!isLogin()}>
-                  <Fact name={isCard() ? "Card number" : e().kind === "totp" ? "Key" : "Value"}>
-                    <Sealed />
-                  </Fact>
-                </Show>
-                <Fact name="Agents ask for">
-                  <code class="vt-nm">{e().name}</code>
-                </Fact>
-                <AuthorFacts entry={e()} />
-              </dl>
-
-              <Show when={vaultSyncEnabled() && synced()}>
-                <dl class="vt-stats" data-vault="provenance" aria-label="Sync">
-                  <div>
-                    <dt>Source</dt>
-                    <dd>
-                      <Show when={source()} fallback={e().provider ? PROVIDER_INFO[e().provider!].name : "Gone"}>
-                        {(s) => (
-                          <button type="button" class="vt-stat-b" data-detail-key={`vault:src:${s().id}`} onClick={() => props.go("vault", ["sources", s().id])}>
-                            <ManagerGlyph provider={s().provider} />
-                            <span class="vt-stat-t">{s().label}</span>
-                            <Ic i="i-chev" class="ic s" />
-                          </button>
-                        )}
-                      </Show>
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Status</dt>
-                    <dd class={syncStateBad(e().sync_state) ? "fault" : undefined}>{syncStateWords(e().sync_state) || "Synced"}</dd>
-                  </div>
-                  <div>
-                    <dt>Direction</dt>
-                    <dd>{loginDirection(source(), e())}</dd>
-                  </div>
-                  <div>
-                    <dt>Last sync</dt>
-                    <dd class="num">{lastSyncWords(e().synced_at, clock())}</dd>
-                  </div>
-                </dl>
-              </Show>
-
-              <Show when={granted()}>
-                <AccessSection entry={e()} source={source()} />
-              </Show>
-              <Show when={scope()}>{(owner) => <ScopeSection entry={e()} owner={owner()} />}</Show>
-              <Show when={agentWritesOn() && e().history_count}>
-                <HistorySection entry={e()} />
-              </Show>
-
-              {/* A pull-only synced login is deleted in its manager, never here (the hub refuses it). */}
-              <Show when={deletable()}>
-                <LDanger label={`Delete ${noun()}`} onPress={() => setDeleting(true)} />
-              </Show>
-              <Confirm
-                open={deleting()}
-                title={`Delete ${entryTitle(e())}?`}
-                lead={synced() && source() ? `It leaves the vault and ${PROVIDER_INFO[source()!.provider].name}.` : "It leaves the vault with its permissions. Nothing can bring it back."}
-                ok={`Delete ${noun()}`}
-                danger
-                busy={delBusy()}
-                why={delWhy()}
-                onOk={() => void del()}
-                onCancel={shut}
-              >
-                <Show when={isCard() && cardMetaOf(e().meta)}>
-                  {(c) => (
-                    <p class="vt-del-c">
-                      <CardChip meta={c()} />
-                    </p>
-                  )}
-                </Show>
-              </Confirm>
-              <EditLoginSheet entry={editing()} passwordOnly={synced() && loginEdits(source()) === "password"} onClose={() => setEditing(null)} />
-              <VaultConflictSheet entry={resolving() ? e() : null} onClose={() => setResolving(false)} />
-            </>
-          )}
+          {(e) => <EntryDetail entry={e()} go={props.go} />}
         </Show>
       </div>
     </LPage>
-  );
-}
-
-/** Where a secret value would stand: that it is kept, and never shown. */
-function Sealed(): JSX.Element {
-  return (
-    <span class="vt-sealed">
-      <Ic i="i-lock" class="u-ic" />
-      Sealed
-    </span>
   );
 }

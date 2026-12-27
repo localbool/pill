@@ -1,0 +1,342 @@
+/* vault-item.css (VUX-1): a vault item as it is told apart wherever one is named (`.vi`, settings/vaultItem.tsx), and the
+   finder an ask picks one from (`.vfd`, asks/VaultFinder.tsx). Loaded after secret.css, vault.css and vault-password.css.
+   Tokens only: flat tone steps, every control a pill, no box border, no shadow. */
+
+/* ── an item: its mark, what it is called, then whose or which ────────────────────────────────────────────────── */
+/* The mark's tile steps off whatever it stands on: a page, a panel, a picked row. */
+.um-int-ic.um-int-ic.vt-mk {
+  background: color-mix(in srgb, var(--u-text) 9%, transparent);
+}
+.vi {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: start;
+}
+.vi-n {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.vi-t {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--u-text);
+  font: var(--u-t-name);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The name is what it is found by: the word beside it takes only the room the name leaves, down to a few letters, and the
+   name is cut after that. */
+.vi-tag {
+  flex: 1 1 0;
+  min-width: min(56px, 100%);
+  max-width: max-content;
+  padding: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: var(--u-r-pill);
+  background: color-mix(in srgb, var(--u-text) 10%, transparent);
+  color: var(--u-text);
+  font: var(--u-t-small);
+  line-height: 18px;
+}
+/* A fact there is no room for goes whole (it wraps out of the one line), never cut to a few letters. */
+.vi-s {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  height: 16px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.vi-s > * {
+  flex: 0 1 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vi-s > code {
+  font: 400 12px/16px var(--u-mono);
+  font-variant-ligatures: none;
+}
+.vi-from {
+  display: inline-flex;
+  color: var(--u-text-2);
+}
+/* One an ask names: a row of its own, no wider than its words. */
+.vi-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+/* ── the finder ───────────────────────────────────────────────────────────────────────────────────────────────────
+   One tone step whose outer edge is the facts' and the toggle's. Inside it two edges alone: the marks', which the search's
+   magnifier, the first kind and each heading stand on, and the names', which what is typed starts on. */
+.vfd {
+  --vfd-in: 12px;
+  --vfd-row: 48px;
+  --vfd-peek: 28px;
+  container: vfd / inline-size;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--u-r-window);
+  background: var(--u-step);
+}
+.vfd-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-block: 4px;
+  padding-inline: 0 var(--vfd-in);
+}
+.vfd-f {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 20px;
+  box-sizing: border-box;
+  min-width: 0;
+  height: 40px;
+  /* The magnifier in the middle of the marks under it. */
+  padding-inline-start: calc(var(--vfd-in) + 8px);
+  color: var(--u-text-2);
+  cursor: text;
+}
+.vfd-f > .u-ic {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.vfd-f > input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  appearance: none;
+}
+.vfd-f > input::placeholder {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  opacity: 1;
+}
+.vfd-f > input::-webkit-search-cancel-button {
+  display: none;
+}
+.vfd-f:focus-within > .u-ic {
+  color: var(--u-text);
+}
+.vfd-n {
+  flex: none;
+  font: var(--u-t-small);
+}
+.vfd-k {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+.vfd-kb {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.vfd-kb > .num {
+  font: var(--u-t-small);
+}
+.vfd-kb[aria-pressed="true"] {
+  background-color: color-mix(in srgb, var(--u-text) 14%, transparent);
+  color: var(--u-text);
+}
+.vfd-kb:focus-visible {
+  background-color: color-mix(in srgb, var(--u-text) 20%, transparent);
+  color: var(--u-text);
+}
+/* A few whole rows and the name of the one after them, going out in the panel's own tone: it reads as more, wherever the
+   list ends. Two headings are one row's height, so the cut falls there with them or without, in a card and on a page. The
+   wheel goes on to the page at either end. */
+.vfd-l {
+  max-height: clamp(172px, 29dvh, 312px);
+  max-height: calc(round(down, clamp(172px, 29dvh, 312px), var(--vfd-row)) + var(--vfd-peek));
+  padding: 0 calc(var(--vfd-in) - 8px) 4px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--u-text) 18%, transparent) transparent;
+}
+.vfd[data-inline] .vfd-l {
+  max-height: calc(4 * var(--vfd-row) + var(--vfd-peek));
+}
+.vfd-l:is([data-fade="end"], [data-fade="both"]) {
+  --vfd-end: 24px;
+}
+.vfd-l:is([data-fade="start"], [data-fade="both"]) {
+  --vfd-start: 12px;
+}
+.vfd-l[data-fade]:not([data-fade=""]) {
+  mask-image: linear-gradient(to bottom, transparent, var(--u-text) var(--vfd-start, 0px), var(--u-text) calc(100% - var(--vfd-end, 0px)), transparent);
+}
+:is(.bd, .u-kit, .pd) .vfd .vfd-g,
+.vfd .vfd-g {
+  box-sizing: border-box;
+  height: calc(var(--vfd-row) / 2);
+  margin: 0;
+  padding: 6px 8px 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.vfd-r {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--vfd-row);
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--u-r-panel);
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.vfd-r[data-lit] {
+  background: color-mix(in srgb, var(--u-text) 8%, transparent);
+}
+.vfd-r[aria-selected="true"] {
+  background: color-mix(in srgb, var(--u-text) 13%, transparent);
+}
+@media (hover: hover) {
+  .vfd-r:not([aria-selected="true"]):hover,
+  .vfd-kb:not([aria-pressed="true"]):hover {
+    background-color: color-mix(in srgb, var(--u-text) 6%, transparent);
+    color: var(--u-text);
+  }
+}
+.vfd-ok {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.vfd .vfd-0 {
+  margin: 0;
+  padding: 12px 8px 16px;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  overflow-wrap: anywhere;
+}
+/* The rest, and that names are all there is: their words on the names' edge, their marks on the marks' middle. */
+.vfd-all,
+.vfd .vfd-w {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  padding-block: 0;
+  padding-inline: calc(var(--vfd-in) + 44px) calc(var(--vfd-in) + 8px);
+  border: 0;
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+.vfd-all {
+  justify-content: space-between;
+  cursor: pointer;
+}
+.vfd-all > .u-ic {
+  width: 14px;
+  height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
+  color: var(--u-text-2);
+}
+.vfd-all[aria-expanded="true"] > .u-ic {
+  transform: rotate(180deg);
+}
+.vfd .vfd-w {
+  gap: 10px;
+  min-height: 36px;
+  padding-inline-start: calc(var(--vfd-in) + 8px);
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.vfd-w > .u-ic {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-inline-end: 10px;
+}
+.vfd-w > span:first-of-type {
+  color: var(--u-text);
+}
+/* With no room for both on a line the kinds go under the search, the first on the marks' edge. */
+@container vfd (max-width: 619px) {
+  .vfd-h {
+    flex-wrap: wrap;
+    gap: 0;
+    padding-bottom: 2px;
+  }
+  .vfd-f {
+    flex-basis: 100%;
+  }
+  .vfd-k {
+    flex: 1 1 100%;
+    min-width: 0;
+    padding-inline-start: var(--vfd-in);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+}
+@media (pointer: coarse) {
+  .vfd-f {
+    height: 44px;
+  }
+  /* Painted 36 in the 44 a finger meets, as Settings' pills are. */
+  .vfd-kb {
+    height: 44px;
+    padding-inline: 12px;
+    border-block: 5px solid transparent;
+    border-radius: 17px/22px;
+    background-clip: padding-box;
+  }
+  .vfd {
+    --vfd-row: 52px;
+    --vfd-peek: 30px;
+  }
+}
+/* On a phone it is no scroller: its rows stand in the page. */
+html[data-u-at="phone"] .vfd-l,
+html[data-u-at="phone"] .vfd[data-inline] .vfd-l {
+  max-height: none;
+  overflow: visible;
+}
+html[data-u-at="phone"] .vfd-kb {
+  gap: 4px;
+  padding-inline: 10px;
+}

@@ -15,4 +15,7 @@ import "./vault.css";
 import "./vault-password.css";
 import "./card-share.css";
 import "./integrations.css";
+// The vault's marks are Integrations' tiles, refined.
+import "./vault-list.css";
+import "./vault-item.css";
 import "./cards.css";

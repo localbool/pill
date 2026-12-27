@@ -61,7 +61,7 @@ test("the screens that write a two-sentence refusal in place give it its full st
   for (const [path, words, times] of [
     ["settings/Auth.tsx", "Couldn't reach your hub. Try again.", 3],
     ["settings/VaultAdd.tsx", "Not sent. Enter it again.", 1],
-    ["settings/VaultEntry.tsx", "Not sent. Enter it again.", 1],
+    ["settings/VaultEntry.tsx", "Not sent. Enter it again.", 2],
     ["secret-form/SecretForm.tsx", "Not sent. Enter it again.", 1],
     ["settings/PillRouter.tsx", "Couldn't test it. Check the address.", 1],
     ["viz/HtmlView.tsx", "Not sent. Try again.", 2],

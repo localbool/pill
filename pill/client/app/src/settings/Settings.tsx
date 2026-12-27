@@ -941,6 +941,8 @@ export interface AreaDef {
   up?: (path: string[]) => string[];
   /** Whether a path names something here. Left out, its title says: "Not found" when not. */
   found?: (path: string[]) => boolean;
+  /** What is at the path is shown within the area's own page, beside its list: no Back from it. */
+  within?: (path: string[]) => boolean;
   /** What stands right after a page's title in its bar (a tier chip); left out, or nothing returned, none. */
   titleEnd?: (path: string[]) => JSX.Element | undefined;
   /** The bar's tools on a page (the theme builder's Save); left out, or nothing returned, none. */
@@ -1345,7 +1347,7 @@ export function SettingsAt(props: { path: string[]; go: GoTo; leave: () => void;
           const title = () => (def() ? def()!.title(rest()) : "Not found");
           // Back: the area's own way up, else one step; none from an area's own page (the list is beside it) or from
           // an address that names nothing.
-          const up = () => (def() && rest().length ? (def()!.up?.(rest()) ?? rest().slice(0, -1)) : null);
+          const up = () => (def() && rest().length && !def()!.within?.(rest()) ? (def()!.up?.(rest()) ?? rest().slice(0, -1)) : null);
           const upName = () => {
             const u = up();
             if (!u || !def()) return "Settings";
