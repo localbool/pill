@@ -29,6 +29,136 @@ test("1. approval: Approved / Declined “Title”, <Thread> in <Project>, Open 
   assert.equal(one({ ...where, title: "Spend $40", approve: false, kind: "approval" }).text, "Declined “Spend $40”");
 });
 
+const said = (title, kind = "approval", approve = true) => A.toastText([{ title, approve, kind }]);
+/** Each title, and what its toast says, for a `kind` answered yes or no. */
+const says = (kind, approve, table) => {
+  for (const [title, text] of table) assert.equal(said(title, kind, approve), text, `${kind} ${approve}: ${title}`);
+};
+
+test("1a. Approved never says its verb twice: a leading Approve or Confirm goes, as a label or before its object, the rest as written", () => {
+  const table = [
+    ["Approve the Alder One brief", "Approved “the Alder One brief”"],
+    ["Approve iOS build", "Approved “iOS build”"],
+    ["Confirm rollback owner", "Approved “rollback owner”"],
+    ["approve DNS edit", "Approved “DNS edit”"],
+    ["CONFIRM   the date", "Approved “the date”"],
+    ["  Approve the brief", "Approved “the brief”"],
+    ["Approve: Deploy Redpill 18", "Approved “Deploy Redpill 18”"],
+    ["Approve:Deploy", "Approved “Deploy”"],
+    ["Confirm — rollback owner", "Approved “rollback owner”"],
+    ["Approve – rollback owner", "Approved “rollback owner”"],
+    ["Approve - rollback owner", "Approved “rollback owner”"],
+    ["Confirm: whether to enable X", "Approved “whether to enable X”"],
+    ["Approve the plan: phase 2", "Approved “the plan: phase 2”"],
+    ["Approve Approve button copy", "Approved “Approve button copy”"],
+    // Only the whole word goes on from the verb: these are the object's own.
+    ["Approve Android build", "Approved “Android build”"],
+    ["Approve order 42", "Approved “order 42”"],
+    ["Approve after-hours deploy", "Approved “after-hours deploy”"],
+  ];
+  says("approval", true, table);
+  says(undefined, true, table);
+  says("answer", true, table);
+  const p = one({ ...where, title: "Approve the Alder One brief", approve: true, kind: "approval" });
+  assert.equal(p.text, "Approved “the Alder One brief”");
+  assert.equal(p.subtitle, "Release Train in Pill", "where it lives, as before");
+  assert.deepEqual(labels(p), ["Open thread*", "View~", "Undo^"]);
+});
+
+test("1b. the title stays whole where trimming would leave a fragment, or the word only starts like the verb", () => {
+  const whole = [
+    "Approve and merge PR #42",
+    "Approve & ship v1.0.2",
+    "Approve or reject the draft",
+    "Approve/reject",
+    "Approve / reject",
+    "Approve, then deploy",
+    "Approve then deploy",
+    "Confirm if backups ran",
+    "Confirm whether to enable X",
+    "Confirm that DNS propagated",
+    "Confirm to continue",
+    "Approve before Friday",
+    "Approve after the demo",
+    "Confirm when ready",
+    "Approve with changes",
+    "Approve WITHOUT changes",
+    "Approved list",
+    "Approver role",
+    "Approval policy",
+    "Confirmation email",
+    "Confirmed guests",
+    "Approve-only role",
+    "Deploy Redpill 18",
+    "Please approve the brief",
+    "Sign off on the brief",
+  ];
+  says("approval", true, whole.map((t) => [t, `Approved “${t}”`]));
+});
+
+test("1c. a title that is the verb alone says it once, with no empty quotes", () => {
+  says("approval", true, ["Approve", "Approve?", "Confirm!", "Approve:", "Approve —", "approve …", " Confirm "].map((t) => [t, "Approved"]));
+  says("signoff", true, ["Sign off", "Sign off?", "Sign off on", "Sign off on:", "Sign-off", "Sign-off:"].map((t) => [t, "Signed off"]));
+  says("approval", false, ["Decline", "Decline?"].map((t) => [t, "Declined"]));
+  says("draft", false, [["Decline.", "Declined"]]);
+});
+
+test("1d. Signed off: Sign off (on) goes, Sign-off only as a label; Visual sign-off keeps its Visual", () => {
+  says("signoff", true, [
+    ["Sign off on Pill v1.0.2 Release Notes", "Signed off “Pill v1.0.2 Release Notes”"],
+    ["sign off on: the film", "Signed off “the film”"],
+    ["Sign off: Linux WebKit disclosure icon", "Signed off “Linux WebKit disclosure icon”"],
+    ["Sign off — the film", "Signed off “the film”"],
+    ["Sign off the brief", "Signed off “the brief”"],
+    ["Sign off online store", "Signed off “online store”"],
+    ["Sign off on-call rota", "Signed off “on-call rota”"],
+    ["Sign-off: Release notes", "Signed off “Release notes”"],
+    ["Sign-off - Release notes", "Signed off “Release notes”"],
+  ]);
+  const whole = ["Sign-off checklist", "Sign-off (final) deck", "Sign-off-ready build", "Sign offs this week", "Sign off and publish", "Sign off on whether to ship", "Visual sign-off: Toast", "Approve the brief"];
+  says("signoff", true, whole.map((t) => [t, `Signed off “${t}”`]));
+});
+
+test("1e. Declined trims Decline alone, so a declined Approve … still says what was asked; other answers keep their titles", () => {
+  for (const kind of ["approval", "draft"]) {
+    says(kind, false, [
+      ["Decline the invite", "Declined “the invite”"],
+      ["Decline: Friday call", "Declined “Friday call”"],
+      ["Decline and refund", "Declined “Decline and refund”"],
+      ["Declined payments", "Declined “Declined payments”"],
+      ["Approve the Alder One brief", "Declined “Approve the Alder One brief”"],
+      ["Confirm rollback owner", "Declined “Confirm rollback owner”"],
+    ]);
+  }
+  assert.equal(said("Approve the brief", "answer", false), "Answered “Approve the brief”");
+  assert.equal(said("Approve the reply", "draft"), "Sending “Approve the reply”");
+  assert.equal(A.toastText([{ title: "Approve the kit", approve: true, kind: "files", fileCount: 1 }]), "Sent 1 file for “Approve the kit”");
+  assert.equal(A.toastText([{ title: "Approve the kit", approve: false, kind: "notes", noteCount: 1 }]), "Sent 1 note on “Approve the kit”");
+  const gone = A.planAskToast({ text: "", about: [{ ...where, title: "Approve the brief", approve: false }], taken: 0, dismissed: true }, away);
+  assert.equal(gone.text, "Dismissed “Approve the brief”");
+  // Several at once: the first and the Details rows are the asks' own titles.
+  const many = A.planAskToast({ text: "", about: ["Approve the brief", "Confirm the date"].map((title) => ({ ...where, title, approve: true, kind: "approval" })), taken: 2 }, away);
+  assert.equal(many.text, "Approved 2 asks");
+  assert.equal(many.subtitle, "Approve the brief and 1 more");
+  assert.deepEqual(many.rows.map((r) => r.label), ["Approve the brief", "Confirm the date"]);
+});
+
+test("the icon: a tick once it is done, its own for files and secrets, the arc in part, a fault's on a failure", () => {
+  const about = { ...where, title: "Deploy", approve: true };
+  const icon = (t) => A.planAskToast({ text: "x", about: [], taken: 0, ...t }, away).icon;
+  for (const kind of ["approval", "choice", "draft", "signoff", "notes", "answer", undefined]) assert.equal(icon({ about: [{ ...about, kind }] }), "i-check", String(kind));
+  assert.equal(icon({ about: [{ ...about, approve: false, kind: "approval" }] }), "i-check", "a no is done too");
+  assert.equal(icon({ about: [about, about] }), "i-check", "several at once");
+  assert.equal(icon({ about: [about], dismissed: true }), "i-check", "dismissed");
+  assert.equal(icon({ dismissed: true }), "i-check", "dismissed, no ask named");
+  assert.equal(icon({}), "i-check", "no ask named");
+  assert.equal(icon({ about: [{ ...about, kind: "files", fileCount: 1 }] }), "i-up");
+  assert.equal(icon({ about: [{ ...about, kind: "secret", secretName: "KEY" }] }), "i-key");
+  assert.equal(icon({ about: [{ ...about, kind: "partial", parts: [{ label: "A", done: true }, { label: "B", done: false }] }] }), undefined);
+  for (const fault of ["conflict", "rewritten", "offline", "refused"]) assert.equal(icon({ about: [about], tone: "fault", fault }), "i-fault", fault);
+  assert.equal(icon({ about: [about, about], tone: "fault" }), "i-fault");
+});
+
 test("context: in the ask's thread, no Open thread and View ask takes the left; on the ask itself, no View", () => {
   const about = { ...where, title: "Deploy", approve: true, kind: "approval" };
   const inThread = A.planAskToast({ text: "", about: [about], taken: 1 }, { thread: "thr_1", ask: null });
