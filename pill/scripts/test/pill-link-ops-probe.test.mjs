@@ -533,8 +533,18 @@ const SQL_WELL = {
   workersInvocations: [row("other", "success", 5000), row("pill-link", "success", 1300), row("pill-link", "clientDisconnected", 370), row("pill-link", "scriptThrewException", 1)],
   durableObjectsInvocations: [row("pill-link", "success", 500_000, 9000.5), row("other", "success", 19_000, 500_000), row("pill-link", "responseStreamDisconnected", 140, 100_000), row("pill-link", "internalError", 4, 0.06)],
 };
-/** A `cf` that lists all well and answers `sql query` with these rows, or by a function of its arguments. */
-const cfWith = (sql = {}, calls = []) => async (args, bounds) => {
+const ACCOUNT = "0123456789abcdef".repeat(2);
+const UNSCOPED = 'cf exited 1: APIError 422 "Input was invalid: query must specify an account; provide scope.accountTag"';
+/**
+ * A `cf` that lists all well and answers `sql query` with these rows, or by a function of its arguments. As the real one
+ * does, it refuses a query that names no account. `accounts` is what it lists, or a function that answers for it.
+ */
+const cfWith = (sql = {}, calls = [], accounts = [{ id: ACCOUNT, name: "Pill" }]) => async (args, bounds) => {
+  if (args.includes("accounts")) {
+    calls.push({ args, bounds });
+    return typeof accounts === "function" ? accounts() : JSON.stringify(accounts);
+  }
+  if (args.includes("sql") && !args[args.indexOf("--scope-account") + 1]?.match(/^(acct|[0-9a-f]{32})$/)) throw new Error(UNSCOPED);
   if (!args.includes("sql")) return JSON.stringify(args.includes("workers") ? [relayWorker()] : [deployment(COMMIT)]);
   calls.push({ args, bounds });
   if (typeof sql === "function") return sql(args);
@@ -552,14 +562,18 @@ test("usage with no token is read by cf sql query, over the last day, as the pro
     worker_requests: 6671, do_requests: 519_144, do_gb_seconds: 76_125, relay_worker_requests: 1671, relay_worker_errors: 1, relay_do_requests: 500_144, relay_do_errors: 4,
   });
   assert.equal(usageOf(r).partial, undefined);
-  assert.equal(calls.length, 2);
+  // The account is listed once, and before either query.
+  assert.deepEqual(calls.map(({ args }) => args[2]), ["accounts", "sql", "sql"]);
+  assert.deepEqual(calls[0].args, ["--profile", "ops", "accounts", "list"]);
   for (const { args, bounds } of calls) {
-    assert.deepEqual(args.slice(0, 4), ["--profile", "ops", "sql", "query"]);
-    assert.match(args[4], /^SELECT .* LIMIT 100 FORMAT JSON$/);
-    assert.deepEqual(args.slice(5), ["--time-since", "2026-12-26T15:00:00.000Z", "--time-until", "2026-12-27T15:00:00.000Z"]);
     assert.equal(bounds.timeout, 4321);
     assert.ok(bounds.signal instanceof AbortSignal);
+    if (args[2] === "accounts") continue;
+    assert.deepEqual(args.slice(0, 4), ["--profile", "ops", "sql", "query"]);
+    assert.match(args[4], /^SELECT .* LIMIT 100 FORMAT JSON$/);
+    assert.deepEqual(args.slice(5), ["--scope-account", ACCOUNT, "--time-since", "2026-12-26T15:00:00.000Z", "--time-until", "2026-12-27T15:00:00.000Z"]);
   }
+  assert.ok(!JSON.stringify(r).includes(ACCOUNT));
   assert.ok(asked.every((a) => a.host !== "cloudflare"));
 });
 
@@ -567,10 +581,44 @@ test("usage is asked of cf only without both a token and an account", async () =
   const calls = [];
   await probeCf({ runCf: cfWith({}, calls) });
   assert.equal(calls.length, 0);
-  for (const env of [{ CLOUDFLARE_API_TOKEN: TOKEN }, { CLOUDFLARE_ACCOUNT_ID: "acct" }]) {
+  // An account named is the one read, and none is listed.
+  for (const [env, kinds, account] of [
+    [{ CLOUDFLARE_API_TOKEN: TOKEN }, ["accounts", "sql", "sql"], ACCOUNT],
+    [{ CLOUDFLARE_ACCOUNT_ID: "acct" }, ["sql", "sql"], "acct"],
+  ]) {
     calls.length = 0;
     assert.ok(usageOf(await probe({ cf: true, env, runCf: cfWith({}, calls) })).usage);
-    assert.equal(calls.length, 2);
+    assert.deepEqual(calls.map(({ args }) => args[2]), kinds);
+    for (const { args } of calls.slice(-2)) assert.equal(args[args.indexOf("--scope-account") + 1], account);
+  }
+});
+
+test("usage by cf with no one account to read is skipped with why, and no query is sent", async () => {
+  const other = "fedcba9876543210".repeat(2);
+  for (const [accounts, reason] of [
+    [[], /: cf lists no account$/],
+    [() => "null", /: cf lists no account$/],
+    [[{ name: "Pill" }], /: cf lists no account$/],
+    [[{ id: ACCOUNT }, { id: other }], /: cf lists more than one account, and CLOUDFLARE_ACCOUNT_ID names none$/],
+    [() => "not json", /: cf could not list accounts: its answer is not JSON$/],
+    [() => Promise.reject(new Error("cf timed out")), /: cf could not list accounts: cf timed out$/],
+    [() => Promise.reject(new Error(`cf exited 1: 403 on /accounts/${ACCOUNT} for someone@example.com`)), /: cf could not list accounts: cf exited 1: 403 on \/accounts\/\[opaque\] for \[email\]$/],
+  ]) {
+    const calls = [];
+    const r = await probe({ cf: true, runCf: cfWith({}, calls, accounts) });
+    assert.deepEqual(found(r), []);
+    assert.deepEqual(r.skipped.map((s) => s.check), ["cloudflare.usage"]);
+    assert.match(r.skipped[0].reason, reason);
+    assert.deepEqual(calls.map(({ args }) => args[2]), ["accounts"]);
+    for (const id of [ACCOUNT, other]) assert.ok(!JSON.stringify(r).includes(id));
+  }
+});
+
+test("usage by cf: an account cf says back is not told, however it is named", async () => {
+  const refuse = (args) => Promise.reject(new Error(`cf exited 1: no access to ${args[args.indexOf("--scope-account") + 1]}`));
+  for (const env of [{}, { CLOUDFLARE_ACCOUNT_ID: "acct" }]) {
+    const r = await probe({ cf: true, env, runCf: cfWith(refuse) });
+    assert.deepEqual(r.skipped, [{ check: "cloudflare.usage", reason: "usage could not be read: cf exited 1: no access to [account]" }]);
   }
 });
 
@@ -932,7 +980,8 @@ test("CLI --cf with no token: usage comes from cf sql query, the query one whole
     writeFileSync(join(dir, "cf"), `#!${process.execPath}
 const args = process.argv.slice(2);
 require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
-const list = args.includes("workers") ? ${JSON.stringify([relayWorker()])} : ${JSON.stringify([deployment(COMMIT)])};
+if (args.includes("sql") && !args.includes("--scope-account")) throw new Error("422: query must specify an account");
+const list = args.includes("accounts") ? ${JSON.stringify([{ id: ACCOUNT }])} : args.includes("workers") ? ${JSON.stringify([relayWorker()])} : ${JSON.stringify([deployment(COMMIT)])};
 console.log(JSON.stringify(args.includes("sql") ? { data: ${JSON.stringify([row("pill-link", "success", 8, 2)])} } : list));
 `);
     chmodSync(join(dir, "cf"), 0o755);
@@ -943,7 +992,8 @@ console.log(JSON.stringify(args.includes("sql") ? { data: ${JSON.stringify([row(
     assert.equal(usageOf(report).detail, "8 worker, 8 DO requests, 0 GB-s in a day");
     const calls = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((c) => c.includes("sql"));
     assert.equal(calls.length, 2);
-    assert.ok(calls.every((c) => c.length === 9 && c[4].startsWith("SELECT ") && c[4].endsWith(" FORMAT JSON")));
+    assert.ok(calls.every((c) => c.length === 11 && c[4].startsWith("SELECT ") && c[4].endsWith(" FORMAT JSON") && c[5] === "--scope-account" && c[6] === ACCOUNT));
+    assert.ok(!r.stdout.includes(ACCOUNT));
   } finally {
     rmSync(dir, { recursive: true });
   }

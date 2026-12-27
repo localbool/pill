@@ -11,7 +11,8 @@
 //   --cf             also checks the Pages deployments, the relay Worker's logging and its usage: with CLOUDFLARE_API_TOKEN
 //                    and CLOUDFLARE_ACCOUNT_ID over Cloudflare's API, else by the `cf` CLI. `cf` is asked too for what the
 //                    API does not list, but not for usage. So a host needs `cf` signed in, or a token that may read Account
-//                    Analytics, Pages and Workers Scripts. Usage that may not be read is listed under `skipped`
+//                    Analytics, Pages and Workers Scripts. `cf` reads the usage of CLOUDFLARE_ACCOUNT_ID, or without it of
+//                    the one account it lists. Usage that may not be read is listed under `skipped`
 //   --origin         where a surface is reached instead: relay, downloads, app, secrets, releases or cloudflare (the tests).
 //                    What it must answer stays production's
 //
@@ -558,16 +559,34 @@ async function usageCheck(ctx, from) {
   return check;
 }
 
+/** The account whose usage `cf` is to read: the one named, else the only one it lists. Of several, none is guessed. */
+async function usageAccount(ctx, from) {
+  if (ctx.account) return ctx.account;
+  let listed;
+  try {
+    listed = await from.byCli(["accounts", "list"]);
+  } catch (e) {
+    throw new Error(`cf could not list accounts: ${e instanceof SyntaxError ? "its answer is not JSON" : e.message}`);
+  }
+  if (listed?.length > 1) throw new Error("cf lists more than one account, and CLOUDFLARE_ACCOUNT_ID names none");
+  const id = listed?.[0]?.id;
+  if (typeof id !== "string" || !id) throw new Error("cf lists no account");
+  return id;
+}
+
 async function usageByCli(ctx, check, from) {
   const between = ["--time-since", new Date(ctx.now - DAY_MS).toISOString(), "--time-until", new Date(ctx.now).toISOString()];
   const started = performance.now();
+  let account;
   const query = async (kind) => {
-    const answer = await from.byCli(["sql", "query", USAGE_SQL[kind], ...between]);
+    // `cf` 1.0.0-rc.6 answers 422 without the account. 1.4.0 can do without, calls the flag deprecated, and still takes it.
+    const answer = await from.byCli(["sql", "query", USAGE_SQL[kind], "--scope-account", account, ...between]);
     // This probe asks the relay itself, so a day with nothing in it was not read.
     if (!Array.isArray(answer?.data) || !answer.data.length) throw new Error("cf sql query answered no rows");
     return answer;
   };
   try {
+    account = await usageAccount(ctx, from);
     const answers = await Promise.all([query("worker"), query("do")]);
     // Cut off at the limit: what is missing is not known to be well.
     check.partial = answers.some((answer) => Number(answer.rows_before_limit_at_least) > answer.data.length);
@@ -586,7 +605,9 @@ async function usageByCli(ctx, check, from) {
       relay_do_errors: sum(failed(objects, "do"), "requests"),
     };
   } catch (e) {
-    check.skip(`usage could not be read: ${e instanceof SyntaxError ? "cf's answer is not JSON" : e.message}`);
+    const reason = e instanceof SyntaxError ? "cf's answer is not JSON" : e.message;
+    // cf may say the account back, and which one it is is not for a log.
+    check.skip(`usage could not be read: ${account ? reason.replaceAll(account, "[account]") : reason}`);
   }
   check.latency_ms = Math.round(performance.now() - started);
 }
