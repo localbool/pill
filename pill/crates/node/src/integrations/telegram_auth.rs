@@ -40,7 +40,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::local_import::wipes_of;
 use super::owner_step::{end_group, Answer, NativeSession, IDLE_CHECK, PROFILE_REMOVED};
-use super::{check_uv_python_floor, isolates_home, leader_ended, passthrough_env, private_dir, read_secrets, refused, Runner, Scratch, DIR, RUNS, UV_TOOLS};
+use super::{check_uv_python_floor, isolates_home, leader_ended, passthrough_env, private_dir, read_secrets, refused, windows_home_env, Runner, Scratch, DIR, RUNS, UV_TOOLS};
 use crate::connections::Ends;
 
 /// The driver, as the node ships it.
@@ -422,6 +422,9 @@ fn start(sign_in: &SignIn, path: &std::ffi::OsString, folder: &Path) -> Result<t
     // The profile's `HOME` is never needed; the person's is macOS's alone.
     if isolates_home() {
         env.insert(ISOLATED_HOME.0.to_owned(), folder.to_string_lossy().into_owned());
+        if cfg!(windows) {
+            env.extend(windows_home_env(folder, folder).into_iter().map(|(name, at)| (name.to_owned(), at.to_string_lossy().into_owned())));
+        }
     } else if let Ok(home) = std::env::var(ISOLATED_HOME.0) {
         env.insert(ISOLATED_HOME.0.to_owned(), home);
     }

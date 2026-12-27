@@ -681,9 +681,12 @@ mod tests {
 
     #[test]
     fn immutable_uris_encode_what_sqlite_would_read_as_its_own() {
-        assert_eq!(read_only_uri(Path::new("/Users/a b/Docs/x.db"), true).as_deref(), Some("file:/Users/a%20b/Docs/x.db?mode=ro&immutable=1"));
-        assert_eq!(read_only_uri(Path::new("/x/a?b#c%d.db"), true).as_deref(), Some("file:/x/a%3Fb%23c%25d.db?mode=ro&immutable=1"));
-        assert_eq!(read_only_uri(Path::new("/x/y.db"), false).as_deref(), Some("file:/x/y.db?mode=ro"));
+        // A full path has its drive on Windows (`C:`, its colon encoded).
+        let (drive, said) = if cfg!(windows) { ("C:", "C%3A") } else { ("", "") };
+        let uri = |path: &str, immutable: bool| read_only_uri(Path::new(&format!("{drive}{path}")), immutable);
+        assert_eq!(uri("/Users/a b/Docs/x.db", true), Some(format!("file:{said}/Users/a%20b/Docs/x.db?mode=ro&immutable=1")));
+        assert_eq!(uri("/x/a?b#c%d.db", true), Some(format!("file:{said}/x/a%3Fb%23c%25d.db?mode=ro&immutable=1")));
+        assert_eq!(uri("/x/y.db", false), Some(format!("file:{said}/x/y.db?mode=ro")));
         assert_eq!(read_only_uri(Path::new("relative.db"), true), None);
     }
 
