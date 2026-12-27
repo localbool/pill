@@ -113,6 +113,12 @@ fn programs(bin: &Path) -> Vec<PathBuf> {
     for var in pill_git_confine::AMBIENT_VARS {
         asked.env_remove(var);
     }
+    for (var, kept) in pill_git_confine::loader_vars() {
+        match kept {
+            Some(kept) => asked.env(var, kept),
+            None => asked.env_remove(var),
+        };
+    }
     // One that could not be started now may be the next time.
     let Ok(said) = asked.output() else { return found };
     if let Some(own) = String::from_utf8(said.stdout).ok().filter(|_| said.status.success()).and_then(|said| Path::new(said.trim()).canonicalize().ok()) {

@@ -1617,10 +1617,13 @@ fn looks_like_path(text: &str) -> bool {
 /// outside Git is never an error.
 ///
 /// Hardened, as the node's and the hub's other Git calls are: no
-/// environment but `PATH`; no system or global config, nor a global
-/// attributes file (`core.attributesfile`); no prompt, no optional locks; it
-/// never looks above the home folder for a repository; only the folder
-/// itself is looked at (`-- .`); and it is killed if it outlives its time.
+/// environment of the hub's but `PATH` and, where a loader's variable had an
+/// empty or relative entry beside absolute ones, those absolute ones
+/// ([`pill_git_confine::loader_vars`]); no system or global config, nor a
+/// global attributes file (`core.attributesfile`); no prompt, no optional
+/// locks; it never looks above the home folder for a repository; only the
+/// folder itself is looked at (`-- .`); and it is killed if it outlives its
+/// time.
 /// The repository's own config is not read ([`pill_git_confine`]), so no
 /// file watcher, hook, filter or fetch it names is run; nor is a
 /// submodule's, as none is looked into.

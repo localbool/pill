@@ -73,6 +73,8 @@ pub const ROUTINE_ENV_DENIED: &[&str] = &[
     "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "JAVA_TOOL_OPTIONS", "GIT_ASKPASS",
     "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "EDITOR", "VISUAL", "PAGER",
     "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
+    // Where glibc loads the code from that converts text (`iconv`).
+    "GCONV_PATH",
     // Names a shell keeps read-only (bash run as `sh`): exporting one stops
     // the shell before anything it was given is cleaned up.
     "PPID", "UID", "EUID", "BASH_VERSINFO",
@@ -2085,7 +2087,7 @@ mod tests {
         let both = validate_env_secrets(&["GH_TOKEN".into()], &map(&[("GH_TOKEN", "github-token")])).unwrap_err();
         assert!(both.contains("both `env_keys` and `env_secrets`"), "{both}");
         // The variable's name: the same deny-list.
-        for bad in ["PATH", "LD_PRELOAD", "PILL_JOB", "NODE_OPTIONS", "GIT_SSH_COMMAND", "1X", "A-B"] {
+        for bad in ["PATH", "LD_PRELOAD", "GCONV_PATH", "PILL_JOB", "NODE_OPTIONS", "GIT_SSH_COMMAND", "1X", "A-B"] {
             assert!(validate_env_secrets(&[], &map(&[(bad, "github-token")])).is_err(), "{bad}");
         }
         // The secret's name: a kept one's, never the hub's own.
@@ -2103,7 +2105,7 @@ mod tests {
         for key in ["PATH", "HOME", "LD_PRELOAD", "LD_ANYTHING", "DYLD_INSERT_LIBRARIES", "BASH_ENV", "ENV", "IFS", "NODE_OPTIONS", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONINSPECT", "RUBYOPT", "PERL5OPT", "PERL5DB", "PERLLIB", "ZDOTDIR", "GIT_SSH_COMMAND", "SHELL", "USER",
             "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "JAVA_TOOL_OPTIONS", "GIT_ASKPASS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_GLOBAL",
             "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "EDITOR", "VISUAL", "PAGER", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
-            "PPID", "UID", "EUID", "BASH_VERSINFO"] {
+            "GCONV_PATH", "PPID", "UID", "EUID", "BASH_VERSINFO"] {
             assert!(validate_env_keys(&[key.to_owned()]).is_err(), "{key}");
         }
         // pill.dev's own names, said plainly.
