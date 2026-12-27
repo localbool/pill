@@ -3552,6 +3552,15 @@ impl JobRun {
         upload_budget(archive_bytes)
     }
 
+    /// How long its pull has (in a test, what [`PULL_TIMES_FOR`] sets).
+    fn pull_times(&self) -> PullTimes {
+        #[cfg(test)]
+        if let Some((_, times)) = PULL_TIMES_FOR.lock().unwrap().iter().find(|(job, _)| *job == self.job) {
+            return *times;
+        }
+        PullTimes { pack: PULL_WITHIN, stall: PULL_STALL_WITHIN, most: PULL_MAX_WITHIN }
+    }
+
     /// How long its looks must have failed in a row before it is given up
     /// ([`LOOKS_FAIL_FOR`]; in a test, what [`LOOKS_FAIL_WITHIN`] sets).
     fn looks_fail_for(&self) -> Duration {
@@ -5854,9 +5863,12 @@ async fn upload_part(run: &JobRun, id: &str, n: usize, part: &str, text: Vec<u8>
 /// (`why` may hold the hub's own unredacted words of a call) before that
 /// line is taken: a secret of many lines (a PEM key) is only found whole.
 fn retry_line(why: &str, n: usize, next: u32, hidden: &[&str]) -> String {
-    let why = told(why, hidden);
-    let why = why.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it failed");
-    format!("sandbox: {why} (piece {}); trying again ({next} of {UPLOAD_PART_TRIES})\n", n + 1)
+    format!("sandbox: {} (piece {}); trying again ({next} of {UPLOAD_PART_TRIES})\n", first_line_told(why, hidden), n + 1)
+}
+
+/// The first line of `why`, every secret redacted before it is taken.
+fn first_line_told(why: &str, hidden: &[&str]) -> String {
+    told(why, hidden).lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it failed").to_owned()
 }
 
 /// A job's sandbox's state as its plugin says it (`status`): `starting`,
@@ -6742,7 +6754,7 @@ async fn finish_in(run: &JobRun, id: &str, made: bool, phase: StartPhase, mut ca
     // restarts hands it on from there ([`ActivePhase::DeliveringPull`]).
     let mut delivering = false;
     if matches!(came, Came::Exited(0, _)) && run.asked.pull.is_some() {
-        match pull_back(run, id, stop, hidden).await {
+        match pull_back(run, id, stop, hidden, say).await {
             Ok(said) => {
                 say(said);
                 delivering = true;
@@ -6861,16 +6873,64 @@ async fn finish_in(run: &JobRun, id: &str, made: bool, phase: StartPhase, mut ca
     (reached, end)
 }
 
-/// How long bringing a job's files back from its sandbox may take, from
-/// its pack there to its last piece read: as long as a folder's pack on a
-/// thread's machine and its read may.
+/// How long bringing a job's files back from its sandbox may take before
+/// its first read (its wait for a disk turn and its pack there): as long as
+/// a folder's pack on a thread's machine and its read may. Its reads then
+/// go on for as long as they arrive ([`PULL_STALL_WITHIN`],
+/// [`PULL_MAX_WITHIN`]).
 const PULL_WITHIN: Duration = Duration::from_secs(pill_proto::sandbox_jobs::SANDBOX_PULL_MOST_S as u64);
+/// How long its reads may go with no byte of it arriving before the pull
+/// is said stalled; while its sandbox is paused and resumes by itself, as
+/// long as a command under way is waited for then ([`NOT_READY_FOR`]), if
+/// that is longer.
+const PULL_STALL_WITHIN: Duration = Duration::from_secs(180);
+/// The most a pull whose reads keep arriving may take in all, from its
+/// start (its wait for a disk turn and its pack too): no longer than the
+/// time to live a sandbox made for the job is given past it
+/// ([`TTL_MARGIN_S`] and [`JobRun::pull_margin`]).
+const PULL_MAX_WITHIN: Duration = Duration::from_secs(30 * 60);
+/// The most one read of a pulled archive asks for at first: a read answers
+/// one stream where a look answers two ([`READ_MOST`]), so twice as much
+/// stays as far under [`OUTPUT_MOST`] in base64.
+const PULL_READ_MOST: usize = 2 * READ_MOST;
+/// How many reads of a pulled archive are under way at once, at most: a
+/// first alone, then one more each time a read comes back whole; one again
+/// after any that does not, and from one not answered on, never more than
+/// half of what were under way then. A read held until its turn to be
+/// written holds its base64 twice (what its plugin printed, and the `piece`
+/// read from it), so with [`PULL_READ_MOST`] a pull holds up to some 32 MiB
+/// in memory.
+const PULL_READS_AT_ONCE: usize = 6;
+/// How often a pull says how far it got (on stderr): every this many bytes
+/// read, or [`PULL_PROGRESS_EVERY`], whichever comes first; never once it
+/// is all read.
+const PULL_PROGRESS_BYTES: u64 = 4 * 1024 * 1024;
+const PULL_PROGRESS_EVERY: Duration = Duration::from_secs(10);
+/// The endings (any case) of files that are compressed already: a pull of
+/// these alone is packed as a plain tar, as gzip would only slow it.
+const COMPRESSED_ENDINGS: &[&str] = &["apk", "ipa", "zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "mp4", "mov", "png", "jpg", "jpeg", "webp"];
+
+/// How long a pull has ([`JobRun::pull_times`]).
+#[derive(Clone, Copy, Debug)]
+struct PullTimes {
+    /// Its wait for a disk turn and its pack ([`PULL_WITHIN`]).
+    pack: Duration,
+    /// Its reads with nothing arriving ([`PULL_STALL_WITHIN`]).
+    stall: Duration,
+    /// All of it ([`PULL_MAX_WITHIN`]).
+    most: Duration,
+}
+
+/// A pull's times set in a test, by its job's id: a stall seen in a moment,
+/// never waiting out [`PULL_STALL_WITHIN`].
+#[cfg(test)]
+static PULL_TIMES_FOR: Mutex<Vec<(String, PullTimes)>> = Mutex::new(Vec::new());
 /// How many reads of one piece of a pulled archive may fail in a row,
 /// each asking for less, before the pull fails.
 const PULL_READ_TRIES: u32 = 6;
 /// How many reads in a row its sandbox may not answer in time (or be too
-/// busy to), each after a longer pause, before the pull fails: well
-/// within [`PULL_WITHIN`] at the hub's look.
+/// busy to), each after a longer pause, before the pull fails: a bound
+/// beside [`PULL_STALL_WITHIN`], which ends it first at the hub's own pace.
 const PULL_UNANSWERED_MOST: u32 = 24;
 /// How a sandbox's pack of what a job brings back exits when a path is not
 /// there.
@@ -6881,8 +6941,14 @@ const PULL_NOT_THERE: i32 = 3;
 /// in the line itself), each refused unless it is inside the work folder
 /// by its real path and not a link; then every regular file under them,
 /// never following a link (`find`'s own way) and none whose name breaks a
-/// line, packed into `archive` (a gzipped tar), capped at `most` bytes as
-/// it is written (on a Mac, with no `._` file of any file's attributes). Ends by printing `pill-pull <size> <sha256>`. Exits
+/// line, packed into `archive`, capped at `most` bytes as it is written (on
+/// a Mac, with no `._` file of any file's attributes): a tar, gzipped at
+/// its fastest unless every file in it is compressed already
+/// ([`COMPRESSED_ENDINGS`]) or there is no `gzip` ([`remake_pulled`] reads
+/// both); a plain one past `most` is packed again gzipped, as some of those
+/// files (an `.apk`, a stored `.zip`) do get smaller. A failure of `tar` or
+/// `gzip` is noted in `<archive>.list.bad` before `head` sees their output
+/// end. Ends by printing `pill-pull <size> <sha256>`. Exits
 /// [`PULL_NOT_THERE`] for a path that is not there, 4 for one refused.
 pub fn pull_pack_line(archive: &str, most: u64) -> String {
     format!(
@@ -6897,13 +6963,17 @@ r=$(cd \"$(dirname -- \"$g\")\" && pwd -P) || exit {gone}; \
 case \"$r/\" in \"$w\"/*) ;; *) echo \"pull: $g is outside the work folder\" >&2; exit 4;; esac; \
 find \"./$g\" -type f ! -path \"*$nl*\" -print >> \"$l\" || exit 1; done; \
 if tar --verbatim-files-from --version > /dev/null 2>&1; then u='--verbatim-files-from --no-unquote'; elif tar --version 2>/dev/null | grep -q 'GNU tar'; then u=--no-unquote; else u=; fi; \
-{{ COPYFILE_DISABLE=1 tar $u -czf - -T \"$l\" || : > \"$l.bad\"; }} | head -c {past} > \"$a\" || {{ rm -f \"$a\"; exit 1; }}; \
-s=$(wc -c < \"$a\" | tr -d ' '); if [ \"$s\" -gt {most} ]; then rm -f \"$a\"; echo 'pull: its files pack past {mib} MiB, the most brought back' >&2; exit 4; fi; \
+t() {{ COPYFILE_DISABLE=1 tar $u -cf - -T \"$l\" || : > \"$l.bad\"; }}; \
+LC_ALL=C grep -qivE '\\.({endings})$' \"$l\"; z=$?; if [ ! -s \"$l\" ]; then z=0; fi; command -v gzip > /dev/null 2>&1 || z=1; \
+p() {{ {{ if [ \"$z\" = 1 ]; then t; else t | gzip -1 || : > \"$l.bad\"; fi; }} | head -c {past} > \"$a\" || {{ rm -f \"$a\"; exit 1; }}; s=$(wc -c < \"$a\" | tr -d ' '); }}; p; \
+if [ \"$z\" = 1 ] && [ \"$s\" -gt {most} ] && command -v gzip > /dev/null 2>&1; then z=0; rm -f \"$l.bad\"; p; fi; \
+if [ \"$s\" -gt {most} ]; then rm -f \"$a\"; echo 'pull: its files pack past {mib} MiB, the most brought back' >&2; exit 4; fi; \
 if [ -e \"$l.bad\" ]; then rm -f \"$a\"; echo 'pull: its files could not be packed' >&2; exit 1; fi; \
 d=$( (sha256sum \"$a\" 2>/dev/null || shasum -a 256 \"$a\") | cut -d' ' -f1); \
 printf '{said} %s %s\\n' \"$s\" \"$d\"",
         a = sh_quote(archive),
         gone = PULL_NOT_THERE,
+        endings = COMPRESSED_ENDINGS.join("|"),
         past = most + 1,
         mib = most / (1024 * 1024),
         said = pill_proto::sandbox_jobs::PULL_SAID,
@@ -6939,31 +7009,33 @@ pub(crate) fn hex(digest: &[u8]) -> String {
 
 /// Brings back what a job's command made (`asked.pull`) from its sandbox
 /// `id` to the hub (`pull_to`): packed there ([`pull_pack_line`], the
-/// paths as its arguments), read a piece at a time in base64, each piece
-/// written and hashed as it comes, and checked whole against the size and
-/// SHA-256 the sandbox said. The pack is removed there however it went
+/// paths as its arguments), read in base64 pieces, a few at once
+/// ([`PULL_READS_AT_ONCE`]), each written and hashed in its order, and
+/// checked whole against the size and SHA-256 the sandbox said. How far it
+/// got is told to `say` as it goes. The pack is removed there however it went
 /// (a sandbox kept keeps none of it), and what was written here when it
 /// failed. What it says once done; else how the job comes out.
-async fn pull_back(run: &JobRun, id: &str, stop: &mut tokio::sync::watch::Receiver<bool>, hidden: &[&str]) -> Result<String, Came> {
+async fn pull_back(run: &JobRun, id: &str, stop: &mut tokio::sync::watch::Receiver<bool>, hidden: &[&str], say: &(dyn Fn(String) + Send + Sync)) -> Result<String, Came> {
     let (Some(pull), Some(to)) = (&run.asked.pull, &run.pull_to) else {
         return Err(Came::PullFailed("the hub has nowhere to keep what it brings back".into()));
     };
     let archive = run.pulled();
     // The hub's disk turn first, held (in `held`) until its runner removes
     // what it wrote: waiting for it, the job may be stopped.
-    // One deadline for all of it, the wait for a disk turn too: the time to
-    // live a sandbox is given past its job covers exactly this much.
-    let until = tokio::time::Instant::now() + PULL_WITHIN;
+    // Every deadline counts from here, the wait for a disk turn too, as
+    // the time to live a sandbox is given past its job does.
+    let (started, times) = (tokio::time::Instant::now(), run.pull_times());
+    let until = started + times.pack;
     if let Some(spool) = &run.pull_spool {
         match halting((spool.take)(stop.clone()), stop, until).await {
             Ok(Ok(turn)) => *spool.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(turn),
             Ok(Err(None)) | Err(Halt::Stopped) => return Err(Came::Halted(Halt::Stopped)),
             Ok(Err(Some(why))) => return Err(Came::PullFailed(format!("the hub had no room for them: {why}"))),
-            Err(Halt::TimedOut) => return Err(Came::PullFailed(format!("the hub had no room for them within {} minutes", PULL_WITHIN.as_secs() / 60))),
+            Err(Halt::TimedOut) => return Err(Came::PullFailed(format!("the hub had no room for them within {} minutes", times.pack.as_secs() / 60))),
         }
     }
     let clean = format!("rm -f -- {a} {a}.list {a}.list.bad", a = sh_quote(&archive));
-    let got = pull_back_into(run, id, &pull.paths, &archive, to, until, stop, hidden).await;
+    let got = pull_back_into(run, id, &pull.paths, &archive, to, started, times, stop, hidden, say).await;
     let _ = call_env(&run.program, &["exec", "--", id, "sh", "-c", clean.as_str()], &run.env, &timed(EXEC_WITHIN), EXEC_WITHIN, None).await;
     if got.is_err() {
         let _ = tokio::fs::remove_file(to).await;
@@ -6972,15 +7044,18 @@ async fn pull_back(run: &JobRun, id: &str, stop: &mut tokio::sync::watch::Receiv
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn pull_back_into(run: &JobRun, id: &str, paths: &[String], archive: &str, to: &Path, until: tokio::time::Instant, stop: &mut tokio::sync::watch::Receiver<bool>, hidden: &[&str]) -> Result<String, Came> {
+async fn pull_back_into(run: &JobRun, id: &str, paths: &[String], archive: &str, to: &Path, started: tokio::time::Instant, times: PullTimes, stop: &mut tokio::sync::watch::Receiver<bool>, hidden: &[&str], say: &(dyn Fn(String) + Send + Sync)) -> Result<String, Came> {
+    use futures_util::stream::{FuturesOrdered, StreamExt};
     use sha2::Digest;
     use tokio::io::AsyncWriteExt;
+    let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
+    let named = paths.join(", ");
     let exec = |script: String, args: &[String], within: Duration| job_exec(run, id, script, None, within, args.to_vec());
-    let halted = |halt: Halt| match halt {
+    say(format!("command exited 0; packing pulled files ({named}) in {id}"));
+    let packed = halting(exec(pull_pack_line(archive, pill_proto::sandbox_jobs::SANDBOX_ARCHIVE_MOST), paths, UPLOAD_WITHIN), stop, started + times.pack).await.map_err(|halt| match halt {
         Halt::Stopped => Came::Halted(Halt::Stopped),
-        Halt::TimedOut => Came::PullFailed(format!("it took more than {} minutes", PULL_WITHIN.as_secs() / 60)),
-    };
-    let packed = halting(exec(pull_pack_line(archive, pill_proto::sandbox_jobs::SANDBOX_ARCHIVE_MOST), paths, UPLOAD_WITHIN), stop, until).await.map_err(halted)?;
+        Halt::TimedOut => Came::PullFailed(format!("it took more than {} minutes", times.pack.as_secs() / 60)),
+    })?;
     let (size, sha) = match packed {
         Ok(c) if c.code == Some(0) => pull_pack_said(&c.stdout).ok_or_else(|| Came::PullFailed("its sandbox packed them and did not say how large".into()))?,
         Ok(c) => return Err(Came::PullFailed(said("packing them", &c, hidden))),
@@ -6997,11 +7072,53 @@ async fn pull_back_into(run: &JobRun, id: &str, paths: &[String], archive: &str,
     // The most one read asks for: `read_cap`, lowered for good where the
     // provider cut an answer; `most`, lowered for a while after a read
     // failed, and grown back to `read_cap` once reads answer again.
-    let mut read_cap = run.read_most.max(READ_LEAST);
+    let mut read_cap = if run.read_most == READ_MOST { PULL_READ_MOST } else { run.read_most.max(READ_LEAST) };
     let (mut at, mut most, mut fails, mut unanswered) = (0u64, read_cap, 0u32, 0u32);
+    if size >= 1024 * 1024 || size > read_cap as u64 {
+        say(format!("pulling {named} ({:.1} MiB) from {id} to the hub", mib(size)));
+    }
+    // When it last said how far it got, and at how many bytes; and when a
+    // byte last arrived.
+    let (mut said_at, mut said_when) = (0u64, tokio::time::Instant::now());
+    let mut last_progress = tokio::time::Instant::now();
+    // How the last read failed (its secrets hidden) since a byte arrived,
+    // and whether that was a pause its sandbox resumes from by itself.
+    let (mut last_failed, mut pausing) = (None::<String>, false);
+    // How long nothing may arrive, and until when a step may go on whatever
+    // it waits for: that long, or all of its time.
+    let all = started + times.most;
+    let bounds = |last_progress: tokio::time::Instant, pausing: bool| {
+        let stall = if pausing { times.stall.max(run.look_every * NOT_READY_FOR) } else { times.stall };
+        (stall, (last_progress + stall).min(all))
+    };
+    let halted = |halt: Halt, (stall, until): (Duration, tokio::time::Instant), at: u64, most: usize, last_failed: &Option<String>| match halt {
+        Halt::Stopped => Came::Halted(Halt::Stopped),
+        Halt::TimedOut if until == all => Came::PullFailed(format!("it took more than {} minutes ({:.1} MiB / {:.1} MiB)", times.most.as_secs() / 60, mib(at), mib(size))),
+        Halt::TimedOut => {
+            let cause = last_failed.as_ref().map(|why| format!("; last failure: {why}")).unwrap_or_default();
+            Came::PullFailed(format!("pull stalled for {} s without progress ({:.1} MiB / {:.1} MiB, chunk {} KiB){cause}", stall.as_secs(), mib(at), mib(size), most / 1024))
+        }
+    };
+    // Reads under way, in the order of what they read, each with how much
+    // it asked for: `window` at most, the next one from `next`. `window`
+    // grows to `window_most`, halved for good where that many at once were
+    // too many for one to be answered.
+    let read_from = |from: u64, asked: usize| {
+        let read = exec(pull_read_line(archive, from, asked), &[], EXEC_WITHIN);
+        async move { (asked, read.await) }
+    };
+    let mut reads = FuturesOrdered::new();
+    let (mut next, mut window, mut window_most) = (0u64, 1usize, PULL_READS_AT_ONCE);
     while at < size {
-        let asked = most.min(usize::try_from(size - at).unwrap_or(usize::MAX));
-        let read = halting(exec(pull_read_line(archive, at, asked), &[], EXEC_WITHIN), stop, until).await.map_err(halted)?;
+        while reads.len() < window && next < size {
+            let asked = most.min(usize::try_from(size - next).unwrap_or(usize::MAX));
+            reads.push_back(read_from(next, asked));
+            next += asked as u64;
+        }
+        let within = bounds(last_progress, pausing);
+        let Some((asked, read)) = halting(reads.next(), stop, within.1).await.map_err(|halt| halted(halt, within, at, most, &last_failed))? else {
+            return Err(Came::PullFailed("a piece of it was never read".into()));
+        };
         // A piece that came back cut, or a read that failed for good (no
         // wait gets past it), or one that may pass ([`Trouble`]).
         let piece = match read {
@@ -7013,14 +7130,31 @@ async fn pull_back_into(run: &JobRun, id: &str, paths: &[String], archive: &str,
                 Err((why, Some(trouble)))
             }
         };
+        // Not all it asked for: the reads after it are let go (each ended
+        // as it is dropped), and it reads on alone from where it got to.
+        let got = piece.as_ref().map_or(0, |bytes| bytes.len().min(asked));
+        let under_way = reads.len() + 1;
+        if got < asked {
+            reads = FuturesOrdered::new();
+            next = at + got as u64;
+            window = 1;
+        } else {
+            window = (window + 1).min(window_most);
+        }
         match piece {
             Ok(bytes) => {
-                let bytes = &bytes[..bytes.len().min(asked)];
+                let bytes = &bytes[..got];
                 file.write_all(bytes).await.map_err(|err| Came::PullFailed(format!("the hub could not keep what it brings back: {err}")))?;
                 hash.update(bytes);
-                at += bytes.len() as u64;
+                at += got as u64;
+                last_progress = tokio::time::Instant::now();
+                (last_failed, pausing) = (None, false);
                 (fails, unanswered) = (0, 0);
                 most = (most * 2).min(read_cap);
+                if at < size && (at - said_at >= PULL_PROGRESS_BYTES || said_when.elapsed() >= PULL_PROGRESS_EVERY) {
+                    say(format!("pulling {named} ({:.1} MiB / {:.1} MiB) from {id}", mib(at), mib(size)));
+                    (said_at, said_when) = (at, tokio::time::Instant::now());
+                }
             }
             // Cut by the provider's own limit: asked for less from now on.
             Err((why, None)) => {
@@ -7028,33 +7162,45 @@ async fn pull_back_into(run: &JobRun, id: &str, paths: &[String], archive: &str,
                 if fails >= PULL_READ_TRIES && most <= READ_LEAST {
                     return Err(Came::PullFailed(format!("reading them failed {fails} times in a row: {why}")));
                 }
-                read_cap = (most / 2).max(READ_LEAST);
+                let lowered = (most / 2).max(READ_LEAST);
+                if lowered < read_cap {
+                    say(format!("pull chunk size lowered to {} KiB (provider cut answer)", lowered / 1024));
+                }
+                (last_failed, pausing) = (Some(first_line_told(&why, hidden)), false);
+                read_cap = lowered;
                 most = read_cap;
             }
             // Not answered in time, or too busy to: asked again, for less
             // for a while, after a pause that grows, unless its sandbox is
-            // gone or stopped for good; bounded by its time (`until`) and
-            // a most of tries.
+            // gone or stopped for good; bounded by its time (`within`) and
+            // a most of tries. Too many at once may be why: never as many
+            // again.
             Err((why, Some(trouble))) if trouble.transient() => {
+                window_most = (under_way / 2).max(1);
                 unanswered += 1;
                 fails += 1;
                 if unanswered >= PULL_UNANSWERED_MOST {
                     return Err(Came::PullFailed(format!("reading them failed {unanswered} times in a row: {why}")));
                 }
-                match halting(job_sandbox_state(run, id), stop, until).await.map_err(halted)? {
+                let told = first_line_told(&why, hidden);
+                (last_failed, pausing) = (Some(told.clone()), trouble.pausing);
+                let within = bounds(last_progress, pausing);
+                match halting(job_sandbox_state(run, id), stop, within.1).await.map_err(|halt| halted(halt, within, at, most, &last_failed))? {
                     Ok(state) if state == "not_found" => return Err(Came::PullFailed(format!("its sandbox disappeared while they were read: {why}"))),
                     Ok(state) if state == "stopped" && !trouble.pausing => return Err(Came::PullFailed(format!("its sandbox stopped while they were read: {why}"))),
                     _ => {}
                 }
+                say(format!("reading pulled files failed ({told}); trying again (try {}, given up after {} s without progress)", unanswered + 1, within.0.as_secs()));
                 most = (most / 2).max(READ_LEAST);
                 let pause = (run.look_every.max(Duration::from_millis(10)) * 2u32.pow(unanswered.min(5))).min(Duration::from_secs(15));
-                halting(tokio::time::sleep(pause), stop, until).await.map_err(halted)?;
+                halting(tokio::time::sleep(pause), stop, within.1).await.map_err(|halt| halted(halt, within, at, most, &last_failed))?;
             }
             Err((why, Some(_))) => {
                 fails += 1;
                 if fails >= PULL_READ_TRIES && most <= READ_LEAST {
                     return Err(Came::PullFailed(format!("reading them failed {fails} times in a row: {why}")));
                 }
+                (last_failed, pausing) = (Some(first_line_told(&why, hidden)), false);
                 // Asked again for less: a large answer is the likelier to
                 // be lost on its way.
                 most = (most / 2).max(READ_LEAST);
@@ -7066,7 +7212,7 @@ async fn pull_back_into(run: &JobRun, id: &str, paths: &[String], archive: &str,
     if got != sha {
         return Err(Came::PullFailed("what was read is not what its sandbox packed (its SHA-256 differs)".into()));
     }
-    Ok(format!("fetched {} ({:.1} MiB) from {id} to the hub", paths.join(", "), size as f64 / (1024.0 * 1024.0)))
+    Ok(format!("fetched {named} ({:.1} MiB) from {id} to the hub", mib(size)))
 }
 
 /// The most files a pull brings back.
@@ -7128,7 +7274,8 @@ impl<R: std::io::Read, S: Fn() -> bool> std::io::Read for Bounded<R, S> {
 /// Makes the archive a job brought back (`from`, as its sandbox packed it)
 /// again at `to`, as the hub hands it to the thread's machine, where it
 /// lands in `dest` (as named; none: the folder the thread works in, which
-/// its machine checks). It is the boundary a sandbox's archive crosses, so
+/// its machine checks). `from` is a tar, gzipped or plain; `to` is always
+/// gzipped. It is the boundary a sandbox's archive crosses, so
 /// nothing in it is taken on its word:
 ///
 /// - what it decompresses to is counted as it is read
@@ -7157,16 +7304,49 @@ pub fn remake_pulled(from: &Path, to: &Path, dest: Option<&str>, stopped: impl F
     remake_pulled_within(from, to, dest, pill_proto::sandbox_jobs::PULL_UNPACKED_MOST, PULL_FILES_MOST, stopped)
 }
 
+/// How hard a pulled archive that came gzipped is compressed again: 2, the
+/// quickest that never grows what does not compress. Level 1
+/// ([`flate2::Compression::fast`]) of the hub's `zlib-rs` writes fixed
+/// codes alone, so media in a mixed pull would come out 5.5% larger.
+const PULL_REMAKE_LEVEL: flate2::Compression = flate2::Compression::new(2);
+
+/// Refuses a plain tar that is not whole blocks of 512 bytes, the last two
+/// of them zeros: with no gzip trailer to say so, one cut short between two
+/// files (or empty) would read as whole.
+fn tar_ends_whole(from: &Path) -> Result<(), String> {
+    use std::io::{Read, Seek};
+    let mut end = [1u8; 1024];
+    let whole = std::fs::File::open(from).and_then(|mut file| {
+        let last = file.seek(std::io::SeekFrom::End(-1024))?;
+        file.read_exact(&mut end)?;
+        Ok(last % 512 == 0)
+    });
+    if !matches!(whole, Ok(true)) || end.iter().any(|b| *b != 0) {
+        return Err("it could not be read whole: it is neither a gzip nor a whole tar".into());
+    }
+    Ok(())
+}
+
 /// As [`remake_pulled`], within `most` bytes unpacked and `files_most`
 /// files.
 fn remake_pulled_within(from: &Path, to: &Path, dest: Option<&str>, most: u64, files_most: u64, stopped: impl Fn() -> bool) -> Result<PulledArchive, String> {
     use sha2::Digest;
-    use std::io::{Read, Write};
+    use std::io::{BufRead, Read, Write};
     let input = std::fs::File::open(from).map_err(|err| format!("the hub could not read what it brought back: {err}"))?;
-    let bounded = Bounded { inner: flate2::read::GzDecoder::new(std::io::BufReader::new(input)), read: 0, most: most.saturating_add(pull_slack(files_most)), stopped };
+    let mut input = std::io::BufReader::new(input);
+    let gzipped = input.fill_buf().map_err(|err| format!("the hub could not read what it brought back: {err}"))?.starts_with(&[0x1f, 0x8b]);
+    // A plain tar is one of files compressed already ([`pull_pack_line`]):
+    // handed on in a gzip that only stores them, as a machine unpacks it.
+    let (inner, level): (Box<dyn Read>, _) = if gzipped {
+        (Box::new(flate2::read::GzDecoder::new(input)), PULL_REMAKE_LEVEL)
+    } else {
+        tar_ends_whole(from)?;
+        (Box::new(input), flate2::Compression::none())
+    };
+    let bounded = Bounded { inner, read: 0, most: most.saturating_add(pull_slack(files_most)), stopped };
     let mut archive = tar::Archive::new(bounded);
     let output = std::fs::File::create(to).map_err(|err| format!("the hub could not write what it brought back: {err}"))?;
-    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(std::io::BufWriter::new(output), flate2::Compression::default()));
+    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(std::io::BufWriter::new(output), level));
     builder.mode(tar::HeaderMode::Deterministic);
     let (mut files, mut unpacked) = (0u64, 0u64);
     let mut seen = std::collections::HashSet::new();
@@ -9100,8 +9280,13 @@ mod tests {
     /// `flaky-parts`). `flaky-looks` (and `flaky-reads`, a pull's reads) holding a
     /// number fails that many (all of them when it is empty), noted in
     /// `flaked`: a look as an `exec` stopped past its time (124), or as
-    /// `flaky-says` holds; a read as a sandbox that did not answer. Each
-    /// read is noted in `reads`. `no-muxer` puts `no-muxer-bin` first on
+    /// `flaky-says` holds; a read as a sandbox that did not answer, or as
+    /// `flaky-reads-says` holds. Each read is noted in `reads`; the first from the byte `read-lost-at`
+    /// holds (as `tail -c +N` counts) is not answered, the first from
+    /// `read-cut-at`'s comes back cut, each from one past `read-hangs-past`'s
+    /// hangs, and `read-slow` holding a number of seconds has each take that
+    /// long, how many were under way then noted in `read-widths`, one that
+    /// makes them more than `read-busy-over` holds not answered. `no-muxer` puts `no-muxer-bin` first on
     /// the `PATH` of what it runs ([`no_muxers`]). A start answers what
     /// `start-says` holds, once it started; the look at why a command is
     /// lost, gone or failed is noted in `diagnosed`, and answers what `diag-says`
@@ -9150,7 +9335,20 @@ exec) shift; id="$1"; shift; cd "$root/$id" || exit 1
     case "$*" in *piece*) printf '%s\n' "$*" >> "$here/reads"
       if [ -f "$here/flaky-reads" ]; then n=$(cat "$here/flaky-reads"); if [ -z "$n" ] || [ "$n" -gt 0 ]; then
         [ -z "$n" ] || echo $((n - 1)) > "$here/flaky-reads"; printf '%s\n' "$*" >> "$here/flaked"
-        echo '{"error":{"code":"sandbox_unresponsive","message":"boat.dev answered 504 (gateway_timeout): upstream"}}'; exit 1; fi; fi ;; esac
+        if [ -f "$here/flaky-reads-says" ]; then cat "$here/flaky-reads-says"; exit 1; fi
+        echo '{"error":{"code":"sandbox_unresponsive","message":"boat.dev answered 504 (gateway_timeout): upstream"}}'; exit 1; fi; fi
+      all="$*"; from=${all#*tail -c +}; from=${from%% *}
+      if [ "$(cat "$here/read-lost-at" 2>/dev/null)" = "$from" ]; then rm -f "$here/read-lost-at"
+        echo '{"error":{"code":"sandbox_unresponsive","message":"boat.dev answered 504 (gateway_timeout): upstream"}}'; exit 1; fi
+      if [ "$(cat "$here/read-cut-at" 2>/dev/null)" = "$from" ]; then rm -f "$here/read-cut-at"; "$@" | head -c 100; exit 0; fi
+      if [ -f "$here/read-hangs-past" ] && [ "$from" -gt "$(cat "$here/read-hangs-past")" ]; then exec sleep 30; fi
+      if [ -f "$here/read-slow" ]; then mkdir -p "$here/under-way"; : > "$here/under-way/$$"
+        # One let go of, killed, leaves its file: only those still running count.
+        for f in "$here/under-way"/*; do grep -q . "/proc/${f##*/}/cmdline" 2>/dev/null || rm -f "$f"; done
+        n=$(ls "$here/under-way" | wc -l); echo "$n" >> "$here/read-widths"
+        if [ -f "$here/read-busy-over" ] && [ "$n" -gt "$(cat "$here/read-busy-over")" ]; then rm -f "$here/under-way/$$"
+          echo '{"error":{"code":"sandbox_unresponsive","message":"boat.dev answered 504 (gateway_timeout): upstream"}}'; exit 1; fi
+        sleep "$(cat "$here/read-slow")"; rm -f "$here/under-way/$$"; fi ;; esac
     case "$*" in *unpack_failed*) if [ -f "$here/flaky-looks" ]; then n=$(cat "$here/flaky-looks"); if [ -z "$n" ] || [ "$n" -gt 0 ]; then
       [ -z "$n" ] || echo $((n - 1)) > "$here/flaky-looks"; printf '%s\n' "$*" >> "$here/flaked"
       if [ -f "$here/flaky-says" ]; then cat "$here/flaky-says"; exit 1; fi
@@ -13386,6 +13584,362 @@ esac
         assert_eq!(held[0].2.len(), 300_000);
     }
 
+    /// Whether what `run` brought back is one file, whose SHA-256 is the
+    /// one its command printed.
+    #[cfg(target_os = "linux")]
+    fn whole(run: &JobRun, seen: &Seen) -> bool {
+        let held = held(run.pull_to.as_ref().unwrap());
+        held.len() == 1 && seen.text(Stdout).starts_with(&hex(&<sha2::Sha256 as sha2::Digest>::digest(&held[0].2)))
+    }
+
+    /// A command that makes `name`, `size` bytes no gzip makes smaller, and
+    /// prints its SHA-256.
+    #[cfg(target_os = "linux")]
+    fn random_file(name: &str, size: usize) -> String {
+        format!("head -c {size} /dev/urandom > '{name}'; sha256sum < '{name}'")
+    }
+
+    /// A pull says it packs once its command exited, what it reads and how
+    /// far it got, every secret in it hidden; a small one only that it
+    /// packs, and that it was fetched.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pull_says_how_far_it_got_with_its_secrets_hidden() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let name = format!("{SECRET}.bin");
+        let run = pulling(&plugin, &random_file(&name, 10 << 20), &[&name]);
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.state, JobState::Done, "{end:?} {}", seen.all());
+        assert!(whole(&run, &seen), "{}", seen.all());
+        let id = lines(&dir.0.join("made")).remove(0);
+        let err = seen.text(Stderr);
+        let shown = format!("{REDACTED}.bin");
+        let mut from = 0;
+        for line in [
+            format!("sandbox: command exited 0; packing pulled files ({shown}) in {id}\n"),
+            format!("sandbox: pulling {shown} (10.0 MiB) from {id} to the hub\n"),
+            format!("sandbox: pulling {shown} (4.0 MiB / 10.0 MiB) from {id}\n"),
+            format!("sandbox: pulling {shown} (8.0 MiB / 10.0 MiB) from {id}\n"),
+            format!("sandbox: fetched {shown} (10.0 MiB) from {id} to the hub\n"),
+        ] {
+            from += err[from..].find(&line).unwrap_or_else(|| panic!("no {line:?} in its place: {err}"));
+        }
+        assert!(!err.contains(SECRET), "{err}");
+        assert_eq!(read_sizes(&dir.0)[0], PULL_READ_MOST);
+
+        let run = pulling(&plugin, "echo x > out.txt", &["out.txt"]);
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.state, JobState::Done, "{end:?} {}", seen.all());
+        let err = seen.text(Stderr);
+        assert!(err.contains("packing pulled files (out.txt)") && !err.contains("sandbox: pulling "), "{err}");
+    }
+
+    /// A pull's first read goes alone, then a few go at once, never more
+    /// than the most; what they read is put together in order.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pull_reads_a_few_pieces_at_once_and_keeps_their_order() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::write(dir.0.join("read-slow"), "0.3").unwrap();
+        let mut run = pulling(&plugin, &random_file("blob.bin", 500_000), &["blob.bin"]);
+        run.read_most = 32 * 1024;
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.state, JobState::Done, "{end:?} {}", seen.all());
+        assert!(whole(&run, &seen), "{}", seen.all());
+        let widths: Vec<usize> = lines(&dir.0.join("read-widths")).iter().map(|n| n.trim().parse().unwrap()).collect();
+        assert_eq!((widths[0], widths.len()), (1, 16), "each piece read once: {widths:?}");
+        let most = *widths.iter().max().unwrap();
+        assert!((3..=PULL_READS_AT_ONCE).contains(&most), "{widths:?}");
+    }
+
+    /// A read lost, then one cut, midway through reads made at once: read
+    /// again from just there, alone and for less, with nothing written
+    /// twice or out of place.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pull_reads_on_from_a_piece_lost_or_cut_midway() {
+        const KIB: usize = 1024;
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::write(dir.0.join("read-lost-at"), (192 * KIB + 1).to_string()).unwrap();
+        std::fs::write(dir.0.join("read-cut-at"), (352 * KIB + 1).to_string()).unwrap();
+        let mut run = pulling(&plugin, &random_file("blob.bin", 600 * KIB), &["blob.bin"]);
+        run.read_most = 64 * KIB;
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.state, JobState::Done, "{end:?} {}", seen.all());
+        assert!(whole(&run, &seen), "{}", seen.all());
+        let asked = |at: usize| -> Vec<usize> {
+            let from = format!("tail -c +{} ", at + 1);
+            lines(&dir.0.join("reads")).iter().zip(read_sizes(&dir.0)).filter(|(line, _)| line.contains(&from)).map(|(_, size)| size).collect()
+        };
+        assert_eq!(asked(192 * KIB), [64 * KIB, 32 * KIB], "the one lost, again for less");
+        assert_eq!(asked(352 * KIB), [64 * KIB, 32 * KIB], "the one cut, again for less");
+        // Asked for by the first reads made at once too, let go with them.
+        assert_eq!(asked(384 * KIB).last(), Some(&(32 * KIB)), "for less from then on");
+        let err = seen.text(Stderr);
+        assert_eq!(err.matches("sandbox: reading pulled files failed (").count(), 1, "{err}");
+        assert_eq!(err.matches("sandbox: pull chunk size lowered to 32 KiB (provider cut answer)\n").count(), 1, "{err}");
+        assert_eq!(err.matches("pull chunk size lowered").count(), 1, "{err}");
+    }
+
+    /// Reads made at once that are too many for one to be answered: never as
+    /// many again, though still a few at once, so it fails for that once.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pull_never_reads_as_many_at_once_again_as_were_too_many() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::write(dir.0.join("read-slow"), "0.2").unwrap();
+        std::fs::write(dir.0.join("read-busy-over"), "3").unwrap();
+        let mut run = pulling(&plugin, &random_file("blob.bin", 40 * 32 * 1024), &["blob.bin"]);
+        run.read_most = 32 * 1024;
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.state, JobState::Done, "{end:?} {}", seen.all());
+        assert!(whole(&run, &seen), "{}", seen.all());
+        let widths: Vec<usize> = lines(&dir.0.join("read-widths")).iter().map(|n| n.trim().parse().unwrap()).collect();
+        assert!(widths.iter().any(|n| *n > 3), "too many once: {widths:?}");
+        assert_eq!(seen.text(Stderr).matches("sandbox: reading pulled files failed (").count(), 1, "never again: {widths:?} {}", seen.text(Stderr));
+        let after = &widths[widths.len() - 12..];
+        assert!(after.iter().all(|n| *n <= 3) && after.iter().any(|n| *n >= 2), "a few at once still: {widths:?}");
+    }
+
+    /// A sandbox paused that resumes by itself is waited for longer than a
+    /// stall, as while a command runs, and never past all of a pull's time;
+    /// any other that does not answer, only for a stall. Either says why the
+    /// last read failed, its secrets hidden.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pull_waits_longer_for_a_sandbox_that_resumes_by_itself() {
+        let paused = format!(r#"{{"error":{{"code":"sandbox_unresponsive","message":"this sandbox is paused and resumes by itself: {SECRET}"}}}}"#);
+        let (stall, long) = (Duration::from_secs(1), Duration::from_secs(600));
+        // Pauses of 40, 80, 160, 320 and 640 ms after 5 failures: longer
+        // than a stall, far under the 6 s (300 looks) a pause is given.
+        for (flaky, pausing, most, said) in [
+            ("5", true, long, None),
+            ("5", false, long, Some("pull stalled for 1 s without progress (0.0 MiB / 0.0 MiB, chunk ")),
+            ("", true, long, Some("pull stalled for 6 s without progress (0.0 MiB / 0.0 MiB, chunk ")),
+            ("", true, Duration::from_secs(3), Some("it took more than 0 minutes (0.0 MiB / 0.0 MiB)")),
+        ] {
+            let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+            std::fs::write(dir.0.join("flaky-reads"), flaky).unwrap();
+            if pausing {
+                std::fs::write(dir.0.join("flaky-reads-says"), &paused).unwrap();
+            }
+            let mut run = pulling(&plugin, "echo x > out.txt", &["out.txt"]);
+            run.look_every = Duration::from_millis(20);
+            PULL_TIMES_FOR.lock().unwrap().push((run.job.clone(), PullTimes { pack: long, stall, most }));
+            let (end, seen) = run_seen(&run, no_stop(), None).await;
+            let case = format!("{flaky:?} {pausing} {most:?}: {end:?} {}", seen.all());
+            assert!(!case.contains(SECRET), "{case}");
+            let Some(said) = said else {
+                assert_eq!(end.state, JobState::Done, "{case}");
+                assert_eq!(lines(&dir.0.join("flaked")).len(), 5, "{case}");
+                assert!(seen.text(Stderr).contains("; trying again (try 6, given up after 6 s without progress)\n"), "{case}");
+                continue;
+            };
+            assert_eq!((end.state, end.exit_code), (JobState::Failed, Some(0)), "{case}");
+            let why = end.reason.clone().unwrap_or_default();
+            assert!(why.contains(said), "{case}");
+            if said.starts_with("pull stalled") {
+                let cause = if pausing { format!("resumes by itself: {REDACTED}") } else { "boat.dev answered 504 (gateway_timeout): upstream".into() };
+                assert!(why.contains(" KiB); last failure: reading them exited 1: ") && why.contains(&cause), "{case}");
+            }
+        }
+    }
+
+    /// A pull nothing of which arrives any more fails once it stalled,
+    /// saying how far it got, long before all of its time; one stopped
+    /// meanwhile ends stopped. Either leaves nothing on the hub.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pull_that_stalls_fails_early_and_says_how_far_it_got() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::write(dir.0.join("read-hangs-past"), (1024 * 1024).to_string()).unwrap();
+        let long = Duration::from_secs(600);
+        let pull = |stall: Duration| {
+            let mut run = pulling(&plugin, &random_file("blob.bin", 2 << 20), &["blob.bin"]);
+            run.read_most = 512 * 1024;
+            PULL_TIMES_FOR.lock().unwrap().push((run.job.clone(), PullTimes { pack: long, stall, most: long }));
+            run
+        };
+        let run = pull(Duration::from_secs(2));
+        let began = Instant::now();
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert!(began.elapsed() < Duration::from_secs(20), "never waits out a read that hangs: {:?}", began.elapsed());
+        assert_eq!((end.state, end.exit_code), (JobState::Failed, Some(0)), "{end:?} {}", seen.all());
+        let why = end.reason.clone().unwrap_or_default();
+        assert!(why.ends_with(": pull stalled for 2 s without progress (1.0 MiB / 2.0 MiB, chunk 512 KiB)"), "{why}");
+        assert!(!run.pull_to.as_ref().unwrap().exists(), "nothing kept on the hub");
+
+        let run = pull(long);
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let reads = dir.0.join("reads");
+        let before = lines(&reads).len();
+        let stopping = tokio::spawn(async move {
+            until_true(|| lines(&reads).len() >= before + 4).await;
+            stop.send(true).unwrap();
+            stop
+        });
+        let began = Instant::now();
+        let (end, seen) = run_seen(&run, stopped, None).await;
+        stopping.await.unwrap();
+        assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
+        assert_eq!(end.state, JobState::Stopped, "{end:?} {}", seen.all());
+        assert!(!run.pull_to.as_ref().unwrap().exists(), "nothing kept on the hub");
+        assert_eq!(lines(&dir.0.join("destroyed")), lines(&dir.0.join("made")));
+    }
+
+    /// A slow pull that keeps arriving goes on past the time its pack has
+    /// and past a stall's, and ends only at the most a pull may take.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_slow_pull_goes_on_while_it_arrives_up_to_its_most() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::write(dir.0.join("read-slow"), "0.6").unwrap();
+        let (short, long) = (Duration::from_secs(2), Duration::from_secs(600));
+        // 31 pieces, 6 at once at most: 6 rounds of 0.6 s at the least.
+        let pull = |times: PullTimes| {
+            let mut run = pulling(&plugin, &random_file("blob.bin", 500_000), &["blob.bin"]);
+            run.read_most = READ_LEAST;
+            PULL_TIMES_FOR.lock().unwrap().push((run.job.clone(), times));
+            run
+        };
+        let run = pull(PullTimes { pack: short, stall: short, most: long });
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.state, JobState::Done, "{end:?} {}", seen.all());
+        assert!(whole(&run, &seen), "{}", seen.all());
+
+        let run = pull(PullTimes { pack: long, stall: long, most: short });
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!((end.state, end.exit_code), (JobState::Failed, Some(0)), "{end:?} {}", seen.all());
+        let why = end.reason.clone().unwrap_or_default();
+        assert!(why.contains(": it took more than 0 minutes (0.") && why.ends_with(" MiB / 0.5 MiB)"), "{why}");
+        assert!(!run.pull_to.as_ref().unwrap().exists(), "nothing kept on the hub");
+    }
+
+    /// The hub's own times: a stall is found well before all of a pull's
+    /// time, which is no more than the time its sandbox is given past its
+    /// job; and a read's base64 stays under the most a call may print.
+    #[test]
+    fn a_pulls_times_and_reads_are_within_their_bounds() {
+        assert!(PULL_STALL_WITHIN < PULL_WITHIN && PULL_WITHIN < PULL_MAX_WITHIN && EXEC_WITHIN < PULL_STALL_WITHIN);
+        assert!(PULL_MAX_WITHIN.as_secs() <= u64::from(TTL_MARGIN_S + pill_proto::sandbox_jobs::SANDBOX_PULL_MOST_S));
+        assert!(PULL_READ_MOST.div_ceil(3) * 4 + 1024 < OUTPUT_MOST);
+        // A stall, even of a sandbox paused, ends it before its most of
+        // tries does: what each try says it is given up after holds.
+        let pauses: u32 = (1..PULL_UNANSWERED_MOST).map(|n| 2u32.pow(n.min(5)).min(15)).sum();
+        assert!(pauses > NOT_READY_FOR && Duration::from_secs(NOT_READY_FOR.into()) > PULL_STALL_WITHIN, "{pauses}");
+    }
+
+    /// `work`'s `paths` packed by [`pull_pack_line`] under `sh`, with `bin`
+    /// first on its `PATH`: its exit code, what it said, and the archive.
+    #[cfg(unix)]
+    fn pull_packed(work: &Path, bin: &Path, paths: &[&str], most: u64) -> (Option<i32>, String, PathBuf) {
+        let archive = work.with_extension("pull.tgz");
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let out = std::process::Command::new("sh").arg("-c").arg(pull_pack_line(&archive.to_string_lossy(), most)).arg("pill").args(paths).current_dir(work).env("PATH", path).output().unwrap();
+        for left in ["list", "list.bad"] {
+            assert!(!PathBuf::from(format!("{}.{left}", archive.display())).exists(), "{left} is left");
+        }
+        (out.status.code(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)), archive)
+    }
+
+    /// Files compressed already are packed as a plain tar, any other mix
+    /// gzipped; the hub makes either again as a gzip holding the same
+    /// files. Past the most, or with `tar` or `gzip` failing, neither is.
+    #[cfg(unix)]
+    #[test]
+    fn a_pull_packs_compressed_files_plain_and_the_hub_makes_either_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir::Dir::new("pull-pack");
+        let (work, bin, again) = (dir.0.join("work"), dir.0.join("bin"), dir.0.join("again.tgz"));
+        std::fs::create_dir_all(work.join("out")).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let body: Vec<u8> = (0..200_000u32).flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
+        std::fs::write(work.join("out/film.MP4"), &body).unwrap();
+        std::fs::write(work.join("out/app.tar.gz"), b"gz").unwrap();
+        std::fs::write(work.join("notes.txt"), "a".repeat(100_000)).unwrap();
+        std::fs::write(work.join("mp4"), "no ending".repeat(1000)).unwrap();
+        const MOST: u64 = 64 << 20;
+        for (paths, gzipped, files) in [(vec!["out"], false, 2), (vec!["out", "notes.txt"], true, 3), (vec!["mp4"], true, 1)] {
+            let (code, said, archive) = pull_packed(&work, &bin, &paths, MOST);
+            assert_eq!(code, Some(0), "{paths:?}: {said}");
+            let raw = std::fs::read(&archive).unwrap();
+            assert_eq!(raw.starts_with(&[0x1f, 0x8b]), gzipped, "{paths:?}");
+            assert_eq!(pull_pack_said(&said), Some((raw.len() as u64, hex(&<sha2::Sha256 as sha2::Digest>::digest(&raw)))), "{said}");
+            let made = remake_pulled(&archive, &again, None, || false).unwrap();
+            assert_eq!(made.files, files, "{paths:?}");
+            let held = held(&again);
+            assert_eq!(held.len() as u64, files);
+            if paths[0] == "out" {
+                assert_eq!(held.iter().find(|(name, _, _)| name == "out/film.MP4").unwrap().2, body);
+            }
+            // Stored, not compressed again, where it came plain.
+            assert_eq!(made.size > made.unpacked, !gzipped, "{paths:?}: {made:?}");
+        }
+        for paths in [vec!["out"], vec!["out", "notes.txt"]] {
+            let (code, said, archive) = pull_packed(&work, &bin, &paths, 4096);
+            assert!(code == Some(4) && said.contains("the most brought back") && !archive.exists(), "{paths:?}: {code:?} {said}");
+        }
+        // Named as compressed, and smaller gzipped all the same: gzipped
+        // once a plain tar of it is past the most, and only then.
+        std::fs::write(work.join("app.apk"), "a".repeat(400_000)).unwrap();
+        for (most, gzipped) in [(MOST, false), (100_000, true)] {
+            let (code, said, archive) = pull_packed(&work, &bin, &["app.apk"], most);
+            assert_eq!(code, Some(0), "{most}: {said}");
+            let raw = std::fs::read(&archive).unwrap();
+            assert!(raw.starts_with(&[0x1f, 0x8b]) == gzipped && raw.len() as u64 <= most, "{most}: {}", raw.len());
+            assert_eq!(pull_pack_said(&said).unwrap().0, raw.len() as u64);
+            assert_eq!(remake_pulled(&archive, &again, None, || false).unwrap().unpacked, 400_000);
+        }
+        for (tool, paths) in [("tar", vec!["out"]), ("tar", vec!["notes.txt"]), ("gzip", vec!["notes.txt"])] {
+            let fake = bin.join(tool);
+            std::fs::write(&fake, "#!/bin/sh\nprintf part\nexit 2\n").unwrap();
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let (code, said, archive) = pull_packed(&work, &bin, &paths, MOST);
+            assert!(code == Some(1) && said.contains("could not be packed") && !archive.exists(), "{tool} {paths:?}: {code:?} {said}");
+            if tool == "gzip" {
+                let (code, said, archive) = pull_packed(&work, &bin, &["app.apk"], 100_000);
+                assert!(code == Some(1) && said.contains("could not be packed") && !archive.exists(), "packed again: {code:?} {said}");
+            }
+            std::fs::remove_file(&fake).unwrap();
+        }
+    }
+
+    /// A plain tar crosses the same boundary a gzipped one does: anything
+    /// but plain files by fine names is refused, as is one cut short, even
+    /// between two files, or empty.
+    #[test]
+    fn a_plain_pulled_archive_is_held_to_the_same_rules() {
+        use std::io::Read;
+        use tar::EntryType as E;
+        let dir = tempdir::Dir::new("pull-plain");
+        let (gz, from, to) = (dir.0.join("in.tgz"), dir.0.join("in.tar"), dir.0.join("out.tgz"));
+        let plain = |entries: &[(&str, E, &[u8])]| {
+            crafted(&gz, entries);
+            let mut tar = Vec::new();
+            flate2::read::GzDecoder::new(std::fs::File::open(&gz).unwrap()).read_to_end(&mut tar).unwrap();
+            std::fs::write(&from, &tar).unwrap();
+            tar
+        };
+        let tar = plain(&[("a.png", E::Regular, b"a"), ("b.png", E::Regular, b"b")]);
+        assert_eq!(remake_pulled(&from, &to, None, || false).unwrap().files, 2);
+        assert_eq!(held(&to).len(), 2);
+        assert_eq!(remake_pulled(&from, &to, None, || true).unwrap_err(), PULL_STOPPED);
+        for cut in [0, 100, 1024, 1536, 2048] {
+            std::fs::write(&from, &tar[..cut]).unwrap();
+            assert!(remake_pulled(&from, &to, None, || false).unwrap_err().contains("could not be read whole"), "cut at {cut}");
+        }
+        std::fs::write(&from, [&tar[..], &[0; 100]].concat()).unwrap();
+        assert!(remake_pulled(&from, &to, None, || false).unwrap_err().contains("could not be read whole"), "not whole blocks");
+        for (name, kind, said) in [("l.png", E::Symlink, "is not a file"), ("../x.png", E::Regular, "is not a name"), (".git/x.png", E::Regular, "never written"), ("a.png", E::Regular, "twice")] {
+            plain(&[("a.png", E::Regular, b"a"), (name, kind, b"")]);
+            let why = remake_pulled(&from, &to, None, || false).unwrap_err();
+            assert!(why.contains(said), "{name}: {why}");
+        }
+        plain(&[("a.png", E::Regular, &[7; 4096])]);
+        let why = remake_pulled_within(&from, &to, None, 1024, 1, || false).unwrap_err();
+        assert!(why.contains("unpacks past"), "{why}");
+    }
+
     /// A gzipped tar of `entries` (name, kind, body), made as anyone could
     /// make it, names unchecked.
     fn crafted(at: &Path, entries: &[(&str, tar::EntryType, &[u8])]) {
@@ -15397,9 +15951,15 @@ esac
         run.read_most = 64 * 1024;
         let (end, seen) = run_seen(&run, no_stop(), None).await;
         assert_eq!(end.state, JobState::Done, "{:?} {}", end.reason, seen.all());
+        // For less until one is answered, then for more each time; one at a
+        // time all along, as even one alone was not answered.
         let asked = read_sizes(&dir.0);
-        assert_eq!(asked[..6], [65536, 32768, 16384, 16384, 32768, 65536], "{asked:?}");
-        assert!(asked[6..asked.len() - 1].iter().all(|n| *n == 65536), "grown back to the most: {asked:?}");
+        assert_eq!(asked[..5], [65536, 32768, 16384, 16384, 32768], "{asked:?}");
+        assert!(asked.len() > 6 && asked[5..asked.len() - 1].iter().all(|n| *n == 65536), "grown back to the most, but for the last: {asked:?}");
+        let said = seen.text(Stderr);
+        for n in 1..=3 {
+            assert!(said.contains(&format!("sandbox: reading pulled files failed (reading them exited 1: boat.dev answered 504 (gateway_timeout): upstream); trying again (try {}, given up after 180 s without progress)\n", n + 1)), "{said}");
+        }
         assert_eq!(lines(&dir.0.join("flaked")).len(), 3);
         assert!(lines(&dir.0.join("ended")).is_empty(), "exited: never ended");
 

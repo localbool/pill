@@ -129,7 +129,27 @@ const PRE_SLOT_SPOOL_PERMITS: usize = 16;
 const NODE_SAID_MOST: usize = 4 * 1024;
 /// How many pieces of what a sandbox job brought back are sent to its
 /// thread's machine at once.
-const PULL_SENDS_AT_ONCE: usize = 4;
+const PULL_SENDS_AT_ONCE: usize = 8;
+/// An archive sent in more pieces than this (1 MiB) has its hand-over's
+/// start and unpack said too; a smaller one is there in a moment.
+const PULL_SAID_PARTS: u64 = 16;
+/// An archive of at least this many bytes is said checked by the hub before
+/// it is made again: a smaller one takes no time to.
+const PULL_VERIFY_SAID: u64 = 4 * 1024 * 1024;
+/// How a piece its machine could not write begins what it says.
+const PIECE_FAILED: &str = "writing a piece of it there ";
+
+/// Whether a hand-over's failure ends in how much of it was sent.
+fn says_sent(why: &str) -> bool {
+    why.starts_with(PIECE_FAILED) || why.starts_with("it took more than ")
+}
+
+/// A hand-over's failure without how much of it was sent, which differs at
+/// every try: two alike but for that are one reason.
+fn without_sent(why: &str) -> &str {
+    why.strip_suffix(')').filter(|_| says_sent(why)).and_then(|cut| cut.rsplit_once(" (")).filter(|(_, sent)| sent.contains(" / ")).map_or(why, |(reason, _)| reason)
+}
+
 /// How long a thread's machine has to write one such piece.
 const PULL_PIECE_WITHIN: Duration = Duration::from_secs(60);
 /// How long it has to put them together, check and unpack them.
@@ -2531,6 +2551,9 @@ struct Handing<'a> {
     lands_in: Option<&'a str>,
     roots: &'a [String],
     isolated: bool,
+    /// Whether its start is said (a large one's): not again at each try of
+    /// a parked one at the same machine.
+    say_start: bool,
 }
 
 pub struct Jobs {
@@ -6619,8 +6642,9 @@ impl Jobs {
         // passing one starts the count again), never on the first one an
         // unpause brings.
         let mut unrecognized = 0u32;
-        // When a retry was last said, and why it was: a parked one says so
-        // again only on a new reason, or after PARKED_SAY_EVERY.
+        // When a retry was last said, and why it was ([`without_sent`]): a
+        // parked one says so again only on a new reason, or after
+        // PARKED_SAY_EVERY.
         let mut said: Option<(tokio::time::Instant, String)> = None;
         // The sandbox in place of the thread's, last said to be handed to.
         let mut next_said: Option<NodeId> = None;
@@ -6641,7 +6665,7 @@ impl Jobs {
                         };
                         if let Some(at) = known {
                             let dest = self.landing_at(lands, asked, &row.thread, &at).dest;
-                            match self.pull_remade(&raw, &remade, dest.clone(), stop).await {
+                            match self.pull_remade(&row.id, &raw, &remade, dest.clone(), stop).await {
                                 Ok(archived) => made = Some((dest, archived)),
                                 Err(why) => break Err(why),
                             }
@@ -6667,15 +6691,16 @@ impl Jobs {
                             let landing = self.landing_at(lands, asked, &works, &at);
                             let archived = match made.take() {
                                 Some((dest, archived)) if dest == landing.dest => archived,
-                                _ => match self.pull_remade(&raw, &remade, landing.dest.clone(), stop).await {
+                                _ => match self.pull_remade(&row.id, &raw, &remade, landing.dest.clone(), stop).await {
                                     Ok(archived) => archived,
                                     Err(why) => break Err(why),
                                 },
                             };
                             let parts = archived.size.div_ceil(PULL_PIECE as u64).max(1);
-                            let handing = Handing { archive: archive.as_str(), remade: remade.as_path(), parts, size: archived.size, sha: archived.sha.as_str(), lands_in: landing.lands_in.as_deref(), roots: landing.roots.as_slice(), isolated };
+                            let say_start = !(parked && last.as_ref().is_some_and(|(was, _)| *was == at));
+                            let handing = Handing { archive: archive.as_str(), remade: remade.as_path(), parts, size: archived.size, sha: archived.sha.as_str(), lands_in: landing.lands_in.as_deref(), roots: landing.roots.as_slice(), isolated, say_start };
                             let sent_on = self.outbox.connection(&at);
-                            let got = self.hand_over(row, &at, &handing, stop).await;
+                            let got = self.hand_over(row, &at, &handing, hide, stop).await;
                             made = Some((landing.dest, archived));
                             let went_away = matches!(&got, Err(Some(why)) if self.link_went_away(&at, sent_on, why));
                             last = Some((at, pin));
@@ -6730,7 +6755,7 @@ impl Jobs {
             }
             let next = attempt + 1;
             let reason = hide(&why);
-            let say = next <= DELIVER_ATTEMPTS || said.as_ref().is_none_or(|(at, was)| *was != reason || at.elapsed() >= PARKED_SAY_EVERY);
+            let say = next <= DELIVER_ATTEMPTS || said.as_ref().is_none_or(|(at, was)| *was != without_sent(&reason) || at.elapsed() >= PARKED_SAY_EVERY);
             if say {
                 let trying = if extended {
                     format!("try {next}; its files are kept on the hub, tried for {} more", spoken(pace.give_up_after.saturating_sub(failing_for)))
@@ -6738,7 +6763,7 @@ impl Jobs {
                     format!("{next} of {DELIVER_ATTEMPTS}")
                 };
                 self.printed(&row.id, JobStream::Stderr, format!("sandbox: bringing back its files stopped ({reason}); trying again ({trying})\n"));
-                said = Some((tokio::time::Instant::now(), reason));
+                said = Some((tokio::time::Instant::now(), without_sent(&reason).to_owned()));
             }
             tokio::select! {
                 _ = tokio::time::sleep(pace.backoff(attempt)) => {}
@@ -6796,8 +6821,13 @@ impl Jobs {
 
     /// What a job brought back (`raw`) made again as `remade`, checked
     /// against `dest` ([`crate::sandboxes::remake_pulled`]), in place of any
-    /// made before. `Err(None)` when the job was stopped.
-    async fn pull_remade(&self, raw: &Path, remade: &Path, dest: Option<String>, stop: &watch::Receiver<bool>) -> Result<crate::sandboxes::PulledArchive, Option<String>> {
+    /// made before; said, for one that takes a while
+    /// ([`PULL_VERIFY_SAID`]). `Err(None)` when the job was stopped.
+    async fn pull_remade(&self, job: &JobId, raw: &Path, remade: &Path, dest: Option<String>, stop: &watch::Receiver<bool>) -> Result<crate::sandboxes::PulledArchive, Option<String>> {
+        let size = tokio::fs::metadata(raw).await.map(|m| m.len()).unwrap_or(0);
+        if size >= PULL_VERIFY_SAID {
+            self.printed(job, JobStream::Stderr, format!("sandbox: verifying pulled archive ({}) on the hub\n", sized(size)));
+        }
         let (raw, remade, stopped) = (raw.to_path_buf(), remade.to_path_buf(), stop.clone());
         let made = tokio::task::spawn_blocking(move || crate::sandboxes::remake_pulled(&raw, &remade, dest.as_deref(), || *stopped.borrow()))
             .await
@@ -6810,6 +6840,13 @@ impl Jobs {
         made.map_err(Some)
     }
 
+    /// The name `node` goes by, as said in a job's output.
+    async fn machine_named(&self, node: &NodeId) -> String {
+        let id = node.clone();
+        let row = self.record.read(move |store| store.find::<Node>(id.as_str())).await;
+        row.ok().flatten().map(|row| row.name).filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "its machine".into())
+    }
+
     /// One try at handing what a job brought back (`handing`) to its
     /// thread's machine over `node`, under its turn there
     /// ([`Jobs::deliver_turn`], taken here, after any wake or wait for
@@ -6817,9 +6854,10 @@ impl Jobs {
     /// [`PULL_SENDS_AT_ONCE`] at once), each overwriting its own on the
     /// machine, put together there, checked again by its size and SHA-256
     /// and unpacked where it lands
-    /// ([`pill_proto::sandbox_jobs::pull_unpack_line`]). Leaves the clean-up
-    /// to its caller. `Err(None)` when the job was stopped.
-    async fn hand_over(self: &Arc<Self>, row: &Job, node: &NodeId, handing: &Handing<'_>, stop: &mut watch::Receiver<bool>) -> Result<String, Option<String>> {
+    /// ([`pill_proto::sandbox_jobs::pull_unpack_line`]), saying how far it
+    /// got as it goes. Leaves the clean-up to its caller. `Err(None)` when
+    /// the job was stopped.
+    async fn hand_over(self: &Arc<Self>, row: &Job, node: &NodeId, handing: &Handing<'_>, hide: &(dyn Fn(&str) -> String + Sync), stop: &mut watch::Receiver<bool>) -> Result<String, Option<String>> {
         use futures_util::stream::{self, StreamExt};
         use pill_proto::sandbox_jobs::{pull_piece_line, pull_unpack_line, pulled_said, PACK_REFUSED, PACK_SIGNALLED_HUP, PACK_SIGNALLED_INT, PACK_SIGNALLED_TERM, PULL_PIECE, PULL_REFUSED};
         let isolated = handing.isolated;
@@ -6829,15 +6867,23 @@ impl Jobs {
         if crate::runner::server_refuses(&self.record, &row.thread, node).await {
             return Err(Some(ON_NO_MACHINE.into()));
         }
+        let large = handing.parts > PULL_SAID_PARTS;
+        let machine = if large { self.machine_named(node).await } else { String::new() };
+        if large && handing.say_start {
+            self.printed(&row.id, JobStream::Stderr, hide(&format!("sandbox: delivering pulled files ({} in {} pieces) to {machine}\n", sized(handing.size), handing.parts)));
+        }
+        // How many bytes its machine took; and when it last said how far it
+        // got, and at how many.
+        let taken = Arc::new(Mutex::new((0u64, 0u64, tokio::time::Instant::now())));
         // Each piece read from the hub's disk as its turn comes, never the
         // whole archive in memory. Once one fails no other is begun; those
         // under way end on their own, so none is let go of half way.
         let failed = Arc::new(AtomicBool::new(false));
         let sent: Vec<Result<(), Option<String>>> = {
-            let (jobs, thread, archive, remade) = (self.clone(), row.thread.clone(), handing.archive.to_owned(), handing.remade.to_path_buf());
+            let (jobs, job, thread, archive, remade, size) = (self.clone(), row.id.clone(), row.thread.clone(), handing.archive.to_owned(), handing.remade.to_path_buf(), handing.size);
             stream::iter(0..handing.parts)
                 .map(|n| {
-                    let (jobs, thread, node, archive, remade, failed, mut stop) = (jobs.clone(), thread.clone(), node.clone(), archive.clone(), remade.clone(), failed.clone(), stop.clone());
+                    let (jobs, job, thread, node, archive, remade, failed, taken, mut stop) = (jobs.clone(), job.clone(), thread.clone(), node.clone(), archive.clone(), remade.clone(), failed.clone(), taken.clone(), stop.clone());
                     async move {
                         if failed.load(Ordering::Acquire) {
                             return Err(None);
@@ -6845,12 +6891,28 @@ impl Jobs {
                         let piece = read_piece(&remade, n * PULL_PIECE as u64, PULL_PIECE).await.map_err(|err| Some(format!("the hub could not read it: {err}")));
                         let done = match piece {
                             Ok(piece) => match jobs.node_command(&thread, &node, pull_piece_line(&archive, n, &crate::pictures::base64_encode(&piece)), isolated, PULL_PIECE_WITHIN, &mut stop).await {
-                                Ok((_, _, Some(0))) => Ok(()),
+                                Ok((_, _, Some(0))) => {
+                                    // Said once the lock is let go.
+                                    let now_sent = {
+                                        let mut taken = taken.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                        let (sent, said_at, said_when) = &mut *taken;
+                                        *sent += piece.len() as u64;
+                                        let due = *sent < size && (*sent - *said_at >= PULL_PROGRESS_BYTES || said_when.elapsed() >= PULL_PROGRESS_EVERY);
+                                        if due {
+                                            (*said_at, *said_when) = (*sent, tokio::time::Instant::now());
+                                        }
+                                        due.then_some(*sent)
+                                    };
+                                    if let Some(sent) = now_sent {
+                                        jobs.printed(&job, JobStream::Stderr, format!("sandbox: delivering pulled files ({} / {})\n", sized(sent), sized(size)));
+                                    }
+                                    Ok(())
+                                }
                                 // Refused (a node too old to stage it outside
                                 // where it lands): says why, shown as it is,
                                 // as the unpack's and the pack's are.
                                 Ok((_, err, Some(PACK_REFUSED))) if !err.trim().is_empty() => Err(Some(err.trim().chars().take(NODE_SAID_MOST).collect())),
-                                Ok((_, err, code)) => Err(Some(format!("writing a piece of it there {}: {}", code.map(|c| format!("exited {c}")).unwrap_or_else(|| "was stopped".into()), err.trim().chars().take(NODE_SAID_MOST).collect::<String>()))),
+                                Ok((_, err, code)) => Err(Some(format!("{PIECE_FAILED}{}: {}", code.map(|c| format!("exited {c}")).unwrap_or_else(|| "was stopped".into()), err.trim().chars().take(NODE_SAID_MOST).collect::<String>()))),
                                 Err(why) => Err(why),
                             },
                             Err(why) => Err(why),
@@ -6867,7 +6929,14 @@ impl Jobs {
         };
         // The first failure that says why; else a stop.
         if let Some(why) = sent.into_iter().filter_map(Result::err).reduce(|a, b| a.or(b)) {
-            return Err(why);
+            // How far it got, after what a piece's own failure says; never
+            // after the words its caller knows a machine gone away by
+            // ([`Jobs::link_went_away`] reads how a time run out begins).
+            let taken = taken.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0;
+            return Err(why.map(|why| if says_sent(&why) { format!("{why} ({} / {})", sized(taken), sized(handing.size)) } else { why }));
+        }
+        if large {
+            self.printed(&row.id, JobStream::Stderr, hide(&format!("sandbox: unpacking pulled files on {machine}\n")));
         }
         match self.node_command(&row.thread, node, pull_unpack_line(handing.lands_in, row.thread.as_str(), handing.archive, handing.parts, handing.size, handing.sha, handing.roots), isolated, PULL_UNPACK_WITHIN, stop).await {
             Ok((out, _, Some(0))) => match pulled_said(&out) {
@@ -10701,6 +10770,68 @@ esac
         assert!(packs.is_dir(), "its pieces were staged beside the thread's packs: {}", packs.display());
         assert!(names_in(&packs).is_empty(), "left on the machine: {:?}", names_in(&packs));
         assert!(!folder.join(".pill").exists(), "nothing is written in the thread's folder");
+    }
+
+    #[cfg(unix)]
+    /// A large pull says each stage it goes through on its way to its
+    /// thread's machine, in order: checked by the hub, sent (and how far
+    /// it got), unpacked. A small one says none of them.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_large_pull_says_how_far_its_hand_over_got() {
+        let mut w = World::new("sandbox-pull-says").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        let folder = machine.folder.clone();
+        let to = folder.join("landed");
+        let job = w.sandbox_job("mkdir -p dist && head -c 5242880 /dev/urandom > dist/big.bin", json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } })).await;
+        jobs.start(job.clone()).await;
+        answer_until_pulled(&mut w, &jobs, &job, &folder).await;
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text}");
+        assert_eq!(std::fs::metadata(to.join("dist/big.bin")).unwrap().len(), 5 * 1024 * 1024);
+        // 81 pieces: what does not compress is no larger made again.
+        let mut from = 0;
+        for line in [
+            "sandbox: command exited 0; packing pulled files (dist) in ",
+            "sandbox: pulling dist (5.0 MiB) from ",
+            "sandbox: fetched dist (5.0 MiB) from ",
+            "sandbox: verifying pulled archive (5.0 MiB) on the hub\n",
+            "sandbox: delivering pulled files (5.0 MiB in 81 pieces) to ",
+            " MiB / 5.0 MiB)\n",
+            "sandbox: unpacking pulled files on ",
+            "sandbox: brought back 1 file to ",
+        ] {
+            from += text[from..].find(line).unwrap_or_else(|| panic!("no {line:?} in its place: {text}"));
+        }
+
+        let job = w.sandbox_job("mkdir -p dist && echo built > dist/app.txt", json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } })).await;
+        jobs.start(job.clone()).await;
+        answer_until_pulled(&mut w, &jobs, &job, &folder).await;
+        let text = all_text(&jobs, &job);
+        assert!(text.contains("sandbox: brought back 1 file to "), "{text}");
+        for quiet in ["verifying pulled", "delivering pulled", "unpacking pulled", "sandbox: pulling "] {
+            assert!(!text.contains(quiet), "{quiet}: {text}");
+        }
+    }
+
+    #[cfg(unix)]
+    /// A piece its machine could not write fails the pull, saying how much
+    /// of it got there.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pull_whose_piece_is_not_written_says_how_far_it_got() {
+        let mut w = World::new("sandbox-pull-piece-fails").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        let folder = machine.folder.clone();
+        let job = w.sandbox_job("mkdir -p dist && head -c 153600 /dev/urandom > dist/big.bin", json!({ "upload": false, "pull": { "paths": ["dist"], "to": folder.join("landed") } })).await;
+        jobs.start(job.clone()).await;
+        answer_until_pulled_but(&mut w, &jobs, &job, &folder, is_piece, (Some(1), false, "No space left on device")).await;
+        let row = w.ended(&job).await;
+        let log = row.log.unwrap_or_default();
+        assert_eq!((row.state, row.exit_code), (JobState::Failed, Some(0)), "{log}");
+        assert!(log.contains("writing a piece of it there exited 1: No space left on device (0 B / 15") && log.contains(" KiB)"), "{log}");
+        assert!(!folder.join("landed").exists());
     }
 
     #[cfg(unix)]
@@ -20522,9 +20653,14 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     /// that `drop_on` picks is never run: its machine goes away with it and
     /// comes back, saying it runs nothing.
     async fn answer_dropping_once(w: &mut World, jobs: &Arc<Jobs>, job: &JobId, folder: &std::path::Path, line: &crate::outbox::Line, drop_on: impl Fn(&str) -> bool) -> Vec<String> {
+        answer_dropping(w, jobs, job, folder, line, drop_on, 1).await
+    }
+
+    /// [`answer_dropping_once`], for the first `drops` orders it picks.
+    async fn answer_dropping(w: &mut World, jobs: &Arc<Jobs>, job: &JobId, folder: &std::path::Path, line: &crate::outbox::Line, drop_on: impl Fn(&str) -> bool, drops: usize) -> Vec<String> {
         let home = w.dir.clone();
         let mut ran = Vec::new();
-        let mut dropped = false;
+        let mut dropped = 0;
         let clean = pill_proto::sandbox_jobs::pull_clean_line(&format!("sandbox-{job}.pull.tgz"));
         for _ in 0..1_500 {
             let orders: Vec<RunJob> = w.sent().into_iter().filter_map(|f| match f {
@@ -20532,8 +20668,8 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
                 _ => None,
             }).collect();
             for order in orders {
-                if !dropped && drop_on(&order.command) {
-                    dropped = true;
+                if dropped < drops && drop_on(&order.command) {
+                    dropped += 1;
                     ran.push(format!("dropped: {}", order.command));
                     gone_away(w);
                     // Its order noted as sent before its machine is welcomed back.
@@ -20545,7 +20681,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
                 w.run_on_the_machine(jobs, &order, folder, &home).await;
             }
             if ran.contains(&clean) && w.row(job).await.state.ended() {
-                assert!(dropped, "the order to drop never came: {ran:?}");
+                assert_eq!(dropped, drops, "the orders to drop never came: {ran:?}");
                 return ran;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -20633,6 +20769,47 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
             let left: Vec<String> = std::fs::read_dir(w.machine_packs(&row.thread)).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
             assert!(left.is_empty(), "left on the machine: {left:?}");
             nothing_left_on_the_hub(&w, &jobs);
+        }
+    }
+
+    #[cfg(unix)]
+    /// A large pull parked, its machine going away at every try: past its
+    /// quick tries, neither its start nor why it is tried again is said
+    /// again.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_large_pull_parked_says_its_start_and_reason_no_more() {
+        let mut w = World::new("pull-parked-quiet").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        jobs.set_deliver_pace_within(Duration::from_secs(5), Duration::from_millis(10), Duration::from_secs(60));
+        let folder = machine.folder.clone();
+        let line = relined(&mut w);
+        let to = folder.join("landed");
+        let job = w.sandbox_job("mkdir -p dist && head -c 1200000 /dev/urandom > dist/big.bin", json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } })).await;
+        jobs.start(job.clone()).await;
+        let tries = DELIVER_ATTEMPTS as usize + 3;
+        let ran = answer_dropping(&mut w, &jobs, &job, &folder, &line, is_unpack, tries - 1).await;
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text}");
+        assert_eq!(std::fs::metadata(to.join("dist/big.bin")).unwrap().len(), 1_200_000);
+        assert_eq!(ran.iter().filter(|c| is_unpack(c)).count(), tries);
+        assert_eq!(text.matches(" pieces) to ").count(), DELIVER_ATTEMPTS as usize, "{text}");
+        assert_eq!(text.matches("trying again").count(), DELIVER_ATTEMPTS as usize - 1, "{text}");
+        nothing_left_on_the_hub(&w, &jobs);
+    }
+
+    /// How much was sent is left out of a hand-over's reason, and nothing
+    /// else is.
+    #[test]
+    fn a_hand_overs_reason_is_the_same_however_much_was_sent() {
+        let piece = format!("{PIECE_FAILED}exited 1: No space left (on /dev/sda1)");
+        for why in ["it took more than 60 s", piece.as_str()] {
+            assert_eq!(without_sent(&format!("{why} (1.0 MiB / 5.0 MiB)")), why);
+            assert_eq!(without_sent(why), why);
+        }
+        for why in ["Its machine is away", "refused (1 / 2)", ""] {
+            assert_eq!(without_sent(why), why);
         }
     }
 
