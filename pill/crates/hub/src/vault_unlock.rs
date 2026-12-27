@@ -372,11 +372,15 @@ pub(crate) struct Unlocks {
     noting: tokio::sync::Mutex<()>,
     /// The hub's clock, for a use that has none of its own (a job's).
     clock: OnceLock<Arc<dyn crate::Clock>>,
+    /// The next try is held here, counted and not yet checked: it says so
+    /// on the one, and goes on once the other is sent to or dropped.
+    #[cfg(test)]
+    held: Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>,
 }
 
 impl Default for Unlocks {
     fn default() -> Unlocks {
-        Unlocks { state: Mutex::default(), trying: Arc::default(), hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)), turns: Mutex::default(), backups: Mutex::default(), noting: tokio::sync::Mutex::default(), clock: OnceLock::new() }
+        Unlocks { state: Mutex::default(), trying: Arc::default(), hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)), turns: Mutex::default(), backups: Mutex::default(), noting: tokio::sync::Mutex::default(), clock: OnceLock::new(), #[cfg(test)] held: Mutex::default() }
     }
 }
 
@@ -395,6 +399,16 @@ impl Unlocks {
     /// The hub's clock from now on: what every unlock's time is told by.
     pub(crate) fn use_clock(&self, clock: Arc<dyn crate::Clock>) {
         let _ = self.clock.set(clock);
+    }
+
+    /// Holds the next try once it is counted, before its password is checked:
+    /// told when it is there, and let go by a send or a drop.
+    #[cfg(test)]
+    fn hold_next_try(&self) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+        let (begun, started) = tokio::sync::oneshot::channel();
+        let (finish, finished) = tokio::sync::oneshot::channel();
+        *self.held.lock().unwrap() = Some((begun, finished));
+        (started, finish)
     }
 
     fn now(&self) -> Option<Millis> {
@@ -753,8 +767,19 @@ impl Keys {
         // before it is known to be wrong has had its try.
         let was = self.vault_try(now).map_err(broken)?.map_err(|ms| NotOpened::Wait { ms })?;
         let recovery = matches!(proof, Proof::Recovery(_));
+        #[cfg(test)]
+        let held = self.unlocks.held.lock().unwrap().take();
         // Both held on until the try is settled.
-        let (opened, _held) = in_slot((turn, slot), move || lock.open(&proof).map(|key| Opened { lock, key })).await.map_err(broken)?;
+        let (opened, _held) = in_slot((turn, slot), move || {
+            #[cfg(test)]
+            if let Some((begun, finished)) = held {
+                let _ = begun.send(());
+                let _ = finished.blocking_recv();
+            }
+            lock.open(&proof).map(|key| Opened { lock, key })
+        })
+        .await
+        .map_err(broken)?;
         match opened {
             Ok(opened) => {
                 self.vault_tries_are(Tries::default()).map_err(broken)?;
@@ -2570,11 +2595,20 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(keys.vault_open(password("not the password"), NOW).await.err(), Some(NotOpened::Wrong { recovery: false }));
         }
-        // A caller gone as soon as its try is under way has had it.
-        assert!(futures_util::FutureExt::now_or_never(keys.vault_open(password("not the password"), NOW)).is_none());
+        // A caller gone as soon as its try is under way has had it, its
+        // password not checked yet.
+        let (started, finish) = keys.unlocks.hold_next_try();
+        tokio::select! {
+            _ = keys.vault_open(password("not the password"), NOW) => panic!("checked while it was held"),
+            begun = started => begun.unwrap(),
+        }
         assert_eq!(keys.vault_tries(), 4);
-        // It may still be hashing: the next one waits for it.
-        assert_eq!(keys.vault_open(Proof::Recovery(Zeroizing::new("PRK1-nope".into())), NOW).await.err(), Some(NotOpened::Wrong { recovery: true }));
+        // It is still to be checked: the next one waits for it.
+        let mut next = Box::pin(keys.vault_open(Proof::Recovery(Zeroizing::new("PRK1-nope".into())), NOW));
+        assert!(futures_util::FutureExt::now_or_never(&mut next).is_none());
+        assert_eq!(keys.vault_tries(), 4, "one that waits its turn is not counted yet");
+        finish.send(()).unwrap();
+        assert_eq!(next.await.err(), Some(NotOpened::Wrong { recovery: true }));
         assert_eq!(keys.vault_open(password("a vault password"), NOW).await.err(), Some(NotOpened::Wait { ms: 1_000 }), "even the right one");
         drop(keys);
         let keys = opened_in(&dir);
