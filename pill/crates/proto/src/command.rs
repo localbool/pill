@@ -5321,20 +5321,23 @@ pub struct JobStart {
     #[serde(default)]
     pub id: Option<JobId>,
     pub thread: ThreadId,
-    /// Runs under /bin/sh -c: wrap bashisms (pipefail) in bash -lc '…'. At most 8,000 characters; longer scripts go in a file.
+    /// Runs under /bin/sh -c: wrap bashisms (pipefail) in bash -lc '…'. Over 8,000 characters: use a file.
     #[schemars(length(max = JOB_COMMAND_MOST))]
     pub command: String,
-    /// Thread's own place; never reroutes to another machine, disallowed with `sandbox`.
+    /// The thread's own place, never another machine. Not with `sandbox`.
     #[serde(default)]
     pub place: Option<PlaceId>,
     // Run it in a sandbox, not on the thread's machine (`JobSandbox` says
     // so itself, all a model reads of it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<crate::sandbox_jobs::JobSandbox>,
-    /// Env var to a kept secret's name (e.g. `{"KEY": "name"}`): the hub sets each, never shown.
+    /// Env var to a kept secret's name (`{"KEY": "name"}`), never shown.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<String, String>,
-    /// Wake the thread once when it ends. Default: true for a thread's job; false opts out.
+    /// The approved ask that gives a login in `secrets` its password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_ask: Option<AskId>,
+    /// Wake the thread once it ends. Default: true for a thread's job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify_on_end: Option<bool>,
     /// Another machine's id or name (`places_list`) that allows remote commands. Not with `sandbox`.
@@ -8684,7 +8687,7 @@ commands! {
     "secret.intake_link" => SecretIntakeLink(crate::vault::SecretIntakeLink), Anyone, None, "Make a one-use end-to-end encrypted form link (15 minutes, at most 60) for the owner to type a secret into: for an ask's `secret` part (`ask`, `part`) or a new one by `name`. Send the link, never ask for a secret in chat.";
     "secret.totp_code" => SecretTotpCode(crate::vault::SecretTotpCode), Anyone, None, "The current 6-digit code of a vaulted TOTP key the thread reaches, and how long it stays good. Never the key.";
     "secret.card_fill" => SecretCardFill(crate::vault::SecretCardFill), Anyone, None, "Type one field of a vaulted card (number, expiry, code, holder) into a browser page on a machine, as a blanket grant or an approved `spend` naming the card allows. Answers the card's last four, never a value.";
-    "secret.login_fill" => SecretLoginFill(crate::vault::SecretLoginFill), Anyone, None, "Type one field of a vaulted login (username, password, or its current TOTP code) into a browser page on the owner's machine, only where the page's HTTPS origin is one of the login's own, as a blanket grant or an approved ask naming the login allows. Answers the login's name and field, never a value.";
+    "secret.login_fill" => SecretLoginFill(crate::vault::SecretLoginFill), Anyone, None, "Type one field of a vaulted login (username, password, or its current TOTP code) on the owner's machine: into a secure browser page (`target`), or a native app or system prompt (`via: \"cua\"`), on a blanket grant or an approved ask naming the login; only on the sites its owner keeps it to, if any. Never answers a value.";
     "vault.source_probe" => VaultSourceProbe(crate::vault::VaultSourceProbe), Member, None, "Find which password managers the hub and the owner's machines online have, and whether each is ready to sync. The owner's alone.";
     "vault.source_add" => VaultSourceAdd(crate::vault::VaultSourceAdd), Member, None, "Connect a password manager as a vault source: its provider, label, sync mode, direction, schedule, where it syncs (the hub, or a pool of the owner's machines), scope and default access (`ask_each_time`). Its credential goes to the hub's key store alone. The owner's alone.";
     "vault.source_update" => VaultSourceUpdate(crate::vault::VaultSourceUpdate), Member, None, "Change a vault source: each field given replaces the one kept, a new credential written over the one kept. The owner's alone.";

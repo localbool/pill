@@ -1438,7 +1438,7 @@ fn a_jobs_columns_say_what_its_body_does_after_every_write() {
     let conn = raw(&path);
     let start = |w: &mut World, thread: &ThreadId| -> JobId {
         w.pass(1_000);
-        let start = JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: Some(false), node: None, folder: None };
+        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: Some(false), node: None, folder: None };
         made(&w.ok(w.member(), Command::JobStart(start)))
     };
     let set = |w: &mut World, job: &JobId, state: JobState| {

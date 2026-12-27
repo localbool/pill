@@ -998,6 +998,8 @@ pub enum VaultUnlockAction {
     /// `secret_totp_code`, once.
     Totp,
     /// One `job_start`'s `secrets`.
+    // A plain secret's value, or a login's password alone, where the hub gives
+    // a job one.
     SecretEnv,
     /// Whichever of these its kind takes.
     #[default]
@@ -1024,6 +1026,9 @@ impl VaultUnlockAction {
             (SecretKind::Card, A::CardFill | A::Use) => Some(A::CardFill),
             (SecretKind::Password, A::LoginFill | A::Use) => Some(A::LoginFill),
             (SecretKind::Password, A::Totp) if has_totp => Some(A::Totp),
+            // Its password alone, as one job's variable: asked for by name,
+            // never what `use` is taken for.
+            (SecretKind::Password, A::SecretEnv) => Some(A::SecretEnv),
             (SecretKind::Totp, A::Totp | A::Use) => Some(A::Totp),
             (SecretKind::Generic | SecretKind::ApiKey, A::SecretEnv | A::Use) => Some(A::SecretEnv),
             _ => None,
@@ -1235,6 +1240,14 @@ pub const VAULT_SYNC_JIT_FEATURE: &str = "vault_sync_jit";
 /// ([`crate::wire::HubFrame::VaultLoginFill`]): only where a person may
 /// browse, never in a cloud sandbox. A node without it is never sent one.
 pub const VAULT_LOGIN_FILL_FEATURE: &str = "vault_login_fill";
+/// What a node says (beside [`VAULT_LOGIN_FILL_FEATURE`]) when it fills a
+/// login wherever its owner allows it, not on the login's own sites alone:
+/// into any secure page, when the order names no `origins`, and into a
+/// native app or the system's own prompt through computer use
+/// ([`crate::wire::VaultLoginFill::cua`]). A node without it is sent an order
+/// pinned to the login's sites, and never one for computer use: it would
+/// refuse the first and pass the second over.
+pub const VAULT_LOGIN_ANYWHERE_FEATURE: &str = "vault_login_anywhere";
 /// What a node says (beside [`VAULT_CARD_FILL_FEATURE`] and
 /// [`VAULT_LOGIN_FILL_FEATURE`]) when it reads which frame of the page a
 /// fill is for ([`crate::wire::VaultCardFill::frame_host`]). A node without
@@ -1262,12 +1275,21 @@ pub const PRE_ENTRY_FILL_ERRORS: &[&str] = &[
     "field_mismatch",
     "not_https",
     "not_this_machine",
+    // Computer use's own, each before its driver is given the value, or as
+    // the driver refused it having typed none of it.
+    "cua_disabled",
+    "no_cua",
+    "cua_stopped",
+    "cua_permission_denied",
+    "cua_busy",
+    "cua_bad_target",
 ];
 /// The codes a hub counts as a fill made: the page may have read the value
 /// first (`insecure_page` and `origin_mismatch` are also how a field that
 /// left as it was typed in is refused), or was told something of it
-/// (`no_choice`: none of its choices is the value).
-pub const CHARGED_FILL_ERRORS: &[&str] = &["not_taken", "no_choice", "insecure_page", "origin_mismatch", "timed_out", "browser_refused"];
+/// (`no_choice`: none of its choices is the value). `cua_refused`: the
+/// computer-use driver was given the value, and did not say it typed it.
+pub const CHARGED_FILL_ERRORS: &[&str] = &["not_taken", "no_choice", "insecure_page", "origin_mismatch", "timed_out", "browser_refused", "cua_refused"];
 
 /// The code a node refused a fill with, of those there are, from what it
 /// said (`code: words`): none for any other, so what is written down of it
@@ -2124,13 +2146,13 @@ pub struct VaultSourceStatusSet {
     pub if_locality: Option<SyncLocality>,
 }
 
-/// One field of a vaulted login that may be filled into a page.
+/// The one field typed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum LoginField {
     Username,
     Password,
-    /// The current code of its TOTP key, computed on the hub.
+    // The current code of its TOTP key, computed on the hub.
     Totp,
     /// A field of a newer side's, never filled.
     #[serde(other)]
@@ -2149,16 +2171,78 @@ impl LoginField {
     }
 }
 
-/// `secret.login_fill`: one field of a vaulted login typed into a page by
-/// the node, only on a page whose HTTPS origin is one of the login's own;
-/// never told to the caller. The login is named `login` (no tool takes a
-/// field named `secret`: `crate::SECRET_FIELDS`).
+// What types a login's field on the machine. No doc comments, here or on its
+// variants: each would be sent to a model, after `via`'s own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginFillVia {
+    // A tab of its browser, over DevTools.
+    Browser,
+    // Computer use: whatever takes text on its desktop.
+    Cua,
+    /// A newer side's, never filled.
+    #[serde(other)]
+    #[schemars(skip)]
+    Unknown,
+}
+
+/// How its keys are sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CuaDeliveryMode {
+    // The window stays where it is.
+    Background,
+    // The window is brought to the front first.
+    Foreground,
+}
+
+impl CuaDeliveryMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CuaDeliveryMode::Background => "background",
+            CuaDeliveryMode::Foreground => "foreground",
+        }
+    }
+}
+
+/// Where computer use types a login's field: the field of a window it is
+/// named by, else a password into the window's one password field. A password
+/// goes nowhere else, and never into a field that shows it, unless `focused`
+/// says that what has the focus is meant (a terminal, the system's own
+/// prompt). A username or a code with no field named goes there as it is: in
+/// the window or the app named, else in front.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VaultLoginCuaTarget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<u64>,
+    /// The field's name, as an agent reads it on the screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<String>,
+    /// Into whatever has the focus, unseen: no field is looked for. By real
+    /// keys alone, so never beside `control` or a background delivery.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub focused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_mode: Option<CuaDeliveryMode>,
+}
+
+/// `secret.login_fill`: one field of a vaulted login typed by the node into
+/// a secure page or, through computer use, whatever takes text on its
+/// desktop; only on the sites the owner names for it, when he names any
+/// ([`VaultPolicy::allow_domains`]); never told to the caller. The login is
+/// named `login` (no tool takes a field named `secret`:
+/// `crate::SECRET_FIELDS`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SecretLoginFill {
-    /// The login's vault name (a `password` secret).
+    /// A `password` secret's name.
     pub login: String,
     pub field: LoginField,
-    /// Required: the tab it fills, a `targetId` from `dia_tab_create`.
+    /// `cua`: a native app or system prompt, targeted as `pill_cua` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<LoginFillVia>,
+    /// The browser tab, a `targetId` from `dia_tab_create`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     /// A CSS selector; left out: the focused field.
@@ -2170,9 +2254,24 @@ pub struct SecretLoginFill {
     /// An approved ask naming the login; left out: a blanket grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<crate::ids::AskId>,
-    /// The machine whose browser it fills; left out: the thread's own.
+    /// The machine it is typed on; left out: the thread's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<crate::ids::NodeId>,
+    /// `cua`: the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<u64>,
+    /// `cua`: the field's name in `window_id`, as `computer` shows it; left
+    /// out: its one password field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<String>,
+    /// `cua`: type where the focus is, unchecked: only for a terminal or
+    /// prompt with no password field to find.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub focused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_mode: Option<CuaDeliveryMode>,
 }
 
 /// The safe metadata of a vaulted login (`Password` v2): never its
@@ -2211,7 +2310,7 @@ mod tests {
     /// typed, read whole: never one like it, one not known, or none.
     #[test]
     fn a_fills_refusal_is_read_by_its_whole_code() {
-        assert_eq!((PRE_ENTRY_FILL_ERRORS.len(), CHARGED_FILL_ERRORS.len()), (16, 6));
+        assert_eq!((PRE_ENTRY_FILL_ERRORS.len(), CHARGED_FILL_ERRORS.len()), (22, 7));
         for code in PRE_ENTRY_FILL_ERRORS {
             assert!(!CHARGED_FILL_ERRORS.contains(code), "{code}: one or the other");
             for said in [(*code).to_owned(), format!("{code}: nothing was typed"), format!("{code}: a: b")] {
@@ -2498,7 +2597,10 @@ mod tests {
             assert_eq!(action.of_kind(SecretKind::Custom, false), None);
             assert_eq!(serde_json::to_value(action).unwrap(), action.as_str());
         }
-        assert_eq!(A::SecretEnv.of_kind(SecretKind::Card, false), None, "a card is never a variable");
+        assert_eq!(A::SecretEnv.of_kind(SecretKind::Password, true), Some(A::SecretEnv), "a login's password is a job's variable when asked for by name");
+        for kind in [SecretKind::Card, SecretKind::Totp, SecretKind::Custom] {
+            assert_eq!(A::SecretEnv.of_kind(kind, true), None, "{kind:?} is never a variable");
+        }
     }
 
     #[test]
@@ -2608,6 +2710,16 @@ mod tests {
         assert_eq!(serde_json::from_value::<LoginField>(serde_json::json!("pin")).unwrap(), LoginField::Unknown);
         let fill: SecretLoginFill = serde_json::from_value(serde_json::json!({ "login": "1p/github", "field": "totp", "target": "T1" })).unwrap();
         assert_eq!(fill.field, LoginField::Totp);
+        assert_eq!((fill.via, fill.pid), (None, None));
+        // Through computer use, and by a way of a newer side's.
+        let typed: SecretLoginFill = serde_json::from_value(serde_json::json!({ "login": "mac", "field": "password", "via": "cua", "pid": 7, "window_id": 9, "control": "Password", "delivery_mode": "foreground" })).unwrap();
+        assert!(!typed.focused && !serde_json::to_string(&typed).unwrap().contains("focused"));
+        assert_eq!((typed.via, typed.pid, typed.window_id, typed.control.as_deref(), typed.delivery_mode), (Some(LoginFillVia::Cua), Some(7), Some(9), Some("Password"), Some(CuaDeliveryMode::Foreground)));
+        assert_eq!(serde_json::from_value::<LoginFillVia>(serde_json::json!("keyboard")).unwrap(), LoginFillVia::Unknown);
+        assert!(!serde_json::to_string(&schemars::schema_for!(LoginFillVia)).unwrap().contains("nknown"));
+        for mode in [CuaDeliveryMode::Background, CuaDeliveryMode::Foreground] {
+            assert_eq!(serde_json::to_value(mode).unwrap(), mode.as_str());
+        }
         let policy: VaultPolicy = serde_json::from_value(serde_json::json!({ "secret": "1p/github", "allow_domains": ["github.com"] })).unwrap();
         assert!(policy.check().is_ok() && !policy.is_plain());
         assert!(VaultPolicy { secret: "x".into(), allow_domains: vec!["nope".into()], ..Default::default() }.check().is_err());

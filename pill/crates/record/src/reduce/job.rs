@@ -1717,6 +1717,7 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
                 && job.node == node
                 && job.folder == folder
                 && job.secrets == a.secrets
+                && job.secret_ask == a.secret_ask
                 && job.notify_on_end == notify_on_end
                 && job.notify_thread == notify_thread
                 && job.from_routine == from_routine
@@ -1762,6 +1763,7 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
         folder_out,
         placement: None,
         secrets: a.secrets.clone(),
+        secret_ask: a.secret_ask.clone(),
         state: JobState::Queued,
         exit_code: None,
         log: None,
@@ -2549,7 +2551,7 @@ mod tests {
 
         let (mut store, thread) = store_with_thread("/srv/work/app", &[]);
         let pull_to = |to: Option<&str>| JobSandbox { pull: Some(JobPull { paths: vec!["dist".into()], to: to.map(str::to_owned) }), ..JobSandbox::default() };
-        let job = |sandbox: &JobSandbox| JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None };
+        let job = |sandbox: &JobSandbox| JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None };
         store
             .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
                 let mut row: Thread = ctx.need(thread.as_str()).unwrap();
@@ -2618,7 +2620,7 @@ mod tests {
         let missing = SandboxProviderId::parse("sbx_01ARZ3NDEKTSV4RRFFQ69G5F01").unwrap();
         let why = |store: &mut SqliteStore, provider: Option<&SandboxProviderId>, ttl_s: Option<u32>| {
             let sandbox = JobSandbox { keep: true, ttl_s, provider: provider.cloned(), ..JobSandbox::default() };
-            let job = JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None };
+            let job = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None };
             store
                 .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
                     let row: Thread = ctx.need(thread.as_str())?;
@@ -2780,7 +2782,7 @@ mod tests {
         };
         apply(&mut store, member.clone(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None }));
         let provider = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.remove(0).id;
-        let start = JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None };
+        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None };
         let Output::Created { row } = apply(&mut store, member.clone(), Command::JobStart(start)) else { panic!("no job was made") };
         let kept = JobStateSet {
             job: JobId::parse(&row.id).unwrap(),
@@ -2829,6 +2831,7 @@ mod tests {
         let Output::Created { row } = store.apply(&Envelope::new(String::from("n1"), member.clone(), Command::NodePair(pair)), 1_000).unwrap().output else { panic!("no machine was paired") };
         let studio = NodeId::parse(&row.id).unwrap();
         let job = |sandbox: Option<JobSandbox>, node: bool, folder: Option<&str>| JobStart {
+            secret_ask: None,
             secrets: Default::default(),
             id: None,
             thread: thread.clone(),
@@ -2884,7 +2887,7 @@ mod tests {
         let add = SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None };
         store.apply(&Envelope::new(String::from("p1"), member.clone(), Command::SandboxProviderAdd(add)), 1_000).unwrap();
         let provider = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.remove(0).id;
-        let start = JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None };
+        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None };
         let applied = store.apply(&Envelope::new(String::from("j1"), member, Command::JobStart(start)), 1_000).unwrap();
         let Output::Created { row } = applied.output else { panic!("{:?}", applied.output) };
         let job = JobId::parse(&row.id).unwrap();

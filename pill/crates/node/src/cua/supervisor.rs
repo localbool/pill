@@ -459,11 +459,12 @@ impl CuaSupervisor {
         now.alive().then(|| now.observer.clone())
     }
 
-    /// The node's own client, its daemon started first if need be.
-    async fn observer_or_start(&self) -> Result<Arc<McpClient>, String> {
+    /// The node's own client and its generation, its daemon started first if
+    /// need be.
+    pub async fn observer_started(&self) -> Result<(u64, Arc<McpClient>), String> {
         let mut running = self.running.lock().await;
         self.up(&mut running).await?;
-        running.as_ref().map(|now| now.observer.clone()).ok_or_else(|| "the computer-use driver is not running".to_owned())
+        running.as_ref().map(|now| (now.generation, now.observer.clone())).ok_or_else(|| "the computer-use driver is not running".to_owned())
     }
 
     /// The observer for the holder's calls alone, once nothing else uses it.
@@ -665,7 +666,7 @@ impl CuaSupervisor {
     /// holder's, and lists no tool for it). Starts it when `start` says so. What it last said, while the
     /// observer waits for the person ([`Self::prompt_permissions`]).
     pub async fn probe(&self, start: bool) -> Option<DriverReport> {
-        let client = if start { self.observer_or_start().await.ok()? } else { self.observer().await? };
+        let client = if start { self.observer_started().await.ok()?.1 } else { self.observer().await? };
         let Ok(_one) = tokio::time::timeout(HANDSHAKE, self.observing.lock()).await else { return Some(self.report()) };
         let health = client.request("tools/call", json!({ "name": "health_report", "arguments": { "include": ["binary_version", "bundle_identity"] } }), HANDSHAKE).await;
         // Read only: `prompt: false` said, never left to a driver's default
@@ -687,7 +688,7 @@ impl CuaSupervisor {
     /// for. Starts the daemon when computer use is on; refused when it is
     /// off. What it reports after is kept.
     pub async fn prompt_permissions(&self) -> Result<DriverReport, String> {
-        let client = self.observer_or_start().await?;
+        let (_, client) = self.observer_started().await?;
         let _one = self.observing.lock().await;
         let asked = client
             .request("tools/call", json!({ "name": "check_permissions", "arguments": { "prompt": true, "probe_direct_capture": false } }), Duration::from_secs(120))

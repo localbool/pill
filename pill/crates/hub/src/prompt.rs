@@ -66,6 +66,11 @@ pub(crate) trait Offers {
     fn vault_in_use(&self) -> bool {
         false
     }
+    /// Whether a vaulted login goes anywhere its owner allows it
+    /// (`vault::LOGIN_ANYWHERE`).
+    fn login_anywhere(&self) -> bool {
+        false
+    }
 }
 
 /// A set of names alone is offered whole to every caller: as a hub that
@@ -89,6 +94,8 @@ pub(crate) struct Offered {
     pub(crate) vault_password: bool,
     /// [`Offers::vault_in_use`].
     pub(crate) vault_in_use: bool,
+    /// [`Offers::login_anywhere`].
+    pub(crate) login_anywhere: bool,
 }
 
 impl Offers for Offered {
@@ -106,6 +113,9 @@ impl Offers for Offered {
     }
     fn vault_in_use(&self) -> bool {
         self.vault_in_use
+    }
+    fn login_anywhere(&self) -> bool {
+        self.login_anywhere
     }
 }
 
@@ -125,6 +135,9 @@ impl<T: Offers> Offers for Arc<T> {
     fn vault_in_use(&self) -> bool {
         self.as_ref().vault_in_use()
     }
+    fn login_anywhere(&self) -> bool {
+        self.as_ref().login_anywhere()
+    }
 }
 
 /// The names of the tools this hub offers threads, as configured
@@ -133,13 +146,13 @@ impl<T: Offers> Offers for Arc<T> {
 /// digest), not for every turn.
 pub(crate) fn offered_by(tools: &Tools, thread: &ThreadId) -> Arc<Offered> {
     static KEPT: Mutex<Option<(String, Arc<Offered>)>> = Mutex::new(None);
-    let (cards_enabled, vault_password, vault_in_use) = (tools.way().cards_enabled(), tools.vault_password(), tools.vault_in_use());
+    let (cards_enabled, vault_password, vault_in_use, login_anywhere) = (tools.way().cards_enabled(), tools.vault_password(), tools.vault_in_use(), tools.way().offers_feature(crate::vault::LOGIN_ANYWHERE));
     // Read before the lock is taken: a hub's first look makes its whole list
     // ([`Tools::lazy`]), and every hub of this process would wait for it.
     let now = tools.digest();
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((digest, offered)) = kept.as_ref() {
-        if digest == now && offered.surfaces == tools.surfaces() && offered.cards_enabled == cards_enabled && offered.vault_password == vault_password && offered.vault_in_use == vault_in_use {
+        if digest == now && offered.surfaces == tools.surfaces() && offered.cards_enabled == cards_enabled && offered.vault_password == vault_password && offered.vault_in_use == vault_in_use && offered.login_anywhere == login_anywhere {
             return offered.clone();
         }
     }
@@ -148,7 +161,7 @@ pub(crate) fn offered_by(tools: &Tools, thread: &ThreadId) -> Arc<Offered> {
         HubFrame::Tools(order) => order.tools.into_iter().map(|tool| tool.name).collect(),
         _ => HashSet::new(),
     };
-    let offered = Arc::new(Offered { names, surfaces: tools.surfaces(), cards_enabled, vault_password, vault_in_use });
+    let offered = Arc::new(Offered { names, surfaces: tools.surfaces(), cards_enabled, vault_password, vault_in_use, login_anywhere });
     *kept = Some((now.to_owned(), offered.clone()));
     offered
 }
@@ -168,6 +181,8 @@ pub(crate) struct Exposed {
     vault_password: bool,
     /// Whether the vault holds anything ([`Offers::vault_in_use`]).
     vault_in_use: bool,
+    /// [`Offers::login_anywhere`].
+    login_anywhere: bool,
     /// On the one machine there is ([`Exposed::on_its_only_machine`]).
     only_machine: bool,
 }
@@ -187,19 +202,19 @@ impl Exposed {
         };
         let reachable: HashSet<String> = names.iter().filter(|name| !META_TOOLS.contains(&name.as_str()) && allowed(name, caller)).cloned().collect();
         if offered.surface_for(caller) == ToolSurface::Full || crate::tools::tier_of(caller).is_none() {
-            return Exposed { listed: reachable.clone(), reachable, in_vm: false, vault_password: offered.vault_password(), vault_in_use: offered.vault_in_use(), only_machine: false };
+            return Exposed { listed: reachable.clone(), reachable, in_vm: false, vault_password: offered.vault_password(), vault_in_use: offered.vault_in_use(), login_anywhere: offered.login_anywhere(), only_machine: false };
         }
         let mut listed: HashSet<String> = reachable.iter().filter(|name| crate::tools::listed(name, caller)).cloned().collect();
         if listed.len() < reachable.len() {
             listed.extend(META_TOOLS.iter().map(|name| (*name).to_owned()));
         }
-        Exposed { listed, reachable, in_vm: false, vault_password: offered.vault_password(), vault_in_use: offered.vault_in_use(), only_machine: false }
+        Exposed { listed, reachable, in_vm: false, vault_password: offered.vault_password(), vault_in_use: offered.vault_in_use(), login_anywhere: offered.login_anywhere(), only_machine: false }
     }
 
     /// Exposed the same, listed and reached: `names`.
     #[cfg(test)]
     pub(crate) fn of(names: HashSet<String>) -> Exposed {
-        Exposed { listed: names.clone(), reachable: names, in_vm: false, vault_password: false, vault_in_use: false, only_machine: false }
+        Exposed { listed: names.clone(), reachable: names, in_vm: false, vault_password: false, vault_in_use: false, login_anywhere: false, only_machine: false }
     }
 
     /// Whether the thread is listed a tool of this name.
@@ -464,7 +479,7 @@ pub(crate) fn project_brief_text_for(roles: &[Role], playbooks: &[String], seat:
     let places = if seat == Seat::Hive { fit_reachable(PLACES_RULE, tools) } else { String::new() };
     // The vault, to those that may do work with it: how to use what it
     // holds only once it holds something, how to ask for a secret always.
-    let vault = if seat == Seat::Reader { String::new() } else { fit_reachable(if tools.vault_in_use { VAULT_RULE } else { VAULT_ASK_RULE }, tools) };
+    let vault = if seat == Seat::Reader { String::new() } else { fit_reachable(vault_rule_of(tools), tools) };
     let vault_store = if seat == Seat::Worker { fit_reachable(VAULT_STORE_RULE, tools) } else { String::new() };
     let vault_password = if seat == Seat::Reader || !tools.vault_password() { String::new() } else { fit_reachable(VAULT_PASSWORD_RULE, tools) };
     let rest = [
@@ -1508,6 +1523,19 @@ pub(crate) fn node_files_read_rule() -> String {
 /// chat. Each sentence names its tools, so `fit_reachable` leaves out one
 /// a thread cannot call.
 pub(crate) const VAULT_RULE: &str = "Vault: `secrets_list` shows cards and typed secrets by metadata alone. Pay by card only on its grant or an approved spend ask naming it, then `secret_card_fill`; TOTP codes via `secret_totp_code`. Ask for a secret with `secret_intake_link`, never in chat.";
+
+/// [`VAULT_RULE`] where the hub fills a login on any page and types one by
+/// computer use (`vault::LOGIN_ANYWHERE`): how that is asked for besides.
+pub(crate) const VAULT_ANYWHERE_RULE: &str = "Vault: `secrets_list` shows cards and typed secrets by metadata alone. Pay by card only on its grant or an approved spend ask naming it, then `secret_card_fill`; logins, into a page, app or prompt, via `secret_login_fill`; TOTP codes via `secret_totp_code`. Ask for a secret with `secret_intake_link`, never in chat.";
+
+/// What a thread that may use the vault is told of it.
+fn vault_rule_of(tools: &Exposed) -> &'static str {
+    match (tools.vault_in_use, tools.login_anywhere) {
+        (false, _) => VAULT_ASK_RULE,
+        (true, false) => VAULT_RULE,
+        (true, true) => VAULT_ANYWHERE_RULE,
+    }
+}
 
 /// Beside [`VAULT_RULE`], told to workers alone, which do the work that
 /// makes credentials, and only where they hold `secret_store` (AVW-1). The
@@ -2625,7 +2653,7 @@ pub(crate) const BUDGETS: &[(&str, usize)] = &[("hive", 9850), ("workhorse", 727
 /// Rules page once that is too long to be told whole.
 #[cfg(test)]
 pub(crate) fn applies_room(kind: &str) -> usize {
-    let vault = VAULT_RULE.chars().count() - VAULT_ASK_RULE.chars().count();
+    let vault = VAULT_ANYWHERE_RULE.chars().count() - VAULT_ASK_RULE.chars().count();
     let others = |rule: &str| rule.chars().count() + 1;
     // How an integration is chosen, once there is one it may use.
     let choosing = INTEGRATIONS_RULE.chars().count() - INTEGRATIONS_NONE_RULE.chars().count();
@@ -2752,6 +2780,7 @@ pub(crate) mod tests {
         ("ASK_CONTEXT_RULE", ASK_CONTEXT_RULE),
         ("TOOL_SURFACE_RULE", TOOL_SURFACE_RULE),
         ("VAULT_RULE", VAULT_RULE),
+        ("VAULT_ANYWHERE_RULE", VAULT_ANYWHERE_RULE),
         ("VAULT_STORE_RULE", VAULT_STORE_RULE),
         ("VAULT_ASK_RULE", VAULT_ASK_RULE),
         ("VAULT_PASSWORD_RULE", VAULT_PASSWORD_RULE),
@@ -2787,7 +2816,7 @@ pub(crate) mod tests {
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
             for (seat, caller) in [(Seat::Hive, AssistantCaller::Hive), (Seat::Worker, AssistantCaller::Work), (Seat::Reader, AssistantCaller::Work)] {
                 let told = |vault_password: bool| {
-                    let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password, vault_in_use: true };
+                    let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password, vault_in_use: true, login_anywhere: false };
                     project_brief_text(&[], &[], seat, &Exposed::held(&offered, &caller))
                 };
                 let (off, on) = (told(false), told(true));
@@ -2809,20 +2838,24 @@ pub(crate) mod tests {
     /// and nothing else moves.
     #[test]
     fn how_a_card_is_paid_by_is_told_only_once_the_vault_holds_something() {
-        assert!(VAULT_RULE.ends_with(&format!(". {VAULT_ASK_RULE}")), "{VAULT_RULE}");
+        for rule in [VAULT_RULE, VAULT_ANYWHERE_RULE] {
+            assert!(rule.ends_with(&format!(". {VAULT_ASK_RULE}")), "{rule}");
+        }
+        assert!(!VAULT_RULE.contains("secret_login_fill"), "said only where it goes anywhere");
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
             for (seat, caller) in [(Seat::Hive, AssistantCaller::Hive), (Seat::Worker, AssistantCaller::Work), (Seat::Reader, AssistantCaller::Work)] {
-                let told = |vault_in_use: bool| {
-                    let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use };
+                let told = |vault_in_use: bool, login_anywhere: bool| {
+                    let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use, login_anywhere };
                     project_brief_text(&[], &[], seat, &Exposed::held(&offered, &caller))
                 };
-                let (empty, holds) = (told(false), told(true));
+                let (empty, holds) = (told(false, false), told(true, false));
+                assert_eq!((told(false, true), told(true, true)), (empty.clone(), holds.replace(VAULT_RULE, VAULT_ANYWHERE_RULE)), "{surface:?} {seat:?}");
                 if seat == Seat::Reader {
                     assert!(empty == holds && !empty.contains("secret_intake_link"), "{surface:?}: {empty}");
                     continue;
                 }
                 assert_eq!(empty.lines().filter(|line| *line == VAULT_ASK_RULE).count(), 1, "{surface:?} {seat:?}: {empty}");
-                for word in ["Vault:", "`secrets_list`", "`secret_card_fill`", "`secret_totp_code`"] {
+                for word in ["Vault:", "`secrets_list`", "`secret_card_fill`", "`secret_login_fill`", "`secret_totp_code`"] {
                     assert!(!empty.contains(word), "{surface:?} {seat:?} is told {word}: {empty}");
                 }
                 assert_eq!(empty.replace(VAULT_ASK_RULE, VAULT_RULE), holds, "{surface:?} {seat:?}: nothing else moves");
@@ -2871,7 +2904,7 @@ pub(crate) mod tests {
         }
         // Under the tiered surface it is told as listed its own core: the
         // Hive's other core tools are run through `tool_run`, never lost.
-        let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false };
+        let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
         let tiered = Exposed::held(&offered, &AssistantCaller::Hive).held_to_wiki_review();
         for name in crate::tools::WIKI_REVIEW_CORE {
             assert!(tiered.offers(name), "{name} is listed");
@@ -3015,8 +3048,8 @@ pub(crate) mod tests {
         let worker = AssistantCaller::Worker { drafts_outward: false };
         let writer = AssistantCaller::Worker { drafts_outward: true };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let with_it = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
-            let without_it = Offered { names: without.clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let with_it = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
+            let without_it = Offered { names: without.clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for caller in [AssistantCaller::Hive, worker.clone(), writer.clone(), AssistantCaller::Work, AssistantCaller::Owner] {
                 let (a, b) = (Exposed::held(&with_it, &caller), Exposed::held(&without_it, &caller));
                 assert!(a.reaches(tool), "{surface:?} {caller:?}");
@@ -3084,7 +3117,7 @@ pub(crate) mod tests {
         let create: pill_proto::Command = serde_json::from_value(serde_json::json!({ "name": "project.create", "args": { "name": "Shop" } })).unwrap();
         assert!(matches!(create, pill_proto::Command::ProjectCreate(_)) && pill_proto::hard_floor_always_asked(&create), "a thread's project.create must ask the member");
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for caller in [AssistantCaller::Work, AssistantCaller::Owner] {
                 let held = Exposed::held(&offered, &caller);
                 assert_eq!(fit(HOME_PROJECTS_RULE, &held), HOME_PROJECTS_RULE, "{surface:?} {caller:?}");
@@ -3142,7 +3175,7 @@ pub(crate) mod tests {
         let rest: String = all.iter().copied().filter(|sentence| !sentence.starts_with("Helpers:")).collect();
         let rest = rest.trim_end();
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             let home = Exposed::held(&offered, &AssistantCaller::Work);
             assert_eq!(fit_reachable(HOME_AUTONOMY_RULE, &home), HOME_AUTONOMY_RULE, "{surface:?}");
             for tool in tools_named(helper) {
@@ -3152,7 +3185,7 @@ pub(crate) mod tests {
                 assert!(!home.offers("threads_index") && home.reaches("threads_index"), "run through `tool_run`, never listed: listed-only `fit` would drop the sentence");
             }
             let names: HashSet<String> = catalog().iter().filter(|tool| *tool != "thread_create").cloned().collect();
-            let without = Exposed::held(&Offered { names, surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false }, &AssistantCaller::Work);
+            let without = Exposed::held(&Offered { names, surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false }, &AssistantCaller::Work);
             let fitted = fit_reachable(HOME_AUTONOMY_RULE, &without);
             assert_eq!(fitted, rest, "{surface:?}: only the helper sentence goes");
             assert_eq!(sentences(&fitted).count(), 3, "{surface:?}: {fitted}");
@@ -3216,7 +3249,7 @@ pub(crate) mod tests {
         // Every seat that writes is told it whole, under the full surface
         // and the tiered; a reader the reads alone, never the writes.
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for (seat, caller) in [(Seat::Hive, AssistantCaller::Hive), (Seat::Worker, AssistantCaller::Worker { drafts_outward: false })] {
                 let held = Exposed::held(&offered, &caller);
                 assert!(project_brief_text(&[], &[], seat, &held).contains(NODE_FILES_RULE), "{surface:?} {seat:?}");
@@ -3237,7 +3270,7 @@ pub(crate) mod tests {
             assert!(ONLY_MACHINE_FILES_RULE.contains(said) && VM_FILES_RULE.contains(said), "{said}");
         }
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             let worker = AssistantCaller::Worker { drafts_outward: false };
             for (seat, held) in [
                 (Seat::Hive, Exposed::held(&offered, &AssistantCaller::Hive)),
@@ -3265,7 +3298,7 @@ pub(crate) mod tests {
     fn a_vm_threads_brief_names_no_tool_that_reaches_a_machine() {
         assert!(VM_FILES_RULE.chars().count() < NODE_FILES_RULE.chars().count());
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for (seat, caller) in [(Seat::Hive, AssistantCaller::Hive), (Seat::Worker, AssistantCaller::Worker { drafts_outward: false }), (Seat::Reader, AssistantCaller::Worker { drafts_outward: false })] {
                 let held = Exposed::held(&offered, &caller).held_to_vm();
                 assert!(held.reaches("files_read_from_node") && held.reaches("files_list_on_node"));
@@ -3317,7 +3350,7 @@ pub(crate) mod tests {
         assert_eq!(sandbox_git_text(false, &every).as_deref(), Some(both.as_str()));
         assert_eq!(sandbox_git_text(true, &every).as_deref(), Some(SANDBOX_GIT_FETCH_RULE), "a thread never to push is never told to");
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for caller in [AssistantCaller::Hive, AssistantCaller::Worker { drafts_outward: false }] {
                 let held = Exposed::held(&offered, &caller);
                 assert_eq!(sandbox_git_text(false, &held).as_deref(), Some(both.as_str()), "{surface:?} {caller:?}");
@@ -3531,7 +3564,7 @@ pub(crate) mod tests {
         assert!(ROLES_GROW_RULE.contains(frontier), "{ROLES_GROW_RULE}");
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for (seat, caller) in [(Seat::Hive, AssistantCaller::Hive), (Seat::Worker, worker.clone()), (Seat::Reader, worker.clone())] {
                 let held = Exposed::held(&offered, &caller);
                 assert!(fit(ROLES_GROW_RULE, &held).contains(frontier), "{surface:?} {seat:?}");
@@ -3567,7 +3600,7 @@ pub(crate) mod tests {
         assert!(!PROACTIVE_SUGGESTIONS_RULE.contains("`integration_request_access`"), "{PROACTIVE_SUGGESTIONS_RULE}");
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for caller in [AssistantCaller::Hive, worker.clone(), AssistantCaller::Work, AssistantCaller::Owner] {
                 let held = Exposed::held(&offered, &caller);
                 assert!(fit(PROACTIVE_SUGGESTIONS_RULE, &held).contains(pointer) && fit(PROACTIVE_SUGGESTIONS_RULE, &held).contains(listed), "{surface:?} {caller:?}");
@@ -3611,7 +3644,7 @@ pub(crate) mod tests {
         assert_eq!(BUDGETS, &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)], "since B2 said rules only where they apply: no ceiling raised for this rule");
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for caller in [AssistantCaller::Hive, worker.clone(), AssistantCaller::Work, AssistantCaller::Owner] {
                 assert!(fit(PROACTIVE_SUGGESTIONS_RULE, &Exposed::held(&offered, &caller)).contains("MCP servers as Integrations says"), "{surface:?} {caller:?}");
             }
@@ -3619,7 +3652,7 @@ pub(crate) mod tests {
         // A worker seat is never told the `channels_catalog` sentence nor
         // the reply rule's delivery and withdrawal: 681 + 743 before S6,
         // 1451 with PB-4A's safety words.
-        let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Full), cards_enabled: false, vault_password: false, vault_in_use: false };
+        let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Full), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
         let held = Exposed::held(&offered, &worker);
         let (told, reply) = (fit(PROACTIVE_SUGGESTIONS_RULE, &held), fit_reachable(REPLY_FORMATS_RULE, &held));
         assert!(!told.contains("`channels_catalog`") && both(&told, &reply) <= 1451, "{} characters: {told} {reply}", both(&told, &reply));
@@ -3648,7 +3681,7 @@ pub(crate) mod tests {
         assert_eq!(sentences(PROACTIVE_SUGGESTIONS_RULE).count(), 4, "{PROACTIVE_SUGGESTIONS_RULE}");
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for caller in [AssistantCaller::Hive, worker.clone(), AssistantCaller::Work, AssistantCaller::Owner] {
                 let held = Exposed::held(&offered, &caller);
                 assert!(fit(PROACTIVE_SUGGESTIONS_RULE, &held).contains("nor destroy data, even told not to ask"), "{surface:?} {caller:?}");
@@ -3703,7 +3736,7 @@ pub(crate) mod tests {
         // tiered Hive keeps the delegation sentence; one that cannot reach
         // `outcome_create` drops it alone.
         let delegate = "Told to make all the decisions, decide, say what you chose, and propose;";
-        let tiered = Exposed::held(&Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false }, &AssistantCaller::Hive);
+        let tiered = Exposed::held(&Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false }, &AssistantCaller::Hive);
         assert!(tiered.reaches("outcome_create"), "the premise");
         assert!(fit_reachable(DISCUSSION_OUTCOME_RULE, &tiered).contains(delegate), "{DISCUSSION_OUTCOME_RULE}");
         let mut unreached = every_tool();
@@ -3775,7 +3808,7 @@ pub(crate) mod tests {
         assert_eq!(fit(HIVE_SEAT_RULE, &Exposed::default()), HIVE_SEAT_RULE);
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for (seat, caller) in [(Seat::Hive, AssistantCaller::Hive), (Seat::Worker, worker.clone()), (Seat::Reader, worker.clone())] {
                 let brief = project_brief_text(&[], &[], seat, &Exposed::held(&offered, &caller));
                 for words in [filed, defer, record] {
@@ -3804,7 +3837,7 @@ pub(crate) mod tests {
         assert_eq!(sentences(PROACTIVE_SUGGESTIONS_RULE).count(), 4, "{PROACTIVE_SUGGESTIONS_RULE}");
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for caller in [AssistantCaller::Hive, worker.clone(), AssistantCaller::Work, AssistantCaller::Owner] {
                 let held = Exposed::held(&offered, &caller);
                 assert!(fit(PROACTIVE_SUGGESTIONS_RULE, &held).contains(view), "{surface:?} {caller:?}");
@@ -3821,7 +3854,7 @@ pub(crate) mod tests {
     fn a_contract_rule_is_held_to_what_a_thread_may_reach() {
         use crate::config::{ToolSurface, ToolSurfaces};
         let worker = AssistantCaller::Worker { drafts_outward: false };
-        let tiered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false };
+        let tiered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
         let held = Exposed::held(&tiered, &worker);
         assert!(held.offers("tool_run") && held.offers("item_claim") && !held.offers("wiki_write") && held.reaches("wiki_write"));
         // A worker reaches `thread_create` (its helpers) through `tool_run`;
@@ -3885,7 +3918,7 @@ pub(crate) mod tests {
         }
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for caller in [AssistantCaller::Hive, AssistantCaller::Work, AssistantCaller::Owner] {
                 assert_eq!(fit_reachable(REPLY_FORMATS_RULE, &Exposed::held(&offered, &caller)), REPLY_FORMATS_RULE, "{surface:?} {caller:?}");
             }
@@ -3946,7 +3979,7 @@ pub(crate) mod tests {
         let settle = "Settle what is yours to decide (`ask_answer`, `ask_answer_many`, `ask_withdraw`, `ask_edit`, `ask_take_back`, `ask_split`, `notice_dismiss`), and raise the rest with them on Telegram with `channel_send`.";
         let does = ChannelDoes { choices: true, ..ChannelDoes::default() };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             let mine = Exposed::held(&offered, &AssistantCaller::Owner);
             if surface == ToolSurface::Tiered {
                 assert!(!mine.offers("ask_answer_many") && mine.reaches("ask_answer_many") && mine.reaches("notice_dismiss"), "reached through `tool_run`");
@@ -4014,7 +4047,7 @@ pub(crate) mod tests {
         assert!(tools_named(asks).eq(["ask_raise"]), "names `ask_raise` alone, so `fit` keeps it exactly where an ask can be raised: {asks}");
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for (seat, caller) in [(Seat::Hive, AssistantCaller::Hive), (Seat::Worker, worker.clone()), (Seat::Reader, worker.clone())] {
                 let held = Exposed::held(&offered, &caller);
                 assert!(project_brief_text(&[], &[], seat, &held).contains(asks), "{surface:?} {seat:?}");
@@ -4485,7 +4518,7 @@ pub(crate) mod tests {
         let shown = said.lines().filter(|line| line.starts_with("- n")).count();
         assert!(shown > 0 && said.ends_with(&format!("\n- and {} more: call `integration_catalog`", INTEGRATIONS_SHOWN - shown)), "{said}");
         // Under the tiered surface, where a tier's core does not list it.
-        let tiered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false };
+        let tiered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
         let worker = Exposed::held(&tiered, &AssistantCaller::Worker { drafts_outward: false });
         assert!(!worker.offers(crate::integrations::CATALOG_TOOL) && cli_integrations_text(&rows, &worker, INTEGRATIONS_CHARS).unwrap().ends_with("call `integration_catalog`"));
         let mut without = every_tool();
@@ -4553,7 +4586,7 @@ pub(crate) mod tests {
         // keeps it too.
         let mut no_jobs = every_tool();
         no_jobs.remove("job_start");
-        let tiered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false };
+        let tiered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
         for held in [no_jobs, Exposed::held(&tiered, &AssistantCaller::Worker { drafts_outward: false }), Exposed::held(&tiered, &AssistantCaller::Hive), Exposed::held(&tiered, &AssistantCaller::Work)] {
             assert!(fit_reachable(INTEGRATIONS_RULE, &held).contains("Run `integration_catalog`'s CLIs with `integration_exec`"));
         }
@@ -4672,7 +4705,7 @@ pub(crate) mod tests {
         assert!(PROJECT_AUTONOMY_RULE.contains(WRITE_PLAYBOOKS) && !PROJECT_AUTONOMY_RULE.contains("e.g. ") && !PROJECT_AUTONOMY_RULE.contains("i.e. "));
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for (seat, caller) in [(Seat::Hive, AssistantCaller::Hive), (Seat::Worker, worker.clone()), (Seat::Reader, worker.clone())] {
                 let held = Exposed::held(&offered, &caller);
                 for playbooks in [vec![], vec!["playbooks/release".to_owned()]] {

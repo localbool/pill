@@ -10,6 +10,8 @@
 //!
 //! Run with `cargo test -p pill-hub --test vault vault_password::`.
 
+mod anywhere;
+
 use crate::common;
 
 use std::sync::Arc;
@@ -44,14 +46,19 @@ struct Hubbed {
 }
 
 async fn start_hub_with(name: &str, offered: bool) -> Hubbed {
+    // Every hub offers it unless told to leave it out.
+    start_hub_saying(name, (!offered).then_some("-vault_password")).await
+}
+
+/// A hub on Stable, its features what `features` makes of them.
+async fn start_hub_saying(name: &str, features: Option<&str>) -> Hubbed {
     let scratch = Scratch::new(name);
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
     let clock = Arc::new(ManualClock::at(T0));
     let mut config = Config::at(&data);
     config.master_key = Some(pill_hub::keys::Kek::from_hex(MASTER).unwrap());
-    // Every hub offers it unless told to leave it out.
-    config.features_override = (!offered).then(|| "-vault_password".to_owned());
+    config.features_override = features.map(str::to_owned);
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let hub = Hub::start(config.clone(), clock.clone()).await.unwrap();
     Hubbed { hub, config, owner, clock, data, _scratch: scratch }
@@ -208,12 +215,17 @@ async fn machine(h: &Hubbed) -> StandIn {
 
 /// A machine of the owner's, connected (again), whose node says just these.
 async fn machine_saying(h: &Hubbed, id: &str, features: &[&str]) -> StandIn {
+    machine_running(h, id, features, &[]).await
+}
+
+/// [`machine_saying`], its node running `jobs` still.
+async fn machine_running(h: &Hubbed, id: &str, features: &[&str], jobs: &[pill_proto::JobId]) -> StandIn {
     let mut member = h.client();
     if member.get("row", json!({ "kind": "node", "id": id }))["row"].is_null() {
         member.done("node.pair", json!({ "id": id, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(&format!("key-of-{id}")) }));
     }
     let address = format!("ws://{}", h.hub.node_address());
-    let node = match StandIn::hello_full(&address, id, &format!("key-of-{id}"), None, false, features).await {
+    let node = match StandIn::hello_running(&address, id, &format!("key-of-{id}"), features, jobs).await {
         Greeted::Welcomed(node, _) => node,
         Greeted::Refused(why) => panic!("not welcomed: {why}"),
     };
@@ -1995,8 +2007,17 @@ fn code_asked(h: &Hubbed, thread: &str, name: &str, ask: &str) -> tokio::task::J
 
 /// The machine's answer to the one live fetch it is asked for.
 async fn fetched_live(mac: &mut StandIn, item: ExternalItem) {
+    let id = fetch_asked(mac).await;
+    fetch_answered(mac, id, item).await;
+}
+
+/// The one live fetch the machine is asked for, not yet answered.
+async fn fetch_asked(mac: &mut StandIn) -> String {
+    mac.until("the live fetch", |frame| if let HubFrame::VaultSyncJitFetch(order) = frame { Some(order.id.clone()) } else { None }).await
+}
+
+async fn fetch_answered(mac: &mut StandIn, id: String, item: ExternalItem) {
     use pill_proto::wire::VaultSyncJitFetched;
-    let id = mac.until("the live fetch", |frame| if let HubFrame::VaultSyncJitFetch(order) = frame { Some(order.id.clone()) } else { None }).await;
     mac.send(&NodeFrame::VaultSyncJitFetched(VaultSyncJitFetched { id, ok: true, item: Some(item), error: None, detail: None })).await;
 }
 

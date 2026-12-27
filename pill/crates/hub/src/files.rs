@@ -3964,14 +3964,16 @@ impl Files {
         }
     }
 
-    /// A vaulted login's field typed into a page on a node, origin-pinned
-    /// (VS-1, `secret.login_fill`). Its value goes to that node alone, in
-    /// memory, and is never logged here.
+    /// A vaulted login's field typed on a node (VS-1, `secret.login_fill`):
+    /// into a page, or by computer use. Its value goes to that node alone, in
+    /// memory, and is never logged here. One kept to no site of its own, or
+    /// for computer use, only to a node that knows of either.
     pub async fn vault_login_fill(&self, node: &NodeId, mut order: pill_proto::wire::VaultLoginFill) -> Result<pill_proto::wire::VaultLoginFilled, FillUnanswered> {
         let id = self.order_id("vault-login");
         order.id = id.clone();
         let framed = order.frame_host.is_some();
-        match self.ask_fill(node, id, HubFrame::VaultLoginFill(order), |speaks| takes_fill(speaks.fills_logins, framed, speaks)).await? {
+        let anywhere = order.origins.is_empty() || order.cua.is_some();
+        match self.ask_fill(node, id, HubFrame::VaultLoginFill(order), |speaks| takes_fill(if anywhere { speaks.fills_logins_anywhere } else { speaks.fills_logins }, framed, speaks)).await? {
             NodeFrame::VaultLoginFilled(filled) => Ok(filled),
             _ => Err(FillUnanswered::NoAnswer("the machine answered something else")),
         }
@@ -6823,7 +6825,7 @@ mod tests {
     /// so; sent and not answered, it is never taken for one that was not.
     #[tokio::test(start_paused = true)]
     async fn a_fill_goes_only_to_the_node_that_takes_it_and_says_if_it_was_sent() {
-        use pill_proto::vault::{CardField, LoginField, VAULT_CARD_FILL_FEATURE as CARD, VAULT_FILL_FRAME_HOST_FEATURE as FRAMED, VAULT_LOGIN_FILL_FEATURE as LOGIN};
+        use pill_proto::vault::{CardField, LoginField, VAULT_CARD_FILL_FEATURE as CARD, VAULT_FILL_FRAME_HOST_FEATURE as FRAMED, VAULT_LOGIN_ANYWHERE_FEATURE as ANYWHERE, VAULT_LOGIN_FILL_FEATURE as LOGIN};
         use pill_proto::wire::{VaultCardFill, VaultCardFilled, VaultLoginFill};
         let dir = std::env::temp_dir().join(format!("pill-files-fills-{}", crate::keys::random_hex(8).unwrap()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -6837,9 +6839,14 @@ mod tests {
             async move { files.vault_card_fill(&node, order).await }
         };
         let login = |frame: Option<&str>| {
-            let order = VaultLoginFill { id: String::new(), login: "LOGIN".into(), field: LoginField::Password, value: "pw".into(), origins: Vec::new(), allow_domains: Vec::new(), thread: None, target: Some("T1".into()), selector: None, frame_host: frame.map(str::to_owned) };
+            let order = VaultLoginFill { id: String::new(), login: "LOGIN".into(), field: LoginField::Password, value: "pw".into(), origins: vec!["https://example.com".into()], allow_domains: Vec::new(), thread: None, target: Some("T1".into()), selector: None, frame_host: frame.map(str::to_owned), cua: None };
             let (files, node) = (files.clone(), node.clone());
             async move { files.vault_login_fill(&node, order).await }
+        };
+        let unpinned = |cua: bool| {
+            let order = VaultLoginFill { id: String::new(), login: "LOGIN".into(), field: LoginField::Password, value: "pw".into(), origins: Vec::new(), allow_domains: Vec::new(), thread: None, target: (!cua).then(|| "T1".into()), selector: None, frame_host: None, cua: cua.then(Default::default) };
+            let (files, node) = (files.clone(), node.clone());
+            async move { files.vault_login_fill(&node, order).await.map(drop).unwrap_err() }
         };
         let not_sent = |why| Err(FillUnanswered::NotSent(why));
         assert_eq!((card(None).await, login(None).await.map(drop)), (not_sent(NotSent::Away), Err(FillUnanswered::NotSent(NotSent::Away))));
@@ -6861,6 +6868,13 @@ mod tests {
             let queued = std::iter::from_fn(|| sent.try_recv().ok()).filter(|out| matches!(out, crate::outbox::Out::Frame(_))).count();
             assert_eq!(queued, ended.iter().filter(|ended| **ended == unanswered).count(), "{features:?}: only what it takes");
             assert!(files.waiting().is_empty(), "none is waited for any more");
+        }
+        // One kept to no site, or for computer use, never goes to a node from
+        // before, which knows of neither.
+        for (conn, (features, ended)) in (5..).zip([(&[LOGIN][..], FillUnanswered::NotSent(NotSent::CannotFill)), (&[ANYWHERE][..], FillUnanswered::NotSent(NotSent::CannotFill)), (&[LOGIN, ANYWHERE][..], unanswered)]) {
+            let (line, _sent) = outbox.line();
+            outbox.put(&node, conn, line.speaking(Speaks::of(features)));
+            assert_eq!([unpinned(false).await, unpinned(true).await], [ended; 2], "{features:?}");
         }
 
         // Answered, it is as the machine says.

@@ -210,6 +210,8 @@ pub struct Keys {
     local_key: zeroize::Zeroizing<String>,
     /// The master key every secret and token is sealed under.
     kek: Kek,
+    /// [`Keys::gives_logins_anywhere`].
+    logins_anywhere: AtomicBool,
     /// Told the name of each secret kept, changed or let go, once it is
     /// written ([`Keys::on_secret_change`]). Never its value.
     secret_watchers: Mutex<Vec<SecretWatcher>>,
@@ -674,6 +676,7 @@ impl Keys {
             nodes: RwLock::new(HashMap::new()),
             devices: RwLock::new(HashMap::new()),
             current: AtomicBool::new(false),
+            logins_anywhere: AtomicBool::new(false),
             reading: tokio::sync::Mutex::new(()),
             pill_router_change: Arc::default(),
             earlier: (nodes.into_values().collect(), devices.into_values().collect()),
@@ -1532,16 +1535,36 @@ impl Keys {
         self.try_secret_raw(name).ok().flatten()
     }
 
+    /// Whether this hub fills a login anywhere its owner allows it
+    /// ([`crate::vault::LOGIN_ANYWHERE`]), a job's variable among the places:
+    /// as [`crate::way_in::WayIn::offers_feature`] says, told once as the hub
+    /// starts, for those that hold the keys and not the way in.
+    pub(crate) fn gives_logins_anywhere(&self) -> bool {
+        self.logins_anywhere.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn give_logins_anywhere(&self, given: bool) {
+        self.logins_anywhere.store(given, Ordering::Release);
+    }
+
     /// Why a secret is never handed on as a value, when it is a vaulted
     /// typed one (VC-1): a card, a password, a TOTP key or the member's own
     /// fields are used only through the vault (`secret_card_fill`,
-    /// `secret_totp_code`), never as a job's or a routine's variable, a
-    /// profile's value, an MCP header or any other consumer's key. None for
-    /// a plain one (`generic`, `api_key`) and one not kept. Says the name and
+    /// `secret_login_fill`, `secret_totp_code`), never as a routine's
+    /// variable, a profile's value, an MCP header or any other consumer's
+    /// key. A job alone is given a login's password, by the vault itself
+    /// (`WayIn::vault_password_for_job`), never through here. None for a
+    /// plain one (`generic`, `api_key`) and one not kept. Says the name and
     /// the kind alone.
     pub(crate) fn typed_refusal(&self, name: &str) -> Option<String> {
         let kind = self.secret_typed(name)?.kind;
-        (!kind.is_plain()).then(|| format!("`{name}` is a vaulted {} secret: it is never handed on as a value; use it through the vault (`secret_card_fill`, `secret_totp_code`)", kind.as_str()))
+        let through = match kind {
+            _ if kind.is_plain() => return None,
+            pill_proto::vault::SecretKind::Password if self.gives_logins_anywhere() => "`secret_login_fill`, or one `job_start`'s `secrets`",
+            pill_proto::vault::SecretKind::Password => "`secret_login_fill`",
+            _ => "`secret_card_fill`, `secret_totp_code`",
+        };
+        Some(format!("`{name}` is a vaulted {} secret: it is never handed on as a value; use it through the vault ({through})", kind.as_str()))
     }
 
     /// A plain secret and its version, or why the one kept was refused: a

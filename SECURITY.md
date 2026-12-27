@@ -1500,7 +1500,8 @@ the vault's secret key, and keeps the value in memory as an unlock:
   unlock that is not a purchase (a login, a code, a job's variable, a card on its own), stays with
   the thread that asked.
 - A one-time code or a job's variable uses it up at once. A card or login fill turns it into one
-  checkout or sign-in: the browser tab it was first used in, at most 10 fields, within five minutes.
+  checkout or sign-in: the browser tab it was first used in (for a login typed by computer use, that
+  one app window), at most 10 fields, within five minutes.
 - It ends if you take the yes back, the item changes, the password changes or is turned off, or the
   hub restarts. A job that waited is checked again before it is given anything, and never runs if its
   unlock is gone. For a job in a sandbox, that check comes before its folder is sent there: a yes you

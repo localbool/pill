@@ -138,6 +138,7 @@ fn told_before(w: &mut World, worker: &ThreadId) {
     w.ok(
         World::agent(worker),
         Command::JobStart(JobStart {
+            secret_ask: None,
             secrets: Default::default(),
             id: None,
             thread: worker.clone(),

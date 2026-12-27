@@ -10238,6 +10238,13 @@ fn url_encoded_as(bytes: &[u8], lower: bool, keep: &[u8], plus: bool) -> String 
 /// hub, the node and the plugin runner (`SecretScrubber`) scrub by
 /// (`#19020` P1-3).
 pub fn secret_forms(secret: &str) -> Vec<String> {
+    secret_forms_from(secret, MIN_SECRET_LEN)
+}
+
+/// As [`secret_forms`], those of at least `least` bytes, for a secret that
+/// is hidden however common its shortest form is: one of `least` bytes (4 or
+/// more) has no form left out.
+pub fn secret_forms_from(secret: &str, least: usize) -> Vec<String> {
     let mut forms = vec![secret.to_owned()];
     let json = serde_json::to_string(secret).unwrap_or_default();
     // The outer quotes alone: a secret ending in `"` keeps its `\"`.
@@ -10278,7 +10285,7 @@ pub fn secret_forms(secret: &str) -> Vec<String> {
             }
         }
     }
-    forms.retain(|form| form.len() >= MIN_SECRET_LEN);
+    forms.retain(|form| form.len() >= least);
     forms.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     forms.dedup();
     forms
@@ -12771,6 +12778,8 @@ mod tests {
         // `"` keeps its escaped one.
         let quoted = "abc123\"".to_owned();
         assert!(secret_forms(&quoted).contains(&"abc123\\\"".to_owned()), "{:?}", secret_forms(&quoted));
+        // One hidden from four bytes on has those under six too.
+        assert!(secret_forms_from("q\"/z", 4).contains(&"q\\\"/z".to_owned()) && secret_forms("q\"/z").iter().all(|form| form.len() >= MIN_SECRET_LEN));
         assert_eq!(scrub("{\"k\":\"abc123\\\"\"}", std::slice::from_ref(&quoted)), format!("{{\"k\":\"{REDACTED}\"}}"));
         let html = "a<b>c&d\"e/F12".to_owned();
         for form in ["a<b>c&d\\\"e/F12", "a\\u003cb\\u003ec\\u0026d\\\"e/F12", "a\\u003cb\\u003ec\\u0026d\\\"e\\/F12", "a<b>c&d\\\"e\\/F12"] {

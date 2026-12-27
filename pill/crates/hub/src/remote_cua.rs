@@ -308,6 +308,13 @@ fn pick(
     }
 }
 
+impl super::Nodes {
+    /// [`Inner::remote_cua_types`], for the vault.
+    pub(crate) async fn may_type_on(&self, thread: &ThreadId, target: &NodeId) -> Result<(), String> {
+        self.inner.remote_cua_types(thread, target).await
+    }
+}
+
 impl Inner {
     /// Whether `node` speaks computer use and remote calls on its present
     /// connection.
@@ -559,6 +566,57 @@ impl Inner {
             self.remote_cua.state().pending.remove(&hub_id);
             return Err(format!("{name} is away: nothing was sent"));
         }
+        Ok(())
+    }
+
+    /// Whether `thread` may have something typed on `target`'s desktop now (a
+    /// vaulted login's field, `secret.login_fill`), as a `pill_cua` call of
+    /// its to that machine would be let through: why not, else. On the
+    /// machine that runs it, what may drive no desktop is refused, the rest
+    /// that machine's own to weigh; on another, only one whose place reaches
+    /// it and that takes computer use from other places. That machine is then
+    /// one its turn drives: what it says of the step is taken, and it is told
+    /// as the turn ends. Only in the thread's open turn, as its calls are, and
+    /// never in one the person stopped.
+    async fn remote_cua_types(&self, thread: &ThreadId, target: &NodeId) -> Result<(), String> {
+        let turn = || self.transcripts.view(thread).filter(|view| view.turn_open);
+        let mark = turn().ok_or(TURN_ENDED)?.started_seq as i64;
+        let Some(record) = self.record.get().cloned() else { return Err("the hub is not ready".into()) };
+        let of = thread.clone();
+        let (facts, nodes, places) = record
+            .read(move |store| Ok((thread_facts(store, &of)?, store.all::<Node>()?, store.all::<Place>()?)))
+            .await
+            .map_err(|err| format!("the hub could not check this thread just now: {err}"))?;
+        if let Some(why) = facts.refused {
+            return Err(why);
+        }
+        if turn().is_some_and(|view| view.started_seq as i64 == mark && view.held_by(target)) {
+            let stopped = self.remote_cua.state().stopped.get(thread) == Some(&mark);
+            return if stopped { Err(STOPPED.into()) } else { Ok(()) };
+        }
+        let Some(reaching) = facts.reaching else { return Err("this thread is gone".into()) };
+        let nodes = self.remote_cua_fresh(nodes);
+        let machine = nodes.iter().find(|n| n.id == *target && n.is_machine() && reaching.covers(&node_reach(&places, &n.id)));
+        let Some(machine) = machine else { return Err("computer use on that machine isn't offered to this thread: name one its work reaches".into()) };
+        if let Some(why) = target_refusal(machine, self.remote_cua_online(target), self.remote_cua_speaks(target)) {
+            return Err(why);
+        }
+        let mut state = self.remote_cua.state();
+        // Its turn as it stands now, after the record was read: one that ended
+        // or moved on meanwhile drives nothing.
+        let runner = turn().filter(|view| view.started_seq as i64 == mark).and_then(|view| view.runner()).ok_or(TURN_ENDED)?;
+        if state.stopped.get(thread) == Some(&mark) {
+            return Err(STOPPED.into());
+        }
+        state.names.insert(target.clone(), machine.name.clone());
+        let hosted = state.hosted.entry(thread.clone()).or_default();
+        if hosted.mark != Some(mark) {
+            hosted.targets.clear();
+        }
+        hosted.caller = Some(runner);
+        hosted.mark = Some(mark);
+        hosted.ended_at = None;
+        hosted.targets.insert(target.clone());
         Ok(())
     }
 

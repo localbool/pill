@@ -813,7 +813,7 @@ impl Hub {
             lines: clients::Lines::default(),
             owner_steps: integrations::OwnerStepRegistry::default(),
             secret_leases: secret_leases::SecretLeaseRegistry::default(),
-            approved_uses: vault::ApprovedUses::open(keys.clone(), clock.now())?,
+            approved_uses: Arc::new(vault::ApprovedUses::open(keys.clone(), clock.now())?),
             media_renders: Arc::new(integrations::media_render::MediaRenderRegistry::open(&config.data, clock.now())),
             subscriptions: Arc::new(integrations::subscriptions::Subscriptions::open(&config.data)),
             advertised_features: offered.clone(),
@@ -945,6 +945,7 @@ impl Hub {
             let view_badges = way.offers_feature(sidebar_pages::VIEW_BADGES_FEATURE);
             let spotlight = way.offers_feature(pill_proto::spotlight::SPOTLIGHT_UI_FEATURE);
             let cross_project = way.offers_feature(pill_proto::command::CROSS_PROJECT_SETTINGS_FEATURE);
+            let login_anywhere = way.offers_feature(vault::LOGIN_ANYWHERE);
             move |catalog: tools::Catalog| {
                 // Nothing of the Vault password is said where it is not offered.
                 let catalog = if vault_password { catalog } else { catalog.without_vault_password() };
@@ -962,6 +963,8 @@ impl Hub {
                 let catalog = if spotlight { catalog } else { catalog.without_spotlight() };
                 // Nor that a bundle of settings may span projects, where no screen groups one.
                 let catalog = if cross_project { catalog } else { catalog.without_cross_project_settings() };
+                // Nor of a login typed into an app or given to a job.
+                let catalog = if login_anywhere { catalog } else { catalog.without_login_anywhere() };
                 // Nor are the tools of live subscriptions, where they are not.
                 if subscriptions { catalog } else { catalog.without_integration_subscriptions() }
             }
@@ -1012,6 +1015,8 @@ impl Hub {
         let files = files::Files::new(outbox.clone(), keys.clone());
         let jobs = jobs::Jobs::new(record.clone(), outbox.clone(), transcripts.clone());
         jobs.use_shared_sandboxes(places.sandboxes.clone(), keys.clone(), &config.data);
+        jobs.use_way(&way);
+        keys.give_logins_anywhere(way.offers_feature(vault::LOGIN_ANYWHERE));
         let _ = places.jobs.set(jobs.clone());
         if let Err(err) = jobs.use_output_store(&config.job_output_path()) {
             eprintln!("pill-hub: jobs' output is kept in memory alone, lost at a restart: {err}");

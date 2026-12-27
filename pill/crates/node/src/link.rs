@@ -2250,7 +2250,7 @@ fn home() -> Option<String> {
 /// [`WIRE_FEATURES`], and `files_reveal` only when its machine has a
 /// desktop to show a path on (`can_reveal`) and it is no cloud sandbox
 /// (`sandbox`: a sandbox server's link, or [`crate::node::Shared::in_sandbox`]);
-/// `vault_card_fill`, `vault_login_fill`, `vault_fill_frame_host` and
+/// `vault_card_fill`, `vault_login_fill`, `vault_login_anywhere`, `vault_fill_frame_host` and
 /// `oauth_capture` likewise, only
 /// where it has a desktop and is no cloud sandbox; `vault_sync` on any machine that is no
 /// cloud sandbox (a headless one syncs a local password file too).
@@ -2271,8 +2271,10 @@ fn hello_features(sandbox: bool, can_reveal: bool, confines: Option<crate::integ
     // a cloud sandbox or a headless server.
     if can_reveal && !sandbox {
         features.push(pill_proto::vault::VAULT_CARD_FILL_FEATURE.to_owned());
-        // A vaulted login's field likewise, origin-pinned (VS-1).
+        // A vaulted login's field likewise (VS-1): into any secure page its
+        // owner allows, or through computer use.
         features.push(pill_proto::vault::VAULT_LOGIN_FILL_FEATURE.to_owned());
+        features.push(pill_proto::vault::VAULT_LOGIN_ANYWHERE_FEATURE.to_owned());
         // Either in the frame of the page it names.
         features.push(pill_proto::vault::VAULT_FILL_FRAME_HOST_FEATURE.to_owned());
     }
@@ -3767,7 +3769,7 @@ mod tests {
         let headless = with_terminal([wire, vec![sync.clone(), jit.clone()]].concat());
         assert_eq!(hello_features(false, false, None, false), headless);
         let desktop = hello_features(false, true, None, false);
-        assert_eq!(desktop.len(), always.len() + 7);
+        assert_eq!(desktop.len(), always.len() + 8);
         assert!(desktop.contains(&jit));
         assert!(desktop.contains(&sync) && desktop.iter().any(|f| f == pill_proto::vault::VAULT_LOGIN_FILL_FEATURE));
         assert!(desktop.contains(&reveal) && desktop.iter().any(|f| f == pill_proto::vault::VAULT_CARD_FILL_FEATURE) && always.iter().all(|f| desktop.contains(f)));
@@ -3811,6 +3813,8 @@ mod tests {
         assert!(!WIRE_FEATURES.contains(&login) && !WIRE_FEATURES.contains(&sync));
         let says = |sandbox, reveal, feature: &str| hello_features(sandbox, reveal, None, false).iter().any(|f| f == feature);
         assert!(says(false, true, login) && !says(false, false, login) && !says(true, true, login));
+        let anywhere = pill_proto::vault::VAULT_LOGIN_ANYWHERE_FEATURE;
+        assert!(!WIRE_FEATURES.contains(&anywhere) && says(false, true, anywhere) && !says(false, false, anywhere) && !says(true, true, anywhere));
         assert!(says(false, true, sync) && says(false, false, sync) && !says(true, true, sync) && !says(true, false, sync));
         // A live fetch (VS-1R3) wherever a sync runs, never in a sandbox.
         let jit = pill_proto::vault::VAULT_SYNC_JIT_FEATURE;

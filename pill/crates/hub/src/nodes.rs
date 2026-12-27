@@ -3989,9 +3989,10 @@ impl Inner {
         // it does is not taken, whatever its hello says.
         // Nor syncs a password manager or fills a login (VS-1), nor fetches
         // a synced item live (VS-1R3).
-        const NEVER_IN_A_SANDBOX: [&str; 5] = [
+        const NEVER_IN_A_SANDBOX: [&str; 6] = [
             pill_proto::vault::VAULT_CARD_FILL_FEATURE,
             pill_proto::vault::VAULT_LOGIN_FILL_FEATURE,
+            pill_proto::vault::VAULT_LOGIN_ANYWHERE_FEATURE,
             pill_proto::vault::VAULT_FILL_FRAME_HOST_FEATURE,
             pill_proto::vault::VAULT_SYNC_FEATURE,
             pill_proto::vault::VAULT_SYNC_JIT_FEATURE,

@@ -98,7 +98,7 @@ fn hand_off(thread: &ThreadId, place: &PlaceId) -> Command {
 }
 
 fn run_on(thread: &ThreadId, node: &NodeId) -> Command {
-    Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: Some(node.clone()), folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: Some(node.clone()), folder: None })
 }
 
 fn answer(ask: &Ask, value: AnswerValue) -> Command {

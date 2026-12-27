@@ -33,7 +33,7 @@ fn provider_named(w: &World, name: &str) -> SandboxProviderId {
 }
 
 fn in_sandbox(thread: &ThreadId, sandbox: JobSandbox) -> Command {
-    Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None })
 }
 
 fn kept_for(ttl: u32) -> JobSandbox {
@@ -1248,7 +1248,7 @@ fn an_asked_sandbox_job_says_what_held_it_and_nothing_of_others() {
     w.ok(w.member(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Commands }));
     assert_eq!(why(&mut w, &worker, JobSandbox::default()), "this thread's approval policy requires asking before running sandbox jobs");
     // A job in no sandbox says its own reason.
-    let plain = Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: worker.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
+    let plain = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
     let applied = w.ok(World::agent(&worker), plain);
     assert_eq!(why_asked(&applied), "approvals for this thread ask before running commands");
 }

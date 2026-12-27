@@ -2699,7 +2699,7 @@ fn every_seat_is_told_its_deliverables_and_rich_notice_delivery_within_its_tools
     let writes = ["`deliverable_register`", "`deliverable_patch`", "`deliverable_propose`", "`deliverable_propose` for review", "`deliverable_note_update`"];
     let delivers = ["`notice_post`", "`deliverable_pin`", "Sign-off asks iterate", "post Inbox notices", "finished drafts/requests or milestones", "UI images", "Withdraw notices feedback or newer work outdates", "`notice_withdraw`"];
     for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-        let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+        let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
         for (kind, row) in every_kind(&mut w) {
             let prompt = prompt_of(&w, &row, &offered);
             let has = |words: &str| prompt.contains(words);

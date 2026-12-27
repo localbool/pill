@@ -947,7 +947,7 @@ fn named_sandbox_not_kept(fields: &mut Map<String, Value>) {
 /// `node` and `folder` are RC-1's remote command's (a machine of the
 /// workspace, and the folder there): `folder` at the top is that, never a
 /// misplaced `sandbox.folder`.
-const JOB_START_KEYS: &[&str] = &["command", "sandbox", "place", "node", "folder", "secrets", "notify_on_end", "id", "thread", "wait_ms", "secret_leases", crate::tools::IDEMPOTENCY_KEY];
+const JOB_START_KEYS: &[&str] = &["command", "sandbox", "place", "node", "folder", "secrets", "secret_ask", "notify_on_end", "id", "thread", "wait_ms", "secret_leases", crate::tools::IDEMPOTENCY_KEY];
 /// The keys of [`JOB_START_KEYS`] read but not offered, so never named in
 /// a refusal: `id` (the record mints a job's, [`crate::tools::CHOSEN_ID_COMMANDS`])
 /// and `idempotency_key` (not in `job_start`'s schema).
@@ -2288,7 +2288,7 @@ mod tests {
         let why = job_refused(json!({ "command": "make", "sandbox": {}, "ttl": 600 }));
         assert!(why.contains("`ttl` (for `sandbox.ttl_s`, in seconds, send `sandbox: { ttl_s: ... }`) is no argument"), "{why}");
         let why = job_refused(json!({ "command": "make", "cwd": null }));
-        assert!(why.ends_with("`cwd` is no argument of `job_start`; its arguments are `command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `notify_on_end`, `thread`, `wait_ms`, `secret_leases`"), "{why}");
+        assert!(why.ends_with("`cwd` is no argument of `job_start`; its arguments are `command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `secret_ask`, `notify_on_end`, `thread`, `wait_ms`, `secret_leases`"), "{why}");
         assert!(!why.contains("did you mean"), "{why}");
 
         let why = job_refused(json!({ "command": "make", "sandbox": { "size": "xlarge", "timeout": 7200 } }));
@@ -2341,7 +2341,7 @@ mod tests {
     fn a_refusal_names_only_the_arguments_job_start_is_offered() {
         let why = job_refused(json!({ "command": "make", "cwd": "/w" }));
         let listed = why.split("its arguments are ").nth(1).expect("its arguments listed");
-        assert_eq!(listed, "`command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `notify_on_end`, `thread`, `wait_ms`, `secret_leases`", "{why}");
+        assert_eq!(listed, "`command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `secret_ask`, `notify_on_end`, `thread`, `wait_ms`, `secret_leases`", "{why}");
         assert!(!why.contains("`id`") && !why.contains("idempotency_key"), "{why}");
         let mut args = json!({ "command": "make", "id": null, "idempotency_key": "retry-1" });
         normalized("job_start", &mut args).expect("the keys read are unchanged");
@@ -2355,7 +2355,7 @@ mod tests {
         assert_eq!(
             why,
             "the arguments of `job_start`: `timeout_s` belongs inside `sandbox` (`sandbox: { timeout_s: ... }`), not at the top level of `job_start`; \
-             `cwd` is no argument of `job_start`; its arguments are `command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `notify_on_end`, `thread`, `wait_ms`, `secret_leases`"
+             `cwd` is no argument of `job_start`; its arguments are `command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `secret_ask`, `notify_on_end`, `thread`, `wait_ms`, `secret_leases`"
         );
         let why = job_refused(json!({ "command": "make", "sandbox": { "ttl": 600, "timeout": 7200 } }));
         assert!(
@@ -2377,7 +2377,7 @@ mod tests {
             [
                 "`size` belongs inside `sandbox` (`sandbox: { size: ... }`), not at the top level of `job_start`",
                 "`cwd` is no argument of `job_start`",
-                "its arguments are `command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `notify_on_end`, `thread`, `wait_ms`, `secret_leases`",
+                "its arguments are `command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `secret_ask`, `notify_on_end`, `thread`, `wait_ms`, `secret_leases`",
                 "`wait_ms` belongs at the top level of `job_start`, beside `sandbox`, not inside it",
                 "`paths` belongs inside `sandbox.pull` (`sandbox: { pull: { paths: ... } }`), not directly inside `sandbox`",
                 "`sandbox` has no key `bogus`",

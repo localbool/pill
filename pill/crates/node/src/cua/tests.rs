@@ -22,6 +22,8 @@ use serde_json::{Value, json};
 use super::supervisor::DriverConfig;
 use super::{CallWaits, CuaHost, CuaRuntime, INSTRUCTIONS, locked};
 
+mod secret_fill;
+
 const MOCK: &str = r#"#!/usr/bin/env python3
 import sys, os, json, socket, signal, threading, base64, struct, time
 args = sys.argv[1:]
@@ -48,6 +50,10 @@ elif args and args[0] == "mcp":
     browsers = {9100: (91, "Chromium"), 9200: (92, "Google Chrome")}
     known = {"apps": {"select", "launch", "focus"}, "computer": {"view", "window", "actions", "query", "stop", "wait_ms"},
              "browser": {"pid", "app", "window_id", "profile", "steps", "tab", "query", "image"}}
+    if not agent:
+        # What cua-driver 0.87.0 takes on Linux: `post_action_wait`, say, is
+        # macOS's alone.
+        known["type_text"] = {"text", "pid", "window_id", "element_token", "x", "y", "scope", "target", "session", "delivery_mode", "delay_ms", "literal", "coordinate_frame", "coordinate_space", "ui_tree_revision"}
     lock = threading.Lock()
     # As macOS does: Screen Recording is read once, as the process starts
     # (a `screen-denied` file in the log folder says it is not granted).
@@ -110,6 +116,14 @@ elif args and args[0] == "mcp":
                 hung["id"] = i
                 os.remove(os.path.join(log, "hang-" + name))
                 return
+            # A `says-<tool>` file has the next call of that tool answered with
+            # what it holds, a `result` or an `error` (the file is taken).
+            says = os.path.join(log, "says-" + name)
+            if os.path.exists(says):
+                with open(says) as f:
+                    said = json.load(f)
+                os.remove(says)
+                return send(dict({"jsonrpc": "2.0", "id": i}, **said))
             if os.path.exists(os.path.join(log, "fail-" + name)):
                 os.remove(os.path.join(log, "fail-" + name))
                 return send({"jsonrpc": "2.0", "id": i, "result": {"content": [{"type": "text", "text": name + " failed"}], "isError": True}})
@@ -1937,7 +1951,7 @@ async fn a_timed_out_call_never_ends_the_driver_under_another() {
 #[test]
 fn only_the_drivers_own_error_is_a_busy_refusal() {
     use super::{Busy, busy_refusal, mcp::McpError};
-    let error = |code: i64, message: &str| -> Result<Value, McpError> { Err(McpError::Server { code, message: message.into() }) };
+    let error = |code: i64, message: &str| -> Result<Value, McpError> { Err(McpError::Server { code, message: zeroize::Zeroizing::new(message.into()) }) };
     assert_eq!(busy_refusal(&error(-32000, IN_PROGRESS)), Some(Busy::InProgress));
     assert_eq!(busy_refusal(&error(-32000, TURN_IN_PROGRESS)), Some(Busy::InProgress));
     assert_eq!(busy_refusal(&error(-32000, STOPPING)), Some(Busy::Stopping));

@@ -2036,7 +2036,9 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
     if vault_locked {
         answer["vault_locked"] = json!(sight.thread.is_some() || names_alone);
         if sight.thread.is_some() {
-            answer["next"] = json!("Each use needs the owner's Vault password: raise `ask_raise` with a part {kind: \"vault_unlock\", secret, action: card_fill|login_fill|totp|secret_env, reason, target?}, or for a purchase a `spend` with `card`; then use it once within 4 hours, passing the ask's id as `ask`. On a channel, send the owner `secret_intake_link` with `mode: vault_unlock`, `ask` and `part`.");
+            // Where a job may be given a login's password: how it is asked for.
+            let (login_env, as_ask) = if way.offers_feature(crate::vault::LOGIN_ANYWHERE) { (" (`secret_env`: one `job_start`'s `secrets`, a login's password too)", " (`job_start`: `secret_ask`)") } else { ("", "") };
+            answer["next"] = json!(format!("Each use needs the owner's Vault password: raise `ask_raise` with a part {{kind: \"vault_unlock\", secret, action: card_fill|login_fill|totp|secret_env, reason, target?}}{login_env}, or for a purchase a `spend` with `card`; then use it once within 4 hours, passing the ask's id as `ask`{as_ask}. On a channel, send the owner `secret_intake_link` with `mode: vault_unlock`, `ask` and `part`."));
         }
     }
     if let Some(next) = next_cursor {
@@ -5763,6 +5765,7 @@ impl<'a> Seer<'a> {
         let stopper_unseen = row.get("stopped_by").is_some_and(|by| !by.is_null() && !self.actor_seen(by));
         let Some(fields) = row.as_object_mut() else { return };
         fields.remove("secrets");
+        fields.remove("secret_ask");
         fields.remove("folder_out");
         if by_unseen {
             fields.remove("by");
@@ -13567,6 +13570,7 @@ mod tp2_collections {
                 "thread": thread,
                 "command": format!("git clone https://bot:{TOKEN}@example.com/repo.git"),
                 "secrets": { "API_KEY": "deploy-key" },
+                "secret_ask": "ask_01JD0000000000000000000001",
                 "folder_out": { "folder": "/srv/film", "asker": w.sealed_thread },
                 "state": "done",
                 "by": { "kind": "member", "member": w.member },
@@ -13587,7 +13591,7 @@ mod tp2_collections {
         assert_eq!(ids(&sealed), ["job_01JD0000000000000000000002"]);
         assert!(ids(&contact_sight(&w.store, &w.open_thread)).is_empty());
         let told = Seer::new(&open, &about).see(RowCollection::Jobs, open_job.clone()).unwrap();
-        assert!(told.get("secrets").is_none() && told.get("folder_out").is_none(), "{told}");
+        assert!(told.get("secrets").is_none() && told.get("secret_ask").is_none() && told.get("folder_out").is_none(), "{told}");
         assert!(!told.to_string().contains(TOKEN) && !told.to_string().contains("deploy-key"), "{told}");
         assert!(told["command"].as_str().unwrap().contains("example.com/repo.git"), "{told}");
         // The member: every job, whole.

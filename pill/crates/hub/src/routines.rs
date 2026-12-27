@@ -3420,7 +3420,9 @@ pub(crate) fn secret_env(keys: &Keys, reached: &(HashMap<String, bool>, bool), n
             return Err(hub_own(name));
         }
         // A vaulted card, password, TOTP key or custom secret (VC-1) is
-        // never a variable: it is used through the vault alone.
+        // never a variable: it is used through the vault alone, which gives
+        // a job a login's password itself
+        // (`WayIn::vault_password_for_job`), and a routine none.
         if let Some(why) = keys.typed_refusal(name) {
             return Err(why);
         }
@@ -3709,8 +3711,9 @@ mod tests {
     }
 
     /// VC-1 Review 1 P1-1: a vaulted card, password, TOTP key or custom
-    /// secret is never a job's or a routine's variable, whatever reaches
-    /// it; a plain one (`generic`, `api_key`) is given as before.
+    /// secret is never a variable here, a routine's or a job's, whatever
+    /// reaches it (a job's login password is the vault's own to give); a
+    /// plain one (`generic`, `api_key`) is given as before.
     #[test]
     fn a_vaulted_typed_secret_is_never_a_variable() {
         use crate::keys::Typed;
@@ -3722,17 +3725,23 @@ mod tests {
         let typed = |kind| Typed { kind, label: None, meta: None };
         keys.put_typed_secret("CARD", r#"{"v":1,"kind":"card","number":"4242424242424242","cvv":"987"}"#, 1, None, &typed(SecretKind::Card), false).unwrap();
         keys.put_typed_secret("OTP", r#"{"v":1,"kind":"totp","secret":"GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"}"#, 1, None, &typed(SecretKind::Totp), false).unwrap();
+        keys.put_typed_secret("LOGIN", r#"{"v":2,"kind":"password","username":"me","password":"hunter2-correct"}"#, 1, None, &typed(SecretKind::Password), false).unwrap();
         keys.put_typed_secret("API", "sk-plain-0123456789", 1, None, &typed(SecretKind::ApiKey), false).unwrap();
         keys.put_secret("OLD", "old-plain-0123456789", 1).unwrap();
         let reached = (HashMap::new(), true);
-        for name in ["CARD", "OTP"] {
+        for (name, through) in [("CARD", "secret_card_fill"), ("OTP", "secret_card_fill"), ("LOGIN", "secret_login_fill")] {
             let refused = secret_env(&keys, &reached, &[name.to_owned()], &BTreeMap::new(), None).unwrap_err();
-            assert!(refused.contains("vaulted") && refused.contains("secret_card_fill") && !refused.contains("4242") && !refused.contains("GEZDG"), "{refused}");
+            assert!(refused.contains("vaulted") && refused.contains(through) && !refused.contains("hunter2") && !refused.contains("4242") && !refused.contains("GEZDG"), "{refused}");
             let aliased = BTreeMap::from([("C".to_owned(), name.to_owned())]);
             assert!(secret_env(&keys, &reached, &[], &aliased, None).is_err(), "{name} under another variable");
             assert!(keys.try_secret(name).is_err() && keys.secret(name).is_none(), "{name} is no consumer's value");
             assert!(keys.try_secret_raw(name).unwrap().is_some(), "the vault still reads {name}");
         }
+        // A job is named for a login alone, and only where one is given it.
+        let said = |name: &str| secret_env(&keys, &reached, &[name.to_owned()], &BTreeMap::new(), None).unwrap_err();
+        assert!(!said("LOGIN").contains("job_start"), "{}", said("LOGIN"));
+        keys.give_logins_anywhere(true);
+        assert!(said("LOGIN").contains("job_start") && !said("CARD").contains("job_start"), "{}", said("LOGIN"));
         let env = secret_env(&keys, &reached, &["API".to_owned(), "OLD".to_owned()], &BTreeMap::new(), None).unwrap();
         assert_eq!(env.get("API").map(String::as_str), Some("sk-plain-0123456789"));
         assert_eq!(env.get("OLD").map(String::as_str), Some("old-plain-0123456789"));

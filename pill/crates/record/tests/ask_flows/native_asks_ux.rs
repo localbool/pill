@@ -173,7 +173,7 @@ fn a_command_shows_word_for_word_and_where_it_runs() {
     let mut w = World::new();
     w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true }));
     let build = w.thread(None, "Build");
-    let asked = Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: build.clone(), command: "cargo test --workspace".into(), place: None, sandbox: Some(JobSandbox { keep: true, ..Default::default() }), notify_on_end: None, node: None, folder: None });
+    let asked = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: build.clone(), command: "cargo test --workspace".into(), place: None, sandbox: Some(JobSandbox { keep: true, ..Default::default() }), notify_on_end: None, node: None, folder: None });
     let ask = raised(&w.ok(World::agent(&build), asked));
     sound(&ask);
     let blocks = &ask.parts[0].blocks;

@@ -33,6 +33,7 @@ pub mod lease;
 pub mod mcp;
 pub mod os_permissions;
 pub mod remote;
+pub mod secret_fill;
 pub mod supervisor;
 
 use std::collections::HashMap;
@@ -486,6 +487,8 @@ pub struct CuaRuntime {
     /// Remote computer use through the hub, as the calling place and as
     /// the machine driven ([`remote`]).
     remote: remote::RemoteCua,
+    /// The vaulted logins' fields being typed here ([`secret_fill`]).
+    secret_fills: secret_fill::SecretFills,
 }
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -774,6 +777,7 @@ impl CuaRuntime {
             call_waits,
             abandoned_generation: AtomicU64::new(0),
             remote: remote::RemoteCua::default(),
+            secret_fills: secret_fill::SecretFills::default(),
         })
     }
 

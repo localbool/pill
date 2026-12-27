@@ -468,7 +468,12 @@ mod budget {
         // sandbox's `keep`, `ttl_s` and `pull` say when a kept one is asked
         // and the least time to live a job needs, +253 B of words. Was 4288
         // (4243).
-        ("job_start", 4496), // 4496
+        // 2026-12-27 (itm_01MAVSJZGXHZCVEH648B08ZH0W): `secret_ask`, the
+        // approved ask a vaulted login among its `secrets` is given on: one
+        // line and its id's pattern (Proxmox Heavy 1,
+        // job_01MAVX7B9S7Z7XQRG76KAS379W). Was 4496 (4496). Its other words
+        // then cut by 88 B, to keep a writer's core within its quota.
+        ("job_start", 4576), // 4576
         // TP-3 (2026-12-17, boat.dev): tools now, measured as first
         // offered. `api_provider_add` carries a model's caps
         // (`ModelCapsPatch`) per model; the member's UI and notification
@@ -1435,9 +1440,17 @@ mod ceilings {
     // on a project thread's board and wiki tools, no board tools for Home):
     // 233_000 -> 231_500, 240_000 -> 238_500, 394_000 -> 391_500,
     // 570_500 -> 541_500, 615_500 -> 617_500.
-    pub const WORKER_BYTES: usize = 231_500;
+    // Vault passwords anywhere (itm_01MAVSJZGXHZCVEH648B08ZH0W):
+    // `secret_login_fill`'s computer use target and `job_start`'s
+    // `secret_ask`, in every tier (no new tool). Measured as sent over main
+    // `88358663` (`job_01MAWFFA8TWA6QWGZPHY6FAVKM`): worker 232_088 B, writer
+    // 238_937 B, Hive 392_243 B, home 542_314 B, owner 618_027 B (each 6 B
+    // less since, by `job_start`), each ceiling to the next 500 B:
+    // 231_500 -> 232_500, 238_500 -> 239_000, 392_000 -> 392_500,
+    // 542_000 -> 542_500, 617_500 -> 618_500.
+    pub const WORKER_BYTES: usize = 232_500;
     pub const WRITER_TOOLS: usize = 234;
-    pub const WRITER_BYTES: usize = 238_500;
+    pub const WRITER_BYTES: usize = 239_000;
     // `thread_set_auto_settle` (+1 through the Hive's `thread_` prefix; never
     // a worker's or a writer's; deferred, never core, under 1 KB as sent).
     // WB-3F `wiki_split` (`wiki_` prefix, never a worker's, never core):
@@ -1495,7 +1508,7 @@ mod ceilings {
     // A View's status badge (+1, see the worker's note): Hive 355.
     // A queue's two tools (+2, see the worker's note): Hive 357.
     pub const HIVE_TOOLS: usize = 357;
-    pub const HIVE_BYTES: usize = 392_000;
+    pub const HIVE_BYTES: usize = 392_500;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
     // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
@@ -1665,9 +1678,9 @@ mod ceilings {
     // A queue's two tools (+2, see the worker's note): owner 604; home 523 as
     // counted, without the board tools it is no longer offered.
     pub const HOME_TOOLS: usize = 523;
-    pub const HOME_BYTES: usize = 542_000;
+    pub const HOME_BYTES: usize = 542_500;
     pub const OWNER_TOOLS: usize = 604;
-    pub const OWNER_BYTES: usize = 617_500;
+    pub const OWNER_BYTES: usize = 618_500;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its

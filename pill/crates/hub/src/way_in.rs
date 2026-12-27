@@ -105,7 +105,7 @@ pub struct WayIn {
     pub(crate) secret_leases: crate::secret_leases::SecretLeaseRegistry,
     /// What approved asks have paid for and signed in with, counted: in
     /// `keys.db`, across restarts, never the record's.
-    pub(crate) approved_uses: crate::vault::ApprovedUses,
+    pub(crate) approved_uses: Arc<crate::vault::ApprovedUses>,
     /// The metered media renders the hub tracks (NI-W7): kept in
     /// `<data>/media_renders.sqlite`, never the record's.
     pub(crate) media_renders: Arc<crate::integrations::media_render::MediaRenderRegistry>,

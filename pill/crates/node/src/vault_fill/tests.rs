@@ -1190,7 +1190,7 @@ fn an_order_is_split_from_its_value_and_never_prints_it() {
     let (id, ask, value) = split(order(CardField::CardCvv, CVV, Some("  #cvc "), Some(""), Some(" P1")));
     assert_eq!(id, "vf1");
     assert_eq!(&**value, CVV);
-    assert_eq!(ask, Ask { field: Some(What::Card(CardField::CardCvv)), target: Some("P1".into()), selector: Some("#cvc".into()), frame: None, origins: Vec::new(), allow_domains: Vec::new() });
+    assert_eq!(ask, Ask { field: Some(What::Card(CardField::CardCvv)), target: Some("P1".into()), selector: Some("#cvc".into()), frame: None, origins: Vec::new(), allow_domains: Vec::new(), cua: None });
     assert!(!format!("{ask:?}").contains(CVV));
     let full = order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P1"));
     assert!(!format!("{full:?}").contains(PAN), "the wire's own Debug");
@@ -1221,6 +1221,13 @@ fn every_refusal_is_a_fixed_line_with_its_code() {
         FillError::OriginMismatch,
         FillError::NotHttps,
         FillError::FieldMismatch,
+        FillError::CuaDisabled,
+        FillError::NoCua,
+        FillError::CuaStopped,
+        FillError::CuaPermissionDenied,
+        FillError::CuaBusy,
+        FillError::CuaBadTarget,
+        FillError::CuaRefused,
     ];
     let mut codes: Vec<&str> = all.iter().map(|error| error.code()).collect();
     codes.sort();
@@ -1264,6 +1271,7 @@ fn login_order(field: LoginField, value: &str, selector: Option<&str>, frame: Op
         target: Some("P1".into()),
         selector: selector.map(str::to_owned),
         frame_host: frame.map(str::to_owned),
+        cua: None,
     }
 }
 
@@ -1329,11 +1337,95 @@ async fn a_page_on_another_origin_is_refused_before_anything_is_looked_at() {
     // Another person's subdomain of a hosting suffix.
     let shared = browser(vec![login_page("https://bob.github.io/", vec![password_input("#password")])]);
     assert_login_refused(&fill_login(&shared, login_order(LoginField::Password, PASSWORD, Some("#password"), None, &["https://alice.github.io"])).await, "origin_mismatch");
-    // A login that names no origin of its own is filled nowhere: refused
-    // before the browser is reached.
+}
+
+/// With no site named, a login goes where a card does: any secure page, a
+/// local one and a frame with no address of its own too, never another.
+#[tokio::test]
+async fn a_login_kept_to_no_site_is_filled_on_any_secure_page_alone() {
+    let unpinned = |selector: Option<&str>, frame: Option<&str>| login_order(LoginField::Password, PASSWORD, selector, frame, &[]);
+    for url in ["https://anything.example/login", "http://localhost:3000/login", "http://127.0.0.1:8080/"] {
+        let shared = browser(vec![login_page(url, vec![password_input("#password")])]);
+        assert!(fill_login(&shared, unpinned(Some("#password"), None)).await.ok, "{url}");
+        assert_eq!(el(&shared, 0, 0, 0).value, PASSWORD);
+        assert!(leaks(&shared, PASSWORD).is_empty(), "only typed, compared or set");
+    }
+    for url in ["http://github.com/login", "file:///tmp/login.html", "data:text/html,x", "about:blank", "chrome://settings"] {
+        let shared = browser(vec![login_page(url, vec![password_input("#password")])]);
+        assert_login_refused(&fill_login(&shared, unpinned(Some("#password"), None)).await, "insecure_page");
+        never_sent(&shared, PASSWORD);
+        assert_eq!(calls_of(&shared, "find"), 0, "{url}: nothing in the page looked at");
+    }
+    // Its frames: another site's, one with no address of its own, one that
+    // is not secure, or whose document is not (whatever its address).
+    let framed = |url: &'static str, insecure: bool| {
+        let mut page = login_page("https://shop.example/", vec![El::input("#q")]);
+        page.frames.push(Frame { id: "F1", url, has_focus: true, active: Some(0), els: vec![password_input("#password")], insecure_context: insecure, ..Frame::default() });
+        browser(vec![page])
+    };
+    assert!(fill_login(&framed("https://sso.example/", false), unpinned(Some("#password"), Some("sso.example"))).await.ok);
+    assert!(fill_login(&framed("about:blank", false), unpinned(None, None)).await.ok);
+    for (url, insecure) in [("http://sso.example/", false), ("https://sso.example/", true)] {
+        let shared = framed(url, insecure);
+        assert_login_refused(&fill_login(&shared, unpinned(Some("#password"), Some("sso.example"))).await, "insecure_page");
+        never_sent(&shared, PASSWORD);
+    }
+    // Left for a page that is not secure since the frame tree was read.
+    let mut moved = login_page("https://github.com/login", vec![password_input("#password")]);
+    moved.frames[0].live_url = Some("http://github.com/login");
+    let shared = browser(vec![moved]);
+    assert_login_refused(&fill_login(&shared, unpinned(Some("#password"), None)).await, "insecure_page");
+    never_sent(&shared, PASSWORD);
+    // The field is still one for a password alone.
+    let shared = browser(vec![login_page("https://github.com/login", vec![El::input("#q")])]);
+    assert_login_refused(&fill_login(&shared, unpinned(Some("#q"), None)).await, "field_mismatch");
+}
+
+/// The sites its owner keeps a login to hold with none of the login's own
+/// named: only there, over HTTPS, in every frame.
+#[tokio::test]
+async fn a_login_its_owner_keeps_to_named_sites_is_filled_on_those_alone() {
+    let kept = |frame: Option<&str>| {
+        let mut order = login_order(LoginField::Password, PASSWORD, Some("#password"), frame, &[]);
+        order.allow_domains = vec!["github.com".into()];
+        order
+    };
+    for url in ["https://github.com/login", "https://gist.github.com/"] {
+        assert!(fill_login(&browser(vec![login_page(url, vec![password_input("#password")])]), kept(None)).await.ok, "{url}");
+    }
+    for (url, code) in [("https://evil.example/", "origin_mismatch"), ("https://evilgithub.com/", "origin_mismatch"), ("http://github.com/", "not_https"), ("http://localhost:3000/", "not_https"), ("about:blank", "not_https")] {
+        let shared = browser(vec![login_page(url, vec![password_input("#password")])]);
+        assert_login_refused(&fill_login(&shared, kept(None)).await, code);
+        never_sent(&shared, PASSWORD);
+    }
+    let mut page = login_page("https://github.com/", vec![]);
+    page.frames.push(Frame { id: "F1", url: "https://evil.example/", els: vec![password_input("#password")], ..Frame::default() });
+    let shared = browser(vec![page]);
+    assert_login_refused(&fill_login(&shared, kept(Some("evil.example"))).await, "origin_mismatch");
+    never_sent(&shared, PASSWORD);
+}
+
+/// An order for computer use never reaches a browser: refused where its
+/// login is kept to a site, and where there is no desktop to type on.
+#[tokio::test]
+async fn an_order_for_computer_use_reaches_no_browser() {
     let shared = browser(vec![login_page("https://github.com/login", vec![password_input("#password")])]);
-    assert_login_refused(&fill_login(&shared, login_order(LoginField::Password, PASSWORD, Some("#password"), None, &[])).await, "origin_mismatch");
-    assert!(shared.lock().unwrap().said.is_empty());
+    let order = |field: LoginField, origins: &[&str], allow: &[&str]| {
+        let mut order = login_order(field, PASSWORD, None, None, origins);
+        order.target = None;
+        order.cua = Some(Default::default());
+        order.allow_domains = allow.iter().map(|domain| (*domain).to_owned()).collect();
+        order
+    };
+    assert_login_refused(&fill_login(&shared, order(LoginField::Password, &[], &["github.com"])).await, "origin_mismatch");
+    assert_login_refused(&fill_login(&shared, order(LoginField::Password, &["https://github.com"], &[])).await, "origin_mismatch");
+    assert_login_refused(&fill_login(&shared, order(LoginField::Password, &[], &[])).await, "no_cua");
+    assert_login_refused(&fill_login(&shared, order(LoginField::Unknown, &[], &[])).await, "not_a_field");
+    assert!(shared.lock().unwrap().said.is_empty(), "no browser is reached");
+    // One for a page still names its tab.
+    let mut nowhere = order(LoginField::Password, &[], &[]);
+    nowhere.cua = None;
+    assert_login_refused(&fill_login(&shared, nowhere).await, "no_target");
 }
 
 #[tokio::test]

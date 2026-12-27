@@ -3311,6 +3311,10 @@ pub const VAULT_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"thi
 /// (`WayIn::apply`), as `record_rows` of `snippets` is (`crate::reads`).
 pub const SNIPPET_TOOLS: &[&str] = &["snippet_save", "snippet_remove"];
 
+/// `secret_login_fill` as a hub says it that fills a login on its own sites
+/// alone ([`Catalog::without_login_anywhere`]).
+const LOGIN_FILL_ON_ITS_SITES: &str = "Type one field of a vaulted login (username, password, or its current TOTP code) into a browser page on the owner's machine, only where the page's HTTPS origin is one of the login's own, as a blanket grant or an approved ask naming the login allows. Answers the login's name and field, never a value.";
+
 /// The tool that sets a View's badge, a thread's only on a hub that offers
 /// them ([`Catalog::without_view_badges`]).
 const VIEW_BADGE_TOOL: &str = "sidebar_page_badge_set";
@@ -6983,6 +6987,33 @@ impl Catalog {
         self
     }
 
+    /// The tools as a hub that fills a login on its own sites alone
+    /// (`vault::LOGIN_ANYWHERE`) lists them: `secret_login_fill` into a
+    /// browser page and nothing else, and `job_start` with no `secret_ask`.
+    /// What a call's arguments are read against is as it was, so one naming
+    /// more is told why it is refused.
+    pub fn without_login_anywhere(mut self) -> Catalog {
+        for spec in &mut self.list {
+            match spec.name.as_str() {
+                "secret_login_fill" => {
+                    spec.description = LOGIN_FILL_ON_ITS_SITES.to_owned();
+                    without_properties(&mut spec.input, &["via", "pid", "window_id", "control", "focused", "delivery_mode"]);
+                    for (field, said) in [("target", "Required: the tab it fills, a `targetId` from `dia_tab_create`."), ("node", "The machine whose browser it fills; left out: the thread's own.")] {
+                        if let Some(told) = spec.input["properties"].get_mut(field).and_then(|field| field.get_mut("description")) {
+                            *told = json!(said);
+                        }
+                    }
+                }
+                "job_start" => without_properties(&mut spec.input, &["secret_ask"]),
+                _ => continue,
+            }
+            // The definitions it alone used go with it.
+            spec.input = compact_schema(std::mem::take(&mut spec.input));
+        }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The tools as a hub that does not offer the appearance settings
     /// (`ui_prefs::APPEARANCE_FEATURE`) lists them: `member_set_ui_prefs`
     /// says nothing of `appearance`, so no agent changes what no screen
@@ -8629,6 +8660,10 @@ impl Tools {
         if !job_leases.is_empty() && !offers_leases {
             return (String::new(), Some(crate::integrations::vault_lease::NOT_OFFERED.into()), ArgsWrong::Refused);
         }
+        // Nor is a login's ask, where no job is given one.
+        if frame.tool == "job_start" && arguments.get("secret_ask").is_some_and(|ask| !ask.is_null()) && !self.way.offers_feature(crate::vault::LOGIN_ANYWHERE) {
+            return (String::new(), Some(crate::vault::LOGIN_ANYWHERE_OFF.into()), ArgsWrong::Refused);
+        }
         // An integration the thread is not offered is never borrowed, by a
         // command or by a read that names one.
         if read.is_none() || self.catalog().integration_reads.contains(&frame.tool) {
@@ -9620,6 +9655,34 @@ mod tests {
         }
         differ.sort_unstable();
         assert_eq!(differ, [(crate::integrations::EXEC_TOOL, [true, false]), ("job_start", [false, true])]);
+    }
+
+    /// A hub that fills a login on its own sites alone says nothing of any
+    /// other way: two tools differ, and what a call is read against never
+    /// does.
+    #[test]
+    fn a_login_goes_nowhere_new_in_any_tool_until_that_is_offered() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_login_anywhere());
+        assert_eq!(on.schemas, off.schemas);
+        assert_ne!(on.digest, off.digest);
+        assert_eq!(on.list.len(), off.list.len());
+        let mut differ = Vec::new();
+        for (with, without) in on.list.iter().zip(&off.list) {
+            assert_eq!(with.name, without.name);
+            if with != without {
+                let gone = |spec: &ToolSpec| spec.input["properties"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+                let kept = gone(without);
+                differ.push((with.name.as_str(), gone(with).into_iter().filter(|field| !kept.contains(field)).collect::<Vec<_>>()));
+                let said = serde_json::to_string(without).unwrap();
+                assert!(!["`cua`", "native app", "secret_ask", "CuaDeliveryMode", "LoginFillVia"].iter().any(|word| said.contains(word)), "{said}");
+            }
+        }
+        differ.iter_mut().for_each(|(_, gone)| gone.sort_unstable());
+        differ.sort_unstable();
+        let gone = |fields: &[&str]| fields.iter().map(|field| (*field).to_owned()).collect::<Vec<_>>();
+        assert_eq!(differ, [("job_start", gone(&["secret_ask"])), ("secret_login_fill", gone(&["control", "delivery_mode", "focused", "pid", "via", "window_id"]))]);
+        let fill = off.list.iter().find(|tool| tool.name == "secret_login_fill").unwrap();
+        assert!(fill.description.contains("one of the login's own") && fill.input["properties"]["target"]["description"].as_str().unwrap().starts_with("Required"));
     }
 
     /// A hub that does not offer a Mac's Spotlight page lists neither tool of

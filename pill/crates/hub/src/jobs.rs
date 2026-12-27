@@ -48,7 +48,7 @@
 //! split across two pieces held back until it is whole. A sandbox job's go
 //! to its sandbox on the start's stdin (`sandboxes::start_line`).
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -658,7 +658,13 @@ const GIVEN_LEAST: usize = 4;
 /// Why a sandbox job the hub reattached to failed, where nothing it prints
 /// may be shown (one of its secrets was set again since it was asked for,
 /// or could not be read again): never its own words, which may hold one.
-const BLIND_SANDBOX_REASON: &str = "It failed in its sandbox (why is not shown: after the hub restarted, its secrets could not be read again, or one was set again since it was asked for)";
+/// Nor any of one given a login's password too short to hide
+/// ([`login_forms`]).
+const BLIND_SANDBOX_REASON: &str = "It failed in its sandbox (why is not shown: a password it was given is too short to hide, or after the hub restarted its secrets could not be read again, or one was set again since it was asked for)";
+/// As [`BLIND_SANDBOX_REASON`], for a job on a machine.
+const BLIND_MACHINE_REASON: &str = "It failed on its machine (why is not shown: a password it was given is too short to hide, or after the hub restarted its secrets could not be read again, or one was set again since it was asked for)";
+/// All that is shown of what a job given such a password prints.
+const TOO_SHORT_TO_HIDE: &str = "pill: nothing this command prints is shown: a password it was given is too short to hide\n";
 
 /// Why a remote command, or one in a folder named, never ran on a machine
 /// whose Pill node is from before it could (`REMOTE_JOB_FEATURE`): a
@@ -811,8 +817,9 @@ fn go_on(chunks: &VecDeque<Chunk>, stdout: &mut Redactor, stderr: &mut Redactor)
 /// stream's [`Redactor`] (a secret split across two pieces held back until
 /// it is whole), and the secrets themselves for why it failed. `blind`:
 /// the hub kept it again after a restart and its secrets could not be read
-/// again, or one was set again since it was asked for, so nothing it
-/// prints is shown, and why it failed is not said.
+/// again, or one was set again since it was asked for, or it was given a
+/// password too short to hide ([`login_forms`]), so nothing it prints is
+/// shown, and why it failed is not said.
 struct Scrub {
     stdout: Redactor,
     stderr: Redactor,
@@ -839,9 +846,43 @@ struct StagedLease {
 struct Given {
     env: Vec<(String, String)>,
     hidden: Vec<String>,
-    /// The owner's unlocks its secrets came from, with a Vault password on:
-    /// used up once it is handed them, given back if it never is.
+    /// One is too short to be hidden: nothing it prints may be shown.
+    blind: bool,
+    /// What its secrets were let out on: used up once it is handed them,
+    /// given back if it never is.
+    unlocks: LetOut,
+}
+
+/// What a job's secrets were let out on: held from when the job is taken
+/// until its command is handed over ([`LetOut::spend`]), asked again before
+/// that where it waited ([`Jobs::let_out_stands`]), and given back where it is
+/// dropped before that.
+#[derive(Default)]
+struct LetOut {
+    /// The vaulted logins among them, by name, whatever each was let out on:
+    /// an unlock where `unlocks` is some, else its own of `approvals`, else a
+    /// grant.
+    logins: Vec<String>,
+    /// The owner's unlocks, with a Vault password on.
     unlocks: Option<crate::vault_unlock::JobUnlocks>,
+    /// His yes to the asks naming its logins, one for each that is on one.
+    approvals: Vec<crate::vault::JobApproval>,
+    /// Set as the command is handed over, where `unlocks` keep none of their
+    /// own: what `approvals` read.
+    handed_over: Arc<AtomicBool>,
+}
+
+impl LetOut {
+    /// The job's command is being handed over: it is used up.
+    fn spend(&self) {
+        self.spent_flag().store(true, Ordering::Release);
+    }
+
+    /// What is set in place of [`LetOut::spend`] by what hands the secrets
+    /// over itself (a sandbox job's start).
+    fn spent_flag(&self) -> Arc<AtomicBool> {
+        self.unlocks.as_ref().map_or_else(|| self.handed_over.clone(), crate::vault_unlock::JobUnlocks::spent_flag)
+    }
 }
 
 /// The secret leases a job names, found held for it, and the way in they
@@ -877,6 +918,17 @@ fn leased_forms(env: &[(String, String)]) -> Vec<String> {
     forms.extend(values.into_iter().filter(|value| value.len() >= GIVEN_LEAST));
     longest_first(&mut forms);
     forms
+}
+
+/// The forms a job's logins' passwords are hidden in from what it prints:
+/// as [`leased_forms`], for one as short as it is hidden at all
+/// ([`GIVEN_LEAST`]) too. And whether one is shorter: hidden, it would take
+/// every other word with it and still tell itself by what is missing, so
+/// nothing the job prints may be shown.
+fn login_forms(env: &[(String, String)]) -> (Vec<String>, bool) {
+    let mut forms: Vec<String> = env.iter().filter(|(_, value)| value.len() >= GIVEN_LEAST).flat_map(|(_, value)| pill_proto::integrations_exec::secret_forms_from(value, GIVEN_LEAST)).collect();
+    longest_first(&mut forms);
+    (forms, env.iter().any(|(_, value)| value.len() < GIVEN_LEAST))
 }
 
 /// What is hidden, the longest first and each once: one that begins another
@@ -973,9 +1025,10 @@ struct Out {
     /// yet noted in the hub's journal: noted once its output up to that
     /// version is on disk ([`Jobs::read_to`], [`Jobs::saved`]).
     reads: VecDeque<(u64, u64, crate::sandboxes::ReadFrom)>,
-    /// For a sandbox job reattached to after a restart that can no longer
-    /// be hidden from (its secrets set again, or not read again): nothing
-    /// it prints, nor anything said of it, is shown.
+    /// For a sandbox job that cannot be hidden from (a password it was given
+    /// is too short; or, reattached to after a restart, its secrets were set
+    /// again, or not read again): nothing it prints, nor anything said of it,
+    /// is shown.
     blind: bool,
 }
 
@@ -2490,8 +2543,10 @@ struct Placed {
     /// The values hidden from what it prints ([`hidden_for`]), beside each
     /// provider's own key.
     hidden: Vec<String>,
-    /// The owner's unlocks its secrets came from ([`Given::unlocks`]).
-    unlocks: Option<crate::vault_unlock::JobUnlocks>,
+    /// [`Given::blind`].
+    blind: bool,
+    /// What its secrets were let out on ([`Given::unlocks`]).
+    unlocks: LetOut,
     /// Its thread's work as a reach sees it, read with the providers as
     /// the hub takes the job: a provider whose reach leaves it out is never
     /// one it runs on ([`pill_proto::sandbox_jobs::job_providers_for`]).
@@ -2626,6 +2681,8 @@ pub struct Jobs {
     /// The hub's keys: the secrets a job is given, and those redacted from
     /// what it prints.
     keys: OnceLock<Arc<Keys>>,
+    /// The way in, whose vault gives a job a login's password.
+    way: OnceLock<std::sync::Weak<crate::way_in::WayIn>>,
     /// Which nodes said they give a job its secrets
     /// ([`pill_proto::wire::JOB_ENV_FEATURE`]), as each last said.
     job_env: Mutex<HashMap<NodeId, bool>>,
@@ -2723,6 +2780,7 @@ impl Jobs {
             deliver_pace: Mutex::new(DeliverPace::default()),
             output_store: OnceLock::new(),
             keys: OnceLock::new(),
+            way: OnceLock::new(),
             job_env: Mutex::default(),
             lanes: Mutex::default(),
             remote_job: Mutex::default(),
@@ -2742,6 +2800,12 @@ impl Jobs {
     /// Gives jobs their secrets (`Job::secrets`) from the hub's keys.
     pub fn use_keys(&self, keys: Arc<Keys>) {
         let _ = self.keys.set(keys);
+    }
+
+    /// Gives jobs their logins' passwords through the vault
+    /// ([`crate::way_in::WayIn::vault_password_for_job`]).
+    pub(crate) fn use_way(&self, way: &Arc<crate::way_in::WayIn>) {
+        let _ = self.way.set(Arc::downgrade(way));
     }
 
     /// What a node said it can do, at its welcome: whether it gives a job
@@ -2792,6 +2856,12 @@ impl Jobs {
     /// another job: it is refused, and what it prints is not shown
     /// (`scrub_again`, failed closed). A lease is never among them: it is
     /// lent by its own yes, from another vault.
+    ///
+    /// A vaulted login among them gives its password alone, as the vault
+    /// lets it out ([`crate::way_in::WayIn::vault_password_for_job`]): on a
+    /// blanket grant, on the yes to the ask the job names (`Job::secret_ask`,
+    /// held here for its one start too), or on the owner's unlock. It is
+    /// hidden as base64, a URL or JSON would write it besides.
     async fn given_kept(&self, row: &Job, kept: &std::collections::BTreeMap<String, String>, hide: bool, first: bool) -> Result<Given, String> {
         if kept.is_empty() && !hide {
             return Ok(Given::default());
@@ -2805,14 +2875,54 @@ impl Jobs {
             Err(_) if kept.is_empty() => return Ok(Given::default()),
             Err(why) => return Err(format!("its secrets could not be read: {why}")),
         };
-        let unlocks = if first && !kept.is_empty() && keys.vault_lock_on() {
-            Some(crate::vault_unlock::take_for_job(&self.record, keys, &row.thread, kept).await?)
-        } else {
-            None
-        };
-        let env: Vec<(String, String)> = crate::routines::secret_env(keys, &reached, &[], kept, unlocks.as_ref())?.into_iter().collect();
-        let hidden = if hide { hidden_for(keys, &env, &reached) } else { Vec::new() };
-        Ok(Given { env, hidden, unlocks })
+        // Each variable's and each secret's name, whatever its kind: the
+        // logins are apart from the rest from here on, where this hub gives a
+        // job one; elsewhere each is refused as any other vaulted secret is.
+        pill_proto::validate_env_secrets(&[], kept)?;
+        let gives_logins = keys.gives_logins_anywhere();
+        let (logins, plain): (BTreeMap<String, String>, BTreeMap<String, String>) = kept
+            .iter()
+            .map(|(env, name)| (env.clone(), name.clone()))
+            .partition(|(_, name)| gives_logins && !crate::way_in::hub_reserved_name(name) && keys.secret_typed(name).is_some_and(|typed| typed.kind == pill_proto::vault::SecretKind::Password));
+        let mut let_out = LetOut::default();
+        if first && !kept.is_empty() && keys.vault_lock_on() {
+            let_out.unlocks = Some(crate::vault_unlock::take_for_job(&self.record, keys, &row.thread, kept, row.secret_ask.as_ref()).await?);
+        }
+        let mut env: Vec<(String, String)> = crate::routines::secret_env(keys, &reached, &[], &plain, let_out.unlocks.as_ref())?.into_iter().collect();
+        let mut login_env = Vec::new();
+        if !logins.is_empty() {
+            login_env = Box::pin(self.logins_given(row, &logins, &mut let_out, first)).await?;
+        }
+        env.extend(login_env.iter().cloned());
+        if env.iter().map(|(name, value)| name.len() + value.len() + 2).sum::<usize>() > crate::routines::ENV_MAX {
+            return Err(format!("its secrets come to more than {} KiB, the most a job is given in all", crate::routines::ENV_MAX / 1024));
+        }
+        let mut hidden = if hide { hidden_for(keys, &env, &reached) } else { Vec::new() };
+        let (forms, blind) = login_forms(&login_env);
+        if hide && !login_env.is_empty() {
+            hidden.extend(forms);
+            longest_first(&mut hidden);
+        }
+        Ok(Given { env, hidden, blind, unlocks: let_out })
+    }
+
+    /// The passwords of a job's `logins` (its variables to their names), each
+    /// login read once however many variables have it; and in `let_out` their
+    /// names, and the approved uses they are on, all held for this one job.
+    async fn logins_given(&self, row: &Job, logins: &BTreeMap<String, String>, let_out: &mut LetOut, first: bool) -> Result<Vec<(String, String)>, String> {
+        let way = self.way.get().and_then(std::sync::Weak::upgrade).ok_or("this hub gives a job no vaulted login")?;
+        let handed_over = let_out.handed_over.clone();
+        let mut read: BTreeMap<&str, zeroize::Zeroizing<String>> = BTreeMap::new();
+        for name in logins.values() {
+            if read.contains_key(name.as_str()) {
+                continue;
+            }
+            let (password, held) = way.vault_password_for_job(&row.thread, name, row.secret_ask.as_ref(), let_out.unlocks.as_ref(), first.then_some(&handed_over)).await?;
+            let_out.approvals.extend(held);
+            let_out.logins.push(name.clone());
+            read.insert(name, password);
+        }
+        Ok(logins.iter().filter_map(|(var, name)| Some((var.clone(), read.get(name.as_str())?.to_string()))).collect())
     }
 
     /// The approved secret leases a job of `thread` names (each with when it
@@ -2962,6 +3072,7 @@ impl Jobs {
             return Some(blind());
         }
         let scrub = match self.given(&row, true).await {
+            Ok(given) if given.blind => blind(),
             Ok(given) => Scrub { stdout: Redactor::new(&given.hidden), stderr: Redactor::new(&given.hidden), hidden: given.hidden, blind: false },
             Err(why) => {
                 eprintln!("pill-hub: job {job}'s secrets could not be read again, so nothing it prints is shown: {why}");
@@ -4720,7 +4831,7 @@ impl Jobs {
             match self.given(row, true).await {
                 Ok(given) => {
                     hidden.extend(given.hidden);
-                    false
+                    given.blind
                 }
                 Err(why) => {
                     eprintln!("pill-hub: sandbox job {}'s secrets could not be read again, so nothing it prints is shown: {why}", row.id);
@@ -4876,13 +4987,23 @@ impl Jobs {
 
     /// The record took a job: it is sent to the node that holds its
     /// thread, and failed if there is none or the node never starts it.
+    /// One given a login its manager keeps waits for that manager on its
+    /// own, minutes at most: whoever asked for the job is answered now.
     pub async fn start(self: &Arc<Self>, job: JobId) {
         // On the heap: its job's row, held across its awaits, would grow
         // every caller's future (the way in's `beside` among them).
-        Box::pin(self.start_unboxed(job)).await
+        let mut waits = false;
+        Box::pin(self.start_unboxed(job.clone(), Some(&mut waits))).await;
+        if waits {
+            let jobs = self.clone();
+            let run = tokio::spawn(async move { Box::pin(jobs.start_unboxed(job, None)).await });
+            self.note_run(&run);
+        }
     }
 
-    async fn start_unboxed(self: &Arc<Self>, job: JobId) {
+    /// [`Jobs::start`]. `waits`, where given, is set in place of starting a
+    /// job whose secrets are fetched live, which nothing was done for yet.
+    async fn start_unboxed(self: &Arc<Self>, job: JobId, waits: Option<&mut bool>) {
         let of = job.clone();
         let read = self
             .record
@@ -4983,8 +5104,32 @@ impl Jobs {
         // last, once every check that could still turn the job away passed.
         let in_sandbox = row.sandbox.is_some();
         let (leased, kept) = if in_sandbox || !isolated { leased_and_kept(&row) } else { Default::default() };
-        let given = if in_sandbox || !isolated { self.given_kept(&row, &kept, in_sandbox || !row.secrets.is_empty(), true).await } else { Ok(Given::default()) };
-        let Given { env: mut secret_env, mut hidden, unlocks } = match given {
+        let live = !kept.is_empty() && self.keys.get().is_some_and(|keys| keys.gives_logins_anywhere()) && self.way.get().and_then(std::sync::Weak::upgrade).is_some_and(|way| kept.values().any(|name| way.is_synced_jit(name, workspace.as_ref())));
+        if let (true, Some(waits)) = (live, waits) {
+            *waits = true;
+            return;
+        }
+        let mut given = if in_sandbox || !isolated { self.given_kept(&row, &kept, in_sandbox || !row.secrets.is_empty(), true).await } else { Ok(Given::default()) };
+        if live {
+            // Stopped while its manager was asked: never run, and what it
+            // was let out on goes back.
+            if self.states(vec![job.clone()]).await.get(&job).copied().flatten().is_none_or(|state| state.ended()) {
+                drop(given);
+                self.unstage_by(&leased_by);
+                self.keep(&job, None);
+                self.finish(&job).await;
+                return;
+            }
+            // Nor is it given what the owner took back meanwhile.
+            let gone = match &given {
+                Ok(given) => self.let_out_stands(&row.thread, &given.unlocks).await.err(),
+                Err(_) => None,
+            };
+            if let Some(why) = gone {
+                given = Err(why);
+            }
+        }
+        let Given { env: mut secret_env, mut hidden, blind, unlocks } = match given {
             Ok(given) => given,
             Err(why) => {
                 if row.sandbox.is_some() && self.inner().stops.contains_key(&job) {
@@ -5012,7 +5157,7 @@ impl Jobs {
                 stopped
             };
             self.keep(&job, None);
-            let run = tokio::spawn(self.clone().run_in_sandbox(row, asked, Placed { providers, project, isolated, workspace, secret_env, hidden, unlocks, reaching, leased, leased_by }, stopped));
+            let run = tokio::spawn(self.clone().run_in_sandbox(row, asked, Placed { providers, project, isolated, workspace, secret_env, hidden, blind, unlocks, reaching, leased, leased_by }, stopped));
             self.note_run(&run);
             return;
         }
@@ -5107,11 +5252,7 @@ impl Jobs {
             // Reading them may take a while: an unlock its kept secrets came
             // from may have ended meanwhile (taken back, lapsed, the
             // password changed). Asked before any lease is spent.
-            let gone = match &unlocks {
-                Some(unlocks) => unlocks.stand(&self.record).await.err(),
-                None => None,
-            };
-            if let Some(why) = gone {
+            if let Err(why) = self.let_out_stands(&row.thread, &unlocks).await {
                 drop(unlocks);
                 self.fail(&job, None, &not_given(why)).await;
                 return;
@@ -5137,7 +5278,7 @@ impl Jobs {
         }
         if !secret_env.is_empty() {
             if let Some(out) = self.inner().jobs.get_mut(&job) {
-                out.scrub = Some(Box::new(Scrub { stdout: Redactor::new(&hidden), stderr: Redactor::new(&hidden), hidden, blind: false }));
+                out.scrub = Some(Box::new(Scrub { stdout: Redactor::new(&hidden), stderr: Redactor::new(&hidden), hidden, blind }));
             }
         }
         // Its thread may have moved off that machine as its secrets were read.
@@ -5153,8 +5294,9 @@ impl Jobs {
             self.fail(&job, None, "Its machine is away").await;
             return;
         }
-        if let Some(unlocks) = &unlocks {
-            unlocks.spend();
+        unlocks.spend();
+        if blind {
+            self.printed(&job, JobStream::Stderr, TOO_SHORT_TO_HIDE.into());
         }
         // Marked only once sent: a hello marked before this went to an
         // earlier connection, or to this one before the order did.
@@ -5431,7 +5573,7 @@ impl Jobs {
     /// Why a node job failed, redacted as what it prints is.
     fn scrubbed_reason(&self, job: &JobId, reason: String) -> String {
         match self.inner().jobs.get(job).and_then(|out| out.scrub.as_ref()) {
-            Some(scrub) if scrub.blind => "It failed on its machine (why is not shown: after the hub restarted, its secrets could not be read again, or one was set again since it was asked for)".to_owned(),
+            Some(scrub) if scrub.blind => BLIND_MACHINE_REASON.to_owned(),
             Some(scrub) => pill_proto::link_tokens::redact_with(&reason, &scrub.hidden),
             None => pill_proto::link_tokens::redact(&reason),
         }
@@ -5457,21 +5599,49 @@ impl Jobs {
             (true, Some(why)) => (JobEnd::failed(why), false),
             (true, None) => (self.sandbox_job(&row, &asked, &placed, &mut stop, &mut verified).await, true),
         };
+        // Nothing its command prints is shown: nor why it failed, in its
+        // words, once it had a password too short to hide.
+        let end = match end {
+            failed @ JobEnd { state: JobState::Failed, timed_out: false, reason: Some(_), .. } if placed.blind && placed.unlocks.spent_flag().load(Ordering::Acquire) => JobEnd { reason: Some(BLIND_SANDBOX_REASON.into()), ..failed },
+            end => end,
+        };
         // Its start never asked, its unlocks go back before its thread is
         // told how it ended.
-        drop(placed.unlocks.take());
+        drop(std::mem::take(&mut placed.unlocks));
         self.sandbox_job_ended_as(&row, end, &mut verified, sandbox_side).await;
     }
 
-    /// Whether a sandbox job that waited may still be given its secrets:
-    /// every unlock they came from stands ([`JobUnlocks::stand`]). Why not,
-    /// else.
+    /// Whether a job of `thread` that waited may still be given its secrets:
+    /// every unlock they were let out on stands ([`JobUnlocks::stand`]), and
+    /// every login among them is one it would be given now, on what it was
+    /// let out on ([`WayIn::job_login_stands`]). Why not, else.
     ///
     /// [`JobUnlocks::stand`]: crate::vault_unlock::JobUnlocks::stand
-    async fn unlocks_stand(&self, placed: &Placed) -> Result<(), String> {
-        match &placed.unlocks {
-            Some(unlocks) => unlocks.stand(&self.record).await,
+    /// [`WayIn::job_login_stands`]: crate::way_in::WayIn::job_login_stands
+    async fn let_out_stands(&self, thread: &ThreadId, let_out: &LetOut) -> Result<(), String> {
+        if !let_out.logins.is_empty() {
+            let way = self.way.get().and_then(std::sync::Weak::upgrade).ok_or("the hub is stopping")?;
+            for name in &let_out.logins {
+                let held = let_out.approvals.iter().find(|held| held.login == *name);
+                Box::pin(way.job_login_stands(thread, name, held, let_out.unlocks.is_some())).await?;
+            }
+        }
+        // Last: what was opened is the value kept as this is answered.
+        match &let_out.unlocks {
+            Some(unlocks) => unlocks.stand(&self.record, &let_out.logins).await,
             None => Ok(()),
+        }
+    }
+
+    /// From here on nothing sandbox job `job` prints is shown, which it is
+    /// told once.
+    fn shows_nothing_more(&self, job: &JobId) {
+        if self.inner().jobs.get(job).is_none_or(|out| out.blind) {
+            return;
+        }
+        self.printed(job, JobStream::Stderr, TOO_SHORT_TO_HIDE.into());
+        if let Some(out) = self.inner().jobs.get_mut(job) {
+            out.blind = true;
         }
     }
 
@@ -6105,7 +6275,7 @@ impl Jobs {
                     hidden: hidden.clone(),
                     secret_env: placed.secret_env.clone(),
                     plain_env: job_git.as_ref().map(pill_proto::sandbox_jobs::PackGit::env_vars).unwrap_or_default(),
-                    start_asked: placed.unlocks.as_ref().map(crate::vault_unlock::JobUnlocks::spent_flag),
+                    start_asked: Some(placed.unlocks.spent_flag()),
                     state_dir: setup.state_dir.clone(),
                     look_every: setup.look_every,
                     running_within: setup.running_within,
@@ -6159,7 +6329,7 @@ impl Jobs {
                 }
                 // Nor for one whose secrets the owner took back, or whose
                 // unlock lapsed, while it waited.
-                if let Err(why) = self.unlocks_stand(placed).await {
+                if let Err(why) = self.let_out_stands(&row.thread, &placed.unlocks).await {
                     grant.discard_unstarted();
                     break JobEnd::not_given(&why);
                 }
@@ -6463,8 +6633,12 @@ impl Jobs {
                 return Err(JobEnd::stopped());
             }
         }
-        self.unlocks_stand(placed).await.map_err(not_given)?;
-        self.leases_given(row, placed, taken, hidden, run).await.map_err(not_given)
+        self.let_out_stands(&row.thread, &placed.unlocks).await.map_err(not_given)?;
+        self.leases_given(row, placed, taken, hidden, run).await.map_err(not_given)?;
+        if placed.blind {
+            self.shows_nothing_more(&row.id);
+        }
+        Ok(())
     }
 
     /// A sandbox job's leased values (NI-W4) given to `run`, whose sandbox is

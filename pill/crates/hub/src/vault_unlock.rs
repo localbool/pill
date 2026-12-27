@@ -913,6 +913,12 @@ pub(crate) async fn unlocked(record: &Record, keys: &Keys, wanted: Use<'_>, now:
     Err(vault_locked_err(wanted.secret))
 }
 
+/// Why a job that waited is not given a login on its unlock once the Vault
+/// password is off: no unlock is to be had then, nor needed.
+fn unlock_ended_with_lock(name: &str) -> String {
+    format!("the unlock `{name}` was to be given on ended when the Vault password was turned off: start the job again")
+}
+
 /// What one job is given of the vault while it is locked: each item's
 /// value by its name, held from when the job is taken until its command is
 /// handed over. Dropped before that (its machine away, its sandbox never
@@ -925,6 +931,14 @@ pub(crate) struct JobUnlocks {
 }
 
 impl JobUnlocks {
+    /// Whether `name` is unlocked and its manager's to fetch: it has no
+    /// value here.
+    pub(crate) fn is_jit(&self, name: &str) -> bool {
+        self.leases.iter().any(|lease| lease.secret == name && matches!(lease.material, Material::Jit))
+    }
+
+    /// What was sealed under `name`, as it was: a login's whole, never its
+    /// password alone.
     pub(crate) fn value(&self, name: &str) -> Option<&str> {
         self.leases.iter().find(|lease| lease.secret == name).and_then(|lease| match &lease.material {
             Material::Value(value) => Some(value.as_str()),
@@ -935,30 +949,33 @@ impl JobUnlocks {
     /// Whether the owner's yes to each still stands, right before a job that
     /// waited (for a provider, for its folder) is handed them: its ask not
     /// withdrawn nor taken back, its four hours not over, its secret and
-    /// the lock not changed. Why not, else.
-    pub(crate) async fn stand(&self, record: &Record) -> Result<(), String> {
-        // Turned off since, the password holds nothing back.
-        if !self.keys.vault_lock_on() {
-            return Ok(());
-        }
+    /// the lock not changed. Why not, else. Turned off since, the password
+    /// holds back no plain secret; but the unlock of one of `logins` ended
+    /// with it, whatever is kept under its name now.
+    pub(crate) async fn stand(&self, record: &Record, logins: &[String]) -> Result<(), String> {
+        let locked = self.keys.vault_lock_on();
         let now = self.keys.unlocks.now().ok_or("this hub tells no time yet")?;
-        for lease in &self.leases {
-            let gone = self.keys.provenance(&lease.secret).filter(|prov| !prov.source_id.is_empty()).as_ref().is_some_and(gone_upstream);
-            let kept = !gone && !lease.lapsed(now) && self.keys.with_kept_version(&lease.secret, |lock_gen, version| lease.lock_gen == lock_gen && lease.version == version) == Some(true);
-            if !kept || !matches!(stands(record, &lease.id(), now).await?, Stands::Yes) {
+        let held = || self.leases.iter().filter(|lease| locked || logins.contains(&lease.secret));
+        for lease in held() {
+            if !matches!(stands(record, &lease.id(), now).await?, Stands::Yes) {
                 return Err(vault_locked_err(&lease.secret));
+            }
+        }
+        // Last, with nothing waited for after it: what was read of the asks
+        // took a while, in which any of these may have changed.
+        for lease in held() {
+            let gone = self.keys.provenance(&lease.secret).filter(|prov| !prov.source_id.is_empty()).as_ref().is_some_and(gone_upstream);
+            // None with no password on: then no lock it was opened under is.
+            let same = self.keys.with_kept_version(&lease.secret, |lock_gen, version| lease.lock_gen == lock_gen && lease.version == version) == Some(true);
+            if gone || lease.lapsed(now) || !same {
+                return Err(if self.keys.vault_lock_on() { vault_locked_err(&lease.secret) } else { unlock_ended_with_lock(&lease.secret) });
             }
         }
         Ok(())
     }
 
-    /// The job's command is being handed over: its unlocks are used up.
-    pub(crate) fn spend(&self) {
-        self.spent.store(true, Ordering::Release);
-    }
-
-    /// What is set in place of [`JobUnlocks::spend`] by what hands the
-    /// secrets over itself (a sandbox job's start).
+    /// What is set as the job's command is handed over, by whoever does it:
+    /// its unlocks are used up.
     pub(crate) fn spent_flag(&self) -> Arc<AtomicBool> {
         self.spent.clone()
     }
@@ -986,12 +1003,15 @@ impl Drop for JobUnlocks {
 
 /// Takes the unlock of every secret a job of `thread` names, all in one
 /// step or none: each is used up by this one job once it is handed them.
-pub(crate) async fn take_for_job(record: &Record, keys: &Arc<Keys>, thread: &ThreadId, secrets: &BTreeMap<String, String>) -> Result<JobUnlocks, String> {
+/// `ask`: the one its logins' unlocks are of, when the job names one; a
+/// plain secret's is any its thread has, as ever.
+pub(crate) async fn take_for_job(record: &Record, keys: &Arc<Keys>, thread: &ThreadId, secrets: &BTreeMap<String, String>, ask: Option<&AskId>) -> Result<JobUnlocks, String> {
     let now = keys.unlocks.now().ok_or("this hub tells no time yet")?;
     let names: std::collections::BTreeSet<&String> = secrets.values().collect();
     let mut ids = Vec::with_capacity(names.len());
     for name in names {
-        ids.push(unlocked(record, keys, Use { thread, project: None, secret: name, action: VaultUnlockAction::SecretEnv, ask: None, part: None, place: None }, now).await?);
+        let ask = ask.filter(|_| keys.secret_typed(name).is_some_and(|typed| typed.kind == SecretKind::Password));
+        ids.push(unlocked(record, keys, Use { thread, project: None, secret: name, action: VaultUnlockAction::SecretEnv, ask, part: None, place: None }, now).await?);
     }
     let leases = keys.unlocks.take_all(&ids, now).ok_or_else(|| vault_locked_err(secrets.values().next().map(String::as_str).unwrap_or_default()))?;
     Ok(JobUnlocks { keys: keys.clone(), leases, spent: Arc::default() })
@@ -1549,24 +1569,35 @@ impl WayIn {
             return Err(not_kept());
         }
         let has_totp = typed.meta.as_ref().is_some_and(|meta| meta["has_totp"] == serde_json::json!(true)) || (typed.kind == SecretKind::Password && self.is_synced_jit(secret, ws));
-        action.of_kind(typed.kind, has_totp).ok_or_else(|| {
+        // A login's password is a job's variable only where this hub gives one.
+        let taken = action.of_kind(typed.kind, has_totp).filter(|action| typed.kind != SecretKind::Password || *action != VaultUnlockAction::SecretEnv || self.keys.gives_logins_anywhere());
+        let action = taken.ok_or_else(|| {
             Rejected::invalid(match typed.kind {
                 SecretKind::Custom => format!("`{secret}` is a custom secret: no tool uses one, so there is nothing to unlock it for"),
                 kind => format!("`{secret}` is a {} secret: it has no `{}` use", kind.as_str(), action.as_str()),
             })
-        })
+        })?;
+        // A login its owner keeps to named sites is given to no command
+        // (`WayIn::vault_password_for_job`): never a password asked for
+        // nothing. The asker's own raise of one kept from it was refused
+        // above.
+        let kept_to_sites = || ws.is_some_and(|ws| ws.vault_policies.iter().any(|policy| policy.secret == secret && !policy.allow_domains.is_empty()));
+        if typed.kind == SecretKind::Password && action == VaultUnlockAction::SecretEnv && kept_to_sites() {
+            return Err(Rejected::not_allowed(crate::vault::kept_to_sites(secret, "given to no command")));
+        }
+        Ok(action)
     }
 
     /// Refuses an unlock that `thread`, in an Isolated VM, could never use:
-    /// a fill, or a code fetched live from a machine, each done outside the
-    /// VM. Asked only once [`WayIn::vault_unlock_item`] took the item, so it
+    /// a fill, or a code or a job's variable fetched live from a machine,
+    /// each done outside the VM. Asked only once [`WayIn::vault_unlock_item`] took the item, so it
     /// tells nothing of one the thread may not know of. Whether it is in a
     /// VM unread: refused.
     async fn vault_unlock_used_outside_a_vm(&self, thread: Option<&ThreadId>, secret: &str, action: VaultUnlockAction, ws: Option<&Workspace>) -> Result<(), Rejected> {
         let Some(thread) = thread else { return Ok(()) };
         match action {
             VaultUnlockAction::CardFill | VaultUnlockAction::LoginFill => self.fills_from_outside_a_vm(&Actor::Thread { thread: thread.clone() }).await,
-            VaultUnlockAction::Totp if self.is_synced_jit(secret, ws) => {
+            VaultUnlockAction::Totp | VaultUnlockAction::SecretEnv if self.is_synced_jit(secret, ws) => {
                 let prov = self.keys.provenance(secret);
                 let source = prov.and_then(|prov| ws?.vault_sources.iter().find(|source| source.id == prov.source_id));
                 match source {
@@ -2144,7 +2175,7 @@ mod tests {
         keys.unlocks.clear();
         // Handed over, it is used up.
         let job = taken(1);
-        job.spend();
+        job.spent_flag().store(true, Ordering::Release);
         drop(job);
         assert_eq!(kept(), 0);
         // Never more than there may be at once.

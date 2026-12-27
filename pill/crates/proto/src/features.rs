@@ -179,6 +179,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub holds its tool, commands and read to this too: unsaid, no
     // thread is offered `secret_store`, and one sent is refused.
     stable("agent_vault_writes", "Agents save new credentials into Vault and rotate agent-created ones"),
+    // The hub and its agents' tools wait for it (`WayIn::offers_feature`): one
+    // that does not say it fills a login on the login's own sites alone, types
+    // none by computer use and gives no job one. Apart from what a node says
+    // it can do (`vault::VAULT_LOGIN_ANYWHERE_FEATURE`), asked besides.
+    redpill("vault_login_anywhere", "A vaulted login filled on any secure page, typed into apps and system prompts by computer use, and given to a job as a variable"),
     redpill("disk_retention_ui", "A machine's disk retention and clean-up in Settings"),
     // A Mac alone, and one whose Pill says it can (the row's report says
     // which): unsaid, the app draws no Spotlight section and sends neither

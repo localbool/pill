@@ -3812,7 +3812,7 @@
       "kind": "command",
       "core": null,
       "flat": false,
-      "exempt": "Fills one field of a vaulted login into a named tab of the owner's machine's browser, only where the page's HTTPS origin is one of the login's own and only on its grant or an owner-approved ask naming it; the isolated world vaults no login (only the owner saves or syncs one), runs no browser on its node and approves no ask."
+      "exempt": "Fills one field of a vaulted login into a named tab of the owner's machine's browser, or through computer use into an app or a system prompt there, only on its grant or an owner-approved ask naming it; the isolated world vaults no login (only the owner saves or syncs one), runs no browser or desktop on its node and approves no ask."
     },
     "secret_store": {
       "kind": "command",

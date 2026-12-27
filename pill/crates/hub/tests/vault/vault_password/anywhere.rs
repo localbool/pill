@@ -1,0 +1,910 @@
+//! A vaulted login used anywhere its owner allows it: on any secure page, on
+//! a machine's desktop through computer use, and as one job's variable. The
+//! same grants, asks, unlocks and walls hold as on its own sites; one its
+//! owner keeps to named sites goes nowhere else.
+//!
+//! Run with `cargo test -p pill-hub --test vault vault_password::anywhere::`.
+
+use pill_proto::cua::{ComputerUseStatus, CUA_FEATURE};
+use pill_proto::remote_cua::REMOTE_CUA_FEATURE;
+use pill_proto::vault::{CuaDeliveryMode, LoginField, VaultLoginCuaTarget, VAULT_LOGIN_ANYWHERE_FEATURE};
+use pill_proto::wire::VaultLoginFill;
+
+use super::*;
+
+const LOGIN_PASSWORD: &str = "hunter2-correct";
+/// A machine beside [`MACHINE`].
+const FILLER: &str = "nod_01JD0000000000000000000064";
+/// [`LOGIN_PASSWORD`] as base64 writes it.
+const LOGIN_PASSWORD_64: &str = "aHVudGVyMi1jb3JyZWN0";
+
+/// A hub that offers it: one on Stable is told to.
+async fn start_hub(name: &str) -> Hubbed {
+    start_hub_saying(name, Some("vault_login_anywhere")).await
+}
+
+/// A thread in its turn on a machine of its own, [`FILLER`], which it drives
+/// [`MACHINE`]'s desktop from; and its project.
+async fn at_work(h: &Hubbed) -> (StandIn, String, String) {
+    let mut own = machine_saying(h, FILLER, &["durable_steer", VAULT_CARD_FILL_FEATURE]).await;
+    let mut member = h.client();
+    member.harness("a-harness");
+    let (project, _) = member.project_with("Trips", json!({ "harness": "a-harness" }));
+    let thread = worker(&mut member, &mut own, &project).await;
+    (own, project, thread.as_str().to_owned())
+}
+
+/// The owner's machine, up to date, its desktop open to threads elsewhere.
+async fn desktop(h: &Hubbed) -> StandIn {
+    let features = ["durable_steer", VAULT_CARD_FILL_FEATURE, VAULT_LOGIN_FILL_FEATURE, VAULT_LOGIN_ANYWHERE_FEATURE, VAULT_FILL_FRAME_HOST_FEATURE, JOB_ENV_FEATURE, CUA_FEATURE, REMOTE_CUA_FEATURE];
+    let mut node = machine_saying(h, MACHINE, &features).await;
+    node.send(&NodeFrame::Cua(ComputerUseStatus { available: true, ..Default::default() })).await;
+    let mut member = h.client();
+    wait("its computer use, told", SOON, || (member.get("row", json!({ "kind": "node", "id": MACHINE }))["row"]["computer_use"]["available"] == true).then_some(()));
+    node
+}
+
+fn fill(login: &str, field: &str, extra: Value) -> Value {
+    over(json!({ "login": login, "field": field, "node": MACHINE }), extra)
+}
+
+/// One fill of `thread`'s: what its machine is sent, answered with `error`
+/// (none: filled), and what the thread is told; or why it was sent nothing.
+async fn sent(h: &Hubbed, node: &mut StandIn, thread: &str, args: Value, error: Option<&str>) -> Result<(VaultLoginFill, Result<Value, String>), String> {
+    let mut agent = h.thread(thread);
+    let mut asked = tokio::task::spawn_blocking(move || agent.cmd("secret.login_fill", args));
+    let order = node.until("the fill", |frame| if let HubFrame::VaultLoginFill(order) = frame { Some(order.clone()) } else { None });
+    let order = tokio::select! {
+        order = order => order,
+        refused = &mut asked => return Err(said(refused.unwrap())),
+    };
+    node.send(&NodeFrame::VaultLoginFilled(VaultLoginFilled { id: order.id.clone(), ok: error.is_none(), error: error.map(str::to_owned) })).await;
+    let told = match asked.await.unwrap() {
+        Ok(told) => {
+            assert!(!told.to_string().contains(LOGIN_PASSWORD), "never told what was typed: {told}");
+            Ok(told)
+        }
+        refused => Err(said(refused)),
+    };
+    Ok((order, told))
+}
+
+/// An ask of `thread`'s to use `login`, approved by the owner in the app.
+async fn approved(h: &Hubbed, thread: &str, login: &str, why: &str) -> String {
+    let part = json!({ "id": "go", "kind": "approve", "action": format!("Use `{login}` to {why}."), "does": "Signs in once.", "where": "the shop", "undo": "Sign out." });
+    let ask = raise(&mut h.thread(thread), part).unwrap();
+    h.send("ask.answer", json!({ "ask": ask, "part": "go", "value": { "kind": "yes" }, "through": "the app" })).await.expect("approved");
+    ask
+}
+
+async fn keep_login(h: &Hubbed, name: &str, urls: Value) {
+    h.send("secret.save", json!({ "name": name, "kind": "password", "value": json!({ "username": "me", "password": LOGIN_PASSWORD, "urls": urls }).to_string() })).await.expect("kept");
+}
+
+async fn grant(h: &Hubbed, project: &str, name: &str, extra: Value) {
+    h.send("secret.set_policy", over(json!({ "secret": name, "projects": { project: { "mode": "blanket" } } }), extra)).await.expect("granted");
+}
+
+/// A machine that can is told no site but those the owner names; one from
+/// before is held to the login's own, as ever, and types into no app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_goes_to_any_page_on_a_machine_that_can() {
+    let h = start_hub("va-pages").await;
+    let (project, thread) = h.project_and_thread();
+    keep_login(&h, "GH_LOGIN", json!(["https://github.com", "http://plain.example.com"])).await;
+    keep_login(&h, "BARE_LOGIN", json!([])).await;
+    for name in ["GH_LOGIN", "BARE_LOGIN"] {
+        grant(&h, &project, name, json!({})).await;
+    }
+    let tab = json!({ "target": "T1" });
+    let mut older = machine(&h).await;
+    let (order, told) = sent(&h, &mut older, &thread, fill("GH_LOGIN", "password", tab.clone()), None).await.unwrap();
+    assert_eq!((order.origins.clone(), order.cua.clone(), told.is_ok()), (vec!["https://github.com".to_owned()], None, true));
+    let refused = sent(&h, &mut older, &thread, fill("BARE_LOGIN", "password", tab.clone()), None).await.unwrap_err();
+    assert!(refused.contains("names no https site") && refused.contains("update it"), "{refused}");
+    let refused = sent(&h, &mut older, &thread, fill("GH_LOGIN", "password", json!({ "focused": true })), None).await.unwrap_err();
+    assert!(refused.contains("cannot type a login into an app yet: update it"), "{refused}");
+    older.close().await;
+
+    let mut node = desktop(&h).await;
+    for name in ["GH_LOGIN", "BARE_LOGIN"] {
+        let (order, told) = sent(&h, &mut node, &thread, fill(name, "password", over(tab.clone(), json!({ "via": "browser" }))), None).await.unwrap();
+        assert_eq!((order.value.as_str(), order.target.as_deref()), (LOGIN_PASSWORD, Some("T1")));
+        assert!(order.origins.is_empty() && order.allow_domains.is_empty() && order.cua.is_none() && told.is_ok());
+    }
+    // Kept to a site it has no url under: that one alone, the machine told.
+    grant(&h, &project, "BARE_LOGIN", json!({ "allow_domains": ["shop.example.com"] })).await;
+    let (order, told) = sent(&h, &mut node, &thread, fill("BARE_LOGIN", "password", tab), Some("origin_mismatch: elsewhere")).await.unwrap();
+    assert_eq!((order.origins.len(), order.allow_domains.clone()), (0, vec!["shop.example.com".to_owned()]));
+    assert!(told.unwrap_err().contains("origin_mismatch"));
+    node.close().await;
+    h.hub.stop().await;
+}
+
+/// A hub on Stable, whose table does not offer it: a login is filled on its
+/// own sites alone, by a machine that could do more too; typed into no app
+/// and given to no job; and no thread is told of either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_that_does_not_offer_it_keeps_a_login_to_its_own_sites() {
+    let h = start_hub_saying("va-stable", None).await;
+    let (own, project, thread) = at_work(&h).await;
+    h.stocked(&project).await;
+    keep_login(&h, "BARE_LOGIN", json!([])).await;
+    grant(&h, &project, "BARE_LOGIN", json!({})).await;
+    let mut node = desktop(&h).await;
+    let tab = json!({ "target": "T1" });
+    let (order, told) = sent(&h, &mut node, &thread, fill("GH_LOGIN", "password", tab.clone()), None).await.unwrap();
+    assert_eq!((order.origins.clone(), order.cua.clone(), told.is_ok()), (vec!["https://github.com".to_owned()], None, true));
+    let refused = sent(&h, &mut node, &thread, fill("BARE_LOGIN", "password", tab), None).await.unwrap_err();
+    assert!(refused.contains("names no https site it may be filled on") && !refused.contains("update"), "{refused}");
+    let refused = sent(&h, &mut node, &thread, fill("GH_LOGIN", "password", json!({})), None).await.unwrap_err();
+    assert!(refused.contains("name the tab it fills"), "{refused}");
+    for beyond in [json!({ "via": "cua" }), json!({ "focused": true }), json!({ "pid": 7, "window_id": 9 }), json!({ "pid": 7, "window_id": 9, "control": "Password" }), json!({ "target": "T1", "pid": 7 })] {
+        let refused = sent(&h, &mut node, &thread, fill("GH_LOGIN", "password", beyond.clone()), None).await.unwrap_err();
+        assert!(refused.contains("into a browser page alone"), "{beyond}: {refused}");
+    }
+
+    // A job is given none, as it is given no other vaulted secret.
+    let mut member = h.client();
+    let job = member.created("job.start", json!({ "thread": thread, "command": "sign-in", "secrets": { "PW": "GH_LOGIN" } }));
+    let end = wait("the job's end", SOON, || Some(member.ask(json!({ "do": "read", "name": "job.output", "args": { "job": job } }))["result"].clone()).filter(|o| o["state"] == "failed"));
+    let why = end["reason"].as_str().unwrap();
+    assert!(why.contains("never handed on as a value") && !why.contains("job_start"), "{why}");
+    h.enable().await;
+    let refused = raise(&mut h.thread(&thread), unlock_part("GH_LOGIN", "secret_env")).unwrap_err();
+    assert!(refused.contains("no `secret_env` use"), "{refused}");
+    let next = read(&mut h.thread(&thread), json!({}))["next"].as_str().unwrap().to_owned();
+    assert!(next.contains("vault_unlock") && !next.contains("secret_ask") && !next.contains("a login's password"), "{next}");
+    own.close().await;
+    node.close().await;
+    h.hub.stop().await;
+}
+
+/// Through computer use: what it names goes to the machine as it is, a
+/// malformed or doubled one to none; and each wall on the way holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_is_typed_by_computer_use_where_its_thread_may_drive() {
+    let h = start_hub("va-cua").await;
+    let (own, project, thread) = at_work(&h).await;
+    keep_login(&h, "MAC_LOGIN", json!([])).await;
+    let mut node = desktop(&h).await;
+    let cua = |extra: Value| fill("MAC_LOGIN", "password", extra);
+
+    let focused = json!({ "focused": true });
+
+    // Neither a grant nor an ask: refused on that alone.
+    assert!(sent(&h, &mut node, &thread, cua(focused.clone()), None).await.unwrap_err().contains("approved ask"));
+    grant(&h, &project, "MAC_LOGIN", json!({})).await;
+    for (args, why) in [
+        (json!({}), "say where it goes"),
+        (json!({ "via": "browser" }), "name the tab it fills"),
+        (json!({ "selector": "#pw" }), "name the tab it fills"),
+        (json!({ "via": "keyboard", "target": "T1" }), "`via` is"),
+        (json!({ "target": "T1", "pid": 7 }), "never both"),
+        (json!({ "via": "cua", "target": "T1" }), "never both"),
+        (json!({ "via": "browser", "control": "Password" }), "never both"),
+        (json!({ "frame": "example.com", "delivery_mode": "background" }), "never both"),
+        (json!({ "pid": 7, "control": "Password" }), "name the window"),
+        (json!({ "window_id": 9 }), "name the `pid`"),
+        (json!({ "target": "T1", "focused": true }), "never both"),
+        (json!({ "pid": 7, "window_id": 9, "control": "Password", "focused": true }), "never both"),
+        (json!({ "pid": 7, "window_id": 9, "control": "  " }), "name the field"),
+        (json!({ "focused": true, "delivery_mode": "background" }), "real keys"),
+        // A password says where it goes, or that the focus does.
+        (json!({ "via": "cua" }), "focused: true"),
+        (json!({ "pid": 7 }), "focused: true"),
+        (json!({ "delivery_mode": "foreground" }), "focused: true"),
+    ] {
+        let refused = sent(&h, &mut node, &thread, cua(args.clone()), None).await.unwrap_err();
+        assert!(refused.contains(why), "{args}: {refused}");
+    }
+
+    let whole = json!({ "pid": 7, "window_id": 9, "control": " Password ", "delivery_mode": "foreground" });
+    let (order, told) = sent(&h, &mut node, &thread, cua(whole), None).await.unwrap();
+    let target = VaultLoginCuaTarget { pid: Some(7), window_id: Some(9), control: Some("Password".into()), focused: false, delivery_mode: Some(CuaDeliveryMode::Foreground) };
+    assert_eq!((order.cua.clone(), order.value.as_str(), order.field), (Some(target), LOGIN_PASSWORD, LoginField::Password));
+    assert!(order.target.is_none() && order.origins.is_empty() && order.allow_domains.is_empty() && order.thread.as_ref().map(ThreadId::as_str) == Some(thread.as_str()) && told.is_ok());
+    let (order, _) = sent(&h, &mut node, &thread, cua(focused.clone()), None).await.unwrap();
+    assert_eq!(order.cua, Some(VaultLoginCuaTarget { focused: true, ..Default::default() }), "what has the focus, in front");
+    let (order, _) = sent(&h, &mut node, &thread, fill("MAC_LOGIN", "username", json!({ "via": "cua" })), None).await.unwrap();
+    assert_eq!(order.cua, Some(VaultLoginCuaTarget::default()), "a username goes there as it is");
+
+    // Kept to named sites, it is typed into no app: said before its ask is
+    // looked at, so none of it is used; hidden, as one not kept is.
+    let ask = approved(&h, &thread, "MAC_LOGIN", "unlock the Mac").await;
+    let kept = |hidden: bool| json!({ "secret": "MAC_LOGIN", "allow_domains": ["example.com"], "allow_projects_list": !hidden });
+    h.send("secret.set_policy", kept(false)).await.expect("kept to a site");
+    let refused = sent(&h, &mut node, &thread, cua(json!({ "focused": true, "ask": ask })), None).await.unwrap_err();
+    assert!(refused.contains("allow_domains") && refused.contains("no app"), "{refused}");
+    h.send("secret.set_policy", kept(true)).await.expect("hidden");
+    let hidden = sent(&h, &mut node, &thread, cua(json!({ "focused": true, "ask": ask })), None).await.unwrap_err();
+    let missing = sent(&h, &mut node, &thread, fill("NO_LOGIN", "password", json!({ "focused": true, "ask": ask })), None).await.unwrap_err();
+    assert_eq!(hidden.replace("MAC_LOGIN", "X"), missing.replace("NO_LOGIN", "X"));
+    h.send("secret.set_policy", json!({ "secret": "MAC_LOGIN" })).await.expect("cleared");
+    // What was typed into nothing is given back; what may have been counts.
+    for _ in 0..12 {
+        let (_, told) = sent(&h, &mut node, &thread, cua(json!({ "focused": true, "ask": ask })), Some("cua_busy: later")).await.unwrap();
+        assert!(told.unwrap_err().contains("cua_busy"));
+    }
+    for _ in 0..10 {
+        sent(&h, &mut node, &thread, cua(json!({ "focused": true, "ask": ask })), Some("cua_refused: maybe")).await.unwrap().1.unwrap_err();
+    }
+    assert!(sent(&h, &mut node, &thread, cua(json!({ "focused": true, "ask": ask })), None).await.unwrap_err().contains("used already"));
+
+    // Where the thread's own computer use would not be let act, nor is this.
+    grant(&h, &project, "MAC_LOGIN", json!({})).await;
+    h.send("node.cua_configure", json!({ "node": MACHINE, "remote_enabled": false })).await.expect("set");
+    let refused = sent(&h, &mut node, &thread, cua(focused.clone()), None).await.unwrap_err();
+    assert!(refused.contains("computer use"), "{refused}");
+    sent(&h, &mut node, &thread, cua(json!({ "target": "T1" })), None).await.expect("a page is no desktop").1.expect("filled");
+    // Nor outside its turn, whatever its grant.
+    h.send("node.cua_configure", json!({ "node": MACHINE, "remote_enabled": true })).await.expect("set");
+    let idle = h.client().created("thread.create", json!({ "project": project, "title": "Has no turn" }));
+    let refused = sent(&h, &mut node, &idle, cua(focused.clone()), None).await.unwrap_err();
+    assert!(refused.contains("turn has ended"), "{refused}");
+    sent(&h, &mut node, &thread, cua(focused), None).await.expect("in its turn").1.expect("filled");
+    own.close().await;
+    node.close().await;
+    h.hub.stop().await;
+}
+
+/// With a Vault password on, one unlock is one sign-in: every field typed
+/// into one window, and no other's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unlock_is_one_windows_sign_in() {
+    let h = start_hub("va-unlock").await;
+    let (own, project, thread) = at_work(&h).await;
+    h.stocked(&project).await;
+    h.enable().await;
+    let mut node = desktop(&h).await;
+    let into = |field: &str, extra: Value| fill("GH_LOGIN", field, extra);
+    let window = json!({ "pid": 7, "window_id": 9 });
+    assert!(sent(&h, &mut node, &thread, into("password", window.clone()), None).await.unwrap_err().contains(LOCKED), "no grant opens it");
+    let ask = raise(&mut h.thread(&thread), unlock_part("GH_LOGIN", "login_fill")).unwrap();
+    h.unlock(&ask, "u").await;
+    // One typed into nothing takes no window.
+    sent(&h, &mut node, &thread, into("username", json!({ "pid": 8 })), Some("cua_bad_target: gone")).await.unwrap().1.unwrap_err();
+    let at = |control: &str| over(window.clone(), json!({ "control": control }));
+    assert_eq!(sent(&h, &mut node, &thread, into("username", at("User")), None).await.unwrap().0.value, "me");
+    assert_eq!(sent(&h, &mut node, &thread, into("password", at("Password")), None).await.unwrap().0.value, LOGIN_PASSWORD, "another field of the same window");
+    for elsewhere in [json!({ "pid": 7, "window_id": 10 }), json!({ "pid": 7, "focused": true }), json!({ "focused": true }), json!({ "target": "T1" })] {
+        assert!(sent(&h, &mut node, &thread, into("password", elsewhere.clone()), None).await.unwrap_err().contains("the one tab"), "{elsewhere}");
+    }
+    own.close().await;
+    node.close().await;
+    h.hub.stop().await;
+}
+
+/// Computer use acts on a machine outside a VM: a thread in one types
+/// nothing there, whatever its grant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_in_a_vm_types_on_no_desktop() {
+    let h = start_hub("va-vm").await;
+    let mut mac = vm_machine(&h).await;
+    let (project, _) = h.project_and_thread();
+    keep_login(&h, "MAC_LOGIN", json!([])).await;
+    grant(&h, &project, "MAC_LOGIN", json!({})).await;
+    let thread = h.client().created("thread.create", json!({ "project": project, "title": "In the VM", "target": in_the_vm() }));
+    let refused = sent(&h, &mut mac, &thread, fill("MAC_LOGIN", "password", json!({ "focused": true })), None).await.unwrap_err();
+    assert!(refused_in_a_vm(&refused), "{refused}");
+    mac.close().await;
+    h.hub.stop().await;
+}
+
+/// What a job of a thread on the machine was given, or why it never ran.
+struct Runs {
+    h: Hubbed,
+    node: StandIn,
+    member: Client,
+    project: String,
+    thread: ThreadId,
+}
+
+impl Runs {
+    async fn new(name: &str) -> Runs {
+        Runs::of(start_hub(name).await).await
+    }
+
+    async fn of(h: Hubbed) -> Runs {
+        let mut node = machine(&h).await;
+        let mut member = h.client();
+        member.harness("a-harness");
+        let (project, _) = member.project_with("Deploys", json!({ "harness": "a-harness" }));
+        h.stocked(&project).await;
+        let thread = worker(&mut member, &mut node, &project).await;
+        Runs { h, node, member, project, thread }
+    }
+
+    fn start(&mut self, extra: Value) -> String {
+        self.member.created("job.start", over(json!({ "thread": self.thread, "command": "sign-in", "secrets": { "PW": "GH_LOGIN" } }), extra))
+    }
+
+    fn output(&mut self, job: &str) -> Value {
+        self.member.ask(json!({ "do": "read", "name": "job.output", "args": { "job": job } }))["result"].clone()
+    }
+
+    async fn given(&mut self, extra: Value) -> (pill_proto::JobId, std::collections::BTreeMap<String, String>) {
+        let job = self.start(extra);
+        self.node.until("the job", |frame| if let HubFrame::RunJob(run) = frame { (run.job.as_str() == job).then(|| (run.job.clone(), run.env.clone())) } else { None }).await
+    }
+
+    fn refused(&mut self, extra: Value) -> String {
+        let job = self.start(extra);
+        let end = wait("the job's end", SOON, || Some(self.output(&job)).filter(|o| o["state"] == "failed"));
+        end["reason"].as_str().unwrap_or_default().to_owned()
+    }
+
+    /// The job prints `text` and ends: what is shown of it.
+    async fn printed(&mut self, job: &pill_proto::JobId, text: String) -> String {
+        self.node.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Started })).await;
+        self.prints(job, &[&text], JobOutKind::Ended { exit_code: Some(0), stopped: false }).await
+    }
+
+    /// Running already, it prints each of `pieces` and ends as `end` says.
+    async fn prints(&mut self, job: &pill_proto::JobId, pieces: &[&str], end: JobOutKind) -> String {
+        for text in pieces {
+            self.node.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Printed { stream: JobStream::Stdout, text: (*text).to_owned() } })).await;
+        }
+        self.node.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out: end })).await;
+        let end = wait("the job's end", SOON, || Some(self.output(job.as_str())).filter(|o| !matches!(o["state"].as_str(), Some("queued" | "running"))));
+        end.to_string()
+    }
+
+    async fn done(self) {
+        self.node.close().await;
+        self.h.hub.stop().await;
+    }
+}
+
+/// A job is given a login's password as it is, never what it is sealed in,
+/// on what a fill of it is; and none of it, however written, is shown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_is_given_a_logins_password_alone_and_never_prints_it() {
+    let mut r = Runs::new("va-job").await;
+    let (job, env) = r.given(json!({ "secrets": { "PW": "GH_LOGIN", "SAME": "GH_LOGIN", "KEY": "DEPLOY_KEY" } })).await;
+    assert_eq!(env, [("PW", LOGIN_PASSWORD), ("SAME", LOGIN_PASSWORD), ("KEY", API_KEY)].map(|(k, v)| (k.to_owned(), v.to_owned())).into());
+    let shown = r.printed(&job, format!("using {LOGIN_PASSWORD} as {LOGIN_PASSWORD_64} and {API_KEY}\n")).await;
+    assert!(shown.contains("using ") && ![LOGIN_PASSWORD, LOGIN_PASSWORD_64, API_KEY].iter().any(|secret| shown.contains(secret)), "{shown}");
+    // No other typed secret is ever a variable.
+    for name in ["TRAVEL_CARD", "OPS_TOTP"] {
+        assert!(r.refused(json!({ "secrets": { "X": name } })).contains("never handed on as a value"), "{name}");
+    }
+
+    // Kept to named sites, or from the project's sight: given to no command.
+    let project = r.project.clone();
+    grant(&r.h, &project, "GH_LOGIN", json!({ "allow_domains": ["github.com"] })).await;
+    let refused = r.refused(json!({}));
+    assert!(refused.contains("allow_domains") && refused.contains("no command"), "{refused}");
+    r.h.send("secret.set_policy", json!({ "secret": "GH_LOGIN", "allow_projects_list": false })).await.expect("hidden");
+    let (hidden, missing) = (r.refused(json!({})), r.refused(json!({ "secrets": { "PW": "NO_LOGIN" } })));
+    assert_eq!(hidden.replace("GH_LOGIN", "X"), missing.replace("NO_LOGIN", "X"));
+    // With no grant, it waits on the owner.
+    r.h.send("secret.set_policy", json!({ "secret": "GH_LOGIN" })).await.expect("cleared");
+    let refused = r.refused(json!({}));
+    assert!(refused.contains("approved ask") && refused.contains("secret_ask"), "{refused}");
+    r.done().await;
+}
+
+/// The owner's yes to an ask is one use for each job it is given to: held
+/// while the job is on its way, given back where it never went.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approved_ask_gives_a_job_its_password_and_is_given_back_unused() {
+    let mut r = Runs::new("va-job-ask").await;
+    r.h.send("secret.set_policy", json!({ "secret": "GH_LOGIN" })).await.expect("no grant");
+    let thread = r.thread.as_str().to_owned();
+    let ask = approved(&r.h, &thread, "GH_LOGIN", "deploy").await;
+    let other = approved(&r.h, &thread, "ANOTHER_LOGIN", "deploy").await;
+    assert!(r.refused(json!({ "secret_ask": other })).contains("approved ask"));
+    let on = json!({ "secret_ask": ask });
+    // Its machine away, it was used for nothing: its five minutes are not
+    // begun.
+    let away = std::mem::replace(&mut r.node, machine_saying(&r.h, FILLER, &["durable_steer", VAULT_CARD_FILL_FEATURE, VAULT_LOGIN_FILL_FEATURE]).await);
+    away.close().await;
+    let id = NodeId::parse(MACHINE).unwrap();
+    wait("the machine, away", SOON, || (!r.h.hub.nodes.says(&id, JOB_ENV_FEATURE)).then_some(()));
+    let end = r.refused(on.clone());
+    assert!(!end.contains("approved ask") && !end.contains(LOGIN_PASSWORD), "{end}");
+    r.h.clock.advance(6 * MINUTE);
+    std::mem::replace(&mut r.node, machine(&r.h).await).close().await;
+    let (job, env) = r.given(on.clone()).await;
+    assert_eq!(env.get("PW").map(String::as_str), Some(LOGIN_PASSWORD));
+    let shown = r.printed(&job, format!("using {LOGIN_PASSWORD}\n")).await;
+    assert!(shown.contains("using ") && !shown.contains(LOGIN_PASSWORD), "{shown}");
+    // No thread is told which ask it was on.
+    let told = r.h.thread(&thread).ask(json!({ "do": "read", "name": "record.rows", "args": { "collection": "jobs" } }));
+    assert!(told.to_string().contains(job.as_str()) && !told.to_string().contains(&ask), "{told}");
+    // Used, it lasts its five minutes.
+    r.given(on.clone()).await;
+    r.h.clock.advance(6 * MINUTE);
+    assert!(r.refused(on).contains("used already"));
+    r.done().await;
+}
+
+/// Running when the hub restarts, a job is hidden from as before where its
+/// password can be read again with nothing asked anew: on a grant. On an
+/// ask, used for that one job, it is shown nothing more, and none of the
+/// ask is used for looking.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_outliving_a_restart_never_shows_its_password() {
+    for granted in [true, false] {
+        let mut r = Runs::new(if granted { "va-restart-grant" } else { "va-restart-ask" }).await;
+        // Kept before it was asked for, not as it was.
+        r.h.clock.advance(1000);
+        let mut on = json!({});
+        if !granted {
+            r.h.send("secret.set_policy", json!({ "secret": "GH_LOGIN" })).await.expect("no grant");
+            on = json!({ "secret_ask": approved(&r.h, r.thread.as_str(), "GH_LOGIN", "deploy").await });
+        }
+        let (job, _) = r.given(on).await;
+        r.node.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Started })).await;
+        wait("the job, running", SOON, || Some(r.output(job.as_str())).filter(|o| o["state"] == "running"));
+        let Runs { h, node, member, project, thread } = r;
+        node.close().await;
+        drop(member);
+        let h = h.again().await;
+        let node = machine_running(&h, MACHINE, &["durable_steer", VAULT_CARD_FILL_FEATURE, VAULT_LOGIN_FILL_FEATURE, VAULT_FILL_FRAME_HOST_FEATURE, JOB_ENV_FEATURE], std::slice::from_ref(&job)).await;
+        let member = h.client();
+        let mut r = Runs { h, node, member, project, thread };
+        for out in [JobOutKind::Printed { stream: JobStream::Stdout, text: format!("later {LOGIN_PASSWORD}\n") }, JobOutKind::Ended { exit_code: Some(0), stopped: false }] {
+            r.node.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out })).await;
+        }
+        let end = wait("the job's end", SOON, || Some(r.output(job.as_str())).filter(|o| o["state"] != "running")).to_string();
+        assert!(!end.contains(LOGIN_PASSWORD) && end.contains("later") == granted, "granted {granted}: {end}");
+        r.done().await;
+    }
+}
+
+/// A password however short is never shown, as it is or as anything writes it:
+/// one that can be hidden is, split between two pieces too; with a shorter one
+/// nothing the job prints is, nor why it failed. So too once the hub starts
+/// again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_short_password_is_never_shown() {
+    // As it is, in base64, in a URL, in JSON, and after a name in base64 (as
+    // `Basic` writes a sign-in).
+    let four = ["q\"/z", "cSIveg==", "cSIveg", "q%22%2Fz", "q\\\"/z", "dTpxIi96", "dXNlcjpxIi96", "bWUyOnEiL3o="];
+    let five = ["q\"/z7", "cSIvejc=", "cSIvejc", "q%22%2Fz7", "q\\\"/z7", "dTpxIi96Nw==", "dXNlcjpxIi96Nw==", "bWUyOnEiL3o3"];
+    let three = ["q\"~", "cSJ+", "cSJ+", "q%22~", "q\\\"~", "dTpxIn4=", "dXNlcjpxIn4=", "bWUyOnEifg=="];
+    for (name, forms, hidden) in [("va-four", four, true), ("va-five", five, true), ("va-three", three, false)] {
+        let mut r = Runs::new(name).await;
+        let project = r.project.clone();
+        r.h.send("secret.save", json!({ "name": "SHORT", "kind": "password", "value": json!({ "username": "me", "password": forms[0], "urls": [] }).to_string() })).await.expect("kept");
+        grant(&r.h, &project, "SHORT", json!({})).await;
+        // Kept before it was asked for, not as it was.
+        r.h.clock.advance(1000);
+        let on = json!({ "secrets": { "PW": "SHORT" } });
+        let told = |shown: &str| {
+            let shown: Value = serde_json::from_str(shown).unwrap();
+            format!("{} {}", shown["chunks"], shown["reason"]).replace("\\\\", "\\").replace("\\\"", "\"")
+        };
+        let clean = |shown: &str| {
+            let told = told(shown);
+            assert!(!forms.iter().any(|form| told.contains(form)), "{name}: {told}");
+            assert_eq!(told.contains("before") && told.contains("after"), hidden, "{name}: {told}");
+            assert_eq!(told.contains("too short to hide"), !hidden, "{name}: {told}");
+        };
+        let mut pieces: Vec<String> = vec!["before ".into()];
+        for form in forms {
+            let (start, rest) = form.split_at(2);
+            pieces.extend([format!("{form} {start}"), format!("{rest} ")]);
+        }
+        pieces.push("after\n".into());
+        let pieces: Vec<&str> = pieces.iter().map(String::as_str).collect();
+
+        let (job, env) = r.given(on.clone()).await;
+        assert_eq!(env.get("PW").map(String::as_str), Some(forms[0]));
+        r.node.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Started })).await;
+        clean(&r.prints(&job, &pieces, JobOutKind::Failed { reason: format!("no {} there", forms[0]) }).await);
+
+        // Running as the hub starts again.
+        let (job, _) = r.given(on).await;
+        r.node.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Started })).await;
+        wait("the job, running", SOON, || Some(r.output(job.as_str())).filter(|o| o["state"] == "running"));
+        let Runs { h, node, member, project, thread } = r;
+        node.close().await;
+        drop(member);
+        let h = h.again().await;
+        let node = machine_running(&h, MACHINE, &["durable_steer", VAULT_CARD_FILL_FEATURE, VAULT_LOGIN_FILL_FEATURE, VAULT_FILL_FRAME_HOST_FEATURE, JOB_ENV_FEATURE], std::slice::from_ref(&job)).await;
+        let member = h.client();
+        let mut r = Runs { h, node, member, project, thread };
+        clean(&r.prints(&job, &pieces, JobOutKind::Failed { reason: format!("no {} there", forms[0]) }).await);
+        r.done().await;
+    }
+}
+
+/// With a Vault password on, it is the owner's unlock for one job's variable
+/// that gives it, by the ask the job names where it names one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_login_is_unlocked_for_one_job() {
+    let mut r = Runs::new("va-job-lock").await;
+    let project = r.project.clone();
+    let (_, token) = r.h.enable().await;
+    assert!(r.refused(json!({})).contains(LOCKED), "no grant opens it");
+    let thread = r.thread.as_str().to_owned();
+    // Asked for where it could be used: never for one kept to sites.
+    grant(&r.h, &project, "GH_LOGIN", json!({ "allow_domains": ["github.com"], "settings_token": token })).await;
+    assert!(raise(&mut r.h.thread(&thread), unlock_part("GH_LOGIN", "secret_env")).unwrap_err().contains("no command"));
+    r.h.send("secret.set_policy", json!({ "secret": "GH_LOGIN", "settings_token": token })).await.expect("cleared");
+    // One for a sign-in is none for a job.
+    let sign_in = raise(&mut r.h.thread(&thread), unlock_part("GH_LOGIN", "login_fill")).unwrap();
+    r.h.unlock(&sign_in, "u").await;
+    assert!(r.refused(json!({})).contains(LOCKED));
+    let ask = raise(&mut r.h.thread(&thread), unlock_part("GH_LOGIN", "secret_env")).unwrap();
+    r.h.unlock(&ask, "u").await;
+    assert!(r.refused(json!({ "secret_ask": sign_in })).contains(LOCKED), "another ask's");
+    // Beside a plain key, unlocked by an ask of its own.
+    let key = raise(&mut r.h.thread(&thread), unlock_part("DEPLOY_KEY", "secret_env")).unwrap();
+    r.h.unlock(&key, "u").await;
+    let (job, env) = r.given(json!({ "secrets": { "PW": "GH_LOGIN", "KEY": "DEPLOY_KEY" }, "secret_ask": ask })).await;
+    assert_eq!((env.get("PW").map(String::as_str), env.get("KEY").map(String::as_str)), (Some(LOGIN_PASSWORD), Some(API_KEY)));
+    let shown = r.printed(&job, format!("using {LOGIN_PASSWORD} {LOGIN_PASSWORD_64}\n")).await;
+    assert!(shown.contains("using ") && !shown.contains(LOGIN_PASSWORD) && !shown.contains(LOGIN_PASSWORD_64), "{shown}");
+    assert!(r.refused(json!({ "secret_ask": ask })).contains(LOCKED), "used up");
+    r.done().await;
+}
+
+/// A login its manager keeps is fetched as the job starts, on a machine:
+/// never asked for, nor fetched, for a thread in an Isolated VM. Whoever
+/// starts the job never waits for the manager, and one stopped meanwhile is
+/// given nothing.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_live_login_is_fetched_for_a_job_and_never_from_a_vm() {
+    managers();
+    let h = start_hub("va-job-live").await;
+    let mut member = h.client();
+    let mut mac = vm_machine(&h).await;
+    let (project, _) = h.project_and_thread();
+    let on = |title: &str, target: String| json!({ "project": project, "title": title, "target": target });
+    let (outside, inside) = (member.created("thread.create", on("On the machine", on_the_machine())), member.created("thread.create", on("In the VM", in_the_vm())));
+    let listed = || {
+        ExternalItem::new("p1", "Portal").with(|i| {
+            i.kind = SecretKind::Password;
+            i.username = "me".into();
+        })
+    };
+    pooled_live_source(&h, &mut mac, vec![listed()]).await;
+    let plugin = sandbox_plugin(&h);
+    member.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin, "name": "Mock", "fields": {}, "use_for_heavy_jobs": true }));
+    let start = |thread: &str| json!({ "thread": thread, "command": "echo \"length ${#PW} value $PW\"", "sandbox": { "upload": false }, "secrets": { "PW": "1p/portal" } });
+    let full = || listed().with(|i| i.password = "fetched-secret-0123".into());
+    let shows = |end: &Value| {
+        let printed = end.to_string();
+        assert!(end["state"] == "done" && printed.contains("length 19") && !printed.contains("fetched-secret"), "given, and hidden: {end}");
+    };
+
+    // On a grant.
+    grant(&h, &project, "1p/portal", json!({})).await;
+    let refused = member.created("job.start", start(&inside));
+    let end = job_ended(&mut member, &refused);
+    assert!(end["state"] == "failed" && refused_in_a_vm(&end.to_string()), "{end}");
+    let job = member.created("job.start", start(&outside));
+    fetched_live(&mut mac, full()).await;
+    shows(&job_ended(&mut member, &job));
+    // Stopped as it is fetched: never run.
+    let stopped = member.created("job.start", start(&outside));
+    let fetch = fetch_asked(&mut mac).await;
+    member.done("job.stop", json!({ "job": stopped }));
+    fetch_answered(&mut mac, fetch, full()).await;
+    let job = member.created("job.start", start(&outside));
+    fetched_live(&mut mac, full()).await;
+    shows(&job_ended(&mut member, &job));
+    let never_ran = |end: Value| assert!(end["state"] == "stopped" && end["end"] == 0, "never run: {end}");
+    never_ran(output_of(&mut member, &stopped));
+
+    // On an unlock.
+    h.enable().await;
+    let refused = raise(&mut h.thread(&inside), unlock_part("1p/portal", "secret_env")).unwrap_err();
+    assert!(refused_in_a_vm(&refused), "{refused}");
+    let ask = raise(&mut h.thread(&outside), unlock_part("1p/portal", "secret_env")).unwrap();
+    h.unlock(&ask, "u").await;
+    // Stopped as it is fetched, it leaves its unlock whole: held until then,
+    // for a job asked for meanwhile is refused.
+    let stopped = member.created("job.start", start(&outside));
+    let fetch = fetch_asked(&mut mac).await;
+    member.done("job.stop", json!({ "job": stopped }));
+    let refused = member.created("job.start", start(&outside));
+    assert!(job_ended(&mut member, &refused).to_string().contains(LOCKED), "one job's");
+    fetch_answered(&mut mac, fetch, full()).await;
+    let began = std::time::Instant::now();
+    let job = loop {
+        assert!(began.elapsed() < Duration::from_secs(20), "its unlock never came back");
+        let job = member.created("job.start", start(&outside));
+        let fetch = loop {
+            if output_of(&mut member, &job)["state"] == "failed" {
+                break None;
+            }
+            if let Ok(fetch) = tokio::time::timeout(Duration::from_millis(100), fetch_asked(&mut mac)).await {
+                break Some(fetch);
+            }
+        };
+        if let Some(fetch) = fetch {
+            fetch_answered(&mut mac, fetch, full()).await;
+            break job;
+        }
+    };
+    shows(&job_ended(&mut member, &job));
+    never_ran(output_of(&mut member, &stopped));
+    let job = member.created("job.start", start(&outside));
+    assert!(job_ended(&mut member, &job).to_string().contains(LOCKED), "used up");
+    mac.close().await;
+    h.hub.stop().await;
+}
+
+/// A sandbox job that waits is given its password only while the owner's yes
+/// still stands as it starts; one taken back meanwhile makes no sandbox.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_job_is_held_to_its_ask_until_it_starts() {
+    let h = start_hub("va-sandbox").await;
+    let mut member = h.client();
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    h.send("secret.set_policy", json!({ "secret": "GH_LOGIN" })).await.expect("no grant");
+    let plugin = sandbox_plugin(&h);
+    member.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin, "name": "Mock", "fields": {}, "use_for_heavy_jobs": true }));
+    let provider = h.workspace()["sandbox_providers"][0]["id"].as_str().unwrap().to_owned();
+    member.done("sandbox_provider.update", json!({ "provider": provider, "max_jobs": 1 }));
+    let start = |command: &str, extra: Value| over(json!({ "thread": thread, "command": command, "sandbox": { "upload": false } }), extra);
+    let gate = plugin.with_file_name("gate");
+    std::fs::write(&gate, "").unwrap();
+    let first = member.created("job.start", start(&format!("echo holding; while [ -e '{}' ]; do sleep 0.1; done", gate.display()), json!({})));
+    wait("the first job, running", SOON, || output_of(&mut member, &first).to_string().contains("holding").then_some(()));
+
+    let (kept, gone) = (approved(&h, &thread, "GH_LOGIN", "deploy").await, approved(&h, &thread, "GH_LOGIN", "publish").await);
+    let given = |ask: &str| json!({ "secrets": { "PW": "GH_LOGIN" }, "secret_ask": ask });
+    let jobs = [&gone, &kept].map(|ask| member.created("job.start", start("echo \"length ${#PW} value $PW\"", given(ask))));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for job in &jobs {
+        assert_eq!(output_of(&mut member, job)["state"], "queued");
+    }
+    h.output("ask.take_back", json!({ "ask": gone, "part": "go" })).await;
+    let made = || std::fs::read_to_string(plugin.with_file_name("made")).unwrap_or_default().lines().count();
+    let before = made();
+    std::fs::remove_file(&gate).unwrap();
+    let end = job_ended(&mut member, &jobs[0]);
+    assert!(end["state"] == "failed" && end.to_string().contains("no longer allows it"), "taken back while it waited: {end}");
+    let end = job_ended(&mut member, &jobs[1]);
+    let printed = end.to_string();
+    assert!(end["state"] == "done" && printed.contains(&format!("length {}", LOGIN_PASSWORD.len())) && !printed.contains(LOGIN_PASSWORD), "given, and hidden: {end}");
+    assert_eq!(made(), before + 1, "nothing was made for the other");
+    // Used by the one that ran.
+    h.clock.advance(6 * MINUTE);
+    let job = member.created("job.start", start("echo again", given(&kept)));
+    assert!(job_ended(&mut member, &job).to_string().contains("used already"));
+    h.hub.stop().await;
+}
+
+/// A hub whose one sandbox is taken until its `gate` goes, so what is asked
+/// for meanwhile waits.
+#[cfg(unix)]
+struct Queue {
+    h: Hubbed,
+    member: Client,
+    project: String,
+    thread: String,
+    gate: std::path::PathBuf,
+    made: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl Queue {
+    async fn new(name: &str) -> Queue {
+        let h = start_hub(name).await;
+        let mut member = h.client();
+        let (project, thread) = h.project_and_thread();
+        let plugin = sandbox_plugin(&h);
+        member.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin, "name": "Mock", "fields": {}, "use_for_heavy_jobs": true }));
+        let provider = h.workspace()["sandbox_providers"][0]["id"].as_str().unwrap().to_owned();
+        member.done("sandbox_provider.update", json!({ "provider": provider, "max_jobs": 1 }));
+        Queue { h, member, project, thread, gate: plugin.with_file_name("gate"), made: plugin.with_file_name("made") }
+    }
+
+    fn start(&mut self, command: &str, extra: Value) -> String {
+        self.member.created("job.start", over(json!({ "thread": self.thread, "command": command, "sandbox": { "upload": false } }), extra))
+    }
+
+    /// Takes the one sandbox there may be, then asks for a job of each login
+    /// (on the ask beside it, if any), which waits.
+    async fn waiting(&mut self, logins: &[(&str, Option<&str>)]) -> Vec<String> {
+        std::fs::write(&self.gate, "").unwrap();
+        let first = self.start(&format!("echo holding; while [ -e '{}' ]; do sleep 0.1; done", self.gate.display()), json!({}));
+        let member = &mut self.member;
+        wait("the first job, running", SOON, || output_of(member, &first).to_string().contains("holding").then_some(()));
+        let jobs: Vec<String> = logins.iter().map(|(login, ask)| self.start("echo \"length ${#PW} value $PW\"", json!({ "secrets": { "PW": login }, "secret_ask": ask }))).collect();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        for job in &jobs {
+            assert_eq!(output_of(&mut self.member, job)["state"], "queued");
+        }
+        jobs
+    }
+
+    fn made(&self) -> usize {
+        std::fs::read_to_string(&self.made).unwrap_or_default().lines().count()
+    }
+
+    /// Lets them go: how each ended.
+    fn ends(&mut self, jobs: &[String]) -> Vec<Value> {
+        std::fs::remove_file(&self.gate).unwrap();
+        jobs.iter().map(|job| job_ended(&mut self.member, job)).collect()
+    }
+}
+
+/// A job that waits is given a login only as it would be given it then: on a
+/// grant, an ask or an unlock alike, what the owner changes meanwhile holds,
+/// and no sandbox is made for one it stops.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_waiting_job_is_held_to_what_its_owner_changed_meanwhile() {
+    let mut q = Queue::new("va-waits").await;
+    let project = q.project.clone();
+    let thread = q.thread.clone();
+    let (granted, asked) = (["UNGRANTED", "PINNED", "DELETED", "HIDDEN", "KEPT"], ["ASK_PINNED", "ASK_DELETED", "ASK_KEPT"]);
+    for name in granted.iter().chain(&asked) {
+        keep_login(&q.h, name, json!([])).await;
+    }
+    for name in granted {
+        grant(&q.h, &project, name, json!({})).await;
+    }
+    let mut asks = Vec::new();
+    for name in asked {
+        asks.push(approved(&q.h, &thread, name, "deploy").await);
+    }
+    let logins: Vec<(&str, Option<&str>)> = granted.iter().map(|name| (*name, None)).chain(asked.iter().zip(&asks).map(|(name, ask)| (*name, Some(ask.as_str())))).collect();
+    let jobs = q.waiting(&logins).await;
+    q.h.send("secret.set_policy", json!({ "secret": "UNGRANTED" })).await.expect("no grant");
+    q.h.send("secret.set_policy", json!({ "secret": "HIDDEN", "allow_projects_list": false })).await.expect("hidden");
+    for name in ["PINNED", "ASK_PINNED"] {
+        grant(&q.h, &project, name, json!({ "allow_domains": ["example.com"] })).await;
+    }
+    for name in ["DELETED", "ASK_DELETED"] {
+        q.h.send("secret.delete", json!({ "name": name })).await.expect("deleted");
+    }
+    let before = q.made();
+    let ends = q.ends(&jobs);
+    for ((login, _), end) in logins.iter().zip(&ends) {
+        let said = end.to_string();
+        assert!(!said.contains(LOGIN_PASSWORD), "{login}: {end}");
+        let why = match *login {
+            "KEPT" | "ASK_KEPT" => {
+                assert!(end["state"] == "done" && said.contains(&format!("length {}", LOGIN_PASSWORD.len())), "{login}: {end}");
+                continue;
+            }
+            "UNGRANTED" => "approved ask",
+            "PINNED" | "ASK_PINNED" => "given to no command",
+            _ => "is kept",
+        };
+        assert!(end["state"] == "failed" && end["reason"].as_str().unwrap().contains(why), "{login}: {end}");
+    }
+    assert_eq!(q.made(), before + 2, "one for each given its login, and none for another");
+
+    // An ask's five minutes run while its job waits, which its own use of it
+    // does not stop: over, it goes back, for another.
+    let ask = approved(&q.h, &thread, "ASK_KEPT", "publish").await;
+    let jobs = q.waiting(&[("ASK_KEPT", Some(&ask))]).await;
+    q.h.clock.advance(6 * MINUTE);
+    let end = q.ends(&jobs).remove(0);
+    let why = end["reason"].as_str().unwrap();
+    assert!(end["state"] == "failed" && why.contains("more than 5 minutes") && why.contains("start the job again on the same ask") && !why.contains("used already"), "{end}");
+    let jobs = q.waiting(&[("ASK_KEPT", Some(&ask))]).await;
+    let end = q.ends(&jobs).remove(0);
+    assert!(end["state"] == "done", "its own use never shuts it out: {end}");
+
+    // Locked meanwhile, neither a grant nor an ask gives one.
+    let jobs = q.waiting(&[("KEPT", None), ("ASK_KEPT", Some(&ask))]).await;
+    let (_, token) = q.h.enable().await;
+    for end in q.ends(&jobs) {
+        assert!(end["state"] == "failed" && end.to_string().contains(LOCKED), "{end}");
+    }
+    // Nor does an unlock give one kept to sites, or deleted, since.
+    let mut unlocks = Vec::new();
+    for name in ["KEPT", "ASK_KEPT", "UNGRANTED"] {
+        let ask = raise(&mut q.h.thread(&thread), unlock_part(name, "secret_env")).unwrap();
+        q.h.unlock(&ask, "u").await;
+        unlocks.push(ask);
+    }
+    let jobs = q.waiting(&[("KEPT", Some(&unlocks[0])), ("ASK_KEPT", Some(&unlocks[1])), ("UNGRANTED", Some(&unlocks[2]))]).await;
+    grant(&q.h, &project, "KEPT", json!({ "allow_domains": ["example.com"], "settings_token": token })).await;
+    q.h.send("secret.delete", json!({ "name": "ASK_KEPT", "settings_token": token })).await.expect("deleted");
+    let ends = q.ends(&jobs);
+    assert!(ends[0]["state"] == "failed" && ends[0].to_string().contains("given to no command"), "{}", ends[0]);
+    assert_eq!(ends[1]["state"], "failed", "{}", ends[1]);
+    assert_eq!(ends[2]["state"], "done", "{}", ends[2]);
+    q.h.hub.stop().await;
+}
+
+/// On the very machine that runs its thread, nothing is typed for the rest of
+/// a turn whose computer use the person stopped: the hub sends it no fill.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopped_turn_types_nothing_on_its_own_machine() {
+    let h = start_hub("va-stopped").await;
+    let mut node = desktop(&h).await;
+    let mut member = h.client();
+    member.harness("a-harness");
+    let (project, _) = member.project_with("Trips", json!({ "harness": "a-harness" }));
+    let thread = worker(&mut member, &mut node, &project).await.as_str().to_owned();
+    keep_login(&h, "MAC_LOGIN", json!([])).await;
+    grant(&h, &project, "MAC_LOGIN", json!({})).await;
+    let args = || fill("MAC_LOGIN", "password", json!({ "focused": true }));
+    sent(&h, &mut node, &thread, args(), None).await.expect("in its turn").1.expect("filled");
+    h.output("thread.cua_stop", json!({ "thread": thread, "node": MACHINE })).await;
+    let refused = sent(&h, &mut node, &thread, args(), None).await.unwrap_err();
+    assert!(refused.contains("stopped this thread's computer use"), "{refused}");
+    sent(&h, &mut node, &thread, fill("MAC_LOGIN", "password", json!({ "target": "T1" })), None).await.expect("a page is no desktop").1.expect("filled");
+    node.close().await;
+    h.hub.stop().await;
+}
+
+/// An unlock ends with the Vault password: a job that waited is not given a
+/// login on it once the password is off, its value kept, replaced, or deleted
+/// and kept anew under its name, nor once it is on again.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_waiting_jobs_unlock_ends_as_the_vault_password_is_turned_off() {
+    const ANOTHER: &str = "another-Pass-4-it";
+    let mut q = Queue::new("va-lock-off").await;
+    let project = q.project.clone();
+    let thread = q.thread.clone();
+    let names = ["KEPT", "REPLACED", "RECREATED"];
+    for name in names {
+        keep_login(&q.h, name, json!([])).await;
+        grant(&q.h, &project, name, json!({})).await;
+    }
+    let replaced = |name: &str| json!({ "name": name, "kind": "password", "value": json!({ "username": "me", "password": ANOTHER, "urls": [] }).to_string(), "replace": name == "REPLACED" });
+    q.h.enable().await;
+    let mut asks = Vec::new();
+    for name in names {
+        let ask = raise(&mut q.h.thread(&thread), unlock_part(name, "secret_env")).unwrap();
+        q.h.unlock(&ask, "u").await;
+        asks.push(ask);
+    }
+    let on: Vec<(&str, Option<&str>)> = names.iter().zip(&asks).map(|(name, ask)| (*name, Some(ask.as_str()))).collect();
+    let jobs = q.waiting(&on).await;
+    q.h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
+    q.h.send("secret.save", replaced("REPLACED")).await.expect("replaced");
+    q.h.send("secret.delete", json!({ "name": "RECREATED" })).await.expect("deleted");
+    q.h.send("secret.save", replaced("RECREATED")).await.expect("kept anew");
+    grant(&q.h, &project, "RECREATED", json!({})).await;
+    let before = q.made();
+    for (name, end) in names.iter().zip(q.ends(&jobs)) {
+        let said = end.to_string();
+        assert!(end["state"] == "failed" && end["reason"].as_str().unwrap().contains("Vault password was turned off: start the job again"), "{name}: {end}");
+        assert!(!said.contains(LOGIN_PASSWORD) && !said.contains(ANOTHER), "{name}: {end}");
+    }
+    assert_eq!(q.made(), before, "no sandbox is made for them");
+    // Started again, each is given what is kept now, on its grant.
+    for (name, password) in [("KEPT", LOGIN_PASSWORD), ("REPLACED", ANOTHER), ("RECREATED", ANOTHER)] {
+        let job = q.start("echo \"length ${#PW}\"", json!({ "secrets": { "PW": name } }));
+        let end = job_ended(&mut q.member, &job);
+        assert!(end["state"] == "done" && end.to_string().contains(&format!("length {}", password.len())), "{name}: {end}");
+    }
+
+    // Off and on again meanwhile, it is another lock: none of its unlocks.
+    q.h.enable().await;
+    let ask = raise(&mut q.h.thread(&thread), unlock_part("KEPT", "secret_env")).unwrap();
+    q.h.unlock(&ask, "u").await;
+    let jobs = q.waiting(&[("KEPT", Some(&ask))]).await;
+    q.h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
+    q.h.enable().await;
+    let end = q.ends(&jobs).remove(0);
+    assert!(end["state"] == "failed" && end.to_string().contains(LOCKED), "{end}");
+    q.h.hub.stop().await;
+}
+
+/// In a sandbox too, nothing is shown of what a job prints that was given a
+/// password too short to hide; what the hub said before that is.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_job_with_a_password_too_short_to_hide_shows_nothing() {
+    let mut q = Queue::new("va-short-sandbox").await;
+    let project = q.project.clone();
+    q.h.send("secret.save", json!({ "name": "SHORT", "kind": "password", "value": json!({ "username": "me", "password": "q~7", "urls": [] }).to_string() })).await.expect("kept");
+    grant(&q.h, &project, "SHORT", json!({})).await;
+    for (command, state) in [("echo \"seen $PW\"", "done"), ("echo \"seen $PW\"; exit 3", "failed")] {
+        let job = q.start(command, json!({ "secrets": { "PW": "SHORT" } }));
+        let end = job_ended(&mut q.member, &job);
+        let said = format!("{} {}", end["chunks"], end["reason"]);
+        assert!(end["state"] == state && said.contains("too short to hide") && !said.contains("seen") && !said.contains("q~7"), "{end}");
+    }
+    q.h.hub.stop().await;
+}

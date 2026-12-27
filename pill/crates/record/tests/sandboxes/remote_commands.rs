@@ -34,7 +34,7 @@ fn on(w: &mut World, node: &NodeId) {
 }
 
 fn remote(thread: &ThreadId, node: &NodeId, command: &str) -> JobStart {
-    JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: command.into(), place: None, sandbox: None, notify_on_end: None, node: Some(node.clone()), folder: None }
+    JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: command.into(), place: None, sandbox: None, notify_on_end: None, node: Some(node.clone()), folder: None }
 }
 
 fn start(job: JobStart) -> Command {
@@ -1257,7 +1257,7 @@ const ISOLATED: &str = "Commands for this thread run only in its Isolated VM";
 
 /// A job on its thread's own machine: no `node`, no `place`.
 fn local(thread: &ThreadId, command: &str) -> JobStart {
-    JobStart { node: None, ..remote(thread, &NodeId::parse("nod_01JD0000000000000000000099").unwrap(), command) }
+    JobStart { secret_ask: None, node: None, ..remote(thread, &NodeId::parse("nod_01JD0000000000000000000099").unwrap(), command) }
 }
 
 /// The place the hub made for a machine.

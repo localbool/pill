@@ -353,6 +353,7 @@ impl JobApp {
                     ..JobSandbox::default()
                 };
                 let start = JobStart {
+                    secret_ask: None,
                     id: None,
                     thread: self.threads[t].clone(),
                     command: "cargo test".into(),

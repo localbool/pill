@@ -734,7 +734,8 @@ pub const OAUTH_CALLBACK_ACK_FEATURE: &str = "oauth_callback_ack";
 /// [`crate::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE`]
 /// where `pill-printenv` is beside it, and
 /// [`crate::vault::VAULT_CARD_FILL_FEATURE`],
-/// [`crate::vault::VAULT_LOGIN_FILL_FEATURE`] and
+/// [`crate::vault::VAULT_LOGIN_FILL_FEATURE`],
+/// [`crate::vault::VAULT_LOGIN_ANYWHERE_FEATURE`] and
 /// [`crate::vault::VAULT_FILL_FRAME_HOST_FEATURE`] where a person may browse, and
 /// [`crate::vault::VAULT_SYNC_FEATURE`] on a machine of the owner's, never
 /// in a cloud sandbox), beside [`WIRE_FEATURES`], which it always says. A
@@ -762,6 +763,7 @@ pub const HOST_FEATURES: &[&str] = &[
     crate::vault::VAULT_CARD_FILL_FEATURE,
     crate::vault::VAULT_SYNC_FEATURE,
     crate::vault::VAULT_LOGIN_FILL_FEATURE,
+    crate::vault::VAULT_LOGIN_ANYWHERE_FEATURE,
     crate::vault::VAULT_FILL_FRAME_HOST_FEATURE,
     crate::vault::VAULT_SYNC_JIT_FEATURE,
 ];
@@ -3489,11 +3491,11 @@ pub struct VaultCardFilled {
     pub error: Option<String>,
 }
 
-/// One field of a vaulted login to type into a page: the field's value as
-/// the hub opened it (a TOTP code computed there, never the seed), for
-/// this fill alone, and the HTTPS origins the page must be on. The node
-/// fills only where the live page's origin is one of `origins` (or shares
-/// its registrable domain), in a secure context; else it refuses
+/// One field of a vaulted login to type into a page, or with `cua` into
+/// whatever computer use names: the field's value as the hub opened it (a
+/// TOTP code computed there, never the seed), for this fill alone. A page
+/// is filled only in a secure context, and only where `allow_domains` and
+/// `origins` say, each when it names any; else the node refuses
 /// (`origin_mismatch`). Dropped at once; `Debug` never prints it.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct VaultLoginFill {
@@ -3502,11 +3504,16 @@ pub struct VaultLoginFill {
     pub login: String,
     pub field: crate::vault::LoginField,
     pub value: String,
-    /// `https://host` each: where the login may be filled.
+    /// `https://host` each: the login's own sites, or one's registrable
+    /// domain, the only ones it is filled on. None named: any secure page,
+    /// sent so only to a node that says
+    /// [`crate::vault::VAULT_LOGIN_ANYWHERE_FEATURE`] (an older one refuses
+    /// it).
     pub origins: Vec<String>,
-    /// Its policy's narrowing (VS-1 P2-7): when any are named, the live
-    /// page's host is one of these or under one, besides being on
-    /// `origins`; never widened to a registrable domain.
+    /// The only sites its owner lets it be filled on (VS-1 P2-7): when any
+    /// are named, the live page is on `https://` and its host is one of
+    /// these or under one, besides being on `origins`; never widened to a
+    /// registrable domain. Never beside `cua`, which is on no site.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow_domains: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3521,6 +3528,10 @@ pub struct VaultLoginFill {
     /// would pass it over and fill another frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_host: Option<String>,
+    /// Typed by computer use, into what this names, and into no page. Sent
+    /// only to a node that says [`crate::vault::VAULT_LOGIN_ANYWHERE_FEATURE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cua: Option<crate::vault::VaultLoginCuaTarget>,
 }
 
 impl Drop for VaultLoginFill {
@@ -11963,11 +11974,30 @@ mod tests {
             target: Some("T1".into()),
             selector: None,
             frame_host: None,
+            cua: None,
         });
         let text = serde_json::to_string(&fill).unwrap();
-        assert!(text.starts_with(r#"{"frame":"vault_login_fill","#), "{text}");
+        assert!(text.starts_with(r#"{"frame":"vault_login_fill","#) && !text.contains("cua"), "an older node reads what it did: {text}");
         assert_eq!(serde_json::from_str::<HubFrame>(&text).unwrap(), fill);
         assert!(!format!("{fill:?}").contains("hunter2"));
+        // Typed by computer use: on no page, and on no site.
+        let typed = HubFrame::VaultLoginFill(VaultLoginFill {
+            id: "vl2".into(),
+            login: "mac".into(),
+            field: crate::vault::LoginField::Password,
+            value: "hunter2-secret".into(),
+            origins: Vec::new(),
+            allow_domains: Vec::new(),
+            thread: None,
+            target: None,
+            selector: None,
+            frame_host: None,
+            cua: Some(crate::vault::VaultLoginCuaTarget { pid: Some(7), window_id: Some(9), control: Some("Password".into()), focused: false, delivery_mode: Some(crate::vault::CuaDeliveryMode::Background) }),
+        });
+        let text = serde_json::to_string(&typed).unwrap();
+        assert!(text.ends_with(r#""cua":{"pid":7,"window_id":9,"control":"Password","delivery_mode":"background"}}"#), "{text}");
+        assert_eq!(serde_json::from_str::<HubFrame>(&text).unwrap(), typed);
+        assert!(!format!("{typed:?}").contains("hunter2"));
         let pull = HubFrame::VaultSyncPull(VaultSyncPull {
             id: "vp1".into(),
             source: "vs_a".into(),
@@ -12009,7 +12039,7 @@ mod tests {
         assert!(text.starts_with(r#"{"frame":"vault_sync_jit_fetched","#), "{text}");
         assert_eq!(serde_json::from_str::<NodeFrame>(&text).unwrap(), fetched);
         assert!(!format!("{fetched:?}").contains("fetched-secret"));
-        for feature in [crate::vault::VAULT_SYNC_FEATURE, crate::vault::VAULT_LOGIN_FILL_FEATURE, crate::vault::VAULT_FILL_FRAME_HOST_FEATURE, crate::vault::VAULT_SYNC_JIT_FEATURE] {
+        for feature in [crate::vault::VAULT_SYNC_FEATURE, crate::vault::VAULT_LOGIN_FILL_FEATURE, crate::vault::VAULT_LOGIN_ANYWHERE_FEATURE, crate::vault::VAULT_FILL_FRAME_HOST_FEATURE, crate::vault::VAULT_SYNC_JIT_FEATURE] {
             assert!(HOST_FEATURES.contains(&feature) && !WIRE_FEATURES.contains(&feature), "{feature} is said only where a machine can");
         }
     }
@@ -12064,6 +12094,7 @@ mod tests {
             target: Some("T1".into()),
             selector: Some("#user".into()),
             frame_host: host,
+            cua: None,
         });
         for (frame, tag) in [(card, "vault_card_fill"), (login, "vault_login_fill")] {
             let text = serde_json::to_string(&frame).unwrap();

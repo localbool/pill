@@ -2194,7 +2194,7 @@ fn a_vm_threads_whole_prompt_names_no_held_tool() {
     let kinds = every_kind(&mut w);
     let node: pill_proto::NodeId = pill_proto::IdGen::new().id(9);
     for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-        let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: true, vault_password: true, vault_in_use: true };
+        let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: true, vault_password: true, vault_in_use: true, login_anywhere: false };
         for (kind, row) in &kinds {
             // A contact's conversation is placed by its contact's pin alone.
             let mut row = row.clone();
@@ -2263,7 +2263,7 @@ fn every_owner_seat_is_told_what_pill_is_once_and_a_contact_never() {
     let few: std::collections::HashSet<String> = ["item_file"].into_iter().map(String::from).collect();
     for names in [catalog().clone(), few] {
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = prompt::Offered { names: names.clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = prompt::Offered { names: names.clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for (kind, row) in &kinds {
                 let prompt = prompt_of(&w, row, &offered);
                 let in_project = matches!(*kind, "hive" | "workhorse" | "reader");
@@ -2315,7 +2315,7 @@ fn rules_said_only_where_they_apply_come_back_whole_and_within_their_room() {
     let mut w = HiveWorld::new();
     let kinds = every_kind(&mut w);
     let pair = |w: &mut HiveWorld, name: &str, key: &str| -> pill_proto::NodeId { w.made(w.me.clone(), sandbox_cmd("node.pair", serde_json::json!({ "name": name, "public_key": format!("sha256:{}", key.repeat(32)) }))).parse().unwrap() };
-    let offered = |surface: ToolSurface, vault_in_use: bool| prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use };
+    let offered = |surface: ToolSurface, vault_in_use: bool| prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use, login_anywhere: false };
     let files_of = |kind: &str| if kind == "reader" { prompt::node_files_read_rule() } else { prompt::NODE_FILES_RULE.to_owned() };
     let part_of = |kind: &str| match kind {
         "hive" => prompt::HIVE_CROSS_PROJECT_RULE,
@@ -2432,7 +2432,7 @@ fn a_hub_with_cards_off_tells_no_agent_of_them() {
     for allow in [false, true] {
         w.send(me.clone(), serde_json::from_value(serde_json::json!({ "name": "card.set_public_links", "args": { "project": null, "allow": allow } })).unwrap()).unwrap();
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for (kind, row) in &kinds {
                 let prompt = prompt_of(&w, row, &offered);
                 for never in [prompt::CARDS_RULE, prompt::CHANNEL_CARDS_TEXT, prompt::CHANNEL_CARDS_ON_REQUEST_TEXT, "`card_create`", "[[pill:card:", "crd_"] {
@@ -2461,7 +2461,7 @@ fn every_agent_that_makes_cards_is_told_to_use_them() {
     let kinds = every_kind(&mut w);
     let mut over = Vec::new();
     for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-        let on = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: true, vault_password: false, vault_in_use: false };
+        let on = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: true, vault_password: false, vault_in_use: false, login_anywhere: false };
         let off = prompt::Offered { cards_enabled: false, ..on.clone() };
         for (kind, row) in &kinds {
             let prompt = prompt_of(&w, row, &on);
@@ -2499,7 +2499,7 @@ fn every_agent_that_makes_cards_is_told_to_use_them() {
 
     // The Assistant's sharing on: his assistant shares at once. A contact's
     // own permission is its own: turned off, it is told nothing of cards.
-    let on = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Full), cards_enabled: true, vault_password: false, vault_in_use: false };
+    let on = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Full), cards_enabled: true, vault_password: false, vault_in_use: false, login_anywhere: false };
     let row_of = |kind: &str| kinds.iter().find(|(k, _)| *k == kind).unwrap().1.clone();
     let (assistant, contact) = (row_of("owner-assistant"), row_of("contact"));
     let me = w.me.clone();
@@ -2528,7 +2528,7 @@ fn every_owner_seat_is_told_to_offer_a_sidebar_view_under_either_surface() {
     let kinds = every_kind(&mut w);
     assert_eq!(kinds.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(), ["hive", "workhorse", "reader", "home", "owner-assistant", "contact"]);
     for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-        let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+        let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
         for (kind, row) in &kinds {
             let prompt = prompt_of(&w, row, &offered);
             assert_eq!(prompt.contains(view), *kind != "contact", "{surface:?} {kind}: {prompt}");
@@ -2553,8 +2553,8 @@ fn every_owner_seat_is_told_to_offer_a_sidebar_view_under_either_surface() {
 fn every_kind_of_threads_tiered_prompt_keeps_its_contract_within_its_budget() {
     use crate::config::{ToolSurface, ToolSurfaces};
     let mut w = HiveWorld::new();
-    let tiered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false };
-    let full = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Full), cards_enabled: false, vault_password: false, vault_in_use: false };
+    let tiered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
+    let full = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Full), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
     // Every kind measured before any is refused, so one run says them all.
     let mut over = Vec::new();
     for (kind, row) in every_kind(&mut w) {
@@ -2692,8 +2692,8 @@ fn home_and_the_owners_assistant_hand_off_compactly_and_reuse_checks_but_a_conta
     let mut no_jobs = catalog().clone();
     no_jobs.remove("job_start");
     for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-        let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
-        let without = prompt::Offered { names: no_jobs.clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+        let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
+        let without = prompt::Offered { names: no_jobs.clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
         for (kind, row) in &kinds {
             let home = matches!(*kind, "home" | "owner-assistant");
             let prompt = prompt_of(&w, row, &offered);
@@ -4290,7 +4290,7 @@ fn the_owners_assistant_thread_is_told_to_keep_free_before_his_first_message() {
     assert!(!rules.iter().any(|rule| rule.starts_with("Messages in this thread can come in on the channel")), "{rules:?}");
     let ceiling = prompt::BUDGETS.iter().find(|(kind, _)| *kind == "owner-assistant").map(|(_, ceiling)| *ceiling).unwrap();
     for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-        let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+        let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
         let prompt = prompt_of(&w, &row, &offered);
         let chars = prompt.chars().count();
         println!("PROMPT owner-assistant before his first message ({surface:?}): {chars} chars (ceiling {ceiling})");
@@ -4334,7 +4334,7 @@ fn a_reader_on_a_channel_is_told_to_hand_slow_work_to_subagents_within_its_tools
     let rules = w.rules(&row);
     assert!(channel_rule_in(&rules, "iMessage").contains(CHANNEL_DELEGATION_RULE), "{rules:?}");
     for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-        let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+        let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
         let tools = held_as_row(&w.store, &offered, &row).unwrap();
         let prompt = prompt_of(&w, &row, &offered);
         assert!(prompt.contains(CHANNEL_DELEGATION_RULE), "{surface:?}: {prompt}");
@@ -4444,7 +4444,7 @@ fn a_workspace_routines_run_is_told_to_hand_what_it_found_to_the_owners_assistan
         assert!(!rules.iter().any(|rule| rule == OWNER_ASSISTANT_RULE || rule.contains("assistant_a2a_reply")), "{thread}: {rules:?}");
         assert!(!rules.iter().any(|rule| rule.starts_with("Messages in this thread can come in on the channel")), "{thread}: {rules:?}");
         for surfaces in [ToolSurfaces::all(ToolSurface::Full), ToolSurfaces::all(ToolSurface::Tiered)] {
-            let offered = prompt::Offered { names: catalog().clone(), surfaces, cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = prompt::Offered { names: catalog().clone(), surfaces, cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             let caller = caller_of_row(&w.store, &row).unwrap();
             let tools = exposed_for(&w.store, &offered, thread, &caller).unwrap();
             for held in WORKSPACE_ROUTINE_HELD {
@@ -4490,7 +4490,7 @@ fn a_workspace_routines_run_is_told_to_hand_what_it_found_to_the_owners_assistan
     assert_eq!(caller_of_row(&w.store, &row).unwrap(), crate::tools::AssistantCaller::Work, "the premise: a `Work` caller");
     assert!(w.store.is_workspace_routine_thread(&row).unwrap());
     for (surface, surfaces) in [("full", ToolSurfaces::default()), ("tiered", ToolSurfaces::all(ToolSurface::Tiered))] {
-        let offered = prompt::Offered { names: catalog().clone(), surfaces, cards_enabled: false, vault_password: false, vault_in_use: false };
+        let offered = prompt::Offered { names: catalog().clone(), surfaces, cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
         let caller = caller_of_row(&w.store, &row).unwrap();
         let tools = exposed_for(&w.store, &offered, &plain, &caller).unwrap();
         for held in WORKSPACE_ROUTINE_HELD {
@@ -5694,7 +5694,7 @@ fn a_cloud_sandbox_thread_is_told_the_machines_and_folders_it_reaches() {
     assert!(runs_in_sandbox(&w.store, &first, w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().as_ref()).unwrap());
     assert_eq!(sandbox_reach_in(&w, &first, catalog()).as_deref(), Some(engineering));
     // Under the tiered surface, where a sandbox lists the files tools, the same.
-    let tiered = prompt::Offered { names: catalog().clone(), surfaces: crate::config::ToolSurfaces::all(crate::config::ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false };
+    let tiered = prompt::Offered { names: catalog().clone(), surfaces: crate::config::ToolSurfaces::all(crate::config::ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
     assert_eq!(sandbox_reach_in(&w, &in_sandbox(w.row(&w.task)), &tiered).as_deref(), Some(engineering));
 
     // (2) Not in a sandbox: nothing, and the whole prompt as it was.
@@ -6316,7 +6316,7 @@ fn a_sandbox_thread_of_a_repo_linked_project_is_told_its_git_through_the_hub() {
     let repos = vec![pill_proto::RepoLink { repo: "acme/pill".into(), git_account: Some(account), profile: None, no_ai_attribution: false }];
     w.send(w.me.clone(), Command::ProjectSetRepos(ProjectSetRepos { project: w.project.clone(), repos })).unwrap();
 
-    let tiered = prompt::Offered { names: catalog().clone(), surfaces: crate::config::ToolSurfaces::all(crate::config::ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false };
+    let tiered = prompt::Offered { names: catalog().clone(), surfaces: crate::config::ToolSurfaces::all(crate::config::ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
     for (kind, row) in &kinds {
         let row = w.row(&row.id);
         // On a machine: nothing (what it pays in a sandbox is measured
@@ -7143,7 +7143,7 @@ fn a_wiki_review_is_seated_to_maintain_the_wiki_itself() {
         DISCUSSION_OUTCOME_RULE,
     ];
     for (surface, surfaces) in [("full", ToolSurfaces::all(ToolSurface::Full)), ("tiered", ToolSurfaces::all(ToolSurface::Tiered))] {
-        let offered = prompt::Offered { names: catalog().clone(), surfaces, cards_enabled: false, vault_password: false, vault_in_use: false };
+        let offered = prompt::Offered { names: catalog().clone(), surfaces, cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
         let caller = caller_of_row(&w.store, &review).unwrap();
         assert_eq!(caller, crate::tools::AssistantCaller::Hive, "the premise: the Hive's caller");
         let tools = exposed_for(&w.store, &offered, &review.id, &caller).unwrap();

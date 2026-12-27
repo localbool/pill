@@ -84,16 +84,24 @@
 //!
 //! **A vaulted login's field** ([`HubFrame::VaultLoginFill`], VS-1) goes
 //! the same way, through the same one-at-a-time lock, loopback-only CDP,
-//! isolated world and fixed refusals, with its origin pinned besides: the
-//! page's top frame, the field's frame as the frame tree says it, and the
-//! field's live document (`document.URL`, `isSecureContext`) each must be
-//! on `https://` and on one of the order's `origins` (or share one's
+//! isolated world and fixed refusals. Its owner allows it anywhere, or on
+//! the sites he names alone: an order that names none (`allow_domains`, nor
+//! the login's own `origins`, which a hub sends a node from before) is
+//! filled as a card's is, into any secure page. One that names some is
+//! pinned to them besides: the page's top frame, the field's frame as the
+//! frame tree says it, and the field's live document (`document.URL`,
+//! `isSecureContext`) each must be on `https://`, on a host of
+//! `allow_domains` or under one, and on one of `origins` (or share one's
 //! registrable domain, `pill_vault_sync::domain::origin_allowed`), else
-//! `origin_mismatch` (`not_https`) before anything is typed. No loopback
+//! `origin_mismatch` (`not_https`) before anything is typed: no loopback
 //! `http://` exception, no `about:blank` frame. A password goes only into a
 //! `password` input, a username only into a text or email one, a TOTP code
 //! only into a text, number or tel one, never one whose `autocomplete`
 //! names another purpose (`field_mismatch`).
+//!
+//! One whose order says so (`cua`) goes into no page: computer use types it
+//! into the app or the prompt named ([`crate::cua::secret_fill`]). A login
+//! kept to named sites never does.
 //!
 //! [`HubFrame::VaultCardFill`]: pill_proto::wire::HubFrame::VaultCardFill
 //! [`HubFrame::VaultLoginFill`]: pill_proto::wire::HubFrame::VaultLoginFill
@@ -104,7 +112,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use futures::{SinkExt, StreamExt};
-use pill_proto::vault::{CardField, LoginField};
+use pill_proto::vault::{CardField, LoginField, VaultLoginCuaTarget};
 use pill_proto::wire::{NodeFrame, VaultCardFill, VaultCardFilled, VaultLoginFill, VaultLoginFilled};
 use reqwest::Url;
 use serde::Deserialize;
@@ -114,6 +122,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::cua::CuaRuntime;
 use crate::node::Node;
 
 /// How long a whole fill may take: less than the hub's wait for its answer
@@ -195,6 +204,20 @@ pub enum FillError {
     /// The field is not one for the login's field (a password into no
     /// `password` input, a username into a search box).
     FieldMismatch,
+    /// Computer use is off here, or not this thread's to use.
+    CuaDisabled,
+    /// No computer-use driver, or it did not start.
+    NoCua,
+    /// The member stopped the thread's computer use before it was typed.
+    CuaStopped,
+    /// The system does not let computer use type.
+    CuaPermissionDenied,
+    /// Another thread has the desktop, or the driver is at another step.
+    CuaBusy,
+    /// What the order names is not there, or takes no typing now.
+    CuaBadTarget,
+    /// The driver was given the value, and did not say it typed it.
+    CuaRefused,
 }
 
 impl FillError {
@@ -222,6 +245,13 @@ impl FillError {
             FillError::OriginMismatch => "origin_mismatch",
             FillError::NotHttps => "not_https",
             FillError::FieldMismatch => "field_mismatch",
+            FillError::CuaDisabled => "cua_disabled",
+            FillError::NoCua => "no_cua",
+            FillError::CuaStopped => "cua_stopped",
+            FillError::CuaPermissionDenied => "cua_permission_denied",
+            FillError::CuaBusy => "cua_busy",
+            FillError::CuaBadTarget => "cua_bad_target",
+            FillError::CuaRefused => "cua_refused",
         }
     }
 
@@ -232,7 +262,7 @@ impl FillError {
             FillError::NotLoopback => "the browser's debugging endpoint is not on this machine",
             FillError::NoTarget => "name the agent's own tab to fill (`target`): no other is ever filled",
             FillError::NoTab => "no such tab is open (`target`)",
-            FillError::Insecure => "the page is not served over HTTPS: a card is never filled there",
+            FillError::Insecure => "the page is not served over HTTPS: nothing of the vault is filled there",
             FillError::NoFrame => "no frame of the tab has a host that is, or ends with, `frame`",
             FillError::BadSelector => "the selector is not valid CSS",
             FillError::NoField => "nothing in the page matches the selector",
@@ -241,14 +271,21 @@ impl FillError {
             FillError::NotAField => "that element takes neither text nor a choice",
             FillError::Locked => "the field is disabled or read-only",
             FillError::WrongField => "that field is for something else (its type or autocomplete): name the card's own field",
-            FillError::NotHere => "this machine is a cloud sandbox: a card is filled only on a machine with a browser",
+            FillError::NotHere => "this machine is a cloud sandbox: nothing of the vault is filled in one",
             FillError::NoChoice => "no choice in that list matches the card's field",
             FillError::NotTaken => "the field did not take the value (masked or limited): it was cleared",
             FillError::TimedOut => "the browser did not finish in time",
             FillError::Browser => "the browser refused a step of the fill",
-            FillError::OriginMismatch => "the page is on none of the login's own sites: a login is filled only there",
+            FillError::OriginMismatch => "the page is on none of the sites this login may be filled on",
             FillError::NotHttps => "the page is not served over HTTPS: a login is never filled there",
             FillError::FieldMismatch => "that field is not one for the login's field (its type or autocomplete): name the login's own field",
+            FillError::CuaDisabled => "computer use is off on this machine, or this thread may not use it",
+            FillError::NoCua => "computer use is not available on this machine: its driver was not found, or did not start",
+            FillError::CuaStopped => "the person stopped this thread's computer use: don't try again until they ask",
+            FillError::CuaPermissionDenied => "the system does not let computer use type (Accessibility): raise a computer_use ask",
+            FillError::CuaBusy => "the desktop is in use, by another thread or another step: try again",
+            FillError::CuaBadTarget => "nothing typed: look again and name its password field (`control`), or `focused` for a prompt",
+            FillError::CuaRefused => "computer use did not say it typed it: check the field before you try again",
         }
     }
 
@@ -275,17 +312,20 @@ impl What {
 }
 
 /// Everything of an order but its value, its texts trimmed and an empty
-/// one taken as none. A login's carries the origins it may be filled on.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// one taken as none. A login's carries the sites it is kept to.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ask {
     pub field: Option<What>,
     pub target: Option<String>,
     pub selector: Option<String>,
     pub frame: Option<String>,
+    /// The login's own sites, and the only ones (none: any).
     pub origins: Vec<String>,
-    /// A login policy's narrowing: the live host is one of these or under
-    /// one, besides being on `origins` (none: no narrowing).
+    /// The only sites its owner lets it be filled on: the live host is one
+    /// of these or under one, besides being on `origins` (none: any).
     pub allow_domains: Vec<String>,
+    /// Typed by computer use, into what this names.
+    pub cua: Option<VaultLoginCuaTarget>,
 }
 
 fn given(text: Option<String>) -> Option<String> {
@@ -297,7 +337,7 @@ fn given(text: Option<String>) -> Option<String> {
 /// out, so the wire type may wipe itself when dropped.
 pub fn split(mut order: VaultCardFill) -> (String, Ask, Zeroizing<String>) {
     let value = Zeroizing::new(std::mem::take(&mut order.value));
-    let ask = Ask { field: Some(What::Card(order.field)), target: given(order.target.take()), selector: given(order.selector.take()), frame: given(order.frame_host.take()), origins: Vec::new(), allow_domains: Vec::new() };
+    let ask = Ask { field: Some(What::Card(order.field)), target: given(order.target.take()), selector: given(order.selector.take()), frame: given(order.frame_host.take()), ..Ask::default() };
     (std::mem::take(&mut order.id), ask, value)
 }
 
@@ -306,7 +346,7 @@ pub fn split_login(mut order: VaultLoginFill) -> (String, Ask, Zeroizing<String>
     let value = Zeroizing::new(std::mem::take(&mut order.value));
     let origins = std::mem::take(&mut order.origins).into_iter().map(|origin| origin.trim().to_owned()).filter(|origin| !origin.is_empty()).collect();
     let allow_domains = std::mem::take(&mut order.allow_domains).into_iter().map(|domain| domain.trim().to_owned()).filter(|domain| !domain.is_empty()).collect();
-    let ask = Ask { field: Some(What::Login(order.field)), target: given(order.target.take()), selector: given(order.selector.take()), frame: given(order.frame_host.take()), origins, allow_domains };
+    let ask = Ask { field: Some(What::Login(order.field)), target: given(order.target.take()), selector: given(order.selector.take()), frame: given(order.frame_host.take()), origins, allow_domains, cua: order.cua.take() };
     (std::mem::take(&mut order.id), ask, value)
 }
 
@@ -320,7 +360,7 @@ pub fn take_login(node: &Arc<Node>, order: VaultLoginFill) {
     let node = node.clone();
     let filler = Filler::from_env();
     tokio::spawn(async move {
-        let filled = filler.answer_login(order).await;
+        let filled = filler.answer_login_on(Some(node.shared.cua.as_ref()), order).await;
         node.link.send(NodeFrame::VaultLoginFilled(filled));
     });
 }
@@ -362,6 +402,13 @@ pub fn refusal(order: VaultCardFill, error: FillError) -> VaultCardFilled {
     VaultCardFilled { id, ok: false, error: Some(error.said()) }
 }
 
+/// What types a login's field where no browser does, and whose step it is.
+#[derive(Clone, Copy, Default)]
+struct Typist<'a> {
+    desktop: Option<&'a CuaRuntime>,
+    thread: Option<&'a pill_proto::ThreadId>,
+}
+
 /// Where the browser is, and how long a fill may take.
 #[derive(Clone, Debug)]
 pub struct Filler {
@@ -379,10 +426,16 @@ impl Filler {
     /// Refused at once what needs no browser: never behind another fill.
     /// Then one at a time, the wait for the one before counted in the
     /// bound. The value is dropped (wiped) before this returns.
-    async fn run(&self, ask: &Ask, value: Zeroizing<String>) -> Result<(), FillError> {
-        let done = match self.ready(ask) {
-            Err(error) => Err(error),
-            Ok(()) => {
+    async fn run(&self, ask: &Ask, value: Zeroizing<String>, by: Typist<'_>) -> Result<(), FillError> {
+        let done = match (self.ready(ask), &ask.cua, ask.field) {
+            (Err(error), ..) => Err(error),
+            // Bounded, and one at a time, where it is typed: it waits for
+            // the desktop, never for a browser.
+            (Ok(()), Some(target), Some(What::Login(field))) => match by.desktop {
+                Some(desktop) => desktop.type_secret(by.thread, field, target, &value, self.wait).await,
+                None => Err(FillError::NoCua),
+            },
+            (Ok(()), ..) => {
                 let one = async {
                     let _turn = FILLS.lock().await;
                     self.fill(ask, &value).await
@@ -397,19 +450,25 @@ impl Filler {
         done
     }
 
-    /// Fill a login's field as `order` asks, within [`Filler::wait`], only
-    /// on one of its origins, and say how it went: never the value.
+    /// [`Filler::answer_login_on`], with no desktop to type on.
     pub async fn answer_login(&self, order: VaultLoginFill) -> VaultLoginFilled {
+        self.answer_login_on(None, order).await
+    }
+
+    /// Fill a login's field as `order` asks, within [`Filler::wait`], only
+    /// where it may be, into a page or, on `desktop`, through computer use,
+    /// and say how it went: never the value.
+    pub async fn answer_login_on(&self, desktop: Option<&CuaRuntime>, order: VaultLoginFill) -> VaultLoginFilled {
         let login = order.login.clone();
         let thread = order.thread.clone();
         let (id, ask, value) = split_login(order);
         let started = Instant::now();
-        let done = self.run(&ask, value).await;
+        let done = self.run(&ask, value, Typist { desktop, thread: thread.as_ref() }).await;
         let field = ask.field.map(What::as_str).unwrap_or_default();
         let ms = started.elapsed().as_millis() as u64;
         match done {
             Ok(()) => {
-                tracing::info!(id = %id, login = %login, field, thread = ?thread, ms, "a login's field was filled in the browser");
+                tracing::info!(id = %id, login = %login, field, thread = ?thread, ms, "a login's field was filled");
                 VaultLoginFilled { id, ok: true, error: None }
             }
             Err(error) => {
@@ -425,7 +484,7 @@ impl Filler {
         let thread = order.thread.clone();
         let (id, ask, value) = split(order);
         let started = Instant::now();
-        let done = self.run(&ask, value).await;
+        let done = self.run(&ask, value, Typist::default()).await;
         let field = ask.field.map(What::as_str).unwrap_or_default();
         let ms = started.elapsed().as_millis() as u64;
         match done {
@@ -442,12 +501,17 @@ impl Filler {
 
     /// What is refused before waiting on another fill or reaching the
     /// browser: a field this node does not fill, no target, an endpoint
-    /// that is not on this machine.
+    /// that is not on this machine. For computer use, which needs neither: a
+    /// login kept to named sites, or to its own, for an app is on none (the
+    /// hub refused it first).
     pub fn ready(&self, ask: &Ask) -> Result<(), FillError> {
-        what_fillable(ask.field.ok_or(FillError::NotAField)?)?;
-        // A login names where it may be filled: none named, nowhere.
-        if matches!(ask.field, Some(What::Login(_))) && ask.origins.is_empty() {
-            return Err(FillError::OriginMismatch);
+        let field = what_fillable(ask.field.ok_or(FillError::NotAField)?)?;
+        if ask.cua.is_some() {
+            return match field {
+                What::Card(_) => Err(FillError::NotAField),
+                What::Login(_) if !ask.allow_domains.is_empty() || !ask.origins.is_empty() => Err(FillError::OriginMismatch),
+                What::Login(_) => Ok(()),
+            };
         }
         ask.target.as_deref().ok_or(FillError::NoTarget)?;
         pinned(Url::parse(&self.endpoint).map_err(|_| FillError::NoBrowser)?).map(drop)
@@ -820,32 +884,54 @@ async fn fill_in(cdp: &mut Cdp, ask: &Ask, target: &str, field: What, value: &Ze
     // The page itself must be secure before anything in it is looked at.
     let top = frames.iter().find(|frame| frame.top).ok_or(FillError::Browser)?;
     if let What::Login(_) = field {
-        // A login's page is pinned to its origins before anything in it is
-        // looked at; so is the frame its field is in, once found.
+        // A login's page is held to the sites it may be filled on before
+        // anything in it is looked at; so is the frame its field is in, once
+        // found.
         login_place(&top.url, &ask.origins, &ask.allow_domains)?;
     } else if !secure_page(&top.url) {
         return Err(FillError::Insecure);
     }
     let located = locate(cdp, &candidates, ask.selector.as_deref()).await?;
     match field {
-        What::Login(_) => login_place(&located.url, &ask.origins, &ask.allow_domains)?,
+        What::Login(_) => login_frame(&located.url, &ask.origins, &ask.allow_domains)?,
         What::Card(_) if !secure_frame(&located.url) => return Err(FillError::Insecure),
         What::Card(_) => {}
     }
     put(cdp, &tab, &located, ask.frame.as_deref(), (ask.origins.as_slice(), ask.allow_domains.as_slice()), field, value).await
 }
 
-/// Whether a login may be filled into a document at `url`: on `https://`
-/// and on one of `origins` (or one's registrable domain). Never a loopback
-/// `http://` page, never a frame with no address of its own.
-/// As [`login_origin`], and within a login policy's narrowing (`allow`:
-/// the live host one of these or under one; never widened to its
-/// registrable domain).
+/// Whether a login may be filled into a page at `url`. With `allow` (the
+/// only sites its owner lets it be filled on): on `https://`, its host one of
+/// these or under one, never widened to its registrable domain; with
+/// `origins`, besides or alone, as [`login_origin`]. With neither, any
+/// secure page, as a card's ([`secure_page`]).
 pub fn login_place(url: &str, origins: &[String], allow: &[String]) -> Result<(), FillError> {
-    login_origin(url, origins)?;
-    if pill_vault_sync::domain::host_within(url, allow) { Ok(()) } else { Err(FillError::OriginMismatch) }
+    if allow.is_empty() && origins.is_empty() {
+        return if secure_page(url) { Ok(()) } else { Err(FillError::Insecure) };
+    }
+    if !allow.is_empty() {
+        if !Url::parse(url).is_ok_and(|url| url.scheme() == "https") {
+            return Err(FillError::NotHttps);
+        }
+        if !pill_vault_sync::domain::host_within(url, allow) {
+            return Err(FillError::OriginMismatch);
+        }
+    }
+    if origins.is_empty() { Ok(()) } else { login_origin(url, origins) }
 }
 
+/// As [`login_place`], of a frame in such a page: where no site is named,
+/// one with no address of its own too ([`secure_frame`]).
+pub fn login_frame(url: &str, origins: &[String], allow: &[String]) -> Result<(), FillError> {
+    if allow.is_empty() && origins.is_empty() {
+        return if secure_frame(url) { Ok(()) } else { Err(FillError::Insecure) };
+    }
+    login_place(url, origins, allow)
+}
+
+/// Whether a page is on one of a login's own sites (`origins`, or one's
+/// registrable domain): on `https://`. Never a loopback `http://` page,
+/// never a frame with no address of its own.
 pub fn login_origin(url: &str, origins: &[String]) -> Result<(), FillError> {
     pill_vault_sync::domain::origin_allowed(url, origins).map_err(|refused| match refused {
         pill_vault_sync::domain::OriginRefusal::NotHttps => FillError::NotHttps,
@@ -1231,13 +1317,13 @@ async fn top_url(cdp: &mut Cdp, tab: &Tab) -> Result<String, FillError> {
     tree["frameTree"]["frame"]["url"].as_str().map(str::to_owned).ok_or(FillError::Browser)
 }
 
-/// A login's field: its live document on one of the login's origins and a
-/// secure context, its input of a type and purpose for the field, then
-/// typed in as a card's text field is.
+/// A login's field: its live document one it may be filled in and a secure
+/// context, its input of a type and purpose for the field, then typed in as
+/// a card's text field is.
 #[allow(clippy::too_many_arguments)]
 async fn put_login(cdp: &mut Cdp, tab: &Tab, located: &Located, frame: Option<&str>, (origins, allow): (&[String], &[String]), field: LoginField, described: &Described, value: &Zeroizing<String>) -> Result<(), FillError> {
     // The document as it is now: it may have navigated since.
-    login_place(&described.url, origins, allow)?;
+    login_frame(&described.url, origins, allow)?;
     if !described.secure_context {
         return Err(FillError::Insecure);
     }
@@ -1265,7 +1351,8 @@ async fn put_login(cdp: &mut Cdp, tab: &Tab, located: &Located, frame: Option<&s
         text.push_str(value.trim());
     }
     login_place(&top_url(cdp, tab).await?, origins, allow)?;
-    type_in(cdp, tab, located, &described.url, FillError::OriginMismatch, &text).await
+    let moved = if origins.is_empty() && allow.is_empty() { FillError::Insecure } else { FillError::OriginMismatch };
+    type_in(cdp, tab, located, &described.url, moved, &text).await
 }
 
 /// Type `text` into a text field as a person types, once its own frame

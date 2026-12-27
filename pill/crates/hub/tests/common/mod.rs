@@ -1345,13 +1345,18 @@ impl StandIn {
         carries: Carries,
         sandbox: Option<&str>,
     ) -> Greeted {
-        Self::hello_saying(address, node, key, live, sends_bodies, features, capacity, carries, sandbox, None).await
+        Self::hello_saying(address, node, key, live, sends_bodies, features, capacity, carries, sandbox, None, &[]).await
     }
 
     /// Dials and says hello with `features`, saying its machine's system is
     /// `os` (`Ubuntu 24.04`, `macOS 27`), as a real node's hello does.
     pub async fn hello_os(address: &str, node: &str, key: &str, features: &[&str], os: &str) -> Greeted {
-        Self::hello_saying(address, node, key, None, false, features, None, Carries::default(), None, Some(os)).await
+        Self::hello_saying(address, node, key, None, false, features, None, Carries::default(), None, Some(os), &[]).await
+    }
+
+    /// Dials and says hello with `features`, as a node that runs `jobs` still.
+    pub async fn hello_running(address: &str, node: &str, key: &str, features: &[&str], jobs: &[pill_proto::JobId]) -> Greeted {
+        Self::hello_saying(address, node, key, None, false, features, None, Carries::default(), None, None, jobs).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1366,6 +1371,7 @@ impl StandIn {
         carries: Carries,
         sandbox: Option<&str>,
         os: Option<&str>,
+        jobs: &[pill_proto::JobId],
     ) -> Greeted {
         let (mut socket, _) = tokio_tungstenite::connect_async(address).await.expect("the hub's port");
         let node = NodeId::parse(node).expect("a node's id");
@@ -1374,7 +1380,7 @@ impl StandIn {
             computer_use: None,
             capacity,
             sandbox: sandbox.map(str::to_owned),
-            jobs: Vec::new(),
+            jobs: jobs.to_vec(),
             binary_version: None,
             protocol_version: None,
             capabilities: Vec::new(),
