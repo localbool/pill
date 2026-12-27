@@ -2909,6 +2909,11 @@ html[data-mode="paper"] .u-toasts {
   line-clamp: 2;
   overflow-wrap: anywhere;
 }
+/* `data: { full: "1" }`: news nothing else on the page may say again, read whole however many lines it takes. */
+.u-toast-card[data-full="1"] :is(.u-toast-t, .u-toast-s) {
+  -webkit-line-clamp: none;
+  line-clamp: none;
+}
 /* A bar for work under way, in the body: what is done, never how long the toast has left. */
 .u-toast-prog {
   display: flex;
@@ -3512,13 +3517,17 @@ html[data-u-at="phone"] .u-confirm > .u-sheet-f {
   padding: 4px 16px 4px;
 }
 /* Why the action was refused: read as the words above it are, in the text's own colour beside the fault mark, never a
-   second line of grey; 12px under the lead, none where it stands alone (a refusal for good has no lead). */
+   second line of grey; 12px under the lead or the list of what stops, none where it stands alone (a refusal for good
+   has no lead). */
 .u-confirm .u-sheet-b > .u-note.fault {
   margin: 0;
   color: var(--u-text);
   font: var(--u-t-read);
 }
 .u-confirm .u-sheet-b > .u-sheet-d + .u-note.fault {
+  margin-top: 12px;
+}
+.u-confirm .u-sheet-b > .us-stops + .u-note.fault {
   margin-top: 12px;
 }
 /* "Nothing uses it now." between the two, the same 12px over it and under it: the kit's reset takes the padding it has on

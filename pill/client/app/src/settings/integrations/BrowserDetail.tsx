@@ -11,9 +11,9 @@
 
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { Confirm, Spin, toast } from "../../kit";
+import { Confirm, Spin, dismissToast, toast } from "../../kit";
 import { useRows } from "../../sync";
-import { LDanger, LPage, LRow, LRows, LSection } from "../DetailParts";
+import { LDanger, LEmpty, LPage, LRow, LRows, LSection } from "../DetailParts";
 import type { GoTo } from "../areaPage";
 import { asSentence, plainWords } from "../../shell/refusals";
 import { browserIdOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftSays, noteTested, pairPoll, pairStep, profilesOf, testProfiles, useCatalog, useMachines } from "./api";
@@ -109,19 +109,38 @@ export interface Stopped {
   ok: string;
 }
 
+/** Who is gone, by name, and who is not (`names`): "Chrome is disconnected. Dia is still connected." */
+function standSays(gone: readonly Gone[], names: string): string {
+  const are = (n: string) => (n.includes(" and ") ? "are" : "is");
+  const done = gone.flatMap((g) => g.names || []).join(" and ");
+  return `${done ? `${done} ${are(done)} disconnected. ` : ""}${names} ${are(names)} still connected.`;
+}
+
 /**
  * Where Disconnect stopped with some already disconnected: those by name, `names` still connected, and any sign-in left
  * behind; then why alone. `reason`: plain words, or "" where the hub gave none.
  */
 export function stoppedSays(gone: readonly Gone[], names: string, reason: string): Stopped {
-  const are = (n: string) => (n.includes(" and ") ? "are" : "is");
-  const done = gone.flatMap((g) => g.names || []).join(" and ");
   return {
-    lead: `${done ? `${done} ${are(done)} disconnected. ` : ""}${names} ${are(names)} still connected.${leftAcross(gone, true)}`,
+    lead: `${standSays(gone, names)}${leftAcross(gone, true)}`,
     why: reason ? asSentence(reason) : `${names} did not disconnect.`,
     ok: `Disconnect ${names}`,
   };
 }
+
+/**
+ * A refusal that came once the confirm was closed (Cancel, or the page left, while it ran), as a toast: how things
+ * stand, then any sign-in left behind and why. `name`: Your Browser, where nothing had gone yet.
+ */
+export function refusedSays(name: string, gone: readonly Gone[], names: string, reason: string): { text: string; subtitle?: string; heard: string } {
+  const text = gone.length ? standSays(gone, names) : `${name} did not disconnect.`;
+  const subtitle = [leftAcross(gone, true).trim(), reason ? asSentence(reason) : ""].filter(Boolean).join(" ");
+  return { text, ...(subtitle ? { subtitle } : {}), heard: [text, subtitle].filter(Boolean).join(" ") };
+}
+/** That toast's id: taken down once the confirm, which says the same, is opened again. */
+const REFUSED_TOAST = "your-browser-refused";
+/** Longer than a word's: where the page was left, nothing else says it. */
+const REFUSED_MS = 10_000;
 
 // ------------------------------------------------------------------ the page
 
@@ -238,6 +257,10 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
   const [stopped, setStopped] = createSignal<Stopped | null>(null);
   /** What went before it stopped, kept while the confirm is open: a second refusal, or the end, says it too. */
   let gone: Gone[] = [];
+  /** A refusal that came with the confirm closed, kept until it is opened once: the connections that press was over. */
+  let unseen: ReadonlySet<string> | null = null;
+  let left = false;
+  onCleanup(() => (left = true));
   const [busy, setBusy] = createSignal(false);
   /** The browsers' machines; with none paired and no Dia, the connection's own. */
   const host = () => {
@@ -248,7 +271,8 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
   const groups = () => stopsWith([...new Set(props.sides.flatMap((s) => placesUsing(places(), rows.policies(), s.e.id, s.ps).map((pl) => pl.name)))], wakes());
   const leave = async () => {
     setBusy(true);
-    for (const s of props.sides) {
+    const over = props.sides;
+    for (const s of over) {
       const names = browsersSay([s]);
       const one = s.ps.length === 1;
       const at = one ? machineIn(machines(), profileMachine(s.k, s.ps[0]!)) : host();
@@ -259,14 +283,19 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
         const reason = plainWords(a.reason, "");
         const part = gone.length ? stoppedSays(gone, names, reason) : null;
         setStopped(part);
-        return void setWhy(part?.why ?? (reason || "Not disconnected"));
+        setWhy(part?.why ?? (reason || "Not disconnected"));
+        if (left || !asking()) {
+          unseen = new Set(over.map((x) => x.k.id));
+          toast({ id: REFUSED_TOAST, ...refusedSays(e().name, gone, names, reason), tone: "fault", duration: REFUSED_MS, data: { full: "1" } });
+        }
+        return;
       }
       gone.push({ names, one, left: leftSays(a, at, one) });
     }
-    const left = leftAcross(gone);
+    const behind = leftAcross(gone);
     setBusy(false);
     setAsking(false);
-    toast(left ? `${e().name} disconnected.${left}` : `${e().name} disconnected`);
+    toast(behind ? `${e().name} disconnected.${behind}` : `${e().name} disconnected`);
     props.go("integrations");
   };
 
@@ -296,29 +325,31 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
         </LRows>
       </LSection>
       <LSection name="Profiles" id="int-profiles" action={can() ? { label: "Add browser", add: true, onPress: () => openSetup({ integration: e().id }) } : undefined}>
-        <LRows label="Profiles">
-          <For each={listed()} keyed={(r) => r.key}>
-            {(r) => {
-              const side = () => props.sides.find((s) => s.e.id === r().integration);
-              const s = () => {
-                const x = side();
-                const p = r().p;
-                return x && p ? profileState(x.e, x.k, p, machines(), browserOnline(x.e.id, p)) : { word: x?.h.word ?? "", fault: !!x?.h.fault, detail: x ? statusShort(x.h) : "" };
-              };
-              const slug = () => r().slug;
-              return (
-                <LRow
-                  name={r().name}
-                  line={withReason(machineName(machines(), r().node), s().detail) || undefined}
-                  value={s().word || undefined}
-                  fault={s().fault}
-                  onOpen={slug() ? () => props.go("integrations", [r().integration, slug()!]) : undefined}
-                  detailKey={`intp:${r().key}`}
-                />
-              );
-            }}
-          </For>
-        </LRows>
+        <Show when={listed().length} fallback={<LEmpty text="None paired yet" />}>
+          <LRows label="Profiles">
+            <For each={listed()} keyed={(r) => r.key}>
+              {(r) => {
+                const side = () => props.sides.find((s) => s.e.id === r().integration);
+                const s = () => {
+                  const x = side();
+                  const p = r().p;
+                  return x && p ? profileState(x.e, x.k, p, machines(), browserOnline(x.e.id, p)) : { word: x?.h.word ?? "", fault: !!x?.h.fault, detail: x ? statusShort(x.h) : "" };
+                };
+                const slug = () => r().slug;
+                return (
+                  <LRow
+                    name={r().name}
+                    line={withReason(machineName(machines(), r().node), s().detail) || undefined}
+                    value={s().word || undefined}
+                    fault={s().fault}
+                    onOpen={slug() ? () => props.go("integrations", [r().integration, slug()!]) : undefined}
+                    detailKey={`intp:${r().key}`}
+                  />
+                );
+              }}
+            </For>
+          </LRows>
+        </Show>
       </LSection>
       <LSection name="Access" id="int-access">
         <AccessRows
@@ -346,8 +377,12 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
       <LDanger
         label={`Disconnect ${e().name}`}
         onPress={() => {
-          // Cancelled and opened again while it runs: it is the same disconnect, and its end still says what was left.
-          if (!busy()) {
+          // Cancelled and opened again while it runs: it is the same disconnect, and its end still says what was left. One
+          // refused while this was closed says so now, unless a browser was connected since: that is another disconnect.
+          const news = unseen && props.sides.every((s) => unseen!.has(s.k.id));
+          unseen = null;
+          dismissToast(REFUSED_TOAST);
+          if (!busy() && !news) {
             setWhy("");
             setStopped(null);
             gone = [];

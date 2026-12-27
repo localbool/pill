@@ -171,12 +171,15 @@ export function machineFacts(e: Pick<Entry, "tier"> & Partial<Pick<Entry, "raw">
 /**
  * The account a profile signs in as, or "" where its label only says again what the page's title and Machine row do: a
  * Dia is "Dia on Studio server" ("Dia Browser on …" from its older sheet), titled Dia, its Machine Studio server.
+ * Where the integration is its machine's own (`local`: it has no account), Pill writes that label itself as it is
+ * allowed, by the machine's name then: a machine renamed since keeps the old one there, so any name after "on" is the
+ * Machine row's to say. Every other label ("Client work"), and every label under a name the member gave, stays.
  * `loaded`: the machines have come; until then such a label waits, so its row never comes and goes.
  */
-export function accountSays(e: Pick<Entry, "id" | "name">, p: Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label">>, machine: string | undefined, loaded = true): string {
+export function accountSays(e: Pick<Entry, "id" | "name" | "local">, p: Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label">>, machine: string | undefined, loaded = true): string {
   const label = p.account_label ?? "";
   const titles = p.name === backendName(e) ? [p.name, e.name] : [p.name];
-  return titles.some((t) => (machine ? label === `${t} on ${machine}` : !loaded && label.startsWith(`${t} on `))) ? "" : label;
+  return titles.some((t) => (machine && !e.local ? label === `${t} on ${machine}` : (machine || !loaded) && label.startsWith(`${t} on `))) ? "" : label;
 }
 
 /** Assistant auto re-sign-in on a profile's page: on for the whole integration, for this profile alone, or off. */

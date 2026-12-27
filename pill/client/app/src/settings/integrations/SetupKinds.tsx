@@ -2943,6 +2943,9 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
   // The tool is not on the machine yet: nothing can be allowed until it is, so the sheet offers to install it (with
   // the member's yes, never on open: "Runs on" and "Can do" are still theirs to choose) and stops checking by itself.
   const [notInstalled, setNotInstalled] = createSignal(false, { ownedWrite: true });
+  // Its install went through and the check after it still did not find it: "Not found", where one never put there (an
+  // install that failed, too) is "Not installed".
+  const [notFound, setNotFound] = createSignal(false, { ownedWrite: true });
   const [installing, setInstalling] = createSignal(false, { ownedWrite: true });
   const [probeError, setProbeError] = createSignal("", { ownedWrite: true });
   // Whether the last check said how the permissions stand: it passed, or macOS refused it. Until one does, or where one
@@ -2999,6 +3002,7 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
     // Found now after an install that failed (or one made by hand on the machine): that failure no longer stands.
     const found = a.ok || !isNotInstalledReason(a.reason);
     if (found && notInstalled() && x.stage() === "failed") x.to("idle");
+    if (found) setNotFound(false);
     setAnswered(a.ok || isPermissionReason(a.reason));
     setNotAsked(false);
     setRefusal(a.ok ? "" : a.reason);
@@ -3008,7 +3012,10 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
         setNotInstalled(true);
         setProbeError("");
         // Installed a moment ago and still not found: said once, never checked again in a loop.
-        if (o.afterInstall) x.to("failed", `The tool for ${name} was installed, but still could not be found on ${x.hostName()}.`);
+        if (o.afterInstall) {
+          setNotFound(true);
+          x.to("failed", `The tool for ${name} was installed, but still could not be found on ${x.hostName()}.`);
+        }
         return;
       }
       setNotInstalled(false);
@@ -3044,6 +3051,7 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
     // A probe from before the install would answer "not installed" over it.
     probes++;
     setInstalling(true);
+    setNotFound(false);
     setProbeError("");
     const gen = x.gen();
     let err: string;
@@ -3089,6 +3097,7 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
       busy = false;
       setAllowed({});
       setNotInstalled(false);
+      setNotFound(false);
       setProbeError("");
       setAnswered(false);
       setNotAsked(false);
@@ -3209,7 +3218,7 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
       </Show>
       <LRows label={`What ${name} needs on ${x.hostName()}`}>
         <Show when={notInstalled()}>
-          <LRow name={`Tool for ${name}`} line={`On ${x.hostName()}`} value="Not installed" />
+          <LRow name={`Tool for ${name}`} line={`On ${x.hostName()}`} value={notFound() ? "Not found" : "Not installed"} />
         </Show>
         <For each={ids}>
           {(id) => {

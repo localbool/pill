@@ -500,7 +500,7 @@ test("#25097 m3: the kit's Confirm draws no lead, and is described by none, wher
 
 test("Disconnect is last, and its confirm lists what stops", () => {
   assert.deepEqual(D.leaveSays(byId("github"), 2, "Mac Studio"), { title: "Disconnect GitHub?", lead: "Its 2 sign-ins are removed from Mac Studio.", ok: "Disconnect" });
-  assert.deepEqual(D.leaveSays(byId("agent-browser"), 0, "Mac Studio"), { title: "Remove Web Browser?", lead: "It is removed from Mac Studio.", ok: "Remove" });
+  assert.deepEqual(D.leaveSays(byId("agent-browser"), 0, "Mac Studio"), { title: "Remove Web Browser?", lead: "This removes it from Mac Studio.", ok: "Remove" });
   assert.equal(D.leaveSays(byId("your-browser"), 2, "Sam's MacBook Pro").lead, "Its 2 pairings are revoked, and work agents have open there stops. The extension stays in each browser until you remove it there.");
   assert.match(detail, /<StopsRows groups=\{groups\(\)\} \/>/);
   assert.match(detail, /\{ name: "Integrations", items: props\.along\.map\(\(x\) => x\.name\) \}/);

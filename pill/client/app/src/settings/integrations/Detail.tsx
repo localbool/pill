@@ -221,7 +221,7 @@ export function leaveSays(e: Pick<Entry, "auth" | "name">, n: number, host: stri
   let lead: string;
   if (e.auth === "extension_pair" && n)
     lead = `${n === 1 ? `Its pairing is revoked on ${host}` : `Its ${n} pairings are revoked`}, and work agents have open there stops. The extension stays in ${n === 1 ? "the" : "each"} browser until you remove it there.`;
-  else lead = n ? `${n === 1 ? "Its sign-in is" : `Its ${n} sign-ins are`} removed from ${host}.` : `It is removed from ${host}.`;
+  else lead = n ? `${n === 1 ? "Its sign-in is" : `Its ${n} sign-ins are`} removed from ${host}.` : `This removes it from ${host}.`;
   return { title: `${verb} ${e.name}?`, lead, ok: verb };
 }
 

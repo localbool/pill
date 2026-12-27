@@ -212,8 +212,15 @@ test("#25712: what LocalKind draws while the tool is missing, and that only its 
   assert.doesNotMatch(effect, /installAndCheck|x\.install\(/, "never installed on open or on a switch of machine");
   assert.equal((body.match(/installAndCheck\(\)/g) ?? []).length, 1, "installAndCheck runs from the button alone");
   // Truthful structured values while it is missing, never "Not allowed yet" or the System Settings words.
-  for (const w of ['value="Not installed"', '"Install first"', "name={`Tool for ${name}`} line={`On ${x.hostName()}`}", '<Wait label="Installing">', "`Installing the tool for ${name} on ${x.hostName()}.`", '"its check did not pass"'])
+  for (const w of ['value={notFound() ? "Not found" : "Not installed"}', '"Install first"', "name={`Tool for ${name}`} line={`On ${x.hostName()}`}", '<Wait label="Installing">', "`Installing the tool for ${name} on ${x.hostName()}.`", '"its check did not pass"'])
     assert.ok(body.includes(w), w);
+  // "Not found" is the check after an install's alone: let go as the next install starts, the tool is found or another
+  // machine is chosen, so an install that failed reads "Not installed" (both seen: your-browser-unified-e2e).
+  assert.equal((body.match(/setNotFound\(true\)/g) ?? []).length, 1);
+  assert.match(body, /if \(o\.afterInstall\) \{\s*setNotFound\(true\);\s*x\.to\("failed", /);
+  assert.match(body, /if \(found\) setNotFound\(false\);/);
+  assert.match(body, /setInstalling\(true\);\s*setNotFound\(false\);/);
+  assert.match(body, /setNotInstalled\(false\);\s*setNotFound\(false\);\s*setProbeError\(""\);\s*setAnswered\(false\);/, "another machine");
   assert.ok(body.includes('if (ready() || unknown() || notInstalled()) return "";'), "the rows and the button say it: no sentence under them, nor System Settings words, while it is missing");
 });
 

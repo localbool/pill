@@ -559,7 +559,7 @@ test("S8: the folded row's arrow turns over where it stands, on a desktop, an iP
 });
 
 test("S8: on a phone a place's access stands on the sheet's own edges, in line with its title", opts, async () => {
-  const row = `document.querySelector('ul[aria-label="Access by place"] button[aria-label="GitHub in Cobalt"]')`;
+  const row = `document.querySelector('ul[aria-label="Access by place"] button[aria-label^="GitHub in Cobalt: "]')`;
   const sheet = `document.querySelector('.um-int-sheet')`;
   try {
     await frameAs("phone");
@@ -588,7 +588,7 @@ test("S8: a place's access changed gives the keyboard back to its row, or to the
     const a = cmd("integration.set_access", { place: { kind: "project", project: cobalt }, integration_id: "github", all_profiles: on, max_capability_tier: "standard", profiles });
     assert.notEqual(a.ok ?? a.result?.ok, false, J(a));
   };
-  const ROW = `document.querySelector('ul[aria-label="Access by place"] button[aria-label="GitHub in Cobalt"]')`;
+  const ROW = `document.querySelector('ul[aria-label="Access by place"] button[aria-label^="GitHub in Cobalt: "]')`;
   const REST = `document.querySelector('.um-int-acc-g')`;
   const SHEET = `document.querySelector('.um-int-sheet')`;
   const FLIP = `${SHEET}?.querySelector('[role=switch]')`;

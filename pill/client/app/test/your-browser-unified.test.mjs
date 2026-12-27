@@ -487,6 +487,18 @@ test("Disconnect says what every browser left behind, and who is still connected
   assert.equal(BD.stoppedSays([{ names: "", one: false, left: "" }], "Dia", "").lead, "Dia is still connected.");
 });
 
+test("a refusal that came with the confirm closed says how things stand, what was left and why, as the confirm does", () => {
+  const chrome = { names: "Chrome", one: true, left: " Its sign-in is still on Mac Studio, which is not connected." };
+  const [text, left] = ["Chrome is disconnected. Dia is still connected.", "Chrome's sign-in is still on Mac Studio, which is not connected."];
+  const says = (gone, names, reason) => BD.refusedSays("Your Browser", gone, names, reason);
+  assert.deepEqual(says([chrome], "Dia", "Mac Studio is away"), { text, subtitle: `${left} Mac Studio is away.`, heard: `${text} ${left} Mac Studio is away.` });
+  assert.equal(BD.stoppedSays([chrome], "Dia", "").lead, `${text} ${left}`, "the confirm's own words");
+  assert.deepEqual(says([{ ...chrome, left: "" }], "Dia", ""), { text, heard: text }, "nothing left and no reason: how things stand is all of it");
+  // Nothing had gone: the whole of it still stands, and why where the hub said.
+  assert.deepEqual(says([], "Chrome", "Mac Studio is away"), { text: "Your Browser did not disconnect.", subtitle: "Mac Studio is away.", heard: "Your Browser did not disconnect. Mac Studio is away." });
+  assert.deepEqual(says([], "Chrome", ""), { text: "Your Browser did not disconnect.", heard: "Your Browser did not disconnect." });
+});
+
 test("a browser's name is said as it is, whatever is in it", () => {
   for (const name of ["Cash$", "$&", "$'", "$1"]) {
     const gone = { names: name, one: true, left: " Its sign-in is still on Mac Studio, which is not connected." };
@@ -541,7 +553,16 @@ test("Dia's Account is left out where it says the page's title and Machine row a
   const says = (e, name, account_label, machine = "Mac Studio", loaded = true) => P.accountSays(e, { name, account_label }, machine, loaded);
   assert.equal(says(DIA, "Dia", "Dia on Mac Studio"), "");
   assert.equal(says(DIA, "Dia", "Dia Browser on Mac Studio"), "", "as its older sheet named it");
-  assert.equal(says(DIA, "Dia", "Dia on MacBook"), "Dia on MacBook", "another machine's name is not the Machine row's");
+  // A machine renamed since keeps its old name in the label Pill wrote (`node.rename` changes the machine's row alone).
+  assert.equal(says(DIA, "Dia", "Dia on Old Mac"), "", "its machine's old name");
+  assert.equal(says(DIA, "Dia", "Dia Browser on Old Mac"), "", "its older sheet's, renamed since");
+  assert.equal(says(DIA, C.shownProfileName("dia", { name: "Old Mac", account_label: "Dia Browser on Old Mac" }), "Dia Browser on Old Mac"), "", "and its profile named after that machine");
+  for (const own of ["Client work", "Dia", "Dia for client work", "sam@example.com"]) assert.equal(says(DIA, "Dia", own), own, "a label the member chose");
+  assert.equal(says(DIA, "Work", "Dia on Old Mac"), "Dia on Old Mac", "under a name the member gave, as it was written");
+  // Only where Pill writes the label: another integration's is the account that answered.
+  const GH = C.entryOf(CAT, "github");
+  assert.ok(DIA.local && !GH.local);
+  assert.equal(says(GH, "GitHub", "GitHub on Northfield"), "GitHub on Northfield");
   assert.equal(says(DIA, "Work", "Dia on Mac Studio"), "Dia on Mac Studio", "a name the member gave: the title does not say Dia");
   assert.equal(says(DIA, "Dia", "Dia on Mac Studio", ""), "Dia on Mac Studio", "no Machine row to say it");
   assert.equal(says(DIA, "Dia", "Dia on Mac Studio", "", false), "", "its machines not read yet: it waits, never comes and goes");

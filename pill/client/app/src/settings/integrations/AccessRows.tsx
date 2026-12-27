@@ -71,7 +71,7 @@ export function AccessRows(props: {
       class={p.under ? "um-int-acc-u" : undefined}
       line={accessInRow(p.x.says).line}
       value={accessInRow(p.x.says).value}
-      label={`${props.of} in ${p.x.pl.name}`}
+      label={`${props.of} in ${p.x.pl.name}: ${p.x.says}`}
       data={{ "data-acc-place": p.x.pl.key }}
       onOpen={() => {
         const key = p.x.pl.key;
@@ -89,7 +89,7 @@ export function AccessRows(props: {
           <button type="button" class="us-row um-int-acc-g" aria-expanded={open() ? "true" : "false"} onClick={() => setOpen(!open())}>
             <LWords name={whoWords(g().same, g().apart.length > 0)} line={accessInRow(g().says).line} />
             <span class="us-row-e">
-              <span class="us-row-v">{accessInRow(g().says).value}</span>
+              <Show when={accessInRow(g().says).value}>{(v) => <span class="us-row-v">{v()}</span>}</Show>
               <Ic i="i-down" class="ic s" />
             </span>
           </button>
