@@ -13,7 +13,8 @@
 #             tests on the release build, assembleDebug, assembleRelease (R8-minified, unsigned), each release dex checked
 #             for what is only reached by reflection (scripts/check-release-dex.sh: WorkDatabase_Impl, Startup, Glance's
 #             SessionWorker, the widgets), and foss for Google's code (scripts/check-foss-apk.sh)
-#   contract  pill/mobile: the store-hardening and widgets-contract tests, the widget assets current
+#   contract  the brand icon gate (pill/scripts/check-brand-icons.mjs: the widget and share assets current, and the rest),
+#             pill/mobile: the store-hardening and widgets-contract tests
 #
 # Each part prints `== <part>: ok` or stops the run with its failure.
 set -euo pipefail
@@ -126,7 +127,8 @@ PY
 fi
 
 if want contract; then
-  step "contract: store-hardening, widgets-contract, widget assets"
-  (cd "$PILL/mobile" && node scripts/gen-widget-assets.mjs --check && node --test --test-reporter=spec scripts/store-hardening.test.mjs scripts/widgets-contract.test.mjs)
+  step "contract: brand icons, store-hardening, widgets-contract"
+  node "$PILL/scripts/check-brand-icons.mjs"
+  (cd "$PILL/mobile" && node --test --test-reporter=spec scripts/store-hardening.test.mjs scripts/widgets-contract.test.mjs)
   echo "== contract: ok"
 fi

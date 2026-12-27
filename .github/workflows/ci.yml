@@ -381,21 +381,15 @@ jobs:
       # masters keep the style's rules, the sprite and the phone glyphs are what
       # they draw, and no symbol, inline <svg>, icon set or CSS mask is drawn
       # outside them (inventory/outside-sprite.json names what may be, and why).
-      - name: Icon system
-        run: |
-          set -euo pipefail
-          node --test --test-reporter=spec assets/brand/icon-system/tools/icon-tools.test.mjs pill/mobile/scripts/sprite-glyph.test.mjs
-          node assets/brand/icon-system/tools/check-icons.mjs
-          node assets/brand/icon-system/tools/build.mjs --check
-          node assets/brand/icon-system/tools/audit-icons.mjs --check-coverage
-          node pill/mobile/scripts/gen-widget-assets.mjs --check
-          node pill/mobile/scripts/gen-share-assets.mjs --check
+      # The committed integrations roster and icons are what the plugins say, and
+      # every integration has one. The gate every release runs too (release.yml's
+      # brand-icons, pill-redpill-release, the mobile builds, the merge train).
+      # Before the build below, whose own roster step only checks under CI.
+      - name: Brand icons
+        run: node pill/scripts/check-brand-icons.mjs
       - name: Web app (typecheck and build)
         run: |
           set -euo pipefail
-          # Before the build: the committed roster and icons are what the plugins say
-          # (the build's own step only checks under CI, and writes elsewhere).
-          node pill/client/app/tools/gen-integrations-roster.mjs --check
           npm --prefix pill/client/app ci --ignore-scripts --no-audit --no-fund
           npm --prefix pill/client/app run build
       # Every test file that drives no browser and starts no hub, picked by

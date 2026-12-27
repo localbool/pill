@@ -416,6 +416,27 @@ test("iOS declares its standard encryption and the relay's anonymous analytics",
   }
 });
 
+/** A stand-in for the brand icon gate in the copy at `root`: says it ran, and fails when `STUB_ICONS` is `off`. */
+function brandIconGate(root) {
+  mkdirSync(join(root, "pill/scripts"), { recursive: true });
+  writeFileSync(join(root, "pill/scripts/check-brand-icons.mjs"), 'console.log("brand icons checked", ...process.argv.slice(2));\nif (process.env.STUB_ICONS === "off") process.exit(1);\n');
+}
+
+test("each app's build runs the brand icon gate first, and stops when it fails", (t) => {
+  for (const build of [(env) => iosBuild(t, { env }), (env) => androidBuild(t, [], env)]) {
+    const good = build({});
+    assert.equal(good.status, 0, good.output);
+    assert.ok(good.output.indexOf("brand icons checked\n") < good.output.indexOf("==> Syncing the web build"), good.output);
+    const off = build({ STUB_ICONS: "off" });
+    assert.equal(off.status, 1, off.output);
+    assert.match(off.output, /the brand icon gate failed/);
+    assert.doesNotMatch(off.output, /==> Syncing/);
+    assert.ok(!off.calls?.length && !off.gradle && !off.built?.length, "nothing built");
+  }
+  // The mobile checks run the same gate, with nothing left out.
+  assert.match(read("scripts/boat-mobile-check.sh"), /^  node "\$PILL\/scripts\/check-brand-icons\.mjs"$/m);
+});
+
 // `build-ios-ipa.sh`, run in a copy of its folders with stand-ins for the macOS tools.
 
 /** Runs the script with `args` and `env` (over a clean environment), from the folder above pill/ and by its relative
@@ -441,6 +462,7 @@ function iosBuild(t, { args = [], env = {}, failMethod = "", files = {}, relativ
   for (const name of ["root", "redpill-root"]) writeFileSync(join(root, `pill/crates/release/keys/${name}.json`), `the ${name}\n`);
   writeFileSync(join(root, "key.p8"), "KEY-CONTENTS");
   copyFileSync(join(MOBILE, "scripts/build-ios-ipa.sh"), join(mobile, "scripts/build-ios-ipa.sh"));
+  brandIconGate(root);
   for (const [rel, text] of Object.entries(files)) {
     mkdirSync(join(root, rel, ".."), { recursive: true });
     writeFileSync(join(root, rel), text);
@@ -1240,6 +1262,7 @@ function androidBuild(t, args = [], env = {}, apk = realZip({ "classes.dex": ota
     copyFileSync(join(MOBILE, "scripts", name), join(mobile, "scripts", name));
     chmodSync(join(mobile, "scripts", name), 0o755);
   }
+  brandIconGate(root);
   writeFileSync(join(root, "pill/client/app/dist/index.html"), "");
   if (!env.STUB_UNVERSIONED) writeFileSync(join(root, "pill/client/app/dist/pill-build.json"), STAMP);
   writeFileSync(join(root, "release.jks"), "");

@@ -27,6 +27,9 @@
 # from the tag on this commit: scripts/android-version.sh. PILL_ANDROID_VERSION_NAME and PILL_ANDROID_VERSION_CODE each
 # win over it. No tag is read unless asked: the version is then 1.0 (1), unless those variables say otherwise.
 #
+# Every build starts with the brand icon gate (pill/scripts/check-brand-icons.mjs), over the whole repository: an icon or a
+# mark that is not as its master stops it, and nothing skips that.
+#
 # Every build ends with scripts/check-elf-alignment.sh on its output: each 64-bit native library must be aligned for
 # 16 KB pages (Play's requirement from Android 15), or the build fails. PILL_ANDROID_SKIP_ELF_CHECK=1 skips it.
 #
@@ -82,6 +85,7 @@ fi
 export PILL_OTA_CHANNEL="$ota_channel"
 
 command -v npm >/dev/null || fail "npm not found: install Node 22.4 or newer"
+command -v node >/dev/null || fail "node not found: install Node 22.4 or newer"
 command -v java >/dev/null || fail "java not found: install a JDK (21)"
 [[ -f "$DIST/index.html" ]] || fail "no web build at $DIST: run \`npm ci && npm run build\` in pill/client/app first"
 [[ -d "$MOBILE/node_modules/@capacitor/android" ]] || fail "Capacitor is not installed: run \`npm ci\` in pill/mobile first"
@@ -109,6 +113,9 @@ if [[ "$flavor" == play ]] && ! grep -Eq '"app_version":"v?[0-9]+\.[0-9]+\.[0-9]
   [[ "$ota_channel" == stable && "$format" == apk && "$signed" == 0 ]] || fail "$unversioned"
   echo "build-android: warning: $unversioned" >&2
 fi
+
+echo "==> Checking the brand icons"
+node "$MOBILE/../scripts/check-brand-icons.mjs" || fail "the brand icon gate failed (above): repair it first; no build ships around it"
 
 echo "==> Syncing the web build into the Android app"
 (cd "$MOBILE" && npm run sync:android)

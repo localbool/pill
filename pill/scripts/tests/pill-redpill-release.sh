@@ -165,6 +165,18 @@ printf '{"version": "2026.12.1", "kernel_sha256": "%s", %s"rootfs_sha256": "%s",
   "$(sha "$d/vmlinux")" "$bz" "$(sha "$d/rootfs.img")" "$a" >"$d/manifest.json"
 PARTS
 
+# The brand icon gate alone is stood in for (check-brand-icons.test.mjs tests
+# it): FAKE_ICONS_RC is its exit code for this checkout, FAKE_ICONS_COMMIT_RC
+# for a commit laid out with --root. Any other node is the real one.
+real_node="$(command -v node)"
+cat >"$bin/node" <<STUB
+#!/usr/bin/env bash
+case "\$1" in */check-brand-icons.mjs) ;; *) exec '$real_node' "\$@" ;; esac
+echo "brand-icons \$* secrets=\${PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET-}\${R2_SECRET_ACCESS_KEY-}" >>"\$CALLS"
+if [ "\${2:-}" = --root ]; then echo "brand-icons-tree \$(ls "\$3" | tr '\n' ' ')" >>"\$CALLS"; exit "\${FAKE_ICONS_COMMIT_RC:-0}"; fi
+exit "\${FAKE_ICONS_RC:-0}"
+STUB
+
 cat >"$bin/pill-release" <<'EOF'
 #!/usr/bin/env bash
 # Stand-in pill-release: logs each call, does what the script relies on.
@@ -879,6 +891,27 @@ says_not "  ... not to GitHub" "$log" "--github-release"
 says_not "  ... the R2 secret never printed" "$tmp/out" "SECRETR2VALUE"
 says_not "  ... nor on stderr" "$tmp/err" "SECRETR2VALUE"
 says "  ... AWS_* are the R2 keys" "$log" "publish-env AWS_ACCESS_KEY_ID=AKIDTEST AWS_SESSION_TOKEN=unset AWS_PROFILE=unset AWS_DEFAULT_REGION=auto"
+says "  ... the commit it was built from past the brand icon gate" "$tmp/out" "icons:     $smoke_sha passes the brand icon gate"
+holds "  ... as that commit has it, before it is signed" sh -c 'grep -q "^brand-icons-tree pill " "$1" && [ "$(grep -n "^brand-icons-tree" "$1" | cut -d: -f1)" -lt "$(grep -n "^pill-release sign" "$1" | cut -d: -f1)" ]' _ "$log"
+holds "  ... handed no secret" sh -c '! grep "^brand-icons " "$1" | grep -vq " secrets=$"' _ "$log"
+for off in FAKE_ICONS_RC FAKE_ICONS_COMMIT_RC; do
+  : >"$log"
+  exits "brand icons: a publish that does not pass is refused ($off)" 1 env $off=1 R2_ACCESS_KEY_ID=a R2_SECRET_ACCESS_KEY=b R2_ENDPOINT=https://r2.test \
+    HOME="$tmp/home" PATH="$bin:$PATH" CALLS="$log" PILL_HARNESS_SMOKE_GIT="$smokegit" \
+    bash "$script" --pill-release "$bin/pill-release" --version 0.1.1-redpill.2 --changelog "$feed" --dist "$pubdist" --key "$key" --commit "$smoke_sha"
+  says "  ... saying so" "$tmp/err" "check-brand-icons.mjs (above): repair and commit it; nothing was built, signed or uploaded"
+  says_not "  ... nothing signed" "$log" "pill-release sign"
+done
+for how in --dry-run "--dry-run --build --allow-dirty" "--dry-run --dist $dist" "--print-job --allow-dirty" "--build --allow-dirty"; do
+  : >"$log"
+  # shellcheck disable=SC2086 # the flags split on purpose
+  exits "brand icons: ... and every other run (${how%% /*})" 1 env FAKE_ICONS_RC=1 R2_ACCESS_KEY_ID=a R2_SECRET_ACCESS_KEY=b R2_ENDPOINT=https://r2.test \
+    HOME="$tmp/home" PATH="$bin:$PATH" CALLS="$log" PILL_HOME_RUST="$bin/home-rust" FAKE_BOX="$tmp/box" \
+    PILL_TELEGRAM_API_ID=1 PILL_TELEGRAM_API_HASH=0123456789abcdef0123456789abcdef \
+    bash "$script" --pill-release "$bin/pill-release" --version 0.1.1-redpill.2 --changelog "$feed" --key "$key" $how
+  says "  ... at the gate" "$tmp/err" "brand icons: this checkout does not pass"
+  check "  ... nothing built or signed" sh -c "! grep -Eq '^(home-rust|pill-release sign)' '$log'"
+done
 : >"$log"
 exits "publish with a shell's AWS session set" 0 env R2_ACCESS_KEY_ID=R2KEY R2_SECRET_ACCESS_KEY=b R2_ENDPOINT=https://r2.test \
   AWS_ACCESS_KEY_ID=SHELLKEY AWS_SECRET_ACCESS_KEY=shellsecret AWS_SESSION_TOKEN=shelltoken AWS_PROFILE=orbix AWS_DEFAULT_REGION=me-central-1 \
@@ -1369,6 +1402,7 @@ holds "  ... its values" test -n "$recipe_vars"
 holds "  ... sourcing the script gives build_script" grep -q '^step=all; ver=0.1.1-redpill.2; ' "$tmp/recipe.sh"
 holds "  ... its output in the work folder, for the pull" grep -qF "out=$tmp/recipe/.pill-redpill-out;" "$tmp/recipe.sh"
 holds "  ... building build-release.sh linux" grep -qF 'bash scripts/build-release.sh --app-dist client/app/dist' "$tmp/recipe.sh"
+holds "  ... the brand icon gate before the web app's build" sh -c "i=\$(grep -n 'node scripts/check-brand-icons.mjs' '$tmp/recipe.sh' | cut -d: -f1); b=\$(grep -n 'npm --prefix client/app run build' '$tmp/recipe.sh' | cut -d: -f1); [ -n \"\$i\" ] && [ -n \"\$b\" ] && [ \"\$i\" -lt \"\$b\" ]"
 holds "  ... setup-musl.sh before build-release.sh" sh -c "m=\$(grep -n 'bash scripts/ci/setup-musl.sh' '$tmp/recipe.sh' | cut -d: -f1); b=\$(grep -n 'bash scripts/build-release.sh' '$tmp/recipe.sh' | cut -d: -f1); [ -n \"\$m\" ] && [ -n \"\$b\" ] && [ \"\$m\" -lt \"\$b\" ]"
 holds "  ... a script bash reads" bash -n "$tmp/recipe.sh"
 holds "  ... AG_CLIENT_SECRET_IN re-exported for pill-hub's build" grep -qF 'export PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET="$AG_CLIENT_SECRET_IN"' "$tmp/recipe.sh"
@@ -3098,8 +3132,8 @@ printf '%s\n' 'echo "chrome.sh secret=${PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRE
   'echo /fake/chrome-headless-shell' >"$gw/pill/client/sync/bench/chrome.sh"
 printf '%s\n' '#!/usr/bin/env bash' 'echo "npm $*" >>"$GATE_CALLS"' \
   'case "$*" in *" run build") echo "web build secrets=${PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET-<unset>}|${PILL_TELEGRAM_API_ID-<unset>}|${PILL_TELEGRAM_API_HASH-<unset>}" >>"$GATE_CALLS" ;; esac' >"$gb/npm"
-real_node="$(command -v node)"
 printf '%s\n' '#!/usr/bin/env bash' "[ \"\$1\" != -e ] || exec '$real_node' \"\$@\"" \
+  'if [ "$1" = scripts/check-brand-icons.mjs ]; then echo "icons $* secrets=${PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET-<unset>}|${PILL_TELEGRAM_API_ID-<unset>}|${PILL_TELEGRAM_API_HASH-<unset>}" >>"$GATE_CALLS"; exit "${ICONS_RC:-0}"; fi' \
   'echo "node CHROME=$CHROME $*" >>"$GATE_CALLS"' \
   'echo "node secret=${PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET-<unset>}" >>"$GATE_CALLS"' \
   'echo "node telegram=${PILL_TELEGRAM_API_ID-<unset>}${PILL_TELEGRAM_API_HASH-<unset>}${TELEGRAM_APP_CREDS_IN-<unset>}${TG_API_ID_IN-<unset>}${TG_API_HASH_IN-<unset>}" >>"$GATE_CALLS"' \
@@ -3117,7 +3151,12 @@ gate_build() { # [VAR=value...]: build_script app in $gw/pill with the stand-ins
   s="$(bash -c ". '$script'; ag_secret=''; ag_optout=0; version=0.1.1-redpill.2 sha=x app_version=x epoch=1 allow_missing=0 box_out='$gw/out' linux_mode=fast vm_need= vm_keys= rebuild_vm=0; build_script app")"
   (cd "$gw/pill" && env -u CHROME PATH="$gb:$PATH" GATE_CALLS="$tmp/gate-calls" "$@" bash -c "$s") >"$tmp/out" 2>"$tmp/err"
 }
+exits "brand icons: a tree that does not pass the gate is not built" 1 gate_build CHROME=/given/chrome ICONS_RC=1
+says "  ... saying so" "$tmp/err" "the brand icon gate failed (above); nothing was built"
+says_not "  ... the web app never built" "$tmp/gate-calls" "run build"
+holds "  ... nothing packed" test ! -e "$gw/out/app-dist.tar.gz"
 exits "boot gate: a web app that boots is packed" 0 gate_build CHROME=/given/chrome
+holds "  ... the brand icon gate, whole and handed no secret, just before the build" sh -c 'grep -B1 "run build$" "$1" | grep -qxF "icons scripts/check-brand-icons.mjs secrets=<unset>|<unset>|<unset>"' _ "$tmp/gate-calls"
 says "  ... the gate ran on the web app just built, on CHROME" "$tmp/gate-calls" "node CHROME=/given/chrome scripts/app-boot-gate.mjs --dist client/app/dist --json $gw/out/app-boot-gate.json"
 holds "  ... after the build" sh -c '[ "$(grep -n "npm --prefix client/app run build" "$1" | cut -d: -f1)" -lt "$(grep -n "app-boot-gate.mjs" "$1" | cut -d: -f1)" ]' _ "$tmp/gate-calls"
 says_not "  ... no Chrome fetched with CHROME set" "$tmp/gate-calls" "chrome.sh"

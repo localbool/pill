@@ -276,6 +276,11 @@
 #      it, so the web app bundles the same notes
 #   3. the key there, and (to publish) the R2 keys and aws there: checked,
 #      not yet read
+#   3a. the brand icon gate (pill/scripts/check-brand-icons.mjs): every icon
+#      and mark in this checkout is as its master, and in --dist's --commit
+#      when that is not what is checked out. Every run past --print-next has
+#      it, a dry run and --print-job too, and no flag skips it; the build on
+#      the builder runs it again on the tree it was sent, before the web app
 #   4. the build on the builder (and here, --include-macos), unless --dist.
 #      With it the Isolated VM's guest images, aarch64 and x86_64
 #      (PILL_VM_IMAGE_ARCHES), for `pill-node vm image install --release`
@@ -1158,6 +1163,11 @@ fi
 if [ "$step" != linux ]; then
   npm --prefix client/sync ci --ignore-scripts --no-audit --no-fund
   npm --prefix client/app ci --ignore-scripts --no-audit --no-fund
+  # The brand icon gate, on the tree that came (its assets/ beside pill/) and
+  # is about to be built: the release's own files are never made without it,
+  # whoever asked for this build.
+  env -u PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET -u PILL_TELEGRAM_API_ID -u PILL_TELEGRAM_API_HASH node scripts/check-brand-icons.mjs >&2 \
+    || { echo "pill-redpill-release: the brand icon gate failed (above); nothing was built" >&2; exit 1; }
   # The web app's build runs its dependencies' code: handed none of the
   # secrets, as chrome.sh and the boot gate below are not.
   env -u PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET -u PILL_TELEGRAM_API_ID -u PILL_TELEGRAM_API_HASH npm --prefix client/app run build
@@ -1743,6 +1753,33 @@ if [ "$print_job" = 0 ] && { [ "$build" = 1 ] || [ "$include_macos" = 1 ]; }; th
   fi
 fi
 unset TELEGRAM_APP_CREDS_IN TG_API_ID_IN TG_API_HASH_IN PILL_TELEGRAM_API_ID PILL_TELEGRAM_API_HASH
+
+# --- 3a. The brand icons, before anything is built or signed. ---
+
+# Every icon and mark as its master (pill/scripts/check-brand-icons.mjs, which
+# CI runs too), in every run past --print-next, with no flag to skip it: a
+# violation is repaired, never shipped around. Of this checkout, and of the
+# commit --dist was built from when that is not what is checked out here, laid
+# out from Git and checked by its own tools. A commit not in this checkout
+# cannot be: a publish of one is refused by the harness smoke gate, before
+# anything is signed. None of this run's secrets are handed to it.
+command -v node >/dev/null 2>&1 || die "node is needed (pill/scripts/check-brand-icons.mjs)"
+icon_gate() { # what [--root dir]
+  local what="$1"
+  shift
+  env -u PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET -u R2_ACCESS_KEY_ID -u R2_SECRET_ACCESS_KEY node "$repo/pill/scripts/check-brand-icons.mjs" "$@" >&2 \
+    || fail "brand icons: $what does not pass pill/scripts/check-brand-icons.mjs (above): repair and commit it; nothing was built, signed or uploaded"
+  echo "icons:     $what passes the brand icon gate"
+}
+icon_gate "this checkout"
+if [ -n "$dist" ] && [ "$commit_given" = 1 ] && git -C "$smoke_git" rev-parse --verify --quiet "$commit^{commit}" >/dev/null 2>&1; then
+  if [ "$(git -C "$repo" rev-parse HEAD 2>/dev/null || true)" != "$commit" ] || [ -n "$(git -C "$repo" status --porcelain 2>/dev/null)" ]; then
+    mkdir "$work/icons"
+    git -C "$smoke_git" archive "$commit" | tar -xf - -C "$work/icons" || fail "brand icons: $commit could not be laid out to be checked"
+    icon_gate "$commit" --root "$work/icons"
+    rm -rf "$work/icons"
+  fi
+fi
 
 if [ "$dry" = 1 ] && [ -z "$dist" ] && [ "$build" = 0 ]; then
   echo "dry run: the changelog, the notes and the key are good; give --dist (or --build) to sign a copy too"

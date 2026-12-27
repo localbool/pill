@@ -10,6 +10,9 @@
 #   PILL_IOS_TEAM_ID=ABCDE12345 scripts/build-ios-ipa.sh --ota-channel redpill ad hoc, its in-app UI updates from redpill
 #   scripts/build-ios-ipa.sh --verify-ipa <path>                               only checks an .ipa already built
 #
+# Every build starts with the brand icon gate (pill/scripts/check-brand-icons.mjs), over the whole repository: an icon or a
+# mark that is not as its master stops it, and nothing skips that (--verify-ipa builds nothing, so it runs no gate).
+#
 # Every build stops unless the app and its three extensions are signed with the App Group (PILL_IOS_APP_GROUP): without
 # it the widgets read nothing and the share and notification extensions lose their shared container. A wildcard
 # provisioning profile cannot carry one. The archive is checked before it is exported or uploaded, and the exported
@@ -245,6 +248,7 @@ fi
 command -v xcodebuild >/dev/null || fail "xcodebuild not found: install Xcode and run \`xcode-select -s\`"
 command -v xcodegen >/dev/null || fail "xcodegen not found: \`brew install xcodegen\`"
 command -v npm >/dev/null || fail "npm not found: install Node 22.4 or newer"
+command -v node >/dev/null || fail "node not found: install Node 22.4 or newer"
 require_verify_tools
 [[ -n "${PILL_IOS_TEAM_ID:-}" ]] || fail "set PILL_IOS_TEAM_ID to the Apple developer team that signs the build"
 [[ -f "$DIST/index.html" ]] || fail "no web build at $DIST: run \`npm ci && npm run build\` in pill/client/app first"
@@ -259,6 +263,9 @@ fi
 
 export PILL_IOS_TEAM_ID
 export PILL_IOS_BUNDLE_ID="${PILL_IOS_BUNDLE_ID:-dev.pill.app}"
+
+echo "==> Checking the brand icons"
+node "$MOBILE/../scripts/check-brand-icons.mjs" || fail "the brand icon gate failed (above): repair it first; no build ships around it"
 
 echo "==> Syncing the web build into the iOS app"
 (cd "$MOBILE" && PILL_OTA_CHANNEL="$ota_channel" npm run sync:ios)

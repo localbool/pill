@@ -129,7 +129,9 @@
 # And on the live harness smoke gate (harness-smoke.yml, pinned, with the
 # harness-smoke environment's OPENROUTER_API_KEY): every built-in harness at
 # its pin driven live.
-# Nothing is checksummed, attested or drafted unless both pass, and
+# And on the brand icon gate (brand-icons, pill/scripts/check-brand-icons.mjs):
+# every icon and mark in the commit is as its master.
+# Nothing is checksummed, attested or drafted unless all three pass, and
 # connect-matrix with them.
 
 name: release
@@ -1721,6 +1723,31 @@ jobs:
     secrets:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
 
+  # The brand icon gate (pill/scripts/check-brand-icons.mjs), as CI runs it, on
+  # the commit being released: every icon and mark is as its master. Never
+  # skipped, by a condition or an input. `sums` needs it, so `attest` and
+  # `draft-release` do too.
+  brand-icons:
+    name: Brand icons
+    needs: prepare
+    runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    # GitHub's hosted runners' locale (C.UTF-8), whatever runs the job.
+    env:
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Every icon and mark is as its master
+        run: node pill/scripts/check-brand-icons.mjs
+
   # The gate: every built-in integration's connect flow, on the programs the
   # release ships (pill/scripts/release-connect-gate.sh). Skipped inside the
   # job, never by a condition, when no integration code changed since the live
@@ -1793,7 +1820,7 @@ jobs:
 
   sums:
     name: SHA256SUMS
-    needs: [prepare, build, package-macos-universal, reproduce, sign-macos-tarballs, desktop, vm-image, upgrade-rollback, harness-smoke, connect-matrix]
+    needs: [prepare, build, package-macos-universal, reproduce, sign-macos-tarballs, desktop, vm-image, upgrade-rollback, harness-smoke, brand-icons, connect-matrix]
     # Every one must pass. A dry run signs no tarballs, and its skipped
     # sign-macos-tarballs would skip this job too without a condition of its
     # own: skipped is taken there, and on a tag only success is.
@@ -1807,6 +1834,7 @@ jobs:
       && needs.vm-image.result == 'success'
       && needs.upgrade-rollback.result == 'success'
       && needs.harness-smoke.result == 'success'
+      && needs.brand-icons.result == 'success'
       && needs.connect-matrix.result == 'success'
       && (needs.sign-macos-tarballs.result == 'success'
       || (needs.prepare.outputs.dry_run == 'true' && needs.sign-macos-tarballs.result == 'skipped')) }}

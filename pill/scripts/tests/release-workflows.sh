@@ -14,6 +14,9 @@
 #     reproduce matched it, is given no secret, hands on no artifact, is never
 #     skipped by a condition, and nothing is released unless it passes; its
 #     scope step fails safe (every built-in) with no live release to read;
+#   - brand-icons: the brand icon gate runs whole on the commit being released,
+#     is given no secret, is never skipped by a condition, and nothing is
+#     released unless it passes;
 #   - secrets: what the programs are built with is the release-build
 #     environment's, given to the four jobs that compile and to no other, each
 #     of which first checks that it is there; prepare, whose environment is a
@@ -157,7 +160,7 @@ jobs, text = read(sys.argv[1])
 gate = "reproduce"
 built = {"build", "build-macos", "package-macos-universal"}
 rebuilt = {"rebuild", "rebuild-macos", "repackage-macos-universal"}
-free = {"prepare", "app", "vm-image", "upgrade-rollback", "harness-smoke", "hold-commit"}
+free = {"prepare", "app", "vm-image", "upgrade-rollback", "harness-smoke", "brand-icons", "hold-commit"}
 after = set(jobs) - built - rebuilt - free - {gate}
 
 # The gate: no condition, nothing that carries on past a failure.
@@ -370,6 +373,23 @@ for name in ("build", "build-macos", "package-macos-universal", "rebuild", "rebu
 for dry in ("true", "false"):
     for how in ("failure", "cancelled", "skipped"):
         got = run(jobs, {"connect-matrix": how}, dry)
+        assert {got[n] for n in ("sums", "attest", "draft-release")} == {"skipped"}, (how, dry, got)
+PY
+
+exits "release.yml: the brand icon gate is on the released commit, and nothing is released without it" 0 env PYTHONPATH="$tmp" PYTHONDONTWRITEBYTECODE=1 python3 - "$workflow" <<'PY'
+import re, sys
+from graph import read, run
+jobs, text = read(sys.argv[1])
+gate = jobs["brand-icons"]
+assert gate.cond is None and gate.needs == ["prepare"] and not gate.up and not gate.down
+assert "          ref: ${{ needs.prepare.outputs.commit_sha }}\n" in gate.text
+# The gate alone, whole: nothing before it, after it or beside it on its line.
+assert re.findall(r"^        run: (.*)$", gate.text, re.M) == ["node pill/scripts/check-brand-icons.mjs"]
+for word in ("secrets.", "permissions:", "environment:", "actions/cache", "GITHUB_TOKEN", "github.token", "inputs.", "        if:"):
+    assert word not in gate.text, word
+for dry in ("true", "false"):
+    for how in ("failure", "cancelled", "skipped"):
+        got = run(jobs, {"brand-icons": how}, dry)
         assert {got[n] for n in ("sums", "attest", "draft-release")} == {"skipped"}, (how, dry, got)
 PY
 
