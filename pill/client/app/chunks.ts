@@ -59,6 +59,7 @@ const GROUPS = [
       "settings/Settings.tsx",
       "settings/VaultAdd.tsx",
       "shell/MiniActivityPill.tsx",
+      "shell/MobileOtaModal.tsx",
       "shell/WhatsNew.tsx",
       "thread/slash/VaultPicker.tsx",
       "wiki/HiveReviewModal.tsx",
@@ -171,7 +172,9 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
   { name: "questions", sheets: ["design/asks-fixes.css", "design/asks-pages.css", "design/asks-blocks.css"] },
   { name: "waits", sheets: { from: ["design/slot-wait.css", "design/copy-id.css"] } },
   { name: "roles", sheets: ["design/roles.css", "design/roles-ux.css", "design/stepper.css"] },
-  { name: "parts", sheets: { from: ["design/copy-id.css", "design/views.css"] } },
+  { name: "parts", sheets: { from: ["design/copy-id.css", "design/entity-hover.css"] } },
+  { name: "whatsnew", sheets: ["design/whats-new.css"] },
+  { name: "hover", sheets: { from: ["design/entity-hover.css", "design/views.css"] } },
   { name: "vault", sheets: ["design/vault.css", "design/vault-password.css", "design/card-share.css", "design/vault-list.css", "design/vault-item.css"] },
   { name: "views", sheets: { from: ["design/views.css", "design/context-menu.css"] } },
   { name: "cards", sheets: ["design/cards.css"] },
@@ -244,6 +247,7 @@ export const AFTER: readonly string[] = [
   "kit/crumbs.css",
   // The `pill.link/secret` form's own page.
   "secret-form/standalone.css",
+  "shell/MobileOtaModal.css",
 ];
 
 /** A run's file name: its rank in two digits, then its name (`s09-base`). */

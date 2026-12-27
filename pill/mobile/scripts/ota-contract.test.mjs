@@ -27,6 +27,19 @@ function refused(t, script, args, env = {}) {
   return r.stderr;
 }
 
+test("an update has time to start: one window on both, over two tries of the page's sync engine", () => {
+  const ios = Number(/static let bootWindow: TimeInterval = (\d+)\n/.exec(read("ios/PillCore/Sources/PillCore/OtaManager.swift"))?.[1]) * 1000;
+  const android = Number(/const val BOOT_WINDOW_MS = ([\d_]+)L/.exec(read("android/app/src/play/java/dev/pill/app/OtaManager.kt"))?.[1].replaceAll("_", ""));
+  // How long the page gives its engine (`Pill.start`). Failed, the page loads again by itself once (`bootFailed`).
+  const engine = Number(/export const START_TIMEOUT_MS = ([\d_]+);/.exec(readFileSync(join(MOBILE, "../client/sync/src/client.ts"), "utf8"))?.[1].replaceAll("_", ""));
+  assert.equal(ios, 30_000);
+  assert.equal(android, ios);
+  assert.ok(ios >= 2 * engine + 5_000, `${ios} ms leaves no room for two starts of ${engine} ms`);
+  // Compiled into the installed app, where no update can change it: the page must never say it started by a clock.
+  const said = readFileSync(join(MOBILE, "../client/app/src/shell/mobileOta.ts"), "utf8");
+  assert.doesNotMatch(said, /setTimeout\((?:\(\) => )?confirmMobileOtaBoot/);
+});
+
 test("store builds refuse the redpill channel", (t) => {
   for (const args of [["--app-store"], ["--app-store", "--upload"]]) {
     for (const order of [[...args, "--ota-channel", "redpill"], ["--ota-channel", "redpill", ...args]]) {

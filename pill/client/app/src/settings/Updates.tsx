@@ -43,6 +43,8 @@ import { LChoice, LSwitch, LWords, SelectIn, Why, uid } from "./Form";
 import type { Wrote } from "./Form";
 import { PILL_UPDATES, UPDATES, minuteOptions, minuteWords, prefsOf } from "./notificationsModel";
 import type { Prefs } from "./notificationsModel";
+import { BUILT_IN, MOBILE_APP, MobileOtaSection } from "./MobileOtaSection";
+import { otaState } from "../shell/mobileOta";
 import { reveal, revealing } from "./reveal";
 import { defaults, readDefaults } from "./workspaceDefaults";
 import { Confirm, plural, since, useSecond } from "./Overlay";
@@ -573,6 +575,9 @@ export function updatesIndex(): Array<{ words: string; name: string; path: strin
         ]
       : []),
     { name: "Machines", words: "machines nodes rollout version state", path: [] },
+    // In an app that takes them alone, as the section is drawn.
+    ...(otaState().enabled ? [{ name: MOBILE_APP, words: "app update now check status this device phone tablet iphone ipad ios android", path: [] }] : []),
+    ...(otaState().enabled && otaState().usingOta ? [{ name: BUILT_IN, words: "mobile app reset original go back undo update", path: [] }] : []),
     { name: "What's new", words: "changes highlights notes release notes earlier updates available", path: ["whats-new"] },
   ];
 }
@@ -1476,6 +1481,9 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
           </LSection>
         </Show>
         <Why why={readWhy()} />
+
+        {/* The iOS / Android app's own screens, on this device alone: nothing of it anywhere else. */}
+        <MobileOtaSection beside={!!fleetOffer() && !rollingIt()} />
 
         {/* Last, and folded until something in it is set or asked for: what stands behind Auto-update. Its rows are drawn only while it is open. */}
         <Show when={controls()}>

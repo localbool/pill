@@ -3,7 +3,7 @@
 // `PillOta.swift`; this runs the same on Linux, where its tests do. `OtaManager.kt` is Android's. Wiki:
 // architecture/mobile-app/signed-ui-ota.
 //
-// A bundle just put in must call `otaConfirmBoot` within 12 seconds. Until it does, `bootPending` is on disk: the timer
+// A bundle just put in must call `otaConfirmBoot` within 30 seconds. Until it does, `bootPending` is on disk: the timer
 // goes back while the app lives, and the next launch does when it did not.
 
 import Foundation
@@ -151,7 +151,9 @@ public protocol OtaFetcher {
 }
 
 public final class OtaManager {
-    public static let bootWindow: TimeInterval = 12
+    /// Room for the page's sync engine to fail to open (12 seconds, `START_TIMEOUT_MS`), the one reload the page tries by
+    /// itself, and a second try: the page says it started only once its screens are drawn. Android's is the same.
+    public static let bootWindow: TimeInterval = 30
     static let settle: TimeInterval = 2
     static let checkEvery: UInt64 = 5 * 60
     static let maxBundle: UInt64 = 150 << 20

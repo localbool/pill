@@ -618,7 +618,7 @@ export function RichEditor(props: {
   // resumes it. One hold per loading chip, let go once its work settles, or when the field goes.
   const holds = new Set<() => void>();
   const holdWhile = (work: Promise<unknown>) => {
-    const release = holdReload();
+    const release = holdReload(() => "sending");
     let held = true;
     const free = () => {
       if (!held) return;

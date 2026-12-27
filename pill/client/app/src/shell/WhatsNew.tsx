@@ -23,10 +23,11 @@ import { plainVersion } from "../fleet/words";
 import { read, send, status, useRow } from "../sync";
 import { Ic, str } from "../ui";
 import { HUB_KEY } from "./link";
-import { isTypingActive, typingIn } from "./typing";
+import { typingIn } from "./typing";
 import { FEED_MS, compareVersions, composeWhatsNew, dayLabel, liveFeed, newerVersion, normalizeVersion, readFeed, releaseHeadline, releaseNotes, seenKey, subtitle, vLabel } from "./whatsNewLogic";
 import type { ComposedSection, ReleaseChannel, WhatsNewFeedResponse, WhatsNewOutcome, WhatsNewRelease, WhatsNewView } from "./whatsNewLogic";
-import { MODAL, assumeRunning, runningNow, updatedFrom } from "./whatsNewState";
+import { INPUT_QUIET_MS, assumeRunning, onInputReleased, runningNow, updatedFrom, whatsNewHeld } from "./whatsNewState";
+export { INPUT_QUIET_MS, whatsNewHeld };
 // The sheet's own rules (`.wnx-*`), whoever loads first (M-5).
 import "./sync.css";
 
@@ -149,48 +150,10 @@ export function changesPage(version: string | null | undefined, offer: Pick<Upda
   return leads ? `${WHATS_NEW_PAGE}/${normalizeVersion(version) ?? version}` : WHATS_NEW_PAGE;
 }
 
-const shownNow = (el: Element): boolean => (el instanceof HTMLElement ? (el.checkVisibility?.() ?? el.getClientRects().length > 0) : true);
-
-/**
- * The member's hand on the page (Review 2, R-1): a pointer held down (a press, a drag, a scroll by touch) and the
- * moment after the last press or key. A sheet never comes up under a finger or a key mid-press, where the press would
- * land on it. A press held past `PRESS_MOST` no longer holds (a release the page never heard, outside the window).
- */
-export const INPUT_QUIET_MS = 1_000;
-const PRESS_MOST = 30_000;
-const pressed = new Map<number, number>();
-let lastInput = -Infinity;
-function inputDown(e: Event): void {
-  lastInput = Date.now();
-  if (e.type === "pointerdown") pressed.set((e as PointerEvent).pointerId ?? 0, lastInput);
-}
-function inputUp(e: Event): void {
-  pressed.delete((e as PointerEvent).pointerId ?? 0);
-  lastInput = Date.now();
+onInputReleased(() => {
   // Released: the update that waits is tried again once the hand has been still a moment.
   if (waiting) setTimeout(tryWaiting, INPUT_QUIET_MS);
-}
-if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-  for (const t of ["pointerdown", "keydown"]) document.addEventListener(t, inputDown, { capture: true, passive: true });
-  for (const t of ["pointerup", "pointercancel"]) document.addEventListener(t, inputUp, { capture: true, passive: true });
-}
-function pressing(now = Date.now()): boolean {
-  for (const [id, at] of pressed) if (now - at > PRESS_MOST) pressed.delete(id);
-  return pressed.size > 0 || now - lastInput < INPUT_QUIET_MS;
-}
-
-/**
- * Why the update may not come up by itself now, or null: a sheet or confirm open, the member typing (a field with
- * the focus, or the phone's keyboard up), or pressing (a pointer down, or a press or key a moment ago). Waited out,
- * never dropped.
- */
-export function whatsNewHeld(): "sheet" | "typing" | "pressing" | null {
-  if (typeof document === "undefined") return null;
-  if ([...document.querySelectorAll(MODAL)].some(shownNow)) return "sheet";
-  if (isTypingActive(document) || document.documentElement.hasAttribute("data-u-kb")) return "typing";
-  if (pressing()) return "pressing";
-  return null;
-}
+});
 
 /** The update shown on load, while it waits for the page to be free. */
 let waiting: Open | null = null;

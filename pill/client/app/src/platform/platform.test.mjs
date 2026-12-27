@@ -2179,3 +2179,53 @@ test("a sign-in's return caught on the device: the desktop's own bridge, each an
   events.oauthCapture({ id: "p1", kind: "caught", query: "code=c" });
   assert.deepEqual(heard, [{ id: "p1", kind: "caught", query: "code=c" }]);
 });
+
+// ------------------------------------------------------------------------------------------- the signed UI update
+
+const OTA_SAID = {
+  enabled: true, channel: "redpill", nativeVersion: "1.0.2", bundledVersion: "1.0.2-redpill.1", activeVersion: "1.0.2-redpill.2", usingOta: true, checking: false,
+  staged: { version: "1.0.2-redpill.3", commit: "abc", manifestSeq: 7, headline: "Faster", notes: "- One", publishedAt: 5 }, lastCheckedAt: 9, lastError: null, rolledBackFrom: null,
+};
+
+test("the signed UI update: each call reaches the app's own method, and its state is passed on whole", async () => {
+  const { plugin, calls, listeners, removed } = mockPlugin({ otaGetState: OTA_SAID, otaCheckNow: OTA_SAID, otaApplyStaged: { applied: true }, otaConfirmBoot: { confirmed: true }, otaRollbackToBundled: { rolledBack: true } });
+  const b = native.createNativeBridge("ios", plugin);
+  assert.deepEqual(await b.otaGetState(), OTA_SAID);
+  assert.deepEqual(await b.otaCheckNow(), OTA_SAID);
+  assert.deepEqual(await b.otaApplyStaged(), { applied: true });
+  assert.deepEqual(await b.otaConfirmBoot(), { confirmed: true });
+  assert.deepEqual(await b.otaRollbackToBundled(), { rolledBack: true });
+  assert.deepEqual(calls.map(([m]) => m), ["otaGetState", "otaCheckNow", "otaApplyStaged", "otaConfirmBoot", "otaRollbackToBundled"]);
+  const heard = [];
+  const off = b.onOtaStateChanged((s) => heard.push(s));
+  listeners.get("otaStateChanged")(OTA_SAID);
+  listeners.get("otaStateChanged")({ nonsense: 1 });
+  assert.deepEqual(heard, [OTA_SAID], "a word that is no state is not passed on");
+  await Promise.resolve();
+  off();
+  listeners.get("otaStateChanged")(OTA_SAID);
+  assert.equal(heard.length, 1);
+  assert.deepEqual(removed, ["otaStateChanged"]);
+});
+
+test("an app from before the signed UI update, the web and the desktop app take none, and never throw", async () => {
+  const refuses = Object.fromEntries(["otaGetState", "otaCheckNow", "otaApplyStaged", "otaConfirmBoot", "otaRollbackToBundled"].map((m) => [m, new Error("UNIMPLEMENTED")]));
+  const page = web.createWebBridge({});
+  for (const b of [native.createNativeBridge("android", mockPlugin(refuses).plugin), native.createNativeBridge("ios", mockPlugin({}).plugin), native.createNativeBridge("ios", null), page, native.createDesktopBridge({}, page)]) {
+    assert.deepEqual(await b.otaGetState(), web.otaOff());
+    assert.deepEqual(await b.otaCheckNow(), web.otaOff());
+    assert.deepEqual(await b.otaApplyStaged(), { applied: false });
+    assert.deepEqual(await b.otaConfirmBoot(), { confirmed: false });
+    assert.deepEqual(await b.otaRollbackToBundled(), { rolledBack: false });
+    b.onOtaStateChanged(() => assert.fail("nothing to hear"))();
+  }
+});
+
+test("a look the app refused still shows the state it is in; a staged update with no real version is none", async () => {
+  const b = native.createNativeBridge("ios", mockPlugin({ otaCheckNow: new Error("offline"), otaGetState: { ...OTA_SAID, staged: { ...OTA_SAID.staged, version: "<b>" }, channel: "beta", lastError: "network" } }).plugin);
+  const s = await b.otaCheckNow();
+  assert.equal(s.activeVersion, "1.0.2-redpill.2");
+  assert.equal(s.lastError, "network");
+  assert.equal(s.staged, null);
+  assert.equal(s.channel, null);
+});

@@ -43,6 +43,8 @@ async function loadTsx(rel, real = {}) {
 
 const str = (v) => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+/** The iOS / Android app's signed UI update as this device says it: none here but where a test says so. */
+let ota = { enabled: false, usingOta: false };
 const words = await load("fleet/words");
 const fleet = await load("fleet/data", { "../sync": "const read = () => {}; const send = () => {};", "../ui": `const str = ${str.toString()};` });
 const logic = await load("shell/whatsNewLogic");
@@ -60,6 +62,8 @@ const upd = await loadTsx("settings/Updates", {
   "../features": { hasFeature: () => true },
   "./notificationsModel": model,
   "./zoneList": zones,
+  "../shell/mobileOta": { otaState: () => ota },
+  "./MobileOtaSection": { MOBILE_APP: "Mobile app", BUILT_IN: "Built-in version" },
   "../shell/whatsNewLogic": logic,
 });
 const S = source("settings/Updates.tsx");
@@ -213,6 +217,24 @@ test("Settings 15: the area's pages by address, named for the shell, and an addr
   assert.equal(finds.some((f) => f.name === "Release notes"), false);
   assert.match(finds.find((f) => f.name === "What's new").words, /\brelease notes\b/);
   assert.match(finds.find((f) => f.name === "What's new").words, /\bavailable\b/);
+});
+
+test("the mobile app's own section: found by Settings' search only where it is drawn, and above Advanced", () => {
+  const names = () => upd.updatesIndex().map((f) => f.name);
+  assert.equal(names().includes("Mobile app"), false, "a browser, the desktop app, F-Droid's");
+  try {
+    ota = { enabled: true, usingOta: false };
+    assert.ok(names().includes("Mobile app"));
+    assert.equal(names().includes("Built-in version"), false, "nothing to reset");
+    ota = { enabled: true, usingOta: true };
+    const reset = upd.updatesIndex().find((f) => f.name === "Built-in version");
+    assert.match(reset.words, /\breset\b/);
+    assert.deepEqual(reset.path, []);
+  } finally {
+    ota = { enabled: false, usingOta: false };
+  }
+  const at = S.indexOf("<MobileOtaSection ");
+  assert.ok(at > S.indexOf('<LSection name="Version"') && at < S.indexOf('data-sec-name="Advanced"'), "Advanced stays last");
 });
 
 test("Settings 15: what the area's row counts, and the wide measure only while the Nodes table shows", () => {

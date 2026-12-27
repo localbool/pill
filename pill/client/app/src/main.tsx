@@ -57,7 +57,6 @@ import "./design/sidebar-ux.css";
 import "./design/inline-rename.css";
 import "./design/sender-name.css";
 import "./design/structured-content.css";
-import "./design/whats-new.css";
 import "./design/entity-hover.css";
 import "./design/asks-dismiss.css";
 import "./design/secret.css";
@@ -129,11 +128,12 @@ import { loadWords } from "./md/Words";
 import { lateSheets } from "./kit/lateSheets";
 import { openSystem } from "./settings/state";
 import { offerChunkReload, setMinAway, showUpdate, watchResume } from "./shell/Update";
+import { confirmMobileOtaBoot } from "./shell/mobileOtaBoot";
 import { freshReload } from "./shell/freshReload";
 import { isChunkLoadError } from "./shell/chunkLoadError";
 import { showUpdating } from "./shell/Updating";
 import { assumeRunning } from "./shell/whatsNewState";
-import { unsaved } from "./shell/unsaved";
+import { holdReload, unsaved } from "./shell/unsaved";
 import { reads as fleetReads, sent as fleetSent } from "./fleet/data";
 import { sent } from "./assistant/data";
 import { appOnly, ask, refusesPlain } from "./home/pair";
@@ -423,6 +423,8 @@ async function main() {
       ),
       mount(),
     );
+    // Not paired yet, the app's frame is not drawn: the sign-in page says that these screens started.
+    confirmMobileOtaBoot();
     return;
   }
   await begin(c, mode).catch(bootFailed);
@@ -551,16 +553,18 @@ async function begin(c: Config, mode: "ink" | "paper") {
     };
     // What's New: opened by hand (a stand-in feed or the hub's), closed, and the decision on load for a stand-in feed.
     // Its sheet and the setup guide are chunks of their own: at once when they are in, else as they come.
-    const wn = whenIn(() => import("./shell/WhatsNew"));
+    const whatsNewMod = whenIn(() => import("./shell/WhatsNew"));
     const guide = whenIn(() => import("./onboarding/Onboarding"));
+    const ota = whenIn(() => import("./shell/mobileOta"));
+    const showMobileOta = (...a: Parameters<typeof import("./shell/mobileOta").showMobileOta>) => ota((m) => m.showMobileOta(...a));
     const whatsNew = {
-      auto: (...a: Parameters<typeof import("./shell/WhatsNew").autoWhatsNew>) => wn((m) => m.autoWhatsNew(...a)),
-      seen: () => wn((m) => m.seenNow()),
-      sent: () => wn((m) => m.seenSent),
+      auto: (...a: Parameters<typeof import("./shell/WhatsNew").autoWhatsNew>) => whatsNewMod((m) => m.autoWhatsNew(...a)),
+      seen: () => whatsNewMod((m) => m.seenNow()),
+      sent: () => whatsNewMod((m) => m.seenSent),
       running: assumeRunning,
     };
-    const openWhatsNew = (...a: Parameters<typeof import("./shell/WhatsNew").openWhatsNew>) => wn((m) => m.openWhatsNew(...a));
-    const closeWhatsNew = (...a: Parameters<typeof import("./shell/WhatsNew").closeWhatsNew>) => wn((m) => m.closeWhatsNew(...a));
+    const openWhatsNew = (...a: Parameters<typeof import("./shell/WhatsNew").openWhatsNew>) => whatsNewMod((m) => m.openWhatsNew(...a));
+    const closeWhatsNew = (...a: Parameters<typeof import("./shell/WhatsNew").closeWhatsNew>) => whatsNewMod((m) => m.closeWhatsNew(...a));
     // A sync state put up by hand (`shell/InitialSync.tsx`): the first sync's screen, the rest behind the app, the
     // health mark's words. Null takes it down.
     const showSync = async (p: unknown) => (await import("./shell/InitialSync")).showSyncState(p as never);
@@ -616,7 +620,7 @@ async function begin(c: Config, mode: "ink" | "paper") {
     // for it (test/browser.mjs); a measured launch does not.
     const hooks = { whole: false };
     void screensReady.then(() => (hooks.whole = true));
-    (window as unknown as { __pill: unknown }).__pill = Object.assign(hooks, { go, nav, marks, warm, the, openSystem, showUpdate, showUpdating, showSync, openWhatsNew, closeWhatsNew, whatsNew, update: { minAway: setMinAway }, assistant, canvas, drafts, fleet, sandboxJobs, briefs, onboarding, toast, toasts, dictation, integrations, hub, inApp, line });
+    (window as unknown as { __pill: unknown }).__pill = Object.assign(hooks, { go, nav, marks, warm, the, openSystem, showUpdate, showMobileOta, showUpdating, showSync, openWhatsNew, closeWhatsNew, whatsNew, update: { minAway: setMinAway, hold: holdReload }, assistant, canvas, drafts, fleet, sandboxJobs, briefs, onboarding, toast, toasts, dictation, integrations, hub, inApp, line });
   }
 }
 

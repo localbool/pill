@@ -3,7 +3,7 @@
 // none throws. The environment is passed in, so tests drive it with no page.
 
 import { hashFor, isNotificationLink, parseDeepLink } from "./deepLink";
-import type { BiometricKind, FileSaveResult, LocalNotice, PermissionState, PlatformBridge, PushRegistration, QuickAnswer, SharePayload, Unlisten } from "./types";
+import type { BiometricKind, FileSaveResult, LocalNotice, OtaState, PermissionState, PlatformBridge, PushRegistration, QuickAnswer, SharePayload, Unlisten } from "./types";
 
 /** The parts of a page the web bridge reads; `globalThis` in the app. */
 /**
@@ -45,6 +45,21 @@ export interface WebEnv {
   addEventListener?(type: string, fn: (event?: { persisted?: boolean }) => void): void;
   removeEventListener?(type: string, fn: (event?: { persisted?: boolean }) => void): void;
 }
+
+/** No signed UI update here: the screens come from the hub, or with the app. */
+export const otaOff = (): OtaState => ({
+  enabled: false,
+  channel: null,
+  nativeVersion: "",
+  bundledVersion: "",
+  activeVersion: "",
+  usingOta: false,
+  checking: false,
+  staged: null,
+  lastCheckedAt: null,
+  lastError: null,
+  rolledBackFrom: null,
+});
 
 /** Where the web keeps the vault's entries: apart from the app's own keys. */
 export const WEB_VAULT_PREFIX = "pill.platform.vault.";
@@ -292,6 +307,24 @@ export function createWebBridge(env: WebEnv = globalThis as unknown as WebEnv): 
         env.removeEventListener?.("pagehide", away);
         env.removeEventListener?.("pageshow", shown);
       };
+    },
+    async otaGetState() {
+      return otaOff();
+    },
+    async otaCheckNow() {
+      return otaOff();
+    },
+    async otaApplyStaged() {
+      return { applied: false };
+    },
+    async otaConfirmBoot() {
+      return { confirmed: false };
+    },
+    async otaRollbackToBundled() {
+      return { rolledBack: false };
+    },
+    onOtaStateChanged(): Unlisten {
+      return () => {};
     },
   };
 }

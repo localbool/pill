@@ -1704,9 +1704,14 @@ test("M2-M3: updateOfflineViews says a landing that failed and skips it, and say
 
 test("every walk clears its mode's earlier shots as the mode starts, so no skip leaves one behind", () => {
   const text = readFileSync(LINT, "utf8");
-  // Wherever a walk starts a mode, it clears that mode's shots first: the main walk all of them, Wave B, Permissions and the Terminal's their own.
+  // Wherever a walk starts a mode, it clears that mode's shots first: the main walk all of them, the mobile app's update, Wave B, Permissions and the Terminal's their own.
   const starts = [...text.matchAll(/\n(\s*)MODE = mode;\n\s*([^\n]*)/g)].map((m) => m[2]);
-  assert.deepEqual(starts, ["clearModeShots(mode, \"10b-int-\");", "clearModeShots(mode, \"10d-perm-\");", "clearModeShots(mode, \"10c-term-\");", "clearModeShots(mode);"]);
+  assert.deepEqual(starts, ["clearModeShots(mode, \"09o-mobile-ota-\");", "clearModeShots(mode, \"10b-int-\");", "clearModeShots(mode, \"10d-perm-\");", "clearModeShots(mode, \"10c-term-\");", "clearModeShots(mode);"]);
+  // The mobile app's update's are all `09o-mobile-ota-`, at the two widths it is drawn at, as the main walk takes them:
+  // never `09o-` alone, which the setup guide's are too.
+  const slugs = (body) => [...body.matchAll(/"(09o-mobile-ota-[^"]*)"\]/g)].map((m) => m[1]);
+  assert.deepEqual(slugs(fnBody(text, "mobileOtaWalk")), ["09o-mobile-ota-834", "09o-mobile-ota-390"]);
+  assert.deepEqual(slugs(fnBody(text, "main")), slugs(fnBody(text, "mobileOtaWalk")));
   // Wave B's shots are all `10b-int-`, so clearing its own leaves the main walk's and takes every one it would retake.
   const waveB = fnBody(text, "waveBWalk");
   assert.match(waveB, /const shot = \(s\) => shotsDir && `10b-int-\$\{tag\}-\$\{s\}`;/);

@@ -77,7 +77,7 @@ Between store builds the app can take a newer web client alone (never native cod
 fetches the channel's release manifest and its signature from `releases.pill.dev`, takes it only when the release root in
 this build signed those exact bytes, then downloads that release's `pill-web-ui-v<version>.zip`, checks its size and
 SHA-256, unpacks it beside the app's data and waits. It is loaded when the person says so. If the page has not said it
-runs (`otaConfirmBoot`) 12 seconds later, or the app died before it did, the app goes back to the UI before it and never
+runs (`otaConfirmBoot`) 30 seconds later, or the app died before it did, the app goes back to the UI before it and never
 takes that one again. A newer app from the store always starts on its own UI.
 
 - Engine: `ios/PillCore/Sources/PillCore/Ota{Verifier,Zip,Manager}.swift` and `PillOta.swift`; `Ota{Verifier,Zip,Manager}.kt`
