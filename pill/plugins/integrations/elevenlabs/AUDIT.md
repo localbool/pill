@@ -159,7 +159,13 @@ Each generation, retry and Flow node run spends the workspace's credits, and Ele
 still running starts and charges another. ElevenLabs stays one of the providers Pill's render tools price and track,
 used as Runway is:
 
-1. `media_render_estimate` prices it, spending nothing.
+1. `media_render_estimate` prices it, spending nothing, at the credits https://elevenlabs.io/pricing gave on 2026-12-27:
+   transcripts 330 a minute; voice changing and noise removal 1,000; dubbing 13,500 a source minute for each language
+   (3,000 on v1; 22,000 on the Free plan, which the estimate does not know of); images 250 to 2,650 each; video 234 to
+   5,000 a second. The page gives no price for each model, so a range waits for Approve on its top. Lipsync (from 67 a
+   second) and video upscaling (from 1,000) give no top: theirs are worked out from its API's 4K lipsync price and from
+   a video's. The generation tools take `estimate_only`, which answers with the run's own credits and generates nothing:
+   agents pass that as `live_quote`, which is shown but never lowers what waits for Approve.
 2. `media_render_start` with no `command` opens its card and, over the cost threshold, waits for the owner's Approve. A
    `command` is refused: there is no program to run.
 3. The agent calls the ElevenLabs tool, and reports progress, credits and the downloaded file with

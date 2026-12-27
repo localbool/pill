@@ -4610,7 +4610,7 @@ fn usage_hints(entry: &Entry, renders: bool) -> serde_json::Map<String, Value> {
     if !hints.quick_examples.is_empty() {
         said.insert("quick_examples".into(), json!(hints.quick_examples));
     }
-    let notes: Vec<&String> = hints.safety_notes.iter().filter(|note| renders || !note.contains("media_render_")).collect();
+    let notes: Vec<&String> = hints.safety_notes.iter().filter(|note| renders || !media_render::names_render_tools(note)).collect();
     if !notes.is_empty() {
         said.insert("safety_notes".into(), json!(notes));
     }
