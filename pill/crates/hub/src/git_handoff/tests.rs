@@ -1107,6 +1107,41 @@ async fn a_publish_a_fetch_and_a_push_name_the_item_only_when_their_caller_sees_
     }
 }
 
+/// A publish that names an item the thread that started it holds is for it
+/// only when the caller sees it. Not seen, or its sight not read, it is
+/// refused in the very words of one there is none of, held or not, before
+/// the machine is asked for a bundle; seen and not held, as ever.
+#[tokio::test]
+async fn a_publish_names_an_item_its_starter_holds_only_when_it_sees_it() {
+    let w = StackWorld::new();
+    commit(&w.a, "1.txt", "x\n", "C1");
+    let node = w.engine(&w.a);
+    let (held, other, never) = (item_id(1).to_string(), item_id(2).to_string(), item_id(9).to_string());
+    let publish = async |eyes: &Eyes, item: &str, id: &str| {
+        let flow = Flow { parent: Some(thread_n(71)), claimed_items: vec![held.clone()], ..project_flow(&w.store, &w.project, eyes, &node, &thread_n(70), false, 1) };
+        publish_with(&flow, &json!({ "base": w.b0, "item": item }), id.into()).await
+    };
+    let none = |item: &str| unheld_item(item, Some(&ItemStanding::Unknown));
+    for (what, sees) in [("unseen", Some(Named::default())), ("unread", None)] {
+        let eyes = Eyes::seeing(&w.bare, sees);
+        for item in [&held, &other, &never] {
+            assert_eq!(publish(&eyes, item, "gho_no").await.unwrap_err(), none(item), "{what}: {item}");
+            assert_eq!(eyes.asked(), [asked_for(&[], &[item])], "{what}: {item}, asked once");
+        }
+        assert_eq!(publish(&eyes, "not an id", "gho_no").await.unwrap_err(), none("not an id"), "{what}");
+        assert!(eyes.asked().is_empty(), "{what}: no id, nothing to ask of");
+    }
+    assert!(handoff_rows(&w.store, &w.project).is_empty(), "nothing kept");
+    assert_eq!(std::fs::read_dir(&w.node).unwrap().count(), 0, "no bundle asked for");
+
+    let eyes = Eyes::seeing(&w.bare, Some(asked_for(&[], &[&held, &other])));
+    let why = publish(&eyes, &other, "gho_no").await.unwrap_err();
+    assert_eq!(why, unheld_item(&other, None), "seen, and held by neither");
+    let published = publish(&eyes, &held, "gho_1").await.unwrap();
+    assert_eq!(published["item"], json!(held), "seen, and its starter's: {published}");
+    assert_eq!(w.store.get(w.project.as_str(), "gho_1", 2).unwrap().unwrap().item, Some(held.clone()));
+}
+
 /// A push, a replace or a deletion of a branch another thread of its line
 /// pushed asks nothing of the record on who that was, one branch or a
 /// batch, and goes through though it could not be read. So does one that
@@ -1352,6 +1387,43 @@ async fn a_refusal_first_met_while_the_cache_is_held_names_the_pusher_and_its_it
         assert_eq!(why, format!("{branch} {by}: {WAY_ON} (not built on {})", &c1[..12]), "{what}");
         assert_eq!(eyes.asked(), [asked_for(&[&step1], &[&i1])], "{what}: once");
         assert_eq!(on_origin(&bare, &branch), None, "{what}: nothing pushed");
+    }
+}
+
+/// A stacked handoff not built on its branch's last push is refused as it is
+/// checked beside the cache ([`take_stacked`]), which is given none of the
+/// stack, and let go of before who made that push is looked up: named, as is
+/// all else the refusal says, as for a handoff that stands alone.
+#[tokio::test]
+async fn a_stacked_handoff_not_built_on_the_last_push_names_its_pusher_only_when_seen() {
+    let w = StackWorld::new();
+    let c1 = commit(&w.a, "one.txt", "1\n", "C1");
+    w.publish("gho_1", &w.b0).await;
+    let c2 = commit(&w.a, "two.txt", "2\n", "C2");
+    w.publish("gho_2", &c1).await;
+    // Step 1's own, beside the stack: on origin, and its branch's last push.
+    sh(&w.a, &["checkout", "-q", "-b", "apart", &w.b0]);
+    let d1 = commit(&w.a, "apart.txt", "d\n", "D1");
+    sh(&w.a, &["push", "-q", "origin", "apart:refs/heads/wip/apart"]);
+    let (step1, i1) = (thread_n(81), item_id(1).to_string());
+    let repo = w.store.get(w.project.as_str(), "gho_2", 2).unwrap().unwrap().repo;
+    w.store.record_push(&PushRecord { id: "ghp_apart".into(), project: w.project.to_string(), thread: step1.to_string(), repo, remote_ref: "refs/heads/wip/apart".into(), new: d1.clone(), ..push_for(1) }).unwrap();
+
+    let (node, lock) = (w.engine(&w.a), cache_lock(&w.cache()));
+    for (what, sees, by) in [
+        ("seen", Some(asked_for(&[&step1], &[&i1])), format!("thread {step1}")),
+        ("unseen", Some(Named::default()), "another thread".to_owned()),
+        ("unread", None, "another thread".to_owned()),
+    ] {
+        let eyes = Eyes::seeing(&w.bare, sees);
+        let remotes = Meanwhile { eyes: &eyes, on_remote: Box::new(|| {}), on_sight: Box::new(|| assert!(lock.try_lock().is_ok(), "the cache is still held as who pushed is looked up")) };
+        let follows = Lineage { closed_kin: vec![i1.clone()], ..Lineage::default() };
+        let flow = Flow { claimed_items: vec![item_id(4).to_string()], lineage: follows, ..project_flow(&w.store, &w.project, &remotes, &node, &thread_n(70), false, 3) };
+        let why = push_with(&flow, &json!({ "handoff": "gho_2", "remote_branch": "wip/apart" }), "ghp_n".into()).await.unwrap_err();
+        assert_eq!(why, format!("wip/apart was pushed by {by}, another line of work: {WAY_ON} (not built on {})", &d1[..12]), "{what}");
+        assert_eq!(eyes.asked(), [asked_for(&[&step1], &[&i1])], "{what}: once");
+        assert_eq!(on_origin(&w.bare, "wip/apart").as_ref(), Some(&d1), "{what}: nothing pushed");
+        w.cache_is_clean(&[&c1, &c2]);
     }
 }
 

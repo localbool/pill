@@ -2486,7 +2486,8 @@ pub(crate) enum RequestedItem<'a> {
     Inherited,
     /// `null` (or an empty string): no item, whatever the thread holds.
     Unlinked,
-    /// An id: that item, which the thread must hold.
+    /// An id: that item, which the thread (or the thread that started it)
+    /// must hold, and the thread see.
     Named(&'a str),
 }
 
@@ -2542,8 +2543,7 @@ fn claimed_items(items: &[pill_proto::Item], project: &ProjectId, thread: &Threa
     held
 }
 
-/// Where an item a thread named to publish for stands, when it is not one
-/// it (or the thread that started it) holds.
+/// Where an item a thread named to publish for stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ItemStanding {
     /// Open in the thread's project, its claim no one's (none, or its
@@ -2554,7 +2554,7 @@ pub(crate) enum ItemStanding {
     HeldBy(Option<ThreadId>),
     /// The thread's project's, but no longer open: its state.
     NotOpen(&'static str),
-    /// No item of the thread's project goes by it.
+    /// No item of the thread's project that it sees goes by it.
     Unknown,
 }
 
@@ -2635,8 +2635,8 @@ impl Seen {
     }
 }
 
-/// Where `item` stands for `caller`, a thread of `project` that does not
-/// hold it. An item of another project is [`ItemStanding::Unknown`], as is
+/// Where `item`, which a publish names, stands for `caller`, a thread of
+/// `project`. An item of another project is [`ItemStanding::Unknown`], as is
 /// one `caller` does not see ([`named_seen`]) and one there is none of: how
 /// it stands and who holds it are never told, nor a holder `caller` does not
 /// see.
@@ -3357,17 +3357,16 @@ async fn flow_call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> 
     }
     // A publish's `item` that is neither an id nor `null`, or names an item
     // it does not hold, is refused before a machine is asked, saying where
-    // the item stands: unclaimed, another thread's, or not open
-    // (`publish_with` refuses both too, without the record).
+    // the item stands: unclaimed, another thread's, or not open. One it does
+    // not see is refused as one there is none of, though the thread that
+    // started it holds it (`publish_with` refuses all three too).
     if tool == PUBLISH {
-        let requested = match parse_publish_item(args)? {
-            RequestedItem::Named(item) => Some(item),
-            RequestedItem::Inherited | RequestedItem::Unlinked => None,
-        };
-        if let Some(item) = requested.filter(|item| !who.claimed_items.iter().any(|held| held == item)) {
+        if let RequestedItem::Named(item) = parse_publish_item(args)? {
             let (caller, project, named, now) = (thread.clone(), who.project.clone(), item.to_owned(), now_of(way));
             let standing = way.record.read(move |store| item_standing(store, &caller, &project, &named, now)).await.map_err(|e| e.to_string())?;
-            return Err(unheld_item(item, Some(&standing)));
+            if standing == ItemStanding::Unknown || !who.claimed_items.iter().any(|held| held == item) {
+                return Err(unheld_item(item, Some(&standing)));
+            }
         }
     }
     // The machine first: one from before handoffs is told so, and no store
@@ -3538,11 +3537,19 @@ pub(crate) async fn publish_with(flow: &Flow<'_>, args: &Value, id: String) -> R
         check_git_ref_name(base)?;
     }
     // The item a handoff is for is one the record says the thread (or the
-    // thread that started it) holds: named, it must be; left out, the one it
-    // holds, when it holds one; `null`, none.
+    // thread that started it) holds: named, it must be, and be one the
+    // thread sees, else it is refused as one there is none of; left out, the
+    // one it holds, when it holds one; `null`, none.
     let item = match parse_publish_item(args)? {
-        RequestedItem::Named(item) if flow.claimed_items.iter().any(|held| held == item) => Some(item.to_owned()),
-        RequestedItem::Named(item) => return Err(unheld_item(item, None)),
+        RequestedItem::Named(item) => {
+            if !Seen::of(flow.remotes, &flow.thread, [], [item]).await.has_item(item) {
+                return Err(unheld_item(item, Some(&ItemStanding::Unknown)));
+            }
+            if !flow.claimed_items.iter().any(|held| held == item) {
+                return Err(unheld_item(item, None));
+            }
+            Some(item.to_owned())
+        }
         RequestedItem::Inherited if flow.claimed_items.len() == 1 => flow.claimed_items.first().cloned(),
         RequestedItem::Inherited | RequestedItem::Unlinked => None,
     };
@@ -3608,8 +3615,8 @@ pub(crate) async fn publish_with(flow: &Flow<'_>, args: &Value, id: String) -> R
     };
     let (store, kept, path) = (flow.store.clone(), handoff.clone(), incoming.0.clone());
     blocking(move || store.insert(&kept, &path)).await?;
-    // Its own; its item may be one the thread that started it holds, which
-    // it does not always see.
+    // Its own; its item, left out, may be one the thread that started it
+    // holds, which it does not always see: linked, and never said.
     let mut out = Seen::of(flow.remotes, &flow.thread, [], handoff.item.as_deref()).await.json(&handoff);
     let warnings: Vec<String> = handoff.dirty.then(|| "the working tree has uncommitted changes: they are not in the handoff".to_owned()).into_iter().chain(origin_warning).collect();
     if !warnings.is_empty() {

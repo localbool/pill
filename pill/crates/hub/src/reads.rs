@@ -747,8 +747,11 @@ pub(crate) fn threads_named(store: &SqliteStore, rows: &[&Value]) -> Result<Hash
 /// ([`sight_among_bounded`]): those asked about, and those that owe the items
 /// asked about. An item is seen as every read of items has it
 /// ([`Seer::item`]): by its project and the thread that owes it, and never
-/// one that is not there.
+/// one that is not there. Asked of none, nothing is read.
 pub(crate) fn threads_and_items_seen(store: &SqliteStore, caller: &Thread, threads: BTreeSet<ThreadId>, items: BTreeSet<pill_proto::ItemId>) -> Result<(BTreeSet<ThreadId>, BTreeSet<pill_proto::ItemId>), StoreError> {
+    if threads.is_empty() && items.is_empty() {
+        return Ok((BTreeSet::new(), BTreeSet::new()));
+    }
     let mut about = About::read_for(store, AboutNeeds::default())?;
     let ids: Vec<String> = items.iter().map(|item| item.to_string()).collect();
     for (id, project, thread, state) in store.item_abouts_of(&ids)? {
@@ -12788,6 +12791,34 @@ mod sight_among_parity {
             let told = told(job(named.clone()));
             assert!(if cfg!(debug_assertions) { told.is_err() } else { told.unwrap().is_none() }, "{named}");
         }
+    }
+
+    /// Asked of no thread and no item, [`threads_and_items_seen`] answers
+    /// none of either and reads nothing: here of a record no thread can be
+    /// read from. Asked of any, that record fails the call.
+    #[test]
+    fn no_threads_and_no_items_are_seen_without_a_read() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-none-seen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let mut store = SqliteStore::open(&path).unwrap();
+        let owner = store.init("A workspace", "The owner", NOW).unwrap();
+        let mut r = Rec { store, owner: Actor::Member { member: owner }, sent: 0, path };
+        let open = r.member("project.create", json!({ "name": "Spring launch" }));
+        let planning = r.member("thread.create", json!({ "project": open, "title": "Planning" }));
+        let item: pill_proto::ItemId = r.owe(&planning, Some(&open), "Book the room").unwrap().parse().unwrap();
+        let caller = r.thread(&planning);
+        let (none, one) = ((BTreeSet::new(), BTreeSet::new()), (BTreeSet::from([caller.id.clone()]), BTreeSet::from([item])));
+        let seen = |(threads, items): &(BTreeSet<ThreadId>, BTreeSet<pill_proto::ItemId>)| threads_and_items_seen(&r.store, &caller, threads.clone(), items.clone());
+        assert_eq!(seen(&none).unwrap(), none);
+        assert_eq!(seen(&one).unwrap(), one, "the premise: both are seen");
+
+        rusqlite::Connection::open(&r.path).unwrap().execute("DROP TABLE r_thread", []).unwrap();
+        assert_eq!(seen(&none).unwrap(), none, "nothing is read");
+        assert!(seen(&(one.0.clone(), BTreeSet::new())).is_err() && seen(&(BTreeSet::new(), one.1.clone())).is_err(), "the premise: asked of either, the record is read");
+        drop(r);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
