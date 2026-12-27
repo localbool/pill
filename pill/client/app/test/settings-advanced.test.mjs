@@ -110,14 +110,15 @@ test("which harness a role or a thread runs on: its own pick, its model's row, e
 const system = [{ scope: "workspace", tab: "System", name: "Auto-compact idle threads" }];
 const project = [{ scope: "project", tab: "Project", name: "Hive check-in" }, { scope: "project", tab: "Project", name: "Wiki" }];
 
-test("the search finds General's Advanced rows only where the hub offers them and names the setting", () => {
-  const found = (list, opts) => F.generalFinds(list, opts).filter((f) => f.adv).map((f) => f.name);
-  assert.deepEqual(found(system, { advanced: true }), ["Auto-compact idle threads", "Time before cache expires", "Minimum context"]);
-  assert.deepEqual(found(system, {}), [], "not offered");
-  assert.deepEqual(found([], { advanced: true }), [], "a hub whose record does not name it");
-  for (const f of F.generalFinds(system, { advanced: true }).filter((x) => x.adv)) assert.equal(f.adv, A.GENERAL_ADVANCED);
+test("the search finds Agents' Advanced rows only where the hub offers them and names the setting", () => {
+  const found = (list, on) => F.agentsFinds(list, on).filter((f) => f.adv).map((f) => f.name);
+  assert.deepEqual(found(system, true), ["Auto-compact idle threads", "Time before cache expires", "Minimum context"]);
+  assert.deepEqual(found(system, false), [], "not offered");
+  assert.deepEqual(found([], true), [], "a hub whose record does not name it");
+  for (const f of F.agentsFinds(system, true)) assert.deepEqual([f.adv, f.path], [A.AGENTS_ADVANCED, []]);
+  assert.ok(F.generalFinds(system).every((f) => !f.adv), "General has none");
   // A row drawn only while compaction is on lands on the choice that turns it on.
-  assert.equal(F.generalFinds(system, { advanced: true }).find((f) => f.name === "Minimum context").or, "Auto-compact idle threads");
+  assert.equal(F.agentsFinds(system, true).find((f) => f.name === "Minimum context").or, "Auto-compact idle threads");
 });
 
 test("the search finds a project's Advanced rows on its own page, each section's where it is drawn", () => {
@@ -139,21 +140,42 @@ test("the search finds a project's Advanced rows on its own page, each section's
   assert.equal(all.find((f) => f.name === "Refresh outdated pages").or, "Compact after review");
   // Every find's name, and the row it falls back to, is a row the page draws by that very name.
   const drawn = source("settings/ProjectParts.tsx") + source("settings/Settings.tsx");
-  for (const f of [...all, ...A.GENERAL_ADVANCED_FINDS]) for (const n of [f.name, f.or].filter(Boolean)) assert.ok(drawn.includes(`name="${n}"`), n);
+  for (const f of [...all, ...A.AGENTS_ADVANCED_FINDS]) for (const n of [f.name, f.or].filter(Boolean)) assert.ok(drawn.includes(`name="${n}"`), n);
 });
 
 test("every Advanced part waits for the hub's word", () => {
   const gate = 'hasFeature("token_efficiency_settings_ui")';
   const settings = source("settings/Settings.tsx");
   const parts = source("settings/ProjectParts.tsx");
-  assert.match(settings, /<Show when=\{hasFeature\("token_efficiency_settings_ui"\) && drawn\(\)\.autoCompactIdle\}>\s*<WorkspaceAdvanced \/>/);
+  assert.match(settings, /<Show when=\{hasFeature\("token_efficiency_settings_ui"\) && drawn\(\)\.autoCompactIdle\}>\s*<AgentsAdvanced \/>/);
   assert.match(parts, /<Show when=\{hasFeature\("token_efficiency_settings_ui"\)\}>\s*<CheckInAdvanced /);
   assert.match(parts, /<Show when=\{hasFeature\("token_efficiency_settings_ui"\)\}>\s*<ReviewAdvanced /);
-  for (const [src, tag] of [[settings, "<WorkspaceAdvanced"], [parts, "<CheckInAdvanced"], [parts, "<ReviewAdvanced"], [source("thread/Thread.tsx"), "<PromptCacheItems"]]) assert.equal(src.split(tag).length, 2, `${tag} is drawn in one place`);
+  for (const [src, tag] of [[settings, "<AgentsAdvanced"], [parts, "<CheckInAdvanced"], [parts, "<ReviewAdvanced"], [source("thread/Thread.tsx"), "<PromptCacheItems"]]) assert.equal(src.split(tag).length, 2, `${tag} is drawn in one place`);
   assert.ok(source("roles/Roles.tsx").includes(`const advanced = () => ${gate};`));
   assert.match(source("roles/Roles.tsx"), /<Show when=\{advanced\(\)\}>\s*<Advanced /);
   assert.ok(source("thread/Thread.tsx").includes(`const cacheOffered = () => ${gate} && !settled();`));
   assert.match(source("thread/Thread.tsx"), /<Show when=\{caches\(\)\}>\s*<PromptCacheItems /);
+});
+
+test("in Settings Advanced is a row among its section's; a role's page and sheet keep the pill", () => {
+  for (const f of ["settings/Settings.tsx", "settings/ProjectParts.tsx"]) {
+    assert.match(source(f), /<AdvancedRow /, f);
+    assert.doesNotMatch(source(f), /<Advanced /, f);
+  }
+  for (const f of ["roles/Roles.tsx", "roles/RolePage.tsx"]) {
+    assert.match(source(f), /<Advanced /, f);
+    assert.doesNotMatch(source(f), /<AdvancedRow /, f);
+  }
+});
+
+test("a find opens its Advanced part and looks for its row only as the move is made, never on a page that holds it back", () => {
+  const settings = source("settings/Settings.tsx");
+  const find = settings.slice(settings.indexOf("const openFind ="), settings.indexOf("const search = ("));
+  const taken = find.slice(find.indexOf("open(area, f.path, () => {"), find.indexOf("    });\n"));
+  for (const w of ["openAdvanced(f.adv ?? null);", "f.run?.();", "reveal(f.name, "]) {
+    assert.ok(taken.includes(w), w);
+    assert.equal(find.split(w).length, 2, `${w} once`);
+  }
 });
 
 test("a value just sent: drawn until the row holds it, what the next change is built on at once, let go when refused", async () => {

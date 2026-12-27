@@ -15,7 +15,7 @@ const AHEAD_OF = [
   ["design/settings2.css", ["design/places2.css"]],
   ["design/slot-wait.css", ["design/asks-fixes.css", "design/asks-pages.css", "design/asks-blocks.css"]],
   ["design/copy-id.css", ["design/roles.css", "design/roles-ux.css", "design/stepper.css"]],
-  ["design/views.css", ["design/vault.css", "design/vault-password.css", "design/card-share.css", "design/integrations.css"]],
+  ["design/views.css", ["design/vault.css", "design/vault-password.css", "design/card-share.css", "design/integrations.css", "design/vault-list.css", "design/vault-item.css"]],
   ["design/context-menu.css", ["design/cards.css"]],
 ];
 

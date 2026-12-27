@@ -17,11 +17,11 @@ on Linux, and up to Apple's signatures on macOS.
 | `pill-vm-source-v<ver>-linux-<arch>.json` | Where the guest image's sources come from. |
 | `pill-vm-gpl-sources-v<ver>-linux-<arch>.tar` | The source of the GPL software in the guest image. |
 | `pill-web-ui-v<ver>.zip` | The web app alone, without its source maps and the brotli copies a hub sends: what the iOS and Android apps update their screens to. |
-| `install.sh`, `install.ps1` | The release's own installers, as they are in `pill/scripts/` at its commit. In `SHA256SUMS` but not in the signed manifest. Releases before these were added have none. |
+| `install.sh`, `install.ps1` | The release's own installers, as they are in `pill/scripts/` at its commit. In `SHA256SUMS`, and by SHA-256 in the signed manifest's `installers`. Releases before these were added have none, and older manifests do not name them. |
 | `SHA256SUMS` | The SHA-256 of every file above. |
 | `slsa-provenance.sigstore.json` | The build provenance of `SHA256SUMS` and every file above, as one signed Sigstore bundle: what step 3 below checks, without asking GitHub's API. Made after `SHA256SUMS`, so not listed in it. Releases before this file was added have none; their provenance is on GitHub all the same. |
 | `node-manifest.json`, `node-manifest.json.sig` | Only on a release that updates the hub alone: the signed manifest of the node build it names, so machines on that older build can still be checked. Not listed in `SHA256SUMS`. |
-| `manifest.json`, `manifest.json.sig` | The signed manifest: channel, version, a sequence number, an expiry date, and each file's URL, size and SHA-256. |
+| `manifest.json`, `manifest.json.sig` | The signed manifest: channel, version, a sequence number, an expiry date, and each file's URL, size and SHA-256; for the installers, the SHA-256 alone. |
 
 Releases are on [GitHub](https://github.com/pill-tech/pill/releases) and at
 `https://releases.pill.dev/v<ver>/`. The `stable` channel's current manifest is
@@ -127,9 +127,11 @@ The signature's first line says which it is:
 head -n 1 manifest.json.sig
 ```
 
-*`-----BEGIN SSH SIGNATURE-----`.* Take the keys from the install script at the release's own tag (after a
-key rotation, an older script carries older keys; `https://pill.dev/install.sh` always carries the current
-ones) and verify:
+*`-----BEGIN SSH SIGNATURE-----`.* Take the keys from the install script at the release's own tag: after a
+key rotation, an older script carries older keys. (`https://pill.dev/install.sh` is the current `stable`
+release's script, served only while `channels/stable.json.sig` verifies under the release keys and the
+manifest it signs names that script's SHA-256. Otherwise, as after a key is rotated or revoked and until the
+next `stable` release, `pill.dev` serves the copy it was deployed with.) Then verify:
 
 ```sh
 git -C ../pill-src show v1.2.3:pill/scripts/install.sh \
@@ -174,16 +176,16 @@ with the same `gh attestation verify`, each time a release moves on:
   `SHA256SUMS` too, and that all of it was built from that commit.
 - **Publishing.** `pill-release publish` checks every artifact of a stable release again, and `SHA256SUMS`
   where it is beside them, against the commit its signed manifest names, before anything is made public or
-  uploaded to `releases.pill.dev`. It holds `install.sh` and `install.ps1` to the same, and to the release
-  keys they must carry, and only once the `stable` channel names the release does it move them to
-  `https://releases.pill.dev/channels/stable/`.
+  uploaded to `releases.pill.dev`. It holds `install.sh` and `install.ps1` to the same, to the release keys
+  they must carry, and to the SHA-256 the signed manifest gives each, and only once the `stable` channel
+  names the release does it move them to `https://releases.pill.dev/channels/stable/`.
 - **The signing console.** `pill-release-sign`, which signs and publishes in a browser, runs both of those
   with `--deny-self-hosted-runners`, so provenance from a self-hosted runner is refused each time. By hand,
   they refuse it when given that option.
 - **Mirroring again.** [`mirror.yml`](../../.github/workflows/mirror.yml) is a backup, run by hand alone, that
   copies a published release to `releases.pill.dev` again. It checks every artifact and `SHA256SUMS` against
   the tag's commit first, and refuses provenance from a self-hosted runner too. The installers it copies are
-  that commit's own.
+  that commit's own, and the ones the signed manifest names where it names any.
 - **The bundled Cua Driver.** Pill does not build it: it is fetched and checked by its pinned SHA-256, and
   every release build also requires its Sigstore bundle to verify as made by Cua's own release workflow
   (`PILL_CUA_SIGSTORE=require`, with the cosign pinned in

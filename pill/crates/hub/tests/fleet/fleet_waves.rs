@@ -669,6 +669,7 @@ fn manifest(interrupts_threads: Option<bool>, node_version: &str) -> pill_releas
         notes: String::new(),
         interrupts_threads,
         node_version: node_version.into(),
+        installers: Default::default(),
         artifacts: Vec::new(),
     }
 }

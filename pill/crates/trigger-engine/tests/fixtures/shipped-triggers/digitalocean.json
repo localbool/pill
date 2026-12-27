@@ -1,0 +1,43 @@
+[
+  {
+    "id": "4f6c71e2-1e90-4762-9fee-6cc4a0a9f2cf",
+    "owner_uuid": "o",
+    "spec": {
+      "name": "web",
+      "services": [
+        {
+          "name": "api",
+          "envs": [
+            {
+              "key": "K",
+              "value": "SECRETENV",
+              "type": "GENERAL"
+            }
+          ]
+        }
+      ]
+    },
+    "last_deployment_active_at": "0001-01-01T00:00:00Z",
+    "default_ingress": "https://web.ondigitalocean.app",
+    "created_at": "2026-12-01T00:00:00Z",
+    "updated_at": "2026-12-01T00:00:00Z",
+    "active_deployment": {
+      "id": "dep-1",
+      "spec": {
+        "name": "web",
+        "envs": [
+          {
+            "key": "K",
+            "value": "SECRETENV"
+          }
+        ]
+      },
+      "phase_last_updated_at": "0001-01-01T00:00:00Z",
+      "created_at": "0001-01-01T00:00:00Z",
+      "updated_at": "0001-01-01T00:00:00Z",
+      "phase": "ACTIVE"
+    },
+    "last_deployment_created_at": "0001-01-01T00:00:00Z",
+    "live_url": "https://web.ondigitalocean.app"
+  }
+]

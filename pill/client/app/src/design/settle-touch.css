@@ -8,6 +8,12 @@
 /* A tick drawn down or up sweeps (sweep.ts): a mouse's on a row, a finger's on a swiped row's Settle pill. Never a scroll
    or a pan under it, as an ask's `.apr`. */
 .bd .ra .stl{touch-action:none}
+/* While a sweep is under way (`data-sweeping`), here or down the Inbox's ticks (sweep.ts `markSweep`), no words on the
+   page are selected: not the rows', the room's between them, nor an open ask's beside the list, whose words are selected
+   as ever at rest. Never as a finger lands on a tick (`data-sweeping-hold` styles nothing): it restyles every element,
+   and a scroll begun there would wait for it. `!important`: over a surface's own `text`. */
+:root[data-sweeping],
+:root[data-sweeping] *{-webkit-user-select:none!important;user-select:none!important;-webkit-touch-callout:none!important}
 /* A finger held on a row lifts it to rearrange or carry (#26877, the owner's `reorder_on_hold`): no callout, and no words
    selected under it. Wherever a finger may press (any coarse pointer), so an iPad with a trackpad attached keeps it too. */
 @media (any-pointer:coarse){

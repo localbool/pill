@@ -838,6 +838,9 @@ fn the_header_is_checked() {
         (&["setup_label"], json!("Token guide "), "setup_label starts or ends with a space"),
         (&["setup_label"], json!("x".repeat(41)), "setup_label is longer than 40"),
         (&["setup_label"], json!("Token\nguide"), "setup_label is one line"),
+        (&["setup_label"], json!("Token \u{202e}ediug"), "setup_label has an invisible character"),
+        (&["setup_label"], json!("Token\u{200b}guide"), "setup_label has an invisible character"),
+        (&["setup_label"], json!("Token \u{2066}guide\u{2069}"), "setup_label has an invisible character"),
         (&["license"], json!(""), "license is empty"),
         (&["license"], json!("MIT; rm -rf"), "SPDX"),
         (&["upstream_repo"], json!("git://github.com/x/y"), "upstream_repo"),
@@ -5903,6 +5906,7 @@ fn a_provider_recommends_another_integration_in_a_whole_sentence() {
         ("Does more. ", "auth.providers[a].instead.says starts or ends with a space"),
         ("Does more\nthan this.", "auth.providers[a].instead.says is one line"),
         ("Does\tmore.", "auth.providers[a].instead.says is one line"),
+        ("Does \u{202e}erom.", "auth.providers[a].instead.says has an invisible character"),
         ("Does more with one sign-in", "auth.providers[a].instead.says is one whole sentence"),
         ("To do more, use:", "auth.providers[a].instead.says is one whole sentence"),
     ] {
@@ -6853,7 +6857,7 @@ fn flighty_runs_vetted_mirror_over_stdio_read_only() {
     assert!(note.contains("never send it to Flighty support") && note.contains("no web sign-in or official API"), "{note}");
     assert!(!flighty.agent_hints.recommend_when.as_deref().unwrap().contains("connections"));
     assert_eq!(flighty.setup_url.as_deref(), Some("https://github.com/swiftyspiffy/flighty-mcp/blob/71e6c258e9485599c93b424d909f5642b1d7aee0/README.md#1-get-your-flighty-token"), "the token guide, pinned to the audited commit");
-    assert_eq!(flighty.setup_label.as_deref(), Some("Flighty token guide"));
+    assert_eq!(flighty.setup_label, None, "its page is a repository, which Settings never links: nothing to name");
     let jwt = regex::Regex::new(pasted.secrets[0].pattern.as_deref().unwrap()).unwrap();
     assert!(jwt.is_match("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln-_x"));
     for pasted in ["", "eyJ...", "Current token: a.b.c", "\"a.b.c\"", " a.b.c", "a.b.c ", "a.b", "a.b.c.d", "a.b.c\n"] {
@@ -7883,7 +7887,7 @@ fn the_any_node_scheme_audit_refuses_each_tools_schemes_and_keeps_its_words() {
         ),
         (
             "beancount",
-            &["csv:/etc/passwd", "csv:/etc/passwd?name=x", "beancount:/books/main.beancount", "csv:~/x.csv", "csv:../x.csv", "csv:\t/etc/passwd", "cs\tv:/etc/passwd", "beancount:\n/etc/passwd", "csv:.\r./x.csv", "CREATE TABLE x (a text) USING 'csv:/etc/passwd'", "CREATE TABLE x (a text) USING '/etc/passwd'"],
+            &["csv:/etc/passwd", "csv:/etc/passwd?name=x", "beancount:/books/main.beancount", "csv:~/x.csv", "csv:../x.csv", "csv:\t/etc/passwd", "cs\tv:/etc/passwd", "beancount:\n/etc/passwd", "csv:.\r./x.csv", "CREATE TABLE x (a text) USING 'csv:/etc/passwd'", "CREATE TABLE x (a text) USING '/etc/passwd'", "CREATE TABLE x (a text) USING ' /tmp/host/x.csv'", "CREATE TABLE x (a text) USING '\u{1}/tmp/host/x.csv'", "\u{1}/etc/passwd"],
             &[
                 ".errors",
                 "-f",

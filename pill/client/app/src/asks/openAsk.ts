@@ -1,12 +1,13 @@
 // Opening an ask from the Inbox, and going back to the list (Asks v2, slice 4, Focus): the open ask takes the list's
-// place in the main column, at its own address (`#/inbox/<ask>`, `#/p/<project>/inbox/<ask>`), and Back returns to
-// the list on the row that was open. Kept in the place the list is shown in (Home or a project), so its filters and
+// place in the main column, at its own address (`#/inbox/<ask>`, `#/inbox/home/<ask>`, `#/p/<project>/inbox/<ask>`),
+// and Back returns to the list on the row that was open. Kept in the place the list is shown in (Home or a project), so its filters and
 // its order hold. An ask opened from the list is an entry of its own; the next one stepped to (J, K, the stepper, the
 // next after an answer or a dismiss) is written over it in place, so one Back always returns to the list rather than
 // replaying the asks already answered.
 
 import { inboxHistoryActive } from "./historyOffered";
 import { go, goBack, place, previousPlace, hashOf, type GoOpts, type Place } from "../route";
+import { HOME_SCOPE, inboxPlace, inboxScopeOf, type InboxScopeId } from "./inboxScope";
 import { inboxBeside } from "../shell/inboxSplit";
 import { markOpened } from "./focusQueue";
 
@@ -30,7 +31,7 @@ export function onAskOpenedFromList(fn: (id: string) => void): () => void {
  * never steps on into the Inbox's other asks. `taken` runs as the move is made, never for one a leave guard holds.
  * `under` as `go` takes it (`GoOpts.under`): null from a toast, which is over whatever screen the member is on.
  */
-export function openAsk(id: string, opts?: { replace?: boolean; fromList?: boolean; project?: string | null; taken?: () => void; under?: GoOpts["under"] }): void {
+export function openAsk(id: string, opts?: { replace?: boolean; fromList?: boolean; project?: string | null; home?: boolean; taken?: () => void; under?: GoOpts["under"] }): void {
   const s = place().screen;
   // Beside the Inbox's list (`inboxBeside`), whatever is open there (an ask, a notice) leaves the list in sight, so an
   // ask opened now is the list's as one opened from the bare list is: its keys, its stepping on after an answer.
@@ -43,31 +44,32 @@ export function openAsk(id: string, opts?: { replace?: boolean; fromList?: boole
   markOpened(fromList ? id : null);
   // From elsewhere (a thread's card): a jump across the app; Back goes to where it was opened (the sidebar's on a
   // desktop or an iPad, #38479).
-  // `project`: the Inbox it opens in (the Review queue started from the command bar), else the place shown now.
-  const project = opts?.project !== undefined ? opts.project : place().project;
+  // `project`, or `home` for Home's own: the Inbox it opens in (the Review queue started from the command bar), else the
+  // one shown now.
+  const scope = opts?.home ? HOME_SCOPE : opts?.project !== undefined ? opts.project : opts?.home === false ? place().project : inboxScopeOf(place());
   // One open beside the list already is written over: the list keeps one entry behind it, so closing it and then Back
   // leaves the Inbox rather than reopening the one read before (`switchesBeside`).
-  const replace = opts?.replace || switchesBeside(project);
+  const replace = opts?.replace || switchesBeside(scope);
   const how: GoOpts | undefined = replace ? { replace: true } : fromList ? undefined : { via: "jump" };
   const more: GoOpts = { ...(opts?.taken ? { taken: opts.taken } : {}), ...(opts?.under !== undefined ? { under: opts.under } : {}) };
-  go({ project, screen: { kind: "needs", ask: id } }, Object.keys(more).length ? { ...how, ...more } : how);
+  go(inboxPlace(scope, { ask: id }), Object.keys(more).length ? { ...how, ...more } : how);
 }
 
 /**
- * Whether what opens now in `project`'s Inbox takes the place of an ask or a notice open beside its list (the reading
+ * Whether what opens now in an Inbox (`scope`) takes the place of an ask or a notice open beside its list (the reading
  * pane, `inboxBeside`): written over that entry, never stacked on it.
  */
-export function switchesBeside(project: string | null): boolean {
+export function switchesBeside(scope: InboxScopeId): boolean {
   const p = place();
-  return inboxBeside() && p.screen.kind === "needs" && !!(p.screen.ask || p.screen.notice) && (p.project ?? null) === (project ?? null);
+  return inboxBeside() && p.screen.kind === "needs" && !!(p.screen.ask || p.screen.notice) && inboxScopeOf(p) === (scope ?? null);
 }
 
 /** `p`, or the Inbox drawn at its address where Inbox History is not offered. */
-const drawnAs = (p: Place): Place => (p.screen.kind === "needs" && p.screen.history && !inboxHistoryActive(p.screen) ? { project: p.project, screen: { kind: "needs" } } : p);
+const drawnAs = (p: Place): Place => (p.screen.kind === "needs" && p.screen.history && !inboxHistoryActive(p.screen) ? inboxPlace(inboxScopeOf(p)) : p);
 
-/** The list the ask open now was opened from: the Inbox of the place it is shown in. */
+/** The list the ask open now was opened from: the Inbox it is shown in. */
 export function listPlace(): Place {
-  return { project: place().project, screen: { kind: "needs" } };
+  return inboxPlace(inboxScopeOf(place()));
 }
 
 /**

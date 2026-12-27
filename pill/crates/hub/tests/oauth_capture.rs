@@ -1,5 +1,5 @@
 //! A sign-in's return caught on the member's own machines, so nobody pastes
-//! an address (`oauth_loopback_capture`, hidden), end to end on a real hub:
+//! an address (`oauth_loopback_capture`, Redpill), end to end on a real hub:
 //!
 //! - An account's sign-in (`account.sign_in`) that comes back to a loopback
 //!   address: every machine that catches is given one order, with the
@@ -322,6 +322,8 @@ fn caught(id: &str, query: &str) -> NodeFrame {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sign_ins_return_is_caught_on_the_members_machines_and_finished_by_the_member() {
     let _alone = alone().await;
+    // With a phone paired, the command line still sets each sign-in up here.
+    demo_seats();
     let (url, bodies, let_go) = token_endpoint().await;
     let scratch = Scratch::new("oauth-capture");
     let data = scratch.dir.join("hub");
@@ -917,11 +919,19 @@ async fn a_programs_return_that_never_got_to_it_ends_its_sign_in() {
     hub.stop().await;
 }
 
+/// A poll of one whose machine is away: what the screen is told.
+async fn polled_away(hub: &Hub, who: &Value, session: &str) -> Value {
+    later(hub, who, "integration.owner_step_poll", json!({ "session_id": session, "after_seq": 7, "wait_ms": 0 })).await.unwrap().unwrap()["output"].clone()
+}
+
 /// The machine's line is down as the screen polls, after it was sent the
 /// return: the sign-in goes on, the page still on the screen, and ends as its
 /// program does once it is back. So it does where a poll waited through all
-/// of its time for an answer that never came. A machine that says it runs no
-/// such sign-in ends it at once, as does one away that was sent no return.
+/// of its time for an answer that never came, the program ending meanwhile:
+/// 25 s on, the next poll is told how. So it does once its program took the
+/// return, which it may answer before it trades the code. A machine that says
+/// it runs no such sign-in ends it at once, taken or not, as does one away
+/// that was sent no return.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_poll_while_the_machine_is_away_ends_no_sign_in_whose_return_it_was_sent() {
     use OwnerStepSessionState::{Done, Running};
@@ -983,22 +993,52 @@ async fn a_poll_while_the_machine_is_away_ends_no_sign_in_whose_return_it_was_se
     goes!();
     for _ in 0..2 {
         let began = std::time::Instant::now();
-        let polled = later(&hub, &who, "integration.owner_step_poll", json!({ "session_id": session, "after_seq": 7, "wait_ms": 0 })).await.unwrap().unwrap()["output"].clone();
-        goes_on(&polled, &drawn);
+        goes_on(&polled_away(&hub, &who, &session).await, &drawn);
         assert!(began.elapsed() >= Duration::from_millis(400), "{:?}", began.elapsed());
     }
     back_and_done!(session, 8101);
 
     // A poll on its way as the line drops, for longer than it waits (its own
-    // wait and what an answer is given beyond it, 19 s).
+    // wait and what an answer is given beyond it, 19 s), and its program
+    // ends meanwhile: what the studio answered it, sent once it is back, is
+    // nobody's by then, and the next poll is told the same.
     let (session, drawn) = sent!(8102);
     let asked = later(&hub, &who, "integration.owner_step_poll", json!({ "session_id": session, "after_seq": 7, "wait_ms": 4_000 }));
-    studio.until("the poll", |frame| matches!(frame, HubFrame::Integration(order) if matches!(order.op, IntegrationOp::OwnerStepPoll { .. })).then_some(())).await;
+    let given_up = studio.until("the poll", |frame| if let HubFrame::Integration(order) = frame { matches!(order.op, IntegrationOp::OwnerStepPoll { .. }).then(|| order.id.clone()) } else { None }).await;
     let began = std::time::Instant::now();
     goes!();
     goes_on(&asked.await.unwrap().unwrap()["output"], &drawn);
     assert!(began.elapsed() >= Duration::from_secs(18), "it waited for all of it: {:?}", began.elapsed());
-    back_and_done!(session, 8102);
+    while began.elapsed() < Duration::from_secs(25) {
+        goes_on(&polled_away(&hub, &who, &session).await, &drawn);
+    }
+    studio = on_line(&hub, DESK, &runs).await;
+    studio.send(&came(&session, None)).await;
+    let done = IntegrationResult::OwnerStepEvents { session_id: session.clone(), state: Done, seq: 8, chunks: Vec::new(), parsed: OwnerStepParsed::default(), exit_code: Some(0), error: None };
+    studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: given_up, result: done })).await;
+    let polled = step_polled(&hub, &who, &mut studio, &session, 8102, "state-lost", Done).await;
+    assert_eq!((polled["state"].as_str(), polled["error"].as_str()), (Some("done"), None), "{polled}");
+
+    // Its program took the return, then the line drops as it trades the code:
+    // it goes on, and ends as its program does.
+    let (session, drawn) = sent!(8105);
+    studio.send(&came(&session, None)).await;
+    step_polled(&hub, &who, &mut studio, &session, 8105, "state-lost", Running).await;
+    goes!();
+    for _ in 0..2 {
+        goes_on(&polled_away(&hub, &who, &session).await, &drawn);
+    }
+    studio = on_line(&hub, DESK, &runs).await;
+    let polled = step_polled(&hub, &who, &mut studio, &session, 8105, "state-lost", Done).await;
+    assert_eq!((polled["state"].as_str(), polled["error"].as_str()), (Some("done"), None), "{polled}");
+
+    // Taken, but its machine does not run it any more: over at once.
+    let (session, _) = sent!(8106);
+    studio.send(&came(&session, None)).await;
+    step_polled(&hub, &who, &mut studio, &session, 8106, "state-lost", Running).await;
+    let asked = later(&hub, &who, "integration.owner_step_poll", json!({ "session_id": session, "wait_ms": 0 }));
+    answers(&mut studio, |_| IntegrationResult::Refused { reason: "that sign-in session is not running here".into() }).await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["state"], "failed");
 
     // Its machine does not run it any more: over, though its return was sent.
     let (session, _) = sent!(8103);

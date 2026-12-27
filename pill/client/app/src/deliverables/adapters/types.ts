@@ -14,7 +14,7 @@ export type DeliverablePlacement = "inline" | "panel" | "fullpage" | "compare" |
 export type SaveState = "saved" | "saving" | "unsaved" | "conflict" | "readonly" | "proposed";
 
 /** Which adapter family draws a deliverable. */
-export type DeliverableAdapterKind = "office" | "pdf" | "image" | "audio" | "video" | "model3d" | "data" | "code" | "markdown" | "diff" | "html";
+export type DeliverableAdapterKind = "office" | "pdf" | "image" | "audio" | "video" | "model3d" | "data" | "code" | "markdown" | "diff" | "html" | "archive";
 
 /**
  * A rectangle in a page's, slide's or frame's own coordinates, each in `[0, 1]`, inside it (`x + w`, `y + h` <= 1).

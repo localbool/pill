@@ -7,6 +7,8 @@ import { familyIn, type Family } from "./library/specimen";
 import { deliverableExt, extensionOf, officeKindOf } from "./office/officeFormats";
 import type { ExtSubject } from "./office/officeFormats";
 import type { DeliverableRecord } from "./types";
+import { archiveFormatOf } from "./archive/formats";
+import { archivesOffered } from "./archive/offered";
 
 /** One thing delivered. */
 export interface Delivered {
@@ -92,7 +94,7 @@ export function glyphFor(name: string, type = "", source?: ExtSubject["source"])
  */
 export function previewable(name: string, type = "", source?: ExtSubject["source"]): boolean {
   const ext = deliverableExt({ name, media_type: type, source });
-  return officeKindOf(type, ext) !== null || kindFor(type, ext) !== null;
+  return officeKindOf(type, ext) !== null || kindFor(type, ext) !== null || (archivesOffered() && archiveFormatOf(type, ext) !== null);
 }
 
 const FAMILY_GLYPH: Record<Family, string> = {

@@ -414,7 +414,7 @@ html[data-u-at="phone"] .u-set-bar {
   border: 0;
   outline: 0;
   background: transparent;
-  color: var(--u-text, var(--text));
+  color: var(--u-text);
   font: var(--u-t-ui);
   -webkit-appearance: none;
   appearance: none;

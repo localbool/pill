@@ -220,7 +220,10 @@
    low in the list opens at its top, in view. The list's rows hang 8px past its start edge (`.al`), inside its own
    scroller; the task's side keeps the gutter at its end, so its bar's "Close task" stays inside the pane. */
 .app.r27>.main.s10e.tko{display:flex;flex-direction:column;gap:12px;overflow:hidden;padding-bottom:0}
-.s10e.tko>.sp{flex:1 1 auto;min-height:0;grid-template-rows:minmax(0,1fr);align-items:stretch}
+/* The panes take only the room the head leaves. A head that could shrink would, to `.mh`'s 32px minimum under a tall
+   list or task, and its counts (or a title of several lines) would run out under the panes' words. */
+.s10e.tko>:not(.sp){flex:none}
+.s10e.tko>.sp{flex:1 1 0;min-height:0;grid-template-rows:minmax(0,1fr);align-items:stretch}
 .s10e.tko>.sp>.pn{min-height:0;overflow-y:auto;overscroll-behavior:contain;padding-bottom:24px}
 .s10e.tko>.sp>.pn.ls{margin-inline-start:-8px;padding-inline-start:8px}
 .s10e.tko>.sp>.pn.it{padding-inline-end:16px}
@@ -228,6 +231,16 @@
 /* An iPad's home indicator (`--u-safe-b`, 0 on a desktop and with the keys up): the pane's foot padding is 0 here, so
    the list and the open task each end their scroll clear of it. The wide frame only: a phone's dock holds it. */
 .app.r27:not(.phn)>.main.s10e.tko>.sp>.pn{padding-bottom:calc(24px + var(--u-safe-b,0px))}
+/* The panes run up to the rule over them and keep the 12px inside their own scrollers, so scrolled words pass under it. */
+.s10e.tko>:is(.mh.lh,.sy-off)+.sp{margin-top:-12px}
+.s10e.tko>:is(.mh.lh,.sy-off)+.sp>.pn{padding-top:12px;scroll-padding-top:12px}
+/* Under 600px of pane the counts go, and their rule with them: the task's title stands on the same rule. It runs to
+   eight lines and scrolls past them, as the head no longer gives way: a longer one would leave the task no room. */
+@container mn (max-width:599.98px){
+  .s10e.tko>:is(.mh.lh,.sy-off[hidden])+.sp{margin-top:0;padding-top:1px;background:linear-gradient(var(--u-rule,var(--line)),var(--u-rule,var(--line))) 0 0/calc(100% - 16px) 1px no-repeat}
+  .s10e.tko>:is(.mh.lh,.sy-off[hidden])+.sp:is([dir=rtl],[dir=rtl] *){background-position:100% 0}
+  .s10e.tko>.mh.lh.omh>h1.tt{max-height:214px;overflow-y:auto;overscroll-behavior:contain}
+}
 .s10e .itm.tkd{max-width:760px;gap:0;min-width:0;padding:0;border:0;border-radius:0;background:none}
 /* The task side's own row: "Task" and "Close task", 44px. */
 .s10e .tkbar{display:none;align-items:center;justify-content:space-between;min-height:44px;margin-inline-end:-8px;color:var(--text-2);font:var(--t-ui)}

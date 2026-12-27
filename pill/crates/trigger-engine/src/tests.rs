@@ -702,8 +702,9 @@ fn what_is_kept_past_its_retention_is_forgotten() {
     let _ = std::fs::remove_dir_all(data);
 }
 
-/// `G9`: what a profile's triggers keep goes as it is let go, where the
-/// integration says so, and never comes back from a poll still under way.
+/// `G9`: what a profile's triggers keep goes as it is let go, one stopped since
+/// before they were held to that (`78640` M4) with the rest, and never comes
+/// back from a poll still under way.
 #[test]
 fn a_profile_let_go_leaves_nothing_of_its_triggers_behind() {
     let data = scratch("purge");
@@ -711,19 +712,22 @@ fn a_profile_let_go_leaves_nothing_of_its_triggers_behind() {
     let bound = state_run(|run| run.how.purge_on_disconnect = true);
     let mut home = bound.clone();
     home.profile_id = "home".into();
-    let free = state_run(|_| {});
-    let (work, home_key, free_key) = (TriggerKey::of("rtn_a", &bound), TriggerKey::of("rtn_b", &home), TriggerKey::of("rtn_c", &free));
-    for (key, run) in [(&work, &bound), (&home_key, &home), (&free_key, &free)] {
+    // Never run since the upgrade: nothing says its retention holds it.
+    let old = state_run(|_| {});
+    let mut other = old.clone();
+    other.integration_id = "another".into();
+    let (work, home_key, old_key, other_key) = (TriggerKey::of("rtn_a", &bound), TriggerKey::of("rtn_b", &home), TriggerKey::of("rtn_c", &old), TriggerKey::of("rtn_d", &other));
+    for (key, run) in [(&work, &bound), (&home_key, &home), (&old_key, &old), (&other_key, &other)] {
         changes(&store, key, run, "[{\"id\": 1, \"state\": \"a\"}]", 1);
     }
     let began = begin(&store, &work, &bound, 0, 2).unwrap();
-    assert_eq!(store.purge_profile("Example", &["ipr_1".into(), "Work".into()]).unwrap(), 1, "however it is written");
-    assert!(store.snapshots(&work).unwrap().is_empty());
-    assert!(!store.snapshots(&home_key).unwrap().is_empty() && !store.snapshots(&free_key).unwrap().is_empty(), "another profile's, and one nothing bounds");
+    assert_eq!(store.purge_profile("Example", &["ipr_1".into(), "Work".into()]).unwrap(), 2, "however it is written");
+    assert!(store.snapshots(&work).unwrap().is_empty() && store.snapshots(&old_key).unwrap().is_empty());
+    assert!(!store.snapshots(&home_key).unwrap().is_empty() && !store.snapshots(&other_key).unwrap().is_empty(), "another profile's, and another integration's");
     let late = take_state(&store, &work, &bound, StateRead::Many(vec![json!({ "id": 1, "state": "b" })]), began.state.primed, 3);
     assert!(late.unwrap_err().contains("forgotten") && store.kept_epoch(&work).unwrap().is_none() && store.snapshots(&work).unwrap().is_empty());
     assert_eq!(store.purge_profile("example", &[]).unwrap(), 1, "every profile's");
-    assert!(!store.snapshots(&free_key).unwrap().is_empty());
+    assert!(!store.snapshots(&other_key).unwrap().is_empty());
     let _ = std::fs::remove_dir_all(data);
 }
 
@@ -776,7 +780,7 @@ fn another_question_starts_afresh_and_another_reading_of_its_end_does_not() {
     }
     let plain = state_run(|_| {});
     let picks = state_run(|run| run.how.items_key_field = Some("k".into()));
-    let ends = state_run(|run| (run.how.accepted_exit_codes, run.how.empty_stdout, run.how.quiet_removed, run.how.keep_days) = (vec![2], vec![String::new()], true, Some(3)));
+    let ends = state_run(|run| (run.how.accepted_exit_codes, run.how.empty_stdout, run.how.quiet_removed, run.how.missing_items_empty, run.how.keep_days) = (vec![2], vec![String::new()], true, true, Some(3)));
     assert!(state_epoch(&picks) != state_epoch(&plain) && state_epoch(&ends) == state_epoch(&plain));
 }
 
@@ -923,17 +927,293 @@ fn why_a_poll_failed_never_says_what_may_not_be_read() {
         assert!(!why.contains(SECRET) && why.contains("code 3"), "{why}");
     }
     assert_eq!(read_state(&printed(1, "", &format!("{SECRET} 429 Retry-After: 7")), &run), Err(PollMiss::RateLimited("Retry-After: 7".into())));
-    for (said, left) in [
-        (format!("`tools/call` failed: no {SECRET} (-32000)"), "`tools/call` failed: what it said"),
-        (format!("this MCP server ended (stderr: {SECRET})"), "this MCP server ended"),
-        // Whichever of the two comes first, the other is its own words.
-        (format!("this MCP server ended before it answered (stderr: loading env={SECRET}; command `sync` failed: exit 1)"), "this MCP server ended before it answered"),
-        (format!("tool `sync` failed: bad payload (stderr: env={SECRET})"), "tool `sync` failed: what it said"),
-        ("its server took too long to answer".into(), "its server took too long to answer"),
+    // Whose words they are is told by who made them, however they read.
+    let free = state_run(|_| {});
+    for said in [
+        format!("`tools/call` failed: no {SECRET} (-32000)"),
+        format!("this MCP server ended (stderr: {SECRET})"),
+        format!("this MCP server ended before it answered (stderr: loading env={SECRET}; command `sync` failed: exit 1)"),
+        format!("a wording of tomorrow, with {SECRET} in it"),
     ] {
-        let PollMiss::Failed(why) = withheld(&run, PollMiss::Failed(said.clone())) else { panic!() };
-        assert!(why.starts_with(left) && !why.contains(SECRET), "{why}");
-        assert!(!["loading", "exit 1", "bad payload", "stderr"].iter().any(|its| why.contains(its)), "{why}");
-        assert_eq!(withheld(&state_run(|_| {}), PollMiss::Failed(said.clone())), PollMiss::Failed(said));
+        let refused = PollRefusal::theirs(said.clone(), "it was not answered");
+        assert_eq!(refused.clone().miss(&free), PollMiss::Failed(said));
+        let PollMiss::Failed(why) = refused.miss(&run) else { panic!() };
+        assert!(why.starts_with("it was not answered: what it said is not kept") && !why.contains(SECRET), "{why}");
     }
+    let busy = PollRefusal::theirs(format!("HTTP 429 for {SECRET}, Retry-After: 12"), "it was not answered");
+    assert_eq!(busy.miss(&run), PollMiss::RateLimited("Retry-After: 12".into()));
+    // Pill's own are said whole, whatever may be quoted.
+    assert_eq!(PollRefusal::ours("`x` failed: (stderr: ours)").miss(&run), PollMiss::Failed("`x` failed: (stderr: ours)".into()));
+    assert_eq!(PollRefusal::ours("its server answered 503").waits().miss(&run), PollMiss::RateLimited("its server answered 503".into()));
+}
+
+// ------------------------------------------------------ engine v2.2 (Wave 1D-B)
+
+/// A flag that says an answer failed is said by its name, and a code with it;
+/// where nothing may be quoted, the flag still is, for it says no more.
+#[test]
+fn a_failure_that_is_a_flag_or_a_code_says_which() {
+    let mut call = call();
+    call.error_field = Some("meta.truncated".into());
+    let said = |value: Value, quote: bool| read_tool_result(&text(&json!({ "meta": { "truncated": value }, "results": [] }).to_string()), &call, quote, &as_is);
+    for quote in [true, false] {
+        assert_eq!(said(json!(true), quote), Err(PollMiss::Failed("`list_chats` failed: its answer says `meta.truncated` is true".into())));
+        assert!(said(json!(false), quote).is_ok());
+    }
+    assert_eq!(said(json!(7), true), Err(PollMiss::Failed("`list_chats` failed: its answer says `meta.truncated` is 7".into())));
+    assert!(matches!(said(json!(7), false), Err(PollMiss::Failed(why)) if why.contains("not kept") && !why.contains('7')));
+    assert!(matches!(said(json!(429), true), Err(PollMiss::RateLimited(_))));
+}
+
+/// Search Console leaves `rows` out of an answer with none, PayPal `items`: an
+/// empty list where the manifest says so, and a failure everywhere else.
+#[test]
+fn a_list_left_out_when_it_is_empty_is_one_only_as_its_manifest_says() {
+    let data = scratch("missing");
+    let store = TriggerStore::open(&data).unwrap();
+    let list = |missing: bool, path: &str| {
+        let mut run = run_of(call());
+        (run.items_path, run.how.missing_items_empty) = (Some(path.into()), missing);
+        run
+    };
+    let items = |run: &IntegrationTriggerRun, page: &Value| tool_items(ToolSaid::Json(page.clone()), run);
+    let empty = json!({ "responseAggregationType": "byProperty" });
+    assert_eq!(items(&list(true, "rows"), &empty), Ok(Vec::new()));
+    assert_eq!(items(&list(true, "rows"), &json!({ "rows": [{ "id": 1 }] })).unwrap().len(), 1);
+    assert_eq!(items(&list(true, "data.rows"), &json!({ "data": {} })), Ok(Vec::new()));
+    assert!(matches!(items(&list(false, "rows"), &empty), Err(PollMiss::Failed(why)) if why.contains("has no `rows`")), "a failure by default");
+    for (what, path, page) in [
+        ("a path written wrong above its end", "dta.rows", json!({ "data": {} })),
+        ("an error, whatever its code", "rows", json!({ "error": { "code": 403 } })),
+        ("errors beside no data", "rows", json!({ "errors": ["denied"], "data": null })),
+        ("something else there", "rows", json!({ "rows": {} })),
+        ("no object at all", "rows", json!([])),
+    ] {
+        assert!(items(&list(true, path), &page).is_err(), "{what}");
+    }
+    // `79400` Minor 2: an error in any of its shapes, itself or on the way to
+    // the path, is never a list with nothing in it.
+    for error in [
+        json!({ "message": "Not Found", "status": 404 }),
+        json!({ "status": 404 }),
+        json!({ "statusCode": "503" }),
+        json!({ "code": 429 }),
+        json!({ "status": "error", "data": null }),
+        json!({ "status": "Failed" }),
+        json!({ "name": "INVALID_REQUEST", "message": "Request is not well-formed" }),
+        json!({ "Error": "denied" }),
+        json!({ "ERRORS": [{ "reason": "denied" }] }),
+        json!({ "error_description": "expired" }),
+        json!({ "errorCode": 7 }),
+        json!({ "fault": { "faultstring": "denied" } }),
+        json!({ "success": false }),
+        json!({ "ok": false }),
+    ] {
+        assert!(matches!(items(&list(true, "rows"), &error), Err(PollMiss::Failed(why)) if why.contains("reads as an error")), "{error}");
+        assert!(items(&list(true, "data.rows"), &json!({ "data": error })).is_err(), "within data: {error}");
+        assert!(items(&list(true, "a.data.rows"), &json!({ "a": { "data": {} }, "status": error["status"], "nested": 1, "error": error })).is_err(), "above data: {error}");
+        let beside = json!({ "rows": [{ "id": 1 }], "message": "1 row", "status": 200 });
+        assert_eq!(items(&list(true, "rows"), &beside).unwrap().len(), 1, "a list that is there is read");
+    }
+    for empty in [
+        json!({}),
+        json!({ "nextPageToken": "abc" }),
+        json!({ "error": null, "errors": [], "message": "", "errorCount": 0 }),
+        json!({ "status": 200, "code": 0, "success": true, "ok": true }),
+        json!({ "status": "OK", "total_items": 0, "links": [] }),
+    ] {
+        assert_eq!(items(&list(true, "rows"), &empty), Ok(Vec::new()), "{empty}");
+        assert_eq!(items(&list(true, "data.rows"), &json!({ "data": empty })), Ok(Vec::new()), "within data: {empty}");
+    }
+    // A program's page, the same.
+    let mut program = list(true, "rows");
+    (program.kind, program.mcp) = (TriggerRunKind::Poll, None);
+    assert_eq!(read_poll(&printed(0, "{\"kind\": \"none\"}", ""), &program), Ok(Vec::new()));
+    // A state's: the first is a baseline, and one left out later removes.
+    for map in [false, true] {
+        let run = state_run(|run| {
+            (run.items_path, run.how.missing_items_empty) = (Some("items".into()), true);
+            run.how.items_key_field = map.then(|| "id".into());
+        });
+        check_run(&run).unwrap();
+        let key = TriggerKey::of(&format!("rtn_{map}"), &run);
+        let one = if map { r#"{"items": {"1": {"state": "a"}}}"# } else { r#"{"items": [{"id": 1, "state": "a"}]}"# };
+        assert!(changes(&store, &key, &run, "{}", 1).is_empty());
+        assert_eq!(changes(&store, &key, &run, one, 2), ["added 1"], "map: {map}");
+        assert_eq!(changes(&store, &key, &run, "{\"links\": []}", 3), ["removed 1"], "map: {map}");
+    }
+    assert!(check_run(&state_run(|run| run.how.missing_items_empty = true)).is_err(), "of no path");
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// One poll of a newest page, `ids` as it lists them: those passed on.
+fn newest(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTriggerRun, ids: &[&str]) -> Vec<String> {
+    let page = json!({ "results": ids.iter().map(|id| { let (id, status) = id.split_once('/').unwrap_or((*id, "")); json!({ "id": id, "status": status }) }).collect::<Vec<_>>() });
+    let began = begin(store, key, run, 0, 1).unwrap();
+    let (lines, catching_up) = take_tool_result(store, key, run, &began, &text(&page.to_string()), &as_is, 1).unwrap();
+    assert!(!catching_up);
+    super::tests::ids(&lines).into_iter().map(|id| id.replace('\u{1f}', "/")).collect()
+}
+
+/// An item deleted from a page of the newest N lets an older one slide onto
+/// its end: that one was there all along.
+#[test]
+fn an_older_item_that_slides_onto_the_newest_page_is_not_new() {
+    let data = scratch("slides");
+    let store = TriggerStore::open(&data).unwrap();
+    let mut run = run_of(call());
+    run.order = TriggerOrder::NewestFirst;
+    let key = TriggerKey::of("rtn_a", &run);
+    let poll = |ids: &[&str]| newest(&store, &key, &run, ids);
+    assert!(poll(&["5", "4", "3"]).is_empty());
+    assert!(poll(&["5", "3", "2"]).is_empty(), "4 was deleted, and 2 slid on");
+    assert!(poll(&["5", "3", "2"]).is_empty(), "noted: never told later either");
+    assert_eq!(poll(&["6", "5", "1"]), ["6"], "one new as two were deleted");
+    assert_eq!(poll(&["7", "6", "5"]), ["7"]);
+    assert_eq!(poll(&["7", "6b", "6"]), ["6b"], "one that shows late among the known is new");
+    assert_eq!(poll(&["10", "9", "8"]), ["8", "9", "10"], "a whole new page");
+    // A page that only grew had room: an older one is newly listed.
+    assert!(poll(&["10"]).is_empty());
+    assert_eq!(poll(&["10", "0"]), ["0"]);
+    // Oldest first, or read from a cursor, no page slides.
+    let mut oldest = run.clone();
+    (oldest.order, oldest.trigger_id) = (TriggerOrder::OldestFirst, "b".into());
+    let key = TriggerKey::of("rtn_b", &oldest);
+    assert!(newest(&store, &key, &oldest, &["1", "2"]).is_empty());
+    assert_eq!(newest(&store, &key, &oldest, &["3", "2"]), ["3"]);
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// One known by several fields is new again where it is listed, however far
+/// down: a run that ended is no older one that slid on.
+#[test]
+fn an_item_changed_at_the_end_of_the_newest_page_is_passed_on() {
+    let data = scratch("slides-composite");
+    let store = TriggerStore::open(&data).unwrap();
+    let mut run = run_of(call());
+    (run.order, run.dedupe_key) = (TriggerOrder::NewestFirst, Some("id+status".into()));
+    let key = TriggerKey::of("rtn_a", &run);
+    let poll = |ids: &[&str]| newest(&store, &key, &run, ids);
+    assert!(poll(&["12/on", "11/on", "1/on"]).is_empty());
+    assert_eq!(poll(&["12/on", "11/on", "1/off"]), ["1/off"]);
+    assert_eq!(poll(&["12/off", "11/off", "1/off"]), ["11/off", "12/off"]);
+    assert_eq!(poll(&["12/ok", "11/ok", "0/on"]), ["0/on", "11/ok", "12/ok"], "none is as it was: 0 may be new");
+    assert_eq!(poll(&["13/on", "12/ok", "11/ok"]), ["13/on"]);
+    assert_eq!(poll(&["13/on", "12/done", "9/on"]), ["12/done"], "9 slid on below 13, which is as it was; 12 changed");
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// `79400` P2: on a list by last update an old item that was updated jumps over
+/// a new one. Known by its id alone, it says nothing of what is below it.
+#[test]
+fn a_new_item_below_ones_updated_since_is_never_lost() {
+    let data = scratch("slides-updated");
+    let store = TriggerStore::open(&data).unwrap();
+    let mut run = run_of(call());
+    (run.order, run.dedupe_key) = (TriggerOrder::NewestFirst, Some("id+status".into()));
+    for (n, (what, before, page, told)) in [
+        ("the whole page turned over", vec!["C/1", "B/1", "A/1"], vec!["B/2", "A/2", "NEW/1"], vec!["NEW/1", "A/2", "B/2"]),
+        ("quiet for a day", vec!["B/1", "A/1"], vec!["A/2", "NEW/1"], vec!["NEW/1", "A/2"]),
+        ("beside one as it was", vec!["C/1", "B/1", "A/1"], vec!["A/2", "NEW/1", "C/1"], vec!["NEW/1", "A/2"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = TriggerKey::of(&format!("rtn_{n}"), &run);
+        assert!(newest(&store, &key, &run, &before).is_empty(), "{what}");
+        assert_eq!(newest(&store, &key, &run, &page), told, "{what}");
+        assert!(newest(&store, &key, &run, &page).is_empty(), "{what}: once");
+    }
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// A page longer than a poll reads is asked, past that, only whether it holds
+/// anything known.
+#[test]
+fn a_page_longer_than_a_poll_reads_is_told_apart_all_the_same() {
+    use pill_proto::TRIGGER_ITEMS_PER_POLL_MAX as MOST;
+    let data = scratch("slides-long");
+    let store = TriggerStore::open(&data).unwrap();
+    let mut run = run_of(call());
+    run.order = TriggerOrder::NewestFirst;
+    let key = TriggerKey::of("rtn_a", &run);
+    let page = |from: usize, most: usize| (from..from + most).rev().map(|n| format!("{n:05}")).collect::<Vec<_>>();
+    let poll = |ids: Vec<String>| newest(&store, &key, &run, &ids.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(poll(page(1_000, 2)).is_empty());
+    store.note_page(&key, MOST + 1).unwrap();
+    // The one known is the newest, past what is read.
+    let mut long = page(1_001 - MOST - 5, MOST);
+    long.insert(0, "01001".into());
+    assert!(poll(long).is_empty());
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// A page listed newest first is caught up once read, though more comes at
+/// every poll: a busy mailbox is not read in silence for fifty of them.
+#[test]
+fn a_busy_page_read_from_its_newest_catches_up_at_once() {
+    let data = scratch("busy");
+    let store = TriggerStore::open(&data).unwrap();
+    let mut run = run_of(call());
+    run.order = TriggerOrder::NewestFirst;
+    run.cursor_field = Some("at".into());
+    run.mcp.as_mut().unwrap().tool_args = json!({ "after": "{cursor}" }).as_object().unwrap().clone();
+    assert!(pages_by_cursor(&run));
+    let poll = |run: &IntegrationTriggerRun, key: &TriggerKey, newest: i64, most: i64| {
+        let began = begin(&store, key, run, 0, 1).unwrap();
+        let page: Vec<Value> = (0..most).map(|n| json!({ "id": newest - n, "at": format!("{:05}", newest - n) })).collect();
+        take_tool_result(&store, key, run, &began, &text(&json!({ "results": page }).to_string()), &as_is, 1).unwrap()
+    };
+    let key = TriggerKey::of("rtn_a", &run);
+    assert_eq!(poll(&run, &key, 100, 50), (Vec::new(), false));
+    assert_eq!(ids(&poll(&run, &key, 101, 1).0), ["101"]);
+    // More than one poll reads: the rest of the page is still the past.
+    let key = TriggerKey::of("rtn_b", &run);
+    assert_eq!(poll(&run, &key, 1_000, 300), (Vec::new(), true));
+    assert_eq!(poll(&run, &key, 1_000, 44), (Vec::new(), false));
+    // Oldest first, the next page may still be the past.
+    run.order = TriggerOrder::OldestFirst;
+    let key = TriggerKey::of("rtn_c", &run);
+    assert_eq!(poll(&run, &key, 100, 50), (Vec::new(), true));
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// An upstream that moved every field watched is a failure, never a state in
+/// which nothing changes again; a list whose items never had one still tells
+/// what is added and removed (`79400` Minor 1).
+#[test]
+fn a_state_with_none_of_the_fields_it_watches_is_a_failure() {
+    let data = scratch("shape");
+    let store = TriggerStore::open(&data).unwrap();
+    let run = state_run(|run| run.diff_fields = vec!["fields.status.name".into(), "fields.owner".into()]);
+    let key = TriggerKey::of("rtn_a", &run);
+    let poll = |run: &IntegrationTriggerRun, key: &TriggerKey, stdout: &str| {
+        let began = begin(&store, key, run, 0, 1).unwrap();
+        take_state(&store, key, run, read_state(&printed(0, stdout, ""), run).unwrap(), began.state.primed, 1).map(|lines| lines.len())
+    };
+    let moved = r#"[{"id": 1, "fields": {"state": "open"}}, {"id": 2, "status": "open"}]"#;
+    assert_eq!(poll(&run, &key, r#"[{"id": 1, "fields": {"status": {"name": "open"}}}]"#), Ok(0));
+    for _ in 0..2 {
+        assert!(poll(&run, &key, moved).unwrap_err().contains("fields.status.name, fields.owner"), "again, for nothing was kept");
+    }
+    assert_eq!(poll(&run, &key, r#"[{"id": 1, "fields": {"status": {"name": "done"}}}, {"id": 2}]"#), Ok(2), "one that has it is enough, and nothing was lost");
+    assert_eq!(poll(&run, &key, r#"[{"id": 1, "fields": {"status": null}}, {"id": 2}]"#), Ok(1), "null says there is none");
+    assert_eq!(poll(&run, &key, "[]"), Ok(2));
+    // None ever had one: Supabase's migrations with no name.
+    let names = state_run(|run| run.diff_fields = vec!["name".into()]);
+    let key = TriggerKey::of("rtn_names", &names);
+    assert_eq!(poll(&names, &key, r#"[{"id": 1}, {"id": 2}]"#), Ok(0));
+    assert_eq!(poll(&names, &key, r#"[{"id": 2}, {"id": 3}]"#), Ok(2), "3 added, 1 removed");
+    // The one that had one is gone from the list: no reason to fail.
+    assert_eq!(poll(&names, &key, r#"[{"id": 2}, {"id": 3}, {"id": 4, "name": "x"}]"#), Ok(1));
+    assert_eq!(poll(&names, &key, r#"[{"id": 2}, {"id": 3}]"#), Ok(1), "4 removed");
+    // One thing: nothing now is a state, another shape is not.
+    let one = state_run(|run| (run.diff_fields, run.dedupe_key) = (vec!["ride.status".into()], None));
+    let key = TriggerKey::of("rtn_b", &one);
+    for nothing in ["null", "{}", r#"{"ride": null}"#] {
+        assert_eq!(poll(&one, &key, nothing), Ok(0), "{nothing}");
+    }
+    assert!(poll(&one, &key, r#"{"trip": {"status": "on"}}"#).is_err());
+    assert_eq!(poll(&one, &key, r#"{"ride": {"status": "on"}}"#), Ok(1));
+    let _ = std::fs::remove_dir_all(data);
 }

@@ -32,7 +32,7 @@ import "../design/settings-surfaces.css";
 import "../design/settings-next.css";
 import { answering } from "../asks/askRow";
 import { Help, Why, useAct } from "./Form";
-import { Advanced, useSent } from "./Advanced";
+import { AdvancedRow, useSent } from "./Advanced";
 import { CHECK_IN_ADVANCED, COALESCE, DEBOUNCE, EMPTY_BACKOFF, REVIEW_ADVANCED, ROTATE_REVIEW, STALE_WAKES, WARM_OVER, checkInPolicyOf, presetOptions, reviewTuningOf } from "./advancedWords";
 import type { Presets } from "./advancedWords";
 import { Confirm } from "./Overlay";
@@ -592,7 +592,7 @@ function CheckInAdvanced(props: { project: Row }): JSX.Element {
   const [backoff, setBackoff] = field(() => policy().backoff, "empty_micro_backoff_mins");
   const [stale, setStale] = field<string>(() => policy().stale, "stale_work_idle_wakes");
   return (
-    <Advanced id={CHECK_IN_ADVANCED} of="Hive check-in">
+    <AdvancedRow id={CHECK_IN_ADVANCED} of="Hive check-in">
       <Line name="Check in on events" id="pj-hcm" help={WORDS.events}>
         <Switched label="Check in on events" checked={micro()} onChange={setMicro} />
       </Line>
@@ -606,7 +606,7 @@ function CheckInAdvanced(props: { project: Row }): JSX.Element {
       <Line name="Wake idle threads for" id="pj-hcs">
         <Select aria-label="Wake idle threads for" value={stale()} options={STALE_WAKES} onChange={setStale} />
       </Line>
-    </Advanced>
+    </AdvancedRow>
   );
 }
 
@@ -623,7 +623,7 @@ function ReviewAdvanced(props: { project: string; schedule: Row | null | undefin
   const [over, setOver] = field(() => tuning().warmOver, "warm_compact_over");
   const [rotate, setRotate] = field(() => tuning().rotate, "max_context_tokens");
   return (
-    <Advanced id={REVIEW_ADVANCED} of="Wiki review">
+    <AdvancedRow id={REVIEW_ADVANCED} of="Wiki review">
       <Show when={props.cadence !== "off"}>
         <PresetRow name="Refresh outdated pages" id="pj-wrd" presets={DEBOUNCE} value={debounce()} onPick={setDebounce} />
       </Show>
@@ -634,7 +634,7 @@ function ReviewAdvanced(props: { project: string; schedule: Row | null | undefin
         <PresetRow name="Compact when over" id="pj-wrt" presets={WARM_OVER} value={over()} onPick={setOver} />
       </Show>
       <PresetRow name="Fresh discussion over" id="pj-wrr" presets={ROTATE_REVIEW} value={rotate()} onPick={setRotate} />
-    </Advanced>
+    </AdvancedRow>
   );
 }
 

@@ -136,12 +136,16 @@ li.trw.dpa::after,.rail>button.dpa::after{bottom:-1px}
 @media (prefers-reduced-motion:reduce){.cl-h .hf>.chv,.hgr,.cl-h.hh,.cl-h.hh.lift{transition:none}}
 /* A project's button, a discussion's row, an outcome's card: WebKit drags each as a whole (iPadOS starts no drag of a
    button or a list row by itself), and a finger's hold drags rather than opening the callout. A row being renamed is
-   no drag (`draggable="false"`): its field selects as any. */
+   no drag (`draggable="false"`): its field selects as any. Not on a screen with a finger alone: there a held row is the
+   context menu's and drags on its pointer (`pointerRefDrag`), and WebKit's own lift would only take the finger from both.
+   (`any-hover`: an iPad with a trackpad hovers, and keeps the browser's drag for it; a finger's hold there turns it off
+   while it lasts, context-menu.css `data-ctx-lock`.) */
 .rail>button[draggable="true"],.col li.trw[draggable="true"],.col li.og[draggable="true"]{-webkit-user-drag:element}
 /* A project's picture is never the drag (WebKit's own rule, beside `draggable="false"`): its button is; and never what
    a press lands on, so the button is under the pointer wherever the press began. */
 .rail img.pic{-webkit-user-drag:none;user-drag:none;pointer-events:none}
-@media (pointer:coarse){.rail>button[draggable="true"],.col li.trw[draggable="true"],.col li.og[draggable="true"]{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}}
+@media (any-pointer:coarse){.rail>button[draggable="true"],.col li.trw[draggable="true"],.col li.og[draggable="true"]{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}}
+@media (any-hover:none) and (any-pointer:coarse){.rail>button[draggable="true"],.col li.trw[draggable="true"],.col li.og[draggable="true"]{-webkit-user-drag:none}}
 :root[data-dragging=ref] :is(.rail,.col){-webkit-user-select:none;user-select:none}
 /* A reference dragged on the pointer (iPadOS, `pointerRefDrag`): its kind's mark and its name, floating under the
    pointer, never in its way. It hangs on the page's body, outside the boards' scope (`@scope (.bd)`): its mark is

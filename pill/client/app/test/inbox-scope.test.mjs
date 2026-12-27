@@ -1,4 +1,4 @@
-// The Inbox's scope picker (waves/active #51172): All first, then the projects with asks waiting (most first, the
+// The Inbox's scope picker (waves/active #51172, Home #76924): All first, then Home, then the projects with asks waiting (most first, the
 // projects' own order breaking a tie), then the others in their own order; counts that are the Inbox's own (never a
 // snoozed or settled thread's ask, nor one from a channel's thread; open access requests counted); a search on any part
 // of a name; an archived project never listed but still named when its Inbox is reached by its address. Pure modules
@@ -27,10 +27,11 @@ const countsOf = (by, total) => ({ total: total ?? [...by.values()].reduce((a, b
 
 test("All first; projects with asks by count, most first, ties in the projects' order; the rest in their order", async () => {
   const { inboxScope } = await load("asks/inboxScope");
-  // Bee and Atlas tie at 2: Atlas comes first in the projects' order. Home's ask ("") counts in All alone.
+  // Bee and Atlas tie at 2: Atlas comes first in the projects' order. Home's asks ("") count in All and in Home, never as a project's.
   const counts = countsOf(new Map([["prj_pill", 1], ["prj_atlas", 2], ["prj_bee", 2], ["prj_old", 4], ["", 3]]));
   const s = inboxScope(PROJECTS, counts, "");
   assert.deepEqual(s.all, { id: null, name: "All", asks: 12 }, "All counts everything, Home's and an archived project's asks too");
+  assert.deepEqual(s.home, { id: "home", name: "Home", asks: 3 });
   assert.deepEqual(
     s.withAsks.map((o) => [o.id, o.asks]),
     [
@@ -46,8 +47,8 @@ test("All first; projects with asks by count, most first, ties in the projects' 
   );
   assert.deepEqual(
     s.options.map((o) => o.id),
-    [null, "prj_atlas", "prj_bee", "prj_pill", "prj_quiet", "prj_nap"],
-    "the keyboard walks All, then with asks, then the rest",
+    [null, "home", "prj_atlas", "prj_bee", "prj_pill", "prj_quiet", "prj_nap"],
+    "the keyboard walks All, then Home, then with asks, then the rest",
   );
   assert.ok(
     s.withoutAsks.every((o) => o.asks === 0),
@@ -55,10 +56,11 @@ test("All first; projects with asks by count, most first, ties in the projects' 
   );
 });
 
-test("with no asks anywhere: All with 0, every open project in its order, nothing in With asks", async () => {
+test("with no asks anywhere: All and Home with 0, every open project in its order, nothing in With asks", async () => {
   const { inboxScope } = await load("asks/inboxScope");
   const s = inboxScope(PROJECTS, countsOf(new Map()), "");
   assert.equal(s.all.asks, 0);
+  assert.deepEqual(s.home, { id: "home", name: "Home", asks: 0 }, "Home keeps its place with none");
   assert.deepEqual(s.withAsks, []);
   assert.deepEqual(
     s.withoutAsks.map((o) => o.name),
@@ -66,7 +68,7 @@ test("with no asks anywhere: All with 0, every open project in its order, nothin
   );
 });
 
-test("a search narrows by any part of a name, case aside; 'all' finds All; nothing found is an empty list", async () => {
+test("a search narrows by any part of a name, case aside; 'all' finds All, 'home' Home; nothing found is an empty list", async () => {
   const { inboxScope } = await load("asks/inboxScope");
   const counts = countsOf(new Map([["prj_atlas", 2], ["prj_pill", 1]]));
   assert.deepEqual(
@@ -80,6 +82,11 @@ test("a search narrows by any part of a name, case aside; 'all' finds All; nothi
   );
   const q = inboxScope(PROJECTS, counts, "qui");
   assert.equal(q.all, null, "All left out by a search it does not match");
+  assert.equal(q.home, null, "and Home");
+  assert.deepEqual(
+    inboxScope(PROJECTS, counts, " Ho").options.map((o) => o.id),
+    ["home"],
+  );
   assert.deepEqual(
     q.options.map((o) => o.id),
     ["prj_quiet"],
@@ -88,10 +95,11 @@ test("a search narrows by any part of a name, case aside; 'all' finds All; nothi
   assert.deepEqual(inboxScope(PROJECTS, counts, "zzz").options, []);
 });
 
-test("the scope in force: All, a project by name and icon, an archived one still named, an unknown one as Project", async () => {
+test("the scope in force: All, Home, a project by name and icon, an archived one still named, an unknown one as Project", async () => {
   const { scopeHere, asksSaid } = await load("asks/inboxScope");
   const counts = countsOf(new Map([["prj_old", 4]]), 9);
   assert.deepEqual(scopeHere(PROJECTS, counts, null), { id: null, name: "All", asks: 9 });
+  assert.deepEqual(scopeHere(PROJECTS, countsOf(new Map([["", 2]]), 9), "home"), { id: "home", name: "Home", asks: 2 });
   const icon = { kind: "glyph", glyph: "rocket" };
   assert.deepEqual(scopeHere([{ id: "prj_x", name: "X", icon }], counts, "prj_x"), { id: "prj_x", name: "X", icon, asks: 0 });
   assert.equal(scopeHere(PROJECTS, counts, "prj_old").name, "Old", "deep-linked into an archived project's Inbox");
@@ -124,6 +132,7 @@ test("counted as the Inbox counts: a channel's ask never, open access requests a
   const counts = inboxCounts(asks, threads, (a) => a.project, requests);
   const s = inboxScope(PROJECTS, counts, "");
   assert.equal(s.all.asks, 5, "a1, a2, Home's a4, and two open requests");
+  assert.equal(s.home.asks, 2, "a4, and the open request of no project");
   assert.deepEqual(
     s.withAsks.map((o) => [o.id, o.asks]),
     [
@@ -135,6 +144,39 @@ test("counted as the Inbox counts: a channel's ask never, open access requests a
     s.withoutAsks.some((o) => o.id === "prj_atlas"),
     "Atlas's only ask is from a channel's thread: no count",
   );
+});
+
+test("one Inbox, one scope: what a place shows, where a scope is, and what is listed in it", async () => {
+  const { HOME_SCOPE, isHomeScope, inboxScopeOf, inboxPlace, matchesInboxScope } = await load("asks/inboxScope");
+  const at = (project, screen) => ({ project, screen });
+  assert.deepEqual([isHomeScope(HOME_SCOPE), isHomeScope(null), isHomeScope(undefined), isHomeScope("prj_pill")], [true, false, false, false]);
+  for (const scope of [null, HOME_SCOPE, "prj_pill"]) for (const open of [{}, { ask: "a1" }, { notice: "n1" }, { history: true }]) assert.equal(inboxScopeOf(inboxPlace(scope, open)), scope, `${scope} ${JSON.stringify(open)}`);
+  assert.deepEqual(inboxPlace(null), at(null, { kind: "needs" }), "every place's says nothing of Home");
+  assert.deepEqual(inboxPlace(HOME_SCOPE, { ask: "a1" }), at(null, { kind: "needs", home: true, ask: "a1" }));
+  assert.deepEqual(inboxPlace("prj_pill", { history: true }), at("prj_pill", { kind: "needs", history: true }));
+  assert.equal(inboxScopeOf(at(null, { kind: "thread", id: "t1" })), null, "Home's other screens are no Inbox of Home's");
+  // Home's own lists what has no project; every place's, everything; a project's, its own.
+  const listed = (scope) => ["", "prj_pill", "prj_bee"].filter((p) => matchesInboxScope(p, scope));
+  assert.deepEqual(listed(null), ["", "prj_pill", "prj_bee"]);
+  assert.deepEqual(listed(HOME_SCOPE), [""]);
+  assert.deepEqual(listed("prj_pill"), ["prj_pill"]);
+});
+
+test("Home in the picker: its house on the shared tile, under All and over the groups; the rest of the Inbox follows it", () => {
+  const picker = source("asks/InboxScopePicker.tsx");
+  assert.match(picker, /fallback=\{<Ic i=\{props\.o\.id \? "i-home" : "i-layers"\} class="ic s" \/>\}/);
+  assert.match(picker, /const top = \(\) => \[scope\(\)\.all, scope\(\)\.home\]/);
+  assert.ok(picker.indexOf("<For each={top()}>") < picker.indexOf('aria-label="With asks"'), "in neither group of projects");
+  const needs = source("asks/NeedsYou.tsx");
+  // Each Inbox keeps its own look (`seen.ts`): Home's never stands for every place's, whose project rows it does not show.
+  assert.match(needs, /m\.seen\.look\("needs_you", where, /);
+  // A row of no project is read by Home's look in both Inboxes that list it, a project's by the Inbox shown, on the phone too.
+  assert.match(needs, /const lastLook = untrack\(\(\) => \(\{ here: m\.seen\.seen\("needs_you", where\), home: m\.seen\.seen\("needs_you", HOME_SCOPE\) \}\)\);\s*const before = \(project: string\) => \(project \? lastLook\.here : lastLook\.home\);/);
+  assert.equal(needs.split("madeAt(a()) > props.before(pid())").length - 1, 2, "an ask's row, its weight and what is heard");
+  const phoneInbox = source("asks/MobileInbox.tsx");
+  assert.match(phoneInbox, /madeAt\(a\(\)\) > props\.before\(pid\(\)\);/);
+  assert.match(phoneInbox, /madeAt\(n\(\)\) > props\.before\(props\.project\);/);
+  for (const [path, was] of [["asks/AskView.tsx", /place\(\)\.project, screen: \{ kind: "needs"/], ["asks/NoticeView.tsx", /place\(\)\.project, screen: \{ kind: "needs"/], ["asks/openAsk.ts", /place\(\)\.project, screen: \{ kind: "needs"/]]) assert.doesNotMatch(source(path), was, `${path} goes back to the Inbox shown, Home's own too`);
 });
 
 test("a snoozed or settled thread's ask is out of every count: the picker counts the model's open asks alone", () => {
@@ -151,7 +193,7 @@ test("a snoozed or settled thread's ask is out of every count: the picker counts
 
 test("wired: the desktop's head and the phone's bar carry the picker; a pick replaces the Inbox's address", () => {
   const picker = source("asks/InboxScopePicker.tsx");
-  assert.match(picker, /go\(\{ project: o\.id, screen: \{ kind: "needs" \} \}, \{ replace: true \}\)/, "route-backed, Back never walks the scopes");
+  assert.match(picker, /go\(inboxPlace\(o\.id\), \{ replace: true \}\)/, "route-backed, Back never walks the scopes");
   assert.match(picker, /if \(o\.id === props\.project\) return;/, "the scope in force: nothing");
   assert.match(picker, /e\.metaKey \|\| e\.ctrlKey/, "Cmd+J or Ctrl+J");
   assert.match(picker, /if \(modalUp\(\)\) return;/, "never under another dialog");

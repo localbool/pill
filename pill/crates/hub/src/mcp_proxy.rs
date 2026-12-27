@@ -134,7 +134,7 @@ use zeroize::Zeroizing;
 use crate::access_policy::{self, Audience};
 use crate::custom_plugins::{CustomPlugins, Known};
 use crate::keys::Keys;
-use crate::integrations::{outward_email_cal, run_cloud_guard};
+use crate::integrations::{media_render, outward_email_cal, run_cloud_guard};
 use crate::outward_draft::ApprovedOutwardDraft;
 use crate::remote_mcp::{GrantedScope, McpEra, RemoteMcpTokenStore, RemoteMcpTokens, SharedTransport, ToolPolicy};
 use crate::outbox::Outbox;
@@ -1544,15 +1544,27 @@ impl McpHub {
     /// An Integration's server's `initialize` answer with its manifest's
     /// `safety_notes` added to `result.instructions`
     /// ([`crate::remote_mcp::attach_initialize_safety_notes`]), as the
-    /// catalog agents see now holds it (an approved custom plugin's too).
-    /// An integration the catalog does not hold is left as is.
+    /// catalog agents see now holds it (an approved custom plugin's too),
+    /// less those on render tools this hub does not offer. An integration
+    /// the catalog does not hold is left as is.
     fn attach_safety_notes(&self, integration: &str, answer: &mut Value) {
         let catalog = self.plugins.get().map_or(Known::BuiltIn, |plugins| plugins.for_agents());
         if let Some(entry) = catalog.get(integration) {
             // Nothing said of drafts where this hub does not offer them.
             let without = self.way.get().and_then(Weak::upgrade).is_some_and(|way| !way.offers_feature(outward_email_cal::OUTWARD_EMAIL_CAL_DRAFTS_FEATURE));
             let entry = if without { outward_email_cal::before_drafts(entry) } else { std::borrow::Cow::Borrowed(entry) };
-            crate::remote_mcp::attach_initialize_safety_notes(answer, &entry.manifest.agent_hints.safety_notes);
+            let mut notes = entry.manifest.agent_hints.safety_notes.clone();
+            self.leave_out_renders(&mut notes);
+            crate::remote_mcp::attach_initialize_safety_notes(answer, &notes);
+        }
+    }
+
+    /// Leaves out the notes on the render tools where this hub does not
+    /// offer them ([`media_render::FEATURE`]). Not known yet (the hub still
+    /// starting): kept, as if it did.
+    fn leave_out_renders(&self, notes: &mut Vec<String>) {
+        if self.way.get().and_then(Weak::upgrade).is_some_and(|way| !way.offers_feature(media_render::FEATURE)) {
+            notes.retain(|note| !media_render::names_render_tools(note));
         }
     }
 
@@ -1570,6 +1582,10 @@ impl McpHub {
     pub async fn resolve_turn(&self, row: &Thread, runtime: Option<&EffectiveRuntime>, node: &NodeId, in_place: bool) -> Result<Vec<ResolvedMcpServer>, crate::record::RecordError> {
         let (at, on, here, bridge) = (row.clone(), runtime.cloned(), node.clone(), self.bridge());
         let mut given = self.record.read_fast(move |store| resolve_with(store, Some(&bridge), &at, on.as_ref(), &here, in_place)).await?;
+        // The node adds the notes of one run in place: as the hub would.
+        for server in &mut given {
+            self.leave_out_renders(&mut server.safety_notes);
+        }
         // One this machine would run in place with no network, dropping the
         // address ranges it does not know: called through the hub instead,
         // which says to update it.
@@ -8641,6 +8657,7 @@ mod tests {
             token_audiences: Vec::new(),
             allow_issuer_subdomain_audiences: false,
             allow_named_audiences: false,
+            allow_resource_origin_audiences: false,
             registered_redirect: None,
             registered_scopes: Vec::new(),
             bundle_resources: Vec::new(),
@@ -11448,6 +11465,30 @@ mod tests {
             mail.attach_safety_notes("google-workspace", &mut opening);
             let said = opening["result"]["instructions"].as_str().unwrap_or_default();
             assert!(said.contains("Never create Gmail filters") && said.contains("outward_draft") == offers, "{name}: {said}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// The render tools are named in a hosted server's opening only by a hub
+    /// that offers them; its other notes stay.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_opening_names_the_render_tools_only_where_they_are_offered() {
+        use serde_json::json;
+        for (name, features, offers) in [("offered", None, true), ("left-out", Some("-media_renders"), false)] {
+            let dir = crate::nodes::door_tests::scratch(&format!("mcp-proxy-renders-{name}"));
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let mut config = crate::Config::at(&dir);
+            config.features_override = features.map(str::to_owned);
+            crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+            let hub = crate::Hub::start(config, clock).await.unwrap();
+            let servers = hub.way.mcp().expect("the hub's servers").clone();
+            for integration in ["runway", "elevenlabs"] {
+                let mut opening = json!({ "jsonrpc": "2.0", "id": 1, "result": { "protocolVersion": "2025-06-18", "capabilities": {} } });
+                servers.attach_safety_notes(integration, &mut opening);
+                let kept: Vec<String> = shipped_safety_notes(integration).into_iter().filter(|note| offers || !note.contains("media_render_")).collect();
+                assert!(kept.len() > 1 && (offers || kept.len() < shipped_safety_notes(integration).len()), "{name} {integration}: the premise");
+                assert_eq!(opening["result"]["instructions"], json!(safety_block(&kept)), "{name} {integration}");
+            }
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

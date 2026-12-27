@@ -45,7 +45,8 @@ async function loadTsx(rel, real = {}) {
 
 const B = await load("thread/blocks", SYNC_FRAMES);
 const S = await loadTsx("settings/integrations/ThreadSuggestCard");
-const R = await loadTsx("settings/integrations/AccessRequestCard");
+// Whose Inbox lists a request is the Inbox's own rule: the real one.
+const R = await loadTsx("settings/integrations/AccessRequestCard", { "../../asks/inboxScope": await load("asks/inboxScope") });
 
 const start = (seq) => ({ seq, at: seq, block: 0, turn: { mark: "started", harness: "claude-code", model: "opus" } });
 const end = (seq) => ({ seq, at: seq, block: 0, turn: { mark: "ended", outcome: "completed" } });
@@ -205,6 +206,7 @@ test("Inbox lists the open requests, under its place", () => {
   assert.deepEqual(ids(R.inboxRequests(rows, null)), ["irq_1", "irq_2"]);
   assert.deepEqual(ids(R.inboxRequests(rows, "prj_a")), ["irq_1"]);
   assert.deepEqual(ids(R.inboxRequests(rows, "prj_b")), []);
+  assert.deepEqual(ids(R.inboxRequests(rows, "home")), ["irq_2"], "Home's own: those of no project");
   assert.equal(R.inboxRequests.length, 2, "no filter picks left to pass: the place is the only scope");
 });
 

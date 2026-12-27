@@ -73,7 +73,7 @@ test("#24147 + #24394 P2-1: the ask's answer bar docks on the pane's very foot p
   const bars = ":is(.akb,.akn-foot,.um-secret-stick>.um-secret-bar)";
   const ctl = ":is(a[href],button,input,select,textarea,summary,audio[controls],video[controls])";
   const over = '.akp-file:is([data-placement="compare"],[data-placement="fullpage"])';
-  const pinScrollers = ":is(.dlv-canvas,.dlv-office-docwrap,.dla-long-scroll,.dla-media-v,.dlv-notes-scroll,.pdfe-thumbs,.dla-grid,.dla-md,.dla-code-host,.dla-diff,.dla-raw,.dla-plain)";
+  const pinScrollers = ":is(.dlv-canvas,.dlv-office-docwrap,.dla-long-scroll,.dla-media-v,.dlv-notes-scroll,.pdfe-thumbs,.dla-grid,.dla-md,.dla-code-host,.dla-diff,.dla-raw,.dla-plain,.dlva-rows)";
   const docked = `:not(:is(.akb,.akn-foot,.um-secret-stick>.um-secret-bar,dialog,[role$=dialog],.pz-d,.vpw,.pgr-c,.chg,${over.replace(/"/g, "")},.akp-file ${pinScrollers}) *)`;
   // The pane says whether a bar is docked (its own `:has()`); the controls read it, no `:has()` left of their tags
   // (css-has-perf.test.mjs), and are 0 undocked.

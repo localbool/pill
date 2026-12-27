@@ -52,6 +52,16 @@ const CITE_FIELD_MOST = 120;
  *  it, and its padding): with less room than this above the words, it opens below them, never past the top of the screen. */
 const CITE_TALLEST = 240;
 
+/** The cite box at its least, whole: one line of the quote over one of the comment, a finger's 44, and its padding. */
+const CITE_LEAST = 104;
+
+/** How far the cite box stands off what is under it over the keys, and off the top of what can be seen (dictation.css). */
+const CITE_OFF = 8;
+
+/** What is under a file's comment's bar in the composer's strip, the message box folded away: the open chip's padding
+ *  (canvas.css) and the strip's own (dictation.css). */
+const STRIP_FOOT = 20;
+
 /** The thread, channel chat or ask a selection's words are in. */
 const hostOf = (root: HTMLElement) => root.closest<HTMLElement>(".th,.cctr,.akv");
 /** What a thread's or channel chat's dock stands in for: the composer's last row, or the chat's foot. */
@@ -153,18 +163,11 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
     // Asked with no bar too: the recording is what it follows.
     return dictatingIn(root && askBar(root));
   });
-  /** How far over the keys the cite box stands, to clear that bar. */
-  const lift = () => {
-    const root = citing() && live() ? props.within() : undefined;
-    const bar = root && askBar(root);
-    const pane = root && hostOf(root)?.getBoundingClientRect();
-    return bar && pane && atFoot(bar, pane) ? Math.round(pane.bottom - bar.getBoundingClientRect().top) : 0;
-  };
   // The pane a cite's comment is being written on says so: with the keys up the box stands where that pane's own foot is
   // docked, and the foot steps aside for it (dictation.css). A `:has()` on the frame would say it too, but is re-tested on
   // every change in the app (css-has-perf.test.mjs).
-  // Not while a mic in an ask's bar is on: its controls stay in sight, and the box stands over them (`lift`). A thread's
-  // composer that records is left out there instead.
+  // Not while a mic in an ask's bar is on: its controls stay in sight, and the box stands over them (`stand`). It stands
+  // over a thread's composer that records too, which is left out there instead: the rest of that foot still steps aside.
   createEffect(
     () => !!citing() && !live(),
     (on) => {
@@ -180,10 +183,64 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
   const [sized, setSized] = createSignal(0);
   /** The thread's composer, whose place the cite box takes over the keys. */
   const composer = () => props.within()?.closest(".th")?.querySelector<HTMLElement>(":scope > .cmp > .comp") ?? null;
+  /** The height the message box folded away gave up (`folds`); 0 while it is there. */
+  let folded = 0;
+  /** How far over the keys the cite box stands (`lift`), to clear what is dictated into at its pane's foot, whose controls
+   *  are the recording's only way out: an ask's bar, where it is docked, or a thread's composer (its own words, or a file's
+   *  comment over them). In a short window the box keeps its least height, over the composer's words or the file's place,
+   *  never over those controls; `fold`: with a file's comment recording, the message box under it gives up its room. */
+  const stand = (): { lift: number; fold: boolean } => {
+    sized();
+    const none = { lift: 0, fold: false };
+    const root = citing() ? props.within() : undefined;
+    const host = root && hostOf(root);
+    if (!root || !host) return none;
+    const pane = host.getBoundingClientRect();
+    const bar = live() ? askBar(root) : undefined;
+    if (bar) return { lift: atFoot(bar, pane) ? Math.max(0, Math.round(pane.bottom - bar.getBoundingClientRect().top)) : 0, fold: false };
+    const comp = composer();
+    const cmp = comp?.parentElement;
+    if (!comp || !cmp || !dictatingIn(cmp)) return none;
+    // Where it is laid out, never where it is drawn: it slides up with the keys (viewport.ts). Its padding over the card is
+    // the box's distance from it.
+    const top = cmp.getBoundingClientRect().top;
+    const over = (el: Element) => host.clientHeight - cmp.offsetTop - (el.getBoundingClientRect().top - top) - CITE_OFF;
+    const css = getComputedStyle(box ?? host);
+    const px = (name: string) => parseFloat(css.getPropertyValue(name)) || 0;
+    const most = pane.bottom - px("--vv-top") - px("--u-safe-t") - 2 * CITE_OFF - CITE_LEAST;
+    const controls = cmp.querySelector(".vcb");
+    return {
+      lift: Math.max(0, Math.round(Math.max(Math.min(over(cmp), most), controls ? over(controls) : 0))),
+      fold: "uKb" in document.documentElement.dataset && !dictatingIn(comp) && over(cmp) + folded > most,
+    };
+  };
+  const folds = createMemo(() => stand().fold);
+  // In the next frame: a size changed while its observer is told is a loop to the browser.
+  createEffect(folds, (on) => {
+    const cmp = on ? composer()?.parentElement : undefined;
+    const pane = cmp?.closest<HTMLElement>(".th");
+    if (!cmp || !pane) return;
+    const frame = requestAnimationFrame(() => {
+      const was = cmp.offsetHeight;
+      pane.dataset.citeFold = "";
+      folded = was - cmp.offsetHeight;
+      // Still short of the comment's whole strip, which scrolls then: its bar kept in view, the file's place given up.
+      const bar = cmp.querySelector(".vcb");
+      const strip = bar?.closest<HTMLElement>(".acs");
+      if (bar && strip) strip.scrollTop += Math.max(0, bar.getBoundingClientRect().bottom + STRIP_FOOT - strip.getBoundingClientRect().bottom);
+      setSized((n) => n + 1);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      folded = 0;
+      delete pane.dataset.citeFold;
+    };
+  });
   // The comment measured again as its line gets another width: the keys coming or going (the box takes the composer's
   // width over them, and iOS says no window resize), the window turned or narrowed. A height alone is the comment's own
   // growing. In the next frame: a height set while its observer is told is a loop to the browser.
-  // And the box placed again as its pane or the composer is sized (a sidebar folded, a split dragged). The pane by its
+  // And the box placed again as its pane or the composer is sized (a sidebar folded, a split dragged), or all that stands
+  // with it (a file's comment that records over its words, which the box stands over: `stand`). The pane by its
   // border: on a wide one the column in it keeps its 768px and only moves. What moves glides there from its old place
   // (kit/motion.ts `glidePanes`), begun by the time this is told: read again as each glide ends, or is cut short.
   createEffect(
@@ -204,14 +261,16 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
       ro.observe(line);
       const pane = props.within();
       const comp = composer();
+      const cmp = comp?.parentElement;
       let open = true;
       const again = () => void (open && setSized((n) => n + 1));
       const rooms = new ResizeObserver(() => {
         again();
-        for (const el of [pane, comp?.parentElement]) for (const glide of el?.getAnimations?.() ?? []) glide.finished.then(again, again);
+        for (const el of [pane, cmp]) for (const glide of el?.getAnimations?.() ?? []) glide.finished.then(again, again);
       });
       if (pane) rooms.observe(pane, { box: "border-box" });
       if (comp) rooms.observe(comp);
+      if (cmp) rooms.observe(cmp, { box: "border-box" });
       return () => ((open = false), cancelAnimationFrame(frame), ro.disconnect(), rooms.disconnect());
     },
   );
@@ -449,14 +508,22 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
     return to - from >= CITE_MOST + 2 * EDGE ? { left: from + EDGE, right: to - EDGE } : screenRoom(window.innerWidth);
   };
   /** The composer's own place, the cite box's over the keys (`data-cite-slot`, dictation.css): it stands in for the
-   *  composer it hides. None with no composer, or with one that stays in sight as it records, a file's comment over its
-   *  words included: the box keeps its own. */
+   *  composer it hides, or level with its edges over one that stays in sight as it records (`stand`). None with no
+   *  composer: the box keeps its own. */
   const slot = () => {
     sized();
     const comp = citing() ? composer() : null;
-    if (!comp || dictatingIn(comp.parentElement)) return null;
-    const r = comp.getBoundingClientRect();
-    return r.width ? { "--cite-l": `${r.left}px`, "--cite-w": `${r.width}px` } : null;
+    if (!comp) return null;
+    let { left, width } = comp.getBoundingClientRect();
+    const cmp = comp.parentElement;
+    if (cmp && cmp.parentElement?.dataset.citeFold !== undefined) {
+      // The message box folded away: the room it had.
+      const css = getComputedStyle(cmp);
+      const at = cmp.getBoundingClientRect();
+      left = at.left + parseFloat(css.paddingLeft);
+      width = at.width - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+    }
+    return width > 0 ? { "--cite-l": `${left}px`, "--cite-w": `${width}px` } : null;
   };
   /** Where the menu stands: the selection's middle and edge, the cite box held whole on the window as it is now, clear of
    *  the status bar and of a bar of the keys' at its foot. */
@@ -474,7 +541,7 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
       left: `${placed(p.mid, CITE_MOST, room)}px`,
       top: `max(calc(${highest}px + var(--u-safe-t, 0px)), min(${y}px, calc(100dvh - var(--kb, 0px) - ${lowest}px)))`,
       "max-width": `${room.right - room.left}px`,
-      "--slm-lift": `${lift()}px`,
+      "--slm-lift": `${stand().lift}px`,
       ...slot(),
     };
   };

@@ -36,7 +36,7 @@ import { EntryMark, ManagerMark } from "./vaultMarks";
 import { FieldWhy, Fold, PlainField, SegRow, SetRow, TokenField } from "./vaultForm";
 import type { ListEdit } from "./vaultForm";
 import { ACCESS } from "./VaultAccess";
-import { Paused } from "./VaultLockParts";
+import { PausedRow } from "./VaultLockParts";
 import { VaultConflictSheet } from "./VaultConflictSheet";
 import { showSourceItems } from "./vaultPlace";
 import { editSource, revOf, sourceAhead, sourceComing } from "./vaultWrites";
@@ -816,7 +816,8 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                   <Show when={s().locality === "hub" && info().jit}>
                     <SegRow name="Storage" data="storage" value={s().mode} options={STORAGE} line={STORAGE_LINE[s().mode]} onChange={(v) => edit(() => ({ mode: v }))} />
                   </Show>
-                  <SegRow name="Default access" data="access" line={s().default_policy === "blanket" && vaultLockOn() ? <Paused /> : undefined} value={s().default_policy} options={ACCESS} onChange={(v) => edit(() => ({ default_policy: v }))} />
+                  <PausedRow when={s().default_policy === "blanket"} />
+                  <SegRow name="Default access" data="access" paused={s().default_policy === "blanket" && vaultLockOn()} value={s().default_policy} options={ACCESS} onChange={(v) => edit(() => ({ default_policy: v }))} />
                 </ul>
               </LSection>
 

@@ -218,11 +218,11 @@ for (const mode of MODES) {
     await shot(L("deploy-filled"));
     await click(`${page(a.deploy)} .um-secret-b[aria-label="Show secret"]`);
     await shot(L("deploy-shown"));
-    // A name saved already: Use a saved one, then Replace.
+    // A name saved already: it opens on From vault; then Replace.
     await frame(f, mode, `/inbox/${a.stripe}`);
     await app.until(`!!document.querySelector('${page(a.stripe)} .um-secret[data-mode=saved]')`, 20_000);
     await shot(L("stripe-saved"));
-    await clickText(`${page(a.stripe)} .um-secret-seg button, ${page(a.stripe)} .um-secret-seg [role=radio]`, "Paste a new one");
+    await clickText(`${page(a.stripe)} .um-secret-seg button, ${page(a.stripe)} .um-secret-seg [role=radio]`, "New value");
     await sleep(300);
     await typeInto(`${page(a.stripe)} .um-secret-in`, ["sk", "live", "SAMPLE", "new", "value"].join("_"));
     await shot(L("stripe-paste-over"));

@@ -85,6 +85,7 @@ import { arriveFrom, handOff, handingOver } from "../kit/handoff";
 import { byHand } from "./byHand";
 import { leftAsk } from "./cleared";
 import { backToList, openAsk } from "./openAsk";
+import { inboxPlace, inboxScopeOf, matchesInboxScope } from "./inboxScope";
 import { clickStart, groupsOf, moved, nextAfter, openedFromList, pressCounts, pressTime, queueIds, rememberQueue, showToast, toastText } from "./focusQueue";
 import { aboutAsk } from "./askToast";
 import { createMenuController } from "@ui-sdk/solid/menu";
@@ -414,11 +415,11 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   };
 
   // ---- Where it was opened from: the list's order, the stepper, J, K and Escape ----
-  const where = untrack(() => place().project);
+  const where = untrack(() => inboxScopeOf(place()));
   const order = createMemo(() => {
     // Never an ask from a thread that started on a channel (ruling 7): it is in no order, so no "3 of 10" counts it.
     const listed = m.asks().filter((a) => !fromChannel(m.askThreads().get(str(a.thread))));
-    const asks = where ? listed.filter((a) => m.projectOf(a) === where) : listed;
+    const asks = where ? listed.filter((a) => matchesInboxScope(m.projectOf(a), where)) : listed;
     return queueIds(groupsOf(asks));
   });
   const queued = () => openedFromList() === props.id;
@@ -467,7 +468,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       leaveLast("answered");
     }
   };
-  const needs = () => ({ project: place().project, screen: { kind: "needs" as const } });
+  const needs = () => inboxPlace(inboxScopeOf(place()));
   /** This ask is still the one on screen, at its own address, and this view still draws it (one left and opened again
    *  is another view: the one left never moves the member). */
   let gone = false;

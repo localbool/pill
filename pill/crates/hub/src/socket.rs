@@ -91,10 +91,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pill_proto::command::{Expect, GitAccountAdd};
-use pill_proto::dictation::PastedKey;
 use pill_proto::{
-    forge_default_host, git_forge_of, registry, Account, Actor, AnyRow, Applied, Change, Command, Device, Forge, GitSignIn, IntegrationConnectionRow,
-    IntegrationProfileField, IntegrationProfileRow, Member, MemberId, NodeId, Rejected, Revision, Routine, RoutineDoes, RoutineGate, RoutineWhen, RowKind, RowRef, Shown,
+    git_forge_of, registry, Actor, AnyRow, Applied, Change, Command, Device, GitSignIn, IntegrationConnectionRow,
+    IntegrationProfileRow, Member, MemberId, NodeId, Rejected, Revision, Routine, RoutineDoes, RoutineGate, RoutineWhen, RowKind, RowRef, Shown,
     SyncCollection, ThreadId, Workspace, WORKSPACE_KEY,
 };
 use pill_record::{device_holds, RecordStore, SqliteStore, StoreError, DEVICE_ONLY};
@@ -229,58 +228,20 @@ fn lets_in_or_says_yes(command: &Command) -> bool {
 /// another may be given it. Whoever sends it would read the value there, or
 /// have it go where its owner never sent it. A value pasted with the command
 /// is its sender's own, and is not one.
+///
+/// Those the record holds whatever they say (a model provider, an account,
+/// pill-router, a Git account, an integration's profile: `reduce::direct`) are
+/// not here.
 fn uses_a_kept_secret(store: &SqliteStore, command: &Command) -> Result<bool, StoreError> {
     let named = |name: &str| !name.trim().is_empty();
     let some = |name: &Option<String>| name.as_deref().is_some_and(named);
-    let pasted = |key: &Option<PastedKey>| key.as_ref().is_some_and(|key| named(&key.0));
-    let app = |sign_in: &GitSignIn| matches!(sign_in, GitSignIn::App { secret_ref, .. } if named(secret_ref));
     let of_a_forge = |row: &IntegrationProfileRow| row.git_config.is_some() || git_forge_of(&row.integration_id).is_some();
     Ok(match command {
-        Command::ApiProviderAdd(a) => some(&a.secret_ref) || named(&a.credential),
-        Command::ApiProviderUpdate(a) => some(&a.secret_ref) || some(&a.credential) || ((a.base_url.is_some() || a.wire.is_some()) && !pasted(&a.key)),
-        Command::PillRouterConnect(a) => some(&a.secret_ref),
-        Command::PillRouterUpdate(a) => {
-            let moved = |now: &str| a.url.as_deref().and_then(|url| pill_proto::api::check_pill_router_url(url).ok()).is_some_and(|url| url != now);
-            some(&a.secret_ref) || (!a.clear_key && !pasted(&a.key) && store.find::<Workspace>(WORKSPACE_KEY)?.and_then(|row| row.pill_router).is_some_and(|router| router.has_key && moved(&router.url)))
-        }
-        Command::AccountAdd(a) => named(&a.credential),
-        // An API provider is an account too.
-        Command::AccountUpdate(a) => {
-            some(&a.credential)
-                || match &a.address {
-                    Some(address) => store.find::<Account>(&a.account)?.is_some_and(|row| named(&row.credential) && row.address.trim() != address.trim()),
-                    None => false,
-                }
-        }
-        Command::ProviderAdd(a) => named(&a.key_ref),
         Command::DictationSetTranscription(a) => some(&a.key_ref),
         // One the channel keeps already is read where none is given.
         Command::ChannelCheck(a) => a.channel.is_some() || a.secrets.iter().any(|secret| named(&secret.secret_ref)),
-        // It moves onto a profile of its forge as it is added.
-        Command::GitAccountAdd(a) => app(&a.sign_in) || elsewhere(a.forge, [Some(a.host.as_str()), a.base_url.as_deref()]),
-        Command::GitAccountUpdate(a) => a.sign_in.as_ref().is_some_and(app),
         // A forge profile's token goes to the profile's own forge, kept on
-        // the hub or on its machine. There it is kept under the profile's
-        // slug, and one renamed leaves it behind: a slug is as much a way to
-        // it as an address is, and a new profile may be given one left so.
-        Command::IntegrationProfileAdd(a) => {
-            let git = a.git.as_ref();
-            let field = |name: &str| a.fields.get(name).map(String::as_str);
-            git.and_then(|git| git.sign_in.as_ref()).is_some_and(app)
-                || git_forge_of(&a.integration_id.trim().to_lowercase())
-                    .or(git.map(|git| git.forge))
-                    .is_some_and(|forge| elsewhere(forge, [a.host.as_deref(), git.and_then(|git| git.base_url.as_deref()), field("server"), field("host")]))
-        }
-        // Its machine or its way in, set or cleared, leaves its forge as it is.
-        Command::IntegrationProfileUpdate(a)
-            if a.git.is_some()
-                || a.host.is_some()
-                || a.fields.is_some()
-                || a.slug.is_some()
-                || a.clear.iter().any(|field| matches!(field, IntegrationProfileField::Git | IntegrationProfileField::Host | IntegrationProfileField::Fields)) =>
-        {
-            a.git.as_ref().and_then(|git| git.sign_in.as_ref()).is_some_and(app) || store.find::<IntegrationProfileRow>(a.profile.as_str())?.is_some_and(|row| of_a_forge(&row))
-        }
+        // the hub or on its machine, under the profile's slug.
         // Removed, it frees its slug at once, and its machine is asked to
         // forget the token only after, if it is there to be asked: a profile
         // added under that slug at the forge's own address would be given it.
@@ -317,15 +278,6 @@ fn uses_a_kept_secret(store: &SqliteStore, command: &Command) -> Result<bool, St
         },
         _ => false,
     })
-}
-
-/// Whether any of the addresses given for a forge is not that forge's own
-/// (`github.com`, `https://gitlab.com/`): a forge with none of its own is
-/// always elsewhere. One written another way (a port, `http://`) is too.
-fn elsewhere<'a>(forge: Forge, given: impl IntoIterator<Item = Option<&'a str>>) -> bool {
-    let own = forge_default_host(forge);
-    let is_own = |at: &str| own.is_some_and(|own| at.strip_prefix("https://").unwrap_or(at).trim_end_matches('/').eq_ignore_ascii_case(own));
-    given.into_iter().flatten().map(str::trim).any(|at| !at.is_empty() && !is_own(at))
 }
 
 /// Whether a routine's watcher, script or gate is given a kept secret.
@@ -384,8 +336,19 @@ pub(crate) const WEIGHED: &[&str] = &[
     "connection.update",
     // Named with them: its machine is asked by the check the record starts.
     "connection.test",
+    // Its sign-in is let go, or its profiles read and marked, before the
+    // record is told.
+    "integration.connect",
+    "integration.set_access",
+    "integration.update",
+    // Its files are kept.
+    "skill.create",
+    "skill.put_files",
+    // Its files are put back on its machine.
+    "thread.rewind",
     // They use a kept secret, or may ([`uses_a_kept_secret`]), as some of
-    // those above do too.
+    // those above do too; or keep a pasted one, or try it at an address, before
+    // the record is told.
     "account.add",
     "account.update",
     "api_provider.add",
@@ -398,7 +361,6 @@ pub(crate) const WEIGHED: &[&str] = &[
     "integration.disconnect",
     "integration.profile_add",
     "integration.profile_remove",
-    "integration.profile_secret_set",
     "integration.profile_update",
     "job.start",
     "pill_router.connect",
@@ -420,7 +382,13 @@ pub(crate) const WEIGHED: &[&str] = &[
 /// lease; a plugin of the owner's let be used by agents, or put in force as
 /// its file says now; a sign-in a tool's own CLI keeps on a machine looked
 /// for, used for a profile, or that use called off; a connected profile's
-/// password or OAuth client copied to another integration's.
+/// password or OAuth client copied to another integration's. And an
+/// integration's setup, which runs its program on a machine or reads one
+/// there, or keeps a sign-in: installed, checked, signed in to by any step,
+/// its secrets set, cleared or brought over, a browser paired, a machine's
+/// privacy settings opened, and a plugin of the owner's own read, added or
+/// removed. (A thread's own call of one it may ask for is the typed command,
+/// asked of the owner: `pill_proto::INTEGRATION_SETUP_ASKED`.)
 ///
 /// And the Vault's, which the hub answers before the record is asked
 /// (`WayIn::vault`): what changes a secret or who may use it, the Vault
@@ -439,6 +407,25 @@ pub(crate) const HELD_BY_NAME: &[&str] = &[
     crate::integrations::LOCAL_SIGNIN_ADOPT_COMMAND,
     crate::integrations::LOCAL_SIGNIN_CANCEL_COMMAND,
     pill_proto::integrations_exec::PROFILE_IMPORT_COMMAND,
+    crate::integrations::INSTALL_COMMAND,
+    crate::integrations::TEST_COMMAND,
+    crate::integrations::SECRET_SET_COMMAND,
+    crate::integrations::SECRET_CLEAR_COMMAND,
+    crate::integrations::SECRET_IMPORT_COMMAND,
+    crate::integrations::OWNER_STEP_COMMAND,
+    crate::integrations::OWNER_STEP_START_COMMAND,
+    crate::integrations::OWNER_STEP_POLL_COMMAND,
+    crate::integrations::OWNER_STEP_INPUT_COMMAND,
+    crate::integrations::OWNER_STEP_CANCEL_COMMAND,
+    crate::integrations::PAIR_COMMAND,
+    crate::integrations::OPEN_PRIVACY_PANE_COMMAND,
+    crate::integrations::PLUGIN_CHECK_COMMAND,
+    crate::integrations::PLUGIN_ADD_COMMAND,
+    crate::integrations::PLUGIN_REMOVE_COMMAND,
+    pill_proto::integrations_exec::REMOTE_MCP_OAUTH_START_COMMAND,
+    pill_proto::integrations_exec::REMOTE_MCP_OAUTH_POLL_COMMAND,
+    pill_proto::integrations_exec::REMOTE_MCP_OAUTH_FINISH_COMMAND,
+    pill_proto::integrations_exec::REMOTE_MCP_OAUTH_CANCEL_COMMAND,
     "secret.save",
     "secret.delete",
     "secret.set_policy",
@@ -1501,11 +1488,7 @@ impl Socket {
     async fn held_to_a_device(&self, member: &MemberId, name: &str, args: &Value) -> Result<(), Rejected> {
         // One held by its name is not read: it is no record command, or may
         // carry a secret.
-        // Nor is a profile's secret given by a kept one's name, whether or
-        // not the rest reads as the command: no step of the member's reads
-        // that name (`integrations::unrecorded`), and none is to.
-        let names_one = name == "integration.profile_secret_set" && args.get("secret_ref").is_some_and(|given| !given.is_null() && given.as_str().is_none_or(|given| !given.trim().is_empty()));
-        let command = match HELD_BY_NAME.contains(&name) || names_one {
+        let command = match HELD_BY_NAME.contains(&name) {
             true => None,
             // Read as the way in reads it: one it cannot read, it refuses itself.
             false => match crate::tool_args::command(name, args.clone()) {
@@ -1805,20 +1788,6 @@ mod tests {
     const ASK: &str = "ask_01M9A5T4XQ0S44Q5BAK8ENDVZC";
     const THREAD: &str = "thr_01M9A5T4XQ0S44Q5BAK8ENDVZC";
     const RULE: &str = "rul_01M9A5T4XQ0S44Q5BAK8ENDVZC";
-
-    /// A forge's own address, however it is plainly written, is not
-    /// elsewhere; any other is, one that only looks like it too.
-    #[test]
-    fn a_forge_elsewhere_is_any_but_its_own_address() {
-        for own in ["", " ", "github.com", " GitHub.com ", "https://github.com", "https://github.com/"] {
-            assert!(!elsewhere(Forge::Github, [Some(own), None]), "{own:?}");
-        }
-        for other in ["git.example.com", "http://github.com", "github.com:8443", "https://github.com@example.com", "https://example.com/github.com", "github.com.example.com", "gitlab.com"] {
-            assert!(elsewhere(Forge::Github, [None, Some(other)]), "{other:?}");
-        }
-        assert!(!elsewhere(Forge::Forgejo, [Some("codeberg.org")]) && elsewhere(Forge::Other, [Some("github.com")]));
-        assert!(!elsewhere(Forge::Other, [None]));
-    }
 
     #[test]
     fn a_yes_a_token_and_remote_commands_ask_for_a_device_and_the_terminals_screens_do_not() {

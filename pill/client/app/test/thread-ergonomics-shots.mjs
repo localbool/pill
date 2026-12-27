@@ -14,14 +14,14 @@
 //
 // Writes <device>-<mode>-<scene>.<ext> (device: desktop-1440x900, desktop-1920x1080 (the Outline alone), tablet-land-1194x834-coarse, tablet-834x1194-coarse,
 // phone-390x844-coarse; mode: dark, light) and manifest.json. Scenes: head (nothing open: the capsule at rest where there
-// is room), outline (kept open by a press, or from More), assets; on the desktop short (three landmarks, at rest at the
+// is room), outline (kept open by a press, or from More), asks (then the asks alone chosen, the reader at the last), assets; on the desktop short (three landmarks, at rest at the
 // second), end (at the last),
 // short-peek and peek (hovered), step (from the mark onto back: the row it goes to lit), earlier (the list at its top,
 // Show earlier over the first row), scrub (dragged, not let go), many (forty
 // landmarks, hovered), rtl (right to left, hovered), tile (a computer use preview as a Tile, the capsule given way); on its side with the sidebar
 // folded, folded-rest, folded-short, folded-end, folded (the Outline by a tap), folded-scrub and folded-scrub-many (dragged by a finger, the
-// second through forty landmarks). In Windows High Contrast: forced and folded-forced, the capsule; outline-forced (every
-// device) and folded-outline-forced, the Outline kept open; on the desktop row-forced (the focus on the row before the
+// second through forty landmarks). In Windows High Contrast: forced and folded-forced, the capsule; outline-forced and asks-forced (every
+// device), folded-outline-forced and folded-asks-forced, the Outline kept open; on the desktop row-forced (the focus on the row before the
 // reader's), here-forced (on the reader's), step-forced (the row a step goes to lit, the reader's stepped back), scrub-forced,
 // pill-forced and other-forced (the kind chosen focused, and another), assets-forced (the drawer); on the desktop, the tablet
 // upright and the phone assets-pill-forced, assets-other-forced and assets-field-forced (its kind chosen focused, another, and
@@ -284,7 +284,7 @@ export const FACTS = `(() => {
         between: seg.slice(1).map((p, i) => Math.round((rtl ? seg[i].getBoundingClientRect().left - p.getBoundingClientRect().right : p.getBoundingClientRect().left - seg[i].getBoundingClientRect().right) * 10) / 10),
         base: [...ol.querySelectorAll('.te-row')].filter(visible).slice(0, 14).map((r) => { const y = (el) => { const m = document.createElement('span'); m.style.cssText = 'display:inline-block;width:0;height:0'; el.append(m); const v = m.getBoundingClientRect().bottom; m.remove(); return v; }; return Math.round((y(r.querySelector('.te-no')) - y(r.querySelector('.te-rn'))) * 10) / 10; }).filter((v) => Math.abs(v) > 0.2).length,
       };
-    })(), rows: [...ol.querySelectorAll('.te-row')].filter(visible).map((x) => Math.round(x.getBoundingClientRect().height)), here: (() => { const h = ol.querySelector('.te-here'), c = ol.querySelector(ol.dataset.scrub !== undefined ? '.te-row[data-lit]' : '.te-row[aria-current=location]'); return h && c ? Math.round(h.getBoundingClientRect().top + h.getBoundingClientRect().height / 2 - c.getBoundingClientRect().top - c.getBoundingClientRect().height / 2) : null; })(), lit: ol.querySelector('.te-row[data-lit] .te-no')?.textContent ?? null, current: !!ol.querySelector('.te-row[aria-current=location]'), pills: [...ol.querySelectorAll('.te-pill')].map((x) => Math.round(x.getBoundingClientRect().height)), stripX: (() => { const s = ol.querySelector('.te-fl'); return s ? s.scrollWidth - s.clientWidth : 0; })(), strip: (() => { const s = ol.querySelector('.te-fl'); return s ? { client: s.clientWidth, scroll: s.scrollWidth, mask: getComputedStyle(s).maskImage } : null; })(), labels: [...ol.querySelectorAll('.te-pill')].map((x) => x.innerText.replace(/\\s+/g, ' ').trim()), curGap: (() => { const l = ol.querySelector('.te-ol-list'); const c = ol.querySelector('.te-row[aria-current=location]'); return l && c ? Math.round(l.getBoundingClientRect().bottom - c.getBoundingClientRect().bottom) : null; })(), scrim: !!th.querySelector(':scope > .te-ol-scrim'), list: (() => { const l = ol.querySelector('.te-ol-list'); return l ? { top: Math.round(l.scrollTop), past: l.scrollHeight - l.clientHeight, above: l.hasAttribute('data-above'), below: l.hasAttribute('data-below') } : null; })() } : null,
+    })(), rows: [...ol.querySelectorAll('.te-row')].filter(visible).map((x) => Math.round(x.getBoundingClientRect().height)), here: (() => { const h = ol.querySelector('.te-here'), c = ol.querySelector(ol.dataset.scrub !== undefined ? '.te-row[data-lit]' : '.te-row[aria-current=location]'); return h && c ? Math.round(h.getBoundingClientRect().top + h.getBoundingClientRect().height / 2 - c.getBoundingClientRect().top - c.getBoundingClientRect().height / 2) : null; })(), lit: ol.querySelector('.te-row[data-lit] .te-no')?.textContent ?? null, current: !!ol.querySelector('.te-row[aria-current=location]'), pills: [...ol.querySelectorAll('.te-pill')].map((x) => Math.round(x.getBoundingClientRect().height)), stripX: (() => { const s = ol.querySelector('.te-fl'); return s ? s.scrollWidth - s.clientWidth : 0; })(), strip: (() => { const s = ol.querySelector('.te-fl'); return s ? { client: s.clientWidth, scroll: s.scrollWidth, mask: getComputedStyle(s).maskImage } : null; })(), labels: [...ol.querySelectorAll('.te-pill')].map((x) => x.innerText.replace(/\\s+/g, ' ').trim()), curGap: (() => { const l = ol.querySelector('.te-ol-list'); const c = ol.querySelector('.te-row[aria-current=location]'); return l && c ? Math.round(l.getBoundingClientRect().bottom - c.getBoundingClientRect().bottom) : null; })(), scrim: !!th.querySelector(':scope > .te-ol-scrim'), list: (() => { const l = ol.querySelector('.te-ol-list'); return l ? { top: Math.round(l.scrollTop), past: l.scrollHeight - l.clientHeight, above: l.hasAttribute('data-above'), below: l.hasAttribute('data-below'), sb: l.style.getPropertyValue('--_sb') } : null; })() } : null,
     assets: assets ? { ...r(assets), mode: assets.dataset.mode, rows: [...assets.querySelectorAll('.te-rb')].filter(visible).map((x) => Math.round(x.getBoundingClientRect().height)), jumps: [...assets.querySelectorAll('.te-rj')].filter(visible).map((x) => [Math.round(x.getBoundingClientRect().width), Math.round(x.getBoundingClientRect().height)]), pills: [...assets.querySelectorAll('.te-pill')].map((x) => Math.round(x.getBoundingClientRect().height)), stripY: (() => { const s = assets.querySelector('.te-fl'); return s ? s.scrollHeight - s.clientHeight : 0; })(), close: r(assets.querySelector('.te-x')), field: !!assets.querySelector('.te-q'), scrim: !!th.querySelector(':scope > .te-scrim') } : null,
     tile: (() => { const t = th?.querySelector('.cua-pv'); return t ? { ...r(t), form: t.dataset.form } : null; })(),
     button: r(th?.querySelector('.thh .te-ab')),
@@ -350,7 +350,7 @@ export function checkShot(f, device, scene) {
       const want = device.mobile ? "sheet" : f.rail ? "pop" : "over";
       if (f.outline.mode !== want) out.push(`the Outline ${f.outline.mode}, not ${want}`);
       if (f.outline.left < 0 || f.outline.right > f.vw + 1 || f.outline.top < 0 || f.outline.bottom > f.vh + 1) out.push(`the Outline cut at the screen's edge: ${J(f.outline)}`);
-      if (f.outline.rows.length < 3) out.push(`${f.outline.rows.length} rows in the Outline`);
+      if (f.outline.rows.length < (f.asks ? 2 : 3)) out.push(`${f.outline.rows.length} rows in the Outline`);
       if (coarse && f.outline.rows.some((h) => h < 44)) out.push(`Outline rows under 44px: ${J(f.outline.rows)}`);
       if (coarse && f.outline.pills.some((h) => h < 38)) out.push(`Outline pills under 38px: ${J(f.outline.pills)}`);
       if (!f.outline.current) out.push("no row marked where the reader is");
@@ -400,6 +400,8 @@ export function checkEnds(f, device, scene) {
   const out = [];
   if (l.above !== l.top > 1 || l.below !== l.top < l.past - 1) out.push(`the list's ends do not say what is past them: ${J(l)}`);
   if (device.name.startsWith("desktop") && ["peek", "step", "earlier", "outline"].includes(scene) && l.past > 0) out.push(`the long thread's Outline cut by ${l.past}px`);
+  // One kind, a row or two: nothing past either end, and no room kept for a bar it does not have (itm_01MAM9CD).
+  if (scene.endsWith("asks") && (l.past > 0 || l.above || l.below || l.sb !== "0px")) out.push(`the asks alone measured as a list that scrolls: ${J(l)}`);
   if (scene === "many" && !(l.above && l.below)) out.push(`forty turns opened in their middle: ${J(l)}`);
   return out;
 }
@@ -486,13 +488,14 @@ export const DEVICES = [
   { name: "tablet-834x1194-coarse", width: 834, height: 1194, touch: true, mobile: false, rail: false, outline: "over", assets: "over" },
   { name: "phone-390x844-coarse", width: 390, height: 844, touch: true, mobile: true, rail: false, outline: "sheet", assets: "sheet" },
   // A narrow window on a computer: a phone's frame under a mouse (`window`: no phone's own viewport), the Outline alone.
-  { name: "window-560x900", width: 560, height: 900, touch: false, mobile: true, window: true, rail: false, outline: "sheet", assets: "sheet", only: ["outline", "outline-forced", "close-forced"] },
+  { name: "window-560x900", width: 560, height: 900, touch: false, mobile: true, window: true, rail: false, outline: "sheet", assets: "sheet", only: ["outline", "outline-forced", "asks", "asks-forced", "close-forced"] },
 ];
 
 /** What each High Contrast scene opens: the plain scene of the same name (one with a `FOCUS`: that, then the focus moved). */
 const MARKED = ["mark-forced", "mark-on-forced", "arrow-forced"];
 const DRAWER = ["assets-pill-forced", "assets-other-forced", "assets-field-forced"];
 const FORCED = {
+  "asks-forced": "asks", "folded-asks-forced": "folded-asks",
   "outline-forced": "outline", "folded-outline-forced": "folded", "row-forced": "outline", "here-forced": "outline", "pill-forced": "outline", "other-forced": "outline", "step-forced": "step", "scrub-forced": "scrub", "assets-forced": "assets",
   "close-forced": "outline", ...Object.fromEntries(DRAWER.map((s) => [s, "assets"])),
   ...Object.fromEntries(MARKED.flatMap((s) => [[s, s.includes("-on-") ? "outline" : "head"], [`folded-${s}`, s.includes("-on-") ? "folded" : "folded-rest"]])),
@@ -528,7 +531,7 @@ async function main() {
   const only = (process.env.SHOT_DEVICES ?? "").split(",").filter(Boolean);
   const devices = only.length ? DEVICES.filter((d) => only.some((o) => d.name.startsWith(o))) : DEVICES;
   const onlyScenes = (process.env.SHOT_SCENES ?? "").split(",").filter(Boolean);
-  const scenes = ["head", "outline", "assets"].filter((s) => !onlyScenes.length || onlyScenes.includes(s));
+  const scenes = ["head", "outline", "asks", "assets"].filter((s) => !onlyScenes.length || onlyScenes.includes(s));
   const manifest = [];
   const fails = [];
   const app = await openApp({ width: 1440, height: 900, hover: true, scale: Number(process.env.SHOT_SCALE) || 1 });
@@ -600,8 +603,8 @@ async function main() {
         const own = [
           ...scenes,
           // Nothing opened (the capsule a finger is shown, at rest), a tap on its mark, and a finger's drag.
-          ...(device.name.startsWith("tablet-land") ? ["folded-rest", "folded-short", "folded-end", "folded", "folded-scrub", "folded-of-14", "folded-of-40", "folded-scrub-many", "folded-forced", "folded-outline-forced", ...MARKED.map((s) => `folded-${s}`)].filter(wants) : []),
-          ...(device.name.startsWith("tablet-land") || device.width >= 1920 ? [] : ["outline-forced"].filter(wants)),
+          ...(device.name.startsWith("tablet-land") ? ["folded-rest", "folded-short", "folded-end", "folded", "folded-scrub", "folded-of-14", "folded-of-40", "folded-scrub-many", "folded-forced", "folded-outline-forced", "folded-asks", "folded-asks-forced", ...MARKED.map((s) => `folded-${s}`)].filter(wants) : []),
+          ...(device.name.startsWith("tablet-land") || device.width >= 1920 ? [] : ["outline-forced", "asks-forced"].filter(wants)),
           ...(device.rail === false ? ["close-forced", ...DRAWER].filter(wants) : []),
           // The tile: a computer use preview in its Tile form beside the column (P1-1), the sidebar folded, the pane wide
           // enough (1264px beside the 768 column; shot at Full HD).
@@ -619,7 +622,7 @@ async function main() {
           const does = FORCED[scene] ?? scene;
           try {
             const on = scene.includes("short") ? short.thread : scene.endsWith("many") || scene.endsWith("of-40") ? many.thread : scene.endsWith("of-14") ? fourteen.thread : w.thread;
-            await openThread(on, scene.includes("short") ? 2 : scene.endsWith("many") ? 14 : /of-(14|40)$|end$/.test(scene) ? 0 : 3);
+            await openThread(on, scene.includes("short") ? 2 : scene.endsWith("many") ? 14 : /of-(14|40)$|end$|asks(-forced)?$/.test(scene) ? 0 : 3);
             // The same mark however long the thread: 11 of 14 and 11 of 40.
             if (/of-(14|40)$/.test(scene)) missing = await hopTo(11, scene.slice(-2));
             // Windows High Contrast, as the browser stands in for it, its own light and dark.
@@ -655,7 +658,7 @@ async function main() {
               }
               missing = await app.until(`!!document.querySelector('.th > .te-rail[data-scrub]') && !!document.querySelector('.th > .te-ol .te-row[data-lit]')`, 3_000).then(() => null, () => "no row under the drag");
               after = () => (device.touch ? touch("touchEnd") : mouse("mouseReleased", at.x, at.y - 58, { button: "left", clickCount: 1 }));
-            } else if (does === "outline" || does === "folded") {
+            } else if (does === "outline" || does === "folded" || does.endsWith("asks")) {
               if (await app.run(`!!document.querySelector('.th > .te-rail .te-trg')`)) await pressOn(`document.querySelector('.th > .te-rail .te-trg')`, device.touch);
               else {
                 await pressOn(`document.querySelector('.thh [aria-label=More]')`, device.touch);
@@ -664,6 +667,13 @@ async function main() {
                 await pressOn(`[...${menuOpen}.querySelectorAll('[role=menuitem]')].find((m) => m.textContent.includes('Turn outline'))`, device.touch);
               }
               missing = await app.until(`!!document.querySelector('.th > .te-ol')`, 5_000).then(() => null, () => "the Outline never opened");
+              // The reader at the thread's last ask, the asks alone chosen: their row kept, in a list of one or two.
+              if (!missing && does.endsWith("asks")) {
+                await sleep(500);
+                await pressOn(`[...document.querySelectorAll('.th > .te-ol .te-pill')].find((p) => p.textContent.startsWith('Asks'))`, device.touch);
+                if (!device.touch) await mouse("mouseMoved", 4, 4);
+                missing = await app.until(`[...document.querySelectorAll('.th > .te-ol .te-row')].every((r) => r.dataset.kind === 'ask')`, 2_000).then(() => null, () => "the asks alone never listed");
+              }
             } else if (scene === "tile") {
               missing = await app.until(`document.querySelector('.th.pane .cua-pv')?.dataset.form === 'tile'`, 30_000).then(() => null, () => "no Tile");
             } else if (does === "assets") {
@@ -684,7 +694,7 @@ async function main() {
           } catch (e) {
             missing = `failed: ${String(e?.message ?? e).slice(0, 300)}`;
           }
-          const f = await app.run(FACTS).then((x) => ({ ...x, bare: scene.includes("short") || scene.endsWith("many") || /of-(14|40)$/.test(scene) })).catch((e) => ({ error: String(e?.message ?? e).slice(0, 200) }));
+          const f = await app.run(FACTS).then((x) => ({ ...x, bare: scene.includes("short") || scene.endsWith("many") || /of-(14|40)$/.test(scene), asks: does.endsWith("asks") })).catch((e) => ({ error: String(e?.message ?? e).slice(0, 200) }));
           const ink = f.rail ? await paintedMark(app).catch((e) => ({ error: String(e?.message ?? e).slice(0, 200) })) : null;
           const file = `${device.name}-${mode}-${scene}.${format}`;
           const g = await app.send("Page.captureScreenshot", format === "png" ? { format: "png" } : { format: "webp", quality: 80 });
@@ -709,7 +719,7 @@ async function main() {
           if (FOCUS[scene]?.includes(".te-trg") && f.fills) f.fills = [];
           const failed = f.error
             ? [`no facts: ${f.error}`]
-            : [...(missing ? [missing] : []), ...(scene === "tile" ? checkTile(f) : scene === "rtl" ? checkRtl(f) : checkShot(f, scene.startsWith("folded") ? { ...device, rail: true } : device, ["folded", "folded-scrub", "folded-scrub-many", "peek", "short-peek", "many", "step", "earlier", "scrub"].includes(does) ? "outline" : does === "assets" || does === "outline" ? does : "head")), ...(ink ? (ink.error ? [`the mark's pixels: ${ink.error}`] : checkPainted(ink, f.place, scene.endsWith("forced") ? 7 : 3)) : []), ...(scene === "folded-rest" ? checkRest(f) : []), ...checkEnds(f, device, does), ...checkGrid(f)];
+            : [...(missing ? [missing] : []), ...(scene === "tile" ? checkTile(f) : scene === "rtl" ? checkRtl(f) : checkShot(f, scene.startsWith("folded") ? { ...device, rail: true } : device, ["folded", "folded-asks", "asks", "folded-scrub", "folded-scrub-many", "peek", "short-peek", "many", "step", "earlier", "scrub"].includes(does) ? "outline" : does === "assets" || does === "outline" ? does : "head")), ...(ink ? (ink.error ? [`the mark's pixels: ${ink.error}`] : checkPainted(ink, f.place, scene.endsWith("forced") ? 7 : 3)) : []), ...(scene === "folded-rest" ? checkRest(f) : []), ...checkEnds(f, device, does), ...checkGrid(f)];
           if (scene === "tile") await cuaHold({});
           for (const m of failed) {
             fails.push(`${file}: ${m}`);

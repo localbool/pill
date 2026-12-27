@@ -28,6 +28,7 @@ fn manifest(version: &str, seq: u64) -> Manifest {
         node_version: String::new(),
         schema_version: 3,
         notes: String::new(),
+        installers: Default::default(),
         artifacts: vec![Artifact {
             name: tarball_name(version, "linux", "x86_64"),
             os: "linux".into(),

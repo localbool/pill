@@ -12,7 +12,7 @@ export { extensionOf };
 /**
  * The extension `resolveDeliverableAdapter` matches on (`#10801` minor 7): a file name's (`Q3 model.xlsx` → `xlsx`),
  * "" for any name with no extension (`README`, `Plan`, `NOTES`, `pdf`), or a bare extension written with its dot
- * (`.xlsx`). A dot-less word is always a name: the surface always passes the file's name.
+ * (`.xlsx`, `.tar.gz`). A dot-less word is always a name: the surface always passes the file's name.
  */
 export function bareExtension(nameOrExt: string): string {
   const t = nameOrExt.trim();

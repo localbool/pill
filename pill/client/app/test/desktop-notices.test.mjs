@@ -56,7 +56,7 @@ test("the desktop's notice row: one button, plain words, its file as one line, D
   // Its files and links as one line: the first's name, then tokens (`notice-attachments.test.mjs`).
   assert.match(row, /<span class="akno-att">\s*<Ic i=\{a\(\)\.icon\} class="ic s akno-att-i" \/>\s*<span class="akno-att-n">\{a\(\)\.name\}<\/span>/);
   // Beside the list it takes the entry of what was open there (`switchesBeside`): closing it and Back leave the Inbox.
-  assert.match(row, /const open = \(\) => \(inboxWide\(\) && !phone\(\) \? go\(\{ project: place\(\)\.project, screen: \{ kind: "needs", notice: id\(\) \} \}, switchesBeside\(place\(\)\.project\) \? \{ replace: true \} : undefined\) : hasPins\(\) \? go\(\{ project: pid\(\) \|\| null, screen: \{ kind: "needs", notice: id\(\) \} \}\) : props\.onRead\(id\(\)\)\);/);
+  assert.match(row, /const open = \(\) => \(inboxWide\(\) && !phone\(\) \? go\(inboxPlace\(inboxScopeOf\(place\(\)\), \{ notice: id\(\) \}\), switchesBeside\(inboxScopeOf\(place\(\)\)\) \? \{ replace: true \} : undefined\) : hasPins\(\) \? go\(inboxPlace\(isHomeScope\(props\.where\) \? props\.where : pid\(\) \|\| null, \{ notice: id\(\) \}\)\) : props\.onRead\(id\(\)\)\);/);
   assert.match(row, /<button type="button" class="u-ib ib akno-x" aria-label=\{`Dismiss: \$\{noticeLead\(n\(\)\)\}`\}/);
   // Nothing of the old row: its words drawn whole, their fold, its file's card, its own links.
   for (const gone of ["<Words", "<NoticeCard", "ResizeObserver", "Show all", "Show less", "Open thread", "openThread", "akno-b", "akno-h", "data-fold"]) assert.ok(!row.includes(gone), `no ${gone} in the row`);

@@ -159,10 +159,12 @@ impl HubProviderCredentials {
 
 /// Why a sign-in was not had ([`crate::mcp_proxy::McpHub::fresh_sign_in`]),
 /// as a provider's failure: Google away for now is never said to be an
-/// account not connected, which signing in again would not mend.
+/// account not connected, which signing in again would not mend, and is said
+/// of Google: the member reads it on the copy's own buttons, where "this
+/// hosted MCP server" names nothing they know.
 fn refusal(why: &'static str) -> ProviderError {
     if why == crate::mcp_proxy::REMOTE_AWAY {
-        ProviderError::Unavailable(why.to_owned())
+        ProviderError::Unavailable("Google could not be reached, or answered with an error: try again shortly".to_owned())
     } else {
         ProviderError::NotConnected(why.to_owned())
     }
@@ -302,6 +304,16 @@ mod tests {
         assert_eq!(pick(&[work.clone(), home.clone()]).and_then(|u| u.profile).as_deref(), Some("prf_d"), "default");
         assert!(pick(&[work, usable("prf_x", "x")]).is_none(), "ambiguous: the caller names the account");
         assert!(pick(&[]).is_none());
+    }
+
+    #[test]
+    fn google_away_is_said_of_google_and_never_as_not_connected() {
+        let away = refusal(crate::mcp_proxy::REMOTE_AWAY);
+        assert!(matches!(away, ProviderError::Unavailable(_)), "{away:?}");
+        assert_eq!(away.message(), "Google could not be reached, or answered with an error: try again shortly");
+        let lapsed = refusal("sign in again");
+        assert!(matches!(lapsed, ProviderError::NotConnected(_)), "{lapsed:?}");
+        assert_eq!(lapsed.message(), "sign in again");
     }
 
     #[test]

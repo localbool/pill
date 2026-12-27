@@ -83,6 +83,12 @@ html[data-u-at="phone"] .us-sheet .us-rows {
   border-radius: 0;
   background: none;
 }
+/* Advanced's rows go on in the list they open in. */
+html[data-u-at="phone"] .us-page .adv-b > .us-rows {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+}
 /* An empty list draws no surface. */
 html[data-u-at="phone"] :is(.us-page, .pjp) :is(.us-rows, .u-list, .nds, .ppu, .pcn):empty {
   display: none;
@@ -144,9 +150,9 @@ html[data-u-at="phone"] .us-page .pfn-g .pfn-g {
 html[data-u-at="phone"] .us-page .pfn-g .pfn-g > :is(summary, .pfn-gb) {
   padding-inline: 0;
 }
-/* A project page's rows stand in their section (or its Advanced part) with no list round them: each is its stretch of
-   the surface, the first and the last of a run rounding it. */
-html[data-u-at="phone"] .pjp :is(.pjs2, .adv-b) > .pjr {
+/* A project page's rows stand in their section with no list round them: each is its stretch of the surface, the first and
+   the last of a run rounding it. Advanced and the rows it opens go on in the same run. */
+html[data-u-at="phone"] .pjp :is(.pjs2, .adv, .adv-b) > .pjr {
   --u-surf: var(--u-panel);
   --u-control-g: var(--u-control);
   --u-step: var(--u-control);
@@ -160,25 +166,33 @@ html[data-u-at="phone"] .pjp :is(.pjs2, .adv-b) > .pjr {
   padding-inline: 16px;
   background: var(--u-panel);
 }
-html[data-u-at="phone"] .pjp .pjs2 > :not(.pjr) + .pjr,
-html[data-u-at="phone"] .pjp .adv-b > .pjr:first-child {
+/* On a phone each row is its own stretch of the panel: the set-in is the row's, so the panel's start edge stays whole. */
+html[data-u-at="phone"] .pjp .adv-b {
+  padding-inline-start: 0;
+}
+html[data-u-at="phone"] .pjp .adv-b > .pjr {
+  grid-template-columns: minmax(0, 1fr) fit-content(52%);
+  padding-inline-start: 32px;
+}
+html[data-u-at="phone"] .pjp .pjs2 > :not(.pjr) + .pjr {
   border-start-start-radius: var(--u-r-window);
   border-start-end-radius: var(--u-r-window);
 }
-html[data-u-at="phone"] .pjp :is(.pjs2, .adv-b) > .pjr:not(:has(+ .pjr)) {
+html[data-u-at="phone"] .pjp :is(.pjs2, .adv-b) > .pjr:not(:has(+ :is(.pjr, .adv))),
+html[data-u-at="phone"] .pjp .adv:not([data-open]) > .pjr {
   border-end-start-radius: var(--u-r-window);
   border-end-end-radius: var(--u-r-window);
 }
 
 /* A phone-wide window with a mouse: a row that opens still answers the pointer, on its panel. */
 @media (hover: hover) {
-  html[data-u-at="phone"] .pjp .pjs2 > button.pjr:not(:disabled):hover {
+  html[data-u-at="phone"] .pjp :is(.pjs2, .adv) > button.pjr:not(:disabled):hover {
     background: color-mix(in srgb, var(--u-text) 4%, var(--u-panel));
   }
 }
 
 /* ── a phone: rows a little taller, with nothing drawn between them ────────────────────────────────────────────── */
-html[data-u-at="phone"] :is(.us-page, .pjp) :is(.us-rows .us-row, .u-list .u-row, :is(.pjs2, .adv-b) > .pjr) {
+html[data-u-at="phone"] :is(.us-page, .pjp) :is(.us-rows .us-row, .u-list .u-row, :is(.pjs2, .adv, .adv-b) > .pjr) {
   min-height: 48px;
 }
 

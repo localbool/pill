@@ -44,6 +44,7 @@ import { Pill } from "@pill/sync";
 import type { Row } from "@pill/sync";
 import * as sync from "../src/sync";
 import { madeAt, makeSeen, readThread } from "../src/seen";
+import { HOME_SCOPE } from "../src/asks/inboxScope";
 import { useNearViewport } from "../src/deliverables/viewport";
 
 type Ui =
@@ -460,11 +461,13 @@ export function mount(root: HTMLElement, ctx: MountContext) {
   function Screen(props: { place: string | null; gen: number }) {
     let live = true;
     onCleanup(() => (live = false));
-    // As NeedsYou.tsx: the member looked at this place's list now, every ask with the place it is in.
+    // As NeedsYou.tsx: the member looked at this place's list now (Home's by its scope), every ask with the place it is in.
+    // The look reaches the newest ask listed here when no status has said its revision yet; none while catching up.
     onSettled(() => {
-      const rev = Number(untrack(sync.status)?.rev ?? 0);
+      const told = Number(untrack(sync.status)?.rev ?? 0);
+      const rev = told && Math.max(told, ...untrack(asks).filter((a) => a.project === props.place).map((a) => a.created_rev));
       looks.push({ place: props.place, rev, live });
-      seen!.look("needs_you", props.place, untrack(asks).map((a) => ({ row: { id: a.id, created_rev: a.created_rev } as Row, project: a.project })));
+      seen!.look("needs_you", props.place ?? HOME_SCOPE, untrack(asks).map((a) => ({ row: { id: a.id, created_rev: a.created_rev } as Row, project: a.project })));
     });
     return (
       <div class="list" ref={(el) => (scroller = el)}>
@@ -570,7 +573,7 @@ export function mount(root: HTMLElement, ctx: MountContext) {
       kept,
       reads: JSON.parse(JSON.stringify(reads)),
       lateReads,
-      here: { home: seen ? untrack(() => seen!.seen("needs_you", null)) : 0, p1: seen ? untrack(() => seen!.seen("needs_you", "p1")) : 0 },
+      here: { home: seen ? untrack(() => seen!.seen("needs_you", HOME_SCOPE)) : 0, p1: seen ? untrack(() => seen!.seen("needs_you", "p1")) : 0 },
       mark: seen ? untrack(() => seen!.mark("needs_you")) : 0,
       rev: Number((engine.status as { rev: number }).rev),
       looks: looks.slice(),

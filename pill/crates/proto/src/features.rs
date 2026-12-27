@@ -254,7 +254,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     redpill("local_signin_adopt", "Use existing sign-in on a machine, in an integration's setup"),
     // The hub catches nothing where this is unsaid: no machine is sent a
     // listener, and every address is pasted as before.
-    hidden("oauth_loopback_capture", "Automatic local OAuth loopback callback capture across Desktop, Web/Node, Mobile, and pill.link"),
+    redpill("oauth_loopback_capture", "Automatic local OAuth loopback callback capture across Desktop, Web/Node, Mobile, and pill.link"),
     // The hub acts on it by itself: only where it is said does it ask its
     // machines for the folders besides a harness's own
     // (`wire::LookAround::more_sessions`).
@@ -274,10 +274,13 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The app's alone: nothing is asked of the hub for either.
     redpill("deliverable_image_compare_slider", "Two revisions of a picture compared under one divider"),
     redpill("deliverable_thread_stepper", "A thread's files stepped through, one after another, while one is Expanded"),
+    // The app's alone: it reads the archive's own bytes by the ways it reads
+    // any file's. Unsaid, a zip or a tar is a file with no preview.
+    redpill("deliverable_archive_browser", "A zip or tar opened in place: its files listed, filtered, previewed and downloaded one by one"),
     // The hub takes and keeps `member.set_ui_prefs`'s `appearance` whatever is
     // said here; the app sends it, and a thread's tool names it, only where
     // this is said (`ui_prefs::APPEARANCE_FEATURE`).
-    hidden("appearance_customization", "Appearance, typography & custom theme settings synced across devices"),
+    redpill("appearance_customization", "Appearance, typography & custom theme settings synced across devices"),
     // The hub takes them whatever is said here (`ask.withdraw`'s
     // `note_files`, `note_refs`); one from before drops them unsaid, so the
     // app offers no way to attach one where this is unsaid.
@@ -526,15 +529,16 @@ mod tests {
         }
     }
 
-    /// Hidden until it has been lived with on every surface: no build, on
-    /// either track, catches a sign-in's return unless told to by name.
+    /// Being lived with on Redpill: a public build catches no sign-in's
+    /// return unless told to, by name or with the whole track.
     #[test]
-    fn oauth_loopback_capture_is_hidden_on_every_track() {
+    fn a_sign_ins_return_is_caught_by_a_redpill_build_and_no_public_one() {
         let feature = PRODUCT_FEATURES.iter().find(|feature| feature.id == "oauth_loopback_capture").expect("in the table");
-        assert_eq!(feature.stage, FeatureStage::Hidden);
-        for channel in [Stable, Redpill] {
-            let says = |told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:oauth_loopback_capture");
-            assert!(!says(None) && !says(Some("redpill")) && says(Some("oauth_loopback_capture")), "{channel:?}");
+        assert_eq!(feature.stage, FeatureStage::Redpill);
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:oauth_loopback_capture");
+        assert!(offers("1.0.1-redpill.1", None) && !offers("1.0.1-redpill.1", Some("-oauth_loopback_capture")));
+        for public in ["1.0.1", "1.0.0", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some("oauth_loopback_capture")) && offers(public, Some("redpill")), "{public}");
         }
     }
 
@@ -549,6 +553,17 @@ mod tests {
             assert!(offers("1.0.1-redpill.1", None, id) && !offers("1.0.1-redpill.1", Some(&format!("-{id}")), id), "{id}");
             assert!(!offers("1.0.0", None, id) && offers("1.0.0", Some(id), id) && !offers("1.0.0", Some(other), id), "{id}");
         }
+    }
+
+    /// Lived with on Redpill first: on a public build a zip or a tar is a file
+    /// with no preview unless told otherwise.
+    #[test]
+    fn an_archive_is_opened_in_place_by_a_redpill_build_and_no_public_one() {
+        const ID: &str = "deliverable_archive_browser";
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{ID}"));
+        assert!(offers("1.0.2-redpill.2", None) && !offers("1.0.2-redpill.2", Some(&format!("-{ID}"))));
+        assert!(!offers("1.0.2", None) && offers("1.0.2", Some(ID)));
     }
 
     /// Lived with on Redpill first: a public build's Vault draws no password
@@ -626,6 +641,17 @@ mod tests {
         let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:docx_track_changes_ui");
         assert!(says(Redpill, None) && !says(Redpill, Some("-docx_track_changes_ui")));
         assert!(!says(Stable, None) && says(Stable, Some("docx_track_changes_ui")) && says(Stable, Some("redpill")));
+    }
+
+    /// Signed off for Redpill: offered on Redpill builds, and on public builds only when named.
+    #[test]
+    fn appearance_customization_is_offered_on_redpill_and_not_stable() {
+        let id = crate::ui_prefs::APPEARANCE_FEATURE;
+        let feature = PRODUCT_FEATURES.iter().find(|feature| feature.id == id).expect("in the table");
+        assert_eq!(feature.stage, FeatureStage::Redpill);
+        let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:appearance_customization");
+        assert!(says(Redpill, None) && !says(Redpill, Some("-appearance_customization")));
+        assert!(!says(Stable, None) && says(Stable, Some("appearance_customization")) && says(Stable, Some("redpill")));
     }
 
     #[test]

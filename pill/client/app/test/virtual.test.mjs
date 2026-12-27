@@ -875,6 +875,134 @@ test(`a spacer drawn otherwise than the list says (no room for what is above the
   l.dispose();
 });
 
+// --- The three guards on a list that never comes to rest: each with a page that only that guard ends ---
+// What these pages do follows what is drawn on them, never how often they are read, so a look that reads them once more or
+// once less goes round all the same. Taken out of virtual.ts, a guard fails its own test and neither of the others.
+
+/** The frames that ran from here on (the list's looks, one a frame), until `stop()`. */
+function countFrames() {
+  const had = globalThis.requestAnimationFrame;
+  const c = { ran: 0, stop: () => (globalThis.requestAnimationFrame = had) };
+  globalThis.requestAnimationFrame = (f) => had((t) => (c.ran++, f(t)));
+  return c;
+}
+
+/** Beyond the screen on each side, said by the caller: no fling is followed then, so no look comes on the clock. */
+const SAID = 400;
+
+/**
+ * A list of `n` short turns (100 each) scrolled `up` from its end and at rest, what the spacer took up given back: the scroll
+ * was last put where it is by the list, so all that follows is the list's own doing, none of it the reader's.
+ */
+async function restedUp(n, up) {
+  const el = paneFor(Array.from({ length: n }, (_, i) => ({ k: `t${i}`, h: 100 })));
+  // Guessed shorter than they are: drawn, they take from the spacer what it is given back at rest.
+  const l = await openedAtEnd(el, { overscan: SAID, estimate: 60 });
+  // Then a little back down: no turn kept from the way up is drawn past where the range ends.
+  for (const by of [...Array(up / 400).fill(-400), 400]) {
+    el.scrollBy(by);
+    l.v.scrolled();
+    await settle(4);
+  }
+  const writes = el.writes;
+  l.v.rested();
+  await settle();
+  assert.equal(el.writes, writes + 1, "given back with one write, the last the scroll moved");
+  return { el, l };
+}
+
+/**
+ * Two turns drawn below the screen: `out`, across the edge of what is drawn beyond it, and `above`, a few turns nearer,
+ * which is 600 taller with `out` drawn than without. Drawn, `out` is pushed far enough out to be let go of; let go of, it
+ * is near enough to be drawn. No range holds.
+ */
+function pushedOut(el, l) {
+  const nodes = [...el.querySelectorAll()];
+  // Within a turn's height of the edge, and clear of it by more than the gap the page and the list may differ by.
+  const at = nodes.findLastIndex((n) => n.offsetTop < el.scrollTop + el.clientHeight + SAID - BETWEEN);
+  const out = nodes[at].dataset.k;
+  const above = el.turns.find((t) => t.k === nodes[at - 2].dataset.k);
+  assert.ok(el.at(above.k) > el.clientHeight, `below the screen: nothing read there moves, and nothing is written (${el.at(above.k)})`);
+  const drawn = () => el.turns.slice(l.v.span().start, l.v.span().end).some((t) => t.k === out);
+  assert.ok(drawn(), "drawn to begin with");
+  return { above, drawn, tall: () => (drawn() ? 700 : 100) };
+}
+
+test("a pane as tall as the turns drawn in it (each pass draws more, which makes it taller): a look goes on for 8 frames, then waits to be asked again", async () => {
+  const { el, l } = await restedUp(1600, 120_000);
+  const writes = el.writes;
+  Object.defineProperty(el, "clientHeight", {
+    configurable: true,
+    get: () => {
+      const all = el.querySelectorAll();
+      return all.at(-1).offsetTop + all.at(-1).offsetHeight - all[0].offsetTop;
+    },
+  });
+  const frames = countFrames();
+  try {
+    l.v.measure();
+    await settle(60);
+    assert.equal(frames.ran, 8, `eight frames in a row, and no more (${J(l.v.span())})`);
+    // Stopped by the count alone, not at rest: asked again, it goes on from there for as many.
+    const end = l.v.span().end;
+    assert.ok(end < el.turns.length, `turns are left to draw: ${end} of ${el.turns.length}`);
+    l.v.measure();
+    await settle(60);
+    assert.equal(frames.ran, 16, "asked again: eight more");
+    assert.ok(l.v.span().end > end, `and further on: ${end} → ${l.v.span().end}`);
+    assert.equal(el.writes, writes, "the scroll never written");
+  } finally {
+    frames.stop();
+  }
+  l.dispose();
+});
+
+test("a turn drawn pushes itself out of the range, and is drawn again once let go of, all in one look: the range is held, and no other frame asked for", async () => {
+  const { el, l } = await restedUp(400, 8_000);
+  const { above, drawn, tall } = pushedOut(el, l);
+  // As the page is laid out: at once, so each pass of a look finds the other height.
+  Object.defineProperty(above, "h", { get: tall });
+  const frames = countFrames();
+  try {
+    l.v.resized();
+    await settle(60);
+    assert.equal(frames.ran, 1, "one look, not one after another");
+    assert.ok(drawn(), "held with the turn drawn");
+    // Held, not only stopped: another look changes nothing.
+    const held = l.v.span();
+    l.v.measure();
+    await settle(60);
+    assert.equal(frames.ran, 2, "a look asked for is one look");
+    assert.deepEqual(l.v.span(), held);
+  } finally {
+    frames.stop();
+  }
+  l.dispose();
+});
+
+test("a turn drawn pushes itself out of the range a frame later, and is drawn again a frame after it is let go of: the range is held, and the page comes to rest", async () => {
+  const { el, l } = await restedUp(400, 8_000);
+  const { above, drawn, tall } = pushedOut(el, l);
+  // Drawn again a frame late (its words made markdown, a picture loaded): each look ends at rest, and the page's own resize
+  // asks for the next.
+  let resizes = 0;
+  const seen = [];
+  for (let i = 0; i < 40; i++) {
+    if (above.h !== tall()) {
+      above.h = tall();
+      resizes++;
+      l.v.resized();
+    }
+    await settle(4);
+    seen.push(drawn());
+  }
+  // Taller, let go of; shorter, drawn again (a range the list was at before: held from here); taller, and still drawn.
+  assert.equal(resizes, 3, `the page resized three times, then never again: ${J(seen)}`);
+  assert.deepEqual(seen.slice(0, 3), [false, true, true]);
+  assert.ok(seen.slice(3).every(Boolean), `held with the turn drawn: ${J(seen)}`);
+  l.dispose();
+});
+
 // --- Read as the page has it: the spacer before the first turn, padding at the top; and what a cycle held may still do --
 
 /** The computed style a browser gives the pane (`paddingTop`) and the rest (nothing moving). Put back after the test. */

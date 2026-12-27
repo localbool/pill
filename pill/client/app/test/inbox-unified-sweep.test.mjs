@@ -88,6 +88,8 @@ async function seed(hub, name, { apps = [], asks = [] }) {
 
 const DESKTOP = { name: "desktop", width: 1440, height: 900 };
 const IPAD_WIDE = { name: "ipad-landscape", width: 1194, height: 834, finger: true };
+/** An iPad on its side with room for an open ask beside the list (`INBOX_SPLIT_FROM`, 1240). */
+const IPAD_PRO = { name: "ipad-pro-landscape", width: 1366, height: 1024, finger: true };
 const IPAD_TALL = { name: "ipad-portrait", width: 834, height: 1194, finger: true };
 const PHONE = { name: "phone", width: 390, height: 844, finger: true, mobile: true };
 
@@ -105,6 +107,11 @@ async function list(app, s) {
   await app.until(`!!document.querySelector('.main.akn')`, 20_000);
   // Every group unfolded: on the desktop a group after the first may start folded.
   await app.until(`(() => { for (const b of document.querySelectorAll('.main.akn .gp:not([data-group=settled]) > h2 > .fw[aria-expanded=false]')) b.click(); return ${J(want)}.every((id) => !!document.querySelector('.main.akn li[data-ask-id="' + id + '"], .main.akn li[data-request-id="' + id + '"]')); })()`, 20_000);
+  await clear(app);
+  await still(app);
+}
+/** The list as it stands, toasts gone and every row's press counting. */
+async function list0(app) {
   await clear(app);
   await still(app);
 }
@@ -141,6 +148,15 @@ const look = (app) =>
     const pill = document.querySelector('.swp-bar .swp-pill');
     return { swept: ids('swept'), passed: ids('pass'), selected: String(getSelection()), sweeping: document.documentElement.dataset.sweeping !== undefined, pill: pill ? pill.textContent.replace(/\\s+/g, ' ').trim() : null };
   })()`);
+/** The page's words picked all at once, as WebKit's long press does it (no `selectstart`): whether they still are half a second on. */
+const wash = (app) => app.run(`(async () => { const frame = () => new Promise((r) => requestAnimationFrame(r)); getSelection().selectAllChildren(document.querySelector('.app')); const took = !getSelection().isCollapsed; for (const end = performance.now() + 500; !getSelection().isCollapsed && performance.now() < end; ) await frame(); return { took, stays: !getSelection().isCollapsed }; })()`);
+const GONE = { took: true, stays: false };
+/** Whether a selection or a drag may begin on `el` now, and whether its words may be picked. */
+const allows = (app, el) => app.run(`(() => { const e = ${el}, may = (type) => { const ev = new Event(type, { bubbles: true, cancelable: true }); e.dispatchEvent(ev); return !ev.defaultPrevented; }; return { select: may('selectstart'), drag: may('dragstart'), words: getComputedStyle(e).userSelect !== 'none' }; })()`);
+const NOTHING = { select: false, drag: false, words: false };
+/** Every change of the page's two marks from now on: `h` a finger holding a tick, `s` a sweep, "" neither. */
+const watchMarks = (app) => app.run(`(() => { window.__marksOff?.(); const d = document.documentElement, now = () => (d.dataset.sweepingHold !== undefined ? 'h' : '') + (d.dataset.sweeping !== undefined ? 's' : ''); window.__marks = []; const o = new MutationObserver(() => { const n = now(); if (window.__marks.at(-1) !== n) window.__marks.push(n); }); o.observe(d, { attributes: true, attributeFilter: ['data-sweeping', 'data-sweeping-hold'] }); window.__marksOff = () => o.disconnect(); return true; })()`);
+const marks = (app) => app.run(`window.__marks`);
 /** How a lit row is drawn: one fill that is not the ground's, its button with none, its check seen; its chip and its
  *  project's letter tile a step off that fill, by contrast, and never the ground's own colour (a hole cut in the row). */
 async function drawnLit(app, tag) {
@@ -244,6 +260,8 @@ test("a mouse: access requests alone, then with asks across every group; what le
       await litTo(app, 6);
       const now = await look(app);
       assert.deepEqual({ swept: now.swept, selected: now.selected, sweeping: now.sweeping, pill: now.pill }, { swept: reqs, selected: "", sweeping: true, pill: "Approve 6Esc" }, J(now));
+      assert.deepEqual(await wash(app), GONE, "words picked under it are let go");
+      assert.deepEqual(await allows(app, row(reqs[2])), NOTHING, "nothing is selected or dragged from a row it crosses");
       await mouse(app, "mouseReleased", z);
       await waitFor("all six granted", () => reqs.every((r) => reqState(hub, r) === "answered"));
       assert.ok(rows(hub, "integration_access").filter((p) => p.place?.project === w.project).length >= 5, "the project may use each");
@@ -390,12 +408,14 @@ test("a finger: a quick swipe scrolls, a tap grants one, a held tick sweeps, on 
       const free = async (what) => view === PHONE && assert.deepEqual(await app.run(holds), ["", "auto"], what);
       await free("at rest the list scrolls");
       const top = await app.run(`${ground}.scrollTop`);
+      await watchMarks(app);
       await touch(app, "touchStart", z);
       await fingerTo(app, z, a, 6);
       assert.deepEqual((await look(app)).swept, [], "nothing lit under a swipe");
       await touch(app, "touchEnd");
       await sleep(700);
       assert.equal(open(), 8, "a swipe answered nothing");
+      assert.deepEqual(await marks(app), ["h", ""], "a finger on a tick is marked, and no more once it scrolls");
       if (view === PHONE) assert.ok((await app.run(`${ground}.scrollTop`)) > top, "it scrolled the list");
       await app.run(`(${ground}.scrollTop = 0, true)`);
       await still(app);
@@ -419,6 +439,7 @@ test("a finger: a quick swipe scrolls, a tap grants one, a held tick sweeps, on 
       assert.equal(await refuses(), false, "at rest a finger scrolls");
       await app.run(`((globalThis.__ground = ${ground}), true)`);
       const was = await app.run(`__ground.scrollTop`);
+      await watchMarks(app);
       // A real finger drifts a few pixels before its hold is up.
       await touch(app, "touchStart", a);
       await touch(app, "touchMove", [a[0], a[1] + 2]);
@@ -429,6 +450,9 @@ test("a finger: a quick swipe scrolls, a tap grants one, a held tick sweeps, on 
       assert.ok((await look(app)).sweeping, "the page knows a sweep is under way");
       await fingerTo(app, a, z);
       await litTo(app, 4);
+      assert.deepEqual(await wash(app), GONE, "words picked under it are let go");
+      // The room between two groups and a group's head, as much as a row: a drag across them picks nothing either.
+      for (const el of [row(ids[2]), `document.querySelector('.main.akn .gp[data-group="open"] > h2')`, `document.querySelector('.main.akn .gp[data-group="open"]')`]) assert.deepEqual(await allows(app, el), NOTHING, el);
       const now = await look(app);
       assert.deepEqual([now.swept, now.selected, now.pill], [ids.slice(0, 4), "", "Approve 4"], J(now));
       assert.equal(await app.run(`__ground.scrollTop`), was, "the list does not scroll under it");
@@ -446,6 +470,7 @@ test("a finger: a quick swipe scrolls, a tap grants one, a held tick sweeps, on 
       await touch(app, "touchEnd");
       await waitFor("the four lit", () => ids.slice(0, 4).every((id) => (s.requests.includes(id) ? reqState(hub, id) : askState(hub, id)) === "answered"));
       await quiet(app, "lifted");
+      assert.deepEqual(await marks(app), ["h", "s", ""], "held, swept, let go: one mark at a time, none left");
       await free("lifted, it scrolls again");
       assert.equal(open(), 3, "and no more");
       await app.until(`${J(ids.slice(0, 4))}.every((id) => !document.querySelector('.main.akn li[data-ask-id="' + id + '"], .main.akn li[data-request-id="' + id + '"]'))`, 10_000);
@@ -506,6 +531,83 @@ test("a finger: a quick swipe scrolls, a tap grants one, a held tick sweeps, on 
     await touch(app, "touchEnd");
     await waitFor("every row the list brought under it", () => long.requests.every((x) => reqState(hub, x) === "answered") && long.asks.every((x) => askState(hub, x) === "answered"));
     await app.until(`document.querySelector('.main.mbi .aclr .rq-done-h')?.textContent.trim() === 'All clear'`, 10_000);
+    clean(app);
+  } finally {
+    await app.close();
+  }
+});
+
+test("beside an open ask: a sweep, a mouse's and a finger's, picks no words in the list or the ask and opens nothing; at rest the ask's words are selected as ever", async (t) => {
+  const app = await openApp({ signal: t.signal, width: 1440, height: 900, plugins: true });
+  await app.listen();
+  try {
+    const hub = app.hub;
+    connect(hub);
+    for (const [view, by] of [[DESKTOP, "mouse"], [IPAD_PRO, "trackpad"], [IPAD_PRO, "finger"]]) {
+      const name = `Beside ${view.name} ${by}`;
+      step(name);
+      const s = await seed(hub, name, { apps: ["github"], asks: [{ title: `${name}: hold the invites`, blocking: true }, { title: `${name}: restart the worker` }, { title: `${name}: archive the drafts` }, { title: `${name}: rename the board` }] });
+      const isOpen = (id) => (s.requests.includes(id) ? reqState(hub, id) : askState(hub, id)) === "open";
+      await at(app, s, view);
+      const ids = await order(app);
+      assert.equal(ids.length, 5, J(ids));
+      const shown = ids[4];
+      await app.run(`(${row(shown)}.querySelector(':scope > .ar').click(), true)`);
+      await app.until(`!!document.querySelector('.app.ib-on > .main.akv[data-ask=${J(shown)}] h1')`, 15_000);
+      await list0(app);
+      const hash = await app.run(`location.hash`);
+      const WORDS = `document.querySelector('.app.ib-on > .main.akv h1')`;
+      const atRest = async (when) => {
+        assert.equal((await allows(app, WORDS)).words, true, `${when}: the open ask's words can be selected`);
+        assert.equal((await allows(app, `document.querySelector('.main.akn .akn-l')`)).words, false, `${when}: the list's never`);
+        const picked = await app.run(`(() => { getSelection().selectAllChildren(${WORDS}); const p = getSelection().toString().trim(); return p; })()`);
+        await sleep(100);
+        assert.equal((await look(app)).selected.trim(), picked, `${when}: and stay selected`);
+        assert.ok(picked, when);
+        await app.run(`(getSelection().removeAllRanges(), true)`);
+      };
+      await atRest("before");
+      const a = await mid(app, tick(ids[0]));
+      const z = await mid(app, tick(ids[3]));
+      const draw = async () => {
+        if (by === "finger") {
+          await touch(app, "touchStart", a);
+          await litTo(app, 1);
+          await fingerTo(app, a, z);
+        } else {
+          await press(app, a);
+          await drawTo(app, a, z);
+        }
+        await litTo(app, 4);
+        assert.equal((await look(app)).selected, "", "nothing selected on the way");
+        assert.deepEqual(await wash(app), GONE, "words picked under it, the ask's too, are let go");
+        for (const el of [WORDS, row(ids[1]), `document.querySelector('.main.akn .mh')`]) assert.deepEqual(await allows(app, el), NOTHING, el);
+      };
+      await draw();
+      if (by === "finger") await app.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+      else {
+        await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        await mouse(app, "mouseReleased", z);
+      }
+      await quiet(app, "let go");
+      await sleep(400);
+      assert.ok(ids.every(isOpen), "let go, it answered nothing");
+      assert.equal(await app.run(`location.hash`), hash, "and opened nothing");
+      await atRest("let go");
+      await still(app);
+      await draw();
+      // Whatever row the release's click lands on, it opens no ask.
+      await app.run(`(window.addEventListener('pointerup', () => ${row(shown)}.querySelector(':scope > .ar').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })) || (window.__ate = true), { once: true }), (window.__ate = false), true)`);
+      if (by === "finger") await touch(app, "touchEnd");
+      else await mouse(app, "mouseReleased", z);
+      await waitFor("the four lit", () => ids.slice(0, 4).every((id) => !isOpen(id)));
+      assert.equal(await app.run(`window.__ate`), true, "the release's click on a row is eaten");
+      await quiet(app, "approved");
+      assert.ok(isOpen(shown), "the open ask is not one of them");
+      assert.equal(await app.run(`location.hash`), hash, "still on the ask that was open");
+      assert.equal((await look(app)).selected, "", "nothing selected after it");
+      await atRest("after");
+    }
     clean(app);
   } finally {
     await app.close();

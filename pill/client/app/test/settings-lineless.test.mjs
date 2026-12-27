@@ -17,6 +17,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { withHubEnv } from "./integrations-live-node.mjs";
 import { FOUR, LAYER } from "./resets.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
@@ -267,7 +268,7 @@ async function rowsSettled(app, quiet = 800, most = 15_000) {
 }
 
 /** A page opened in a mode (a reload), measured only once its rows stand still: General's synced rows (Your name,
- *  Approvals, Merge drafts, Auto-settle, Time zone) come in after its title, so a fixed wait can measure the page
+ *  Merge drafts, Time zone) come in after its title, so a fixed wait can measure the page
  *  before them; a page with no Settings rows stands still at once (after `quiet`). */
 async function open(app, mode, hash, ready) {
   await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${mode === "paper" ? "?mode=paper" : ""}${hash}` });
@@ -285,10 +286,10 @@ const PAGES = (project) => [
 
 // ------------------------------------------------------------ General on a cold load: drawn whole, never moved
 
-/** Read from the document's start on a load of General: every frame from the first that draws a row of its page to
+/** Read from the document's start on a load of General (or Agents): every frame from the first that draws a row of its page to
  *  1500 ms after it, each row by its name (and which of that name it is) and where its top stands. */
 const SAMPLER = `(() => {
-  if (!location.hash.startsWith('#/settings/general')) return;
+  if (!/^#\\/settings\\/(general|agents)/.test(location.hash)) return;
   const got = (window.__genShift = { frames: [], first: null, done: false });
   const tick = () => {
     const rows = [...document.querySelectorAll('.main .us-page .us-rows > li > .us-row')].filter((e) => e.getClientRects().length);
@@ -305,15 +306,15 @@ const SAMPLER = `(() => {
 })()`;
 
 /** General's synced rows: each must be on the page's first frame of rows, not brought in under the pointer later. */
-const SYNCED = ["Your name", "Assistant name", "Approvals", "Merge drafts", "Auto-settle", "Time zone", "Days begin in", "Setup guide"];
+const SYNCED = ["Your name", "Assistant name", "Merge drafts", "Time zone", "Days begin in", "Setup guide"];
 
-/** Loads General cold (a new document) and reads its frames: what the first drew, and the most any row moved after.
+/** Loads General (or `area`) cold (a new document) and reads its frames: what the first drew, and the most any row moved after.
  *  `before`: a script of the test's own, run in the new document before the app's. */
-async function coldGeneral(app, mode, before = "") {
+async function coldGeneral(app, mode, before = "", area = "general") {
   const { identifier } = await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `${before}\n${SAMPLER}` });
   try {
     // An address of its own each time, so it is a new document (a load), never a move within the one open.
-    await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}&cold=${Date.now()}#/settings/general` });
+    await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}&cold=${Date.now()}#/settings/${area}` });
     await app.until(`document.documentElement.dataset.mode === ${J(mode)} && window.__genShift?.done === true`, 30_000);
   } finally {
     await app.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
@@ -326,30 +327,79 @@ async function coldGeneral(app, mode, before = "") {
   return { frames: frames.length, first, drift, moved: drift.length ? frames.filter((f, i) => i === 0 || J(f.rows) !== J(frames[i - 1].rows)).slice(0, 4) : [] };
 }
 
-test("General on a cold load (Paper, then Ink; the desktop and the phone; then with a resource): every synced row is on the first frame of rows, and none moves after it", async (t) => {
-  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+// Both ways General ends: with the mode's own row, and on a hub that offers the Appearance area, without it.
+for (const [hub, features] of [["the mode's own row", "-appearance_customization"], ["the Appearance area", "appearance_customization"]])
+  test("General on a cold load (Paper, then Ink; the desktop and the phone; then with a resource): every synced row is on the first frame of rows, and none moves after it: " + hub, async (t) => {
+    const app = await withHubEnv({ PILL_HUB_FEATURES: features }, () => openApp({ width: 1440, height: 900, hover: true, signal: t.signal }));
+    try {
+      await app.until(`typeof __pill !== 'undefined' && !!__pill.the().status?.device`, 30_000);
+      const bad = [];
+      const check = async (at, mode, more = []) => {
+        const g = await coldGeneral(app, mode);
+        const missing = [...SYNCED, ...more].filter((n) => !g.first.includes(n));
+        if (features[0] !== "-" && g.first.includes("Appearance")) bad.push(`${at} the mode's row is drawn beside its area: ${J(g.first)}`);
+        if (missing.length) bad.push(`${at} the first frame of rows lacks ${J(missing)}: ${J(g.first)}`);
+        if (g.drift.length) bad.push(`${at} rows moved after the first frame (${g.frames} frames): ${J(g.drift)}; ${J(g.moved)}`);
+      };
+      for (const mode of ["paper", "ink"]) await check(`[1440 ${mode}]`, mode);
+      await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
+      await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      await check("[390 ink]", "ink");
+      // A resource: its section is drawn with the rest (it came in after the page once, moving every section under it).
+      const added = cmd(app.hub, "resource.add", { name: "GPU box", at_once: 2 });
+      assert.ok(added?.result?.output?.row?.id ?? added?.output?.row?.id ?? added?.result?.row?.id ?? added?.row?.id, `the resource: ${J(added)}`);
+      const below = ["GPU box", "Working", "Settled outcomes", ...(features[0] === "-" ? ["Appearance"] : []), "Snooze intervals"];
+      await check("[390 ink, a resource]", "ink", below);
+      await app.send("Emulation.clearDeviceMetricsOverride");
+      await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+      await check("[1440 ink, a resource]", "ink", below);
+      assert.deepEqual(bad, [], bad.join("\n"));
+    } finally {
+      await app.close();
+    }
+  });
+
+test("Agents on a cold load (Paper, then Ink; the desktop and the phone): every row is on the first frame of rows, and none moves after it; its flat bars, past the limit too, while the hub's list of settings is not in", async (t) => {
+  const was = process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "redpill" });
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal }).finally(() => {
+    if (was === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = was;
+  });
   try {
     await app.until(`typeof __pill !== 'undefined' && !!__pill.the().status?.device`, 30_000);
     const bad = [];
-    const check = async (at, mode, more = []) => {
-      const g = await coldGeneral(app, mode);
-      const missing = [...SYNCED, ...more].filter((n) => !g.first.includes(n));
-      if (missing.length) bad.push(`${at} the first frame of rows lacks ${J(missing)}: ${J(g.first)}`);
+    const check = async (at, mode) => {
+      const g = await coldGeneral(app, mode, "", "agents");
+      if (J(g.first) !== J(["Approvals", "Auto-settle", "Advanced"])) bad.push(`${at} the first frame of rows: ${J(g.first)}`);
       if (g.drift.length) bad.push(`${at} rows moved after the first frame (${g.frames} frames): ${J(g.drift)}; ${J(g.moved)}`);
     };
     for (const mode of ["paper", "ink"]) await check(`[1440 ${mode}]`, mode);
     await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-    await check("[390 ink]", "ink");
-    // A resource: its section is drawn with the rest (it came in after the page once, moving every section under it).
-    const added = cmd(app.hub, "resource.add", { name: "GPU box", at_once: 2 });
-    assert.ok(added?.result?.output?.row?.id ?? added?.output?.row?.id ?? added?.result?.row?.id ?? added?.row?.id, `the resource: ${J(added)}`);
-    const below = ["GPU box", "Working", "Settled outcomes", "Appearance"];
-    await check("[390 ink, a resource]", "ink", below);
-    await app.send("Emulation.clearDeviceMetricsOverride");
-    await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
-    await check("[1440 ink, a resource]", "ink", below);
+    for (const mode of ["paper", "ink"]) await check(`[390 ${mode}]`, mode);
     assert.deepEqual(bad, [], bad.join("\n"));
+
+    // The list never answered, as with a hub that cannot be reached: past the page's limit its bars, never a bare title.
+    const { identifier } = await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+      const post = Worker.prototype.postMessage, held = [];
+      window.__letSettings = () => { for (const [w, a] of held.splice(0)) post.apply(w, a); return true; };
+      Worker.prototype.postMessage = function (m, ...rest) {
+        if (m && m.op === 'get' && m.ask && m.ask.what === 'settings') return void held.push([this, [m, ...rest]]);
+        return post.call(this, m, ...rest);
+      };
+    })()` });
+    try {
+      await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=ink&held=1#/settings/agents` });
+      const bars = `!!document.querySelector('.main .us-page .us-gen-wait .u-sk')`;
+      await app.until(`location.search.includes('held=1') && ${usTitle} === 'Agents' && ${bars}`, 30_000);
+      await wait(3_500);
+      assert.deepEqual(await app.run(`[${bars}, document.querySelectorAll('.main .us-page .us-row').length]`), [true, 0], "past the limit: the bars, no row");
+      await app.run(`window.__letSettings()`);
+      await app.until(`!${bars} && document.querySelectorAll('.main .us-page .us-row').length === 3`, 10_000);
+    } finally {
+      await app.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    }
   } finally {
     await app.close();
   }
@@ -432,7 +482,8 @@ const RACE = (stage) => `(() => {
 })();`;
 
 test("General on a cold load whose settings are answered before its resources are in (the device's copy still read, the catch-up's first part still coming, or the line dropped in it), or before the workspace's row: its flat bars until then, GPU box on the first frame of rows, and none moves", async (t) => {
-  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  // The mode's own row, on any release track.
+  const app = await withHubEnv({ PILL_HUB_FEATURES: "-appearance_customization" }, () => openApp({ width: 1440, height: 900, hover: true, signal: t.signal }));
   try {
     await app.until(`typeof __pill !== 'undefined' && !!__pill.the().status?.device`, 30_000);
     const added = cmd(app.hub, "resource.add", { name: "GPU box", at_once: 2 });
@@ -907,6 +958,7 @@ test("the Settings inventory on the desktop (1440x900, Ink and Paper): no line a
     const routes = [
       ["General", "general"],
       ["Notifications", "notifications"],
+      ["Agents", "agents"],
       ["Models", "models"],
       [`Models > ${harness}`, `models/${harness}`],
       ["Skills", "skills", ".us-col .us-rows :is(button.us-row, .us-row-go)"],
@@ -974,7 +1026,7 @@ test("a long choice that cannot be pressed keeps its tone under the pointer; a p
   assert.match(ends, /\.us-row\.us-long:not\(:disabled, \[aria-disabled="true"\]\):hover > \.us-row-e \{\s*background: var\(--u-control\);/);
   assert.doesNotMatch(ends, /\.us-long:hover/);
   const phone = code(source("design/settings-surfaces.css"));
-  assert.match(phone, /@media \(hover: hover\) \{\s*html\[data-u-at="phone"\] \.pjp \.pjs2 > button\.pjr:not\(:disabled\):hover \{\s*background: color-mix\(in srgb, var\(--u-text\) 4%, var\(--u-panel\)\);/);
+  assert.match(phone, /@media \(hover: hover\) \{\s*html\[data-u-at="phone"\] \.pjp :is\(\.pjs2, \.adv\) > button\.pjr:not\(:disabled\):hover \{\s*background: color-mix\(in srgb, var\(--u-text\) 4%, var\(--u-panel\)\);/);
 });
 
 /** Every surface of the phone's Settings that stands on another one, and the outermost ones' edges. */
@@ -1213,22 +1265,23 @@ test("Vault: every kind of secret says its Kind on its own page, the list all bu
       const a = await app.run(`__pill.the().send("secret.save", ${J({ name, kind, value })}).answer.then((a) => ({ ok: a.ok, reason: a.reason }), (e) => ({ ok: false, reason: String(e) }))`);
       assert.ok(a.ok, `${name} kept: ${J(a)}`);
     }
-    const chipOf = `document.querySelector('.us-page [data-vault="facts"] .vt-kind')`;
+    // In the head of what is open: under its name beside the table, and on a phone under whose or which it is, or alone.
+    const headOf = `document.querySelector('.us-page [data-vault="entry-head"]')`;
     for (const phone of [false, true]) {
       if (phone) await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: false });
       await app.run(`(location.hash = '#/settings/vault', true)`);
       await app.until(`document.documentElement.dataset.uAt === ${J(phone ? "phone" : "desk")} && !!document.querySelector('.us-page [data-secret="DEPLOY_NOTE"]')`, 15_000);
       // By name: the demo's channels keep secrets of their own here. A fact in its column (a phone's line under the name),
-      // never a chip: a login says whose it is and where, a key its kind, a plain one nothing more.
-      const listed = await app.run(`Object.fromEntries(${J(secrets.slice(1).map(([name]) => name))}.map((n) => [n, [...document.querySelectorAll('.us-page [data-secret="' + n + '"] :is(.vt-c-acc, .vt-c-det, .vt-pl)')].map((e) => e.textContent.trim()).filter(Boolean)]))`);
-      assert.deepEqual(listed, { STRIPE_KEY: ["API key"], GITHUB_LOGIN: phone ? ["sam"] : ["sam", "github.com"], DEPLOY_NOTE: [] }, `the list's facts (phone ${phone})`);
+      // never a chip: a login says whose it is; on a phone, where no group's column stands over it, a key says its kind.
+      const listed = await app.run(`Object.fromEntries(${J(secrets.slice(1).map(([name]) => name))}.map((n) => [n, [...document.querySelectorAll('.us-page [data-secret="' + n + '"] :is(.vt-c-acc, .vi-s > *)')].map((e) => e.textContent.trim()).filter(Boolean)]))`);
+      assert.deepEqual(listed, phone ? { STRIPE_KEY: ["API key"], GITHUB_LOGIN: ["sam", "github.com"], DEPLOY_NOTE: ["Secret"] } : { STRIPE_KEY: [], GITHUB_LOGIN: ["sam"], DEPLOY_NOTE: [] }, `the list's facts (phone ${phone})`);
       // This hub says nothing of password manager sync (`feat:vault_sync_ui`), as any hub does until it is turned on.
-      assert.deepEqual(await app.run(`[...document.querySelectorAll('.vt-tab .um-int-tab-t')].map((t) => t.textContent)`), ["All", "Passwords", "Cards", "Keys"]);
+      assert.deepEqual(await app.run(`[...document.querySelectorAll('.vt-tab .um-int-tab-t')].map((t) => t.textContent)`), ["All", "Passwords", "Keys", "Cards"]);
       assert.equal(await app.run(`document.querySelectorAll('.vt-strip, .vt-c-src').length`), 0, "no source, and nothing that offers one");
-      for (const [name, kind, word] of secrets) {
+      for (const [name, , word] of secrets) {
         await app.run(`(location.hash = ${J(`#/settings/vault/${name}`)}, true)`);
-        await app.until(`document.querySelector('.us-page #us-t')?.textContent.trim() === ${J(name)} && !!document.querySelector('.us-page [data-vault="facts"] > div')`, 15_000);
-        assert.deepEqual(await app.run(`${chipOf} && { kind: ${chipOf}.dataset.kind, word: ${chipOf}.textContent.trim(), drawn: ${chipOf}.getClientRects().length > 0 }`), { kind, word, drawn: true }, `${name}'s Kind (phone ${phone})`);
+        await app.until(`document.querySelector(${J(phone ? ".us-page #us-t" : ".us-page .vt-head-n")})?.textContent.trim() === ${J(name)} && !!document.querySelector('.us-page [data-vault="facts"] > div')`, 15_000);
+        assert.equal(await app.run(`[...${headOf}.querySelectorAll(".vt-head-n, .vt-head-s")].filter((e) => e.getClientRects().length).at(-1)?.textContent.trim()`), word, `${name}'s Kind (phone ${phone})`);
       }
     }
 

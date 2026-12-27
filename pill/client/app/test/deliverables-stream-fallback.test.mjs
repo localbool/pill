@@ -28,7 +28,7 @@ const STUBS = {
     "const readKept = async (thread, attachment, opts) => (globalThis.__fb.calls.push(['kept', thread, attachment, ...(opts ? [Object.keys(opts)] : [])]), opts?.stopped?.() && (globalThis.__fb.stoppedSeen = true), { blob: new Blob(['kept']) }); const readWholeBlob = async (thread, path, opts) => (globalThis.__fb.calls.push(['whole', thread, path, opts]), { blob: new Blob(['node']) });",
   "../md/imageRef": `const SVG_MOST = ${2 * 1024 * 1024};`,
 };
-const [bridge] = await loadMany(["deliverables/hubBridge"], STUBS);
+const [bridge, offered] = await loadMany(["deliverables/hubBridge", "deliverables/archive/offered"], STUBS);
 
 const PAGE = "capacitor://localhost";
 const NODE = "nod_01A";
@@ -255,9 +255,21 @@ describe("canStreamCrossOriginMedia: only the phone's app plays another origin's
     assert.equal(bridge.canStreamCrossOriginPdf("application/pdf", "blob:https://x/1"), false);
     assert.equal(bridge.canStreamCrossOriginPdf("application/pdf", "not a url"), false);
   });
+  test("canStreamCrossOriginArchive: a zip or a tar is read from its address, where the hub offers them; a file that is a zip inside never is", () => {
+    const zip = { name: "kit.zip", media_type: "application/zip" };
+    assert.equal(bridge.canStreamCrossOriginArchive(zip, URL_TS), false, "not offered: copied as before");
+    const off = offered.archivesOfferedBy(() => true);
+    for (const f of [zip, { name: "kit.tar.gz", media_type: "application/gzip" }, { name: "kit.tgz", media_type: "application/octet-stream" }, { name: "Launch kit", media_type: "application/zip" }, { name: "Launch kit", media_type: "application/octet-stream", source: { kind: "node", path: "/out/kit.zip" } }]) assert.equal(bridge.canStreamCrossOriginArchive(f, URL_TS), true, JSON.stringify(f));
+    for (const name of ["a.docx", "a.xlsx", "a.pptx", "a.apk", "a.ipa", "a.aab", "a.jar", "a.epub", "dump.gz"]) assert.equal(bridge.canStreamCrossOriginArchive({ name, media_type: "application/zip" }, URL_TS), false, name);
+    assert.equal(bridge.canStreamCrossOriginArchive(zip, "http://192.168.1.4:7777/files/stream/x"), false);
+    // A tar's card says its size alone, whatever it is; a zip's shows the names at its top.
+    for (const [name, said] of [["a.tar.gz", true], ["a.tgz", true], ["a.tar", true], ["a.zip", false]]) for (const reach of ["page", "elsewhere", "line"]) assert.equal(bridge.cardSaysSize({ name, media_type: "" }, 400 << 20, reach), said, `${name} ${reach}`);
+    assert.equal(bridge.cardSaysSize({ name: "a.tgz" }, null, "page"), false, "not known yet");
+    off();
+  });
   test("DeliverableView asks it before reading media into this device; a download is always read in", () => {
     const src = readFileSync(resolve(SRC, "deliverables/DeliverableView.tsx"), "utf8");
-    assert.match(src, /a\.crossOrigin && disposition !== "attachment" && !unread && !canStreamCrossOriginMedia\(r\.media_type, a\.url\) && !canStreamCrossOriginPdf\(r\.media_type, a\.url\) \? localCopy\(a\.url, r\.media_type, following\) : a/);
+    assert.match(src, /a\.crossOrigin && disposition !== "attachment" && !unread && !canStreamCrossOriginMedia\(r\.media_type, a\.url\) && !canStreamCrossOriginPdf\(r\.media_type, a\.url\) && !canStreamCrossOriginArchive\(r, a\.url\) \? localCopy\(a\.url, r\.media_type, following\) : a/);
   });
 });
 

@@ -55,7 +55,7 @@ webhook setting can never slip through. Shared fields:
 | `icon` | An SVG in the package, under 8 KiB. Required of a built-in. Optional for a plugin of your own: with one, threads show it beside its actions and Settings beside its name; without one, threads show the default plug icon and Settings the default puzzle icon. |
 | `summary` | The line under its name in the catalog, at most 90 characters. A built-in's is held tighter (see [names](#categories-and-badges)). |
 | `setup_url`, `setup_note` | The `https://` page where the member gets a key, and one line on what to fetch there. A built-in names `setup_url`, unless two or more of its `auth.providers` link pages of their own (`create_url`, or a step's `url`). A built-in with no `setup_note` and no `setup_steps` draws no setup guide: the page alone says nothing. Where `auth.providers` gives several ways in, leave `setup_note` out if each one's field hints and `create_note` say what to do, or keep it to what holds for every way and name none: it stays on screen after one is chosen. Do not count on a way's `note` for this: it is drawn where the ways are a list or a dropdown, but two or three ways with names of at most 18 characters are a switch, which shows their names alone. |
-| `setup_label` | Optional: what the link to `setup_url` says, where its site does not tell what opens (a guide, not the page a key is made on): `Proxmox API token guide`, at most 40 characters, only with a `setup_url`. Left out, the link says `Open` and the site. A plugin of your own has its site before the label. |
+| `setup_label` | Optional: what the link to `setup_url` says, where its site does not tell what opens (a guide, not the page a key is made on): `Proxmox API token guide`, at most 40 characters, only with a `setup_url`, and no invisible characters (bidi or zero-width marks). Left out, the link says `Open` and the site. A `setup_url` that is the tool's own page, such as its GitHub repository, draws no link, label or not. Settings draws no setup guide for a plugin of your own yet. |
 | `setup_steps`, `tips` | Optional setup copy, as for channels. Where the member signs in with an OAuth client of their own (`remote_mcp_oauth` with a `client_id`, or `oauth_pkce` with inputs or signed in by the hub), the sign-in sheet draws `setup_steps` as a numbered guide over the inputs: a sentence each, with what it asks for under it, a `copy` with a Copy button and a `url` as a link. `"copy": "{redirect_uri}"` is filled with the redirect address the hub sends for that sign-in; with no such step, the address stands under the guide. A `text` that ends with the address says it for whoever reads the manifest alone, and the sheet draws it once, in the row. The first step opens the page the app is made on (the first `create_url`, filled in by the choices it names, which are then asked over the guide), unless a step's `url` is that page; an input whose page a step opens is drawn with no page of its own, its `permissions` under the inputs. A profile that has signed in before draws no guide when it signs in again. |
 | `permissions` | `network` (the hosts it reaches), `network_cidrs` (a built-in's alone: public address ranges it dials by address, on port 443), `files` (outside its own folders) and `os_permissions` (OS permissions it needs on its node). The member approves these at install. `public_webhook` must be absent or `false`; no other key is taken. |
 
@@ -367,12 +367,13 @@ keeps the defaults.
   is refused there, as on `remote_mcp`.
 - `blocked_arg_prefixes` lists value prefixes no word of a call may start
   with (`["|", "http://", "https://"]`), for a program that reads a file
-  name as a command or an address. See
-  [blocked value prefixes](#security-and-packaging-rules).
+  name as a command or an address. One split by a tab or a line break is
+  refused too. See [blocked value prefixes](#security-and-packaging-rules).
 - `blocked_arg_substrings` (a `cli` only) lists substrings no word of a
   call may hold anywhere (`["${"]`), for a program that expands a value
   mid-word (the Stripe CLI's `x${.env:KEY}`), where no prefix rule sees
-  it. See [blocked substrings](#security-and-packaging-rules).
+  it. One split by a tab or a line break is refused too. See
+  [blocked substrings](#security-and-packaging-rules).
 - `blocked_flag_value_suffixes` (a `cli` only) lists flag values no call
   may pass ending in a suffix (`{"flag": "-t", "suffix": "lua",
   "strip_after": ["+", "-"]}`), for a program that picks what to run from
@@ -1437,9 +1438,11 @@ sheet.
   is 1 to 32 characters with no whitespace, never starting with `-`. A
   word of the call is refused when it, what follows any `=` or `@` in it,
   or (a single-dash word) what follows any of its characters starts with
-  one, without regard to ASCII case and after leading whitespace: so
-  `|cmd`, `--region-file=|cmd`, `-l|cmd`, `-jl|cmd` and `HTTPS://x` are
-  refused, while `a|b`, `--pattern=a|b` and `regions.txt` run. A
+  one, without regard to ASCII case and after leading whitespace and
+  control characters: so `|cmd`, `--region-file=|cmd`, `-l|cmd`, `-jl|cmd`
+  and `HTTPS://x` are refused, while `a|b`, `--pattern=a|b` and `regions.txt` run. A prefix
+  split by a tab or a line break is refused as well, since a URL parser
+  drops them (`ht<TAB>tp://x` is read as `http://x`). A
   single-dash word holding a prefix anywhere is refused too, since any of
   its characters may start an attached value: `-pa|b` is refused, so pass
   `-p a|b` instead. `--` hides nothing. Only the call's own words are
@@ -1456,7 +1459,9 @@ sheet.
   subcommand in `blocked_subcommands` too. For a `cli` alone,
   each entry is 1 to 64 characters with no whitespace, each once. A word
   of the call holding one anywhere, without regard to ASCII case, is
-  refused, naming only the substring, never the word. `--` hides
+  refused, naming only the substring, never the word. Each word is also
+  read with its tabs and line breaks dropped, as a URL parser reads it, so
+  a substring split by one (`/pr<TAB>oc/`) is refused too. `--` hides
   nothing. Only the call's own words are read: the manifest's own
   `runtime.args`, the profile's flag and the host's setup steps (sign-in,
   pairing) are never refused. The plugin runner, the hub and the hosting
@@ -2130,8 +2135,9 @@ its tools are held to these rules, whatever the server says:
   as its RFC 8707 `resource`, just as the server's metadata writes it. A JWT
   access token that names an audience (an `aud` that is not empty) must name
   this server, or one of `token_audiences` on the issuer's own origin (a
-  built-in's may be on a subdomain of the issuer's host, or be a name that is
-  no address, in a token whose `iss` is that issuer). What was granted is the
+  built-in's may be on a subdomain of the issuer's host, or, in a token whose
+  `iss` is that issuer, be a name that is no address or the root of this
+  server's own origin). What was granted is the
   token answer's `scope` together with a JWT access token's `scope` and `scp`
   claims (`scp` is how Microsoft Entra ID and Okta say it; each a
   space-separated string or a list of strings), which are read whether or not
@@ -2227,7 +2233,7 @@ its tools are held to these rules, whatever the server says:
 | `token_endpoint_auth_method` | `none`, `client_secret_basic` or `client_secret_post`. Left out: agreed with the server, and refused where it takes none of them. A declared `none` (a public PKCE app) is taken even where the server lists only secret methods, as Xero does: the sign-in still needs PKCE `S256` and never sends a secret. |
 | `scopes` | One list, or a list per level, as `oauth.scopes`. Left out: the server's own. |
 | `read_only_enforcement` | What holds a Read-only grant, never advisory: `tool_annotations` (left out: only tools with `readOnlyHint: true` and never `destructiveHint: true`), `oauth_scopes` (a sign-in with the `read_only` scopes alone, checked against what was granted) or `both`. `oauth_scopes` and `both` need `read_only` in `runtime.capability_tiers` and a `read_only` list in `scopes`. |
-| `token_audiences` | Audiences a JWT access token may name in `aud` besides the server's own address (RFC 9728 `resource`), for an authorization server that mints every token for one audience of its own (Xero: `https://identity.xero.com/resources`). Each written out whole: a public `https://` address, no user, query, fragment, placeholder or wildcard, on a host in `permissions.network`. The hub takes one only where it is on the discovered issuer's own origin (scheme, host and port), matched exactly; for an integration Pill ships, also on a subdomain of the issuer's host, on the same port (Zoom: `https://oauth.zoom.us` under `https://zoom.us`). An integration Pill ships may also list a name that is no address (ElevenLabs: `elevenlabs-api`; 1 to 128 letters, digits, `-` and `_`, the first a letter or digit), taken only in a token whose `iss` is the discovered issuer. Any other `aud` is refused. |
+| `token_audiences` | Audiences a JWT access token may name in `aud` besides the server's own address (RFC 9728 `resource`), for an authorization server that mints every token for one audience of its own (Xero: `https://identity.xero.com/resources`). Each written out whole: a public `https://` address, no user, query, fragment, placeholder or wildcard, on a host in `permissions.network`. The hub takes one only where it is on the discovered issuer's own origin (scheme, host and port), matched exactly; for an integration Pill ships, also on a subdomain of the issuer's host, on the same port (Zoom: `https://oauth.zoom.us` under `https://zoom.us`). An integration Pill ships may also list a name that is no address (ElevenLabs: `elevenlabs-api`; 1 to 128 letters, digits, `-` and `_`, the first a letter or digit), or the root of the server's own origin (Attio: `https://mcp.attio.com` for `https://mcp.attio.com/mcp`; never another path, host or port), each taken only in a token whose `iss` is the discovered issuer. Any other `aud` is refused: the root of the server's origin too, unless it is listed. |
 | `require_granted_scope` | `true`: a Read-only grant held by scopes counts only where the server said what it granted (the token answer's `scope`, or a JWT access token's `scope` or `scp` claim). An opaque token whose answer leaves `scope` out, or a JWT with neither claim, then verifies nothing. Left out (`false`): a server that says nothing is taken to have granted what was asked for. Only with `read_only_enforcement` `oauth_scopes` or `both`. |
 | `extra_params` | Up to 8 more query parameters for the authorization address, for a server that wants one said there before it lets a sign-in renew itself (Dropbox: `"token_access_type": "offline"`, or the sign-in ends after four hours). Held to the same rule as `oauth.extra_params`: keys are lower case (`^[a-z][a-z0-9_]{0,31}$`), values plain (`^[A-Za-z0-9._~-]{1,64}$`), and never one reserved for the sign-in itself: `response_type`, `client_id`, `client_secret`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method`, `resource`, `request`, `request_uri`, `response_mode`, `code_verifier`, `grant_type`, `refresh_token`, `access_token` or `audience`. The hub checks them again as it makes the address, and stops the sign-in where the server's own authorization address already carries one. Never a secret: the address is opened in a browser. |
 
@@ -2382,7 +2388,8 @@ whole sign-in of its own flow, with the keys above:
   `{ id, says }`: Email's Gmail way recommends Google Workspace. The sheet
   names it above the way's own fields, which stay usable, with a button that
   sets it up. Unlike the manifest's own `instead`, `says` is one whole
-  sentence, of at most 180 characters and ending in a stop. `id` is another
+  sentence, of at most 180 characters and ending in a stop, with no
+  invisible characters (bidi or zero-width marks). `id` is another
   integration, never this one; where the catalog does not show it, nothing
   is recommended.
 - A manifest with only `flow` and `secrets` is drawn as it always was.
@@ -2489,7 +2496,8 @@ listener:
 `dedupe_key` names the field that identifies an event, so one already seen
 is never passed on twice. Join 2 to 4 with `+` to know an event by all of them
 together: with `id+updated_at` an issue is an event again each time it is
-updated. (Its `item_id` is then the values joined with U+001F.) An event missing
+updated. Put the id that never changes first: a `newest_first` page tells an
+item that changed from an older one by that first field alone. (The event's `item_id` is then the values joined with U+001F.) An event missing
 one of them is known by its whole payload instead. `event_schema` describes an event's payload. pill
 wraps each event as `{integration_id, profile_id, event_type, item_id,
 cursor, timestamp, payload}` and hands it to routines. Routines bring
@@ -2533,12 +2541,31 @@ Rules:
   value at the path must be an array of objects. If the path is missing,
   is not an array, or holds anything other than objects, the poll fails
   and its cursor does not move. Empty output counts as no events.
+  Some APIs leave the list out when it is empty: Search Console's answer has
+  no `rows`. Say so with `"missing_items_empty": true`, and a missing last part
+  of the path is an empty list. A missing parent (`data` in `data.rows`) still
+  fails. So does an answer that reads as an error, itself or any object on the
+  way to the path: a field named `error...` or `fault`, a `message`, a status or
+  code of 400 or more, a `status` of `error` or `failed`, or `success` or `ok`
+  that is false. Leave it out otherwise: a missing path is how one written wrong
+  is found.
   (With `diff_fields`, it may hold a map instead: `items_key_field`, below.)
 - Without `items_path`, the old rules apply exactly. Leaving both fields
   out keeps a manifest's behaviour, and its wire form, exactly as before.
 - Each poll reads at most 256 items of its page, starting from the
   oldest (counting items already seen). If a page has more, the cursor
   stops on the 256th item read, and the next poll continues from there.
+- **The same newest page each time** (`newest_first` and no `{cursor}`). When an
+  item is deleted, an older one slides onto the end of the page. It is noted and
+  not passed on: it stands below something seen before, unchanged, on a page
+  that lists no more than it did. An item whose id is known already is passed on
+  wherever it is listed, when another field of its `dedupe_key` changed, and says
+  nothing of those below it. If nothing on the page is as it was, all of it is
+  passed on.
+- **Catching up.** A first poll that reads by `{cursor}` passes nothing on until
+  one finds nothing new, for at most 50 polls. A `newest_first` page is caught
+  up as soon as it is read, if it holds at most 256 items, so a busy mailbox is
+  heard from its second poll.
 
 How priming works with a newest-first API that pages by `--ending-before
 {cursor}` (Stripe's `events list`):
@@ -2546,10 +2573,10 @@ How priming works with a newest-first API that pages by `--ending-before
 1. The first poll has no cursor, so the flag holding `{cursor}` is dropped
    and the API returns its newest page (`evt_100`, ..., `evt_1`). The node
    reverses it, notes every event as seen, passes nothing on, and sets the
-   cursor to `evt_100`.
-2. The next poll (`--ending-before evt_100`) returns `"data": []`. Nothing
-   is unseen, so the trigger counts as caught up, with no past events
-   passed on.
+   cursor to `evt_100`. The page was read from its newest, so the trigger is
+   caught up.
+2. The next poll (`--ending-before evt_100`) returns `"data": []`: no past
+   events are passed on.
 3. Later, `[evt_103, evt_102, evt_101]` arrives. It is reversed and all
    three go out oldest first in one poll, and the cursor moves to
    `evt_103`.
@@ -2660,7 +2687,9 @@ where it goes so that it cannot:
 - `cursor` names the cursor; no parameter may be called that beside these.
 - `{quoted:...}` and `{sql:...}` bring their own quotes: they stand outside every
   string of the query, and touch no quote, letter, `@` or other placeholder. A
-  query that uses them holds no block string (`"""`) or `/*` comment, and fills
+  query that uses them holds no block string (`"""`), `$$` string or `/*`
+  comment, no backslash before a quote in a string, and no quote or value in a
+  line comment (`#`, `//`, `--`): query languages read each of these apart. It fills
   nothing as plain text beside them: not `{cursor}`, nor a `string` parameter as
   `{param:<name>}`. They work in `command_args`, in `json_args` and in an `mcp_poll`'s `tool_args`.
 - A parameter within a query in `command_args` is `required`: the query would go
@@ -2771,7 +2800,13 @@ passes on an event only when one of those fields changes:
   `null`, for nothing now (every watched field is then null, or the list is
   empty); or an array of at most 1,000 objects, told apart by `dedupe_key`,
   which an array must have. Anything else, a missing `items_path` included,
-  fails the poll and changes nothing. `empty_exit` says it found nothing, as
+  fails the poll and changes nothing (`missing_items_empty` works here too, for
+  a list). So does one object with none of the `diff_fields`, and an array where
+  an item had one at the last poll and nothing has any now: its shape changed,
+  and no change would be seen. An array whose items never had one still tells
+  what is added and removed. Name at least one field that is always there;
+  `null`, there or on the way to it, counts, and one object that is `{}` is
+  nothing now. `empty_exit` says it found nothing, as
   `null` does. Blank output says nothing about the state: it changes nothing,
   and does not count as the first poll.
 - **The first poll takes note** and passes nothing on.
@@ -2878,7 +2913,7 @@ An MCP server's trigger calls one of its tools every `poll_interval_secs`:
 | `tool_args` | `{}` | The tool's arguments: at most 4 KiB, nested at most 8 deep. |
 | `empty_text_match` | | Up to 8 texts (128 bytes each). An answer that is no JSON and holds one means nothing was found. |
 | `error_text_match` | | Up to 8 texts. An answer that is no JSON and holds one means the tool failed. Looked for first. |
-| `error_field` | | A dotted path in the tool's JSON that is there only when it failed. |
+| `error_field` | | A dotted path in the tool's JSON that is there only when it failed. A flag works too (`truncated`): `true` is a failure, said by the field's name. |
 
 It takes no `command_args` or `empty_exit`, and none of these fields is taken
 by the other kinds. `items_path`, `order`, `cursor_field`, `dedupe_key`,
@@ -3234,7 +3269,8 @@ attaching.
 ```
 
 Every text is one line: nonblank, no space at either end, no newline or
-control character. `cloud_init_flag` is one flag (`-x` or `--name`, at most
+control character, and no invisible character (bidi or zero-width marks).
+`cloud_init_flag` is one flag (`-x` or `--name`, at most
 64 characters), never a value: the flag that takes the cloud-init text
 itself (`--user-data '<cloud-init text>'`), never one that reads a file or
 stdin, since a run passes words alone. A program with no such flag leaves

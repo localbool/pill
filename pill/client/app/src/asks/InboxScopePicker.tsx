@@ -1,9 +1,9 @@
-// Which Inbox is on screen, switched in place beside its title: a pill names it (All, or the project with its icon)
+// Which Inbox is on screen, switched in place beside its title: a pill names it (All, Home, or the project with its icon)
 // and opens the list, drawn as the new thread's place picker draws its own (`shell/NewTargetPicker.tsx`, the `.ntp`
 // grammar). Desktop and tablet: a popover under the pill with a search field, walked with the arrow keys; Cmd+J
 // (Ctrl+J) opens and closes it. Phone: a sheet from the foot, the same search and list. The list (`inboxScope.ts`):
-// All, then the projects with asks waiting (most first, each with its count), then the others in their own order. A
-// pick replaces the Inbox's address, so Back never walks through every scope tried.
+// All, then Home, then the projects with asks waiting (most first, each with its count), then the others in their own
+// order. A pick replaces the Inbox's address, so Back never walks through every scope tried.
 
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -19,7 +19,7 @@ import { inboxCounts } from "../shell/inbox";
 import { pillFocus } from "../shell/pickerFocus";
 import { mayAutoFocusPointer } from "../thread/Composer";
 import { integrationRows } from "../settings/integrations/api";
-import { asksSaid, inboxScope, scopeHere } from "./inboxScope";
+import { asksSaid, inboxPlace, inboxScope, isHomeScope, scopeHere } from "./inboxScope";
 import type { ScopeOption } from "./inboxScope";
 import "./inbox-scope.css";
 
@@ -37,7 +37,7 @@ const modalUp = () => [...document.querySelectorAll<HTMLElement>('[aria-modal="t
 function Lead(props: { o: ScopeOption }): JSX.Element {
   return (
     <span class="ntp-lead isp-lead" aria-hidden="true">
-      <Show when={props.o.id} fallback={<Ic i="i-layers" class="ic s" />}>
+      <Show when={props.o.id && !isHomeScope(props.o.id)} fallback={<Ic i={props.o.id ? "i-home" : "i-layers"} class="ic s" />}>
         <ProjectIcon name={props.o.name} icon={props.o.icon} class="ntp-pic" />
       </Show>
     </span>
@@ -47,7 +47,7 @@ function Lead(props: { o: ScopeOption }): JSX.Element {
 /** After a pick the new Inbox's pill takes the focus, whatever picked it. */
 const toPill = pillFocus(".main.akn .isp-pill", ".isp, .u-sheet");
 
-/** `project`: the Inbox on screen (`null`: All). `away`: its list is kept out of sight, so Cmd+J is not its. */
+/** `project`: the Inbox on screen (`null`: All; `HOME_SCOPE`: Home). `away`: its list is out of sight, so Cmd+J is not its. */
 export function InboxScopePicker(props: { project: string | null; away?: boolean }): JSX.Element {
   const m = useModel();
   const integrations = integrationRows();
@@ -102,7 +102,7 @@ export function InboxScopePicker(props: { project: string | null; away?: boolean
     if (o.id === props.project) return;
     if (phone()) hapticTick();
     toPill.picked();
-    go({ project: o.id, screen: { kind: "needs" } }, { replace: true });
+    go(inboxPlace(o.id), { replace: true });
   };
   // The arrows alone scroll the list: a mouse passing over a row half in sight never moves it from under the pointer.
   const step = (by: 1 | -1) => {
@@ -179,7 +179,9 @@ export function InboxScopePicker(props: { project: string | null; away?: boolean
   );
   const withAsks = () => scope().withAsks;
   const withoutAsks = () => scope().withoutAsks;
-  const lead = () => (scope().all ? 1 : 0);
+  /** All and Home, over the projects' groups and in neither. */
+  const top = () => [scope().all, scope().home].filter((o) => o !== null);
+  const lead = () => top().length;
   const list = () => (
     <>
       <div class="ntp-s">
@@ -191,8 +193,8 @@ export function InboxScopePicker(props: { project: string | null; away?: boolean
           aria-autocomplete="list"
           aria-controls="isp-l"
           aria-activedescendant={options().length ? `isp-o-${at()}` : undefined}
-          placeholder={"Filter projects\u2026"}
-          aria-label="Filter projects"
+          placeholder={"Filter\u2026"}
+          aria-label="Filter Inboxes"
           value={query()}
           onInput={(e) => search(e.currentTarget.value)}
           onKeyDown={onKey}
@@ -206,7 +208,7 @@ export function InboxScopePicker(props: { project: string | null; away?: boolean
       </div>
       <div class="ntp-l" id="isp-l" role="listbox" aria-label="Inbox">
         <Show when={options().length} fallback={<p class="ntp-none">No match</p>}>
-          <Show when={scope().all}>{(a) => optionOf(a(), 0, true)}</Show>
+          <For each={top()}>{(o, i) => optionOf(o, i(), true)}</For>
           <Show when={withAsks().length}>
             <div class="ntp-g" role="group" aria-label="With asks">
               <span class="ntp-lbl" aria-hidden="true">
@@ -254,7 +256,7 @@ export function InboxScopePicker(props: { project: string | null; away?: boolean
       }
     >
       <Popover open={open()} onOpenChange={(o: boolean) => setOpen(o)}>
-        <PopoverTrigger class={open() ? "ntp-pill isp-pill open" : "ntp-pill isp-pill"} aria-label={label()} title={`Switch project (${modKey()}J)`}>
+        <PopoverTrigger class={open() ? "ntp-pill isp-pill open" : "ntp-pill isp-pill"} aria-label={label()} title={`Switch Inbox (${modKey()}J)`}>
           {pill()}
         </PopoverTrigger>
         <PopoverContent class="ntp ntp-pop upop isp" side="bottom" align="start" sideOffset={6} collisionPadding={8} initialFocus={toField() ? FIELD : "content"} aria-label="Inbox">

@@ -1,5 +1,20 @@
 use super::*;
 
+type Met = Box<dyn FnMut(&Path, bool)>;
+thread_local! {
+    static MET: std::cell::RefCell<Option<Met>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Told by a look of this thread's as it comes to a folder it holds open, and
+/// again once it has `listed` it, before it opens any in it.
+pub(super) fn met(at: &Path, listed: bool) {
+    MET.with_borrow_mut(|met| {
+        if let Some(met) = met {
+            met(at, listed);
+        }
+    });
+}
+
 #[test]
 fn only_settings_that_say_how_data_is_read_are_carried() {
     let yes = |key: &str, value: Option<&str>| carried(key, value).map(|(section, name, value)| format!("{section}.{name}={value}"));
@@ -2953,6 +2968,184 @@ mod real_git {
         assert!(refused(&own, &["status"]).contains("holds too much"));
     }
 
+    /// What `run` gives, with `change` told of each folder met meanwhile.
+    fn as_met<T>(change: impl FnMut(&Path, bool) + 'static, run: impl FnOnce() -> T) -> T {
+        // (Forgotten though `run` panics.)
+        struct Forget;
+        impl Drop for Forget {
+            fn drop(&mut self) {
+                MET.set(None);
+            }
+        }
+        let _forget = Forget;
+        MET.set(Some(Box::new(change)));
+        run()
+    }
+
+    /// A folder gone as a repository is looked through (one of `objects`, as
+    /// git's upkeep takes it away, or of a nested one's refs) has all of it
+    /// looked through once more. (One gone once it is open may list as empty,
+    /// which it was, or be said to be gone: either will do.)
+    #[test]
+    fn a_folder_gone_as_it_is_looked_through_has_it_looked_through_anew() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        let nested = repo(&own, "nested");
+        good(&own, &["-c", "advice.addEmbeddedRepo=false", "add", "nested"]);
+        for (git_dir, parent) in [(own.join(".git"), "objects"), (nested.join(".git"), "refs/heads")] {
+            for opened in [false, true] {
+                let parent = git_dir.join(parent);
+                let gone = parent.join("zz");
+                std::fs::create_dir(&gone).unwrap();
+                let looks = std::rc::Rc::new(std::cell::Cell::new(0));
+                let (top, seen, going) = (git_dir.clone(), looks.clone(), gone.clone());
+                let change = move |at: &Path, listed: bool| {
+                    if at == top && listed {
+                        seen.set(seen.get() + 1);
+                    }
+                    if (at, listed) == if opened { (&*going, false) } else { (&*parent, true) } {
+                        let _ = std::fs::remove_dir(&going);
+                    }
+                };
+                let held = as_met(change, || held(&own, &["status"]).map(drop));
+                assert_eq!(held, Ok(()), "{}, opened: {opened}", gone.display());
+                assert!(!gone.exists());
+                assert!(looks.get() == 2 || (opened && looks.get() == 1), "{}, opened: {opened}: {} looks", gone.display(), looks.get());
+            }
+        }
+    }
+
+    /// The look after it is a whole one: what was put meanwhile where the
+    /// first had looked already is met.
+    #[test]
+    fn a_folder_gone_is_not_passed_over_nor_the_look_gone_on_with() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        let (git_dir, gone) = (own.join(".git"), own.join(".git/objects/zz"));
+        std::fs::create_dir(&gone).unwrap();
+        let change = move |at: &Path, listed: bool| {
+            if listed && at == git_dir.join("objects") && gone.exists() {
+                std::fs::remove_dir(&gone).unwrap();
+                symlink("/hidden", git_dir.join("planted")).unwrap();
+            }
+        };
+        let why = as_met(change, || refused(&own, &["status"]));
+        assert!(why.contains("planted is a link that leads out of"), "{why}");
+    }
+
+    /// One whose folders go each time is refused after so many looks, and one
+    /// with anything but a folder put in one's place at once.
+    #[test]
+    fn a_repository_that_does_not_hold_still_is_refused() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        for (put, most) in [("nothing", LOOKS_MOST), ("a link", 1), ("a dangling link", 1), ("a file", 1), ("a pipe", 1)] {
+            let (objects, gone) = (own.join(".git/objects"), own.join(".git/objects/zz"));
+            let looks = std::rc::Rc::new(std::cell::Cell::new(0));
+            let (seen, going) = (looks.clone(), gone.clone());
+            let change = move |at: &Path, listed: bool| {
+                if at != objects {
+                    return;
+                }
+                if !listed {
+                    std::fs::create_dir(&going).unwrap();
+                    return;
+                }
+                seen.set(seen.get() + 1);
+                std::fs::remove_dir(&going).unwrap();
+                match put {
+                    "a link" => symlink("info", &going).unwrap(),
+                    "a dangling link" => symlink("nowhere", &going).unwrap(),
+                    "a file" => std::fs::write(&going, "").unwrap(),
+                    "a pipe" => assert!(Command::new("mkfifo").arg(&going).status().unwrap().success()),
+                    _ => {}
+                }
+            };
+            let why = as_met(change, || refused(&own, &["status"]));
+            assert!(why.contains(gone.to_str().unwrap()), "{put}: {why}");
+            assert_eq!(looks.get(), most, "{put}: {why}");
+            let _ = std::fs::remove_file(&gone);
+        }
+        assert!(run(&own, &["status"]).0);
+    }
+
+    /// A worktree's folder is looked through after the common one: where one in
+    /// it goes, the look is begun again from the common one.
+    #[test]
+    fn a_folder_gone_in_a_worktrees_own_has_the_common_one_looked_through_anew() {
+        let dir = Dir::new();
+        let (common, git_dir) = (dir.0.join("common"), dir.0.join("git-dir"));
+        let at = Repo { git_dir: git_dir.clone(), common_dir: common.clone(), work_tree: None };
+        for planted in [false, true] {
+            std::fs::create_dir_all(&common).unwrap();
+            std::fs::create_dir_all(git_dir.join("zz")).unwrap();
+            let (held_common, held) = (Folder::open(&common).unwrap(), Folder::open(&git_dir).unwrap());
+            let met = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let (seen, common, git_dir) = (met.clone(), common.clone(), git_dir.clone());
+            let change = move |at: &Path, listed: bool| {
+                if !listed {
+                    return;
+                }
+                seen.borrow_mut().push(at.file_name().unwrap().to_owned());
+                if at == git_dir && git_dir.join("zz").exists() {
+                    std::fs::remove_dir(git_dir.join("zz")).unwrap();
+                    if planted {
+                        symlink("/hidden", common.join("planted")).unwrap();
+                    }
+                }
+            };
+            let looked = as_met(change, || looked_through(&at, &held_common, &held, false));
+            if planted {
+                assert!(looked.unwrap_err().contains("planted is a link that leads out of"));
+                assert_eq!(*met.borrow(), ["common", "git-dir"], "the second look ends in the common one");
+            } else {
+                assert_eq!(looked, Ok(()));
+                assert_eq!(*met.borrow(), ["common", "git-dir", "common", "git-dir"]);
+            }
+        }
+    }
+
+    /// A repository's Git folder taken away as it is looked through, before it
+    /// is listed or after, and one that leads out put in its place: held open,
+    /// the first lists as empty, and is not taken for the other. (Git opens the
+    /// refs of a nested one by its path.)
+    #[test]
+    fn a_git_folder_put_in_the_place_of_the_one_looked_through_is_refused() {
+        for nested in [false, true] {
+            for listed_first in [false, true] {
+                for remade in [false, true] {
+                    let dir = Dir::new();
+                    let (own, out) = (repo(&dir.0, "own"), repo(&dir.0, "out"));
+                    let inner = repo(&own, "nested");
+                    good(&own, &["-c", "advice.addEmbeddedRepo=false", "add", "nested"]);
+                    assert!(run(&own, &["status"]).0);
+                    let git_dir = if nested { inner } else { own.clone() }.join(".git");
+                    let (at, mut done) = (git_dir.clone(), false);
+                    let change = move |met: &Path, listed: bool| {
+                        if met != at || listed != listed_first || done {
+                            return;
+                        }
+                        done = true;
+                        std::fs::remove_dir_all(&at).unwrap();
+                        if remade {
+                            good(at.parent().unwrap(), &["init", "-q", "-b", "main"]);
+                            std::fs::remove_dir_all(at.join("refs")).unwrap();
+                            symlink(out.join(".git/refs"), at.join("refs")).unwrap();
+                        }
+                    };
+                    let case = format!("nested: {nested}, listed first: {listed_first}, remade: {remade}");
+                    let why = as_met(change, || held(&own, &["status"]).map(drop)).expect_err(&case);
+                    assert!(why.starts_with(&format!("{}: ", git_dir.display())), "{case}: {why}");
+                    // (Elsewhere one taken away may be said to be gone, not
+                    // to be empty: it is refused for that.)
+                    if cfg!(target_os = "linux") {
+                        assert_eq!(remade, why.contains("another folder was put in its place"), "{case}: {why}");
+                    }
+                }
+            }
+        }
+    }
+
     /// Has the repository at `at` hold what is refused, each by a name with
     /// `hidden` in it or of a kind its own has none of.
     fn unfit_within(at: &Path) {
@@ -2967,7 +3160,7 @@ mod real_git {
 
     /// A repository found is the one looked through, though its folder is a
     /// link to another by then: nothing of that one is told, and it is not
-    /// taken for the one found where that one is unfit.
+    /// taken for the one found, fit or not.
     #[test]
     fn a_repository_is_looked_through_in_the_folders_held_open() {
         let dir = Dir::new();
@@ -2982,15 +3175,20 @@ mod real_git {
             let aside = tmp.join("aside");
             std::fs::rename(at, &aside).unwrap();
             symlink(other, at).unwrap();
-            assert_eq!(looked_through(&found, &held, &held, false).is_ok(), fit);
-            assert_eq!(looked_through(&found, &held, &held, true).is_ok(), fit);
+            // (A fit one for not being at its path alone, an unfit one for
+            // what is in it.)
+            let gone = Folder::open(&git_dir).unwrap_err();
+            for why in [looked_through(&found, &held, &held, false), looked_through(&found, &held, &held, true), contained(&found, &held, &held)] {
+                let why = why.unwrap_err();
+                assert_eq!(why == not_told(&git_dir, &gone), fit, "{why}");
+                assert_eq!(why.contains("leads out of"), !fit, "{why}");
+            }
             assert_eq!(head_in_refs(&held, &held).is_ok(), fit);
-            assert_eq!(contained(&found, &held, &held).is_ok(), fit);
             for name in ["hidden-link", "refs/heads/hidden/link"] {
                 let _ = std::fs::remove_file(aside.join(".git").join(name));
             }
-            // Its links gone, what it borrows is told.
-            let why = contained(&found, &held, &held);
+            // What it borrows is told.
+            let why = borrows_none(&held);
             assert!(if fit { why.is_ok() } else { why.as_ref().is_err_and(|why| why.contains("borrows objects")) }, "{why:?}");
             assert!(Folder::open(&git_dir).is_err(), "nor is it opened anew");
             std::fs::remove_file(at).unwrap();

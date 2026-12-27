@@ -1,0 +1,978 @@
+/* vault-list.css (VUX-1): Settings > Vault's own page (settings/VaultList.tsx): the table, its tools, the panel beside it
+   and the bar for several at once. Loaded after vault.css.
+
+   Two edges run down it. The outer one is the page title's: the search, the first tab, a row's fill. The inner one
+   (`--vt-ck` in from it) is an item's: every mark, `Name`, a group's name. The checks and the groups' chevrons stand on one
+   middle between them. Every row takes the one template, `--vt-cols`; a narrower pane gives up whole columns by changing
+   it once. The end edge is the last column's, Add's and the tools'. */
+.vt-led {
+  --vt-in: 12px;
+  --vt-ck: 42px;
+  --vt-ins: 0px;
+  position: relative;
+  min-width: 0;
+}
+@media (pointer: coarse) {
+  .vt-led {
+    --vt-ck: 44px;
+  }
+}
+
+/* ── the frame: on a desktop and a tablet the table scrolls in the pane, under its own tools ──────────────────── */
+html[data-u-at="desk"] .main.us-main:has(.vt-led) {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  box-sizing: border-box;
+  max-height: var(--app-h, 100dvh);
+  overflow: hidden;
+}
+html[data-u-at="desk"] .us-page:has(.vt-led) {
+  min-height: 0;
+}
+html[data-u-at="desk"] .us-page > .u-body:has(.vt-led) {
+  overflow: hidden;
+}
+html[data-u-at="desk"] .us-page > .u-body > .u-col:has(.vt-led) {
+  height: 100%;
+  max-width: none;
+  padding: 0;
+}
+html[data-u-at="desk"] .vt-area:has(.vt-led) {
+  container: vt / inline-size;
+  height: 100%;
+}
+/* The page's column is a grid whose row grows with what it holds: here the row is the pane's, and the table scrolls. */
+html[data-u-at="desk"] .vt-area > .us-col:has(.vt-led) {
+  grid-template-rows: minmax(0, 1fr);
+  align-content: stretch;
+  height: 100%;
+  max-width: none;
+}
+html[data-u-at="desk"] .vt-led {
+  min-height: 0;
+}
+html[data-u-at="desk"] .vt-led {
+  height: 100%;
+}
+.vt-root {
+  container: vt-root / inline-size;
+  min-width: 0;
+}
+html[data-u-at="desk"] .vt-root {
+  box-sizing: border-box;
+  height: 100%;
+  margin-inline-end: var(--vt-ins);
+  padding: 0 16px calc(80px + var(--u-safe-b));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--u-text) 18%, transparent) transparent;
+}
+
+/* ── the search and Add; then the tabs and the tools, one line always ─────────────────────────────────────────── */
+.vt-bars {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 8px;
+}
+html[data-u-at="desk"] .vt-table,
+html[data-u-at="desk"] .vt-bars {
+  --vt-bars: calc(12px + var(--u-tap) + 8px + var(--u-tap) + 4px + 8px);
+}
+html[data-u-at="desk"] .vt-bars {
+  position: sticky;
+  z-index: 3;
+  top: 0;
+  box-sizing: border-box;
+  height: var(--vt-bars);
+  padding-top: 12px;
+  background: var(--u-ground);
+}
+.vt-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.vt-top > .u-search {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+/* What is typed starts on the items' edge. */
+.vt-top > .vt-search.u-search {
+  gap: calc(var(--vt-ck) - var(--vt-in) - 16px);
+  padding-inline-start: var(--vt-in);
+}
+.vt-top > :is(.u-btn, .u-ib) {
+  flex: none;
+}
+.vt-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.vt-bar > .vt-tabs {
+  flex: 0 1 auto;
+}
+.vt-tools {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+/* A pill with a fill at rest: the line's end is seen to be the table's. */
+.vt-tool {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  max-width: 220px;
+  height: var(--u-tap);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background-color: var(--u-step);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.vt-tool > .num,
+.vt-tool-k {
+  color: var(--u-text-2);
+}
+.vt-tool > .num {
+  font: var(--u-t-small);
+}
+.vt-tool-t {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vt-tool > .u-ic {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
+  color: var(--u-text-2);
+}
+.vt-tool:is([aria-pressed="true"], .vt-on) {
+  background-color: color-mix(in srgb, var(--u-text) 22%, var(--u-step));
+}
+.vt-tool:is([aria-pressed="true"], .vt-on) > :is(.num, .u-ic) {
+  color: var(--u-text);
+}
+.vt-tool:focus-visible {
+  background-color: color-mix(in srgb, var(--u-text) 16%, var(--u-step));
+}
+@media (hover: hover) {
+  .vt-tool:not([aria-pressed="true"], .vt-on):hover {
+    background-color: color-mix(in srgb, var(--u-text) 8%, var(--u-step));
+  }
+}
+@media (pointer: coarse) {
+  /* Painted 36 in the 44 a finger meets, as every pill of Settings: the tabs and the tools are one height. */
+  .vt-tab.um-int-tab,
+  .vt-tool {
+    border-block: 4px solid transparent;
+    border-radius: 18px/22px;
+    background-clip: padding-box;
+  }
+  /* The shortest name is a finger wide too. */
+  .vt-tab.um-int-tab {
+    justify-content: center;
+    min-width: 44px;
+  }
+}
+/* Where they do not all fit the tools are one, at the same end. */
+.vt-view {
+  display: none;
+  margin-inline-start: auto;
+}
+@container vt-root (max-width: 919px) {
+  .vt-tools {
+    display: none;
+  }
+  .vt-view {
+    display: inline-flex;
+  }
+}
+@container vt-root (max-width: 539px) {
+  .vt-bar {
+    gap: 4px;
+  }
+  .vt-tab-n,
+  .vt-view > .vt-tool-t {
+    display: none;
+  }
+  .vt-view {
+    justify-content: center;
+    width: var(--u-tap);
+    padding: 0;
+  }
+  .vt-view > .u-ic {
+    width: 16px;
+    height: 16px;
+    stroke-width: var(--ic-w, 2);
+  }
+  .vt-tabs {
+    gap: 0;
+  }
+  .vt-tab {
+    padding-inline: 10px;
+  }
+}
+
+/* ── the table ────────────────────────────────────────────────────────────────────────────────────────────────── */
+/* Access says one of a few things, so it is as wide as the longest of them and never cut; Source has a manager's usual
+   name's room. A name, an account and a key are anybody's, and share what is left. The last column ends as far in from a
+   row's fill as its check starts. */
+.vt-table {
+  --vt-gap: 16px;
+  --vt-w-alw: 196px;
+  --vt-w-src: 160px;
+  --vt-cols: var(--vt-ck) minmax(0, 1.75fr) minmax(0, 1.3fr) minmax(0, 1.3fr) minmax(var(--vt-w-alw), 1fr);
+  width: 100%;
+  font: var(--u-t-ui);
+}
+.vt-led[data-src] .vt-table {
+  --vt-cols: var(--vt-ck) minmax(0, 1.75fr) minmax(0, 1.3fr) minmax(0, 1.3fr) minmax(var(--vt-w-alw), 0.8fr) minmax(var(--vt-w-src), 0.8fr);
+}
+/* Where agents keep some, Source is a chip and then whose agent: a project's usual name's room beside it. */
+.vt-led[data-src="agent"] .vt-table {
+  --vt-w-src: 184px;
+  --vt-cols: var(--vt-ck) minmax(0, 1.9fr) minmax(0, 1.25fr) minmax(0, 1.2fr) minmax(var(--vt-w-alw), 0.8fr) minmax(var(--vt-w-src), 1fr);
+}
+.vt-table,
+.vt-table > :is(thead, tbody) {
+  display: block;
+}
+/* Settings' own table (`.us-table`), laid out by the template: a cell is as wide as its column and as tall as its words,
+   the first is no wider than the rest, and figures start where the words over them do. */
+.vt-table.us-table :is(th, td):is(*, :first-child, .num) {
+  width: auto;
+  max-width: none;
+  height: auto;
+  text-align: start;
+}
+/* A row is filled whole (`.vt-r` below), never cell by cell and past its ends as that table's are. */
+@media (hover: hover) {
+  html[data-u-at="desk"] .us-page .vt-table.us-table tr:hover > :is(th, td):is(*, :first-child) {
+    --ll-row: transparent;
+  }
+}
+.vt-table :is(.vt-h, .vt-r) {
+  display: grid;
+  grid-template-columns: var(--vt-cols);
+  align-items: center;
+}
+.vt-table :is(th, td) {
+  box-sizing: border-box;
+  min-width: 0;
+  padding-block: 0;
+  padding-inline: 0 var(--vt-gap);
+  overflow: hidden;
+  border: 0;
+  color: var(--u-text-2);
+  font: inherit;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vt-table :is(th, td):is(.vt-c-ck, .vt-c-name) {
+  padding: 0;
+}
+.vt-table .vt-r > .vt-c-name {
+  padding-inline-end: var(--vt-gap);
+}
+.vt-table .vt-r > td:last-child {
+  padding-inline-end: var(--vt-in);
+}
+html[data-u-at="desk"] .vt-table > thead {
+  position: sticky;
+  z-index: 2;
+  top: var(--vt-bars);
+  background: var(--u-ground);
+}
+.vt-h {
+  min-height: 32px;
+}
+.vt-table .vt-h > :is(th, td) {
+  font: var(--u-t-small);
+}
+.vt-h-b {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.vt-h-b > .u-ic {
+  width: 12px;
+  height: 12px;
+  stroke-width: var(--ic-w-s, 2.25);
+  opacity: 0;
+}
+[aria-sort] > .vt-h-b,
+.vt-h-b:focus-visible {
+  color: var(--u-text);
+}
+[aria-sort] > .vt-h-b > .u-ic {
+  opacity: 1;
+}
+@media (hover: hover) {
+  .vt-h-b:hover {
+    color: var(--u-text);
+  }
+}
+
+/* A row's check, the one over them all, on the column's one middle. */
+.vt-ck {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: var(--vt-ck);
+  height: 44px;
+  padding-inline-start: var(--vt-in);
+  cursor: pointer;
+}
+.vt-h .vt-ck {
+  height: 32px;
+}
+.vt-ck > input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+/* The app's own mark for a choice (an ask's options, `.aop-m`, asks-fixes.css): not taken a ring with nothing in it, as a
+   filled one beside the items' marks reads as a state; taken, full, with its tick. The ring is 3:1 on the page and on a
+   picked row, in Dark and Light. */
+.vt-ck-b {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--u-r-pill);
+  color: color-mix(in srgb, var(--u-text-2) 72%, transparent);
+  transition:
+    opacity var(--u-fast) linear,
+    background-color var(--u-fast) linear;
+}
+.vt-ck-b::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--u-r-pill);
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+.vt-ck-b > .u-ic {
+  width: 12px;
+  height: 12px;
+  stroke-width: var(--ic-w-s, 2.25);
+  visibility: hidden;
+}
+.vt-ck[data-on] > .vt-ck-b {
+  background: var(--u-text);
+  color: var(--u-ground);
+}
+.vt-ck[data-on] > .vt-ck-b::before {
+  content: none;
+}
+.vt-ck[data-on] > .vt-ck-b > .u-ic {
+  visibility: visible;
+}
+/* High Contrast paints a shadow and every fill one colour: there the ring, its fill once taken and the tick in it are the
+   system's own colours, as an ask's options are. */
+@media (forced-colors: active) {
+  .vt-ck-b {
+    forced-color-adjust: none;
+    color: CanvasText;
+  }
+  .vt-ck[data-on] > .vt-ck-b {
+    background: Highlight;
+    color: HighlightText;
+  }
+}
+.vt-ck > input:focus-visible + .vt-ck-b {
+  background: color-mix(in srgb, var(--u-text) 24%, transparent);
+  color: var(--u-text);
+}
+.vt-ck[data-on] > input:focus-visible + .vt-ck-b {
+  background: color-mix(in srgb, var(--u-text) 76%, transparent);
+  color: var(--u-ground);
+}
+@media (hover: hover) {
+  .vt-ck:not([data-on]):hover > .vt-ck-b {
+    background: color-mix(in srgb, var(--u-text) 8%, transparent);
+    color: var(--u-text);
+  }
+}
+/* Under a mouse a row's own check comes as the row is pointed at or stood on, and all of them while any is taken: at rest
+   the list is its items, and the one over them all says they can be picked. A finger has nothing to bring them with, so
+   there they stand. */
+@media (hover: hover) and (pointer: fine) {
+  .vt-led:not([data-bulk]) .vt-r:not(:hover, :focus-within) > .vt-c-ck .vt-ck-b {
+    opacity: 0;
+  }
+}
+
+/* A group: its chevron on the checks' middle, its name on the items' edge. */
+.vt-g {
+  display: block;
+  padding-top: 8px;
+}
+.vt-table .vt-g > th {
+  display: block;
+  padding: 0;
+}
+.vt-g-b {
+  display: grid;
+  grid-template-columns: var(--vt-ck) auto auto;
+  align-items: center;
+  justify-content: start;
+  column-gap: 0;
+  width: 100%;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-panel);
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-name);
+  text-align: start;
+  cursor: pointer;
+}
+.vt-g-b > .u-ic {
+  width: 14px;
+  height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
+  margin-inline-start: calc(var(--vt-in) + 2px);
+  color: var(--u-text-2);
+  transition: transform var(--u-fast) var(--u-ease-out);
+}
+.vt-g-b[aria-expanded="true"] > .u-ic.u-ic {
+  transform: rotate(90deg);
+}
+.vt-g-b > .num {
+  margin-inline-start: 8px;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.vt-g-b:focus-visible {
+  background: var(--u-hover);
+}
+@media (hover: hover) {
+  .vt-g-b:hover {
+    background: var(--u-hover);
+  }
+}
+
+/* An entry: pressed anywhere it opens; its check and its Copy are their own. */
+.vt-r {
+  position: relative;
+  min-height: 44px;
+  border-radius: var(--u-r-panel);
+  /* Clear of the tools and the columns' names over it, and of the bar for several under it. */
+  scroll-margin-block: calc(var(--vt-bars, 110px) + max(32px, var(--u-tap)) + 8px) 104px;
+}
+.vt-r:is([aria-current], [data-on]) {
+  background: var(--u-step);
+}
+.vt-r:has(> .vt-c-name > .vt-r-b:focus-visible) {
+  background: var(--u-hover);
+}
+@media (hover: hover) {
+  .vt-r:not([aria-current], [data-on]):hover {
+    background: var(--u-hover);
+  }
+}
+/* Picked one under another they are one block, not a row of notches. */
+.vt-r[data-on]:has(+ .vt-r[data-on]) {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+.vt-r[data-on] + .vt-r[data-on] {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+.vt-r-b {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--u-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.vt-r-b::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.vt-r-st {
+  flex: none;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.vt-table .fault {
+  color: var(--u-fault);
+}
+.vt-r > .vt-c-key {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.vt-c-key > code {
+  min-width: 0;
+  overflow: hidden;
+  font: 400 12px/16px var(--u-mono);
+  font-variant-ligatures: none;
+  text-overflow: ellipsis;
+}
+.vt-c-key > .vi-copy.u-ib {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  opacity: 0;
+}
+.vt-c-key > .vi-copy.u-ib > .u-ic {
+  width: 14px;
+  height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
+}
+.vt-r:is(:hover, :focus-within) .vi-copy.u-ib {
+  opacity: 1;
+}
+/* A finger has no hover to bring it: the panel's Copy is a press away. */
+@media (pointer: coarse) {
+  .vt-c-key > .vi-copy.u-ib {
+    display: none;
+  }
+}
+.vt-who {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  color: var(--u-text);
+}
+/* The pause's mark after the words: every row's start on the column's one edge, waiting or not. */
+.vt-who > .u-ic {
+  color: var(--u-text-2);
+}
+.vt-who-t {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vt-who > .num {
+  flex: none;
+  margin-inline-start: 6px;
+  color: var(--u-text-2);
+}
+.vt-fit-s {
+  display: none;
+}
+@container vt-root (max-width: 1199px) {
+  .vt-fit-w[data-long] {
+    display: none;
+  }
+  .vt-fit-w[data-long] + .vt-fit-s {
+    display: inline;
+  }
+}
+/* A mark's own room, kept where there is none, so the names of a column start on one edge. */
+.vt-c-src > .vt-gl:empty {
+  width: 14px;
+}
+.vt-r > .vt-c-src {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.vt-more {
+  height: 1px;
+}
+/* A narrower pane: the name agents ask for goes (the panel says it), then where it came from, then the account. */
+@container vt-root (max-width: 939px) {
+  .vt-table .vt-c-key {
+    display: none;
+  }
+  .vt-table {
+    --vt-w-alw: 160px;
+    --vt-cols: var(--vt-ck) minmax(0, 1.25fr) minmax(0, 1fr) minmax(var(--vt-w-alw), 0.6fr);
+  }
+  .vt-led[data-src] .vt-table {
+    --vt-cols: var(--vt-ck) minmax(0, 1.25fr) minmax(0, 1fr) var(--vt-w-alw) minmax(var(--vt-w-src), 0.6fr);
+  }
+  .vt-led[data-src="agent"] .vt-table {
+    --vt-cols: var(--vt-ck) minmax(0, 1.4fr) minmax(0, 1fr) var(--vt-w-alw) var(--vt-w-src);
+  }
+  .vt-who > .num {
+    display: none;
+  }
+}
+@container vt-root (max-width: 639px) {
+  .vt-table .vt-c-src {
+    display: none;
+  }
+  .vt-table,
+  .vt-led[data-src] .vt-table {
+    --vt-gap: 12px;
+    --vt-w-alw: 156px;
+    --vt-cols: var(--vt-ck) minmax(0, 1.32fr) minmax(0, 1fr) var(--vt-w-alw);
+  }
+  .vt-table .vt-r > .vt-c-alw {
+    padding-inline-end: var(--vt-in);
+  }
+}
+@container vt-root (max-width: 499px) {
+  .vt-table .vt-c-acc {
+    display: none;
+  }
+  .vt-table,
+  .vt-led[data-src] .vt-table {
+    --vt-cols: var(--vt-ck) minmax(0, 1fr) var(--vt-w-alw);
+  }
+}
+/* Beside a tablet's panel: the same said shorter, so a name keeps its room. */
+@container vt-root (max-width: 439px) {
+  .vt-table,
+  .vt-led[data-src] .vt-table {
+    --vt-w-alw: 112px;
+  }
+  .vt-fit-w {
+    display: none;
+  }
+  .vt-fit-s {
+    display: inline;
+  }
+}
+@media (pointer: coarse) {
+  .vt-h,
+  .vt-h .vt-ck,
+  .vt-h-b {
+    min-height: 44px;
+  }
+  .vt-g-b {
+    height: 44px;
+  }
+  .vt-r,
+  .vt-r-b,
+  .vt-ck {
+    min-height: 48px;
+  }
+}
+
+/* ── one open beside the table ────────────────────────────────────────────────────────────────────────────────── */
+.vt-ins {
+  position: absolute;
+  z-index: 4;
+  inset-block: 12px calc(12px + var(--u-safe-b));
+  inset-inline-end: 12px;
+  box-sizing: border-box;
+  width: calc(var(--vt-ins) - 16px);
+  padding: 20px 20px 28px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--u-r-window);
+  background: var(--u-panel);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--u-text) 18%, transparent) transparent;
+}
+@container vt (min-width: 780px) {
+  .vt-led[data-open] {
+    --vt-ins: min(480px, 54cqi);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .vt-ins {
+    animation: vt-ins-in var(--u-fast) var(--u-ease-out);
+  }
+}
+@keyframes vt-ins-in {
+  from {
+    opacity: 0;
+  }
+}
+/* With no room for both it stands in the table's place, on the page's own ground and edges, till it is closed: the bar for
+   those picked goes with the table, for a keyboard too. */
+@container vt (max-width: 779px) {
+  .vt-led[data-open] > :is(.vt-root, .vt-bulk-at) {
+    visibility: hidden;
+  }
+  html .vt-ins.u-on-panel {
+    --u-surf: var(--u-ground);
+    --u-step: var(--u-control-g);
+    --u-hover: color-mix(in srgb, var(--u-control-g) 60%, transparent);
+    inset: 0;
+    width: 100%;
+    padding: 12px 16px calc(28px + var(--u-safe-b));
+    border-radius: 0;
+    background: var(--u-ground);
+  }
+}
+
+/* ── several at once ──────────────────────────────────────────────────────────────────────────────────────────── */
+/* The bar stands at the table's foot, on the table's middle. The rows go out in the ground before they reach it, so nothing
+   is read through its edges, nor under it, however many lines it takes. */
+.vt-bulk-at {
+  container: vt-bulk / inline-size;
+  position: absolute;
+  z-index: 3;
+  inset-block-end: 0;
+  inset-inline: 0 var(--vt-ins);
+  box-sizing: border-box;
+  display: flex;
+  justify-content: center;
+  padding: 44px 16px calc(16px + var(--u-safe-b));
+  pointer-events: none;
+}
+.vt-bulk-at::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline: 0 16px;
+  background: linear-gradient(to top, var(--u-ground) calc(100% - 44px), transparent);
+}
+/* The last row comes clear of it, and so does one gone to with the keys. */
+.vt-led[data-bulk] .vt-results {
+  --vt-foot: 28px;
+  padding-bottom: var(--vt-foot);
+}
+.vt-led[data-bulk] .vt-r {
+  scroll-margin-block-end: calc(76px + var(--vt-foot));
+}
+.vt-bulk {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  max-width: 100%;
+  padding-block: 6px;
+  padding-inline: 18px 6px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-float);
+  box-shadow: var(--u-shadow-float);
+  color: var(--u-text);
+  pointer-events: auto;
+}
+.vt-bulk-n {
+  flex: none;
+  margin-inline-end: 8px;
+  font: var(--u-t-name);
+}
+.vt-bulk-g {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+/* Whose grant the presses beside it change, and of how many: always there, whatever the width. */
+.vt-bulk-k {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  margin-inline-end: 4px;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  white-space: nowrap;
+}
+.vt-bulk .u-btn:not(.quiet) {
+  flex: none;
+  background-color: color-mix(in srgb, var(--u-text) 9%, transparent);
+}
+.vt-bulk[aria-busy="true"] .u-btn {
+  opacity: var(--u-dim);
+}
+/* The pause's mark as on a choice that waits (`.vt-paused`, vault-password.css). */
+.vt-bulk-free.u-btn {
+  gap: 2px;
+}
+.vt-bulk-free.u-btn > .u-ic {
+  width: 14px;
+  height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
+}
+/* No room for one line (a tablet upright, a table beside an open item): how many are picked and Clear over what is done to them, as
+   wide as the table. */
+@container vt-bulk (max-width: 759px) {
+  .vt-bulk {
+    flex-wrap: wrap;
+    width: 100%;
+    gap: 4px 8px;
+    padding: 6px 8px 8px;
+    border-radius: 20px;
+  }
+  .vt-bulk-n {
+    flex: 1 1 0;
+    margin: 0;
+    padding-inline-start: 8px;
+  }
+  .vt-bulk-x {
+    order: 1;
+  }
+  .vt-bulk-n:has(~ .vt-bulk-g, ~ .vt-bulk-d) {
+    min-width: calc(100% - var(--u-tap) - 8px);
+  }
+  .vt-bulk-n:has(~ .vt-bulk-all) {
+    min-width: 0;
+  }
+  .vt-bulk-g {
+    flex: 1 1 0;
+    order: 2;
+  }
+  .vt-bulk-k {
+    margin-inline-end: auto;
+    padding-inline-start: 8px;
+  }
+  .vt-bulk-d {
+    order: 3;
+    margin-inline-start: auto;
+  }
+}
+@container vt-root (max-width: 759px) {
+  .vt-led[data-bulk] .vt-results {
+    --vt-foot: 80px;
+  }
+}
+/* Narrower (a phone, a tablet's table beside an open item): whose and how many on a line of their own over the presses,
+   which share theirs. */
+@container vt-bulk (max-width: 559px) {
+  .vt-bulk-g {
+    display: contents;
+  }
+  .vt-bulk-k {
+    flex: 1 1 100%;
+    order: 2;
+    justify-content: space-between;
+    margin: 0;
+    padding: 0 8px 4px;
+  }
+  .vt-bulk .u-btn:not(.quiet) {
+    flex: 1 1 auto;
+    order: 3;
+    padding-inline: 8px;
+  }
+}
+@container vt-root (max-width: 559px) {
+  .vt-led[data-bulk] .vt-results {
+    --vt-foot: 108px;
+  }
+}
+
+/* ── the phone: a list of the same entries, two lines each ────────────────────────────────────────────────────── */
+html[data-u-at="phone"] {
+  .vt-bars {
+    gap: 4px;
+  }
+  .vt-top {
+    gap: 4px;
+  }
+  .vt-top > .vt-search.u-search {
+    gap: 12px;
+  }
+  .vt-tools {
+    display: none;
+  }
+  .vt-view {
+    display: inline-flex;
+  }
+  .vt-bar > .vt-tabs {
+    flex: 1 1 auto;
+  }
+  .vt-tabs {
+    justify-content: space-between;
+  }
+  .vt-results {
+    margin-top: 0;
+  }
+  /* The sources stand on a step of their own, clear of the tab over them. */
+  .vt-results:has(> .vt-rows) {
+    margin-top: 12px;
+  }
+  /* Outside its checks a phone's row has one edge: its mark's, the group's name's, the page's. */
+  .vt-g-b {
+    display: flex;
+    height: 44px;
+  }
+  .vt-g-b > .u-ic {
+    order: 1;
+    margin-inline: auto 0;
+  }
+  .vt-r {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 60px;
+    scroll-margin-block: 0;
+  }
+  .vt-led[data-pick] .vt-r {
+    grid-template-columns: var(--vt-ck) minmax(0, 1fr);
+  }
+  /* A picked row has a fill: what ends it stands as far in as its check. */
+  .vt-led[data-pick] .vt-r-b {
+    padding-inline-end: var(--vt-in);
+  }
+  .vt-led[data-pick] .vt-results {
+    --vt-foot: 184px;
+  }
+  .vt-table .vt-r > .vt-c-name {
+    padding: 0;
+  }
+  .vt-r-b {
+    height: 60px;
+  }
+  .vt-ck {
+    height: 60px;
+  }
+  .vt-r-e {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 12px;
+    margin-inline-start: auto;
+    color: var(--u-text-2);
+    font: var(--u-t-small);
+  }
+  .vt-r-src {
+    display: flex;
+    justify-content: flex-end;
+    width: 14px;
+  }
+  /* Over the dock. Between the two there is the ground alone, never a strip of the row under them. */
+  .vt-bulk-at {
+    position: fixed;
+    z-index: 40;
+    inset: auto 0 max(var(--u-dock-room, 0px), var(--u-safe-b));
+    padding: 40px 12px 12px;
+  }
+  .vt-bulk-at::before {
+    inset: 0;
+    background: linear-gradient(to top, var(--u-ground) calc(100% - 40px), transparent);
+  }
+}

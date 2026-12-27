@@ -28,6 +28,9 @@ import { readError, tooLargeHere } from "../files/explorer";
 import { answers, directUpload, hubPipelinesUploads, relayFragment } from "../files/stream";
 import { BINARY_DATA_EXT, SVG_EXT, extOf, kindFor, mimeOf } from "./adapters/routing";
 import { CARD_MOST, TEXT_MOST } from "./adapters/safety";
+import { archiveFormatOf } from "./archive/formats";
+import { archivesOffered } from "./archive/offered";
+import { deliverableExt } from "./office/officeFormats";
 import { SVG_MOST } from "../md/imageRef";
 import { readBody } from "../files/progress";
 import type { OnProgress } from "../files/progress";
@@ -599,6 +602,26 @@ export function canStreamCrossOriginPdf(mediaType: string | null | undefined, ur
   }
 }
 
+/** What tells an archive from any other file: its name (its file's own, where its title has no ending) and its type. */
+export interface ArchiveSubject {
+  name?: string | null;
+  media_type?: string | null;
+  source?: { kind: string; path?: string } | null;
+}
+
+/** The archive a file opens as here (`archive/`), or null: an Office file, an app package or a lone `.gz` never is. */
+const archiveOf = (f: ArchiveSubject) =>
+  archivesOffered() ? archiveFormatOf(f.media_type ?? "", deliverableExt({ name: f.name ?? "", media_type: f.media_type ?? "", source: f.source ?? null })) : null;
+
+/**
+ * Whether an archive on another origin is read from its stream address itself, never into this device first
+ * (`localCopy`), as a PDF is (`canStreamCrossOriginPdf`): a zip by HTTP Range, its directory and then the entry opened; a
+ * tar as it comes, let go of at the most read of one. A copy would hold all of it before a name was listed.
+ */
+export function canStreamCrossOriginArchive(file: ArchiveSubject, url: string): boolean {
+  return archiveOf(file) !== null && canStreamCrossOriginPdf("application/pdf", url);
+}
+
 /** Whether the surface plays a file (a video, a recording), told as its viewer is chosen. */
 const isPlayed = (file: { name?: string | null; media_type?: string | null }): boolean => {
   const kind = kindFor(mimeOf(file.media_type ?? ""), extOf(file.name ?? ""));
@@ -635,10 +658,13 @@ const FIRST_ROWS = /^(?:csv|tsv|jsonl|ndjson)$/;
  * bytes, once the hub has said those, so the card is as tall as those words before its file opens. As each viewer decides it for a
  * card: a text, a document and a table show their first part whatever their size, a picture the page loads is drawn.
  */
-export function cardSaysSize(file: { name?: string | null; media_type?: string | null }, size: number | null | undefined, reach: FileReach = fileReach()): boolean {
+export function cardSaysSize(file: ArchiveSubject, size: number | null | undefined, reach: FileReach = fileReach()): boolean {
   if (!size || size <= 0) return false;
   const ext = extOf(file.name ?? "");
   const mime = mimeOf(file.media_type ?? "");
+  // A tar has no directory to read a few names from: its card reads nothing of it.
+  const archive = archiveOf(file);
+  if (archive) return archive !== "zip";
   const past = size > (reach === "line" ? Math.min(CARD_MOST, overLineCap(file.name, file.media_type)) : CARD_MOST);
   if (SVG_EXT.has(ext) || mime === "image/svg+xml" || OFFICE_EXT.has(ext) || OFFICE_MIME.test(mime)) return past;
   switch (kindFor(mime, ext)) {
@@ -728,7 +754,7 @@ export async function fileAddressOf(
     if (probed) return probed;
   }
   const record = typeof revision === "object" ? revision : null;
-  const ranged = await rangedAddress(() => overLineSource(target, record, deliverable), opts.mediaType ?? deliverable.media_type, disposition, opts);
+  const ranged = await rangedAddress(() => overLineSource(target, record, deliverable), opts.mediaType ?? deliverable.media_type, disposition, opts, deliverable);
   if (ranged) return ranged;
   // Read whole over the line: a preview held to its most (`overLineCap`), past it by range; a download any size.
   // An explicit most (a drag out's staging, Wave N4) holds a download too: never a whole file read for nothing.
@@ -765,7 +791,7 @@ export async function nodeFileAddress(node: string | null, path: string, thread?
     const probed = await probedStream(target, disposition);
     if (probed) return probed;
   }
-  const ranged = await rangedAddress(() => ({ kind: "node", path, node: node ?? null, thread: thread ?? null }), opts.mediaType, disposition, opts);
+  const ranged = await rangedAddress(() => ({ kind: "node", path, node: node ?? null, thread: thread ?? null }), opts.mediaType, disposition, opts, { name: path });
   if (ranged) return ranged;
   const most = opts.most !== undefined ? { most: opts.most } : disposition === "attachment" ? {} : { most: overLineCap(path, opts.mediaType ?? null) };
   return shownOverLine(
@@ -789,7 +815,7 @@ export async function keptFileAddress(attachment: string, thread?: string | null
     const probed = await probedStream(target, disposition);
     if (probed) return probed;
   }
-  const ranged = await rangedAddress(() => ({ kind: "kept", attachment, thread: thread ?? null }), opts.mediaType, disposition, opts);
+  const ranged = await rangedAddress(() => ({ kind: "kept", attachment, thread: thread ?? null }), opts.mediaType, disposition, opts, { name });
   if (ranged) return ranged;
   const most = opts.most !== undefined ? opts.most : disposition === "attachment" ? undefined : (h: KeptHeadLike) => overLineCap(name ?? h.name, h.mime);
   return shownOverLine(
@@ -830,8 +856,12 @@ export interface ReadOpts {
 /** A file read over the line: a kept one (`attachment.file`), or one on a machine (`Wanted::File`). */
 export type OverLineSource = { kind: "kept"; attachment: string; thread: string | null } | { kind: "node"; path: string; node: string | null; thread: string | null };
 
-/** How a file is read by range over the line, by its type: a player's stream (video, recording), a PDF's range reads, or none. */
-export function rangeKindOf(mediaType: string | null | undefined): "media" | "pdf" | null {
+/**
+ * How a file is read by range over the line, by its type: a player's stream (video, recording), a PDF's range reads, an
+ * archive's (told by its name first: `file`), or none.
+ */
+export function rangeKindOf(mediaType: string | null | undefined, file: ArchiveSubject = {}): "media" | "pdf" | "archive" | null {
+  if (archiveOf({ ...file, media_type: mediaType })) return "archive";
   const t = (mediaType ?? "").trim().toLowerCase();
   if (/^(video|audio)\//.test(t)) return "media";
   if (/^application\/(x-)?pdf\b/.test(t)) return "pdf";
@@ -851,19 +881,22 @@ export function rangeSourceOf(src: OverLineSource, mediaType?: string | null): R
  * The address of a file read by range over the line as it is shown, instead of whole first: a video or a
  * recording plays from a stream address (`files/relayStream.ts`: this machine's media proxy, else the page's stream
  * worker), its first block read first so the player's first asks cost nothing more; a PDF is read by pdf.js a part at
- * a time (`localRangeOf`). Null for anything else, a download (`attachment`), or where no stream can be opened (an
+ * a time (`localRangeOf`), as an archive is by its own reader, which reads no more of one than it lists or opens. Null for anything else, a download (`attachment`), or where no stream can be opened (an
  * older app shell, a browser with no service worker): the caller then reads it whole, as before. `source`: what it
  * reads (asked only when it is one of these; it may refuse, `OVER_LINE_REFUSAL`).
  */
-export async function rangedAddress(source: () => OverLineSource, mediaType: string | null | undefined, disposition: "inline" | "attachment" | undefined, opts: ReadOpts = {}): Promise<FileAddress | null> {
+export async function rangedAddress(source: () => OverLineSource, mediaType: string | null | undefined, disposition: "inline" | "attachment" | undefined, opts: ReadOpts = {}, file: ArchiveSubject = {}): Promise<FileAddress | null> {
   if (disposition === "attachment") return null;
-  const kind = rangeKindOf(mediaType);
+  const kind = rangeKindOf(mediaType, file);
   if (!kind) return null;
   // Stopped (the view gone, or minted again) before or while it opens: it says so (`ReadStopped`), as a read over the
   // line stopped does, never null, which would read the file whole for nothing.
   if (opts.stopped?.()) throw new ReadStopped();
   const range = rangeSourceOf(source(), mediaType);
   if (kind === "pdf") return heldRange(range, opts);
+  // A zip opened is probed first, so one that can't be read says why (its machine away). A card's is held unread, and so
+  // is a tar: one past the most read of a tar costs nothing.
+  if (kind === "archive") return !opts.card && archiveOf({ ...file, media_type: mediaType }) === "zip" ? heldRange(range, opts) : { url: holdLocalRange(range, () => range.close(), opts.card ? overLineCap(file.name, mediaType) : undefined), local: true, stream: true };
   const stream = await openRelayStream(range, { mime: mediaType ?? null });
   if (!stream) {
     if (opts.stopped?.()) throw new ReadStopped();

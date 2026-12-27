@@ -1,5 +1,5 @@
 // The icon tools' own tests: each rule of `check-icons.mjs` bites, `build.mjs` builds the same sprite every time, and
-// `audit-icons.mjs` lets no drawing past it.
+// `audit-icons.mjs` lets no drawing past it, nor a line weight of a stylesheet's own.
 //
 //   node --test assets/brand/icon-system/tools/icon-tools.test.mjs
 
@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { buildSprite, builtSymbols, symbolMap } from "./build.mjs";
 import { broken, FOLDERS } from "./check-icons.mjs";
 import { drawingsIn, hash, namesIn, plain, sortOut, uncommented } from "./drawings.mjs";
+import { iconClasses, weightsIn, weigh } from "./weights.mjs";
 
 const HOME = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ROOT = join(HOME, "../../..");
@@ -31,6 +32,7 @@ function world() {
   for (const d of ["hallmarks", "ui", "editions", "tools"]) cpSync(join(HOME, d), join(home, d), { recursive: true });
   const put = (p, text) => (mkdirSync(dirname(join(root, p)), { recursive: true }), writeFileSync(join(root, p), text));
   put("assets/brand/icon-system/inventory/outside-sprite.json", '[{ "file": "pill/client/app/src/ui.tsx", "match": "class=\\"ic\\"", "why": "<Ic> itself" }]');
+  put("assets/brand/icon-system/inventory/icon-weights.json", "[]");
   put("assets/brand/icon-system/inventory/foreign-symbols.json", JSON.stringify({ symbols: { "ph-cat": hash(`0 0 9 9 ${plain('<path d="M1 1h4"/>')}`) } }));
   put("pill/client/app/src/ui.tsx", 'export const Ic = (p) => <svg class="ic"><use href={`#${p.i}`} /></svg>;\n');
   put("pill/client/app/src/board/pillPal/icons.ts", "export const ICONS = {\n};\n");
@@ -336,6 +338,81 @@ test("--check-coverage passes a clean app, and fails on each way out of the syst
   assert.match(cover().out, /page\.tsx:1 {2}symbol {2}i-home/);
 });
 
+// ---------------------------------------------------------------------------------------------------- line weights
+
+const NAMES = iconClasses(['const a = <Ic i="i-server" class="u-mp-place-i" />;', 'const b = <Ic i="i-x" class={open() ? "tk-go on" : `ic ${p.big ? "tk-big" : ""}`} />;', 'const c = <svg class={`${p.class ?? "u-ic"} fpr-git`} />;', 'const d = <svg class="dial"><path /></svg>;']);
+const heavy = (css, file = "a.css") => weightsIn(file, uncommented(css, ".css"), NAMES).map((w) => `${w.selector} ${w.name} ${w.value}`);
+
+test("an icon's class is any an <Ic> is given, and any on an <svg> that takes an icon's own", () => {
+  for (const c of ["ic", "u-ic", "u-mp-place-i", "tk-go", "tk-big", "fpr-git"]) assert.ok(NAMES.has(c), c);
+  for (const c of ["dial", "i-server", "i-x"]) assert.ok(!NAMES.has(c), c);
+});
+
+test("a line weight of a stylesheet's own is found on an icon, however the rule names it", () => {
+  for (const [css, sel] of [
+    [".bd .akr-mk>.ic.s{width:16px;stroke-width:1.8}", ".bd .akr-mk>.ic.s"],
+    ['html:not([data-u-at="phone"]) .us-long > .us-row-e > .ic {\n  color: red;\n  stroke-width: 1.6;\n}', 'html:not([data-u-at="phone"]) .us-long>.us-row-e>.ic'],
+    [".u-mp-place>.u-mp-place-i{stroke-width:1.6;fill:none}", ".u-mp-place>.u-mp-place-i"],
+    [".a :is(.b,.u-ic):hover{stroke-width:2}", ".a :is(.b,.u-ic):hover"],
+    [".a>.ic>use{stroke-width:1.6}", ".a>.ic>use"],
+    [".a svg{stroke-width:1.6px}", ".a svg"],
+    ["pill-icon>svg{stroke-width:2}", "pill-icon>svg"],
+    [".a>.ic{stroke-width:var(--ic-w,1.6)}", ".a>.ic"],
+    [".a>.ic{stroke-width:calc(var(--ic-w)*.8)}", ".a>.ic"],
+    [".a>.ic{stroke-width:1.6!important}", ".a>.ic"],
+    ["@media (hover:hover){.a>.ic{stroke-width:1.6}}", ".a>.ic"],
+    [".a{color:red;& > .ic{stroke-width:1.6}}", ":is(.a)>.ic"],
+    [".a{.ic{stroke-width:1.6}}", ":is(.a) .ic"],
+  ]) assert.deepEqual(heavy(css).map((w) => w.split(" stroke-width ")[0]), [sel], css);
+  // Of a rule's selectors, those on an icon alone.
+  assert.deepEqual(heavy(".dial,.a>.ic,.b>.u-ic{stroke-width:1.6}"), [".a>.ic stroke-width 1.6", ".b>.u-ic stroke-width 1.6"]);
+});
+
+test("the system's two weights are no weight of its own, nor is what is no icon", () => {
+  for (const css of [
+    ".a>.ic{stroke-width:var(--ic-w)}", ".a>.ic{stroke-width:var(--ic-w,2)}", ".a>.ic.s{stroke-width: var(--ic-w-s, 2.25) !important}", ".a>.ic{stroke-width:inherit}",
+    ".fpr-arc{stroke-width:10}", ".dial path{stroke-width:2.1}", ".pdfe-ink{stroke-width:2}", ".a:has(>.ic) .dial{stroke-width:3}", ".um svg.int-ic{stroke-width:1.75}",
+    "/* .a>.ic{stroke-width:1.6} */", '.a::after{content:".ic{stroke-width:1.6}"}', ".a>.ic{-webkit-text-stroke-width:1}",
+  ]) assert.deepEqual(heavy(css), [], css);
+});
+
+test("the tokens are set once, at home, to what they are", () => {
+  const HOME_CSS = "src/design/icon-system.css";
+  assert.deepEqual(heavy(":root{--ic-w:2;--ic-w-s:2.25}", HOME_CSS), []);
+  assert.deepEqual(heavy(":root{--ic-w:1.6}", HOME_CSS), [":root --ic-w 1.6"]);
+  assert.deepEqual(heavy(".a{--ic-w:1.8}"), [".a --ic-w 1.8"]);
+  assert.deepEqual(heavy(".a{--ic-w-s:2.25}", HOME_CSS), [".a --ic-w-s 2.25"]);
+});
+
+test("the list of weights let in is exact: another, one changed, gone or unexplained all fail", () => {
+  const at = weightsIn("a.css", ".g > .ic{stroke-width:2.4}", NAMES), e = { file: "a.css", selector: ".g>.ic", weight: "2.4", why: "Gauge" };
+  assert.deepEqual(weigh(at, [e]), { escaped: [], wrong: [] });
+  assert.equal(weigh(at, []).escaped.length, 1);
+  assert.deepEqual([weigh(at, [{ ...e, weight: "1.6" }]).escaped.length, /is not there now/.test(weigh(at, [{ ...e, weight: "1.6" }]).wrong[0])], [1, true]);
+  assert.match(weigh(at, [{ ...e, why: "" }]).wrong[0], /says no why/);
+});
+
+test("--check-coverage fails on a line weight of a stylesheet's own, and says where", () => {
+  const w = world(), cover = () => w.tool("audit-icons.mjs", "--check-coverage"), CSS = "pill/client/app/src/design/new.css";
+  w.put("pill/client/app/src/page.tsx", 'export const P = () => <Ic i="i-home" class="u-mp-place-i" />;\n');
+  w.put(CSS, ".a>.ic{stroke-width:var(--ic-w,2)}\n.a>.ic.s{stroke-width:var(--ic-w-s,2.25)}\n.arc{stroke-width:10}");
+  assert.equal(cover().code, 0, cover().out);
+  for (const [css, said] of [
+    [".bd .akr-mk>.ic.s{stroke-width:1.8}", ".bd .akr-mk>.ic.s -> stroke-width: 1.8"],
+    [".us-long > .us-row-e > .ic {\n  stroke-width: 1.6;\n}", ".us-long>.us-row-e>.ic -> stroke-width: 1.6"],
+    [".u-mp-place>.u-mp-place-i{stroke-width:1.6}", ".u-mp-place>.u-mp-place-i -> stroke-width: 1.6"],
+  ]) {
+    w.put(CSS, css);
+    const { code, out } = cover();
+    assert.equal(code, 1, css);
+    assert.ok(out.includes(`Line weights that are not --ic-w or --ic-w-s (1)\n  ${CSS}: ${said}\n`), out);
+  }
+  w.put("assets/brand/icon-system/inventory/icon-weights.json", JSON.stringify([{ file: CSS, selector: ".u-mp-place>.u-mp-place-i", weight: "1.6", why: "Let in" }]));
+  assert.equal(cover().code, 0, cover().out);
+  rmSync(join(w.root, CSS));
+  assert.match(cover().out, /icon-weights\.json \(1\)\n.* is not there now, so its entry goes/);
+});
+
 test("--diff-baseline says what is new or changed since, and which of it wants a master", () => {
   const w = world(), base = join(w.root, "icons.json"), diff = () => w.tool("audit-icons.mjs", "--diff-baseline", base);
   assert.equal(w.tool("audit-icons.mjs", "--json", base).code, 0);
@@ -377,4 +454,5 @@ test("the inventory's baseline is one the diff can read, and the list of what ma
   assert.ok(was.head.commit && was.sprite.every((s) => s.hash) && was.drawings.every((d) => d.hash));
   const { out } = run("audit-icons.mjs", "--check-coverage", "--root", ROOT);
   assert.doesNotMatch(out, /inventory\/outside-sprite\.json/, "each entry covers what it counts, no more and no fewer");
+  assert.doesNotMatch(out, /Line weights|inventory\/icon-weights\.json/, "every icon's line is the system's, or is let in");
 });

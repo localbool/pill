@@ -1,0 +1,22 @@
+{
+    "Stacks": [
+        {
+            "StackId": "arn:aws:cloudformation:us-east-1:123456789012:stack/s/1",
+            "StackName": "s",
+            "Parameters": [
+                {
+                    "ParameterKey": "Db",
+                    "ParameterValue": "SECRETPARAM"
+                }
+            ],
+            "CreationTime": "2026-12-01T00:00:00+00:00",
+            "StackStatus": "CREATE_COMPLETE",
+            "Outputs": [
+                {
+                    "OutputKey": "U",
+                    "OutputValue": "SECRETOUT"
+                }
+            ]
+        }
+    ]
+}

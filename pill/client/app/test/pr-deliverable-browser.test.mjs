@@ -791,6 +791,26 @@ describe("at a desk", () => {
 });
 
 describe("under a finger", () => {
+  // The card's shell is a target of the held finger's menu (kit/ContextMenuHost.tsx), its words never picked there; what
+  // is live in it is read and copied where it stands, an open ask's words among them.
+  test("a live card's words are selected at rest, in an open ask and in a thread; its shell's never", async () => {
+    const pick = (sel) => finger.run(`(() => { const e = document.querySelector(${J(sel)}); if (!e) return null; const s = getSelection(); s.removeAllRanges(); const r = document.createRange(); r.selectNodeContents(e); s.addRange(r); const got = s.toString().replace(/\\s+/g, " ").trim(); s.removeAllRanges(); return { got, all: e.textContent.replace(/\\s+/g, " ").trim(), may: getComputedStyle(e).userSelect }; })()`);
+    for (const frame of ["tablet", "phone"]) {
+      await finger.frame(FRAMES[frame]);
+      for (const surface of ["inbox", "thread"]) {
+        await open(finger, { surface, state: "github" });
+        assert.equal(await finger.run(`matchMedia("(any-pointer: coarse)").matches`), true);
+        assert.equal(await until(finger, there("[data-deliverable] .dlc-live .fpr-title")), true);
+        for (const sel of [".fpr-title", ".fpr-br", ".fpr-sha"]) {
+          const at = await pick(`[data-deliverable] .dlc-live ${sel}`);
+          assert.ok(at?.all && at.got === at.all && at.may !== "none", `${frame}, ${surface}, ${sel}: ${J(at)}`);
+        }
+        const name = await pick("[data-deliverable] > .dlc-head .dlc-name");
+        assert.deepEqual([name.got, name.may], ["", "none"], `${frame}, ${surface}, the card's head: ${J(name)}`);
+      }
+    }
+  });
+
   for (const [frame, at] of [
     ["phone", { surface: "thread", state: "github" }],
     ["phone", { surface: "mobile", state: "github" }],

@@ -302,7 +302,7 @@ for (const d of DEVICES) {
         const unreadIn = await thread({ project, title: "Budget link" });
         const failed = raise(unreadIn, { title: "Budget", live: true });
         const terms = { [always]: approvalTerms({ title: "Team numbers", live: true, used: true }), [alwaysHome]: approvalTerms({ title: "Lisbon trip", live: true, used: true }), [long]: approvalTerms({ title: LONG }), [live]: approvalTerms({ days: 30, live: true }), [asked]: approvalTerms() };
-        const cards = (more) => app.run(`(__pill.inApp.cards({ cards: [], approvals: { ...${J(terms)}, ${more} } }), true)`);
+        const cards = (more) => app.run(`__pill.inApp.cards({ cards: [], approvals: { ...${J(terms)}, ${more} } }).then(() => true)`);
         const COMING = "new Promise(() => {})";
         const LOST = "Promise.reject(new Error('database is locked'))";
         const afresh = async (place, until) => {
@@ -391,7 +391,7 @@ for (const d of DEVICES) {
           let taken = false;
           for (let i = 0; i < 5 && !taken; i++) {
             const ask = raise(moving, { project: false });
-            await app.run(`(__pill.inApp.cards({ cards: [], approvals: { ${J(ask)}: new Promise((yes) => { window.__come = yes; }) } }), true)`);
+            await app.run(`__pill.inApp.cards({ cards: [], approvals: { ${J(ask)}: new Promise((yes) => { window.__come = yes; }) } }).then(() => true)`);
             await app.until(`!!document.querySelector('.iac-appr .capr[data-terms="loading"]')`, 20_000);
             await wait(900);
             await app.run(`new Promise((done) => { __come(${J(approvalTerms())}); const look = () => (${HELD} ? requestAnimationFrame(() => done(true)) : requestAnimationFrame(look)); look(); })`);
@@ -442,7 +442,7 @@ for (const d of DEVICES) {
         await shot("chat-kept", null);
         // The hub's terms refused: raised as a change, and in the chat nothing else says what a no leaves.
         const unread = raise(chat, { project: false, live: true });
-        await app.run(`(__pill.inApp.cards({ cards: [], approvals: { ${J(unread)}: Promise.reject(new Error("database is locked")) } }), true)`);
+        await app.run(`__pill.inApp.cards({ cards: [], approvals: { ${J(unread)}: Promise.reject(new Error("database is locked")) } }).then(() => true)`);
         await app.until(`!!document.querySelector('.iac-appr .capr[data-terms="failed"]')`, 20_000);
         await shot("chat-failed", ".iac-appr", (s, found) => {
           same(found, "what each no does", s.does.slice(-2), ["Keep in-app Takes down any live link", "Decline Leaves any live link public"]);
@@ -453,7 +453,7 @@ for (const d of DEVICES) {
 
         // A card past its end, its files let go: in the chat under its title, and where a thread names it.
         const ended = { ...view(12, "interactive_html", null, "Team lunch vote"), ...pub(12, -1), id: CARD, status: "expired" };
-        await app.run(`(__pill.inApp.cards(${J({ cards: [{ card: ended }], released: [CARD] })}), true)`);
+        await app.run(`__pill.inApp.cards(${J({ cards: [{ card: ended }], released: [CARD] })}).then(() => true)`);
         const closed = [messages[0], { message_id: "i2", side: "in", text: "", at: at(2), card: { id: CARD, title: ended.title, view: ended } }];
         await app.run(`__pill.inApp.standIn(${J({ feed: { rev: 2, thread: chat, typing: false, reactions: {}, messages: closed } })})`);
         await app.until(`document.querySelector('.iac-card[data-card="${CARD}"]')?.innerText.includes(${J(RELEASED)})`, 15_000);

@@ -2,9 +2,9 @@
 // `security/vault-password-manager-sync`; redrawn in VS-3R): what the hub's vault holds, as metadata alone
 // (`secrets.list`), who may use it, and the password managers it syncs from. Each page has its own file:
 //
-// - `#/settings/vault`: the list and its tabs (VaultList.tsx), Add (VaultAdd.tsx), and Add source (VaultSourceWizard.tsx);
-// - `#/settings/vault/<name>`: one entry (VaultEntry.tsx), who may use it (VaultAccess.tsx), its conflict
-//   (VaultConflictSheet.tsx);
+// - `#/settings/vault`: the table and its tabs (VaultList.tsx), Add (VaultAdd.tsx), and Add source (VaultSourceWizard.tsx);
+// - `#/settings/vault/<name>`: one entry (VaultEntry.tsx), in a panel beside the table, and on a phone a page of its own;
+//   who may use it (VaultAccess.tsx), its conflict (VaultConflictSheet.tsx);
 // - `#/settings/vault/sources/<id>`: one password manager (VaultSources.tsx); `#/settings/vault/sources` is the list, on
 //   its Sources.
 //
@@ -26,7 +26,7 @@ import { hasFeature } from "../features";
 import type { AreaDef, GoTo } from "./Settings";
 import { HubAway, refreshVault, useLineAway, vaultEntries, vaultSourcesOf, vaultSyncEnabled, vaultSyncKnown } from "./vaultParts";
 import { vaultPasswordOffered, vaultShut } from "./vaultLock";
-import { VaultGate, VaultLockRows, VaultLockSheets } from "./VaultLockParts";
+import { VaultGate, VaultLockBtn, VaultLockSheets } from "./VaultLockParts";
 import type { LockSheet } from "./VaultLockParts";
 import { showSources } from "./vaultPlace";
 import { VaultList } from "./VaultList";
@@ -72,10 +72,10 @@ export function VaultArea(props: { path: string[]; go: GoTo }): JSX.Element {
     <div class={{ "vt-area": true, "vt-phone": phone() }}>
       <Show when={!vaultShut()} fallback={<VaultGate />}>
         <Show
-          when={sourceId() || secret()}
+          when={sourceId() || (phone() && secret())}
           fallback={
             <Show when={!unsaid()} fallback={<Show when={away()}>{<HubAway />}</Show>}>
-              {<VaultList go={props.go} head={<Show when={vaultPasswordOffered()}>{<VaultLockRows onSheet={setLockSheet} />}</Show>} />}
+              {<VaultList go={props.go} open={secret() || undefined} tools={<Show when={vaultPasswordOffered()}>{<VaultLockBtn onSheet={setLockSheet} />}</Show>} />}
             </Show>
           }
         >
@@ -92,10 +92,13 @@ export function VaultArea(props: { path: string[]; go: GoTo }): JSX.Element {
   );
 }
 
+/** An entry open beside the table is no page of its own: the page keeps its name, and has no Back but the panel's Close. */
+const beside = (path: string[]): boolean => !phone() && !!path[0] && path[0] !== "sources";
+
 export function vaultTitle(path: string[]): string {
   const name = path[0];
   // Shut, the page says nothing of what it is a page of.
-  if (!name || vaultShut()) return "Vault";
+  if (!name || vaultShut() || beside(path)) return "Vault";
   if (name === "sources" && (!path[1] || (vaultSyncKnown() && !vaultSyncEnabled()))) return "Vault";
   if (name === "sources" && path[1]) {
     // Read where the model is in reach (the Settings page's title); elsewhere the page's own name.
@@ -114,10 +117,13 @@ export function vaultTitle(path: string[]): string {
 export const vaultArea: AreaDef = {
   Area: (p) => <VaultArea path={p.path} go={p.go} />,
   title: vaultTitle,
-  // Every page of it starts on the page's own start edge, under its title: the ledgers 1040 wide, one thing's page 720.
+  // Every page of it starts on the page's own start edge, under its title: the table as wide as the pane, one thing's page 720.
   wide: () => true,
   // A source's page goes back to the list, never to a page of its own (`sources`).
   up: (path) => (path[0] === "sources" ? [] : path.slice(0, -1)),
+  within: beside,
+  // Its pages say themselves what is not there: a title here is the owner's own words for an item, "Not found" among them.
+  found: () => true,
   index: () => [
     { words: "cards credit card vault payment", name: "Cards", path: [] },
     { words: "secrets passwords logins api keys one-time codes totp vault", name: "Passwords", path: [] },

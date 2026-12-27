@@ -629,6 +629,7 @@ pub(crate) mod testing {
             notes: String::new(),
             interrupts_threads: None,
             node_version: String::new(),
+            installers: Default::default(),
             artifacts,
         }
         .render();

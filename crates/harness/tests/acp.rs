@@ -4186,6 +4186,79 @@ async fn a_preempt_that_aborts_agys_mcp_start_continues_with_the_steer() {
     }
 }
 
+/// Review 1 M3 (#55971): agy answers a steer's preempt with an execution
+/// error that says only that its run was cancelled. That is our own cancel:
+/// the turn neither fails nor retires the process, and goes on with the
+/// steer.
+#[tokio::test]
+async fn a_preempt_that_cancels_agys_run_continues_with_the_steer() {
+    for settle in ["cancelled", "end_turn"] {
+        let run = preempt_run(
+            AcpHarness::antigravity().with_executable(preempt_fixture()),
+            "refuse-after-cancel",
+            &["steer-one"],
+            &[
+                ("FAKE_PREEMPT_REFUSE_SETTLE", settle),
+                (
+                    "FAKE_PREEMPT_REFUSAL",
+                    "Agent execution error: context canceled",
+                ),
+            ],
+            usage_frame,
+        )
+        .await;
+        assert_eq!(
+            dones(&run.events),
+            vec![(DoneStatus::Completed, None)],
+            "{settle}: {:?}",
+            run.events
+        );
+        assert!(
+            !run.events.iter().any(|e| matches!(e, AgentEvent::Error { .. })),
+            "{settle}: {:?}",
+            run.events
+        );
+        assert_eq!(run.steered(), 1, "{settle}: {:?}", run.events);
+        assert_eq!(
+            run.prompts(),
+            vec!["refuse-after-cancel", "steer-one"],
+            "{settle}: {:?}",
+            run.log
+        );
+        assert_eq!(replied(&run, "steer-one"), 1, "{settle}: {:?}", run.events);
+        assert_eq!(pids(&run).len(), 1, "{settle}: never retired: {:?}", run.log);
+    }
+}
+
+/// Its contrast: an execution error with a cause of its own at a preempt
+/// still fails the turn, and the steer stays unconfirmed for the engine.
+#[tokio::test]
+async fn an_execution_error_of_its_own_at_a_preempt_still_fails_the_turn() {
+    let said = "Agent execution error: could not find doneCh for checkpoint";
+    let run = preempt_run(
+        AcpHarness::antigravity().with_executable(preempt_fixture()),
+        "refuse-after-cancel",
+        &["steer-one"],
+        &[
+            ("FAKE_PREEMPT_REFUSE_SETTLE", "end_turn"),
+            ("FAKE_PREEMPT_REFUSAL", said),
+        ],
+        usage_frame,
+    )
+    .await;
+    assert_eq!(
+        dones(&run.events),
+        vec![(
+            DoneStatus::Errored,
+            Some(zeron_proto::agent_execution_error("Antigravity", said))
+        )],
+        "{:?}",
+        run.events
+    );
+    assert_eq!(run.steered(), 0, "{:?}", run.events);
+    assert_eq!(run.prompts(), vec!["refuse-after-cancel"], "{:?}", run.log);
+}
+
 /// #31717 Step 4 (M3): agy took the preempting cancel in aborting its MCP
 /// start, whatever stop reason it gave (`end_turn` here too), so it has no
 /// cancel left over: the steer's prompt is never watched for a stray one.
@@ -4771,7 +4844,7 @@ async fn an_mcp_start_failure_of_its_own_after_a_stray_cancel_still_fails_the_tu
 /// (it follows a stray cancel), and `steer-two` preempts it before agy
 /// answers with its aborted MCP start (`context canceled`). That is the
 /// preempt's doing, not the stray cancel's: the prompt is folded into the
-/// steer's (`preempt_cancelled_mcp`), never sent once more by itself. The
+/// steer's (`preempt_cancelled`), never sent once more by itself. The
 /// preempted attempt's message closes ahead of the joined prompt, which M4's
 /// re-send never does; both steers are confirmed by the one answer, in the
 /// same process.

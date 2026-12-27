@@ -158,6 +158,18 @@ while read -r line; do
       tool_open c1
       tool_close c1 completed 'Finished dev profile'
       chunk 'Agent execution error: could not find doneCh for checkpoint'
+    elif has "$line" 'scenario:tool-then-unreachable'; then
+      # bugs #55601, verbatim: several calls, then only the gateway's 502.
+      tool_open c1
+      tool_close c1 completed 'Finished dev profile'
+      tool_open c2
+      tool_close c2 completed 'Finished dev profile'
+      chunk 'Agent execution error: model unreachable: Error 502, Message: Bad Gateway: '
+      chunk 'Failed to connect to backend API, Status: 502 Bad Gateway'
+    elif has "$line" 'scenario:tool-then-explains-done-ch'; then
+      tool_open c1
+      tool_close c1 completed 'Finished dev profile'
+      chunk 'The log ends on this line:\nAgent execution error: could not find doneCh for checkpoint'
     elif has "$line" 'scenario:explains-done-ch'; then
       chunk 'Agent execution error: could not find doneCh for checkpoint\n\nThat line is what agy prints when its checkpoint store loses a channel.'
     elif has "$line" 'scenario:tool-then-media-decode'; then

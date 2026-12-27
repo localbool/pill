@@ -37,6 +37,11 @@ for (const row of ["AskRowItem", "NoticeRow"]) {
   });
 }
 
+test("an access request always draws its plug, in a narrowed Inbox too", () => {
+  const src = readFileSync(resolve(SRC, "settings/integrations/AccessRequestCard.tsx"), "utf8");
+  assert.match(mark(src.slice(src.indexOf("function RequestRow("))), /^\s*<Ic i="i-plug" class="ic s" \/>\s*$/);
+});
+
 test("AskRowItem still names the project on its second line only outside a project's own Inbox", () => {
   const src = fn("AskRowItem");
   const l2 = src.slice(src.indexOf('<span class="l2">'));

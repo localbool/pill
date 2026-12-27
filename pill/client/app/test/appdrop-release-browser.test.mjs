@@ -432,3 +432,20 @@ describe("in hand", () => {
     }
   });
 });
+
+describe("a release's card under a finger", () => {
+  test("the command it says is selected at rest, though a held finger on its card opens the file's menu", async () => {
+    const J = JSON.stringify;
+    const pick = (sel) => finger.run(`(() => { const e = document.querySelector(${J(sel)}); if (!e) return null; const s = getSelection(); s.removeAllRanges(); const r = document.createRange(); r.selectNodeContents(e); s.addRange(r); const got = s.toString().replace(/\\s+/g, " ").trim(); s.removeAllRanges(); return { got, all: e.textContent.replace(/\\s+/g, " ").trim(), may: getComputedStyle(e).userSelect }; })()`);
+    for (const frame of Object.values(FRAMES).filter((f) => f.finger)) {
+      await finger.frame(frame);
+      await finger.open(lab.base, { surface: "thread", state: "ios", tailscale: "on" });
+      assert.equal(await finger.run(`matchMedia("(any-pointer: coarse)").matches`), true);
+      assert.equal(await finger.run(press("Install over Tailscale relay")), true);
+      const code = await pick('[data-deliverable] .dlc-live [data-more="relay"] .rlc-cmd code');
+      assert.deepEqual([code?.got, code?.may !== "none"], ["npx appdrop relay", true], `${frame.width}: ${J(code)}`);
+      const head = await pick("[data-deliverable] > .dlc-head .dlc-name");
+      assert.deepEqual([head.got, head.may], ["", "none"], `${frame.width}, the card's head: ${J(head)}`);
+    }
+  });
+});

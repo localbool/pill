@@ -4,6 +4,7 @@
 // mounted in the Library, however many files it lists.
 
 import { kindFor } from "../adapters/routing";
+import { archiveFormatOf } from "../archive/formats";
 import { deliverableExt, extensionOf, officeKindOf, type ExtSubject } from "../office/officeFormats";
 import { isReleaseMediaType } from "../release/releaseTypes";
 
@@ -21,7 +22,7 @@ export function familyOf(name: string, type = ""): Family {
   const office = officeKindOf(type, ext);
   if (office) return office === "spreadsheet" ? "ledger" : office === "presentation" ? "deck" : "prose";
   if (ext === "rtf" || /^(text|application)\/rtf\b/.test(type)) return "prose";
-  if (PACK_EXT.has(ext) || /\.tar\.gz$/i.test(name) || /^application\/(x-)?(zip|tar|gtar)\b/.test(type)) return "pack";
+  if (PACK_EXT.has(ext) || archiveFormatOf(type, ext) || /^application\/(x-)?(zip|tar|gtar)\b/.test(type)) return "pack";
   if (IWORK_EXT.has(ext)) return ext === "key" ? "deck" : "folio";
   switch (kindFor(type, ext)) {
     case "pdf":

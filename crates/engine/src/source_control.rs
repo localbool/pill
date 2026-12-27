@@ -2288,7 +2288,11 @@ struct SystemProcessRunner;
 #[async_trait]
 impl ProcessRunner for SystemProcessRunner {
     async fn run(&self, request: ProcessRequest) -> Result<ProcessOutput, ProcessRunError> {
-        let mut command = tokio::process::Command::new(&request.program);
+        let program = match request.program.as_str() {
+            "git" => pill_git_confine::program(),
+            other => PathBuf::from(other),
+        };
+        let mut command = tokio::process::Command::new(&program);
         // A checkout may be someone else's to write (an Isolated VM's
         // guest's), its config too: git is asked without it, but for what is
         // asked of it (a remote's address, a branch's upstream).
@@ -2296,7 +2300,7 @@ impl ProcessRunner for SystemProcessRunner {
             (Some(cwd), "git") => {
                 let (cwd, args) = (cwd.clone(), request.args.clone());
                 let held = tokio::task::spawn_blocking(move || {
-                    pill_git_confine::hold(Path::new("git"), &cwd, &args)
+                    pill_git_confine::hold(&program, &cwd, &args)
                 });
                 Some(held.await.map_err(|_| ProcessRunError::Io)?.map_err(|why| {
                     tracing::debug!(%why, "git is not asked about a checkout");
@@ -4906,6 +4910,29 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
             context.head_selectors,
             ["feature/shared"]
         );
+    }
+
+    /// `PATH` may name the folder git is started in ahead of the system's.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_planted_in_the_checkout_is_never_run() {
+        let test = "a_git_planted_in_the_checkout_is_never_run";
+        pill_git_confine::testing::with_a_planted_git(module_path!(), test, |planted| {
+            let run = tokio::runtime::Runtime::new().unwrap();
+            let asked = ProcessRequest {
+                program: "git".into(),
+                args: vec!["rev-parse".into(), "HEAD".into()],
+                stdin: None,
+                cwd: Some(planted.root.clone()),
+                env: Vec::new(),
+                timeout: GIT_TIMEOUT,
+                output_limit: GIT_OUTPUT_LIMIT,
+            };
+            let said = run.block_on(SystemProcessRunner.run(asked)).unwrap();
+            assert!(said.success);
+            let said = String::from_utf8(said.stdout).unwrap();
+            assert_eq!(said.trim(), planted.commit);
+        });
     }
 }
 

@@ -43,6 +43,7 @@ import { isApplePlatform } from "../shell/newShortcut";
 import { jobWaiters } from "../shell/grouping";
 import { draftedThreads, hasDraft } from "../drafts";
 import { groupsOf, queueIds } from "../asks/focusQueue";
+import { inboxScopeOf, isHomeScope } from "../asks/inboxScope";
 import { besideOf, leaveBeside, openBeside } from "../thread/besideStore";
 import type { Beside } from "../thread/besideStore";
 import { openDeliverable } from "../thread/DeliverableCard";
@@ -780,6 +781,7 @@ export function Search(): JSX.Element {
       // Named for a command bound to the place shown (Settle idle threads' `2 in Cobalt`), whatever the scope pick reads.
       placeName: p.project ? str(hits.projects().get(p.project)?.name) || null : "Home",
       screen: p.screen.kind,
+      homeInbox: isHomeScope(inboxScopeOf(p)),
       thread: tid ? { id: tid, title: str(row?.title), project: row ? str(row.project) || null : p.project, pinned: row?.pinned === true, movable: !str(((row?.assistant ?? {}) as Row).contact_id) } : null,
       theme: shownTheme(),
       shown: mode() === "paper" ? "light" : "dark",

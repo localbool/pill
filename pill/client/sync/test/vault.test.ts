@@ -13,13 +13,13 @@ import {
   formatCardNumber, formatExpiry, luhnOk, nameFromLabel, parseExpiry, parseOtpauth, payloadText, policyFor, totpProblem,
   CONNECT_WAYS, CREDENTIAL_FIELDS, PROVIDER_INFO, VAULT_PROVIDERS, SCOPE_FIELDS, buildCredential, conflictPushes, directionLocked, loginDeletes, loginEdits, machineTakes, policyCleared, policyKept, scopeNameProblem, wayWritesBack, keepItemsAllowed, probesOf, pruneNodeSettings, readinessChips, scheduleWith,
   sourceWritesBack, syncErrorQuiet, wayHasCredential, wayOfSource,
-  buildLoginEdit, buildSourceAdd, domainFromInput, domainOk, entryAddresses, entryHosts, entryInFilter, filterEntries, loginPolicyFor, providerOfName, scheduleWords,
-  searchIndex, sourceHealth, sourceTokens, sourcesOf, syncErrorWords,
+  buildLoginEdit, buildSourceAdd, domainFromInput, domainOk, entryAddresses, entryHosts, entryInFilter, entrySearchText, loginPolicyFor, providerOfName, scheduleWords,
+  sourceHealth, sourceTokens, sourcesOf, syncErrorWords,
   HEALTH_WORDS, addressFromInput, loginDirection, massHeld, syncedWords,
   ACCESS_WORDS, byTitle, credentialFixes, misplacedTo, moveSource, sourceErrorWords, entryFacts, entryInTab, entryLine, entryTitle, lastSyncWords, nextSyncWords, probeOn, readyWords, sourceNeed, sourceNeeds, websiteFilterWords,
   SECRET_HISTORY_READ, authorshipOf, historyOf, ownerOf, ownerProject, policyOf, readSecretHistory, restoreSecretVersion, setSecretOwner, versionDiffers, versionRemoves,
 } from "../src/vault.js";
-import type { ConnectWay, SourceDraft, VaultEntry } from "../src/vault.js";
+import type { ConnectWay, SourceDraft, VaultEntry, VaultFilter } from "../src/vault.js";
 
 const j = (...bits: string[]) => bits.join("");
 const VISA = j("4242", "4242", "4242", "4242");
@@ -293,18 +293,20 @@ const entry = (n: number): VaultEntry => {
 test("the vault list's search and filter: every word found, by label, username, host or name; 600 entries at once", () => {
   const all = Array.from({ length: 600 }, (_, n) => entry(n));
   const t0 = performance.now();
-  const index = searchIndex(all);
-  for (const q of ["s", "si", "sit", "site", "site 4", "site 42", "user42"]) filterEntries(index, q, "all");
+  // As the app's lists do (`vaultFind.ts`): each entry's words once, then every word typed looked for in them.
+  const index = all.map((e) => ({ e, text: entrySearchText(e) }));
+  const find = (q: string, f: VaultFilter) => index.filter((x) => entryInFilter(x.e, f) && q.toLowerCase().split(/\s+/).every((w) => x.text.includes(w))).map((x) => x.e);
+  for (const q of ["s", "si", "sit", "site", "site 4", "site 42", "user42"]) find(q, "all");
   const took = performance.now() - t0;
   assert.ok(took < 250, `600 entries indexed and searched seven times in ${took.toFixed(1)} ms`);
-  assert.deepEqual(filterEntries(index, "user43@", "all").map((e) => e.name), ["1p/site-43"]);
-  assert.deepEqual(filterEntries(index, "site43.example", "passwords").map((e) => e.name), ["1p/site-43"], "by host");
-  assert.deepEqual(filterEntries(index, "USER43@ LOGIN.SITE43.", "all").map((e) => e.name), ["1p/site-43"], "any order, any case");
-  assert.deepEqual(filterEntries(index, "", "conflicts").map((e) => e.name), ["1p/site-33"]);
-  assert.equal(filterEntries(index, "", "cards").length, 60);
-  assert.ok(filterEntries(index, "", "codes").every((e) => e.kind === "totp" || (e.meta as { has_totp?: boolean }).has_totp));
-  assert.ok(filterEntries(index, "", "codes").some((e) => e.kind === "password"), "a login carrying a code is a code too");
-  assert.ok(filterEntries(index, "", "source:vs_a1").every((e) => e.source_id === "vs_a1"));
+  assert.deepEqual(find("user43@", "all").map((e) => e.name), ["1p/site-43"]);
+  assert.deepEqual(find("site43.example", "passwords").map((e) => e.name), ["1p/site-43"], "by host");
+  assert.deepEqual(find("USER43@ LOGIN.SITE43.", "all").map((e) => e.name), ["1p/site-43"], "any order, any case");
+  assert.deepEqual(find("", "conflicts").map((e) => e.name), ["1p/site-33"]);
+  assert.equal(find("", "cards").length, 60);
+  assert.ok(find("", "codes").every((e) => e.kind === "totp" || (e.meta as { has_totp?: boolean }).has_totp));
+  assert.ok(find("", "codes").some((e) => e.kind === "password"), "a login carrying a code is a code too");
+  assert.ok(find("", "source:vs_a1").every((e) => e.source_id === "vs_a1"));
   assert.ok(entryInFilter({ name: "K", kind: "generic" }, "api_keys"), "an older plain secret reads as an API key");
   assert.deepEqual(entryHosts({ name: "x", kind: "password", meta: { url: "https://www.github.com/login" } }), ["github.com"]);
 });
@@ -929,5 +931,4 @@ test("those agents made are a filter of their own", () => {
   const mine: VaultEntry = { name: "MINE", kind: "api_key" };
   const theirs: VaultEntry = { name: "ops/key", kind: "api_key", origin: "agent" };
   assert.deepEqual([mine, theirs].filter((e) => entryInFilter(e, "agent")), [theirs]);
-  assert.equal(filterEntries(searchIndex([mine, theirs]), "", "agent").length, 1);
 });

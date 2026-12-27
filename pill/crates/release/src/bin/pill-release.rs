@@ -61,14 +61,18 @@
 //!
 //! A `stable` release carries its commit's `install.sh` and `install.ps1`,
 //! which `release.yml` puts in `--dist` beside its artifacts: in `SHA256SUMS`
-//! and the provenance, never in the manifest. `publish` holds each to both,
-//! and to what `pill.dev` serves it by (its size, its first and last lines,
-//! the root's own keys baked in: `check_installer`), before anything is made
-//! public. It uploads them to `v<version>/`, and once the channel names the
-//! release to `channels/stable/`, where `pill.dev/install.sh` and
-//! `pill.dev/install.ps1` are read from. A folder that neither holds nor
-//! lists one is published without it, as before. A `redpill` release never
-//! publishes them: they install `stable`.
+//! and the provenance, and by SHA-256 in the manifest's `installers`, which
+//! `pill.dev` checks what it serves against. `sign` and `publish` hold each to
+//! its sum and provenance, and to what `pill.dev` serves it by (its size, its
+//! first and last lines, the root's own keys baked in: `check_installer`).
+//! `publish` also refuses, before anything is made public, a folder whose
+//! installers are not exactly the ones signed for; a manifest from before
+//! `installers` signs for none, and is published as it was. It uploads them
+//! to `v<version>/`, and once the channel names the release to
+//! `channels/stable/`, where `pill.dev/install.sh` and
+//! `pill.dev/install.ps1` are read from. A folder holds both or neither:
+//! one alone is refused, and one with neither is published without them, as
+//! before. A `redpill` release never publishes them: they install `stable`.
 //!
 //! Every release ships its What's New: `sign --whats-new` puts the release's
 //! notes in the manifest and signs the feed (`<changelog.json>.sig`, under
@@ -101,19 +105,20 @@
 //! `--test-key` signs with one of the published test keys, for the tests
 //! and the e2e alone; `publish` refuses anything signed under a test root.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use pill_release::github_notes::render_github_release_notes;
 use pill_release::keygen;
 use pill_release::keys::{self, test};
-use pill_release::manifest::{is_native_version, web_ui_name, Artifact, Manifest, ProtocolRange, MANIFEST_SCHEMA, WEB_UI_KIND};
+use pill_release::manifest::{is_native_version, web_ui_name, Artifact, Manifest, ProtocolRange, INSTALL_PS1, INSTALL_SH, MANIFEST_SCHEMA, WEB_UI_KIND};
 use pill_release::root::{Root, RootKey, ROOT_NAMESPACE, ROOT_SCHEMA};
 use pill_release::sshsig::{sign_ed25519, PublicKey};
 use pill_release::trust::{self, sha256_file, Check, TrustState};
 use pill_release::{Error, Version, WhatsNewFeed, MANIFEST_NAMESPACE, WHATS_NEW_NAMESPACE};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 /// The GitHub repository releases are built, attested and published in.
 const DEFAULT_REPO: &str = "pill-tech/pill";
@@ -139,11 +144,6 @@ const NODE_MANIFEST: &str = "node-manifest.json";
 /// The Sigstore bundle of the release's SLSA provenance, which `release.yml`
 /// attaches: one attestation of `SHA256SUMS` and every file it lists.
 const SLSA_BUNDLE: &str = "slsa-provenance.sigstore.json";
-
-/// The scripts `pill.dev/install.sh` and `pill.dev/install.ps1` serve, as
-/// `release.yml` puts them beside a stable release's artifacts.
-const INSTALL_SH: &str = "install.sh";
-const INSTALL_PS1: &str = "install.ps1";
 
 /// How many bytes `pill.dev` takes an installer to be.
 const INSTALLER_BYTES: std::ops::RangeInclusive<usize> = 1024..=524_288;
@@ -415,38 +415,71 @@ fn check_installer(name: &str, bytes: &[u8], keys: &[(&str, String)]) -> Result<
     Ok(())
 }
 
-/// The installers in a stable release's `dist`, each as its `SHA256SUMS` says
-/// and as `pill.dev` serves it. With `must_be_listed` one that no
-/// `SHA256SUMS` lists is refused; without, only where there is a
-/// `SHA256SUMS`. One that is listed and not there is always refused: the
-/// release was built with it.
-fn installers_in(dist: &Path, sums: Option<&Path>, root: &Root, must_be_listed: bool) -> Result<Vec<&'static str>, String> {
-    let listed = match sums {
-        Some(path) => parse_sums(&String::from_utf8_lossy(&read(path)?))?,
-        None => Vec::new(),
-    };
+/// The installers in a stable release's `dist` and the SHA-256 of each, as its
+/// `SHA256SUMS` (`sums`, as the caller read it) says and as `pill.dev` serves
+/// it: read once, so the bytes checked are the bytes summed. Both or neither:
+/// one alone is refused, and so is one that is a link or no regular file. With
+/// `must_be_listed` one that no `SHA256SUMS` lists is refused; without, only
+/// where there is a `SHA256SUMS`. One that is listed and not there is always
+/// refused: the release was built with it.
+fn installers_in(dist: &Path, sums: Option<&[(String, String)]>, root: &Root, must_be_listed: bool) -> Result<Vec<(&'static str, String)>, String> {
+    let listed = sums.unwrap_or_default();
     let mut found = Vec::new();
     for name in [INSTALL_SH, INSTALL_PS1] {
         let path = dist.join(name);
         let mut hashes = listed.iter().filter(|(_, file)| file == name).map(|(hash, _)| hash).peekable();
         // The link itself, not what it names: one that dangles is not absent.
-        if matches!(std::fs::symlink_metadata(&path), Err(err) if err.kind() == std::io::ErrorKind::NotFound) {
-            if hashes.peek().is_some() {
-                return Err(format!("SHA256SUMS lists {name}, and {} does not hold it", dist.display()));
+        let kind = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta.file_type(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if hashes.peek().is_some() {
+                    return Err(format!("SHA256SUMS lists {name}, and {} does not hold it", dist.display()));
+                }
+                continue;
             }
-            continue;
+            Err(err) => return Err(format!("{}: {err}", path.display())),
+        };
+        if kind.is_symlink() {
+            return Err(format!("{name}: {} is a symbolic link, not the installer itself", path.display()));
+        }
+        if !kind.is_file() {
+            return Err(format!("{name}: {} is not a regular file", path.display()));
         }
         if hashes.peek().is_none() && (sums.is_some() || must_be_listed) {
             return Err(format!("{name} is in {}, and no SHA256SUMS there lists it", dist.display()));
         }
-        let got = sha256_file(&path).map_err(|e| e.to_string())?;
+        let bytes = read(&path)?;
+        let got = trust::hex(&Sha256::digest(&bytes));
         if let Some(hash) = hashes.find(|hash| **hash != got) {
             return Err(format!("{name}: its SHA-256 is {got}, SHA256SUMS says {hash}"));
         }
-        check_installer(name, &read(&path)?, &installer_keys(root)?)?;
-        found.push(name);
+        check_installer(name, &bytes, &installer_keys(root)?)?;
+        found.push((name, got));
+    }
+    if let [(name, _)] = &found[..] {
+        return Err(format!("{} holds {name} alone: a stable release carries both {INSTALL_SH} and {INSTALL_PS1}, or neither", dist.display()));
     }
     Ok(found)
+}
+
+/// Refuses a folder whose installers (`found`) are not exactly the ones
+/// `manifest` signs for: `pill.dev` serves no other. A manifest from before
+/// it named any (`installers` empty) is held to nothing here.
+fn installers_as_signed(manifest: &Manifest, found: &[(&'static str, String)]) -> Result<(), String> {
+    if manifest.installers.is_empty() {
+        return Ok(());
+    }
+    for (name, signed) in &manifest.installers {
+        match found.iter().find(|(file, _)| file == name) {
+            None => return Err(format!("the signed manifest names {name}, and the release's folder does not hold it")),
+            Some((_, got)) if got != signed => return Err(format!("{name}: its SHA-256 is {got}, the signed manifest says {signed}")),
+            Some(_) => {}
+        }
+    }
+    match found.iter().find(|(name, _)| !manifest.installers.contains_key(*name)) {
+        Some((name, _)) => Err(format!("{name} is in the release's folder, and the signed manifest does not name it: sign it again")),
+        None => Ok(()),
+    }
 }
 
 fn cmd_installers(args: &Args) -> Result<(), String> {
@@ -574,6 +607,13 @@ fn cmd_sign(args: &Args) -> Result<(), String> {
             slsa.check(&sums_path, "SHA256SUMS", Some(&bundle))?;
         }
     }
+    // The installers a stable release is signed for with, held to all that
+    // `publish` holds them to: a release it would refuse is not signed.
+    let installers: BTreeMap<String, String> = if channel == keys::STABLE_CHANNEL {
+        installers_in(&dist, Some(&sums), &root, true)?.into_iter().map(|(name, sha256)| (name.to_owned(), sha256)).collect()
+    } else {
+        BTreeMap::new()
+    };
     let mut artifacts = Vec::new();
     for (hash, name) in &sums {
         let path = dist.join(name);
@@ -584,8 +624,12 @@ fn cmd_sign(args: &Args) -> Result<(), String> {
         // 2. Its SLSA provenance: with `--unsigned`, every file's, since each
         // is published beside the ones the manifest names.
         let known = classify(name, &version);
-        if unsigned || (known.is_some() && attest) {
+        let installer = installers.contains_key(name);
+        if unsigned || (attest && (known.is_some() || installer)) {
             slsa.check(&path, name, None)?;
+        }
+        if installer {
+            continue;
         }
         let Some((kind, os, arch)) = known else {
             eprintln!("pill-release: {name} is not a release artifact of v{version}; left out of the manifest");
@@ -672,6 +716,7 @@ fn cmd_sign(args: &Args) -> Result<(), String> {
         notes,
         interrupts_threads,
         node_version,
+        installers,
         artifacts,
     };
     if unsigned {
@@ -742,7 +787,10 @@ fn cmd_sign(args: &Args) -> Result<(), String> {
 /// again), of the channel, and of exactly that build. Answered as it is,
 /// but expiring no sooner than `manifest`, of the root it is signed under
 /// now, and under a seq of its own (`--node-seq`, else the release's seq
-/// less one): above the copy given and below the release's. A re-sign is a
+/// less one): above the copy given and below the release's. Its `installers`
+/// are cleared: nothing here holds those older scripts to the root's keys of
+/// today, and signed again they would be `pill.dev`'s to serve, whatever key
+/// was rotated out or revoked since. A re-sign is a
 /// new manifest, so a new seq, as every re-sign of a channel's is: a machine
 /// that took one copy (and rolled back) takes a later one, and a verifier
 /// that took the release never takes the copy in its place.
@@ -778,6 +826,7 @@ fn carried_node_manifest(args: &Args, state: &TrustState, manifest: &Manifest, r
     carried.manifest_seq = node_seq;
     carried.expires_at = carried.expires_at.max(manifest.expires_at);
     carried.root_version = carried.root_version.max(root_version);
+    carried.installers.clear();
     Ok(Some(carried))
 }
 
@@ -965,7 +1014,14 @@ fn cmd_publish(args: &Args) -> Result<(), String> {
     if stable && !is_commit(&manifest.commit) {
         return Err(format!("manifest.json names no full commit (`{}`), so nothing says what its files were built from: sign it again with --commit", manifest.commit));
     }
-    let installers = if stable { installers_in(&dist, sums.as_deref(), &root, !dry)? } else { Vec::new() };
+    let installers = if stable {
+        let listed = sums.as_ref().map(|path| parse_sums(&String::from_utf8_lossy(&read(path)?))).transpose()?;
+        let found = installers_in(&dist, listed.as_deref(), &root, !dry)?;
+        installers_as_signed(&manifest, &found)?;
+        found
+    } else {
+        Vec::new()
+    };
     if stable && !dry {
         let slsa = Slsa::of(args, Some(&manifest.commit));
         if let Some(sums) = &sums {
@@ -982,7 +1038,7 @@ fn cmd_publish(args: &Args) -> Result<(), String> {
                 slsa.check(&path, &artifact.name, Some(bundle))?;
             }
         }
-        for name in &installers {
+        for (name, _) in &installers {
             let path = dist.join(name);
             slsa.check(&path, name, None)?;
             if let Some(bundle) = &bundle {
@@ -1052,7 +1108,7 @@ fn cmd_publish(args: &Args) -> Result<(), String> {
             "--cache-control", cache, "--content-type", "text/plain; charset=utf-8",
         ])
     };
-    for name in &installers {
+    for (name, _) in &installers {
         steps.push(put_installer(name, &tag, "public, max-age=31536000, immutable"));
     }
     // The node build it names, re-signed, in this release's own folder:
@@ -1080,7 +1136,7 @@ fn cmd_publish(args: &Args) -> Result<(), String> {
     }
     // What pill.dev serves, once the channel names the release it came with:
     // a new installer never runs against the release before it.
-    for name in &installers {
+    for (name, _) in &installers {
         steps.push(put_installer(name, "channels/stable", "public, max-age=60, must-revalidate"));
     }
     for step in &steps {

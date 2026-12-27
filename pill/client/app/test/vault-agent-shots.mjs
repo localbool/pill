@@ -37,7 +37,9 @@ const MEASURE = `(() => {
   if (!scope.length) out.push("nothing drawn");
   for (const el of scope) {
     if (el.innerText.includes("\\u00b7")) out.push("mid-dot in " + el.className);
-    if (el.scrollWidth > el.clientWidth + 8) out.push("overflow inside " + el.className);
+    // A bare mark ends where the pills do, its finger's box as far past as the room round it: 12 of the page's own 16.
+    if (el.scrollWidth > el.clientWidth + 12) out.push("overflow inside " + el.className);
+    for (let p = el; p; p = p.parentElement) if (/auto|scroll/.test(getComputedStyle(p).overflowX) && p.scrollWidth > p.clientWidth + 1) out.push("scrolls sideways: " + p.className);
     if (matchMedia("(pointer: coarse)").matches)
       for (const c of el.querySelectorAll("button, select, input, a[href]")) {
         if (!shown(c) || c.matches(".u-switch, .u-switch *, [role=switch]")) continue;
@@ -49,14 +51,17 @@ const MEASURE = `(() => {
         if (tall < 43.5) out.push("under 44px: " + (c.getAttribute("aria-label") || c.textContent.trim().slice(0, 30) || c.className) + " " + Math.round(tall));
       }
     for (const c of el.querySelectorAll("button:not([role=tab]), .u-chip, .ech, select")) {
-      if (!shown(c) || c.matches(".us-row, .us-table-b")) continue;
+      // A row, a column's name and a group's are words pressed, with no fill at rest.
+      if (!shown(c) || c.matches(".us-row, .us-table-b, .vt-r-b, .vt-h-b, .vt-g-b")) continue;
       // Settings paints 36 of a finger's 44, in a clear border of its own (settings2.css): the pill is what is painted.
       const s = getComputedStyle(c);
       const painted = box(c).height - (s.backgroundClip === "padding-box" ? parseFloat(s.borderTopWidth) + parseFloat(s.borderBottomWidth) : 0);
       if (parseFloat(s.borderTopLeftRadius) < painted / 2 - 1) out.push("not a pill: " + (c.className || c.tagName));
     }
   }
-  for (const n of document.querySelectorAll(".vt-name-n, .vt-src-t, .vt-author-m, .vt-head-n, .vt-nc-t")) if (shown(n) && n.scrollWidth > n.clientWidth + 1) out.push("cut short: " + n.textContent.trim() + " in " + n.clientWidth);
+  for (const n of document.querySelectorAll(".vt-src-t, .vt-author-m, .vt-head-n")) if (shown(n) && n.scrollWidth > n.clientWidth + 1) out.push("cut short: " + n.textContent.trim() + " in " + n.clientWidth);
+  // The word beside a name gives way first: a name is cut only once that word is at its few letters.
+  for (const n of document.querySelectorAll(".vi-t")) if (shown(n) && n.scrollWidth > n.clientWidth + 1 && n.nextElementSibling && box(n.nextElementSibling).width > 57) out.push("cut short: " + n.textContent.trim() + " in " + n.clientWidth);
   for (const t of document.querySelectorAll(".vt-table")) for (let i = 0; i < 9; i++) {
     const cells = [...t.querySelectorAll("tr > :nth-child(" + (i + 1) + ")")].filter((c) => shown(c) && !c.matches(".num, .end"));
     if (new Set(cells.map((c) => Math.round(box(c).left))).size > 1) out.push("a column off its line: " + i);
@@ -105,16 +110,18 @@ for (const finger of [false, true]) {
       await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === ${J(mode)} && !!document.querySelector('.col, .main')`, 30_000);
 
       await openVault(app);
-      await app.until("document.querySelectorAll('.vt-table tbody tr, .vt-rows [data-secret]').length >= 10", 20_000);
+      await app.until("document.querySelectorAll('.vt-r').length >= 10", 20_000);
       await snap("list");
       // The filter: its button is the bar's, or by the search in a narrow column.
-      await app.run("([...document.querySelectorAll('.vt-filter-d, .vt-filter-b')].find((b) => b.getClientRects().length).click(), true)");
+      await app.run("([...document.querySelectorAll('.vt-filter-d, .vt-view')].find((b) => b.getClientRects().length).click(), true)");
       await app.until("[...document.querySelectorAll('[role^=menuitem]')].some((x) => x.textContent.includes('Agent-created'))", 5_000);
       await snap("list-filter-menu");
       await app.run("([...document.querySelectorAll('[role^=menuitem]')].find((x) => x.textContent.includes('Agent-created')).click(), true)");
       await app.until("!!document.querySelector('.vt-on')", 5_000);
       await snap("list-agent-created");
-      await app.run("(document.querySelector('.vt-on').click(), true)");
+      await app.run("([...document.querySelectorAll('.vt-on')].find((b) => b.getClientRects().length).click(), true)");
+      await app.until("[...document.querySelectorAll('[role^=menuitem]')].some((x) => x.textContent.includes('All sources'))", 5_000);
+      await app.run("([...document.querySelectorAll('[role^=menuitem]')].find((x) => x.textContent.includes('All sources')).click(), true)");
 
       const restoring = async (of) => {
         await app.run("(document.querySelector('[data-version=\"1\"] .vt-restore').click(), true)");
@@ -149,7 +156,7 @@ for (const finger of [false, true]) {
       // With a Vault password on, what is always allowed waits.
       await setPassword(app);
       await keySaved(app);
-      await entry(names.home, "!!document.querySelector('[data-grant=home] .vt-paused')");
+      await entry(names.home, "!!document.querySelector('[data-grant=home][data-paused]')");
       await snap("home-login-paused");
       if (await down("[data-vault=access]")) await snap("home-login-paused-access");
       cmd(app.hub, "vault.password_disable", { password: PASSWORD });

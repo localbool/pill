@@ -1298,22 +1298,6 @@ export function entrySearchText(e: VaultEntry): string {
   return bits.join("\n").toLowerCase();
 }
 
-/**
- * The entries a search and a filter chip leave, in their order. Every word typed must be found (any order); an index
- * built once (`searchIndex`) keeps 500 and more instant as each key is typed.
- */
-export function searchIndex(entries: readonly VaultEntry[]): Array<{ e: VaultEntry; text: string }> {
-  return entries.map((e) => ({ e, text: entrySearchText(e) }));
-}
-export function filterEntries(index: ReadonlyArray<{ e: VaultEntry; text: string }>, query: string, f: VaultFilter): VaultEntry[] {
-  const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
-  const out: VaultEntry[] = [];
-  for (const { e, text } of index) if (entryInFilter(e, f) && words.every((w) => text.includes(w))) out.push(e);
-  return out;
-}
-/** How many an entry list shows before Show more, and how many each press adds: the page stays light at 500 and more. */
-export const VAULT_PAGE = 100;
-
 // ---- What the vault's own screens say of an entry and a source (VS-3R): words and counts alone ----
 
 /** A tab of the vault's list that holds entries: all of them, or one family. */

@@ -46,7 +46,7 @@ import { chipOpenKeys, goneOpenKeys } from "./chipOpens";
 import { carriedFiles } from "./turnInput";
 import type { CarriedFile } from "./turnInput";
 import { holdReload } from "../shell/unsaved";
-import { asJump, go, place, settingsAt } from "../route";
+import { asJump, go, phone, place, settingsAt } from "../route";
 import { appendedWords, consumeSharedFiles, onShareHandoff, takeSharedWordsHere } from "../platform/shareHandoff";
 import type { HandoffPlace } from "../platform/shareHandoff";
 import "../design/inline-composer.css";
@@ -536,7 +536,7 @@ function QuoteEdit(props: {
         props.onCancel("flush");
       }}
     >
-      <PopoverContent class="upop icq-pop" container={screen()} anchor={props.open.anchor} side="top" align="start" sideOffset={6} collisionPadding={8} aria-label="Quote">
+      <PopoverContent class="upop icq-pop" container={screen()} anchor={props.open.anchor} side="top" align="start" sideOffset={6} collisionPadding={phone() ? 16 : 8} aria-label="Quote">
         <NoteEditCard
           draft={props.draft}
           value={String(chip.data?.comment ?? "")}

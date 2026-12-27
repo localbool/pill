@@ -200,9 +200,9 @@
 
 /* ── A row: flat on the ground, one hairline between rows ───────────────────────────────────────────────── */
 
-/* A drag down the ticks is a sweep, never a selection: a row's words are selected where it opens. */
-.bd .main.mbi .mbi-l,
-.bd .main.mbi .mbi-h {
+/* A drag down the ticks is a sweep, never a selection: a row's words are selected where it opens. The room between the
+   groups too, so none begins there. */
+.bd .main.mbi :is(.mbi-scroll, .mbi-panel, .mbi-g, .mbi-l, .mbi-h) {
   -webkit-touch-callout: none;
   -webkit-user-select: none;
   user-select: none;

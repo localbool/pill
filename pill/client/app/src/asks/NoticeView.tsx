@@ -18,6 +18,7 @@
 
 import { inboxBeside } from "../shell/inboxSplit";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
+import { inboxPlace, inboxScopeOf } from "./inboxScope";
 import { backToList } from "./openAsk";
 import { noticeBeside, noticeSteps } from "./focusQueue";
 import { RQ_OWN_KEYS, RQ_POPUPS, inPath } from "./reviewQueue";
@@ -384,7 +385,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
     const d = loadedOf(id)?.deliverable;
     return d?.source?.kind === "node" ? filesPlaceAt(d.thread ?? null, d.source.path, d.source.node) : null;
   };
-  const inbox = () => ({ project: place().project, screen: { kind: "needs" as const } });
+  const inbox = () => inboxPlace(inboxScopeOf(place()));
   /** Back: to the screen the notice was opened from (a thread, a search), else its Inbox. Beside the list, it closes. */
   const toInbox = () => void (inboxBeside() ? backToList() : goBack(inbox()));
   // Beside the list, J and K step to the next notice and the one before, as they step an ask's, and Escape closes it as
@@ -487,7 +488,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
     }
     if (!alive || !inboxBeside()) return;
     steppedTo = next;
-    go({ project: place().project, screen: { kind: "needs", notice: next } }, { replace: true });
+    go(inboxPlace(inboxScopeOf(place()), { notice: next }), { replace: true });
   };
   // Stepped to with a key: the keyboard goes to its title once it is drawn, as an ask stepped to takes it, never left on
   // the row or the control of the one before. Never waiting for its files, which come after it on a slow line: by then

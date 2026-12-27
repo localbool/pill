@@ -1,0 +1,46 @@
+[
+  {
+    "metadata": {
+      "name": "web",
+      "namespace": "argocd",
+      "uid": "uid-1",
+      "annotations": {
+        "kubectl.kubernetes.io/last-applied-configuration": "SECRETANNO"
+      }
+    },
+    "spec": {
+      "source": {
+        "repoURL": "https://git.example.com/r",
+        "path": "p",
+        "targetRevision": "main",
+        "helm": {
+          "parameters": [
+            {
+              "name": "db",
+              "value": "SECRETHELM"
+            }
+          ],
+          "values": "pw: SECRETVALUES"
+        }
+      },
+      "destination": {},
+      "project": "default"
+    },
+    "status": {
+      "sync": {
+        "status": "Synced",
+        "comparedTo": {
+          "source": {
+            "repoURL": ""
+          },
+          "destination": {}
+        }
+      },
+      "health": {
+        "status": "Healthy"
+      },
+      "summary": {},
+      "sourceHydrator": {}
+    }
+  }
+]

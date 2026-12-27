@@ -5,6 +5,8 @@
 // carry. Pure, no page.
 
 import { SVG, SVG_MOST, sniff } from "../../md/imageRef";
+import { TooLarge } from "../library/bounds";
+import { inflated } from "../library/inflate";
 
 export { SVG, SVG_MOST };
 
@@ -291,41 +293,27 @@ export class OpensPast extends Error {
   }
 }
 
-/** Gzipped bytes un-gzipped, stopping (and failing, `OpensPast`) once more than `most` bytes come out: a gzip bomb never fills memory. */
+/**
+ * Gzipped bytes un-gzipped, stopping (and failing, `OpensPast`) once more than `most` bytes come out. Handed to the browser
+ * a few KB at a time (`library/inflate.ts`): what it is handed it unpacks whole, before any of it can be counted.
+ */
 export async function gunzipBounded(bytes: Uint8Array, most: number): Promise<Uint8Array> {
-  const DS = (globalThis as { DecompressionStream?: typeof DecompressionStream }).DecompressionStream;
-  if (!DS) throw new Error("This browser can’t open compressed SVG");
-  const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new DS("gzip"));
-  const reader = stream.getReader();
-  const parts: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > most) {
-      await reader.cancel().catch(() => undefined);
-      throw new OpensPast();
-    }
-    parts.push(value);
+  try {
+    return await inflated(bytes, "gzip", most);
+  } catch (e) {
+    throw e instanceof TooLarge ? new OpensPast() : e;
   }
-  const out = new Uint8Array(total);
-  let at = 0;
-  for (const p of parts) {
-    out.set(p, at);
-    at += p.byteLength;
-  }
-  return out;
 }
 
 /**
  * An SVG file's own bytes: an `.svgz` (or any gzipped SVG) un-gzipped within `svgzMost`, and in a card's glimpse (`card`)
  * to no more than a card reads (`CARD_MOST`), however small it is squeezed. Null for a card's past that: it says what the
- * file is and how large. Anything else past its bound fails (`OpensPast`).
+ * file is and how large. Anything else past its bound fails (`OpensPast`). `limit`: a lower bound its host sets (a file of
+ * an archive, which opens to no more than any other there).
  */
-export async function svgBytes(bytes: Uint8Array, card: boolean): Promise<Uint8Array | null> {
+export async function svgBytes(bytes: Uint8Array, card: boolean, limit = Infinity): Promise<Uint8Array | null> {
   if (!isGzip(bytes)) return bytes;
-  const most = svgzMost(bytes.byteLength);
+  const most = Math.min(limit, svgzMost(bytes.byteLength));
   try {
     return await gunzipBounded(bytes, card ? Math.min(CARD_MOST, most) : most);
   } catch (e) {

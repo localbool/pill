@@ -69,7 +69,7 @@ export default function FallbackCard(props: DeliverableAdapterProps & { said?: F
           )}
         </Show>
         <Show when={!!host?.download || isSafeFileUrl(props.fileUrl)}>
-          <button type="button" class={props.said?.action ? "dlv-btn" : "dlv-btn is-primary"} aria-disabled={host?.downloading?.() ? "true" : undefined} onClick={save}>
+          <button type="button" class={props.said?.action ? "dlv-btn" : "dlv-btn is-primary"} data-download="" aria-disabled={host?.downloading?.() ? "true" : undefined} onClick={save}>
             <Ic i="i-dl" />
             Download
           </button>

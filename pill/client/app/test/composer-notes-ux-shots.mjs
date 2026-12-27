@@ -12,7 +12,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
-import { CITE_BOX, CITE_DEVICES, SHORT_LINES, THREE_LINES, citeFaults, openCiteBox, openOn, typeComment } from "./cite-popover-lib.mjs";
+import { CITE_BOX, CITE_DEVICES, FOOT_FADE, OVER_RECORDER, SHORT_DEVICES, SHORT_LINES, THREE_LINES, citeFaults, noteFaults, noteField, openCiteBox, openOn, recorderFaults, selectPassage, typeComment } from "./cite-popover-lib.mjs";
 import { stage } from "./dictation-inputs-lib.mjs";
 
 const J = JSON.stringify;
@@ -247,6 +247,112 @@ try {
       const bar = await app.until(`!!document.querySelector('.slm .slr .vcb')`, 5_000).then(() => true, () => false);
       await sleep(900);
       await shoot(`cite-${device.name}-recording-${theme}.png`, device, bar ? [] : ["no bar while it records"]);
+    }
+
+  // The floating toolbar; the note editor in its two containers, a quote's popover and a file's note opened in the strip,
+  // with words and empty (its placeholder); and on a phone and a tablet the cite box over the keys with the composer behind
+  // it at rest, recording, and with a file's comment recording over its words.
+  const empty = async (device, theme) => {
+    await openOn(app, device, theme);
+    await app.run(`(() => { const t = document.querySelector('#msg'); t.value = ''; t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+    await sleep(300);
+    await app.run(`(localStorage.removeItem(${J(key)}), localStorage.removeItem(${J(`pill:notes:${thread}`)}), localStorage.removeItem(${J(`pill:refs:${thread}`)}), true)`);
+    await openOn(app, device, theme);
+  };
+  const up = async (device) => {
+    await app.run(keyboardUp(device.height - device.keys));
+    const said = await app.until(`document.documentElement.hasAttribute('data-u-kb')`, 5_000).then(() => true, () => false);
+    await sleep(400);
+    return said ? [] : ["the keys never said up (no data-u-kb)"];
+  };
+  const down = async () => {
+    await app.run(keyboardDown);
+    await app.until(`!document.documentElement.hasAttribute('data-u-kb')`, 5_000).catch(() => {});
+  };
+  const blank = (sel) => app.run(`(() => { const t = document.querySelector(${J(sel)}); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ''); t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+  const cancelNote = async (host) => {
+    await app.run(`(document.querySelector(${J(`${host} .nec-no`)}).click(), true)`);
+    await app.until(`!document.querySelector(${J(`${host} .nec`)})`, 5_000);
+  };
+  const openNote = async () => {
+    await app.run(`__pill.drafts.note(${J(thread)}, ${J(EDITED)}, { path: "src/settings/Shortcuts.tsx", line: 42 }).then(() => true)`);
+    await app.until(`!!document.querySelector('.acs .chn .acb')`, 10_000);
+    await app.run(`(document.querySelector('.acs .chn .acb').click(), true)`);
+    await app.until(`!!document.querySelector('.acs .chn.is-editing .nec textarea')`);
+  };
+  const recorder = async (device, file, short = false) => shoot(file, device, [...(await up(device)), ...citeFaults(await app.run(CITE_BOX), { touch: true, lines: false }), ...recorderFaults(await app.run(OVER_RECORDER), { short })]);
+  const overNote = async (device, theme, short) => {
+    await empty(device, theme);
+    await openNote();
+    await stage(app, `document.querySelector('.acs .nec')`, "recording");
+    await app.until(`!!document.querySelector('.th>.cmp .nec-f.vcb-rec')`, 5_000);
+    await openCiteBox(app);
+    await recorder(device, `cite-${device.name}-over-note-recording-${theme}.png`, short);
+    await down();
+  };
+  for (const theme of ["dark", "light"])
+    for (const device of CITE_DEVICES) {
+      // An iPad on its side, and a phone on its side, where the message box folds away: a file's comment recording alone.
+      if (device.name === "tablet-landscape") {
+        await overNote(device, theme);
+        await overNote(SHORT_DEVICES[0], theme, true);
+        // The composer's own words recording there, under a draft.
+        const side = SHORT_DEVICES[0];
+        await empty(side, theme);
+        await app.run(`(() => { const t = document.querySelector('#msg'); t.value = 'Two lines of a draft\\nabove the bar'; t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+        await stage(app, `document.querySelector('.th>.cmp')`, "recording");
+        await app.until(`!!document.querySelector('.th>.cmp .comp-rec')`, 5_000);
+        await openCiteBox(app);
+        await recorder(side, `cite-${side.name}-over-recording-${theme}.png`, true);
+        await down();
+        continue;
+      }
+      await empty(device, theme);
+      if (!device.touch) {
+        await selectPassage(app);
+        await sleep(200);
+        const bar = await app.run(`(() => { const b = document.querySelector('.slm>.slb'); if (!b) return null; const s = getComputedStyle(b); return { edge: s.borderTopWidth, round: parseFloat(s.borderTopLeftRadius) >= b.getBoundingClientRect().height / 2 }; })()`);
+        await shoot(`toolbar-${device.name}-${theme}.png`, device, bar?.edge === "0px" && bar.round ? [] : [`not one flat capsule: ${J(bar)}`]);
+        await app.run(`(getSelection().removeAllRanges(), true)`);
+      }
+      // A quote's comment in its popover; the keys up on a phone, where its field was tapped.
+      const [excerpt] = SEVEN[6];
+      await app.run(`__pill.drafts.cite(${J(thread)}, ${J(excerpt)}, ${J(EDITED)}).then(() => true)`);
+      await app.until(`document.querySelectorAll('#msg .ich[data-type=quote]').length === 1`, 10_000);
+      await app.run(`(document.querySelector('#msg .ich[data-type=quote]').click(), true)`);
+      await app.until(`!!document.querySelector('.icq-pop .nec textarea')`);
+      const keys = device.mobile ? (await app.run(`(document.querySelector('.icq-pop .nec textarea').focus(), true)`), await up(device)) : [];
+      await shoot(`note-quote-${device.name}-${theme}.png`, device, [...keys, ...noteFaults(await app.run(noteField(".icq-pop")))]);
+      await blank(".icq-pop .nec textarea");
+      await shoot(`note-quote-empty-${device.name}-${theme}.png`, device, noteFaults(await app.run(noteField(".icq-pop"))));
+      if (device.mobile) await down();
+      await cancelNote(".icq-pop");
+      // A file's note, opened in the strip above the composer.
+      await empty(device, theme);
+      await openNote();
+      await shoot(`note-chip-${device.name}-${theme}.png`, device, noteFaults(await app.run(noteField(".acs .chn.is-editing"))));
+      await blank(".acs .nec textarea");
+      await shoot(`note-chip-empty-${device.name}-${theme}.png`, device, noteFaults(await app.run(noteField(".acs .chn.is-editing"))));
+      await cancelNote(".acs");
+      if (!device.touch) continue;
+
+      const fade = async () => ((f) => (f.desk === "hidden" && f.fade === "visible" && f.jump === "hidden" ? [] : [`the thread's words end in a hard cut: ${J(f)}`]))(await app.run(FOOT_FADE));
+      const one = async () => citeFaults(await app.run(CITE_BOX), { touch: true, lines: false });
+      if (device.mobile) {
+        await empty(device, theme);
+        const rests = (await app.run(`!!document.querySelector('.th>.cmp>.comp.comp-rest') && document.querySelector('#msg').value === ''`)) ? [] : ["the composer is not at rest"];
+        await openCiteBox(app);
+        await shoot(`cite-${device.name}-rest-${theme}.png`, device, [...rests, ...(await one())]);
+        await shoot(`cite-${device.name}-rest-keys-${theme}.png`, device, [...(await up(device)), ...(await one()), ...(await fade())]);
+        await down();
+      }
+      await empty(device, theme);
+      await stage(app, `document.querySelector('.th>.cmp')`, "recording");
+      await app.until(`!!document.querySelector('.th>.cmp .comp-rec')`, 5_000);
+      await openCiteBox(app);
+      await recorder(device, `cite-${device.name}-over-recording-${theme}.png`);
+      await down();
+      await overNote(device, theme);
     }
 } finally {
   writeFileSync(join(out, "manifest.json"), J(manifest, null, 2));

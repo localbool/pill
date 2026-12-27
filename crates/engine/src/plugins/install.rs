@@ -621,7 +621,7 @@ async fn github_token() -> Option<String> {
 }
 
 async fn git(args: &[&str], cwd: Option<&Path>) -> Result<String, String> {
-    let mut cmd = tokio::process::Command::new("git");
+    let mut cmd = tokio::process::Command::new(pill_git_confine::program());
     if !cfg!(test) {
         cmd.args(["-c", "protocol.file.allow=never", "-c", "protocol.ext.allow=never"]);
     }
@@ -1133,5 +1133,17 @@ pub(crate) mod tests {
         let was = Installed { id: "focus", key: &key_public, version: "2.0.0", permissions: &perms, hash: &v2.hash, allowed: &record };
         assert!(compare(&was, &v1, source, false).unwrap().refused.unwrap().contains("isn't later"));
         assert_eq!(scan::inspect(&dir.path().join("focus"), true).hash, v2.hash);
+    }
+
+    /// `PATH` may name the folder git is started in ahead of the system's.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_planted_in_the_checkout_is_never_run() {
+        let test = "a_git_planted_in_the_checkout_is_never_run";
+        pill_git_confine::testing::with_a_planted_git(module_path!(), test, |planted| {
+            let run = tokio::runtime::Runtime::new().unwrap();
+            let said = run.block_on(super::git(&["rev-parse", "HEAD"], Some(&planted.root)));
+            assert_eq!(said.unwrap(), planted.commit);
+        });
     }
 }

@@ -161,7 +161,8 @@ test("capabilities name the selector kinds each adapter makes", () => {
 
 test("extOf reads a name's extension, paths and queries aside", () => {
   assert.equal(R.extOf("a/b/Report.Final.PDF"), "pdf");
-  assert.equal(R.extOf("C:\\x\\y.tar.gz"), "gz");
+  assert.equal(R.extOf("C:\\x\\y.tar.gz"), "tar.gz");
+  assert.equal(R.extOf("C:\\x\\y.sql.gz"), "gz");
   assert.equal(R.extOf(".bashrc"), "");
   assert.equal(R.extOf("noext"), "");
   assert.equal(R.extOf("model.glb?v=2#x"), "glb");
@@ -1220,7 +1221,7 @@ test("an .svgz is un-gzipped within svgzMost before it is looked at, never shown
   assert.ok(bomb.byteLength < 128 << 10);
   await assert.rejects(SAFE.gunzipBounded(bomb, SAFE.svgzMost(bomb.byteLength)), /opens to more than it should/);
   const c = code("ImageAdapter.tsx");
-  assert.match(c, /svgBytes\(b\.bytes, untrack\(\(\) => props\.placement\) === "inline"\)/);
+  assert.match(c, /svgBytes\(b\.bytes, untrack\(\(\) => props\.placement\) === "inline", host\?\.unpackMost\)/);
   assert.match(c, /if \(!isSvgBytes\(bytes\)\) return setSvg/);
 });
 
@@ -1470,7 +1471,7 @@ test("the contract: all ten adapters and BUILTIN_MEDIA_ADAPTERS, each a full Del
   const types = src("types.ts");
   assert.match(types, /export type DeliverablePlacement = "inline" \| "panel" \| "fullpage" \| "compare" \| "mobile";/);
   assert.match(types, /export type SaveState = "saved" \| "saving" \| "unsaved" \| "conflict" \| "readonly" \| "proposed";/);
-  assert.match(types, /export type DeliverableAdapterKind = "office" \| "pdf" \| "image" \| "audio" \| "video" \| "model3d" \| "data" \| "code" \| "markdown" \| "diff" \| "html";/);
+  assert.match(types, /export type DeliverableAdapterKind = "office" \| "pdf" \| "image" \| "audio" \| "video" \| "model3d" \| "data" \| "code" \| "markdown" \| "diff" \| "html" \| "archive";/);
   for (const k of ["cells", "text", "slide", "page", "time", "geometry", "model", "dom", "code", "record", "whole"]) assert.match(types, new RegExp(`\\{ kind: "${k}"`), k);
   for (const p of ["deliverable", "revision", "fileUrl", "placement", "theme", "dimPaper", "readOnly", "notes", "selectedNoteId", "activeSelection", "onSelectAnchor", "onNoteSelect", "onSaveStateChange", "onOutlineChange?"]) {
     assert.match(types, new RegExp(`\\n  ${p.replace("?", "\\?")}: `), p);
@@ -1540,11 +1541,14 @@ test("nothing outside adapters/ is touched by this layer's sources", () => {
       // A Markdown document marks its notes on its own words (`../textMarks`, the layer's own: the drawn text in, ranges
       // and numbers out, no hub), as Find tints its matches.
       const noted = f === "CodeAndDocsAdapter.tsx" && m[1] === "../textMarks";
+      // A squeezed drawing is unpacked by the layer's one bounded inflater (`../library/inflate`: bytes in, bytes out, in
+      // small pieces with the page let in between), which says it is past its bound with `../library/bounds`' error; no hub.
+      const inflating = f === "safety.ts" && /^\.\.\/library\/(inflate|bounds)$/.test(m[1]);
       // `../office/officeFormats`: pure extension/MIME helpers (no side effects), for `deliverableExt`.
       const ok = f === "longText.ts"
         ? /^\.\.\/\.\.\/files\/stream$|^\.\.\/localBytes$/
         : /^\.\.\/\.\.\/(md\/(pierre|Words|imageRef)|wiki\/Mermaid)$|^\.\.\/(localBytes|hostContext|office\/officeFormats)$/;
-      assert.ok(own || video || pdf || typing || pinch || pull || bar || mark || heic || looks || livePage || pictures || streaming || noted || ok.test(m[1]), `${f} imports ${m[1]} (read-only reuse only)`);
+      assert.ok(own || video || pdf || typing || pinch || pull || bar || mark || heic || looks || livePage || pictures || streaming || noted || inflating || ok.test(m[1]), `${f} imports ${m[1]} (read-only reuse only)`);
     }
   }
   const c = code("CodeAndDocsAdapter.tsx");

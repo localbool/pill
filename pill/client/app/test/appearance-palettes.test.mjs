@@ -42,11 +42,14 @@ test("every pair the app draws: 4.5:1 or more in every palette, 7:1 in High Cont
   assert.deepEqual(low, []);
 });
 
-test("a control is the float's tone in Dark and Light: a step past the panel, never the page, and its words read on it", () => {
-  each((p, m, _shade, at) => {
+test("a control is the float's tone in Dark and Light: a step past the panel, never the page, and its words read on it, lit or not", () => {
+  each((p, m, shade, at) => {
     assert.equal(m.control, m.float, at);
     assert.ok(contrast(m.control, m.panel) >= 1.08 && contrast(m.control, m.ground) > contrast(m.panel, m.ground), `${at}: past the panel`);
     for (const k of ["text", "text_muted", "fault"]) assert.ok(contrast(m[k], m.control) >= 4.5, `${at}: ${k} ${contrast(m[k], m.control).toFixed(2)}`);
+    // The same control lit (pointed at, or the one taken), 6% of the text over it in Dark and 5% in Light: its quiet words read.
+    const lit = C.mix(m.control, m.text, shade === "dark" ? 0.06 : 0.05);
+    assert.ok(contrast(m.text_muted, lit) >= (p.id === "high-contrast" ? 7 : 4.5), `${at}: text_muted on a lit control ${contrast(m.text_muted, lit).toFixed(2)}`);
     // A row pointed at on a panel, 4% of the text over it (`--u-hover`): it shows, and its quiet words read.
     const hover = C.mix(m.panel, m.text, 0.04);
     assert.ok(contrast(hover, m.panel) >= 1.05 && contrast(m.text_muted, hover) >= 4.5, `${at}: hover ${contrast(hover, m.panel).toFixed(3)}`);

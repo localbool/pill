@@ -99,6 +99,7 @@ fn manifest(channel: &str) -> Manifest {
         notes: "Line \"one\"\nline two — ünïcode".into(),
         interrupts_threads: Some(false),
         node_version: String::new(),
+        installers: Default::default(),
         artifacts: vec![Artifact {
             url: format!("https://releases.pill.dev/v{version}/{name}"),
             name,

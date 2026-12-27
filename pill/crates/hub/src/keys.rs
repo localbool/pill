@@ -1138,7 +1138,7 @@ impl Keys {
     /// at once spend it once.
     pub(crate) fn burn_intake_token(&self, digest: &str, now: Millis) -> Result<Option<String>, String> {
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(|err| err.to_string())?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let spec: Option<String> = tx
             .query_row("SELECT spec FROM secret_intake_token WHERE digest = ?1 AND expires_at > ?2", params![digest, now], |row| row.get(0))
             .optional()
@@ -1401,7 +1401,7 @@ impl Keys {
             return Err("a secret needs a name and a value".into());
         }
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(|err| err.to_string())?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let version = Self::next_version(&tx, name)?;
         let sealed = self.kek.seal(value.as_bytes(), &seal::secret_aad(name, version))?;
         let added = tx
@@ -1489,7 +1489,7 @@ impl Keys {
             return Err("a secret needs a value".into());
         }
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(|err| err.to_string())?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         authored::archive(&tx, name)?;
         let next = Self::next_version(&tx, name)?;
         let sealed = self.kek.seal(value.as_bytes(), &seal::secret_aad(name, next))?;
@@ -1610,7 +1610,7 @@ impl Keys {
     /// the name later is newer than it.
     pub fn drop_secret(&self, name: &str) -> Result<bool, String> {
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(|err| err.to_string())?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let kept: Option<i64> = tx
             .query_row("SELECT version FROM secret WHERE name = ?", [name], |row| row.get(0))
             .ok();
@@ -1637,7 +1637,7 @@ impl Keys {
     /// it was let go.
     pub(crate) fn drop_secret_if(&self, name: &str, version: u64) -> Result<bool, String> {
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(|err| err.to_string())?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let gone = tx.execute("DELETE FROM secret WHERE name = ?1 AND version = ?2", params![name, version as i64]).map_err(|err| err.to_string())?;
         if gone == 0 {
             return Ok(false);
@@ -2044,7 +2044,7 @@ impl Keys {
         }
         let plain = zeroize::Zeroizing::new(serde_json::to_vec(bundle).map_err(|err| err.to_string())?);
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(|err| err.to_string())?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let others: i64 = tx
             .query_row("SELECT COUNT(*) FROM page_auth WHERE member = ?1 AND NOT (scope = ?2 AND provider = ?3)", params![member.as_str(), scope_key, provider], |row| row.get(0))
             .map_err(|err| err.to_string())?;
@@ -2076,7 +2076,7 @@ impl Keys {
         bundle.validate()?;
         let plain = zeroize::Zeroizing::new(serde_json::to_vec(bundle).map_err(|err| err.to_string())?);
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(|err| err.to_string())?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let next = Self::next_page_auth_version(&tx, member.as_str(), scope_key, provider)?;
         let sealed = self.kek.seal(&plain, &seal::page_auth_aad(member.as_str(), scope_key, provider, next))?;
         let changed = tx
@@ -2101,7 +2101,7 @@ impl Keys {
     /// kept again later is newer than it. Whether one was kept.
     pub fn page_auth_delete(&self, member: &MemberId, scope_key: &str, provider: &str) -> Result<bool, String> {
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(|err| err.to_string())?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let kept: Option<i64> = tx
             .query_row("SELECT version FROM page_auth WHERE member = ?1 AND scope = ?2 AND provider = ?3", params![member.as_str(), scope_key, provider], |row| row.get(0))
             .optional()
@@ -2307,7 +2307,7 @@ impl Keys {
         appdrop_row_check(drop)?;
         let sealed = self.kek.seal(key.expose().as_bytes(), &seal::appdrop_drop_aad(&drop.scope, &drop.drop_id, &drop.bundle_id, &drop.platform))?;
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(|err| format!("keys.db: {err}"))?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| format!("keys.db: {err}"))?;
         let elsewhere: Option<(String, String)> = tx
             .query_row("SELECT bundle_id, platform FROM appdrop_drop WHERE scope = ?1 AND drop_id = ?2", params![drop.scope, drop.drop_id], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()
@@ -2451,6 +2451,45 @@ mod tests {
         let left: Vec<&str> = ["a", "b", "other", "unlock", "torn"].into_iter().filter(|digest| keys.intake_spec(digest, 2).is_some()).collect();
         assert_eq!(left, ["other", "unlock", "torn"]);
         assert_eq!(keys.burn_card_approve_links(&ask(1)), Ok(0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What is read and then written waits for another connection's write (a
+    /// hub that still stops as the next one starts), never refused at once
+    /// with "database is locked": a one-use token is spent, a secret let go,
+    /// a sign-in disconnected.
+    #[test]
+    fn a_read_then_write_waits_for_another_connections_write() {
+        let dir = scratch("waits-its-turn");
+        let db = dir.join("keys.db");
+        let keys = Keys::open(&db, &dir.join("local.key")).unwrap();
+        let (member, page) = (mem(1), "page:spg_01JD0000000000000000000001");
+        let hub = "remote_mcp:one:ipf_a";
+        let version = keys.put_hub_secret(hub, "key-a-0123456789", 1).unwrap();
+        keys.put_intake_token("digest", "spec", "minter", 1, 100).unwrap();
+        let synced = synced::Provenance { source_id: "source".into(), external_id: "item".into(), ..Default::default() };
+        let manage = AppDropManageKey::new("mk_one").unwrap();
+        let waits = |what: &str, write: &dyn Fn() -> bool| {
+            let other = Connection::open(&db).unwrap();
+            other.execute_batch("BEGIN IMMEDIATE; INSERT INTO meta (name, value) VALUES ('other', 1) ON CONFLICT(name) DO UPDATE SET value = value + 1;").unwrap();
+            let done = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                other.execute_batch("COMMIT").unwrap();
+            });
+            assert!(write(), "{what}");
+            done.join().unwrap();
+        };
+        waits("a token, spent", &|| keys.burn_intake_token("digest", 2).unwrap().as_deref() == Some("spec"));
+        waits("a secret, renewed", &|| keys.put_secret_if(hub, "key-b-0123456789", version, 2).unwrap() == Some(version + 1));
+        waits("a secret, let go by version", &|| keys.drop_secret_if(hub, version + 1).unwrap());
+        waits("a secret, put back", &|| keys.put_hub_secret_if_absent(hub, "key-c-0123456789", 3).unwrap() == Some(version + 2));
+        waits("a secret, let go", &|| keys.drop_secret(hub).unwrap());
+        waits("a synced item, kept", &|| keys.put_synced_secret("synced", "value", 4, &Typed::default(), &synced).unwrap() == 1);
+        waits("a sign-in, kept", &|| keys.page_auth_put(&member, page, "github", &bearer("one"), 5).unwrap().version == Some(1));
+        waits("a sign-in, renewed", &|| keys.page_auth_put_if(&member, page, "github", &bearer("two"), 1, 6).unwrap().is_some());
+        waits("a sign-in, let go", &|| keys.page_auth_delete(&member, page, "github").unwrap());
+        waits("a claim, made", &|| keys.claim_for("account", "reset", "spend", || "request".into(), None, 7).unwrap().request_id == "request");
+        waits("a drop, kept", &|| keys.appdrop_save(&drop_of("home", "abcde12345", "dev.demo", "ios"), &manage).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

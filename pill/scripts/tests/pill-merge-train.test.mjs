@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { drawingsIn } from "../../../assets/brand/icon-system/tools/drawings.mjs";
 import {
   AGENT_SKILL_PKG,
   CliBoard,
@@ -37,6 +38,9 @@ import {
   CLIENT_LICENSES,
   PDF_FONT_PINS,
   touchesClientLicenses,
+  BRAND_ICONS,
+  BRAND_ICONS_OUTSIDE,
+  touchesBrandIcons,
   ROSTER_GEN,
   ROSTER_PATH,
   ROSTER_STEP,
@@ -476,7 +480,7 @@ test("planVerification: path-scoped steps (client build + related tests, integra
 
   const integ = planVerification(["pill/plugins/integrations/stripe/pill-plugin.json"], fs);
   assert.deepEqual(integ.map((s) => s.name), ["integrations: offline audit", "integrations: roster.gen.ts check"]);
-  assert.match(integ[0].cmd, /audit-integrations\.mjs --offline/);
+  assert.match(integ[0].cmd, /audit-integrations\.mjs --offline --require-icons$/, "a missing icon is an error");
 
   // The roster generator alone: the integrations' checks run, as for a manifest (AMN-3 FU).
   const gen = planVerification([ROSTER_GEN], fs);
@@ -688,6 +692,81 @@ test("planVerification: a change to the client's bundled licences or to what the
     assert.ok(!touchesClientLicenses([file]), file);
   }
   assert.ok(!planVerification(["NOTICE"], fakeFs({})).some((s) => s.name === want.name), "a tree without the script");
+});
+
+/** The icon audit's own detector: what it calls a drawing, and where it looks. */
+const DRAWINGS = resolve(dirname(fileURLToPath(import.meta.url)), "../../../assets/brand/icon-system/tools/drawings.mjs");
+
+test("touchesBrandIcons: hub and node code that draws in any way the icon audit rejects plans the gate, one case a kind", () => {
+  const hub = "pill/crates/hub/src/new_page";
+  const cases = [
+    ["arrow", `${hub}.rs`, 'const CSS: &str = ".more::after { border-right: 2px solid; border-bottom: 2px solid; transform: rotate(45deg) }";', "a chevron"],
+    ["arrow", `${hub}.rs`, 'const CSS: &str = ".tip { width: 0; height: 0; border: 4px solid transparent; border-top-color: red }";', "a triangle"],
+    ["arrow", `${hub}.rs`, 'format!(".m {{ border-right: 2px solid; border-bottom: 2px solid }} .m {{ transform: rotate(45deg) }}")', "a chevron over two rules, in a format!"],
+    ["css", `${hub}.rs`, "const CSS: &str = \".x { mask: url('data:image/svg+xml,%3Cg/%3E') }\";"],
+    ["element", `${hub}.rs`, 'const JS: &str = r#"document.createElementNS(NS, "path")"#;'],
+    ["markup", `${hub}.rs`, 'const TICK: &str = r#"`<path d="M4 12"/>`"#;'],
+    ["shape", "pill/crates/node/src/new_page.rs", 'const TICK: &str = "M4 12l5 5L20 6";'],
+    ["svg", "pill/crates/node/src/new_page.rs", 'const MARK: &str = r#"<svg width="8"><use href="x"/></svg>"#;'],
+    ["symbol", `${hub}.rs`, 'const SHEET: &str = r#"<symbol id="i-x"><g/></symbol>"#;'],
+    ["typed", `${hub}.html`, "<button>\u203a</button>"],
+    ["file", `${hub}.svg`, "<svg/>"],
+  ];
+  for (const [kind, file, text, what = kind] of cases) {
+    if (kind !== "file") assert.ok(drawingsIn(file, text).some((d) => d.kind === kind), `${what}: the audit calls it ${kind}`);
+    assert.equal(touchesBrandIcons([file], fakeFs({ [file]: text })), true, what);
+  }
+  // Every kind the detector has, by its own source: a new one needs its case here.
+  const kinds = [...readFileSync(DRAWINGS, "utf8").matchAll(/\b(?:add\(|kind: )"([a-z]+)"/g)].map((m) => m[1]);
+  assert.deepEqual([...new Set(cases.map(([kind]) => kind))].sort(), [...new Set(kinds)].sort());
+  // Nothing drawn, though it speaks of drawings: no gate.
+  for (const text of ["// an <svg> with a viewBox\nfn plain() {}", 'const CSS: &str = ".row { border-bottom: 1px solid }";', '#[cfg(test)]\nmod tests {\n const X: &str = "<svg><g/></svg>";\n}']) {
+    assert.equal(touchesBrandIcons([`${hub}.rs`], fakeFs({ [`${hub}.rs`]: `fn a() {}\n${text}` })), false, text);
+  }
+});
+
+test("planVerification: a change to anything the brand icon gate reads runs it, whole", () => {
+  const want = { name: "brand icons: every icon and mark as its master", cwd: ".", cmd: "node pill/scripts/check-brand-icons.mjs", keys: ["brand-icons"] };
+  const templates = "pill/crates/hub/src/cards/templates.rs";
+  const fs = fakeFs({
+    [BRAND_ICONS]: "",
+    [BRAND_ICONS_OUTSIDE]: JSON.stringify({ file: templates }),
+    [templates]: "fn plain() {}",
+    "pill/crates/node/src/page.rs": 'const MARK: &str = r#"<svg viewBox="0 0 1 1">"#;',
+    "pill/crates/hub/src/board.rs": "fn board() {}",
+  });
+  const planned = (file, tree = fs) => planVerification([file], tree).filter((s) => s.name === want.name);
+  for (const file of [
+    "assets/brand/icon-system/ui/home.svg",
+    "assets/brand/icon-system/tools/audit-icons.mjs",
+    "pill/client/app/src/design/sprite.svg",
+    "pill/client/app/src/thread/Gone.tsx",
+    "pill/mobile/widgets-brand/x.svg",
+    "pill/desktop/ui/index.html",
+    "pill/plugins/integrations/exa/icon.svg",
+    "pill/crates/hub/src/in_app.rs",
+    "pill/crates/hub/stock_views/accounting/close_board/index.html",
+    "pill/crates/release-sign/src/pages.rs",
+    "pill/scripts/audit-integrations.mjs",
+    BRAND_ICONS,
+    "pill/crates/node/src/page.rs", // draws
+    templates, // drew: its entry in the inventory may be stale now
+  ]) {
+    assert.deepEqual(planned(file), [want], file);
+  }
+  for (const file of ["docs/x.md", "pill/crates/hub/src/board.rs", "pill/crates/hub/src/deleted.rs", "pill/crates/proto/src/wiki.rs", "pill/scripts/pill-deploy", "pill/client/sync/src/x.ts"]) {
+    assert.deepEqual(planned(file), [], file);
+  }
+  assert.deepEqual(planned("assets/brand/icon-system/ui/home.svg", fakeFs({})), [], "a tree without the gate");
+
+  // Every place the icon system looks for drawings in, by its own list: a new one there must plan the gate too.
+  const list = /^const PLACES = \[(.*)\];$/m.exec(readFileSync(DRAWINGS, "utf8"))[1];
+  const places = [...list.matchAll(/["`]([^"`]+)["`]/g)].map((m) => m[1].replace("${APP}", "pill/client/app"));
+  assert.ok(places.length >= 9, list);
+  for (const place of places) {
+    const file = /\.\w+$/.test(place) ? place : `${place}/new.html`;
+    assert.ok(touchesBrandIcons([file], { readText: (p) => (p === file ? "<svg></svg>" : null) }), file);
+  }
 });
 
 test("planVerification: a change to pill-deploy, macos-sign.sh, boat-rust-env.sh, the entitlements, install.mjs or the suite runs pill-deploy.test.mjs", () => {

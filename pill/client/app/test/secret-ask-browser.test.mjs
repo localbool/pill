@@ -5,11 +5,11 @@
 // `replace: true`, the record holding how it was kept and never the value; after the save no string on the page or in
 // the page's storage holding the value (Build order 9); and the field empty when the page is left and opened again.
 // A sealed project's ask (itm_01M9X40MC31XC15EBZ6F7QMV1V, the hub's `secrets.list { ask, part }`): its own ask-saved
-// secret offered under "Use a saved one", picked and used, nothing kept outside its wall offered; and a name kept outside
+// secret offered under "From vault", picked and used, nothing kept outside its wall offered; and a name kept outside
 // its wall said blocked as the part is drawn, with no field and no primary.
 // A saved one gone and back (Minor 4, backlog M3): picked, dropped on the hub meanwhile and refused as no longer saved
 // (no longer offered, the part back on a paste); saved again on the hub and listed again by a read the hub answers since
-// (a paste refused as `secret_exists`), so offered again under "Use a saved one", picked and used.
+// (a paste refused as `secret_exists`), so offered again under "From vault", picked and used.
 // Sample values are put together when the test runs, so no file here holds a string a scanner would match.
 
 import { test } from "node:test";
@@ -189,15 +189,15 @@ test("a sealed project's secret ask: its own saved one offered and used, one kep
     assert.equal(answerOf(first).kept, OWN);
     assert.equal(answerOf(first).how_kept, "saved");
 
-    step("a second ask for it: offered under Use a saved one, alone, picked, and used");
+    step("a second ask for it: offered From vault, alone, picked, and used");
     const second = raise("Use the vault's own token", OWN);
     await open(second);
     await app.until(`document.querySelector(${J(`${at(second)} .um-secret`)})?.dataset.mode === 'saved'`, 15_000);
-    const offered = await app.run(`[...document.querySelectorAll(${J(`${at(second)} .um-secret-pick input`)})].map((i) => [i.value, i.checked])`);
+    const offered = await app.run(`[...document.querySelectorAll(${J(`${at(second)} .vfd-r`)})].map((i) => [i.dataset.name, i.getAttribute('aria-selected') === 'true'])`);
     assert.deepEqual(offered, [[OWN, true]], "its own alone, picked; never the workspace's");
     assert.equal(await app.run(`document.querySelector(${J(`${at(second)}`)}).textContent.includes(${J(OUTSIDE)})`), false, "the workspace's is never named");
     assert.match(await app.run(`document.querySelector(${J(`${at(second)} .um-secret-bar .u-btn.pri`)}).textContent`), new RegExp(`Use ${OWN}`));
-    assert.match((await fact(second, "Who can use it")) ?? "", /^Vault work is added\./);
+    assert.match((await fact(second, "Who can use it")) ?? "", /^Vault work added$/);
     await press(`${at(second)} .um-secret-bar .u-btn.pri`);
     await app.until(`!!document.querySelector(${J(`${at(second)} .um-secret[data-mode=sealed]`)})`, 20_000);
     assert.equal(answerOf(second).kept, OWN);
@@ -235,29 +235,29 @@ test("a saved one refused as no longer saved, listed again by the hub, and offer
     const primary = `${page} .um-secret-bar .u-btn.pri`;
     const press = (sel) => app.run(`(() => { const b = document.querySelector(${J(sel)}); if (!b) return false; b.click(); return true; })()`);
     const mode = () => app.run(`document.querySelector(${J(sec)})?.dataset.mode ?? null`);
-    const offered = () => app.run(`[...document.querySelectorAll(${J(`${page} .um-secret-pick input`)})].map((i) => i.value)`);
+    const offered = () => app.run(`[...document.querySelectorAll(${J(`${page} .vfd-r`)})].map((i) => i.dataset.name)`);
     const seg = (name) => app.run(`(() => { const b = [...document.querySelectorAll(${J(`${page} .um-secret-seg [data-slot=segmented-control-item]`)})].find((x) => x.textContent.trim() === ${J(name)}); b?.click(); return !!b; })()`);
     const said = (cond) => `(() => { const g = __pillSecretNames.partSecretsNow(${J(ask)}, "s"); return !!g && (${cond}); })()`;
 
-    step("kept already: opened on Use a saved one, the asked name picked");
+    step("kept already: opened on From vault, the asked name picked");
     await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/#/inbox/${ask}` });
     await app.until(`document.querySelector(${J(sec)})?.dataset.mode === 'saved'`, 30_000);
     // The asked name first; the workspace's other saved ones (the demo's) after it.
     assert.equal((await offered())[0], NAME);
-    assert.equal(await app.run(`document.querySelector(${J(`${page} .um-secret-pick input:checked`)})?.value ?? null`), NAME);
+    assert.equal(await app.run(`document.querySelector(${J(`${page} .vfd-r[aria-selected=true]`)})?.dataset.name ?? null`), NAME);
     assert.match(await app.run(`document.querySelector(${J(primary)}).textContent`), new RegExp(`Use ${NAME}`));
 
     step("dropped on the hub meanwhile: Use is refused as no longer saved, and the name is no longer offered");
     drop(app.hub, NAME);
     await press(primary);
     await app.until(`(document.querySelector(${J(`${page} .um-secret-err`)})?.textContent ?? '').includes(${J(`${NAME} is no longer saved`)})`, 15_000);
-    await app.until(`![...document.querySelectorAll(${J(`${page} .um-secret-pick input`)})].some((i) => i.value === ${J(NAME)})`, 10_000);
+    await app.until(`![...document.querySelectorAll(${J(`${page} .vfd-r`)})].some((i) => i.dataset.name === ${J(NAME)})`, 10_000);
     assert.equal((await offered()).includes(NAME), false, "not offered while it is not saved");
-    assert.equal(await app.run(`!!document.querySelector(${J(`${page} .um-secret-pick input:checked`)})`), false, "nothing left picked");
+    assert.equal(await app.run(`!!document.querySelector(${J(`${page} .vfd-r[aria-selected=true]`)})`), false, "nothing left picked");
     // The read the refusal forced is in, and lists nothing under the name.
     await app.until(said(`!g.secrets.some((x) => x.name === ${J(NAME)})`), 15_000);
     // A new one pasted instead: "Save secret", never Replace, for a name the hub has not got.
-    if ((await mode()) !== "paste") assert.ok(await seg("Paste a new one"), "the way to paste");
+    if ((await mode()) !== "paste") assert.ok(await seg("New value"), "the way to paste");
     await app.until(`document.querySelector(${J(sec)})?.dataset.mode === 'paste'`, 5_000);
     assert.match(await app.run(`document.querySelector(${J(primary)}).textContent`), /Save secret/);
     assert.equal(rows(app.hub, "ask").find((a) => a.id === ask)?.state, "open", "nothing was answered");
@@ -273,17 +273,17 @@ test("a saved one refused as no longer saved, listed again by the hub, and offer
     await app.until(`!document.querySelector('.um-secret-rs')`, 5_000);
     await app.until(said(`g.secrets.some((x) => x.name === ${J(NAME)} && x.reachable === true)`), 15_000);
 
-    step("offered again: back under Use a saved one, the value under the member's hand untouched");
-    await app.until(`[...document.querySelectorAll(${J(`${page} .um-secret-pick input`)})].some((i) => i.value === ${J(NAME)})`, 10_000);
+    step("offered again: back From vault, the value under the member's hand untouched");
+    await app.until(`[...document.querySelectorAll(${J(`${page} .vfd-r`)})].some((i) => i.dataset.name === ${J(NAME)})`, 10_000);
     assert.equal((await offered())[0], NAME, "the asked name, first again");
     assert.equal(await mode(), "paste", "never switched away from a value under the member's hand");
     assert.equal(await app.run(`document.querySelector(${J(`${page} .um-secret-in`)}).value`), VALUE);
     assert.match(await app.run(`document.querySelector(${J(primary)}).textContent`), new RegExp(`Replace ${NAME}`), "saved again: a paste would replace it");
 
     step("picked and used");
-    assert.ok(await seg("Use a saved one"));
+    assert.ok(await seg("From vault"));
     await app.until(`document.querySelector(${J(sec)})?.dataset.mode === 'saved'`, 5_000);
-    await app.run(`(() => { const i = [...document.querySelectorAll(${J(`${page} .um-secret-pick input`)})].find((x) => x.value === ${J(NAME)}); i?.click(); return !!i; })()`);
+    await app.run(`(() => { const i = [...document.querySelectorAll(${J(`${page} .vfd-r`)})].find((x) => x.dataset.name === ${J(NAME)}); i?.click(); return !!i; })()`);
     await app.until(`new RegExp(${J(`Use ${NAME}`)}).test(document.querySelector(${J(primary)}).textContent)`, 5_000);
     await press(primary);
     await app.until(`!!document.querySelector(${J(`${page} .um-secret[data-mode=sealed]`)})`, 20_000);

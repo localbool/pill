@@ -831,6 +831,11 @@
       "type": "string",
       "pattern": "\\S"
     },
+    "shown_as_written": {
+      "description": "Text with no invisible format character (Unicode category Cf): a bidi override, a zero-width space or joiner, a soft hyphen. One would hide or reorder what the line says.",
+      "type": "string",
+      "pattern": "^[^\\u00ad\\u0600-\\u0605\\u061c\\u06dd\\u070f\\u0890-\\u0891\\u08e2\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u206f\\ufeff\\ufff9-\\ufffb\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc01\udb40\udc20-\udb40\udc7f]*$"
+    },
     "os_permission": {
       "enum": [
         "full_disk_access",
@@ -2088,7 +2093,7 @@
         },
         "blocked_arg_prefixes": {
           "type": "array",
-          "description": "Value prefixes no word of a call may start with, alone or as a value inside it: `[\"|\", \"http://\", \"https://\"]` for a program that runs a file name starting with `|` as a command, or fetches one naming an address, wherever it opens a file (SeqKit's `xopen`). A word is refused when it, what follows any `=` or `@` in it, or (a single-dash word) what follows any of its characters starts with one, any ASCII case: `|cmd`, `--list=|cmd`, `-l|cmd`, `-jl|cmd`, `HTTPS://x`. Only the call's own words are read. A file name the program reads out of a file (a list of inputs) is not seen: block that flag with `blocked_flags`.",
+          "description": "Value prefixes no word of a call may start with, alone or as a value inside it: `[\"|\", \"http://\", \"https://\"]` for a program that runs a file name starting with `|` as a command, or fetches one naming an address, wherever it opens a file (SeqKit's `xopen`). A word is refused when it, what follows any `=` or `@` in it, or (a single-dash word) what follows any of its characters starts with one, any ASCII case: `|cmd`, `--list=|cmd`, `-l|cmd`, `-jl|cmd`, `HTTPS://x`. One split by a tab or a line break is refused too, since a URL parser drops them. Only the call's own words are read. A file name the program reads out of a file (a list of inputs) is not seen: block that flag with `blocked_flags`.",
           "uniqueItems": true,
           "items": {
             "type": "string",
@@ -2098,7 +2103,7 @@
         },
         "blocked_arg_substrings": {
           "type": "array",
-          "description": "For `mode: cli` alone: substrings no word of a call may hold anywhere, any ASCII case: `[\"${\"]` for a program that expands a value mid-word (the Stripe CLI reads `x${.env:STRIPE_API_KEY}` from `.env` and the environment), where no prefix rule sees it. Only the call's own words are read, and `--` hides nothing; the refusal names the substring alone, never the word.",
+          "description": "For `mode: cli` alone: substrings no word of a call may hold anywhere, any ASCII case: `[\"${\"]` for a program that expands a value mid-word (the Stripe CLI reads `x${.env:STRIPE_API_KEY}` from `.env` and the environment), where no prefix rule sees it. A word is also read with its tabs and line breaks dropped, as a URL parser reads it, so a substring split by one is refused too. Only the call's own words are read, and `--` hides nothing; the refusal names the substring alone, never the word.",
           "uniqueItems": true,
           "items": {
             "type": "string",
@@ -3814,7 +3819,7 @@
             "type": "string",
             "pattern": "^(https://[^\\s/?#{}@*\\\\]+(/[^\\s?#{}*\\\\]*)?|[A-Za-z0-9][A-Za-z0-9_-]{0,127})$"
           },
-          "description": "Audiences a JWT access token may name in `aud` besides the server's own address (RFC 9728 `resource`), for an authorization server that mints its tokens for one audience of its own (Xero: `https://identity.xero.com/resources`). Each written out whole: a public `https://` address with no user, query, fragment, placeholder or wildcard, on a host in `permissions.network`. The hub takes one only where it is on the discovered issuer's own origin, matched exactly; for an integration Pill ships, also on a subdomain of the issuer's host, on the same port. An integration Pill ships may also list a name that is no address (ElevenLabs: `elevenlabs-api`): 1 to 128 letters, digits, `-` and `_`, the first a letter or digit. The hub takes one only in a token whose `iss` is the discovered issuer, matched exactly; in any other plugin it is refused."
+          "description": "Audiences a JWT access token may name in `aud` besides the server's own address (RFC 9728 `resource`), for an authorization server that mints its tokens for one audience of its own (Xero: `https://identity.xero.com/resources`). Each written out whole: a public `https://` address with no user, query, fragment, placeholder or wildcard, on a host in `permissions.network`. The hub takes one only where it is on the discovered issuer's own origin, matched exactly; for an integration Pill ships, also on a subdomain of the issuer's host, on the same port. An integration Pill ships may also list a name that is no address (ElevenLabs: `elevenlabs-api`): 1 to 128 letters, digits, `-` and `_`, the first a letter or digit. Or it may list the exact root of the server's own origin (Attio: `https://mcp.attio.com` for `https://mcp.attio.com/mcp`), never another path, host or port. The hub takes either only in a token whose `iss` is the discovered issuer, the two compared as addresses (the host in any case, `:443` dropped, an empty path read as `/`). In any other plugin a name is refused with the manifest, and the root of the server's origin is ignored at sign-in."
         },
         "require_granted_scope": {
           "type": "boolean",
@@ -5577,7 +5582,12 @@
             "says": {
               "type": "string",
               "maxLength": 180,
-              "pattern": "^(?:[^\\s\\ufeff\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029][^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*)?[.?!]$"
+              "pattern": "^(?:[^\\s\\ufeff\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029][^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*)?[.?!]$",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/shown_as_written"
+                }
+              ]
             }
           },
           "required": [
@@ -6157,6 +6167,7 @@
           "accepted_exit_codes",
           "empty_stdout",
           "items_key_field",
+          "missing_items_empty",
           "field_allowlist",
           "emit_removed",
           "json_args",
@@ -6333,6 +6344,11 @@
           "maxLength": 256,
           "pattern": "^[A-Za-z0-9_-]+$",
           "description": "With `diff_fields`: `items_path` holds an object whose values are the items, each given its key under this name (`tailscale status`'s `Peer`). Needs `items_path` and `dedupe_key`."
+        },
+        "missing_items_empty": {
+          "type": "boolean",
+          "default": false,
+          "description": "With `items_path`: `true` where an answer with nothing to list leaves the last part of that path out (Search Console's `rows`). It is then read as an empty list. Left out, a missing path fails the poll, which is how one written wrong is found. With `diff_fields` it needs `dedupe_key`."
         },
         "field_allowlist": {
           "type": "array",
@@ -6527,6 +6543,7 @@
               "empty_stdout": false,
               "json_args": false,
               "items_key_field": false,
+              "missing_items_empty": false,
               "emit_removed": false
             }
           }
@@ -6587,6 +6604,46 @@
             "required": [
               "items_path"
             ]
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "missing_items_empty": {
+                "const": true
+              }
+            },
+            "required": [
+              "missing_items_empty"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "items_path": true
+            },
+            "required": [
+              "items_path"
+            ],
+            "if": {
+              "type": "object",
+              "properties": {
+                "diff_fields": true
+              },
+              "required": [
+                "diff_fields"
+              ]
+            },
+            "then": {
+              "type": "object",
+              "properties": {
+                "dedupe_key": true
+              },
+              "required": [
+                "dedupe_key"
+              ]
+            }
           }
         }
       ]
@@ -6716,7 +6773,12 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 400,
-            "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$"
+            "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$",
+            "allOf": [
+              {
+                "$ref": "#/$defs/shown_as_written"
+              }
+            ]
           }
         },
         "ssh_key_setup": {
@@ -6724,28 +6786,48 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 800,
-          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$"
+          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$",
+          "allOf": [
+            {
+              "$ref": "#/$defs/shown_as_written"
+            }
+          ]
         },
         "firewall_guidance": {
           "description": "Which ports to open and from where.",
           "type": "string",
           "minLength": 1,
           "maxLength": 800,
-          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$"
+          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$",
+          "allOf": [
+            {
+              "$ref": "#/$defs/shown_as_written"
+            }
+          ]
         },
         "session_guidance": {
           "description": "When a dedicated session on the node fits better than an ephemeral cloud sandbox, and how to keep the server's state clean.",
           "type": "string",
           "minLength": 1,
           "maxLength": 800,
-          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$"
+          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$",
+          "allOf": [
+            {
+              "$ref": "#/$defs/shown_as_written"
+            }
+          ]
         },
         "teardown_command": {
           "description": "The exact command that destroys the server after agent_node_detach, so nothing bills silently.",
           "type": "string",
           "minLength": 1,
           "maxLength": 400,
-          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$"
+          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$",
+          "allOf": [
+            {
+              "$ref": "#/$defs/shown_as_written"
+            }
+          ]
         }
       },
       "required": [
@@ -6844,11 +6926,16 @@
           ]
         },
         "setup_label": {
-          "description": "What the link to `setup_url` says, where its site alone does not tell what opens (\"Proxmox API token guide\"): a noun phrase of at most 40 characters. Left out, the link says \"Open \" and the page's site.",
+          "description": "What the link to `setup_url` says, where its site alone does not tell what opens (\"Proxmox API token guide\"): a noun phrase of at most 40 characters, only with a `setup_url`. Left out, the link says \"Open \" and the page's site.",
           "type": "string",
           "minLength": 1,
           "maxLength": 40,
-          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$"
+          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$",
+          "allOf": [
+            {
+              "$ref": "#/$defs/shown_as_written"
+            }
+          ]
         },
         "instead": {
           "description": "The entry this one is taken for. `says` is a sentence that stops before that entry's name (\"To give agents a browser of their own instead, use\"); the page and the sheet end it with the name, as the link to its page. `id` is another integration, never this one.",
@@ -7068,6 +7155,20 @@
         "agent_hints"
       ],
       "allOf": [
+        {
+          "if": {
+            "type": "object",
+            "required": [
+              "setup_label"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "required": [
+              "setup_url"
+            ]
+          }
+        },
         {
           "if": {
             "type": "object",

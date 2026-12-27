@@ -88,7 +88,8 @@ test("popoutKeyOf reads the key back from a route, and nothing else is one", () 
   assert.equal(P.popoutKeyOf("#/deliverable/x?rev=3&note=n"), "deliverable:x");
   assert.equal(P.popoutKeyOf("#/page/x"), "deliverable:x");
   assert.equal(P.popoutKeyOf("#/t/thr_1/lineage"), "thread:thr_1");
-  for (const h of ["", "#/", "#/inbox", "#/inbox/notice/n1", "#/p/prj/board", "#/settings", "#/t/"]) assert.equal(P.popoutKeyOf(h), null, h);
+  assert.equal(P.popoutKeyOf("#/inbox/home/ask_1"), "ask:ask_1", "an ask open in Home's own Inbox");
+  for (const h of ["", "#/", "#/inbox", "#/inbox/notice/n1", "#/inbox/history", "#/p/prj/inbox/history", "#/inbox/home", "#/inbox/home/notice/n1", "#/inbox/home/history", "#/p/prj/board", "#/settings", "#/t/"]) assert.equal(P.popoutKeyOf(h), null, h);
   assert.equal(P.popoutKindOf("#/p/x/inbox/a"), "ask");
   assert.equal(P.popoutKindOf("#/files"), null);
   assert.deepEqual(P.POPOUT_KIND_WORD, { deliverable: "Deliverable", ask: "Inbox Ask", thread: "Thread" });

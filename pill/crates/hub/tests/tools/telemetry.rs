@@ -208,15 +208,26 @@ const NODE_ACTION_LABELS: &str = "crates/node/src/action_label.rs";
 /// (lowercase, as the scan compares): what a call to it is labelled.
 const POSTHOG_LABEL: &str = "\n    (\"posthog\", \"posthog\"),\n";
 
+/// The Vault's brand marks, which may name PostHog and Mixpanel as services
+/// a member keeps a key for: in the one line that lists such services.
+const VAULT_MARKS: &str = "client/app/src/settings/vaultMarks.tsx";
+
+/// That line, exactly and whole (lowercase, as the scan compares): the ids
+/// of the icons a saved key is shown with, by the first word of its name.
+const VAULT_NAMED_ALSO: &str = "\nconst named_also = [\"resend\", \"sentry\", \"posthog\", \"datadog\", \"airtable\", \"asana\", \"clickup\", \"zoom\", \"firebase\", \"netlify\", \"launchdarkly\", \"mixpanel\", \"amplitude\", \"replicate\", \"dropbox\", \"trello\", \"miro\", \"canva\", \"zendesk\", \"klaviyo\", \"splunk\", \"honeycomb\", \"buildkite\", \"circleci\", \"openbao\"] as const;\n";
+
 /// What a source file's scan passes over: in Codex's harness file, the line
 /// that switches its remote feature gates off; in the node's action labels,
-/// the line that spells the name of PostHog's catalog entry; and nothing
-/// else. Elsewhere, nothing.
+/// the line that spells the name of PostHog's catalog entry; in the Vault's
+/// brand marks, the line that lists the services known by name alone; and
+/// nothing else. Elsewhere, nothing.
 fn passed_over(rel: &Path) -> Vec<String> {
     if rel == Path::new(CODEX_HARNESS) {
         vec![CODEX_GATES_OFF.to_owned()]
     } else if rel == Path::new(NODE_ACTION_LABELS) {
         vec![POSTHOG_LABEL.to_owned()]
+    } else if rel == Path::new(VAULT_MARKS) {
+        vec![VAULT_NAMED_ALSO.to_owned()]
     } else {
         Vec::new()
     }
@@ -464,6 +475,42 @@ fn only_the_action_labels_name_posthog_in_the_node() {
     let text = std::fs::read_to_string(pill().join(NODE_ACTION_LABELS)).unwrap();
     assert_eq!(text.to_ascii_lowercase().matches(POSTHOG_LABEL).count(), 1, "in BRANDS: drop this once it is no longer listed");
     assert!(named(&text, &banned, &passed_over(labels)).is_empty());
+}
+
+/// The Vault's brand marks may name PostHog and Mixpanel in the one exact
+/// line that lists services known by name, and in no other way; no other
+/// file may hold that line.
+#[test]
+fn only_the_vault_s_marks_list_posthog_and_mixpanel_as_services() {
+    let banned = source_banned();
+    let marks = Path::new(VAULT_MARKS);
+    assert!(named(VAULT_NAMED_ALSO, &banned, &passed_over(marks)).is_empty(), "the line that lists them");
+    for (still, vendor) in [
+        ("\nconst NAMED_ALSO = [\"posthog\"] as const;\n", "posthog"),
+        ("\nconst OTHER = [\"resend\", \"mixpanel\"] as const;\n", "mixpanel"),
+        ("import posthog from \"posthog-js\";", "posthog-js"),
+        ("posthog.init(key, { api_host: host })", "posthog.init("),
+        ("fetch(\"https://us.i.posthog.com/capture/\")", "posthog.com"),
+        ("import mixpanel from \"mixpanel-browser\";", "mixpanel-browser"),
+        ("mixpanel.track(\"signup\")", "mixpanel.track("),
+        ("fetch(\"https://api-js.mixpanel.com/track/\")", "mixpanel.com"),
+    ] {
+        // Alone, and right after the line itself.
+        for text in [still.to_owned(), format!("{VAULT_NAMED_ALSO}{still}")] {
+            let hits = named(&text, &banned, &passed_over(marks));
+            assert!(hits.iter().any(|hit| hit == vendor), "found even in the Vault's marks: {text}: {hits:?}");
+        }
+    }
+    // The line with anything more on it is not that line.
+    let more = VAULT_NAMED_ALSO.replace("as const;\n", "as const; // and more\n");
+    assert_eq!(named(&more, &banned, &passed_over(marks)), ["posthog", "mixpanel"]);
+    for elsewhere in ["client/app/src/settings/Vault.tsx", "client/app/src/vaultMarks.tsx", "vaultMarks.tsx", NODE_ACTION_LABELS, CODEX_HARNESS] {
+        assert_eq!(named(VAULT_NAMED_ALSO, &banned, &passed_over(Path::new(elsewhere))), ["posthog", "mixpanel"], "found outside the Vault's marks: {elsewhere}");
+    }
+    // The real file holds the line once, and nothing else of the vendors.
+    let text = std::fs::read_to_string(pill().join(VAULT_MARKS)).unwrap();
+    assert_eq!(text.to_ascii_lowercase().matches(VAULT_NAMED_ALSO).count(), 1, "NAMED_ALSO changed: copy its line to VAULT_NAMED_ALSO, or drop this once it names neither");
+    assert!(named(&text, &banned, &passed_over(marks)).is_empty());
 }
 
 fn harness(name: &str) -> serde_json::Value {

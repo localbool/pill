@@ -17,7 +17,7 @@ import { Btn, Chip, Spin, toast } from "../kit";
 import { Ic, str } from "../ui";
 import { plainWords } from "../shell/refusals";
 import { spendCheck } from "../settings/integrations/api";
-import { SpendCardBadge } from "../settings/vaultParts";
+import { AskItem } from "../settings/vaultItem";
 import { moneyWords } from "../secret-form/vaultWords";
 import { VaultAnswer } from "./VaultUnlockPart";
 import type { VaultUnlockPartProps } from "./VaultUnlockPart";
@@ -265,10 +265,10 @@ export function VaultSpendPart(props: VaultUnlockPartProps): JSX.Element {
             </div>
           )}
         </For>
-        <div>
+        <div class="vt-spend-r">
           <dt>Card</dt>
           <dd>
-            <SpendCardBadge name={str(x().card)} />
+            <AskItem name={str(x().card)} kind="card" />
           </dd>
         </div>
       </dl>

@@ -57,7 +57,8 @@ import { SecretLeasePart } from "./SecretLeasePart";
 import { draftHeading, readOutwardDraft } from "./outwardDraft";
 import { readPreflight } from "./preflightApproval";
 import { leaseHeading, readSecretLease } from "./secretLease";
-import { SpendCardBadge, vaultLabel } from "../settings/vaultParts";
+import { vaultLabel } from "../settings/vaultParts";
+import { AskItem } from "../settings/vaultItem";
 import { SKIP, WORDS, fileSendLabel, pickedOf, stagedValue } from "./rowAnswer";
 import { sameContent } from "./sameContent";
 import type { Value } from "./when";
@@ -428,7 +429,7 @@ export function PartLead(props: { ask: Row; part: Row; id: string; disabled?: bo
               <div class="vt-spend-r">
                 <dt>Card</dt>
                 <dd>
-                  <SpendCardBadge name={str(s().card)} />
+                  <AskItem name={str(s().card)} kind="card" />
                 </dd>
               </div>
             </Show>

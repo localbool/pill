@@ -56,8 +56,8 @@ const CHECK = `(() => {
   const sent = all('.utx .ech[data-vault]');
   // Where words stand on their line (a chip that starts a line has what is before it on the last one: the nearer of two): a mark of no size put on it, and taken off.
   const line = (put) => { const m = document.createElement('span'); m.style.cssText = 'display:inline-block;width:0;height:0'; put(m); const y = m.getBoundingClientRect().bottom; m.remove(); return y; };
-  const metaTops = all('.vpk .vpk-t').map((t) => Math.round((t.querySelector('.vpk-k > span').getBoundingClientRect().top - t.getBoundingClientRect().top) * 2) / 2);
-  const find = all('.vpk .vpk-f input')[0], name = all('.vpk .vpk-r .pkn')[0], list = all('.vpk .vpk-s')[0];
+  const metaTops = all('.vpk .vi').map((t) => Math.round((t.querySelector('.vi-s > *').getBoundingClientRect().top - t.getBoundingClientRect().top) * 2) / 2);
+  const find = all('.vpk .vpk-f input')[0], name = all('.vpk .vpk-r :is(.pkn, .vi-t)')[0], list = all('.vpk .vpk-s')[0];
   const cutRow = list && list.scrollHeight > list.clientHeight + 1 ? all('.vpk .vpk-s .vpk-r').map((r) => list.getBoundingClientRect().bottom - r.getBoundingClientRect().top).filter((h) => h > 0 && h < 48)[0] ?? 0 : null;
   const pills = [...all('.vpk [role=option], .vt-add .u-btn, .vt-kinds, .vt-kinds > button'), ...chips];
   return {
@@ -68,7 +68,7 @@ const CHECK = `(() => {
     lined: pills.filter((b) => { const s = getComputedStyle(b); return (parseFloat(s.borderTopWidth) > 0 && !/, 0\\)$/.test(s.borderTopColor)) || /inset/.test(s.boxShadow); }).map((b) => named(b) + ': ' + getComputedStyle(b).borderTopWidth + ' ' + getComputedStyle(b).boxShadow),
     // (The kit's own buttons under a finger wear a clear border as their tap room: no line.)
     // Words cut in a control that must read whole.
-    cut: all('.vt-kinds > button, .vt-att, .vpk-k > span').filter((b) => b.scrollWidth > b.clientWidth + 1 && getComputedStyle(b).display !== 'inline').map(named),
+    cut: all('.vt-kinds > button, .vt-att, .vi-s > *').filter((b) => b.scrollWidth > b.clientWidth + 1 && getComputedStyle(b).display !== 'inline').map(named),
     segOver: (() => { const s = all('.vt-kinds')[0]; return s ? s.scrollWidth - s.clientWidth : 0; })(),
     chips: chips.map((c) => c.textContent),
     metaUneven: new Set(metaTops).size > 1 ? metaTops : null,
@@ -77,11 +77,11 @@ const CHECK = `(() => {
     sentOff: sent.map((c) => { const at = line((m) => c.querySelector('.echt').append(m)); return Math.round(Math.min(Math.abs(at - line((m) => c.before(m))), Math.abs(at - line((m) => c.after(m)))) * 2) / 2; }).filter((d) => d > 0.5),
     // The least room between two sent chips one under the other; null when none are.
     sentGap: (() => { const box = sent.map((c) => c.getBoundingClientRect()); const gaps = box.flatMap((a, i) => box.filter((b, j) => j !== i && b.top > a.top + 4 && Math.min(a.right, b.right) > Math.max(a.left, b.left)).map((b) => b.top - a.bottom)); return gaps.length ? Math.round(Math.min(...gaps) * 10) / 10 : null; })(),
-    lit: all('.vpk .vpk-r[data-highlighted] .pkn').map((r) => r.textContent),
+    lit: all('.vpk .vpk-r[data-highlighted] :is(.pkn, .vi-t)').map((r) => r.textContent),
     sentCovered: matchMedia('(pointer: coarse)').matches ? sent.filter((c) => { const r = c.getBoundingClientRect(); return [r.top + 2, r.bottom - 2].some((y) => [r.left + 12, (r.left + r.right) / 2, r.right - 12].some((x) => document.elementFromPoint(x, y)?.closest('.ech') !== c)); }).map(named) : [],
     raw: document.body.innerText.includes('[[pill:') || document.body.innerText.includes('pill-vault://'),
     left: document.querySelectorAll('.vpk').length - all('.vpk').length,
-    rows: all('.vpk .vpk-r .pkn').map((r) => r.textContent),
+    rows: all('.vpk .vpk-r :is(.pkn, .vi-t)').map((r) => r.textContent),
     picker: box('.vpk'), add: box('.vpk .vpk-add'), sheet: box('.vt-add'), save: box('.vt-add .u-sheet-f .u-btn'),
     attaches: all('.vt-att').length > 0,
     slash: all('.slp:not(.vpk) .sli-t').map((t) => t.textContent),

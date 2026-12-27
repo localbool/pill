@@ -6,6 +6,8 @@
 
 .cxm-layer{position:fixed;inset:0;z-index:2147483000;pointer-events:none;
   padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
+/* The menu and its card are pressed and read, never selected or dragged. */
+.cxm-layer,.cxm-layer *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-user-drag:none}
 
 /* The menu: fixed where the JS places it, hidden until it is (one frame), scrolling inside itself when taller. */
 .cxm{position:fixed;left:0;top:0;box-sizing:border-box;min-width:208px;max-width:min(320px,calc(100vw - 16px));
@@ -107,10 +109,24 @@ html[data-mode="paper"] .cxm-pv .cxm-chip{background:var(--u-float-step)}
 
 /* A held target gives a little before its menu opens; it lets go at once when the finger moves. */
 [data-ctx-pressing]{transform:scale(.985);transition:transform 260ms var(--u-ease);will-change:transform}
-/* The OS's own long-press callout never opens over a target the app's menu takes. */
-@media (pointer:coarse){
-  li.trw[data-row-id],li.swr[data-row-id],[data-thread-id],button[data-project],[data-deliverable],[data-entity][data-kind]{-webkit-touch-callout:none}
+/* The OS's own long-press callout never opens over a target the app's menu takes, and its long press picks no words
+   there: wherever a finger may press (`any-pointer`), so an iPad with a trackpad attached too. A file a notice shows
+   whole (`.akn-file`) has words to select (its pictures have none, and open the menu), and so has a live card (a pull
+   request's, a release's: `.dlc-live`), read and copied where it stands. So has the prose a chip stands in: a chip that
+   could not be selected would be left out of a copied message, so a chip is locked only while it is held (below). */
+@media (any-pointer:coarse){
+  li.trw[data-row-id],li.swr[data-row-id],[data-thread-id],button[data-project],[data-deliverable]:not(.akn-file){-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+  [data-deliverable] .dlc-live{-webkit-user-select:text;user-select:text}
+  [data-entity][data-kind],.akn-file :is(img,canvas,video){-webkit-touch-callout:none}
 }
+/* What a finger holds (`data-ctx-lock`, 160ms in, however tall it is) and, once its menu is up (`data-ctx-open`,
+   ContextMenuHost.tsx), the whole page: nothing is the device's to select or to lift. Held on past the menu's opening,
+   WebKit would wash the page in its selection and lift the row's own drag over the menu. The page is locked only then,
+   never as a finger lands (`data-ctx-hold` styles nothing): that restyles every element, and each tap and scroll begun
+   on a row would wait for it. WebKit's own long press comes after the menu does. `!important`: over every rule that
+   gives a surface its words or its drag. */
+[data-ctx-lock],[data-ctx-lock] *,
+:root[data-ctx-open],:root[data-ctx-open] *{-webkit-user-select:none!important;user-select:none!important;-webkit-touch-callout:none!important;-webkit-user-drag:none!important}
 
 /* Windows' forced colours drop the shadow and paint every surface Canvas: there the menu and the card keep a frame. */
 @media (forced-colors:active){.cxm,.cxm-pv{border:1px solid CanvasText}}

@@ -1,0 +1,147 @@
+/* An archive, open (ArchiveView.tsx): its list and the one file open of it. Tone parts the two, never a rule: the list
+   and both heads are on the panel, the file on the ground. The archive measures itself (`dlva`), and the open file's
+   pane is a surface of its own to what is drawn in it (`dlv`): a viewer's rules for a narrow surface read the pane's
+   width, never the archive's. Rows are the sidebar's soft rows, their height the kit's (44px under a finger). */
+
+.dla.dlva{position:relative;container:dlva/inline-size;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);overflow:hidden}
+.dlva[data-layout=split]{grid-template-columns:clamp(220px,32%,320px) minmax(0,1fr)}
+.dlva>*{min-width:0;min-height:0}
+.dlva.is-whole{align-content:center}
+.dlva[data-layout=one]>*{grid-area:1/1}
+
+.dlva-list{display:flex;flex-direction:column}
+/* The panel is under it all, and only what shows the ground paints it: a rounded corner of the well (ask-view.css) then
+   has the frame's tone behind it, never a sliver of the ground. */
+.dla.dlva:not(.is-whole),.dlva-list{background:var(--u-panel)}
+.dlva-list:not([data-on=panel])>:is(.dlva-rows,.dlva-facts){background:var(--u-ground)}
+/* Under the open file the list keeps its place and its scroll, out of sight and out of reach. */
+.dlva[data-covered]>.dlva-list{visibility:hidden}
+.dlva-preview{container:dlv/inline-size;display:flex;flex-direction:column;background:var(--u-panel)}
+
+.dlva-head{display:flex;flex:none;align-items:center;gap:8px;box-sizing:border-box;min-width:0;height:44px;padding:0 6px 0 12px;background:var(--u-panel);color:var(--u-text)}
+.dlva-head:has(>.dlva-contents){padding-inline-start:6px}
+.dlva-lhead{position:relative;padding:0 6px}
+.dlva-field{flex:1 1 auto;min-width:0}
+.dlva .dlva-field>input[type=search]{width:100%;min-width:0;padding-inline-start:32px}
+.dlva-ic,.dlva-lock{flex:none;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2)}
+.dlva-lock{width:14px;height:14px}
+
+/* The open file's name: its stem gives way, its ending stays; then its folder, cut at its start; then its size. */
+.dlva-title{display:flex;flex:0 1 auto;min-width:48px;margin:0;font:var(--u-t-name);white-space:nowrap;outline:0}
+.dlva-stem{overflow:hidden;text-overflow:ellipsis}
+.dlva-ext{flex:none}
+.dlva-path{flex:0 1000 auto;min-width:0;overflow:hidden;direction:rtl;text-align:end;text-overflow:ellipsis;white-space:nowrap;color:var(--u-text-2);font:var(--u-t-small)}
+.dlva-size{flex:none;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dlva-head>.dlva-size{margin-inline-end:auto}
+.dlva-dl[aria-disabled=true]{opacity:var(--u-dim,.45);cursor:progress}
+@container dlv (max-width:479px){
+  .dlva-path,.dlva-dl-w{display:none}
+  .dlva-dl{width:var(--u-tap,32px);min-width:var(--u-tap,32px);padding:0}
+}
+/* A card in the pane that holds a Download of its own leaves the head none: one, always. */
+.dlva-preview:has(.dlv-fallback-actions [data-download]) .dlva-dl{display:none}
+
+/* The open file's own tools, under its head. */
+.dlva-tools{display:flex;flex:none;align-items:center;justify-content:center;min-width:0;min-height:calc(var(--u-tap,32px) + 8px);padding:0 8px;background:var(--u-panel)}
+.dlva-tools:empty{display:none}
+.dlva-body{position:relative;flex:1 1 auto;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;background:var(--u-ground)}
+.dlva-body>*{min-width:0}
+/* Code paints itself on the panel, its box (`.pz-d`) and its lines in a shadow root of their own: here that is the list's
+   tone, and the two would run together, a short file's from its last line down. */
+.dlva-body .dla-code-host{--_rest:var(--u-ground);background-color:var(--u-ground)}
+.dlva-body .dla-code-host>diffs-container{--diffs-bg:var(--u-ground)}
+.dlva-card{align-self:center}
+.dlva-body>.dlv-fallback:not(.dlva-card){align-self:center;margin-block:auto}
+.dlva-bars{display:grid;gap:12px;align-content:start;padding:16px}
+.dlva.is-whole:has(.dlva-bars){align-content:start}
+.dlva-reading{align-self:start;padding:16px}
+.dlva-reading>.dlva-bars{padding:0}
+
+/* ---- the rows ---- */
+.dlva-rows{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding-block:4px;-webkit-user-select:none;user-select:none}
+.dlva-run{--_h:var(--u-row,32px);position:relative;height:calc(var(--_n)*var(--_h))}
+.dlva-run[data-flat]{--_h:var(--u-row-2,48px)}
+.dlva-row{position:absolute;inset-inline:4px;top:calc(var(--_i)*var(--_h));display:flex;align-items:center;gap:8px;box-sizing:border-box;height:var(--_h);padding-block:0;padding-inline:calc(8px + min(var(--_d),6)*16px) 8px;border-radius:var(--u-r-hover,8px);color:var(--u-text);font:var(--u-t-ui);cursor:pointer;-webkit-tap-highlight-color:transparent;outline:0}
+@container dlva (max-width:479px){.dlva-row{padding-inline-start:calc(8px + min(var(--_d),4)*16px)}}
+.dlva-chev{flex:none;width:16px;height:16px;margin-inline-end:-4px;color:var(--u-text-2)}
+.dlva-chev>.ic{display:block;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round;transition:rotate var(--u-fast) var(--u-ease-out)}
+.dlva-row[aria-expanded=true]>.dlva-chev>.ic{rotate:90deg}
+.dlva-row[aria-expanded=true]>.dlva-chev>.ic:is([dir=rtl],[dir=rtl] *){rotate:-90deg}
+.dlva-names{display:grid;flex:1 1 auto;min-width:0}
+.dlva-name,.dlva-in{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* A file's name gives way before its ending does. */
+.dlva-name:has(>.dlva-ext){display:flex}
+.dlva-in{color:var(--u-text-2);font:var(--u-t-small)}
+.dlva-row b{font-weight:650;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px}
+.dlva-row:is([data-noise],[data-link]) .dlva-name{color:var(--u-text-2)}
+.dlva-row[data-link]{cursor:default}
+.dlva-none{margin:0;padding:6px 12px;color:var(--u-text-2)}
+
+/* Pointed at, chosen, and where the keys are: each a tone of its own on either surface. Never the surface's pressed tone
+   (`--dlv-on`), on which a size in the second colour is too faint to read. */
+.dlva-list{--_hover:color-mix(in srgb,var(--u-text) 4%,var(--u-ground));--_chosen:var(--u-control-g);--_keys:color-mix(in srgb,var(--u-text) 10%,var(--u-ground));--_both:color-mix(in srgb,var(--u-text) 8%,var(--_chosen))}
+.dlva-list[data-on=panel]{--_hover:color-mix(in srgb,var(--u-text) 4%,var(--u-panel));--_chosen:var(--u-control);--_keys:color-mix(in srgb,var(--u-text) 10%,var(--u-panel))}
+html[data-mode="paper"] .dlva-list{--_both:color-mix(in srgb,var(--u-text) 14%,var(--u-ground))}
+/* Light's control is a step no longer than a row's hover on the panel (unified.css): the chosen takes twice that, as far
+   off the panel as Dark's is, and the keys go on from there. */
+html[data-mode="paper"] .dlva-list[data-on=panel]{--_chosen:color-mix(in srgb,var(--u-text) 8%,var(--u-panel));--_keys:color-mix(in srgb,var(--u-text) 14%,var(--u-panel));--_both:color-mix(in srgb,var(--u-text) 18%,var(--u-panel))}
+@media (hover:hover){.dlva-row:hover:not([aria-selected=true]){background-color:var(--_hover)}}
+.dlva-row:active:not([aria-selected=true]){background-color:var(--_hover)}
+.dlva-row[aria-selected=true]{background-color:var(--_chosen)}
+.dlva-row[aria-selected=true] .dlva-name{font-weight:600}
+.dlva-row:focus-visible:not([aria-selected=true]){background-color:var(--_keys)}
+.dlva-row:focus-visible[aria-selected=true]{background-color:var(--_both)}
+.dlva-row:focus-visible :is(.dlva-name,.dlva-in,.dlva-size){color:var(--u-text)}
+
+/* The figures: at the list's foot, or in its head where there are too few files to filter. */
+.dlva-facts{display:flex;flex:none;align-items:center;justify-content:space-between;gap:8px;box-sizing:border-box;min-width:0;min-height:28px;padding:0 6px 0 12px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.dlva-facts>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlva-lhead>.dlva-facts{flex:1 1 auto;padding:0 0 0 6px}
+/* The face's own word space is some 2px at this size: without more, figures side by side read as one run. */
+.dlva-sep{margin-inline:3px;white-space:pre}
+.dlva-hidden{flex:none;height:24px;min-width:0;padding:0 10px;background-color:var(--u-step);color:inherit;font:inherit}
+.dlva-facts:has(.dlva-hidden){min-height:36px}
+/* Beside the pill in a narrow split the folders give way, so the size is never cut. */
+@container dlva (max-width:899px){.dlva[data-layout=split] .dlva-facts:has(.dlva-hidden) .dlva-dirs{display:none}}
+.dlva-hidden:disabled{opacity:1}
+/* At the foot of a phone's Full screen the figures clear the home bar; the file's tools do once a file is open. */
+.dlv[data-placement=mobile]:not(:has(>.dlv-foot)) .dlva-list>.dlva-facts{padding-bottom:var(--u-safe-b,0px)}
+.dlv[data-placement=mobile]:not(:has(>.dlv-foot,>.dlv-bottom:not(:empty))):has(.dlva-list>.dlva-facts):not(:has(.dlva[data-covered])){padding-bottom:0}
+
+/* In an ask or a notice the list is the frame's own tone, and the open file the one well in it. */
+.akp-file[data-placement=panel] .dlva .dlva-body{border-start-start-radius:var(--_well-r);border-start-end-radius:var(--_well-r);border-end-start-radius:var(--_well-r)}
+
+@media (pointer:coarse){
+  /* 44px to press, 32px of it painted, as the tools under them are. */
+  .dlva-head{height:48px;padding-inline-end:0}
+  .dlva-lhead,.dlva-head:has(>.dlva-contents){padding-inline-start:0}
+  .dlva-head>.dla-tool{box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
+  .dlva .dlva-field>input[type=search]{box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
+  .dlva-field>.ic{inset-inline-start:16px}
+  .dlva-field>.dlv-clear{inset-inline-end:6px}
+  .dlva-facts{min-height:32px;padding-inline-end:0}
+  .dlva-lhead>.dlva-facts{padding-inline-start:12px}
+  .dlva-hidden{height:44px;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
+  .dlva-list>.dlva-facts:has(.dlva-hidden){min-height:44px}
+}
+
+/* One at a time: the file comes in from its side, the list back as it was. Neither holds its end (`both`): held, it keeps
+   a layer of its own for good, and Chrome leaves unpainted what that layer lies over, the corners the well's clip cuts
+   from it too, where the app's ground then shows through the pin. */
+@media (prefers-reduced-motion:no-preference){
+  .dlva[data-covered]>.dlva-preview{animation:dlva-in 160ms var(--u-ease)}
+  .dlva[data-layout=one]:not([data-covered])>.dlva-list{animation:dlva-back 120ms var(--u-ease-out)}
+}
+@keyframes dlva-in{from{opacity:0;translate:16px 0}}
+@keyframes dlva-back{from{opacity:0}}
+.dlva-preview:is([dir=rtl],[dir=rtl] *){animation-name:dlva-in-rtl!important}
+@keyframes dlva-in-rtl{from{opacity:0;translate:-16px 0}}
+
+/* ---- a card's crop: the names at its top, whole rows and columns of them alone, down each first ---- */
+.dlva-crop{box-sizing:border-box;height:100%;padding:12px 16px;overflow:hidden;background:var(--u-panel);color:var(--u-text)}
+.dlva-crop>.dlva-bars{padding:0}
+.dlva-crop-facts{margin:0 0 4px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.dlva-crop-names{display:block;columns:132px;column-gap:12px;column-fill:auto;height:104px;margin:0;padding:0;overflow:hidden;list-style:none}
+.dlva-crop-names>li{display:flex;align-items:center;gap:8px;min-width:0;height:26px;break-inside:avoid;font:var(--u-t-ui)}
+.dlva-crop-names>li>bdi{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.phn .dlva-crop-names{height:78px}

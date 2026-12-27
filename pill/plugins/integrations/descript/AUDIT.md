@@ -1,6 +1,6 @@
 # Audit: Descript (`dev.pill.descript`)
 
-Audited 2026-12-18. Discovery endpoints read live from a clean cloud sandbox and again from a second network; manifest checks ran in a clean cloud sandbox.
+Audited 2026-12-18; updated 2026-12-27 (`0.1.1`: `token_audiences`). Discovery endpoints read live from a clean cloud sandbox and again from a second network; manifest checks ran in a clean cloud sandbox.
 
 | | |
 |---|---|
@@ -22,6 +22,14 @@ Descript has no CLI. Its public API is in early access and asks for a personal t
 - RFC 9728 metadata: `resource` `https://api.descript.com/v2/mcp` (exact), `authorization_servers` `["https://auth.descript.com"]`, `scopes_supported` `openid`, `profile`, `offline_access`, `mcp:call_tool`, `mcp:full_access`.
 - RFC 8414 metadata at `https://auth.descript.com/.well-known/oauth-authorization-server`: issuer `https://auth.descript.com` (matches exactly); authorize on `https://web.descript.com/authorize`, token `https://auth.descript.com/v1/oauth2/token`, register `https://auth.descript.com/v1/oauth2/register`; PKCE `S256`; client ID metadata documents and dynamic registration both offered; token endpoint auth `none`, `client_secret_basic` or `client_secret_post`.
 - `permissions.network`: `api.descript.com`, `auth.descript.com`, `web.descript.com`.
+
+## Access token audience (2026-12-27)
+
+- **What a live sign-in gave.** After consent, Descript's access token was a JWT whose `aud` was `project-live-ecb24d2f-9e61-422b-b168-571539b9acc5`, not the `resource` Pill asked for (`https://api.descript.com/v2/mcp`), so `0.1.0` refused it ("the access token is for another audience").
+- **Whose name it is.** Descript signs in through Stytch Connected Apps, whose access tokens name the Stytch project's ID in `aud` and the project's own domain in `iss` ([Stytch's token reference](https://stytch.com/docs/api-reference/b2b/api/connected-apps/tokens/connected-app-access-token-object)). The ID is Descript's live project, the same for every member and every client of it.
+- **What Pill takes.** `token_audiences` lists that ID alone. It is a name, not an address, so the hub takes it from a built-in's manifest only, byte for byte, and only in a token whose `iss` is the issuer found at sign-in, `https://auth.descript.com` (read again 2026-12-27: unchanged). With another `iss`, or none, it is refused. A token naming the server's own address would still pass.
+- **What it does not show.** The ID names Descript's project, not this server: the hub cannot tell a token for the MCP server from one for another service of the same project. Descript's server makes that check.
+- **If Descript moves to another Stytch project**, `aud` changes and sign-ins are refused again until this entry is updated.
 
 ## Runtime review
 
@@ -47,4 +55,5 @@ One poll every 30 s: `job.status_changed`, `wait_for_job` `{job_id, wait_seconds
 
 ## Known gaps
 
+- The `iss` of a signed-in token was not recorded: the refusal names `aud` alone. `https://auth.descript.com` is what Descript's metadata and Stytch's reference say it is. A sign-in on `0.1.1` is still to be run to confirm it, and a renewal after it.
 - `tools/list` and its annotations are served only after sign-in. A signed-in check with a Descript account is still to be run, to confirm which tools are annotated read-only.

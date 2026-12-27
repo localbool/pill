@@ -75,7 +75,9 @@
 //      planVerification): tsc + vite build + touched/related node tests for
 //      `pill/client/*`, pill/agent-skill's `npm test` when what its
 //      committed pill-agent.mjs is built from changed (touchesAgentSkill),
-//      the offline integrations audit and roster check, the
+//      the brand icon gate (check-brand-icons.mjs) when anything it reads
+//      changed (touchesBrandIcons), the offline integrations audit and
+//      roster check, the
 //      scripts' own tests, pill/e2e/test/pill-deploy.test.mjs when a file in
 //      PILL_DEPLOY_SURFACE changed (the train gates it before main moves; CI
 //      runs it after), the prebuilt Office and PDF WASMs' SHA256SUMS + SOURCES
@@ -165,6 +167,8 @@ import { constants as osConstants, hostname, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { drawingsIn } from "../../assets/brand/icon-system/tools/drawings.mjs";
+
 export const LOCKS = Object.freeze({ "main-push": 15957, A: 15958, B: 15959, C: 15961, "C-leaf": 32115 });
 export const LANES = Object.freeze(["A", "B", "C", "C-leaf"]);
 /** Lanes C and C-leaf fill up to 8 disjoint branches; selectDynamicBatch caps a hot batch at HOT_MAX_BATCH. */
@@ -244,6 +248,9 @@ export const PDF_WASM_PREBUILT = "pill/client/app/src/deliverables/pdf/wasm/";
 export const PDF_FONT_PINS = "pill/crates/pdf-wasm/scripts/pack-assets.py";
 /** Holds the licence texts and notices the client ships to their sources (`--check`: offline, no build). */
 export const CLIENT_LICENSES = "pill/scripts/client-licenses.mjs";
+/** The brand icon gate every release runs, and the list of drawings that may stay outside the sprite, file by file. */
+export const BRAND_ICONS = "pill/scripts/check-brand-icons.mjs";
+export const BRAND_ICONS_OUTSIDE = "assets/brand/icon-system/inventory/outside-sprite.json";
 const PRIORITY_RANK = { p0: 0, p1: 1, p2: 2 }; // unlabelled ranks 3, p3 and lower after it
 /** Labels a coordinator puts on a root to keep it out of a batch for now. */
 export const HOLD_LABELS = Object.freeze(["hold", "release_hold", "release_gate", "merge_after"]);
@@ -1350,7 +1357,7 @@ export const FRAME_TEST = Object.freeze({ test: "test/iframe-permissions.test.mj
  *   exists(path), readJson(path), listDir(path), readText(path)
  * Returns [{ name, cwd, cmd, keys, pkg?, forceCi? }] (cwd repository-relative).
  * `keys` name what a step covers, to tell whether two changes need the same
- * checks: `js:<pkg>` (pill/agent-skill's too), `mobile:pill/mobile`, `integrations`, `scripts:*`,
+ * checks: `js:<pkg>` (pill/agent-skill's too), `mobile:pill/mobile`, `brand-icons`, `integrations`, `scripts:*`,
  * `e2e:pill-deploy`, `rust:<workspace>` (a whole workspace, since a crate is
  * checked against its dependencies). A JS step's install is the verifier's (prepareNodeModules);
  * `forceCi` asks for a fresh one. A crate is touched by any file inside it
@@ -1462,9 +1469,12 @@ export function planVerification(files, fs, plan = {}) {
     add({ name: `${AGENT_SKILL_PKG}: check`, cwd: AGENT_SKILL_PKG, cmd: "npm test", pkg: AGENT_SKILL_PKG, forceCi, prepPkgs: [AGENT_SKILL_PKG], keys: [`js:${AGENT_SKILL_PKG}`] });
   }
 
+  // The brand icon gate, whole, as CI and every release run it: an icon off its master is stopped here, not at a release.
+  if (fs.exists(BRAND_ICONS) && touchesBrandIcons(files, fs)) add({ name: "brand icons: every icon and mark as its master", cwd: ".", cmd: `node ${sh(BRAND_ICONS)}`, keys: ["brand-icons"] });
+
   // Integrations: offline audit + roster agrees with the manifests.
   if (touchesIntegrations(files) || files.some((f) => GENERATED_PATHS.includes(f))) {
-    if (fs.exists("pill/scripts/audit-integrations.mjs")) add({ name: "integrations: offline audit", cwd: ".", cmd: "node pill/scripts/audit-integrations.mjs --offline", keys: ["integrations"] });
+    if (fs.exists("pill/scripts/audit-integrations.mjs")) add({ name: "integrations: offline audit", cwd: ".", cmd: "node pill/scripts/audit-integrations.mjs --offline --require-icons", keys: ["integrations"] });
     if (fs.exists(ROSTER_GEN)) add({ name: "integrations: roster.gen.ts check", cwd: ".", cmd: `node ${ROSTER_GEN} --check`, keys: ["integrations"] });
   }
 
@@ -1792,6 +1802,7 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["crates/harness/src/acp/mod.rs", ["pill/crates/hub"]],
   ["crates/harness/src/muse/normalize.rs", ["pill/crates/node"]],
   ["crates/harness/src/pi/mod.rs", ["pill/crates/hub"]],
+  ["crates/harness/src/watchdog.rs", ["pill/crates/hub"]],
   ["crates/harness/tests/fixtures/", ["crates/engine", "crates/voice-media"]],
   // zeron-harness checks a PDF with pill-files' own inspector (#[path], MM-2).
   ["pill/crates/files/src/pdf_facts.rs", ["crates/harness"]],
@@ -1907,7 +1918,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/integrations/telegram/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/integration_manifest.rs"]],
   ["pill/plugins/integrations/todoist/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_suggest.rs"]],
   ["pill/plugins/integrations/uber/pill-plugin.json", ["pill/crates/hub/tests/integration_subscriptions.rs"]],
-  ["pill/plugins/integrations/vdirsyncer/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
+  ["pill/plugins/integrations/vdirsyncer/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/wacli/", ["pill/crates/plugin/tests/tier_runtime.rs"]],
   ["pill/plugins/integrations/wacli/pill-plugin.json", ["pill/crates/hub/tests/integration_subscriptions.rs"]],
   ["pill/plugins/integrations/your-browser/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/a3b2_profiles.rs"]],
@@ -1937,6 +1948,9 @@ export const RUNTIME_READS_LEFT_TO_CI = Object.freeze([
   // is RUNTIME_READS'.
   ["pill/plugins", "*", "the built-in catalog, read whole"],
   ["pill/plugins/integrations", "*", "the built-in integrations, read whole"],
+  ["pill/client/app/src/settings/integrations/roster.gen.ts", ["pill/crates/hub/src/integrations.rs"], "written from every built-in's manifest, so as they are"],
+  // Joined with install.sh and install.ps1 alone, which COMPILED_IN_ELSEWHERE plans pill-release for.
+  ["pill/scripts", ["pill/crates/release/tests/cli.rs"], "the installers' folder"],
   // A root joined with a computed path or walked whole: no one file to plan it for.
   ["", ["crates/harness/tests/harness_contracts.rs", "crates/harness/tests/harness_smoke_live.rs", "pill/crates/node/tests/brand_guard.rs"], "the repository, walked or joined with a computed path"],
   ["pill", ["pill/crates/hub/tests/tools/telemetry.rs", "pill/crates/plugin/tests/schema_validation.rs"], "pill/, walked or joined with a computed path"],
@@ -2208,6 +2222,37 @@ export function touchesClientLicenses(files) {
       f.startsWith("pill/client/app/public/licenses/") ||
       /^pill\/(?:client\/app\/(?:public|src\/deliverables\/office)\/fonts|crates\/pdf-wasm\/assets(?:\/stamp-fonts)?)\/(?:OFL|LICENSE)-[^/]+\.txt$/.test(f),
   );
+}
+
+/** What the brand icon gate reads whole, folder by folder, with the tools it runs. */
+const BRAND_ICON_PATHS = Object.freeze([
+  "assets/brand/",
+  "pill/client/app/",
+  "pill/mobile/",
+  "pill/desktop/",
+  "pill/plugins/",
+  "pill/crates/hub/src/in_app.rs",
+  "pill/crates/hub/stock_views/",
+  "pill/crates/release-sign/src/",
+  "pill/docs/plugins/pill-plugin.schema.json",
+  "pill/scripts/audit-integrations.mjs",
+  BRAND_ICONS,
+]);
+/** Where it looks for drawings in code that seldom holds any: such a file counts only when it draws, or did. */
+const BRAND_ICON_CODE = Object.freeze(["pill/crates/hub/src/", "pill/crates/node/src/"]);
+
+/**
+ * Whether the brand icon gate could answer otherwise for `files`: anything in BRAND_ICON_PATHS, and of the hub's and the
+ * node's own code only a file the audit itself finds a drawing in (drawingsIn, of any kind; an .svg is one whole), or
+ * that BRAND_ICONS_OUTSIDE names (its drawing may have just gone). So most Rust batches neither run it nor share its
+ * key with a web one (reverifyOverlap).
+ */
+export function touchesBrandIcons(files, fs) {
+  if (files.some((f) => BRAND_ICON_PATHS.some((p) => (p.endsWith("/") ? f.startsWith(p) : f === p)))) return true;
+  const code = files.filter((f) => BRAND_ICON_CODE.some((p) => f.startsWith(p)));
+  if (code.length === 0) return false;
+  const outside = fs.readText(BRAND_ICONS_OUTSIDE) || "";
+  return code.some((f) => f.endsWith(".svg") || outside.includes(`"${f}"`) || drawingsIn(f, fs.readText(f) || "").length > 0);
 }
 
 /**

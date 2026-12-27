@@ -7,6 +7,7 @@
 import type { Row } from "@pill/sync";
 import { APPROVABLE, choicesOf, optionLabel, recommendationOf } from "./quick";
 import type { QuickStep } from "./quick";
+import { matchesInboxScope } from "./inboxScope";
 import { activePartIds } from "./when";
 import { isLinkSpendPart } from "./spendApproval";
 import { OUTWARD_ROW } from "./outwardDraft";
@@ -407,13 +408,13 @@ export const listedNotice = (n: Row): boolean => {
 };
 
 /**
- * How many listed notices the device holds in a scope (`where`, a project; none: every place), as the hub's page of
+ * How many listed notices the device holds in a scope (`where`, a project or Home; none: every place), as the hub's page of
  * notices counts them: the hub's own alerts and past notices left in the copy never count, so they never make a
  * phantom "Load more" nor hide one that loads real notices. One dismissed here and held back until the hub says so
  * is still listed, and counts.
  */
 export const listedNoticesHeld = (rows: readonly Row[], where: string | null | undefined, projectOf: (n: Row) => string): number =>
-  rows.filter((n) => listedNotice(n) && (!where || projectOf(n) === where)).length;
+  rows.filter((n) => listedNotice(n) && matchesInboxScope(projectOf(n), where)).length;
 
 /**
  * A notice's words as one plain line: what names it where it has to be named. Each line read as the Inbox's row reads

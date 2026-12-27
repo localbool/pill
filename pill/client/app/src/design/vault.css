@@ -510,15 +510,13 @@ textarea.vf-in.u-input {
 .vt-last4 {
   font-variant-numeric: tabular-nums;
 }
-.vt-spend {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
+/* A card a purchase names, on its own line over the answers, or on its row among the facts. */
 .vt-spend-l {
   margin: 0 0 8px;
+}
+/* What the row is called on the card's middle, not on its first line. */
+.kv > .vt-spend-r.vt-spend-r {
+  align-items: center;
 }
 .vt-spend-r > dd {
   display: flex;
@@ -531,15 +529,6 @@ textarea.vf-in.u-input {
    no status dot, no mid-dot. A state is a word, in the fault's colour only when something is wrong, so a vault with
    nothing wrong in it has no colour at all. Targets are 44px with a finger; nothing scrolls sideways at 390. */
 
-.vt-root {
-  container: vt-root / inline-size;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-content: start;
-  width: 100%;
-  max-width: 1040px;
-  min-width: 0;
-}
 .vt-col {
   container: vt-col / inline-size;
   display: grid;
@@ -595,125 +584,14 @@ html[data-mode="paper"] .vt-site > svg {
   height: 14px;
 }
 
-/* ── the first page: the search and Add, the tabs, the strip, the ledger ─────────────────────────────────────── */
-.vt-top {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-.vt-top > .u-search {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.vt-top > .u-btn {
-  flex: none;
-}
-html[data-u-at="phone"] .vt-top {
-  gap: 8px;
-}
-.vt-bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  margin-top: 16px;
-}
-.vt-bar > .vt-tabs {
-  flex: 0 1 auto;
-}
-.vt-bar > :is(.vt-filter-d, .vt-on) {
-  flex: none;
-  margin-inline-start: auto;
-}
-.vt-filter-d.u-btn {
-  color: var(--u-text-2);
-}
-/* The filter in force: its name, and the press that lets it go. */
-.vt-on {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 240px;
-  min-height: var(--u-tap);
-  padding: 0 8px 0 12px;
-  border: 0;
-  border-radius: var(--u-r-pill);
-  background: var(--u-step);
-  color: var(--u-text);
-  font: var(--u-t-ui);
-  cursor: pointer;
-}
-.vt-on:is([dir="rtl"], [dir="rtl"] *) {
-  padding: 0 12px 0 8px;
-}
-.vt-on > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.vt-on > .u-ic {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  color: var(--u-text-2);
-}
-@media (pointer: coarse) {
-  .vt-on {
-    min-height: 44px;
-  }
-}
-/* In a narrow column the way to one source's entries is an icon by the search, so the tabs have the row to
-   themselves; one in force goes under them. */
-.vt-top > .vt-filter-b {
-  display: none;
-}
-@container vt-root (max-width: 619px) {
-  .vt-top > .vt-filter-b {
-    display: grid;
-    margin-inline: -6px;
-  }
-  .vt-bar > .vt-filter-d {
-    display: none;
-  }
-  .vt-bar {
-    flex-wrap: wrap;
-  }
-  .vt-bar > .vt-tabs {
-    flex: 1 1 100%;
-  }
-  .vt-bar > .vt-on {
-    margin-inline-start: 0;
-    max-width: 100%;
-  }
-}
-/* On a phone the five tabs fit one line with no counts. */
-html[data-u-at="phone"] {
-  .vt-bar {
-    gap: 8px;
-    margin-top: 8px;
-  }
-  .vt-bar > .vt-tabs {
-    gap: 0;
-    justify-content: space-between;
-  }
-  .vt-tab {
-    min-width: 52px;
-    justify-content: center;
-  }
-  .vt-tab-n {
-    display: none;
-  }
-}
-
+/* ── over a list: what needs its owner (the table itself is vault-list.css) ──────────────────────────────────── */
 /* One quiet strip: whose, what, and the press that helps. */
 .vt-strip {
   display: flex;
   align-items: center;
   gap: 12px;
   min-width: 0;
-  margin-top: 16px;
+  margin-top: 8px;
   padding: 12px 16px;
   border-radius: var(--u-r-window);
   background: var(--u-step);
@@ -795,12 +673,11 @@ html[data-u-at="phone"] .vt-strip[data-vault="connect"] > .vt-strip-m {
   color: var(--u-fault);
 }
 
-/* The ledgers: every fact on a line of its own down the page. The columns hold their widths under every tab, so
-   nothing shifts from one to the next; the name takes what is left. */
-.vt-table tbody > tr > :is(th, td) {
+/* The password managers, a table of their own: every fact on a line down the page, the name taking what is left. */
+.vt-table-src tbody > tr > :is(th, td) {
   height: 48px;
 }
-.vt-table td {
+.vt-table-src td {
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -816,9 +693,6 @@ html[data-u-at="phone"] .vt-strip[data-vault="connect"] > .vt-strip-m {
   .vt-name.us-table-b {
     min-height: 44px;
   }
-}
-.vt-src-st {
-  display: none;
 }
 .vt-name-t {
   display: grid;
@@ -839,29 +713,6 @@ html[data-u-at="phone"] .vt-strip[data-vault="connect"] > .vt-strip-m {
   color: var(--u-text-2);
   font: var(--u-t-small);
 }
-.vt-c-acc {
-  min-width: 232px;
-  max-width: 232px;
-}
-.vt-c-det {
-  min-width: 176px;
-  max-width: 176px;
-}
-.vt-c-code {
-  min-width: 44px;
-}
-.vt-c-code > .u-ic {
-  display: block;
-  width: 16px;
-  height: 16px;
-}
-.vt-c-src {
-  min-width: 196px;
-  max-width: 196px;
-}
-.vt-c-st {
-  min-width: 96px;
-}
 .vt-c-from {
   min-width: 176px;
 }
@@ -876,47 +727,22 @@ html[data-u-at="phone"] .vt-strip[data-vault="connect"] > .vt-strip-m {
 .vt-table-src .vt-c-st {
   min-width: 160px;
 }
-.vt-src {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
 .vt-src-t {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 @container vt-root (max-width: 939px) {
-  .vt-name-s {
-    display: block;
-  }
-  /* With no account, what stands in the next column is not said twice. */
-  .vt-name-s[data-alone] {
-    display: none;
-  }
-  .vt-table .vt-c-acc {
-    display: none;
-  }
-  .vt-table tbody > tr > :is(th, td) {
+  .vt-table-src tbody > tr > :is(th, td) {
     height: 56px;
   }
 }
 @container vt-root (max-width: 619px) {
-  .vt-table :is(.vt-c-det, .vt-c-from, .vt-c-last) {
+  .vt-table-src :is(.vt-c-from, .vt-c-last) {
     display: none;
   }
-  .vt-name-s[data-alone] {
+  .vt-name-s {
     display: block;
-  }
-  .vt-table:not(.vt-table-src) :is(.vt-c-code, .vt-c-st) {
-    display: none;
-  }
-  .vt-src:has(+ .vt-src-st) {
-    display: none;
-  }
-  .vt-src-st {
-    display: inline;
   }
   .us-table :is(th, td).vt-c-n {
     padding-inline-end: 24px;
@@ -930,28 +756,6 @@ html[data-u-at="phone"] .vt-strip[data-vault="connect"] > .vt-strip-m {
   gap: 12px;
   min-width: 0;
 }
-.vt-pl-a {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* A phone row's name and whose agent made it: the chip goes whole to the next line where both do not fit one. */
-.vt-nc {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 8px;
-  min-width: 0;
-}
-.vt-nc > .vt-author.u-chip {
-  height: 20px;
-  max-width: 100%;
-}
-.vt-nc-t {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
 .vt-val {
   color: var(--u-text-2);
   font: var(--u-t-val);
@@ -961,13 +765,12 @@ html[data-u-at="phone"] .vt-strip[data-vault="connect"] > .vt-strip-m {
 .vt-head {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
   min-width: 0;
 }
 .vt-head-t {
   display: grid;
   flex: 1;
-  gap: 2px;
   min-width: 0;
 }
 .vt-head-n {
@@ -985,24 +788,18 @@ html[data-u-at="phone"] .vt-strip[data-vault="connect"] > .vt-strip-m {
   color: var(--u-text-2);
   font: var(--u-t-ui);
 }
+/* What is done to it, on its name's own middle: never a line over it. A bare mark ends where the pills under it do: its own
+   box reaches past the edge, by the room round the mark. */
 .vt-head-a {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 8px;
 }
-html[data-u-at="phone"] .vt-head {
-  flex-wrap: wrap;
-  gap: 12px;
+.vt-head-a:has(> .u-ib:last-child) {
+  margin-inline-end: calc((var(--u-ic) - var(--u-tap)) / 2);
 }
-html[data-u-at="phone"] .vt-head-t {
-  flex: 1 1 calc(100% - 56px);
-}
-html[data-u-at="phone"] .vt-head-a:not(:empty) {
-  flex: 1 1 100%;
-}
-html[data-u-at="phone"] .vt-head-a > .u-btn {
-  flex: 1;
+.vt-head-a > .u-btn {
+  margin-inline-start: 8px;
 }
 
 /* Four figures in one strip, each its name over its value, on one quiet panel. */
@@ -1064,16 +861,6 @@ dl.vt-stats.vt-stats {
     color: var(--u-text);
   }
 }
-/* Where a login came from is a name, not a figure: it has the room of one, or a row of two. */
-dl.vt-stats.vt-stats[data-vault="provenance"] {
-  grid-template-columns: minmax(0, 1.6fr) repeat(3, minmax(0, 1fr));
-}
-@container vt-col (max-width: 559px) {
-  dl.vt-stats.vt-stats[data-vault="provenance"] {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 14px 16px;
-  }
-}
 @container vt-col (max-width: 399px) {
   dl.vt-stats.vt-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1087,24 +874,22 @@ dl.vt-stats.vt-stats[data-vault="provenance"] {
   }
 }
 
-/* A thing's facts: every value starts on one edge, on a phone too. */
+/* A thing's facts, on three edges: every name on the start one, every value on the next, and what a press does with a value
+   (Copy, Edit, Replace) on the end one, each pill as wide as the others. */
 dl.vt-facts.vt-facts {
   display: grid;
-  gap: 10px;
-  margin: 24px 0 0;
+  gap: 0;
+  margin: 16px 0 0;
+}
+dl.vt-facts + dl.vt-facts.vt-facts {
+  margin-top: 0;
 }
 .vt-facts > div {
   display: grid;
-  grid-template-columns: 148px minmax(0, 1fr);
-  gap: 16px;
-}
-/* A chip's room over and under its word is taken back, so it stands on its name's line and the facts keep one step. */
-.vt-facts dd:has(> .vt-kind) {
-  display: flex;
-}
-.vt-facts .vt-kind.u-chip {
-  margin-block: -2px;
-  color: var(--u-text);
+  grid-template-columns: 112px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 16px;
+  min-height: 40px;
 }
 .vt-facts dt {
   color: var(--u-text-2);
@@ -1115,22 +900,31 @@ dl.vt-facts.vt-facts {
   overflow-wrap: anywhere;
   color: var(--u-text);
 }
-html[data-u-at="phone"] .vt-facts > div {
-  grid-template-columns: 112px minmax(0, 1fr);
+.vt-facts .vt-fact-v {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 12px;
 }
-/* On a phone the facts are one soft panel, as every list of Settings is there, and where a login came from is the next. */
-html[data-u-at="phone"] dl.vt-facts.vt-facts {
-  --u-step: var(--u-control);
-  padding: 14px 16px;
-  border-radius: var(--u-r-window);
-  background: var(--u-panel);
+.vt-facts .vt-fact-e {
+  display: grid;
+  justify-items: center;
+  width: 80px;
 }
-html[data-u-at="phone"] .vt-facts + dl.vt-stats.vt-stats {
-  margin-top: 8px;
+.vt-fact-e > .u-btn {
+  justify-content: center;
+  width: 100%;
+  padding-inline: 8px;
+}
+@media (pointer: coarse) {
+  .vt-facts > div {
+    min-height: 48px;
+  }
 }
 .vt-nm {
-  color: var(--u-text-2);
+  color: var(--u-text);
   font: var(--u-t-code);
+  font-variant-ligatures: none;
 }
 /* Who made or wrote a secret (AVW-2): a chip, a name and a time, then its thread, each a token that wraps. */
 .vt-author.u-chip {
@@ -1165,22 +959,20 @@ html[data-u-at="phone"] .vt-facts + dl.vt-stats.vt-stats {
 .vt-by > .ech {
   min-height: 24px;
   max-width: min(100%, 280px);
-  padding: 0 10px 0 8px;
+  padding-block: 0;
+  padding-inline: 8px 10px;
   border-radius: var(--u-r-pill);
   background: var(--u-step);
   color: var(--u-text);
   font: var(--u-t-small);
 }
-/* Under a finger the thread's chip is 32 tall and reaches 6 over and under itself (inline-composer.css, `.ech::after`):
-   the fact after it stands clear of that. */
+/* Under a finger the thread's chip is 32 tall and reaches 6 over and under itself (inline-composer.css, `.ech::after`),
+   within its fact's own row. */
 @media (pointer: coarse) {
   .vt-by > .ech {
     min-height: 32px;
     margin-block: -4px;
     padding-inline: 10px 12px;
-  }
-  div:where(.vt-facts > *):not(:last-child):has(.vt-by > .ech) {
-    margin-bottom: 14px;
   }
 }
 /* In a narrow column the thread goes under who and when, nearer to them than to the next fact. After the finger's rules:
@@ -1194,8 +986,12 @@ html[data-u-at="phone"] .vt-facts + dl.vt-stats.vt-stats {
   .vt-by > .ech {
     margin-block: 0;
   }
-  div:where(.vt-facts > *):not(:last-child):has(.vt-by > .ech) {
-    margin-bottom: 8px;
+  .vt-facts > .vt-fact-tall {
+    align-items: start;
+    padding-block: 8px;
+  }
+  .vt-facts > .vt-fact-tall > dt {
+    padding-top: 2px;
   }
 }
 .vt-ver {
@@ -1211,7 +1007,6 @@ html[data-u-at="phone"] .vt-facts + dl.vt-stats.vt-stats {
 }
 .vt-set-l > .vt-was {
   margin-top: 3px;
-  padding-inline-start: 38px;
 }
 .vt-was > span {
   min-width: 0;
@@ -1233,33 +1028,27 @@ dl.vt-facts.vt-re > div,
 html[data-u-at="phone"] dl.vt-facts.vt-re > div {
   grid-template-columns: 96px minmax(0, 1fr);
 }
-.vt-sites {
-  display: grid;
-  gap: 2px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
 .vt-sealed {
   display: flex;
   align-items: center;
   gap: 6px;
   color: var(--u-text-2);
 }
-/* Its lock's own room taken back, so it starts on the edge the words under it do. */
 .vt-sealed > .u-ic {
   width: 14px;
   height: 14px;
   stroke-width: var(--ic-w-s, 2.25);
-  margin-inline-start: -2px;
 }
-.vt-col > * + .us-sec {
-  margin-top: 36px;
+.vt-detail {
+  min-width: 0;
+}
+:is(.vt-col, .vt-detail) > * + .us-sec {
+  margin-top: 28px;
 }
 .vt-col > .us-danger {
   margin-top: 36px;
 }
-html[data-u-at="phone"] .vt-col > * + :is(.us-sec, .us-danger) {
+html[data-u-at="phone"] :is(.vt-col, .vt-detail) > * + :is(.us-sec, .us-danger) {
   margin-top: 32px;
 }
 
@@ -1285,8 +1074,19 @@ html:not([data-u-at="phone"]) .vt-col .us-rows:not(.us-checks) .us-row > .us-row
   stroke-width: var(--ic-w, 2);
   margin-inline: 0;
 }
-.vt-set-r[data-sub] {
-  padding-inline-start: 16px;
+/* What belongs to the row over it (a grant's limit) stands on the same two edges, its name the quieter ink, and nearer to
+   that row than to the next: whose it is, is seen before it is read. */
+.vt-set-r[data-sub] .vt-set-n {
+  color: var(--u-text-2);
+}
+.vt-set > li[data-limit] > .vt-set-r {
+  min-height: 40px;
+  padding-top: 0;
+}
+/* Who may use it: a name on the start edge, its control filling one track to the end one, and nothing under a name but
+   what a card is. */
+.vt-grants .vt-set-l {
+  overflow: hidden;
 }
 .vt-set-t {
   display: grid;
@@ -1311,9 +1111,6 @@ html:not([data-u-at="phone"]) .vt-col .us-rows:not(.us-checks) .us-row > .us-row
   gap: 8px;
   max-width: 100%;
 }
-.vt-x.u-ib {
-  margin-inline-end: -8px;
-}
 .vt-add-li {
   padding-block: 6px;
 }
@@ -1332,9 +1129,13 @@ html[data-u-at="phone"] .vt-sec > .us-row.us-add:not(:has(> .ic)) {
 }
 /* A choice of two or three: every one the same width, so its two edges run straight down a page; the one taken stands
    well off its track in Dark and Light alike (the kit's own takes the ground's tone, which is near the track's). */
+.vt-area,
+.vt-pj {
+  --vt-ctl: 288px;
+}
 .vt-seg.u-seg {
   display: flex;
-  width: 288px;
+  width: var(--vt-ctl, 288px);
   max-width: 100%;
 }
 .vt-seg.u-seg > button {
@@ -1350,14 +1151,27 @@ html[data-u-at="phone"] .vt-sec > .us-row.us-add:not(:has(> .ic)) {
 .vt-seg-w.u-seg {
   width: 100%;
 }
+/* A limit is as wide as the choice over it: the amount, then its currency, two pills of one height and one fill. */
 .vt-cap-in {
   display: grid;
-  grid-template-columns: 112px max-content;
+  grid-template-columns: minmax(0, 1fr) 88px;
   gap: 4px 8px;
+  width: var(--vt-ctl, 288px);
+  max-width: 100%;
 }
 .vt-amt.u-input {
   width: 100%;
   text-align: end;
+}
+.vt-cap-in.vt-cap-in > .vt-cur.sel {
+  width: 100%;
+}
+.vt-cap-in.vt-cap-in.vt-cap-in > .vt-cur.sel > select {
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--u-tap);
+  border-radius: var(--u-r-pill);
+  background-color: var(--u-step);
 }
 .vt-cap-h {
   grid-column: 1 / -1;
@@ -1365,32 +1179,28 @@ html[data-u-at="phone"] .vt-sec > .us-row.us-add:not(:has(> .ic)) {
   font: var(--u-t-small);
 }
 .vt-scope.sel {
-  max-width: 288px;
+  width: var(--vt-ctl, 288px);
 }
 @media (pointer: coarse) {
   .us-row.vt-set-r {
     min-height: 52px;
   }
-  .vt-cap-in > .u-input,
-  .vt-cap-in > .vt-cur.sel > select {
-    height: 44px;
-  }
 }
-/* On a phone a choice goes under its name, the row's whole width; a switch and a value stay beside it. */
-html[data-u-at="phone"] .vt-set-r:has(> .vt-set-e > :is(.vt-seg, .vt-cap-in)) {
+/* On a phone a choice goes under its name, the row's whole width; a switch, a value and a limit stay beside it, the limits
+   down one track. */
+html[data-u-at="phone"] .vt-set-r:has(> .vt-set-e > .vt-seg) {
   flex-wrap: wrap;
   row-gap: 8px;
   padding-block: 10px;
 }
-html[data-u-at="phone"] .vt-set-r > .vt-set-e:has(> :is(.vt-seg, .vt-cap-in)) {
+html[data-u-at="phone"] .vt-set-r > .vt-set-e:has(> .vt-seg) {
   flex: 1 1 100%;
 }
 html[data-u-at="phone"] .vt-set-e > .vt-seg.u-seg {
   width: 100%;
 }
 html[data-u-at="phone"] .vt-set-e > .vt-cap-in {
-  flex: 1;
-  grid-template-columns: minmax(0, 1fr) max-content;
+  width: 208px;
 }
 
 /* ── a list of names in one field ────────────────────────────────────────────────────────────────────────────── */
@@ -1427,13 +1237,26 @@ html[data-u-at="phone"] .vt-set-e > .vt-cap-in {
   .vt-wz-sealed {
     --u-tap: 44px;
   }
-  html .vt-add-f.vt-add-f.vt-add-f .vf-box > input.vf-in.u-input,
-  html .vt-cap-in.vt-cap-in.vt-cap-in.vt-cap-in > input.vt-amt.u-input {
+  html .vt-add-f.vt-add-f.vt-add-f .vf-box > input.vf-in.u-input {
     height: 44px;
     min-height: 44px;
     border: 0;
     border-radius: var(--u-r-pill);
     background-clip: border-box;
+  }
+  /* A limit's two pills, and the choice over them, are all painted 36 in the 44 a finger meets. */
+  html .vt-cap-in.vt-cap-in.vt-cap-in.vt-cap-in > :is(input.vt-amt.u-input, .vt-cur.sel) {
+    height: 44px;
+    min-height: 44px;
+  }
+  html .vt-cap-in.vt-cap-in.vt-cap-in.vt-cap-in > input.vt-amt.u-input,
+  html .vt-cap-in.vt-cap-in.vt-cap-in.vt-cap-in > .vt-cur.sel > select {
+    height: 44px;
+    min-height: 44px;
+    border: 0 solid transparent;
+    border-block-width: 4px;
+    border-radius: 18px/22px;
+    background-clip: padding-box;
   }
 }
 /* As round as its chips and the 4 round them: a pill while it is one line. */

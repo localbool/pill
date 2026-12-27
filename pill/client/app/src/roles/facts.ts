@@ -4,7 +4,7 @@ import type { Row } from "@pill/sync";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
-/** How much a role's harness asks before it acts, least first, as Settings names each (Settings, General, Approvals). */
+/** How much a role's harness asks before it acts, least first, as Settings names each (Settings, Agents, Approvals). */
 export const APPROVALS: ReadonlyArray<readonly [value: string, name: string]> = [
   ["nothing", "Accept everything"],
   ["escalated", "Ask when escalated"],

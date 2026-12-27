@@ -13,7 +13,7 @@ import { toast } from "../kit/Toast";
 import { SwitchIn } from "./Form";
 import type { Wrote } from "./Form";
 
-/** One setting: its name, a quiet line, and the control it ends with. `sub`: it belongs to the row over it. */
+/** One setting: its name, a quiet line, and the control it ends with. `sub`: it belongs to the row over it, and is said more quietly on the same edges. */
 export function SetRow(props: { name: JSX.Element | string; id?: string; line?: JSX.Element | string; sub?: boolean; fault?: string; data?: Record<`data-${string}`, string>; children?: JSX.Element }): JSX.Element {
   return (
     <li {...(props.data ?? {})}>
@@ -38,14 +38,14 @@ export function SetRow(props: { name: JSX.Element | string; id?: string; line?: 
  * A setting that is a choice of two or three, written at once. What it shows is its owner's to keep: a source's page draws
  * a change before the hub has it, and takes it back when refused (`vaultWrites.ts`). `locked`: said, not offered.
  */
-export function SegRow<T extends string>(props: { name: string; value: T; options: ReadonlyArray<{ value: T; name: string }>; onChange: (v: T) => Promise<Wrote>; locked?: boolean; data?: string; line?: JSX.Element | string }): JSX.Element {
+export function SegRow<T extends string>(props: { name: string; value: T; options: ReadonlyArray<{ value: T; name: string }>; onChange: (v: T) => Promise<Wrote>; locked?: boolean; data?: string; line?: JSX.Element | string; /** The one taken does nothing while a Vault password is on. */ paused?: boolean }): JSX.Element {
   const pick = async (v: T) => {
     const w = await props.onChange(v);
     if (w !== true) toast({ text: typeof w === "string" ? w : "Not saved", tone: "fault" });
   };
   return (
-    <SetRow name={props.name} line={props.line} data={props.data ? { "data-seg": props.data } : undefined}>
-      <Show when={props.locked} fallback={<Seg label={props.name} class="vt-seg" value={props.value} options={props.options} onChange={(v) => void pick(v)} />}>
+    <SetRow name={props.name} line={props.line} data={props.data ? { "data-seg": props.data, ...(props.paused ? { "data-paused": "" } : {}) } : undefined}>
+      <Show when={props.locked} fallback={<Seg label={props.paused ? `${props.name}, paused` : props.name} class="vt-seg" value={props.value} options={props.paused ? props.options.map((o) => (o.value === props.value ? { ...o, icon: "i-pause" } : o)) : props.options} onChange={(v) => void pick(v)} />}>
         <span class="vt-val">{props.options.find((o) => o.value === props.value)?.name}</span>
       </Show>
     </SetRow>

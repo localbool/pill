@@ -34,6 +34,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { WAKE_ROOM, openApp, openComposer } from "./browser.mjs";
+import { withHubEnv } from "./integrations-live-node.mjs";
 
 const J = JSON.stringify;
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
@@ -859,7 +860,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const faults = [];
   const take = (r) => (notes.push(...r.facts), faults.push(...r.faults));
   {
-    const app = await openApp({ width: 1440, height: 900 });
+    // On any release track, a hub with no Appearance area: `appearance` reads General's own row.
+    const app = await withHubEnv({ PILL_HUB_FEATURES: "-appearance_customization" }, () => openApp({ width: 1440, height: 900 }));
     const shot = async (name) => {
       await settle(app);
       const g = await app.send("Page.captureScreenshot", { format: "jpeg", quality: 72, clip: { x: 0, y: 0, width: await app.run("innerWidth"), height: await app.run("innerHeight"), scale: 0.5 } });

@@ -40,7 +40,7 @@ use std::time::Duration;
 use pill_proto::integrations_exec::{check_polled_tool, McpPollRun, EXEC_OUTPUT_MOST};
 use pill_proto::wire::{IntegrationTriggerRun, RoutineWatchEventFrame, RoutineWatchSpec, RoutineWatchStateFrame};
 use pill_proto::{debounce_or_default, truncate_utf8, Millis, RoutineId, RoutineWatchReport, ROUTINE_ERROR_MAX, TRIGGER_POLL_LEAST_SECS, TRIGGER_POLL_TIMEOUT_MS};
-use pill_trigger_engine::{adopt, begin, check_run, poll_until, poll_wait, take_tool_result, tool_args_of, withheld, Batch, Pace, PollMiss, Poller, PollerState, TriggerKey, TriggerStore, SHARED_GATHER};
+use pill_trigger_engine::{adopt, begin, check_run, poll_until, poll_wait, take_tool_result, tool_args_of, Batch, Pace, PollMiss, PollRefusal, Poller, PollerState, TriggerKey, TriggerStore, SHARED_GATHER};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, Semaphore};
 use tokio::task::JoinHandle;
@@ -62,6 +62,9 @@ const POLLS_AT_ONCE_PER_SERVER: usize = 4;
 
 /// What a trigger's poll is given up on for: the server asked the person.
 const ASKED_THE_PERSON: &str = "its server asked for the person's answer, and a trigger's poll has nobody to give it";
+
+/// The same where its server's list is not read to its end.
+const TOO_MANY_TOOLS: &str = "its server lists more tools than a trigger's poll reads, so its tool cannot be checked";
 
 /// The hub's own triggers, as they run.
 pub(crate) struct McpTriggers {
@@ -335,13 +338,14 @@ impl Poller for HubPoller {
         let answered = call_tool(&self.mcp, &self.run, &args, &mut self.session, deadline).await;
         let (result, secrets) = match answered {
             Ok(answered) => answered,
-            Err(miss) => {
+            Err(why) => {
+                let miss = why.miss(&self.run);
                 // What failed under it may be the session itself. One told to
                 // wait is kept: opening another would only ask for more.
                 if !matches!(miss, PollMiss::RateLimited(_)) {
                     self.session = None;
                 }
-                return Err(withheld(&self.run, miss));
+                return Err(miss);
             }
         };
         take_tool_result(&self.store, &self.key, &self.run, &began, &result, &|value| crate::remote_mcp::scrub_secrets(value, &secrets), now)
@@ -367,9 +371,9 @@ impl Poller for HubPoller {
 /// `tools/call` of the run's tool with `args`, on `kept` where it still
 /// serves: its result, and the sign-in's secrets to scrub from what is read
 /// out of it. A session its server let go (`404`) is opened anew, once.
-async fn call_tool(mcp: &Arc<McpHub>, run: &IntegrationTriggerRun, args: &serde_json::Map<String, Value>, kept: &mut Option<HostedSession>, deadline: Instant) -> Result<(Value, Vec<String>), PollMiss> {
-    let call = run.mcp.as_ref().ok_or_else(|| PollMiss::Failed("the trigger names no tool to call".into()))?;
-    let plan = mcp.poll_plan(run).await.map_err(PollMiss::Failed)?;
+async fn call_tool(mcp: &Arc<McpHub>, run: &IntegrationTriggerRun, args: &serde_json::Map<String, Value>, kept: &mut Option<HostedSession>, deadline: Instant) -> Result<(Value, Vec<String>), PollRefusal> {
+    let call = run.mcp.as_ref().ok_or_else(|| PollRefusal::ours("the trigger names no tool to call"))?;
+    let plan = mcp.poll_plan(run).await.map_err(PollRefusal::ours)?;
     if kept.as_ref().is_some_and(|session| session.plan != plan || session.opened.elapsed() >= SESSION_MOST) {
         *kept = None;
     }
@@ -385,21 +389,22 @@ async fn call_tool(mcp: &Arc<McpHub>, run: &IntegrationTriggerRun, args: &serde_
         };
         match session.call(call, args, deadline).await {
             Err(Asked::Gone) if again => *kept = None,
-            Err(Asked::Gone) => return Err(PollMiss::Failed("its server ended the session before it answered".into())),
-            Err(Asked::Renewed) => return Err(PollMiss::Failed(SIGNED_OUT.to_owned())),
-            Err(Asked::OtherEra { why, .. }) => return Err(PollMiss::Failed(why)),
-            Err(Asked::Miss(miss)) => return Err(miss),
+            Err(Asked::Gone) => return Err(PollRefusal::ours("its server ended the session before it answered")),
+            Err(Asked::Renewed) => return Err(PollRefusal::ours(SIGNED_OUT)),
+            Err(Asked::OtherEra { why, .. }) => return Err(PollRefusal::ours(why)),
+            Err(Asked::Refused(why)) => return Err(why),
             Ok(result) => return Ok((result, session.secrets.clone())),
         }
     }
-    Err(PollMiss::Failed("its server ended the session before it answered".into()))
+    Err(PollRefusal::ours("its server ended the session before it answered"))
 }
 
-fn renewal_miss(why: Renewal) -> PollMiss {
-    PollMiss::Failed(match why {
-        Renewal::SignedOut(_) => SIGNED_OUT.to_owned(),
-        Renewal::Away(why) => format!("its sign-in could not be renewed just now: {why}"),
-    })
+fn renewal_miss(why: Renewal) -> PollRefusal {
+    const AWAY: &str = "its sign-in could not be renewed just now";
+    match why {
+        Renewal::SignedOut(_) => PollRefusal::ours(SIGNED_OUT),
+        Renewal::Away(why) => PollRefusal::theirs(format!("{AWAY}: {why}"), AWAY),
+    }
 }
 
 /// How a message in a session went unanswered.
@@ -413,11 +418,11 @@ enum Asked {
     /// An `initialize` refused for its version by a server that may speak
     /// 2026-07-28: `named`, it says it does.
     OtherEra { why: String, named: bool },
-    Miss(PollMiss),
+    Refused(PollRefusal),
 }
 
 fn failed(why: impl Into<String>) -> Asked {
-    Asked::Miss(PollMiss::Failed(why.into()))
+    Asked::Refused(PollRefusal::ours(why))
 }
 
 /// Declines whatever a server asks of the person, and keeps what a refusal
@@ -466,16 +471,16 @@ struct HostedSession {
 }
 
 impl HostedSession {
-    async fn open(mcp: &Arc<McpHub>, plan: RemotePlan, tokens: Option<RemoteMcpTokens>, deadline: Instant) -> Result<HostedSession, PollMiss> {
-        let transport = mcp.transport().ok_or_else(|| PollMiss::Failed("the hub has no HTTPS client for hosted servers".into()))?;
+    async fn open(mcp: &Arc<McpHub>, plan: RemotePlan, tokens: Option<RemoteMcpTokens>, deadline: Instant) -> Result<HostedSession, PollRefusal> {
+        let transport = mcp.transport().ok_or_else(|| PollRefusal::ours("the hub has no HTTPS client for hosted servers"))?;
         let secrets = tokens.as_ref().map(RemoteMcpTokens::secrets).unwrap_or_default();
         let mut session = HostedSession { mcp: mcp.clone(), plan, transport, tokens, secrets, id: None, protocol: None, era: McpEra::Legacy, opened: Instant::now(), checked: false, tool: Vec::new(), asked: 0, unattended: Unattended::default() };
         let hello = json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "pill-hub-trigger", "version": env!("CARGO_PKG_VERSION") } });
         let missed = |asked: Asked| match asked {
-            Asked::Gone => PollMiss::Failed("its server is not at its address".into()),
-            Asked::Renewed => PollMiss::Failed(SIGNED_OUT.to_owned()),
-            Asked::OtherEra { why, .. } => PollMiss::Failed(why),
-            Asked::Miss(miss) => miss,
+            Asked::Gone => PollRefusal::ours("its server is not at its address"),
+            Asked::Renewed => PollRefusal::ours(SIGNED_OUT),
+            Asked::OtherEra { why, .. } => PollRefusal::ours(why),
+            Asked::Refused(why) => why,
         };
         let opened = match session.ask("initialize", hello, deadline).await {
             // It speaks 2026-07-28: nothing to open, or end.
@@ -484,7 +489,7 @@ impl HostedSession {
                 if !named {
                     let said = session.ask(crate::remote_mcp::DISCOVER, json!({}), deadline).await.map_err(missed)?;
                     if !crate::remote_mcp::names_stateless_in(&said) {
-                        return Err(PollMiss::Failed(why));
+                        return Err(PollRefusal::ours(why));
                     }
                 }
                 return Ok(session);
@@ -527,19 +532,26 @@ impl HostedSession {
     }
 
     /// The tool as the server lists it now: allowed at the place's level
-    /// under this sign-in, and only reading.
+    /// under this sign-in, and only reading. A server that lists more than
+    /// [`HYDRATE_PAGES_MOST`] pages, or as many tools or bytes of them as
+    /// [`take_page`] keeps, has none polled.
     async fn check(&mut self, call: &McpPollRun, deadline: Instant) -> Result<(), Asked> {
         let mut given: Vec<Value> = Vec::new();
-        let mut bytes = 0usize;
+        let (mut full, mut bytes) = (false, 0usize);
         let mut cursor: Option<Value> = None;
         for _ in 0..HYDRATE_PAGES_MOST {
             let params = cursor.as_ref().map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
             let listed = self.ask("tools/list", params, deadline).await?;
-            let full = take_page(&mut given, &mut bytes, &listed);
+            full = take_page(&mut given, &mut bytes, &listed);
             cursor = crate::remote_mcp::next_cursor(&listed);
             if cursor.is_none() || full {
                 break;
             }
+        }
+        // Read in part, it says nothing of what is past the end: the same
+        // tool listed again, as something else.
+        if cursor.is_some() || full {
+            return Err(failed(TOO_MANY_TOOLS));
         }
         let tools = kept_tools(None, given);
         crate::remote_mcp::authorize_tool_call(&call.tool_name, &tools, &remote_policy(&self.plan, self.tokens.as_ref())).map_err(failed)?;
@@ -578,7 +590,7 @@ impl HostedSession {
         if let Some(error) = answer.get("error") {
             let said = error.get("message").and_then(Value::as_str).unwrap_or("no reason given");
             let said = format!("`{method}` failed: {} ({})", truncate_utf8(said, ROUTINE_ERROR_MAX / 2).0, error.get("code").and_then(Value::as_i64).unwrap_or_default());
-            return Err(Asked::Miss(if pill_proto::says_rate_limited(&said) { PollMiss::RateLimited(said) } else { PollMiss::Failed(said) }));
+            return Err(Asked::Refused(PollRefusal::theirs(said, &format!("`{method}` failed"))));
         }
         answer.get_mut("result").map(Value::take).filter(Value::is_object).ok_or_else(|| failed(format!("its server gave no result to `{method}`")))
     }
@@ -604,7 +616,7 @@ impl HostedSession {
                     let named = failure::versions_named(&why) == Some(VersionsNamed::Stateless);
                     return Err(Asked::OtherEra { why, named });
                 }
-                Ok(Err(why)) => return Err(Asked::Miss(self.unanswered(&why))),
+                Ok(Err(why)) => return Err(Asked::Refused(self.unanswered(&why))),
                 Ok(Ok(posted)) => posted,
             };
             if posted.session_gone() {
@@ -617,7 +629,7 @@ impl HostedSession {
                 return Err(failed(SIGNED_OUT));
             }
             renewed = true;
-            let fresh = self.mcp.renew_detached(&self.plan, Some(bearer.unwrap_or_default()), deadline).await.map_err(|why| Asked::Miss(renewal_miss(why)))?;
+            let fresh = self.mcp.renew_detached(&self.plan, Some(bearer.unwrap_or_default()), deadline).await.map_err(|why| Asked::Refused(renewal_miss(why)))?;
             self.signed_in_as(Some(fresh));
             if message.get("method").and_then(Value::as_str) == Some("tools/call") {
                 self.checked = false;
@@ -628,12 +640,15 @@ impl HostedSession {
 
     /// Why a message got no answer: too busy now (`429`, or a `503` that says
     /// how long to wait) is told to wait.
-    fn unanswered(&self, why: &str) -> PollMiss {
+    fn unanswered(&self, why: &str) -> PollRefusal {
         let wait = self.unattended.retry_after.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take().filter(|secs| !secs.is_empty() && secs.bytes().all(|b| b.is_ascii_digit()));
         match (PostFailure::of(why), wait) {
-            (PostFailure::Status(status @ (429 | 503)), Some(secs)) => PollMiss::RateLimited(format!("its server answered {status}, Retry-After: {secs}")),
-            (PostFailure::Status(429), None) => PollMiss::RateLimited("its server answered 429".into()),
-            _ => PollMiss::Failed(why.to_owned()),
+            (PostFailure::Status(status @ (429 | 503)), Some(secs)) => PollRefusal::ours(format!("its server answered {status}, Retry-After: {secs}")).waits(),
+            (PostFailure::Status(429), None) => PollRefusal::ours("its server answered 429").waits(),
+            // Not one of the ways a message is known to fail: whose words it
+            // is in is not known.
+            (PostFailure::Refused, _) => PollRefusal::theirs(why, "its server could not be asked"),
+            _ => PollRefusal::ours(why),
         }
     }
 }
@@ -683,6 +698,9 @@ mod tests {
         hangs: AtomicBool,
         /// The `nextCursor` its list of tools ends with.
         next: Mutex<Value>,
+        /// How many pages its list has: `tools`, then the rest with nothing
+        /// new.
+        pages: std::sync::atomic::AtomicU64,
     }
 
     fn answer(status: u16, headers: &[(&str, &str)], body: Value) -> HttpResponse {
@@ -704,7 +722,7 @@ mod tests {
     impl Server {
         fn new(tool: impl Fn(u32) -> HttpResponse + Send + Sync + 'static) -> Arc<Server> {
             let tools = json!([{ "name": "monitor", "annotations": { "readOnlyHint": true } }, { "name": "create_monitor" }]);
-            Arc::new(Server { tools: Mutex::new(tools), next: Mutex::default(), tool: Mutex::new(Box::new(tool)), calls: Default::default(), seen: Mutex::default(), takes: Mutex::default(), hangs: AtomicBool::new(false) })
+            Arc::new(Server { tools: Mutex::new(tools), next: Mutex::default(), tool: Mutex::new(Box::new(tool)), calls: Default::default(), seen: Mutex::default(), takes: Mutex::default(), hangs: AtomicBool::new(false), pages: std::sync::atomic::AtomicU64::new(1) })
         }
 
         fn methods(&self) -> Vec<String> {
@@ -736,7 +754,12 @@ mod tests {
             }
             let mut response = match body["method"].as_str().unwrap_or_default() {
                 "initialize" => answer(200, &[("mcp-session-id", "s-1")], json!({ "jsonrpc": "2.0", "id": null, "result": { "protocolVersion": "2025-06-18", "capabilities": {} } })),
-                "tools/list" => ok(json!({ "tools": self.tools.lock().unwrap().clone(), "nextCursor": self.next.lock().unwrap().clone() })),
+                "tools/list" => {
+                    let page = body["params"]["cursor"].as_u64().unwrap_or(0);
+                    let tools = if page == 0 { self.tools.lock().unwrap().clone() } else { json!([{ "name": format!("t{page}") }]) };
+                    let next = if page + 1 < self.pages.load(Ordering::SeqCst) { json!(page + 1) } else { self.next.lock().unwrap().clone() };
+                    ok(json!({ "tools": tools, "nextCursor": next }))
+                }
                 "tools/call" => (self.tool.lock().unwrap())(self.calls.fetch_add(1, Ordering::SeqCst)),
                 _ => return Ok(answer(202, &[], Value::Null)),
             };
@@ -983,7 +1006,7 @@ mod tests {
         assert!(poll(&mut kept).await.is_ok());
 
         *server.pages.lock().unwrap() = monitor(true);
-        assert!(matches!(poll(&mut kept).await, Err(PollMiss::Failed(why)) if why.contains("-32020")));
+        assert!(matches!(poll(&mut kept).await.map_err(|why| why.miss(&run)), Err(PollMiss::Failed(why)) if why.contains("-32020")));
         assert!(!kept.as_ref().unwrap().checked);
         assert!(poll(&mut kept).await.is_ok(), "listed again");
         assert_eq!((server.bodies("initialize").len(), server.bodies("tools/list").len()), (1, 2));
@@ -1020,6 +1043,50 @@ mod tests {
             b.triggers.sync(vec![spec(RTN)]).await;
             b.report("it fails", |r| matches!(r, RoutineWatchReport::Failed { parked: false, .. })).await;
             assert_eq!(server.count("tools/call"), 0, "{tools}");
+            let _ = std::fs::remove_dir_all(&b.dir);
+        }
+    }
+
+    /// `78847` M2: a list not read to its end (its pages, its tools or their
+    /// bytes past what is read) may list the tool again as something else past
+    /// that, so nothing on it is called. One read whole is, however many pages.
+    #[tokio::test]
+    async fn a_list_cut_short_lets_no_tool_be_called() {
+        let monitor = json!({ "name": "monitor", "annotations": { "readOnlyHint": true } });
+        let most = HYDRATE_PAGES_MOST as u64;
+        let many: Vec<Value> = std::iter::once(monitor.clone()).chain((0..crate::mcp_proxy::TOOLS_KEPT_MOST).map(|n| json!({ "name": format!("u{n}") }))).collect();
+        let long = vec![monitor.clone(), json!({ "name": "long", "description": "x".repeat(crate::mcp_proxy::TOOLS_CACHE_BYTES_MOST) })];
+        for (what, pages, tools, polled) in [("pages", most + 1, vec![monitor.clone()], false), ("tools", 1, many, false), ("bytes", 1, long, false), ("whole", most, vec![monitor], true)] {
+            let server = Server::new(|_| ok(record("up")));
+            server.pages.store(pages, Ordering::SeqCst);
+            *server.tools.lock().unwrap() = json!(tools);
+            let mut b = bench(&format!("cut-{what}"), &server).await;
+            b.triggers.sync(vec![spec(RTN)]).await;
+            let report = b.report("how it goes", |r| !matches!(r, RoutineWatchReport::Starting { .. })).await;
+            match &report {
+                RoutineWatchReport::Failed { error, .. } => assert!(!polled && error.contains("more tools than a trigger's poll reads"), "{what}: {report:?}"),
+                _ => assert!(polled && running(&report), "{what}: {report:?}"),
+            }
+            assert_eq!(server.count("tools/call") > 0, polled, "{what}");
+            let _ = std::fs::remove_dir_all(&b.dir);
+        }
+    }
+
+    /// What a server says of a failure is told apart from what the hub says of
+    /// it by who made it: with only some fields to be read, never said again.
+    #[tokio::test]
+    async fn a_servers_own_words_are_withheld_where_only_some_fields_may_be_read() {
+        const ITS: &str = "no such env=tok_live_1 ` failed: (stderr: x)";
+        for (n, (bound, says)) in [(true, "`tools/call` failed: what it said is not kept"), (false, ITS)].into_iter().enumerate() {
+            let server = Server::new(|_| answer(200, &[], json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32000, "message": ITS } })));
+            let mut b = bench(&format!("withheld-{n}"), &server).await;
+            let mut one = spec(RTN);
+            if bound {
+                one.integration.as_mut().unwrap().how.field_allowlist = vec!["status".into()];
+            }
+            b.triggers.sync(vec![one]).await;
+            let report = b.report("it fails", |r| matches!(r, RoutineWatchReport::Failed { .. })).await;
+            assert!(matches!(&report, RoutineWatchReport::Failed { error, .. } if error.contains(says) && error.contains("tok_live") != bound), "{report:?}");
             let _ = std::fs::remove_dir_all(&b.dir);
         }
     }

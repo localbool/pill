@@ -6,7 +6,7 @@
     "Underlord",
     "Studio Sound"
   ],
-  "version": "0.1.0",
+  "version": "0.1.1",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -74,7 +74,8 @@
   "auth": {
     "flow": "remote_mcp_oauth",
     "remote_mcp_oauth": {
-      "read_only_enforcement": "tool_annotations"
+      "read_only_enforcement": "tool_annotations",
+      "token_audiences": ["project-live-ecb24d2f-9e61-422b-b168-571539b9acc5"]
     }
   },
   "triggers_policy": "enabled",

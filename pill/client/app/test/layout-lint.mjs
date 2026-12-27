@@ -2369,12 +2369,12 @@ async function wikiViews(app, project, vp, findings, shot) {
 }
 
 // Settings is a place (UNIFIED_SPEC 7.12): `#/settings/<area>/<path>`, its list of areas the sidebar's body on the
-// desktop and `#/settings` itself, a root screen, on the phone. Its thirteen areas, in order (Appearance only on a hub
+// desktop and `#/settings` itself, a root screen, on the phone. Its fourteen areas, in order (Appearance only on a hub
 // that offers it): no setting of the record's list
 // leaks in as an area of its own (Usage, Harnesses, Dictation and the Assistant's channels moved into Models, Voice
 // and the Assistant; MCP servers into Integrations, and `#/settings/mcp` opens it).
-const AREAS = ["General", "Appearance", "Notifications", "Models", "Skills", "Integrations", "Memory", "Vault", "Voice", "Places", "Isolated VMs", "Devices", "Updates"];
-const AREA_IDS = { General: "general", Appearance: "appearance", Notifications: "notifications", Models: "models", Skills: "skills", Integrations: "integrations", Memory: "memory", Vault: "vault", Voice: "voice", Places: "places", "Isolated VMs": "isolated-vms", Devices: "devices", Updates: "updates" };
+const AREAS = ["General", "Appearance", "Notifications", "Agents", "Models", "Skills", "Integrations", "Memory", "Vault", "Voice", "Places", "Isolated VMs", "Devices", "Updates"];
+const AREA_IDS = { General: "general", Appearance: "appearance", Notifications: "notifications", Agents: "agents", Models: "models", Skills: "skills", Integrations: "integrations", Memory: "memory", Vault: "vault", Voice: "voice", Places: "places", "Isolated VMs": "isolated-vms", Devices: "devices", Updates: "updates" };
 // The list's rows as drawn now: the desktop's sidebar body (when shown), else the phone's root sections.
 const AREA_ROWS = `[...document.querySelectorAll('.us-side .us-side-g[role=group] .us-side-row')].filter((e) => e.getClientRects().length).concat([...document.querySelectorAll('.us-root .us-sec:is([data-sec-name="Workspace"], [data-sec-name="System"]) button.us-row')])`;
 const AREA_NAME_OF = `((b) => (b.querySelector('.us-row-n') ?? b.querySelector(':scope > span') ?? b).textContent.trim())`;

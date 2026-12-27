@@ -9,13 +9,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { load } from "./ts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../src");
 const src = (p) => readFileSync(resolve(SRC, p), "utf8");
 const code = (p) => src(p).replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
 
-const NEW = ["settings/VaultSources.tsx", "settings/VaultSourceWizard.tsx", "settings/VaultConflictSheet.tsx", "settings/VaultList.tsx", "settings/VaultEntry.tsx", "settings/VaultAccess.tsx", "settings/VaultAuthor.tsx", "settings/VaultAdd.tsx", "settings/vaultForm.tsx", "settings/vaultMarks.tsx", "settings/vaultPlace.ts", "settings/vaultWrites.ts"];
+const NEW = ["settings/VaultSources.tsx", "settings/VaultSourceWizard.tsx", "settings/VaultConflictSheet.tsx", "settings/VaultList.tsx", "settings/VaultEntry.tsx", "settings/vaultItem.tsx", "settings/vaultFind.ts", "settings/VaultAccess.tsx", "settings/VaultAuthor.tsx", "settings/VaultAdd.tsx", "settings/vaultForm.tsx", "settings/vaultMarks.tsx", "settings/vaultPlace.ts", "settings/vaultWrites.ts"];
 const ALL = [...NEW, "settings/VaultSection.tsx", "settings/vaultParts.tsx"];
 
 test("a source's command never reaches the device's outbox (VS-3 security mandate)", () => {
@@ -92,10 +93,10 @@ test("a source's page is `#/settings/vault/sources/<id>`, and Back from it is th
 test("what agents keep is drawn, asked for and changed only on a hub that says so (AVW-2)", () => {
   assert.match(code("settings/vaultParts.tsx"), /export const agentWritesOn = \(\): boolean => hasFeature\("agent_vault_writes"\);/);
   const entry = code("settings/VaultEntry.tsx");
-  assert.match(entry, /<Show when=\{agentWritesOn\(\) && e\(\)\.history_count\}>\s*<HistorySection/);
-  assert.match(entry, /return e && agentWritesOn\(\) && !synced\(\) && /, "a key's scope");
-  assert.match(code("settings/VaultAuthor.tsx"), /<Show when=\{agentMade\(props\.entry\)\}>\s*<Fact name="Origin">/);
-  assert.match(code("settings/VaultAccess.tsx"), /<Show when=\{agentWritesOn\(\)\}>\s*<SetRow name="Home threads"/);
+  assert.match(entry, /<Show when=\{agentWritesOn\(\) && entry\(\)\.history_count\}>\s*<HistorySection/);
+  assert.match(entry, /const scope = \(\) => \(agentWritesOn\(\) && !synced\(\) && /, "a key's scope");
+  assert.match(code("settings/VaultAuthor.tsx"), /<Show when=\{agentMade\(props\.entry\)\}>\s*<Fact name="Origin"/);
+  assert.match(code("settings/VaultAccess.tsx"), /<Show when=\{agentWritesOn\(\)\}>\s*<Grant id="vt-hm" name="Home threads"/);
   // The commands and the read go out from one file, on the line that carries the vault's unlock.
   for (const f of ALL.filter((f) => f !== "settings/VaultAuthor.tsx")) assert.ok(!/readSecretHistory|restoreSecretVersion|setSecretOwner|secret\.(history|restore_version|set_owner)/.test(code(f)), f);
   const author = code("settings/VaultAuthor.tsx");
@@ -105,7 +106,22 @@ test("what agents keep is drawn, asked for and changed only on a hub that says s
 
 test("the design system's rules: pill radii, flat tone steps, no border, no rest shadow, no orange, no dot, no mid-dot", () => {
   const css = src("design/vault.css");
-  const rules = css.slice(css.indexOf("Settings > Vault (VS-3R)")).replace(/^[\s\S]*?\*\//, "").replace(/\/\*[\s\S]*?\*\//g, "");
+  const bare = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = bare(css.slice(css.indexOf("Settings > Vault (VS-3R)")).replace(/^[\s\S]*?\*\//, ""));
+  // The table, the panel beside it, and the item every place draws (VUX-1): the same rules, but for the one thing that floats.
+  const table = bare(src("design/vault-list.css"));
+  // And the ring of a check not taken, the app's own mark for a choice (an ask's options, `.aop-m`): a mark, no box's edge.
+  assert.deepEqual([...table.matchAll(/box-shadow:\s*([^;]+);/g)].map((m) => m[1]), ["inset 0 0 0 1.5px currentColor", "var(--u-shadow-float)"], "a check's ring and the bar over the table, and nothing else at rest");
+  assert.match(table, /\.vt-ck-b::before \{[^}]*box-shadow: inset 0 0 0 1\.5px currentColor;/, "the ring is the check's alone");
+  assert.match(bare(src("design/asks-fixes.css")), /\.aop \.aop-m::before\{[^}]*box-shadow:inset 0 0 0 1\.5px currentColor\}/, "and the very one an ask's options have");
+  for (const [name, text] of [["vault-list", table], ["vault-item", bare(src("design/vault-item.css"))]]) {
+    assert.ok(!/outline\s*:\s*\d+px/.test(text), `${name}: no ring`);
+    assert.ok(!/#[0-9a-f]{3,8}\b|orange|rgba?\(/i.test(text), `${name}: no colour but the tokens'`);
+    assert.ok(!/margin[a-z-]*:\s*(calc\()?-/.test(text), `${name}: nothing is pulled off its edge`);
+    for (const m of text.matchAll(/border(?:-block)?:\s*([^;]+);/g)) assert.match(m[1], /^(0|\dpx solid transparent)$/, `${name}: border ${m[1]}`);
+    // 18 over 22 is a 36px pill painted in the 44 a finger meets; the phone's two-line bar is a sheet's corner.
+    for (const m of text.matchAll(/border-(?:start|end)?-?(?:start|end)?-?radius:\s*([^;]+);/g)) assert.match(m[1].trim(), /^(0|20px|1[78]px\/22px|var\(--u-r-(pill|panel|window)\))$/, `${name}: radius ${m[1]}`);
+  }
   assert.ok(rules.length > 10_000, "the vault's block is there");
   assert.ok(!/border(-[a-z-]+)?:\s*(?!0\b)[^;]*\b\d+px\b[^;]*solid/.test(rules), "no box border");
   assert.ok(!/box-shadow\s*:/.test(rules), "no shadow");
@@ -114,10 +130,10 @@ test("the design system's rules: pill radii, flat tone steps, no border, no rest
   assert.ok(!/dot/i.test(rules), "no status dot");
   // Every control of the block is a pill; a panel's, a sheet's choice and a field of chips (as round as the chips in it
   // and the gap between them: a pill while it is one row) the only other radii.
-  for (const m of rules.matchAll(/border-radius:\s*([^;]+);/g)) assert.match(m[1].trim(), /^(0|var\(--u-r-(pill|panel|window)\)|calc\(var\(--u-r-window\) \+ \d+px\))$/, `radius ${m[1]}`);
+  for (const m of rules.matchAll(/border-radius:\s*([^;]+);/g)) assert.match(m[1].trim(), /^(0|var\(--u-r-(pill|panel|window)\)|calc\(var\(--u-r-window\) \+ \d+px\)|18px\/22px)$/, `radius ${m[1]}`);
   // None at all is a list in a sheet, drawn with no panel of its own.
   assert.equal([...rules.matchAll(/border-radius:\s*0;/g)].length, 1);
-  for (const cls of [".vt-on", ".vt-tk", ".vt-tk-x", ".vt-tick"]) {
+  for (const cls of [".vt-tk", ".vt-tk-x", ".vt-tick"]) {
     const block = rules.slice(rules.indexOf(`${cls} {`), rules.indexOf("}", rules.indexOf(`${cls} {`)));
     assert.match(block, /border-radius: var\(--u-r-pill\)/, `${cls} is a pill`);
   }
@@ -158,10 +174,10 @@ test("all seven managers wear a mark of their own, in the text's one tone; a sit
 
 test("a list says facts in columns and states in words: no slug, no chip wall, no filter that finds nothing", () => {
   const l = code("settings/VaultList.tsx");
-  assert.ok(!/<code/.test(l), "a name an agent asks by is on its entry's page, never on a row");
-  assert.ok(!/u-chip/.test(l), "no chips of its own: a state is a word in its column");
-  assert.deepEqual([...l.matchAll(/<\w*Chip\b[^>]*>/g)].map((m) => m[0]), ['<AuthorChip by="agent" of={maker(e())} />', '<AuthorChip by="agent" />'], "but the one that says an agent made it: a phone's row, and the Source column");
-  assert.match(l, /const holders = createMemo\(\(\) => sources\(\)\.filter\(\(s\) => all\(\)\.some\(\(e\) => e\.source_id === s\.id\)\)\);/, "a source with nothing in the list is never offered as a filter");
+  assert.equal([...l.matchAll(/<code/g)].length, 1, "the name agents ask by has a column of its own (owner, VUX-1), and stands nowhere else");
+  assert.ok(!/u-chip/.test(l), "no chips of its own: a state is a word");
+  assert.deepEqual([...l.matchAll(/<\w*Chip\b[^>]*>/g)].map((m) => m[0]), ['<AuthorChip by="agent" />'], "but the one that says an agent made it, in the Source column");
+  assert.match(l, /const holders = createMemo\(\(\) => sources\(\)\.filter\(\(s\) => all\(\)\.some\(\(x\) => x\.e\.source_id === s\.id\)\)\);/, "a source with nothing in the list is never offered as a filter");
   assert.match(l, /const filtered = \(\) => holders\(\)\.length > 1 \|\| \(agents\(\) > 0 && agents\(\) < all\(\)\.length\);/, "nor is a filter offered over one, or where it would leave the list as it is");
   assert.match(l, /const narrowed = createMemo\(\(\): VaultFilter => \(filter\(\) !== "all" && \(filter\(\) === "agent" \? agentWritesOn\(\) : vaultSyncEnabled\(\)\) && all\(\)\.some\(/, "a filter whose entries are gone, or whose hub does not offer it, lets go");
   const s = code("settings/VaultSources.tsx");
@@ -230,9 +246,9 @@ test("P2-4, M12: Push and Delete only where the hub takes them; an upstream told
   assert.ok(!/external_updated_at/.test(c), "never a time for the manager's version: the hub keeps the last synced one's, so it would be wrong");
   assert.match(c, /upstream\(\)!\.gone \? "Remove from Pill" : `Keep \$\{manager\(\)\} version`/, "keeping one that is gone is removing it: the press says so");
   const v = code("settings/VaultEntry.tsx");
-  assert.match(v, /const deletable = \(\) => !synced\(\) \|\| \(vaultSyncEnabled\(\) && \(source\(\) \? !entry\(\)!\.read_only && loginDeletes\(source\(\)\) : sourcesIn\(\)\)\);/, "a source not read yet is never taken for one that is gone");
-  assert.match(v, /const editable = \(\) => vaultSyncEnabled\(\) && isLogin\(\) && !gone\(\) && !conflict\(\) && \(!synced\(\) \|\| \(!entry\(\)!\.read_only && loginEdits\(source\(\)\) !== "none"\)\);/, "Edit wherever it is the owner's own, else only where the manager takes it (P1-3: the hub keeps what is not shown)");
-  assert.match(v, /<Show when=\{deletable\(\)\}>\s*<LDanger/);
+  assert.match(v, /const deletable = \(\) => !synced\(\) \|\| \(vaultSyncEnabled\(\) && \(source\(\) \? !entry\(\)\.read_only && loginDeletes\(source\(\)\) : sourcesIn\(\)\)\);/, "a source not read yet is never taken for one that is gone");
+  assert.match(v, /const editable = \(\) => !gone\(\) && !conflict\(\) && \(!synced\(\) \|\| \(vaultSyncEnabled\(\) && !entry\(\)\.read_only && loginEdits\(source\(\)\) !== "none"\)\);/, "Edit or Replace, whatever the kind and with sync off too, wherever it is the owner's own, else only where the manager takes it (P1-3: the hub keeps what is not shown)");
+  assert.match(v, /\(deletable\(\) \? \[\{ value: "delete", label: `Delete \$\{noun\(\)\}`/);
 });
 
 test("P2-6, P1-3, M10, M11: the count alone is announced; a code key is optional; times move on; no prototype key is a state", () => {
@@ -268,11 +284,20 @@ test("audit #6: on a phone an action that adds nothing is a pill, never a bare l
 
 test("projects: only those always allowed are listed, each with its way back; the rest a press away in one menu", () => {
   const v = code("settings/VaultAccess.tsx");
-  assert.match(v, /const allowed = createMemo\(\(\) => projects\(\)\.filter\(\(p\) => now\(\)\.projects\[str\(p\.id\)\]\?\.mode === "blanket"\)\);/);
-  assert.match(v, /<For each=\{allowed\(\)\}/, "never a row for every project");
+  assert.match(v, /const free = \(id: string\) => now\(\)\.projects\[id\]\?\.mode === "blanket";/);
+  assert.match(v, /const seen = createMemo<ReadonlySet<string>>\(\(was\) => new Set\(\[\.\.\.\(was \?\? \[\]\), \.\.\.projects\(\)\.map\(\(p\) => str\(p\.id\)\)\.filter\(free\)\]\)\);/, "and one asked again while the page is open");
+  assert.match(v, /<For each=\{listed\(\)\}/, "never a row for every project");
   assert.match(v, /<Show when=\{now\(\)\.allow_projects_list && others\(\)\.length\}>/, "the menu alone goes with the switch: one allowed is still said");
   assert.match(v, /items=\{others\(\)\.map/);
-  assert.match(v, /setProject\(id\(\), \(g\) => \(\{ \.\.\.g, mode: "ask_each_time" \}\)\)/, "and asked again, a card keeps its limit for the next time");
+  assert.match(v, /withProject\(p, id, \(g\) => \(\{ \.\.\.g, \.\.\.part \}\)\)/, "and asked again, a card keeps its limit for the next time");
+  // One shape for every grant, here and on a project's page: its choice, its limit under it on the same two edges.
+  assert.equal([...v.matchAll(/<Seg\b/g)].length, 1);
+  assert.equal([...v.matchAll(/<Cap\b/g)].length, 1);
+  const css = src("design/vault.css");
+  assert.ok(!/\.vt-set-r[^{]*\[data-sub\][^{]*\{[^}]*(padding|margin)/.test(css), "nothing is set in under a grant");
+  // That a password holds them is said once over the list, never under each name.
+  assert.equal([...v.matchAll(/<PausedRow\b/g)].length, 2, "an entry's list and a project's");
+  assert.match(src("design/vault-password.css"), /li\[data-paused\] \.vt-seg\.u-seg > button\[aria-checked="true"\] \{[^}]*background-color: /, "its colour alone, or the fill leaves its track under a finger");
 });
 
 test("a synced login's edit form clears nothing it cannot see; Apple's changes the password alone", () => {
@@ -335,14 +360,15 @@ test("password manager sync is drawn only on the hub's word, and every way to on
   const sends = ALL.filter((f) => /vaultSend\("vault\./.test(code(f))).sort();
   assert.deepEqual(sends, ["settings/VaultConflictSheet.tsx", "settings/VaultSourceWizard.tsx", "settings/VaultSources.tsx", "settings/vaultWrites.ts"]);
   const l = code("settings/VaultList.tsx");
+  assert.match(l, /const columns = createMemo\(\(\) => all\(\)\.some\(\(x\) => agentMade\(x\.e\) \|\| \(vaultSyncEnabled\(\) && !!x\.e\.source_id\)\)\);/, "nor a column of where each came from");
   assert.match(l, /<Show when=\{vaultSyncEnabled\(\)\}>\s*<VaultSourceWizard[\s\S]*?<VaultConflictSheet[\s\S]*?<CredentialSheet[\s\S]*?<\/Show>/);
   assert.match(l, /vaultSyncEnabled\(\) \? \(\["-", \{ value: "source"/, "Add offers no password manager");
   assert.match(l, /const tab = \(\): TabId => \(vaultTab\(\) === "sources" && !vaultSyncEnabled\(\) \? "all" : vaultTab\(\)\);/, "a remembered Sources tab is All");
   assert.match(l, /when=\{vaultSyncEnabled\(\) && loaded\(\) && sourcesIn\(\) && !sources\(\)\.length\}/, "nor is one offered");
   const e = code("settings/VaultEntry.tsx");
   assert.match(e, /when=\{vaultSyncEnabled\(\) && synced\(\)\}/);
-  assert.match(e, /if \(isLogin\(\)\) return synced\(\) \? vaultSyncEnabled\(\) && \(!!source\(\) \|\| sourcesIn\(\)\) : vaultSyncEnabled\(\) \|\| agentWritesOn\(\);/, "a login's Access is drawn with it, or, one of the owner's or an agent's, where agents keep logins");
-  assert.match(e, /return isCard\(\) \|\| \(e\.kind === "totp" && agentMade\(e\)\);/, "with neither, Access is a card's alone");
+  assert.match(e, /<Show when=\{hasGrants\(entry\(\)\) && \(!synced\(\) \|\| !!source\(\) \|\| sourcesIn\(\)\)\}>/);
+  assert.match(code("settings/VaultAccess.tsx"), /e\.kind === "card" \|\| \(e\.kind === "password" && \(vaultSyncEnabled\(\) \|\| \(agentWritesOn\(\) && !e\.source_id\)\)\) \|\| \(e\.kind === "totp" && agentMade\(e\)\);/, "a login's Access is drawn with it, or, one of the owner's or an agent's, where agents keep logins; with neither, Access is a card's alone");
   assert.match(e, /const conflict = \(\) => vaultSyncEnabled\(\) &&/);
   assert.match(code("settings/VaultSection.tsx"), /\.\.\.\(vaultSyncEnabled\(\) \? \[\{ words: "password manager/);
 });
@@ -366,5 +392,74 @@ test("a sheet closes at any time, and nothing typed into one is held to be sent 
 });
 
 test("every page's first name says its kind, a plain secret's row does not (owner, round 4)", () => {
-  assert.match(code("settings/VaultEntry.tsx"), /<Fact name="Kind">\s*<KindChip kind=\{e\(\)\.kind\} \/>/);
+  const e = code("settings/VaultEntry.tsx");
+  assert.match(e, /const kind = \(\) => KIND_NAMES\[entry\(\)\.kind\];/);
+  assert.match(e, /<Show when=\{main\(\) !== kind\(\)\}>\s*<p class="vt-head-s">\{kind\(\)\}<\/p>/, "under its name, unless it is its name");
+});
+
+// ---- The table and the finder (VUX-1) ----
+
+test("one search for every list of the vault: words in any order, nearest first, and an ask's likely ones only ordered", async () => {
+  const F = await load("settings/vaultFind", { "@pill/sync/vault": 'import { entryHosts, entrySearchText, entryTitle } from "../../../sync/src/vault";' });
+  const e = (name, kind, label, meta = {}) => ({ name, kind, label, meta });
+  const vault = [
+    e("STRIPE_WEBHOOK_SECRET", "generic", "Stripe webhook signing"), e("CLIENT_10", "api_key", "Client 10"), e("CLIENT_9", "api_key", "Client 9"),
+    e("1p/stripe", "password", "Dashboard for Stripe", { username: "finance@example.com", domains: ["dashboard.stripe.com"] }), e("STRIPE_LIVE_KEY", "api_key", "Stripe live"),
+    e("TRAVEL_CARD", "card", "Travel card", { brand: "visa", last4: "4242", exp_month: 12, exp_year: 2030 }), e("LEDGER", "password", "Books", { username: "stripe-reader" }), e("GITHUB_TOKEN", "api_key", "GitHub"),
+  ];
+  const index = F.vaultIndex(vault);
+  const names = (typed) => F.nearest(index, typed).map((x) => x.label);
+  assert.deepEqual(names("client"), ["Client 9", "Client 10"], "numbers as a person counts them");
+  assert.deepEqual(names("stripe"), ["Stripe live", "Stripe webhook signing", "Dashboard for Stripe", "Books"], "called by it, then a word of the name, then only known by it");
+  assert.deepEqual(names("  LIVE stripe "), ["Stripe live"], "every word, any order, any case");
+  assert.deepEqual([names("4242"), names("nothing here")], [["Travel card"], []]);
+  assert.equal(names("").length, vault.length);
+  const ask = { name: "STRIPE_SECRET_KEY", service: "Stripe", setup: { host: "dashboard.stripe.com" } };
+  const likely = F.suggest(vault, ask).map((s) => [s.e.name, s.why]);
+  assert.deepEqual(likely.map(([n]) => n).slice(0, 2), ["STRIPE_LIVE_KEY", "STRIPE_WEBHOOK_SECRET"], "a key for a key");
+  assert.ok(likely.every(([, why]) => why === ""), "why is said only where its name does not say it");
+  // The one word they share, never the asker's own words whole beside the member's item.
+  assert.deepEqual(F.suggest([vault[6]].map((x) => ({ ...x, name: "STRIPE_READER" })), { name: "K", service: "Asked for by Pill, use this Stripe", setup: null }).map((s) => s.why), ["Stripe"]);
+  assert.deepEqual(F.suggest(vault, { name: "GITHUB_TOKEN", service: "", setup: null }).map((s) => [s.e.name, s.why])[0], ["GITHUB_TOKEN", "Asked for"]);
+  assert.deepEqual(F.suggest(vault, { name: "API_KEY", service: "", setup: null }), [], "words every name is made of mean nothing");
+  // Hundreds: worked out once, then a key typed only walks them.
+  const many = F.vaultIndex(Array.from({ length: 2000 }, (_, i) => e(`CLIENT_${i}`, "password", `Client ${i} portal`, { username: `account${i}@example.com`, urls: [`https://client${i}.example`] })));
+  const at = performance.now();
+  for (const typed of ["c", "cl", "client 19", "account77", ""]) F.nearest(many, typed);
+  assert.ok(performance.now() - at < 250, `five searches of 2000 in ${Math.round(performance.now() - at)} ms`);
+});
+
+test("a key wears the mark of the service its owner names it for, and no other; a kind has one icon everywhere", () => {
+  const marks = code("settings/vaultMarks.tsx");
+  const body = marks.slice(marks.indexOf("const SITES"), marks.indexOf("/** An entry's mark") > 0 ? marks.indexOf("/** An entry's mark") : marks.indexOf("export function EntryMark"));
+  const plain = body.replace(/const SITES:[^=]*=/, "const SITES =").replace(/export function siteOf\(host: string\): string \| null/, "function siteOf(host)").replace(/export function namedOf\([^)]*\): string \| null/, "function namedOf(e)").replace(/const NAMED:[^=]*=/, "const NAMED =").replace(/ as const/g, "");
+  const icons = JSON.parse(`[${[...src("settings/integrations/icons.gen.ts").matchAll(/^  "?([a-z0-9-]+)"?: \{/gm)].map((m) => `"${m[1]}"`).join(",")}]`);
+  const { namedOf, NAMED } = new Function("INTEGRATION_ICONS", "KIND_ICON", `${plain}\nreturn { namedOf, NAMED };`)(Object.fromEntries(icons.map((i) => [i, {}])), {});
+  const of = (label, name = "X", kind = "api_key") => namedOf({ label, name, kind });
+  assert.deepEqual(["Stripe live", "Sentry releases", "Resend", "Telegram bot", "GitHub release bot", "Hugging Face", "Cloudflare DNS"].map((l) => of(l)), ["stripe", "sentry", "resend", "telegram", "github", "huggingface", "cloudflare"]);
+  assert.equal(of(null, "STRIPE_SECRET_KEY"), "stripe", "with no label, by the name it is kept under");
+  assert.equal(of(null, "slack-signing-secret", "generic"), "slack");
+  for (const l of ["My Stripe key", "Deploy key", "Postgres, production", "Studio Wi-Fi", ""]) assert.equal(of(l, "OTHER"), null, `${l}: its first word names no service`);
+  assert.equal(of("Stripe", "X", "password"), null, "a login is told by its site alone");
+  assert.equal(of("Stripe", "X", "card"), null);
+  for (const [word, id] of NAMED) assert.ok(icons.includes(id), `${word}: an icon the app has`);
+  assert.match(marks, /const KIND_GLYPH = KIND_ICON;/, "one set of kinds' icons");
+  assert.match(code("asks/kindIcon.ts"), /custom: "i-list"/);
+  assert.match(code("asks/SecretKindChip.tsx"), /import \{ KIND_ICON \} from "\.\/kindIcon";/, "the chip's are the same set");
+});
+
+test("every place that names an item draws the one row, and looks through the vault the one way", () => {
+  for (const f of ["asks/VaultFinder.tsx", "thread/slash/VaultPicker.tsx", "settings/VaultList.tsx", "settings/VaultEntry.tsx"]) assert.match(code(f), /<VaultItem e=\{/, f);
+  for (const f of ["asks/VaultUnlockPart.tsx", "asks/SpendApprovalPart.tsx", "asks/AskCard.tsx", "asks/Questions.tsx"]) assert.match(code(f), /<AskItem name=\{/, f);
+  assert.match(code("asks/SecretLeasePart.tsx"), /<EntryMark entry=/);
+  for (const f of ["asks/VaultFinder.tsx", "thread/slash/VaultPicker.tsx"]) assert.match(code(f), /nearest\(index\(\), query\(\)\)/, f);
+  // The prototype's switch is nowhere.
+  for (const f of [...ALL, "asks/SecretPart.tsx", "asks/VaultFinder.tsx"]) assert.ok(!/vaultUx|VAULT_UX|vault-ux/.test(src(f)), f);
+});
+
+test("several at once: only what is in the list now, each grant made to the policy as it stands, Delete never of a synced one", () => {
+  const l = code("settings/VaultList.tsx");
+  assert.match(l, /const chosen = createMemo\(\(\) => \(marked\(\)\.size && !onSources\(\) \? flat\(\)\.filter\(\(x\) => marked\(\)\.has\(x\.e\.name\)\)/, "of the groups that are open, and none on Sources");
+  assert.match(l, /editPolicy\(e\.name, \(\) => \(m\.workspace\(\) \? policyStanding\(/);
+  assert.match(l, /props\.chosen\.every\(\(e\) => !e\.source_id\)/);
 });

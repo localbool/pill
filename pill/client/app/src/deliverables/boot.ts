@@ -7,6 +7,7 @@ import { BUILTIN_MEDIA_ADAPTERS } from "./adapters";
 import { releaseAdapter } from "./release/ReleaseAdapter";
 import { pullRequestAdapter } from "./pullRequest/PullRequestAdapter";
 import { registerDeliverableAdapters } from "./registry";
+import { archiveAdapter } from "./archive/archiveAdapter";
 
 let done = false;
 
@@ -17,4 +18,5 @@ export function bootDeliverables(): void {
   registerDeliverableAdapters(...BUILTIN_MEDIA_ADAPTERS);
   registerDeliverableAdapters(releaseAdapter);
   registerDeliverableAdapters(pullRequestAdapter);
+  registerDeliverableAdapters(archiveAdapter);
 }

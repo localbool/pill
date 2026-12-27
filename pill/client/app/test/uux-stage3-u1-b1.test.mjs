@@ -88,7 +88,7 @@ test("Settings 1: a tab of the retired window, by its name or an older one, open
   assert.equal(to("Assistant"), "#/assistant/lines");
   for (const t of ["Connections", "Git", "Integrations"]) assert.equal(to(t), "#/settings/integrations", t);
   for (const t of ["Read aloud", "Dictation"]) assert.equal(to(t), "#/settings/voice", t);
-  for (const [t, a] of [["Memory", "memory"], ["Places", "places"], ["Isolated VMs", "isolated-vms"], ["Devices", "devices"]]) assert.equal(to(t), `#/settings/${a}`, t);
+  for (const [t, a] of [["Memory", "memory"], ["Places", "places"], ["Isolated VMs", "isolated-vms"], ["Devices", "devices"], ["Agents", "agents"]]) assert.equal(to(t), `#/settings/${a}`, t);
   for (const t of ["Roles", "Rules", "Compartments", "System"]) assert.equal(to(t), "#/settings/general", t);
   assert.equal(to("Nothing knows this"), "#/settings");
   assert.equal(isTabName("Harnesses"), true);
@@ -188,7 +188,7 @@ test("U5-A R10: after a change of page the focus is on the page's name unless th
 
 test("Settings 3: a find opens its page and brings its row into view a moment", () => {
   const list = fn(settings, "SettingsAreaList");
-  assert.match(list, /if \(f\.name !== AREA_NAME\.get\(area\)\) reveal\(f\.name, area === "projects" \? "\.pjp" : "\.us-page", \{ or: f\.or, focus: !!f\.adv \}\);/);
+  assert.match(list, /open\(area, f\.path, \(\) => \{\s*openAdvanced\(f\.adv \?\? null\);\s*f\.run\?\.\(\);\s*if \(f\.run \|\| \(area === "projects" && !f\.adv\) \|\| f\.name === AREA_NAME\.get\(area\)\) return;\s*reveal\(f\.name, area === "projects" \? "\.pjp" : "\.us-page", \{ or: f\.or, focus: !!f\.adv \}\);\s*\}\);/);
   assert.match(css, /\[data-found\]\{/);
 });
 

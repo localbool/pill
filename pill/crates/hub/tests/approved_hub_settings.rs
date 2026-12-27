@@ -693,6 +693,7 @@ fn publish(version: &str) {
         node_version: String::new(),
         schema_version: 0,
         notes: format!("{version} for the test"),
+        installers: Default::default(),
         artifacts: vec![pill_release::Artifact {
             name: name.clone(),
             os: "linux".into(),

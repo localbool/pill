@@ -65,11 +65,13 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 mod at;
 mod folder;
+mod program;
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub mod testing;
 
 pub use folder::Folder;
 use folder::Kind;
+pub use program::{program, resolved};
 
 /// The most of a repository's config that is read.
 const CONFIG_MOST: u64 = 1 << 20;
@@ -82,6 +84,12 @@ const DEPTH_MOST: usize = 64;
 /// The most links followed, one to another, to a file of a repository's own.
 #[cfg(unix)]
 const LINKS_MOST: usize = 8;
+
+/// How many times a repository is looked through where a folder of it goes as
+/// it is, and how long is waited before the second (twice that before each
+/// after it: 0.62 s in all).
+const LOOKS_MOST: u32 = 6;
+const LOOK_AGAIN: Duration = Duration::from_millis(20);
 
 /// Written in our config, over the member's own: none of these is wanted in a
 /// run made for them in the background, and a relative path in one would be
@@ -528,6 +536,11 @@ pub const MADE_WITH: [(&str, Option<&str>); 2] = [("GIT_DEFAULT_REF_FORMAT", Som
 /// are its two folders, held open.
 fn contained(repo: &Repo, common: &Folder, git_dir: &Folder) -> Result<(), String> {
     looked_through(repo, common, git_dir, false)?;
+    borrows_none(common)
+}
+
+/// Refuses a repository, by its common folder, that borrows objects.
+fn borrows_none(common: &Folder) -> Result<(), String> {
     // Objects borrowed from another repository are that one's. None may be
     // borrowed from a folder of its own either: git goes on to what that one
     // borrows, `git fetch` starts a git in it that reads its config, and
@@ -562,13 +575,69 @@ fn unfit(at: &Path, why: &str) -> String {
 /// Refuses a repository with a link out of it, a pipe, or a reftable, among
 /// the files its refs and the rest are read from. (`nested`: one in another's
 /// working tree, none of whose objects are read.)
+///
+/// A folder that was listed may be gone as it is opened: git's own upkeep,
+/// which 2.54 may leave running after a commit or a fetch, takes away each
+/// `objects/xx` it has packed. What was in it is by then somewhere else, maybe
+/// where was looked already. So it is never passed over: all of it is looked
+/// through anew, in the same folders held open, and is fit only by one look
+/// that opened every folder it listed. It is refused where the last of
+/// [`LOOKS_MOST`] did not either.
+///
+/// One gone once it is open was empty, and most systems list it so. That goes
+/// for its own folders too, held open all along: a look at one that was taken
+/// away meets nothing, whatever was put in its place. So each is to be the one
+/// at its path still ([`in_place`]) once a look is done.
 fn looked_through(repo: &Repo, common: &Folder, git_dir: &Folder, nested: bool) -> Result<(), String> {
     let mut own = vec![common];
     if repo.git_dir != repo.common_dir {
         own.push(git_dir);
     }
-    let mut look = Look { own: &own, nested, looked: 0 };
-    own.iter().try_for_each(|base| look.through(base, 0, false))
+    let (mut looks, mut wait) = (1, LOOK_AGAIN);
+    loop {
+        let mut look = Look { own: &own, nested, looked: 0 };
+        match own.iter().try_for_each(|base| look.through(base, 0, false)) {
+            Ok(()) => return own.iter().try_for_each(|base| in_place(base)),
+            Err(Unlooked::Gone(_)) if looks < LOOKS_MOST => {}
+            Err(Unlooked::Gone(why) | Unlooked::Refused(why)) => return Err(why),
+        }
+        std::thread::sleep(wait);
+        looks += 1;
+        wait *= 2;
+    }
+}
+
+/// Refuses a folder held open that is not the one at its path any more: git
+/// goes there by the path. (Windows, where none is held and none is told from
+/// another: only that one is there. Any look went by the path as well.)
+fn in_place(held: &Folder) -> Result<(), String> {
+    let now = Folder::open(held.path()).map_err(|e| not_told(held.path(), &e))?;
+    let same = match (now.id(), held.id()) {
+        (Some(now), Some(held)) => now == held,
+        _ => cfg!(not(unix)),
+    };
+    if same { Ok(()) } else { Err(not_told(held.path(), &"another folder was put in its place as it was looked through")) }
+}
+
+/// Why a look did not end well.
+enum Unlooked {
+    /// Something it had listed was gone: another look may end otherwise.
+    Gone(String),
+    Refused(String),
+}
+
+impl From<String> for Unlooked {
+    fn from(why: String) -> Unlooked {
+        Unlooked::Refused(why)
+    }
+}
+
+impl Unlooked {
+    /// (Only what is gone: a link or a file in a folder's place is refused.)
+    fn at(at: &Path, e: &std::io::Error) -> Unlooked {
+        let why = unread(at, e);
+        if e.kind() == std::io::ErrorKind::NotFound { Unlooked::Gone(why) } else { Unlooked::Refused(why) }
+    }
 }
 
 /// A look through a repository's own folders ([`looked_through`]).
@@ -586,17 +655,19 @@ impl Look<'_> {
     /// that ignores case (a Mac's, Windows's) opens `REFS` as `refs`. Each is
     /// opened in the one it is in, once that one's list is closed: no more are
     /// open at a time than this one is deep.
-    fn through(&mut self, folder: &Folder, depth: usize, no_links: bool) -> Result<(), String> {
+    fn through(&mut self, folder: &Folder, depth: usize, no_links: bool) -> Result<(), Unlooked> {
+        #[cfg(test)]
+        tests::met(folder.path(), false);
         let mut folders: Vec<(OsString, bool)> = Vec::new();
         // (One more than may be looked at: it is refused for that one.)
-        for (name, kind) in folder.entries(ENTRIES_MOST + 1 - self.looked).map_err(|e| unread(folder.path(), &e))? {
+        for (name, kind) in folder.entries(ENTRIES_MOST + 1 - self.looked).map_err(|e| Unlooked::at(folder.path(), &e))? {
             self.looked += 1;
             if self.looked > ENTRIES_MOST || depth > DEPTH_MOST {
-                return Err(format!("{} holds too much to be looked through, so {REFUSED}", self.own[0].path().display()));
+                return Err(format!("{} holds too much to be looked through, so {REFUSED}", self.own[0].path().display()).into());
             }
             let named = |known: &str| depth == 0 && name.eq_ignore_ascii_case(known);
             if named("reftable") {
-                return Err(refs_elsewhere(folder.path(), "reftable"));
+                return Err(refs_elsewhere(folder.path(), "reftable").into());
             }
             // Its hooks are not run; a submodule's own git folder is looked
             // through when git is run in that one. (Nor do a nested one's refs
@@ -614,17 +685,19 @@ impl Look<'_> {
                 Kind::Link => {
                     let at = folder.path().join(&name);
                     if no_links || own_file(self.own, &at).is_none() {
-                        return Err(unfit(&at, "is a link that leads out of its repository"));
+                        return Err(unfit(&at, "is a link that leads out of its repository").into());
                     }
                 }
                 // (git's own file watcher leaves a socket there.)
                 Kind::File | Kind::Socket => {}
                 // (A pipe is waited on for ever.)
-                Kind::Other => return Err(unfit(&folder.path().join(&name), "is not a regular file")),
+                Kind::Other => return Err(unfit(&folder.path().join(&name), "is not a regular file").into()),
             }
         }
+        #[cfg(test)]
+        tests::met(folder.path(), true);
         for (name, no_links) in folders {
-            let inner = folder.inner(&name).map_err(|e| unread(&folder.path().join(&name), &e))?;
+            let inner = folder.inner(&name).map_err(|e| Unlooked::at(&folder.path().join(&name), &e))?;
             self.through(&inner, depth + 1, no_links)?;
         }
         Ok(())
@@ -2441,10 +2514,16 @@ struct Keep<'a> {
 /// any. Refused where that repository is not whole in itself ([`find_repo`],
 /// [`contained`]), or another in its working tree the command may open is
 /// not ([`Confined::nested`]). Blocking, for a few milliseconds; for a command
-/// that looks at the working tree, about as long as a `git status` there.
+/// that looks at the working tree, about as long as a `git status` there. Where
+/// folders of a repository go as it is looked through, it is looked through up
+/// to [`LOOKS_MOST`] times, with 0.62 s of waiting in all: for each repository
+/// that is looked at.
 ///
 /// `config` is only asked one setting (`--get`), and is answered without the
 /// repository's includes.
+///
+/// `git` is what the caller then starts, [`program`]: by a bare name it would
+/// be looked for in `dir` as well, where `PATH` has a relative entry.
 pub fn hold<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S]) -> Result<Held, String> {
     hold_with(git, dir, args, &[], None)
 }
@@ -2481,6 +2560,8 @@ pub fn hold_with<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S], env: &[(Os
 }
 
 fn held_in<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S], env: &[(OsString, OsString)], stdin: Option<&[u8]>, keep: Option<Keep<'_>>) -> Result<Held, String> {
+    let git = resolved(git);
+    let git = git.as_path();
     let word = |at: usize| args.get(at).and_then(|arg| arg.as_ref().to_str());
     let at = command_at(args).unwrap_or(args.len());
     let command = word(at).unwrap_or_default();

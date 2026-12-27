@@ -40,7 +40,7 @@ test("a hub that does not offer it: nothing of it is drawn or asked for", { time
     cmd(app.hub, "secret.save", { name: "GITHUB_LOGIN", kind: "password", label: "GitHub", value: J({ username: "a-member", password: "made-up", urls: ["https://github.com"] }) });
     await app.run(HEAR);
     await openVault(app);
-    await app.until("document.querySelectorAll('.vt-table tbody tr').length >= 2", 20_000);
+    await app.until("document.querySelectorAll('.vt-r').length >= 2", 20_000);
     assert.equal(await app.run("document.querySelectorAll('.vt-author, .vt-c-src, .vt-filter-d').length"), 0);
     for (const name of ["DEPLOY_KEY", "GITHUB_LOGIN"]) {
       await openVault(app, name);
@@ -71,7 +71,7 @@ test("what agents keep: listed, told apart, granted, scoped and put back", { tim
 
     await t.test("the list says where each came from, and filters to those agents made", async () => {
       await openVault(app);
-      await app.until("document.querySelectorAll('.vt-table tbody tr').length >= 10", 20_000);
+      await app.until("document.querySelectorAll('.vt-r').length >= 10", 20_000);
       assert.equal(await row(names.login), `Agent ${cobaltName}`);
       assert.equal(await row(names.home), "Agent Home");
       assert.equal(await row(names.own), "Manual");
@@ -80,10 +80,12 @@ test("what agents keep: listed, told apart, granted, scoped and put back", { tim
       await app.until("[...document.querySelectorAll('[role^=menuitem]')].some((x) => x.textContent.includes('Agent-created'))", 5_000);
       await app.run("([...document.querySelectorAll('[role^=menuitem]')].find((x) => x.textContent.includes('Agent-created')).click(), true)");
       await app.until("document.querySelector('.vt-on')?.innerText.trim() === 'Agent-created'", 5_000);
-      assert.equal((await all(app, ".vt-table tbody tr")).length, 7);
-      assert.equal(await app.run("[...document.querySelectorAll('.vt-table tbody tr')].every((r) => r.querySelector('.vt-author[data-by=agent]'))"), true);
-      await app.run("(document.querySelector('.vt-on').click(), true)");
-      await app.until("document.querySelectorAll('.vt-table tbody tr').length >= 10", 5_000);
+      assert.equal((await all(app, ".vt-r")).length, 7);
+      assert.equal(await app.run("[...document.querySelectorAll('.vt-r')].every((r) => r.querySelector('.vt-author[data-by=agent]'))"), true);
+      await app.run("(document.querySelector('.vt-filter-d').click(), true)");
+      await app.until("[...document.querySelectorAll('[role^=menuitem]')].some((x) => x.textContent.includes('All sources'))", 5_000);
+      await app.run("([...document.querySelectorAll('[role^=menuitem]')].find((x) => x.textContent.includes('All sources')).click(), true)");
+      await app.until("document.querySelectorAll('.vt-r').length >= 10", 5_000);
     });
 
     await t.test("an entry says who made it and who wrote it last, and never a value", async () => {
@@ -127,8 +129,7 @@ test("what agents keep: listed, told apart, granted, scoped and put back", { tim
       await waitFor("projects not told", () => policyKeptFor(app, names.long)?.allow_projects_list === false);
       await app.until("!document.querySelector('.vt-allow')", 5_000);
       assert.equal(await app.run(row), 1, "it uses it unasked all the same");
-      await app.run("(document.querySelector('[data-vault=access] [data-project] .vt-x').click(), true)");
-      await app.until(`${row} === 0`, 5_000);
+      await app.run(press("[data-vault=access] [data-project]", "Ask each time"));
       await waitFor("it asks", () => !Object.values(policyKeptFor(app, names.long).projects ?? {}).some((g) => g.mode === "blanket"));
     });
 
@@ -292,7 +293,7 @@ test("what agents keep: listed, told apart, granted, scoped and put back", { tim
       await openVault(app, names.login);
       await app.until("document.querySelectorAll('[data-version]').length === 2", 20_000);
       assert.match((await asked(app, "secret.history")).at(-1).settings_token, /^vsu_/);
-      assert.equal(await app.run(`!!document.querySelector('[data-project=${J(cobalt)}] .vt-paused')`), true, "its grant is paused");
+      assert.equal(await app.run(`!!document.querySelector('[data-project=${J(cobalt)}][data-paused]') && document.querySelectorAll('.vt-paused').length === 1`), true, "its grant is paused");
       // Its unlock ended at the hub: the next thing asked shuts the vault here, and nothing of it is left drawn.
       const token = (await asked(app, "secret.history")).at(-1).settings_token;
       cmd(app.hub, "vault.settings_lock", { settings_token: token });
@@ -331,7 +332,7 @@ test("what agents keep: listed, told apart, granted, scoped and put back", { tim
       await app.send("Page.reload");
       await app.until("typeof __pill !== 'undefined' && !!document.querySelector('.col, .main')", 30_000);
       await openVault(app);
-      await app.until("document.querySelectorAll('.vt-table tbody tr').length >= 10", 30_000);
+      await app.until("document.querySelectorAll('.vt-r').length >= 10", 30_000);
       assert.equal(await row(synced), "", "neither its manager nor Manual");
       assert.equal(await row(names.own), "Manual");
       assert.equal(await row(names.home), "Agent Home");

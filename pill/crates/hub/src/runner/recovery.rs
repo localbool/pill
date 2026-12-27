@@ -432,10 +432,10 @@ pub(super) fn leading_carry_on(text: &str, prompts: &[String]) -> Option<usize> 
 /// The hub's carry-ons, as `config` says them ([`Runner::carry_ons`]): what
 /// a cut, a crash or a restart's pickup, a passing provider fault, a
 /// refused sign-in, a file its provider could not decode
-/// ([`FILE_DECODE_AGAIN`]) and a blocked reply ([`CONTENT_BLOCKED_AGAIN`])
-/// are told.
-pub(crate) fn carry_ons_of(config: &crate::config::Config) -> [String; 5] {
-    [config.carry_on.clone(), config.transient_again.clone(), config.signin_again.clone(), FILE_DECODE_AGAIN.to_owned(), CONTENT_BLOCKED_AGAIN.to_owned()]
+/// ([`FILE_DECODE_AGAIN`]), a blocked reply ([`CONTENT_BLOCKED_AGAIN`]) and
+/// a turn never answered ([`SILENCE_AGAIN`]) are told.
+pub(crate) fn carry_ons_of(config: &crate::config::Config) -> [String; 6] {
+    [config.carry_on.clone(), config.transient_again.clone(), config.signin_again.clone(), FILE_DECODE_AGAIN.to_owned(), CONTENT_BLOCKED_AGAIN.to_owned(), SILENCE_AGAIN.to_owned()]
 }
 
 /// Whether `message` is the hub's carry-on ([`hub_prompt_rest`]), with
@@ -1639,9 +1639,10 @@ impl Runner {
     /// or a restart's pickup ([`Config::carry_on`]), a passing provider
     /// fault ([`Config::transient_again`]), a refused sign-in
     /// ([`Config::signin_again`]), a file its provider could not decode
-    /// ([`FILE_DECODE_AGAIN`]) and a blocked reply
-    /// ([`CONTENT_BLOCKED_AGAIN`]) are told.
-    pub(super) fn carry_ons(&self) -> [String; 5] {
+    /// ([`FILE_DECODE_AGAIN`]), a blocked reply
+    /// ([`CONTENT_BLOCKED_AGAIN`]) and a turn never answered
+    /// ([`SILENCE_AGAIN`]) are told.
+    pub(super) fn carry_ons(&self) -> [String; 6] {
         carry_ons_of(&self.config)
     }
 

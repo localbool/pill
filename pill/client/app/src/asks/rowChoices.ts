@@ -80,3 +80,18 @@ export const pickSays = (c: RowChoices | null): string | null => {
 
 /** Who asked, as a list of many projects says it: the project alone where its Hive asked, which nearly every row's does. */
 export const rowWho = (who: string, showProject: boolean): string => (showProject && who === "Hive" ? "" : who);
+
+/**
+ * Who asked, in one place's own Inbox, where no role and no Hive is there to name (Home has neither): never nothing, which
+ * leaves the row's mark alone on the phone and its time adrift under the title. The thread it was raised in, by its
+ * title, as the open ask says under its own (`AskOrigin`); raised in none, Pill, which raised it itself. Its thread
+ * not come yet, nothing: never a name that turns into another. `settled`: a Settled row says its thread where its answer
+ * would be, so never twice.
+ */
+export function unnamedWho(ask: Row | null | undefined, thread: Row | null | undefined, settled = false): string {
+  if (str(ask?.thread)) return !thread ? "" : (settled ? "" : str(thread.title).trim()) || "The assistant";
+  const by = (((ask?.raised ?? {}) as Row).by ?? {}) as Row;
+  if (str(by.kind) === "routine") return "A routine";
+  if (str(by.kind) === "outside") return str(by.name) || "Someone outside";
+  return "Pill";
+}

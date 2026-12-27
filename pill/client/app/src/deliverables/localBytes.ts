@@ -146,6 +146,37 @@ export async function readHeldBounded(url: string, most: number, signal: AbortSi
   return { s: "ok", bytes: buf };
 }
 
+/** What holds a range read past its address (`keepHeldRange`): how many, and how to close it once none does. */
+const keeps = new Map<string, { n: number; close: (() => void) | null }>();
+
+/**
+ * Keeps the range read an address names from being closed as the address is let go of (`dropLocalFile`: its view went),
+ * for what still reads from it: a download under way. The address itself goes as ever, so nothing new finds it. Runs once
+ * what it gives is called, by each that kept it. Nothing for an address that is no range read held here.
+ */
+export function keepHeldRange(url: string | null | undefined): () => void {
+  if (!url || !closers.has(url)) return () => undefined;
+  const keep = keeps.get(url) ?? { n: 0, close: null };
+  keep.n++;
+  keeps.set(url, keep);
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    if (--keep.n > 0) return;
+    keeps.delete(url);
+    closeQuietly(keep.close);
+  };
+}
+
+function closeQuietly(close: (() => void) | null): void {
+  try {
+    close?.();
+  } catch {
+    // Let go whatever its closing says.
+  }
+}
+
 /** Whether an address is a stream or a range read held here: no Blob to save, so a download reads the file again. */
 export function isHeldStream(url: string | null | undefined): boolean {
   return !!url && closers.has(url);
@@ -157,11 +188,9 @@ export function dropLocalFile(url: string | null | undefined): void {
     closers.delete(url);
     ranges.delete(url);
     wholeMosts.delete(url);
-    try {
-      close();
-    } catch {
-      // Let go whatever its closing says.
-    }
+    const keep = keeps.get(url);
+    if (keep) keep.close = close;
+    else closeQuietly(close);
     return;
   }
   if (!url || !held.has(url)) return;

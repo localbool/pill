@@ -1,8 +1,9 @@
-// Inbox History (`#/inbox/history`, `#/p/<project>/inbox/history`): the page's pure parts. What its filters hold and
-// offer, the `inbox.history` read they make, the words each entry and count says, and where an entry opens. The page
+// Inbox History (`#/inbox/history`, `#/inbox/home/history`, `#/p/<project>/inbox/history`): the page's pure parts.
+// What its filters hold and offer, the `inbox.history` read they make, the words each entry and count says, and where an entry opens. The page
 // itself is `InboxHistory.tsx`; the hub answers the read (`pill_hub::inbox_history`).
 
 import type { Place } from "../route";
+import { inboxPlace, isHomeScope, type InboxScopeId } from "./inboxScope";
 import { lineDown } from "../sync";
 import { onHubSwitch } from "../shell/hubSwitch";
 import { plainWords } from "../shell/refusals";
@@ -18,7 +19,7 @@ export interface HistoryFilters {
   query: string;
   kind: HistoryKind;
   status: HistoryStatus;
-  /** Home's list only: `""` every place, `"home"` Home's own, else a project's id. A project's list is its own. */
+  /** Every place's list only: `""` every place, `"home"` Home's own, else a project's id. A scoped list is its own. */
   project: string;
   range: HistoryRange;
 }
@@ -108,7 +109,7 @@ export function sinceOf(range: HistoryRange, now: number = Date.now()): number |
 export type FilterKey = "status" | "project" | "range";
 export const FILTER_LABELS: Readonly<Record<FilterKey, string>> = { status: "Status", project: "Project", range: "When" };
 
-/** The filters a list has: a project's own list has no project to pick. */
+/** The filters a list has: a project's own list, and Home's, has no project to pick. */
 export const filterKeys = (scoped: boolean): FilterKey[] => (scoped ? ["status", "range"] : ["status", "project", "range"]);
 
 /** Whether a filter is off its default. */
@@ -205,16 +206,16 @@ export const staleReason = (e: unknown): string | null => (lineDown(e) ? null : 
 export const moreReason = (e: unknown): string | null => (lineDown(e) ? null : failWords(e, "Couldn't load more"));
 
 /**
- * The `inbox.history` read the filters make. `scope`: the project whose list it is, or null for Home's, where the
- * project filter picks one project or Home's own.
+ * The `inbox.history` read the filters make. `scope`: whose list it is, a project's or Home's own, or null for every
+ * place's, where the project filter picks one project or Home's own.
  */
-export function historyArgs(f: HistoryFilters, scope: string | null, opts: { now?: number; cursor?: string | null; limit?: number } = {}): Record<string, unknown> {
+export function historyArgs(f: HistoryFilters, scope: InboxScopeId, opts: { now?: number; cursor?: string | null; limit?: number } = {}): Record<string, unknown> {
   const args: Record<string, unknown> = { limit: opts.limit ?? HISTORY_PAGE };
   if (f.kind !== "all") args.kind = f.kind;
   if (f.status !== "all") args.status = f.status;
-  if (scope) args.project = scope;
-  else if (f.project === "home") args.home_only = true;
-  else if (f.project) args.project = f.project;
+  const of = scope || f.project;
+  if (isHomeScope(of)) args.home_only = true;
+  else if (of) args.project = of;
   const q = f.query.trim();
   if (q) args.query = q;
   const since = sinceOf(f.range, opts.now);
@@ -259,14 +260,14 @@ export const placeWords = (e: Pick<HistoryEntry, "project" | "project_name">): s
  * (Back returns to History); a notice that delivers a file in Notice Focus. A plain notice opens in its sheet over the
  * list (`"sheet"`).
  */
-export function entryOpens(e: Pick<HistoryEntry, "kind" | "id" | "deliverable_name">, scope: string | null): Place | "sheet" {
-  if (e.kind === "notice") return e.deliverable_name ? { project: scope, screen: { kind: "needs", notice: e.id } } : "sheet";
-  return { project: scope, screen: { kind: "needs", ask: e.id } };
+export function entryOpens(e: Pick<HistoryEntry, "kind" | "id" | "deliverable_name">, scope: InboxScopeId): Place | "sheet" {
+  if (e.kind === "notice") return e.deliverable_name ? inboxPlace(scope, { notice: e.id }) : "sheet";
+  return inboxPlace(scope, { ask: e.id });
 }
 
 /** What opening an entry takes: the Inbox's `openAsk`, the router's `go`, and the page's notice sheet. */
 export interface EntryOpeners {
-  ask: (id: string, opts: { fromList: false; project: string | null }) => void;
+  ask: (id: string, opts: { fromList: false; project: string | null; home?: boolean }) => void;
   go: (to: Place) => void;
   sheet: (id: string) => void;
 }
@@ -277,18 +278,18 @@ export interface EntryOpeners {
  * its Back returns here and an answer never steps on into the Inbox's asks or the Quick review; a delivering notice in
  * Notice Focus.
  */
-export function openEntry(e: Pick<HistoryEntry, "kind" | "id" | "deliverable_name">, scope: string | null, how: EntryOpeners): void {
+export function openEntry(e: Pick<HistoryEntry, "kind" | "id" | "deliverable_name">, scope: InboxScopeId, how: EntryOpeners): void {
   const to = entryOpens(e, scope);
   if (to === "sheet") return how.sheet(e.id);
-  if (to.screen.kind === "needs" && to.screen.ask) return how.ask(to.screen.ask, { fromList: false, project: scope });
+  if (to.screen.kind === "needs" && to.screen.ask) return how.ask(to.screen.ask, { fromList: false, ...(isHomeScope(scope) ? { project: null, home: true } : { project: scope }) });
   how.go(to);
 }
 
 /** History's own address in a place. */
-export const historyPlace = (scope: string | null): Place => ({ project: scope, screen: { kind: "needs", history: true } });
+export const historyPlace = (scope: InboxScopeId): Place => inboxPlace(scope, { history: true });
 
-// The filters of each list (Home's, each project's), kept while the app is open: History, then an entry, then Back
-// finds the list as it was left. A list of another hub starts afresh (`forgetFilters`).
+// The filters of each list (every place's, Home's own, each project's), kept while the app is open: History, then an
+// entry, then Back finds the list as it was left. A list of another hub starts afresh (`forgetFilters`).
 const kept = new Map<string, HistoryFilters>();
 
 /** What a list showed as it was left: its entries, every page loaded, and how far down it was scrolled. */

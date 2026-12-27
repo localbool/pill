@@ -903,9 +903,13 @@ fn a_stable_release_publishes_its_installers_and_moves_pill_devs_after_the_chann
     assert!(INSTALLERS.iter().all(|name| sums.contains(&format!("  {name}\n"))), "{sums}");
     let commit = "0123456789abcdef0123456789abcdef01234567";
     assert!(sign(&dir, "v1.7.0", "stable", &stable, "primary", &["--commit", commit]).ok);
-    // The manifest is what it was: an older client reads no new kind of file.
-    let manifest = std::fs::read_to_string(dir.join("dist/manifest.json")).unwrap();
-    assert!(!manifest.contains("install."), "{manifest}");
+    // Signed for by their sums, and no artifact: an older client reads no new
+    // kind of file.
+    let text = std::fs::read_to_string(dir.join("dist/manifest.json")).unwrap();
+    let sum = |name: &str| hex(&Sha256::digest(installer(name, &test::root())));
+    let line = format!("  \"installers\": {{\"install.ps1\":\"{}\",\"install.sh\":\"{}\"}},\n  \"artifacts\": [\n", sum("install.ps1"), sum("install.sh"));
+    assert!(text.contains(&line), "{text}");
+    assert!(pill_release::Manifest::parse(text.as_bytes()).unwrap().artifacts.iter().all(|a| !a.name.starts_with("install.")), "{text}");
 
     let out = publish(&dir, "v1.7.0", &stable, &["--no-whats-new"]);
     assert!(out.ok, "{}", out.stderr);
@@ -919,11 +923,14 @@ fn a_stable_release_publishes_its_installers_and_moves_pill_devs_after_the_chann
         assert!(own < first_pointer && last_pointer < live, "{name}:\n{}", out.stdout);
     }
 
-    // A folder that neither holds nor lists them: published as before.
+    // A folder that neither holds nor lists them: signed and published as
+    // before.
     for name in INSTALLERS {
         std::fs::remove_file(dir.join("dist").join(name)).unwrap();
     }
     dist(&dir, "1.7.0");
+    assert!(sign(&dir, "v1.7.0", "stable", &stable, "primary", &["--commit", commit]).ok);
+    assert!(!std::fs::read_to_string(dir.join("dist/manifest.json")).unwrap().contains("installers"));
     let out = publish(&dir, "v1.7.0", &stable, &["--no-whats-new"]);
     assert!(out.ok && !out.stdout.contains("install."), "{}\n{}", out.stdout, out.stderr);
     let _ = std::fs::remove_dir_all(dir);
@@ -937,13 +944,15 @@ fn a_redpill_release_never_publishes_an_installer() {
     put_installers(&dir, &test::root());
     dist(&dir, v);
     assert!(sign(&dir, v, "redpill", &red, "redpill-primary", &[]).ok);
+    assert!(!std::fs::read_to_string(dir.join("dist/manifest.json")).unwrap().contains("install"), "nor signs for one");
     let out = publish(&dir, v, &red, &["--no-whats-new"]);
     assert!(out.ok && !out.stdout.contains("install."), "{}\n{}", out.stdout, out.stderr);
     let _ = std::fs::remove_dir_all(dir);
 }
 
 /// Each rule `pill.dev` holds an installer to, broken one at a time in one
-/// that is summed and signed for as it is: nothing is said to be published.
+/// that is summed as it is: it is not signed for, and beside a manifest signed
+/// already nothing is said to be published.
 #[test]
 fn an_installer_pill_dev_would_not_serve_stops_the_whole_publication() {
     let dir = scratch("installers-refused");
@@ -951,12 +960,15 @@ fn an_installer_pill_dev_would_not_serve_stops_the_whole_publication() {
     let commit = "0123456789abcdef0123456789abcdef01234567";
     let root = test::root();
     let (sh, ps1) = (installer("install.sh", &root), installer("install.ps1", &root));
+    let sign = || sign(&dir, "v1.7.0", "stable", &stable, "primary", &["--commit", commit]);
+    put_installers(&dir, &root);
+    dist(&dir, "1.7.0");
+    assert!(sign().ok);
     let try_with = |name: &str, bytes: &[u8]| {
         put_installers(&dir, &root);
         std::fs::write(dir.join("dist").join(name), bytes).unwrap();
         dist(&dir, "1.7.0");
-        assert!(sign(&dir, "v1.7.0", "stable", &stable, "primary", &["--commit", commit]).ok);
-        publish(&dir, "v1.7.0", &stable, &["--no-whats-new"])
+        [sign(), publish(&dir, "v1.7.0", &stable, &["--no-whats-new"])]
     };
     let key = root.allowed_signers("pill-release").lines().next().unwrap().to_owned();
     let end = "# END PILL RELEASE KEYS\n";
@@ -987,16 +999,18 @@ fn an_installer_pill_dev_would_not_serve_stops_the_whole_publication() {
         say("install.ps1", needed, ps1.replace(needed, "x"), needed);
     }
     for (name, what, bytes, why) in &refused {
-        let out = try_with(name, bytes);
-        assert!(!out.ok && out.stdout.is_empty(), "{name}, {what}: published\n{}", out.stdout);
-        assert!(out.stderr.contains(&format!("{name}: ")) && out.stderr.contains(why), "{name}, {what}: {}", out.stderr);
+        for (did, out) in ["signed", "published"].iter().zip(try_with(name, bytes)) {
+            assert!(!out.ok && out.stdout.is_empty(), "{name}, {what}: {did}\n{}", out.stdout);
+            assert!(out.stderr.contains(&format!("{name}: ")) && out.stderr.contains(why), "{name}, {what}: {}", out.stderr);
+        }
     }
     // What each allows: blank lines at the end, a script saved the Windows
     // way for PowerShell, and the longest there may be.
     let longest = format!("{sh}{}", "\n".repeat(524_288 - sh.len()));
     for (name, text) in [("install.sh", format!("{sh}\n\n")), ("install.sh", longest), ("install.ps1", ps1.replace('\n', "\r\n"))] {
-        let out = try_with(name, text.as_bytes());
-        assert!(out.ok, "{name}: {}", out.stderr);
+        for out in try_with(name, text.as_bytes()) {
+            assert!(out.ok, "{name}: {}", out.stderr);
+        }
     }
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1071,5 +1085,235 @@ fn an_installer_is_published_only_as_summed_and_attested() {
     std::fs::remove_file(dir.join("dist/SHA256SUMS")).unwrap();
     assert!(publish(&["--dry-run"]).ok);
     refused(&[], "no SHA256SUMS there lists it");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A folder for v1.7.0 to sign and publish with the stand-ins: its root (not
+/// marked as the test keys', or `publish` refuses it) in `root.json`.
+#[cfg(unix)]
+fn stubbed_release(name: &str) -> (PathBuf, Root) {
+    let dir = scratch(name);
+    let mut root = test::root();
+    root.test = false;
+    std::fs::write(dir.join("root.json"), root.to_json()).unwrap();
+    dist(&dir, "1.7.0");
+    stub_attestations(&dir);
+    (dir, root)
+}
+
+#[cfg(unix)]
+fn sign_stubbed(dir: &Path) -> Out {
+    pr_stubbed(dir, &["sign", "v1.7.0", "--dist", "dist", "--seq", "1", "--test-key", "primary", "--root", "root.json", "--protocol", "1..1", "--commit", COMMIT])
+}
+
+#[cfg(unix)]
+fn publish_stubbed(dir: &Path, more: &[&str]) -> Out {
+    pr_stubbed(dir, &[&["publish", "v1.7.0", "--dist", "dist", "--root", "root.json", "--no-whats-new"][..], more].concat())
+}
+
+#[cfg(unix)]
+#[test]
+fn an_installer_is_signed_for_only_with_its_provenance() {
+    let (dir, root) = stubbed_release("installers-sign");
+    put_installers(&dir, &root);
+    dist(&dir, "1.7.0");
+    let out = sign_stubbed(&dir);
+    assert!(out.ok && !out.stderr.contains("left out of the manifest"), "{}", out.stderr);
+    let said = calls(&dir);
+    for file in ["SHA256SUMS", TARBALL, "install.sh", "install.ps1"] {
+        assert!(said.contains(&asked(file, "")), "{file}: {said:?}");
+    }
+    for name in INSTALLERS {
+        std::fs::remove_file(dir.join("dist/manifest.json")).unwrap();
+        std::fs::write(dir.join("refuse"), format!("dist/{name}")).unwrap();
+        let out = sign_stubbed(&dir);
+        assert!(!out.ok && out.stderr.contains(&format!("{name}: its SLSA attestation does not verify")), "{name}: {}", out.stderr);
+        assert!(!dir.join("dist/manifest.json").exists(), "{name}: signed");
+        std::fs::remove_file(dir.join("refuse")).unwrap();
+        assert!(sign_stubbed(&dir).ok);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Everything else about each folder here is in order (summed, attested, the
+/// root's keys): only the signed manifest says otherwise.
+#[cfg(unix)]
+#[test]
+fn a_release_is_published_with_exactly_the_installers_signed_for() {
+    let (dir, root) = stubbed_release("installers-signed");
+    let at = |name: &str| dir.join("dist").join(name);
+    let refused = |what: &str, why: &str| {
+        dist(&dir, "1.7.0");
+        for more in [&["--dry-run"][..], &[]] {
+            let out = publish_stubbed(&dir, more);
+            assert!(!out.ok && out.stdout.is_empty() && out.stderr.contains(why), "{what} {more:?}: {}\n{}", out.stdout, out.stderr);
+            assert!(calls(&dir).is_empty(), "{what} {more:?}: something was asked or published");
+        }
+    };
+    put_installers(&dir, &root);
+    dist(&dir, "1.7.0");
+    assert!(sign_stubbed(&dir).ok);
+    calls(&dir);
+    for name in INSTALLERS {
+        let whole = std::fs::read_to_string(at(name)).unwrap();
+        std::fs::write(at(name), whole.replacen("Installs pill", "Installs Pill", 1)).unwrap();
+        refused("changed", &format!("{name}: its SHA-256 is"));
+        refused("changed", "the signed manifest says");
+        // One gone leaves the other alone.
+        std::fs::remove_file(at(name)).unwrap();
+        refused("one gone", "alone: a stable release carries both install.sh and install.ps1, or neither");
+        std::fs::write(at(name), whole).unwrap();
+    }
+    for name in INSTALLERS {
+        std::fs::remove_file(at(name)).unwrap();
+    }
+    refused("both gone", "the signed manifest names install.ps1, and the release's folder does not hold it");
+    put_installers(&dir, &root);
+    dist(&dir, "1.7.0");
+    assert!(publish_stubbed(&dir, &[]).ok, "as signed for");
+    calls(&dir);
+
+    // One more than was signed for: by hand, as `sign` signs for no one alone.
+    let whole = pill_release::Manifest::parse(&std::fs::read(at("manifest.json")).unwrap()).unwrap();
+    for name in INSTALLERS {
+        let mut less = whole.clone();
+        less.installers.remove(name).unwrap();
+        std::fs::write(at("manifest.json"), less.render()).unwrap();
+        let sig = pill_release::sshsig::sign_ed25519(&test::primary(), less.render().as_bytes(), pill_release::MANIFEST_NAMESPACE);
+        std::fs::write(at("manifest.json.sig"), sig).unwrap();
+        refused("more", &format!("{name} is in the release's folder, and the signed manifest does not name it"));
+    }
+
+    // A manifest from before `installers` names none: published as it was.
+    for name in INSTALLERS {
+        std::fs::remove_file(at(name)).unwrap();
+    }
+    dist(&dir, "1.7.0");
+    assert!(sign_stubbed(&dir).ok);
+    calls(&dir);
+    put_installers(&dir, &root);
+    dist(&dir, "1.7.0");
+    let out = publish_stubbed(&dir, &[]);
+    assert!(out.ok, "{}", out.stderr);
+    let said = calls(&dir);
+    for name in INSTALLERS {
+        for folder in ["v1.7.0", "channels/stable"] {
+            assert!(said.iter().any(|c| c.contains(&format!("s3://releases-pill-dev/{folder}/{name} "))), "{folder}/{name}: {said:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `mirror.yml` mirrors both, so one alone is refused from the start, by a
+/// manifest from before `installers` too.
+#[cfg(unix)]
+#[test]
+fn one_installer_alone_is_neither_signed_for_nor_published() {
+    let (dir, root) = stubbed_release("installers-alone");
+    assert!(sign_stubbed(&dir).ok, "with neither");
+    calls(&dir);
+    for name in INSTALLERS {
+        put_installers(&dir, &root);
+        let other = INSTALLERS.into_iter().find(|other| *other != name).unwrap();
+        std::fs::remove_file(dir.join("dist").join(other)).unwrap();
+        dist(&dir, "1.7.0");
+        for (did, out) in [("signed", sign_stubbed(&dir)), ("published", publish_stubbed(&dir, &[])), ("published", publish_stubbed(&dir, &["--dry-run"]))] {
+            assert!(!out.ok && out.stdout.is_empty() && out.stderr.contains(&format!("dist holds {name} alone")), "{name}: {did}\n{}", out.stderr);
+        }
+        assert!(!calls(&dir).iter().any(|c| c.starts_with("aws ") || c.starts_with("gh release ")), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A folder, and a pipe that a read would wait on for ever.
+#[cfg(unix)]
+#[test]
+fn an_installer_that_is_no_regular_file_is_neither_signed_for_nor_published() {
+    let (dir, root) = stubbed_release("installers-kind");
+    put_installers(&dir, &root);
+    dist(&dir, "1.7.0");
+    assert!(sign_stubbed(&dir).ok);
+    calls(&dir);
+    for name in INSTALLERS {
+        let path = dir.join("dist").join(name);
+        for kind in ["mkdir", "mkfifo"] {
+            std::fs::remove_file(&path).unwrap();
+            assert!(Command::new(kind).arg(&path).status().unwrap().success());
+            for (did, out) in [("signed", sign_stubbed(&dir)), ("published", publish_stubbed(&dir, &[]))] {
+                assert!(!out.ok && out.stdout.is_empty() && out.stderr.contains(&format!("{name}: dist/{name} is not a regular file")), "{name}, {kind}: {did}\n{}", out.stderr);
+            }
+            assert!(!calls(&dir).iter().any(|c| c.starts_with("aws ") || c.starts_with("gh release ")), "{name}, {kind}");
+            let gone = if kind == "mkdir" { std::fs::remove_dir(&path) } else { std::fs::remove_file(&path) };
+            gone.unwrap();
+            std::fs::write(&path, installer(name, &root)).unwrap();
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The node build a hub-only stable release carries is signed again without
+/// its installers: they may trust a key that is no longer the root's.
+#[test]
+fn a_carried_node_builds_installers_are_not_signed_for_again() {
+    let dir = scratch("node-manifest-installers");
+    let (stable, _) = roots(&dir);
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let read = |name: &str| std::fs::read_to_string(dir.join("dist").join(name)).unwrap();
+    let parse = |text: &str| pill_release::Manifest::parse(text.as_bytes()).unwrap();
+    put_installers(&dir, &test::root());
+    dist(&dir, "1.7.0");
+    let out = sign(&dir, "v1.7.0", "stable", &stable, "primary", &["--commit", commit, "--seq", "4", "--now", "1000"]);
+    assert!(out.ok, "{}", out.stderr);
+    let built = parse(&read("manifest.json"));
+    assert_eq!(built.installers.len(), 2);
+    std::fs::create_dir_all(dir.join("node")).unwrap();
+    for name in ["manifest.json", "manifest.json.sig"] {
+        std::fs::copy(dir.join("dist").join(name), dir.join("node").join(name)).unwrap();
+    }
+
+    dist(&dir, "1.7.1");
+    let node_manifest = s(&dir.join("node/manifest.json"));
+    let out = sign(&dir, "v1.7.1", "stable", &stable, "primary", &["--commit", commit, "--seq", "9", "--no-interrupts-threads", "--node-version", "1.7.0", "--node-manifest", &node_manifest]);
+    assert!(out.ok, "{}", out.stderr);
+    let release = parse(&read("manifest.json"));
+    assert_eq!(release.installers.len(), 2, "the release's own are signed for");
+    let text = read("node-manifest.json");
+    assert!(!text.contains("\"installers\""), "{text}");
+    let mut same = parse(&text);
+    assert_eq!((same.manifest_seq, same.expires_at), (8, release.expires_at));
+    (same.manifest_seq, same.expires_at, same.installers) = (built.manifest_seq, built.expires_at, built.installers.clone());
+    assert_eq!(same, built, "otherwise the very build");
+    let state = TrustState::with_channel_root("stable", test::root()).unwrap();
+    let check = pill_release::Check { channel: "stable", now: release.published_at, current: None, allow_downgrade: false };
+    assert!(state.verify(text.as_bytes(), &[read("node-manifest.json.sig")], &check).is_ok());
+    let out = publish(&dir, "v1.7.1", &stable, &["--no-whats-new"]);
+    assert!(out.ok && out.stdout.contains("/v1.7.1/node-manifest.json "), "{}\n{}", out.stdout, out.stderr);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_installer_that_is_a_link_is_neither_signed_for_nor_published() {
+    let (dir, root) = stubbed_release("installers-link");
+    put_installers(&dir, &root);
+    dist(&dir, "1.7.0");
+    assert!(sign_stubbed(&dir).ok);
+    calls(&dir);
+    for name in INSTALLERS {
+        let (path, elsewhere) = (dir.join("dist").join(name), dir.join(name));
+        std::fs::rename(&path, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+        // To the very bytes summed and signed for, then to nothing.
+        for what in ["a link", "a link that dangles"] {
+            for (did, out) in [("signed", sign_stubbed(&dir)), ("published", publish_stubbed(&dir, &[])), ("published", publish_stubbed(&dir, &["--dry-run"]))] {
+                assert!(!out.ok && out.stdout.is_empty() && out.stderr.contains(&format!("{name}: dist/{name} is a symbolic link")), "{name}, {what}: {did}\n{}", out.stderr);
+            }
+            assert!(!calls(&dir).iter().any(|c| c.starts_with("aws ") || c.starts_with("gh release ")), "{name}, {what}");
+            let _ = std::fs::remove_file(&elsewhere);
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, installer(name, &root)).unwrap();
+    }
+    assert!(publish_stubbed(&dir, &[]).ok);
     let _ = std::fs::remove_dir_all(dir);
 }

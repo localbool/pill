@@ -3,12 +3,16 @@
 
 import type { DeliverableAdapterKind, DeliverableCapabilities, SelectorKind } from "./types";
 
-/** The ten non-Office adapter kinds this layer ships. */
-export type MediaKind = Exclude<DeliverableAdapterKind, "office">;
+/** The ten non-Office adapter kinds this layer ships (an archive's is its own: `archive/formats.ts`). */
+export type MediaKind = Exclude<DeliverableAdapterKind, "office" | "archive">;
 
-/** A file's extension, lowercase without the dot (`Report.PDF` is `pdf`); none when it has none. */
+/** A gzipped tar's two endings are one: the last alone says a file is gzipped, never that it is an archive. */
+export const TAR_GZ = /\.tar\.gz$/i;
+
+/** A file's extension, lowercase without the dot (`Report.PDF` is `pdf`, `site.tar.gz` is `tar.gz`); none when it has none. */
 export function extOf(name: string): string {
   const base = name.slice(Math.max(name.lastIndexOf("/"), name.lastIndexOf("\\")) + 1).split(/[?#]/)[0] ?? "";
+  if (TAR_GZ.test(base)) return "tar.gz";
   const dot = base.lastIndexOf(".");
   return dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
 }

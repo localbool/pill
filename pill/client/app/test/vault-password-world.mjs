@@ -152,10 +152,19 @@ export async function openInbox(app) {
   await app.run("([...document.querySelectorAll('.main.akn .gp h2 button[aria-expanded=false]')].forEach((b) => b.click()), true)");
 }
 
+/** The vault's own settings, behind the gear beside its search: whether a password is on, and what is done about it. */
+export async function openLock(app, on) {
+  await openVault(app);
+  await app.until("!!document.querySelector('.vt-gear')", 20_000);
+  await app.run("(document.querySelector('.vt-lock') || document.querySelector('.vt-gear').click(), true)");
+  await app.until(`!!document.querySelector('.vt-lock [data-lock=${on ? "on" : "off"}]')`, 20_000);
+}
+/** Unlocked on this screen with a password on: Lock stands beside the search. */
+export const UNLOCKED = "!!document.querySelector('.vt-lock-b')";
+
 /** Sets the password through Settings, as its owner does; the recovery key it gave. */
 export async function setPassword(app, password = PASSWORD) {
-  await openVault(app);
-  await app.until("!!document.querySelector('.vt-lock [data-lock=off]')", 20_000);
+  await openLock(app, false);
   await app.run(press(".vt-lock", "Set password"));
   await app.until("!!document.querySelector('#vt-lk-np-new')");
   await app.run(type("#vt-lk-np-new", password));
@@ -178,5 +187,5 @@ export async function unlockSettings(app, password = PASSWORD) {
   await app.run(type("[data-vault=gate] .vpf-in", password));
   await sleep(50);
   await app.run(press("[data-vault=gate]", "Unlock"));
-  await app.until("!!document.querySelector('.vt-lock [data-lock=on]')", 30_000);
+  await app.until(UNLOCKED, 30_000);
 }

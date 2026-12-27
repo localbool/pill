@@ -6,6 +6,7 @@
 
 import { onCleanup } from "solid-js";
 import type { useVirtual } from "./virtual";
+import { movedPast } from "../kit/contextMenuModel";
 import { isPassedThroughWheel } from "../shell/scrollPassThrough";
 import { paneOwnsKey } from "./paneScope";
 import { sayHeldEnd } from "./heldEnd";
@@ -20,8 +21,11 @@ const COAST_FRAMES = 3;
 /** What of the long list (virtual.ts) the follow tells: let go of just now, scrolled, resized, to measure in a frame. */
 export type FollowList = Pick<ReturnType<typeof useVirtual>, "capture" | "scrolled" | "resized"> & Partial<Pick<ReturnType<typeof useVirtual>, "measure">>;
 
-/** How far a finger moves on the thread before it says a way: a tap's wobble (a few pixels) never lets go of the end. */
-export const TOUCH_SLOP = 8;
+/**
+ * How far a finger has gone before a pointer the browser cancels is one it took to scroll with (Android from 8, an iPhone
+ * or iPad about 10): under it, the system took the finger (a call, a palm), and nothing scrolls.
+ */
+export const PAN_FROM = 5;
 /** Scrolled down to within this of the end by the reader's own input, the thread is held there again at once. */
 export const NEAR_END = 8;
 /**
@@ -363,8 +367,9 @@ export function createThreadFollow(o: {
   // A finger is read from where it was last read, not from the last move: a slow drag (under a pixel a move) adds up
   // until it says a way; sideways (a wide table or code panned) says nothing.
   // `slop`: not yet further than a tap's wobble from where it landed.
+  // `dx`, `dy`: how far that wobble has gone, as last heard.
   // `id`: the finger it follows; another finger's move (one of two lifted) starts again from where that one is.
-  let touch: { x: number; y: number; slop: boolean; id: number } | undefined;
+  let touch: { x: number; y: number; slop: boolean; dx: number; dy: number; id: number } | undefined;
   const way = (e: Event) => {
     if (e.type === "wheel") return (e as WheelEvent).ctrlKey ? 0 : Math.sign((e as WheelEvent).deltaY);
     if (e.type === "keydown") {
@@ -376,13 +381,14 @@ export function createThreadFollow(o: {
       const t = (e as TouchEvent).touches[0];
       if (!t) return (touch = undefined), 0;
       const was = touch;
-      if (e.type === "touchstart" || !was || was.id !== t.identifier) return (touch = { x: t.clientX, y: t.clientY, slop: true, id: t.identifier }), 0;
+      if (e.type === "touchstart" || !was || was.id !== t.identifier) return (touch = { x: t.clientX, y: t.clientY, slop: true, dx: 0, dy: 0, id: t.identifier }), 0;
       const dy = t.clientY - was.y;
       const dx = t.clientX - was.x;
       // A tap's wobble says nothing until the finger has gone further than it from where it landed: the screen has not
-      // moved, so the end is not let go of (a real drag scrolls, and its scroll lets go at once).
-      if (was.slop ? Math.abs(dy) < TOUCH_SLOP && Math.abs(dx) < TOUCH_SLOP : Math.abs(dy) <= 1 && Math.abs(dx) <= 1) return 0;
-      touch = { x: t.clientX, y: t.clientY, slop: false, id: t.identifier };
+      // moved, so the end is not let go of (a real drag scrolls, and its scroll lets go at once). As far as a held finger
+      // may drift with its menu still to open (`movedPast`): a hold that opens one never lets go of the end.
+      if (was.slop ? !movedPast(dx, dy) : Math.abs(dy) <= 1 && Math.abs(dx) <= 1) return (was.dx = dx), (was.dy = dy), 0;
+      touch = { x: t.clientX, y: t.clientY, slop: false, dx: 0, dy: 0, id: t.identifier };
       // A finger moving down the screen scrolls the thread up.
       return Math.abs(dy) > Math.abs(dx) ? (dy > 0 ? -1 : 1) : 0;
     }
@@ -405,6 +411,32 @@ export function createThreadFollow(o: {
     }
     return false;
   };
+  // The reader going up: the end let go of at once, however little it moved, and nothing takes it back while it goes on. A
+  // thread shorter than its pane has nowhere to go up to: it stays where it is.
+  const goUp = () => {
+    const scroller = o.scroller();
+    // Turned back up: no fling down goes on (its frames counted for it end here).
+    coast = Infinity;
+    if (!scroller || !(tall(scroller) - scroller.clientHeight > 1)) return;
+    const was = stuck;
+    stuck = false;
+    upAt = performance.now();
+    // Let go of just now: what is on screen is held from this moment (virtual.ts), before any piece streams in.
+    if (was) o.list().capture();
+  };
+  // The browser took the finger to scroll with (its pointer cancelled) before it went further than a tap's wobble: Android
+  // does from 8px, straight or across. Going up, the end is let go of here, before the press is (`release`): let go of
+  // after it, what streamed in while the finger rested would be caught up with first, the screen pulled down under it.
+  // Only the browser's own cancel: a held finger's menu sends one as it opens (kit/ContextMenuHost.tsx), and moves nothing.
+  const panned = (e: Event) => {
+    if (e.type !== "pointercancel" || !e.isTrusted || !touch?.slop) return;
+    const { x, y, dx, dy, id } = touch;
+    if (dy < PAN_FROM || dy <= Math.abs(dx) || inner(e, -1)) return;
+    touch = { x: x + dx, y: y + dy, slop: false, dx: 0, dy: 0, id };
+    goUp();
+    sync(stuck);
+    watchEnd?.();
+  };
   // The reader's own input can come after the scroll it caused (a wheel scrolled on the compositor): it is read again a
   // frame later, and a scroll up lets go of the end at once.
   const reader = (e: Event) => {
@@ -420,17 +452,8 @@ export function createThreadFollow(o: {
     // from here, never because the end moved away as turns grew below it. Read only for those (no way), and through
     // `tall`: the layout this read forces is the thread's own, so a turn shorter for that moment is known for a clamp.
     const from = dir === 0 && scroller ? (tall(scroller), scroller.scrollTop) : 0;
-    // Scrolling up lets go of the end at once, however little it moved, and nothing takes it back while it goes on. A
-    // thread shorter than its pane has nowhere to go up to: it stays where it is.
-    // Turned back up: no fling down goes on (its frames counted for it end here).
-    if (dir < 0) coast = Infinity;
-    if (dir < 0 && scroller && tall(scroller) - scroller.clientHeight > 1) {
-      const was = stuck;
-      stuck = false;
-      upAt = performance.now();
-      // Let go of just now: what is on screen is held from this moment (virtual.ts), before any piece streams in.
-      if (was) o.list().capture();
-    } else if (dir > 0) {
+    if (dir < 0) goUp();
+    else if (dir > 0) {
       upAt = -Infinity;
       // Down at (or within a few pixels of) the end: held again now, not only a frame later, when a piece streamed in
       // meanwhile may have moved the end away.
@@ -659,6 +682,10 @@ export function createThreadFollow(o: {
       pressed = false;
       if (follows()) toEnd();
     };
+    const ended = (e: Event) => {
+      panned(e);
+      release();
+    };
     // Let go wherever it is let go, seen before anything else hears of it; and a pointer moving with no button down is
     // proof it was let go, should the letting go itself have been missed.
     const moved = (e: PointerEvent) => e.buttons === 0 && release();
@@ -671,7 +698,7 @@ export function createThreadFollow(o: {
     el.addEventListener("pointerdown", press, { passive: true });
     el.addEventListener("scrollend", rested, { passive: true });
     const ends = ["pointerup", "pointercancel", "mouseup", "lostpointercapture", "contextmenu"] as const;
-    for (const e of ends) globalThis.addEventListener(e, release, { capture: true, passive: true });
+    for (const e of ends) globalThis.addEventListener(e, ended, { capture: true, passive: true });
     // A finger lifted anywhere (the turn it touched drawn away, a sheet opened over the thread): heard as it is.
     for (const e of ["touchend", "touchcancel"] as const) globalThis.addEventListener(e, fingersOn, { capture: true, passive: true });
     // The window losing focus (another app, another tab): not an element's blur, such as the composer's as the thread
@@ -747,7 +774,7 @@ export function createThreadFollow(o: {
       el.removeEventListener("pointerdown", press);
       el.removeEventListener("scrollend", rested);
       for (const e of ["touchstart", "touchmove", "touchend", "touchcancel"] as const) el.removeEventListener(e, fingersOn);
-      for (const e of ends) globalThis.removeEventListener(e, release, { capture: true });
+      for (const e of ends) globalThis.removeEventListener(e, ended, { capture: true });
       for (const e of ["touchend", "touchcancel"] as const) globalThis.removeEventListener(e, fingersOn, { capture: true });
       globalThis.removeEventListener("blur", release);
       globalThis.removeEventListener("pointermove", moved, { capture: true });

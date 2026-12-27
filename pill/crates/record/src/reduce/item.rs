@@ -3863,7 +3863,9 @@ pub(crate) fn hold_set(ctx: &mut Ctx, a: &HoldSet) -> R<Output> {
 /// would release it, by a member, and the one named if one is. Every other
 /// wait, a released or unknown hold, and a hold on an item or a time may be
 /// cleared. A caller who is no member is told the same whether a member is
-/// named or not, so it learns nothing of who.
+/// named or not, so it learns nothing of who. Nor is that go the hub's local
+/// key's once a device is paired, or a thread's its message set off
+/// (`direct::by_local_key`), as `hold.release` is not.
 pub(crate) fn may_clear_go_hold(ctx: &Ctx, on: &WaitOn) -> R<()> {
     let WaitOn::Hold { hold } = on else { return Ok(()) };
     let Some(row) = ctx.get::<Hold>(hold.as_str())? else { return Ok(()) };
@@ -3871,6 +3873,12 @@ pub(crate) fn may_clear_go_hold(ctx: &Ctx, on: &WaitOn) -> R<()> {
         return Ok(());
     }
     let Releases::Go { member } = &row.releases else { return Ok(()) };
+    if super::direct::by_local_key(ctx)? {
+        return not_allowed(match &ctx.actor {
+            Actor::Thread { .. } => super::direct::LOCAL_KEY_REFUSED,
+            _ => super::direct::DEVICE_ONLY,
+        });
+    }
     match &ctx.actor {
         Actor::Member { member: actor } => {
             if member.as_ref().is_some_and(|named| named != actor) {

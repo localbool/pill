@@ -2257,7 +2257,7 @@ fn the_catalog_and_sign_in_contract_refuse_what_they_should() {
         cases.valid(&format!("a way in that recommends another with {says:?}"), template(), to(says));
     }
     let at = "/auth/providers/1/instead";
-    for says in ["", " ", " Does more.", "Does more. ", "Does more with one sign-in", "To do more, use:", "Does more\nthan this.", "Does\tmore."] {
+    for says in ["", " ", " Does more.", "Does more. ", "Does more with one sign-in", "To do more, use:", "Does more\nthan this.", "Does\tmore.", "Does \u{202e}erom."] {
         cases.refused(&format!("a way in that recommends another with {says:?}"), template(), to(says), &format!("{at}/says"), "pattern");
     }
     cases.refused("a recommendation past 180 characters", template(), to(&format!("x{longest}")), &format!("{at}/says"), "maxLength");
@@ -2356,6 +2356,12 @@ fn the_catalog_and_sign_in_contract_refuse_what_they_should() {
     cases.refused("a setup link past 40 characters", template(), |m| m["setup_label"] = json!("x".repeat(41)), "/setup_label", "maxLength");
     cases.refused("a setup link with a space at its end", template(), |m| m["setup_label"] = json!("Token guide "), "/setup_label", "pattern");
     cases.refused("a setup link on two lines", template(), |m| m["setup_label"] = json!("Token\nguide"), "/setup_label", "pattern");
+    cases.refused("a setup link a bidi override reorders", template(), |m| m["setup_label"] = json!("Token \u{202e}ediug"), "/setup_label", "pattern");
+    cases.refused("a setup link that hides a zero-width space", template(), |m| m["setup_label"] = json!("Token\u{200b}guide"), "/setup_label", "pattern");
+    cases.refused("a setup link with no page to open", template(), |m| {
+        m["setup_label"] = json!("Token guide");
+        remove_at(m, "/setup_url");
+    }, "", "required");
     cases.refused("an about with no stop", template(), |m| m["about"] = json!("It starts with none of your sign-ins"), "/about", "pattern");
     cases.refused("an about past 120 characters", template(), |m| m["about"] = json!(format!("{}.", "x".repeat(120))), "/about", "maxLength");
     cases.refused("an instead with no id", template(), |m| m["instead"] = json!({ "says": "Use" }), "/instead", "required");
@@ -3096,6 +3102,9 @@ fn an_agent_managed_node_hint_reads_alike_in_the_schema_and_the_validator() {
     cases.refused("a step of two lines", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["provisioning_steps"] = json!(["create\nattach"])), &format!("{AT}/provisioning_steps/0"), "pattern");
     cases.refused("a step that ends in a space", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["provisioning_steps"] = json!(["create "])), &format!("{AT}/provisioning_steps/0"), "pattern");
     cases.refused("a step that starts with a byte order mark", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["provisioning_steps"] = json!(["\u{feff}create"])), &format!("{AT}/provisioning_steps/0"), "pattern");
+    cases.refused("a step that hides a zero-width space", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["provisioning_steps"] = json!(["cre\u{200b}ate"])), &format!("{AT}/provisioning_steps/0"), "pattern");
+    cases.refused("guidance a bidi override reorders", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["firewall_guidance"] = json!("SSH \u{202e}ylno.")), &format!("{AT}/firewall_guidance"), "pattern");
+    cases.refused("a teardown that hides a zero-width space", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["teardown_command"] = json!("example\u{200b} delete")), &format!("{AT}/teardown_command"), "pattern");
     cases.refused("an empty step", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["provisioning_steps"] = json!([""])), &format!("{AT}/provisioning_steps/0"), "minLength");
     cases.refused("no transport", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["transports"] = json!([])), &format!("{AT}/transports"), "minItems");
     cases.refused("a transport named twice", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["transports"] = json!(["ssh_tunnel", "ssh_tunnel"])), &format!("{AT}/transports"), "uniqueItems");
@@ -3109,6 +3118,18 @@ fn an_agent_managed_node_hint_reads_alike_in_the_schema_and_the_validator() {
     cases.refused("a teardown past 400 characters", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["teardown_command"] = json!("x".repeat(401))), &format!("{AT}/teardown_command"), "maxLength");
     cases.refused("a field the hint does not take", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["listen_port"] = json!(8080)), &format!("{AT}/listen_port"), "propertyNames");
     cases.refused("a hint that is not an object", template(), |m| m["agent_hints"]["agent_managed_node"] = json!(true), AT, "type");
+}
+
+/// The schema's `shown_as_written` refuses the very characters
+/// `check_hint_line` does (`pill_proto::ask::spoofs`), each and no other.
+#[test]
+fn text_shown_as_written_refuses_the_validators_own_format_characters() {
+    let schema = schema();
+    let pattern = Regex::new(schema["$defs"]["shown_as_written"]["pattern"].as_str().unwrap()).unwrap();
+    for c in '\0'..=char::MAX {
+        let text = format!("a{c}b");
+        assert_eq!(pattern.is_match(&text), !pill_proto::ask::spoofs(&text, false), "U+{:04X}", c as u32);
+    }
 }
 
 /// `#21275` Minor 4: the schema's `runtime.exec_helpers` item refuses

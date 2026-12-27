@@ -9,6 +9,7 @@ import { historyOfferedBy } from "./asks/historyOffered";
 import { outwardDraftsOfferedBy } from "./asks/outwardDraftOffered";
 import { noticeRefOfferedBy } from "./attach/noticeRef";
 import { capsulesSaidBy } from "./craft/which";
+import { archivesOfferedBy } from "./deliverables/archive/offered";
 import { REMOTE_THREADS_FEATURE, remoteThreadsSaidBy } from "./settings/remoteCommands";
 import { status } from "./sync";
 import { terminalOfferedBy } from "./terminal/offered";
@@ -72,6 +73,7 @@ export const PRODUCT_FEATURE_IDS = [
   "settings_search_ask_agent",
   "deliverable_image_compare_slider",
   "deliverable_thread_stepper",
+  "deliverable_archive_browser",
   "appearance_customization",
   "ask_dismiss_attachments",
   "update_controls_v2",
@@ -98,6 +100,8 @@ export const hasFeature = (id: ProductFeatureId): boolean => hasFeatureIn(status
 historyOfferedBy(() => hasFeature("inbox_history"));
 // So does the card an outward draft is drawn as.
 outwardDraftsOfferedBy(() => hasFeature("outward_email_cal_drafts"));
+// So does what tells a zip or a tar from a file nothing here opens.
+archivesOfferedBy(() => hasFeature("deliverable_archive_browser"));
 // So does what draws a project's icon: null until the hub has said what it offers.
 capsulesSaidBy(() => (status()?.features ? hasFeature("capsules") : null));
 // And what says what a machine's Remote commands switch covers (no gated part: every hub that holds threads back says it).

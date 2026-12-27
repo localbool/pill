@@ -24,14 +24,20 @@
 //! the same way, `Agent execution error: could not find doneCh for
 //! checkpoint` among them, and a session left that way fails every later
 //! turn alike (1,563 turns in a row, each read as completed, on one Hive).
-//! [`LastTextRun::provider_error`] also reads a message whose only reply is
-//! one such line ([`execution_error`]) as the turn failing: the message
-//! held no tool call or result, and its text, trimmed, is one line that
-//! opens with agy's exact `Agent execution error:`, holds no backtick and
-//! is at most [`zeron_proto::BARE_EXECUTION_ERROR_CAP`] bytes. A reply that
-//! explains such an error, opens with other words, spans lines or follows a
-//! tool call stays an answer. Both shapes are among those
-//! `zeron_proto`'s [`zeron_proto::is_bare_provider_error`] reads (with a
+//! [`LastTextRun::provider_error`] also reads a turn whose last run of reply
+//! text is one such line ([`execution_error`]) as failing, after tool calls
+//! too (bugs #55601: `Agent execution error: model unreachable: Error 502,
+//! …` after several calls read as completed, so nothing ran it again): the
+//! run, trimmed, is one line that opens with agy's exact `Agent execution
+//! error:`, holds no backtick and is at most
+//! [`zeron_proto::BARE_EXECUTION_ERROR_CAP`] bytes. A run that opens with
+//! other words, spans lines or quotes the error in backticks stays an
+//! answer. One that opens with those exact words and goes on to explain
+//! them on that same line, unquoted, does not: nothing tells it from agy's
+//! own cause, so it is read as the error. An execution error that says only
+//! that the run was cancelled, after a steer's preempting cancel of ours, is
+//! that cancel and no failure ([`is_our_cancel`]). Both shapes are among
+//! those `zeron_proto`'s [`zeron_proto::is_bare_provider_error`] reads (with a
 //! bare executor fault, a request failure with a passing status and an MCP
 //! start failure), which the engine also uses to leave such replies out of
 //! a fresh session's history replay.
@@ -97,7 +103,7 @@
 //! stream chunk: HTTP/1.0 502 Bad Gateway`, that answer's header lines below
 //! it, and often the whole said twice. [`zeron_proto::bare_invalid_stream_chunk`]
 //! reads it as a refusal, after tool calls too (an execution error is read
-//! only in a message with none), its status kept for the hub. The stream may
+//! only on one line), its status kept for the hub. The stream may
 //! fail part-way through the agent's prose, the error then in the same run,
 //! below or glued onto it: [`LastTextRun::trailing_stream_error`] keeps the
 //! run's lines from there on and splits it off, as the engine's replay does.
@@ -484,11 +490,13 @@ impl LastTextRun {
             .or_else(|| self.trailing_refusal())
     }
 
-    /// agy's bare execution error, when the message streamed into
-    /// `message_id` held nothing but it: no tool call or result, and
-    /// its one run of text is one ([`execution_error`]).
+    /// agy's bare execution error, when the last run of text streamed into
+    /// `message_id` is nothing but one ([`execution_error`]), after tool
+    /// calls too. Unlike a refusal it is never read on a last line below
+    /// the agent's own text ([`Self::trailing_refusal`]): an agent
+    /// reporting one writes the same words.
     pub(super) fn execution_error(&self, message_id: &str) -> Option<&str> {
-        if self.overflow || self.acted || self.message_id != message_id {
+        if self.overflow || self.message_id != message_id {
             return None;
         }
         execution_error(&self.text)
@@ -671,6 +679,24 @@ fn system_step_status(message: &str) -> Option<u16> {
 /// The words of a cause that is a cancellation, lowercase: Go's
 /// `context.Canceled` (either spelling) and gRPC's `codes.Canceled`.
 const CANCELLED_SAID: &[&str] = &["context canceled", "context cancelled", "code = canceled"];
+
+/// Whether a turn's error `error` ([`LastTextRun::provider_error`]) is only
+/// a `session/cancel` reaching agy, so that after a preempting cancel of
+/// ours it is that cancel's doing and no failure of agy's: an MCP server's
+/// start it aborted ([`zeron_proto::is_cancelled_mcp_init_error`], #31717),
+/// or an execution error whose cause is a cancellation ([`CANCELLED_SAID`])
+/// and names no HTTP status that ends a run ([`cause_status`]): a 429 or
+/// 5xx racing the cancel is still the turn's error, as on stderr
+/// ([`stderr_turn_error_says_status`]).
+pub(super) fn is_our_cancel(error: &str) -> bool {
+    if zeron_proto::is_cancelled_mcp_init_error(error) {
+        return true;
+    }
+    let lower = error.to_ascii_lowercase();
+    zeron_proto::is_agent_execution_error(error)
+        && CANCELLED_SAID.iter().any(|said| lower.contains(said))
+        && !cause_status(error).is_some_and(ends_run)
+}
 
 /// What the CLI said its agent run failed on, where `message` (a log
 /// record's, [`log_record`]) is its `Agent run failed: executor run failed:
@@ -1638,10 +1664,45 @@ mod tests {
             "x".repeat(zeron_proto::BARE_EXECUTION_ERROR_CAP)
         );
         assert_eq!(execution_error(&long), None);
+
+        // Explained on its own line with no quote around it, it cannot be
+        // told from a cause of agy's own, and is read as the error.
+        let explained = "Agent execution error: could not find doneCh for checkpoint means the checkpoint store lost a channel.";
+        assert_eq!(execution_error(explained), Some(explained));
+    }
+
+    /// Review 1 M3: an execution error that says only that the run was
+    /// cancelled is a preempting cancel of ours; one that names a status,
+    /// or any other cause, is not.
+    #[test]
+    fn only_a_cancelled_run_reads_as_our_cancel() {
+        let ended = |said: &str| zeron_proto::agent_execution_error("Antigravity", said);
+        for ours in [
+            ended("Agent execution error: context canceled"),
+            ended("Agent execution error: Post \"https://example.com/v1\": context cancelled"),
+            ended("Agent execution error: rpc error: code = Canceled desc = stopped"),
+            refusal_error(
+                "Antigravity",
+                "MCP load failed for docs: calling \"initialize\": context canceled",
+            ),
+        ] {
+            assert!(is_our_cancel(&ours), "{ours}");
+        }
+        for its_own in [
+            ended(DONE_CH),
+            ended("Agent execution error: context deadline exceeded"),
+            ended(
+                "Agent execution error: Error 503, Message: context canceled, Status: UNAVAILABLE",
+            ),
+            refusal_error("Antigravity", "Request contains an invalid argument."),
+            "Antigravity didn't respond for 10 min, so the turn was ended.".to_owned(),
+        ] {
+            assert!(!is_our_cancel(&its_own), "{its_own}");
+        }
     }
 
     #[test]
-    fn an_execution_error_counts_only_as_the_whole_message() {
+    fn an_execution_error_counts_only_as_the_whole_last_run() {
         // The incident's shape: the message's only reply, maybe after a
         // thought and with usage after it.
         let mut run = LastTextRun::default();
@@ -1665,12 +1726,37 @@ mod tests {
         );
         assert_eq!(run.execution_error("m2"), None);
 
-        // After a tool call in the same message it is left as written.
+        // After prose and a tool call in the same message, the last run is
+        // still nothing but it.
         let mut run = LastTextRun::default();
+        run.observe(&text("Let me look."), "m1");
         run.observe(&tool("t1"), "m1");
         run.observe(&text(DONE_CH), "m1");
-        assert_eq!(run.execution_error("m1"), None);
+        assert_eq!(run.execution_error("m1"), Some(DONE_CH));
+        assert_eq!(
+            run.provider_error("m1", "Antigravity"),
+            Some(zeron_proto::agent_execution_error("Antigravity", DONE_CH))
+        );
+
+        // An answer after it, past another tool call, is the turn's.
+        run.observe(&tool("t2"), "m1");
+        run.observe(&text("Fixed and verified."), "m1");
         assert_eq!(run.provider_error("m1", "Antigravity"), None);
+
+        // Prose about it after a tool call keeps the run an answer: before
+        // it on its line, above it, below it, or quoting it.
+        for prose in [
+            format!("The log says: {DONE_CH}"),
+            format!("The last line of the log is:\n{DONE_CH}"),
+            format!("{DONE_CH}\n\nThat is what the log ends on."),
+            format!("`{DONE_CH}`"),
+            format!("> {DONE_CH}"),
+        ] {
+            let mut run = LastTextRun::default();
+            run.observe(&tool("t1"), "m1");
+            run.observe(&text(&prose), "m1");
+            assert_eq!(run.provider_error("m1", "Antigravity"), None, "{prose:?}");
+        }
 
         // A tool call in an earlier message (before a steer) does not
         // count against the new one, and the earlier text never leaks in.
@@ -1694,6 +1780,21 @@ mod tests {
         run.observe(&text("It said: "), "m1");
         run.observe(&text(DONE_CH), "m1");
         assert_eq!(run.provider_error("m1", "Antigravity"), None);
+    }
+
+    /// bugs #55601, the incident's shape: tool calls and their results, then
+    /// agy's gateway failure as the turn's only reply text.
+    #[test]
+    fn a_model_unreachable_after_tool_calls_fails_the_turn() {
+        let said = "Agent execution error: model unreachable: Error 502, Message: Bad Gateway: Failed to connect to backend API, Status: 502 Bad Gateway";
+        let mut run = LastTextRun::default();
+        run.observe(&tool("t1"), "m1");
+        run.observe(&tool("t2"), "m1");
+        run.observe(&text(said), "m1");
+        assert_eq!(
+            run.provider_error("m1", "Antigravity"),
+            Some(zeron_proto::agent_execution_error("Antigravity", said))
+        );
     }
 
     const ENTITY: &str = "Requested entity was not found.";

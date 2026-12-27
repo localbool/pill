@@ -16,7 +16,7 @@ import { splitList } from "./css-selectors.mjs";
 
 const LAYER = join(import.meta.dirname, "../src/deliverables");
 const sheets = (dir) => readdirSync(dir).flatMap((n) => { const p = join(dir, n); return statSync(p).isDirectory() ? sheets(p) : p.endsWith(".css") ? [p] : []; });
-const ALL = [join(LAYER, "deliverables.css"), ...["office", "pdf", "adapters"].flatMap((d) => sheets(join(LAYER, d)))].map((p) => ({ name: p.slice(LAYER.length + 1), css: readFileSync(p, "utf8").replace(/\/\*[\s\S]*?\*\//g, "") }));
+const ALL = [join(LAYER, "deliverables.css"), ...["office", "pdf", "adapters", "archive"].flatMap((d) => sheets(join(LAYER, d)))].map((p) => ({ name: p.slice(LAYER.length + 1), css: readFileSync(p, "utf8").replace(/\/\*[\s\S]*?\*\//g, "") }));
 // (A token's fallback, `var(--u-r-hover,8px)`, is not a corner of its own.)
 const RULES = ALL.flatMap(({ name, css }) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ name, sel: m[1].trim().replace(/\s+/g, " "), body: m[2].replace(/var\((--[\w-]+),[^()]*\)/g, "var($1)") })));
 

@@ -13,7 +13,7 @@ import { SKIP_MESSAGE, TRIGGER_PATHS, changedPaths, decide, main, matchTrigger, 
 import { heldBack, trackOf, unifiedUnder } from "../lib/integration-matrix/catalog.mjs";
 import { builtInHelpers } from "../lib/integration-matrix/probes.mjs";
 import { UNWAIVABLE, checkDist, distDigest, expectedBuiltIns, gateReport, installersOf, isUnwaivable, judgeTier, parseWaivers, readBinManifest, receiptProblems, releaseManifest, stageBins, tier1Coverage, tierBreaches } from "../lib/integration-matrix/gate-verdict.mjs";
-import { AT_REST, CELLS, CHALLENGE_MS, DRAWN_MS, OPTIONS_LOST, OPTIONS_MS, OPTIONS_TRIES, REST_FRAMES, STUB, UNANSWERED, blockedSince, challengeShown, challengeTimes, childOffers, chooseChild, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, optionsIn, optionsWait, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
+import { AT_REST, CELLS, CHALLENGE_MS, DRAWN_MS, OPTIONS_LOST, OPTIONS_MS, OPTIONS_RETRY_MS, OPTIONS_TRIES, REST_FRAMES, STUB, UNANSWERED, blockedSince, challengeShown, challengeTimes, childOffers, chooseChild, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, openingAt, optionsIn, optionsNeverCame, optionsWait, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const GATE = resolve(here, "../scripts/release-connect-matrix-gate.sh");
@@ -1193,8 +1193,8 @@ test("Tier 2: options the sheet says did not load are asked for again, before an
   assert.deepEqual(await look(0), { ms: 0, settled: true, retries: 0, lost: false, presses: 0 });
   assert.deepEqual(await look(1), { ms: 8_000, settled: true, retries: 1, lost: false, presses: 1 });
   const never = await look(Infinity);
-  assert.deepEqual([never.lost, never.retries, never.presses], [true, OPTIONS_TRIES, OPTIONS_TRIES], "given up on, in bounded time");
-  assert.ok(never.ms <= (OPTIONS_TRIES + 1) * OPTIONS_MS, `${never.ms}`);
+  assert.deepEqual([never.lost, never.retries, never.presses], [true, 4, 4], "a silent hub: 8 s a try, past 30 s of them");
+  assert.ok(never.ms <= OPTIONS_MS + OPTIONS_RETRY_MS + OPTIONS_MS, `given up on, in bounded time: ${never.ms}`);
   // Come by themselves between the look and the press: nothing pressed, and no fault.
   let looks = 0;
   const raced = { ...clockPage(t, () => true), run: async (x) => !x.includes("click()") && !looks++ };
@@ -1202,6 +1202,34 @@ test("Tier 2: options the sheet says did not load are asked for again, before an
   // The words are the app's own: changed there alone, the fault would be read as a form again.
   const app = readFileSync(resolve(PILL, "client/app/src/settings/integrations/SetupSheet.tsx"), "utf8");
   assert.ok(app.includes(`const lost = ${JSON.stringify(OPTIONS_LOST)};`));
+});
+
+test("Tier 2: options refused at once while the line to the hub is down are tried for 30 s, however fast each is refused", async (t) => {
+  // The line down until `back` ms: the fault is up again as soon as "Try again" is pressed (engine.ts refuses the read).
+  const lineBack = async (back, o = {}) => {
+    const page = clockPage(t, () => true);
+    const t0 = Date.now();
+    let presses = 0;
+    let pressedUp = false;
+    const run = async (x) => {
+      // A look costs the page a moment, as a real one's 500 ms pause does.
+      if (!x.includes("click()")) return t.mock.method(Date, "now", ((n) => () => n)(Date.now() + 500)), !pressedUp;
+      presses++;
+      pressedUp = Date.now() - t0 >= back;
+      return true;
+    };
+    return { ...(await optionsIn({ ...page, run }, { pause: 0, ...o })), presses };
+  };
+  const soon = await lineBack(3_000);
+  assert.deepEqual([soon.lost, soon.settled], [false, true], "back after 3 s: no false options-not-loaded");
+  assert.ok(soon.retries > OPTIONS_TRIES, `past the count alone: ${soon.retries}`);
+  assert.equal((await lineBack(29_000)).lost, false, "back after 29 s");
+  const never = await lineBack(Infinity);
+  assert.equal(never.lost, true);
+  assert.equal(never.retries, never.presses);
+  assert.ok(never.ms >= OPTIONS_RETRY_MS && never.ms <= OPTIONS_RETRY_MS + 1_000, `given up on, in bounded time: ${never.ms}`);
+  // The time alone is not enough either: the fewest presses still hold.
+  assert.equal((await lineBack(Infinity, { least: 0 })).retries, OPTIONS_TRIES);
 });
 
 test("Tier 2: a sheet, or the end of a refused call's spinner, drawn late on a crowded machine is no breach; one never drawn is, in bounded time", async (t) => {
@@ -1331,6 +1359,40 @@ test("Tier 2: the report says how long the challenges took, and which opening mi
   assert.ok(each.includes("no Connect on its page — phone-dark, phone-light\n"), each);
   assert.doesNotMatch(markdown({ cells: [], records: [], all: [] }), /Challenge shown/);
   assert.deepEqual(gateBlocking(records).map((b) => `${b.id}:${b.code}`), ["telegram:challenge-missing"]);
+});
+
+test("Tier 2: the report tells a refusal check from an opening, and gives each reason its own cells", () => {
+  const lost = (o) => ({ sev: "P1", code: "options-not-loaded", what: `its sign-in options never loaded (${openingAt(o)})`, ...o });
+  const rec = (id, cell, ...findings) => ({ id, kind: "ways:qr_code", cell, phase: "linux", findings, ux: [] });
+  const opened = lost({ attempt: 1, of: 5, method: "cancel", optionsMs: 42_000, retries: 4 });
+  const refusal = lost({ attempt: 1, of: 1, method: "", refusal: "json", optionsMs: 31_000, retries: 58 });
+  const md = markdown({ cells: [], records: [rec("telegram", "phone-dark", opened), rec("telegram", "phone-light", refusal)], all: [] });
+  // One reason, however often each was tried: one line.
+  assert.ok(md.includes('- **options-not-loaded** (1 manifest)\n  - `telegram` (ways:qr_code) its sign-in options never loaded — phone-dark (opening 1 of 5, closed by cancel, 42000ms after the press, "Try again" pressed 4x), phone-light (refusal check (json), 31000ms after the press, "Try again" pressed 58x)\n'), md);
+  assert.doesNotMatch(md, /opening 1 of 1/);
+  // Given up on, no refusal check is run after it.
+  assert.deepEqual([rec("telegram", "c", opened), rec("telegram", "c")].map(optionsNeverCame), [true, false]);
+
+  // One code, two reasons (and one of them in two states): a line each, its own cells beside it, one manifest.
+  const stuck = (what, state) => ({ sev: "P1", code: "phantom-row", what, state });
+  const why = markdown({
+    cells: [],
+    records: [
+      rec("aws", "desktop-dark", stuck("holds a connection", "close:x")),
+      rec("aws", "ipad-dark", stuck("holds a profile", "close:x")),
+      rec("aws", "phone-dark", stuck("holds a connection", "close:x"), stuck("holds a connection", "close:esc")),
+      rec("exa", "phone-dark", stuck("holds a profile", "close:x")),
+    ],
+    all: [],
+  });
+  assert.ok(why.includes(["- **phantom-row** (2 manifests)", "  - `aws` (ways:qr_code) [close:x] holds a connection — desktop-dark, phone-dark", "  - `aws` (ways:qr_code) [close:x] holds a profile — ipad-dark", "  - `aws` (ways:qr_code) [close:esc] holds a connection — phone-dark", "  - `exa` (ways:qr_code) [close:x] holds a profile — phone-dark", ""].join("\n")), why);
+  assert.match(why, /^### P1 \(2\)$/m);
+
+  // Cut at 40 manifests, not 40 lines: every reason of one that is listed is there.
+  const many = Array.from({ length: 41 }, (_, i) => rec(`m${String(i).padStart(2, "0")}`, "phone-dark", stuck("one", "a"), stuck("two", "b")));
+  const cut = markdown({ cells: [], records: many, all: [] });
+  assert.equal(cut.match(/^  - `m/gm).length, 80);
+  assert.match(cut, /^  - … 1 more in the JSON$/m);
 });
 
 test("a missing Telegram challenge is never a known waiver", () => {

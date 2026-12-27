@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp, openComposer } from "./browser.mjs";
+import { withHubEnv } from "./integrations-live-node.mjs";
 import { load } from "./ts.mjs";
 import { bareControls, internals, surface } from "./controls.mjs";
 import { settle as comeToRest } from "./model-picker-ui.mjs";
@@ -44,7 +45,8 @@ const settle = async (ok) => {
 };
 
 test("the shell, a thread that streams, a queued message and an ask answered", async (t) => {
-  const app = await openApp({ listen: true, signal: t.signal });
+  // A hub with no Appearance area, on any release track: General keeps the mode's own row, pressed below.
+  const app = await withHubEnv({ PILL_HUB_FEATURES: "-appearance_customization" }, () => openApp({ listen: true, signal: t.signal }));
   try {
     step("shell");
     // No turn went to the Home server, which came and went as the demo started: one that did is never told.
@@ -586,7 +588,7 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
     await app.until(`location.hash.startsWith('#/settings') && ${usTitle} === 'General'`, 15_000);
     assert.equal(await app.run(`!!document.querySelector('.dp, .sysw')`), false, "no window");
     const parts = await app.run(`[...document.querySelectorAll('.us-side .us-side-g[role=group] .us-side-row > span:not(.us-side-n)')].map((e) => e.textContent.trim())`);
-    assert.deepEqual(parts, ["General", "Notifications", "Models", "Skills", "Integrations", "Memory", "Vault", "Voice", "Places", "Isolated VMs", "Devices", "Updates"], JSON.stringify(parts));
+    assert.deepEqual(parts, ["General", "Notifications", "Agents", "Models", "Skills", "Integrations", "Memory", "Vault", "Voice", "Places", "Isolated VMs", "Devices", "Updates"], JSON.stringify(parts));
     // The system's own work is Models' "Defaults": the default model and naming threads, no other job (7.12, Models).
     await app.run(`(location.hash = '#/settings/models', true)`);
     await app.until(`${usTitle} === 'Models'`, 15_000);
@@ -594,14 +596,10 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
     await app.until(`!!${defaults} && [...${defaults}.querySelectorAll('.u-row-n, .us-row-n, .owtb tbody th b')].some((n) => n.textContent.trim() === 'Naming threads')`, 15_000);
     const ownWork = await app.run(`[...document.querySelectorAll('.us-page')].map((p) => p.textContent).join(' ')`);
     for (const gone of ["Judging actions", "Decisions", "Cleaning up", "Voice transcription"]) assert.ok(!ownWork.includes(gone), `Models still shows ${gone}`);
-    // General: Workspace (your name, Approvals, Auto-settle, the time zone), then This device (Appearance); no rules
-    // budget, no workspace name, no model of the system's own.
-    await app.run(`(location.hash = '#/settings/general', true)`);
-    await app.until(`${usTitle} === 'General'`, 15_000);
+    // Agents: Approvals and Auto-settle, for every project.
     const rowOf = (name) => `[...document.querySelectorAll('.us-page .us-rows > li')].find((li) => li.querySelector('.us-row-n')?.textContent.trim() === ${JSON.stringify(name)})`;
-    await app.until(`!!${rowOf("Approvals")} && !!${rowOf("Auto-settle")} && !!${rowOf("Time zone")}`, 15_000);
-    const sysNames = await app.run(`[...document.querySelectorAll('.us-page .us-rows > li .us-row-n')].map((n) => n.textContent.trim())`);
-    assert.ok(sysNames.includes("Time zone") && sysNames.includes("Appearance"), JSON.stringify(sysNames));
+    await app.run(`(location.hash = '#/settings/agents', true)`);
+    await app.until(`${usTitle} === 'Agents' && !!${rowOf("Approvals")} && !!${rowOf("Auto-settle")}`, 15_000);
     // Approvals: every harness accepts everything until the member says otherwise.
     const approvals = `${rowOf("Approvals")}.querySelector('select')`;
     assert.equal(await app.run(`${approvals}.value`), "nothing");
@@ -664,7 +662,13 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
     await settle(() => settleAfter() === null);
     assert.equal(settleAfter(), null, "Off clears it");
     await app.until(`${sysAs}.value === ''`);
-    for (const gone of ["New work starts on", "Name", "Rules budget", "Decisions", "Judging actions", "Cleaning up", "Voice transcription"]) assert.ok(!sysNames.includes(gone), `General still shows ${gone}`);
+    // General: Workspace (your name, the time zone), then This device (Appearance); no rules budget, no workspace name, no
+    // model of the system's own, and what is Agents' is there alone.
+    await app.run(`(location.hash = '#/settings/general', true)`);
+    await app.until(`${usTitle} === 'General' && !!${rowOf("Time zone")}`, 15_000);
+    const sysNames = await app.run(`[...document.querySelectorAll('.us-page .us-rows > li .us-row-n')].map((n) => n.textContent.trim())`);
+    assert.ok(sysNames.includes("Time zone") && sysNames.includes("Appearance"), JSON.stringify(sysNames));
+    for (const gone of ["Approvals", "Auto-settle", "New work starts on", "Name", "Rules budget", "Decisions", "Judging actions", "Cleaning up", "Voice transcription"]) assert.ok(!sysNames.includes(gone), `General still shows ${gone}`);
     assert.ok(!(await app.run(`!!document.querySelector(".us-page [aria-label^='Decision model']")`)), "no decision model in General");
     // The workspace's time zone offers this device's zone first, then Auto-detect (System), then the one it is on. It shows the zone that
     // applies (the workspace's UTC); picking Auto-detect stores `auto`, the hub machine's zone.

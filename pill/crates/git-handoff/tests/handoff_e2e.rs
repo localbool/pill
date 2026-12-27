@@ -5202,10 +5202,8 @@ fn what_origin_dropped_is_kept_in_the_cache_for_a_while_then_let_go() {
     let remote = local(&bare);
     let cache = tmp.at("hub/cache.git");
     git.ensure_cache(&cache).unwrap();
-    // Each fetch a pack of its own, and git's clean-up waited for.
-    for (name, value) in [("fetch.unpackLimit", "1"), ("gc.autoDetach", "false"), ("maintenance.autoDetach", "false")] {
-        sh(&cache, &["config", name, value]);
-    }
+    // Each fetch a pack of its own.
+    sh(&cache, &["config", "fetch.unpackLimit", "1"]);
     sh(&dev, &["checkout", "-q", "-b", "leak"]);
     let secret = commit_file(&dev, "secret.txt", "hunter2\n", "secret in");
     let (first, first_bundle) = bundled(&git, &tmp, &dev, &b0);
@@ -5278,8 +5276,9 @@ fn taking_a_handoff_in_starts_no_clean_up_of_the_cache() {
     let cache = tmp.at("hub/cache.git");
     git.ensure_cache(&cache).unwrap();
     // Each fetch a pack of its own, two of them one too many, and any
-    // clean-up waited for. (The second no smaller than the first, or git's
-    // newer upkeep, which joins packs by size, leaves them be.)
+    // clean-up an import would start waited for, so it would be seen. (The
+    // second no smaller than the first, or git's newer upkeep, which joins
+    // packs by size, leaves them be.)
     for (name, value) in [("fetch.unpackLimit", "1"), ("gc.autoPackLimit", "1"), ("gc.autoDetach", "false"), ("maintenance.autoDetach", "false")] {
         sh(&cache, &["config", name, value]);
     }
@@ -5292,9 +5291,118 @@ fn taking_a_handoff_in_starts_no_clean_up_of_the_cache() {
     let (info, bundle) = bundled(&git, &tmp, &dev, &b0);
     git.import_bundle(&cache, &bundle, &info.branch, "refs/pill/handoffs/x", tip).unwrap();
     assert_eq!(packs(), 2, "left as it was taken in");
+    upkeep_behind(&cache);
     git.sync_cache(&cache, &remote).unwrap();
     assert_eq!(packs(), 1, "cleaned up in that sync");
     assert!(git.has_commit(&cache, tip));
+}
+
+/// Has `cache` say its upkeep is left running behind, as git does unasked.
+fn upkeep_behind(cache: &Path) {
+    for name in ["gc.autoDetach", "maintenance.autoDetach"] {
+        sh(cache, &["config", name, "true"]);
+    }
+}
+
+/// The folders of `cache`'s loose objects (`objects/xx`).
+fn loose_folders(cache: &Path) -> usize {
+    std::fs::read_dir(cache.join("objects")).unwrap().filter(|entry| entry.as_ref().unwrap().file_name().len() == 2).count()
+}
+
+/// Whether git's clean-up of `cache`, begun, is over: nothing loose is left
+/// to pack, nor does it run.
+fn cleaned_up(cache: &Path) -> bool {
+    loose_folders(cache) == 0 && !cache.join("gc.pid").exists()
+}
+
+/// Commits `files` new files on `dev`'s branch, their names and words `of`'s
+/// own: with 600, objects in nearly every one of the 256 folders.
+fn commit_many(dev: &Path, of: &str, files: usize) -> String {
+    let folder = dev.join(of);
+    std::fs::create_dir_all(&folder).unwrap();
+    for n in 0..files {
+        std::fs::write(folder.join(format!("{n}.txt")), format!("{of} {n}\n")).unwrap();
+    }
+    sh(dev, &["add", "--", of]);
+    sh(dev, &["commit", "-q", "-m", of]);
+    sh(dev, &["rev-parse", "HEAD"])
+}
+
+/// A cache of `bare`'s that keeps all it fetches loose, with upkeep it says
+/// is left running behind, due whenever it has two packs.
+fn loose_cache(git: &Git, tmp: &Dir, bare: &Path) -> PathBuf {
+    let cache = tmp.at("hub/cache.git");
+    git.ensure_cache(&cache).unwrap();
+    for (name, value) in [("fetch.unpackLimit", "1000000"), ("gc.autoPackLimit", "1")] {
+        sh(&cache, &["config", name, value]);
+    }
+    upkeep_behind(&cache);
+    git.sync_cache(&cache, &local(bare)).unwrap();
+    sh(&cache, &["repack", "-q", "-a", "-d"]);
+    cache
+}
+
+/// A clean-up of the cache is over when the sync or the fetch that ran it
+/// returns, whatever the cache's own config says of leaving it behind: who
+/// holds the cache then lets go of it, and the next to read there would have
+/// folders removed from under it.
+#[test]
+fn a_clean_up_of_the_cache_is_over_when_its_sync_or_fetch_returns() {
+    let tmp = Dir::new("waited-for");
+    let git = Git::default();
+    let (bare, dev, _) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = loose_cache(&git, &tmp, &bare);
+    for what in ["sync", "fetch"] {
+        let tip = commit_many(&dev, what, 600);
+        sh(&dev, &["push", "-q", "origin", "main"]);
+        // A second pack, of what is loose: a clean-up is due.
+        let marker = sh(&cache, &["hash-object", "-w", dev.join(what).join("0.txt").to_str().unwrap()]);
+        sh(&cache, &["update-ref", &format!("refs/tags/{what}"), &marker]);
+        sh(&cache, &["repack", "-q"]);
+        if what == "sync" {
+            git.sync_cache(&cache, &remote).unwrap();
+        } else {
+            git.fetch_origin_ref(&cache, &remote, Some("main"), None).unwrap();
+        }
+        assert!(cleaned_up(&cache), "{what}: {} folders of loose objects, gc.pid there: {}", loose_folders(&cache), cache.join("gc.pid").exists());
+        assert!(git.has_commit(&cache, &tip), "{what}");
+    }
+}
+
+/// A handoff taken into the cache right after a sync that cleaned it up
+/// reads it whole, time after time: nothing goes on removing the folders of
+/// loose objects that git, kept to the cache, goes through.
+#[test]
+fn a_handoff_is_taken_in_right_after_a_sync_that_cleaned_the_cache_up() {
+    let tmp = Dir::new("after-clean-up");
+    let git = Git::default();
+    let (bare, dev, _) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = loose_cache(&git, &tmp, &bare);
+    for round in 0..6 {
+        // The handoff's own branch, on main as it is now.
+        let base = sh(&dev, &["rev-parse", "main"]);
+        let branch = format!("feat/{round}");
+        sh(&dev, &["checkout", "-q", "-b", &branch, "main"]);
+        let tip = commit_many(&dev, &format!("work{round}"), 20);
+        let (info, bundle) = bundled(&git, &tmp, &dev, &base);
+        sh(&dev, &["checkout", "-q", "main"]);
+        commit_many(&dev, &format!("main{round}"), 600);
+        sh(&dev, &["push", "-q", "origin", "main"]);
+        // What is loose since the last clean-up in a second pack, its loose
+        // copies left: the sync finds a clean-up due, and has them to remove.
+        let marker = sh(&cache, &["hash-object", "-w", dev.join(format!("main{round}/0.txt")).to_str().unwrap()]);
+        sh(&cache, &["update-ref", "refs/tags/marker", &marker]);
+        sh(&cache, &["repack", "-q"]);
+        assert!(loose_folders(&cache) > 0);
+        git.sync_cache(&cache, &remote).unwrap();
+        let into = format!("refs/pill/handoffs/{round}");
+        let taken = git.import_bundle(&cache, &bundle, &info.branch, &into, &tip);
+        assert!(taken.is_ok(), "round {round}: {taken:?}");
+        assert!(git.has_commit(&cache, &tip) && git.has_commit(&cache, &base), "round {round}");
+        assert_eq!(git.resolve(&cache, &into).as_deref(), Some(tip.as_str()), "round {round}");
+    }
 }
 
 /// The cache keeps what origin dropped by whichever of its refs is the last

@@ -28,6 +28,8 @@ import { useRow } from "../../sync";
 import { useModel } from "../../model";
 import { ProjectTag } from "../../asks/Provenance";
 import { backToList, listPlace, openAsk } from "../../asks/openAsk";
+import { matchesInboxScope } from "../../asks/inboxScope";
+import type { InboxScopeId } from "../../asks/inboxScope";
 import { sweepableTick } from "../../asks/inboxSweep";
 import type { InboxSweep } from "../../asks/inboxSweep";
 import { reqKey } from "../../asks/sweepApprove";
@@ -153,10 +155,11 @@ export function placeRequests(calls: ReadonlyArray<{ key: string; at: number }>,
 /** A request that waits on the member. */
 export const isOpen = (r: Pick<AccessRequestRow, "state">): boolean => (r.state ?? "open") !== "answered";
 
-/** The open requests an Inbox lists: every one in Home's Inbox (`where` null), a project's own in that project's. */
-export function inboxRequests(rows: readonly AccessRequestRow[], where: string | null): AccessRequestRow[] {
+/** The open requests an Inbox lists: every one in the Inbox of every place (`where` null), Home's own (`HOME_SCOPE`)
+ *  or a project's in theirs. */
+export function inboxRequests(rows: readonly AccessRequestRow[], where: InboxScopeId): AccessRequestRow[] {
   const pid = (r: AccessRequestRow) => (r.place?.kind === "project" ? r.place.project : "");
-  return rows.filter((r) => isOpen(r) && (!where || pid(r) === where));
+  return rows.filter((r) => isOpen(r) && matchesInboxScope(pid(r), where));
 }
 
 // ------------------------------------------------------------------ one request, read
@@ -180,7 +183,8 @@ function useRequest(id: () => string) {
   });
   const place = () => placeWord(row()?.place, m.projects());
   const title = () => requestTitle(place(), name(), profile()?.name);
-  const who = () => cap(str(role()?.name)) || "The agent";
+  const named = () => cap(str(role()?.name));
+  const who = () => named() || "The agent";
   const conn = () => connectionOf(rows.connections(), str(entry()?.id));
   // The asking thread runs elsewhere than the machine that keeps it (P2-4), whatever the owner's switch says.
   const remote = createMemo((): boolean => {
@@ -215,7 +219,7 @@ function useRequest(id: () => string) {
   const profiles = () => profilesOf(rows.profiles(), str(row()?.integration_id));
   /** What the place had is known: its policies and the profiles have both come (an empty read is never "none"). */
   const policyKnown = () => rows.policiesLoaded() && rows.profilesLoaded();
-  return { row, thread, entry, name, profile, profiles, policy, policyKnown, place, title, who, onlyOn, remoteCap, cannot, projectId: () => (row()?.place?.kind === "project" ? (row()!.place as { project: string }).project : "") };
+  return { row, thread, entry, name, profile, profiles, policy, policyKnown, place, title, named, who, onlyOn, remoteCap, cannot, projectId: () => (row()?.place?.kind === "project" ? (row()!.place as { project: string }).project : "") };
 }
 
 type Request = ReturnType<typeof useRequest>;
@@ -613,14 +617,15 @@ export async function answerRequests(requests: readonly AccessRequestRow[], ctx:
 /** One open request as an Inbox row: its title, the one-press answer its tick gives, who asked, when. */
 function RequestRow(props: { request: AccessRequestRow; showProject: boolean; swept: boolean; onTickDown: (e: PointerEvent) => void; onTick: (e: MouseEvent) => void }): JSX.Element {
   const q = useRequest(() => props.request.id);
-  const from = () => [q.who(), str(q.thread()?.title) ? `in ${str(q.thread()?.title)}` : ""].filter(Boolean).join(", ");
+  const from = () => {
+    const title = str(q.thread()?.title).trim();
+    return q.named() ? [q.named(), title && `in ${title}`].filter(Boolean).join(", ") : title || q.who();
+  };
   return (
     <li class={{ akr: true, "um-int-rq": true, tk: true, swept: props.swept }} data-request-id={props.request.id}>
       <button type="button" class="ar akr" onClick={() => openAsk(props.request.id)}>
         <span class="akr-pi" aria-hidden="true">
-          <Show when={props.showProject}>
-            <Ic i="i-plug" class="ic s" />
-          </Show>
+          <Ic i="i-plug" class="ic s" />
         </span>
         <span class="l1 akr-t">
           <span class="pal-t">
@@ -666,7 +671,7 @@ function RequestRow(props: { request: AccessRequestRow; showProject: boolean; sw
 }
 
 /** Inbox's group of open access requests, in this place's Inbox. Never a "Dismiss" beside the answers. */
-export function AccessRequestGroup(props: { where: string | null; showProject: boolean; sweep: InboxSweep }): JSX.Element {
+export function AccessRequestGroup(props: { where: InboxScopeId; showProject: boolean; sweep: InboxSweep }): JSX.Element {
   const rows = integrationRows();
   const listed = createMemo(() => inboxRequests(rows.requests(), props.where));
   const [folded, setFolded] = createSignal(false);

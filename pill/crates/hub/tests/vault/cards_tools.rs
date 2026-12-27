@@ -389,16 +389,168 @@ async fn a_link_not_taken_down_at_first_is_taken_down_again() {
     let made = call(&s, &worker, "card_create", merge(stat("Payroll"), json!({ "password": "hunter22" }))).await.unwrap();
     let card = made["card"]["id"].as_str().unwrap().to_owned();
     let ask = asked(&s, &worker, "card_update", json!({ "card": card, "clear_password": true })).await;
-    let cards = rusqlite::Connection::open(s.hub.config.data.join("cards").join("cards.db")).unwrap();
-    cards.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
-    // Every write of a card is refused, as a disk that fails would.
-    cards.execute_batch("CREATE TRIGGER refused BEFORE UPDATE ON card BEGIN SELECT RAISE(ABORT, 'refused by the test'); END").unwrap();
+    let db = take_downs_refused(&s.hub.config);
     answer(&s, &ask, "in_app_only").await;
-    heard().await;
+    tried_and_failed(&s);
     assert!(is_public(&s, &card), "the first try failed");
-    cards.execute_batch("DROP TRIGGER refused").unwrap();
-    wait("the link, down at a later try", SOON, || (!is_public(&s, &card)).then_some(()));
+    db.execute_batch("DROP TRIGGER refused").unwrap();
+    none_tried_again(&s);
+    assert!(!is_public(&s, &card), "down at a later try");
     assert!(spent(&s, &ask).await);
+}
+
+/// The hub's cards, as another connection writes them.
+fn cards_db(config: &Config) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(config.data.join("cards").join("cards.db")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    db
+}
+
+/// Refuses, as a disk that fails would, each write that takes a card titled
+/// *Payroll* into Pill, till `refused` is dropped. One that gives it another
+/// title goes ahead, and so does one that leaves its link out.
+fn take_downs_refused(config: &Config) -> rusqlite::Connection {
+    let db = cards_db(config);
+    db.execute_batch(
+        "CREATE TRIGGER refused BEFORE UPDATE ON card
+         WHEN json_extract(NEW.body, '$.visibility') = 'in_app_only' AND json_extract(NEW.body, '$.payload.title') = 'Payroll'
+         BEGIN SELECT RAISE(ABORT, 'refused by the test'); END",
+    )
+    .unwrap();
+    db
+}
+
+/// A card made public on an *Allow once*: the ask.
+async fn allowed_once(s: &Started, worker: &ThreadId) -> String {
+    let ask = asked(s, worker, "card_create", stat("Early")).await;
+    answer(s, &ask, "allow_once").await;
+    call(s, worker, "card_create", merge(stat("Early"), json!({ "approval": ask }))).await.unwrap();
+    ask
+}
+
+/// Keeps `to` as the mark of an ask used in a project. One that is no number
+/// cannot be read, so whether blanket approval still stands there is not
+/// told, and a try that asks fails, till it is `NULL` again.
+fn mark(db: &rusqlite::Connection, ask: &str, to: &str) {
+    assert_eq!(db.execute(&format!("UPDATE card_approval SET always_given = {to} WHERE ask = ?1"), [ask]).unwrap(), 1);
+}
+
+/// Waits till a try at an answer has failed, and is to be made again.
+fn tried_and_failed(s: &Started) {
+    wait("a try, failed", SOON, || (pill_hub::cards::tries_waiting(&s.hub.way) > 0).then_some(()));
+}
+
+/// Waits till nothing is to be tried again: the last try was carried out
+/// (none is given up on within [`SOON`]: that takes over ten minutes).
+fn none_tried_again(s: &Started) {
+    wait("no try left to make", SOON, || (pill_hub::cards::tries_waiting(&s.hub.way) == 0).then_some(()));
+}
+
+/// A yes given between two tries ends them, the link left out: on the same
+/// ask, taken back and allowed, or on another about the card. The refusal
+/// stands to the end, so a try that still went for the link would fail, and
+/// be made again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yes_between_two_tries_leaves_the_link_out() {
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-yes-between-tries", clock.clone()).await;
+    for same in [true, false] {
+        let atlas = project(&s, if same { "Same ask" } else { "Another ask" }).await;
+        let worker = thread(&s, Some(&atlas), "Worker").await;
+        blanket(&s, &atlas).await;
+        let made = call(&s, &worker, "card_create", merge(stat("Payroll"), json!({ "password": "hunter22" }))).await.unwrap();
+        let card = made["card"]["id"].as_str().unwrap().to_owned();
+        let ask = asked(&s, &worker, "card_update", json!({ "card": card, "clear_password": true })).await;
+        let longer = json!({ "card": card, "expires_in_days": 30 });
+        let other = asked(&s, &worker, "card_update", longer.clone()).await;
+        let db = take_downs_refused(&s.hub.config);
+        answer(&s, &ask, "in_app_only").await;
+        tried_and_failed(&s);
+        clock.advance(1_000);
+        if same {
+            take_back(&s, &ask).await;
+            answer(&s, &ask, "allow_once").await;
+        } else {
+            answer(&s, &other, "allow_once").await;
+            call(&s, &worker, "card_update", merge(longer, json!({ "approval": other }))).await.unwrap();
+        }
+        none_tried_again(&s);
+        assert!(is_public(&s, &card), "his later yes stands (same ask: {same})");
+        assert_eq!(spent(&s, &ask).await, !same, "an answer passed over is over; a yes waits for its call");
+        db.execute_batch("DROP TRIGGER refused").unwrap();
+    }
+}
+
+/// An answer the agent's own call carried out between two tries: the next
+/// one leaves what was asked about the card since as it is, and it still
+/// opens the link once allowed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_try_leaves_a_newer_ask_about_the_card() {
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-late-try", clock.clone()).await;
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    let early = allowed_once(&s, &worker).await;
+    blanket(&s, &atlas).await;
+    let made = call(&s, &worker, "card_create", merge(stat("Payroll"), json!({ "password": "hunter22" }))).await.unwrap();
+    let card = made["card"]["id"].as_str().unwrap().to_owned();
+    // The hub's own tries are refused; the agent's call names another title.
+    let change = json!({ "card": card, "clear_password": true, "title": "Pay" });
+    let ask = asked(&s, &worker, "card_update", change.clone()).await;
+    let db = take_downs_refused(&s.hub.config);
+    // Each try fails till the newer ask is there: one is made after it.
+    mark(&db, &early, "'unreadable'");
+    answer(&s, &ask, "in_app_only").await;
+    tried_and_failed(&s);
+    clock.advance(1_000);
+    call(&s, &worker, "card_update", merge(change, json!({ "approval": ask }))).await.unwrap();
+    assert!(!is_public(&s, &card) && spent(&s, &ask).await, "carried out by the agent's call");
+    clock.advance(ASKED_ANEW);
+    let out = json!({ "card": card, "visibility": "public_link" });
+    let newer = asked(&s, &worker, "card_update", out.clone()).await;
+    mark(&db, &early, "NULL");
+    none_tried_again(&s);
+    assert_eq!(ask_row(&s, &newer).await.state, pill_proto::ask::AskState::Open, "it still waits for him");
+    assert!(!spent(&s, &newer).await);
+    answer(&s, &newer, "allow_once").await;
+    call(&s, &worker, "card_update", merge(out, json!({ "approval": newer }))).await.unwrap();
+    assert!(is_public(&s, &card));
+}
+
+/// An *Always* taken back while the hub cannot tell what blanket approval
+/// stands on: its link comes down all the same, blanket approval goes off at
+/// a later try, and that try ends nothing asked about the card meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn blanket_approval_not_turned_off_at_first_is_turned_off_again() {
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-always-back-again", clock.clone()).await;
+    for then in [None, Some("in_app_only")] {
+        let atlas = project(&s, then.unwrap_or("Undone")).await;
+        let worker = thread(&s, Some(&atlas), "Worker").await;
+        let early = allowed_once(&s, &worker).await;
+        let ask = asked(&s, &worker, "card_create", stat("Plan")).await;
+        answer(&s, &ask, "always").await;
+        let made = call(&s, &worker, "card_create", merge(stat("Plan"), json!({ "approval": ask }))).await.unwrap();
+        let card = made["card"]["id"].as_str().unwrap().to_owned();
+        assert!(blanket_on(&s, &atlas).await);
+        let db = cards_db(&s.hub.config);
+        mark(&db, &early, "'unreadable'");
+        clock.advance(1_000);
+        take_back(&s, &ask).await;
+        if let Some(then) = then {
+            answer(&s, &ask, then).await;
+        }
+        wait("the link, down", SOON, || (!is_public(&s, &card)).then_some(()));
+        tried_and_failed(&s);
+        assert!(blanket_on(&s, &atlas).await, "the first try failed");
+        clock.advance(ASKED_ANEW);
+        let newer = asked(&s, &worker, "card_update", json!({ "card": card, "visibility": "public_link" })).await;
+        mark(&db, &early, "NULL");
+        none_tried_again(&s);
+        assert!(!blanket_on(&s, &atlas).await, "off at a later try");
+        assert_eq!(ask_row(&s, &newer).await.state, pill_proto::ask::AskState::Open, "it still waits for him");
+        assert!(!spent(&s, &newer).await && !is_public(&s, &card));
+    }
 }
 
 /// P2-1: what else was asked about a card goes with the answer that kept it
@@ -1426,6 +1578,48 @@ async fn a_yes_taken_back_as_the_hub_stopped_is_carried_out_at_the_next_start() 
     let s = Started { _scratch, hub, owner };
     heard().await;
     assert!(is_public(&s, stays), "a no to a change took nothing down");
+}
+
+/// A hub that starts while its cards do not open, or open and are not read:
+/// what it missed is carried out once they do, without another start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn answers_missed_are_carried_out_once_the_cards_are_read() {
+    // An index on a column that is not there is not made, so the store does
+    // not open; the approvals are listed by when each was made.
+    let does_not_open = ("DROP INDEX card_file_sha; ALTER TABLE card_file RENAME COLUMN sha256 TO sha256_was", "ALTER TABLE card_file RENAME COLUMN sha256_was TO sha256");
+    let is_not_read = ("ALTER TABLE card_approval RENAME COLUMN created_at TO created_was", "ALTER TABLE card_approval RENAME COLUMN created_was TO created_at");
+    for (n, (broken, mended)) in [does_not_open, is_not_read].into_iter().enumerate() {
+        let clock = std::sync::Arc::new(ManualClock::at(T0));
+        let s = start_on(&format!("cards-missed-unread-{n}"), clock.clone()).await;
+        let atlas = project(&s, "Atlas").await;
+        let worker = thread(&s, Some(&atlas), "Worker").await;
+        let ask = asked(&s, &worker, "card_create", stat("Payroll")).await;
+        answer(&s, &ask, "always").await;
+        let made = call(&s, &worker, "card_create", merge(stat("Payroll"), json!({ "approval": ask }))).await.unwrap();
+        let card = made["card"]["id"].as_str().unwrap().to_owned();
+        assert!(is_public(&s, &card) && blanket_on(&s, &atlas).await);
+        // Taken back while no approval is kept for the ask: heard, and
+        // nothing done, nor left for this hub to try again once it stopped.
+        let db = cards_db(&s.hub.config);
+        db.execute_batch("CREATE TABLE aside AS SELECT * FROM card_approval; DELETE FROM card_approval").unwrap();
+        clock.advance(1_000);
+        take_back(&s, &ask).await;
+        heard().await;
+        assert_eq!(pill_hub::cards::tries_waiting(&s.hub.way), 0);
+        assert!(is_public(&s, &card) && blanket_on(&s, &atlas).await, "the premise: not carried out");
+        let Started { _scratch, hub, owner } = s;
+        let config = (*hub.config).clone();
+        hub.stop().await;
+        db.execute_batch(&format!("INSERT INTO card_approval SELECT * FROM aside; DROP TABLE aside; {broken}")).unwrap();
+        let hub = Hub::start(config, clock).await.unwrap();
+        let s = Started { _scratch, hub, owner };
+        tried_and_failed(&s);
+        assert!(blanket_on(&s, &atlas).await, "nothing carried out yet");
+        db.execute_batch(mended).unwrap();
+        none_tried_again(&s);
+        assert!(!is_public(&s, &card), "down without another start");
+        assert!(!blanket_on(&s, &atlas).await, "and blanket approval off");
+    }
 }
 
 const SENDBLUE: &str = "dev.pill.sendblue";

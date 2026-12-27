@@ -161,8 +161,11 @@ test("Task 1 (P2-3, M6): each side scrolls on its own, and the task's side keeps
   assert.match(oc, /<Match when=\{opened\(\)\}>\s*<div class="main s10e tko">/);
   const css = source("design/r5a-work.css");
   assert.match(css, /\.app\.r27>\.main\.s10e\.tko\{display:flex;flex-direction:column;gap:12px;overflow:hidden;padding-bottom:0\}/);
-  assert.match(css, /\.s10e\.tko>\.sp\{flex:1 1 auto;min-height:0;grid-template-rows:minmax\(0,1fr\);align-items:stretch\}/);
+  assert.match(css, /\.s10e\.tko>:not\(\.sp\)\{flex:none\}/, "the head, the offline bar and a form keep their height over tall panes");
+  assert.match(css, /\.s10e\.tko>\.sp\{flex:1 1 0;min-height:0;grid-template-rows:minmax\(0,1fr\);align-items:stretch\}/);
   assert.match(css, /\.s10e\.tko>\.sp>\.pn\{min-height:0;overflow-y:auto;/);
+  assert.match(css, /\.s10e\.tko>:is\(\.mh\.lh,\.sy-off\)\+\.sp\{margin-top:-12px\}/, "the panes run up to the rule over them");
+  assert.match(css, /\.s10e\.tko>:is\(\.mh\.lh,\.sy-off\)\+\.sp>\.pn\{padding-top:12px;scroll-padding-top:12px\}/, "and keep the 12px inside their scrollers");
   assert.match(css, /\.s10e\.tko>\.sp>\.pn\.ls\{margin-inline-start:-8px;padding-inline-start:8px\}/, "the rows' 8px overhang stays inside the list's scroller");
   assert.match(css, /\.s10e\.tko>\.sp>\.pn\.it\{padding-inline-end:16px\}/, "Close task's -8px stays inside the pane");
   assert.match(css, /\.s10e \.tkbar\{[^}]*margin-inline-end:-8px/);

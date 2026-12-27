@@ -8,13 +8,14 @@
 // row's in one go (`useNoticePins`, every file pinned to it, in order), so a row draws one line for them and never a file
 // itself. A notice's links (`notice_post` `links`) are drawn here as link cards (`LinkCard`), under its words.
 
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { useModel } from "../model";
 import { link, useRow } from "../sync";
 import { canMessageThread } from "../thread/messageable";
-import { go, openThread, phone } from "../route";
+import { go, openThread, phone, place } from "../route";
+import { inboxPlace, inboxScopeOf, isHomeScope } from "./inboxScope";
 import { Words } from "../md/Words";
 import { Btn } from "../kit/Button";
 import { Sheet } from "../kit/Sheet";
@@ -138,7 +139,9 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
     // Its project as it stands: closed, the sheet has none.
     const project = props.project || null;
     props.onClose();
-    go({ project, screen: { kind: "needs", notice: id } });
+    // From Home's own Inbox, in it still: its Back leads there.
+    const at = inboxScopeOf(untrack(place));
+    go(inboxPlace(isHomeScope(at) ? at : project, { notice: id }));
   });
   return (
     <Sheet

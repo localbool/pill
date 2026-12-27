@@ -1153,13 +1153,14 @@ fn fetch(from: &str, data: &Path, name: &str) {
             if let Some(dir) = partial.parent() {
                 std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
             }
-            let mut clone = std::process::Command::new("git");
+            let git = pill_git_confine::program();
+            let mut clone = std::process::Command::new(&git);
             // Never a prompt for a password or a host key either, in the
             // background with no terminal: ssh is told so, unless git was
             // given its own ssh command, which this would win over.
             let own_ssh = ["GIT_SSH_COMMAND", "GIT_SSH"].iter().any(|name| std::env::var_os(name).is_some())
                 || crate::process::with_spawn_lock(|| {
-                    std::process::Command::new("git")
+                    std::process::Command::new(&git)
                         .args(["config", "--get", "core.sshCommand"])
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::piped())

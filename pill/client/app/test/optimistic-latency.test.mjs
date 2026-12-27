@@ -10,9 +10,9 @@
 // frame is the line's own: `[1 (version), 0 (flags), ...JSON]`. A held command is held alone: every frame after it
 // (pings, reads, other commands) goes on at once, with no head-of-line wait behind it.
 //
-//   1. General, Auto-settle (`workspace.set_auto_settle`) held 800ms: 7 days shown, busy, the hub unchanged, then kept.
+//   1. Agents, Auto-settle (`workspace.set_auto_settle`) held 800ms: 7 days shown, busy, the hub unchanged, then kept.
 //   2. Auto-settle refused after 600ms: 24 hours shown while it waits, then 7 days again and the refusal said.
-//   3. General, Approvals (`workspace.set_asks_first`) held 1200ms, while the workspace row is pushed anew (the
+//   3. General, Merge drafts (`workspace.set_drafts_window`) held 1200ms, while the workspace row is pushed anew (the
 //      assistant renamed elsewhere) and Appearance (this device's own) is changed: neither goes back.
 //   4. Places, This Mac, On (`place.update`) held 900ms then refused after 600ms.
 //   5. Wiki, Hive Review (`wiki.review_schedule_set`, #12956): Every 6 hours held 1000ms while its schedule row is pushed
@@ -31,6 +31,7 @@ import { execFile } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { withHubEnv } from "./integrations-live-node.mjs";
 import { createLatencyProxy } from "./latency-proxy.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
@@ -305,7 +306,8 @@ async function openSettings(area, ...path) {
 // this one, aborted by `after`, which runs even then (browser-launch-cleanup.test.mjs).
 const stop = new AbortController();
 before(async () => {
-  app = await openApp({ width: 1440, height: 900, signal: stop.signal });
+  // A hub with no Appearance area, on any release track: General keeps the mode's own row, which 3 changes beside Approvals.
+  app = await withHubEnv({ PILL_HUB_FEATURES: "-appearance_customization" }, () => openApp({ width: 1440, height: 900, signal: stop.signal }));
   proxy = await createLatencyProxy(app.port);
   // The same app, through the proxy: its own origin, so it pairs from the proxy's `/pill.json` and dials its `/feed`.
   await app.send("Page.navigate", { url: `http://127.0.0.1:${proxy.port}/` });
@@ -321,8 +323,8 @@ after(async () => {
 });
 
 test("1: Auto-settle held 800ms: 7 days shown and busy the whole wait, no snap back, the hub unchanged until it is sent; then kept", async () => {
-  step("General, Auto-settle: Off to start");
-  await openSettings("general");
+  step("Agents, Auto-settle: Off to start");
+  await openSettings("agents");
   await app.until(`!!${ROW("Auto-settle")}?.querySelector('select') && !${ROW("Auto-settle")}.querySelector('select').disabled`, 15_000);
   assert.equal((await workspace(app.hub)).auto_settle_after_ms ?? null, null, "off on the hub");
   assert.equal(await app.run(`${ROW("Auto-settle")}.querySelector('select').value`), "");
@@ -355,7 +357,7 @@ test("1: Auto-settle held 800ms: 7 days shown and busy the whole wait, no snap b
 });
 
 test("2: Auto-settle refused after 600ms: 24 hours shown while it waits, then 7 days again, the hub unchanged and the refusal said", async () => {
-  await openSettings("general");
+  await openSettings("agents");
   await app.until(`${ROW("Auto-settle")}?.querySelector('select')?.value === '604800000'`, 15_000);
   proxy.hold("workspace.set_auto_settle", { delayMs: 600, refuse: { reason: "Auto-settle change refused" } });
   const picked = await sampleAfter(app, choiceProbe("Auto-settle"), pickIn(`${ROW("Auto-settle")}.querySelector('select')`, "86400000"));
@@ -376,38 +378,38 @@ test("2: Auto-settle refused after 600ms: 24 hours shown while it waits, then 7 
   assert.equal((await workspace(app.hub)).auto_settle_after_ms, 604_800_000, "the hub unchanged");
 });
 
-test("3: Approvals held 1200ms through a live workspace row and an Appearance change: no snap back, then kept", async () => {
+test("3: Merge drafts held 1200ms through a live workspace row and an Appearance change: no snap back, then kept", async () => {
   await openSettings("general");
-  await app.until(`!!${ROW("Approvals")}?.querySelector('select') && !!${ROW("Appearance")}?.querySelector('.u-seg') && !!${ROW("Assistant name")}`, 15_000);
-  const asksBefore = (await workspace(app.hub)).asks_first ?? "nothing";
-  assert.equal(await app.run(`${ROW("Approvals")}.querySelector('select').value`), asksBefore);
-  const want = asksBefore === "commands" ? "everything" : "commands";
-  const wantName = (await app.run(`[...${ROW("Approvals")}.querySelectorAll('option')].find((o) => o.value === ${J(want)})?.textContent.trim()`)) ?? "";
-  assert.ok(wantName, `Approvals offers ${want}`);
+  await app.until(`!!${ROW("Merge drafts")}?.querySelector('select') && !!${ROW("Appearance")}?.querySelector('.u-seg') && !!${ROW("Assistant name")}`, 15_000);
+  const draftsBefore = String((await workspace(app.hub)).drafts_window ?? 0);
+  assert.equal(await app.run(`${ROW("Merge drafts")}.querySelector('select').value`), draftsBefore);
+  const want = draftsBefore === "300000" ? "900000" : "300000";
+  const wantName = (await app.run(`[...${ROW("Merge drafts")}.querySelectorAll('option')].find((o) => o.value === ${J(want)})?.textContent.trim()`)) ?? "";
+  assert.ok(wantName, `Merge drafts offers ${want}`);
   const modeBefore = await app.run(`document.querySelector('.scr.app').dataset.mode`);
   assert.equal(modeBefore, "ink", "Dark to start");
   const RENAMED = "Latency Pilot";
 
-  const probe = `() => { const r = ${ROW("Approvals")}; return { v: r?.querySelector('select')?.value ?? null, shown: r?.querySelector('.us-pick-v')?.textContent.trim() ?? null, busy: r?.querySelector('.us-row.us-pick')?.getAttribute('aria-busy') ?? null, name: ${ROW("Assistant name")}?.textContent ?? '', mode: document.querySelector('.scr.app')?.dataset.mode ?? null, theme: ${ROW("Appearance")}?.querySelector('.u-seg > [aria-checked=true]')?.textContent.trim() ?? null }; }`;
-  proxy.hold("workspace.set_asks_first", { delayMs: 1200 });
-  const picked = await sampleAfter(app, probe, pickIn(`${ROW("Approvals")}.querySelector('select')`, want));
-  const cmd = await seen("workspace.set_asks_first");
-  assert.equal(cmd.args?.asks_first, want, J(cmd));
-  // ~300ms in: the assistant renamed elsewhere, so the hub pushes the workspace row anew, its asks_first still the old.
+  const probe = `() => { const r = ${ROW("Merge drafts")}; return { v: r?.querySelector('select')?.value ?? null, shown: r?.querySelector('.us-pick-v')?.textContent.trim() ?? null, busy: r?.querySelector('.us-row.us-pick')?.getAttribute('aria-busy') ?? null, name: ${ROW("Assistant name")}?.textContent ?? '', mode: document.querySelector('.scr.app')?.dataset.mode ?? null, theme: ${ROW("Appearance")}?.querySelector('.u-seg > [aria-checked=true]')?.textContent.trim() ?? null }; }`;
+  proxy.hold("workspace.set_drafts_window", { delayMs: 1200 });
+  const picked = await sampleAfter(app, probe, pickIn(`${ROW("Merge drafts")}.querySelector('select')`, want));
+  const cmd = await seen("workspace.set_drafts_window");
+  assert.equal(String(cmd.args?.window), want, J(cmd));
+  // ~300ms in: the assistant renamed elsewhere, so the hub pushes the workspace row anew, its drafts_window still the old.
   await sleep(Math.max(0, picked + 300 - Date.now()));
   const renamed = await hubCmd(app.hub, "workspace.name_assistant", { name: RENAMED });
   assert.notEqual(renamed?.ok, false, J(renamed));
   await app.until(`${ROW("Assistant name")}?.textContent.includes(${J(RENAMED)})`, 5_000);
-  // ~600ms in: Appearance, this device's own, changed while Approvals waits.
+  // ~600ms in: Appearance, this device's own, changed while Merge drafts waits.
   const lightAt = Date.now();
   await app.run(`(${pressIn(`${ROW("Appearance")}.querySelector('.u-seg')`, "Light")})()`);
   await app.until(`document.querySelector('.scr.app').dataset.mode === 'paper'`, 1_000);
   const paperIn = Date.now() - lightAt;
-  assert.equal(cmd.forwardedAt, undefined, "Approvals still held while the row came and Appearance changed");
-  await whileHeld(cmd, async () => (await workspace(app.hub)).asks_first ?? "nothing", (v) => assert.equal(v, asksBefore, "the hub unchanged mid-flight"));
+  assert.equal(cmd.forwardedAt, undefined, "Merge drafts still held while the row came and Appearance changed");
+  await whileHeld(cmd, async () => String((await workspace(app.hub)).drafts_window ?? 0), (v) => assert.equal(v, draftsBefore, "the hub unchanged mid-flight"));
   // The answer.
-  await app.until(`${ROW("Approvals")}.querySelector('.us-row.us-pick').getAttribute('aria-busy') === null`, 10_000);
-  for (let i = 0; i < 100 && (await workspace(app.hub)).asks_first !== want; i++) await sleep(50);
+  await app.until(`${ROW("Merge drafts")}.querySelector('.us-row.us-pick').getAttribute('aria-busy') === null`, 10_000);
+  for (let i = 0; i < 100 && String((await workspace(app.hub)).drafts_window ?? 0) !== want; i++) await sleep(50);
   await sleep(400);
   const rows = await stopSamples(app);
   assert.ok(cmd.forwardedAt && cmd.forwardedAt - cmd.heldAt >= 1180, `held ${cmd.forwardedAt - cmd.heldAt}ms`);
@@ -415,12 +417,12 @@ test("3: Approvals held 1200ms through a live workspace row and an Appearance ch
   sampledThrough(flight, picked, cmd.forwardedAt, "sampled through the flight");
   assert.ok(flight.some((r) => r.name.includes(RENAMED)), "the live workspace row reached the page mid-flight");
   const back = rows.filter((r) => r.v !== want || r.shown !== wantName);
-  assert.deepEqual(back, [], `Approvals snapped back (the pushed row carries the old ${asksBefore}): ${brief(back)}`);
+  assert.deepEqual(back, [], `Merge drafts snapped back (the pushed row carries the old ${draftsBefore}): ${brief(back)}`);
   const idle = flight.filter((r) => r.t > picked + 40 && r.busy !== "true");
   assert.deepEqual(idle, [], `busy the whole wait: ${brief(idle)}`);
   assert.equal(rows.at(-1).busy, null);
-  assert.equal((await workspace(app.hub)).asks_first, want, "the hub keeps it");
-  // Appearance: drawn at once (a frame or two) and never back to Dark while Approvals waited and answered.
+  assert.equal(String((await workspace(app.hub)).drafts_window ?? 0), want, "the hub keeps it");
+  // Appearance: drawn at once (a frame or two) and never back to Dark while Merge drafts waited and answered.
   assert.ok(paperIn < 500, `Light drawn at once: ${paperIn}ms`);
   const paperBack = rows.filter((r) => r.t > lightAt + 150 && (r.mode !== "paper" || r.theme !== "Light"));
   assert.deepEqual(paperBack, [], `Appearance went back: ${brief(paperBack)}`);

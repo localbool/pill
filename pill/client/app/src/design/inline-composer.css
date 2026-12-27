@@ -84,6 +84,8 @@
    finger its actions are 44px (`.nec-a`). */
 .icq-pop,.bd .upop.icq-pop{z-index:30;display:block;width:min(400px,calc(100vw - 24px));margin:0;padding:12px;border:0;border-radius:16px;
   background:var(--control);color:var(--text);box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade)} /* taste-skill-ignore: an overlay, shadowed as a menu's pop is */
+/* On a phone, the composer's own edges: 16px in on both sides (RichEditor.tsx's collision padding holds it there). */
+@media (max-width:600px){:is(.icq-pop,.bd .upop.icq-pop).icq-pop{width:calc(100vw - 32px)}}
 .icq-pop .nec-q.ctq{font:var(--t-ui);font-style:italic}
 
 /* ------------------------------------------------------------ a sent message's quotes, where they stand */

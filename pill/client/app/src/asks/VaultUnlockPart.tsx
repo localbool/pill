@@ -17,18 +17,19 @@ import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { status, useRows } from "../sync";
 import { Btn, Chip } from "../kit";
-import { Ic, str } from "../ui";
+import { str } from "../ui";
 import { ProofField } from "../secret-form/VaultPassword";
 import type { ProofHandle } from "../secret-form/VaultPassword";
 import { actionWords } from "../secret-form/vaultWords";
-import { AskedName, NO_LINE, lineUp, vaultLabel } from "../settings/vaultParts";
+import { NO_LINE, lineUp, vaultLabel } from "../settings/vaultParts";
+import { AskItem } from "../settings/vaultItem";
 import { unlockForAsk, vaultLockOn } from "../settings/vaultLock";
 import type { BeforeSend, EnsureActive } from "./AskCard";
 import { expectRev } from "./expect";
 import { release } from "./held";
 import { Facts, answerOnce } from "./PreflightApprovalPart";
 import type { Fact } from "./preflightApproval";
-import { readVaultUnlock, unlockDone, unlockHeading, unlockTitle } from "./vaultUnlock";
+import { UNLOCK_KIND, readVaultUnlock, unlockDone, unlockHeading } from "./vaultUnlock";
 import "../design/ni-p3-asks.css";
 
 let drawn = 0;
@@ -143,29 +144,15 @@ export function VaultUnlockPart(props: VaultUnlockPartProps): JSX.Element {
   const done = () => unlockDone(props.part.answer);
   // Its own label, where this screen has the vault unlocked and read or the hub says it; else its name as a title.
   const label = () => vaultLabel(x().secret) || x().label;
-  const item = () => unlockTitle({ secret: x().secret, label: label() });
-  /** Named here on a card, and where the asker gave a question of their own: elsewhere the heading over it says it (`Unlock X?`). */
-  const named = () => !!props.inline || !!str(props.part.question).trim();
   const facts = createMemo((): Fact[] => {
     const f = (label: string, value: string): Fact | null => (value ? { label, value, tone: "normal" } : null);
-    return [f("Used on", x().target), f("Reason", x().reason)].filter((v): v is Fact => !!v);
+    return [f("Used for", actionWords(x().action)), f("Used on", x().target), f("Reason", x().reason)].filter((v): v is Fact => !!v);
   });
   return (
     <section class={{ nip: true, "nip-sl": true, "nip-inl": !!props.inline, "u-on-panel": !!props.inline }} data-part={str(props.part.id)} data-kind="vault_unlock" data-state={answered() ? done().state : "open"} aria-label={unlockHeading({ secret: x().secret, label: label() })}>
       <div class="nip-who">
-        <Show when={named()}>
-          <span class="nip-item">
-            <Ic i="i-key" class="ic s" />
-            <strong class="nip-name">{item()}</strong>
-          </span>
-        </Show>
-        <span class="nip-states">
-          <Show when={x().kind}>{(k) => <Chip>{k()}</Chip>}</Show>
-          <Show when={actionWords(x().action) !== x().kind && actionWords(x().action)}>{(w) => <Chip>{w()}</Chip>}</Show>
-        </span>
-        <Show when={!label()}>
-          <AskedName name={x().secret} />
-        </Show>
+        {/* The item says what it is itself, its kind and the name it is asked for by with it: its use is the first of the facts. */}
+        <AskItem name={x().secret} kind={UNLOCK_KIND[x().action] ?? "generic"} label={x().label} />
       </div>
       <Facts facts={facts()} />
       <Show

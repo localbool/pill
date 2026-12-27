@@ -34,6 +34,7 @@ import { getPlatform } from "../platform";
 import { biometricName, promptOwner } from "../platform/bridgeRuntime";
 import { plainWords } from "../shell/refusals";
 import { secretLeaseLock, secretLeaseRevoke, secretLeaseUnlock } from "../settings/integrations/api";
+import { EntryMark } from "../settings/vaultMarks";
 import { countdown } from "./spendApproval";
 import { AUTO_LOCK, CREDENTIAL_MAX, NOT_OFFERED, afterPrompt, canApprove, credentialReady, credentialWord, isNativeShell, leaseHeading, leasePhase, phaseIcon, phaseWord, readSecretLease, runningUntil, settledPhase, ttlWords, unlockLabel, unlockPlan, vaultName, vaultProfileName, vaultShut, verifierChip, verifierFor } from "./secretLease";
 import type { LeaseStatus, Verifier, VaultState } from "./secretLease";
@@ -265,13 +266,13 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
   const tooLate = () => str(props.ask.state) === "answered" && unlockable();
   const facts = createMemo((): Fact[] => {
     const s = x();
-    const f = (label: string, value: string): Fact | null => (value ? { label, value, tone: "normal" } : null);
+    const f = (label: string, value: string, tone: Fact["tone"] = "normal"): Fact | null => (value ? { label, value, tone } : null);
     return [
       f("Vault", [vaultName(s.vaultIntegration), vaultProfileName(s, profiles())].filter(Boolean).join(" ")),
       f("Entry", s.itemRef),
       f("Destination", s.targetHost),
       f("Used by", s.targetIntegration),
-      f("Variable", s.env),
+      f("Variable", s.env, "code"),
       f("Lease length", ttlWords(s.ttlSecs)),
       f("Reason", s.why),
       f("Approver", other() && !answer() && !tooLate() ? approver() : ""),
@@ -332,7 +333,8 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
       <div class="nip-who">
         <Show when={named()}>
           <span class="nip-item">
-            <Ic i="i-key" class="ic s" />
+            {/* Another vault's item, never one of ours: told by the service its name says. */}
+            <EntryMark entry={{ name: x().itemName, kind: "generic" }} size={32} />
             <strong class="nip-name">{x().itemName}</strong>
           </span>
         </Show>

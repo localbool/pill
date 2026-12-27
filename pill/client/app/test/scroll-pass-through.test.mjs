@@ -458,7 +458,7 @@ test("boxes read in place in a pane hand their scroll on at their ends", () => {
   // A pin read in place hands its file's scroll on; Expanded, Compare and a phone's sheet do not.
   const ask = source("asks/ask-view.css");
   const inline = '.akp-file:not([data-placement="compare"]):not([data-placement="fullpage"])';
-  assert.ok(ask.includes(`${inline} :is(.dlv-canvas,.dlv-office-docwrap,.dla-long-scroll,.dla-media-v,.dlv-notes-scroll,.pdfe-thumbs,.dla-grid,.dla-md,.dla-code-host,.dla-diff,.dla-raw,.dla-plain){overscroll-behavior-y:auto}`));
+  assert.ok(ask.includes(`${inline} :is(.dlv-canvas,.dlv-office-docwrap,.dla-long-scroll,.dla-media-v,.dlv-notes-scroll,.pdfe-thumbs,.dla-grid,.dla-md,.dla-code-host,.dla-diff,.dla-raw,.dla-plain,.dlva-rows){overscroll-behavior-y:auto}`));
   assert.ok(source("deliverables/deliverables.css").includes(".dlv-canvas{position:relative;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;"), "elsewhere the canvas keeps its own");
   assert.ok(source("design/canvas.css").includes("[data-feed-scrolling] .vhv:not(.vfull) .vfr{pointer-events:none}"));
 });

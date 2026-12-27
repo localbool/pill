@@ -1,0 +1,55 @@
+{
+    "instances": [
+        {
+            "id": "cb676a46-66fd-4dfb-b839-443f2e6c0b60",
+            "os": "Ubuntu",
+            "ram": 1024,
+            "disk": 25,
+            "plan": "vc2-1c-1gb",
+            "main_ip": "192.0.2.1",
+            "internal_ip": "",
+            "vpc_only": false,
+            "vcpu_count": 1,
+            "region": "ams",
+            "default_password": "SECRETPW",
+            "date_created": "2026-12-01T00:00:00+00:00",
+            "status": "active",
+            "allowed_bandwidth": 1,
+            "netmask_v4": "",
+            "gateway_v4": "",
+            "power_status": "running",
+            "server_status": "ok",
+            "lock_reason": "",
+            "v6_network": "",
+            "v6_main_ip": "",
+            "v6_network_size": 0,
+            "label": "web-1",
+            "kvm": "https://my.vultr.com/subs/vps/novnc/api.php?data=SECRETKVM",
+            "os_id": 0,
+            "app_id": 0,
+            "is_os_eol": false,
+            "is_app_eol": false,
+            "image_id": "",
+            "snapshot_id": "",
+            "firewall_group_id": "",
+            "features": null,
+            "hostname": "web-1",
+            "tags": [
+                "a"
+            ],
+            "user_scheme": "root",
+            "vpcs": null,
+            "enable_memorybacking": "",
+            "vke_cluster_id": "",
+            "vke_cluster_label": "",
+            "max_extra_ipv4": 0
+        }
+    ],
+    "meta": {
+        "total": 1,
+        "links": {
+            "next": "",
+            "prev": ""
+        }
+    }
+}

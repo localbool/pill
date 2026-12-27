@@ -4,8 +4,9 @@
 //   node assets/brand/icon-system/tools/audit-icons.mjs [--json out.json]
 //   … --check-coverage               exits 1 when any icon escapes the system: a sprite symbol no master draws (or drawn
 //                                    otherwise than its master) and `inventory/foreign-symbols.json` does not name as
-//                                    another's, by its id and its drawing; a name the sprite does not have; or a drawing
-//                                    outside the sprite that `inventory/outside-sprite.json` does not account for
+//                                    another's, by its id and its drawing; a name the sprite does not have; a drawing
+//                                    outside the sprite that `inventory/outside-sprite.json` does not account for; or a
+//                                    line weight of a stylesheet's own on an icon that `inventory/icon-weights.json` does not
 //   … --diff-baseline <icons.json>   what was added or changed since that inventory was written, and which of it still
 //                                    needs a master; exits 1 while any does
 //   … --at <ref>                     reads the source of a commit (`origin/main`) and not the working tree; the masters,
@@ -22,6 +23,7 @@ import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { builtSymbols } from "./build.mjs";
 import { drawings, hash, namesIn, plain, sortOut, still, uncommented } from "./drawings.mjs";
+import { iconClasses, weightsIn, weigh } from "./weights.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const arg = (n, d) => {
@@ -81,6 +83,10 @@ for (const s of symbols) {
   s.hash = hash(`${s.box} ${plain(s.body)}`);
 }
 
+// ---------------------------------------------------------------- the line weights the CSS sets on icons, but the system's two
+const icons = iconClasses([...text].filter(([f]) => f.endsWith(".tsx")).map(([, t]) => t));
+const weights = [...text].filter(([f]) => f.endsWith(".css")).flatMap(([f, t]) => weightsIn(relative(ROOT, f), t, icons));
+
 // ---------------------------------------------------------------- the two gates
 const outside = drawings(ROOT);
 /**
@@ -122,7 +128,10 @@ if (process.argv.includes("--check-coverage") || process.argv.includes("--diff-b
     failing("Names the sprite does not have", [...named].map(([id, fs]) => `${id}  ${[...new Set(fs)].join(", ")}`));
     failing("Drawings outside the sprite", escaped.map(said));
     failing("inventory/outside-sprite.json", listWrong);
-    console.log(bad ? `\n${bad} escape the icon system` : `every icon is drawn from a master: ${own.length} symbols, and ${outside.length} drawings outside the sprite, each accounted for`);
+    const heavy = weigh(weights, JSON.parse(read(join(HOME, "inventory/icon-weights.json"))));
+    failing("Line weights that are not --ic-w or --ic-w-s", heavy.escaped.map((w) => `${w.file}: ${w.selector} -> ${w.name}: ${w.value}`));
+    failing("inventory/icon-weights.json", heavy.wrong);
+    console.log(bad ? `\n${bad} escape the icon system` : `every icon is drawn from a master: ${own.length} symbols, and ${outside.length} drawings outside the sprite and ${weights.length} line weights, each accounted for`);
   }
 
   const base = arg("--diff-baseline", null);
@@ -200,16 +209,9 @@ for (const [f, t] of text) {
 const inline = [];
 for (const [f, t] of text) if (/\.tsx?$/.test(f)) { const n = (t.match(/<svg[\s>]/g) ?? []).length; if (n) inline.push({ file: relative(SRC, f), n }); }
 
-// ---------------------------------------------------------------- stroke weights the CSS sets on icons
+// ---------------------------------------------------------------- how often each of those weights is set
 const strokes = new Map();
-for (const [f, t] of text) {
-  if (!f.endsWith(".css")) continue;
-  for (const [, sel, body] of t.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    if (!/\.(ic|u-ic|ab-i|pdfe-ic|onb-ic|vw-ic|bi)\b|\bsvg\b|pill-icon/.test(sel)) continue;
-    const w = body.match(/stroke-width:\s*([\d.]+)/);
-    if (w) strokes.set(Number(w[1]), (strokes.get(Number(w[1])) ?? 0) + 1);
-  }
-}
+for (const { name, value } of weights) if (name === "stroke-width" && parseFloat(value) >= 0) strokes.set(parseFloat(value), (strokes.get(parseFloat(value)) ?? 0) + 1);
 
 // ---------------------------------------------------------------- picker, harness marks, integrations
 const ui = read(join(SRC, "ui.tsx"));

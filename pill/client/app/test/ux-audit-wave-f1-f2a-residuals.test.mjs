@@ -513,7 +513,9 @@ test("in a browser: a question holding a running thread with a composer leaves o
 test("in a browser: Settings > General's Appearance reads Light under ?mode=paper over a kept Dark, and System kept turns System as the device turns light", { skip: !CHROME && "CHROME not set", timeout: 180_000 }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const S = await import("./ux-audit-wave-f1-f2a-residuals-shots.mjs");
-  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  const { withHubEnv } = await import("./integrations-live-node.mjs");
+  // On any release track, a hub with no Appearance area: General keeps the row.
+  const app = await withHubEnv({ PILL_HUB_FEATURES: "-appearance_customization" }, () => openApp({ width: 1440, height: 900, hover: true, signal: t.signal }));
   try {
     const r = await S.appearance(app);
     assert.deepEqual(r.faults, [], JSON.stringify(r.facts));

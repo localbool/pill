@@ -6,7 +6,12 @@
     "select * from t where a = 'it''s' and b = {sql:site} and n > {param:n}",
     "T | where a == \"a\\\\\" and b == {quoted:site}",
     "T | where a == \"x\" and b in ({quoted:site}, {quoted:cursor})",
-    "T | where a == 'it' | where b == {quoted:site} // done"
+    "T | where a == 'it' | where b == {quoted:site} // done",
+    "T | where a == \"C:\\\\dir\" and b == {quoted:site}",
+    "# the newest first\n{ search(n: {param:n}, q: {quoted:site}) { id } }",
+    "select a - 1, b / 2 from t where s = {sql:site} -- done",
+    "T | where u == \"https://example.com/#top\" and c == '--' and b == {quoted:site}",
+    "query($a: Int, $b: Int) { search(n: $a, m: $b, q: {quoted:site}) { id } }"
   ],
   "refused": [
     [
@@ -31,11 +36,11 @@
     ],
     [
       "a == \"say \\\" {quoted:site}\"",
-      "bring their own"
+      "backslash before a quote"
     ],
     [
       "T | where p == @\"C:\\\" and a == \" {quoted:site}",
-      "bring their own"
+      "backslash before a quote"
     ],
     [
       "at > '{cursor}' and site = {sql:site}",
@@ -80,6 +85,62 @@
     [
       "/* \" */ a == {quoted:site}",
       "comment"
+    ],
+    [
+      "# say \"hi\n{ search(q: \" {quoted:site} \") { id } }",
+      "line comment"
+    ],
+    [
+      "# it's one\n{ search(q: {quoted:site}) { id } }",
+      "line comment"
+    ],
+    [
+      "// it's one\n*[site == {quoted:site}]",
+      "line comment"
+    ],
+    [
+      "-- it's one\nselect 1 where s = {sql:site}",
+      "line comment"
+    ],
+    [
+      "T | where b == {quoted:site} // was \"x\"",
+      "line comment"
+    ],
+    [
+      "T | where b == {quoted:site} // `x`",
+      "line comment"
+    ],
+    [
+      "select 1 -- s = {sql:site}",
+      "line comment"
+    ],
+    [
+      "# {quoted:site}\n{ id }",
+      "line comment"
+    ],
+    [
+      "T | where p == @\"\\\" and a == \"\\\"\" and b == {quoted:site}",
+      "backslash before a quote"
+    ],
+    [
+      "T | where b == {quoted:site} and p == 'C:\\'",
+      "backslash before a quote"
+    ],
+    [
+      "a == \"x\\\\\\\" and b == {quoted:site}",
+      "backslash before a quote"
+    ],
+    [
+      "a = `x\\` and b == {quoted:site}",
+      "backslash before a quote"
+    ],
+    [
+      "select $$ {sql:site} $$",
+      "$$ string"
+    ],
+    [
+      "select $q$ it is $q$ where s = {sql:site}",
+      "$$ string"
     ]
   ]
 }

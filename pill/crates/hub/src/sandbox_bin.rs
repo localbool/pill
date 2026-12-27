@@ -2653,6 +2653,7 @@ mod tests {
             node_version: String::new(),
             schema_version: 0,
             notes: String::new(),
+            installers: Default::default(),
             artifacts,
         };
         let text = manifest.render();

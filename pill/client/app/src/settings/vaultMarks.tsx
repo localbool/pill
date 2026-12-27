@@ -5,13 +5,16 @@
 //   scaled to the same optical size.
 // - EntryMark: a login by the mark of the site it signs in to, where the app already ships that service's icon (the
 //   integrations' own) and the login's host is exactly that service's (or under it): never by a word in the host, so
-//   `github.example` is never shown as GitHub. Every other entry by the glyph of its kind.
+//   `github.example` is never shown as GitHub. A key, a plain secret and a one-time code by the service its owner names it
+//   for (`Stripe live`, `SENTRY_TOKEN`): its first word alone, and only a word that is a service's own name. Every other
+//   entry by the glyph of its kind.
 
-import { Show } from "solid-js";
+import { Show, createMemo } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { entryHosts } from "@pill/sync";
-import type { SecretKind, VaultEntry, VaultProvider } from "@pill/sync";
+import type { VaultEntry, VaultProvider } from "@pill/sync";
 import { Ic } from "../ui";
+import { KIND_ICON } from "../asks/SecretKindChip";
 import { INTEGRATION_ICONS } from "./integrations/icons.gen";
 import type { IconDef } from "./integrations/icons.gen";
 import { IconGlyph } from "./integrations/parts";
@@ -72,11 +75,25 @@ export function siteOf(host: string): string | null {
   return null;
 }
 
-const KIND_GLYPH: Readonly<Record<SecretKind, string>> = { password: "i-key", card: "i-card", totp: "i-clock", api_key: "i-code", custom: "i-list", generic: "i-lock" };
+const KIND_GLYPH = KIND_ICON;
 
-/** An entry's mark on its tile: the site a login signs in to where its icon is ours to draw, else its kind's glyph. */
+/** Services known by name alone, beside those a login's site is known by (`SITES`). */
+const NAMED_ALSO = ["resend", "sentry", "posthog", "datadog", "airtable", "asana", "clickup", "zoom", "firebase", "netlify", "launchdarkly", "mixpanel", "amplitude", "replicate", "dropbox", "trello", "miro", "canva", "zendesk", "klaviyo", "splunk", "honeycomb", "buildkite", "circleci", "openbao"] as const;
+/** The first word of a name, and the service it is: every service's own id where that is one word, and these. */
+const NAMED: ReadonlyMap<string, string> = new Map([
+  ...[...Object.values(SITES), ...NAMED_ALSO].filter((id) => /^[a-z0-9]+$/.test(id)).map((id) => [id, id] as const),
+  ["amazon", "aws"], ["s3", "aws"], ["google", "google-workspace"], ["hetzner", "hetzner-cloud"], ["hugging", "huggingface"], ["fly", "flyctl"],
+]);
+/** The service a key, a plain secret or a one-time code is for, as its owner named it. A card and a login never: a card is no service's, and a login says its site. */
+export function namedOf(e: Pick<VaultEntry, "kind" | "label" | "name">): string | null {
+  if (e.kind === "password" || e.kind === "card") return null;
+  const id = NAMED.get((e.label || e.name).toLowerCase().split(/[^a-z0-9]+/).find(Boolean) ?? "");
+  return id && INTEGRATION_ICONS[id] ? id : null;
+}
+
+/** An entry's mark on its tile: the service it is for where its icon is ours to draw, else its kind's glyph. */
 export function EntryMark(props: { entry: VaultEntry; size?: Size }): JSX.Element {
-  const site = () => (props.entry.kind === "password" ? (entryHosts(props.entry).map(siteOf).find(Boolean) ?? null) : null);
+  const site = createMemo(() => (props.entry.kind === "password" ? (entryHosts(props.entry).map(siteOf).find(Boolean) ?? null) : namedOf(props.entry)));
   return (
     <span class={site() ? "um-int-ic vt-mk vt-site" : "um-int-ic vt-mk"} data-size={String(props.size ?? 32)} aria-hidden="true">
       <Show when={site()} fallback={<Ic i={KIND_GLYPH[props.entry.kind]} class="u-ic" />}>

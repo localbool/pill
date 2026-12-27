@@ -1867,6 +1867,14 @@ impl Line {
     }
 }
 
+/// `name` as Ana sends it from her paired device: once she has one, the
+/// command line sets no integration up. Through the way in a device's
+/// commands take, so no frame of its line is read past.
+async fn from_her_device(w: &World, name: &str, args: Value) {
+    let ana = w.hub.record.read(|store| store.all::<pill_proto::Member>()).await.unwrap().into_iter().find(|member| member.role == pill_proto::MemberRole::Owner).expect("the owner").id;
+    w.hub.way.send(pill_proto::Actor::Member { member: ana }, None, name, args, Vec::new()).await.unwrap_or_else(|why| panic!("`{name}`: {why}"));
+}
+
 /// The owner's own tracker plugin, kept approved (nothing connected).
 fn add_tracker(w: &World) {
     w.hub.way.view_contracts().clear_adapter_catalog();
@@ -1947,7 +1955,7 @@ async fn lifecycle_an_owners_plugin_changed_or_removed_lets_its_leases_go_at_onc
     add_tracker(&w);
     let lease = bound(&mut w, &page, "Tracker", "read_only").await;
     assert_eq!(list(&mut w.ana, &lease)["ok"], true);
-    w.ana.done("integration.plugin_remove", json!({ "plugin": CUSTOM }));
+    from_her_device(&w, "integration.plugin_remove", json!({ "plugin": CUSTOM })).await;
     line.reset_of(&page).await;
     assert_eq!(code(&list(&mut w.ana, &lease)), "unavailable");
     let v = version(&w.hub, &page).await;
@@ -2094,12 +2102,12 @@ async fn a_refresh_trigger_runs_while_a_lease_reads_it_and_tells_its_leases_to_l
 
     // The place's access let go (`integrations_moved`): its leases go, and
     // the watch with them.
-    w.ana.done("integration.set_access", json!({ "place": { "kind": "project", "project": launch }, "integration_id": "github", "all_profiles": false, "max_capability_tier": "read_only", "profiles": [] }));
+    from_her_device(&w, "integration.set_access", json!({ "place": { "kind": "project", "project": launch }, "integration_id": "github", "all_profiles": false, "max_capability_tier": "read_only", "profiles": [] })).await;
     studio.until("the refresh watch stopped on access let go", |f| if let HubFrame::RoutineWatchSync(sync) = f { refresh_watch(sync, "issues.created").is_none().then_some(()) } else { None }).await;
     assert_eq!(code(&list(&mut w.ana, &first)), "unavailable");
 
     // Given again and read: it runs again. Its last lease let go: it stops.
-    w.ana.done("integration.set_access", json!({ "place": { "kind": "project", "project": launch }, "integration_id": "github", "all_profiles": true, "max_capability_tier": "standard" }));
+    from_her_device(&w, "integration.set_access", json!({ "place": { "kind": "project", "project": launch }, "integration_id": "github", "all_profiles": true, "max_capability_tier": "standard" })).await;
     let v = version(&w.hub, &one).await;
     let again = read(&mut w.ana, "view_contract.open", json!({ "page": one, "version": v }))["lease"].as_str().unwrap().to_owned();
     studio.until("the refresh watch again", |f| if let HubFrame::RoutineWatchSync(sync) = f { refresh_watch(sync, "issues.created") } else { None }).await;

@@ -502,6 +502,21 @@ test("a check's Last error: the tool's sentence, never the JSON body or docs lin
   assert.equal(toolFailureWords("https://registry.npmjs.org answered 503", fallback), "https://registry.npmjs.org answered 503");
 });
 
+test("a check's Last error: FastMCP's wrapper is taken off, so its tool's name never hides what it said (itm_01MAT5ZQ5CZ0PK22S57XP2EXGP)", async () => {
+  const { checkFailureWords } = await load("shell/refusals");
+  const fallback = "Check did not pass";
+  const dojo = "Could not reach DefectDojo at https://localhost:3448 (ConnectError). Check DEFECTDOJO_URL, network access and TLS settings.";
+  assert.equal(checkFailureWords(`its test tool get_current_user failed: Error executing tool get_current_user: ${dojo}`, fallback), dojo);
+  assert.equal(checkFailureWords("Error executing tool get_current_user: Invalid API key", fallback), "Invalid API key");
+  // `at <address> (…)` is a sentence's, never a stack's frame; a frame's place in a page's script still is one.
+  assert.equal(checkFailureWords("Could not reach Acme at http://10.0.0.5:8080 (ConnectError)", fallback), "Could not reach Acme at http://10.0.0.5:8080 (ConnectError)");
+  for (const raw of ["x is undefined at load (https://a.example.com/app.js:1:2)", "x is undefined at https://a.example.com/app.js:1:2", "boom at get [as x] (y)"]) assert.equal(checkFailureWords(raw, fallback), fallback, raw);
+  // The tool's own timeout is never the hub's.
+  for (const lead of ["", "its test tool get_x failed: "]) assert.equal(checkFailureWords(`${lead}Error executing tool get_x: timed out waiting for response`, fallback), "Check failed: timed out waiting for response");
+  // Nothing after it, or nothing plain: the fallback.
+  for (const raw of ["Error executing tool get_x:", 'Error executing tool get_x: {"code":401}', "Error executing tool get_x: bad field_name"]) assert.equal(checkFailureWords(raw, fallback), fallback, raw);
+});
+
 test("a check's Last error never ends on a dangling lead-in: the fallback when only JSON followed it (#48816 P2-1)", async () => {
   const { checkFailureWords } = await load("shell/refusals");
   const fallback = "Check did not pass";

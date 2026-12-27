@@ -75,8 +75,7 @@ test("Settings 3: the search box passes each area's finds and a find opens its p
   const list = fn(settings, "SettingsAreaList");
   assert.match(list, /const finds = createMemo\(\(\) => \(q\(\)\.trim\(\) \? settingsFinds\(q\(\)\.trim\(\), defs\(\), live\(\)\.map\(\(p\) => \(\{ id: str\(p\.id\), name: str\(p\.name\) \}\)\), inView\(\)\) : \[\]\)\);/);
   assert.match(list, /onEnter=\{\(\) => finds\(\)\[0\] && openFind\(finds\(\)\[0\]!\.area, finds\(\)\[0\]!\.finds\[0\]!\)\}/, "Enter opens the first find");
-  assert.match(list, /if \(f\.name !== AREA_NAME\.get\(area\)\) reveal\(f\.name, area === "projects" \? "\.pjp" : "\.us-page", \{ or: f\.or, focus: !!f\.adv \}\);/, "the found row is brought into view and marked");
-  assert.match(list, /open\(area, f\.path, \(\) => openAdvanced\(f\.adv \?\? null\)\);/, "a row in an Advanced part: the part opened as the move is made, never for one held back");
+  assert.match(list, /open\(area, f\.path, \(\) => \{\s*openAdvanced\(f\.adv \?\? null\);\s*f\.run\?\.\(\);\s*if \(f\.run \|\| \(area === "projects" && !f\.adv\) \|\| f\.name === AREA_NAME\.get\(area\)\) return;\s*reveal\(f\.name, area === "projects" \? "\.pjp" : "\.us-page", \{ or: f\.or, focus: !!f\.adv \}\);\s*\}\);/, "the part a row is in opened, and the row brought into view and marked, as the move is made: never for one held back");
   assert.match(list, /Nothing found/);
 });
 
@@ -190,16 +189,27 @@ test("Settings 2: a confirm lists what stops, checks it before it lets the answe
   assert.match(overlay, /timer = setTimeout\(\(\) => setCopied\(false\), AFTER_MS\);/);
 });
 
-test("Settings 4: General keeps every row and command of the System tab, plus Merge drafts and Days begin in", () => {
+test("Settings 4: General and Agents keep every row and command of the System tab, plus Merge drafts and Days begin in", () => {
   const page = fn(settings, "GeneralPage");
-  const names = ["Your name", "Assistant name", "Approvals", "Merge drafts", "Auto-settle", "Days begin in", "Appearance", "Snooze intervals"].map((n) => {
+  const names = ["Your name", "Assistant name", "Merge drafts", "Days begin in", "Appearance", "Snooze intervals"].map((n) => {
     const at = page.indexOf(`name="${n}"`);
     return at >= 0 ? at : settings.indexOf(`name="${n}"`) + 1e6;
   });
   assert.ok(names.every((i) => i >= 0), "every row");
   assert.match(page, /<LSection name="Workspace">/);
   assert.match(page, /<LSection name="This device" note="Not synced">/);
-  for (const c of ["member.rename", "workspace.name_assistant", "workspace.set_asks_first", "workspace.set_drafts_window", "workspace.set_auto_settle"]) assert.ok(page.includes(`"${c}"`), c);
+  for (const c of ["member.rename", "workspace.name_assistant", "workspace.set_drafts_window"]) assert.ok(page.includes(`"${c}"`), c);
+  // How its agents work is Agents' own, and General draws none of it.
+  const agents = fn(settings, "AgentsPage");
+  for (const w of ['name="Approvals"', '"workspace.set_asks_first"', 'name="Auto-settle"', '"workspace.set_auto_settle"', "<SettleSheet "]) {
+    assert.ok(agents.includes(w), w);
+    assert.ok(!page.includes(w), `General still has ${w}`);
+  }
+  assert.match(agents, /const drawn = \(\) => agentsDrawn\(props\.settings\);/);
+  assert.match(settings, /agents: \{ Area: \(p\) => <AgentsArea path=\{p\.path\} go=\{p\.go\} settings=\{settings\(\)\} \/>, title: agentsTitle, index: \(\) => agentsIndex\(settings\(\)\) \}/);
+  // Its flat bars until the record's list and the workspace's row are in, as General's, and past the same limit only where the list is in: it names every row.
+  assert.match(agents, /setTimeout\(\(\) => setLate\(true\), GENERAL_WAIT_MS\);\s*onCleanup\(\(\) => clearTimeout\(waited\)\);/);
+  assert.match(agents, /whole \|\|= \(listed\(\) !== null \|\| props\.settings\.length > 0\) && \(late\(\) \|\| !!ws\(\)\)/);
   assert.ok(fn(settings, "TimeZoneRow").includes('"workspace.set_timezone"'));
   assert.match(page, /name="Assistant name"[\s\S]{0,120}most=\{40\}/);
   assert.match(page, /line="Drafts to one person become one ask\."/);
@@ -361,7 +371,7 @@ test("Settings 2: a table on the ground on the desktop, rows on the phone; the m
 });
 
 test("Settings 1, U5-A's half: the list of areas, the page at an address on one geometry, Not found", () => {
-  const order = ["General", "Notifications", "Models", "Skills", "Integrations", "Memory", "Vault", "Voice", "Places", "Isolated VMs", "Devices", "Updates"].map((n) => settings.indexOf(`name: "${n}", group:`));
+  const order = ["General", "Notifications", "Agents", "Models", "Skills", "Integrations", "Memory", "Vault", "Voice", "Places", "Isolated VMs", "Devices", "Updates"].map((n) => settings.indexOf(`name: "${n}", group:`));
   assert.ok(order.every((i) => i > 0), "every area");
   assert.deepEqual([...order].sort((a, b) => a - b), order, "in the list's order");
   assert.doesNotMatch(settings, /id: "mcp"|name: "MCP servers"/, "no MCP servers area: Integrations holds them");
@@ -441,14 +451,15 @@ const RECORD = [
 test("P1-2: General draws Merge drafts from the whole record, though the hub files it under the Assistant", () => {
   const all = F.generalDrawn(RECORD);
   // The assistant's picture (Wave 2, #45157) is drawn only for a hub whose record names it; this record is older.
-  // Idle compaction (#51636) is newer than this record too.
-  assert.deepEqual(all, { yourName: true, approvals: true, mergeDrafts: true, autoSettle: true, autoCompactIdle: false, timeZone: true, assistantPicture: false });
+  assert.deepEqual(all, { yourName: true, mergeDrafts: true, timeZone: true, assistantPicture: false });
+  // Agents' rows the same way; idle compaction (#51636) is newer than this record.
+  assert.deepEqual(F.agentsDrawn(RECORD), { approvals: true, autoSettle: true, autoCompactIdle: false });
   // Only the System tab's rows, as the window gave General before: the row was lost.
   const systemOnly = F.generalDrawn(RECORD.filter((r) => r.tab === "System"));
   assert.equal(systemOnly.mergeDrafts, false);
   assert.equal(F.generalDrawn([{ name: "Merge drafts to one person", tab: "Assistant", scope: "system" }]).mergeDrafts, true);
   // A project's own setting of the same name is not the workspace's.
-  assert.equal(F.generalDrawn([{ name: "Approvals", tab: "Project", scope: "project" }]).approvals, false);
+  assert.equal(F.agentsDrawn([{ name: "Approvals", tab: "Project", scope: "project" }]).approvals, false);
   const page = fn(settings, "GeneralPage");
   assert.match(page, /<Show when=\{drawn\(\)\.mergeDrafts\}>\s*<LChoice\s+name="Merge drafts"/);
   assert.ok(page.includes('"workspace.set_drafts_window"'));
@@ -457,6 +468,7 @@ test("P1-2: General draws Merge drafts from the whole record, though the hub fil
 test("P2-2: with the hub's own record, Settings' search offers General's rows by their page names and no moved row", () => {
   const areas = [
     { tab: "System", area: "general", entries: F.generalFinds(RECORD) },
+    { tab: "System", area: "agents", entries: F.agentsFinds(RECORD, true) },
     { tab: "Memory", area: "memory", entries: [{ name: "Upload sessions", words: "upload jsonl", path: ["upload"] }, { name: "Copy prompt", words: "prompt", path: ["upload"] }] },
     // Models' own finds for its Defaults section, as `modelsIndex()` lists them (Harnesses.tsx).
     { tab: "Harnesses", area: "models", entries: [{ name: "Default model", path: [], words: "personal home threads new project roles" }, { name: "Naming threads", path: ["naming"], words: "titles name new threads fallbacks" }] },
@@ -467,6 +479,7 @@ test("P2-2: with the hub's own record, Settings' search offers General's rows by
   assert.ok(find("contacts").every((f) => f.tab === "Integrations"), JSON.stringify(find("contacts")));
   // "usage" finds General's "Days begin in" (its day is Usage's), never a Usage tab or the record's "Usage".
   assert.deepEqual(find("usage").map((f) => [f.tab, f.words]), [["System", "Days begin in"]]);
+  for (const [q, name] of [["approvals", "Approvals"], ["auto-settle", "Auto-settle"]]) assert.deepEqual(find(q).map((f) => [f.words, f.area, f.path]), [[name, "agents", []]], q);
   const drafts = find("merge drafts");
   assert.deepEqual(drafts.map((f) => [f.tab, f.words, f.area, f.path]), [["System", "Merge drafts", "general", []]]);
   assert.ok(!find("merge drafts to one person").some((f) => f.words === "Merge drafts to one person"), "the record's name is not offered");
@@ -511,7 +524,7 @@ test("P1-3: Back from every Memory page lands on a page, never on Nothing at thi
   assert.match(settings, /memory: \{ Area: [^\n]*up: memoryUp \}/);
   // SettingsAt asks the area where Back goes, and guards an area it does not know.
   const at = fn(settings, "SettingsAt");
-  assert.match(at, /def\(\) && rest\(\)\.length \? \(def\(\)!\.up\?\.\(rest\(\)\) \?\? rest\(\)\.slice\(0, -1\)\) : null/);
+  assert.match(at, /def\(\) && rest\(\)\.length && !def\(\)!\.within\?\.\(rest\(\)\) \? \(def\(\)!\.up\?\.\(rest\(\)\) \?\? rest\(\)\.slice\(0, -1\)\) : null/);
   assert.match(at, /if \(!u \|\| !def\(\)\) return "Settings";/);
 });
 

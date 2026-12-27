@@ -65,7 +65,7 @@ export function namesIn(t) {
 }
 
 /** The end of the tag that opens at `at`: its `>`, past any in quotes or braces. */
-function tagEnd(t, at) {
+export function tagEnd(t, at) {
   let quote = "", depth = 0;
   for (let i = at; i < t.length; i++) {
     const c = t[i];
@@ -102,7 +102,7 @@ function cornered(body) {
 const wedge = (body) => /(?:^|[;\s])(?:width|inline-size)\s*:\s*0(?:px)?\s*(?:;|$)/.test(body) && /(?:^|[;\s])(?:height|block-size)\s*:\s*0(?:px)?\s*(?:;|$)/.test(body) && /(?:^|[;\s])border[\w-]*\s*:[^;]*\btransparent\b/.test(body);
 
 /** `selector` at each comma outside brackets. */
-function each(selector) {
+export function each(selector) {
   const out = [""];
   let depth = 0;
   for (const c of selector) {

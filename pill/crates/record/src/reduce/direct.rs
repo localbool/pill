@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use pill_proto::command::{ChannelUpdate, HarnessAdd, JobStart};
+use pill_proto::command::{ChannelUpdate, HarnessAdd, JobStart, PillRouterConnect, RoleField};
 use pill_proto::*;
 use rusqlite::types::Value as Sql;
 use rusqlite::Connection;
@@ -215,11 +215,19 @@ pub(crate) fn for_a_device(conn: &Connection, command: &Command) -> R<bool> {
 /// suite (`tests/local_key.rs`), so the hub's own table of what the local
 /// key may do (`pill_hub`'s `local_key`) and `SECURITY.md` say what is so.
 pub const LOCAL_KEY_HOLDS: &[(&str, LocalKeyHold)] = &[
+    ("account.add", LocalKeyHold::DeviceOnly),
+    ("account.spend_reset", LocalKeyHold::DeviceOnly),
+    ("account.update", LocalKeyHold::DeviceOnly),
     ("agent_node.attach", LocalKeyHold::DeviceOnly),
+    ("api_provider.add", LocalKeyHold::DeviceOnly),
+    ("api_provider.update", LocalKeyHold::DeviceOnly),
     ("assistant.audit.undo", LocalKeyHold::DeviceOnly),
     ("assistant.contact.add_owner_line", LocalKeyHold::DeviceOnly),
     ("assistant.contact.approve", LocalKeyHold::DeviceOnly),
+    ("assistant.contact.preapprove", LocalKeyHold::DeviceOnly),
+    ("assistant.contact.set_tier", LocalKeyHold::DeviceOnly),
     ("assistant.contact.update", LocalKeyHold::DeviceOnly),
+    ("assistant.contact.update_preapproval", LocalKeyHold::DeviceOnly),
     ("assistant.policy.set_unknown", LocalKeyHold::DeviceOnly),
     ("card.set_public_links", LocalKeyHold::DeviceOnly),
     ("channel.add", LocalKeyHold::DeviceOnly),
@@ -229,11 +237,27 @@ pub const LOCAL_KEY_HOLDS: &[(&str, LocalKeyHold)] = &[
     ("connection.make", LocalKeyHold::HubsMachineOnly),
     ("connection.test", LocalKeyHold::HubsMachineOnly),
     ("connection.update", LocalKeyHold::HubsMachineOnly),
+    ("contact.add", LocalKeyHold::DeviceOnly),
     ("contact.update", LocalKeyHold::DeviceOnly),
+    ("git_account.add", LocalKeyHold::DeviceOnly),
+    ("git_account.update", LocalKeyHold::DeviceOnly),
     ("harness.add", LocalKeyHold::DeviceOnly),
     ("harness.set", LocalKeyHold::DeviceOnly),
     ("harness.set_version", LocalKeyHold::DeviceOnly),
+    ("harness.sign_in", LocalKeyHold::HubsMachineOnly),
+    ("harness.update", LocalKeyHold::HubsMachineOnly),
+    ("hold.release", LocalKeyHold::DeviceOnly),
+    ("integration.connect", LocalKeyHold::DeviceOnly),
+    ("integration.install", LocalKeyHold::DeviceOnly),
+    ("integration.plugin_add", LocalKeyHold::DeviceOnly),
+    ("integration.plugin_remove", LocalKeyHold::DeviceOnly),
+    ("integration.profile_add", LocalKeyHold::DeviceOnly),
+    ("integration.profile_secret_clear", LocalKeyHold::DeviceOnly),
+    ("integration.profile_secret_set", LocalKeyHold::DeviceOnly),
+    ("integration.profile_update", LocalKeyHold::DeviceOnly),
     ("integration.resolve_access_request", LocalKeyHold::DeviceOnly),
+    ("integration.set_access", LocalKeyHold::DeviceOnly),
+    ("integration.update", LocalKeyHold::DeviceOnly),
     ("mcp_server.add", LocalKeyHold::DeviceOnly),
     ("mcp_server.set_access", LocalKeyHold::DeviceOnly),
     ("mcp_server.test", LocalKeyHold::HubsMachineOnly),
@@ -243,18 +267,36 @@ pub const LOCAL_KEY_HOLDS: &[(&str, LocalKeyHold)] = &[
     ("node.pair", LocalKeyHold::DeviceOnly),
     ("node.set_folder_access", LocalKeyHold::DeviceOnly),
     ("node.set_mcp_servers", LocalKeyHold::DeviceOnly),
+    ("node.set_skills", LocalKeyHold::DeviceOnly),
+    ("page.sign_off", LocalKeyHold::DeviceOnly),
+    ("pill_router.connect", LocalKeyHold::DeviceOnly),
+    ("pill_router.disconnect", LocalKeyHold::DeviceOnly),
+    ("pill_router.update", LocalKeyHold::DeviceOnly),
     ("plugin.attach", LocalKeyHold::DeviceOnly),
+    ("plugin.install", LocalKeyHold::DeviceOnly),
     ("plugin.update", LocalKeyHold::DeviceOnly),
     ("project.set_folder_access", LocalKeyHold::DeviceOnly),
+    ("project.set_gates", LocalKeyHold::DeviceOnly),
+    ("project.set_repos", LocalKeyHold::DeviceOnly),
     ("project.set_sent", LocalKeyHold::DeviceOnly),
+    ("provider.add", LocalKeyHold::DeviceOnly),
+    ("reach.set", LocalKeyHold::DeviceOnly),
+    ("role.create", LocalKeyHold::DeviceOnly),
+    ("role.update", LocalKeyHold::DeviceOnly),
     ("sandbox_provider.add", LocalKeyHold::DeviceOnly),
     ("sidebar_page.action_approve", LocalKeyHold::DeviceOnly),
     ("sidebar_page.upsert", LocalKeyHold::DeviceOnly),
+    ("skill.create", LocalKeyHold::DeviceOnly),
+    ("skill.put_files", LocalKeyHold::DeviceOnly),
+    ("skill.set_access", LocalKeyHold::DeviceOnly),
+    ("skill.update", LocalKeyHold::DeviceOnly),
     ("snippet.save", LocalKeyHold::DeviceOnly),
     ("source.add", LocalKeyHold::HubsMachineOnly),
     ("source.rescan", LocalKeyHold::HubsMachineOnly),
     ("thread.allow_paths", LocalKeyHold::DeviceOnly),
+    ("thread.rewind", LocalKeyHold::HubsMachineOnly),
     ("workspace.move_hub", LocalKeyHold::DeviceOnly),
+    ("workspace.set_asks_first", LocalKeyHold::DeviceOnly),
     ("workspace.set_folder_access", LocalKeyHold::DeviceOnly),
 ];
 
@@ -280,10 +322,14 @@ pub enum LocalKeyHold {
 /// offers it ([`adds_as_offered`]); an integration a thread asked for given
 /// to it; a plugin or a sandbox
 /// provider's own program added to the hub; a machine's desktop let be
-/// driven; or leaves words where the owner's own are taken from (a `/`
-/// snippet, a draft in his composer). What only closes a way in is not:
-/// public links turned off, a move called off, an MCP server or a snippet
-/// removed, less sent with a project's work, a desktop no longer driven.
+/// driven; an integration set up or given to someone; a skill or a channel's
+/// plugin agents follow; the address model traffic goes to; how much is asked
+/// of him first, or his yes to what waits for it; files put back, or a
+/// harness signed in or updated, on another machine; or leaves words where
+/// the owner's own are taken from (a `/` snippet, a draft in his composer).
+/// What only closes a way in is not: public links turned off, a move called
+/// off, an MCP server, a skill or a snippet removed, less sent with a
+/// project's work, a repository unbound, a desktop no longer driven.
 fn widens(conn: &Connection, command: &Command) -> R<bool> {
     Ok(match command {
         Command::CardSetPublicLinks(a) => a.allow,
@@ -349,6 +395,49 @@ fn widens(conn: &Connection, command: &Command) -> R<bool> {
         // A desktop let be driven, by its own threads or another machine's.
         Command::NodeCuaConfigure(a) => a.enabled == Some(true) || a.remote_enabled == Some(true),
         Command::SnippetSave(_) | Command::ComposerDraftPut(_) => true,
+        // An integration connected, moved, given to someone or signed in: its
+        // CLI runs where it says, with a sign-in kept there, at the address
+        // its profile names. Its setup steps are the hub's to run
+        // (`pill_proto::hub_runs_integration_setup`), which asks this first.
+        Command::IntegrationConnect(_) | Command::IntegrationUpdate(_) | Command::IntegrationSetAccess(_) | Command::IntegrationProfileAdd(_) | Command::IntegrationProfileUpdate(_) => true,
+        Command::IntegrationInstall(_)
+        | Command::IntegrationProfileSecretSet(_)
+        | Command::IntegrationProfileSecretClear(_)
+        | Command::IntegrationPluginAdd(_)
+        | Command::IntegrationPluginRemove(_) => true,
+        // A Git account is its forge's integration by another name: added, it
+        // makes a profile given to the places it reaches, or joins his own;
+        // changed, its profile follows; and a project its reach names, or
+        // whose repository is bound to it, is given that profile
+        // (`integrations::reconcile_one`). A repository unbound is let by.
+        Command::GitAccountAdd(_) | Command::GitAccountUpdate(_) => true,
+        Command::ReachSet(a) => matches!(a.target, ReachTarget::GitAccount { .. }),
+        Command::ProjectSetRepos(a) => match ctx::get::<Project>(conn, a.project.as_str())? {
+            Some(row) => a.repos.iter().filter_map(|link| link.git_account.as_ref()).any(|account| !row.settings.repos.iter().any(|had| had.git_account.as_ref() == Some(account))),
+            None => false,
+        },
+        // A harness's own sign-in, or its CLI, on another machine.
+        Command::HarnessSignIn(a) => !is_own(conn, Some(&a.node))?,
+        Command::HarnessUpdate(a) => !is_own(conn, Some(&a.node))?,
+        // Words and programs agents follow, on every machine they are given
+        // to. A skill deleted is let by.
+        Command::NodeSetSkills(_) | Command::SkillCreate(_) | Command::SkillUpdate(_) | Command::SkillPutFiles(_) | Command::SkillSetAccess(_) | Command::PluginInstall(_) => true,
+        // Where threads' words, and the keys kept for it, are sent.
+        Command::ApiProviderAdd(_) | Command::ApiProviderUpdate(_) | Command::AccountAdd(_) | Command::AccountUpdate(_) | Command::ProviderAdd(_) | Command::PillRouterUpdate(_) => true,
+        // Let go, another would be the first one connected.
+        Command::PillRouterDisconnect(_) => true,
+        Command::PillRouterConnect(a) => !connects_first_here(conn, a)?,
+        // What agents ask of him before they act. A role that says nothing
+        // of its own follows the workspace's.
+        Command::ProjectSetGates(_) | Command::WorkspaceSetAsksFirst(_) => true,
+        Command::RoleCreate(a) => a.asks_first.is_some(),
+        Command::RoleUpdate(a) => a.asks_first.is_some() || a.clear.contains(&RoleField::AsksFirst),
+        // Files put back on another machine. The conversation alone is let by.
+        Command::ThreadRewind(a) => a.restore_files && lives_elsewhere(conn, &a.thread)?,
+        // His own yes: to a page, to a hold that waits for it, and to a saved
+        // reset spent.
+        Command::PageSignOff(_) | Command::AccountSpendReset(_) => true,
+        Command::HoldRelease(a) => ctx::get::<Hold>(conn, a.hold.as_str())?.is_some_and(|hold| matches!(hold.releases, Releases::Go { .. })),
         _ => false,
     })
 }
@@ -363,20 +452,76 @@ fn own_machine(conn: &Connection) -> R<Option<NodeId>> {
 /// settings, which nothing the local key may send changes), its newest
 /// version, with no source or picture of the caller's and no setting that is
 /// not already the row's. One not offered now (taken out by the owner, say)
-/// is not: whatever it came with would be the caller's word for it.
+/// is not: whatever it came with would be the caller's word for it. One
+/// added already is let by where it asks for nothing else, to be told it is
+/// there (`account::harness_add` changes nothing of it), not that a device is
+/// needed.
 fn adds_as_offered(conn: &Connection, a: &HarnessAdd) -> R<bool> {
     let given = |text: &str| !text.trim().is_empty();
     if a.version != "latest" || given(&a.from) || a.icon.as_deref().is_some_and(given) {
         return Ok(false);
     }
     Ok(ctx::get::<Harness>(conn, &a.name)?
-        .is_some_and(|row| row.state == HarnessStatus::Available && !given(&row.from) && a.settings.iter().all(|(key, value)| row.settings.get(key) == Some(value))))
+        .is_some_and(|row| matches!(row.state, HarnessStatus::Available | HarnessStatus::Added) && !given(&row.from) && a.settings.iter().all(|(key, value)| row.settings.get(key) == Some(value))))
 }
 
 /// Whether `node` is the hub's own machine: never one not named, nor any for
 /// a hub that runs no node beside it.
 fn is_own(conn: &Connection, node: Option<&NodeId>) -> R<bool> {
     Ok(node.is_some() && node == own_machine(conn)?.as_ref())
+}
+
+/// Whether `a` connects a workspace with no pill-router yet to one on the
+/// hub's own machine, with no key pasted or named: what the setup prompt the
+/// app hands an agent does, once for each harness it sets up. It sends no
+/// other machine anything, and takes the place of nothing: the same said again
+/// of the one connected so is let by, and any other is not.
+fn connects_first_here(conn: &Connection, a: &PillRouterConnect) -> R<bool> {
+    let given = |text: &str| !text.trim().is_empty();
+    // `has_key` is how the hub says one was pasted, once it has taken it out.
+    if a.has_key || a.key.as_ref().is_some_and(|key| given(&key.0)) || a.secret_ref.as_deref().is_some_and(given) {
+        return Ok(false);
+    }
+    let Ok(url) = pill_proto::api::check_pill_router_url(&a.url) else { return Ok(false) };
+    if !names_this_machine(&url) {
+        return Ok(false);
+    }
+    Ok(match ctx::get::<Workspace>(conn, WORKSPACE_KEY)?.and_then(|workspace| workspace.pill_router) {
+        None => true,
+        // Told again just as it is, which changes nothing of it.
+        Some(now) => now.url == url && now.enabled && !now.has_key && a.enabled != Some(false),
+    })
+}
+
+/// Whether the host of `url`, an address already checked, is this machine by
+/// its own name: `127.0.0.1`, `localhost` or `[::1]`, and nothing that only
+/// may resolve to it.
+fn names_this_machine(url: &str) -> bool {
+    let authority = url.split_once("://").map_or(url, |(_, rest)| rest).split('/').next().unwrap_or_default();
+    match authority.strip_prefix('[') {
+        Some(inner) => inner.split(']').next().and_then(|host| host.parse::<std::net::Ipv6Addr>().ok()) == Some(std::net::Ipv6Addr::LOCALHOST),
+        None => {
+            let host = authority.split(':').next().unwrap_or_default();
+            host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost")
+        }
+    }
+}
+
+/// Whether `thread` is, or is to run, on another machine than the hub's: by
+/// the node it is on and the place it is pinned to (else at), as a job of
+/// its own is held ([`job_held`]). One on no machine has no files anywhere.
+fn lives_elsewhere(conn: &Connection, thread: &ThreadId) -> R<bool> {
+    let Some(row) = ctx::get::<Thread>(conn, thread.as_str())? else { return Ok(false) };
+    let place = match row.pinned_place.as_ref().or(row.place.as_ref()) {
+        Some(place) => ctx::get::<Place>(conn, place.as_str())?.and_then(|place| place.node),
+        None => None,
+    };
+    for node in row.node.iter().chain(&place) {
+        if !is_own(conn, Some(node))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a connection that runs on `runs_on` runs on the hub's own machine
@@ -406,13 +551,27 @@ pub(crate) fn note_held(ctx: &Ctx, note: Option<&str>) -> R<()> {
 /// added, or an existing one moved to another account, sign-in, plugin or
 /// plugin's code, an SMS, which anyone can send in someone's name, let in as
 /// his or as a contact's who does more than chat, or a past change of any of
-/// it put back. His In-app channel is none: it takes only what he sends
-/// inside Pill.
+/// it put back; or say for him who else is heard: a sender approved, or
+/// approved before they write, a contact's access, or an address, an agent
+/// or a place to run given to one who is not blocked. His In-app channel is
+/// none: it takes only what he sends inside Pill.
 fn speaks_for_him(conn: &Connection, command: &Command) -> R<bool> {
     let owners = |contact: &Contact| contact.tier() == Tier::Owner;
+    let heard = |contact: &Contact| contact.tier() != Tier::Blocked;
     Ok(match command {
         Command::AssistantContactAddOwnerLine(_) | Command::ChannelPairStart(_) => true,
-        Command::ContactUpdate(a) => ctx::get::<Contact>(conn, a.contact.as_str())?.as_ref().is_some_and(owners),
+        // Who is let in, by a yes to one who waits or before they write, and
+        // what they may do: the owner's say, whichever way they write.
+        Command::AssistantContactApprove(_) | Command::AssistantContactPreapprove(_) | Command::AssistantContactUpdatePreapproval(_) | Command::AssistantContactSetTier(_) => true,
+        // Whoever writes from a contact's address is let in as them
+        // (`assistant::gate`), with no access given yet too, and what they sent
+        // before is released: an address given to one who is not blocked is a
+        // yes to that sender.
+        Command::ContactAdd(a) => !a.addresses.is_empty(),
+        Command::ContactUpdate(a) => ctx::get::<Contact>(conn, a.contact.as_str())?.is_some_and(|row| {
+            let adds = a.addresses.as_ref().is_some_and(|given| given.iter().any(|at| !row.addresses.contains(at)));
+            owners(&row) || (heard(&row) && (adds || a.place.as_ref().is_some_and(|place| row.place.as_ref() != Some(place))))
+        }),
         Command::ChannelAdd(a) => !a.plugin.as_deref().is_some_and(is_in_app_plugin),
         Command::ChannelUpdate(a) => match ctx::get::<Channel>(conn, &a.channel)? {
             Some(row) => !row.is_in_app() && moves_line(&row, a),
@@ -420,8 +579,15 @@ fn speaks_for_him(conn: &Connection, command: &Command) -> R<bool> {
         },
         Command::PluginUpdate(a) => ctx::list::<Channel>(conn, "1", &[])?.iter().any(|row| row.plugin.as_deref() == Some(a.plugin.as_str())),
         Command::AssistantPolicySetUnknown(a) => super::assistant::policy_lets_sms_in(conn, a)?,
-        Command::AssistantContactApprove(a) => super::assistant::approval_lets_sms_in(conn, a)?,
-        Command::AssistantContactUpdate(a) => super::assistant::update_lets_sms_in(conn, a)?,
+        // Where they run, or an agent of theirs, gives access to one who had
+        // none.
+        Command::AssistantContactUpdate(a) => {
+            super::assistant::update_lets_sms_in(conn, a)?
+                || ctx::get::<Contact>(conn, a.contact.as_str())?.is_some_and(|row| {
+                    let runs = |target: &RunsAt| row.access.as_ref().and_then(|access| access.runs_at.as_ref()) != Some(target);
+                    heard(&row) && (!a.add_addresses.is_empty() || matches!(a.agent, Some(Some(_))) || a.runs_at.as_ref().is_some_and(runs))
+                })
+        }
         Command::AssistantAuditUndo(a) => match ctx::get::<AuditEntry>(conn, a.entry.as_str())?.and_then(|entry| entry.undo) {
             Some(undo) => {
                 let mut his = super::assistant::undo_lets_sms_in(conn, &undo)?;
@@ -432,8 +598,20 @@ fn speaks_for_him(conn: &Connection, command: &Command) -> R<bool> {
                         // one that cannot be read is taken for his.
                         RowKind::Contact => {
                             let kept = |side: &Option<serde_json::Value>| side.as_ref().is_some_and(|side| serde_json::from_value::<Contact>(side.clone()).map_or(true, |contact| owners(&contact)));
-                            kept(&row.before) || kept(&row.after) || ctx::get::<Contact>(conn, &row.row.id)?.as_ref().is_some_and(owners)
+                            let now = ctx::get::<Contact>(conn, &row.row.id)?;
+                            // Or access (where they run and their agent with
+                            // it) or an address put back that it does not have
+                            // now.
+                            let let_in = |was: &Contact| {
+                                heard(was) && now.as_ref().is_none_or(|now| now.access != was.access || now.place != was.place || was.addresses.iter().any(|at| !now.addresses.contains(at)))
+                            };
+                            kept(&row.before)
+                                || kept(&row.after)
+                                || now.as_ref().is_some_and(owners)
+                                || row.before.as_ref().and_then(|side| serde_json::from_value::<Contact>(side.clone()).ok()).as_ref().is_some_and(let_in)
                         }
+                        // One called off or changed, put back as it was.
+                        RowKind::Preapproval => row.before.is_some(),
                         _ => false,
                     };
                 }

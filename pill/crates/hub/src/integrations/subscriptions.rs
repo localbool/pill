@@ -500,6 +500,22 @@ impl Subscriptions {
         Ok(seats)
     }
 
+    /// Seats as they changed together, each kept or (none) let go: all of
+    /// them or none, for one that moves to another key is let go under the
+    /// first and kept under the second, and lost where only one is written.
+    pub fn keep_seats(&self, changed: &[(String, Option<Seat>)]) -> Result<(), String> {
+        let mut conn = self.conn();
+        let tx = conn.transaction().map_err(sql)?;
+        for (key, seat) in changed {
+            match seat {
+                Some(seat) => tx.execute("INSERT OR REPLACE INTO seats (key, body) VALUES (?1, ?2)", params![key, serde_json::to_string(seat).map_err(made)?]),
+                None => tx.execute("DELETE FROM seats WHERE key = ?1", params![key]),
+            }
+            .map_err(sql)?;
+        }
+        tx.commit().map_err(sql)
+    }
+
     pub fn put_seat(&self, key: &str, seat: &Seat) -> Result<(), String> {
         let body = serde_json::to_string(seat).map_err(made)?;
         self.conn().execute("INSERT OR REPLACE INTO seats (key, body) VALUES (?1, ?2)", params![key, body]).map(|_| ()).map_err(sql)
@@ -510,10 +526,6 @@ impl Subscriptions {
     /// again one would hand it a cursor from before.
     pub fn drop_seats(&self) -> Result<(), String> {
         self.conn().execute("DELETE FROM seats", []).map(|_| ()).map_err(sql)
-    }
-
-    pub fn drop_seat(&self, key: &str) -> Result<(), String> {
-        self.conn().execute("DELETE FROM seats WHERE key = ?1", params![key]).map(|_| ()).map_err(sql)
     }
 }
 
@@ -1276,7 +1288,16 @@ mod tests {
         assert_eq!(subs.active().unwrap().0.iter().map(|s| (s.id.clone(), s.event_count)).collect::<Vec<_>>(), [(sub(1, 1, "ipr_a").id, 1)]);
         assert_eq!(subs.untold().unwrap().len(), 1);
         assert_eq!(subs.seats().unwrap().get("k"), Some(&seat));
-        subs.drop_seat("k").unwrap();
+        // A seat that moves to another key is let go of under the first and
+        // kept under the second in one write, or neither.
+        let moved = [("k".to_owned(), None), ("k3".to_owned(), Some(seat.clone()))];
+        subs.conn().execute_batch("CREATE TRIGGER full BEFORE INSERT ON seats BEGIN SELECT RAISE(ABORT, 'full'); END;").unwrap();
+        assert!(subs.keep_seats(&moved).is_err());
+        assert_eq!(subs.seats().unwrap().keys().collect::<Vec<_>>(), ["k"], "where it was");
+        subs.conn().execute_batch("DROP TRIGGER full;").unwrap();
+        subs.keep_seats(&moved).unwrap();
+        assert_eq!(subs.seats().unwrap(), HashMap::from([("k3".to_owned(), seat.clone())]));
+        subs.keep_seats(&[("k3".to_owned(), None)]).unwrap();
         assert!(subs.seats().unwrap().is_empty());
         subs.put_seat("k", &seat).unwrap();
         subs.put_seat("k2", &seat).unwrap();

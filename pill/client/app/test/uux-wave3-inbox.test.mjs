@@ -267,7 +267,7 @@ test("Fix round: notices take the kit's one toast, come back when not dismissed,
   assert.ok(needs.includes("TOAST_ACTION_MS"));
   assert.ok(needs.includes("The notice was not dismissed. Check the connection and try again."));
   assert.match(needs, /backInList\(failed\)/, "a refused or failed dismissal brings the notice back");
-  assert.match(needs, /madeAt\(n\(\)\) > props\.before/, "new by revision, as an ask");
+  assert.match(needs, /madeAt\(n\(\)\) > props\.before\(pid\(\)\)/, "new by revision, as an ask");
   assert.match(needs, /const \{ projectOf: noticeProject, postersIn: postersHeld \} = useNoticeProject\(noticeRows\);/, "one project for a notice (asks/noticeProject.ts)");
   assert.match(needs, /project=\{props\.projectOf\(n\(\)\)\}/, "its mark reads the same");
   assert.match(needs, /<h1 class="tt" tabindex="-1">\s*Inbox\s*<\/h1>/, "the screen is the Inbox (ruling 45), its heading without a count (UX-05)");

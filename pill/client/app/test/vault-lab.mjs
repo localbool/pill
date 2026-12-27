@@ -2,7 +2,7 @@
 // asking for a typed secret (`asks/SecretPart.tsx`), the card badge of a `spend` part, and Settings > Vault
 // (`settings/VaultSection.tsx` and its pages: the list, an entry's, a source's, Add source and the conflict sheet), drawn through Vite with the app's own stylesheets. Only the hub, the router, the
 // model and the picture store are stood in; `@pill/sync` is the real one, from its source. The world they read is
-// `globalThis.__vault`: `{ rows: { kind: { id: row } }, list: { kind: [rows] }, reads: { name: answer }, refuse: {},
+// `globalThis.__vault`: `{ rows: { kind: { id: row } }, list: { kind: [rows] }, reads: { name: answer }, refuse: {}, deleted: [names],
 // outputs: { command: output }, health, workspace, projects, sent: [], went: [], features, delay, echo, line }`. As the
 // real hub is, and unlike a stand-in that agrees at once: an answer comes `delay` ms after its command, its revision
 // (`status().rev`) `echo` ms after that, the row it changed (with that `rev` of its own) `rowsLate` ms later still, and with `line` "offline" a command is held, never refused, until
@@ -60,10 +60,12 @@ const STUBS = {
         answer: new Promise((resolve) => {
           const go = () =>
             later(() => {
-              const no = w().refuse?.[name];
+              const said = w().refuse?.[name];
+              const no = typeof said === "function" ? said(args) : said;
               const out = w().outputs?.[name];
               if (no) return resolve({ ok: false, reason: no });
               const rev = ++made;
+              if (name === "secret.delete") (w().deleted ??= []).push(args.name);
               resolve({ ok: true, rev, output: typeof out === "function" ? out(args) : (out ?? {}) });
               later(() => batch(name, args, rev), w().echo ?? 0);
             }, w().delay ?? 0);
@@ -108,6 +110,7 @@ const STUBS = {
     export const useRowsLoaded = () => ({ rows: () => [], loaded: () => (tick(), !w().wait) });
     export const warm = () => {};`,
   route: `
+    import { createSignal } from "solid-js";
     export const phone = () => typeof innerWidth === "number" && innerWidth <= 600;
     export const go = (to) => globalThis.__vault.went.push(to);
     export const settingsAt = (...at) => ({ settings: at });
@@ -115,7 +118,10 @@ const STUBS = {
     export const openThread = () => {};
     export const drawer = () => null;
     export const reading = () => false;
-    export const place = () => ({ project: null, screen: { kind: "none" } });
+    // An address that moves (\`__vaultGo\`): the app's own frame closes what floats over the page as it does (kit/frame.ts).
+    const [placeNow, setPlaceNow] = createSignal({ project: null, screen: { kind: "none" } }, { ownedWrite: true });
+    export const place = placeNow;
+    globalThis.__vaultMoved = () => void setPlaceNow({ project: null, screen: { kind: "none" } });
     export const stepInFlight = () => false;
     export const SETTINGS_AREAS = ["general", "notifications", "models", "skills", "integrations", "memory", "vault", "voice", "places", "isolated-vms", "devices", "updates", "projects"];
     export const settingsOfTab = (tab) => ({ settings: [tab] });

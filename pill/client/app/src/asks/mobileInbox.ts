@@ -64,8 +64,8 @@ export function tabCounts(i: { asks: number; requests: number; notices: number }
 export const tabLabel = (tab: InboxTab, n: number): string => `${tab === "asks" ? "Asks" : "Notices"}, ${n}`;
 
 /** What the Inbox says when the tab shown is empty: the whole Inbox's words when both are. */
-export function emptyWords(tab: InboxTab, counts: { asks: number; notices: number }): string {
-  if (counts.asks === 0 && counts.notices === 0) return "Nothing in your Inbox";
+export function emptyWords(tab: InboxTab, counts: { asks: number; notices: number }, narrowed = false): string {
+  if (counts.asks === 0 && counts.notices === 0) return narrowed ? "Nothing here" : "Nothing in your Inbox";
   return tab === "asks" ? "No open asks" : "No notices";
 }
 

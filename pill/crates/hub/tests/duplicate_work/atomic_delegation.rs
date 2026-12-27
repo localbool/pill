@@ -473,6 +473,17 @@ fn repo(dir: &Path) {
     git_ok(dir, &["commit", "-q", "-m", "first"]);
 }
 
+/// `PATH` may name the folder git is started in ahead of the system's.
+#[cfg(unix)]
+#[test]
+fn the_git_probe_never_runs_a_git_planted_in_the_folder() {
+    pill_git_confine::testing::with_a_planted_git(module_path!(), "the_git_probe_never_runs_a_git_planted_in_the_folder", |planted| {
+        let run = tokio::runtime::Runtime::new().unwrap();
+        let facts = run.block_on(git_facts(&planted.root)).expect("a repository has facts");
+        assert!(planted.commit.starts_with(facts.head_sha.as_deref().unwrap()) && facts.untracked_count == 1, "{facts:?}");
+    });
+}
+
 #[tokio::test]
 async fn the_git_probe_is_additive_none_outside_git_and_dirty_inside() {
     let scratch = Scratch::new("settlement-git");

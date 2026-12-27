@@ -1,4 +1,4 @@
-// The words and numbers of Settings' Advanced rows (General's Workspace, a project's Hive check-in and Wiki review, a
+// The words and numbers of Settings' Advanced rows (Agents, a project's Hive check-in and Wiki review, a
 // role's sheet): the presets each choice offers, the default a value left out reads as (the hub's own, in
 // `crates/proto/src/rows.rs` and `wiki.rs`), and what the search of Settings finds there. A saved value no preset names
 // is offered in its place by size, never replaced. Pure, so the units read it without a page.
@@ -39,7 +39,7 @@ export function presetOptions(p: Presets, saved: number): AdvancedOption[] {
 
 const num = (v: unknown, or: number): number => (typeof v === "number" && Number.isFinite(v) ? v : or);
 
-// ------------------------------------------------------------ General: Auto-compact idle threads
+// ------------------------------------------------------------ Agents: Auto-compact idle threads
 
 export const IDLE_MODES: readonly AdvancedOption[] = [
   { value: "off", name: "Off" },
@@ -135,7 +135,7 @@ export function roleAdvancedChange(was: { prompt_cache_ttl?: unknown; auto_rotat
 // ------------------------------------------------------------ the search of Settings
 
 /** The Advanced parts a find can open, by their button's id. */
-export const GENERAL_ADVANCED = "gen-adv";
+export const AGENTS_ADVANCED = "agt-adv";
 export const CHECK_IN_ADVANCED = "pj-hc-adv";
 export const REVIEW_ADVANCED = "pj-wr-adv";
 
@@ -152,10 +152,10 @@ export interface AdvancedFind {
 
 // `words` keeps what each row was called and what the hub calls it, so either finds it.
 const IDLE = "Auto-compact idle threads";
-export const GENERAL_ADVANCED_FINDS: readonly AdvancedFind[] = [
-  { name: IDLE, words: "advanced auto compact idle threads compaction context tokens prompt cache waiting background work", adv: GENERAL_ADVANCED },
-  { name: "Time before cache expires", words: "advanced auto compact idle lead time prompt cache expiry", adv: GENERAL_ADVANCED, or: IDLE },
-  { name: "Minimum context", words: "advanced auto compact idle tokens threshold", adv: GENERAL_ADVANCED, or: IDLE },
+export const AGENTS_ADVANCED_FINDS: readonly AdvancedFind[] = [
+  { name: IDLE, words: "advanced auto compact idle threads compaction context tokens prompt cache waiting background work", adv: AGENTS_ADVANCED },
+  { name: "Time before cache expires", words: "advanced auto compact idle lead time prompt cache expiry", adv: AGENTS_ADVANCED, or: IDLE },
+  { name: "Minimum context", words: "advanced auto compact idle tokens threshold", adv: AGENTS_ADVANCED, or: IDLE },
 ];
 const EVENTS = "Check in on events";
 export const CHECK_IN_ADVANCED_FINDS: readonly AdvancedFind[] = [

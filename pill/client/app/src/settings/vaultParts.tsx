@@ -5,7 +5,7 @@
 
 import { Show, createEffect, createMemo, createRoot, createSignal, onCleanup, runWithOwner, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { BRAND_NAMES, SYNC_STATE_WORDS, authorshipOf, cardMetaOf, expiryText, isVaultProvider, kindOf, sourcesOf } from "@pill/sync";
+import { BRAND_NAMES, SYNC_STATE_WORDS, authorshipOf, isVaultProvider, kindOf, sourcesOf } from "@pill/sync";
 import type { CardMeta, Row, SecretAuthor, SecretKind, SyncState, VaultEntry, VaultSource } from "@pill/sync";
 import { lineDown, link, status, useRow, useRowsLoaded } from "../sync";
 import { hasFeature } from "../features";
@@ -122,7 +122,13 @@ export function entriesOf(answer: unknown): VaultEntry[] {
 
 const [entries, setEntries] = createSignal<VaultEntry[] | null>(null, { ownedWrite: true });
 const [fault, setFault] = createSignal(false, { ownedWrite: true });
-let reading: Promise<VaultEntry[]> | null = null;
+/** What a read of the vault came to: `ok` when the hub said what the vault holds, and only then is an entry not in `entries` gone from it. */
+export interface VaultRead {
+  ok: boolean;
+  /** What it holds; where the read was refused, or its line dropped, what was read before; none while it is locked. */
+  entries: VaultEntry[];
+}
+let reading: Promise<VaultRead> | null = null;
 
 /**
  * What the vault holds, as last read (null until a read is in), shared by every place that draws it. Null too while a
@@ -159,16 +165,17 @@ function askOnNextLine() {
  * Reads the vault again (a read in flight is joined unless `force`). Metadata only: the hub never lists a value. One
  * the line dropped is no refusal: nothing is said wrong, and it is asked again the moment a line opens. Shut by a Vault
  * password, there is nothing to read. `passive`: the app's own doing, not its owner's, which never keeps the vault open.
+ * Whoever acts on what is not there asks its answer (`ok`), never `vaultShut` or `vaultFault`: they say it a moment later.
  */
-export function refreshVault(force = false, opts: { passive?: boolean } = {}): Promise<VaultEntry[]> {
-  if (untrack(vaultShut)) return lapseVault(), Promise.resolve([]);
+export function refreshVault(force = false, opts: { passive?: boolean } = {}): Promise<VaultRead> {
+  if (untrack(vaultShut)) return lapseVault(), Promise.resolve({ ok: false, entries: [] });
   if (reading && !force) return reading;
   const before = untrack(link);
   const now = asked(!!opts.passive).then(
     (got) => ({ ok: true as const, shut: got.shut, list: got.shut ? [] : entriesOf(got.answer) }),
     (e) => ({ ok: false as const, down: lineDown(e), list: untrack(entries) ?? [] }),
   );
-  const out = now.then((r) => r.list);
+  const out = now.then((r): VaultRead => ({ ok: r.ok && !r.shut, entries: r.list }));
   reading = out;
   void now.then((r) => {
     if (reading !== out) return;
@@ -236,12 +243,13 @@ export function CardChip(props: { meta: CardMeta | null; name?: string }): JSX.E
   );
 }
 
-/** One fact of an entry: its name on the start edge, its value on one edge down the list. */
-export function Fact(props: { name: string; children: JSX.Element }): JSX.Element {
+/** One fact of an entry on the list's three edges: its name, its value, and what a press does with that value at the end. */
+export function Fact(props: { name: string; end?: JSX.Element; /** Its value may stand in two lines: its name keeps to the first. */ tall?: boolean; children: JSX.Element }): JSX.Element {
   return (
-    <div>
+    <div class={props.tall ? "vt-fact-tall" : undefined}>
       <dt>{props.name}</dt>
-      <dd>{props.children}</dd>
+      <dd class="vt-fact-v">{props.children}</dd>
+      <Show when={props.end}>{(end) => <dd class="vt-fact-e">{end()}</dd>}</Show>
     </div>
   );
 }
@@ -268,42 +276,15 @@ export function makerOf(e: Pick<VaultEntry, "created_by_project">, projects: rea
 /** What an entry is called, where this screen has the vault open and read; "" where it has not. */
 export const vaultLabel = (name: string): string => (vaultEntries() ?? []).find((e) => e.name === name)?.label || "";
 
-/** The name an agent asks for an item by, small, beside a title read from it. */
-export const AskedName = (props: { name: string }): JSX.Element => (
-  <Show when={itemTitle(props.name) !== props.name}>
-    <code class="vt-asked">{props.name}</code>
-  </Show>
-);
-
 /**
- * The card a `spend` part names (`PartSpec::Spend.card`), as a badge: its brand, last four and label from the vault's
- * metadata, or its name alone while that is not read (or the card is gone). With the vault shut by a Vault password
- * nothing is read of it: its name as a title, and the name itself beside it.
+ * An item an ask names, as it is to be drawn there (`VaultItem`): as the vault has it, where this screen has it open;
+ * shut, or gone from it, its name as a title, of the kind its use says it is. Never read of a vault that is shut.
  */
-export function SpendCardBadge(props: { name: string }): JSX.Element {
-  const entry = () => vaultEntry(props.name);
-  const meta = () => (entry()?.kind === "card" ? cardMetaOf(entry()!.meta) : null);
-  return (
-    <span class="vt-spend" data-card={props.name}>
-      <Show when={!vaultShut()} fallback={
-          <>
-            <span class="u-chip vt-card">
-              <Ic i="i-card" class="u-ic" />
-              <span>{itemTitle(props.name)}</span>
-            </span>
-            <AskedName name={props.name} />
-          </>
-        }>
-        <CardChip meta={meta()} name={props.name} />
-      </Show>
-      <Show when={entry()?.label}>
-        <span class="u-chip vt-label">{entry()!.label}</span>
-      </Show>
-      <Show when={meta() && expiryText(meta())}>
-        <span class="u-chip num">{expiryText(meta())}</span>
-      </Show>
-    </span>
-  );
+export function namedEntry(name: string, kind: SecretKind, label = ""): VaultEntry {
+  const known = vaultShut() ? null : vaultEntry(name);
+  if (known) return known;
+  const title = label || itemTitle(name);
+  return { name, kind, ...(title !== name ? { label: title } : {}) };
 }
 
 /** A synced item's state when it is not synced and well, in words: "" for one with nothing to say. */

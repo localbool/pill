@@ -50,7 +50,7 @@ import { askKey, reqKey } from "./sweepApprove";
 import { sweepableTick } from "./inboxSweep";
 import type { InboxSweep } from "./inboxSweep";
 import { RowCarries, RowChooser, choicesNow } from "./RowChooser";
-import { pickSays, rowWho } from "./rowChoices";
+import { pickSays, rowWho, unnamedWho } from "./rowChoices";
 import "./inbox-rows.css";
 import { noticePinModel, noticePinsKey, pinsComing } from "./askPin";
 import { dropNotices } from "./noticeDismiss";
@@ -64,6 +64,8 @@ import type { InboxTab } from "./mobileInbox";
 import { Mark, NoticeDetailSheet, useNoticeFrom, useNoticePins } from "./NoticeDetailSheet";
 import { noticeAttachLine, noticeLinks } from "./noticeAttachments";
 import { InboxScopePicker } from "./InboxScopePicker";
+import { inboxPlace, isHomeScope } from "./inboxScope";
+import type { InboxScopeId } from "./inboxScope";
 import { tabKeyStep } from "./inboxHistory";
 import "./mobile-inbox.css";
 import { useViews } from "../views/data";
@@ -75,8 +77,8 @@ const LEAST = 2;
 const behind = (a: Row) => Number(a.behind ?? 0);
 
 export interface MobileInboxProps {
-  /** The project whose own Inbox this is, or null at Home. */
-  where: string | null;
+  /** Whose Inbox this is: a project's, Home's own (`HOME_SCOPE`), or null for every place's. */
+  where: InboxScopeId;
   /** Blocking, then Non-blocking: the open asks, never one from a channel. */
   groups: Group[];
   snoozed: Row[];
@@ -94,9 +96,8 @@ export interface MobileInboxProps {
   answering: ReadonlySet<string>;
   /** The ticks: a press, a hold and the sweep it begins, shared with the desktop's list. */
   sweep: InboxSweep;
-  /** The last look, for what is new. */
-  before: number;
-  noticesBefore: number;
+  /** The last look a row of this project was seen by (`""`: Home), for what is new. */
+  before: (project: string) => number;
   /** Whether the notices have loaded: the first tab is picked only once they have. */
   noticesLoaded: boolean;
   /** The last ask that waited here has just gone by the member's hand: All clear is said (`cleared.ts`). */
@@ -240,8 +241,8 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
           <Show
             when={tab() === "asks"}
             fallback={
-              <Show when={props.notices.length > 0} fallback={<p class="mbi-nil">{emptyWords("notices", counts())}</p>}>
-                <NoticeList where={props.where} notices={props.notices} before={props.noticesBefore} showProject={!props.where} projectOf={props.noticeProject} onDismiss={dismiss} onRead={setReading} page={props.noticesPage} />
+              <Show when={props.notices.length > 0} fallback={<p class="mbi-nil">{emptyWords("notices", counts(), !!props.where)}</p>}>
+                <NoticeList where={props.where} notices={props.notices} before={props.before} showProject={!props.where} projectOf={props.noticeProject} onDismiss={dismiss} onRead={setReading} page={props.noticesPage} />
               </Show>
             }
           >
@@ -267,7 +268,7 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
             <Show when={props.clear && !cleared()}>
               <AllClear alone={bare()} />
             </Show>
-            <Show when={waits() + props.requests.length > 0} fallback={<Show when={!cleared() && !props.clear}><p class="mbi-nil">{emptyWords("asks", counts())}</p></Show>}>
+            <Show when={waits() + props.requests.length > 0} fallback={<Show when={!cleared() && !props.clear}><p class="mbi-nil">{emptyWords("asks", counts(), !!props.where)}</p></Show>}>
               <Show when={props.requests.length > 0}>
                 <section class="gp mbi-g" data-group="access" aria-labelledby="mbi-g-access">
                   <h2 class="mbi-h" id="mbi-g-access">
@@ -388,8 +389,8 @@ function AskRow(props: MobileInboxProps & { ask: Row; away?: "snoozed" | "settle
   const gist = createMemo(() => (settled() ? "" : pickSays(choices()) ?? gistOf(a(), spendAmount)));
   const updated = () => ((a().updates as unknown[] | undefined) ?? []).length > 0;
   const waiting = () => updated() || behind(a()) > 0;
-  const meta = () => metaWords(!props.where && projName(), rowWho(who(), !props.where && !!pid()), wake() ? `Until ${wakeLabel(wake()!, wakeNow())}` : "");
-  const fresh = () => madeAt(a()) > props.before;
+  const meta = () => metaWords(!props.where && projName(), rowWho(who() || (props.where && !wake() ? unnamedWho(a(), t(), settled()) : ""), !props.where && !!pid()), wake() ? `Until ${wakeLabel(wake()!, wakeNow())}` : "");
+  const fresh = () => madeAt(a()) > props.before(pid());
   // Why nothing is ready: a Settled row names its thread (both of its actions are about it); else the answer's why.
   const why = () => {
     if (settled()) return thread() && str(t()?.title) ? `In ${str(t()?.title)}` : "";
@@ -580,7 +581,7 @@ function RequestRow(props: { request: AccessRequestRow; showProject: boolean; sw
   const title = () => requestTitle(place(), entry()?.name ?? "An integration", profile()?.name);
   const pid = () => (r().place?.kind === "project" ? (r().place as { project: string }).project : "");
   const projName = () => (pid() ? str(m.projects().find((p) => str(p.id) === pid())?.name) || "Project" : "Home");
-  const meta = () => metaWords(props.showProject && projName(), cap(str(role()?.name)) || "The agent");
+  const meta = () => metaWords(props.showProject && projName(), cap(str(role()?.name)) || str(thread()?.title).trim() || "The agent");
   const quiet = () => str(r().reason).trim().split("\n")[0];
   const grant = () => answerWord("grant_to_project", place());
   return (
@@ -620,7 +621,7 @@ function RequestRow(props: { request: AccessRequestRow; showProject: boolean; sw
 
 // ---- Notices ----
 
-function NoticeList(props: { where: string | null; notices: Row[]; before: number; showProject: boolean; projectOf: (n: Row) => string; onDismiss: (id: string) => void; onRead: (id: string) => void; page?: PageHandle }): JSX.Element {
+function NoticeList(props: { where: string | null; notices: Row[]; before: (project: string) => number; showProject: boolean; projectOf: (n: Row) => string; onDismiss: (id: string) => void; onRead: (id: string) => void; page?: PageHandle }): JSX.Element {
   const k = "notices";
   const fold = () => foldOf(props.notices.length, shownWhole(props.where, k), SHOWN, LEAST);
   const shown = () => props.notices.slice(0, fold().shown);
@@ -628,7 +629,7 @@ function NoticeList(props: { where: string | null; notices: Row[]; before: numbe
     <section class="gp mbi-g" data-group={k} aria-label="Notices">
       <ul class="mbi-l" data-reflow="">
         <For each={shown()} keyed={(n) => str(n.id)}>
-          {(n) => <NoticeRow notice={n()} project={props.projectOf(n())} showProject={props.showProject} before={props.before} onDismiss={props.onDismiss} onRead={props.onRead} />}
+          {(n) => <NoticeRow where={props.where} notice={n()} project={props.projectOf(n())} showProject={props.showProject} before={props.before} onDismiss={props.onDismiss} onRead={props.onRead} />}
         </For>
       </ul>
       <Show when={fold().hidden > 0}>
@@ -653,12 +654,12 @@ function NoticeList(props: { where: string | null; notices: Row[]; before: numbe
  * files or links (the first file's name, else the first link's, then short tokens: `+2 more`, `3 links`). A notice that
  * delivers files opens Notice Focus; any other (links alone too) opens its sheet.
  */
-function NoticeRow(props: { notice: Row; project: string; showProject: boolean; before: number; onDismiss: (id: string) => void; onRead: (id: string) => void }): JSX.Element {
+function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; showProject: boolean; before: (project: string) => number; onDismiss: (id: string) => void; onRead: (id: string) => void }): JSX.Element {
   const n = () => props.notice;
   const id = () => str(n().id);
   const from = useNoticeFrom(n, () => props.project, () => props.showProject, true);
   const parts = createMemo(() => noticePreviewParts(str(n().text)));
-  const fresh = () => madeAt(n()) > props.before;
+  const fresh = () => madeAt(n()) > props.before(props.project);
   const pins = useNoticePins(id, () => noticePinsKey(n()));
   const pin = () => pins()?.[0] ?? null;
   // Whether it delivers files, known from its row before they are read: opened at once, it never opens without them.
@@ -666,7 +667,7 @@ function NoticeRow(props: { notice: Row; project: string; showProject: boolean; 
   // The notice's own title alone: one with no words (links only) is "Open notice", never "Open notice: Notice".
   const noticeTitleWords = () => parts().title;
   const att = createMemo(() => noticeAttachLine({ files: pins(), links: noticeLinks(n()), cardWord: pin() ? noticePinModel({ pin: pin()! }).cardWord : "" }));
-  const focus = () => go({ project: props.project || null, screen: { kind: "needs", notice: id() } });
+  const focus = () => go(inboxPlace(isHomeScope(props.where) ? props.where : props.project || null, { notice: id() }));
   const open = () => (hasPins() ? focus() : props.onRead(id()));
   return (
     <li class={{ "mbi-r": true, "mbi-no": true, "mbi-pinned": hasPins() }} data-notice-id={id()}>

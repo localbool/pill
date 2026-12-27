@@ -258,6 +258,7 @@ impl TrustApp {
             notes: String::new(),
             interrupts_threads: Some(false),
             node_version: String::new(),
+            installers: Default::default(),
             artifacts: vec![self.artifact(n, &built(n))?],
         };
         let signed = manifest.render().into_bytes();

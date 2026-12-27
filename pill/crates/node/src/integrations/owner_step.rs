@@ -28,9 +28,10 @@
 //!   `state` it printed ([`callback_for`]): never a port the hub names.
 //! - **Kept briefly, in memory alone.** At most [`OWNER_STEP_RETAINED_MOST`]
 //!   of its output for the polls to come, older pieces first to go; never
-//!   logged, never written. A session that has ended is let go once a poll
-//!   has read it, or once no screen came for it in time (what it printed
-//!   let go after [`DRAIN_KEPT`]).
+//!   logged, never written. A session that has ended is let go a while
+//!   after a poll has read it ([`READ_KEPT`]: that answer may be lost on
+//!   its way, and the next poll is told the same), or once no screen came
+//!   for it in time (what it printed let go after [`DRAIN_KEPT`]).
 //! - **One key, where the manifest says so.** A step at a terminal that
 //!   waits for a key (`heroku login`'s "Press any key") is typed one line
 //!   end, once, [`ENTER_AFTER`] after either output holds the words its
@@ -75,6 +76,10 @@ const TERM_GRACE: Duration = Duration::from_millis(250);
 const EXIT_DRAIN: Duration = Duration::from_millis(500);
 /// How long a session that ended is kept for a poll still to read it.
 const DRAIN_KEPT: Duration = Duration::from_secs(30);
+/// How long a session that ended is kept once a poll has read how: the hub
+/// may have stopped waiting for that answer, its line down, and asks again
+/// for as long as it waits for a machine it sent a sign-in's return.
+const READ_KEPT: Duration = Duration::from_secs(60);
 /// How often a running session checks that a screen still polls it.
 pub(super) const IDLE_CHECK: Duration = Duration::from_secs(1);
 /// How long a cancel waits for the session's group to be ended.
@@ -128,8 +133,8 @@ impl Sessions {
 
     /// Lets go of every session that ended longer ago than it is kept
     /// ([`Session::keep_limit`]: a screen asleep on a phone still reads how
-    /// it ended when it wakes); what one printed is let go after
-    /// [`DRAIN_KEPT`], how it ended kept.
+    /// it ended when it wakes), or was first read so [`READ_KEPT`] ago; what
+    /// one printed is let go after [`DRAIN_KEPT`], how it ended kept.
     fn sweep(&self) {
         self.sweep_at(Instant::now());
     }
@@ -143,6 +148,9 @@ impl Sessions {
                 if age >= DRAIN_KEPT {
                     shared.chunks.clear();
                     shared.bytes = 0;
+                }
+                if let Some(read) = shared.read_at {
+                    return now.saturating_duration_since(read) < READ_KEPT;
                 }
                 // Never let go before the drain, whatever its window.
                 age < session.keep_limit(shared).max(DRAIN_KEPT)
@@ -207,6 +215,9 @@ struct Shared {
     exit_code: Option<i32>,
     error: Option<String>,
     ended_at: Option<Instant>,
+    /// When a poll first read that it ended: never later, however often it
+    /// is read again.
+    read_at: Option<Instant>,
     /// What it asks for and has not been answered: one answer a prompt.
     asking: Option<OwnerStepPromptKind>,
     /// A poll has handed a screen the code, or the page to approve on: the
@@ -358,6 +369,8 @@ impl Session {
             }
         });
         drop(self.take_stdin());
+        // Nothing more is sent for it to be scrubbed from.
+        self.hidden.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.changed.notify_waiters();
     }
 }
@@ -598,7 +611,8 @@ impl Runner {
 /// What a session printed after `after_seq` and how it stands
 /// ([`pill_proto::integrations_exec::IntegrationOp::OwnerStepPoll`]), waited
 /// for at most `wait_ms` when there is nothing new. A session that has
-/// ended is let go once read.
+/// ended is let go [`READ_KEPT`] after it was first read: until then it
+/// answers the same again.
 pub(super) async fn poll(session_id: &str, after_seq: u64, wait_ms: u64) -> IntegrationResult {
     let store = sessions();
     store.sweep();
@@ -617,7 +631,7 @@ pub(super) async fn poll(session_id: &str, after_seq: u64, wait_ms: u64) -> Inte
     session.see();
     // What is answered and whether it ended, from one look: a session that
     // ends between two looks is never let go while answered as running.
-    let (events, ended) = session.with(|shared| {
+    let (events, first_read) = session.with(|shared| {
         shared.code_delivered |= shared.parsed.sends_owner_away();
         let events = IntegrationResult::OwnerStepEvents {
             session_id: session_id.to_owned(),
@@ -628,10 +642,18 @@ pub(super) async fn poll(session_id: &str, after_seq: u64, wait_ms: u64) -> Inte
             exit_code: shared.exit_code,
             error: shared.error.clone(),
         };
-        (events, shared.state.is_terminal())
+        let first_read = shared.state.is_terminal() && shared.read_at.is_none();
+        if first_read {
+            shared.read_at = Some(Instant::now());
+        }
+        (events, first_read)
     });
-    if ended {
-        store.remove(session_id);
+    if first_read {
+        // Let go in time though no other order comes to sweep.
+        tokio::spawn(async {
+            tokio::time::sleep(READ_KEPT).await;
+            sessions().sweep();
+        });
     }
     events
 }
@@ -826,8 +848,8 @@ pub(super) async fn end_removed(runner: &Runner, integration: &str, profile: &st
 /// The owner's answer to what a session asks for now
 /// ([`pill_proto::integrations_exec::IntegrationOp::OwnerStepInput`]):
 /// checked again here, handed to its sign-in once, and dropped. Refused
-/// when the session asks for nothing, for something else, or has been
-/// answered already. Never logged, kept or said back.
+/// when the session has ended, asks for nothing or for something else, or
+/// has been answered already. Never logged, kept or said back.
 pub(super) fn input(session_id: &str, kind: OwnerStepPromptKind, value: SecretString) -> IntegrationResult {
     if let Err(why) = owner_step_input_check(kind, value.expose()) {
         return refused(&why);
@@ -835,6 +857,9 @@ pub(super) fn input(session_id: &str, kind: OwnerStepPromptKind, value: SecretSt
     let Some(session) = sessions().get(session_id) else {
         return refused("that sign-in session is not running on this machine: start it again");
     };
+    if session.state().is_terminal() {
+        return refused("that sign-in has ended: start it again");
+    }
     session.see();
     let Some(to) = session.answers.lock().unwrap_or_else(PoisonError::into_inner).clone() else {
         return refused("that sign-in asks for nothing");
@@ -2028,7 +2053,10 @@ mod tests {
         assert_eq!((ended.state, ended.exit_code), (OwnerStepSessionState::Done, Some(0)));
         let all = format!("{text}{rest}");
         assert!(!all.contains("tok_live_abcdef123456") && all.contains("token [REDACTED]"), "{all}");
-        // Read once ended, it is let go.
+        // Read once ended, it says so again; called off, it is let go.
+        let again = poll_once(&runner, &session, ended.seq, 0).await;
+        assert_eq!((again.state, again.exit_code, again.seq, again.chunks.len()), (OwnerStepSessionState::Done, Some(0), ended.seq, 0));
+        assert!(matches!(runner.answer(IntegrationOp::OwnerStepCancel { session_id: session.clone() }).await, IntegrationResult::OwnerStepCancelled { cancelled: false, .. }));
         assert!(matches!(runner.answer(IntegrationOp::OwnerStepPoll { session_id: session.clone(), after_seq: 0, wait_ms: 0 }).await, IntegrationResult::Refused { .. }));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2653,8 +2681,9 @@ sleep "${WAIT:-30}"
         assert!(text.contains(&format!("got {REDACTED}\n")) && text.contains(&format!("escaped {REDACTED}\n")) && text.contains(&format!("half {REDACTED} whole\n")), "{text:?}");
         assert!(!text.contains("AbCd") && !text.contains("1234567890"), "no part of it: {text:?}");
         assert!(text.contains("You are now logged in"));
-        // Ended, and let go once read.
-        assert!(refusal(paste(&runner, &session, PASTED).await).contains("not running"));
+        // Ended, and none of what it was given is kept with how it did.
+        assert!(refusal(paste(&runner, &session, PASTED).await).contains("has ended"));
+        assert_eq!(sessions().get(&session).unwrap().hidden_since(0), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2939,10 +2968,10 @@ sleep "${WAIT:-30}"
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Review 1 P2-1: a poll lets a session go only when what it answers says
-    /// it ended, decided from the same look.
+    /// Review 1 P2-1: a poll has read a session's end only when what it
+    /// answers says it ended, decided from the same look.
     #[tokio::test]
-    async fn a_poll_lets_a_session_go_only_when_its_answer_says_it_ended() {
+    async fn a_poll_has_read_a_sessions_end_only_when_its_answer_says_so() {
         let session_id = id("snapshot");
         let session = Arc::new(Session::new(std::env::temp_dir(), "example", "work", true, false));
         sessions().lock().insert(session_id.clone(), session.clone());
@@ -2950,13 +2979,65 @@ sleep "${WAIT:-30}"
             IntegrationResult::OwnerStepEvents { state, .. } => assert_eq!(state, OwnerStepSessionState::Running),
             other => panic!("{other:?}"),
         }
-        assert!(sessions().get(&session_id).is_some(), "answered running: kept");
+        assert!(session.with(|shared| shared.read_at.is_none()), "answered running: not read");
         session.end(OwnerStepSessionState::Done, Some(0), None);
         match poll(&session_id, 0, 0).await {
             IntegrationResult::OwnerStepEvents { state, exit_code, .. } => assert_eq!((state, exit_code), (OwnerStepSessionState::Done, Some(0))),
             other => panic!("{other:?}"),
         }
-        assert!(sessions().get(&session_id).is_none(), "answered done: let go");
+        assert!(session.with(|shared| shared.read_at.is_some()), "answered done: read");
+        sessions().remove(&session_id);
+    }
+
+    /// The hub's line drops as a poll waits here, and the sign-in ends
+    /// meanwhile: that answer reaches nobody. The poll that comes once the
+    /// line is back, 25 s on, is told the same, whichever way it ended. Kept
+    /// [`READ_KEPT`] from its first read, however often it is read, then let
+    /// go; called off, let go at once.
+    #[tokio::test]
+    async fn an_end_whose_answer_was_lost_is_told_again_to_the_next_poll() {
+        for (state, exit_code, error) in [(OwnerStepSessionState::Done, Some(0), None), (OwnerStepSessionState::Failed, Some(4), Some("ex-tool ended with exit code 4".to_owned()))] {
+            let session_id = id("lost-answer");
+            let session = Arc::new(Session::new(std::env::temp_dir(), "example", "work", true, false));
+            sessions().lock().insert(session_id.clone(), session.clone());
+            let (lost, ()) = tokio::join!(poll(&session_id, 0, 5_000), async {
+                session.push(OwnerStepStream::Stdout, "the last of it\n".into(), None);
+                session.end(state, exit_code, error.clone());
+            });
+            let IntegrationResult::OwnerStepEvents { state: said, seq, chunks, .. } = &lost else { panic!("{lost:?}") };
+            assert_eq!((*said, *seq, chunks.len()), (state, 2, 1));
+
+            // As it stands `by` later.
+            let pass = |by: Duration| {
+                session.with(|shared| {
+                    for at in [&mut shared.ended_at, &mut shared.read_at] {
+                        *at = Some(at.unwrap().checked_sub(by).expect("this machine has run for a minute"));
+                    }
+                });
+            };
+            pass(Duration::from_secs(25));
+            assert_eq!(poll(&session_id, 0, 5_000).await, lost, "the same, what it printed too");
+            assert!(matches!(input(&session_id, OwnerStepPromptKind::Code, SecretString::new("48151")), IntegrationResult::Refused { reason } if reason.contains("has ended: start it again")), "it takes no answer");
+            assert!(sessions().live_of(&std::env::temp_dir(), "example", "work").iter().all(|live| !Arc::ptr_eq(live, &session)), "it counts as running no more");
+
+            // Read again, it is kept no longer for it.
+            pass(Duration::from_secs(30));
+            match poll(&session_id, 0, 0).await {
+                IntegrationResult::OwnerStepEvents { state: said, exit_code: code, error: why, chunks, .. } => assert_eq!((said, code, why, chunks.len()), (state, exit_code, error, 0), "how it ended outlasts what it printed"),
+                other => panic!("{other:?}"),
+            }
+            pass(Duration::from_secs(5));
+            assert!(matches!(poll(&session_id, 0, 0).await, IntegrationResult::Refused { .. }));
+            assert!(sessions().get(&session_id).is_none(), "its time over: let go");
+        }
+
+        let session_id = id("read-then-off");
+        let session = Arc::new(Session::new(std::env::temp_dir(), "example", "work", true, false));
+        sessions().lock().insert(session_id.clone(), session.clone());
+        session.end(OwnerStepSessionState::Done, Some(0), None);
+        poll(&session_id, 0, 0).await;
+        assert!(matches!(cancel(&session_id).await, IntegrationResult::OwnerStepCancelled { cancelled: false, .. }));
+        assert!(sessions().get(&session_id).is_none(), "called off: let go");
     }
 
     /// Review 1 P2-2: a session no screen polls is ended after its idle
@@ -3021,7 +3102,15 @@ sleep "${WAIT:-30}"
         assert!(store.get("coded").is_some(), "its code works on: kept");
         store.sweep_at(coded_at + Duration::from_millis(pill_proto::integrations_exec::OWNER_STEP_SESSION_MAX_MS) + Duration::from_secs(1));
         assert!(store.get("coded").is_none(), "never past a session's own end");
-        // A screen back after the drain still reads how it ended, then it goes.
+        // One read is kept for a repeat alone, though its code works on.
+        let (read, read_at) = ended(Some("WXYZ-1234"), true);
+        read.with(|shared| shared.read_at = Some(read_at));
+        store.lock().insert("read".into(), read);
+        store.sweep_at(read_at + READ_KEPT - Duration::from_secs(1));
+        assert!(store.get("read").is_some(), "its answer may have been lost: kept");
+        store.sweep_at(read_at + READ_KEPT);
+        assert!(store.get("read").is_none(), "let go");
+        // A screen back after the drain still reads how it ended.
         let session_id = id("woke");
         let (woke, _) = ended(None, false);
         woke.with(|shared| {
@@ -3033,7 +3122,7 @@ sleep "${WAIT:-30}"
             IntegrationResult::OwnerStepEvents { state, exit_code, chunks, .. } => assert_eq!((state, exit_code, chunks.len()), (OwnerStepSessionState::Done, Some(0), 0)),
             other => panic!("{other:?}"),
         }
-        assert!(sessions().get(&session_id).is_none(), "read once ended: let go");
+        sessions().remove(&session_id);
     }
 
     /// An emitter over `secrets` alone (no pairing link, no redaction: a

@@ -2753,6 +2753,12 @@ async fn answer_dictation_vocab(with: &crate::registry::ReadWith<'_>, name: &str
 /// `integration.extension_pair`, for [`read_here`].
 async fn answer_integration_extension_pair(with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
     let way = with.way.ok_or("an extension is set up through the hub")?;
+    // It runs the browser's own program on its machine to look: never for the
+    // hub's local key alone once a device is paired, as no step of the setup is
+    // (`socket::HELD_BY_NAME`).
+    if with.machines(&way.record, actor).await? != crate::registry::Machines::Any {
+        return Err(pill_record::DEVICE_ONLY.to_owned());
+    }
     crate::integrations::client_extension_pair(way, actor, &args).await
 }
 

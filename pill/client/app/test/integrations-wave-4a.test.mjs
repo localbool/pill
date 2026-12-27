@@ -406,8 +406,10 @@ test("the setup page's link says what opens where the manifest names it, else it
   assert.equal(byTag(guide(proxmox), "a")[0].props.href, proxmox.setupUrl);
   assert.equal(byTag(byTag(guide(proxmox), "a")[0].kids, "span")[0].props.title, proxmox.setupUrl);
   // A label never makes a link of a tool's own page (the owner's rule).
-  assert.equal(byId("flighty").setupLabel, "Flighty token guide");
-  assert.deepEqual(link(byId("flighty")), []);
+  const flighty = byId("flighty");
+  assert.equal(flighty.setupLabel, undefined, "its page is a repository, never linked: nothing to name");
+  assert.deepEqual(link(flighty), []);
+  assert.deepEqual(link({ ...flighty, setupLabel: "Flighty token guide" }), []);
   // A member's own plugin says where it goes first, whatever its label claims.
   const own = { plugin: true, setupUrl: "https://www.example.com/keys", setupStepItems: [], setupLabel: "Your bank" };
   assert.deepEqual(link(own), ["example.com · Your bank"]);

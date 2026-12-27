@@ -21,7 +21,7 @@ const usTitle = `document.querySelector('.us-page #us-t')?.textContent.trim()`;
 /** Where every drawn row of the open Settings page stands (its top, left, width and height, to the pixel). */
 const ROWS = `JSON.stringify([...document.querySelectorAll('.us-page .us-rows > li > .us-row')].filter((e) => e.getClientRects().length).map((e) => { const b = e.getBoundingClientRect(); return [Math.round(b.top), Math.round(b.left), Math.round(b.width), Math.round(b.height)]; }))`;
 /** Waits until the page's rows have stood still for `quiet` ms (read every 100), as settings-lineless.test.mjs does:
- *  General draws its synced rows (Your name, Approvals, Merge drafts, Auto-settle, Time zone) once the hub answers,
+ *  General draws its synced rows (Your name, Merge drafts, Time zone) once the hub answers,
  *  after its title, moving every row under them; a page with no Settings rows stands still at once (after `quiet`). */
 async function rowsSettled(app, quiet = 800, most = 15_000) {
   const end = Date.now() + most;
@@ -91,6 +91,7 @@ async function session(app, finger) {
   if (!harness) missed.push("the demo has no harness: Models not drawn");
   const workspace = [
     ["general", "#/settings/general", `${usTitle} === 'General'`],
+    ["agents", "#/settings/agents", `${usTitle} === 'Agents' && !!document.querySelector('.main .us-page .us-rows > li > .us-row')`],
     ["notifications", "#/settings/notifications", `${usTitle} === 'Notifications'`],
     ["places", "#/settings/places", `${usTitle} === 'Places'`],
     ["integrations", "#/settings/integrations", `${usTitle} === 'Integrations'`],

@@ -98,6 +98,16 @@ const CANCEL_POLL: Duration = Duration::from_millis(25);
 /// The least that must be left of a whole wait ([`Git::with_total_wait`])
 /// for a try again to be begun: with less it could only run out too.
 const RETRY_LEAST: Duration = Duration::from_secs(1);
+/// The most a clean-up of the hub's cache may take ([`Git::clean_up`]): its
+/// caller holds the cache meanwhile, and whoever wants it next waits.
+const CLEAN_UP_WAIT: Duration = Duration::from_secs(300);
+/// How long after one that did not do its work the next is begun: what git
+/// leaves between its own (`gc.logExpiry`).
+const CLEAN_UP_AGAIN: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a command ended gently ([`Git::ends_gently`]) has to take its
+/// locks and half-made files away.
+#[cfg_attr(not(unix), allow(dead_code))]
+const END_GRACE: Duration = Duration::from_secs(5);
 /// What a run ended for its time says of itself ([`timed_out`]).
 const TOOK_LONGER: &str = " took longer than ";
 /// How many commits a bridge may carry at most.
@@ -186,6 +196,11 @@ pub struct Git {
     /// The objects a repository of ours borrows for one bundle, held open
     /// ([`Git::bundle_detached`]): all it reads beside `writing`.
     borrows: Option<Arc<pill_git_confine::Folder>>,
+    /// Out of time or cancelled, it is asked to end before it is made to
+    /// ([`END_GRACE`]): git then removes its locks. A `packed-refs.lock` left
+    /// in the hub's cache would fail every clean-up and ref deletion after.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    ends_gently: bool,
 }
 
 /// Set on every run in a [`Joined`] repository: nothing of anyone's run,
@@ -212,6 +227,14 @@ const OWN_SETTINGS: [&str; 12] = [
 /// repository), packing loose objects and removing their folders under
 /// whatever reads them next.
 const NO_AUTO_UPKEEP: [&str; 2] = ["gc.auto=0", "maintenance.auto=false"];
+
+/// `gc --auto` done by the time it returns, never left running behind. (All
+/// `gc` itself goes by: `maintenance.autoDetach` is for `git maintenance`.)
+const UPKEEP_WAITED_FOR: [&str; 1] = ["gc.autoDetach=false"];
+
+/// Where git says, in a repository, why its last upkeep in the background
+/// did not do its work. One that does it removes the file.
+const UPKEEP_LOG: &str = "gc.log";
 
 /// Where the hub's cache keeps a commit a branch of origin's was at and none
 /// has any more, as `<prefix><unix seconds>-<commit>`: the cache holding it
@@ -1159,6 +1182,13 @@ fn said(stderr: &str) -> String {
     words.chars().take(400).collect()
 }
 
+/// The packs (and their indexes) git began to write in `cache` and has not
+/// put in place: `objects/pack/tmp_*`. None where it cannot be read.
+fn half_written_packs(cache: &Path) -> BTreeSet<PathBuf> {
+    let entries = std::fs::read_dir(cache.join("objects/pack")).into_iter().flatten().flatten();
+    entries.filter(|entry| entry.file_name().to_string_lossy().starts_with("tmp_")).map(|entry| entry.path()).collect()
+}
+
 /// A fetch's failure, with why the shallow recovery after it failed too.
 fn recovery_failed(failed: &str, why: &str) -> String {
     format!("{failed} (shallow hidden-parent recovery failed: {why})")
@@ -1536,7 +1566,7 @@ pub fn local_origin_path(url: &str, repo_root: &Path) -> Option<PathBuf> {
 
 impl Git {
     pub fn new(bin: impl Into<PathBuf>) -> Git {
-        Git { bin: bin.into(), wait: GIT_WAIT, retry_delays: RETRY_DELAYS.to_vec(), retry_budget: RETRY_BUDGET, total_wait: None, cancel: None, own: None, within: None, reading: false, writing: None, borrows: None }
+        Git { bin: bin.into(), wait: GIT_WAIT, retry_delays: RETRY_DELAYS.to_vec(), retry_budget: RETRY_BUDGET, total_wait: None, cancel: None, own: None, within: None, reading: false, writing: None, borrows: None, ends_gently: false }
     }
 
     pub fn with_wait(mut self, wait: Duration) -> Git {
@@ -1650,6 +1680,9 @@ impl Git {
         if self.cancelled() {
             return Err(format!("git {what} was cancelled"));
         }
+        // One git for all of this run, by its whole path: a bare name would be
+        // looked for in `cwd` too, where `PATH` has a relative entry.
+        let bin = pill_git_confine::resolved(&self.bin);
         // In a repository of the hub's own that borrows its cache's objects.
         let own = cwd.is_some() && cwd == self.own.as_deref();
         let isolated = isolated || own;
@@ -1666,9 +1699,9 @@ impl Git {
         let held = match cwd {
             Some(dir) if !isolated => Some(
                 match &self.within {
-                    Some(within) if self.reading => pill_git_confine::hold_reading(&self.bin, within, dir, args),
-                    Some(within) => pill_git_confine::hold_within(&self.bin, within, dir, args),
-                    None => pill_git_confine::hold(&self.bin, dir, args),
+                    Some(within) if self.reading => pill_git_confine::hold_reading(&bin, within, dir, args),
+                    Some(within) => pill_git_confine::hold_within(&bin, within, dir, args),
+                    None => pill_git_confine::hold(&bin, dir, args),
                 }
                 .map_err(|e| format!("git {what}: {e}"))?,
             ),
@@ -1681,9 +1714,9 @@ impl Git {
         let borrowed = self.borrows.as_deref().filter(|_| isolated).map(std::slice::from_ref);
         let reads = held.as_ref().and_then(|held| held.reads()).or(borrowed);
         let mut command = match (held.as_ref().and_then(|held| held.writes()), reads) {
-            (writes, Some(reads)) => walls::reading_only(&self.bin, &reads.iter().collect::<Vec<_>>(), &writes.into_iter().flatten().chain(&ours()?).collect::<Vec<_>>()).map_err(|e| format!("git {what}: {e}"))?,
-            (Some(writes), None) => walls::writing_only(&self.bin, &writes.iter().chain(&ours()?).collect::<Vec<_>>()).map_err(|e| format!("git {what}: {e}"))?,
-            (None, None) => Command::new(&self.bin),
+            (writes, Some(reads)) => walls::reading_only(&bin, &reads.iter().collect::<Vec<_>>(), &writes.into_iter().flatten().chain(&ours()?).collect::<Vec<_>>()).map_err(|e| format!("git {what}: {e}"))?,
+            (Some(writes), None) => walls::writing_only(&bin, &writes.iter().chain(&ours()?).collect::<Vec<_>>()).map_err(|e| format!("git {what}: {e}"))?,
+            (None, None) => Command::new(&bin),
         };
         command.args(held.as_ref().map_or(args, |held| &held.args));
         if isolated {
@@ -1743,7 +1776,7 @@ impl Git {
             }
         });
         command.stderr(Stdio::piped());
-        let mut child = command.spawn().map_err(|e| format!("git could not be run ({}): {e}", self.bin.display()))?;
+        let mut child = command.spawn().map_err(|e| format!("git could not be run ({}): {e}", bin.display()))?;
         let writer = match input {
             Input::Bytes(bytes) => {
                 let mut stdin = child.stdin.take();
@@ -1797,7 +1830,24 @@ impl Git {
         // Ends the command and every helper it started.
         let end = |child: &mut std::process::Child| {
             #[cfg(unix)]
+            let all_ended = || {
+                // Until none of them holds its error output: a helper may
+                // still be at its files once the command has ended.
+                let until = Instant::now() + END_GRACE;
+                while err_reader.as_ref().is_some_and(|reader| !reader.is_finished()) && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            #[cfg(unix)]
             if let Ok(pid) = i32::try_from(child.id()) {
+                if self.ends_gently {
+                    // SAFETY: as below. (Not reaped until after the kill, so
+                    // the group is still its own.)
+                    unsafe {
+                        libc::killpg(pid, libc::SIGTERM);
+                    }
+                    all_ended();
+                }
                 // SAFETY: killpg takes a group id and a signal and touches no memory.
                 unsafe {
                     libc::killpg(pid, libc::SIGKILL);
@@ -1805,6 +1855,10 @@ impl Git {
             }
             let _ = child.kill();
             let _ = child.wait();
+            #[cfg(unix)]
+            if self.ends_gently {
+                all_ended();
+            }
         };
         let deadline = Instant::now() + self.wait;
         let status = loop {
@@ -3354,10 +3408,40 @@ impl Git {
         Ok(())
     }
 
-    /// Lets git clean the hub's cache up when it finds it due, in the
-    /// background as it does after a fetch of its own (best effort).
+    /// Lets git clean the hub's cache up when it finds it due (best effort),
+    /// and waits for it: it removes objects' folders, which only the caller,
+    /// who holds the cache, keeps from under the next to read there.
+    ///
+    /// Out of time ([`CLEAN_UP_WAIT`]) or cancelled, it is ended gently, and
+    /// leaves the cache whole. The pack git was writing is then removed here:
+    /// git leaves it, as big as it had got, and looks for such only at the
+    /// end of a clean-up that did its work. One that did not do its work (it failed, ran
+    /// out of time, or left the cache as due as before) would be begun again
+    /// by each sync, holding the cache each time: it is said in git's own
+    /// [`UPKEEP_LOG`], which git heeds only in the background, and none is
+    /// begun for [`CLEAN_UP_AGAIN`]. One cancelled is the next sync's to do.
     fn clean_up(&self, cache: &Path) {
-        let _ = self.hub_git(cache, &["gc", "--auto", "--quiet"]);
+        let log = cache.join(UPKEEP_LOG);
+        let lately = std::fs::metadata(&log).is_ok_and(|log| log.len() > 0 && log.modified().is_ok_and(|at| at.elapsed().is_ok_and(|age| age < CLEAN_UP_AGAIN)));
+        if lately || self.cancelled() {
+            return;
+        }
+        let before = half_written_packs(cache);
+        let git = Git { ends_gently: true, ..self.clone().with_wait_at_most(CLEAN_UP_WAIT) };
+        let ran = git.hub_git(cache, &["gc", "--auto", "--quiet"]);
+        if !ran.as_ref().is_ok_and(|ran| ran.ok) {
+            // Its own alone: what was there before is not ours to judge.
+            for left in half_written_packs(cache).difference(&before) {
+                let _ = std::fs::remove_file(left);
+            }
+        }
+        let why = match ran {
+            Ok(ran) if ran.ok && ran.stderr.trim().is_empty() => return,
+            Ok(ran) => said(&ran.stderr),
+            Err(_) if self.cancelled() => return,
+            Err(why) => why,
+        };
+        let _ = create_private(&log).map(|mut log| writeln!(log, "{}", if why.is_empty() { "git gc failed" } else { &why }));
     }
 
     /// Every ref under `prefixes`: the object it is at, and its name.
@@ -3715,11 +3799,10 @@ impl Git {
             full.push(setting.into());
         }
         // (`gc.auto=0` would have `gc --auto` itself do nothing.)
-        if args.first() != Some(&"gc") {
-            for setting in NO_AUTO_UPKEEP {
-                full.push("-c".into());
-                full.push(setting.into());
-            }
+        let upkeep: &[&str] = if args.first() == Some(&"gc") { &UPKEEP_WAITED_FOR } else { &NO_AUTO_UPKEEP };
+        for setting in upkeep {
+            full.push("-c".into());
+            full.push((*setting).into());
         }
         full.extend(args.iter().map(OsString::from));
         let env: Vec<(OsString, OsString)> = vec![
@@ -6329,6 +6412,211 @@ mod tests {
         assert!(!cache.join("refs/remotes/origin/HEAD.lock").exists());
     }
 
+    /// A cache with one pack more than git leaves be, so a clean-up is due.
+    #[cfg(unix)]
+    fn cache_due(what: &str) -> (Scratch, PathBuf) {
+        let dir = std::env::temp_dir().join(unique_name(&format!("pill-gho-{what}-")));
+        private_dir(&dir).unwrap();
+        let cache = dir.join("cache.git");
+        Git::default().ensure_cache(&cache).unwrap();
+        let tree = sh(&cache, &["hash-object", "-t", "tree", "-w", "/dev/null"]);
+        for name in ["one", "two"] {
+            let commit = sh(&cache, &["commit-tree", "-m", name, &tree]);
+            sh(&cache, &["update-ref", &format!("refs/heads/{name}"), &commit]);
+            sh(&cache, &["repack", "-q"]);
+        }
+        sh(&cache, &["config", "gc.autoPackLimit", "1"]);
+        assert_eq!(packs(&cache), 2);
+        (Scratch(dir), cache)
+    }
+
+    #[cfg(unix)]
+    fn files_under(dir: &Path) -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path());
+        entries.flat_map(|at| if at.is_dir() { files_under(&at) } else { vec![at] }).collect()
+    }
+
+    #[cfg(unix)]
+    fn packs(cache: &Path) -> usize {
+        files_under(&cache.join("objects/pack")).iter().filter(|at| at.extension().is_some_and(|ext| ext == "pack")).count()
+    }
+
+    /// Has git's clean-up of `cache` stop partway, its new pack written and
+    /// not yet in place, until it is ended: the file there once it has.
+    /// (Git asks this hook of an old object no ref has, from 2.42 on.)
+    #[cfg(unix)]
+    fn stall_clean_up(scratch: &Path, cache: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let old = sh(cache, &["hash-object", "-w", "--stdin"]);
+        let old = std::fs::File::open(cache.join("objects").join(&old[..2]).join(&old[2..])).unwrap();
+        old.set_modified(std::time::SystemTime::now() - Duration::from_secs(60 * 24 * 60 * 60)).unwrap();
+        let (hook, stalled) = (scratch.join("stall"), scratch.join("stalled"));
+        std::fs::write(&hook, format!("#!/bin/sh\n: > '{}'\nsleep 60\n", stalled.display())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+        sh(cache, &["config", "gc.recentObjectsHook", hook.to_str().unwrap()]);
+        stalled
+    }
+
+    /// Nothing of a clean-up ended partway is there: no lock, no `gc.pid`,
+    /// no pack half written or half put in place.
+    #[cfg(unix)]
+    fn nothing_half_done(cache: &Path) {
+        let left: Vec<PathBuf> = files_under(cache)
+            .into_iter()
+            .filter(|at| {
+                let name = at.file_name().unwrap().to_string_lossy().into_owned();
+                name == "gc.pid" || name.ends_with(".lock") || name.starts_with(".tmp-")
+            })
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(half_written_packs(cache), BTreeSet::new());
+        sh(cache, &["fsck", "--strict"]);
+    }
+
+    /// A clean-up out of time is ended with nothing half done, and not begun
+    /// again by each sync after it, but a day on.
+    #[cfg(unix)]
+    #[test]
+    fn a_clean_up_out_of_time_leaves_the_cache_whole_and_is_not_begun_again_at_once() {
+        let (scratch, cache) = cache_due("gc-late");
+        let stalled = stall_clean_up(&scratch.0, &cache);
+        let git = Git::default();
+        let began = Instant::now();
+        git.clone().with_wait(Duration::from_secs(5)).clean_up(&cache);
+        assert!(began.elapsed() < Duration::from_secs(30), "never waited for past its time: {:?}", began.elapsed());
+        assert!(stalled.exists(), "it was under way");
+        nothing_half_done(&cache);
+        assert_eq!(packs(&cache), 2);
+
+        // Free to work now, and still not begun; nor by one logged long ago.
+        sh(&cache, &["config", "--unset", "gc.recentObjectsHook"]);
+        let log = cache.join(UPKEEP_LOG);
+        assert!(std::fs::read_to_string(&log).unwrap().contains(TOOK_LONGER));
+        git.clean_up(&cache);
+        assert_eq!(packs(&cache), 2, "not begun again at once");
+        let a_day_ago = std::time::SystemTime::now() - CLEAN_UP_AGAIN - Duration::from_secs(1);
+        std::fs::File::options().write(true).open(&log).unwrap().set_modified(a_day_ago).unwrap();
+        git.clean_up(&cache);
+        assert_eq!(packs(&cache), 1, "a day on it is");
+        assert!(!log.exists(), "done, and nothing holds the next back");
+        nothing_half_done(&cache);
+    }
+
+    /// One whose caller gives it up is ended at once with nothing half done,
+    /// and the next does its work; given up before, it is never begun.
+    #[cfg(unix)]
+    #[test]
+    fn a_clean_up_given_up_leaves_the_cache_whole_for_the_next() {
+        let (scratch, cache) = cache_due("gc-given-up");
+        let stalled = stall_clean_up(&scratch.0, &cache);
+        let cancel = Arc::new(AtomicBool::new(true));
+        let git = Git::default().with_cancel(cancel.clone());
+        git.clean_up(&cache);
+        assert!(!stalled.exists() && packs(&cache) == 2, "never begun");
+
+        cancel.store(false, Ordering::Release);
+        std::thread::scope(|scope| {
+            let cleaning = scope.spawn(|| git.clean_up(&cache));
+            let until = Instant::now() + Duration::from_secs(60);
+            while !stalled.exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(stalled.exists() && cache.join("gc.pid").exists(), "it is under way");
+            assert!(files_under(&cache.join("objects/pack")).iter().any(|at| at.file_name().unwrap().to_string_lossy().starts_with(".tmp-")), "with a pack half put in place");
+            cancel.store(true, Ordering::Release);
+            let given_up = Instant::now();
+            cleaning.join().unwrap();
+            assert!(given_up.elapsed() < Duration::from_secs(30), "{:?}", given_up.elapsed());
+        });
+        nothing_half_done(&cache);
+        assert!(!cache.join(UPKEEP_LOG).exists(), "it did not fail");
+        sh(&cache, &["config", "--unset", "gc.recentObjectsHook"]);
+        Git::default().clean_up(&cache);
+        assert_eq!(packs(&cache), 1);
+    }
+
+    /// The pack a clean-up was writing when it was ended, out of time or given
+    /// up, goes with it, for git leaves it there; one that was there before it
+    /// stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_clean_up_ended_as_it_writes_a_pack_takes_that_pack_with_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let (scratch, cache) = cache_due("gc-writing");
+        let pack = cache.join("objects/pack");
+        let (earlier, stalled, bin) = (pack.join("tmp_pack_before"), scratch.0.join("stalled"), scratch.0.join("git"));
+        std::fs::write(&earlier, "another's").unwrap();
+        // A git that is always at its pack: written in part, by a helper.
+        // (Asked nothing, it does nothing.)
+        let script = format!("#!/bin/sh\n[ $# -gt 0 ] || exit 0\nsh -c \"echo half > objects/pack/tmp_pack_half; echo half > objects/pack/tmp_idx_half; : > '{}'; sleep 60\"\n", stalled.display());
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // Another test's child may hold the file just written open a moment
+        // longer ("text file busy").
+        let until = Instant::now() + Duration::from_secs(10);
+        while Command::new(&bin).status().is_err() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let only_the_earlier = |how: &str| {
+            assert!(stalled.exists(), "{how}: it was under way");
+            assert_eq!(half_written_packs(&cache), BTreeSet::from([earlier.clone()]), "{how}");
+            assert_eq!(std::fs::read_to_string(&earlier).unwrap(), "another's", "{how}");
+        };
+        Git::new(&bin).with_wait(Duration::from_secs(3)).clean_up(&cache);
+        only_the_earlier("out of time");
+
+        std::fs::remove_file(cache.join(UPKEEP_LOG)).unwrap();
+        std::fs::remove_file(&stalled).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let git = Git::new(&bin).with_cancel(cancel.clone());
+        std::thread::scope(|scope| {
+            let cleaning = scope.spawn(|| git.clean_up(&cache));
+            let until = Instant::now() + Duration::from_secs(60);
+            while !stalled.exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(half_written_packs(&cache).len(), 3, "in part");
+            cancel.store(true, Ordering::Release);
+            cleaning.join().unwrap();
+        });
+        only_the_earlier("given up");
+        std::fs::remove_file(&earlier).unwrap();
+        nothing_half_done(&cache);
+        assert_eq!(packs(&cache), 2);
+
+        // A cache with no such folder is no trouble.
+        assert_eq!(half_written_packs(&scratch.0), BTreeSet::new());
+    }
+
+    /// One that leaves the cache as due as it was (loose objects no ref has,
+    /// too new to remove) is not done over by every sync.
+    #[cfg(unix)]
+    #[test]
+    fn a_clean_up_that_leaves_the_cache_due_is_not_begun_again_at_once() {
+        let (scratch, cache) = cache_due("gc-due");
+        // As a git from before cruft packs leaves them. (It counts those in
+        // `objects/17` alone, so there are enough for some.)
+        sh(&cache, &["config", "gc.cruftPacks", "false"]);
+        sh(&cache, &["config", "gc.auto", "1"]);
+        let loose: Vec<String> = (0..3000).map(|n| format!("loose{n}")).collect();
+        for name in &loose {
+            std::fs::write(scratch.0.join(name), name).unwrap();
+        }
+        let git_dir = format!("--git-dir={}", cache.display());
+        for some in loose.chunks(500) {
+            sh(&scratch.0, &[&[git_dir.as_str(), "hash-object", "-w", "--"], some.iter().map(String::as_str).collect::<Vec<_>>().as_slice()].concat());
+        }
+        let git = Git::default();
+        git.clean_up(&cache);
+        assert_eq!(packs(&cache), 1, "it did what it could");
+        assert!(std::fs::read_to_string(cache.join(UPKEEP_LOG)).unwrap().contains("unreachable"));
+        let extra = sh(&cache, &["commit-tree", "-m", "three", "refs/heads/one^{tree}"]);
+        sh(&cache, &["update-ref", "refs/heads/three", &extra]);
+        sh(&cache, &["repack", "-q"]);
+        git.clean_up(&cache);
+        assert_eq!(packs(&cache), 2, "not begun again at once");
+    }
+
     #[test]
     fn a_borrowed_folder_is_one_line_git_reads_as_it_is() {
         assert_eq!(alternate_line(Path::new("/hub/a \"b\" #c/objects")), Some("/hub/a \"b\" #c/objects"));
@@ -6418,6 +6706,28 @@ mod tests {
                 assert_eq!(given, value, "{var}, isolated: {isolated}");
             }
         }
+    }
+
+    /// The git that is run is the one the walls let in, never one planted in
+    /// the folder it runs in, however it is kept to that.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_planted_in_the_folder_is_never_run() {
+        pill_git_confine::testing::with_a_planted_git(module_path!(), "a_git_planted_in_the_folder_is_never_run", |planted| {
+            let (own, head) = (&planted.root, &planted.commit);
+            for (how, git) in [("as it is", Git::default()), ("writing", Git::default().within(own)), ("reading", Git::default().reading_within(own))] {
+                assert_eq!(&git.git_ok(own, &["rev-parse", "HEAD"]).unwrap().line(), head, "{how}");
+                assert_eq!(git.git_ok(own, &["status", "--porcelain"]).unwrap().line(), "?? git", "{how}");
+                // As in the hub's own cache.
+                let ran = git.run(Some(own), &os(&["rev-parse", "HEAD"]), Input::Null, Output::Capture, &[], true).unwrap();
+                assert!(ran.ok && &ran.line() == head, "{how}: {}", ran.stderr);
+            }
+            let made = Command::new(pill_git_confine::program()).current_dir(own).args(["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "two"]).status().unwrap();
+            assert!(made.success());
+            let info = Git::default().export(&ExportRequest { folder: own, branch: Some("main"), commit: None, base: Some(head), max_bytes: 1 << 20, skip_dirty: false, out: &planted.dir.join("bundle") }).unwrap();
+            assert_eq!(Git::default().git_ok(own, &["rev-parse", "HEAD"]).unwrap().line(), info.commit);
+            assert_ne!(&info.commit, head);
+        });
     }
 
     /// Nor by a checkpoint's list, its walks around a damaged history among

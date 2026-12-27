@@ -341,6 +341,10 @@ pub(crate) fn remove(ctx: &mut Ctx, a: &WaitRemove) -> R<Output> {
         }
         Waiter::Routine { routine } => {
             let mut row: Routine = ctx.need(routine.as_str())?;
+            // As an item's: only the hold behind a wait it has is looked at.
+            if row.waits_on.iter().any(|w| w.open() && w.on == a.on) {
+                super::item::may_clear_go_hold(ctx, &a.on)?;
+            }
             let before = row.waits_on.len();
             row.waits_on.retain(|w| w.on != a.on);
             if row.waits_on.len() == before {

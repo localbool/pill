@@ -79,6 +79,34 @@ test("a Google API that is off in the project is said as what to do, however Goo
   assert.equal(F.failureCopy("its test tool list_sites failed: 503 failed to connect", "F", "hub").summary, "F", "any other failure as it was");
 });
 
+test("Last error says a server not reached or a certificate not verified, never only that the check did not pass (itm_01MAT5ZQ5CZ0PK22S57XP2EXGP)", () => {
+  const row = (said) => ({ line: C.healthError({ last_health_error: said }), details: C.healthErrorDetails({ last_health_error: said }) });
+  // FastMCP's wrapper round the tool's own sentences: what was not reached and where, on one line. Its exception's class
+  // and the variable it says to check are Details' (Design Polish #78697).
+  const dojo = "Could not reach DefectDojo at https://localhost:3448 (ConnectError). Check DEFECTDOJO_URL, network access and TLS settings.";
+  assert.deepEqual(row(`its test tool get_current_user failed: Error executing tool get_current_user: ${dojo}`), { line: "Could not reach DefectDojo at https://localhost:3448", details: `Error executing tool get_current_user: ${dojo}` });
+  // A sentence the member can follow stays; one said already loses nothing but its stop; nothing left is the fallback.
+  assert.equal(row("its test failed: Could not reach Acme. Start it first.").line, "Could not reach Acme. Start it first.");
+  assert.deepEqual(row("its test failed: could not reach Acme at http://10.0.0.5:8080"), { line: "Could not reach Acme at http://10.0.0.5:8080", details: "" });
+  assert.equal(row("its test failed: ACME_URL gave connection refused").line, "Could not reach the server");
+  // Any other failure keeps its words, a variable's name and all.
+  for (const said of ["Check ACME_TOKEN (HTTP 401)", "Bad reply (ValueError)", "Check timed out after 30s"]) assert.equal(row(said).line, said);
+  // A traceback or code alone: what kept it from its server, the whole under Details.
+  for (const [said, line] of [
+    ["its test tool get_current_user failed: Error executing tool get_current_user: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate (_ssl.c:1032)", "Could not verify the server's TLS certificate"],
+    ['its test failed: Traceback (most recent call last): File "/app/x.py", line 12, in get httpcore.ConnectError: [Errno 111] Connection refused', "Could not reach the server"],
+    ["its test failed: TypeError: fetch failed at node:internal/deps/undici/undici:13510:13 { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' }", "Could not verify the server's TLS certificate"],
+  ]) {
+    const got = row(said);
+    assert.equal(got.line, line, said);
+    assert.ok(got.details.length > line.length, `the whole under Details: ${said}`);
+  }
+  // Any other failure with nothing plain in it: the fallback, as before.
+  for (const said of ['its test failed: {"message":"Bad credentials"}', "pill_node::integrations::probe failed", 'its test failed: {"code":401,"message":"connection refused"}']) assert.equal(row(said).line, C.HEALTH_ERROR_FALLBACK, said);
+  assert.equal(F.saysNoMore(`Error executing tool get_current_user: ${dojo}`, dojo), true);
+  assert.equal(F.saysNoMore(`Error executing tool get_current_user: ${dojo}`, "Could not reach DefectDojo"), false);
+});
+
 test("a CLI's terminal sign-in hint is never the line: gh, az, cf; what is left of the sentence is", () => {
   const gh = F.failureCopy("You are not logged into any GitHub hosts. To log in, run: gh auth login", "GitHub did not accept that sign-in.");
   assert.equal(gh.summary, "You are not logged into any GitHub hosts");
@@ -444,6 +472,7 @@ test("Design polish: flat tone steps, 44px to a finger, and the code on one plat
   const rule = (sel, from = 0) => CSS.slice(CSS.indexOf(`${sel} {`, from), CSS.indexOf("}", CSS.indexOf(`${sel} {`, from)));
   assert.doesNotMatch(CSS, /\.um-int-setup-sheet \.u-sheet-f > \.u-btn:not\(\.pri\)/, "no ring round the foot's quiet buttons");
   assert.match(rule(".um-int-why-raw"), /background: var\(--u-step\);[\s\S]*font-variant-ligatures: none;/);
+  assert.match(rule(".um-int-fault-b > span"), /overflow-wrap: anywhere;/, "a host the vendor's server chose never widens the sheet");
   assert.match(rule("\n.um-int-code"), /--u-step: var\(--u-panel\);[\s\S]*border-radius: var\(--u-r-panel\);\s*background: var\(--u-control\);/);
   assert.match(CSS, /\.um-int-why > \.um-int-why-t,\s*\.um-int-code > \.u-btn \{[^}]*height: 44px;[^}]*background-clip: padding-box;/);
   assert.ok(CSS.indexOf(".um-int-why > .um-int-why-t,") > CSS.indexOf(".um-int-err-x :is(.um-int-why-t, .um-int-why-raw)"), "after the ground's background, which sets the clip back");

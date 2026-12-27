@@ -70,7 +70,7 @@ export interface TurnScrubberProps {
 export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
   let trigger: HTMLButtonElement | undefined;
   let outline: HTMLDivElement | undefined;
-  let listEl: HTMLOListElement | undefined;
+  let listEl: HTMLDivElement | undefined;
   let railEl: HTMLDivElement | undefined;
   let scrim: HTMLDivElement | undefined;
   const size = () => (props.coarse() ? RAIL_SIZE.coarse : RAIL_SIZE.fine);
@@ -231,7 +231,8 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
   };
   // Earlier turns read in come in above: the list is scrolled by the room they took, so the row that was first stays where
   // it was, and the mark stands on its row at once (it has not moved, its number has). Show earlier gone with the last of
-  // them, a focus in it goes to that row.
+  // them, a focus in it goes to that row. Another kind chosen, the rows are others: the mark is on its row at once there
+  // too, never gliding in over rows it was not at.
   let first: { id: string; filter: OutlineFilter; y: number } | null = null;
   let earlierBtn: HTMLButtonElement | undefined;
   let earlierFocus = false;
@@ -248,9 +249,9 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
     if (!box || !drawn?.[0]) return void (first = null);
     const row = first?.filter === filter ? drawn[rows.findIndex((l) => l.id === first!.id)] : undefined;
     const by = row ? row.offsetTop - first!.y : 0;
-    if (by) {
+    if (by || (first && first.filter !== filter)) {
       box.dataset.still = "";
-      box.scrollTop += by;
+      if (by) box.scrollTop += by;
       requestAnimationFrame(() => requestAnimationFrame(() => delete box.dataset.still));
     }
     if (earlierFocus && !earlierBtn?.isConnected) {
@@ -504,61 +505,59 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
               </div>
             </div>
           </Show>
-          <ol
-            class="te-list te-ol-list"
-            ref={(el: HTMLOListElement) => (listEl = el)}
-            aria-label="Landmarks"
-            style={{ "--_dg": `${Math.max(2, `${props.landmarks().length}`.length)}` }}
-            onScroll={edges}
-          >
-            <Show when={props.more()}>
-              <li class="te-li">
-                <button
-                  type="button"
-                  class="te-earlier"
-                  ref={(el: HTMLButtonElement) => (earlierBtn = el)}
-                  aria-disabled={props.busy() ? "true" : undefined}
-                  onFocusIn={() => (earlierFocus = true)}
-                  onFocusOut={leftEarlier}
-                  onClick={props.onEarlier}
-                >
-                  <Ic i="i-up" class="ic s te-ri" />
-                  <span class="te-rn one">{props.busy() ? "Loading earlier…" : "Show earlier"}</span>
-                </button>
-              </li>
-            </Show>
-            <Show when={here()}>{(h) => <li class="te-here" role="presentation" aria-hidden="true" style={{ transform: `translateY(${h().y}px)`, "--_h": `${h().h}px` }} />}</Show>
-            <For each={shown()} keyed={(l) => l.id}>
-              {(l) => (
+          {/* The box scrolls and the rows' own list, inside it, cuts the mark at its ends: one still gliding from a row
+              further down than a filtered list goes never gives it something to scroll to. */}
+          <div class="te-ol-list" ref={(el: HTMLDivElement) => (listEl = el)} onScroll={edges}>
+            <ol class="te-list" aria-label="Landmarks" style={{ "--_dg": `${Math.max(2, `${props.landmarks().length}`.length)}` }}>
+              <Show when={props.more()}>
                 <li class="te-li">
                   <button
                     type="button"
-                    class="te-row"
-                    data-kind={l().kind}
-                    data-lit={lit() === l().id ? "" : undefined}
-                    aria-current={props.active() === l().id ? "location" : undefined}
-                    aria-label={`${KIND_WORD[l().kind]}, ${l().label}${l().meta ? `, ${l().meta}` : ""}`}
-                    title={l().label}
-                    onClick={() => jump(l())}
+                    class="te-earlier"
+                    ref={(el: HTMLButtonElement) => (earlierBtn = el)}
+                    aria-disabled={props.busy() ? "true" : undefined}
+                    onFocusIn={() => (earlierFocus = true)}
+                    onFocusOut={leftEarlier}
+                    onClick={props.onEarlier}
                   >
-                    <span class="te-no num">{numbers().get(l().id)}</span>
-                    <span class="te-rn one" dir="auto">
-                      {l().label}
-                    </span>
-                    <Show when={l().kind !== "prompt"}>
-                      <span class="te-mk">
-                        {/* What it is, its mark says: only what there is to say of it is a word. */}
-                        <Show when={l().meta && l().meta !== KIND_WORD[l().kind]}>
-                          <span class="te-tk">{l().meta}</span>
-                        </Show>
-                        <Ic i={KIND_ICON[l().kind as Exclude<LandmarkKind, "prompt">]} class="ic s te-ri" />
-                      </span>
-                    </Show>
+                    <Ic i="i-up" class="ic s te-ri" />
+                    <span class="te-rn one">{props.busy() ? "Loading earlier…" : "Show earlier"}</span>
                   </button>
                 </li>
-              )}
-            </For>
-          </ol>
+              </Show>
+              <Show when={here()}>{(h) => <li class="te-here" role="presentation" aria-hidden="true" style={{ transform: `translateY(${h().y}px)`, "--_h": `${h().h}px` }} />}</Show>
+              <For each={shown()} keyed={(l) => l.id}>
+                {(l) => (
+                  <li class="te-li">
+                    <button
+                      type="button"
+                      class="te-row"
+                      data-kind={l().kind}
+                      data-lit={lit() === l().id ? "" : undefined}
+                      aria-current={props.active() === l().id ? "location" : undefined}
+                      aria-label={`${KIND_WORD[l().kind]}, ${l().label}${l().meta ? `, ${l().meta}` : ""}`}
+                      title={l().label}
+                      onClick={() => jump(l())}
+                    >
+                      <span class="te-no num">{numbers().get(l().id)}</span>
+                      <span class="te-rn one" dir="auto">
+                        {l().label}
+                      </span>
+                      <Show when={l().kind !== "prompt"}>
+                        <span class="te-mk">
+                          {/* What it is, its mark says: only what there is to say of it is a word. */}
+                          <Show when={l().meta && l().meta !== KIND_WORD[l().kind]}>
+                            <span class="te-tk">{l().meta}</span>
+                          </Show>
+                          <Ic i={KIND_ICON[l().kind as Exclude<LandmarkKind, "prompt">]} class="ic s te-ri" />
+                        </span>
+                      </Show>
+                    </button>
+                  </li>
+                )}
+              </For>
+            </ol>
+          </div>
         </div>
       </Show>
     </>

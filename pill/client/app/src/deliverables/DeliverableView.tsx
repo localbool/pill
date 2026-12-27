@@ -43,6 +43,7 @@ import {
   cardCannotPlay,
   TOO_LARGE_TO_SHOW,
   canStreamCrossOriginMedia,
+  canStreamCrossOriginArchive,
   canStreamCrossOriginPdf,
   nodeFileAddress,
   readOverLine,
@@ -712,13 +713,13 @@ export function DeliverableView(props: DeliverableViewProps) {
     // and a link to it would take the tab away (`#13256` P2-5). Media in the phone's app plays from it itself, a part at
     // a time (`canStreamCrossOriginMedia`): a copy would hold all of it in the app's memory first.
     // A PDF on another origin is read by pdf.js a part at a time from its stream address (`canStreamCrossOriginPdf`):
-    // a copy would hold every page of it in the app's memory before the first is drawn.
+    // a copy would hold every page of it in the app's memory before the first is drawn. So is an archive, by its own.
     // A card copies no file past what a card reads: its adapter reads its first window from that address, or says what it
     // is and how large. A video or a recording has no such viewer: the page refuses its address, so none is mounted.
     const unread = untrack(isCard) && Number(rev?.byte_size ?? 0) > CARD_MOST;
     return at.then((a) => {
       if (unread && disposition !== "attachment" && cardCannotPlay(a, r)) throw new Error(TOO_LARGE_TO_SHOW);
-      return a.crossOrigin && disposition !== "attachment" && !unread && !canStreamCrossOriginMedia(r.media_type, a.url) && !canStreamCrossOriginPdf(r.media_type, a.url) ? localCopy(a.url, r.media_type, following) : a;
+      return a.crossOrigin && disposition !== "attachment" && !unread && !canStreamCrossOriginMedia(r.media_type, a.url) && !canStreamCrossOriginPdf(r.media_type, a.url) && !canStreamCrossOriginArchive(r, a.url) ? localCopy(a.url, r.media_type, following) : a;
     });
   };
 

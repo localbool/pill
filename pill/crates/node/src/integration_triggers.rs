@@ -62,7 +62,7 @@ use std::time::Duration;
 
 use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, IntegrationRunOutput, IntegrationRunSpec, EXEC_OUTPUT_MOST};
 use pill_proto::wire::{IntegrationTriggerRun, RoutineWatchSpec};
-use pill_proto::{says_rate_limited, RoutineWatchReport, TriggerRunKind, DEBOUNCE_MAX_MS, ROUTINE_ERROR_MAX, TRIGGER_ITEMS_PER_POLL_MAX, TRIGGER_POLL_TIMEOUT_MS};
+use pill_proto::{RoutineWatchReport, TriggerRunKind, DEBOUNCE_MAX_MS, ROUTINE_ERROR_MAX, TRIGGER_ITEMS_PER_POLL_MAX, TRIGGER_POLL_TIMEOUT_MS};
 /// What is kept, read and passed on: the engine the hub runs hosted servers'
 /// triggers with too.
 pub use pill_trigger_engine::*;
@@ -402,7 +402,7 @@ async fn poll_once(runner: &Runner, mcp: Option<&McpHost>, store: &TriggerStore,
     if let Some(call) = &run.mcp {
         let args = tool_args_of(run, began.cursor()).map_err(PollMiss::Failed)?;
         let host = mcp.ok_or_else(|| PollMiss::Failed("this machine hosts no integration's MCP server".into()))?;
-        let answer = host.poll_tool(&run.run, call, args).await.map_err(|why| withheld(run, if says_rate_limited(&why) { PollMiss::RateLimited(why) } else { PollMiss::Failed(why) }))?;
+        let answer = host.poll_tool(&run.run, call, args).await.map_err(|why| why.miss(run))?;
         return take_tool_result(store, key, run, &began, &answer.result, &|value| answer.scrub(value), now_ms());
     }
     let mut spec = run.run.clone();
@@ -531,7 +531,10 @@ async fn wacli_tail_once(runner: &Runner, store: &TriggerStore, key: &TriggerKey
         spec.argv = ["--json", "contacts", "resolve"].iter().map(|word| (*word).to_owned()).chain(lids.iter().cloned()).collect();
         let answered = match run_for_trigger(runner, spec).await {
             Ok(said) if said.exit_code == Some(0) => wacli::resolutions(&said.stdout).ok_or_else(|| PollMiss::Failed("WhatsApp's `contacts resolve` printed no answer".into())),
-            Ok(said) => Err(PollMiss::Failed(format!("WhatsApp's `contacts resolve` exited with {}: {}", said.exit_code.map_or_else(|| "a signal".to_owned(), |code| format!("code {code}")), super::last_bytes(said.stderr.trim(), ROUTINE_ERROR_MAX / 2)))),
+            Ok(said) => {
+                let ended = format!("WhatsApp's `contacts resolve` exited with {}", said.exit_code.map_or_else(|| "a signal".to_owned(), |code| format!("code {code}")));
+                Err(PollRefusal::theirs(format!("{ended}: {}", super::last_bytes(said.stderr.trim(), ROUTINE_ERROR_MAX / 2)), &ended).miss(run))
+            }
             Err(miss) => Err(miss),
         };
         match answered {
@@ -864,20 +867,20 @@ mod tests {
     fn a_polls_items_are_read_from_its_envelope_and_turned_oldest_first() {
         let ids = |items: Vec<serde_json::Value>| items.iter().map(|i| i["id"].as_i64().unwrap()).collect::<Vec<_>>();
         let list = r#"{"object": "list", "has_more": false, "url": "/v1/events", "data": [{"id": 3}, {"id": 2}, {"id": 1}]}"#;
-        assert_eq!(ids(poll_items(list, Some("data"), TriggerOrder::OldestFirst).unwrap()), [3, 2, 1], "as listed");
-        assert_eq!(ids(poll_items(list, Some("data"), TriggerOrder::NewestFirst).unwrap()), [1, 2, 3], "newest first, turned around");
+        assert_eq!(ids(poll_items(list, Some("data"), TriggerOrder::OldestFirst, false).unwrap()), [3, 2, 1], "as listed");
+        assert_eq!(ids(poll_items(list, Some("data"), TriggerOrder::NewestFirst, false).unwrap()), [1, 2, 3], "newest first, turned around");
         let nested = r#"{"result": {"items": [{"id": 1}, {"id": 2}], "next": null}}"#;
-        assert_eq!(ids(poll_items(nested, Some("result.items"), TriggerOrder::OldestFirst).unwrap()), [1, 2]);
+        assert_eq!(ids(poll_items(nested, Some("result.items"), TriggerOrder::OldestFirst, false).unwrap()), [1, 2]);
         let indexed = r#"{"pages": [{"events": [{"id": 9}]}]}"#;
-        assert_eq!(ids(poll_items(indexed, Some("pages.0.events"), TriggerOrder::OldestFirst).unwrap()), [9], "a part may be an array's index");
-        assert!(poll_items(r#"{"data": []}"#, Some("data"), TriggerOrder::NewestFirst).unwrap().is_empty());
-        assert!(poll_items("  \n", Some("data"), TriggerOrder::NewestFirst).unwrap().is_empty(), "nothing printed is no item");
+        assert_eq!(ids(poll_items(indexed, Some("pages.0.events"), TriggerOrder::OldestFirst, false).unwrap()), [9], "a part may be an array's index");
+        assert!(poll_items(r#"{"data": []}"#, Some("data"), TriggerOrder::NewestFirst, false).unwrap().is_empty());
+        assert!(poll_items("  \n", Some("data"), TriggerOrder::NewestFirst, false).unwrap().is_empty(), "nothing printed is no item");
         // No items_path: an array or JSON lines as before, turned around when newest first.
-        assert_eq!(ids(poll_items("{\"id\": 2}\n{\"id\": 1}\n", None, TriggerOrder::NewestFirst).unwrap()), [1, 2]);
-        assert_eq!(ids(poll_items("[{\"id\": 1}, {\"id\": 2}]", None, TriggerOrder::OldestFirst).unwrap()), [1, 2]);
+        assert_eq!(ids(poll_items("{\"id\": 2}\n{\"id\": 1}\n", None, TriggerOrder::NewestFirst, false).unwrap()), [1, 2]);
+        assert_eq!(ids(poll_items("[{\"id\": 1}, {\"id\": 2}]", None, TriggerOrder::OldestFirst, false).unwrap()), [1, 2]);
         // What it cannot read fails the poll, saying why.
         let fails = |stdout: &str, path: &str, why: &str| {
-            let said = poll_items(stdout, Some(path), TriggerOrder::OldestFirst).unwrap_err();
+            let said = poll_items(stdout, Some(path), TriggerOrder::OldestFirst, false).unwrap_err();
             assert!(said.contains(why), "{stdout} at {path}: {said}");
         };
         fails(r#"{"object": "list"}"#, "data", "has no `data`");
@@ -907,25 +910,25 @@ mod tests {
         };
         let priming = Taking::Priming { settle: false };
         // The first poll (no cursor): the newest page, e100..e1, all noted,
-        // nothing passed on, the cursor on the newest.
-        let items = poll_items(&page(100, 1), run.items_path.as_deref(), run.order).unwrap();
-        assert_eq!(take_items(&store, &k, &run, items, priming, 1).unwrap(), (Vec::new(), false));
-        assert_eq!(store.start(&k, "", 2).unwrap(), TriggerState { cursor: Some("evt_100".into()), primed: false }, "the newest, not the oldest");
-        // `--ending-before evt_100`: nothing newer, so caught up, with none of the past passed on.
-        let items = poll_items(&page(0, 1), run.items_path.as_deref(), run.order).unwrap();
+        // nothing passed on, the cursor on the newest, and so caught up.
+        let items = poll_items(&page(100, 1), run.items_path.as_deref(), run.order, false).unwrap();
+        assert_eq!(take_items(&store, &k, &run, items, priming, 1).unwrap(), (Vec::new(), true));
+        assert_eq!(store.start(&k, "", 2).unwrap(), TriggerState { cursor: Some("evt_100".into()), primed: true }, "the newest, not the oldest");
+        // `--ending-before evt_100`: nothing newer, and none of the past passed on.
+        let items = poll_items(&page(0, 1), run.items_path.as_deref(), run.order, false).unwrap();
         assert!(items.is_empty());
-        assert_eq!(take_items(&store, &k, &run, items, priming, 3).unwrap(), (Vec::new(), true));
+        assert_eq!(take_items(&store, &k, &run, items, Taking::Live, 3).unwrap(), (Vec::new(), true));
         assert_eq!(store.start(&k, "", 4).unwrap(), TriggerState { cursor: Some("evt_100".into()), primed: true });
         // Three new, listed newest first: all three passed on, oldest first,
         // and the cursor on the newest after this one poll.
-        let items = poll_items(&page(103, 101), run.items_path.as_deref(), run.order).unwrap();
+        let items = poll_items(&page(103, 101), run.items_path.as_deref(), run.order, false).unwrap();
         let (lines, caught_up) = take_items(&store, &k, &run, items, Taking::Live, 5).unwrap();
         assert!(caught_up);
         let passed: Vec<String> = lines.iter().map(|l| serde_json::from_str::<NormalizedTriggerEvent>(l).unwrap().item_id.unwrap()).collect();
         assert_eq!(passed, ["evt_101", "evt_102", "evt_103"]);
         assert_eq!(store.start(&k, "", 6).unwrap().cursor.as_deref(), Some("evt_103"));
         // The same page again passes nothing on twice.
-        let items = poll_items(&page(103, 101), run.items_path.as_deref(), run.order).unwrap();
+        let items = poll_items(&page(103, 101), run.items_path.as_deref(), run.order, false).unwrap();
         assert!(take_items(&store, &k, &run, items, Taking::Live, 7).unwrap().0.is_empty());
         let _ = std::fs::remove_dir_all(data);
     }
@@ -1713,24 +1716,35 @@ printf '\n  ]\n}\n'
         let _ = std::fs::remove_dir_all(data);
     }
 
-    /// `G9`: the hub's word that a profile was let go has this machine forget
-    /// what its triggers keep, where its integration's retention says so.
+    /// `G9`: the hub's word that a profile was let go, said only of an
+    /// integration whose retention has its data go then, has this machine
+    /// forget what its triggers keep: one stopped since before a trigger was
+    /// held to that (`78640` M4) with the rest, and nothing of another
+    /// integration's or profile's.
     #[tokio::test]
     async fn a_profile_let_go_has_its_triggers_state_forgotten_here() {
         let data = scratch("purge-op");
         let store = TriggerStore::open(&data).unwrap();
-        let mut run = trigger_run("ex", &[], TriggerRunKind::Poll);
-        for (routine, purges) in [("rtn_bound", true), ("rtn_free", false)] {
+        let run = trigger_run("ex", &[], TriggerRunKind::Poll);
+        let kept = |routine: &str, purges: bool, integration: &str, profile: &str| {
+            let mut run = run.clone();
             run.how.purge_on_disconnect = purges;
+            (run.integration_id, run.profile_id) = (integration.into(), profile.into());
             let k = TriggerKey::of(routine, &run);
             assert_eq!(resume(&store, &k, &run, 1).unwrap(), TriggerState::default());
             store.record(&k, Some("c1"), &["id:1".into()], true, 1).unwrap();
-        }
+            k
+        };
+        let (integration, profile) = (run.integration_id.as_str(), run.profile_id.as_str());
+        let gone = [kept("rtn_bound", true, integration, profile), kept("rtn_old", false, integration, profile)];
+        let stays = [kept("rtn_other", false, "another-integration", profile), kept("rtn_home", true, integration, "another-profile")];
         let op = |profiles: &[&str]| IntegrationOp::TriggerStatePurge { integration_id: run.integration_id.clone(), profiles: profiles.iter().map(|name| (*name).to_owned()).collect() };
-        for (named, removed) in [(op(&["another"]), 0), (op(&["ipr_1", &run.profile_id]), 1), (op(&[]), 0)] {
+        for (named, removed) in [(op(&["nobody"]), 0), (op(&["ipr_1", profile]), 2), (op(&["ipr_1", profile]), 0)] {
             assert_eq!(runner_for(&data).answer(named).await, IntegrationResult::TriggerStateCleared { removed });
         }
-        assert!(!store.is_seen(&TriggerKey::of("rtn_bound", &run), "id:1").unwrap() && store.is_seen(&TriggerKey::of("rtn_free", &run), "id:1").unwrap());
+        assert!(gone.iter().all(|k| !store.is_seen(k, "id:1").unwrap()) && stays.iter().all(|k| store.is_seen(k, "id:1").unwrap()));
+        assert_eq!(runner_for(&data).answer(op(&[])).await, IntegrationResult::TriggerStateCleared { removed: 1 }, "every profile's");
+        assert!(store.is_seen(&stays[0], "id:1").unwrap(), "another integration's never");
         let _ = std::fs::remove_dir_all(data);
     }
 

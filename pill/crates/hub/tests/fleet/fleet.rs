@@ -92,6 +92,7 @@ fn publish_as(mirror: &Path, version: &str, seq: u64, newest: bool, release: Pub
         node_version: release.node_version.into(),
         schema_version: 0,
         notes: format!("{version} for the test"),
+        installers: Default::default(),
         artifacts: vec![Artifact {
             name: name.clone(),
             os: "linux".into(),

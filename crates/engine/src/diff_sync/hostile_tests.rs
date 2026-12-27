@@ -369,3 +369,17 @@ async fn a_working_tree_only_the_config_names_is_no_checkout() {
         .expect_err("refused");
     assert!(refused.to_string().contains("elsewhere"), "{refused}");
 }
+
+/// `PATH` may name the folder git is started in ahead of the system's.
+#[test]
+fn a_git_planted_in_the_checkout_is_never_run() {
+    let test = "a_git_planted_in_the_checkout_is_never_run";
+    pill_git_confine::testing::with_a_planted_git(module_path!(), test, |planted| {
+        std::fs::write(planted.root.join("a.txt"), "two\n").unwrap();
+        let data = planted.dir.join("data");
+        let repos = Repos::with_worktrees_root(&data, "device-test", data.join("worktrees"));
+        let run = tokio::runtime::Runtime::new().unwrap();
+        let diff = run.block_on(capture_diff(&repos, &planted.root));
+        assert_eq!(paths(&diff.expect("captured")), ["a.txt", "git"]);
+    });
+}

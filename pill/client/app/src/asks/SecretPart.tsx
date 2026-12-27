@@ -10,7 +10,8 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { buildPayload, fieldSpecsOf, payloadText } from "@pill/sync";
+import { buildPayload, entryTitle, fieldSpecsOf, payloadText } from "@pill/sync";
+import type { VaultEntry } from "@pill/sync";
 import { send, the, useRow, useRows } from "../sync";
 import { Ic } from "../ui";
 import { phone } from "../route";
@@ -31,15 +32,18 @@ import { REWRITTEN, isRewrittenRefusal, secretRefusal } from "./refusal";
 import { looksSecret } from "./secretGuard";
 import { NONE_REFUSED, askReach, askerChain, heldFor, offeredSaved, partKeyOf, partSecretsNow, reachAtOf, reconcileMissing, refreshPartSecrets, savedHas, watchPartSecrets } from "./secretNames";
 import type { AskReach, HeldPartSecrets, PartSecrets, Refused } from "./secretNames";
-import { DONE, SAY, aliasHelp, blockedLine, deniedLine, howKeptOf, isTypedSecret, looksLine, onMac, reachDone, secretQuestion, secretSpec, sendingWords, trustLine, whoCanUse, whyNot } from "./secretWords";
+import { DONE, SAY, aliasHelp, blockedLine, deniedLine, howKeptOf, isTypedSecret, looksLine, onMac, reachDone, secretQuestion, secretSpec, sendingWords, trustLine, whoCanUse, whoGains, whyNot } from "./secretWords";
 import { TypedSecretFields } from "../secret-form/TypedSecretFields";
 import { saveWord } from "../secret-form/words";
 import type { TypedSecretHandle } from "../secret-form/TypedSecretFields";
 import { KindChip } from "./SecretKindChip";
 import type { ReachAt } from "./secretWords";
+import { VaultFinder } from "./VaultFinder";
+import { entryOf, vaultEntries, vaultEntry } from "../settings/vaultParts";
+import { vaultLockOn, vaultShut } from "../settings/vaultLock";
+import { suggest } from "../settings/vaultFind";
 import { blockedAsks, moved, registerFill } from "./secretFill";
 import type { Fill } from "./secretFill";
-
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const specOf = (p: Row) => (p.spec ?? {}) as Row;
@@ -47,8 +51,8 @@ const specOf = (p: Row) => (p.spec ?? {}) as Row;
 export { fillSecretInThread, handOverToAsk, hasOpenSecret, isSecretPart, secretAskBlocked } from "./secretFill";
 
 /**
- * Key A on an ask's page with a secret part open: the focus to where the answer is given (the field, the saved one
- * picked, the words), never a send. True when there was one.
+ * Key A on an ask's page with a secret part open: the focus to where the answer is given (the field, the finder's
+ * search, the words), never a send. True when there was one.
  */
 export function focusSecretIn(root: ParentNode): boolean {
   const sec = root.querySelector<HTMLElement>(".um-secret[data-mode]:not([data-mode=sealed])");
@@ -56,7 +60,7 @@ export function focusSecretIn(root: ParentNode): boolean {
   const mode = sec.dataset.mode;
   const at =
     mode === "saved"
-      ? (sec.querySelector<HTMLElement>(".um-secret-pick input:checked") ?? sec.querySelector<HTMLElement>(".um-secret-pick input"))
+      ? sec.querySelector<HTMLElement>(".vfd-f input")
       : mode === "words"
         ? sec.parentElement?.querySelector<HTMLElement>(".um-secret-bar textarea")
         : sec.querySelector<HTMLElement>(".um-secret-in");
@@ -149,6 +153,14 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
     const r = reach();
     return JSON.stringify([r.own, r.sealed, r.newOwner, r.sides]);
   };
+  // A Vault password set or taken off changes how much the hub says of each: read again, and until then no more is drawn of
+  // them than was said (`items`).
+  let lockedThen = untrack(vaultLockOn);
+  createEffect(vaultLockOn, (on) => {
+    if (on === lockedThen) return;
+    lockedThen = on;
+    if (untrack(listKey)) void refreshPartSecrets(askId(), pid(), { force: true });
+  });
   let shownKey = untrack(partKey);
   let watched = "";
   let unwatch: (() => void) | undefined;
@@ -214,6 +226,33 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
   });
   const exists = () => savedHas(secrets(), s().name) && !refused().missing.has(s().name);
   const names = createMemo(() => offeredSaved(secrets(), refused(), s().name, s().kind));
+  /**
+   * The same, each with all the hub said of it, which the finder tells them apart by. With a Vault password on it says their
+   * names and kinds alone, locked or not: unlocked on this screen, what the vault itself was read to hold is said of them.
+   */
+  const items = createMemo((): VaultEntry[] => {
+    const by = new Map(secrets().map((x) => [x.name, x]));
+    const read = vaultLockOn() ? new Map((vaultEntries() ?? []).map((e) => [e.name, e])) : null;
+    // One just set: what was said before it is not drawn while the hub is asked again.
+    const told = (name: string) => (read ? { label: by.get(name)?.told?.label } : by.get(name)?.told);
+    return names().map((name) => read?.get(name) ?? entryOf({ ...told(name), name, kind: by.get(name)?.kind }) ?? { name, kind: "generic" });
+  });
+  /**
+   * Names and kinds are all there is to tell them apart by: shut on this screen, or said by the hub to be locked where this
+   * screen has not heard of the lock (yet, or no more), or reads as one that never unlocks it.
+   */
+  const locked = () => vaultShut() || (!!partData()?.locked && !vaultLockOn());
+  // Unlocked here and not read yet: read once, as the app's own doing, which never keeps the vault open.
+  createEffect(
+    () => vaultLockOn() && !vaultShut() && vaultEntries() === null && names().length > 0,
+    (owed) => {
+      if (owed) vaultEntry(s().name);
+    },
+  );
+  const titleOf = (name: string) => {
+    const e = items().find((x) => x.name === name);
+    return e ? entryTitle(e) : name;
+  };
   /** The asked name is one this ask's work cannot save or use: said so, in place of a field the hub would refuse. Before
    *  the hub's word is in, the copy's reading keeps nothing for no one (sealed, no project of its own): blocked too. */
   const blocked = () => {
@@ -305,26 +344,39 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
       if (pickedNow && !untrack(names).includes(pickedNow)) setPicked("");
     },
   );
-  // A name saved already opens on "Use a saved one", the asked name picked: the answer that changes nothing.
+  // One picked and offered no more (deleted, out of reach, refused): let go, so what is sent is always what is drawn.
+  createEffect(names, (now) => {
+    if (pickedNow && !now.includes(pickedNow)) setPicked("");
+  });
+  // A name saved already opens on the vault, the asked name picked: the answer that changes nothing. One that is only
+  // likely what is asked for opens on the vault too, first in its list, and is never picked for the member.
   createEffect(names, (n) => {
+    // Nothing left to pick from, whoever chose to: a new value is the one way on, and nothing in hand is lost by it.
+    // (Not `setMode`: why the last one picked was refused stays said.)
+    if (!n.length) back = "paste";
+    if (!n.length && modeNow === "saved" && !sealed()) {
+      modeNow = "paste";
+      setModeSig("paste");
+      return;
+    }
     // Never under the member's hand: once a value is in the field, or while Replace asks.
     if (touched || sealed() || untrack(replacing)) return;
     if (n.includes(s().name) && modeNow === "paste") {
       modeNow = "saved";
       setModeSig("saved");
       setPicked(s().name);
-    } else if (!n.length && modeNow === "saved") {
-      modeNow = "paste";
-      setModeSig("paste");
+    } else if (modeNow === "paste" && suggest(untrack(items), s(), 1).length) {
+      modeNow = "saved";
+      setModeSig("saved");
     }
   });
 
   const answerMode = () => (mode() === "saved" ? "saved" : "paste") as "paste" | "saved";
   const ready = () => (mode() === "saved" ? !!picked() : !empty());
-  // The primary's words, a name in the code face: "Save secret", "Replace NAME", "Use NAME", "Choose".
+  // The primary's words: "Save secret", "Replace NAME" (a name in the code face), "Use" what the picked one is called, "Choose".
   const label = (): JSX.Element => {
     if (busy()) return sendingWords(answerMode(), exists());
-    if (answerMode() === "saved") return picked() ? <>Use {code(picked())}</> : SAY.choose;
+    if (answerMode() === "saved") return picked() ? <span class="um-secret-use">{`Use ${titleOf(picked())}`}</span> : SAY.choose;
     return exists() ? <>Replace {code(s().name)}</> : typed() ? saveWord(s().kind) : SAY.save;
   };
   createEffect(
@@ -430,10 +482,8 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
     requestAnimationFrame(() => !gone && setWhy(w));
   };
   const focusMissing = () => {
-    if (modeNow === "saved") {
-      const root = document.getElementById(id);
-      (root?.querySelector<HTMLElement>(".um-secret-pick input:checked") ?? root?.querySelector<HTMLElement>(".um-secret-pick input"))?.focus();
-    } else field?.focus();
+    if (modeNow === "saved") document.getElementById(id)?.querySelector<HTMLElement>(".vfd-f input")?.focus();
+    else field?.focus();
   };
   const press = (e?: Event) => {
     if (busy() || !props.live) return;
@@ -578,24 +628,27 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
       <a class="um-secret-url" href={at.href} target="_blank" rel="noopener noreferrer" aria-label={`${at.host}${at.path}, opens in a new tab`}>
         <Show when={at.path} fallback={end("um-secret-host", at.host)}>
           <span class="um-secret-host">{at.host}</span>
+          {/* Too long for its line, it goes on at its path, never in the middle of a word. */}
+          <wbr />
           {end("um-secret-path", at.path)}
         </Show>
       </a>
     );
   };
-  type F = { k: string; v: JSX.Element; help?: string; long?: boolean };
+  type F = { k: string; v: JSX.Element; help?: string };
   const facts = createMemo((): F[] => {
     const sp = s();
     const kept = sealed() && !inWords() ? str(value().kept) || sp.name : sp.name;
     const open = !sealed();
-    const out: F[] = [{ k: "Name", v: code(kept), help: open && exists() && !blocked() ? SAY.exists : undefined, long: kept.length > 24 }];
+    const out: F[] = [{ k: "Name", v: code(kept), help: open && exists() && !blocked() ? SAY.exists : undefined }];
     if (sp.kind !== "generic") out.push({ k: "Kind", v: <KindChip kind={sp.kind} /> });
-    if (sp.label) out.push({ k: "Label", v: sp.label, long: sp.label.length > 24 });
-    if (sp.service) out.push({ k: "Service", v: sp.service, long: sp.service.length > 24 });
-    if (sp.env && sp.env !== kept) out.push({ k: "Used as", v: <code>{sp.env}</code>, help: inWords() ? undefined : aliasHelp(who()), long: sp.env.length > 24 });
+    if (sp.label) out.push({ k: "Label", v: sp.label });
+    if (sp.service) out.push({ k: "Service", v: sp.service });
+    if (sp.env && sp.env !== kept) out.push({ k: "Used as", v: <code>{sp.env}</code>, help: inWords() || (open && mode() === "saved") ? undefined : aliasHelp(who()) });
     // Never a sentence about a save the hub will refuse: a name this ask cannot reach says so below instead.
-    if (open && mode() !== "words" && !blocked()) out.push({ k: "Who can use it", v: whoCanUse(at(), exists() || mode() === "saved") });
-    if (open && sp.setup) out.push({ k: "Get one at", v: link(), long: true });
+    const gains = mode() === "saved" ? whoGains(at()) : whoCanUse(at(), exists());
+    if (open && mode() !== "words" && !blocked() && gains) out.push({ k: "Who can use it", v: gains });
+    if (open && sp.setup) out.push({ k: "Get one at", v: link() });
     return out;
   });
 
@@ -773,7 +826,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
         <dl class="u-facts um-secret-facts">
           <For each={facts()}>
             {(f) => (
-              <div class={f.long ? "long" : undefined}>
+              <div>
                 <dt>{f.k}</dt>
                 <dd>{f.v}</dd>
                 <Show when={f.help}>
@@ -797,14 +850,22 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
               value={segValue()}
               disabled={busy()}
               options={[
-                { value: "paste", name: SAY.pasteOne },
                 { value: "saved", name: SAY.useSaved },
+                { value: "paste", name: SAY.pasteOne },
               ]}
               onChange={(v) => {
                 touched = true;
                 setMode(v);
               }}
             />
+          </Show>
+          {/* Locked, and answered with not a name: that there may be some, never that there are none. Not before the answer is
+              in, nor where it names some and none is of the kind asked for. */}
+          <Show when={locked() && !!partData() && !secrets().length && mode() !== "words"}>
+            <p class="u-note um-secret-shut" role="status">
+              <Ic i="i-lock" class="u-ic" />
+              <span>{SAY.locked}</span>
+            </p>
           </Show>
           <div hidden={mode() !== "paste" || typed()}>
             <SealedSecretField
@@ -849,36 +910,23 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
             </div>
           </Show>
           <Show when={names().length > 0}>
-            <fieldset class="um-secret-pick" hidden={mode() !== "saved"} disabled={busy()}>
-              <legend class="u-sr">{SAY.savedLegend}</legend>
-              <For each={names()}>
-                {(n) => (
-                  <label class="um-secret-o">
-                    <input
-                      type="radio"
-                      name={`${id}-pick`}
-                      value={n}
-                      checked={picked() === n}
-                      onChange={() => {
-                        touched = true;
-                        setPicked(n);
-                        setErr("");
-                        setWhyShown(false);
-                      }}
-                    />
-                    <span class="um-secret-ot">
-                      <b>{n}</b>
-                      <Show when={n === s().name}>
-                        <span class="um-secret-x">{SAY.asked}</span>
-                      </Show>
-                    </span>
-                    <Show when={phone()}>
-                      <Ic i="i-check" class="u-ic um-secret-ok" />
-                    </Show>
-                  </label>
-                )}
-              </For>
-            </fieldset>
+            <div class="um-secret-pick" hidden={mode() !== "saved"}>
+              <VaultFinder
+                id={`${id}-v`}
+                entries={items()}
+                ask={s()}
+                picked={picked()}
+                busy={busy()}
+                inline={props.inline}
+                namesOnly={locked()}
+                onPick={(n) => {
+                  touched = true;
+                  setPicked(n);
+                  setErr("");
+                  setWhyShown(false);
+                }}
+              />
+            </div>
           </Show>
           <Show when={mode() !== "words"}>
             <p class="u-note um-secret-trust">

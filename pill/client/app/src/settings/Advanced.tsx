@@ -1,6 +1,7 @@
 // "Advanced": what a section of Settings or a sheet rarely needs, shut until asked for (dec_01MAF7DBMNG9TETBV58MMXEAJN).
-// One quiet pill that opens its rows in place, flat on the ground it stands on. The search of Settings opens the one a
-// row it found is in (`openAdvanced`) before it brings the row into view.
+// It opens its rows in place: a row like those over it in Settings (`AdvancedRow`), one quiet pill in a role's page and
+// sheet (`Advanced`). The search of Settings opens the one a row it found is in (`openAdvanced`) before it brings the row
+// into view.
 
 import { Show, createEffect, createSignal, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
@@ -15,16 +16,24 @@ const [asked, setAsked] = createSignal<string | null>(null, { ownedWrite: true }
 /** Opens the Advanced part `id`, now or as its page is drawn; null lets go of one asked for and never drawn. */
 export const openAdvanced = (id: string | null): void => void setAsked(id);
 
-export function Advanced(props: { id: string; /** The section it is of, for a screen reader where a page has several. */ of?: string; /** What stands in it, said while it is shut. */ says?: string; children: JSX.Element }): JSX.Element {
+/** Whether the Advanced part `id` is open: shut until it is pressed, or a find asks for it. */
+function useOpen(id: () => string) {
   const [open, setOpen] = createSignal(false, { ownedWrite: true });
   createEffect(
-    () => asked() === props.id,
+    () => asked() === id(),
     (wanted) => {
       if (!wanted) return;
       setOpen(true);
       setAsked(null);
     },
   );
+  return [open, setOpen] as const;
+}
+const label = (...words: (string | undefined)[]) => ["Advanced", ...words].filter(Boolean).join(", ");
+
+/** In a role's page and its sheet: a pill. */
+export function Advanced(props: { id: string; /** The section it is of, for a screen reader where a page has several. */ of?: string; /** What stands in it, said while it is shut. */ says?: string; children: JSX.Element }): JSX.Element {
+  const [open, setOpen] = useOpen(() => props.id);
   // The last thing in a sheet opens under its foot: brought up once its rows are drawn. A page's open in view already.
   const press = (e: MouseEvent & { currentTarget: HTMLElement }) => {
     const pane = open() ? null : e.currentTarget.closest<HTMLElement>(".u-sheet-b");
@@ -40,7 +49,7 @@ export function Advanced(props: { id: string; /** The section it is of, for a sc
         id={props.id}
         aria-expanded={open() ? "true" : "false"}
         aria-controls={open() ? `${props.id}-b` : undefined}
-        aria-label={["Advanced", props.of, says()].filter(Boolean).join(", ")}
+        aria-label={label(props.of, says())}
         onClick={press}
       >
         <span>Advanced</span>
@@ -56,6 +65,40 @@ export function Advanced(props: { id: string; /** The section it is of, for a sc
       </Show>
     </div>
   );
+}
+
+/**
+ * In Settings: a row among its section's rows, made of their own parts, so its name, its arrow and its height are theirs
+ * on every frame. `list`: the last line of an `LRows`, its rows (`children`) an `LRows` too; left out, a project page's line.
+ */
+export function AdvancedRow(props: { id: string; of?: string; list?: boolean; children: JSX.Element }): JSX.Element {
+  const [open, setOpen] = useOpen(() => props.id);
+  const inner = () => (
+    <>
+      <button
+        type="button"
+        class={props.list ? "us-row adv-r" : "pjr adv-r"}
+        id={props.id}
+        aria-expanded={open() ? "true" : "false"}
+        aria-controls={open() ? `${props.id}-b` : undefined}
+        aria-label={label(props.of)}
+        onClick={() => setOpen(!open())}
+      >
+        <span class={props.list ? "us-row-t" : "pjr-t"}>
+          <span class={props.list ? "us-row-n" : "pjr-n"}>Advanced</span>
+        </span>
+        <span class={props.list ? "us-row-e" : "pjr-e"}>
+          <Ic i="i-down" class={props.list ? "ic s" : "u-ic"} />
+        </span>
+      </button>
+      <Show when={open()}>
+        <div class="adv-b" id={`${props.id}-b`}>
+          {props.children}
+        </div>
+      </Show>
+    </>
+  );
+  return props.list ? <li class="adv" data-open={open() ? "" : undefined}>{inner()}</li> : <div class="adv" data-open={open() ? "" : undefined}>{inner()}</div>;
 }
 
 /**

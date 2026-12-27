@@ -5952,6 +5952,7 @@ pub(crate) mod tests {
             node_version: String::new(),
             schema_version: 0,
             notes: String::new(),
+            installers: Default::default(),
             artifacts: vec![],
         };
         let text = manifest.render();
@@ -5980,6 +5981,7 @@ pub(crate) mod tests {
             node_version: node_version.into(),
             schema_version: 0,
             notes: String::new(),
+            installers: Default::default(),
             artifacts: vec![],
         };
         let text = manifest.render();

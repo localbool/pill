@@ -1126,6 +1126,7 @@ async fn traded(way: &WayIn, id: &str, flow: &CliFlow, returned: &str, finishing
         token_audiences: Vec::new(),
         allow_issuer_subdomain_audiences: false,
         allow_named_audiences: false,
+        allow_resource_origin_audiences: false,
         registered_redirect: None,
         registered_scopes: Vec::new(),
         bundle_resources: Vec::new(),
@@ -1461,13 +1462,29 @@ async fn deliver(way: &WayIn, spot: &Spot, profile: &str, payload: &BTreeMap<Str
     }
 }
 
+/// Refused, as [`deliver`] would be, where the profile a sign-in is for is no
+/// longer there: removed, renamed or moved ([`super::profile_still_on`]).
+async fn still_on(way: &WayIn, to: &Handing) -> Result<(), String> {
+    let profile: IntegrationProfileId = to.profile.parse().map_err(|_| "the sign-in names no profile")?;
+    let key = (to.spot.node.clone(), to.spot.integration.clone(), to.spot.slug.clone());
+    match way.record.read(move |store| super::profile_still_on(store, &key, Some(&profile), false)).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("the machine could not be given the sign-in: that profile was removed, or moved to another machine".into()),
+        Err(err) => Err(format!("the machine could not be given the sign-in: whether that profile was removed could not be read: {err}")),
+    }
+}
+
 /// [`deliver`], noted first ([`handed`]), every variable of it: what a
 /// machine may hold is always known, and never handed over where it could not
 /// be noted. Once kept, nothing is owed any more in a variable it was handed.
+///
+/// Nothing is noted for a profile no longer there ([`still_on`]): its slug may
+/// be another's by now, whose place it would be noted over.
 async fn hand_over(way: &WayIn, key: &str, to: &Handing, payload: &BTreeMap<String, String>) -> Result<(), String> {
     let flows = &way.remote_mcp_oauth.cli;
     let lock = flows.ledger.at(&to.spot);
     let _one = lock.lock().await;
+    still_on(way, to).await?;
     flows.ledger.change(&way.keys, way.clock.now(), |all| to.entries().iter().for_each(|one| handed::note(all, one)))?;
     deliver(way, &to.spot, &to.profile, payload).await?;
     let kept = flows.ledger.change(&way.keys, way.clock.now(), |all| all.iter_mut().filter(|kept| kept.place.spot() == to.spot && payload.contains_key(&kept.place.env)).for_each(|kept| kept.owed = false));
@@ -1523,9 +1540,10 @@ pub(crate) struct Owed {
 }
 
 /// Everything a profile's machines hold of its sign-in, and what is in each
-/// of `also`, owed back ([`handed`]): to be asked for ([`pay_owed`]), and
-/// asked for again until each machine says it is gone. Where that cannot be
-/// noted, `also` alone, and why.
+/// of `also` that is not another profile's own by now ([`handed::owe`]), owed
+/// back ([`handed`]): to be asked for ([`pay_owed`]), and asked for again
+/// until each machine says it is gone. Where that cannot be noted, all of
+/// `also` alone, and why.
 fn owe(way: &WayIn, integration: &str, profile: &str, also: &[Place]) -> Owed {
     let flows = &way.remote_mcp_oauth.cli;
     flows.forget_marks(&crate::remote_mcp::token_key(integration, Some(profile)));
@@ -3142,9 +3160,16 @@ mod tests {
         let handing = |profile: &str| Handing { spot: Spot { integration: "zoho-cliq".into(), slug: "work".into(), node: node.clone() }, envs: v(&[ENV]), profile: profile.to_owned(), provider: None };
         let payload = |token: &str| BTreeMap::from([(ENV.to_owned(), token.to_owned())]);
 
-        // Removed as its wipe has its turn, and another added under its slug;
-        // a renewal of the removed one comes late.
+        // Removed as a renewal of it waits for a wipe's turn, already noted,
+        // and another added under its slug.
         let turn = files.wipe_turn(&key).await;
+        let old = handing(&keeping.flow.profile_id);
+        let late = {
+            let (way, key, to, payload) = (way.clone(), keeping.key.clone(), old.clone(), payload("at-old"));
+            tokio::spawn(async move { hand_over(&way, &key, &to, &payload).await })
+        };
+        assert!(order(200).await.is_none() && !late.is_finished(), "never ahead of the wipe");
+        assert!(way.remote_mcp_oauth.cli.ledger.read(&way.keys).unwrap().iter().any(|kept| kept.profile == old.profile), "noted before it goes");
         let added = json!({ "name": "integration.profile_add", "args": { "integration_id": "zoho-cliq", "name": "Work", "slug": "work", "capability_tier": "standard", "fields": { "region": "eu", "client_id": "c" } } });
         for (id, command) in [("remove", json!({ "name": "integration.profile_remove", "args": { "profile": keeping.flow.profile_id } })), ("add-again", added)] {
             let member = Actor::Member { member: keeping.flow.member.clone() };
@@ -3152,12 +3177,7 @@ mod tests {
         }
         let again = keeping.hub.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|row| row.integration_id == "zoho-cliq").unwrap();
         assert!(again.id.as_str() != keeping.flow.profile_id && again.slug == "work");
-        let (old, new) = (handing(&keeping.flow.profile_id), handing(again.id.as_str()));
-        let late = {
-            let (way, key, to, payload) = (way.clone(), keeping.key.clone(), old.clone(), payload("at-old"));
-            tokio::spawn(async move { hand_over(&way, &key, &to, &payload).await })
-        };
-        assert!(order(200).await.is_none() && !late.is_finished(), "never ahead of the wipe");
+        let new = handing(again.id.as_str());
         drop(turn);
         let refused = late.await.unwrap().unwrap_err();
         assert!(refused.contains("was removed"), "{refused}");
@@ -3188,8 +3208,32 @@ mod tests {
         files.answered(&node, NodeFrame::IntegrationAnswer(IntegrationAnswer { id: kept.id, result: IntegrationResult::SecretsSaved { saved: v(&[ENV]) } }));
         assert_eq!(handed.await.unwrap(), Ok(()));
         assert_eq!(pay_all(&way, &old.places(), true).await, [(old.spot.clone(), Gave::Back)], "nothing is owed there now");
-        assert!(hand_over(&way, &keeping.key, &old, &payload("at-old")).await.is_err(), "refused once the wipe is over too");
+        // Nor is it owed by an undo of the old one that ends only now.
+        let owed = owe(&way, "zoho-cliq", &old.profile, &old.places());
+        assert!(owed.unnoted.is_none() && pay_owed(&way, &owed).await.is_empty(), "nothing is asked for");
+        let noted = way.remote_mcp_oauth.cli.ledger.read(&way.keys).unwrap();
+        assert!(matches!(&noted[..], [kept] if kept.profile == new.profile && !kept.owed && kept.current), "{noted:?}");
+        // A renewal of the old one that comes only now is refused, and never
+        // noted over the new one's: an undo of it still asks for nothing.
+        let refused = hand_over(&way, &keeping.key, &old, &payload("at-old")).await.unwrap_err();
+        assert!(refused.contains("was removed"), "{refused}");
+        assert_eq!(way.remote_mcp_oauth.cli.ledger.read(&way.keys).unwrap(), noted, "the new one's place still");
+        let owed = owe(&way, "zoho-cliq", &old.profile, &old.places());
+        assert!(owed.unnoted.is_none() && pay_owed(&way, &owed).await.is_empty(), "nothing is asked for");
+        assert_eq!(way.remote_mcp_oauth.cli.ledger.read(&way.keys).unwrap(), noted);
         assert!(order(200).await.is_none(), "the new one's is left as it is");
+
+        // The new one's own secrets cleared: taken back from its machine.
+        let entry = way.custom_plugins.for_owner().get("zoho-cliq").cloned().unwrap();
+        let clearing = {
+            let way = way.clone();
+            tokio::spawn(async move { clear(&way, &entry, &again, &node).await })
+        };
+        let back = order(10_000).await.expect("asked for");
+        assert_eq!(back.op, IntegrationOp::ProfileSecretClear { integration_id: "zoho-cliq".into(), profile: "work".into(), keys: v(&[ENV]) });
+        files.answered(&new.spot.node, NodeFrame::IntegrationAnswer(IntegrationAnswer { id: back.id, result: IntegrationResult::SecretsCleared { cleared: v(&[ENV]) } }));
+        assert_eq!(clearing.await.unwrap(), Ok(None), "gone from its machine");
+        assert!(way.remote_mcp_oauth.cli.ledger.read(&way.keys).unwrap().is_empty());
     }
 
     // ------------------------------------- a profile marked as it renews

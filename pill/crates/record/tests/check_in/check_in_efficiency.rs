@@ -6,8 +6,9 @@
 //!
 //! And what a check-in costs the record's writer: a digest prepared beside
 //! it says what one counted on it would, opens once, only while all it was
-//! counted from stands, and one tick weighs a few projects at most, each in
-//! its turn.
+//! counted from stands; one that cannot be prepared opens without its
+//! digest, never counted on the writer; and one tick weighs a few projects
+//! at most, each in its turn.
 //!
 //! Run with `cargo nextest run -p pill-record --test check_in check_in_efficiency::`.
 
@@ -16,7 +17,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{RecordStore, SqliteStore, CHECK_IN, EVENT_COALESCE_MS, CHECK_IN_LINE, DIGEST_HEAD, DIGEST_MOST_BYTES, TOLD};
+use pill_record::{CheckInRetention, RecordStore, SqliteStore, ASKS_TO_REFRESH_LABEL, CHECK_IN, EVENT_COALESCE_MS, CHECK_IN_LINE, DIGEST_HEAD, DIGEST_MOST_BYTES, TOLD};
 
 /// Every message waiting in the project's threads taken, as a turn would.
 fn drain(w: &mut World, project: &ProjectId) {
@@ -471,11 +472,15 @@ struct Beside {
 
 impl Beside {
     fn new(name: &str) -> Beside {
+        Beside::with(name, |store| store)
+    }
+
+    fn with(name: &str, set: impl FnOnce(SqliteStore) -> SqliteStore) -> Beside {
         let dir = std::env::temp_dir().join(format!("pill-check-in-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("record.db");
-        let store = SqliteStore::open(&path).unwrap().with_check_ins_prepared(std::time::Duration::from_secs(60));
+        let store = set(SqliteStore::open(&path).unwrap().with_check_ins_prepared(std::time::Duration::from_secs(60)));
         let w = World::with(store);
         let reader = SqliteStore::open_reader(&path).unwrap();
         Beside { dir, w, reader }
@@ -678,8 +683,8 @@ fn check_in_preparation_revalidates_changed_project() {
     }
     assert_eq!(check_ins(&b.w, &project).len(), before, "a paused project is not woken");
 
-    // One that never comes back is asked for again, and in the end counted
-    // on the writer: no project waits for good.
+    // One that never comes back is asked for again, and in the end opens
+    // without its digest: no project waits for good.
     let (other, _) = launch(&mut b.w);
     b.w.tick();
     drain(&mut b.w, &other);
@@ -694,6 +699,158 @@ fn check_in_preparation_revalidates_changed_project() {
         }
     }
     assert_eq!((asked, check_ins(&b.w, &other).len()), (5, 1), "five tries, then opened once without");
+    b.done();
+}
+
+/// What makes a check-in prepared be for nothing.
+#[derive(Clone, Copy, Debug)]
+enum ForNothing {
+    /// It could not be prepared.
+    Unprepared,
+    /// A thread is removed each time before it opens.
+    Voided,
+    /// It is not back while it is waited for.
+    Late,
+}
+
+/// A check-in prepared for nothing five times opens on the next tick without
+/// its digest, which the writer never counts: told what is ready, the asks
+/// to refresh and its Horizon check, its beat, delta and retry kept as any
+/// periodic check-in's are. The next one is prepared as ever.
+#[test]
+fn a_check_in_prepared_for_nothing_opens_without_a_digest_counted_on_the_writer() {
+    for (name, how) in [("unprepared", ForNothing::Unprepared), ("voided", ForNothing::Voided), ("late", ForNothing::Late)] {
+        let mut b = Beside::new(name);
+        let (project, hive) = launch(&mut b.w);
+        let mut part = PartKind::Approve.example();
+        part["id"] = "p1".into();
+        let raise = serde_json::json!({ "name": "ask.raise", "args": { "thread": hive, "title": "May we print?", "parts": [part], "context": "A thread asks so its work can go on: this ask is a test fixture." } });
+        b.w.ok(World::agent(&hive), serde_json::from_value(raise).unwrap());
+        let doomed: Vec<ThreadId> = (0..5).map(|n| b.w.discussion(&project, &format!("Notes {n}"))).collect();
+        b.w.tick();
+        // One opens as it should first: a Horizon check counts from it.
+        b.due(&project);
+        b.prepare(&project);
+        b.w.tick();
+        b.w.pass(pill_record::ASK_REFRESH_AGE_MS);
+        b.due(&project);
+        let before = check_ins(&b.w, &project).len();
+        let mut events = Vec::new();
+        for (n, thread) in doomed.into_iter().enumerate() {
+            assert_eq!(check_ins(&b.w, &project).len(), before, "{how:?}: not before the fifth");
+            match how {
+                ForNothing::Unprepared => b.w.store.offer_check_in(project.clone(), None),
+                ForNothing::Voided => {
+                    b.prepare(&project);
+                    b.w.ok(b.w.member(), Command::ThreadRemove(OnThread { thread }.into()));
+                }
+                ForNothing::Late => b.w.pass(MINUTE),
+            }
+            events = b.w.tick();
+            let asked = b.w.store.take_check_ins_wanted();
+            assert_eq!(asked.len(), usize::from(n < 4), "{how:?}: asked for five times in all, {n}");
+        }
+        let beats = events_of(&events, EventKind::ProjectHiveCheckedIn);
+        assert_eq!((beats.len(), &beats[0].detail["opened"]), (1, &serde_json::json!(true)), "{how:?}: {beats:?}");
+        assert_eq!(check_ins(&b.w, &project).len(), before + 1, "{how:?}");
+        let text = told_text(&b.w, &project);
+        assert!(!text.contains(DIGEST_HEAD), "{how:?}: no digest is counted on the writer: {text}");
+        for said in ["Ready, unclaimed, with room: ", "Print the kit", ASKS_TO_REFRESH_LABEL, "May we print?", "Horizon check: due", CHECK_IN_LINE] {
+            assert!(text.contains(said), "{how:?}: `{said}` is told: {text}");
+        }
+        let (row, opened) = (project_row(&b.w, &project), check_in_thread(&b.w, &project).id);
+        assert_eq!((row.hive_beat_at, row.last_check_in_at), (Some(b.w.now), Some(b.w.now)), "{how:?}: its beat is taken");
+        assert_eq!(row.periodic_pending.map(|pending| (pending.thread, pending.asks_to_refresh.len(), pending.horizon_due)), Some((opened, 1, true)), "{how:?}");
+        assert_eq!(row.check_in_shown.len(), 1, "{how:?}");
+
+        // Nothing of it is left: no second one opens, and the next beat's is
+        // prepared and told its digest.
+        assert!(events_of(&b.w.tick(), EventKind::ProjectHiveCheckedIn).is_empty(), "{how:?}");
+        b.due(&project);
+        b.prepare(&project);
+        b.w.tick();
+        assert_eq!(check_ins(&b.w, &project).len(), before + 2, "{how:?}");
+        assert!(told_text(&b.w, &project).contains(DIGEST_HEAD), "{how:?}: {}", told_text(&b.w, &project));
+        b.done();
+    }
+}
+
+/// An event's check-in of the project's, opened as a worker's turn ends and
+/// frees its slot for work that waits.
+fn event_check_in(w: &mut World, project: &ProjectId, workhorse: &RoleId) -> ThreadId {
+    let worker = w.thread_in(project, workhorse, "Worker");
+    run(w, &worker);
+    let before = check_ins(w, project).len();
+    complete(w, &worker);
+    assert_eq!(check_ins(w, project).len(), before + 1, "the premise: the freed slot wakes Hive");
+    check_in_thread(w, project).id
+}
+
+/// The hub clearing away an old check-in of its own, whichever project's,
+/// voids no check-in prepared meanwhile: it moved no wall. Any other thread
+/// removed still does.
+#[test]
+fn a_hidden_worker_removed_voids_no_prepared_check_in() {
+    // Every archived check-in goes on the next tick.
+    let mut b = Beside::with("hidden-removed", |store| store.with_check_in_sweep_ms(0).with_check_in_retention(CheckInRetention { kept_most: Some(0), ..CheckInRetention::default() }));
+    let (project, _) = launch(&mut b.w);
+    let (other, _, workhorse) = launch_with_role(&mut b.w);
+    b.w.ok(b.w.member(), Command::ProjectSetHiveHeartbeat(ProjectSetHiveHeartbeat { project: other.clone(), minutes: Some(0), skip_when_inactive: None }));
+    let notes = b.w.discussion(&other, "Old notes");
+    b.w.tick();
+    let old = event_check_in(&mut b.w, &other, &workhorse);
+    run(&mut b.w, &old);
+    b.due(&project);
+    let prepared = b.reader.prepare_check_in(&project, b.w.now).unwrap();
+    complete(&mut b.w, &old);
+    let removed = b.w.tick();
+    let removed = events_of(&removed, EventKind::ThreadRemoved);
+    assert_eq!((removed.len(), removed[0].row.id.as_str(), &removed[0].detail["hidden"]), (1, old.as_str(), &serde_json::json!(true)), "the premise: it is cleared away meanwhile");
+    b.w.store.offer_check_in(project.clone(), prepared);
+    let before = check_ins(&b.w, &project).len();
+    b.w.tick();
+    assert_eq!(check_ins(&b.w, &project).len(), before + 1, "it opens as it was prepared");
+    assert!(told_text(&b.w, &project).contains(DIGEST_HEAD));
+
+    b.due(&project);
+    b.prepare(&project);
+    let gone = b.w.ok(b.w.member(), Command::ThreadRemove(OnThread { thread: notes }.into()));
+    assert!(events_of(&gone.events, EventKind::ThreadRemoved)[0].detail.get("hidden").is_none(), "the premise");
+    b.w.tick();
+    assert_eq!(check_ins(&b.w, &project).len(), before + 1, "a member's thread removed: prepared again");
+    assert_eq!(b.w.store.take_check_ins_wanted(), vec![project.clone()]);
+    b.done();
+}
+
+/// An event's check-in scored while the periodic one is prepared changes the
+/// project's scorecards alone: what was prepared opens.
+#[test]
+fn an_event_check_in_scored_voids_no_prepared_check_in() {
+    let mut b = Beside::new("scored");
+    let (project, _, workhorse) = launch_with_role(&mut b.w);
+    b.w.tick();
+    let event = event_check_in(&mut b.w, &project, &workhorse);
+    let (start_rev, started_at) = (b.w.store.revision().0, b.w.now);
+    run(&mut b.w, &event);
+    complete(&mut b.w, &event);
+    b.due(&project);
+    b.prepare(&project);
+    let (cards, before) = (project_row(&b.w, &project).check_in_scorecards.len(), check_ins(&b.w, &project).len());
+    b.w.hub(Command::HubCheckInScored(CheckInScored {
+        project: project.clone(),
+        thread: event,
+        started_at,
+        start_rev,
+        tool_calls: 3,
+        read_calls: 2,
+        free_slots_before: 0,
+        outcome: "completed".into(),
+    }))
+    .unwrap();
+    assert_eq!(project_row(&b.w, &project).check_in_scorecards.len(), cards + 1, "the premise: it is scored");
+    b.w.tick();
+    assert_eq!(check_ins(&b.w, &project).len(), before + 1, "it opens as it was prepared");
+    assert!(told_text(&b.w, &project).contains(DIGEST_HEAD));
     b.done();
 }
 

@@ -75,6 +75,7 @@ async function at_(hash, opts = {}) {
   return { R, L, K, A, D };
 }
 const P = (project, screen) => ({ project, screen });
+const J = JSON.stringify;
 /** The app's Back, then its step landed. */
 const backed = (R) => {
   const went = R.back();
@@ -207,6 +208,7 @@ test("the read the filters make: Home's project filter, a project's own scope, t
   assert.deepEqual(all, { limit: 40, kind: "asks", status: "answered", home_only: true, query: "launch venue", since: now - 7 * 86_400_000, cursor: "1:2:ask_x" });
   assert.deepEqual(H.historyArgs({ ...H.DEFAULT_FILTERS, project: "prj_2" }, null, { now }), { limit: 40, project: "prj_2" });
   assert.deepEqual(H.historyArgs({ ...H.DEFAULT_FILTERS, project: "home" }, "prj_1", { now }), { limit: 40, project: "prj_1" }, "a project's list is its own, whatever Home's filter said");
+  assert.deepEqual(H.historyArgs({ ...H.DEFAULT_FILTERS, project: "prj_2" }, "home", { now }), { limit: 40, home_only: true }, "Home's own the same, never a project named home");
   const today = H.sinceOf("today", now);
   assert.ok(today <= now && now - today < 86_400_000, "Today starts at the device's own midnight");
   assert.equal(H.sinceOf("any", now), undefined);
@@ -231,6 +233,58 @@ test("where an entry opens: an ask and a request on the Inbox's screen, a delive
   assert.deepEqual(H.entryOpens({ kind: "access_request", id: "irq_1" }, null), P(null, { kind: "needs", ask: "irq_1" }));
   assert.deepEqual(H.entryOpens({ kind: "notice", id: "ntc_1", deliverable_name: "Q4 budget.xlsx" }, null), P(null, { kind: "needs", notice: "ntc_1" }));
   assert.equal(H.entryOpens({ kind: "notice", id: "ntc_2" }, null), "sheet");
+  // Home's own History opens each in Home's own Inbox.
+  assert.deepEqual(H.entryOpens({ kind: "ask", id: "ask_1" }, "home"), P(null, { kind: "needs", home: true, ask: "ask_1" }));
+  assert.deepEqual(H.entryOpens({ kind: "notice", id: "ntc_1", deliverable_name: "Q4 budget.xlsx" }, "home"), P(null, { kind: "needs", home: true, notice: "ntc_1" }));
+  assert.deepEqual(H.historyPlace("home"), P(null, { kind: "needs", home: true, history: true }));
+  const asked = [];
+  H.openEntry({ kind: "ask", id: "ask_1" }, "home", { ask: (...a) => asked.push(a), go: () => assert.fail("through openAsk"), sheet: () => assert.fail("no sheet") });
+  assert.deepEqual(asked, [["ask_1", { fromList: false, project: null, home: true }]]);
+});
+
+test("Home's own Inbox has addresses of its own: read, written, and Back from what is open in it, after a reload too", async () => {
+  const { R, L, A, D } = await at_("#/");
+  const home = (open = {}) => P(null, { kind: "needs", home: true, ...open });
+  for (const [hash, to] of [
+    ["#/inbox/home", home()],
+    ["#/inbox/home/history", home({ history: true })],
+    ["#/inbox/home/notice/ntc_01", home({ notice: "ntc_01" })],
+    ["#/inbox/home/ask_01", home({ ask: "ask_01" })],
+  ]) {
+    assert.deepEqual(R.parseHash(hash), to, hash);
+    assert.equal(R.hashOf(to), hash);
+    assert.deepEqual(R.parseHash(hash.replace("inbox", "needs")), to, "the older address");
+    if (hash !== "#/inbox/home") assert.deepEqual(R.parentOf(to), home(), `${hash} is under Home's own Inbox`);
+  }
+  assert.equal(R.parentOf(home()), null, "at the top, as every place's Inbox");
+  assert.equal(L.placeLabel(home()), "Inbox");
+  assert.equal(D.isRoot(home()), true);
+  assert.deepEqual(R.parseHash("#/inbox"), P(null, { kind: "needs" }), "every place's says nothing of Home");
+  // In a project there is no Home: neither read nor written.
+  assert.deepEqual(R.parseHash("#/p/prj_1/inbox/home").screen, { kind: "needs", ask: "home" });
+  assert.equal(R.hashOf(P("prj_1", { kind: "needs", home: true })), "#/p/prj_1/inbox");
+  assert.deepEqual(R.parentOf(P("prj_1", { kind: "needs", ask: "ask_01" })), P("prj_1", { kind: "needs" }));
+
+  // An ask opened from its list stays in it, and Back to the list is to that list.
+  R.go(home());
+  flush();
+  A.openAsk("ask_01");
+  flush();
+  assert.equal(location.hash, "#/inbox/home/ask_01");
+  assert.deepEqual(A.listPlace(), home());
+  A.backToList();
+  flush();
+  assert.equal(location.hash, "#/inbox/home");
+  // Named, the Inbox named wins over the one shown: every place's, a project's, Home's own.
+  for (const [opts, hash] of [[{ project: null }, "#/inbox/ask_02"], [{ project: "prj_1" }, "#/p/prj_1/inbox/ask_02"], [{ project: null, home: true }, "#/inbox/home/ask_02"]]) {
+    A.openAsk("ask_02", opts);
+    flush();
+    assert.equal(location.hash, hash, J(opts));
+  }
+  // Opened by its address (a reload): Back with nothing behind it is that Inbox.
+  const again = await at_("#/inbox/home/ask_01");
+  assert.equal(backed(again.R), true);
+  assert.equal(location.hash, "#/inbox/home");
 });
 
 test("each list keeps its filters while the app is open, and pages join without a row twice", () => {
@@ -344,7 +398,7 @@ test("wired on every frame: the Inbox's head on desktop, tablet and phone, Cmd+K
   assert.match(source("search/Search.tsx"), /\["Inbox history", \{ kind: "needs", history: true \}\]/);
   assert.match(source("App.tsx"), /<Match when=\{inboxHistoryActive\(shown\(\)\)\}>[\s\S]{0,200}<InboxHistory\b/);
   assert.match(source("asks/inboxHistory.ts"), /"inbox\.history"|inbox\.history/);
-  assert.match(source("asks/InboxHistory.tsx"), /const where = untrack\(\(\) => \(props\.project === undefined \? place\(\)\.project : props\.project\)\);/, "the project it is given, never the place being moved to");
+  assert.match(source("asks/InboxHistory.tsx"), /const where = untrack\(\(\) => \(props\.project === undefined \? inboxScopeOf\(place\(\)\) : props\.project\)\);/, "the Inbox it is given, never the place being moved to");
   assert.match(source("asks/InboxHistory.tsx"), /read<HistoryPage>\("inbox\.history"/);
   assert.match(source("asks/InboxHistory.tsx"), /openEntry\(e, where, \{ ask: openAsk, go, sheet: openSheet \}\)/, "the page opens through openEntry");
 });

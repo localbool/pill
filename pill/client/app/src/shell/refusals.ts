@@ -58,8 +58,9 @@ const ID_AFTER = /\s*\(\s*[a-z]{2,8}_[0-9A-HJKMNP-TV-Z]{20,}\s*\)/g;
 // never read as code. Its dots and underscores are a file's, not a command's or a field's.
 const PATH = /(^|[\s("'])((?:~|\.{1,2})?\/[^\s,;:)"']+)/g;
 // A stack trace (JavaScript, Python) or a Rust panic. Node's own modules have no file ending (`node:dns:120:26`), and a
-// frame may name its function twice (`at f [as g] (`).
-const STACK = /\bat \S+ (?:\[as [^\]]+\] )?\(|\bnode:[a-z][\w./-]*:\d+|\.[a-z]{1,4}:\d+:\d+|\bpanicked\b|\bbacktrace\b|\btraceback\b/i;
+// frame may name its function twice (`at f [as g] (`). An address is no function: `Could not reach DefectDojo at
+// https://dojo.example.com (ConnectError)` is a sentence.
+const STACK = /\bat (?!https?:\/\/)\S+ (?:\[as [^\]]+\] )?\(|\bnode:[a-z][\w./-]*:\d+|\.[a-z]{1,4}:\d+:\d+|\bpanicked\b|\bbacktrace\b|\btraceback\b/i;
 // A command or read name (`role.update`, `places.list`), a field (`at_once`), a code span, JSON, or a stack.
 const DEVELOPER = /[`{}<>[\]]|\b[a-z]+\.[a-z_]+\b|\b[a-z]+_[a-z_]+\b|\b(error|errno|os error|panic|serde|json|unwrap|rpc)\b|::/i;
 
@@ -334,6 +335,9 @@ const LINK_AFTER = /(?<=[.!?)])\s+https?:\/\/\S+\s*$/i;
 // An MCP server's test tool's (`its test tool dia_profiles failed: <what the server said>`, `… did not pass: …`): the
 // same, the tool's name an internal one the row never shows.
 const TEST_FAILED = /^its test (?:tool \S+ (?:failed|did not pass)|failed):\s*/i;
+// What FastMCP puts before a tool's own failure (`Error executing tool get_current_user: Could not reach …`): the
+// tool's name again, an internal one. Taken off so what the tool said can be.
+export const EXEC_TOOL_LEAD = /^error executing tool \S+:\s*/i;
 // The node's other words for its test (`its test timed out after 30s`, `its test tool search answered with no
 // result`): "its" names nothing on the row, the check does.
 const TEST_LEAD = /^its test(?: tool \S+(?= (?:answered|failed|did not pass)\b)|\b(?! tool\b))/i;
@@ -365,8 +369,8 @@ export function checkFailureWords(reason: unknown, fallback: string): string {
   // `TOOL_WORDS_MOST`, and a huge one never slows the reading.
   const given = bodyOff(s(reason).trim().replace(/\s+/g, " ").replace(CLEANUP_AFTER, ""));
   let raw = (given.length > CHECK_RAW_MOST ? given.slice(0, CHECK_RAW_MOST).replace(/\s+\S*$/, "") : given).trim();
-  const tool = TEST_FAILED.test(raw);
-  raw = tool ? raw.replace(TEST_FAILED, "") : raw.replace(TEST_LEAD, "Check").replace(TEST_TOOL_LEAD, "Test tool").replace(MACHINE_LEAD, "Machine");
+  const tool = TEST_FAILED.test(raw) || EXEC_TOOL_LEAD.test(raw);
+  raw = tool ? raw.replace(TEST_FAILED, "").replace(EXEC_TOOL_LEAD, "") : raw.replace(TEST_LEAD, "Check").replace(TEST_TOOL_LEAD, "Test tool").replace(MACHINE_LEAD, "Machine");
   raw = dropDocsLinks(raw).replace(LINK_AFTER, "").trim();
   if (!raw || raw.endsWith(":")) return fallback;
   const said = toolFailureWords(raw, fallback) || fallback;

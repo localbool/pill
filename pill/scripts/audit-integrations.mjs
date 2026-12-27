@@ -2416,6 +2416,15 @@ function writesByName(tool) {
   return words.some((w) => TOOL_WRITES.has(w) || (!reads && TOOL_EITHER.has(w)));
 }
 
+// Tools whose name `writesByName` takes for a write and that only read, each by its built-in's own id and its exact name,
+// as that built-in's AUDIT.md read them: a noun ("upload status"), or a report that is run. One is added once its source
+// or its documentation was read, never for its name; the server's own listing is still held to it at every session
+// (`check_polled_tool`).
+const AUDITED_READS = new Map([
+  ['dev.pill.google-analytics', new Set(['run_realtime_report'])],
+  ['dev.pill.riverside', new Set(['social_get_upload_status'])],
+]);
+
 const TOOL_FIELDS = ['tool_name', 'server_id', 'tool_args', 'empty_text_match', 'error_text_match', 'error_field'];
 
 /** Every text in a trigger's `tool_args`, however deep; `names` gathers the arguments' own names. */
@@ -2449,22 +2458,37 @@ function queryProblem(text, strings) {
   const literal = (piece) => piece.how === 'quoted' || piece.how === 'sql';
   if (!pieces.some(literal)) return null;
   const written = pieces.filter((piece) => piece.text !== undefined).map((piece) => piece.text).join(' ');
-  if (['"""', "'''", '```', '/*'].some((mark) => written.includes(mark))) return 'fills a value in a query that holds a block string or a /* comment: write it without';
-  const open = [null, null];
+  if (['"""', "'''", '```', '/*'].some((mark) => written.includes(mark)) || /\$[\p{L}\p{N}_]*\$/u.test(written)) return 'fills a value in a query that holds a block string, a $$ string or a /* comment: write it without';
+  const COMMENTED = 'has a quote or a value in a line comment (#, // or --), which not every query language reads as one: write it without';
+  // The quote it is within, and whether a line comment began and its line has not ended.
+  let open = null;
+  let comment = false;
   for (const [n, piece] of pieces.entries()) {
     if (piece.text !== undefined) {
-      for (const way of [0, 1]) {
-        let escaped = false;
-        for (const c of piece.text) {
-          if (open[way] === null) { if ('"\'`'.includes(c)) open[way] = c; } else if (escaped) escaped = false;
-          else if (way === 0 && c === '\\') escaped = true;
-          else if (c === open[way]) open[way] = null;
-        }
+      let escaped = false;
+      let last = ' ';
+      for (const c of piece.text) {
+        const quote = '"\'`'.includes(c);
+        if (comment) {
+          if (quote) return COMMENTED;
+          comment = c !== '\n';
+        } else if (open !== null) {
+          if (c === open) {
+            if (escaped) return 'has a backslash before a quote in a string, which query languages read apart: write it another way';
+            open = null;
+          }
+          escaped = c === '\\' && !escaped;
+        } else if (quote) {
+          open = c;
+          escaped = false;
+        } else comment = c === '#' || ((c === '/' || c === '-') && last === c);
+        last = c;
       }
     } else if (literal(piece)) {
+      if (comment) return COMMENTED;
       const [before, after] = [pieces[n - 1], pieces[n + 1]];
       const touches = (before && (before.text === undefined || /[\p{L}\p{N}"'`\\@_]$/u.test(before.text))) || (after && (after.text === undefined || /^["'`\\]/.test(after.text)));
-      if (touches || open.some((quote) => quote !== null)) return 'puts quotes around {quoted:...} or {sql:...}, which bring their own';
+      if (touches || open !== null) return 'puts quotes around {quoted:...} or {sql:...}, which bring their own';
     } else if (piece.cursor) return 'puts {cursor} into a query as it is: write {quoted:cursor} or {sql:cursor}';
     else if (piece.how === 'param' && strings.has(piece.name)) return 'puts a text parameter into a query as it is: write {quoted:<name>} or {sql:<name>}';
   }
@@ -2487,6 +2511,8 @@ function triggerHowProblems(m) {
     if (!diff && (t.items_key_field !== undefined || t.emit_removed === false)) out.push(`${at}: items_key_field and emit_removed go with diff_fields`);
     if (t.items_key_field !== undefined && (!t.items_path || !t.dedupe_key)) out.push(`${at}: items_key_field needs items_path and dedupe_key`);
     if (t.emit_removed === false && !t.dedupe_key) out.push(`${at}: emit_removed goes with a list, told apart by dedupe_key`);
+    if (t.missing_items_empty && (t.kind === 'stream' || !t.items_path)) out.push(`${at}: missing_items_empty goes with a poll's items_path, which an empty answer leaves out`);
+    if (t.missing_items_empty && diff && !t.dedupe_key) out.push(`${at}: missing_items_empty goes with a list, told apart by dedupe_key`);
     if (t.field_allowlist !== undefined) {
       const allowed = (path) => t.field_allowlist.some((one) => path === one || path.startsWith(`${one}.`));
       const filtered = (t.filter_fields ?? []).map((field) => (diff ? (field.startsWith('snapshot.') ? field.slice('snapshot.'.length) : null) : field)).filter(Boolean);
@@ -2527,7 +2553,7 @@ function toolTriggerProblems(m) {
     if (t.command_args?.length || t.empty_exit) out.push(`${at}: an mcp_poll trigger takes no command_args or empty_exit`);
     if (!t.tool_name) out.push(`${at}: an mcp_poll trigger needs tool_name`);
     else if (lists.length && !lists.every((tools) => tools.includes(t.tool_name))) out.push(`${at}: tool_name ${t.tool_name} is not among read_only_tools: a trigger calls only what reads`);
-    else if (!lists.length && writesByName(t.tool_name)) out.push(`${at}: tool_name ${t.tool_name} reads as one that changes something: a trigger calls only a tool that reads`);
+    else if (!lists.length && writesByName(t.tool_name) && !AUDITED_READS.get(m.id)?.has(t.tool_name)) out.push(`${at}: tool_name ${t.tool_name} reads as one that changes something: a trigger calls only a tool that reads`);
     if (servers.length ? !servers.some((s) => s.id === t.server_id) : t.server_id !== undefined) out.push(`${at}: server_id names one of runtime.remote_mcp_servers, and only where there are several`);
     if (!t.cursor_field && !t.dedupe_key && !t.diff_fields?.length) out.push(`${at}: an mcp_poll trigger needs cursor_field, dedupe_key or diff_fields`);
     const names = [];
@@ -5622,6 +5648,24 @@ async function selfTest() {
       ['a cursor from nowhere', asks('stdio_mcp', { tool_args: { q: '{param:q}', after: '{cursor}' } }), 'no cursor_field'],
       ['a cursor beside a parameter', asks('stdio_mcp', { cursor_field: 'at', tool_args: { q: '{param:q} {cursor}' } }), 'fills both'],
     ]) ok(got.some((why) => why.includes(words)), `mcp_poll: ${what} is caught (${got.join('; ')})`);
+    // Names that read as writes and were audited to read: that very tool of that very built-in, and no other.
+    for (const [id, tools] of AUDITED_READS) {
+      const folder = id.slice('dev.pill.'.length);
+      const shipped = JSON.parse(readFileSync(join(ROOT, folder, 'pill-plugin.json'), 'utf8'));
+      const audit = readFileSync(join(ROOT, folder, 'AUDIT.md'), 'utf8');
+      const polls = (tool_name, as = id) => toolTriggerProblems({ ...shipped, id: as, triggers: [{ ...ask, tool_name }] });
+      ok(shipped.id === id && tools.size > 0, `${id} is a built-in with an audited read`);
+      for (const tool of tools) {
+        ok(writesByName(tool), `${id}: ${tool} would be refused by its name alone`);
+        ok(audit.includes(tool), `${id}: its AUDIT.md reads ${tool}`);
+        ok(polls(tool).length === 0, `${id} may poll ${tool} (${polls(tool).join('; ')})`);
+        for (const other of ['dev.pill.linear', 'com.example.reports', 'toString', null]) ok(polls(tool, other).some((why) => why.includes('changes something')), `${tool} is caught under the id ${other}`);
+        for (const near of [tool.toUpperCase(), `${tool}s`, `x_${tool}`, `${tool}_delete`]) ok(polls(near).some((why) => why.includes('changes something')), `${id}: ${near} is caught`);
+      }
+      for (const tool of ['run_report', 'run_funnel_report', 'run_conversions_report', 'run_query', 'run_realtime', 'social_upload', 'social_create_upload', 'social_delete_upload', 'social_publish_post', 'social_cancel_upload_status']) {
+        ok(polls(tool).some((why) => why.includes('changes something')), `${id}: ${tool} is caught`);
+      }
+    }
     ok(toolTriggerProblems({ retention: { purge_on_disconnect: true }, runtime: { mode: 'remote_mcp' }, triggers: [ask] }).length === 0, 'an mcp_poll beside retention passes: what it keeps is purged');
     ok(asks('remote_mcp', { cursor_field: 'at', cursor_start: '1970', tool_args: { q: 'x = {quoted:q} and at > {sql:cursor}' } }).length === 0, 'a literal within a query needs no pattern, and a cursor that starts may stand beside it');
     // How an answer is read and kept, and what fills a query.
@@ -5633,6 +5677,9 @@ async function selfTest() {
     for (const [what, over] of [
       ['nothing said', {}],
       ['every field of one', { accepted_exit_codes: [2], empty_stdout: ['', 'None'], items_path: 'Peer', items_key_field: 'key', emit_removed: false, field_allowlist: ['id', 's', 'spec'], filter_fields: ['change', 'snapshot.spec.name'] }],
+      ['a list left out when it is empty', { items_path: 'rows', missing_items_empty: true }],
+      ['one of events', { diff_fields: undefined, cursor_field: 'at', items_path: 'data.rows', missing_items_empty: true }],
+      ['one a tool answers', { kind: 'mcp_poll', diff_fields: undefined, items_path: 'items', missing_items_empty: true }],
       ['JSON and a query', { command_args: ['q', '--data', '{json:body}', '*[a > {quoted:cursor}]'], json_args: { body: { id: '{param:id}' } }, cursor_start: '1970' }],
     ]) ok(how(over).length === 0, `trigger answers: ${what} passes (${how(over).join('; ')})`);
     for (const [what, over, words] of [
@@ -5641,6 +5688,9 @@ async function selfTest() {
       ['exit codes on a tool', { kind: 'mcp_poll', accepted_exit_codes: [2] }, "poll trigger's alone"],
       ['a map with no path', { items_key_field: 'key' }, 'needs items_path'],
       ['emit_removed on a list of events', { diff_fields: undefined, emit_removed: false }, 'go with diff_fields'],
+      ['an empty list left out of no path', { missing_items_empty: true }, "goes with a poll's items_path"],
+      ['an empty list left out of a stream', { kind: 'stream', diff_fields: undefined, items_path: 'rows', missing_items_empty: true }, "goes with a poll's items_path"],
+      ['an empty list where one thing is watched', { items_path: 'rows', dedupe_key: undefined, missing_items_empty: true }, 'told apart by dedupe_key'],
       ['a watched field it may not read', { field_allowlist: ['id'] }, 'does not name s'],
       ['a filter on a field it may not read', { field_allowlist: ['id', 's'], filter_fields: ['snapshot.key'] }, 'does not name key'],
       ['a literal in quotes', { command_args: ['a == "{quoted:x}"'] }, 'bring their own'],

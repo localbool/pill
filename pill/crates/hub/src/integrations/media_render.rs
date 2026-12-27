@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use pill_proto::integrations_exec::{runs_subcommand, IntegrationTierRules};
 use pill_proto::media_render::{
-    self as mr, CostFigure, MediaCostEstimate, MediaEstimateArgs, MediaProvider, MediaRenderJob, MediaRenderOn, MediaRenderProgress, MediaRenderState, MediaRendersListArgs, MEDIA_RENDER_APPROVE_COMMAND, MEDIA_RENDER_CANCEL_COMMAND,
+    self as mr, CostFigure, ElevenlabsWork, MediaCostEstimate, MediaEstimateArgs, MediaProvider, MediaRenderJob, MediaRenderOn, MediaRenderProgress, MediaRenderState, MediaRendersListArgs, MEDIA_RENDER_APPROVE_COMMAND, MEDIA_RENDER_CANCEL_COMMAND,
     MEDIA_RENDER_UPSERT_COMMAND,
 };
 use pill_proto::wire::ToolSpec;
@@ -350,8 +350,8 @@ pub fn specs() -> Vec<ToolSpec> {
         "provider": provider,
         "operation": text("e.g. `image_to_video`, `render`."),
         "model": text("e.g. `gen4_turbo`, `black-forest-labs/flux-dev`."),
-        "batch_count": int("Outputs at once; default 1."),
-        "duration_s": num("Seconds per output."),
+        "batch_count": int("Outputs, default 1."),
+        "duration_s": num("Output or source seconds."),
         "frame_count": int("Blender frames."),
         "character_count": int("Speech characters."),
         "seconds_per_output": num("GPU seconds per output."),
@@ -949,7 +949,13 @@ fn note_error(way: &WayIn, job: &MediaRenderJob, error: &str) -> MediaRenderJob 
 fn default_media_type(provider: MediaProvider, operation: &str) -> &'static str {
     let op = operation.to_ascii_lowercase();
     match provider {
-        MediaProvider::Elevenlabs => "audio/mpeg",
+        MediaProvider::Elevenlabs => match ElevenlabsWork::of(operation) {
+            ElevenlabsWork::Transcript => "text/plain",
+            ElevenlabsWork::Image => "image/png",
+            ElevenlabsWork::Video | ElevenlabsWork::VideoUpscale | ElevenlabsWork::Lipsync => "video/mp4",
+            // A dub of a video is one: its thread says so (`media_type`).
+            _ => "audio/mpeg",
+        },
         // Blender (Baku) renders 3D stills.
         MediaProvider::Blender => "image/png",
         _ if op.ends_with("image") => "image/png",
@@ -963,6 +969,7 @@ fn default_name(job: &MediaRenderJob) -> String {
         "audio/mpeg" => "mp3",
         "video/mp4" => "mp4",
         "image/png" => "png",
+        "text/plain" => "txt",
         _ => "bin",
     };
     let base: String = job.label.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { ' ' }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1032,8 +1039,10 @@ const METERED_REPLICATE: &[&[&str]] = &[
     &["t", "train"],
 ];
 
-/// Baku's words that render nothing, whatever follows them.
-const BLENDER_READS: &[&str] = &["guide", "describe", "commands", "search", "daemon", "mcp", "help"];
+/// Baku's global flags that take the next word, and those that take none
+/// (`ba-cli/src/args.rs` at v0.6.0).
+const BLENDER_VALUED: &[&str] = &["--session", "--socket", "--token", "--runtime-dir", "--request-key"];
+const BLENDER_SWITCHES: &[&str] = &["--pretty", "-p", "--no-start"];
 
 /// The catalog's marker that an integration's renders go through the render
 /// tools: its provider and the tools to start with. None for any other.
@@ -1042,10 +1051,39 @@ pub fn catalog_marker(integration: &str) -> Option<Value> {
     Some(json!({ "provider": provider.as_str(), "tools": [ESTIMATE_TOOL, START_TOOL] }))
 }
 
+/// Whether an integration's note names the render tools: said only by a hub
+/// that offers them ([`FEATURE`]), as they would be refused on any other.
+pub fn names_render_tools(note: &str) -> bool {
+    note.contains("media_render_")
+}
+
+/// The command a `ba` call runs, as it reads its own arguments: the first
+/// word past its global flags, or the one after `--`. None where another
+/// flag comes first: `ba` refuses those itself and runs nothing.
+fn blender_command(argv: &[String]) -> Option<&str> {
+    let mut words = argv.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        if word == "--" {
+            return words.next();
+        }
+        if BLENDER_VALUED.contains(&word) {
+            words.next();
+            continue;
+        }
+        if word == "-" || !word.starts_with('-') {
+            return Some(word);
+        }
+        let name = word.split_once('=').map_or(word, |(name, _)| name);
+        if !BLENDER_VALUED.contains(&name) && !BLENDER_SWITCHES.contains(&name) {
+            return None;
+        }
+    }
+    None
+}
+
 /// Where a call's command may start: past its leading flags, each read both
-/// as a switch and as taking the next word (`--format json say`). One of
-/// `valued` always takes it.
-fn command_starts(argv: &[String], valued: &[&str]) -> Vec<usize> {
+/// as a switch and as taking the next word (`--format json run`).
+fn command_starts(argv: &[String]) -> Vec<usize> {
     let (mut starts, mut seen, mut left) = (Vec::new(), vec![false; argv.len()], vec![0]);
     while let Some(at) = left.pop() {
         let Some(word) = argv.get(at) else { continue };
@@ -1056,13 +1094,10 @@ fn command_starts(argv: &[String], valued: &[&str]) -> Vec<usize> {
             starts.push(at);
             continue;
         }
-        let takes_next = word.len() > 1 && word != "--" && !word.contains('=');
-        if takes_next {
+        if word.len() > 1 && word != "--" && !word.contains('=') {
             left.push(at + 2);
         }
-        if !(takes_next && valued.contains(&word.as_str())) {
-            left.push(at + 1);
-        }
+        left.push(at + 1);
     }
     starts.sort_unstable();
     starts
@@ -1083,17 +1118,14 @@ fn metered_command(integration: &str, rules: &IntegrationTierRules, argv: &[Stri
         // Used through their MCP tools, never run as a program.
         MediaProvider::Runway | MediaProvider::Elevenlabs => return None,
         MediaProvider::Blender => {
-            let verbs: Vec<&str> = command_starts(argv, &["--session"]).into_iter().map(|at| argv[at].as_str()).collect();
-            if verbs.iter().any(|verb| BLENDER_READS.contains(verb) || verb.starts_with("session.")) {
-                return None;
-            }
-            return verbs.iter().any(|verb| *verb == "render" || verb.starts_with("render.")).then(|| (provider, "render".to_owned()));
+            let command = blender_command(argv)?;
+            return (command == "render" || command.starts_with("render.")).then(|| (provider, "render".to_owned()));
         }
         MediaProvider::Replicate => METERED_REPLICATE,
     };
     let reads = rules.read_only.as_deref().unwrap_or_default();
     let mut found = None;
-    for at in command_starts(argv, &[]) {
+    for at in command_starts(argv) {
         let call = &argv[at..];
         if reads.iter().any(|read| runs_subcommand(call, &read.iter().map(String::as_str).collect::<Vec<_>>())) {
             return None;
@@ -1123,7 +1155,8 @@ fn direct_refusal(provider: MediaProvider, command: &str) -> String {
         "`{provider} {command}` is a metered render, started with `{START_TOOL}`. Nothing ran or was spent. \
          Find the tools with `tool_find` (`family: \"media\"`), price it with `{ESTIMATE_TOOL}`, then call `{START_TOOL}` with `provider: \"{provider}\"`, `operation` and `label`, one of two ways. \
          If it writes a file on this thread's own machine: add these same arguments as `command`, and that file as `output_file_path`. The hub runs it: do not run it yourself. \
-         If it only prints its result, or {provider} is kept on another machine: leave out `command` and `output_file_path`. Once that render is queued or running, not while it waits for approval, run it with `integration_exec` and `output_file`, then report it with `{UPDATE_TOOL}`. \
+         If it only prints its result, or {provider} is kept on another machine: leave out `command` and `output_file_path`. Once that render is queued or running, not while it waits for approval, run it with `integration_exec` and `output_file`, then report it with `{UPDATE_TOOL}` and its `media_type`. \
+         `output_file` keeps only what the program prints (stdout). On another machine it can write only to its run's own folder, deleted when the run ends: have it print its result or a link, or render from a thread on that machine. \
          A `command` with no `output_file_path` tells you at most 4 KiB of what it printed."
     )
 }
@@ -1643,7 +1676,9 @@ mod tests {
             ("blender render.frame --schema", "render"),
             ("blender --session s1 render.frame --out /w/a.png", "render"),
             ("blender --session=s1 render.animation", "render"),
-            ("blender --json --session s1 render.contact_sheet", "render"),
+            ("blender --pretty --session s1 render.contact_sheet", "render"),
+            ("blender --request-key k1 -p --no-start render.sequence", "render"),
+            ("blender --session s1 -- render.frame", "render"),
         ] {
             assert_eq!(metered(line).as_deref(), Some(command), "{line}");
         }
@@ -1663,6 +1698,12 @@ mod tests {
             "blender --session s1 session.ping",
             "blender --session render.frame session.save",
             "blender --session s1 object.add render.frame",
+            // Not a global flag of its own: `ba` refuses the call itself.
+            "blender --json object.add render.frame",
+            "blender --json render.frame",
+            "blender --request-key render.frame session.open",
+            "blender -- object.add render.frame",
+            "blender --session",
             "blender render.frame --help",
             "runway generate_video",
             "github run list",
@@ -1702,10 +1743,12 @@ mod tests {
     fn media_render_direct_refusal_says_the_way_and_no_argument() {
         let (provider, command) = metered_command("replicate", &IntegrationTierRules::default(), &argv("run a/b prompt=a-private-line --save --output-directory /w/out")).unwrap();
         let why = direct_refusal(provider, &command);
-        for said in ["replicate run", "Nothing ran", "family: \"media\"", ESTIMATE_TOOL, START_TOOL, UPDATE_TOOL, "provider: \"replicate\"", "output_file_path"] {
+        for said in ["replicate run", "Nothing ran", "family: \"media\"", ESTIMATE_TOOL, START_TOOL, UPDATE_TOOL, "provider: \"replicate\"", "output_file_path", "its `media_type`", "only what the program prints (stdout)", "its run's own folder, deleted when the run ends", "render from a thread on that machine"] {
             assert!(why.contains(said), "{said}: {why}");
         }
         assert!(!why.contains("a-private-line") && !why.contains("/w/out"), "{why}");
+        // A call from another machine is refused any such path.
+        assert!(!why.to_lowercase().contains("absolute"), "{why}");
     }
 
     /// Only a render of the very thread and provider, queued or running, is
@@ -1760,6 +1803,22 @@ mod tests {
         for spec in &specs {
             assert!(spec.description.ends_with('.'), "{}", spec.name);
             assert_eq!(spec.reads, !WRITE_TOOLS.contains(&spec.name.as_str()), "{}", spec.name);
+        }
+    }
+
+    /// An output reported with no type is what its operation makes.
+    #[test]
+    fn media_render_elevenlabs_outputs_default_to_what_was_made() {
+        for (operation, media_type, name) in [
+            ("text_to_speech", "audio/mpeg", "Turntable.mp3"),
+            ("dubbing", "audio/mpeg", "Turntable.mp3"),
+            ("speech_to_text", "text/plain", "Turntable.txt"),
+            ("text_to_image", "image/png", "Turntable.png"),
+            ("image_to_video", "video/mp4", "Turntable.mp4"),
+        ] {
+            let mut j = job("rnd_A", T1, Some(P1), MediaRenderState::Succeeded, 1);
+            (j.provider, j.operation) = (MediaProvider::Elevenlabs, operation.to_owned());
+            assert_eq!((default_media_type(j.provider, &j.operation), default_name(&j).as_str()), (media_type, name), "{operation}");
         }
     }
 

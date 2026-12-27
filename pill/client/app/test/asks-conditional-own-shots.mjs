@@ -92,8 +92,8 @@ for (const f of FRAMES) {
       await fillSecret(app, part(id, "p2"));
     };
 
-    // One of its kind saved already, as a member has, for another thread: the secret then offers Paste a new one or Use
-    // a saved one.
+    // One of its kind saved already, as a member has, for another thread: the secret then offers From vault
+    // or New value.
     const brunch = rows(app.hub, "thread").find((t) => t.title === "Weekend plans" && !t.project).id;
     const before = raise(app.hub, brunch, "Calendar sign-in", [secretPart("team-calendar", { label: "Team calendar", what: "The calendar's ID and key", service: "Calendar" })]);
     await open(app, before);
@@ -108,7 +108,7 @@ for (const f of FRAMES) {
     await app.until(`(() => { const c = ${card}; c?.scrollIntoView({ block: 'center' }); return !!c?.querySelector('.aop-o'); })()`, 30_000);
     await press(app, `[...${card}.querySelectorAll('button')].find((b) => /Choose/.test(b.textContent))`);
     await waitFor("answered", () => askRow(app.hub, carded)?.state === "answered");
-    await app.until(`!!${field(card, "api_id")} && /Use a saved one/.test(${card}.textContent)`, 20_000);
+    await app.until(`!!${field(card, "api_id")} && /From vault/.test(${card}.textContent)`, 20_000);
     // The answer wakes the thread: shot once its turn is over and has stayed so, the card still there, nothing moving it.
     await app.run(`(() => { window.__calm = 0; const t = setInterval(() => { const w = document.querySelector('.th-word')?.textContent.trim(); window.__calm = w === 'Idle' ? window.__calm + 1 : 0; }, 250); window.__calmStop = () => clearInterval(t); return true; })()`);
     await app.until(`window.__calm >= 20`, 120_000);

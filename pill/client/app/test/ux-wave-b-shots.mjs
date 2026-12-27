@@ -13,6 +13,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { withHubEnv } from "./integrations-live-node.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(here, "../../../target/release/pill-hub");
@@ -86,7 +87,8 @@ async function load(app, mode) {
 
 // ---------- the seeded workspace: every touched screen ----------
 for (const [view, width, height, finger] of VIEWS) {
-  const app = await openApp({ width, height, hover: !finger, scale: 1 });
+  // On any release track, a hub with no Appearance area: UX-37(2) reads General's own row.
+  const app = await withHubEnv({ PILL_HUB_FEATURES: "-appearance_customization" }, () => openApp({ width, height, hover: !finger, scale: 1 }));
   try {
     await prepare(app, width, height, finger);
     const routine = rows(app.hub, "routine").find((r) => r.does?.to?.kind === "same_thread" && r.scope?.kind === "project");

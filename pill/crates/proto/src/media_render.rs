@@ -352,7 +352,8 @@ pub struct MediaEstimateArgs {
     /// Outputs asked for at once; 1 when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_count: Option<u32>,
-    /// Seconds of video or audio per output.
+    /// Seconds of video or audio per output, or of the source an ElevenLabs
+    /// transcript, dub, lipsync, voice change or noise removal is billed by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_s: Option<f64>,
     /// Frames (Blender).
@@ -383,6 +384,10 @@ fn finite(value: Option<f64>, what: &str) -> Result<Option<f64>, String> {
 
 /// The longest output, in seconds of video or audio, an estimate takes.
 pub const MEDIA_DURATION_MOST_S: f64 = 3_600.0;
+/// The longest recording, in seconds, an ElevenLabs estimate billed by its
+/// source takes ([`ElevenlabsWork::by_source`]): 10 hours, the longest it
+/// transcribes.
+pub const MEDIA_SOURCE_MOST_S: f64 = 36_000.0;
 /// The longest one output may take on a GPU, in seconds.
 pub const MEDIA_SECONDS_PER_OUTPUT_MOST: f64 = 86_400.0;
 /// The most frames or characters an estimate takes.
@@ -462,6 +467,107 @@ fn replicate_usd_per_output(model: &str) -> Option<f64> {
     })
 }
 
+/// What an ElevenLabs operation makes, by what it is billed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ElevenlabsWork {
+    /// Text read aloud, by its characters: whatever names nothing below.
+    Speech,
+    SoundEffects,
+    Music,
+    Transcript,
+    Dubbing,
+    Lipsync,
+    /// Voice changing and noise removal.
+    VoiceChange,
+    Image,
+    Video,
+    VideoUpscale,
+}
+
+impl ElevenlabsWork {
+    /// What `operation` names, in whatever case and separators. Work on a
+    /// recording is told first (`dub_video`); of the rest, what is made
+    /// counts before what it is made with or for (`video_with_sound`,
+    /// `music_for_video`).
+    pub fn of(operation: &str) -> ElevenlabsWork {
+        let op: String = operation.chars().map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
+        let has = |parts: &[&str]| parts.iter().any(|part| op.contains(part));
+        // Whole words: `describe` is no `scribe`, `dubstep` no dub.
+        let word = |words: &[&str]| op.split('_').any(|w| words.contains(&w));
+        if word(&["dub", "dubs", "dubbed", "dubbing"]) {
+            return ElevenlabsWork::Dubbing;
+        }
+        if has(&["lipsync", "lip_sync"]) {
+            return ElevenlabsWork::Lipsync;
+        }
+        if has(&["transcri", "speech_to_text"]) || word(&["scribe", "stt"]) {
+            return ElevenlabsWork::Transcript;
+        }
+        if has(&["speech_to_speech", "voice_chang", "change_voice", "isolat", "noise_remov", "remove_noise", "remove_background_noise", "denois"]) {
+            return ElevenlabsWork::VoiceChange;
+        }
+        let made = ["_with_", "_for_"].iter().filter_map(|joint| op.find(joint)).min().map_or(op.as_str(), |at| &op[..at]);
+        Self::made(made).or_else(|| Self::made(&op)).unwrap_or(ElevenlabsWork::Speech)
+    }
+
+    /// What is made from nothing recorded, by `op`'s words. None where it
+    /// names none of them.
+    fn made(op: &str) -> Option<ElevenlabsWork> {
+        let has = |parts: &[&str]| parts.iter().any(|part| op.contains(part));
+        Some(if has(&["text_to_speech", "voiceover", "narrat"]) || op.split('_').any(|w| w == "tts") {
+            ElevenlabsWork::Speech
+        } else if has(&["upscal"]) && has(&["video"]) {
+            ElevenlabsWork::VideoUpscale
+        } else if has(&["to_video", "generate_video", "video_generat", "avatar"]) {
+            ElevenlabsWork::Video
+        } else if has(&["music"]) {
+            ElevenlabsWork::Music
+        } else if has(&["sound", "sfx"]) {
+            ElevenlabsWork::SoundEffects
+        } else if has(&["video"]) {
+            ElevenlabsWork::Video
+        } else if has(&["image"]) {
+            ElevenlabsWork::Image
+        } else {
+            return None;
+        })
+    }
+
+    /// Whether it is billed by how long the recording given to it is.
+    pub fn by_source(self) -> bool {
+        matches!(self, ElevenlabsWork::Transcript | ElevenlabsWork::Dubbing | ElevenlabsWork::Lipsync | ElevenlabsWork::VoiceChange | ElevenlabsWork::VideoUpscale)
+    }
+
+    /// Its lowest and highest credits per second (per image for
+    /// [`ElevenlabsWork::Image`]), as elevenlabs.io/pricing gave them on
+    /// 2026-12-27: apart where each model has a price of its own, which only
+    /// its tools' `estimate_only` tells. None for what `estimate` prices by characters or by
+    /// whether a length was asked for. A dub is priced for one language.
+    fn credit_rate(self, model: Option<&str>) -> Option<(f64, f64)> {
+        Some(match self {
+            ElevenlabsWork::Speech | ElevenlabsWork::SoundEffects | ElevenlabsWork::Music => return None,
+            ElevenlabsWork::Transcript => (330.0 / 60.0, 330.0 / 60.0),
+            ElevenlabsWork::VoiceChange => (1_000.0 / 60.0, 1_000.0 / 60.0),
+            // 3,000 a minute on v1, 13,500 on v2 and v2.5 (the default).
+            ElevenlabsWork::Dubbing if model.is_some_and(|m| m.to_ascii_lowercase().contains("v1")) => (50.0, 50.0),
+            ElevenlabsWork::Dubbing => (225.0, 225.0),
+            // "From 67"; its API's 4K price ($4.95 a minute) at the credits
+            // a dub's ($2.20) comes to.
+            ElevenlabsWork::Lipsync => (67.0, 506.25),
+            ElevenlabsWork::Image => (250.0, 2_650.0),
+            ElevenlabsWork::Video => (234.0, 5_000.0),
+            // "From 1,000": no top is given, so a video's.
+            ElevenlabsWork::VideoUpscale => (1_000.0, 5_000.0),
+        })
+    }
+}
+
+/// ElevenLabs credits in dollars, lowest and highest: about $0.12–$0.30 per
+/// 1,000, by plan.
+fn elevenlabs_usd(low: f64, high: f64) -> (Option<f64>, Option<f64>) {
+    (Some(low / 1000.0 * 0.12), Some(high / 1000.0 * 0.30))
+}
+
 fn money(usd: f64) -> String {
     if usd < 0.01 && usd > 0.0 {
         "<$0.01".to_owned()
@@ -527,7 +633,8 @@ pub fn estimate(args: &MediaEstimateArgs) -> Result<MediaCostEstimate, String> {
     if batch == 0 || batch > MEDIA_BATCH_MOST {
         return Err(format!("`batch_count` is 1 to {MEDIA_BATCH_MOST}"));
     }
-    let duration = bounded_number(args.duration_s, "duration_s", MEDIA_DURATION_MOST_S)?;
+    let by_source = args.provider == MediaProvider::Elevenlabs && ElevenlabsWork::of(&operation).by_source();
+    let duration = bounded_number(args.duration_s, "duration_s", if by_source { MEDIA_SOURCE_MOST_S } else { MEDIA_DURATION_MOST_S })?;
     let per_output = bounded_number(args.seconds_per_output, "seconds_per_output", MEDIA_SECONDS_PER_OUTPUT_MOST)?;
     for (count, what) in [(args.frame_count, "frame_count"), (args.character_count, "character_count")] {
         if count.is_some_and(|n| n > MEDIA_COUNT_MOST) {
@@ -568,28 +675,47 @@ pub fn estimate(args: &MediaEstimateArgs) -> Result<MediaCostEstimate, String> {
             duration_est = Some(if per_image { 20.0 } else { 45.0 + duration.unwrap_or(5.0) * 6.0 });
         }
         MediaProvider::Elevenlabs => {
-            let sfx = op.contains("sound") || op.contains("sfx");
-            let music = op.contains("music");
-            if sfx || music {
-                billing_unit = "credits";
-                let secs = duration.unwrap_or(if music { 30.0 } else { 5.0 });
-                let per = if music { secs * 80.0 } else if args.duration_s.is_some() { secs * 40.0 } else { 200.0 };
-                let c = per * b;
-                credits = Some(c);
-                // About $0.12–$0.30 per 1,000 credits, by plan.
-                usd_min = Some(c / 1000.0 * 0.12);
-                usd_max = Some(c / 1000.0 * 0.30);
-                duration_est = Some(5.0 + secs * 0.5);
-            } else {
-                billing_unit = "chars";
-                let chars = args.character_count.ok_or("`character_count` says how much text an ElevenLabs speech render reads")?;
-                let flash = model.as_deref().is_some_and(|m| m.contains("flash") || m.contains("turbo"));
-                let c = f64::from(chars) * if flash { 0.5 } else { 1.0 } * b;
-                credits = Some(c);
-                usd_min = Some(c / 1000.0 * 0.12);
-                usd_max = Some(c / 1000.0 * 0.30);
-                duration_est = Some(3.0 + f64::from(chars) / 400.0);
+            let work = ElevenlabsWork::of(&op);
+            // Credits for one output, lowest and highest, and its time.
+            let (low, high, takes_s) = match (work, work.credit_rate(model.as_deref())) {
+                (ElevenlabsWork::Image, Some((low, high))) => (low, high, 20.0),
+                (_, Some((low, high))) => {
+                    let secs = match duration.filter(|s| *s > 0.0) {
+                        Some(secs) => secs,
+                        None if work.by_source() => return Err("`duration_s` says how long the recording is: ElevenLabs bills this operation by its source's length".into()),
+                        None => 5.0,
+                    };
+                    let takes_s = match work {
+                        ElevenlabsWork::Transcript => 5.0 + secs * 0.05,
+                        ElevenlabsWork::VoiceChange => 5.0 + secs * 0.5,
+                        ElevenlabsWork::Video => 45.0 + secs * 6.0,
+                        _ => 30.0 + secs,
+                    };
+                    (low * secs, high * secs, takes_s)
+                }
+                (ElevenlabsWork::SoundEffects | ElevenlabsWork::Music, None) => {
+                    let music = work == ElevenlabsWork::Music;
+                    // A length of nothing is none asked for, never free.
+                    let asked = duration.filter(|s| *s > 0.0);
+                    let secs = asked.unwrap_or(if music { 30.0 } else { 5.0 });
+                    let per = if music { secs * 80.0 } else if asked.is_some() { secs * 40.0 } else { 200.0 };
+                    (per, per, 5.0 + secs * 0.5)
+                }
+                (_, None) => {
+                    let chars = args.character_count.ok_or("`character_count` says how much text an ElevenLabs speech render reads: for anything else, name it in `operation` (`transcription`, `dubbing`, `text_to_video`)")?;
+                    let flash = model.as_deref().is_some_and(|m| m.contains("flash") || m.contains("turbo"));
+                    let c = f64::from(chars) * if flash { 0.5 } else { 1.0 };
+                    (c, c, 3.0 + f64::from(chars) / 400.0)
+                }
+            };
+            billing_unit = if work == ElevenlabsWork::Speech { "chars" } else { "credits" };
+            // Its own quote is one model's: no range is shown beside it.
+            if low < high && !args.live_quote.as_ref().is_some_and(|live| live.credits.is_some()) {
+                warnings.push("Rate varies by model · highest shown".into());
             }
+            credits = Some(high * b);
+            (usd_min, usd_max) = elevenlabs_usd(low * b, high * b);
+            duration_est = Some(takes_s);
         }
         MediaProvider::Replicate => {
             match model.as_deref().and_then(replicate_usd_per_output) {
@@ -637,6 +763,11 @@ pub fn estimate(args: &MediaEstimateArgs) -> Result<MediaCostEstimate, String> {
         let max_live = finite(live.usd_max, "live_quote.usd_max")?;
         if credits_live.is_some() || min_live.is_some() || max_live.is_some() {
             source = "provider_live";
+            // ElevenLabs quotes credits alone (`estimate_only`): in dollars
+            // as its table's are.
+            if let (MediaProvider::Elevenlabs, Some(c), None, None) = (args.provider, credits_live, min_live, max_live) {
+                (usd_min, usd_max) = elevenlabs_usd(c, c);
+            }
             credits = credits_live.or(credits);
             usd_min = min_live.or(max_live).or(usd_min);
             usd_max = max_live.or(min_live).or(usd_max);
@@ -816,6 +947,96 @@ mod tests {
 
     fn sfx_args() -> MediaEstimateArgs {
         MediaEstimateArgs { duration_s: Some(1.0), ..args(MediaProvider::Elevenlabs, "sound_effects") }
+    }
+
+    /// What ElevenLabs bills by length or by output is priced so, never by a
+    /// few characters given with it, and waits for a yes.
+    #[test]
+    fn media_render_elevenlabs_work_is_priced_by_its_own_unit() {
+        let eleven = |operation: &str, duration_s: Option<f64>| MediaEstimateArgs { duration_s, character_count: Some(12), ..args(MediaProvider::Elevenlabs, operation) };
+        for (operation, duration_s, credits, usd) in [
+            ("speech_to_text", Some(600.0), 3_300.0, (0.396, 0.99)),
+            ("Transcribe audio", Some(60.0), 330.0, (0.0396, 0.099)),
+            ("dubbing", Some(60.0), 13_500.0, (1.62, 4.05)),
+            ("audio-isolation", Some(60.0), 1_000.0, (0.12, 0.3)),
+            ("speech_to_speech", Some(60.0), 1_000.0, (0.12, 0.3)),
+            ("lipsync", Some(10.0), 5_062.5, (0.0804, 1.5188)),
+            ("text_to_video", Some(8.0), 40_000.0, (0.2246, 12.0)),
+            ("flows video create", None, 25_000.0, (0.1404, 7.5)),
+            ("upscale_video", Some(2.0), 10_000.0, (0.24, 3.0)),
+            ("text_to_image", None, 2_650.0, (0.03, 0.795)),
+        ] {
+            let said = estimate(&eleven(operation, duration_s)).unwrap_or_else(|why| panic!("{operation}: {why}"));
+            assert_eq!((said.credits_est, said.billing_unit.as_str()), (Some(credits), "credits"), "{operation}");
+            assert_eq!((said.usd_min, said.usd_max), (Some(usd.0), Some(usd.1)), "{operation}");
+            assert!(said.requires_confirmation, "{operation}: {said:?}");
+            assert_eq!(said.warnings.is_empty(), !["lipsync", "text_to_video", "flows video create", "upscale_video", "text_to_image"].contains(&operation), "{operation}: {:?}", said.warnings);
+        }
+        // A length of 0 is priced as one left out, never as nothing.
+        for (operation, credits) in [("sound_effects", 200.0), ("music", 2_400.0), ("text_to_video", 25_000.0)] {
+            for duration_s in [None, Some(0.0)] {
+                let said = estimate(&eleven(operation, duration_s)).unwrap();
+                assert_eq!((said.credits_est, said.requires_confirmation), (Some(credits), true), "{operation} {duration_s:?}");
+            }
+        }
+        // Each language of a dub is billed; v1 costs less.
+        let dubs = estimate(&MediaEstimateArgs { batch_count: Some(3), model: Some("dubbing_v1".into()), ..eleven("dubbing", Some(60.0)) }).unwrap();
+        assert_eq!(dubs.credits_est, Some(9_000.0));
+        // No length, or none at all, is never priced as nothing.
+        for operation in ["speech_to_text", "dub_video", "lip-sync", "voice_changer", "noise_removal", "video_upscale"] {
+            for duration_s in [None, Some(0.0)] {
+                let why = estimate(&eleven(operation, duration_s)).unwrap_err();
+                assert!(why.contains("`duration_s`"), "{operation}: {why}");
+            }
+        }
+        // Its own quote is shown, in dollars too; the range still asks.
+        let quoted = estimate(&MediaEstimateArgs { live_quote: Some(LiveQuote { credits: Some(40.0), usd_min: None, usd_max: None }), ..eleven("text_to_video", Some(5.0)) }).unwrap();
+        assert_eq!((quoted.credits_est, quoted.usd_min, quoted.usd_max), (Some(40.0), Some(0.0048), Some(0.012)));
+        assert!(quoted.requires_confirmation && quoted.warnings.is_empty(), "{quoted:?}");
+        // A recording may be longer than an output is.
+        assert!(estimate(&eleven("transcription", Some(MEDIA_SOURCE_MOST_S))).is_ok());
+        assert!(estimate(&eleven("transcription", Some(MEDIA_SOURCE_MOST_S + 1.0))).is_err());
+        assert!(estimate(&eleven("text_to_video", Some(MEDIA_DURATION_MOST_S + 1.0))).is_err());
+    }
+
+    #[test]
+    fn media_render_elevenlabs_operations_are_told_apart() {
+        use ElevenlabsWork::*;
+        for (operation, work) in [
+            ("text_to_speech", Speech),
+            ("TTS", Speech),
+            ("video voiceover", Speech),
+            ("voice_design", Speech),
+            ("sound_effects", SoundEffects),
+            ("text-to-sound-effects", SoundEffects),
+            ("sound_effects_for_video", SoundEffects),
+            ("music", Music),
+            ("music_for_video", Music),
+            ("stt", Transcript),
+            ("creative_transcribe_audio", Transcript),
+            ("dub_video", Dubbing),
+            ("lip_sync_video", Lipsync),
+            ("voice changer", VoiceChange),
+            ("remove_background_noise", VoiceChange),
+            ("image_to_video", Video),
+            ("generate_video_with_sound", Video),
+            ("video_with_sound", Video),
+            ("video with voiceover", Video),
+            ("clip_with_sound", SoundEffects),
+            ("video_with_dubbing", Dubbing),
+            ("dubbed_video", Dubbing),
+            ("dubstep_music", Music),
+            ("describe_image", Image),
+            ("subscribe", Speech),
+            ("scribe_v2", Transcript),
+            ("avatar", Video),
+            ("video-to-music", Music),
+            ("edit_image", Image),
+            ("image_upscale", Image),
+            ("video_upscaling", VideoUpscale),
+        ] {
+            assert_eq!(ElevenlabsWork::of(operation), work, "{operation}");
+        }
     }
 
     #[test]

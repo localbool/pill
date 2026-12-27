@@ -8,7 +8,7 @@
 // holds is what a field says of itself (empty or not, the brand of a card's first digits, the words of its problem).
 // `read()` takes the values once, for the caller to build its payload and send; `wipe()` empties every field at once.
 
-import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { BRAND_NAMES, cardBrand, cardLeast, cardMost, cardNumberProblem, cvvProblem, digitsOf, expiryProblem, formatCardNumber, formatExpiry, luhnOk, parseOtpauth, totpProblem } from "@pill/sync/vault";
 import type { CardBrand, SecretFieldInput, SecretFieldSpec, SecretKind } from "@pill/sync/vault";
@@ -18,7 +18,7 @@ import { Ic } from "./bits";
 export interface TypedSecretHandle {
   /** Every field's value by its key, read now, once. */
   read(): Record<string, string>;
-  /** Every field emptied, and what was said of them. */
+  /** Every field emptied (to what it started with), and what was said of them. */
   wipe(): void;
   /** Problems said under their fields (a press with something missing); the first one takes the focus. */
   show(problems: Record<string, string>): void;
@@ -29,6 +29,8 @@ export interface TypedSecretFieldsProps {
   kind: SecretKind;
   /** A custom secret's fields. */
   fields?: readonly SecretFieldSpec[];
+  /** What a field starts with, by its key: only what is no secret (a one-time code's issuer, its account). */
+  start?: Readonly<Record<string, string>>;
   /** Ids start with it. */
   id: string;
   busy?: boolean;
@@ -145,7 +147,7 @@ export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
       const next = digitsOf(el.value).slice(0, 4);
       if (next !== el.value) el.value = next;
     } else if (f.input === "totp") {
-      // An otpauth link pasted whole: its issuer and account fill their own fields when they are empty.
+      // An otpauth link pasted whole: its issuer and account fill their own fields, where nothing was typed in them.
       const auth = parseOtpauth(el.value);
       setOtp(auth ? { digits: auth.digits, period: auth.period } : null);
       if (auth) {
@@ -154,7 +156,7 @@ export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
           ["account", auth.account],
         ] as const) {
           const other = els.get(k);
-          if (other && !other.value && v) {
+          if (other && (!other.value || other.value === startOf(k)) && v) {
             other.value = v;
             fill(k, true);
           }
@@ -165,6 +167,7 @@ export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
     say(f.key, problemOf(f, el.value, false));
   };
 
+  const startOf = (key: string): string => props.start?.[key] ?? "";
   const handle: TypedSecretHandle = {
     read() {
       const out: Record<string, string> = {};
@@ -172,8 +175,8 @@ export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
       return out;
     },
     wipe() {
-      for (const el of els.values()) {
-        el.value = "";
+      for (const [key, el] of els) {
+        el.value = startOf(key);
         if (el.dataset.masked !== undefined) el.dataset.covered = "";
       }
       setProblems({});
@@ -208,6 +211,9 @@ export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
     const mono = () => f.input === "card_number" || f.input === "totp" || f.input === "secret" || f.input === "cvv" || f.input === "expiry";
     const ref = (el: HTMLInputElement | HTMLTextAreaElement) => {
       els.set(f.key, el);
+      // Once, as it is drawn: a `value` among its attributes would be written again with any other of them, over what is typed.
+      const start = untrack(() => startOf(f.key));
+      if (start) el.value = start;
     };
     const common = () => ({
       id,

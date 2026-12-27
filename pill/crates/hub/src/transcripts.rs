@@ -1011,7 +1011,8 @@ pub struct TriggerPurge {
     /// profile's.
     #[serde(default)]
     pub profiles: Vec<String>,
-    /// The machines that kept the integration's sign-ins as it was let go.
+    /// The machines that kept the integration's sign-ins as it was let go; in
+    /// the second pass, those of them not reached yet.
     #[serde(default)]
     pub nodes: Vec<NodeId>,
     /// Those still to forget it: away as they were asked.

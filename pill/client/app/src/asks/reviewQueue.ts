@@ -10,6 +10,7 @@
 import { createSignal } from "solid-js";
 import type { Row } from "@pill/sync";
 import { fromChannel, groupsOf, nextAfter, queueIds } from "./focusQueue";
+import { inboxScopeOf, isHomeScope, matchesInboxScope, type InboxScopeId } from "./inboxScope";
 import { onAskOpenedFromList, openAsk } from "./openAsk";
 import { place } from "../route";
 
@@ -20,8 +21,8 @@ export type QueueAction = "answered" | "snoozed" | "dismissed";
 export type ReviewQueue = {
   /** Which session this is: a new one each start, kept through the whole session (an answer that lands after a step credits only the session it was sent in). */
   id: number;
-  /** The Inbox it runs over: a project's, or Home's (null). */
-  project: string | null;
+  /** The Inbox it runs over: a project's, Home's own (`HOME_SCOPE`), or every place's (null). */
+  project: InboxScopeId;
   status: "active" | "completed";
   answered: readonly string[];
   snoozed: readonly string[];
@@ -48,12 +49,12 @@ function actedOn(q: ReviewQueue | null): Set<string> {
 // ---- The queue's asks ------------------------------------------------------------------------------------------------
 
 /**
- * The asks that wait, in the Inbox's order: never a channel thread's (ruling 7, `fromChannel`), only `project`'s when one is given, Blocking then
- * Non-blocking (`groupsOf`), each group newest first.
+ * The asks that wait, in the Inbox's order: never a channel thread's (ruling 7, `fromChannel`), only `project`'s when
+ * one is given (Home's own: `HOME_SCOPE`), Blocking then Non-blocking (`groupsOf`), each group newest first.
  */
 export function waitingQueueIds(asks: readonly Row[], askThreads: ReadonlyMap<string, Row>, projectOf: (a: Row) => string | null | undefined, project?: string | null): string[] {
   const listed = asks.filter((a) => !fromChannel(askThreads.get(str(a.thread))));
-  const scoped = project ? listed.filter((a) => projectOf(a) === project) : listed;
+  const scoped = project ? listed.filter((a) => matchesInboxScope(projectOf(a), project)) : listed;
   return queueIds(groupsOf(scoped));
 }
 
@@ -74,11 +75,11 @@ export function registerReviewQueueSource(fn: (project?: string | null) => strin
 export function startReviewQueue(project?: string | null, ids?: readonly string[]): boolean {
   // The Inbox it runs over, decided once: the one named, else the place shown now. Its source, its session and the
   // ask it opens all name the same one, so Queue cleared shows in that Inbox and never leaks into another.
-  const at = project !== undefined ? project : (place().project ?? null);
+  const at = project !== undefined ? project : inboxScopeOf(place());
   const list = [...(ids ?? source?.(at) ?? [])].filter(Boolean);
   if (!list.length) return false;
   setSession({ id: nextSessionId++, project: at, status: "active", answered: [], snoozed: [], dismissed: [], unlanded: [] });
-  openAsk(list[0]!, { fromList: true, project: at });
+  openAsk(list[0]!, { fromList: true, ...(isHomeScope(at) ? { project: null, home: true } : { project: at }) });
   return true;
 }
 
