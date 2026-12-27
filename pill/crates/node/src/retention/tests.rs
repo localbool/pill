@@ -2088,6 +2088,9 @@ fn repository(fake: &Fake, name: &str) -> PathBuf {
     let repo = fake.data.join("repos").join(name);
     std::fs::create_dir_all(repo.join("src")).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
+    // Its files read back as written, where git is set to end lines in CRLF
+    // too (as Git for Windows is).
+    git(&repo, &["config", "core.autocrlf", "false"]);
     std::fs::write(repo.join("page.ts"), "old\n").unwrap();
     std::fs::write(repo.join("src/lib.rs"), "\n").unwrap();
     std::fs::write(repo.join(".gitignore"), "target/\n").unwrap();

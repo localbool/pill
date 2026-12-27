@@ -2071,8 +2071,10 @@ mod tests {
     /// ended with it: never left to be put beside a turn that began.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_copy_being_made_is_cancelled_as_its_time_is_up() {
+        static BEGUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         static ENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         fn until_cancelled(_: &AttachmentMeta, _: &Path, _: Duration, cancel: &Cancel) -> Option<(PathBuf, u64)> {
+            BEGUN.store(true, Ordering::SeqCst);
             let began = std::time::Instant::now();
             while !cancel.cancelled() {
                 assert!(began.elapsed() < Duration::from_secs(20), "never cancelled");
@@ -2089,11 +2091,19 @@ mod tests {
         let mut voice = staged("PTT.ogg", "audio/ogg", &bytes);
         kept.keep(&voice.id, None, &bytes);
         voice.native_preview_max_bytes = Some(9 << 20);
-        let mut message = turn(std::slice::from_ref(&voice), &[]);
-        let came = stage_message_with(&mut message, &thread, &root, kept.fetch(), &mut Stopped::never(), Duration::from_millis(500), until_cancelled).await;
-        let Staged::Done(came, told) = came else { panic!("not stopped") };
-        assert!(came[0].as_ref().unwrap_err().contains("took longer than"), "{came:?}");
-        assert_eq!(told, [PreviewMade { attachment: voice.id.clone(), size: 0 }]);
+        // On a slow machine the time can be up before the copy is begun:
+        // given longer then.
+        for within in [500, 2_000, 8_000].map(Duration::from_millis) {
+            let mut message = turn(std::slice::from_ref(&voice), &[]);
+            let came = stage_message_with(&mut message, &thread, &root, kept.fetch(), &mut Stopped::never(), within, until_cancelled).await;
+            let Staged::Done(came, told) = came else { panic!("not stopped") };
+            assert!(came[0].as_ref().unwrap_err().contains("took longer than"), "{came:?}");
+            assert_eq!(told, [PreviewMade { attachment: voice.id.clone(), size: 0 }]);
+            if BEGUN.load(Ordering::SeqCst) {
+                break;
+            }
+        }
+        assert!(BEGUN.load(Ordering::SeqCst), "never begun");
         let began = std::time::Instant::now();
         while !ENDED.load(Ordering::SeqCst) {
             assert!(began.elapsed() < Duration::from_secs(20), "left running");

@@ -8884,6 +8884,8 @@ mod tests {
             let repo = dir.join("repo");
             std::fs::create_dir_all(repo.join("src")).unwrap();
             git(&repo, &["init", "-q", "-b", "main"]);
+            // Git for Windows turns line ends to CRLF unless told not to.
+            git(&repo, &["config", "core.autocrlf", "false"]);
             std::fs::write(repo.join("page.ts"), "old\n").unwrap();
             std::fs::write(repo.join("src/lib.rs"), "\n").unwrap();
             git(&repo, &["add", "."]);
