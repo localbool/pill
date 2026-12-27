@@ -30,7 +30,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use pill_proto::integrations_exec::{
-    owner_step_error_text, telegram_api_hash_ok, telegram_api_id_ok, telegram_login_url, IntegrationResult, IntegrationRunOutput, IntegrationRunSpec, OwnerStepParsed, OwnerStepPrompt, OwnerStepPromptKind, OwnerStepSessionState, TelegramAuthMode, ISOLATED_HOME, OWNER_STEP_SESSION_MAX_MS,
+    owner_step_error_text, telegram_api_hash_ok, telegram_api_id_ok, telegram_login_url, IntegrationResult, IntegrationRunOutput, IntegrationRunSpec, OwnerStepParsed, OwnerStepPrompt, OwnerStepPromptKind, OwnerStepSessionState, TelegramAuthMode, ISOLATED_HOME, OWNER_STEP_SESSION_MAX_MS, WINDOWS_HOME_ENV,
     TELEGRAM_API_HASH_ENV, TELEGRAM_API_ID_ENV, TELEGRAM_NO_DEFAULT_APP, TELEGRAM_SESSION_STRING_ENV,
 };
 use serde::Deserialize;
@@ -40,7 +40,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::local_import::wipes_of;
 use super::owner_step::{end_group, Answer, NativeSession, IDLE_CHECK, PROFILE_REMOVED};
-use super::{check_uv_python_floor, isolates_home, leader_ended, passthrough_env, private_dir, read_secrets, refused, windows_home_env, Runner, Scratch, DIR, RUNS, UV_TOOLS};
+use super::{check_uv_python_floor, isolates_home, leader_ended, passthrough_env, private_dir, private_dirs_under, read_secrets, refused, windows_home_env, Runner, Scratch, DIR, RUNS, UV_TOOLS};
 use crate::connections::Ends;
 
 /// The driver, as the node ships it.
@@ -423,6 +423,9 @@ fn start(sign_in: &SignIn, path: &std::ffi::OsString, folder: &Path) -> Result<t
     if isolates_home() {
         env.insert(ISOLATED_HOME.0.to_owned(), folder.to_string_lossy().into_owned());
         if cfg!(windows) {
+            for (_, sub) in WINDOWS_HOME_ENV.iter().filter(|(_, sub)| !sub.is_empty()) {
+                private_dirs_under(folder, &sub.join("/"))?;
+            }
             env.extend(windows_home_env(folder, folder).into_iter().map(|(name, at)| (name.to_owned(), at.to_string_lossy().into_owned())));
         }
     } else if let Ok(home) = std::env::var(ISOLATED_HOME.0) {

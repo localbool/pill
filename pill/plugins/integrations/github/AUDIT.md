@@ -379,4 +379,6 @@ Owner directive: an agent reaches everything gh does, through the same gates.
 
 `windows_x86_64` is [gh_2.107.0_windows_amd64.zip](https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_windows_amd64.zip), SHA-256 `c3614688f33174151507c695fecdcf6cb66455106a6c6bcd765d6b1ef71c2135`, computed over the download and equal to the one its publisher gives. The program is `bin/gh.exe`. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
 
+gh's keyring there is Windows Credential Manager, the signed-in person's own, which moving those folders does not move. What Known gaps says of the member's login keychain under Keyring sharing holds of it: a profile's sign-in keeps its token in its own `hosts.yml` and a run is handed that one as `GH_TOKEN`, but a profile with no token of its own runs on gh's own lookup (`ActiveToken`), which finds the person's stored sign-in.
+
 Not yet run on a Windows machine: read from its source, its archive and its imports.

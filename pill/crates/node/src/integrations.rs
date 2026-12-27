@@ -548,6 +548,16 @@ impl Drop for Scratch {
     }
 }
 
+/// A new, empty [`Scratch`] of a run's own, in `root`'s [`RUNS`].
+fn own_scratch(root: &Path) -> Result<Scratch, String> {
+    private_dir(&root.join(RUNS))?;
+    let folder = root.join(RUNS).join(uuid::Uuid::new_v4().simple().to_string());
+    std::fs::create_dir(&folder).map_err(|err| format!("a folder for the run could not be made: {err}"))?;
+    let scratch = Scratch(folder);
+    private_dir(&scratch.0)?;
+    Ok(scratch)
+}
+
 /// Deletes the folder `path` and all in it, following no link: one a run was
 /// let write in, under `root` (`<data>/integrations`). On Windows a confined
 /// run may have shut this user out of what it made there: that is opened up
@@ -1857,7 +1867,8 @@ impl Runner {
     /// ([`Self::missing_interpreter`]), or, on Windows, a library it was
     /// built against is not ([`library_missing`]), which Windows says only
     /// as it starts: run once with `--version` to ask it, its answer and any
-    /// other ending never read. A JAR is never run itself.
+    /// other ending never read, in an empty folder of its own that is its
+    /// home too ([`start_check_env`]). A JAR is never run itself.
     async fn cannot_start(&self, who: &str, program: &str, at: &Path) -> Option<String> {
         if let Some(why) = self.missing_interpreter(who, at).await {
             return Some(why);
@@ -1865,8 +1876,10 @@ impl Runner {
         if !cfg!(windows) || is_jar(program) {
             return None;
         }
-        let env = self.install_env(&BTreeMap::new(), at.parent().unwrap_or(at)).ok()?;
-        let prepared = Prepared { umask: None, program: at.to_path_buf(), args: vec!["--version".into()], env, cwd: std::env::temp_dir(), secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, terminal: false, enter_on: None };
+        let scratch = own_scratch(&self.data.join(DIR)).ok()?;
+        let env = start_check_env(&self.path, &scratch.0, |name| std::env::var(name).ok());
+        let cwd = scratch.0.clone();
+        let prepared = Prepared { umask: None, program: at.to_path_buf(), args: vec!["--version".into()], env, cwd, secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: Some(scratch), terminal: false, enter_on: None };
         let said = library_missing_said(at);
         bounded(&prepared, VERSION_WAIT, 8 * 1024, false).await.err().filter(|why| *why == said)
     }
@@ -1956,6 +1969,12 @@ impl Runner {
         {
             let to = if is_jar(program) { Pointed::Jar } else { Pointed::Program };
             let pointer = format_pointer(to, &root.join(INSTALLS), target).map_err(|why| format!("{program} could not be linked: {why}"))?;
+            // Pointed there already: left as it is, as a link is above. A
+            // server hosted from it is told changed by when this was written
+            // (`mcp_host::program_identity`), and its sessions would end.
+            if there.is_ok_and(|meta| meta.is_file() && meta.len() == pointer.len() as u64) && std::fs::read(&at).is_ok_and(|said| said == pointer.as_bytes()) {
+                return Ok(());
+            }
             std::fs::write(&fresh, pointer).map_err(|err| {
                 let _ = std::fs::remove_file(&fresh);
                 format!("{program} could not be put in place: {err}")
@@ -2458,12 +2477,7 @@ impl Runner {
         }
         // Where no link is made (Windows), Pill's own install is pointed at.
         let pointed = if cfg!(windows) { self.pointed_program(program)? } else { None };
-        let found = pointed.or_else(|| {
-            std::iter::once(self.bin())
-                .chain(sidecar_dir(program))
-                .chain(std::env::split_paths(&self.path).filter(|dir| dir.is_absolute()))
-                .find_map(|dir| crate::setup::runnable_as(dir.join(program)))
-        });
+        let found = pointed.or_else(|| self.found_among(cfg!(windows), program).into_iter().find_map(|dir| crate::setup::runnable_as(dir.join(program))));
         let Some(found) = found else { return Ok(None) };
         let real = std::fs::canonicalize(&found).map_err(|err| format!("{program}: {err}"))?;
         if real.file_name().is_some_and(|name| never_program(&name.to_string_lossy())) {
@@ -2475,18 +2489,55 @@ impl Runner {
         Ok(Some(crate::vm::paths::plain(&real)))
     }
 
+    /// The folders a program is looked for in, in order: Pill's own installs,
+    /// what came with the node, the `PATH`. Pill's installs not on Windows
+    /// (`windows`): all they hold there is pointers, read before
+    /// ([`Self::pointed_program`]), and one left by a removed install of a
+    /// `tool.exe` would by its name be taken for the program.
+    fn found_among(&self, windows: bool, program: &str) -> Vec<PathBuf> {
+        let own = (!windows).then(|| self.bin());
+        own.into_iter().chain(sidecar_dir(program)).chain(std::env::split_paths(&self.path).filter(|dir| dir.is_absolute())).collect()
+    }
+
+    /// Whether the node's own installs ([`Self::bin`]) are there: refused
+    /// where they are a link or a file, or cannot be read, so nothing is
+    /// ever run from where a link leads.
+    fn bin_there(&self) -> Result<bool, String> {
+        match std::fs::symlink_metadata(self.bin()) {
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => Ok(true),
+            Ok(_) => Err("Pill's installs folder is not a folder of its own (a link or a file)".into()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(format!("Pill's installs folder cannot be read: {}", err.kind())),
+        }
+    }
+
     /// The program Pill's own install of `program` points at
     /// ([`format_pointer`]), where no link was made (Windows): none where
     /// nothing is there, what is there is no pointer (a copy an older node
     /// put there, which never ran), or its install is gone. Refused where a
-    /// pointer names anything but a program in one install's version folder.
+    /// pointer names anything but a program in one install's version folder,
+    /// or the folder it is in is not Pill's own ([`Self::bin_there`]).
     /// Built on every platform so it is tested on each.
     fn pointed_program(&self, program: &str) -> Result<Option<PathBuf>, String> {
+        use std::io::Read;
+        if !self.bin_there()? {
+            return Ok(None);
+        }
         let at = self.bin().join(program);
         if !std::fs::symlink_metadata(&at).is_ok_and(|meta| meta.is_file() && meta.len() <= POINTER_MOST) {
             return Ok(None);
         }
-        let Some(text) = read_pointer_file(Pointed::Program, &at, program)?.filter(|text| text.starts_with(Pointed::Program.prefix())) else { return Ok(None) };
+        // Told a pointer by its first bytes, before it must read as text: a
+        // small program copied there is none.
+        let prefix = Pointed::Program.prefix().as_bytes();
+        let mut head = Vec::with_capacity(prefix.len());
+        std::fs::File::open(&at)
+            .and_then(|file| file.take(prefix.len() as u64).read_to_end(&mut head))
+            .map_err(|err| format!("{} {program} cannot be read: {}", Pointed::Program.looked_for(), err.kind()))?;
+        if head != prefix {
+            return Ok(None);
+        }
+        let Some(text) = read_pointer_file(Pointed::Program, &at, program)? else { return Ok(None) };
         if std::fs::symlink_metadata(self.data.join(DIR).join(INSTALLS)).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
             return Ok(None);
         }
@@ -2653,14 +2704,10 @@ impl Runner {
         let Some(name) = jar.strip_prefix("./").filter(|name| !name.contains('/') && program_check(name).is_ok()) else {
             return Err(format!("the pinned JAR {jar:?} of a built-in is a bare file name in its install"));
         };
-        let bin = self.bin();
-        match std::fs::symlink_metadata(&bin) {
-            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
-            Ok(_) => return Err("Pill's installs folder is not a folder of its own (a link or a file)".into()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(format!("Pill's installs folder cannot be read: {}", err.kind())),
+        if !self.bin_there()? {
+            return Ok(None);
         }
-        let at = bin.join(name);
+        let at = self.bin().join(name);
         if std::fs::symlink_metadata(&at).is_err() {
             return Ok(None);
         }
@@ -3279,17 +3326,10 @@ impl Runner {
         // is ever the folder a later unconfined run starts in. Made after
         // the secret and config checks, so a run they refuse leaves nothing
         // behind; one refused later drops it, and with it the folder.
-        let scratch = {
-            private_dir(&root.join(RUNS))?;
-            let folder = root.join(RUNS).join(uuid::Uuid::new_v4().simple().to_string());
-            std::fs::create_dir(&folder).map_err(|err| format!("a folder for the run could not be made: {err}"))?;
-            let scratch = Scratch(folder);
-            private_dir(&scratch.0)?;
-            // The caller's own files, before the folder is granted to the
-            // run in the OS's sandbox: written by the node alone.
-            given.put_in(&scratch.0)?;
-            scratch
-        };
+        let scratch = own_scratch(&root)?;
+        // The caller's own files, before the folder is granted to the run
+        // in the OS's sandbox: written by the node alone.
+        given.put_in(&scratch.0)?;
         let cwd = run_folder.unwrap_or_else(|| scratch.0.clone());
         // Git looks for a repository in the run's folder alone, never one
         // above it, nor above pill's data from a folder below it (the
@@ -4143,7 +4183,7 @@ impl Runner {
         let group = child.id().and_then(|pid| i32::try_from(pid).ok()).filter(|pid| *pid > 0);
         match tokio::time::timeout(DAEMON_GRACE, child.wait()).await {
             Ok(Ok(status)) if status.success() => Ok(None),
-            Ok(Ok(status)) if library_missing(status.code()) => Err(library_missing_said(&prepared.program)),
+            Ok(Ok(status)) if library_missing(status.code(), 0) => Err(library_missing_said(&prepared.program)),
             Ok(Ok(_)) => Err("the helper's local service did not start".into()),
             Ok(Err(err)) => Err(format!("the helper's local service could not be waited for: {err}")),
             Err(_) => Ok(Some((child, group))),
@@ -4298,6 +4338,17 @@ fn passthrough_env_for(windows: bool, path: &OsString, lookup: impl Fn(&str) -> 
 fn windows_home_env(home: &Path, tmp: &Path) -> Vec<(&'static str, PathBuf)> {
     let inside = WINDOWS_HOME_ENV.iter().map(|(name, sub)| (*name, sub.iter().fold(home.to_path_buf(), |at, part| at.join(part))));
     inside.chain(["TEMP", "TMP"].map(|name| (name, tmp.to_path_buf()))).collect()
+}
+
+/// What a release's program is asked whether it starts with on Windows
+/// ([`Runner::cannot_start`]): what a run inherits there, and `folder` for
+/// its home and its temporary files, never the person's.
+fn start_check_env(path: &OsString, folder: &Path, lookup: impl Fn(&str) -> Option<String>) -> BTreeMap<String, String> {
+    let mut env = passthrough_env_for(true, path, lookup);
+    for (name, at) in [(ISOLATED_HOME.0, folder.to_path_buf())].into_iter().chain(windows_home_env(folder, folder)) {
+        env.insert(name.to_owned(), at.to_string_lossy().into_owned());
+    }
+    env
 }
 
 /// The variables `env` sets to `""`, for [`proxied_empty_env_ref`].
@@ -6920,11 +6971,13 @@ async fn bounded_fed(prepared: &Prepared, wait: Duration, cap: usize, keep_group
 /// not a line of it ran.
 const DLL_NOT_FOUND: i32 = 0xC000_0135_u32 as i32;
 
-/// Whether a program that ended with `code` never started, for want of a
-/// library ([`DLL_NOT_FOUND`]). On Windows alone: no other system ends a
-/// program with a code that wide.
-fn library_missing(code: Option<i32>) -> bool {
-    code == Some(DLL_NOT_FOUND)
+/// Whether a program that ended with `code`, having written `wrote` bytes
+/// in all, never started, for want of a library ([`DLL_NOT_FOUND`]). One
+/// that wrote anything did start, and only passes on another's code (`docker
+/// run`, its container's). On Windows alone: no other system ends a program
+/// with a code that wide.
+fn library_missing(code: Option<i32>, wrote: usize) -> bool {
+    code == Some(DLL_NOT_FOUND) && wrote == 0
 }
 
 /// What a program that never started for want of a library says
@@ -7085,9 +7138,6 @@ async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group:
             return Ok(Ended { exit_code: None, stdout: String::new(), stdout_raw: None, stderr: String::new(), truncated: false, duration_ms: elapsed(started), timed_out: true });
         }
     };
-    if library_missing(status.code()) {
-        return Err(library_missing_said(&prepared.program));
-    }
     // The program has ended, so its end of the pipe is closed: the writer
     // ends at once, done or told the pipe is gone. Another failure to write
     // is said by its kind alone, never with what was written.
@@ -7118,6 +7168,9 @@ async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group:
     drain(out).await;
     drain(err).await;
     let ((out, out_total, out_eof), (err, err_total, err_eof)) = (taken(&out_read), taken(&err_read));
+    if library_missing(status.code(), out_total.saturating_add(err_total)) {
+        return Err(library_missing_said(&prepared.program));
+    }
     let link = prepared.link.as_ref();
     let redact = prepared.redact.as_ref();
     let (stdout, stdout_raw, out_cut) = match raw {
@@ -7211,12 +7264,6 @@ async fn bounded_confined(prepared: &Prepared, wait: Duration, cap: usize, stdin
             return Err(format!("{}'s `stdin` could not be written: {kind}", prepared.program.display()));
         }
     }
-    if library_missing(Some(code as i32)) {
-        out_abort.abort();
-        err_abort.abort();
-        run.end().await;
-        return Err(library_missing_said(&prepared.program));
-    }
     // What it left running goes with it: its whole Job, then its grants,
     // its profile and its ledger.
     run.kill();
@@ -7230,6 +7277,9 @@ async fn bounded_confined(prepared: &Prepared, wait: Duration, cap: usize, stdin
     drain(err, err_abort).await;
     run.end().await;
     let ((out, out_total, out_eof), (err, err_total, err_eof)) = (taken(&out_read), taken(&err_read));
+    if library_missing(Some(code as i32), out_total.saturating_add(err_total)) {
+        return Err(library_missing_said(&prepared.program));
+    }
     let link = prepared.link.as_ref();
     let redact = prepared.redact.as_ref();
     let (stdout, stdout_raw, out_cut) = match raw {
@@ -19096,9 +19146,31 @@ mod every_system_tests {
             std::fs::write(bin.join("lean"), &text).unwrap();
             assert_eq!(runner.pointed_program("lean"), Ok(None), "{}", &text[..text.len().min(40)]);
         }
+        // A small copy that is not text: no pointer either. A pointer that is
+        // not text is refused.
+        std::fs::write(bin.join("lean"), b"MZ\x90\x00\xff\xfe").unwrap();
+        assert_eq!(runner.pointed_program("lean"), Ok(None));
+        std::fs::write(bin.join("lean"), b"pill-bin-v1:\xff\xfe").unwrap();
+        assert_eq!(runner.pointed_program("lean").unwrap_err(), "the installed program lean is not in Pill's installs");
+        // Nor is a pointer ever taken for the program itself, by a name that
+        // ends in `.exe`: Pill's installs hold no other thing on Windows.
+        assert!(!runner.found_among(true, "lean.exe").contains(&bin) && runner.found_among(false, "lean").contains(&bin));
         // Removed as any of Pill's own installs is.
         assert_eq!(remove_managed(&bin, "lean"), Ok(true));
         assert_eq!(runner.pointed_program("lean"), Ok(None));
+        // Never read through a folder that is a link, or is no folder.
+        let elsewhere = dir.join("elsewhere-bin");
+        std::fs::rename(&bin, &elsewhere).unwrap();
+        assert_eq!(runner.pointed_program("lean"), Ok(None), "no installs at all");
+        std::fs::write(elsewhere.join("lean"), &pointer).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&elsewhere, &bin).unwrap();
+            assert_eq!(runner.pointed_program("lean").unwrap_err(), "Pill's installs folder is not a folder of its own (a link or a file)");
+            std::fs::remove_file(&bin).unwrap();
+        }
+        std::fs::write(&bin, "x").unwrap();
+        assert_eq!(runner.pointed_program("lean").unwrap_err(), "Pill's installs folder is not a folder of its own (a link or a file)");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -19112,7 +19184,7 @@ mod every_system_tests {
         let names = |windows: bool| passthrough_env_for(windows, &path, all).into_keys().collect::<Vec<_>>();
         let unix = names(false);
         let windows = names(true);
-        assert_eq!(windows.iter().filter(|name| !unix.contains(name)).collect::<Vec<_>>(), ["COMSPEC", "PATHEXT", "PROGRAMDATA", "SYSTEMDRIVE", "SYSTEMROOT", "WINDIR"]);
+        assert_eq!(windows.iter().filter(|name| !unix.contains(name)).collect::<Vec<_>>(), ["COMSPEC", "PATHEXT", "PROGRAMDATA", "PROGRAMFILES", "SYSTEMDRIVE", "SYSTEMROOT", "WINDIR"]);
         assert!(unix.iter().all(|name| windows.contains(name)));
         for never in ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "HOME", "PILL_NODE_TOKEN", "PILL_MASTER_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN"] {
             assert!(!windows.iter().any(|name| name == never), "{never}");
@@ -19139,6 +19211,18 @@ mod every_system_tests {
         }
     }
 
+    /// A release asked whether it starts has nothing of the person's: its
+    /// home and temporary folders are the empty one made for it.
+    #[test]
+    fn a_program_asked_whether_it_starts_has_none_of_the_persons_folders() {
+        let folder = Path::new("runs").join("r1");
+        let env = start_check_env(&OsString::from("p"), &folder, |name| Some(format!("person-{name}")));
+        for name in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"] {
+            assert!(Path::new(&env[name]).starts_with(&folder), "{name}: {}", env[name]);
+        }
+        assert_eq!((env["PATH"].as_str(), env["SYSTEMROOT"].as_str()), ("p", "person-SYSTEMROOT"));
+    }
+
     /// Windows' own `clip.exe` alone, by its full path.
     #[test]
     fn the_windows_clipboard_is_the_systems_own_program() {
@@ -19158,9 +19242,10 @@ mod every_system_tests {
     #[test]
     fn a_program_with_a_library_missing_says_what_to_install() {
         assert_eq!(DLL_NOT_FOUND, -1_073_741_515);
-        assert!(library_missing(Some(-1_073_741_515)));
+        assert!(library_missing(Some(-1_073_741_515), 0));
+        assert!(!library_missing(Some(-1_073_741_515), 1), "it ran: a container's own code, passed on");
         for code in [None, Some(0), Some(1), Some(127), Some(-1), Some(-1_073_741_819)] {
-            assert!(!library_missing(code), "{code:?}");
+            assert!(!library_missing(code, 0), "{code:?}");
         }
         let said = library_missing_said(&Path::new("installs").join("bsk.exe"));
         assert!(said.starts_with("bsk.exe could not start") && said.contains("Visual C++ Redistributable (x64)") && !said.contains("installs"), "{said}");
@@ -19184,11 +19269,18 @@ mod windows_tests {
         std::fs::copy(root.join("System32").join("where.exe"), version.join("pill-example.exe")).unwrap();
         let runner = Runner { data: data.clone(), path: OsString::from(root.join("System32")), clipboard: Clipboard::System, mcp: None };
         runner.link_install("pill-example", &version.join("pill-example.exe")).unwrap();
+        // Installed again as it is: the pointer is not written again, so a
+        // server hosted from it is not told its program changed.
+        let pointer = runner.bin().join("pill-example");
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        std::fs::File::options().write(true).open(&pointer).unwrap().set_modified(old).unwrap();
+        runner.link_install("pill-example", &version.join("pill-example.exe")).unwrap();
+        assert_eq!(std::fs::metadata(&pointer).unwrap().modified().unwrap(), old);
         let found = runner.find("pill-example").unwrap().expect("found where it was installed");
         assert!(found.ends_with(Path::new("1.0").join("pill-example.exe")) && !found.to_string_lossy().starts_with(r"\\?\"), "{}", found.display());
         let run = IntegrationRunSpec { integration_id: "example".into(), profile: "default".into(), program: "pill-example".into(), argv: vec!["cmd".into()], ..IntegrationRunSpec::default() };
         let prepared = runner.prepare(&run, &run.argv, false, false).unwrap();
-        for name in ["SYSTEMROOT", "PATHEXT", "COMSPEC", "SYSTEMDRIVE"] {
+        for name in ["SYSTEMROOT", "PATHEXT", "COMSPEC", "SYSTEMDRIVE", "PROGRAMFILES"] {
             assert!(prepared.env.contains_key(name), "{name}");
         }
         for name in ["USERPROFILE", "APPDATA", "LOCALAPPDATA"] {
@@ -19199,6 +19291,39 @@ mod windows_tests {
         assert_eq!(ended.exit_code, Some(0), "{}{}", ended.stdout, ended.stderr);
         assert!(ended.stdout.to_lowercase().contains("cmd.exe"), "{}", ended.stdout);
         assert!(system_clipboard(&OsString::new()).is_some_and(|(clip, args)| clip.ends_with("clip.exe") && args.is_empty()));
+        // Its install gone, one named as a program is not found either: the
+        // pointer left is never what runs.
+        runner.link_install("pill-example.exe", &version.join("pill-example.exe")).unwrap();
+        assert!(runner.find("pill-example.exe").unwrap().is_some());
+        std::fs::remove_dir_all(&version).unwrap();
+        assert_eq!((runner.find("pill-example.exe"), runner.find("pill-example")), (Ok(None), Ok(None)));
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// A release whose library is not on this PC is said to need it as it is
+    /// installed, at once and with no box waited on: Windows' own
+    /// `where.exe`, a library it names renamed to one no machine has.
+    #[tokio::test]
+    async fn a_release_with_a_library_missing_is_said_not_ready_on_windows() {
+        crate::process::no_load_error_boxes();
+        let data = std::env::temp_dir().join(format!("pill-win-library-{}", uuid::Uuid::new_v4().simple()));
+        let system = PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32");
+        std::fs::create_dir_all(data.join(DIR)).unwrap();
+        let mut bytes = std::fs::read(system.join("where.exe")).unwrap();
+        let (named, renamed) = (b"kernel32.dll", b"pillnone.dll");
+        let at: Vec<usize> = bytes.windows(named.len()).enumerate().filter(|(_, held)| held.eq_ignore_ascii_case(named)).map(|(at, _)| at).collect();
+        assert!(!at.is_empty(), "where.exe names kernel32.dll");
+        for at in at {
+            bytes[at..at + renamed.len()].copy_from_slice(renamed);
+        }
+        let program = data.join("pill-example.exe");
+        std::fs::write(&program, bytes).unwrap();
+        let runner = Runner { data: data.clone(), path: OsString::from(&system), clipboard: Clipboard::System, mcp: None };
+        let started = std::time::Instant::now();
+        assert_eq!(runner.cannot_start("example", "pill-example", &program).await, Some(library_missing_said(&program)));
+        assert!(started.elapsed() < VERSION_WAIT, "no box was waited on");
+        assert_eq!(runner.cannot_start("example", "where", &system.join("where.exe")).await, None);
+        assert_eq!(std::fs::read_dir(data.join(DIR).join(RUNS)).unwrap().count(), 0, "its folder goes with it");
         let _ = std::fs::remove_dir_all(data);
     }
 

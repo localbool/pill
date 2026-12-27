@@ -32,6 +32,24 @@ pub fn mark_for(data: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// Has Windows end a program it cannot load (`0xC0000135`: a library it
+/// needs is not here) as it starts, for this process and every one it starts
+/// from here on. Unasked, it shows a "DLL was not found" box first and the
+/// program ends only once someone answers it: whatever waits on the program
+/// runs out of time and never says why.
+#[cfg(windows)]
+pub fn no_load_error_boxes() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetErrorMode() -> u32;
+        fn SetErrorMode(mode: u32) -> u32;
+    }
+    /// `SEM_FAILCRITICALERRORS`.
+    const FAIL_CRITICAL_ERRORS: u32 = 1;
+    // SAFETY: both take and give plain numbers, and cannot fail.
+    unsafe { SetErrorMode(GetErrorMode() | FAIL_CRITICAL_ERRORS) };
+}
+
 /// The user this process runs as.
 #[cfg(unix)]
 pub fn user() -> u32 {

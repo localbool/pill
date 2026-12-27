@@ -722,10 +722,10 @@ Each variable is set by the first of these that names it:
    profile's own folder on Linux and Windows, and on macOS too with
    `profiles.isolate_home`.) On Windows also where the system is
    (`SYSTEMROOT`, which looking up any host name needs, `WINDIR`,
-   `SYSTEMDRIVE`, `PROGRAMDATA`, `PATHEXT`, `COMSPEC`); `USERPROFILE`,
-   `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP`, which programs there read
-   in place of `HOME` and `TMPDIR`, are the profile's own folders, never
-   the person's.
+   `SYSTEMDRIVE`, `PROGRAMDATA`, `PROGRAMFILES`, `PATHEXT`, `COMSPEC`);
+   `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP`, which
+   programs there read in place of `HOME` and `TMPDIR`, are the profile's
+   own folders, never the person's.
 
 So an override can never move a profile's folders, replace a secret or turn
 telemetry back on.
@@ -795,10 +795,10 @@ which certificates it trusts, or where a profile lives:
   emptied: bare `EDITOR`, `VISUAL`, `PAGER`, `USER`, `LOGNAME`,
   `GEM_HOME`, `GEM_PATH`, `CLASSPATH`, `PILL_THREAD_ID`, Windows' own
   `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE`, `HOMEPATH`,
-  `TEMP`, `TMP`, `SYSTEMROOT`, `WINDIR`, `SYSTEMDRIVE` and `PROGRAMDATA`
-  (on every system: one manifest runs on all), and every name
-  starting `GIT_CONFIG` or `BUN_INSPECT`. A tool's own `*PAGER`, `*EDITOR`
-  or `*VISUAL` (`AWS_PAGER`) is not one of these; see **Values**.
+  `TEMP`, `TMP`, `SYSTEMROOT`, `WINDIR`, `SYSTEMDRIVE`, `PROGRAMDATA` and
+  `PROGRAMFILES` (on every system: one manifest runs on all), and every
+  name starting `GIT_CONFIG` or `BUN_INSPECT`. A tool's own `*PAGER`,
+  `*EDITOR` or `*VISUAL` (`AWS_PAGER`) is not one of these; see **Values**.
 - **Folders pill-node isolates:** `TMPDIR` and `BAKU_RUNTIME_DIR`, which
   the node points into the profile's own folder on every run. Only a
   profile's `config_dir_env` may name one (Blender's `BAKU_RUNTIME_DIR`);

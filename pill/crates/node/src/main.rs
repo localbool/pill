@@ -129,6 +129,9 @@ fn kickstart_node_job() {
 }
 
 fn main() -> anyhow::Result<()> {
+    // Before anything is started: what this node starts inherits it.
+    #[cfg(windows)]
+    pill_node::process::no_load_error_boxes();
     // Started as a harness (`<data>\engine\vm-launch\claude.exe`): its run, in its
     // thread's Isolated VM when it has one.
     #[cfg(windows)]

@@ -215,4 +215,6 @@ Still open: `ps --format json` prints a container's labels, and `logs` prints wh
 
 The archive also holds the engine (`dockerd.exe`, `containerd-shim-runhcs-v1.exe`), never run. With no `credsStore` set the CLI picks `wincred` where `docker-credential-wincred` is on `PATH` (`cli/config/credentials/default_store_windows.go`); `docker login` and `docker logout` stay blocked, as on macOS.
 
+Compose and Buildx come with Docker Desktop, not this archive: the CLI finds them in `%ProgramFiles%\Docker\cli-plugins` (`cli-plugins/manager/manager_windows.go`), which is why a run inherits `PROGRAMFILES`.
+
 Not yet run on a Windows machine: read from its source, its archive and its imports.

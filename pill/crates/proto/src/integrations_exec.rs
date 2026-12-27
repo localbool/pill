@@ -1546,11 +1546,12 @@ pub const GIT_CONFIG_GLOBAL: (&str, &str) = ("GIT_CONFIG_GLOBAL", "config/gitcon
 pub const PASSTHROUGH_ENV: &[&str] = &["PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR"];
 
 /// The ones it inherits on Windows too: where the system is, which Winsock
-/// needs to look up any name (`SYSTEMROOT`), and what runs there by which
-/// extension. None holds anything of the person's or the node's own. Where
+/// needs to look up any name (`SYSTEMROOT`), where programs are installed
+/// for everyone (`PROGRAMFILES`: Docker finds Compose and Buildx by it), and
+/// what runs there by which extension. None holds anything of the person's or the node's own. Where
 /// the person's folders are ([`WINDOWS_HOME_ENV`]) is the profile's, never
 /// inherited.
-pub const WINDOWS_PASSTHROUGH_ENV: &[&str] = &["SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "PROGRAMDATA", "PATHEXT", "COMSPEC"];
+pub const WINDOWS_PASSTHROUGH_ENV: &[&str] = &["SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "PROGRAMDATA", "PROGRAMFILES", "PATHEXT", "COMSPEC"];
 
 /// What a Windows program finds the person's folders by, and where each is
 /// inside the profile's own home ([`ISOLATED_HOME`]), folder by folder: laid
@@ -5681,7 +5682,7 @@ pub const HOST_SET_ENV: &[&str] = &["PILL_THREAD_ID"];
 /// (`ENV_RESERVED_EXTRA`) and the schema's `safe_env_name` list them too.
 pub const NODE_RESERVED_ENV: &[&str] = &[
     "GEM_HOME", "GEM_PATH", "CLASSPATH", "EDITOR", "VISUAL", "PAGER", "USER", "LOGNAME",
-    "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "TEMP", "TMP", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "PROGRAMDATA",
+    "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "TEMP", "TMP", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "PROGRAMDATA", "PROGRAMFILES",
 ];
 
 /// Prefixes [`env_reserved`] refuses, wider than the manifest's: every
