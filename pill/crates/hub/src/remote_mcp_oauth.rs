@@ -2157,7 +2157,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::remote_mcp::{start_authorization, AuthorizationServer, RESPONSE_MOST};
 
-    pub(super) const OWNER: &str = "mem_01ARZ3NDEKTSV4RRFFQ69G5F01";
+    pub(crate) const OWNER: &str = "mem_01ARZ3NDEKTSV4RRFFQ69G5F01";
     const OTHER: &str = "mem_01ARZ3NDEKTSV4RRFFQ69G5F02";
 
     /// A bundle's servers as [`probe_tools`] finds them: each lists two
@@ -3539,6 +3539,8 @@ pub(crate) mod tests {
         /// Between a lowering's turn over and its machines asked for what
         /// they hold.
         Lowered,
+        /// Between a program's renewed sign-in kept and its profile marked.
+        Renewed,
     }
 
     /// What happens there, past every lock: straight to the record or the
@@ -3549,6 +3551,8 @@ pub(crate) mod tests {
         /// The flow of this id called off.
         Stop(String),
         Do(Box<dyn FnOnce(&WayIn) + Send>),
+        /// Waited for there.
+        Wait(futures_util::future::BoxFuture<'static, ()>),
     }
 
     /// `what` happens at the next pass of `seam` with nothing of it yet.
@@ -3570,6 +3574,10 @@ pub(crate) mod tests {
                 }
                 Some(Meanwhile::Do(what)) => {
                     what(way);
+                    return;
+                }
+                Some(Meanwhile::Wait(what)) => {
+                    what.await;
                     return;
                 }
                 Some(Meanwhile::Stop(id)) => {

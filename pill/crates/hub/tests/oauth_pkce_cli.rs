@@ -633,6 +633,47 @@ async fn a_renewal_finds_good_only_what_its_own_refusal_marked() {
     assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"], true);
 }
 
+/// A renewal refused with `invalid_scope` never writes over why a profile is
+/// expired already, however lately it was found so: the next renewal that
+/// works would else find it good past the check that failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scope_refusal_keeps_the_reason_another_check_gave() {
+    const NO: &str = "its check said no";
+    let mut w = World::open("oauth-pkce-invalid-scope-reason").await;
+    for meanwhile in [false, true] {
+        w.sign_in("read_only").await;
+        assert_eq!(w.profile().await.auth_state, ProfileAuthState::Ok);
+        let (record, work) = (w.hub.record.clone(), w.work.clone());
+        let check_fails = async move {
+            let no = pill_proto::Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(work.parse().unwrap(), ProfileAuthState::Expired, Some(NO.into())));
+            record.hub(format!("test-check-said-no:{meanwhile}"), no).await.unwrap();
+        };
+        if meanwhile {
+            // As the provider is asked, after the renewal read the profile.
+            let on = tokio::runtime::Handle::current();
+            *w.zoho.on_refresh.lock().unwrap() = Some(Box::new(move || tokio::task::block_in_place(|| on.block_on(check_fails))));
+        } else {
+            check_fails.await;
+        }
+        w.clock.advance(3_600_000);
+        *w.zoho.refuse_refresh.lock().unwrap() = Some("invalid_scope".into());
+        let said = w.member.done("integration.profile_test", json!({ "integration_id": "zoho-cliq", "profile_id": w.work }))["output"].clone();
+        assert!(said["ok"] == false && said["error"].as_str().unwrap().contains("invalid_scope"), "{said}");
+        let told = w.profile().await;
+        assert_eq!((told.auth_state, told.auth_reason.as_deref()), (ProfileAuthState::Expired, Some(NO)), "meanwhile: {meanwhile}");
+
+        // The scopes allowed again: renewed, and still for its test to pass.
+        *w.zoho.refuse_refresh.lock().unwrap() = None;
+        let asked = w.later("integration.profile_test", json!({ "integration_id": "zoho-cliq", "profile_id": w.work }));
+        w.keeps().await;
+        let row = w.profile().await;
+        assert_eq!((row.auth_state, row.auth_reason.as_deref()), (ProfileAuthState::Expired, Some(NO)), "meanwhile: {meanwhile}");
+        w.probed().await;
+        assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"], true);
+        assert_eq!(w.profile().await.auth_state, ProfileAuthState::Ok);
+    }
+}
+
 /// A renewal refused with `invalid_scope` while a newer sign-in was kept says
 /// nothing of the profile: the refusal was the earlier sign-in's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

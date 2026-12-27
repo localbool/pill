@@ -90,6 +90,10 @@ pub const EXPIRES_MOST_SECS: i64 = 24 * 60 * 60;
 /// The longest the refresher waits after a sign-in's refresh failed, doubling
 /// from [`REFRESH_EVERY`].
 pub const BACKOFF_MOST: Duration = Duration::from_secs(60 * 60);
+/// [`BACKOFF_MOST`] for a refresh refused for its scopes alone
+/// ([`scope_refused`]): the sign-in works again as soon as they are allowed
+/// again, and only a renewal finds that out.
+pub const SCOPE_BACKOFF_MOST: Duration = Duration::from_secs(10 * 60);
 /// What a profile whose refresh was refused is told.
 pub const SIGNED_OUT_REASON: &str = "Sign-in ended, sign in again";
 /// What a profile moved to another machine is told: its sign-in never moves
@@ -249,7 +253,7 @@ pub struct CliFlows {
     ledger: Ledger,
     turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Sign-ins whose refresh failed: how often in a row, and when the
-    /// refresher tries again ([`BACKOFF_MOST`]).
+    /// refresher tries again ([`BACKOFF_MOST`], [`SCOPE_BACKOFF_MOST`]).
     backoff: Mutex<HashMap<String, (u32, Instant)>>,
     /// The flows being finished, by flow id.
     finishes: Mutex<HashMap<String, Finish>>,
@@ -469,16 +473,17 @@ impl CliFlows {
         self.backoff.lock().unwrap_or_else(PoisonError::into_inner).get(key).is_some_and(|(_, next)| now < *next)
     }
 
-    /// A refresh of `key` failed (`ok: false`) or worked: the next try put
-    /// off, doubling from [`REFRESH_EVERY`] to [`BACKOFF_MOST`], or now.
-    fn refreshed(&self, key: &str, ok: bool, now: Instant) {
+    /// A refresh of `key` failed or worked (`failed: None`): the next try put
+    /// off, doubling from [`REFRESH_EVERY`] to the longest `failed` says, or
+    /// now.
+    fn refreshed(&self, key: &str, failed: Option<Duration>, now: Instant) {
         let mut backoff = self.backoff.lock().unwrap_or_else(PoisonError::into_inner);
-        if ok {
+        let Some(most) = failed else {
             backoff.remove(key);
             return;
-        }
+        };
         let failures = backoff.get(key).map_or(0, |(failures, _)| *failures).saturating_add(1);
-        let wait = REFRESH_EVERY.saturating_mul(1u32 << failures.min(6)).min(BACKOFF_MOST);
+        let wait = REFRESH_EVERY.saturating_mul(1u32 << failures.min(6)).min(most);
         backoff.insert(key.to_owned(), (failures, now + wait));
     }
 
@@ -1226,7 +1231,7 @@ async fn keep(way: &WayIn, id: &str, flow: &CliFlow, kept: &RemoteMcpTokens, sco
     gone.extend(before);
     #[cfg(test)]
     crate::remote_mcp_oauth::tests::meanwhile(way, &flow.member, crate::remote_mcp_oauth::tests::Seam::Kept).await;
-    flows.refreshed(&key, true, Instant::now());
+    flows.refreshed(&key, None, Instant::now());
     let to = Handing {
         spot: Spot { integration: flow.integration_id.clone(), slug: flow.slug.clone(), node: flow.node.clone() },
         envs: flow.oauth.handed_envs(),
@@ -1762,7 +1767,9 @@ pub(crate) async fn ensure_fresh(way: &WayIn, entry: &Entry, row: &IntegrationPr
         };
         // Only the provider's own answer counts toward waiting longer: a
         // machine away below never holds the next renewal back.
-        flows.refreshed(&key, renewed.is_ok(), Instant::now());
+        let brokered = oauth.broker_url.is_some();
+        let failed = renewed.as_ref().err().map(|why| if scope_refused(why, brokered) { SCOPE_BACKOFF_MOST } else { BACKOFF_MOST });
+        flows.refreshed(&key, failed, Instant::now());
         match renewed {
             Ok(granted) => {
                 if let Some(breach) = breach(&granted.scope, &kept.signed_in_scopes, row.capability_tier, named_again.is_some()) {
@@ -1807,11 +1814,13 @@ pub(crate) async fn ensure_fresh(way: &WayIn, entry: &Entry, row: &IntegrationPr
                 // Before its machine is handed it: one away says nothing of
                 // the sign-in.
                 if stands {
+                    #[cfg(test)]
+                    crate::remote_mcp_oauth::tests::meanwhile(way, &crate::remote_mcp_oauth::tests::OWNER.parse().unwrap(), crate::remote_mcp_oauth::tests::Seam::Renewed).await;
                     renewed_again(way, entry, row, (&store, &key, &kept)).await;
                 }
             }
-            Err(why) if signed_out_by(&why, oauth.broker_url.is_some()) => return Err(sign_out(way, entry, row, (&store, &key, version), &to, &why).await),
-            Err(why) if scope_refused(&why, oauth.broker_url.is_some()) => return Err(needs_sign_in(way, entry, row, (&store, &key, version), &why).await),
+            Err(why) if signed_out_by(&why, brokered) => return Err(sign_out(way, entry, row, (&store, &key, version), &to, &why).await),
+            Err(why) if scope_refused(&why, brokered) => return Err(needs_sign_in(way, entry, row, (&store, &key, version), &why).await),
             Err(why) => return Err(why),
         }
     }
@@ -1899,14 +1908,23 @@ async fn sign_out(way: &WayIn, entry: &Entry, row: &IntegrationProfileRow, kept:
 /// is told.
 ///
 /// As in [`sign_out`], only for the sign-in the renewal read (`kept`): one
-/// kept or let go meanwhile is never spoken for. Told once, not again at
-/// each try.
+/// kept or let go meanwhile is never spoken for, looked at and told in one
+/// turn of the profile's level. Told once, not again at each try, and never
+/// one expired already: another reason it was given (a check that failed)
+/// stays, so that a renewal never finds it good over that.
 async fn needs_sign_in(way: &WayIn, entry: &Entry, row: &IntegrationProfileRow, kept: (&RemoteMcpTokenStore, &str, u64), why: &str) -> String {
     let (store, key, version) = kept;
+    let level_turn = way.remote_mcp_oauth.level_turn(key);
+    let _level = level_turn.lock().await;
     if store.load(key).is_none_or(|(_, now)| now != version) {
         return format!("{} could not renew the earlier sign-in ({why}), and it was changed meanwhile: retry", entry.name());
     }
-    if row.auth_state != ProfileAuthState::Expired || row.auth_reason.as_deref() != Some(SIGNED_OUT_REASON) {
+    // As it is now: a check may have failed while the provider was asked.
+    let state = match hosted(way, row.id.as_str()).await {
+        Ok(Some((now, _))) => now.auth_state,
+        _ => row.auth_state,
+    };
+    if state != ProfileAuthState::Expired {
         let ended = Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(row.id.clone(), ProfileAuthState::Expired, Some(SIGNED_OUT_REASON.into())));
         if let Err(err) = way.record.hub(way.command_id("oauth-pkce-scope-refused", row.id.as_str()), ended).await {
             eprintln!("pill-hub: profile {}'s refused renewal could not be kept: {err}", row.id);
@@ -2284,7 +2302,8 @@ async fn settle_gone(way: &WayIn, kept: &Handed) {
 /// Every profile the hub signs in itself and keeps a sign-in for, renewed
 /// and handed over as [`ensure_fresh`] does, all at once (a machine away
 /// never holds up another's): once. A sign-in whose renewal the provider
-/// failed waits longer each time ([`BACKOFF_MOST`]); one renewed whose
+/// failed waits longer each time ([`BACKOFF_MOST`], or
+/// [`SCOPE_BACKOFF_MOST`] for its scopes alone); one renewed whose
 /// machine was away is handed over again on the next tick; one signed out
 /// is not tried again. What a machine still owes of a sign-in let go is
 /// asked for again ([`handed`]).
@@ -2732,15 +2751,17 @@ mod tests {
         let flows = CliFlows::default();
         let now = Instant::now();
         assert!(!flows.backing_off("k", now));
-        flows.refreshed("k", false, now);
+        flows.refreshed("k", Some(BACKOFF_MOST), now);
         assert!(flows.backing_off("k", now + REFRESH_EVERY) && !flows.backing_off("k", now + REFRESH_EVERY * 2 + Duration::from_secs(1)));
-        flows.refreshed("k", false, now);
+        flows.refreshed("k", Some(BACKOFF_MOST), now);
         assert!(flows.backing_off("k", now + REFRESH_EVERY * 3) && !flows.backing_off("k", now + REFRESH_EVERY * 4 + Duration::from_secs(1)));
         for _ in 0..20 {
-            flows.refreshed("k", false, now);
+            flows.refreshed("k", Some(BACKOFF_MOST), now);
         }
-        assert!(!flows.backing_off("k", now + BACKOFF_MOST + Duration::from_secs(1)), "never past an hour");
-        flows.refreshed("k", true, now);
+        assert!(flows.backing_off("k", now + BACKOFF_MOST - Duration::from_secs(1)) && !flows.backing_off("k", now + BACKOFF_MOST + Duration::from_secs(1)), "never past an hour");
+        flows.refreshed("k", Some(SCOPE_BACKOFF_MOST), now);
+        assert!(flows.backing_off("k", now + SCOPE_BACKOFF_MOST - Duration::from_secs(1)) && !flows.backing_off("k", now + SCOPE_BACKOFF_MOST + Duration::from_secs(1)), "sooner for its scopes alone");
+        flows.refreshed("k", None, now);
         assert!(!flows.backing_off("k", now));
     }
 
@@ -3169,5 +3190,120 @@ mod tests {
         assert_eq!(pay_all(&way, &old.places(), true).await, [(old.spot.clone(), Gave::Back)], "nothing is owed there now");
         assert!(hand_over(&way, &keeping.key, &old, &payload("at-old")).await.is_err(), "refused once the wipe is over too");
         assert!(order(200).await.is_none(), "the new one's is left as it is");
+    }
+
+    // ------------------------------------- a profile marked as it renews
+
+    /// Zoho's token endpoint: every renewal works, or is refused with this
+    /// `error`.
+    struct Renewing(Option<&'static str>);
+
+    impl Transport for Renewing {
+        async fn send(&self, _: HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
+            let answer = match self.0 {
+                Some(error) => json!({ "error": error }),
+                None => json!({ "access_token": "at-renewed", "refresh_token": "rt-renewed", "token_type": "Bearer", "expires_in": 3600 }),
+            };
+            Ok(crate::remote_mcp::HttpResponse { status: 200, headers: vec![("content-type".into(), "application/json".into())], body: answer.to_string().into_bytes() })
+        }
+    }
+
+    impl Keeping {
+        /// A profile found good once and told since that its sign-in ended,
+        /// that sign-in kept and due to be renewed.
+        async fn due(name: &str, refused: Option<&'static str>) -> Keeping {
+            let keeping = Keeping::new(name, CapabilityTier::Standard, CapabilityTier::Standard).await;
+            keeping.hub.way.remote_mcp_oauth.set_transport(Arc::new(Renewing(refused)));
+            let due = RemoteMcpTokens { expires_at_ms: Some(0), token_endpoint: "https://accounts.zoho.eu/oauth/v2/token".into(), client_id: "c".into(), ..keeping.token("at-spent", &["read", "write"]) };
+            RemoteMcpTokenStore::new(keeping.hub.keys.clone()).save(&keeping.key, &due, 1).unwrap();
+            found(&keeping.hub.way, &keeping.flow.profile_id, ProfileAuthState::Ok, None).await;
+            found(&keeping.hub.way, &keeping.flow.profile_id, ProfileAuthState::Expired, Some(SIGNED_OUT_REASON)).await;
+            keeping
+        }
+
+        /// [`ensure_fresh`], its machine away: why it could not be used.
+        async fn renew(&self) -> String {
+            let way = &self.hub.way;
+            let entry = way.custom_plugins.for_owner().get("zoho-cliq").unwrap().clone();
+            ensure_fresh(way, &entry, &self.row().await, &self.flow.node).await.unwrap_err()
+        }
+    }
+
+    /// A check of `profile` found so.
+    async fn found(way: &WayIn, profile: &str, state: ProfileAuthState, reason: Option<&str>) {
+        let checked = pill_proto::IntegrationProfileChecked::found(profile.parse().unwrap(), state, reason.map(str::to_owned));
+        way.record.hub(way.command_id("test-found", profile), Command::HubIntegrationProfileChecked(checked)).await.unwrap();
+    }
+
+    /// Between a renewed sign-in kept and its profile marked: its level
+    /// lowered, its sign-in let go or a check of it failed, the profile is
+    /// never said to be good.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_renewal_never_finds_good_a_profile_changed_before_it_is_marked() {
+        for name in ["as it was", "lowered", "let go", "check failed"] {
+            let keeping = Keeping::due(&format!("renewed-{}", name.replace(' ', "-")), None).await;
+            let (way, keys, key, id) = (keeping.hub.way.clone(), keeping.hub.keys.clone(), keeping.key.clone(), keeping.flow.profile_id.clone());
+            let (expected, access) = match name {
+                "as it was" => ((ProfileAuthState::Ok, None), Some("at-renewed")),
+                "lowered" => {
+                    let lower = pill_proto::Envelope::new("lower", Actor::Member { member: keeping.flow.member.clone() }, update(&id, json!({ "capability_tier": "read_only" })));
+                    at(&keeping.hub.way, Seam::Renewed, Meanwhile::Wait(Box::pin(async move { drop(way.apply(lower).await.unwrap()) })));
+                    ((ProfileAuthState::Expired, Some(NARROWED_REASON)), None)
+                }
+                "let go" => {
+                    at(&keeping.hub.way, Seam::Renewed, Meanwhile::Do(Box::new(move |_| assert!(RemoteMcpTokenStore::new(keys).remove(&key).unwrap()))));
+                    ((ProfileAuthState::Expired, Some(SIGNED_OUT_REASON)), None)
+                }
+                _ => {
+                    at(&keeping.hub.way, Seam::Renewed, Meanwhile::Wait(Box::pin(async move { found(&way, &id, ProfileAuthState::Expired, Some("its check said no")).await })));
+                    ((ProfileAuthState::Expired, Some("its check said no")), Some("at-renewed"))
+                }
+            };
+            keeping.renew().await;
+            let row = keeping.row().await;
+            assert_eq!((row.auth_state, row.auth_reason.as_deref()), expected, "{name}");
+            assert_eq!(keeping.access().as_deref(), access, "{name}");
+        }
+    }
+
+    /// However often it was refused for its scopes alone, the refresher tries
+    /// again within [`SCOPE_BACKOFF_MOST`]; any other failure waits as long
+    /// as before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_renewal_refused_for_its_scopes_is_tried_again_sooner() {
+        for (error, most) in [("invalid_scope", SCOPE_BACKOFF_MOST), ("server_error", BACKOFF_MOST)] {
+            let keeping = Keeping::due(&format!("waits-{error}"), Some(error)).await;
+            let flows = &keeping.hub.way.remote_mcp_oauth.cli;
+            for _ in 0..8 {
+                let why = keeping.renew().await;
+                assert!(why.contains(error), "{why}");
+            }
+            let now = Instant::now();
+            assert!(flows.backing_off(&keeping.key, now + most - Duration::from_secs(60)), "{error}");
+            assert!(!flows.backing_off(&keeping.key, now + most + Duration::from_secs(1)), "{error}");
+        }
+    }
+
+    /// The mark waits for a level being lowered, and finds the sign-in it
+    /// let go: never good for a moment.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_renewal_marks_its_profile_in_its_levels_turn() {
+        let keeping = Arc::new(Keeping::due("renewed-turn", None).await);
+        let level_turn = keeping.hub.way.remote_mcp_oauth.level_turn(&keeping.key);
+        let being_lowered = level_turn.lock().await;
+        let (reached, renewed) = tokio::sync::oneshot::channel();
+        at(&keeping.hub.way, Seam::Renewed, Meanwhile::Do(Box::new(move |_| reached.send(()).unwrap())));
+        let renewing = tokio::spawn({
+            let keeping = keeping.clone();
+            async move { keeping.renew().await }
+        });
+        renewed.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!renewing.is_finished(), "its turn has not come");
+        assert_eq!((keeping.row().await.auth_state, keeping.access().as_deref()), (ProfileAuthState::Expired, Some("at-renewed")), "kept, not marked yet");
+        assert!(RemoteMcpTokenStore::new(keeping.hub.keys.clone()).remove(&keeping.key).unwrap());
+        drop(being_lowered);
+        renewing.await.unwrap();
+        assert_eq!(keeping.row().await.auth_state, ProfileAuthState::Expired);
     }
 }
