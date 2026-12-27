@@ -941,6 +941,7 @@ impl World {
             signed_in_scopes: Vec::new(),
             issuer: "https://cliq.zohomcp.eu".into(),
             token_endpoint: TOKEN.into(),
+            revocation_endpoint: None,
             client_id: "dcr-client".into(),
             client_secret: None,
             auth_method: pill_plugin::integration::TokenEndpointAuthMethod::None,

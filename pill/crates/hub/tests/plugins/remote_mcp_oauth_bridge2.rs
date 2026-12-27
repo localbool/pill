@@ -372,6 +372,7 @@ async fn the_hub_signs_a_hosted_server_in_and_lets_the_sign_in_go_with_its_profi
         signed_in_scopes: Vec::new(),
         issuer: ISSUER.into(),
         token_endpoint: format!("{ISSUER}/token"),
+        revocation_endpoint: None,
         client_id: "dcr-client-1".into(),
         client_secret: None,
         auth_method: pill_plugin::integration::TokenEndpointAuthMethod::None,
@@ -715,6 +716,7 @@ async fn a_byo_reconnect_with_another_client_id_asks_for_its_secret_again() {
         signed_in_scopes: Vec::new(),
         issuer: "https://app.pagerduty.com".into(),
         token_endpoint: "https://app.pagerduty.com/oauth/token".into(),
+        revocation_endpoint: None,
         client_id: KEY_1.into(),
         client_secret: Some("byo-secret-0123456789".into()),
         auth_method: pill_plugin::integration::TokenEndpointAuthMethod::ClientSecretPost,
@@ -1585,6 +1587,7 @@ async fn elevenlabs_named_audience_is_taken_from_start_to_renewal() {
     let store = RemoteMcpTokenStore::new(hub.keys.clone());
     let first = store.load(&key).unwrap().0;
     assert!(first.allow_named_audiences && first.token_audiences == ["elevenlabs-api"], "{first:?}");
+    assert_eq!(first.revocation_endpoint, Some(format!("{ELEVEN_ISSUER}/v1/oauth/revoke")), "where its metadata says, on a host the manifest names");
 
     // Renewed twice over, each from what the one before kept.
     let run_out = || {

@@ -168,6 +168,9 @@ struct Flow {
     /// The `state`, the PKCE verifier, the redirect and the `resource`.
     start: AuthorizationStart,
     token_client: TokenClient,
+    /// Where the sign-in is revoked once let go
+    /// ([`crate::remote_mcp::SignInHosts::revocation_endpoint`]).
+    revocation_endpoint: Option<String>,
     issuer: String,
     requested_scopes: Vec<String>,
     auth: RemoteMcpAuth,
@@ -1026,6 +1029,7 @@ async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, R
     let started = start_authorization_with_params(&found.server, &token_client.client_id, &redirect, &scopes, &found.resource, &client.extra_params).map_err(|why| failed(why, &hidden))?;
     let flow_id = random_id()?;
     let authorize_url = started.url.clone();
+    let revocation_endpoint = hosts.revocation_endpoint(&found.server, &mcp_url);
     let flow = Flow {
         member: member.clone(),
         integration_id: entry.id.clone(),
@@ -1042,6 +1046,7 @@ async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, R
         bundle_resources,
         start: started,
         token_client,
+        revocation_endpoint,
         issuer: found.server.issuer.clone(),
         requested_scopes: scopes,
         auth,
@@ -1256,6 +1261,27 @@ async fn settle(way: &WayIn, member: &MemberId, id: &str, returned: Option<Strin
 /// the sign-in kept, the profile marked) runs to its end, never cut between
 /// its steps by a late deadline.
 async fn finish_within(way: &WayIn, id: &str, flow: &Flow, returned: &str) -> Outcome {
+    seen_through(way, id, flow, traded_and_kept(way, id, flow, returned)).await
+}
+
+/// `finish`, the flow `id`'s, with what a level lowered meanwhile lets go of
+/// its profile's ([`narrow`]) left to it: revoked at its server only once this
+/// has ended, however it did. By then the sign-in the profile keeps says
+/// whether revoking the one before could end it
+/// ([`crate::integrations::oauth_broker::kept_to`]). While another sign-in of
+/// that profile is still being finished, it is left to that one.
+async fn seen_through<T>(way: &WayIn, id: &str, flow: &Flow, finish: impl std::future::Future<Output = T>) -> T {
+    let Some(profile) = flow.profile_id.as_deref() else { return finish.await };
+    let flows = &way.remote_mcp_oauth.cli;
+    let finishing = flows.finishing(id, profile);
+    let ended = finish.await;
+    let gone = flows.leave_to_finish(profile, finishing.end());
+    crate::integrations::oauth_broker::spawn_revokes(way, gone);
+    ended
+}
+
+/// [`finish_within`]'s steps.
+async fn traded_and_kept(way: &WayIn, id: &str, flow: &Flow, returned: &str) -> Outcome {
     let said = |rejected: Rejected| {
         Outcome::Failed(match rejected {
             Rejected::Failed { error } => error,
@@ -1305,6 +1331,7 @@ async fn trade(way: &WayIn, flow: &Flow, returned: &str) -> Result<Traded, Rejec
         signed_in_scopes: flow.requested_scopes.clone(),
         issuer: flow.issuer.clone(),
         token_endpoint: flow.token_client.token_endpoint.clone(),
+        revocation_endpoint: flow.revocation_endpoint.clone(),
         client_id: flow.token_client.client_id.clone(),
         client_secret: flow.token_client.client_secret.clone().filter(|_| flow.token_client.method != TokenEndpointAuthMethod::None),
         auth_method: flow.token_client.method,
@@ -1494,7 +1521,10 @@ async fn brought_to_level(way: &WayIn, id: &str, flow: &Flow, hidden: &[String])
         tests::meanwhile(way, &flow.member, tests::Seam::Level).await;
         let as_read = vec![pill_proto::Expect { row: pill_proto::RowRef::new(pill_proto::RowKind::IntegrationProfile, row.id.as_str()), rev: row.rev }];
         let sent: Step<'_> = Box::pin(way.send_now(Actor::Member { member: flow.member.clone() }, None, "integration.profile_update", Value::Object(update), as_read));
-        match sent.await {
+        way.remote_mcp_oauth.cli.lowering(id, flow.tier < row.capability_tier);
+        let sent = sent.await;
+        way.remote_mcp_oauth.cli.lowering(id, false);
+        match sent {
             Ok(_) => return Ok(Some(row)),
             Err(Rejected::Expect { .. }) if tries < UPDATE_TRIES => {}
             Err(why) => return Err(failed(format!("the profile could not be updated: {why}"), hidden)),
@@ -2184,6 +2214,7 @@ pub(crate) fn waiting_for_tests(state: &str) -> RemoteMcpOauthRegistry {
 pub(crate) mod tests {
     use super::*;
     use crate::remote_mcp::{start_authorization, AuthorizationServer, RESPONSE_MOST};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     pub(crate) const OWNER: &str = "mem_01ARZ3NDEKTSV4RRFFQ69G5F01";
     const OTHER: &str = "mem_01ARZ3NDEKTSV4RRFFQ69G5F02";
@@ -2686,6 +2717,7 @@ pub(crate) mod tests {
             bundle_resources: Vec::new(),
             start,
             token_client: TokenClient::from_authorization_server(&server, "pill", Some("client-secret-value".into()), TokenEndpointAuthMethod::ClientSecretPost, Vec::new(), false, false, false),
+            revocation_endpoint: None,
             issuer: server.issuer.clone(),
             requested_scopes: vec!["read".into()],
             auth: RemoteMcpAuth { signs_in: true, enforcement: Default::default(), read_only_scopes: vec!["read".into()], require_granted_scope: false, api_key: None },
@@ -2971,6 +3003,7 @@ pub(crate) mod tests {
             signed_in_scopes: Vec::new(),
             issuer: "https://account.docusign.com".into(),
             token_endpoint: "https://account.docusign.com/oauth/token".into(),
+            revocation_endpoint: None,
             client_id: "integration-key-1".into(),
             client_secret: Some("byo-secret-value".into()),
             auth_method: TokenEndpointAuthMethod::ClientSecretBasic,
@@ -3035,6 +3068,7 @@ pub(crate) mod tests {
             signed_in_scopes: vec!["read".into()],
             issuer: "https://auth.example.com".into(),
             token_endpoint: "https://auth.example.com/token".into(),
+            revocation_endpoint: None,
             client_id: "kept-client".into(),
             client_secret: None,
             auth_method: TokenEndpointAuthMethod::None,
@@ -3839,7 +3873,13 @@ pub(crate) mod tests {
         }
 
         async fn keep(&self) -> Result<u64, Rejected> {
-            keep(&self.hub.way, "rmo_keep", &self.flow, Traded { kept: registered_before("https://hub.tail/oauth/remote-mcp/callback"), tool_count: 2, hidden: Vec::new() }).await
+            self.keep_as(registered_before("https://hub.tail/oauth/remote-mcp/callback")).await
+        }
+
+        /// [`Self::keep`], of the sign-in `kept`.
+        async fn keep_as(&self, kept: RemoteMcpTokens) -> Result<u64, Rejected> {
+            let way = &self.hub.way;
+            seen_through(way, "rmo_keep", &self.flow, keep(way, "rmo_keep", &self.flow, Traded { kept, tool_count: 2, hidden: Vec::new() })).await
         }
 
         async fn row(&self) -> IntegrationProfileRow {
@@ -4131,6 +4171,221 @@ pub(crate) mod tests {
             assert!(matches!(keeping.change("lower", json!({ "capability_tier": "read_only" }), Some(rev)).await, Err(Rejected::Expect { .. })));
             assert_eq!(keeping.access().as_deref(), (!removed).then_some("at-broad"), "removed: {removed}");
             assert_eq!(keeping.next_version(), 3, "it was put back, then looked at");
+        }
+    }
+
+    /// An authorization server that takes revocations, its first `away`
+    /// answers `503`.
+    #[derive(Default)]
+    struct Revokes {
+        away: AtomicUsize,
+        forms: Mutex<Vec<String>>,
+        /// What happens as the second token comes, before it is answered.
+        meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+
+    const REVOKE: &str = "https://auth.example.com/revoke";
+
+    impl crate::remote_mcp::Transport for Revokes {
+        async fn send(&self, request: crate::remote_mcp::HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
+            if request.url != REVOKE {
+                return Ok(crate::remote_mcp::HttpResponse { status: 404, ..Default::default() });
+            }
+            let nth = {
+                let mut forms = self.forms.lock().unwrap();
+                forms.push(String::from_utf8(request.body).unwrap());
+                forms.len()
+            };
+            if let Some(meanwhile) = self.meanwhile.lock().unwrap().take_if(|_| nth == 2) {
+                meanwhile();
+            }
+            let away = self.away.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok();
+            Ok(crate::remote_mcp::HttpResponse { status: if away { 503 } else { 200 }, ..Default::default() })
+        }
+    }
+
+    impl Revokes {
+        /// What was sent to be revoked, once there are `n` or a while passed.
+        async fn sent(&self, n: usize) -> Vec<String> {
+            for _ in 0..500 {
+                if self.forms.lock().unwrap().len() >= n {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // One more than expected is told as well.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            self.forms.lock().unwrap().clone()
+        }
+    }
+
+    /// The form that revokes `token` as [`registered_before`]'s public client.
+    fn revoking(token: &str, hint: &str) -> String {
+        format!("token={token}&token_type_hint={hint}&client_id=kept-client")
+    }
+
+    /// Every way a hosted server's sign-in is let go revokes both its tokens
+    /// where its server said to: its integration disconnected, its profile
+    /// removed, its level lowered, or put back as its profile was removed. One
+    /// kept again is not, nor one whose server named nowhere to.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hosted_sign_in_let_go_is_revoked_at_its_server() {
+        for case in ["disconnected", "removed", "lowered", "put-back-removed", "put-back", "unnamed"] {
+            let keeping = Keeping::new(&format!("revoked-{case}"), CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
+            let vendor = Arc::new(Revokes::default());
+            keeping.hub.way.remote_mcp_oauth.set_transport(vendor.clone());
+            let endpoint = (case != "unnamed").then(|| REVOKE.to_owned());
+            keeping.save(&RemoteMcpTokens { refresh_token: Some("rt-kept".into()), revocation_endpoint: endpoint, ..keeping.token("at-kept", &["read", "write"]) });
+            let me = Actor::Member { member: keeping.flow.member.clone() };
+            match case {
+                "disconnected" => {
+                    let connection = keeping.hub.record.read(|store| store.all::<pill_proto::IntegrationConnectionRow>()).await.unwrap().into_iter().find(|row| row.integration_id == "intercom").unwrap();
+                    let command = serde_json::from_value(json!({ "name": "integration.disconnect", "args": { "connection": connection.id } })).unwrap();
+                    keeping.hub.way.apply(pill_proto::Envelope::new("disconnect", me, command)).await.unwrap();
+                }
+                "removed" | "unnamed" => {
+                    keeping.hub.way.apply(pill_proto::Envelope::new("remove", me, keeping.removal())).await.unwrap();
+                }
+                "lowered" => {
+                    keeping.change("lower", json!({ "capability_tier": "read_only" }), None).await.unwrap();
+                }
+                _ => {
+                    let rev = keeping.row().await.rev;
+                    keeping.at(Seam::Narrow, json!({ "name": "Operations" }));
+                    if case == "put-back-removed" {
+                        at(&keeping.hub.way, Seam::PutBack, Meanwhile::Change(Box::new(keeping.removal())));
+                    }
+                    assert!(keeping.change("lower", json!({ "capability_tier": "read_only" }), Some(rev)).await.is_err());
+                }
+            }
+            let expected = if matches!(case, "put-back" | "unnamed") { vec![] } else { vec![revoking("rt-kept", "refresh_token"), revoking("at-kept", "access_token")] };
+            assert_eq!(vendor.sent(expected.len()).await, expected, "{case}");
+            assert_eq!(keeping.access().as_deref(), (case == "put-back").then_some("at-kept"), "{case}");
+        }
+    }
+
+    const AS_KEPT: (&str, &str) = ("kept-client", "https://auth.example.com");
+
+    /// A hosted sign-in by the client `by`, at the issuer `by`, revoked at
+    /// [`REVOKE`].
+    fn revocable(name: &str, by: (&str, &str)) -> RemoteMcpTokens {
+        RemoteMcpTokens { access_token: format!("at-{name}"), refresh_token: Some(format!("rt-{name}")), client_id: by.0.into(), issuer: by.1.into(), revocation_endpoint: Some(REVOKE.into()), ..registered_before("https://hub.tail/oauth/remote-mcp/callback") }
+    }
+
+    fn both(name: &str) -> Vec<String> {
+        vec![revoking(&format!("rt-{name}"), "refresh_token"), revoking(&format!("at-{name}"), "access_token")]
+    }
+
+    /// One profile removed beside another signed in by the same client at the
+    /// same server: nothing is sent, which could sign the other out. By
+    /// another client, or at another server, both its tokens are revoked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sign_in_let_go_is_not_revoked_beside_one_that_shares_its_grant() {
+        for (name, other, sent) in [("shared", AS_KEPT, false), ("client", ("other-client", AS_KEPT.1), true), ("issuer", (AS_KEPT.0, "https://login.example.com"), true)] {
+            let keeping = Keeping::new(&format!("beside-{name}"), CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
+            let vendor = Arc::new(Revokes::default());
+            keeping.hub.way.remote_mcp_oauth.set_transport(vendor.clone());
+            // Another profile's, of any integration.
+            let store = RemoteMcpTokenStore::new(keeping.hub.keys.clone());
+            store.save(&crate::remote_mcp::token_key("intercom", Some("ipf_01ARZ3NDEKTSV4RRFFQ69G5F05")), &revocable("other", other), 1).unwrap();
+            keeping.save(&revocable("kept", AS_KEPT));
+            let me = Actor::Member { member: keeping.flow.member.clone() };
+            keeping.hub.way.apply(pill_proto::Envelope::new("remove", me, keeping.removal())).await.unwrap();
+            assert_eq!(keeping.access(), None, "{name}: gone here all the same");
+            let expected = if sent { both("kept") } else { vec![] };
+            assert_eq!(vendor.sent(expected.len()).await, expected, "{name}");
+        }
+    }
+
+    /// A server away as a sign-in is let go is asked again for its tokens,
+    /// unless the same client signed in there anew meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_later_try_to_revoke_never_races_a_new_sign_in() {
+        use crate::integrations::oauth_broker::{kept_to, revoke};
+        const TWICE: [Duration; 2] = [Duration::ZERO; 2];
+        for (name, new, tries) in [("again", Some(AS_KEPT), 1), ("alone", None, 2), ("other-client", Some(("new-client", AS_KEPT.1)), 2), ("other-issuer", Some((AS_KEPT.0, "https://login.example.com")), 2)] {
+            let keeping = Keeping::new(&format!("retried-{name}"), CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
+            let way = &keeping.hub.way;
+            let (keys, key) = (keeping.hub.keys.clone(), keeping.key.clone());
+            // Kept while the first try is still being answered.
+            let meanwhile = new.map(|by| -> Box<dyn FnOnce() + Send> {
+                Box::new(move || {
+                    RemoteMcpTokenStore::new(keys).save(&key, &revocable("new", by), 1).unwrap();
+                })
+            });
+            let vendor = Arc::new(Revokes { away: AtomicUsize::new(2), meanwhile: Mutex::new(meanwhile), ..Revokes::default() });
+            way.remote_mcp_oauth.set_transport(vendor.clone());
+            let old = revocable("old", AS_KEPT);
+            let there = kept_to(way, &old);
+            assert_eq!(there, Some(Default::default()), "{name}");
+            let said = revoke(way, &old, there.as_ref(), &TWICE).await;
+            assert_eq!(said.is_ok(), tries == 2, "{name}: {said:?}");
+            assert_eq!(*vendor.forms.lock().unwrap(), vec![both("old"); tries].concat(), "{name}");
+            assert_eq!(keeping.access().as_deref(), new.map(|_| "at-new"), "{name}");
+        }
+    }
+
+    /// What else is kept is told by version as well as by key, and never taken
+    /// as nothing where it does not read: neither the first try nor a later
+    /// one is made then.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_else_is_kept_is_told_by_version_and_never_guessed() {
+        use crate::integrations::oauth_broker::{kept_to, revoke};
+        let keeping = Keeping::new("told", CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
+        let way = &keeping.hub.way;
+        let vendor = Arc::new(Revokes::default());
+        way.remote_mcp_oauth.set_transport(vendor.clone());
+        let old = revocable("old", AS_KEPT);
+        let nothing = kept_to(way, &old).unwrap();
+        assert!(nothing.is_empty());
+
+        keeping.save(&revocable("first", AS_KEPT));
+        let first = kept_to(way, &old).unwrap();
+        keeping.save(&revocable("second", AS_KEPT));
+        let second = kept_to(way, &old).unwrap();
+        assert_eq!((first.len(), second.len()), (1, 1));
+        assert!(!second.is_subset(&first), "the same key, signed in anew");
+
+        // One that no longer opens could be anyone's.
+        let raw = rusqlite::Connection::open(keeping.hub.config.keys_path()).unwrap();
+        raw.busy_timeout(Duration::from_secs(10)).unwrap();
+        raw.execute("UPDATE secret SET value = substr(value, 1, 20) WHERE name = ?1", [&keeping.key]).unwrap();
+        assert_eq!(kept_to(way, &old), None);
+        // The first try, with what was kept not known, and known but not now.
+        for there in [None, Some(&nothing)] {
+            assert!(revoke(way, &old, there, &[Duration::ZERO; 2]).await.is_err());
+        }
+        // Nor where the key store itself does not read.
+        raw.execute_batch("ALTER TABLE secret RENAME TO secret_away").unwrap();
+        assert_eq!(kept_to(way, &old), None);
+        raw.execute_batch("ALTER TABLE secret_away RENAME TO secret").unwrap();
+        assert!(vendor.forms.lock().unwrap().is_empty(), "nothing was sent");
+    }
+
+    /// A sign-in that lowers its own profile's level: the one it takes the
+    /// place of is revoked only once it has ended, and never where the one
+    /// kept by then is by the same client at the same server. One that is not
+    /// kept leaves nothing to spare.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sign_in_that_lowers_its_level_is_not_ended_by_the_one_before() {
+        use CapabilityTier::{Admin, Standard};
+        for (name, by, stopped, sent) in [("same", AS_KEPT, false, false), ("client", ("new-client", AS_KEPT.1), false, true), ("issuer", (AS_KEPT.0, "https://login.example.com"), false, true), ("stopped", AS_KEPT, true, true)] {
+            let keeping = Keeping::new(&format!("lowers-{name}"), Admin, Standard, &[]).await;
+            let vendor = Arc::new(Revokes::default());
+            keeping.hub.way.remote_mcp_oauth.set_transport(vendor.clone());
+            keeping.save(&revocable("old", AS_KEPT));
+            // Its level lowered, the new one not yet kept: nothing is sent.
+            let seen = vendor.clone();
+            at(&keeping.hub.way, Seam::Turn, Meanwhile::Wait(Box::pin(async move { assert_eq!(seen.sent(0).await, Vec::<String>::new(), "sent before the new one was kept") })));
+            if stopped {
+                at(&keeping.hub.way, Seam::Kept, Meanwhile::Stop("rmo_keep".into()));
+            }
+            let said = keeping.keep_as(revocable("new", by)).await;
+            assert_eq!(said.is_ok(), !stopped, "{name}: {said:?}");
+            assert_eq!(keeping.row().await.capability_tier, Standard, "{name}");
+            assert_eq!(keeping.access().as_deref(), (!stopped).then_some("at-new"), "{name}");
+            let expected = if sent { both("old") } else { vec![] };
+            assert_eq!(vendor.sent(expected.len()).await, expected, "{name}");
         }
     }
 

@@ -8676,6 +8676,7 @@ mod tests {
             signed_in_scopes: vec!["read".into()],
             issuer: "https://auth.example.com".into(),
             token_endpoint: TOKENS_AT.into(),
+            revocation_endpoint: None,
             client_id: "pill".into(),
             client_secret: None,
             auth_method: pill_plugin::integration::TokenEndpointAuthMethod::None,

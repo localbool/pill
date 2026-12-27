@@ -370,10 +370,18 @@ impl CliFlows {
         self.finishes.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The flow `id` of `profile` begins to be finished ([`Finishing`]).
-    fn finishing(&self, id: &str, profile: &str) -> Finishing<'_> {
+    /// The flow `id` of `profile`, a program's own or a hosted server's,
+    /// begins to be finished ([`Finishing`]).
+    pub(crate) fn finishing(&self, id: &str, profile: &str) -> Finishing<'_> {
         self.finishes().insert(id.to_owned(), Finish { profile: profile.to_owned(), lowering: false, left: Vec::new() });
         Finishing { flows: self, id: id.to_owned() }
+    }
+
+    /// Whether the flow `id`, being finished, lowers its profile's level now.
+    pub(crate) fn lowering(&self, id: &str, now: bool) {
+        if let Some(finish) = self.finishes().get_mut(id) {
+            finish.lowering = now;
+        }
     }
 
     /// Sign-ins of `profile` let go, left to a flow of it being finished
@@ -510,7 +518,7 @@ struct Finish {
 }
 
 /// One flow being finished, until it [ends](Finishing::end) or is dropped.
-struct Finishing<'a> {
+pub(crate) struct Finishing<'a> {
     flows: &'a CliFlows,
     id: String,
 }
@@ -518,13 +526,11 @@ struct Finishing<'a> {
 impl Finishing<'_> {
     /// Whether it is this one that lowers its profile's level now.
     fn lowering(&self, now: bool) {
-        if let Some(finish) = self.flows.finishes().get_mut(&self.id) {
-            finish.lowering = now;
-        }
+        self.flows.lowering(&self.id, now);
     }
 
     /// Finished: what was left to it. Nothing is from here on.
-    fn end(&self) -> Vec<RemoteMcpTokens> {
+    pub(crate) fn end(&self) -> Vec<RemoteMcpTokens> {
         self.flows.finishes().remove(&self.id).map(|finish| finish.left).unwrap_or_default()
     }
 }
@@ -1119,6 +1125,7 @@ async fn traded(way: &WayIn, id: &str, flow: &CliFlow, returned: &str, finishing
         signed_in_scopes: flow.scopes.clone(),
         issuer: flow.authorize_origin.clone(),
         token_endpoint: flow.token_url.clone(),
+        revocation_endpoint: None,
         client_id: flow.client_id.clone(),
         client_secret: flow.client_secret.clone(),
         auth_method: if flow.client_secret.is_some() { TokenEndpointAuthMethod::ClientSecretPost } else { TokenEndpointAuthMethod::None },
