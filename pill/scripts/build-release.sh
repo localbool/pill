@@ -720,6 +720,13 @@ if [ "$os" = windows ]; then
   if ! command -v go >/dev/null 2>&1; then export PATH="$HOME/.local/go/bin:$PATH"; fi
   GOTOOLCHAIN="$(sed -n 's/^toolchain \(go[0-9.]*\)$/\1/p' "$pill/crates/node/vm/net/go.mod")"
   export GOTOOLCHAIN
+  # cargo finds what `cargo install` put there; Tauri, which runs cargo-xwin
+  # itself, only looks on PATH. Last on it: no toolchain is chosen by this.
+  export PATH="$PATH:$cargo_home/bin"
+  # Said here, not once every program is built.
+  for tool in jq makensis 7z cargo-tauri cargo-xwin go; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "build-release.sh: $tool is not on PATH once Windows' tools are set up" >&2; exit 1; }
+  done
 fi
 if [ "$mac_part" != join ]; then
   rustc --version
