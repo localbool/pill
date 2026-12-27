@@ -381,4 +381,4 @@ Owner directive: an agent reaches everything gh does, through the same gates.
 
 gh's keyring there is Windows Credential Manager, the signed-in person's own, which moving those folders does not move. What Known gaps says of the member's login keychain under Keyring sharing holds of it: a profile's sign-in keeps its token in its own `hosts.yml` and a run is handed that one as `GH_TOKEN`, but a profile with no token of its own runs on gh's own lookup (`ActiveToken`), which finds the person's stored sign-in.
 
-Not yet run on a Windows machine: read from its source, its archive and its imports.
+Run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. The profile's check ran `gh api user`, which asked for a sign-in; no account was signed in, so the device-code sign-in is still untried there.

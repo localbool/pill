@@ -54,4 +54,4 @@ actionlint runs `shellcheck` and `pyflakes` from `PATH` on `run:` scripts when t
 
 `windows_x86_64` is [actionlint_1.7.12_windows_amd64.zip](https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_windows_amd64.zip), SHA-256 `6e7241b51e6817ea6a047693d8e6fed13b31819c9a0dd6c5a726e1592d22f6e9`, computed over the download and equal to the one its publisher gives. The program is `actionlint.exe`. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
 
-Not yet run on a Windows machine: read from its source, its archive and its imports.
+Run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. `actionlint -version` ran through Pill, called from another machine; no workflow file was checked.

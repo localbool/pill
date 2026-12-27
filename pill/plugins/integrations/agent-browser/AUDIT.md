@@ -95,4 +95,4 @@ A profile kept at Read-only from before is refused every call until its owner ch
 
 Its downloaded browsers and saved states live in `.agent-browser` in the profile's own folder: it finds the home folder with Rust's `std::env::home_dir`, which reads `USERPROFILE` (`cli/src/native/cdp/chrome.rs`). It reaches its service over loopback TCP, not a Unix socket (`cli/src/connection.rs`). Chrome is found in `Program Files`; one installed for a single user (`%LOCALAPPDATA%\Google`) is not, since that is the profile's own there.
 
-Not yet run on a Windows machine: read from its source, its archive and its imports.
+Run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. It found Chrome in `Program Files`, opened `https://example.com`, read its title and closed the browser (started by hand from Pill's install, with the environment Pill gives a run).

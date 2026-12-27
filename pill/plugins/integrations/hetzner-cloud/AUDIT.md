@@ -145,4 +145,4 @@ Package `0.3.2`. `integration_exec` passes argument words alone: no file the age
 
 `windows_x86_64` is [hcloud-windows-amd64.zip](https://github.com/hetznercloud/cli/releases/download/v1.72.1/hcloud-windows-amd64.zip), SHA-256 `6d8ab5474134b73fff705bdca1dff0da1a3c900f0dd6d5184a90ac64cc5549a6`, computed over the download and equal to the one its publisher gives. The program is `hcloud.exe`. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
 
-Not yet run on a Windows machine: read from its source, its archive and its imports.
+Run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. The profile's check, with a made-up token, reached the Hetzner API and was told the token is invalid.

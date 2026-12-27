@@ -120,4 +120,4 @@ Still open: a kubeconfig whose `exec:` plugin has a sign-in of its own (`aws eks
 
 The machine's own kubeconfig is `%USERPROFILE%\.kube\config` there: Pill names it in `KUBECONFIG` for this machine's own runs, as on Linux.
 
-Not yet run on a Windows machine: read from its source, its archive and its imports.
+Run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. `kubectl version --client` ran through Pill, called from another machine; no cluster was reached.

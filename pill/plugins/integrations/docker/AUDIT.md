@@ -217,4 +217,4 @@ The archive also holds the engine (`dockerd.exe`, `containerd-shim-runhcs-v1.exe
 
 Compose and Buildx come with Docker Desktop, not this archive: the CLI finds them in `%ProgramFiles%\Docker\cli-plugins` (`cli-plugins/manager/manager_windows.go`), which is why a run inherits `PROGRAMFILES`.
 
-Not yet run on a Windows machine: read from its source, its archive and its imports.
+Run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. The profile's check ran the CLI (29.10.2), which said no engine answered on its named pipe: Docker Desktop was not there, so a running engine, `docker compose` and Buildx are still untried.

@@ -137,4 +137,4 @@ The verdicts above were written when an integration was reached from other machi
 
 `windows_x86_64` is [doctl-2.17.0-windows-amd64.zip](https://github.com/digitalocean/doctl/releases/download/v2.17.0/doctl-2.17.0-windows-amd64.zip), SHA-256 `577bab4226b0970a0161d0be0f976ae46ce49d8b6973ded1a8e4cc09a0e9130a`, computed over the download and equal to the one its publisher gives. The program is `doctl.exe`. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
 
-Not yet run on a Windows machine: read from its source, its archive and its imports.
+Run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. The profile's check, with a made-up token, reached the DigitalOcean API and was answered `401`.

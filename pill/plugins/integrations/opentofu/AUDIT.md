@@ -92,4 +92,4 @@ A profile kept at Read-only from before is refused every call until its owner ra
 
 `windows_x86_64` is [tofu_1.13.11_windows_amd64.zip](https://github.com/opentofu/opentofu/releases/download/v1.13.11/tofu_1.13.11_windows_amd64.zip), SHA-256 `69c12bbd6b32a1f65bf7450a81085beae105ba40a06fc9d71f3009eac91182f0`, computed over the download and equal to the one its publisher gives. The program is `tofu.exe`. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
 
-Not yet run on a Windows machine: read from its source, its archive and its imports.
+Run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. Only `tofu version` was run (started by hand from Pill's install, with the environment Pill gives a run); no provider was downloaded.

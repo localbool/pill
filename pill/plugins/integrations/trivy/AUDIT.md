@@ -59,4 +59,4 @@ OSV query for `Go:github.com/aquasecurity/trivy@0.77.0` on 2026-12-13: no known 
 
 `windows_x86_64` is [trivy_0.77.0_windows-64bit.zip](https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_windows-64bit.zip), SHA-256 `a9edb7f1fa8cc1617368dc9012a949448f37e0649f3995028bf15d0915115ceb`, computed over the download and equal to the one its publisher gives. The program is `trivy.exe`. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
 
-Not yet run on a Windows machine: read from its source, its archive and its imports.
+Run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. It scanned the public `alpine:3.20` image for secrets (started by hand from Pill's install, with the environment Pill gives a run).

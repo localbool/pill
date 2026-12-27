@@ -72,4 +72,4 @@ Residual: SQL (`-c "CALL quack_serve(...)"`, `CALL start_ui()`) and dot-commands
 
 `windows_x86_64` is [duckdb-cli-windows-amd64.zip](https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-cli-windows-amd64.zip), SHA-256 `9df372514a06e9edbdca294cc43fdfbfc4e80799c8292d0964239cfcbb8718cf`, computed over the download and equal to the one its publisher gives. The program is `duckdb.exe`. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
 
-Not yet run on a Windows machine: read from its source, its archive and its imports.
+Run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. It answered a query (started by hand from Pill's install, with the environment Pill gives a run); no extension was downloaded.

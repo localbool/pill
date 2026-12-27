@@ -137,4 +137,4 @@ Still open: a password typed into a repository's address is printed when a chart
 
 The machine's own kubeconfig is `%USERPROFILE%\.kube\config` there: Pill names it in `KUBECONFIG` for this machine's own runs, as on Linux.
 
-Not yet run on a Windows machine: read from its source, its archive and its imports.
+Run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. `helm version` ran through Pill, called from another machine, and `helm show chart` read a public chart repository (started by hand from Pill's install, with the environment Pill gives a run); no cluster was reached.

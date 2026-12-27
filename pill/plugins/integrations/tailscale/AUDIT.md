@@ -110,4 +110,4 @@ that changes or exposes the node added to `blocked_subcommands`.
 
 The Windows installer puts `tailscale.exe` in `C:\Program Files\Tailscale` and on the system `PATH`, where Pill finds it; it reaches the service over its local named pipe. Read-only there too: the same subcommands are blocked.
 
-Not yet run on a Windows machine: read from its source, its archive and its imports.
+Not yet run on a Windows machine with Tailscale: read from its source. On one without it (Windows 11, 2026-12-27) Pill says it is not on this machine and to install it.

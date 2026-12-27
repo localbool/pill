@@ -309,4 +309,4 @@ Verdict: **PROMOTED** (`proxy_allowed: true`, `proxy_max_tier: "read_only"`), co
 
 `windows_x86_64` is [glab_1.138.0_windows_amd64.zip](https://gitlab.com/gitlab-org/cli/-/releases/v1.138.0/downloads/glab_1.138.0_windows_amd64.zip), SHA-256 `71861d71896de594bc20cc0dec21067fdd981187b85dafaa32096ab2436dc7af`, computed over the download and equal to the one its publisher gives. The program is `bin/glab.exe`. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
 
-Not yet run on a Windows machine: read from its source, its archive and its imports.
+Run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. Only `glab --version` was run (started by hand from Pill's install, with the environment Pill gives a run); no account was signed in.
