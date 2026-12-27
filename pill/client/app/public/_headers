@@ -42,14 +42,19 @@
 #   every PDF frame blank there.
 #
 # Permissions-Policy: dictation records from the microphone
-# (dictation/record.ts), so microphone=(self); camera and location are off.
+# (dictation/record.ts), so microphone=(self), and the sign-in page scans a
+# pairing code (home/WebQrScanner.tsx), so camera=(self); location is off. Both
+# are this origin's own pages' alone: a frame of another origin gets neither
+# unless its <iframe> says allow= (none does), and the pages below that need
+# neither take both off again: the secret intake form, the page that shows what
+# others wrote, and the one a sign-in comes back to.
 /*
   ! Access-Control-Allow-Origin
   Strict-Transport-Security: max-age=31536000; includeSubDomains
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
   X-Frame-Options: SAMEORIGIN
-  Permissions-Policy: camera=(), geolocation=(), microphone=(self)
+  Permissions-Policy: camera=(self), geolocation=(), microphone=(self)
   Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*; worker-src 'self' blob:; frame-src 'self' blob: https://live.browser-use.com https://*.run.cloud; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'
 
 # Pages adds Access-Control-Allow-Origin: * by default; nothing here is meant
@@ -91,12 +96,17 @@ https://:project.pages.dev/*
   Pragma: no-cache
 # The secret intake form (VC-3): its page is never cached, and its address (whose fragment the browser keeps, and
 # the page takes out at once) is never sent on as a referrer, here as everywhere.
+# It asks for no camera and no microphone (deploy-app-pages.py --check holds both rules).
 /secret
   Cache-Control: no-store, no-cache, must-revalidate
   Pragma: no-cache
+  ! Permissions-Policy
+  Permissions-Policy: camera=(), geolocation=(), microphone=()
 /secret/*
   Cache-Control: no-store, no-cache, must-revalidate
   Pragma: no-cache
+  ! Permissions-Policy
+  Permissions-Policy: camera=(), geolocation=(), microphone=()
 
 # The files by which iOS and Android give a sign-in's return (/oauth/callback,
 # below) to Pill's own app: JSON, which the first has no ending to say. What
@@ -124,6 +134,8 @@ https://:project.pages.dev/*
 #   pictures and media only from data: and blob: addresses, fonts from data:
 #   (none of them reach the network).
 # - frame-ancestors 'self': framed by the app alone.
+# - Permissions-Policy: no camera, no microphone, however it is opened (on its
+#   own it is a page like any other, and `self` would be itself).
 # - Connection-Allowlist: (), a list of no address: WebRTC, which connect-src does
 #   not cover, reaches nothing either, in this page or a frame made inside it.
 #   Chrome and Edge hold a page to it; other browsers do not know it.
@@ -140,30 +152,38 @@ https://:project.pages.dev/*
   Cache-Control: no-store, no-cache, must-revalidate
   Pragma: no-cache
   Connection-Allowlist: ()
+  ! Permissions-Policy
+  Permissions-Policy: camera=(), geolocation=(), microphone=()
 /sandbox/frame
   ! Content-Security-Policy
   Content-Security-Policy: sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'
   Cache-Control: no-store, no-cache, must-revalidate
   Pragma: no-cache
   Connection-Allowlist: ()
+  ! Permissions-Policy
+  Permissions-Policy: camera=(), geolocation=(), microphone=()
 
 # Where an OAuth server sends a browser back to an app with no hub behind it
 # (settings/integrations/oauthBounce.ts): one static page that hands the
 # return to the waiting tab of this same origin and to nobody else. Its
 # address carries the one-time code, so it is never stored, never sent on as a
-# referrer (/* says so) and loads nothing. Its one script and its style are
-# pinned by their hashes: a change to either is pinned anew here and in
-# front.rs (OAUTH_BOUNCE_CSP), and deploy-app-pages.py --check compares them
-# with the page itself. Both addresses are named, as for /sandbox/frame.
+# referrer (/* says so), loads nothing and may ask for no camera or microphone.
+# Its one script and its style are pinned by their hashes: a change to either is
+# pinned anew here and in front.rs (OAUTH_BOUNCE_CSP), and deploy-app-pages.py
+# --check compares them with the page itself. Both addresses are named, as for /sandbox/frame.
 /oauth/callback.html
   ! Content-Security-Policy
   Content-Security-Policy: default-src 'none'; script-src 'sha256-EPzktzIsQfZBlnRNhe46HdYnDWpSMPdMyWw4VpgEH7g='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
   Cache-Control: no-store, no-cache, must-revalidate
   Pragma: no-cache
   Connection-Allowlist: ()
+  ! Permissions-Policy
+  Permissions-Policy: camera=(), geolocation=(), microphone=()
 /oauth/callback
   ! Content-Security-Policy
   Content-Security-Policy: default-src 'none'; script-src 'sha256-EPzktzIsQfZBlnRNhe46HdYnDWpSMPdMyWw4VpgEH7g='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
   Cache-Control: no-store, no-cache, must-revalidate
   Pragma: no-cache
   Connection-Allowlist: ()
+  ! Permissions-Policy
+  Permissions-Policy: camera=(), geolocation=(), microphone=()

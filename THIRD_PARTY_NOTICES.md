@@ -1119,6 +1119,39 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## qr in the pill.dev web client
+
+The pill.dev web client bundles [qr](https://github.com/paulmillr/qr) (`qr` 0.7.2,
+`MIT OR Apache-2.0`, used under MIT, pinned exactly in
+`pill/client/app/package-lock.json`), unmodified, to read a pairing code from the
+camera's picture on the sign-in page of a browser with no reader of its own
+(`pill/client/app/src/home/qrDecode.ts`). Only its decoder ships, loaded only when
+a scan is started. Its license:
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2023 Paul Miller (https://paulmillr.com)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the “Software”), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
 ## IronCalc and office-engine in the pill.dev web client
 
 The pill.dev web client bundles [IronCalc](https://github.com/ironcalc/IronCalc)

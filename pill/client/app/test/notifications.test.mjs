@@ -1529,7 +1529,8 @@ test("App lock: a lock already on keeps its Settings row with no biometric left,
 
 test("sign-in: a scan the camera can't run says why; a cancel says nothing", () => {
   const signIn = source("home/SignIn.tsx");
-  assert.match(signIn, /setScanWhy\(scanFaultWords\(e instanceof QrScanError \? e\.reason : "error"\)\)/);
+  assert.match(signIn, /return noScan\(e instanceof QrScanError \? e\.reason : "error"\);/);
+  assert.match(signIn, /const noScan = \(why: QrScanFault\) => \{[^}]*setScanWhy\(scanFaultWords\(why\)\);\n  \};/);
   assert.match(signIn, /\/\/ Cancelled: nothing to say\.\n\s+if \(text === null\) return;/);
   // iOS says `UNAVAILABLE` of two things, told apart by their words (`qrFault`): only a missing camera takes Scan off the page.
   const swift = readFileSync(resolve(SRC, "../../../mobile/ios/PillNativePlugin/PillNativePlugin.swift"), "utf8");

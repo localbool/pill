@@ -161,6 +161,12 @@ html[data-u-kb] .si .gc{padding-bottom:12px}
   .gate.si .si-b{padding-inline:8px}
   .gft{padding-block:12px 0}
 }
+/* a short window: what the camera said takes the line kept under the field, so the page never scrolls for it. The two are
+   never said at once (SignIn.tsx) */
+@media (max-height:599.98px){
+  .si-a:has(>.si-f)>.si-n{grid-row:3;margin:8px 0 12px;padding:0 var(--si-in);background:none}
+  .si-a:has(>.si-n)>.si-s{display:none}
+}
 
 /* the capsule where it cannot be drawn: its two halves in their own two finishes, champagne and porcelain, each shaded
    across as a round thing is, so both stand clear of a dark ground and a light one. It takes the drawn one's poses */

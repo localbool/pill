@@ -7,7 +7,7 @@ The brand already says it: every stroke is a pill, one capsule, one dose of red.
 | Folder | What it holds |
 | --- | --- |
 | `hallmarks/` | Seven masters: Hive, Outcome, Inbox, Deliverable, Vault, Sandbox, Wiki |
-| `ui/` | 111 line icons on the same law |
+| `ui/` | 112 line icons on the same law |
 | `glyphs/` | 33 bare signs: arrows, chevrons, letters, dots |
 | `editor/` | 88 icons of the PDF, Docs, Sheets and Slides editors, the data grids and the tapbacks |
 | `editions/` | Built from the masters: `tone`, `signal-on-dark`, `signal-on-light` |

@@ -250,6 +250,7 @@ export const AFTER: readonly string[] = [
   "deliverables/office/sheets-parity.css",
   "deliverables/office/slides-parity.css",
   "design/ask-gist.css",
+  "design/scan.css",
   "design/terminal.css",
   "design/usage2.css",
   "kit/crumbs.css",

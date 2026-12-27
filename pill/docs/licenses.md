@@ -19,7 +19,7 @@ on 2026-12-21. Re-check this page when a lock file gains a crate or package unde
 | `pill/crates/node/vm/krun/Cargo.lock` | `pill-vm-krun` | 12 crates |
 | `pill/crates/pdf-wasm/Cargo.lock` | `pill-pdf-wasm`, the web client's PDF engine (WebAssembly) | 149 crates linked into the WebAssembly (188 for the native tests) (audited 2026-12-18, below) |
 | `pill/desktop/Cargo.lock` | The desktop app (Tauri) | 444 crates |
-| `pill/client/app/package-lock.json` | The web client | 136 packages, 65 shipped (2026-12-07), + `libheif-js` (2026-12-15) |
+| `pill/client/app/package-lock.json` | The web client | 136 packages, 65 shipped (2026-12-07), + `libheif-js` (2026-12-15), + `qr` (2026-12-27) |
 | `pill/client/sync/package-lock.json` | The client's sync engine (tests only) | 4 packages, all dev-only |
 | `pill/crates/node/vm/net/go.sum` | `pill-vm-net` | 18 Go modules linked, plus the standard library |
 
@@ -90,7 +90,8 @@ the build and CI fail on any other.
 ## npm packages
 
 - **`pill/client/app`.** At the 2026-12-07 audit it shipped 65 packages in the built client, under
-  MIT, ISC, BSD-3-Clause or Apache-2.0. Since then `libheif-js` (LGPL-3.0, below) was added. That
+  MIT, ISC, BSD-3-Clause or Apache-2.0. Since then `libheif-js` (LGPL-3.0, below) and
+  `qr` 0.7.2 (`MIT OR Apache-2.0`, used under MIT) were added. That
   audit did not name `mermaid`'s dependency `elkjs` (`EPL-2.0 OR GPL-3.0-or-later`), built into the
   Mermaid bundle the client ships and used under EPL-2.0, whose text ships as `licenses/EPL-2.0.txt`.
   Nor did it name the Unicode-3.0 parts of two WebAssembly packages: the ICU4X crates in

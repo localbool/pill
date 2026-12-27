@@ -63,6 +63,7 @@
     "ui/tip": ["i-tip", "i-help"],
     "ui/warn": ["i-warn"],
     "ui/fault": ["i-fault"],
+    "ui/flip-camera": ["i-flip-camera"],
     "ui/fail": ["i-fail"],
     "ui/play": ["i-play"],
     "ui/pause": ["i-pause"],

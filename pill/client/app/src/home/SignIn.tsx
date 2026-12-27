@@ -1,16 +1,17 @@
 // The sign-in page, drawn when this device holds no hub yet and the address it
 // was opened from gives it none. The phone app scans a pairing code first, a
-// pasted link one press away; a browser asks for the link or the address, and
-// says what is wrong with it. Opened from a pairing link, it pairs instead
+// pasted link one press away; a browser asks for the link or the address, says
+// what is wrong with it, and scans a code too where it has a camera
+// (`WebQrScanner`). Opened from a pairing link, it pairs instead
 // (`Pairing`): the hub holds the request while a signed-in member approves or
 // denies it (Settings, Devices), and this screen waits. A link through a relay
 // other than pill.link pairs only once confirmed here. All of it stands in one
 // frame (`Frame`): the words, the capsule, and what is done here at the foot, so
 // from one state to the next only the words and the capsule's cap move.
 
-import { Show, createSignal, flush, onSettled } from "solid-js";
+import { Show, createSignal, flush, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { withScheme } from "@pill/sync";
+import { isLoopbackHost, withScheme } from "@pill/sync";
 import { Ic, LOCKUP } from "../ui";
 import { Sweep } from "../kit/Making";
 import { PairCapsule } from "./PairCapsule";
@@ -18,6 +19,7 @@ import type { CapStage } from "./PairCapsule";
 import { QrScanError, getPlatform, isConnectOnly, parsePairingText } from "../platform";
 import { LEGAL_LINKS } from "./legal";
 import type { QrScanFault } from "../platform";
+import type { WebQrScanner } from "./WebQrScanner";
 import { ask, deviceName, linkSpent, nearOnly, refusedPairing, saidApart, saidOf } from "./pair";
 import type { Config, Fault, Link } from "./pair";
 import { pairingLinkIn, shortHub } from "./relayLink";
@@ -26,14 +28,32 @@ import { UNREAD_MS, oneTry, usePairing } from "./usePairing";
 
 export * from "./pair";
 
+// When a press last took what it was on away (a Cancel). Of the page and not of a frame: the pairing screen's goes with it.
+let givenUp = -Infinity;
+/** A Cancel pressed: the second tap of a double one is let go of (`Frame`). A key's press, with no `detail`, has none. */
+const gaveUp = (press?: MouseEvent) => {
+  if (press && press.detail > 0) givenUp = press.timeStamp;
+};
+
 /**
  * The frame the sign-in page and the pairing screens share. The lockup stands where the app's own does, so it does not
  * move as this screen signs in, and the links on pill.dev (privacy, terms, support, Discord) are at the foot of each.
+ * Whatever comes in the place of a Cancel takes no press for `UNREAD_MS` after it: a scan, an address or a link opened by
+ * the second tap of a double one was asked for by nobody.
  */
 function Frame(props: { phone: boolean; mode: "ink" | "paper"; children: JSX.Element }): JSX.Element {
+  let box: HTMLDivElement | undefined;
+  onSettled(() => {
+    const frame = box!;
+    const unread = (e: MouseEvent) => {
+      if (e.detail > 0 && e.timeStamp - givenUp < UNREAD_MS) (e.preventDefault(), e.stopPropagation());
+    };
+    frame.addEventListener("click", unread, true);
+    return () => frame.removeEventListener("click", unread, true);
+  });
   return (
     <div class="bd">
-      <div class={{ scr: true, pd: true, gate: true, si: true, phn: props.phone }} data-mode={props.mode}>
+      <div class={{ scr: true, pd: true, gate: true, si: true, phn: props.phone }} data-mode={props.mode} ref={(el) => (box = el)}>
         <header class="gth">
           <span class="wmk" role="img" aria-label="pill.dev" innerHTML={LOCKUP} />
         </header>
@@ -81,7 +101,7 @@ export function Pairing(props: {
     failed: (why) => void ((refusedPairing(why) || why === "mixedContent") && props.onRefused(why)),
     trying: (now) => props.onTrying?.(now),
   });
-  const cancel = (e: MouseEvent) => void (p.cancel(e) && props.onCancel());
+  const cancel = (e: MouseEvent) => void (p.cancel(e) && (gaveUp(e), props.onCancel()));
   onSettled(() => p.start(props.link, address()));
   const fault = () => p.fault();
   const at = () => p.stage().at;
@@ -272,12 +292,31 @@ export function scannedLink(text: string | null): { link: Link; at: string } | n
   return t?.kind === "pair" ? linkIn(t.link) : null;
 }
 
-/** What the sign-in page says when the camera can't scan. */
-export function scanFaultWords(why: QrScanFault): string {
-  if (why === "denied") return `Pill can't use the camera. Allow it in this ${thisDevice()}'s settings, or use a pairing link.`;
+/** What the sign-in page says of a code that is no pairing link, and of a pairing link that can't be used from here. */
+export const NOT_A_LINK = "That code isn't a pairing link. Try again.";
+export const NEAR_CODE = "This code only works on that computer. Choose pill.link there.";
+
+/**
+ * A scanned code: the pairing link to pair with, or what to say of it. One that only works on the computer it came from,
+ * or on its own network, is said here, as a pasted one is, and nothing is sent: a code is another screen's, so this
+ * machine's own address in it is never this one's, unless this page came from there too.
+ */
+export function readCode(text: string | null): { link: Link; at: string } | string {
+  const got = scannedLink(text);
+  // A home network's plain address is no link that is ever followed (`scannedLink`), but it is known for what it is.
+  const named = got ?? (text ? linkIn(text) : null);
+  const near = !named || named.at === location.origin ? null : nearOnly(named.link, named.at);
+  if (near === "network" || (near === "here" && (isConnectOnly() || !isLoopbackHost(location.hostname)))) return NEAR_CODE;
+  return got ?? NOT_A_LINK;
+}
+
+/** What the sign-in page says when the camera can't scan. `web`: in a browser, whose settings and tabs are not the device's. */
+export function scanFaultWords(why: QrScanFault, web = !isConnectOnly()): string {
+  if (why === "denied") return `Pill can't use the camera. Allow it in ${web ? "your browser's settings, or paste the" : `this ${thisDevice()}'s settings, or use a`} pairing link.`;
   if (why === "unavailable") return "This device has no camera to scan with. Paste the pairing link instead.";
-  // A scan already open, a share sheet of the app's up, or the scanner's present dropped by the system.
-  if (why === "busy") return "Couldn't open the camera while something else is open. Close it and try again.";
+  // A scan already open, a share sheet of the app's up, or the scanner's present dropped by the system; in a browser,
+  // another app or tab has the camera.
+  if (why === "busy") return web ? "Something else is using the camera. Close it and try again." : "Couldn't open the camera while something else is open. Close it and try again.";
   return "Couldn't open the camera. Try again, or paste the pairing link.";
 }
 
@@ -289,8 +328,8 @@ function thisDevice(): string {
 
 /**
  * The sign-in page. `fault`: what is wrong with `address`, or null when nothing is: a page served by a host with no
- * hub behind it (`appOnly`) opens with no address and says where a pairing link is made. With a camera (`scan`: the
- * phone app) the code is scanned first, and the field comes at a press; a browser shows the field at once.
+ * hub behind it (`appOnly`) opens with no address and says where a pairing link is made. In the phone app (`scan`) the
+ * code is scanned first, and the field comes at a press; a browser shows the field at once, and a scan under it.
  */
 export function SignIn(props: { address: string; fault: Fault | null; phone: boolean; mode: "ink" | "paper"; onSignedIn: (c: Config) => void; onLink?: (link: Link, at: string) => void; scan?: boolean }): JSX.Element {
   const [fault, setFault] = createSignal<Fault | null>(props.fault);
@@ -304,24 +343,69 @@ export function SignIn(props: { address: string; fault: Fault | null; phone: boo
   // The field: always there in a browser, on the phone app once asked for.
   const [asked, setAsked] = createSignal(false);
   const typing = () => !scans() || asked();
+  // A browser's camera: on a page it calls secure, and never in the desktop app, whose shell refuses it.
+  const webCamera = () => getPlatform().kind === "web" && typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
+  /** Under the field: scanning is offered too, unless there is nothing to scan with. */
+  const scansToo = () => (scans() || webCamera()) && camera() !== "none";
+  // The camera over this page, in a browser: its chunk is fetched by the press that opens it.
+  const [scanner, setScanner] = createSignal<{ View: typeof WebQrScanner } | null>(null);
+  let scanButton: HTMLButtonElement | undefined;
+  let gone = false;
+  onCleanup(() => (gone = true));
+  /** The camera could not be used: said, so the button never seems to do nothing. With none, the field is the way. */
+  const noScan = (why: QrScanFault) => {
+    if (why === "unavailable") (setAsked(true), setCamera("none"));
+    if (why === "denied") setCamera("denied");
+    setFault(null);
+    setScanWhy(scanFaultWords(why));
+  };
+  /** The camera gone from over the page: the focus is back where it was before it (Safari gives a pressed button none). */
+  const closeScanner = (press?: MouseEvent) => {
+    gaveUp(press);
+    setScanner(null);
+    flush();
+    // With no camera the button is gone too. On a phone the field would bring the keys up over what was said.
+    if (scanButton?.isConnected) scanButton.focus();
+    else if (!matchMedia("(pointer: coarse)").matches) input?.focus();
+  };
+  let opening = false;
+  const scanHere = async () => {
+    if (opening) return;
+    opening = true;
+    try {
+      const { WebQrScanner: View } = await import("./WebQrScanner");
+      // An address asked meanwhile, or a pairing link opened: its answer would land on the scan. Or the page left for
+      // another tab: no camera comes on behind it.
+      if (!gone && !busy() && !document.hidden) setScanner({ View });
+    } catch {
+      if (!gone && !busy()) noScan("error");
+    } finally {
+      opening = false;
+    }
+  };
+  /** The codes the camera sees: the first that pairs is taken, else what is wrong with one is said and it looks on. */
+  const take = (texts: string[]): (() => void) | string => {
+    const read = texts.map(readCode);
+    const got = read.find((r) => typeof r !== "string");
+    if (got && props.onLink) return () => (setScanner(null), props.onLink!(got.link, got.at));
+    return read.includes(NEAR_CODE) ? NEAR_CODE : NOT_A_LINK;
+  };
   const scan = async () => {
     // What was said of the last try, or of an address, is not said of this one.
     setScanWhy("");
     setFault(null);
     setCamera("");
+    if (!scans()) return scanHere();
     let text: string | null;
     try {
       text = await getPlatform().scanQr();
     } catch (e) {
-      // The camera could not be used: said, so the button never seems to do nothing. With none, the field is the way.
-      if (e instanceof QrScanError && e.reason === "unavailable") (setAsked(true), setCamera("none"));
-      if (e instanceof QrScanError && e.reason === "denied") setCamera("denied");
-      return void setScanWhy(scanFaultWords(e instanceof QrScanError ? e.reason : "error"));
+      return noScan(e instanceof QrScanError ? e.reason : "error");
     }
     // Cancelled: nothing to say.
     if (text === null) return;
-    const got = scannedLink(text);
-    if (!got || !props.onLink) return void setScanWhy("That code isn't a pairing link. Try again.");
+    const got = readCode(text);
+    if (typeof got === "string" || !props.onLink) return void setScanWhy(typeof got === "string" ? got : NOT_A_LINK);
     props.onLink(got.link, got.at);
   };
   let input: HTMLInputElement | undefined;
@@ -348,6 +432,8 @@ export function SignIn(props: { address: string; fault: Fault | null; phone: boo
   const submit = async (e: SubmitEvent) => {
     e.preventDefault();
     if (busy()) return;
+    // What the camera said is not said of an address.
+    setScanWhy("");
     // A pairing link, pasted: this screen pairs with it.
     const pasted = linkIn(input?.value.trim() ?? "");
     if (pasted && props.onLink) {
@@ -438,6 +524,7 @@ export function SignIn(props: { address: string; fault: Fault | null; phone: boo
                 onInput={(e) => {
                   setTyped(e.currentTarget.value);
                   setFault(null);
+                  setScanWhy("");
                 }}
               />
             </div>
@@ -456,10 +543,10 @@ export function SignIn(props: { address: string; fault: Fault | null; phone: boo
             <button type="submit" class="btn pri si-b" disabled={busy()} aria-busy={busy() ? "true" : undefined}>
               {busy() ? "Connecting" : fault() === "unreachable" ? "Try again" : "Continue"}
             </button>
-            <Show when={scans() && camera() !== "none"}>
+            <Show when={scansToo()}>
               {/* It scans, as on the page before, and a scan given up comes back to the field with what was typed. Not
                   while an address is asked: its answer would land on the scan. */}
-              <button type="button" class="btn si-b" disabled={busy()} onClick={() => void scan()}>
+              <button type="button" class="btn si-b" ref={(el) => (scanButton = el)} disabled={busy()} onClick={() => void scan()}>
                 <Ic i="i-qr" />
                 Scan QR code
               </button>
@@ -467,6 +554,18 @@ export function SignIn(props: { address: string; fault: Fault | null; phone: boo
           </Show>
         </div>
       </form>
+      <Show when={scanner()} keyed>
+        {({ View }) => (
+          <View
+            take={take}
+            onFault={(why) => {
+              noScan(why);
+              closeScanner();
+            }}
+            onClose={closeScanner}
+          />
+        )}
+      </Show>
     </Frame>
   );
 }

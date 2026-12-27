@@ -19,6 +19,8 @@ its last rule), one Pages refuses or would read as another, and a header name
 workerd refuses (`!  Name`), are refused; the app's CSP with frame-ancestors, object-src and base-uri exactly
 as needed, no directive named twice, script-src exactly 'self'
 'wasm-unsafe-eval' and no script-src-elem or script-src-attr beside it; the
+camera and the microphone for the app's own pages alone, and neither for the
+sandbox host page, the sign-in return page or the secret intake form; the
 sandbox host page (sandbox/frame.html) there under exactly its own policy; the
 page a sign-in's browser comes back to (oauth/callback.html) there under a
 policy that pins its one script and its style by the hashes of what it holds;
@@ -141,6 +143,13 @@ SCRIPT_OVERRIDES = {
     "script-src-elem": "<script> elements",
     "script-src-attr": "inline handlers",
 }
+# What each page may ask a person for, exactly. The app: the microphone
+# (dictation) and the camera (the sign-in page scans a pairing code), its own
+# pages alone. The sandbox host page, the sign-in return page and the secret
+# intake form: nothing. A frame inherits no more than its page has, but each may
+# be opened on its own, where the /* rule's `self` would be itself.
+APP_PERMISSIONS = {"camera": "(self)", "geolocation": "()", "microphone": "(self)"}
+NO_PERMISSIONS = {"camera": "()", "geolocation": "()", "microphone": "()"}
 # The sandbox host page (shell/sandboxFrame.ts) an html-view, the diagram
 # frame and a Sidebar View load, and both addresses Pages answers it at: /sandbox/frame.html
 # redirects to /sandbox/frame (its pretty URLs), whose rule the page is then
@@ -241,6 +250,11 @@ ASSET_PATH = "/assets/test.js"
 # The boot loader's guard (public/boot-guard.js): not hashed, and it must match the main.tsx the page names (the call
 # that turns it off, its key and its markup), so it is never stored, as the hub serves it (front.rs).
 BOOT_GUARD = "/boot-guard.js"
+# The secret intake form (secret-form/SecretForm.tsx), the app's page at an address of its own: a path under each of its two
+# rules, and the rule.
+SECRET_PATHS = {"/secret": "/secret", "/secret/one": "/secret/*"}
+# The pages that may ask a person for nothing, each with the rule that says so.
+ASK_NOTHING = {**{page: page for page in SANDBOX_PATHS + BOUNCE_PATHS}, **SECRET_PATHS}
 NEVER_STORED = ("/", "/index.html", "/site.webmanifest", BOOT_GUARD) + SANDBOX_PATHS + BOUNCE_PATHS
 CHECKED = APP_PAGES + ("/site.webmanifest", ASSET_PATH, BOOT_GUARD) + SANDBOX_PATHS + BOUNCE_PATHS + LINK_PATHS
 
@@ -415,6 +429,18 @@ def parse_csp(csp, where, wrong):
     return policy
 
 
+def parse_permissions(value):
+    """A Permissions-Policy as {feature: allowlist}. Two of one feature, or one that is not `name=list`, is None: a
+    browser would hold the page to the last, or drop the whole header."""
+    got = {}
+    for part in value.split(","):
+        name, eq, allowed = part.strip().partition("=")
+        if not eq or not name or name in got:
+            return None
+        got[name] = allowed.strip()
+    return got
+
+
 def norm_csp(csp):
     """A policy as its directives, each its words, for comparing two as a browser reads them."""
     return [[w.lower() if i == 0 else w for i, w in enumerate(part.split())] for part in csp.split(";") if part.split()]
@@ -536,8 +562,8 @@ def check(root, project="pill-app"):
         for host in hosts:
             # A path at app.pill.link is said as before; one at another address with it.
             at = (lambda page: page) if host == APP_HOST else (lambda page, host=host: f"https://{host}{page}")
-            served = {page: served_headers(rules, host, page) for page in CHECKED}
-            for page in CHECKED:
+            served = {page: served_headers(rules, host, page) for page in CHECKED + tuple(SECRET_PATHS)}
+            for page in served:
                 for name, value in REQUIRED.items():
                     if served[page].get(name) != value:
                         wrong.append(f"_headers {at(page)}: {name} is {served[page].get(name)!r}, not {value!r}")
@@ -564,8 +590,16 @@ def check(root, project="pill-app"):
                     if have is None or {w.lower() for w in have} != sources:
                         said = "missing" if have is None else f'"{" ".join(have)}"'
                         wrong.append(f"_headers {at(page)}: the CSP's {directive} is {said}, not exactly {' '.join(sorted(sources))}")
-                if "microphone=(self)" not in got.get("permissions-policy", ""):
-                    wrong.append(f"_headers {at(page)}: Permissions-Policy must keep microphone=(self) (dictation)")
+                said = got.get("permissions-policy", "")
+                if parse_permissions(said) != APP_PERMISSIONS:
+                    wrong.append(f"_headers {at(page)}: Permissions-Policy is {said!r}, not camera=(self) (the sign-in page's scan), geolocation=() and microphone=(self) (dictation)")
+            for page, path in ASK_NOTHING.items():
+                rule = named.get(path)
+                if host == APP_HOST and (rule is None or "permissions-policy" not in rule["unset"]):
+                    wrong.append(f"_headers: no {path} rule with `! Permissions-Policy` (Pages would send the app's camera and microphone beside its own)")
+                said = served[page].get("permissions-policy", "")
+                if parse_permissions(said) != NO_PERMISSIONS:
+                    wrong.append(f"_headers {at(page)}: Permissions-Policy is {said!r}, not camera=(), geolocation=() and microphone=()")
             if "immutable" not in served[ASSET_PATH].get("cache-control", ""):
                 wrong.append(f"_headers: {at(ASSET_PATH)} (/assets/*) is not cached as immutable")
             for page in NEVER_STORED:

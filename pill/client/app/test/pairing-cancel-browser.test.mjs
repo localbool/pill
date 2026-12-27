@@ -349,7 +349,13 @@ test("a second press where Continue, Retry or Connect was gives nothing up; a la
   const lines = `__net.lines.map((l) => l.closed)`;
   /** Where each begins, what is pressed twice, and how many lines there are once it is trying. */
   const TWICE = [
-    ...[DESKTOP, PHONE].flatMap((size) => ["", "auto=1"].map((q) => ({ size, q, hash: "", press: "Continue", make: () => typed(), tries: 1 }))),
+    // With a camera to scan with, Scan QR code is under Continue, and on a phone it is what stands where Cancel comes:
+    // nothing is under the second press. With none (a page on plain http), Cancel is.
+    ...[
+      { size: DESKTOP, second: "Cancel" },
+      { size: PHONE, second: "", camera: true },
+      { size: PHONE, second: "Cancel", camera: false },
+    ].flatMap(({ size, second, camera }) => ["", "auto=1"].map((q) => ({ size, q: [q, camera === false && "nocamera=1"].filter(Boolean).join("&"), hash: "", press: "Continue", second, make: () => typed(), tries: 1 }))),
     {
       size: LANDSCAPE,
       q: "",
@@ -366,9 +372,9 @@ test("a second press where Continue, Retry or Connect was gives nothing up; a la
     ...[DESKTOP, LANDSCAPE].map((size) => ({ size, ...RELAY, low: size === DESKTOP, press: "Connect", make: () => app.until(`!!document.querySelector('[data-relay-confirm]')`), tries: 1 })),
   ];
   try {
-    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: NET });
-    for (const { size, q, hash, press, make, tries, low } of TWICE) {
-      await t.test(`${press} pressed twice at ${size[0]} x ${size[1]}, by ${size[2] ? "touch" : "mouse"}${q === "auto=1" ? ", waiting by the second" : ""}`, async () => {
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `${NET};if (location.search.includes("nocamera")) Object.defineProperty(Navigator.prototype, "mediaDevices", { get: () => undefined });` });
+    for (const { size, q, hash, press, make, tries, low, second: under = "Cancel" } of TWICE) {
+      await t.test(`${press} pressed twice at ${size[0]} x ${size[1]}, by ${size[2] ? "touch" : "mouse"}${q.includes("auto=1") ? ", waiting by the second" : ""}${q.includes("nocamera") ? ", with no camera" : ""}`, async () => {
         const push = size[2] ? finger : mouse;
         // The second press has to land within the guard to say anything of it: on a busy machine it may come late, and
         // the two are pressed again.
@@ -384,7 +390,7 @@ test("a second press where Continue, Retry or Connect was gives nothing up; a la
           await push(spot, 2);
           await app.until(`__net.clicks.length === 2`);
           const [first, second] = await app.run(`__net.clicks`);
-          assert.deepEqual([first.on, second.on], [press, "Cancel"], "Cancel stands where it was");
+          assert.deepEqual([first.on, second.on], [press, under], "what stands where it was");
           assert.ok(first.real && second.real, "real input, not scripted clicks");
           if (second.at - first.at < 450) break;
           assert.ok(again < 5, "no second press landed in time");
@@ -398,6 +404,34 @@ test("a second press where Continue, Retry or Connect was gives nothing up; a la
         await push(await centre("Cancel"), 1);
         await app.until(SIGN_IN);
         assert.equal((await app.run(lines)).at(-1), 1);
+      });
+    }
+
+    // What the sign-in page puts where Cancel was: a scan on a phone, the field or Continue elsewhere.
+    for (const size of [PHONE, LANDSCAPE, DESKTOP]) {
+      await t.test(`Cancel pressed twice at ${size[0]} x ${size[1]}, by ${size[2] ? "touch" : "mouse"}: the second starts nothing on the sign-in page`, async () => {
+        const push = size[2] ? finger : mouse;
+        for (let again = 1; ; again++) {
+          await open(size, "auto=1", `#k=${KEY}&t=pd_x`);
+          await app.until(pairing("waiting"));
+          await wait(700);
+          const spot = await centre("Cancel");
+          await app.run(`(window.__pressed = [], addEventListener('click', (e) => __pressed.push(e), true), true)`);
+          await push(spot, 1);
+          await wait(120);
+          await push(spot, 2);
+          await app.until(`__pressed.length === 2`);
+          const [first, second] = await app.run(`__pressed.map((e) => ({ at: e.timeStamp, real: e.isTrusted, dropped: e.defaultPrevented }))`);
+          assert.ok(first.real && second.real, "real input, not scripted clicks");
+          if (second.at - first.at < 450) {
+            assert.deepEqual([first.dropped, second.dropped], [false, true]);
+            break;
+          }
+          assert.ok(again < 5, "no second press landed in time");
+        }
+        await wait(500);
+        assert.equal(await app.run(`${SIGN_IN} && !document.querySelector('.scn') && !document.querySelector('.gate button[aria-busy=true]')`), true, "the sign-in page, at rest");
+        assert.deepEqual(await app.run(lines), [1], "the pairing given up, and no other begun");
       });
     }
 
