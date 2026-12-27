@@ -880,7 +880,8 @@ if [ "$e2e" = 1 ]; then
     top="pill-v9.9.9-$sys"
     d="$hs/build/$top"
     mkdir -p "$d/harnesses" "$d/app"
-    printf '#!/bin/sh\n[ "$1" = --version ] && echo "pill 9.9.9"\n' >"$d/pill"
+    # st/pill_pair: a release with pill's own screens.
+    printf '#!/bin/sh\ncase "$1" in --version) echo "pill 9.9.9" ;; pair) [ -e "%s/st/pill_pair" ] ;; *) exit 1 ;; esac\n' "$hs" >"$d/pill"
     cat >"$d/pill-hub" <<HUB
 #!/bin/sh
 echo "pill-hub \$* PILL_HUB_DATA=\$PILL_HUB_DATA" >>"$hlog"
@@ -992,6 +993,7 @@ STUB
   logged "systemctl --user daemon-reload" && logged "systemctl --user enable --now pill-hub.service" && ok "  ... daemon-reload, then enable --now" || bad "  ... systemctl: $(cat "$hlog")"
   logged "--proto =http" && logged "-g" && logged "http://127.0.0.1:7420/healthz" && ok "  ... waits on http://127.0.0.1:7420/healthz (curl -g --proto =http)" || bad "  ... no /healthz wait"
   logged "pill-hub cmd device.pair_link {}" && grep -qF 'https://hub.test/pair#one-time' "$tmp/out" && ok "  ... and prints a pairing link" || bad "  ... no pairing link: $(cat "$tmp/out")"
+  ! grep -q '^  approve:' "$tmp/out" && ok "  ... naming no pill that this release does not have" || bad "  ... $(cat "$tmp/out")"
   grep -qF 'running at http://127.0.0.1:7420/' "$tmp/out" && grep -qF "$data" "$tmp/out" && grep -qF 'systemctl --user status pill-hub.service' "$tmp/out" && ok "  ... its address, data folder and status command" || bad "  ... $(cat "$tmp/out")"
   grep -qF 'tailscale serve --bg http://127.0.0.1:7420' "$tmp/out" && ok "  ... and how to reach it from elsewhere" || bad "  ... no remote step"
   grep -qF 'loginctl enable-linger tester' "$tmp/out" && ok "  ... and the linger note, linger being off" || bad "  ... no linger note"
@@ -1030,6 +1032,10 @@ STUB
   : >"$hlog"
   exits "install.sh --hub (Linux): run again, every device revoked" 0 hub_run "$h" --hub
   grep -qF '\"revoked\":false' "$hs/st/devices" && grep -qF 'https://hub.test/pair#one-time' "$tmp/out" && ok "  ... prints a link" || bad "  ... $(cat "$hs/st/devices" "$tmp/out")"
+  : >"$hs/st/pill_pair"
+  exits "install.sh --hub (Linux): a link to open, with pill's own screens" 0 hub_run "$h" --hub
+  grep -A1 '^  pair:    https://hub.test/pair#one-time' "$tmp/out" | grep -qxF "  approve: run 'pill' on this machine once you open the link" && ok "  ... says how the device that opens it is let in" || bad "  ... $(cat "$tmp/out")"
+  rm -f "$hs/st/pill_pair"
   # Cut short, or of another shape: never taken for a hub with none.
   for c in '{"ok":false,"error":"busy"}' '{"ok":true,"result":[],"has_more":true}' '' \
     '{"has_more":false,"ok":true,"result":[{"id":"d1","name":"hello' '{"has_more":false,"ok":true,"result":[{"id":"d1","revoked":true},{"id":"d2","name":"cut' \
@@ -1996,7 +2002,8 @@ case "\$1" in
   *) exit 2 ;;
 esac
 PILL
-    # As pill-node says it: st/join_refused, st/join_ends, st/join_deaf.
+    # As pill-node says it: st/join_refused, st/join_ends, st/join_deaf,
+    # st/join_mute.
     cat >"$d/pill-node" <<NODE
 #!/bin/sh
 echo "pill-node \$* PILL_NODE_DATA=\$PILL_NODE_DATA" >>"$hlog"
@@ -2006,7 +2013,8 @@ echo "\$token" >"$hs/st/joined_with"
 env >"$hs/st/joined_env"
 [ ! -e "$hs/st/join_ends" ] || { echo "pill-node: the disk is full"; exit 1; }
 if [ -e "$hs/st/join_refused" ]; then echo "WARN hub: closed: the join token was refused: used already"
-elif [ -e "$hs/st/join_deaf" ]; then printf '2026-12-26T06:30:53.0Z  INFO pill_node::link: hub: not connected error=no \033[31manswer\n'
+elif [ -e "$hs/st/join_deaf" ]; then printf '2026-12-26T06:30:53.0Z  INFO pill_node::link: hub: not connected error=no \033[31manswer\n2026-12-26T06:30:54.0Z  INFO pill_node::vm::linux: no KVM device: a VM inside a VM needs nested virtualisation kvm=/dev/kvm\n'
+elif [ -e "$hs/st/join_mute" ]; then echo "2026-12-26T06:30:54.0Z  INFO pill_node::vm::linux: no KVM device: a VM inside a VM needs nested virtualisation kvm=/dev/kvm"
 else data="\${PILL_NODE_DATA:-\$HOME/.pill/node}"; mkdir -p "\$data" && : >"\$data/node.sqlite3"; echo "INFO pill_node::link: hub: connected hub=ws://hub.test:7801"; fi
 echo \$\$ >"$hs/st/join_pid"
 exec sleep 60
@@ -2433,7 +2441,9 @@ $two
   mkdir -p "$tmp/uni-rel/rel-tmp"
   rel_tmp() { (cd "$tmp/uni-rel" && un_env "$tmp/uni-rel" TMPDIR=rel-tmp "$bash_bin" "$hs/install.sh" --desktop </dev/null); }
   exits "install.sh --desktop, a relative TMPDIR" 0 rel_tmp
-  grep -Eq '^apt-get install -y /.*/rel-tmp/.*\.deb$' "$hlog" && [ -z "$(ls -A "$tmp/uni-rel/rel-tmp")" ] && ok "  ... the package named by its whole path" || bad "  ... $(cat "$hlog")"
+  # macOS's mktemp -d takes no TMPDIR that is not whole: its own folder then.
+  if [ "$("$realuname" -s)" = Darwin ]; then b='/.*'; else b='/.*/rel-tmp/.*'; fi
+  grep -Eq "^apt-get install -y $b\.deb\$" "$hlog" && [ -z "$(ls -A "$tmp/uni-rel/rel-tmp")" ] && ok "  ... the package named by its whole path" || bad "  ... $(cat "$hlog")"
   fresh Linux; echo 10.0.0 >"$hs/st/pkg_now"
   exits "install.sh --desktop: older than the one installed" 1 un_run "$tmp/uni-deb-o" --desktop
   grep -qF '9.9.9 is older than Pill 10.0.0' "$tmp/err" && [ ! -s "$hs/st/installed" ] && ok "  ... refused" || bad "  ... $(cat "$tmp/err")"
@@ -2454,9 +2464,11 @@ $two
   exits "install.sh --desktop (no package manager it knows)" 0 un_run "$h" --desktop
   entry="$h/.local/share/applications/dev.pill.app.desktop"
   cmp -s "$h/.local/bin/Pill.AppImage" "$want_deb.AppImage" && [ -x "$h/.local/bin/Pill.AppImage" ] && [ ! -s "$hlog" ] && ok "  ... the AppImage, in ~/.local/bin, with no sudo" || bad "  ... $(cat "$tmp/err" "$hlog")"
-  grep -qxF "Exec=\"$tmp/uni app%%1/.local/bin/Pill.AppImage\"" "$entry" && grep -qxF 'X-AppImage-Version=9.9.9' "$entry" && grep -qxF "Icon=$h/.local/share/icons/dev.pill.app.png" "$entry" && [ -f "$h/.local/share/icons/dev.pill.app.png" ] \
+  grep -qxF "Exec=\"$tmp/uni app%%1/.local/bin/Pill.AppImage\"" "$entry" && grep -qxF 'X-AppImage-Version=9.9.9' "$entry" && grep -qxF 'StartupWMClass=pill-desktop' "$entry" && grep -qxF "Icon=$h/.local/share/icons/dev.pill.app.png" "$entry" && [ -f "$h/.local/share/icons/dev.pill.app.png" ] \
     && ok "  ... and an entry in the menu, quoted, with its icon" || bad "  ... $(cat "$entry")"
+  printf '#!/bin/sh\necho "update-desktop-database $*" >>"%s"\nexit 1\n' "$hlog" >"$un/pm/update-desktop-database"; chmod 755 "$un/pm/update-desktop-database"
   exits "install.sh --desktop (AppImage): run again" 0 un_run "$h" --desktop
+  logged "update-desktop-database $h/.local/share/applications" && ok "  ... the menu told of it, where it can be, and no harm where that fails" || bad "  ... $(cat "$hlog")"
   [ "$(ls -A "$h/.local/bin")" = Pill.AppImage ] && [ "$(ls -A "$h/.local/share/applications")" = dev.pill.app.desktop ] && ok "  ... nothing left beside it" || bad "  ... $(ls -A "$h/.local/bin" "$h/.local/share/applications")"
   sed 's/^X-AppImage-Version=.*/X-AppImage-Version=10.0.0/' "$entry" >"$tmp/entry" && cp "$tmp/entry" "$entry"
   exits "install.sh --desktop (AppImage): older than the one there" 1 un_run "$h" --desktop
@@ -2718,11 +2730,11 @@ EnvironmentFile=-/etc/pill-hub.env|' "$hs/unit.before" >"$unit"
   exits "install.sh --node after it, with no token" 0 un_run "$h" --node --hub-url ws://hub.test:7801
   ! logged "pill-node join" && [ -f "$unit" ] && ok "  ... runs again with the key it kept" || bad "  ... $(cat "$tmp/err" "$hlog")"
   # A join that does not work leaves no service.
-  for c in "join_refused|the hub refused the join token" "join_ends|pill-node ended before the hub let it in: pill-node: the disk is full" "join_deaf|did not let this machine in within 2s: hub: not connected error=no [31manswer"; do
+  for c in "join_refused|the hub refused the join token" "join_ends|pill-node ended before the hub let it in: pill-node: the disk is full" "join_deaf|did not let this machine in within 2s: hub: not connected error=no [31manswer" "join_mute|did not let this machine in within 2s"; do
     fresh Linux; : >"$hs/st/${c%%|*}"
     h="$tmp/uni-node-${c%%|*}"
     join_wait=2 exits "install.sh --node: ${c#*|}" 1 node_new
-    grep -qF "${c#*|}" "$tmp/err" && [ ! -e "$h/.config" ] && ! logged enable && join_gone && no_token && ok "  ... said, no service left, nothing still running" || bad "  ... $(cat "$tmp/err" "$hlog")"
+    grep -qF "${c#*|}" "$tmp/err" && [ ! -e "$h/.config" ] && ! grep -qF KVM "$tmp/err" && ! logged enable && join_gone && no_token && ok "  ... said, no service left, nothing still running" || bad "  ... $(cat "$tmp/err" "$hlog")"
   done
   fresh Linux; : >"$hs/st/sd_down"
   h="$tmp/uni-node-nosd"

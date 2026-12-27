@@ -1236,6 +1236,8 @@ hub_provision() {
   fi
   if [ -n "$link" ]; then
     echo "  pair:    $link (once, for a little while)"
+    # The device that opens it waits to be let in, at a terminal here.
+    if "$install_dir/pill" pair --help </dev/null >/dev/null 2>&1; then echo "  approve: run 'pill' on this machine once you open the link"; fi
   elif [ "$paired" = 0 ] || [[ "$said" == *"already paired"* ]]; then
     # The first device is paired from here; the next from Pill, or by pill pair where there is one.
     if "$install_dir/pill" pair --help </dev/null >/dev/null 2>&1; then echo "  pair:    a device is paired already: add another with pill pair, or in Pill, Settings, Devices"
@@ -1560,10 +1562,14 @@ node_start() {
   fi
 }
 
-# The last line pill-node wrote to $1, less the time and module it is stamped
-# with, and any control character: part of it may be the hub's own words.
+# ": " and the last line pill-node wrote to $1, less the time and module it is
+# stamped with, and any control character: part of it may be the hub's own
+# words. Not one on whether this machine can run a VM, which is no reason a
+# hub was not joined; with no other, nothing.
 node_last() {
-  tail -n 1 "$1" | LC_ALL=C tr -d '\000-\037\177' | sed 's/^.* pill_node[A-Za-z0-9_:]*: //'
+  local said
+  said="$(LC_ALL=C grep -v -e 'KVM device' -e 'the Isolated VM' "$1" | tail -n 1 | LC_ALL=C tr -d '\000-\037\177' | sed 's/^.* pill_node[A-Za-z0-9_:]*: //')" || :
+  if [ -n "$said" ]; then printf ': %s\n' "$said"; fi
 }
 
 # Joins the hub with node_token: pill-node join, until the hub has let it
@@ -1592,10 +1598,10 @@ node_join() {
     if grep -q 'join token was refused' "$log"; then node_why="the hub refused the join token (used, expired or not its own): ask it for a new one"; break; fi
     if ! kill -0 "$join_pid" 2>/dev/null; then
       if grep -q 'hub: connected' "$log"; then break; fi
-      node_why="pill-node ended before the hub let it in: $(node_last "$log")"
+      node_why="pill-node ended before the hub let it in$(node_last "$log")"
       break
     fi
-    if [ "$(date +%s)" -ge "$until_at" ]; then node_why="$node_hub did not let this machine in within ${node_wait}s: $(node_last "$log")"; break; fi
+    if [ "$(date +%s)" -ge "$until_at" ]; then node_why="$node_hub did not let this machine in within ${node_wait}s$(node_last "$log")"; break; fi
     sleep 1
   done
   if ! node_join_end 30; then node_why="the pill-node that joined would not end, and still holds $node_data: end it, then run this again${node_why:+ ($node_why)}"; fi
@@ -2389,10 +2395,12 @@ desktop_appimage() {
     printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=Pill"
     printf 'Exec="%s"\n' "$exec_at"
     if [ -n "$from" ]; then printf 'Icon=%s\n' "$(printf '%s\n' "$icon" | sed 's/\\/\\\\/g')"; fi
-    printf '%s\n' "Terminal=false" "Categories=Development;" "X-AppImage-Version=$version"
+    printf '%s\n' "Terminal=false" "Categories=Development;" "StartupWMClass=pill-desktop" "X-AppImage-Version=$version"
   } >"$new" || { rm -f "$new"; die "could not write $entry"; }
   chmod 644 "$new"
   mv -f "$new" "$entry" || { rm -f "$new"; die "could not put $entry in place"; }
+  # The menu reads the folder itself where this is not here.
+  update-desktop-database "$desktop_apps/applications" >/dev/null 2>&1 || true
 }
 
 # Opens the app installed; on Linux, apart from this terminal, so that it
