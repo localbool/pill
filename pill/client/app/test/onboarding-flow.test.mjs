@@ -335,6 +335,23 @@ test("past sessions, laid out only now or with nothing to draw it: the number is
   assert.equal(flat.pill.says, "138 sessions");
 });
 
+test("whether what is said is its strength goes with the words from when they are asked for, and stays with them at rest", () => {
+  const t = take(FLOORS.phone, "memory");
+  run(t, 3);
+  const said = () => [t.pill.says, t.pill.strong, t.pill.words, t.pill.strength];
+  assert.deepEqual(said(), ["Pill-E", false, "Pill-E", false]);
+  // Not turned round yet: what is on it is still the name.
+  t.know({ ...FACTS, sessions: 559 });
+  assert.deepEqual(said(), ["559 sessions", true, "Pill-E", false]);
+  t.pill.rest();
+  assert.deepEqual(said(), ["559 sessions", true, "559 sessions", true]);
+  // And a name on its way over a strength is a name.
+  t.go("mac");
+  assert.deepEqual(said(), ["Pill-E", false, "559 sessions", true]);
+  t.pill.rest();
+  assert.deepEqual(said(), ["Pill-E", false, "Pill-E", false]);
+});
+
 test("back within a moment of leaving the first screen: what is still on the page goes back from where it is, never put elsewhere", () => {
   for (const name of Object.keys(FLOORS)) for (const frames of [2, 6, 12, 18, 30, 60]) {
     const t = take(roomed(name, "meet"));

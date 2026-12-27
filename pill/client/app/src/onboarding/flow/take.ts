@@ -131,13 +131,17 @@ export class Body {
   }
   /** At once as it would come to rest. */
   rest(): void {
-    this.print(this.says, this.next === null ? this.strength : this.nextStrength);
+    this.print(this.says, this.strong);
     this.roll.to = 0;
     for (const s of [this.x, this.y, this.len, this.tilt, this.fade, this.roll, this.gap, this.inked]) s.set(s.to);
   }
   /** What is, or is about to be, on it. */
   get says(): string {
     return this.next ?? this.words;
+  }
+  /** Whether that is its strength. */
+  get strong(): boolean {
+    return this.next === null ? this.strength : this.nextStrength;
   }
   step(dt: number): boolean {
     let on = false;

@@ -230,10 +230,15 @@
 }
 
 /* ---------- with nothing to draw them with: the same capsules, flat ---------- */
+/* (a picture, the body at the left and the cap at the right whichever way the page reads: so are its words) */
 .ofl-flats{position:absolute;inset:0;overflow:hidden;pointer-events:none}
-.ofl-flat{position:absolute;inset:0 auto auto 0;border-radius:999px;background:linear-gradient(90deg,var(--ofl-body) 52%,transparent 52%);color:var(--ofl-ink)}
+.ofl-flat{position:absolute;inset:0 auto auto 0;direction:ltr;border-radius:999px;background:linear-gradient(90deg,var(--ofl-body) 52%,transparent 52%);color:var(--ofl-ink)}
 .ofl-flat>i{position:absolute;inset:0 0 0 50%;border-radius:0 999px 999px 0;background:var(--ofl-cap);translate:var(--ofl-gap) 0}
-.ofl-flat>span{position:absolute;inset:0 50% 0 0;display:grid;align-items:center;padding-inline-start:16%;overflow:hidden;font-weight:600;letter-spacing:-.02em;white-space:nowrap}
+.ofl-flat>span{position:absolute;inset:0 50% 0 0;display:grid;align-items:center;padding-left:16%;overflow:hidden;font-weight:600;letter-spacing:-.02em;white-space:nowrap}
+/* its strength: the number over what it counts, in the middle of the white, as the drawn one has them */
+.ofl-flat>span[data-strength]{align-content:center;justify-items:center;padding-left:5%;line-height:.8}
+.ofl .ofl-flat>span[data-strength]>b{font-weight:inherit;font-variant-numeric:normal}
+.ofl-flat>span[data-strength]>small{font-size:.65em;line-height:1}
 
 /* ---------- under 1000px: the room is over the words, and the page scrolls as one ---------- */
 @media (max-width:999px){

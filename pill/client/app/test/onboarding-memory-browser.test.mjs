@@ -568,6 +568,44 @@ for (const n of [3, 4, 5])
     }
   });
 
+/** The flat capsule that is seen, as it is laid out and not as it leans: its words' boxes and size, and where its cap begins. */
+const flat = (app) =>
+  app.run(`(() => {
+    const e = [...document.querySelectorAll('.ofl-flat')].find((x) => getComputedStyle(x).opacity !== '0' && x.textContent.trim()), on = e.querySelector('span');
+    const box = (x) => x && { says: x.textContent, left: x.offsetLeft, right: x.offsetLeft + x.offsetWidth, top: x.offsetTop, bottom: x.offsetTop + x.offsetHeight, size: parseFloat(getComputedStyle(x).fontSize), digits: getComputedStyle(x).fontVariantNumeric, y: x.getBoundingClientRect().top };
+    return { says: e.textContent, w: e.offsetWidth, h: e.offsetHeight, cut: on.scrollWidth > on.clientWidth || on.scrollHeight > on.clientHeight, number: box(on.querySelector('b')), counts: box(on.querySelector('small')), dir: getComputedStyle(on).direction, starts: parseFloat(getComputedStyle(on).paddingLeft) };
+  })()`);
+for (const [sessions, number] of [[550, "559"], [12_345_669, "12,345,678"]])
+  test(`with nothing to draw it with, ${number} is on the flat capsule over what it counts, clear of its cap, whichever way the page reads`, async (t) => {
+    const app = await open(t, { hash: "#/onboarding/memory", found: { machines: [machine([{ ...CLAUDE, sessions: folder("~/.claude/projects", sessions) }, OPENCODE])] } });
+    try {
+      await on(app);
+      const name = await flat(app);
+      await press(app, "Import all");
+      await capsule(app, `${number} sessions`);
+      for (const [width, height] of [[1440, 900], [390, 844]]) for (const dir of ["ltr", "rtl"]) {
+        await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
+        await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+        await wait(1000);
+        const { says, w, h, cut, number: n, counts: c } = await flat(app);
+        const where = `${width}, ${dir}: ${J({ w, h, n, c })}`;
+        assert.deepEqual([says, n.says, c.says, cut, n.digits], [`${number} sessions`, number, "sessions", false, "normal"], where);
+        assert.ok(n.size > c.size * 1.4 && n.bottom <= c.top + 1 && n.y < c.y, `the number large, and over the word; ${where}`);
+        for (const x of [n, c]) assert.ok(x.left >= w * 0.04 && x.right <= w * 0.48, `on the white, clear of its end and of the cap; ${where}`);
+        assert.ok(Math.abs(n.left + n.right - c.left - c.right) <= 3 && Math.abs(n.top + c.bottom - h) <= 3, `one in the middle of the other, both in the middle of its height; ${where}`);
+      }
+      // A name is on one line as ever, from the same place, right to left too.
+      await goTo(app, "harnesses");
+      await capsule(app, "Pill-E");
+      await wait(1000);
+      const back = await flat(app);
+      assert.deepEqual([back.says, back.number, back.dir], [name.says, null, "ltr"]);
+      assert.ok(Math.abs(back.starts / back.w - 0.16) < 0.005 && Math.abs(name.starts / name.w - 0.16) < 0.005, J([name, back]));
+    } finally {
+      await app.close();
+    }
+  });
+
 /** Everything on the step inside its window, no fact of a line broken or lying over another, and the way on on screen. */
 const whole = (app) =>
   app.run(`(() => {
