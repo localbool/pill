@@ -1760,25 +1760,34 @@ fn check_go_hold(ctx: &Ctx, item: &Item) -> R<()> {
 /// itself meanwhile, as no dispatch pass does (`Pass::dispatch`). The placing
 /// thread itself and its helpers go on; a member, the hub, a routine or
 /// anyone else not a thread is never held back by an agent's turn. The
-/// refusal names the placing thread only to a caller that sees it
-/// ([`Sight::sees_thread_row`]): kept from it by a sealed wall, or by the
-/// assistant's own conversations, it is told only that there is one.
+/// refusal names the placing thread as [`placing_blocker_named`] does.
 pub(crate) fn check_placing(ctx: &Ctx, item: &Item) -> R<()> {
-    let Some(placing) = placing_blocker(ctx, item)? else { return Ok(()) };
+    let Some(who) = placing_blocker_named(ctx, item)? else { return Ok(()) };
+    conflict(format!("{who} is placing this item right now; wait for its turn to finish"))
+}
+
+/// Who holds the acting thread back from an item placed mid-turn
+/// ([`placing_blocker`]), if anyone, in the words a refusal may say: the
+/// placing thread's id only to a caller that sees it
+/// ([`Sight::sees_thread_row`]). One kept from it by a sealed wall, or by
+/// the assistant's own conversations, is told only that there is one. The
+/// one answer `check_placing` and an `item.batch`'s `dispatch` and `hold`
+/// give alike.
+pub(crate) fn placing_blocker_named(ctx: &Ctx, item: &Item) -> R<Option<String>> {
+    let Some(placing) = placing_blocker(ctx, item)? else { return Ok(None) };
     let seen = match ctx.get::<Thread>(placing.as_str())? {
         Some(row) => Sight::of(ctx, &ctx.actor)?.sees_thread_row(ctx, &row)?,
         None => false,
     };
-    let who = if seen { placing.as_str() } else { "another Hive thread" };
-    conflict(format!("{who} is placing this item right now; wait for its turn to finish"))
+    Ok(Some(if seen { placing.to_string() } else { "another Hive thread".to_owned() }))
 }
 
 /// The Hive thread placing an item mid-turn ([`hub::placing_active`]) that
 /// holds the acting thread back, if one does: never the acting thread
 /// itself nor one it helps, and never anyone not a thread (a member, the
-/// hub, a routine). The one answer `check_placing` and an `item.batch`'s
-/// `dispatch` and `hold` give alike.
-pub(crate) fn placing_blocker(ctx: &Ctx, item: &Item) -> R<Option<ThreadId>> {
+/// hub, a routine). Its id is unchecked: a refusal says
+/// [`placing_blocker_named`].
+fn placing_blocker(ctx: &Ctx, item: &Item) -> R<Option<ThreadId>> {
     let Actor::Thread { thread: actor } = &ctx.actor else { return Ok(None) };
     let Some(placing) = &item.placing else { return Ok(None) };
     if actor != placing && !helps(ctx, actor, placing)? && hub::placing_active(ctx, item)? {
