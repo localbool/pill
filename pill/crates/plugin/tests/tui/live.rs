@@ -9,7 +9,7 @@ use super::terminal::{Look, Terminal, DARK, LIGHT};
 /// The code on the screen, once there is one that reads.
 #[track_caller]
 fn code(terminal: &Terminal) -> String {
-    terminal.shows("Waiting for a device");
+    terminal.shows("Waiting for your device");
     let mut read = None;
     terminal.until("a code that reads", |_| true);
     for _ in 0..50 {
@@ -38,14 +38,13 @@ fn a_device_is_let_in_from_the_code_and_so_is_the_next_with_nothing_to_type() {
         // `a` is held down as it appears: nothing is let in by that.
         let seen = terminal.shows("iPhone wants to sign in as Sam");
         terminal.types("aa\r");
-        assert!(seen.contains("iOS 26 · Safari") && seen.contains("a  Approve") && seen.contains("pill.dev"), "{seen}");
+        assert!(seen.contains("iOS 26 · Safari") && seen.contains("Approve  a") && seen.contains("pill.dev"), "{seen}");
         tokio::time::sleep(Duration::from_millis(250)).await;
         assert!(rig.devices().await.is_empty(), "let in by a key it was not shown for");
         tokio::time::sleep(Duration::from_millis(500)).await;
         terminal.types("\r");
         let token = phone.let_in().await.expect("it is let in");
-        terminal.shows("iPhone");
-        terminal.shows("paired");
+        terminal.shows("iPhone is paired");
         Device::signed_in(&feed, &token).await.expect("its token signs it in");
         terminal.types("q");
         assert!(terminal.ends().success());
@@ -61,20 +60,20 @@ fn a_device_is_let_in_from_the_code_and_so_is_the_next_with_nothing_to_type() {
         tokio::time::sleep(Duration::from_millis(600)).await;
         terminal.types("a");
         pad.let_in().await.expect("the second is let in");
-        terminal.shows("iPad paired");
+        terminal.shows("iPad is paired");
         let names: Vec<String> = rig.devices().await.iter().map(|d| d["name"].as_str().unwrap().to_owned()).collect();
         assert_eq!(names.len(), 2, "{names:?}");
 
         // A third is turned away, and gets nothing.
         terminal.types("p");
-        terminal.shows("Waiting for a device");
+        terminal.shows("Waiting for your device");
         let third = code(&terminal);
         let mut stranger = Device::opens(&feed, &third, "Stranger", "", "").await.unwrap();
         terminal.shows("Stranger wants to sign in as Sam");
         tokio::time::sleep(Duration::from_millis(600)).await;
         terminal.types("d");
         assert!(stranger.let_in().await.is_err());
-        terminal.shows("Denied Stranger");
+        terminal.shows("Stranger was denied");
         // Then a link of its own accord; quitting unused, it is ended.
         let last = code(&terminal);
         assert_ne!(last, third);
@@ -97,9 +96,9 @@ fn a_terminals_late_answer_opens_nothing() {
         terminal.shows("Pair a device");
         tokio::time::sleep(Duration::from_millis(1500)).await;
         let text = terminal.text();
-        assert!(text.contains("› p  Pair a device") && text.contains("Machines"), "{text}");
+        assert!(text.contains("Pair a device  p") && text.contains("Machines"), "{text}");
         terminal.types("\x1b[B\r");
-        terminal.shows("How your devices reach this hub");
+        terminal.shows("An https address you run");
         // Stopped from outside, it gives the terminal back all the same.
         terminal.types("\x03");
         assert!(terminal.ends().success());
@@ -205,8 +204,8 @@ fn leaving_in_the_middle_of_a_join_puts_the_node_that_ran_back() {
         terminal
     };
     let mut terminal = join("\r");
-    terminal.shows("✓  After logout    Keeps running");
-    terminal.shows("Done");
+    terminal.shows("Open dashboard  Enter");
+    terminal.shows("✓  Service       systemd");
     assert!(scratch.home().join(".systemd/lingers").exists(), "it was not asked to go on after a logout");
     terminal.types("q");
     assert!(terminal.ends().success());
@@ -260,12 +259,13 @@ fn a_joined_node_that_may_not_outlive_the_login_says_what_would_have_it_so() {
     terminal.types(&format!("\x1b[200~{paste}\x1b[201~"));
     terminal.shows("pj_•");
     terminal.types("\r");
-    let text = terminal.shows("!  After logout    Needs an administrator");
+    terminal.shows("Open dashboard");
+    let text = terminal.shows("!  Service       Stops when you log out. To keep it running:");
     assert!(text.contains(&command) && text.contains("Connected") && text.contains("Copy command"), "{text}");
     assert_eq!(asked(), 1, "logind was asked once");
     // An administrator has it so meanwhile.
     std::fs::write(state.join("lingers"), "").unwrap();
-    terminal.shows("✓  After logout    Keeps running");
+    terminal.shows("✓  Service       systemd");
     terminal.types("q");
     assert!(terminal.ends().success());
 

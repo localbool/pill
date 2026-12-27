@@ -47,6 +47,19 @@ pub fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
+/// From Advanced settings, a hub at `port` that is reached on this machine
+/// alone: nothing of a test's dials out.
+pub fn here_alone(terminal: &mut Terminal, port: u16) {
+    terminal.shows("Advanced settings");
+    terminal.goes_to("Connection");
+    terminal.types("\x1b[C\x1b[C\x1b[C");
+    terminal.shows("No code to scan.");
+    terminal.sets("Listen address", &format!("127.0.0.1:{port}"));
+}
+
+/// Where that ends: a link to open here.
+pub const OPEN_HERE: &str = "Open this link in a browser on this machine";
+
 fn unit(scratch: &Scratch, name: &str) -> String {
     std::fs::read_to_string(scratch.home().join(".config/systemd/user").join(name)).unwrap_or_default()
 }
@@ -63,28 +76,29 @@ fn setup_from_nothing_to_a_paired_phone_and_a_joined_machine() {
         let services = Services(&scratch);
         let port = free_port();
         let mut terminal = Terminal::open(scratch.command(bin.join("pill"), &[]), &DARK, (100, 32));
-        terminal.shows("Set up atlas");
-        // The port alone is changed: another hub may be on the usual one.
+        let welcome = terminal.shows("Start Pill  Enter");
+        assert!(welcome.contains("Keeps running after you log out") && welcome.contains("Reach it through pill.link, encrypted"), "{welcome}");
+        // The port is changed, as another hub may be on the usual one, and
+        // the way to one there is a stand-in for.
         terminal.types("a");
-        terminal.shows("Address");
-        terminal.types("\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\r\x15");
-        terminal.types(&format!("127.0.0.1:{port}\r"));
-        terminal.shows(&format!("Address         127.0.0.1:{port}"));
-        terminal.types("\x1b[B\x1b[B\r");
-        terminal.until("Connection", |text| text.contains("How your devices reach this hub") || text.contains(" !  "));
-        let text = terminal.shows("How your devices reach this hub");
-        assert!(text.contains("2 of 3") && text.contains("Recommended"), "{text}");
+        terminal.shows("Advanced settings");
+        terminal.sets("Listen address", &format!("127.0.0.1:{port}"));
+        terminal.goes_to("Connection");
+        terminal.types("\x1b[C");
+        terminal.shows("Only from devices on your tailnet.");
+        terminal.types("s");
+        terminal.until("Connection", |text| text.contains("An https address you run") || text.contains(" !  "));
         assert!(scratch.home().join(".systemd/lingers").exists(), "it keeps running after a logout, unasked");
         assert!(unit(&scratch, "pill-hub.service").contains(&format!("PILL_HUB_CLIENTS=127.0.0.1:{port}")));
 
         // Tailscale: the command shown is run, and the hub sees it with no
         // restart of its own; then it is restarted once, for machines.
-        terminal.types("\x1b[B");
         terminal.shows(&format!("tailscale serve --bg http://127.0.0.1:{port}"));
+        let shared = |text: &str| text.lines().any(|row| row.contains("▌  Tailscale        atlas.tail1a2b3.ts.net") && row.trim_end().ends_with(" On"));
         terminal.types("\r");
-        terminal.shows("✓ Ready");
+        terminal.until("its address there", shared);
         terminal.types("\r");
-        terminal.shows("Waiting for a device");
+        terminal.shows("Waiting for your device");
         let nodes = unit(&scratch, "pill-hub.service.d/pill-nodes.conf");
         assert!(nodes.contains("Environment=\"PILL_HUB_NODES=100.101.102.103:7421\""), "{nodes}");
         assert!(!unit(&scratch, "pill-hub.service").contains("PILL_HUB_NODES"));
@@ -98,10 +112,10 @@ fn setup_from_nothing_to_a_paired_phone_and_a_joined_machine() {
         tokio::time::sleep(Duration::from_millis(600)).await;
         terminal.types("a");
         phone.let_in().await.expect("the first device is let in");
-        terminal.shows("iPhone paired");
+        terminal.shows("iPhone is paired");
         terminal.types("\r");
         let home = terminal.shows("Machines");
-        assert!(home.contains("Mode            Hub + Node") && home.contains("Tailscale · Ready") && home.contains("Running ·"), "{home}");
+        assert!(home.contains("Hub + Node") && home.contains("Tailscale · Ready") && home.contains("Running ·"), "{home}");
         terminal.types("q");
         assert!(terminal.ends().success());
         let left = terminal.text();
@@ -121,8 +135,8 @@ fn setup_from_nothing_to_a_paired_phone_and_a_joined_machine() {
         let filled = terminal.shows("ws://atlas.tail1a2b3.ts.net:7421");
         assert!(filled.contains("pj_••••••••••••"), "{filled}");
         terminal.types("\r");
-        let joined = terminal.until("joined", |text| text.contains("Done") || text.contains(" !  "));
-        assert!(joined.contains("✓  Hub             atlas") && joined.contains("✓  Service         systemd") && joined.contains("Connected"), "{joined}");
+        let joined = terminal.until("joined", |text| text.contains("Open dashboard") || text.contains(" !  "));
+        assert!(joined.contains("✓  Hub           atlas") && joined.contains("✓  Service       systemd") && joined.contains("Connected"), "{joined}");
         terminal.types("\r");
         terminal.shows("Join another hub");
         terminal.types("q");
@@ -148,18 +162,21 @@ fn setup_from_nothing_to_a_paired_phone_and_a_joined_machine() {
         let mut terminal = Terminal::open(scratch.command(bin.join("pill"), &[]), &DARK, (80, 24));
         terminal.shows("Machines");
         terminal.types("m");
-        terminal.shows("Switch to Hub only");
-        terminal.types("\r");
-        terminal.shows("Mode            Hub only");
+        terminal.shows("▌  Mode");
+        terminal.types("\x1b[C");
+        terminal.shows("not on this one.");
+        terminal.types("s");
+        terminal.until("Home, Hub only", |text| text.contains("Pair a device  p") && text.contains("Hub only"));
         assert!(unit(&scratch, "pill-hub.service").contains("PILL_HUB_LOCAL_NODE=off"));
         assert!(unit(&scratch, "pill-hub.service.d/pill-nodes.conf").contains("100.101.102.103"), "machines still join");
         terminal.shows("iPhone");
         terminal.types("s");
         terminal.shows("Remove service");
         terminal.types("u");
-        terminal.shows("Your data stays in ~/.local/share/pill-hub.");
+        terminal.shows("Your data stays in");
+        terminal.shows("~/.local/share/pill-hub.");
         terminal.types("y");
-        terminal.shows("The hub isn't running");
+        terminal.shows("Pill isn't running");
         assert!(unit(&scratch, "pill-hub.service").is_empty() && scratch.home().join(".local/share/pill-hub/record.db").exists());
         drop(terminal);
 
@@ -185,12 +202,9 @@ fn setup_from_nothing_to_a_paired_phone_and_a_joined_machine() {
         assert!(relay(), "taking the service away and back cleared the relay");
         service("stop");
         let mut terminal = Terminal::open(scratch.command(bin.join("pill"), &["setup"]), &DARK, (80, 24));
-        terminal.shows("Set up atlas");
-        terminal.types("a");
         terminal.shows("Relay           Kept as it is");
-        terminal.types(&"\x1b[B".repeat(10));
-        terminal.types("\r");
-        terminal.shows("How your devices reach this hub");
+        terminal.types("s");
+        terminal.shows("Pair a device  p");
         assert!(relay(), "Set up on a stopped hub cleared the relay");
         terminal.types("q");
         assert!(terminal.ends().success());
@@ -216,16 +230,16 @@ fn setup_with_no_systemd_runs_the_hub_until_the_window_closes() {
     // Something else holds the port first: said, and put right in place.
     let held = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
     let mut terminal = Terminal::open(pill, &DARK, (80, 24));
+    terminal.shows("Agents run on your other machines or in cloud sandboxes,");
+    terminal.goes_to("Background");
     let text = terminal.shows("No systemd here. Runs until you close this window.");
-    assert!(text.contains("Agents run on your other machines or in cloud sandboxes,"), "{text}");
-    terminal.types("aa");
-    std::thread::sleep(Duration::from_millis(200));
-    terminal.types("\x1b[B\x1b[B\x1b[B\x1b[B\r\x15");
-    terminal.types(&format!("127.0.0.1:{port}\r\x1b[B\x1b[B\r"));
+    assert!(text.contains("▌  Background      Off"), "{text}");
+    here_alone(&mut terminal, port);
+    terminal.types("s");
     terminal.shows(&format!("Port {port} is already in use"));
     drop(held);
     terminal.types("r");
-    terminal.shows("How your devices reach this hub");
+    terminal.shows(OPEN_HERE);
     let up = || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
     assert!(up());
     terminal.types("q");
@@ -253,31 +267,32 @@ fn setup_again_leaves_a_hub_that_runs_alone_and_undoes_what_fails() {
         let mut pill = scratch.command(bin.join("pill"), &["setup", "--hub-only"]);
         pill.env("PILL_HUB_HEALTH_TIMEOUT", "20");
         let terminal = Terminal::open(pill, &DARK, (100, 32));
-        terminal.shows("Set up atlas");
+        terminal.shows("Advanced settings");
         terminal
     };
     let at = |port: u16| {
         let mut terminal = open();
-        terminal.types("\x1b[A\x1b[A\r\x15");
-        terminal.types(&format!("127.0.0.1:{port}\r"));
-        terminal.shows(&format!("Address         127.0.0.1:{port}"));
-        terminal.types("\x1b[B\x1b[B\r");
+        terminal.sets("Listen address", &format!("127.0.0.1:{port}"));
+        terminal.types("s");
         terminal
     };
     let leave = |mut terminal: Terminal| {
         terminal.types("q");
         assert!(terminal.ends().success());
     };
-    let terminal = at(port);
-    terminal.shows("How your devices reach this hub");
+    let mut terminal = open();
+    here_alone(&mut terminal, port);
+    terminal.types("s");
+    terminal.shows(OPEN_HERE);
     leave(terminal);
     let first = pid();
     assert!(up(port) && !first.is_empty());
 
     // Nothing changed: it is not started again.
     let mut terminal = open();
-    terminal.types("\r");
-    terminal.shows("How your devices reach this hub");
+    terminal.types("s");
+    std::thread::sleep(Duration::from_millis(500));
+    terminal.shows("Advanced settings");
     leave(terminal);
     assert_eq!(pid(), first, "started again for nothing");
 
@@ -307,11 +322,10 @@ fn setup_again_leaves_a_hub_that_runs_alone_and_undoes_what_fails() {
     // Background off: never over a file a person changed.
     let off = || {
         let mut terminal = open();
-        terminal.types(&"\x1b[A".repeat(10));
-        terminal.types("\x1b[B\x1b[C");
+        terminal.goes_to("Background");
+        terminal.types("\x1b[C");
         terminal.shows("Runs until you close this window.");
-        terminal.types(&"\x1b[B".repeat(10));
-        terminal.types("\r");
+        terminal.types("s");
         terminal
     };
     let file = scratch.home().join(".config/systemd/user/pill-hub.service");
@@ -319,13 +333,13 @@ fn setup_again_leaves_a_hub_that_runs_alone_and_undoes_what_fails() {
     std::fs::write(&file, own.replace("[Service]\n", "[Service]\nNice=5\n")).unwrap();
     let runs = pid();
     let terminal = off();
-    terminal.shows("hand. Change it there");
+    terminal.shows("was changed by hand.");
     assert!(up(port) && pid() == runs && file.exists());
     leave(terminal);
     // A variable of the person's own goes with it.
     std::fs::write(&file, own.replace("[Service]\n", "[Service]\nEnvironment=\"HTTPS_PROXY=http://proxy.lan:3128\"\n")).unwrap();
     let terminal = off();
-    terminal.shows("How your devices reach this hub");
+    terminal.shows("This window");
     assert!(up(port) && !file.exists());
     let hub = std::fs::read_dir("/proc").unwrap().flatten().find(|process| std::fs::read_link(process.path().join("exe")).is_ok_and(|exe| exe == bin.join("pill-hub")) && std::fs::read(process.path().join("cmdline")).is_ok_and(|line| line.ends_with(b"\0run\0")));
     let environment = std::fs::read(hub.expect("it runs in this window").path().join("environ")).unwrap();
@@ -350,12 +364,9 @@ fn setup_disabled_and_enabled_again_is_the_same_hub() {
         (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
     };
     let mut terminal = Terminal::open(scratch.command(bin.join("pill"), &["setup", "--hub-only"]), &DARK, (100, 32));
-    terminal.shows("Set up atlas");
-    terminal.types("\x1b[A\x1b[A\r\x15");
-    terminal.types(&format!("127.0.0.1:{port}\r"));
-    terminal.shows(&format!("Address         127.0.0.1:{port}"));
-    terminal.types("\x1b[B\x1b[B\r");
-    terminal.shows("How your devices reach this hub");
+    here_alone(&mut terminal, port);
+    terminal.types("s");
+    terminal.shows(OPEN_HERE);
     terminal.types("q");
     assert!(terminal.ends().success());
     let was = unit(&scratch, "pill-hub.service");
@@ -369,7 +380,7 @@ fn setup_disabled_and_enabled_again_is_the_same_hub() {
             terminal.types("u");
             terminal.shows("Your data stays in");
             terminal.types("y");
-            terminal.shows("The hub isn't running");
+            terminal.shows("Pill isn't running");
             terminal.types("q");
             assert!(terminal.ends().success());
         } else {
@@ -398,6 +409,62 @@ fn setup_disabled_and_enabled_again_is_the_same_hub() {
     std::fs::write(&file, was.replace("PILL_HUB_LOCAL_NODE=off", "PILL_HUB_LOCAL_NODE=/no/node")).unwrap();
     let (ok, said) = service(&["enable", "--hub-only"]);
     assert!(!ok && said.contains("pill setup --hub-only"), "{said}");
+
+    // In a folder of the person's own: it is named as the service goes, and
+    // typed on the screen it brings its mode and address back.
+    std::fs::write(&file, &was).unwrap();
+    service(&["disable"]);
+    let own = scratch.0.join("my hub");
+    std::fs::rename(&data, &own).unwrap();
+    let folder = own.display().to_string();
+    let (ok, said) = service(&["enable", "--data", &folder]);
+    assert!(ok, "{said}");
+    let (ok, said) = service(&["disable"]);
+    assert!(ok && said.contains(&format!("Its data stays in {folder}\n")) && said.contains(&format!("pill service enable --data '{folder}'")), "{said}");
+    let mut terminal = Terminal::open(scratch.command(bin.join("pill"), &[]), &DARK, (100, 32));
+    terminal.shows("Start Pill  Enter");
+    terminal.types("a");
+    terminal.sets("Data folder", &folder);
+    terminal.shows(&format!("Listen address  127.0.0.1:{port}"));
+    terminal.goes_to("Connection");
+    terminal.types("\x1b[C\x1b[C\x1b[C");
+    terminal.shows("No code to scan.");
+    terminal.types("s");
+    terminal.shows(OPEN_HERE);
+    terminal.types("q");
+    assert!(terminal.ends().success());
+    let again = unit(&scratch, "pill-hub.service");
+    assert!(again.contains("PILL_HUB_LOCAL_NODE=off") && again.contains(&format!("PILL_HUB_CLIENTS=127.0.0.1:{port}")) && again.contains(&folder), "{again}");
+    drop(services);
+}
+
+/// pill.link does not answer: the hub runs all the same, and the way on is
+/// shown, not a screen that waits for ever.
+#[test]
+#[ignore = "needs pill-hub and pill-watchdog built (this file's own words)"]
+fn setup_with_no_way_out_offers_another_and_the_dashboard() {
+    // SAFETY: takes nothing and cannot fail.
+    assert_ne!(unsafe { libc::geteuid() }, 0, "root's units are the whole machine's: run this as a user");
+    let scratch = Scratch::new("offline");
+    let bin = install(&scratch, None);
+    let services = Services(&scratch);
+    // As logind answers a user whom polkit does not let: said beside it, and
+    // no reason not to go on.
+    std::fs::create_dir_all(scratch.home().join(".systemd")).unwrap();
+    std::fs::write(scratch.home().join(".systemd/linger-refused"), "").unwrap();
+    let mut terminal = Terminal::open(scratch.command(bin.join("pill"), &["setup", "--hub-only"]), &DARK, (80, 24));
+    terminal.shows("Advanced settings");
+    terminal.sets("Listen address", &format!("127.0.0.1:{}", free_port()));
+    // A port nothing listens at.
+    terminal.sets("Relay", &format!("https://127.0.0.1:{}", free_port()));
+    terminal.types("s");
+    terminal.shows("Can't reach pill.link. Trying again");
+    let text = terminal.shows("Stops when you log out. To keep it running:");
+    assert!(text.contains("sudo loginctl enable-linger") && text.contains("Connect another way  v") && text.contains("r  Try now") && text.contains("Copy command"), "{text}");
+    terminal.types("\x1b");
+    terminal.shows("Pair a device  p");
+    terminal.types("q");
+    assert!(terminal.ends().success());
     drop(services);
 }
 

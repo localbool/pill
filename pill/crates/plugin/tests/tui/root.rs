@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use super::rig::Scratch;
-use super::setup::{free_port, install, Services};
+use super::setup::{free_port, here_alone, install, Services, OPEN_HERE};
 use super::terminal::{Terminal, DARK};
 
 const SECRET: &str = "root-only-7f3a";
@@ -174,26 +174,18 @@ fn root_sets_a_hub_up_as_a_user_of_its_own_and_runs_it() {
     pill.env("PILL_HUB_CLIENTS", "").env("ROOTS_OWN", SECRET);
     let mut terminal = Terminal::open(pill, &DARK, (80, 24));
     terminal.shows("Run as");
-    let mut set = |ups: &str, to: &str| {
-        terminal.types(ups);
-        terminal.types("\r\x15");
-        terminal.types(&format!("{to}\r"));
-        terminal.shows(to);
-    };
-    set("\x1b[A\x1b[A", &name);
-    set("\x1b[A", &format!("127.0.0.1:{port}"));
-    terminal.types("\x1b[B\x1b[B\x1b[B\r");
-    terminal.until("Connection", |text| text.contains("How your devices reach this hub") || text.contains(" !  "));
-    terminal.shows("2 of 3");
+    terminal.sets("Run as", &name);
+    here_alone(&mut terminal, port);
+    terminal.types("s");
+    // Paired through, by the line held as them.
+    terminal.until("its link", |text| text.contains(OPEN_HERE) || text.contains(" !  "));
+    terminal.shows(OPEN_HERE);
     let text = std::fs::read_to_string(unit).unwrap();
     assert!(text.contains(&format!("\nUser={name}\n")) && text.contains("After=network-online.target tailscaled.service\n"), "{text}");
     for made in ["", "record.db", "owner", "local.key", "hub.sock"] {
         assert_eq!(std::fs::symlink_metadata(data.join(made)).unwrap().uid(), uid, "{made} is theirs");
     }
-    // Paired through, by the line held as them.
-    terminal.types("4");
-    terminal.shows("Open the link in a browser on this machine.");
-    terminal.shows("Waiting for a device");
+    terminal.shows("Waiting for your browser");
     assert!(apart(&terminal, uid, &scratch).iter().any(|line| line.contains("hub-line")), "the line is held as them");
     terminal.types("q");
     assert!(terminal.ends().success());
@@ -213,13 +205,12 @@ fn root_sets_a_hub_up_as_a_user_of_its_own_and_runs_it() {
     let mut terminal = Terminal::open(pill, &DARK, (80, 24));
     terminal.shows(&format!("Run as          {name}"));
     terminal.shows("Relay           Kept as it is");
-    terminal.types(&"\x1b[A".repeat(10));
-    terminal.types("\x1b[B\x1b[C");
+    terminal.goes_to("Background");
+    terminal.types("\x1b[C");
     terminal.shows("Runs until you close this window.");
-    terminal.types(&"\x1b[B".repeat(10));
-    terminal.types("\r");
-    terminal.until("Connection", |text| text.contains("How your devices reach this hub") || text.contains(" !  "));
-    terminal.shows("2 of 3");
+    terminal.types("s");
+    terminal.until("Home", |text| text.contains("This window") || text.contains(" !  "));
+    terminal.shows("This window");
     let window = apart(&terminal, uid, &scratch);
     for program in ["pill-watchdog", "pill-hub"] {
         assert!(window.iter().any(|line| line.contains(program)), "{program} in {window:?}");
@@ -268,24 +259,18 @@ fn root_never_runs_a_hub_as_itself_in_another_users_folder() {
         // Wrapped where it is long.
         let text = terminal.until(words, |text| text.contains(" !  "));
         let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(line.contains(words) && line.contains("Change settings"), "{text}");
+        assert!(line.contains(words) && line.contains("Pill didn't start"), "{text}");
         assert!(!unit.exists(), "a service was written: {}", std::fs::read_to_string(unit).unwrap_or_default());
     };
 
     // Typed on the screen: whose it is, is said there and then.
     let mut terminal = Terminal::open(scratch.command(bin.join("pill"), &["setup", "--hub-only"]), &DARK, (120, 32));
     terminal.shows("Run as          root");
-    terminal.types(&"\x1b[A".repeat(10));
-    terminal.types(&"\x1b[B".repeat(4));
-    terminal.types("\r\x15");
-    terminal.types(&format!("{}\r", data.display()));
+    terminal.sets("Data folder", &data.display().to_string());
     terminal.shows(&format!("Run as          {name}"));
     // Root all the same, by a person's own word, is refused.
-    terminal.types(&"\x1b[B".repeat(10));
-    terminal.types("\x1b[A\x1b[A\r\x15root\r");
-    terminal.shows("Run as          root");
-    terminal.types(&"\x1b[B".repeat(10));
-    terminal.types("\r");
+    terminal.sets("Run as", "root");
+    terminal.types("s");
     refused(&terminal, &format!("belongs to {name}. Set Run as to {name}."));
     terminal.types("q");
     terminal.ends();
@@ -294,7 +279,7 @@ fn root_never_runs_a_hub_as_itself_in_another_users_folder() {
     for named in [link.display().to_string(), format!("{}/", link.display())] {
         let mut terminal = Terminal::open(scratch.command(bin.join("pill"), &["setup", "--hub-only", "--data", &named]), &DARK, (120, 32));
         terminal.shows("Run as          root");
-        terminal.types("\r");
+        terminal.types("s");
         refused(&terminal, "is a link.");
         terminal.types("q");
         terminal.ends();
@@ -303,6 +288,32 @@ fn root_never_runs_a_hub_as_itself_in_another_users_folder() {
         assert!(!out.status.success() && said.contains("is a link"), "{said}");
         assert!(!unit.exists());
     }
+    // A folder that is not there yet, inside one of theirs: root makes none.
+    let new = data.join("new/hub");
+    let mut terminal = Terminal::open(scratch.command(bin.join("pill"), &["setup", "--hub-only", "--data", &new.display().to_string()]), &DARK, (120, 32));
+    terminal.shows("Run as          root");
+    terminal.types("s");
+    refused(&terminal, &format!("belongs to {name}. Choose a folder outside it"));
+    terminal.types("q");
+    terminal.ends();
     assert_eq!((before(&data), before(&own)), (1, 1), "nothing was made in either");
     drop(services);
+}
+
+/// `--plain` has no `Run as`: its refusal says what there is.
+#[test]
+#[ignore = "run as root in a machine to throw away (this file's own words)"]
+fn root_joins_no_node_of_a_service_users_with_plain_and_says_what_would() {
+    let (name, uid) = user();
+    let folder = Path::new("/var/lib/pill-node");
+    assert!(!folder.exists(), "there is a node here already");
+    std::fs::create_dir_all(folder).unwrap();
+    std::os::unix::fs::chown(folder, Some(uid), Some(uid)).unwrap();
+    let scratch = Scratch::new("plain");
+    let mut terminal = Terminal::open(scratch.command(super::rig::PILL, &["join", "--plain"]), &DARK, (240, 24));
+    let ended = terminal.ends();
+    let said = terminal.text();
+    std::fs::remove_dir(folder).unwrap();
+    assert!(!ended.success() && !said.contains("Join command:"), "no token is asked for: {said}");
+    assert!(said.contains(&format!("belongs to {name}, and --plain joins as root alone.")) && said.contains(&format!("--service-user {name}")), "{said}");
 }

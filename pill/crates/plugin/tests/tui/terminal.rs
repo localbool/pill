@@ -22,7 +22,7 @@ pub struct Look {
 }
 
 pub const DARK: Look = Look { name: "dark", back: (0x28, 0x2c, 0x34), text: (255, 255, 255), env: &[("TERM", "xterm-256color"), ("COLORTERM", "truecolor")], answers: Some(Duration::ZERO) };
-pub const LIGHT: Look = Look { name: "light", back: (255, 255, 255), text: (0, 0, 0), env: &[("TERM", "xterm-256color")], answers: Some(Duration::ZERO) };
+pub const LIGHT: Look = Look { name: "light", back: (255, 255, 255), text: (0, 0, 0), env: &[("TERM", "xterm-256color"), ("COLORTERM", "truecolor")], answers: Some(Duration::ZERO) };
 
 pub struct Terminal {
     pub look: Look,
@@ -101,6 +101,44 @@ impl Terminal {
 
     pub fn screen<T>(&self, look: impl FnOnce(&vt100::Screen) -> T) -> T {
         look(self.cells.lock().unwrap().screen())
+    }
+
+    /// The screen as it is now, once `wanted` of it.
+    #[track_caller]
+    pub fn once(&self, what: &str, wanted: impl Fn(&vt100::Screen) -> bool) -> vt100::Screen {
+        let within = Instant::now() + Duration::from_secs(45);
+        loop {
+            if let Some(screen) = self.screen(|screen| wanted(screen).then(|| screen.clone())) {
+                return screen;
+            }
+            assert!(Instant::now() < within, "never {what}:\n{}", self.text());
+            std::thread::sleep(Duration::from_millis(3));
+        }
+    }
+
+    /// Moves to the row that says `name`, on a card with rows to choose from.
+    #[track_caller]
+    pub fn goes_to(&mut self, name: &str) {
+        let here = format!("▌  {name}");
+        self.types(&"\x1b[A".repeat(12));
+        std::thread::sleep(Duration::from_millis(150));
+        for _ in 0..12 {
+            if self.text().contains(&here) {
+                return;
+            }
+            self.types("\x1b[B");
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        self.shows(&here);
+    }
+
+    /// Has the row `name` say `to`, typed over what it said.
+    #[track_caller]
+    pub fn sets(&mut self, name: &str, to: &str) {
+        self.goes_to(name);
+        self.types("\r\x15");
+        self.types(&format!("{to}\r"));
+        self.until(&format!("{name} {to}"), |text| text.lines().any(|row| row.contains(name) && row.trim_end().ends_with(to)));
     }
 
     /// The screen once it shows `words`.
