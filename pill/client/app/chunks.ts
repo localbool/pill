@@ -230,6 +230,7 @@ const BASE = MAIN.filter((s) => !CASCADE.some((run) => run.sheets !== "BASE" && 
  */
 export const AFTER: readonly string[] = [
   "agents/agents.css",
+  "asks/ask-expand.css",
   "asks/inbox-history.css",
   "asks/inbox-rows.css",
   "asks/inbox-scope.css",

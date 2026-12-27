@@ -233,7 +233,7 @@ test("AskView: the queue's keys run only in a session, after every guard the ask
   assert.match(v, /if \(rqAdvanced\) return null;\s*rqAdvanced = true;\s*if \(kind\) recordQueueAction\(kind, props\.id\);/);
   assert.match(v, /if \(\(!fromList && !sameRqSession\) \|\| \(stay && !isReviewQueueActive\(\)\)\) return said;/, "a secret saved moves the queue on");
   assert.match(v, /rqMoveOn\(kind, undefined, byHand\(/, "an ask gone with no move here moves the queue on");
-  assert.ok(at('if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;') < guard);
+  assert.ok(at('if (t && (t.isContentEditable || t.matches?.("textarea, select, input:not(.aop-o > input)") || (t instanceof HTMLInputElement && t.value === WORDS))) return;') < guard, "a field has its keys; an option is no field, but for Answer in words");
   assert.ok(at("if (inPath(e, KEEP_LIVE)) return;") < guard);
   assert.ok(at("if (modalOver()) return;") < guard);
   assert.ok(guard < v.indexOf('if (e.key === "Escape") {\n        e.preventDefault();\n        backToList();'));
@@ -567,8 +567,8 @@ test("M5: the keycaps and 1 to 9 on a yes or no among several questions, followi
   assert.match(code(read("asks/Questions.tsx")), /VERDICTS\.has\(kind\) && !single\(\) \? verdicts\(\)/, "Questions.tsx: verdicts as options among several");
   assert.match(v, /const focused = rqFocusPart\(\);/);
   assert.match(v, /root\.addEventListener\("focusin", into\);\s*root\.addEventListener\("focusout", out\);/);
-  assert.match(v, /if \(untrack\(rqOn\)\) setRqFocusPart\(partOf\(e\.target\)\);/, "only in a session");
-  assert.match(v, /rqOptTarget=\{rqOn\(\) && optTarget\(\) === str\(p\(\)\.id\)\}/);
+  assert.match(v, /if \(untrack\(rqOn\) \|\| untrack\(singleExpanded\)\) setRqFocusPart\(partOf\(e\.target\)\);/, "only in a session, or on an ask expanded (ask-expand.test.mjs)");
+  assert.match(v, /rqOptTarget=\{\(rqOn\(\) \|\| singleExpanded\(\)\) && optTarget\(\) === str\(p\(\)\.id\)\}/);
 });
 
 test("M7: one fromChannel, in focusQueue.ts, re-exported by AskOrigin and used by the queue", () => {

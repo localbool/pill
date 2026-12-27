@@ -36,6 +36,8 @@
    pane. An ask, a secret and a notice so start on one line however wide the pane, and what their foot holds stands in the
    middle of the bar that runs under them. No column of its own here; Close's mark stands on that column's edge. */
 .bd .app.r27.ib-on>.main.akv .akv-x{margin-inline-start:-8px}
+/* Expand (asks/ask-expand.css) stands by Close as its pair, nearer it than the stepper after them. */
+.bd .app.r27.ib-on>.main.akv .akv-exp{margin-inline-start:-4px}
 /* Under a finger Close is its 44 too, as the stepper beside it is (asks-focus.css): its mark still on the column's edge,
    and the head one height with a stepper or without, so a title never moves from one opened to the next. */
 @media (any-hover:none),(pointer:coarse){.bd .app.r27.ib-on>.main.akv .akv-x{min-width:44px;min-height:44px;margin-inline-start:-14px}}

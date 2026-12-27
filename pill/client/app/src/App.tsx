@@ -23,6 +23,8 @@ import { Dock, dockOn } from "./shell/Dock";
 import { seedPane, watchPane } from "./shell/viewport";
 import { inboxWide, setInboxBeside } from "./shell/inboxSplit";
 import { isReviewQueueActive } from "./asks/reviewQueue";
+import { collapseExpandedAsk, expandedAskId, isAskExpanded } from "./asks/askExpand";
+import { openedFromList } from "./asks/focusQueue";
 import { frameStill } from "./kit/motion";
 import { playPhoneTransition } from "./shell/spatialTransition";
 import { startPressTint } from "./shell/pressTint";
@@ -530,11 +532,24 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   // pane that moves (a swipe back or a push, `shell/swipePeek.ts`), told as they are, so their scroll is put back first.
   const sideShown = () => !pop && (!phone() || side() || peeking());
   // The Inbox's list and what is open from it, side by side: never a pop-out, one opened from
-  // elsewhere (its Back leads there), Inbox History (a page of its own), nor a Quick review, which is one ask at a time
-  // by design.
-  const inboxSplit = () => !pop && !phone() && shown().kind === "needs" && !inboxHistoryActive(shown()) && inboxWide() && !(inboxOpen() && (!underInbox() || isReviewQueueActive()));
+  // elsewhere (its Back leads there), Inbox History (a page of its own), a Quick review, which is one ask at a time by
+  // design, nor an ask expanded (`askExpand.ts`), which has the column until it is put back.
+  const inboxSplit = () => !pop && !phone() && shown().kind === "needs" && !inboxHistoryActive(shown()) && inboxWide() && !(inboxOpen() && (!underInbox() || isReviewQueueActive() || isAskExpanded((shown() as { ask?: string }).ask)));
   const inboxOpen = () => (shown() as { ask?: string; notice?: string }).ask || (shown() as { notice?: string }).notice;
   createEffect(() => inboxSplit() && !!inboxOpen(), (on) => void setInboxBeside(on));
+  // An ask is expanded only while it is the one shown: another ask, any other screen, or a Quick review taking it ends
+  // that. Read as the screen moves, never as an ask is expanded: that is said a moment before its screen is put up.
+  createEffect(
+    () => {
+      const s = shown();
+      const ask = s.kind === "needs" && !inboxHistoryActive(s) ? (s.ask ?? null) : null;
+      return ask && isReviewQueueActive() && openedFromList() === ask ? null : ask;
+    },
+    (ask) => {
+      const was = untrack(expandedAskId);
+      if (was && was !== ask) collapseExpandedAsk();
+    },
+  );
   // A window made narrower while something is open beside the list: the open one has the page, and the list it stood
   // beside is kept, out of sight, until that one is closed. Wider again, or closed, the list is as it was left (where it
   // was scrolled, its cursor). One opened in a narrow window takes the list's place, as ever: nothing is kept for it. Kept

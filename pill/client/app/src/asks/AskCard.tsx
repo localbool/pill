@@ -86,7 +86,9 @@ import { REVIEW_FIRST } from "./quick";
 import { connectAnswerLine } from "./connect";
 import { cuaAnswerLine } from "../cua/access";
 import { secretDoneWords, whoMid } from "./secretWords";
-import { openAsk } from "./openAsk";
+import { openAsk, openAskExpanded } from "./openAsk";
+import { isPopoutWindow } from "../shell/popoutDesktop";
+import "./ask-expand.css";
 import { createProjectLabel, editedByMember, initialOf, isProjectSetup, modelAnswer, modelAnswerWords, setupMade } from "./askEdits";
 import { armSetup, setupPlace } from "./setupPush";
 import { ModelChoice } from "./ModelPart";
@@ -1837,6 +1839,13 @@ export function AskCard(props: { id: string; inThread?: boolean; onClose?: () =>
                 <span class="aupd-b">Updated</span>
               </Show>
               <Kind ask={a()} />
+              {/* The ask alone in the full column. Never in a thread's own window: an ask opened there has the window to itself
+                  already, with its own Back to the thread. */}
+              <Show when={!isPopoutWindow()}>
+                <button type="button" class="ib ask-exp" aria-label="Expand" title="Expand" onClick={() => openAskExpanded(props.id)}>
+                  <Ic i="i-full" class="ic s" />
+                </button>
+              </Show>
               {/* Its ID, open or closed: to name it in a message, where it becomes a chip. */}
               <CopyIdButton id={props.id} kind="ask" class="ib ask-copy" small />
               {/* More, after who asked: Dismiss ask alone (the thread's own header has Snooze). In a thread the card has
