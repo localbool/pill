@@ -11,7 +11,8 @@
 //!   `ShowItems` with `xdg-open <folder>` as the fallback (Linux),
 //!   `explorer /select,` (Windows).
 //! - `pill_files_open_default`: a file of an ending known to be safe
-//!   ([`outcome_of`]) opened with `open` (macOS), `xdg-open` (Linux) or
+//!   ([`outcome_of`]) opened with `open` (macOS), `xdg-open` (Linux, once the
+//!   system has said its type is a safe one too, [`system_types`]) or
 //!   `ShellExecuteW` (Windows); any other, a program, a script, an installer, a
 //!   disk image or an app bundle among them, shown in its file manager instead,
 //!   where the system asks before it runs. It answers which of the two it did.
@@ -126,7 +127,7 @@ pub async fn pill_files_open_default(window: tauri::WebviewWindow, path: String)
     blocking(move || {
         let file = resolve_local_path(&path, false)?;
         refuse_staged(&file, &stage_root_path())?;
-        open_or_reveal(&file, open_default, reveal)
+        open_or_reveal(&file, THIS_SYSTEM, open_default, reveal)
     })
     .await
 }
@@ -183,8 +184,9 @@ pub async fn pill_files_start_drag(window: tauri::WebviewWindow, paths: Vec<Stri
 // ------------------------------------------------------------------------------------------------------ local paths
 
 /// A path on this computer as the page names it, made absolute and real:
-/// `~/` is the home folder; empty, too long, with a control character, an
-/// address (`file://…`) or relative, it is refused. `require_regular_file`:
+/// `~/` is the home folder; empty, too long, with a control character (in it or
+/// in the real path a link leads to), an address (`file://…`) or relative, it
+/// is refused. `require_regular_file`:
 /// a regular file alone (never a folder, an app bundle, a pipe, a socket or a
 /// device).
 pub fn resolve_local_path(raw: &str, require_regular_file: bool) -> Result<PathBuf, String> {
@@ -214,6 +216,10 @@ pub fn resolve_local_path(raw: &str, require_regular_file: bool) -> Result<PathB
         return Err("the path must be absolute".to_owned());
     }
     let real = std::fs::canonicalize(&expanded).map_err(|e| unreadable(&e))?;
+    // Asked again of the real path: a link of a plain name may lead to one with a line break, which is what is handed on.
+    if real.to_string_lossy().chars().any(char::is_control) {
+        return Err("that path is not allowed".to_owned());
+    }
     let meta = std::fs::metadata(&real).map_err(|e| unreadable(&e))?;
     if require_regular_file && !meta.is_file() {
         return Err("that is not a regular file".to_owned());
@@ -316,6 +322,9 @@ const DOCUMENT_ENDINGS: &[&str] = &[
 ///   launcher on Linux runs it), `ipynb` (a notebook's own runtime), every shell's;
 /// - `doc`, `xls`, `ppt` and `xlsb`, which may hold macros and never say so by their ending, as `docm` and `xlsm` do;
 /// - project files that run a build when opened (`sln`, `csproj`, `gradle`), and `ps` and `eps`, programs themselves.
+///
+/// An ending that joins either list and has no type by name in Linux's database joins [`CONTENT_TYPED_ENDINGS`] too: a
+/// test holds every listed ending to be there or among those known to have one.
 const PLAIN_ENDINGS: &[&str] = &[
     // Text.
     "adoc", "asciidoc", "bib", "diff", "geojson", "json5", "jsonc", "jsonl", "mdx", "ndjson", "org", "patch", "rst", "srt", "tex", "text", "vtt",
@@ -331,12 +340,60 @@ const PLAIN_ENDINGS: &[&str] = &[
 
 /// Listed endings that Linux has no type for by name, in some version of its type database (`shared-mime-info` 2.0 to
 /// 2.4) at least: it types such a file by its content. In order, each once.
+///
+/// Two layers keep such a file from an app that runs it. This list and the first bytes below are the first: they need
+/// nothing of the system, and hold where its own answer is another than its opener's. The second is the type the system
+/// itself gives the file ([`SAFE_TYPES`]), which also knows the content rules an installed package added and an ending
+/// this list lacks. Neither stands in for the other.
 const CONTENT_TYPED_ENDINGS: &[&str] = &[
     "adoc", "apng", "asciidoc", "asm", "astro", "cfg", "conf", "dart", "env", "gql", "graphql", "hcl", "ini", "jfif", "json5", "jsonc", "jsonl", "jxl", "less", "lock", "ndjson", "numbers", "org", "pages", "plist", "properties", "proto", "svelte", "swift", "text", "tf", "tfvars", "toml", "tsx", "vue", "weba", "zig",
 ];
 
-/// Whether this system opens files with `xdg-open`, by the freedesktop type database.
-const LINUX: bool = cfg!(all(unix, not(target_os = "macos")));
+/// The types a file may have on Linux to be opened, in lower case, in order: those the listed endings have in
+/// `shared-mime-info` 2.0 to 2.4, and those `file` gives such files, which `xdg-mime` asks on a desktop it does not
+/// know. A type that is not here is only shown, so one that runs, installs or launches what it opens is never added:
+/// `application/x-shellscript`, `application/x-desktop`, `text/x-matlab`, `text/x-python`, `application/java-archive`.
+/// Nor is `application/octet-stream`, which says the system cannot tell. Left out too, though a listed ending may have
+/// them: `application/javascript`, a script's, though `file` takes most TypeScript and many a web page for it, so that
+/// those are only shown on a desktop `xdg-mime` does not know (Sway, i3); `application/x-genesis-32x-rom`, a console's
+/// program, every `.mdx` file by its name; `text/troff` and `text/x-troff-mm`, macros a manual viewer runs, though `file`
+/// takes some CSS for the first and an older database every `.mm` for the second; and `text/x-cmake`, `text/x-maven+xml`
+/// and `text/x-meson`, project files that say how to build, as `sln` and `gradle` are ([`PLAIN_ENDINGS`]).
+const SAFE_TYPES: &[&str] = &[
+    "application/atom+xml", "application/epub+zip", "application/geo+json", "application/gzip", "application/json", "application/json5", "application/ogg", "application/pdf", "application/rss+xml", "application/rtf", "application/schema+json", "application/sql", "application/toml", "application/vnd.apple.keynote", "application/vnd.apple.numbers", "application/vnd.apple.pages",
+    "application/vnd.dart", "application/vnd.oasis.opendocument.presentation", "application/vnd.oasis.opendocument.spreadsheet", "application/vnd.oasis.opendocument.text", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.rar", "application/x-7z-compressed", "application/x-apple-systemprofiler+xml", "application/x-bzip", "application/x-bzip-compressed-tar", "application/x-bzip2", "application/x-bzip2-compressed-tar", "application/x-bzpdf", "application/x-compressed-tar", "application/x-gzip",
+    "application/x-gzpdf", "application/x-ndjson", "application/x-rar", "application/x-subrip", "application/x-tar", "application/x-tiled-tsx", "application/x-xz", "application/x-xz-compressed-tar", "application/x-xzpdf", "application/x-yaml", "application/x-zerosize", "application/x-zstd-compressed-tar", "application/xhtml+xml", "application/xml", "application/yaml",
+    "application/zip", "application/zstd",
+    "audio/aac", "audio/flac", "audio/midi", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/vnd.wave", "audio/webm", "audio/x-aiff", "audio/x-flac+ogg", "audio/x-hx-aac-adts", "audio/x-m4a", "audio/x-m4b", "audio/x-opus+ogg", "audio/x-speex+ogg", "audio/x-vorbis+ogg", "audio/x-wav",
+    "image/apng", "image/avif", "image/bmp", "image/gif", "image/heic", "image/heif", "image/jpeg", "image/jxl", "image/png", "image/svg+xml", "image/svg+xml-compressed", "image/tiff", "image/vnd.adobe.photoshop", "image/vnd.microsoft.icon", "image/webp", "image/x-ms-bmp",
+    "inode/x-empty",
+    "text/css", "text/csv", "text/html", "text/markdown", "text/org", "text/plain", "text/rtf", "text/rust", "text/tab-separated-values", "text/vnd.trolltech.linguist", "text/vtt", "text/x-asm", "text/x-bibtex", "text/x-c", "text/x-c++", "text/x-c++hdr", "text/x-c++src", "text/x-chdr", "text/x-csharp", "text/x-csrc", "text/x-dart", "text/x-diff",
+    "text/x-go", "text/x-java", "text/x-kotlin", "text/x-log", "text/x-objc++src", "text/x-objective-c", "text/x-patch", "text/x-rst", "text/x-sass", "text/x-scala", "text/x-scss", "text/x-systemd-unit", "text/x-tex", "text/x-todo-txt", "text/xml",
+    "video/3gpp", "video/mp2t", "video/mp4", "video/mpeg", "video/ogg", "video/quicktime", "video/vnd.avi", "video/webm", "video/x-m4v", "video/x-matroska", "video/x-msvideo", "video/x-theora+ogg",
+];
+
+/// How a system picks the app a file opens in.
+#[derive(Clone, Copy)]
+enum Picks<'a> {
+    /// By its ending (macOS, Windows).
+    #[cfg_attr(all(unix, not(target_os = "macos"), not(test)), allow(dead_code))]
+    ByName,
+    /// By its type, which its content may decide (Linux). This asks the system for that type, once in each way there is;
+    /// `None` is an answer that never came or says nothing.
+    #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+    ByType(&'a dyn Fn(&Path) -> Vec<Option<String>>),
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+const THIS_SYSTEM: Picks<'static> = Picks::ByType(&system_types);
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+const THIS_SYSTEM: Picks<'static> = Picks::ByName;
+
+/// Whether every answer to what a file's type is names a safe one ([`SAFE_TYPES`]). No answer at all is not a yes.
+fn types_are_safe(types: &[Option<String>]) -> bool {
+    !types.is_empty() && types.iter().all(|kind| kind.as_deref().is_some_and(|kind| SAFE_TYPES.contains(&kind)))
+}
 
 /// Endings of one file compressed by itself, which say nothing of what is in it: the ending before them does.
 const COMPRESSED_ENDINGS: &[&str] = &["bz2", "gz", "xz", "zst"];
@@ -392,7 +449,8 @@ const TELLING_STARTS: &[&[u8]] = &[
     b"book\0\0\0\0mark\0\0\0\0",
 ];
 
-/// The same for a launcher or a source of software, which may have a byte order mark and blank space first.
+/// The same for a launcher or a source of software, which may have a byte order mark and blank space first. These and
+/// [`LAUNCHERS_WITHIN`] mean something to Linux alone: a Markdown heading `# Config File Format` opens anywhere else.
 const LAUNCHER_STARTS: &[&[u8]] = &[b"[Desktop Entry]", b"[KDE Desktop Entry]", b"[Desktop Action", b"# Config File", b"# KDE Config File", b"[Flatpak Ref]", b"[Flatpak Repo]"];
 
 /// Those Linux's type database also finds further in, whatever is before them, and the last byte each may start at: KDE
@@ -419,8 +477,8 @@ fn is_script(head: &[u8], text: &[u8], ending: &str) -> bool {
 }
 
 /// Whether a file of `len` bytes is, by its first [`HEAD_BYTES`], something other than its safe `ending` (lower case)
-/// says, on `linux` or elsewhere.
-fn content_may_run(head: &[u8], len: u64, ending: &str, linux: bool) -> bool {
+/// says, on Linux, which picks its app `by_type`, or elsewhere.
+fn content_may_run(head: &[u8], len: u64, ending: &str, by_type: bool) -> bool {
     let unmarked = head.strip_prefix(b"\xef\xbb\xbf").unwrap_or(head);
     let text = unmarked.trim_ascii_start();
     // Without its zero bytes, so that UTF-16 reads as the same letters.
@@ -428,9 +486,9 @@ fn content_may_run(head: &[u8], len: u64, ending: &str, linux: bool) -> bool {
     TELLING_STARTS.iter().any(|start| head.starts_with(start))
         || is_windows_program(head, len)
         || is_script(head, text, ending)
-        || LAUNCHER_STARTS.iter().any(|start| text.starts_with(start))
-        || LAUNCHERS_WITHIN.iter().any(|(start, last)| head.windows(start.len()).take(last + 1).any(|at| at == *start))
-        || (linux && CONTENT_TYPED_ENDINGS.contains(&ending) && OCTAVE_STARTS.iter().any(|start| unmarked.starts_with(start)))
+        || (by_type && LAUNCHER_STARTS.iter().any(|start| text.starts_with(start)))
+        || (by_type && LAUNCHERS_WITHIN.iter().any(|(start, last)| head.windows(start.len()).take(last + 1).any(|at| at == *start)))
+        || (by_type && CONTENT_TYPED_ENDINGS.contains(&ending) && OCTAVE_STARTS.iter().any(|start| unmarked.starts_with(start)))
         || ACTIVE_XML.iter().any(|mark| letters.windows(mark.len()).any(|at| at == *mark))
 }
 
@@ -500,7 +558,7 @@ fn marked_executable(_meta: &std::fs::Metadata) -> bool {
 /// anything else, a folder or an app bundle too, is only shown. So is one whose name is not the whole story
 /// ([`outcome_of_content`]). A pipe, a socket or a device is refused, and so are a link put where the file was and a file
 /// of a safe ending that cannot be read.
-fn outcome_of(file: &Path) -> Result<Outcome, String> {
+fn outcome_of(file: &Path, picks: Picks) -> Result<Outcome, String> {
     // Asked before anything is opened: opening a device can itself do something.
     let meta = std::fs::symlink_metadata(file).map_err(|e| unreadable(&e))?;
     if meta.is_symlink() {
@@ -510,7 +568,7 @@ fn outcome_of(file: &Path) -> Result<Outcome, String> {
         return not_a_file(&meta);
     }
     match opens_by_name(file, cfg!(windows)) {
-        Some(document) => outcome_of_content(file, document),
+        Some(document) => outcome_of_content(file, document, picks),
         None => Ok(Outcome::Revealed),
     }
 }
@@ -522,28 +580,150 @@ fn not_a_file(meta: &std::fs::Metadata) -> Result<Outcome, String> {
 
 /// What asking to open a file of a safe name does, by the file itself, opened once and asked everything through that one
 /// handle: only shown when its first bytes say it is something else, when it names its own opener, or when it is marked
-/// executable and is no document.
-fn outcome_of_content(file: &Path, document: bool) -> Result<Outcome, String> {
+/// executable and is no document. Then, where the type picks the app, so is one whose type the system does not say is
+/// safe. The system is given the path, not this handle, so the path has to name the same file, with the same start, after
+/// it answered. (The opener is given the path as well: what takes the file's place after that is not seen.)
+fn outcome_of_content(file: &Path, document: bool, picks: Picks) -> Result<Outcome, String> {
     let held = open_to_look(file).map_err(|e| unreadable(&e))?;
     let meta = held.metadata().map_err(|e| unreadable(&e))?;
     if !meta.is_file() {
         return not_a_file(&meta);
     }
-    let mut head = Vec::new();
-    (&held).take(HEAD_BYTES).read_to_end(&mut head).map_err(|e| unreadable(&e))?;
+    let head = head_of(&held).map_err(|e| unreadable(&e))?;
     let ending = ending_of(file).unwrap_or_default();
-    let may_run = content_may_run(&head, meta.len(), &ending, LINUX) || names_its_opener(&held) || (marked_executable(&meta) && !document);
-    Ok(if may_run { Outcome::Revealed } else { Outcome::Opened })
+    if content_may_run(&head, meta.len(), &ending, matches!(picks, Picks::ByType(_))) || names_its_opener(&held) || (marked_executable(&meta) && !document) {
+        return Ok(Outcome::Revealed);
+    }
+    let safe = match picks {
+        Picks::ByName => true,
+        Picks::ByType(ask) => types_are_safe(&ask(file)) && is_still(file, &held, &head, document),
+    };
+    Ok(if safe { Outcome::Opened } else { Outcome::Revealed })
+}
+
+/// The first [`HEAD_BYTES`] of an open file, wherever it was read to.
+fn head_of(mut held: &std::fs::File) -> std::io::Result<Vec<u8>> {
+    use std::io::Seek;
+    let mut head = Vec::new();
+    held.rewind()?;
+    held.take(HEAD_BYTES).read_to_end(&mut head)?;
+    Ok(head)
+}
+
+/// Whether `file` still names the file held open, itself and not through a link, and that one still starts with `head`
+/// and is not marked executable since (unless it is a `document`, which opens so marked). What is past its first
+/// [`HEAD_BYTES`] is not compared, on purpose: a log that grows is the same file, and whoever can write there can as well
+/// put another file in its place once this has answered.
+#[cfg(unix)]
+fn is_still(file: &Path, held: &std::fs::File, head: &[u8], document: bool) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (Ok(named), Ok(open)) = (std::fs::symlink_metadata(file), held.metadata()) else { return false };
+    let same_file = (named.dev(), named.ino()) == (open.dev(), open.ino());
+    same_file && (document || !marked_executable(&open)) && head_of(held).is_ok_and(|now| now == head)
+}
+
+/// The same but for which file it is and how it is marked: no such system picks its app by type, so only the tests ask.
+#[cfg(not(unix))]
+fn is_still(file: &Path, held: &std::fs::File, head: &[u8], _document: bool) -> bool {
+    std::fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file()) && head_of(held).is_ok_and(|now| now == head)
 }
 
 /// Opens `file` or shows it, as [`outcome_of`] says, and answers which. A file only shown is never handed to `open`.
-fn open_or_reveal(file: &Path, open: impl FnOnce(&Path) -> Result<(), String>, reveal: impl FnOnce(&Path) -> Result<(), String>) -> Result<Outcome, String> {
-    let outcome = outcome_of(file)?;
+fn open_or_reveal(file: &Path, picks: Picks, open: impl FnOnce(&Path) -> Result<(), String>, reveal: impl FnOnce(&Path) -> Result<(), String>) -> Result<Outcome, String> {
+    let outcome = outcome_of(file, picks)?;
     match outcome {
         Outcome::Opened => open(file)?,
         Outcome::Revealed => reveal(file)?,
     }
     Ok(outcome)
+}
+
+// ----------------------------------------------------------------------------------------------- a file's type (Linux)
+
+/// How long `xdg-mime` may take to say a file's type.
+#[cfg(all(unix, not(target_os = "macos")))]
+const TYPE_WAIT: Duration = Duration::from_secs(4);
+/// The most it may say.
+#[cfg(all(unix, any(test, not(target_os = "macos"))))]
+const TYPE_BYTES: u64 = 1024;
+
+/// What this system says a file's type is, asked both ways, since neither knows what the other's desktop would do:
+/// - GIO, in this process: the freedesktop type database, by name and content, as GNOME's, Xfce's, MATE's and Cinnamon's
+///   openers read it;
+/// - `xdg-mime`, `xdg-open`'s own companion: it asks what the running desktop asks (KDE's `kmimetypefinder`, `gio`, LXQt's),
+///   and Perl's `mimetype` or else `file` where it knows none, whose answer `xdg-open` itself then opens by.
+///
+/// They differ on real files: `file` calls a `.env` that starts `SHELL=/bin/bash` plain text, and the database a shell
+/// script.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn system_types(file: &Path) -> Vec<Option<String>> {
+    vec![gio_type(file), xdg_mime_type(std::ffi::OsStr::new("xdg-mime"), file, TYPE_WAIT)]
+}
+
+/// GIO's answer: the type itself, never the quick one by name alone; a link is a link.
+#[cfg(target_os = "linux")]
+fn gio_type(file: &Path) -> Option<String> {
+    use gtk::gio::{self, prelude::FileExt};
+    let info = gio::File::for_path(file).query_info("standard::content-type", gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS, gio::Cancellable::NONE).ok()?;
+    Some(info.content_type()?.to_ascii_lowercase())
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+fn gio_type(_file: &Path) -> Option<String> {
+    None
+}
+
+/// The answer of `xdg-mime` (`program`). It has no `--`, and needs none: a real path starts with `/`, never `-`.
+#[cfg(all(unix, any(test, not(target_os = "macos"))))]
+fn xdg_mime_type(program: &std::ffi::OsStr, file: &Path, wait: Duration) -> Option<String> {
+    use std::ffi::OsStr;
+    if !file.is_absolute() {
+        return None;
+    }
+    one_type(&said_by(program, &[OsStr::new("query"), OsStr::new("filetype"), file.as_os_str()], wait)?)
+}
+
+/// The type on the one line a program said, in lower case and without its parameters (`; charset=…`). More lines than one
+/// are no answer: a file's name or attributes could have written one of them.
+#[cfg(all(unix, any(test, not(target_os = "macos"))))]
+fn one_type(said: &[u8]) -> Option<String> {
+    let said = std::str::from_utf8(said).ok()?;
+    let line = said.strip_suffix('\n').unwrap_or(said);
+    let kind = line.split(';').next()?.trim().to_ascii_lowercase();
+    (!line.contains(char::is_control) && !kind.is_empty()).then_some(kind)
+}
+
+/// What a program that ended well within `wait` said, whole. It is run with no shell, in a process group of its own: one
+/// that is late, or says too much, is ended with all it started (`xdg-mime` is a script, and others do its work).
+#[cfg(all(unix, any(test, not(target_os = "macos"))))]
+fn said_by(program: &std::ffi::OsStr, args: &[&std::ffi::OsStr], wait: Duration) -> Option<Vec<u8>> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    let until = std::time::Instant::now() + wait;
+    let mut child = std::process::Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0).spawn().ok()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(out) = child.stdout.take() {
+        // A thread of its own: what the program started may hold its output open after it.
+        std::thread::spawn(move || {
+            let mut said = Vec::new();
+            let read = out.take(TYPE_BYTES + 1).read_to_end(&mut said);
+            let _ = tx.send(read.is_ok().then_some(said));
+        });
+    }
+    let said = rx.recv_timeout(wait).ok().flatten().filter(|said| said.len() as u64 <= TYPE_BYTES);
+    while said.is_some() {
+        match child.try_wait() {
+            Ok(Some(status)) => return said.filter(|_| status.success()),
+            Ok(None) if std::time::Instant::now() < until => std::thread::sleep(Duration::from_millis(5)),
+            _ => break,
+        }
+    }
+    if let Ok(group) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: no memory is touched. The child is not reaped yet, so the number is still its own, and its group's.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+    let _ = child.wait();
+    None
 }
 
 // ------------------------------------------------------------------------------------------------------- launchers
@@ -1439,8 +1619,10 @@ mod tests {
         // The command asks before it opens anything, of the folder `stage_drag` writes to.
         let src = include_str!("files_native.rs");
         let command = &src[src.find("pub async fn pill_files_open_default(").unwrap()..];
+        // That function alone: past its end, this test's own words would be found.
+        let command = &command[..command.find("\n}").unwrap()];
         let at = |what: &str| command.find(what).expect(what);
-        assert!(at("refuse_staged(&file, &stage_root_path())?;") < at("open_or_reveal(&file, open_default, reveal)"));
+        assert!(at("refuse_staged(&file, &stage_root_path())?;") < at("open_or_reveal(&file, THIS_SYSTEM, open_default, reveal)"));
         assert_eq!(stage_root().unwrap(), stage_root_path());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1492,6 +1674,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A link is named by one path and handed on as another: that one may hold no control character either.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_path_with_a_control_character_is_refused() {
+        let dir = scratch("control");
+        let link = dir.join("link.txt");
+        let point = |to: &Path| {
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(to, &link).unwrap();
+            resolve_local_path(link.to_str().unwrap(), false)
+        };
+        for name in ["line\nbreak.txt", "carriage\rreturn.txt", "escape\u{1b}[2J.txt"] {
+            let file = put(&dir, name, b"hello", 0o644);
+            assert_eq!(point(&file).unwrap_err(), "that path is not allowed", "{name:?}");
+            // In a folder on the way there, not only in the file's own name.
+            let folder = dir.join(format!("in {name}"));
+            std::fs::create_dir(&folder).unwrap();
+            assert_eq!(point(&put(&folder, "a.txt", b"hello", 0o644)).unwrap_err(), "that path is not allowed", "in {name:?}");
+        }
+        let plain = put(&dir, "plain name é.txt", b"hello", 0o644);
+        assert_eq!(point(&plain).unwrap().file_name(), plain.file_name());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[cfg(unix)]
     #[test]
     fn home_is_expanded_and_only_regular_files_open() {
@@ -1522,11 +1728,27 @@ mod tests {
         p
     }
 
-    /// What asking to open `file` answers, having checked it was handed to that one launcher, once, and to no other.
+    /// A Linux whose every answer is `types`.
+    fn all_say(types: &[Option<&str>]) -> impl Fn(&Path) -> Vec<Option<String>> {
+        let types: Vec<_> = types.iter().map(|kind| kind.map(str::to_owned)).collect();
+        move |_| types.clone()
+    }
+
+    /// Whether the system this runs on is one that picks by type.
+    const LINUX: bool = matches!(THIS_SYSTEM, Picks::ByType(_));
+
+    /// What asking to open `file` answers by this app's own rules: on Linux the system's part is a yes, whatever is
+    /// installed here. The tests of that part ask it themselves.
     fn asked(file: &Path) -> Result<Outcome, String> {
+        if LINUX { asked_of(file, Picks::ByType(&all_say(&[Some("text/plain")]))) } else { asked_of(file, Picks::ByName) }
+    }
+
+    /// What asking to open `file` answers, having checked it was handed to that one launcher, once, and to no other.
+    fn asked_of(file: &Path, picks: Picks) -> Result<Outcome, String> {
         let calls = std::cell::RefCell::new(Vec::new());
         let said = open_or_reveal(
             file,
+            picks,
             |p| {
                 calls.borrow_mut().push((Outcome::Opened, p.to_owned()));
                 Ok(())
@@ -1734,10 +1956,21 @@ mod tests {
             ("bom-script.txt", b"\xef\xbb\xbf#!/bin/sh\n"),
             ("both-script.txt", b"\xef\xbb\xbf \r\n\t#!/bin/sh\n"),
         ];
+        let linux = all_say(&[Some("text/plain")]);
         for (name, bytes) in shown {
             for mode in [0o644, 0o755] {
-                assert_eq!(asked(&put(&dir, name, bytes, mode)), Ok(Outcome::Revealed), "{name} {mode:o}");
+                assert_eq!(asked_of(&put(&dir, name, bytes, mode), Picks::ByType(&linux)), Ok(Outcome::Revealed), "{name} {mode:o}");
             }
+            // Launchers and sources of software are Linux's own; the rest is only shown on every system.
+            let linux_alone = ["launcher", "flatpak", "late-link", "last-link", "indented-link", "kde", "action", "config"].iter().any(|kind| name.starts_with(kind));
+            let elsewhere = if linux_alone { Outcome::Opened } else { Outcome::Revealed };
+            assert_eq!(asked_of(&put(&dir, name, bytes, 0o644), Picks::ByName), Ok(elsewhere), "{name} elsewhere");
+        }
+        // Notes that only speak of one: Linux cannot be sure, and no other system has a reason to ask.
+        for (name, bytes) in [("format.md", &b"# Config File Format\n\nOne setting a line.\n"[..]), ("kde.md", b"# KDE Config File notes\n"), ("launchers.md", b"# About [Desktop Entry]\n"), ("repo.md", b"# The [Flatpak Repo] header\n")] {
+            let note = put(&dir, name, bytes, 0o644);
+            assert_eq!(asked_of(&note, Picks::ByName), Ok(Outcome::Opened), "{name} elsewhere");
+            assert_eq!(asked_of(&note, Picks::ByType(&linux)), Ok(Outcome::Revealed), "{name} on Linux");
         }
         // What is only like one of them, or speaks of one further on, is what its name says.
         let (desktop_past, ref_past, repo_past) = (late(33, "[Desktop Entry]"), late(257, "[Flatpak Ref]"), late(257, "[Flatpak Repo]"));
@@ -1762,7 +1995,10 @@ mod tests {
             ("config-other.conf", b"# Configuration\nx=1\n"),
         ];
         for (name, bytes) in opened {
-            assert_eq!(asked(&put(&dir, name, bytes, 0o644)), Ok(Outcome::Opened), "{name}");
+            let file = put(&dir, name, bytes, 0o644);
+            for picks in [Picks::ByType(&linux), Picks::ByName] {
+                assert_eq!(asked_of(&file, picks), Ok(Outcome::Opened), "{name}");
+            }
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1919,13 +2155,13 @@ mod tests {
             std::os::unix::fs::symlink(to, &link).unwrap();
             assert_eq!(asked(&link), Err("that path cannot be read".to_owned()), "{name}");
             // As when it came after the first look: opening it fails.
-            assert_eq!(outcome_of_content(&link, true), Err("that path cannot be read".to_owned()), "{name}");
+            assert_eq!(outcome_of_content(&link, true, Picks::ByName), Err("that path cannot be read".to_owned()), "{name}");
         }
-        assert_eq!(outcome_of_content(&dir, true), Ok(Outcome::Revealed), "a folder");
+        assert_eq!(outcome_of_content(&dir, true, Picks::ByName), Ok(Outcome::Revealed), "a folder");
         let pipe = dir.join("pipe.txt");
         assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || tx.send([outcome_of(&pipe), outcome_of_content(&pipe, true)]));
+        std::thread::spawn(move || tx.send([outcome_of(&pipe, THIS_SYSTEM), outcome_of_content(&pipe, true, THIS_SYSTEM)]));
         let said = rx.recv_timeout(Duration::from_secs(10)).expect("a pipe is waited on");
         assert_eq!(said, [Err("that is not a regular file".to_owned()), Err("that is not a regular file".to_owned())]);
         let _ = std::fs::remove_dir_all(dir);
@@ -1938,8 +2174,300 @@ mod tests {
         let dir = scratch("said");
         let (doc, script) = (put(&dir, "a.pdf", b"%PDF", 0o644), put(&dir, "a.sh", b"x", 0o644));
         let no = |why: &'static str| move |_: &Path| Err(why.to_owned());
-        assert_eq!(open_or_reveal(&doc, no("not opened"), no("not shown")), Err("not opened".to_owned()), "never shown instead");
-        assert_eq!(open_or_reveal(&script, no("not opened"), no("not shown")), Err("not shown".to_owned()), "never opened instead");
+        assert_eq!(open_or_reveal(&doc, Picks::ByName, no("not opened"), no("not shown")), Err("not opened".to_owned()), "never shown instead");
+        assert_eq!(open_or_reveal(&script, Picks::ByName, no("not opened"), no("not shown")), Err("not shown".to_owned()), "never opened instead");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Every listed ending is known to have a type by its name in Linux's database, in all of 2.0 to 2.4, or is one typed
+    /// by content. A new ending fails here until it is looked up and joins one of the two.
+    #[test]
+    fn every_listed_ending_is_known_to_be_typed_by_name_or_by_content() {
+        let by_name = [
+            "3gp", "7z", "aac", "aif", "aiff", "avi", "avif", "bib", "bmp", "bz2", "c", "cc", "cpp", "cs", "css", "csv", "cxx", "diff", "docx", "epub", "flac", "geojson", "gif", "go", "gz", "h", "heic", "heif", "hh", "hpp", "htm", "html", "hxx", "ico", "java", "jpeg", "jpg", "json", "key", "kt", "log", "m4a", "m4b", "m4v", "markdown", "md", "mdx", "mid", "midi", "mkv", "mm", "mov", "mp3", "mp4", "mpeg", "mpg", "odp",
+            "ods", "odt", "oga", "ogg", "ogv", "opus", "patch", "pdf", "png", "pptx", "psd", "rar", "rs", "rst", "rtf", "sass", "scala", "scss", "sql", "srt", "svg", "tar", "tbz2", "tex", "tgz", "tif", "tiff", "ts", "tsv", "txt", "txz", "vtt", "wav", "webm", "webp", "xhtml", "xlsx", "xml", "xz", "yaml", "yml", "zip", "zst",
+        ];
+        for ending in DOCUMENT_ENDINGS.iter().chain(PLAIN_ENDINGS) {
+            assert_ne!(by_name.contains(ending), CONTENT_TYPED_ENDINGS.contains(ending), "{ending}: look it up in shared-mime-info; with no glob of its own there it joins CONTENT_TYPED_ENDINGS");
+        }
+        assert_eq!(by_name.len() + CONTENT_TYPED_ENDINGS.len(), DOCUMENT_ENDINGS.len() + PLAIN_ENDINGS.len(), "one that is on no list");
+    }
+
+    #[test]
+    fn the_safe_types_are_in_order_named_once_and_none_that_runs() {
+        assert!(SAFE_TYPES.windows(2).all(|two| two[0] < two[1]), "in order, each once");
+        assert!(SAFE_TYPES.iter().all(|kind| kind.split_once('/').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty()) && !kind.bytes().any(|b| b.is_ascii_uppercase() || b.is_ascii_whitespace() || b == b';' || b == b'*')));
+        let runs = [
+            // Scripts, by every name the database and `file` have for them.
+            "application/x-shellscript", "text/x-shellscript", "application/x-csh", "application/x-fishscript", "application/x-nuscript", "application/x-awk", "text/x-awk", "text/x-matlab", "text/x-octave", "text/x-python", "text/x-python3", "text/x-script.python", "application/x-perl", "text/x-perl", "application/x-ruby", "text/x-ruby", "application/x-php", "text/x-php", "text/x-lua",
+            "text/x-tcl", "application/x-powershell", "text/x-msdos-batch", "application/x-bat", "application/javascript", "text/javascript", "text/vbscript", "text/x-makefile", "text/troff", "text/x-troff-mm", "application/x-troff-man", "application/postscript", "image/x-eps", "application/x-ipynb+json",
+            // Launchers and links.
+            "application/x-desktop", "application/x-nautilus-link", "application/x-mswinurl", "application/x-java-jnlp-file", "inode/symlink", "inode/directory", "text/x-dbus-service",
+            // Programs, packages, disk images, and Office's old files.
+            "application/x-executable", "application/x-pie-executable", "application/x-sharedlib", "application/vnd.appimage", "application/x-ms-dos-executable", "application/vnd.microsoft.portable-executable", "application/x-dosexec", "application/java-archive", "application/x-java-archive", "application/vnd.debian.binary-package", "application/x-deb", "application/x-rpm", "application/vnd.flatpak.ref",
+            "application/vnd.flatpak.repo", "application/vnd.snap", "application/x-cd-image", "application/x-raw-disk-image", "application/x-genesis-32x-rom", "application/x-ole-storage", "application/msword", "application/vnd.ms-excel", "application/x-wine-extension-vbs",
+            // Project files that say how to build.
+            "text/x-cmake", "text/x-maven+xml", "text/x-meson",
+            // What is not known.
+            "application/octet-stream", "text", "",
+        ];
+        for kind in runs {
+            assert!(!SAFE_TYPES.contains(&kind), "{kind}");
+            assert!(!types_are_safe(&[Some("text/plain".to_owned()), Some(kind.to_owned())]), "{kind}");
+        }
+    }
+
+    /// Each answer has to be a safe type, and there has to be one; what this app itself holds against a file still stands.
+    #[test]
+    fn where_the_type_picks_the_app_a_file_opens_only_if_every_answer_is_safe() {
+        let dir = scratch("types");
+        let env = put(&dir, "service.env", b"SHELL=/bin/bash\n", 0o644);
+        let cases: [(&[Option<&str>], Outcome); 12] = [
+            (&[Some("text/plain"), Some("text/plain")], Outcome::Opened),
+            (&[Some("text/plain")], Outcome::Opened),
+            (&[Some("text/csv"), Some("text/plain")], Outcome::Opened),
+            (&[Some("application/x-shellscript"), Some("text/plain")], Outcome::Revealed),
+            (&[Some("text/plain"), Some("application/x-shellscript")], Outcome::Revealed),
+            (&[Some("application/x-shellscript"), Some("application/x-shellscript")], Outcome::Revealed),
+            (&[Some("text/plain"), None], Outcome::Revealed),
+            (&[None, Some("text/plain")], Outcome::Revealed),
+            (&[None, None], Outcome::Revealed),
+            (&[], Outcome::Revealed),
+            (&[Some("application/x-a-package-added-this"), Some("text/plain")], Outcome::Revealed),
+            (&[Some("application/octet-stream"), Some("text/plain")], Outcome::Revealed),
+        ];
+        for (types, want) in cases {
+            assert_eq!(asked_of(&env, Picks::ByType(&all_say(types))), Ok(want), "{types:?}");
+        }
+        assert_eq!(asked_of(&env, Picks::ByName), Ok(Outcome::Opened), "no type picks its app elsewhere");
+        // A safe type changes nothing for a file only shown before, and the system is not even asked.
+        let never = |file: &Path| -> Vec<Option<String>> { panic!("asked about {}", file.display()) };
+        let shown: [(&str, &[u8], u32); 5] = [("a.sh", b"x", 0o644), ("a.xyz", b"x", 0o644), ("elf.pdf", b"\x7fELF", 0o644), ("script.txt", b"#!/bin/sh\n", 0o644), ("octave.conf", b"% x\n", 0o644)];
+        for (name, bytes, mode) in shown {
+            assert_eq!(asked_of(&put(&dir, name, bytes, mode), Picks::ByType(&never)), Ok(Outcome::Revealed), "{name}");
+        }
+        #[cfg(unix)]
+        assert_eq!(asked_of(&put(&dir, "marked.rs", b"x", 0o755), Picks::ByType(&never)), Ok(Outcome::Revealed), "marked executable");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The system is asked by path: what it said is of the file held open only if the path names that one still.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_changes_while_its_type_is_asked_is_only_shown() {
+        let dir = scratch("changed");
+        let plain = || vec![Some("text/plain".to_owned())];
+        let other = put(&dir, "other.txt", b"hello", 0o644);
+        type Change<'a> = (&'a str, &'a dyn Fn(&Path));
+        let changes: [Change; 5] = [
+            ("replaced by another of the same bytes", &|file| std::fs::rename(put(&dir, "new", b"hello", 0o644), file).unwrap()),
+            ("replaced by a link", &|file| {
+                std::fs::remove_file(file).unwrap();
+                std::os::unix::fs::symlink(&other, file).unwrap();
+            }),
+            ("a link to itself, moved", &|file| {
+                std::fs::rename(file, dir.join("moved")).unwrap();
+                std::os::unix::fs::symlink(dir.join("moved"), file).unwrap();
+            }),
+            ("gone", &|file| std::fs::remove_file(file).unwrap()),
+            ("written over in place", &|file| std::fs::write(file, b"SHELL=/bin/sh").unwrap()),
+        ];
+        for (what, change) in changes {
+            let file = put(&dir, "a.env", b"hello", 0o644);
+            let ask = |asked: &Path| {
+                change(asked);
+                plain()
+            };
+            assert_eq!(asked_of(&file, Picks::ByType(&ask)), Ok(Outcome::Revealed), "{what}");
+            let _ = std::fs::remove_file(&file);
+        }
+        // Marked executable meanwhile: only a document still opens, as it does when it was marked all along.
+        for (name, want) in [("a.env", Outcome::Revealed), ("main.rs", Outcome::Revealed), ("a.txt", Outcome::Opened)] {
+            let file = put(&dir, name, b"hello", 0o644);
+            let mark = |asked: &Path| {
+                std::fs::set_permissions(asked, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+                plain()
+            };
+            assert_eq!(asked_of(&file, Picks::ByType(&mark)), Ok(want), "{name} marked executable");
+        }
+        // A log that grows past what is looked at is the same file.
+        let log = put(&dir, "a.log", &[b'x'; HEAD_BYTES as usize], 0o644);
+        let grow = |asked: &Path| {
+            std::fs::OpenOptions::new().append(true).open(asked).unwrap().write_all(b"more\n").unwrap();
+            plain()
+        };
+        assert_eq!(asked_of(&log, Picks::ByType(&grow)), Ok(Outcome::Opened));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_type_is_one_line_and_nothing_else() {
+        let some = |kind: &str| Some(kind.to_owned());
+        let lines: [(&[u8], Option<String>); 13] = [
+            (b"text/plain\n", some("text/plain")),
+            (b"text/plain", some("text/plain")),
+            (b"Text/Plain; charset=us-ascii\n", some("text/plain")),
+            (b" text/plain \n", some("text/plain")),
+            (b"", None),
+            (b"\n", None),
+            (b"; charset=binary\n", None),
+            (b"text/plain\ntext/plain\n", None),
+            (b"text/plain\napplication/x-shellscript\n", None),
+            (b"text/plain;\napplication/x-shellscript\n", None),
+            (b"\ntext/plain\n", None),
+            (b"text/plain\0\n", None),
+            (b"text/\xff\n", None),
+        ];
+        for (said, want) in lines {
+            assert_eq!(one_type(said), want, "{:?}", String::from_utf8_lossy(said));
+        }
+        // What `file` says of one it cannot open is an answer that no list has.
+        assert!(!types_are_safe(&[one_type(b"cannot open `/a.txt' (No such file or directory)\n")]));
+    }
+
+    /// A stand-in for `xdg-mime` in each of its moods: the path reaches it whole, and only a good answer in time counts.
+    #[cfg(unix)]
+    #[test]
+    fn a_resolver_that_fails_is_late_or_says_too_much_has_said_nothing() {
+        use std::ffi::{OsStr, OsString};
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let dir = scratch("resolver");
+        // Written by a shell of its own: a program this process still has open to write (or a child another test started
+        // just then) cannot be run.
+        let program = |name: &str, body: &str| {
+            let at = dir.join(name);
+            let wrote = std::process::Command::new("/bin/sh").args(["-c", "printf '#!/bin/sh\\n%s\\n' \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(&at).arg(body).status().unwrap();
+            assert!(wrote.success(), "{name}");
+            at.into_os_string()
+        };
+        let file = put(&dir, "a.txt", b"hello", 0o644);
+        let long = Duration::from_secs(20);
+        let ok = |program: &OsString| xdg_mime_type(program, &file, long);
+        assert_eq!(ok(&program("good", "echo text/plain")), Some("text/plain".to_owned()));
+        assert_eq!(ok(&program("silent", "exit 0")), None);
+        assert_eq!(ok(&program("fails", "echo text/plain; exit 4")), None);
+        assert_eq!(ok(&program("complains", "echo text/plain >&2")), None);
+        assert_eq!(ok(&program("killed", "echo text/plain; kill -9 $$")), None);
+        assert_eq!(ok(&program("twice", "echo text/plain; echo text/plain")), None);
+        assert_eq!(ok(&program("endless", "while :; do echo text/plain; done")), None);
+        assert_eq!(ok(&dir.join("not-there").into_os_string()), None);
+        assert_eq!(ok(&put(&dir, "not-a-program", b"x", 0o644).into_os_string()), None);
+        // The path is one argument, whatever is in it, and never read as an option or by a shell.
+        let echo = program("args", &format!("[ $# = 3 ] && [ \"$1 $2\" = 'query filetype' ] && [ -f \"$3\" ] && printf '%s' \"$3\" > '{}/got' && echo text/plain", dir.display()));
+        for name in [&b"sp ace.txt"[..], b"-rf.txt", b"$(touch pwned);`id`'\".txt", b"pct%20#q?.txt", b"line\nbreak.txt", b"not-utf8-\xff.txt"] {
+            let named = dir.join(OsStr::from_bytes(name));
+            // Some disks (macOS's) keep no name that is not UTF-8.
+            if std::fs::write(&named, b"hello").is_err() {
+                continue;
+            }
+            assert_eq!(xdg_mime_type(&echo, &named, long), Some("text/plain".to_owned()), "{named:?}");
+            assert_eq!(OsString::from_vec(std::fs::read(dir.join("got")).unwrap()), named.into_os_string());
+        }
+        assert_eq!(xdg_mime_type(&echo, Path::new("-a.txt"), long), None, "never a path that could be an option");
+        // Late ones are given up on in time, and what they started is ended with them.
+        let mark = dir.join("still-running");
+        let late = [
+            ("sleeps", "sleep 30; echo text/plain".to_owned()),
+            ("said-and-stays", "echo text/plain; exec >&-; sleep 30".to_owned()),
+            ("leaves-one-behind", format!("echo text/plain; (sleep 2; : > '{}') &", mark.display())),
+        ];
+        for (name, body) in late {
+            let from = std::time::Instant::now();
+            assert_eq!(xdg_mime_type(&program(name, &body), &file, Duration::from_millis(500)), None, "{name}");
+            assert!(from.elapsed() < Duration::from_secs(10), "{name}");
+        }
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(!mark.exists(), "what it started was left running");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Whether this machine has what the real answer comes from: the type database and `xdg-mime`. Where
+    /// `PILL_TEST_XDG=1` says it has to (`desktop/scripts/check.sh`), a machine without them fails instead.
+    #[cfg(target_os = "linux")]
+    fn has_real_types() -> bool {
+        let there = Path::new("/usr/share/mime/magic").is_file() && std::process::Command::new("xdg-mime").arg("--version").output().is_ok_and(|out| out.status.success());
+        assert!(there || std::env::var_os("PILL_TEST_XDG").is_none_or(|v| v != "1"), "no shared-mime-info or xdg-utils here");
+        there
+    }
+
+    /// The real thing: what this Linux says of real files, through the very answer the command uses.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_the_systems_own_types_decide() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        if !has_real_types() {
+            return;
+        }
+        let dir = scratch("real-types");
+        // GIO's half alone needs nothing but the database, and is the one that knows a shell's path for a script.
+        let shell = put(&dir, "service.env", b"SHELL=/bin/bash\nHOME=/root\n", 0o644);
+        assert_eq!(gio_type(&shell).as_deref(), Some("application/x-shellscript"));
+        assert!(matches!(&system_types(&shell)[..], [Some(_), Some(_)]), "both ways are asked, and both answer");
+        assert_eq!(asked(&shell), Ok(Outcome::Opened), "by this app's own rules alone it opened: the type is what stops it");
+        let shown: [(&str, &[u8]); 10] = [
+            // Project files, by their whole names.
+            ("pom.xml", b"<?xml version=\"1.0\"?>\n<project/>\n"),
+            ("CMakeLists.txt", b"project(x)\n"),
+            ("meson_options.txt", b"option('x')\n"),
+            ("service.env", b"SHELL=/bin/bash\nHOME=/root\n"),
+            ("app.conf", b"S=/bin/sh\n"),
+            ("perl.conf", b"use strict;\nuse warnings;\n"),
+            ("page.conf", b"<?php echo 1; ?>\n"),
+            ("list.conf", b"#EXTM3U\n"),
+            ("bytes.conf", b"\x01\x02\xff\xfe\0\0"),
+            // A console's program, by its name.
+            ("page.mdx", b"# Title\n"),
+        ];
+        for (name, bytes) in shown {
+            assert_eq!(asked_of(&put(&dir, name, bytes, 0o644), THIS_SYSTEM), Ok(Outcome::Revealed), "{name}");
+        }
+        let opened: [(&str, &[u8]); 26] = [
+            ("notes.txt", b"Dear all,\nthis is a note.\n"),
+            ("README.md", b"# Title\n\nSome *text*.\n"),
+            ("data.csv", b"name,age\nAnn,3\nBob,4\n"),
+            ("data.json", b"{\"a\": 1}\n"),
+            ("values.yaml", b"a: 1\nb:\n  - x\n"),
+            ("Cargo.toml", b"[package]\nname = \"x\"\n"),
+            ("Cargo.lock", b"version = 3\n\n[[package]]\nname = \"a\"\n"),
+            ("app.env", b"FOO=bar\nTOKEN=abc\n"),
+            ("nginx.conf", b"# settings\nlisten 80;\n"),
+            ("setup.cfg", b"[section]\nkey=value\n"),
+            ("app.ini", b"[section]\nkey=value\n"),
+            ("server.log", b"2026-01-01 00:00:00 INFO started\n"),
+            ("data.xml", b"<?xml version=\"1.0\"?>\n<project/>\n"),
+            ("page.html", b"<!doctype html><html><title>x</title></html>\n"),
+            ("drawing.svg", b"<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n"),
+            ("main.rs", b"use std::io;\n\npub fn main() {}\n"),
+            ("main.c", b"#include <stdio.h>\n\nint main(void) { return 0; }\n"),
+            ("main.go", b"package main\n\nfunc main() {}\n"),
+            ("query.sql", b"SELECT 1;\n"),
+            ("App.vue", b"<template><div/></template>\n"),
+            ("report.pdf", b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n"),
+            ("shot.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0"),
+            ("backup.zip", b"PK\x03\x04\x14\0\0\0\0\0\0\0!\0\xac*\x93\xd8\x02\0\0\0\x02\0\0\0\x05\0\0\0a.txthiPK\x01\x02\x14\x03\x14\0\0\0\0\0\0\0!\0\xac*\x93\xd8\x02\0\0\0\x02\0\0\0\x05\0\0\0\0\0\0\0\0\0\0\0\x80\x01\0\0\0\0a.txtPK\x05\x06\0\0\0\0\x01\0\x01\0\x33\0\0\0%\0\0\0\0\0"),
+            ("logs.tar.gz", b"\x1f\x8b\x08\0\0\0\0\0\0\x03\x03\0\0\0\0\0\0\0\0\0"),
+            ("empty.conf", b""),
+            ("sp ace $(x) %20 #q?.txt", b"hello there\n"),
+        ];
+        for (name, bytes) in opened {
+            let file = put(&dir, name, bytes, 0o644);
+            assert_eq!(asked_of(&file, THIS_SYSTEM), Ok(Outcome::Opened), "{name}: {:?}", system_types(&file));
+        }
+        let odd = dir.join(OsStr::from_bytes(b"not-utf8-\xff.txt"));
+        std::fs::write(&odd, b"hello there\n").unwrap();
+        // GIO reads any name. What `xdg-mime` asks may not (Perl's `mimetype`): then it has no answer, and the file is shown.
+        let types = system_types(&odd);
+        assert_eq!(types[0].as_deref(), Some("text/plain"));
+        let want = if types[1].is_some() { Outcome::Opened } else { Outcome::Revealed };
+        assert_eq!(asked_of(&odd, THIS_SYSTEM), Ok(want), "{types:?}");
+        // A link and a file that is not there have no safe type.
+        let link = dir.join("link.txt");
+        std::os::unix::fs::symlink(dir.join("notes.txt"), &link).unwrap();
+        assert_eq!(gio_type(&link).as_deref(), Some("inode/symlink"));
+        assert_eq!(gio_type(&dir.join("gone.txt")), None);
+        assert!(!types_are_safe(&system_types(&dir.join("gone.txt"))));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2398,7 +2926,7 @@ mod tests {
         std::fs::write(&file, b"handed to its app").unwrap();
         let file = resolve_local_path(file.to_str().unwrap(), true).unwrap();
         // Its ending is this test's own, so the command would only show it: the launcher itself is what is asked here.
-        assert_eq!(outcome_of(&file), Ok(Outcome::Revealed));
+        assert_eq!(outcome_of(&file, THIS_SYSTEM), Ok(Outcome::Revealed));
         // On a thread of its own: a dialog nobody is there to answer fails the test rather than holding it.
         let (said, answer) = std::sync::mpsc::channel();
         std::thread::spawn(move || said.send(open_default(&file)));

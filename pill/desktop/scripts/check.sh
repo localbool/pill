@@ -14,6 +14,14 @@ if [ "$(uname -s)" = Linux ] && ! pkg-config --exists webkit2gtk-4.1 2>/dev/null
   sudo apt-get update -qq
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev build-essential pkg-config >/dev/null
 fi
+# What the tests of Linux's own answer to a file's type ask (`src/files_native.rs`); with none they skip, and here they must not.
+if [ "$(uname -s)" = Linux ]; then
+  if ! { command -v xdg-mime && [ -x /usr/bin/file ] && [ -f /usr/share/mime/magic ]; } >/dev/null 2>&1; then
+    sudo apt-get update -qq
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends xdg-utils file shared-mime-info >/dev/null
+  fi
+  export PILL_TEST_XDG=1
+fi
 # A display for the tests that drive the real WebKitGTK (`src/downloads/linux.rs`); with none they skip.
 display=()
 if [ "$(uname -s)" = Linux ] && [ -z "${DISPLAY:-}" ]; then
