@@ -11,7 +11,7 @@
 import { DICTATION_PCM_RATE } from "./dictation.js";
 import { RELAY_DIAL_MOST, relayLineUrl, relaySocket } from "./relay.js";
 import type { HubConnection, RelayPairLink, RelayTarget, TunnelOptions } from "./relay.js";
-import { HEALTH_KEY, MIN_VERSION, VERSION } from "./frames.js";
+import { HEALTH_KEY, MIN_VERSION, TERMINAL_CLIPBOARD, VERSION } from "./frames.js";
 import type { ChangesGot, ChannelSentGot, Expect, HarnessSignInAction, HarnessUpdatesAction, PageAuthBundle, PageAuthScope, PageAuthStatus, Json, NodeHarnessSignIn, NodeHarnessUpdate, Provider, Row, UsageChange, UsageTickFrame, WeekDay, CuaPipFrame, IntegrationPipFrameEvent, IntegrationSessionLiveUrlEvent, NotifyFrame, NotifyDismissFrame, RegisterPushFrame } from "./frames.js";
 import type { OauthCaptureSaid, TerminalEventFrame, TerminalEventKind, TerminalNodeNote, TerminalSessionInfo } from "./frames.js";
 import { rowId, ulid } from "./ids.js";
@@ -1238,6 +1238,26 @@ export class Pill {
     const watched = this.terminalsWatched.get(terminalKey(req.node, req.terminalId));
     if (watched) this.letTerminalGo(watched, "This terminal was closed");
     return this.request({ op: "get", req: this.nextReq++, ask: { what: "terminal_close", node: req.node, terminal_id: req.terminalId } }) as Promise<void>;
+  }
+
+  /**
+   * The text on a machine's clipboard, because the owner pressed for it: never because of anything a terminal printed.
+   * Refused where its remote commands are off, where it has none to read, with none or more than 1 MiB on it. Asked only
+   * where `terminalClipboardOffered` says so.
+   */
+  terminalClipboardRead(req: { node: string }): Promise<string> {
+    return this.request({ op: "get", req: this.nextReq++, ask: { what: "terminal_clipboard_read", node: req.node } }) as Promise<string>;
+  }
+
+  /** Whether the hub, and `session`'s node, read a machine's clipboard. */
+  terminalClipboardOffered(session: Pick<TerminalSessionInfo, "node" | "clipboard_read">): boolean {
+    return session.clipboard_read === true && this.hasFeature(TERMINAL_CLIPBOARD);
+  }
+
+  /** A watched terminal whose machine was away, asked for again now rather than at its next try. */
+  terminalRetry(req: { node: string; terminalId: string }): void {
+    const watched = this.terminalsWatched.get(terminalKey(req.node, req.terminalId));
+    if (watched && this.status.line === "open") this.resubscribe(watched, 0);
   }
 
   /** How a terminal stands: `busy` when closing it would end a program running in it. */

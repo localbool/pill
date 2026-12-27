@@ -63,6 +63,12 @@ export const THREADS_PAGE_QUERY_MAX = 500;
  */
 export const TERMINAL_PTY = "terminal_pty";
 /**
+ * The feature a hub says when it reads a machine's clipboard for the owner (`terminal_clipboard_read`). Whether the
+ * machine's node does is on each of its terminals (`TerminalSessionInfo.clipboard_read`): it is asked for only where both
+ * say so.
+ */
+export const TERMINAL_CLIPBOARD = "terminal_clipboard";
+/**
  * The feature a hub says when a proposed project is a name, an icon and a team alone, and its yes makes nothing else. A
  * hub from before it also makes the sections its proposal holds (folders, gates, rules): a screen that draws the team
  * alone shows those too, and never confirms them unseen, unless the hub said this.
@@ -105,7 +111,7 @@ export const NOTICE_REF = "notice_ref";
  * machine its connection names, so the app names one only to a hub that did.
  */
 export const EXTENSION_PAIR_NODE = "extension_pair_node";
-export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE];
+export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD];
 /**
  * The feature a client says when it holds a bounded working set (`WORKING_SET_FEATURE`): a catch-up sends the threads
  * that matter now, their `seen` rows and the latest notices; the rest is read a page at a time (`threads_page`,
@@ -466,7 +472,9 @@ export type TerminalGet =
   | { t: "get"; req: number; what: "terminal_input"; node: string; terminal_id: string; viewer_id: string; seq: number; data_b64: string }
   | { t: "get"; req: number; what: "terminal_resize"; node: string; terminal_id: string; cols: number; rows: number }
   | { t: "get"; req: number; what: "terminal_close"; node: string; terminal_id: string }
-  | { t: "get"; req: number; what: "terminal_status"; node: string; terminal_id: string };
+  | { t: "get"; req: number; what: "terminal_status"; node: string; terminal_id: string }
+  /** The text on a machine's clipboard, for a control the owner pressed: never for anything a terminal printed. */
+  | { t: "get"; req: number; what: "terminal_clipboard_read"; node: string };
 export type UsageRangeName = "24h" | "7d" | "30d" | "90d" | "all";
 export type UsageRange = UsageRangeName | { custom: { from: number; to: number } };
 /** What the series is split by: a dim the rollups keep, or (read from the hub's events) a thread or an outcome. */
@@ -949,6 +957,8 @@ export interface HarnessUpdatesGot { t: "harness_updates"; req: number; harness:
 export interface TerminalSessionInfo {
   id: string; node: string; cwd: string; shell: string; cols: number; rows: number; title?: string; program?: string;
   busy: boolean; exited: boolean; exit_code?: number; created_at: number; host_replies: boolean;
+  /** Its node reads its machine's clipboard for the owner; left out by a node or hub from before that. */
+  clipboard_read?: boolean;
 }
 /**
  * What happened in a terminal (`pill_proto::terminal::TerminalEventKind`): output (raw PTY bytes in base64, numbered by
@@ -971,6 +981,8 @@ export interface TerminalOpenedGot { t: "terminal_opened"; req: number; session:
 export interface TerminalListedGot { t: "terminal_listed"; req: number; sessions: TerminalSessionInfo[]; notes?: TerminalNodeNote[] }
 export interface TerminalSubscribedGot { t: "terminal_subscribed"; req: number; session: TerminalSessionInfo }
 export interface TerminalStatusGot { t: "terminal_status"; req: number; session: TerminalSessionInfo }
+/** The text on a machine's clipboard, to the line that asked for it alone: kept nowhere, and in no log. */
+export interface TerminalClipboardGot { t: "terminal_clipboard"; req: number; text: string }
 export interface TerminalAckGot { t: "terminal_ack"; req: number }
 /** One event of a terminal this line watches: sent only to it, kept nowhere. */
 export interface TerminalEventFrame { t: "terminal_event"; node: string; terminal_id: string; event: TerminalEventKind }
@@ -1038,7 +1050,7 @@ export type HubFrame =
   | Failed
   | Pong | Bye | HealthFrame | SignInLink | OauthCapture | FoundGot | ChangesGot | SinceSeenGot | ChannelSentGot | BoardGot | BoardFrame | BoardGap | BoardChanged | ProvidersGot | Paired | PairWaiting | SecretIntakeReply | ReadGot
   | UsageDashboardGot | UsageTickFrame | UsageSettingsGot | DictationResultGot | DictationStatusGot | HarnessSignInGot | HarnessUpdatesGot | CuaPipFrame | IntegrationPipFrame | IntegrationSessionFramesGot | IntegrationSessionLiveUrlFrame | NotifyFrame | NotifyDismissFrame | SidebarPageStoreChanged | ViewContractChanged | SidebarPageAuthGot | SidebarPageAuthChanged | PageGot
-  | TerminalOpenedGot | TerminalListedGot | TerminalSubscribedGot | TerminalStatusGot | TerminalAckGot | TerminalEventFrame | Unknown;
+  | TerminalOpenedGot | TerminalListedGot | TerminalSubscribedGot | TerminalStatusGot | TerminalAckGot | TerminalEventFrame | TerminalClipboardGot | Unknown;
 
 // ------------------------------------------------------------ reading, writing
 
@@ -1122,6 +1134,7 @@ export const HUB_FIELDS: Readonly<Record<Exclude<HubFrame["t"], "unknown">, read
   terminal_status: ["req", "session"],
   terminal_ack: ["req"],
   terminal_event: ["node", "terminal_id", "event"],
+  terminal_clipboard: ["req", "text"],
 };
 
 export const PIECE_FIELDS: readonly string[] = ["seq", "first", "at", "block", "open", "entry", "turn", "ask", "retract", "sent_seq"];

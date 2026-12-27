@@ -682,6 +682,22 @@ other out, so Pill never offers or copies such a sign-in. That covers Cloudflare
 sign-ins and the one `railway login` gives now: sign in to those the usual way, and your own CLI's stays
 yours alone.
 
+## The Terminal, and a machine's clipboard
+
+A terminal is a real shell on one of your machines, for the workspace's owner alone, and typed in only
+while that machine's **remote commands** are on.
+
+- **Get clipboard** reads the text on that machine's clipboard, only as you press it. The hub asks for the
+  owner alone; the machine refuses while its remote commands are off, and a cloud sandbox has none to
+  give. The machine's own tool is started by its arguments with no shell (`pbpaste`; `wl-paste`, `xclip`
+  or `xsel`; `Get-Clipboard`), killed after 3 seconds, and more than 1 MiB is refused whole.
+- What was on it goes to the device that asked and is kept nowhere on the way: not in the record, not in
+  a log. The screen says how much was copied, never what.
+- **Nothing a program prints can ask for a clipboard.** A program may put text on this device's (OSC 52),
+  only from the terminal on screen that the keyboard is in; its question for what is there is answered by
+  nobody, and a copy in output drawn again is not made again. In the phone apps both kinds of copy stay on
+  this device: iOS keeps them off your other ones, and Android 13 and later never shows them.
+
 ## Looking for past sessions
 
 To offer your past sessions to Memory, a machine's node counts the files in each harness's own folder

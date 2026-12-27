@@ -249,6 +249,7 @@ impl Conn {
                     exit_code: None,
                     created_at: 1,
                     host_replies: true,
+                    clipboard_read: false,
                 };
                 let sessions = if self.here.join("shells").exists() { vec![shell] } else { Vec::new() };
                 self.send(&NodeFrame::Terminal(NodeTerminalFrame::Reply { req: *req, reply: TerminalReply::Sessions { sessions } })).await;

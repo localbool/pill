@@ -9,7 +9,7 @@
 //   program; an idle one closes at once; `exit` leaves Exited 0 with Restart and Close;
 // - a reload (the line again) lists the terminals again and replays their output;
 // - Files' folder header and Places' machine page open the Terminal on that machine (in that folder);
-// - a finger (phone 390x844): no dock, the touch keys at the foot, each 44px, sticky Ctrl folding the next key; the
+// - a finger (phone 390x844): no dock, the key bar at the foot, each 44px, Ctrl held for the next key; the
 //   session pill opens the sheet of terminals; More lists Terminal under Files.
 // What a program's output can't do here (its own test): read the clipboard, or have this device answer for it, live or as
 // it is drawn again; and how the screen stands through a lag, a refused watch, a close elsewhere, a machine that can't be
@@ -137,7 +137,7 @@ test("the standalone Terminal on a real PTY: shell, cd across routes, Ctrl+C, co
 
     step("WebGL draws it on a desktop; no native scrollbar is left at the pane's edge");
     assert.equal(await app.run(`__pillTerminals[${J(k1)}].renderer()`), "webgl");
-    assert.equal(await app.run(`(() => { const v = document.querySelector('.tm-x .xterm-viewport'); return v.offsetWidth - v.clientWidth; })()`), 0, "a native scrollbar");
+    assert.equal(await app.run(`(() => { const v = document.querySelector('.tm-view[data-active] .tm-x .xterm-viewport'); return v.offsetWidth - v.clientWidth; })()`), 0, "a native scrollbar");
 
     step("ANSI colours, from the palette");
     await typeLine(app, "printf '\\033[31mRED_OK\\033[0m \\033[32mGREEN_OK\\033[0m\\n'");
@@ -189,7 +189,7 @@ test("the standalone Terminal on a real PTY: shell, cd across routes, Ctrl+C, co
     await app.send("Input.insertText", { text: "RED_OK" });
     const count = await until(() => app.run(`document.querySelector('.tm-find-n')?.textContent.trim() || ''`), 5_000);
     assert.match(count, /^\d+\/\d+$|^\d+$/, `Find counts: ${J(await app.run(`({ count: document.querySelector('.tm-find-n')?.textContent, value: document.querySelector('.tm-find-i')?.value, active: document.activeElement?.className })`))}`);
-    const [bar, shell, tools] = await boxes(app, ".tm-find", ".tm-view", ".tm-tools");
+    const [bar, shell, tools] = await boxes(app, ".tm-find", ".tm-view[data-active]", ".tm-tools");
     assert.ok(bar.b <= shell.t && bar.w >= 300 && bar.l >= tools.l && bar.r <= tools.r, `Find stands in the page's bar, over none of the terminal: ${J({ bar, shell, tools })}`);
     await picture(app, "desktop-dark-shell-find", { surface: "desktop", viewport: "1440x900", theme: "dark" });
     await key(app, "Escape", "Escape", 27);
@@ -209,12 +209,12 @@ test("the standalone Terminal on a real PTY: shell, cd across routes, Ctrl+C, co
 
     step("Split: both side by side");
     assert.ok(await press(app, ".tm-tool", /^Split$/), "Split");
-    await app.until(`document.querySelectorAll('.tm-panes[data-split] .tm-view').length === 2`, 15_000);
-    const grounds = await app.run(`[...document.querySelectorAll('.tm-view')].map((v) => [v.hasAttribute('data-active'), getComputedStyle(v).backgroundColor])`);
+    await app.until(`document.querySelectorAll('.tm-panes[data-split] .tm-pane:not([hidden]) .tm-view').length === 2`, 15_000);
+    const grounds = await app.run(`[...document.querySelectorAll('.tm-pane:not([hidden]) .tm-view')].map((v) => [v.hasAttribute('data-active'), getComputedStyle(v).backgroundColor])`);
     assert.ok(grounds[0][0] !== grounds[1][0] && grounds[0][1] !== grounds[1][1], `the pane with the keyboard stands on a tone of its own: ${J(grounds)}`);
     await picture(app, "desktop-dark-split", { surface: "desktop", viewport: "1440x900", theme: "dark" });
     assert.ok(await press(app, ".tm-tool", /^Split$/), ".tm-tool" + " pressed");
-    await app.until(`document.querySelectorAll('.tm-view').length === 1`, 10_000);
+    await app.until(`document.querySelectorAll('.tm-pane:not([hidden]) .tm-view').length === 1`, 10_000);
 
     step("exit leaves Exited 0 with Restart and Close; Close takes the tab");
     const second = (await app.run(`[...document.querySelectorAll('.tm-tab')].map((t) => t.querySelector('.tm-tab-b').getAttribute('title'))`)).length;
@@ -226,8 +226,8 @@ test("the standalone Terminal on a real PTY: shell, cd across routes, Ctrl+C, co
     assert.notEqual(k2, k1);
     await until(() => textOf(app, k2).then((t) => t !== null), 15_000);
     await typeLine(app, "exit");
-    await app.until(`!!document.querySelector('.tm-exit')`, 20_000);
-    assert.match(await app.run(`document.querySelector('.tm-exit').innerText`), /Exited 0[\s\S]*Restart[\s\S]*Close/);
+    await app.until(`!!document.querySelector('.tm-view[data-active] .tm-exit')`, 20_000);
+    assert.match(await app.run(`document.querySelector('.tm-view[data-active] .tm-exit').innerText`), /Exited 0[\s\S]*Restart[\s\S]*Close/);
     await pictures(app, "exited");
     assert.ok(await press(app, ".tm-exit button", /^Close$/), ".tm-exit button" + " pressed");
     await app.until(`document.querySelectorAll('.tm-tab').length === ${second - 1}`, 15_000);
@@ -298,7 +298,7 @@ test("the standalone Terminal on a real PTY: shell, cd across routes, Ctrl+C, co
     const kf = `${fromFiles.node}/${fromFiles.id}`;
     const atFiles = { project: null, screen: { kind: "terminal", node: fromFiles.node, session: fromFiles.id } };
     const scroll = () => app.run(`globalThis.__pillTerminals?.[${J(kf)}]?.scroll() ?? null`);
-    const middle = () => app.run(`(() => { const r = document.querySelector('.tm-x').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+    const middle = () => app.run(`(() => { const r = document.querySelector('.tm-view[data-active] .tm-x').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
     await app.run(`__pill.go(${J(atFiles)})`);
     assert.ok(await until(() => scroll(), 15_000), "Files' shell shown again");
     await typeLine(app, "seq 1 300; echo SEQ_DONE");
@@ -334,7 +334,7 @@ test("the standalone Terminal on a real PTY: shell, cd across routes, Ctrl+C, co
         }, 20_000);
         assert.ok(beside, `a new shell to split: ${await app.run("location.hash")}`);
         assert.ok(await press(app, ".tm-tool", /^Split$/), "Split, light");
-        await app.until(`document.querySelectorAll('.tm-panes[data-split] .tm-view').length === 2`, 15_000);
+        await app.until(`document.querySelectorAll('.tm-panes[data-split] .tm-pane:not([hidden]) .tm-view').length === 2`, 15_000);
         const strip = await app.run(`(() => { const s = document.querySelector('.tm-tabs-l').getBoundingClientRect(), x = document.querySelector('.tm-tab[data-on] .tm-tab-x').getBoundingClientRect(); return { strip: [s.left, s.right], x: [x.left, x.right] }; })()`);
         assert.ok(strip.x[0] >= strip.strip[0] && strip.x[1] <= strip.strip[1] + 0.5, `the tab in use is whole, its × with it: ${J(strip)}`);
         await picture(app, "desktop-light-split", { surface: "desktop", viewport: "1440x900", theme: "light" });
@@ -356,13 +356,13 @@ test("the standalone Terminal on a real PTY: shell, cd across routes, Ctrl+C, co
         await app.until(`document.activeElement?.classList.contains('tm-find-i')`, 5_000);
         await app.send("Input.insertText", { text: "RED_OK" });
         await until(() => app.run(`document.querySelector('.tm-find-n')?.textContent.trim() || ''`), 5_000);
-        const [low, over] = await boxes(app, ".tm-find", ".tm-view");
+        const [low, over] = await boxes(app, ".tm-find", ".tm-view[data-active]");
         assert.ok(low.t >= over.b, `at the foot, over none of the terminal: ${J({ low, over })}`);
         await picture(app, `tablet-${theme}-find`, { surface: "tablet", viewport: "834x1194", theme, pointer: "coarse" });
         assert.ok(await tap(app, ".tm-find-b", /^Close find$/), "Close find pressed");
         await app.until("!document.querySelector('.tm-find')", 5_000);
         assert.ok(await tap(app, ".tm-sess", /./), ".tm-sess pressed");
-        await app.until(`!!document.querySelector('.tm-sheet .tm-seg')`, 8_000);
+        await app.until(`!!document.querySelector('.tm-sheet .tm-sheet-b')`, 8_000);
         await picture(app, `tablet-${theme}-session-sheet`, { surface: "tablet", viewport: "834x1194", theme, pointer: "coarse" });
         await key(app, "Escape", "Escape", 27);
         await app.until("!document.querySelector('.tm-sheet')", 5_000);
@@ -370,6 +370,10 @@ test("the standalone Terminal on a real PTY: shell, cd across routes, Ctrl+C, co
     }
 
     step("a finger on a phone: no dock, the touch keys (44px), sticky Ctrl, the session sheet; More lists Terminal under Files");
+    // From another screen, as a phone comes to it: a pane kept since the desktop's part of this test would still be drawn
+    // as a desktop draws it, and would tell the shell the phone's width before what it kept is written at the desktop's.
+    await app.run(`(__pill.go({ project: null, screen: { kind: "none" } }), true)`);
+    await app.until("!document.querySelector('.tm-host')", 10_000);
     await frame(app, { width: 390, height: 844, finger: true, mode: "ink", hash: `#/terminal/${encodeURIComponent(first.node)}/${encodeURIComponent(first.id)}`, ua: IPHONE });
     await app.until(`!!document.querySelector('.tm-keys')`, 20_000);
     await until(() => textOf(app, k1).then((t) => t && /CD_DONE/.test(t)), 20_000);
@@ -384,8 +388,8 @@ test("the standalone Terminal on a real PTY: shell, cd across routes, Ctrl+C, co
     assert.ok(top, `one first prompt: ${J((await textOf(app, k1))?.split("\n").slice(0, 4))}`);
     const dock = await app.run(`(() => { const d = document.querySelector('.u-dock'); return !!d && d.getClientRects().length > 0 && getComputedStyle(d).visibility !== 'hidden'; })()`);
     assert.equal(dock, false, "the dock steps aside for the touch keys");
-    const keys = await app.run(`[...document.querySelectorAll('.tm-key')].map((b) => ({ k: b.textContent.trim(), h: b.getBoundingClientRect().height, w: b.getBoundingClientRect().width }))`);
-    assert.deepEqual(keys.map((k) => k.k), ["Esc", "Tab", "Ctrl", "Alt", "↑", "↓", "←", "→", "/", "-", "|", "~", "Paste"]);
+    const keys = await app.run(`[...document.querySelectorAll('.tm-keys .tm-key')].map((b) => ({ k: b.getAttribute('aria-label') || b.textContent.trim(), h: b.getBoundingClientRect().height, w: b.getBoundingClientRect().width }))`);
+    assert.deepEqual(keys.map((k) => k.k), ["Esc", "Tab", "Ctrl", "Left", "Up", "Down", "Right", "Controls"]);
     for (const k of keys) assert.ok(k.h >= 44 && k.w >= 44, `${k.k} is a finger's target: ${J(k)}`);
     const [back, pill, glass, right] = await boxes(app, ".tm-bar .u-bar-back", ".tm-sess", '.tm-tool[aria-label="Find"]', ".tm-key[data-k=right]");
     assert.ok(pill.l - back.r >= 8 && glass.l - pill.r >= 8, `the terminal's pill stands clear of Back and Find: ${J({ back, pill, glass })}`);
@@ -411,7 +415,7 @@ test("the standalone Terminal on a real PTY: shell, cd across routes, Ctrl+C, co
       assert.match(await until(() => app.run(`document.querySelector('.tm-find-n')?.textContent.trim() || ''`), 5_000), /^\d+\/\d+$/, "it counts");
       const bar = await app.run(`(() => { const r = (e) => { const b = e.getBoundingClientRect(); return { w: b.width, h: b.height, l: b.left, r: b.right }; }; return { input: r(document.querySelector('.tm-find-i')), bar: r(document.querySelector('.tm-find')), buttons: [...document.querySelectorAll('.tm-find button')].map(r) }; })()`);
       assert.ok(bar.input.w >= 180, `the words have room: ${J(bar)}`);
-      const [find, shell] = await boxes(app, ".tm-find", ".tm-view");
+      const [find, shell] = await boxes(app, ".tm-find", ".tm-view[data-active]");
       assert.ok(find.t >= shell.b, `at the foot, over none of the terminal: ${J({ find, shell })}`);
       assert.ok(bar.buttons.length === 5 && bar.buttons.every((b) => b.w >= 44 && b.h >= 44 && b.l >= bar.bar.l && b.r <= bar.bar.r + 0.5), `its buttons: ${J(bar)}`);
       await picture(app, `phone-${theme}-find`, { surface: "phone", viewport: "390x844", theme, pointer: "coarse" });
@@ -496,7 +500,7 @@ test("how a terminal stands: Reconnecting while its machine is away, its shell r
   try {
     node = await liveNode(app, { relay: true });
     const remote = (enabled) => assert.notEqual(cmd(app.hub, "node.remote_commands_configure", { node: node.id, enabled })?.ok, false, `remote commands ${enabled}`);
-    const strip = () => app.run(`document.querySelector('.tm-strip')?.innerText.replace(/\\s+/g, ' ').trim() ?? ''`);
+    const strip = () => app.run(`document.querySelector('.tm-view[data-active] .tm-strip')?.innerText.replace(/\\s+/g, ' ').trim() ?? ''`);
     remote(true);
     await app.run(`__pill.go({ project: null, screen: { kind: "terminal", node: ${J(node.id)} } })`);
     assert.ok(await until(() => addressed(app), 30_000), "a shell opened");
@@ -547,7 +551,7 @@ test("how a terminal stands: Reconnecting while its machine is away, its shell r
     assert.ok(await press(app, ".tm-tool", /^Find$/), "Find pressed");
     await app.until(`document.activeElement?.classList.contains('tm-find-i')`, 5_000);
     await app.send("Input.insertText", { text: "HEARD" });
-    const [find, how] = await boxes(app, ".tm-find", ".tm-strip");
+    const [find, how] = await boxes(app, ".tm-find", ".tm-view[data-active] .tm-strip");
     assert.ok(how.t >= find.b, `Find covers none of how it stands: ${J({ find, how })}`);
     await pictures(app, "watch-only-find");
     await key(app, "Escape", "Escape", 27);
@@ -607,7 +611,7 @@ test("a program's output never reads the clipboard nor answers for this device, 
     const clip = () => app.run("globalThis.__clip");
     const hook = (k, what) => app.run(`globalThis.__pillTerminals?.[${J(k)}]?.${what} ?? null`);
     const settled = (k) => until(async () => (await hook(k, "replaying()")) === false, 20_000);
-    const strip = () => app.run(`document.querySelector('.tm-strip')?.innerText.replace(/\\s+/g, ' ').trim() ?? ''`);
+    const strip = () => app.run(`document.querySelector('.tm-view[data-active] .tm-strip')?.innerText.replace(/\\s+/g, ' ').trim() ?? ''`);
     const say = (at, event) => app.run(`(__pill.the().terminalEvent({ node: ${J(at.node)}, terminal_id: ${J(at.id)}, event: ${J(event)} }), true)`);
     const go = (screen) => app.run(`(__pill.go({ project: null, screen: ${J(screen)} }), true)`);
     const shell = (at) => go({ kind: "terminal", node: at.node, session: at.id });
@@ -652,7 +656,7 @@ test("a program's output never reads the clipboard nor answers for this device, 
     await app.run(`(() => {
       const p = __pill.the(), at = { node: ${J(a.node)}, terminal_id: ${J(a.id)} };
       globalThis.__strips = [];
-      const seen = new MutationObserver(() => globalThis.__strips.push(document.querySelector('.tm-strip')?.innerText ?? ''));
+      const seen = new MutationObserver(() => globalThis.__strips.push(document.querySelector('.tm-view[data-active] .tm-strip')?.innerText ?? ''));
       seen.observe(document.querySelector('.tm-view'), { subtree: true, childList: true, characterData: true });
       p.terminalEvent({ ...at, event: { kind: "data", seq: 900000001, data_b64: btoa("STALE_ROW\\r\\n".repeat(400)) } });
       p.terminalEvent({ ...at, event: { kind: "lagged", earliest_seq: 1 } });
@@ -683,10 +687,10 @@ test("a program's output never reads the clipboard nor answers for this device, 
     await shell(a);
     await app.until(`document.querySelectorAll('.tm-tab').length === 2`, 10_000);
     assert.ok(await press(app, ".tm-tool", /^Split$/), "Split");
-    const panes = () => app.run("[...document.querySelectorAll('.tm-pane .tm-view')].map((v) => v.dataset.terminal)");
+    const panes = () => app.run("[...document.querySelectorAll('.tm-pane:not([hidden])')].sort((a, b) => a.dataset.slot - b.dataset.slot).map((v) => v.querySelector('.tm-view').dataset.terminal)");
     assert.ok(await until(async () => J(await panes()) === J([a.id, b.id]), 10_000), `side by side: ${J(await panes())}`);
     await app.run("(document.querySelectorAll('.tm-pane')[1].querySelector('.xterm-helper-textarea').focus(), true)");
-    await until(() => app.run("document.querySelectorAll('.tm-view')[1].hasAttribute('data-active')"), 5_000);
+    await until(() => app.run("!!document.querySelector('.tm-pane[data-slot=\"1\"] .tm-view[data-active]')"), 5_000);
     await app.send("Input.insertText", { text: "exit" });
     await key(app, "Enter", "Enter", 13, 0, "\r");
     await app.until("!!document.querySelectorAll('.tm-pane')[1]?.querySelector('.tm-exit')", 15_000);
@@ -695,14 +699,14 @@ test("a program's output never reads the clipboard nor answers for this device, 
     assert.ok(now, `its new shell beside the first: ${J(await panes())}`);
     assert.equal((await addressed(app)).id, a.id, "the address is the first's");
     assert.ok(await press(app, ".tm-tool", /^Split$/), "Split off");
-    await app.until("document.querySelectorAll('.tm-view').length === 1", 10_000);
+    await app.until("document.querySelectorAll('.tm-pane:not([hidden]) .tm-view').length === 1", 10_000);
 
     step("closed on another device: it reads as ended here, with Restart and Close");
     const c = { node: node.id, id: now[1] };
     await shell(c);
     assert.ok(await settled(`${c.node}/${c.id}`), "drawn");
     await say(c, { kind: "status", busy: false, exited: true });
-    await app.until("!!document.querySelector('.tm-exit')", 5_000);
+    await app.until("!!document.querySelector('.tm-view[data-active] .tm-exit')", 5_000);
     await forget();
     await focusPane(app);
     await app.send("Input.insertText", { text: "x" });
@@ -738,7 +742,7 @@ test("a program's output never reads the clipboard nor answers for this device, 
     assert.ok(await until(() => app.run("/^#\\/settings\\/places\\/[^/]+\\/remote-commands/.test(location.hash)"), 15_000), `where they are turned on: ${await app.run("location.hash")}`);
     assert.equal(await app.run("document.querySelectorAll('.u-toast-item').length"), 0, "no error said");
   } catch (e) {
-    console.log("page:", J(await app.run(`({ hash: location.hash, typed: globalThis.__typed?.slice(-5), clip: globalThis.__clip, toasts: [...document.querySelectorAll('.u-toast-item')].map((t) => t.textContent), views: [...document.querySelectorAll('.tm-view')].map((v) => [v.dataset.terminal, v.hasAttribute('data-active'), !!v.querySelector('.tm-exit')]), strip: document.querySelector('.tm-strip')?.innerText ?? null, page: document.querySelector('.bd')?.innerText.slice(0, 500) ?? null })`).catch(String)));
+    console.log("page:", J(await app.run(`({ hash: location.hash, typed: globalThis.__typed?.slice(-5), clip: globalThis.__clip, toasts: [...document.querySelectorAll('.u-toast-item')].map((t) => t.textContent), views: [...document.querySelectorAll('.tm-view')].map((v) => [v.dataset.terminal, v.hasAttribute('data-active'), !!v.querySelector('.tm-exit')]), strip: document.querySelector('.tm-view[data-active] .tm-strip')?.innerText ?? null, page: document.querySelector('.bd')?.innerText.slice(0, 500) ?? null })`).catch(String)));
     console.log("said:", J(await textOf(app, await activeKey(app).catch(() => null)).then((t) => t?.slice(-800), String)));
     console.log("said:", J((app.said ?? []).filter((x) => x.level === "error").slice(-12).map((x) => x.text.slice(0, 300))));
     throw e;

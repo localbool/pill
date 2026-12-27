@@ -2114,6 +2114,20 @@ test("the system's edit menu: said and heard through the app, refused by one fro
   for (const b of [native.createNativeBridge("ios", null), native.createNativeBridge("android", mockPlugin().plugin), web.createWebBridge({}), native.createDesktopBridge({}, web.createWebBridge({}))]) assert.equal(b.selectionMenu, undefined);
 });
 
+test("the device's clipboard by the app: a sensitive write said so; a read's words, none there and refused told apart; an older app's words alone", async () => {
+  for (const kind of ["ios", "android"]) {
+    const read = async (answer) => native.createNativeBridge(kind, mockPlugin({ clipboardWrite: { ok: true }, clipboardRead: answer }).plugin).clipboard.read();
+    assert.deepEqual(await read({ status: "ok", text: "hi" }), { status: "ok", text: "hi" });
+    for (const status of ["empty", "blocked"]) assert.deepEqual(await read({ status }), { status });
+    assert.deepEqual([await read({ text: "hi" }), await read({ text: "" })], [{ status: "ok", text: "hi" }, { status: "ok", text: "" }], "an app from before it said how it went");
+    for (const none of [new Error("no"), {}, { status: "ok" }]) assert.equal(await read(none), null);
+    const { plugin, calls } = mockPlugin({ clipboardWrite: { ok: true }, clipboardRead: {} });
+    const { clipboard } = native.createNativeBridge(kind, plugin);
+    assert.deepEqual([await clipboard.write("a"), await clipboard.write("b", true)], [true, true]);
+    assert.deepEqual(calls, [["clipboardWrite", { text: "a", sensitive: false }], ["clipboardWrite", { text: "b", sensitive: true }]]);
+  }
+});
+
 test("a sign-in's return caught on the device: the desktop's own bridge, each answer checked; no catcher anywhere else", async () => {
   const req = { host: "localhost", port: 1455, path: "/auth/callback", state: "s", ttl_ms: 600_000 };
   const asked = [];

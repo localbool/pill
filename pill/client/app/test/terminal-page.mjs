@@ -104,9 +104,9 @@ export async function frame(app, { width, height, finger, mode, hash, ua = "" })
   await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${mode === "paper" ? "?mode=paper" : ""}${hash}` });
   await app.until("typeof __pill !== 'undefined' && (!!document.querySelector('.col') || !!document.querySelector('.tm-host'))", 30_000);
 }
-/** The page at `size`, by a finger or a mouse, with nothing loaded again. */
-export async function sized(app, { width, height, finger }) {
-  await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: width <= 600 });
+/** The page at `size`, by a finger or a mouse, with nothing loaded again; `scale`: the screen's pixels to one of the page's. */
+export async function sized(app, { width, height, finger, scale = 0 }) {
+  await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile: width <= 600 });
   await app.send("Emulation.setTouchEmulationEnabled", { enabled: !!finger, maxTouchPoints: finger ? 5 : 1 });
   await app.send("Emulation.setEmulatedMedia", { features: finger ? [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-hover", value: "none" }, { name: "any-pointer", value: "coarse" }] : [{ name: "hover", value: "hover" }, { name: "pointer", value: "fine" }, { name: "any-hover", value: "hover" }, { name: "any-pointer", value: "fine" }] });
 }

@@ -555,6 +555,12 @@ impl Rows for RecordRows {
                 self.owner_only(&member).await?;
                 self.files.terminals().status(req, node, terminal_id).await
             }),
+            // A machine's clipboard: asked for by the owner alone, and read
+            // by its node only while its remote commands are on.
+            Wanted::TerminalClipboardRead { node } => Box::pin(async move {
+                self.owner_only(&member).await?;
+                self.files.terminals().clipboard(req, node).await
+            }),
             Wanted::TerminalClose { node, terminal_id } => Box::pin(async move {
                 self.owner_only(&member).await?;
                 self.files.terminals().close(req, node, terminal_id).await

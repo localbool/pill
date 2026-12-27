@@ -126,7 +126,9 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 /// `deliverables_paged`: see [`DELIVERABLES_PAGED_FEATURE`].
 ///
 /// `extension_pair_node`: see [`EXTENSION_PAIR_NODE_FEATURE`].
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE];
+///
+/// `terminal_clipboard`: see [`crate::terminal::TERMINAL_CLIPBOARD_FEATURE`].
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE];
 
 /// The feature that says a hub takes a recording of any length in pieces:
 /// [`Wanted::DictationBegin`] as PCM (what
@@ -1136,6 +1138,11 @@ pub enum Wanted {
     /// How a terminal stands (whether closing it would end a program).
     /// Answered by [`FeedFrame::TerminalStatus`].
     TerminalStatus { node: NodeId, terminal_id: String },
+    /// The text on a machine's clipboard, because the owner asked for it by
+    /// a control of their own: never because of anything a terminal printed.
+    /// The owner's alone, and only of a machine whose remote commands are on.
+    /// Answered by [`FeedFrame::TerminalClipboard`].
+    TerminalClipboardRead { node: NodeId },
     /// Something a newer client asks for: answered `failed`, and the line
     /// stays open.
     #[serde(other)]
@@ -1381,6 +1388,10 @@ pub enum FeedFrame {
     /// One event of a terminal this line watches: sent only to it, and
     /// kept nowhere.
     TerminalEvent(crate::terminal::TerminalEventFrame),
+    /// The text on a machine's clipboard, for
+    /// [`Wanted::TerminalClipboardRead`]: to the line that asked alone, and
+    /// kept nowhere.
+    TerminalClipboard(crate::terminal::TerminalClipboardGot),
     /// A frame from a newer hub.
     #[serde(other)]
     Unknown,
@@ -2994,11 +3005,12 @@ mod tests {
             FeedFrame::TerminalStatus(_) => "terminal_status",
             FeedFrame::TerminalAck(_) => "terminal_ack",
             FeedFrame::TerminalEvent(_) => "terminal_event",
+            FeedFrame::TerminalClipboard(_) => "terminal_clipboard",
             FeedFrame::Unknown => "unknown",
         }
     }
 
-    const HUB_TAGS: [&str; 60] = [
+    const HUB_TAGS: [&str; 61] = [
         "welcome", "rows", "caught_up", "behind", "done", "refused", "pieces", "piece", "warm", "detail", "got",
         "files", "page_read", "picture_read", "settings", "failed", "pong", "bye", "health", "sign_in_link", "oauth_capture",
         "found", "changes", "since_seen", "channel_sent", "board_got", "board_frame", "board_gap", "board", "providers", "paired", "pair_waiting", "read_got", "usage_dashboard",
@@ -3007,7 +3019,7 @@ mod tests {
         "sidebar_page_store_changed", "view_contract_changed", "sidebar_page_auth", "sidebar_page_auth_changed", "threads_page", "notices_page", "items_page",
         "integration_pip", "integration_session_frames", "integration_session_live_url",
         "secret_intake_reply",
-        "terminal_opened", "terminal_listed", "terminal_subscribed", "terminal_status", "terminal_ack", "terminal_event",
+        "terminal_opened", "terminal_listed", "terminal_subscribed", "terminal_status", "terminal_ack", "terminal_event", "terminal_clipboard",
     ];
 
     /// A list counts a role's running threads as the hub does
@@ -3135,7 +3147,7 @@ mod tests {
     /// A standalone terminal with every field it can carry.
     fn terminal_session(node: &str) -> serde_json::Value {
         serde_json::json!({"id": "pty-1", "node": node, "cwd": "/home/a/src", "shell": "zsh", "cols": 80, "rows": 24, "title": "notes.md",
-            "program": "vim", "busy": true, "exited": false, "exit_code": 0, "created_at": 1794873600000u64, "host_replies": true})
+            "program": "vim", "busy": true, "exited": false, "exit_code": 0, "created_at": 1794873600000u64, "host_replies": true, "clipboard_read": true})
     }
 
     /// Every terminal ask a client makes reads back as it was written, and
@@ -3155,6 +3167,7 @@ mod tests {
             Wanted::TerminalResize { node: node(), terminal_id: "pty-1".into(), cols: 120, rows: 40 },
             Wanted::TerminalClose { node: node(), terminal_id: "pty-1".into() },
             Wanted::TerminalStatus { node: node(), terminal_id: "pty-1".into() },
+            Wanted::TerminalClipboardRead { node: node() },
         ];
         for what in asks {
             let get = ClientFrame::Get(GetRequest { req: 7, what });
@@ -3418,6 +3431,7 @@ mod tests {
             ("hub-terminal_status", json!({"t": "terminal_status", "req": 53, "session": terminal_session(NOD)})),
             ("hub-terminal_ack", json!({"t": "terminal_ack", "req": 54})),
             ("hub-terminal_event", json!({"t": "terminal_event", "node": NOD, "terminal_id": "pty-1", "event": {"kind": "exit", "seq": 12, "exit_code": 130, "signal": "SIGINT"}})),
+            ("hub-terminal_clipboard", json!({"t": "terminal_clipboard", "req": 55, "text": "git switch main\n"})),
             ("hub-cua_pip", json!({"t": "cua_pip", "thread_id": "thr_01JD0000000000000000000002", "seq": 3, "timestamp_ms": 1794873600000u64,
                 "mime_type": "image/png", "width": 960, "height": 600, "data_base64": "iVBORw0KGgo=", "active_app": "Safari",
                 "last_action_label": "Clicked \"Save\" in Safari", "cursor": {"x_norm": 0.5, "y_norm": 0.25, "action_kind": "click"}})),

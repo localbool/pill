@@ -147,32 +147,37 @@ test("every way the web app reaches the plugin is read", () => {
   assert.match(uses("const o = cap.registerPlugin(PILL + NATIVE);")[2].join(), /not a plain string/);
 });
 
-/** A method both apps have from 1.0.3, and the web app calls. */
+const CURRENT = JSON.parse(readFileSync(join(ROOT, COMPAT), "utf8")).current_native_version;
+const CURRENT_RE = CURRENT.replaceAll(".", "\\.");
+const NEXT = "9.0.0";
+const NEXT2 = "9.1.0";
+
+/** A method both apps have from `NEXT`, and the web app calls. */
 const newer = (safe, more = {}) => ({
   [SWIFT]: inSwift("newThing"),
   [KOTLIN]: inKotlin("newThing"),
   [NATIVE]: inWeb('async newThing() { return (await call("newThing")) !== null; },'),
-  [CONTRACT]: json((c) => (c.methods.newThing = { platforms: ["ios", "android"], introduced_in: "1.0.3", fallback_safe: safe, required_args: [] })),
-  [COMPAT]: json((c) => (c.current_native_version = "1.0.3")),
+  [CONTRACT]: json((c) => (c.methods.newThing = { platforms: ["ios", "android"], introduced_in: NEXT, fallback_safe: safe, required_args: [] })),
+  [COMPAT]: json((c) => (c.current_native_version = NEXT)),
   ...more,
 });
 
 test("a method newer than the oldest app needs a fallback, or the oldest app raised", (t) => {
   const found = problems(t, newer(false));
   assert.equal(found.length, 1, found.join("\n"));
-  assert.match(found[0], /native\.ts: calls newThing, which apps before 1\.0\.3 lack, and updates are offered from 1\.0\.0\. Either .*fallback_safe: true.* or raise min_native_version .* to 1\.0\.3/);
+  assert.match(found[0], /native\.ts: calls newThing, which apps before 9\.0\.0 lack, and updates are offered from 1\.0\.0\. Either .*fallback_safe: true.* or raise min_native_version .* to 9\.0\.0/);
   assert.deepEqual(problems(t, newer(true)), []);
-  const raised = json((c) => (c.min_native_version = c.current_native_version = "1.0.3"));
+  const raised = json((c) => (c.min_native_version = c.current_native_version = NEXT));
   assert.deepEqual(problems(t, newer(false, { [COMPAT]: raised })), []);
   // Not called: nothing in the web app needs it.
   const { [NATIVE]: _, ...unused } = newer(false);
   assert.deepEqual(problems(t, unused), []);
   // An event is held to the same.
-  const event = json((c) => Object.assign(c.events.resume, { introduced_in: "1.0.3", fallback_safe: false }));
+  const event = json((c) => Object.assign(c.events.resume, { introduced_in: NEXT, fallback_safe: false }));
   // One app's version of it alone, where they differ.
-  const one_ = newer(false, { [CONTRACT]: json((c) => (c.methods.newThing = { platforms: ["ios", "android"], introduced_in: { ios: "1.0.3", android: "1.0.4" }, fallback_safe: false, required_args: [] })) });
-  assert.match(problems(t, { ...one_, [COMPAT]: json((c) => Object.assign(c, { min_native_version: "1.0.3", current_native_version: "1.0.4" })) }).join("\n"), /calls newThing, which android apps before 1\.0\.4 lack, and updates are offered from 1\.0\.3\..* to 1\.0\.4/);
-  assert.match(problems(t, { [CONTRACT]: event, [COMPAT]: json((c) => (c.current_native_version = "1.0.3")) }).join("\n"), /listens for resume, which apps before 1\.0\.3 lack/);
+  const one_ = newer(false, { [CONTRACT]: json((c) => (c.methods.newThing = { platforms: ["ios", "android"], introduced_in: { ios: NEXT, android: NEXT2 }, fallback_safe: false, required_args: [] })) });
+  assert.match(problems(t, { ...one_, [COMPAT]: json((c) => Object.assign(c, { min_native_version: NEXT, current_native_version: NEXT2 })) }).join("\n"), /calls newThing, which android apps before 9\.1\.0 lack, and updates are offered from 9\.0\.0\..* to 9\.1\.0/);
+  assert.match(problems(t, { [CONTRACT]: event, [COMPAT]: json((c) => (c.current_native_version = NEXT)) }).join("\n"), /listens for resume, which apps before 9\.0\.0 lack/);
 });
 
 test("a method one app alone has needs a fallback for the other", (t) => {
@@ -187,7 +192,7 @@ test("a wrong registry stops it before the bridge is read", (t) => {
     [(c) => (c.min_native_version = "01.0.2"), /min_native_version is "01\.0\.2"/],
     [(c) => delete c.current_native_version, /current_native_version is undefined/],
     [(c) => (c.min_native_version = "0.9.9"), /min_native_version 0\.9\.9 is below 1\.0\.0, the oldest app .*native-shells\.json lists/],
-    [(c) => (c.min_native_version = "1.0.10"), /current_native_version 1\.0\.2 is below min_native_version 1\.0\.10/],
+    [(c) => (c.min_native_version = "9.9.9"), new RegExp(`current_native_version ${CURRENT_RE} is below min_native_version 9\\.9\\.9`)],
     [(c) => (c.min_version = "1.0.2"), /unknown field `min_version`/],
   ]) assert.match(problems(t, { [COMPAT]: json(change) }).join("\n"), why);
   for (const [change, why] of [
@@ -196,11 +201,11 @@ test("a wrong registry stops it before the bridge is read", (t) => {
     [(c) => (c.methods = {}), /methods lists none/],
     [(c) => (c.methods.vaultGet.platforms = ["ios", "web"]), /methods\.vaultGet: platforms is/],
     [(c) => (c.methods.vaultGet.platforms = []), /methods\.vaultGet: platforms is/],
-    [(c) => (c.methods.vaultGet.introduced_in = "1.0.3"), /introduced_in 1\.0\.3 is above current_native_version 1\.0\.2: raise/],
+    [(c) => (c.methods.vaultGet.introduced_in = NEXT), new RegExp(`introduced_in 9\\.0\\.0 is above current_native_version ${CURRENT_RE}: raise`)],
     [(c) => (c.methods.vaultGet.introduced_in = "soon"), /introduced_in is "soon"/],
     [(c) => (c.methods.vaultGet.introduced_in = { ios: "1.0.0" }), /introduced_in names ios, and platforms is \["ios","android"\]/],
     [(c) => (c.methods.hubBridgeInfo.introduced_in = { ios: "1.0.0", android: "1.0.0" }), /introduced_in names ios, android, and platforms is \["android"\]/],
-    [(c) => (c.methods.vaultGet.introduced_in = { ios: "1.0.0", android: "1.0.3" }), /introduced_in 1\.0\.3 is above current_native_version 1\.0\.2/],
+    [(c) => (c.methods.vaultGet.introduced_in = { ios: "1.0.0", android: NEXT }), new RegExp(`introduced_in 9\\.0\\.0 is above current_native_version ${CURRENT_RE}`)],
     [(c) => (c.methods.vaultGet.introduced_in = { ios: "1.0.0", android: null }), /introduced_in is null, not a version/],
     [(c) => delete c.methods.vaultGet.fallback_safe, /methods\.vaultGet: fallback_safe is neither/],
     [(c) => (c.methods.vaultGet.fallback_safe = "yes"), /methods\.vaultGet: fallback_safe is neither/],
@@ -212,7 +217,7 @@ test("a wrong registry stops it before the bridge is read", (t) => {
     [(c) => (c.schema_version = 2), /native-shells\.json: schema_version is 2/],
     [(c) => (c.shells = {}), /shells lists none/],
     [(c) => (c.shells["1.0"] = c.shells["1.0.0"]), /1\.0 is not a version/],
-    [(c) => (c.shells["1.0.3"] = c.shells["1.0.2"]), /1\.0\.3 is above current_native_version 1\.0\.2/],
+    [(c) => (c.shells[NEXT] = c.shells["1.0.2"]), new RegExp(`9\\.0\\.0 is above current_native_version ${CURRENT_RE}`)],
     [(c) => (c.shells["1.0.2"].commit = "cb947829"), /1\.0\.2: commit is not the whole commit/],
     [(c) => delete c.shells["1.0.2"].ios, /1\.0\.2\.ios\.methods is not a list[\s\S]*1\.0\.2\.ios\.events is not a list/],
     [(c) => (c.shells["1.0.2"].android.events = []), /1\.0\.2\.android\.events is not a list/],
@@ -229,11 +234,11 @@ test("a wrong registry stops it before the bridge is read", (t) => {
 });
 
 test("nothing new is said to be in an app that is out", (t) => {
-  const entry = (more) => ({ platforms: ["ios", "android"], introduced_in: "1.0.3", fallback_safe: false, required_args: [], ...more });
+  const entry = (more) => ({ platforms: ["ios", "android"], introduced_in: NEXT, fallback_safe: false, required_args: [], ...more });
   const added = (more) => newer(false, { [CONTRACT]: json((c) => (c.methods.newThing = entry(more))) });
   // In both apps, in the contract and called: only the version is made up, and every check of the bridge passes on it.
   for (const since of ["1.0.0", "1.0.1", "1.0.2"]) {
-    for (const [COMPAT_, edit] of [[COMPAT, json((c) => (c.current_native_version = "1.0.3"))], [COMPAT, null]]) {
+    for (const [COMPAT_, edit] of [[COMPAT, json((c) => (c.current_native_version = NEXT))], [COMPAT, null]]) {
       const edits = added({ introduced_in: since });
       if (edit) edits[COMPAT_] = edit;
       else delete edits[COMPAT_];
@@ -247,12 +252,12 @@ test("nothing new is said to be in an app that is out", (t) => {
   const both = (introduced_in) => ({
     [SWIFT]: inSwift("hubBridgeInfo"),
     [CONTRACT]: json((c) => Object.assign(c.methods.hubBridgeInfo, { platforms: ["ios", "android"], introduced_in })),
-    [COMPAT]: json((c) => (c.current_native_version = "1.0.3")),
+    [COMPAT]: json((c) => (c.current_native_version = NEXT)),
   });
   assert.match(problems(t, both("1.0.0")).join("\n"), /methods\.hubBridgeInfo says introduced_in 1\.0\.0 on ios, but the ios app 1\.0\.0 went out without it/);
   assert.doesNotMatch(problems(t, both("1.0.0")).join("\n"), /on android/);
-  assert.deepEqual(problems(t, both({ ios: "1.0.3", android: "1.0.0" })), []);
-  assert.deepEqual(problems(t, both("1.0.3")), [], "later than it was is no danger");
+  assert.deepEqual(problems(t, both({ ios: NEXT, android: "1.0.0" })), []);
+  assert.deepEqual(problems(t, both(NEXT)), [], "later than it was is no danger");
 });
 
 test("the apps that are out are kept as they were built", () => {

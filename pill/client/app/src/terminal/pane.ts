@@ -27,7 +27,7 @@ export const paneOf = (session: { exited: boolean; exit_code?: number }, catchin
 });
 
 /** `p` after an event of its terminal. */
-export function paneAfter(p: Pane, k: TerminalEvent["event"]): Pane {
+export function paneAfter(p: Pane, k: TerminalEvent["event"] | { kind: "output" }): Pane {
   switch (k.kind) {
     case "exit":
       return { ...p, exited: { code: k.exit_code, ...(k.signal ? { signal: k.signal } : {}) } };

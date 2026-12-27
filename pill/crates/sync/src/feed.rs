@@ -2921,7 +2921,8 @@ async fn read_rows_on(inner: &Inner, line: u64, member: &MemberId, get: GetReque
         | Wanted::TerminalInput { .. }
         | Wanted::TerminalResize { .. }
         | Wanted::TerminalClose { .. }
-        | Wanted::TerminalStatus { .. }) => {
+        | Wanted::TerminalStatus { .. }
+        | Wanted::TerminalClipboardRead { .. }) => {
             // A session's frames are base64 pictures already packed: written
             // plain, never deflated on the feed's async task (as a picture).
             let plain = matches!(&wanted, Wanted::Read { name, .. } if PLAIN_READS.contains(&name.as_str())) || matches!(&wanted, Wanted::IntegrationSessionFrames { .. });

@@ -1212,6 +1212,10 @@ pub struct PtyStatus {
     pub foreground: Option<u32>,
 }
 
+/// Told of a viewer's input that was taken at once and then not written
+/// ([`Engine::try_write_terminal_sequenced`]): its viewer, its number, why.
+pub type TerminalInputFailed = zeron_engine::terminals::InputFailed;
+
 /// What the engine refused with, in Pill's name.
 fn terminal_error(err: zeron_engine::EngineError) -> String {
     crate::brand::pill_brand_text(&err.to_string())
@@ -1240,6 +1244,14 @@ impl Engine {
     /// off the async workers.
     pub fn write_terminal_sequenced(&self, id: &str, viewer: &str, seq: u64, bytes: &[u8]) -> Result<bool, String> {
         self.runtime.core().terminals.write_sequenced(id, viewer, seq, bytes).map_err(terminal_error)
+    }
+
+    /// [`Engine::write_terminal_sequenced`] where nothing has to be waited
+    /// for: queued to be written at once, never blocking, so called on the
+    /// async workers. What can't be taken now is given back whole for the
+    /// blocking way; a write the PTY refuses later is told to `failed`.
+    pub fn try_write_terminal_sequenced(&self, id: &str, viewer: String, seq: u64, bytes: Vec<u8>, failed: &TerminalInputFailed) -> Result<(), (String, Vec<u8>)> {
+        self.runtime.core().terminals.try_write_sequenced(id, viewer, seq, bytes, failed)
     }
 
     pub fn resize_terminal(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {

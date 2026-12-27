@@ -63,7 +63,6 @@
   {"file": "pill/client/app/src/deliverables/office/deckModel.ts", "kind": "typed", "n": 4, "why": "A key's own legend, as the keyboard prints it"},
   {"file": "pill/client/app/src/search/commands.ts", "kind": "typed", "n": 2, "why": "A key's own legend, as the keyboard prints it"},
   {"file": "pill/client/app/src/shell/desktopCompanion.ts", "kind": "typed", "n": 4, "why": "A key's own legend, as the keyboard prints it"},
-  {"file": "pill/client/app/src/terminal/TerminalScreen.tsx", "kind": "typed", "n": 4, "why": "The terminal's key row: a key's own legend, as the keyboard prints it"},
   {"file": "pill/client/app/src/thread/failover.ts", "kind": "typed", "why": "Between names in a line of words, as the hub writes a chain (\"Lab → boat.dev\"): text, copied and read as text"},
   {"file": "pill/client/app/src/thread/FailoverBadge.tsx", "kind": "typed", "why": "Between names in a line of words, as the hub writes a chain (\"Lab → boat.dev\"): text, copied and read as text, laid left to right on any page"},
   {"file": "pill/client/app/src/thread/execLocation.ts", "kind": "typed", "why": "Between names in a line of words, as the hub writes a chain (\"Lab → boat.dev\"): text, copied and read as text"},

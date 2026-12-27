@@ -357,6 +357,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_GIT_TOKEN_FEATURE,
     crate::integrations_exec::INTEGRATION_VAULT_LEASE_FEATURE,
     crate::terminal::TERMINAL_PTY_FEATURE,
+    crate::terminal::TERMINAL_CLIPBOARD_FEATURE,
     TOOL_RESULT_IMAGES_FEATURE,
     crate::integrations_exec::INTEGRATION_LOCAL_SECRET_IMPORT_FEATURE,
     crate::integrations_exec::INTEGRATION_PROFILE_SECRET_COPY_FEATURE,

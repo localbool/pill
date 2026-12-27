@@ -44,7 +44,7 @@ test("a cloud sandbox: opened from Settings and the picker by its link alone, Di
     shots.push({ file, ...facts });
   };
   const go = (screen) => app.run(`(__pill.go({ project: null, screen: ${J(screen)} }), true)`);
-  const strip = () => app.run(`document.querySelector('.tm-strip')?.innerText.replace(/\\s+/g, ' ').trim() ?? ''`);
+  const strip = () => app.run(`document.querySelector('.tm-view[data-active] .tm-strip')?.innerText.replace(/\\s+/g, ' ').trim() ?? ''`);
   const tabs = () => app.run(`[...document.querySelectorAll('.tm-tab .tm-tab-b')].map((b) => b.getAttribute('title'))`);
   /** What a toast says of a terminal that could not be asked (a turn of the demo's own may say something else meanwhile). */
   const toasts = () => app.run(`[...document.querySelectorAll('.u-toast-item')].map((t) => t.textContent.trim()).filter((t) => /offline|answer|dropped|went away|not found|Closed/i.test(t))`);
@@ -127,8 +127,9 @@ test("a cloud sandbox: opened from Settings and the picker by its link alone, Di
     step("put back, and asked for again before what was kept is drawn: fitted all the same (M2)");
     const cols3 = () => app.run(`globalThis.__pillTerminals?.[${J(k3)}]?.size().cols ?? 0`);
     const wide3 = await until(cols3, 10_000);
-    await go({ kind: "terminal", node: first.node, session: first.id });
-    assert.ok(await until(async () => (await activeKey(app)) === k1, 1_000, 20), "another tab");
+    // Out of the Terminal and back: a tab gone back to is the same pane, kept (`panes.ts`), and is never put back.
+    await go({ kind: "none" });
+    assert.ok(await until(() => app.run("!document.querySelector('.tm-view')"), 1_000, 20), "its pane taken away");
     await app.send("Emulation.setDeviceMetricsOverride", { width: 1000, height: 900, deviceScaleFactor: 0, mobile: false });
     // As its pane has it (the test hook is set in that same step), it is asked for again, and its machine does not answer.
     await app.run(`(() => {
@@ -205,15 +206,15 @@ test("a cloud sandbox: opened from Settings and the picker by its link alone, Di
 
     step("closed on another device (M4): its tab and how it ended stay past the lists, and tab to tab, with its output");
     await app.run(`(() => { const p = __pill.the(); return p.request({ op: "get", req: p.nextReq++, ask: { what: "terminal_close", node: ${J(third.node)}, terminal_id: ${J(third.id)} } }).then(() => true); })()`);
-    await app.until("!!document.querySelector('.tm-exit')", 10_000);
+    await app.until("!!document.querySelector('.tm-view[data-active] .tm-exit')", 10_000);
     await sleep(36_000);
     assert.equal((await tabs()).length, 2, `still a tab: ${J(await tabs())}`);
-    assert.match(await app.run("document.querySelector('.tm-exit').innerText"), /^\s*Closed\s+Restart\s+Close/, "closed, not a clean exit");
+    assert.match(await app.run("document.querySelector('.tm-view[data-active] .tm-exit').innerText"), /^\s*Closed\s+Restart\s+Close/, "closed, not a clean exit");
     await go({ kind: "terminal", node: first.node, session: first.id });
     await until(async () => (await activeKey(app)) === k1, 10_000);
     await sleep(3_000);
     await go({ kind: "terminal", node: third.node, session: third.id });
-    await app.until("!!document.querySelector('.tm-exit')", 10_000);
+    await app.until("!!document.querySelector('.tm-view[data-active] .tm-exit')", 10_000);
     assert.ok(await until(async () => /AFTER_43/.test((await textOf(app, k3)) ?? ""), 10_000), "its output is still there to read");
     assert.equal(await strip(), "", "and nothing over it");
 
@@ -250,14 +251,14 @@ test("a cloud sandbox: opened from Settings and the picker by its link alone, Di
 
     step("the ended one is closed here");
     await go({ kind: "terminal", node: third.node, session: third.id });
-    await app.until("!!document.querySelector('.tm-exit')", 10_000);
+    await app.until("!!document.querySelector('.tm-view[data-active] .tm-exit')", 10_000);
     if (SHOTS) {
       // Not loaded again: an ended terminal is held by the page it ended on.
       for (const [surface, width, height, finger] of [["phone", 390, 844, true], ["tablet", 834, 1194, true], ["desktop", 1440, 900, false]]) {
         await sized(app, { width, height, finger });
         for (const theme of ["light", "dark"]) {
           await themed(app, theme);
-          await app.until("/^\\s*Closed/.test(document.querySelector('.tm-exit')?.innerText ?? '')", 10_000);
+          await app.until("/^\\s*Closed/.test(document.querySelector('.tm-view[data-active] .tm-exit')?.innerText ?? '')", 10_000);
           await picture(`${surface}-${theme}-terminal-closed`, { surface, viewport: `${width}x${height}`, theme, screen: "Terminal, closed on another device" });
         }
       }

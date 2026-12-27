@@ -107,11 +107,29 @@ const MAX_INPUT_CLIENTS: usize = 16;
 const MAX_SUPPORT_REPLIES: u32 = 8;
 const SUPPORT_WINDOW: Duration = Duration::from_secs(10);
 
-/// One write for a terminal's writer thread: `done` hears how it went
-/// (none for the host's own answers, which nobody waits on).
+/// Told of a viewer's input that was taken at once
+/// ([`Terminals::try_write_sequenced`]) and then could not be written: its
+/// viewer, its number there, and why. Called on the terminal's writer thread.
+pub type InputFailed = Arc<dyn Fn(String, u64, String) + Send + Sync>;
+
+/// Who hears how a write went.
+enum WriteDone {
+    /// A caller that waits on it ([`PtyInput::write`]).
+    Waited(std::sync::mpsc::SyncSender<std::io::Result<()>>),
+    /// Nobody waits: input taken at once, whose failure alone is said.
+    Told {
+        failed: InputFailed,
+        client: String,
+        seq: u64,
+    },
+    /// The host's own answers.
+    Nobody,
+}
+
+/// One write for a terminal's writer thread.
 struct WriteJob {
     bytes: Vec<u8>,
-    done: Option<std::sync::mpsc::SyncSender<std::io::Result<()>>>,
+    done: WriteDone,
 }
 
 /// A terminal's input: writes queued, in order, to a thread that alone holds
@@ -140,10 +158,17 @@ impl PtyInput {
             .spawn(move || {
                 while let Ok(WriteJob { bytes, done }) = queued.recv() {
                     let written = writer.write_all(&bytes).and_then(|_| writer.flush());
-                    if let Some(done) = done {
-                        let _ = done.send(written);
-                    } else if let Err(error) = written {
-                        tracing::debug!(%error, "terminal host answer not written");
+                    match (done, written) {
+                        (WriteDone::Waited(done), written) => {
+                            let _ = done.send(written);
+                        }
+                        (WriteDone::Told { failed, client, seq }, Err(error)) => {
+                            failed(client, seq, format!("Terminal write failed: {error}"));
+                        }
+                        (WriteDone::Nobody, Err(error)) => {
+                            tracing::debug!(%error, "terminal host answer not written");
+                        }
+                        (WriteDone::Told { .. } | WriteDone::Nobody, Ok(())) => {}
                     }
                 }
             })?;
@@ -168,7 +193,7 @@ impl PtyInput {
     fn write(&self, bytes: Vec<u8>) -> std::io::Result<()> {
         use std::sync::mpsc::{RecvTimeoutError, TrySendError};
         let (done, written) = std::sync::mpsc::sync_channel(1);
-        let mut job = WriteJob { bytes, done: Some(done) };
+        let mut job = WriteJob { bytes, done: WriteDone::Waited(done) };
         // Room in the queue, unless the terminal closes meanwhile.
         loop {
             if self.is_closed() {
@@ -194,10 +219,38 @@ impl PtyInput {
         }
     }
 
+    /// Queues a viewer's input where there is room for it now, never waiting
+    /// and nothing allocated for it: the bytes and its viewer given back
+    /// where there is none (or the terminal's input is closed).
+    fn try_write(
+        &self,
+        client: String,
+        seq: u64,
+        bytes: Vec<u8>,
+        failed: &InputFailed,
+    ) -> Result<(), (String, Vec<u8>)> {
+        use std::sync::mpsc::TrySendError;
+        if self.is_closed() {
+            return Err((client, bytes));
+        }
+        let done = WriteDone::Told {
+            failed: failed.clone(),
+            client,
+            seq,
+        };
+        match self.jobs.try_send(WriteJob { bytes, done }) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) => match job.done {
+                WriteDone::Told { client, .. } => Err((client, job.bytes)),
+                WriteDone::Waited(_) | WriteDone::Nobody => Err((String::new(), job.bytes)),
+            },
+        }
+    }
+
     /// Queues the host's own answer, never waiting: let go when the queue is
     /// full (its program reads no input) or the terminal's input is closed.
     fn answer(&self, bytes: Vec<u8>) {
-        if self.jobs.try_send(WriteJob { bytes, done: None }).is_err() {
+        if self.jobs.try_send(WriteJob { bytes, done: WriteDone::Nobody }).is_err() {
             tracing::debug!("terminal host answer let go: its input is full");
         }
     }
@@ -993,6 +1046,51 @@ impl Terminals {
         }
         self.write_bytes(terminal_id, bytes)?;
         Ok(true)
+    }
+
+    /// [`Self::write_sequenced`] where nothing has to be waited for: the
+    /// input is queued for the terminal's writer thread, in its order, and
+    /// this returns at once (`Ok`, as for input already applied). Safe on an
+    /// async worker: it never waits on the PTY, on the queue, or on the
+    /// terminal's lock. What it can't take now (the queue full, the lock
+    /// held, the terminal gone or exited, too many bytes) is given back
+    /// whole, nothing of it recorded, for [`Self::write_sequenced`] to write
+    /// or refuse. A write the PTY then refuses is told to `failed`.
+    pub fn try_write_sequenced(
+        &self,
+        terminal_id: &str,
+        client: String,
+        seq: u64,
+        bytes: Vec<u8>,
+        failed: &InputFailed,
+    ) -> Result<(), (String, Vec<u8>)> {
+        if bytes.len() > MAX_INPUT_BYTES {
+            return Err((client, bytes));
+        }
+        let Ok(session) = self.session(terminal_id) else {
+            return Err((client, bytes));
+        };
+        let Ok(mut live) = session.try_lock() else {
+            return Err((client, bytes));
+        };
+        let live = &mut *live;
+        // A viewer's first input makes its place among those remembered: the
+        // slow way's.
+        let Some(applied) = live.applied_inputs.get_mut(&client) else {
+            return Err((client, bytes));
+        };
+        if seq <= *applied {
+            return Ok(());
+        }
+        let Some(writer) = live.writer.as_ref().filter(|_| !live.exited) else {
+            return Err((client, bytes));
+        };
+        // Queued and recorded under the lock (neither waits), so input
+        // numbered later is never recorded, or queued, ahead of it.
+        writer.try_write(client, seq, bytes, failed)?;
+        *applied = seq;
+        live.last_active_at = std::time::Instant::now();
+        Ok(())
     }
 
     pub fn resize(&self, terminal_id: &str, cols: u16, rows: u16) -> Result<(), EngineError> {
@@ -2119,6 +2217,86 @@ mod initial_command_tests {
         }
         assert!(wedging.is_finished(), "a caller still waits on the wedged write of a closed terminal");
         terminals.close(&other.id).unwrap();
+    }
+
+    /// Fork patch (Pill, standalone terminals): input taken at once is
+    /// written once, in its order with input that waited; what can't be
+    /// taken now (a viewer's first, a full queue, a terminal gone) is given
+    /// back whole and unrecorded, so writing it the slow way writes it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn input_taken_at_once_is_written_once_in_order_and_given_back_when_full() {
+        let root = tempfile::tempdir().unwrap();
+        let terminals = Terminals::new();
+        let _shut = ShutOnDrop(terminals.clone());
+        let home = home_of_its_own(root.path());
+        let cwd = root.path().to_str().unwrap();
+        let said: Arc<Mutex<Vec<(String, u64, String)>>> = Arc::default();
+        let failed: InputFailed = {
+            let said = said.clone();
+            Arc::new(move |client, seq, why| lock(&said).push((client, seq, why)))
+        };
+        let shell = terminals.open_with_shell_and_environment(cwd, 80, 24, Some("/bin/sh"), &home).unwrap();
+        let mut rx = terminals.subscribe(&shell.id, None).unwrap();
+        let once = |seq: u64, text: &str| terminals.try_write_sequenced(&shell.id, "a".into(), seq, text.into(), &failed);
+
+        // A viewer's first is the slow way's; from its second it is taken.
+        assert_eq!(once(1, "x").unwrap_err(), ("a".to_owned(), b"x".to_vec()));
+        assert!(terminals.write_sequenced(&shell.id, "a", 1, b"echo or").unwrap());
+        let until_taken = |seq: u64, text: &'static str| {
+            let once = &once;
+            async move {
+                // The shell's own output may hold the terminal's lock now.
+                while once(seq, text).is_err() {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            }
+        };
+        until_taken(2, "der-$((").await;
+        assert!(terminals.write_sequenced(&shell.id, "a", 3, b"40+").unwrap());
+        until_taken(4, "2))\n").await;
+        // Sent again under numbers already written: taken, and not written.
+        until_taken(2, "echo again\n").await;
+        until_taken(4, "echo again\n").await;
+        assert!(!terminals.write_sequenced(&shell.id, "a", 4, b"echo again\n").unwrap());
+        let seen = collect_text_until(&mut rx, "order-42").await;
+        assert!(!seen.contains("again"), "{seen}");
+
+        // A program that reads nothing: once the queue is full it is given
+        // back at once, and never recorded as written.
+        let sleeping = || terminals.status(&shell.id).unwrap().busy;
+        assert!(terminals.write_sequenced(&shell.id, "a", 5, b"sleep 600\n").unwrap());
+        tokio::time::timeout(AT_MOST, async {
+            while !sleeping() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("sleep never ran");
+        let lines = "\n".repeat(60 * 1024);
+        let mut seq = 6;
+        let began = std::time::Instant::now();
+        let mut given_back = 0;
+        while given_back < 50 {
+            assert!(began.elapsed() < AT_MOST, "a full queue never gave input back");
+            match once(seq, &lines) {
+                Ok(()) => (seq, given_back) = (seq + 1, 0),
+                Err((client, bytes)) => {
+                    assert_eq!((client.as_str(), bytes.len()), ("a", lines.len()));
+                    given_back += 1;
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+        }
+        assert!(seq as usize <= 6 + INPUT_QUEUE + 64, "{seq} inputs taken by a program that reads none");
+        let recorded = {
+            let session = terminals.session(&shell.id).unwrap();
+            let live = lock(&session);
+            live.applied_inputs["a"]
+        };
+        assert_eq!(recorded, seq - 1, "input given back was recorded as written");
+        terminals.close(&shell.id).unwrap();
+        assert!(once(seq, "x").is_err(), "a closed terminal takes nothing");
+        assert!(lock(&said).iter().all(|(client, _, _)| client == "a"));
     }
 
     /// Fork patch (Pill, standalone terminals): no `Data` event is larger

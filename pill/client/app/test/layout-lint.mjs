@@ -4789,12 +4789,12 @@ async function terminalWalk(findings) {
           await key("Escape", "Escape", 27);
           await app.until(`!document.querySelector('${picker}')`, 5_000).catch(() => {});
           await press(".tm-tool", "Split");
-          await view("Terminal > Split", vp, "document.querySelectorAll('.tm-panes[data-split] .tm-view').length === 2", shot("split"), { hash: SHELL, el: ".tm-panes[data-split]" });
+          await view("Terminal > Split", vp, "document.querySelectorAll('.tm-panes[data-split] .tm-pane:not([hidden]) .tm-view').length === 2", shot("split"), { hash: SHELL, el: ".tm-panes[data-split]" });
           await press(".tm-tool", "Split");
-          await app.until("document.querySelectorAll('.tm-view').length === 1", 5_000).catch(() => {});
+          await app.until("document.querySelectorAll('.tm-pane:not([hidden]) .tm-view').length === 1", 5_000).catch(() => {});
         }
         await line("exit");
-        await view("Terminal > ended", vp, "!!document.querySelector('.tm-exit')", shot("ended"), { hash: SHELL, el: ".tm-exit", text: /Exited 0/ });
+        await view("Terminal > ended", vp, "!!document.querySelector('.tm-view[data-active] .tm-exit')", shot("ended"), { hash: SHELL, el: ".tm-exit", text: /Exited 0/ });
       }
     }
   } catch (e) {
