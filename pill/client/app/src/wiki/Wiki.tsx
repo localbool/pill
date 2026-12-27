@@ -4,12 +4,14 @@
 // (its `rules` is a doc like any other); its bar starts with the way back to the contact's page, "← You" or "← Mara".
 //
 // Desktop. The bar stands on the body's edges: its first part is as wide as the list's rows ("Wiki", "Hive Review" and
-// the "New doc" icon button, which ends where the rows end), then, for the open doc, its name on the reading column's
-// first letter, "Changed 2 h ago by Mara Lind", "On this doc", "Edit" and "More", which ends on the column's last
-// (Wiki 4). The body is the 264px list, then the doc in one 760px reading column. Under 840px of the Wiki's pane the
-// "Changed" line leaves the bar; under 720px the list, tree and all, goes behind a "Docs" icon button, Hive Review to
-// the foot of the "Docs" sheet. "On this doc" is a 200px column in the margin when the pane is 1520px or wider, and
-// the reading column does not move for it; else it is a menu in the bar (Wiki 5).
+// the "New doc" icon button, which ends where the rows end), then, for the open doc, "On this doc", "Edit" and "More",
+// which ends on the reading column's last letter (Wiki 4). The bar names the doc, from the column's first letter, only
+// while the pane's own heading is scrolled out of sight; the name is its one flexible part, so no action moves as it
+// comes. The body is the 264px list, then the doc in one 760px reading column: its title, its summary, then "Updated
+// 2 h ago" and who by. Under 720px of the Wiki's pane the list, tree and all, goes behind a "Docs" icon button, Hive
+// Review to the foot of the "Docs" sheet; under 480px "Edit" goes into "More". "On this doc" is a 200px column in the
+// margin when the pane is 1520px or wider, and the reading column does not move for it; else it is a menu in the bar
+// (Wiki 5).
 //
 // Phone (Wiki 6; rulings 9 and 51). The bar is the screen's one name and no screen says it again in a large title. The
 // list is a root: "Wiki", "Hive Review" and "New doc", over a 44px search field and the sub-wikis as sections. A doc
@@ -94,7 +96,8 @@ import type { OutlineEntry } from "./wikiLinks";
 import type { Folder, FolderFacts, Freshness } from "./words";
 import { MarkdownField } from "./WikiEditor";
 import { hasFiles } from "./editing";
-import { FolderLink, Marks, SubWiki, Trail } from "./WikiFolder";
+import { FolderLink, Marks, PaneHead, SubWiki, Trail } from "./WikiFolder";
+import type { OnHead } from "./WikiFolder";
 import { land, openMove, wikiRows } from "./WikiMove";
 import { contactPagePlace, projectOnly, sameScope, scopeArgs, scopeKey, scopeOfPlace, wikiPlace } from "./scope";
 import type { WikiScope } from "./scope";
@@ -107,13 +110,46 @@ import { useWikiPages } from "./pages";
 
 export { useWikiPages };
 
-/** Who wrote a version, by name: never their id. */
-function Who(props: { actor: unknown }): JSX.Element {
-  const a = () => (props.actor ?? {}) as Row;
+/** Who wrote a version, by name: never their id; empty when the record names no one. */
+function useWho(actor: () => unknown): () => string {
+  const a = () => (actor() ?? {}) as Row;
   const member = useRow("member", () => (a().kind === "member" ? str(a().member) : null));
   const thread = useRow("thread", () => (a().kind === "thread" ? str(a().thread) : null));
   const routine = useRow("routine", () => (a().kind === "routine" ? str(a().routine) : null));
-  return <>{whoWrote(a(), { member: () => str(member()?.name), thread: () => str(thread()?.title), routine: () => str(routine()?.name) })}</>;
+  return () => whoWrote(a(), { member: () => str(member()?.name), thread: () => str(thread()?.title), routine: () => str(routine()?.name) });
+}
+
+function Who(props: { actor: unknown }): JSX.Element {
+  const who = useWho(() => props.actor);
+  return <>{who()}</>;
+}
+
+/** When a page was last written, in words; empty when the record holds no time. */
+const updatedAt = (page: Row): string => when(ago(Number(page.updated_at), now()));
+
+/**
+ * A doc's one quiet line under its summary: when it was last written and who by, a part with no value left out. The
+ * dot between them is the stylesheet's. Find passes over it: its words are not the doc's.
+ */
+function Updated(props: { page: Row }): JSX.Element {
+  const at = () => updatedAt(props.page);
+  const who = useWho(() => props.page.updated_by);
+  return (
+    <Show when={at() || who()}>
+      <p class="wk-dm" data-find-skip="">
+        <Show when={at()}>
+          <span class="wk-dma">
+            Updated <span class="num">{at()}</span>
+          </span>
+        </Show>{" "}
+        <Show when={who()}>
+          <bdi class="wk-dmw" title={who()}>
+            {who()}
+          </bdi>
+        </Show>
+      </p>
+    </Show>
+  );
 }
 
 /** A command a page's control sends, awaited: a refusal is said in place. */
@@ -154,7 +190,7 @@ const store = (): Storage | null => {
  * whole slug, already chosen (a link to a page not made yet): its folder is said before its name, and its title starts
  * from its name.
  */
-function Editor(props: { scope: WikiScope; page: Row | null; pages?: () => readonly Row[]; folder?: string; at?: string; onDone: (slug: string) => void; onCancel: () => void }): JSX.Element {
+function Editor(props: { scope: WikiScope; page: Row | null; pages?: () => readonly Row[]; folder?: string; at?: string; onHead: OnHead; onDone: (slug: string) => void; onCancel: () => void }): JSX.Element {
   const isNew = untrack(() => !props.page);
   const at = untrack(() => (isNew ? (props.at ?? "") : ""));
   // The folder a new page is made in (`playbooks`): said before the slug, never typed.
@@ -307,7 +343,9 @@ function Editor(props: { scope: WikiScope; page: Row | null; pages?: () => reado
         if (!e.defaultPrevented && hasFiles(e.dataTransfer)) e.preventDefault();
       }}
     >
-      <h2 class="wk-edt">{heading}</h2>
+      <PaneHead class="wk-edt" onHead={props.onHead}>
+        {heading}
+      </PaneHead>
       <Show when={archivedPage()}>
         {(a) => (
           <div class="wk-conf wk-archd" role="alert">
@@ -655,6 +693,8 @@ function FlagForm(props: { scope: WikiScope; slug: string; state: PageState }): 
 /** "About this doc": what the desktop says round a title (the phone's page end, and a sub-wiki's overview). */
 function About(props: { page: Row; title?: string; rules?: boolean }): JSX.Element {
   const slug = () => str(props.page.slug);
+  const at = () => updatedAt(props.page);
+  const who = useWho(() => props.page.updated_by);
   return (
     <section class="wk-about" aria-labelledby="wk-abt">
       <h3 id="wk-abt">{props.title ?? "About this doc"}</h3>
@@ -663,14 +703,20 @@ function About(props: { page: Row; title?: string; rules?: boolean }): JSX.Eleme
           <dt>Place</dt>
           <dd aria-label={placeWords(folderOf(slug())).whole}>{placeWords(folderOf(slug())).shown}</dd>
         </div>
-        <div>
-          <dt>Changed</dt>
-          <dd>
-            <bdi>
-              <span class="num">{when(ago(Number(props.page.updated_at), now()))}</span> by <Who actor={props.page.updated_by} />
-            </bdi>
-          </dd>
-        </div>
+        <Show when={at()}>
+          <div>
+            <dt>Updated</dt>
+            <dd class="num">{at()}</dd>
+          </div>
+        </Show>
+        <Show when={who()}>
+          <div class="wk-abr">
+            <dt>Updated by</dt>
+            <dd class="wk-abw">
+              <bdi>{who()}</bdi>
+            </dd>
+          </div>
+        </Show>
         <Show when={props.page.pinned || (props.rules !== false && isRules(slug()))}>
           <div>
             <dt>Pinned</dt>
@@ -689,6 +735,7 @@ function Page(props: {
   loaded: () => boolean;
   onCreate: (slug: string) => void;
   onHeadings: (outline: OutlineEntry[]) => void;
+  onHead: OnHead;
   state: PageState;
   phone: boolean;
   onSearch: () => void;
@@ -723,20 +770,24 @@ function Page(props: {
     >
       <Show
         when={props.state.mode() !== "edit"}
-        fallback={<Editor scope={props.scope} page={seen()} pages={props.pages} onDone={() => props.state.setMode("read")} onCancel={() => props.state.setMode("read")} />}
+        fallback={<Editor scope={props.scope} page={seen()} pages={props.pages} onHead={props.onHead} onDone={() => props.state.setMode("read")} onCancel={() => props.state.setMode("read")} />}
       >
         <article class="wk-doc" aria-labelledby="wk-dt">
           <header class="wk-dh">
             {/* On the phone the bar holds the title (ruling 51) and Back says the trail. */}
             <Show when={!props.phone}>
               <Trail scope={props.scope} path={slug()} />
-              <h2 id="wk-dt" tabindex="-1">
+              <PaneHead id="wk-dt" onHead={props.onHead}>
                 {str(p().title)}
-              </h2>
+              </PaneHead>
             </Show>
             <p class="wk-sum">
               <bdi>{str(p().summary)}</bdi>
             </p>
+            {/* On the phone "About this doc" says it, at the doc's end. */}
+            <Show when={!props.phone}>
+              <Updated page={p()} />
+            </Show>
           </header>
           <Notes page={p()} paths={projectOnly(props.scope)} />
           <Show when={props.state.flagging() && !p().archived}>
@@ -1086,6 +1137,49 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
     return f ? (all().find((p) => str(p.slug) === `${f}/index`) ?? null) : null;
   });
 
+  /** The bar's name for what the pane shows: the doc's title, the sub-wiki's name, or what is being made. */
+  const barName = () => {
+    if (making()) return making() === "playbook" ? "New playbook" : "New doc";
+    const f = folder();
+    return f === null ? str(bp().title) : f ? subName(f) : "All docs";
+  };
+  // The pane's own heading, and the one the pane has scrolled past. The bar says the name only then: while the heading
+  // is on screen it is the title, so the name is never said twice.
+  const [head, setHead] = createSignal<HTMLElement | null>(null, { ownedWrite: true });
+  const [past, setPast] = createSignal<{ head: HTMLElement; of: string } | null>(null, { ownedWrite: true });
+  // The heading drawn now: read at once, where the signal says its old value until the next flush. An old doc's heading
+  // and the new one's swap in one flush, in either order, so one that goes clears this only while it is still its own.
+  let headNow: HTMLElement | null = null;
+  const onHead: OnHead = (el, drawn) => {
+    if (!drawn && headNow !== el) return;
+    headNow = drawn ? el : null;
+    setHead(headNow);
+  };
+  // What the heading names: a sub-wiki's screen opened from another keeps the element and changes the name in it.
+  const shownNow = createMemo(() => `${key()}\u0000${making()}\u0000${current() ?? ""}`);
+  createEffect(
+    () => [head(), shownNow()] as const,
+    ([el, of]) => {
+      if (!el || typeof IntersectionObserver !== "function") return undefined;
+      const io = new IntersectionObserver(
+        (es) => {
+          const e = es[es.length - 1];
+          if (e) setPast(!e.isIntersecting && e.boundingClientRect.top < (e.rootBounds?.top ?? 0) ? { head: el, of } : null);
+        },
+        { root: el.closest(".wk-pane"), rootMargin: "-8px 0px 0px 0px" },
+      );
+      io.observe(el);
+      return () => io.disconnect();
+    },
+  );
+  /** Whether the pane's heading is on show: true from a new one's first frame, so opening a doc never flashes its name. */
+  const headSeen = () => {
+    const el = head();
+    if (!el || typeof IntersectionObserver !== "function") return false;
+    const p = past();
+    return !(p && p.head === el && p.of === shownNow());
+  };
+
   let paneEl: HTMLElement | undefined;
   /** The Wiki's own root (`.main.wk`): the screen ⌘F is asked of (kit/findInDoc.ts). */
   let wkEl: HTMLElement | undefined;
@@ -1218,6 +1312,9 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
       setFlagging(false);
       setHeads([]);
       acts.setWhy("");
+      // What opens starts at its own top: the pane stays from doc to doc, and with it how far down the last one was read.
+      // A link to a heading goes there after this, in a frame of its own (WikiBody.tsx).
+      top();
       if (s || f) {
         const next = opened(untrack(shut), s ?? f ?? "", !s);
         if (next) keep({ open: untrack(opens), shut: next });
@@ -1257,7 +1354,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
     return { value: "sidebar", label: state.pinned ? "Unpin from sidebar" : "Pin to sidebar", disabled: off };
   };
 
-  /** The page's "More" (desktop: a menu; phone: a sheet of rows, "Edit" first). */
+  /** The page's "More" (desktop: a menu; phone: a sheet of rows). "Edit" is first where the bar has no room for it. */
   const moreItems = (): MenuLine[] => {
     const p = page();
     if (!p) return [];
@@ -1265,7 +1362,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
     const fixed = isProject() && isRules(s);
     const off = !online();
     const items: MenuLine[] = [];
-    if (phone() && !p.archived) items.push({ value: "edit", label: "Edit", disabled: off });
+    if ((phone() || !layout().edit) && !p.archived) items.push({ value: "edit", label: "Edit", disabled: off });
     items.push({ value: "history", label: mode() === "history" ? "Hide history" : "History", sub: `Version ${Number(p.version)}` });
     const onSidebar = sidebarItem(p, off);
     // An archived doc is never pinned to the sidebar anew; one pinned already is still unpinned.
@@ -1468,18 +1565,21 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
     </nav>
   );
 
-  /** The page part of the bar: on the reading column's two edges. */
+  /**
+   * The page part of the bar: on the reading column's two edges. The name keeps its room and its words while hidden, so
+   * nothing moves as it comes; the pane's heading, always there, is what a screen reader is told. Another doc's is an
+   * element of its own, hidden from its first frame: the last one's, on show, would fade out saying the new name.
+   */
   const PagePart = () => (
     <div class="wk-bp">
-      <Show when={making()}>
-        <p class="wk-bn">{making() === "playbook" ? "New playbook" : "New doc"}</p>
+      <Show when={(!!making() || folder() !== null || !!page()) && shownNow()} keyed>
+        {(_of) => (
+          <p class="wk-bn" aria-hidden="true" title={barName()} data-off={headSeen() ? "" : undefined}>
+            {barName()}
+          </p>
+        )}
       </Show>
       <Show when={!making() && folder() !== null}>
-        <p class="wk-bn">{folder() ? subName(folder()!) : "All docs"}</p>
-        <Show when={folder()}>
-          <p class="wk-bc">{holdsWords(facts().get(folder()!))}</p>
-        </Show>
-        <span class="wk-grow" />
         <Show when={canFindInDoc()}>
           <WikiFindOpen find={find} />
         </Show>
@@ -1489,20 +1589,14 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
       </Show>
       <Show when={!making() && folder() === null && page()}>
         <>
-          <p class="wk-bn" title={str(bp().title)}>
-            {str(bp().title)}
-          </p>
-          <p class="wk-bc">
-            Changed <span class="num">{when(ago(Number(bp().updated_at), now()))}</span> by <Who actor={bp().updated_by} />
-          </p>
-          <span class="wk-grow" />
           <Show when={canFindInDoc()}>
             <WikiFindOpen find={find} />
           </Show>
           <Show when={!tocColumn()}>
             <TocMenu />
           </Show>
-          <Show when={mode() !== "edit"}>
+          {/* Under 480px of pane both are in "More" alone, so the name keeps its room. */}
+          <Show when={mode() !== "edit" && layout().edit}>
             <Show
               when={!bp().archived}
               fallback={
@@ -1687,6 +1781,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
                           pages={all}
                           folder={k.split("\u0000")[1] || undefined}
                           at={k.split("\u0000")[2] || undefined}
+                          onHead={onHead}
                           onDone={(s) => pick(s)}
                           onCancel={() => (phone() ? toList() : setMaking(""))}
                         />
@@ -1699,7 +1794,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
                     fallback={
                       <Show
                         when={!(mode() === "edit" && overview())}
-                        fallback={<Editor scope={props.scope} page={overview()} pages={all} onDone={() => setMode("read")} onCancel={() => setMode("read")} />}
+                        fallback={<Editor scope={props.scope} page={overview()} pages={all} onHead={onHead} onDone={() => setMode("read")} onCancel={() => setMode("read")} />}
                       >
                         <SubWiki
                           scope={props.scope}
@@ -1734,6 +1829,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
                               )}
                             </Show>
                           }
+                          onHead={onHead}
                           onNew={newIn}
                           onCreate={createAt}
                           onPick={pick}
@@ -1752,6 +1848,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
                           loaded={settled}
                           onCreate={createAt}
                           onHeadings={setHeads}
+                          onHead={onHead}
                           state={state}
                           phone={phone()}
                           onSearch={searchPages}

@@ -2,9 +2,10 @@
 // fenced code block, a callout with a table in it, a list with a table in it), last written by someone with a long
 // name, never makes the doc's pane scroll sideways. Each wide block scrolls inside its own box, and the summary, the
 // "Needs review" paths, the rule and the headings stay put at the pane's gutter, even with a table scrolled. The long
-// name is cut short in place: in the phone's "About this doc" Changed row (the overflow found on the owner's live doc:
-// that row's one-line name grew the section's implicit grid track to its full width), in the overview's About, and in
-// History's rows, where the time and the chevron stay whole. The editor's Split and Preview keep to the column too.
+// name is whole, on as many lines as it takes, in the "Updated by" row of the phone's "About this doc" (the overflow
+// found on the owner's live doc: that row's one-line name grew the section's implicit grid track to its full width) and
+// of the overview's About. It is cut short in place in the line under the doc's summary and in History's rows, where the
+// time and the chevron stay whole. The editor's Split and Preview keep to the column too.
 // Checked at a phone's 390x844 and an iPad's 834x1194 with a finger and a computer's 1440x900 with a mouse, in Ink and
 // Paper; with the pane's own `overflow-x: hidden` lifted for the measure, so the doc is seen to fit by its grid tracks,
 // not clipped to fit.
@@ -122,8 +123,8 @@ const MEASURE = `(() => {
   const firstP = body.querySelector('.wk-md p, .wk-md [data-markdown=p]') ?? body.querySelector('.wk-md');
   const hr = body.querySelector('hr, [data-markdown=hr], [data-markdown=thematic-break]');
   const ab = doc.querySelector('.wk-about');
-  const changed = ab ? [...ab.querySelectorAll('dl>div')].find((d) => d.querySelector('dt')?.textContent === 'Changed')?.querySelector('dd') : null;
-  const about = ab ? { sw: ab.scrollWidth, cw: ab.clientWidth, right: R(ab).right, dl: { sw: ab.querySelector('dl').scrollWidth, cw: ab.querySelector('dl').clientWidth, right: R(ab.querySelector('dl')).right }, dd: changed ? { sw: changed.scrollWidth, cw: changed.clientWidth, right: R(changed).right, text: changed.textContent } : null } : null;
+  const by = ab ? [...ab.querySelectorAll('dl>div')].find((d) => d.querySelector('dt')?.textContent === 'Updated by')?.querySelector('dd') : null;
+  const about = ab ? { sw: ab.scrollWidth, cw: ab.clientWidth, right: R(ab).right, dl: { sw: ab.querySelector('dl').scrollWidth, cw: ab.querySelector('dl').clientWidth, right: R(ab.querySelector('dl')).right }, dd: by ? { sw: by.scrollWidth, cw: by.clientWidth, right: R(by).right, text: by.textContent } : null } : null;
   const m = {
     gutter: parseFloat(cs.paddingLeft),
     inner,
@@ -163,10 +164,10 @@ function assertFits(m, where) {
   if (m.about) {
     assert.ok(m.about.right <= m.doc.right + 1 && m.about.sw <= m.about.cw, say("About this doc inside the doc"));
     assert.ok(m.about.dl.cw <= m.doc.cw && m.about.dl.sw <= m.about.dl.cw && m.about.dl.right <= m.doc.right + 1, say("its rows no wider than the doc"));
-    assert.ok(m.about.dd, say("a Changed row"));
-    assert.ok(m.about.dd.text.includes(LONG_NAME), say("the Changed row names the long writer"));
-    assert.ok(m.about.dd.right <= m.doc.right + 1 && m.about.dd.cw <= m.doc.cw, say("the Changed value inside the doc"));
-    assert.ok(m.about.dd.sw > m.about.dd.cw, say(`the long name cut short in place (an ellipsis), not widening the page: ${m.about.dd.sw} / ${m.about.dd.cw}`));
+    assert.ok(m.about.dd, say("an Updated by row"));
+    assert.ok(m.about.dd.text.includes(LONG_NAME), say("the Updated by row names the long writer"));
+    assert.ok(m.about.dd.right <= m.doc.right + 1 && m.about.dd.cw <= m.doc.cw, say("the Updated by value inside the doc"));
+    assert.ok(m.about.dd.sw <= m.about.dd.cw, say(`the long name whole, on lines of its own, not widening the page: ${m.about.dd.sw} / ${m.about.dd.cw}`));
   }
   // Last: the doc fits by its own tracks (above, with the fallback lifted); the pane's clip is a fallback only.
   assert.equal(m.styled, "hidden", say("the pane's fallback: overflow-x hidden"));
@@ -336,7 +337,7 @@ for (const v of VIEWS) {
           await app.run(`[...document.querySelectorAll('.wk .wk-ed button')].find((b) => b.textContent.trim() === 'Cancel')?.click()`);
           await app.until(`!document.querySelector('.wk .wk-ed')`, 10_000);
 
-          step(`${v.name} ${mode}: the overview's About, the long name cut short`);
+          step(`${v.name} ${mode}: the overview's About, the long name whole`);
           await app.run(`__pill.go({ project: ${q(project)}, screen: { kind: "wiki", folder: "evals" } })`);
           await app.until(`!!document.querySelector('.wk .wk-pane .wk-doc.wk-ov')`, 15_000);
           await more(app, "About the overview");
@@ -344,11 +345,10 @@ for (const v of VIEWS) {
           await settle(app);
           const fit = await app.run(FIT(".wk-doc"));
           assertFitsIn(fit, `${v.name} ${mode} overview About`);
-          const dd = await app.run(`(() => { const d = [...document.querySelectorAll('.wk .wk-pane .wk-about dl>div')].find((x) => x.querySelector('dt')?.textContent === 'Changed')?.querySelector('dd'); return d ? { sw: d.scrollWidth, cw: d.clientWidth, right: d.getBoundingClientRect().right } : null; })()`);
-          assert.ok(dd && dd.right <= fit.doc.right + 1, `${v.name} ${mode}: the overview's Changed value inside the doc ${q(dd)}`);
-          // A computer's 760px column holds the name whole; an iPad's narrower one cuts it short in place.
-          if (v.name === "tablet") assert.ok(dd.sw > dd.cw, `${v.name} ${mode}: the long name cut short in place ${q(dd)}`);
-          else assert.ok(dd.sw <= dd.cw || dd.right <= fit.doc.right + 1, `${v.name} ${mode}: the name whole, or cut short in place ${q(dd)}`);
+          const dd = await app.run(`(() => { const d = [...document.querySelectorAll('.wk .wk-pane .wk-about dl>div')].find((x) => x.querySelector('dt')?.textContent === 'Updated by')?.querySelector('dd'); return d ? { sw: d.scrollWidth, cw: d.clientWidth, right: d.getBoundingClientRect().right } : null; })()`);
+          assert.ok(dd && dd.right <= fit.doc.right + 1, `${v.name} ${mode}: the overview's Updated by value inside the doc ${q(dd)}`);
+          // Whole at both sizes: on an iPad's narrower column it takes a second line, where touch has no pointer to read a cut one.
+          assert.ok(dd.sw <= dd.cw, `${v.name} ${mode}: the long name whole ${q(dd)}`);
           await more(app, "Hide About the overview");
         }
       }

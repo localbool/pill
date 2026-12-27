@@ -459,17 +459,17 @@ export function moveOutcome(answer: { ok: boolean; reason?: unknown; output?: un
 
 // ------------------------------------------------------------------ the list's breakpoints (slices Wiki 4 and 5)
 
-/** Under this width of the Wiki's pane the "Changed" line leaves the bar (`@container wiki (max-width:839.98px)`). */
-export const CHANGED_MIN = 840;
+/** Under this width of the Wiki's pane "Edit" (an archived doc's "Unarchive") leaves the bar for "More". */
+export const EDIT_MIN = 480;
 /** Under this width of the Wiki's pane the list, Hive Review with it, goes behind "Docs". */
 export const LIST_MIN = 720;
 /** From this width of the Wiki's pane "On this doc" is a 200px column in the margin; under it, a menu in the bar. */
 export const TOC_MIN = 1520;
 
 /** How the Wiki lays out at a pane width (0: not measured yet, read as wide). */
-export function wikiLayout(pane: number): { changed: boolean; list: boolean; tocColumn: boolean } {
+export function wikiLayout(pane: number): { edit: boolean; list: boolean; tocColumn: boolean } {
   const w = pane > 0 ? pane : Number.POSITIVE_INFINITY;
-  return { changed: w >= CHANGED_MIN, list: w >= LIST_MIN, tocColumn: w >= TOC_MIN };
+  return { edit: w >= EDIT_MIN, list: w >= LIST_MIN, tocColumn: w >= TOC_MIN };
 }
 
 // ------------------------------------------------------------------ sub-wikis open and closed in the list

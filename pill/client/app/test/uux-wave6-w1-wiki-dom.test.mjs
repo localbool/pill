@@ -189,25 +189,25 @@ test("U6-W1 mounted: one kit Copy a code block across repaints, the cascade, and
     })()`);
     assert.deepEqual(looks, { chipLine: "none", chipTitleLine: "none", chipHeight: 24, titleWeight: "600", titleSize: "13px", titleWords: "600", todo: "none", plain: "disc", missing: "dashed" });
 
+    // In the pane whole, as the bar over it reckons its edge: a scrollbar the pane draws comes off the end margin and
+    // never moves the words from under the bar's name (#80451 P2). `side` is what the pane leaves after the column.
     step("the reading column: 760px, centred in the pane beside the list");
     const geometry = `(() => {
       const pane = document.querySelector('.wk .wk-pane'), doc = document.querySelector('.wk .wk-doc, .wk .wk-ed');
       const p = pane.getBoundingClientRect(), d = doc.getBoundingClientRect(), inner = pane.clientWidth;
-      return { width: Math.round(d.width), start: Math.round(d.left - p.left), end: Math.round(p.left + inner - d.right), inner };
+      return { width: Math.round(d.width), start: Math.round(d.left - p.left), end: Math.round(p.left + inner - d.right), side: Math.round(p.right - d.right), inner };
     })()`;
     const wide = await app.run(geometry);
     assert.equal(wide.width, 760, q(wide));
-    assert.ok(Math.abs(wide.start - wide.end) <= 1, `centred: ${q(wide)}`);
+    assert.ok(Math.abs(wide.start - wide.side) <= 1, `centred: ${q(wide)}`);
 
     step("Edit keeps the same column (Split, as a window this wide opens it, too)");
     await app.run(`(document.querySelector('.wk .wk-bar .wk-edit').click(), true)`);
     await app.until(`!!document.querySelector('.wk .wk-ed')`, 10_000);
     const editing = await app.run(geometry);
-    // The same 760px column, centred in what the pane shows: the taller editor may give the pane its scrollbar, which
-    // takes its width from the end edge, so the centre moves by half of it and no more.
+    // The same 760px column at the same place: the taller editor may give the pane its scrollbar, and nothing moves.
     assert.equal(editing.width, wide.width, q({ editing, wide }));
-    assert.ok(Math.abs(editing.start - editing.end) <= 1, `centred: ${q(editing)}`);
-    assert.ok(Math.abs(editing.start - wide.start) <= (wide.inner - editing.inner) / 2 + 1, `the same column: ${q({ editing, wide })}`);
+    assert.equal(editing.start, wide.start, `the same column: ${q({ editing, wide })}`);
     await app.run(`([...document.querySelectorAll('.wk .wk-ed button')].find((b) => b.textContent.trim() === 'Cancel').click(), true)`);
     await app.until(`!document.querySelector('.wk .wk-ed') && !!document.querySelector('.wk .wk-doc')`, 10_000);
 

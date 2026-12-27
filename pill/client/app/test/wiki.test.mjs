@@ -36,8 +36,10 @@ const typeInto = (sel, words) =>
 const docTitle = `document.getElementById('wk-dt')?.textContent`;
 /** A sub-wiki's name on its own screen (`#wk-ovt`). */
 const ovTitle = `document.getElementById('wk-ovt')?.textContent`;
-/** The bar's "Changed ... by ..." line for the open page (Wiki 4). */
-const barChanged = `document.querySelector('.wk .wk-bar .wk-bc')?.textContent.trim()`;
+/** The open page's "Updated ... " line under its summary, who by at its end (the dot between them is the stylesheet's). */
+const docUpdated = `document.querySelector('.wk .wk-doc .wk-dm')?.textContent.trim()`;
+/** What a sub-wiki's own screen says it holds, under its name. */
+const ovHolds = `document.querySelector('.wk .wk-ov .wk-dh .wk-dm')?.textContent.trim()`;
 /** The open page's one note line (out of date, needs review, archived), if any. */
 const docNote = `document.querySelector('.wk .wk-doc .wk-note')`;
 const rowNamed = (title) => `[...document.querySelectorAll('.wk .wk-row')].find(r => r.querySelector('.wk-rn')?.textContent === ${q(title)})`;
@@ -187,7 +189,7 @@ test("the wiki: pages made, edited, pinned, flagged, checked, archived and read 
     await app.until(`${docTitle} === 'Release Checklist' && /\\/wiki\\/release-checklist$/.test(location.hash) && !document.querySelector('.wk .wk-ed')`, 10_000);
     // A fresh page says nothing of its freshness: no note under its title, no word in its row.
     assert.equal(await app.run(`!${docNote} && !${rowNamed("Release Checklist")}?.querySelector('.wk-fr')`), true);
-    await app.until(`${barChanged} === 'Changed just now by Sam'`);
+    await app.until(`${docUpdated} === 'Updated just now Sam'`);
     assert.ok((await app.run(`document.querySelector('.wk .wk-doc .wk-md').textContent`)).includes("QA run green"));
     assert.equal(await versionShown(app), "Version 1");
     assert.equal(hubRead(app.hub, "wiki.read", { project, slug: "release-checklist" }).page.version, 1);
@@ -611,7 +613,7 @@ test("the wiki's fixed Rules page and its Playbooks sub-wiki: Rules first and pi
     await app.run(`${section("playbooks")}.querySelector('a.wk-shl').click()`);
     await app.until(`${ovTitle} === 'Playbooks' && location.hash.endsWith('/wiki/' + ${q(encodeURIComponent("playbooks/"))})`);
     await app.until(`document.activeElement?.id === 'wk-ovt'`);
-    assert.equal(await app.run(`document.querySelector('.wk .wk-bar .wk-bc')?.textContent.trim()`), "2 docs, 1 sub-wiki");
+    assert.equal(await app.run(ovHolds), "2 docs, 1 sub-wiki");
     const pbMore = await more(app);
     assert.ok(!pbMore.some((i) => i.label === "Move folder"), `Playbooks stays where it is: ${q(pbMore)}`);
     await more(app, "New playbook");
@@ -750,7 +752,7 @@ test("the wiki's tree: six parts deep, opened and closed as kept, sub-wiki scree
     // Its screen: Sub-wikis as rows, each with what it holds; its row marked in the list.
     assert.deepEqual(await app.run(text(".wk .wk-ov .wk-ovs .wk-sr .wk-srn")), ["E5"]);
     assert.equal(await app.run(`document.querySelector('.wk .wk-ov .wk-ovs .wk-sr .wk-srs').textContent`), "2 docs");
-    assert.equal(await app.run(`document.querySelector('.wk .wk-bar .wk-bc')?.textContent.trim()`), "2 docs, 1 sub-wiki");
+    assert.equal(await app.run(ovHolds), "2 docs, 1 sub-wiki");
     assert.equal(await app.run(`${nest("a1/b2/c3/d4")}.querySelector(':scope > .wk-nr').hasAttribute('data-current')`), true, "its row marked in the list");
     assert.deepEqual(await app.run(trail), ["A1", "B2", "C3"]);
 
@@ -767,10 +769,10 @@ test("the wiki's tree: six parts deep, opened and closed as kept, sub-wiki scree
     step("a sub-wiki's overview: its summary and words on its screen, not listed again, its pages, New doc here");
     await app.run(`${nest("app.example/spec")}.querySelector('a.wk-nn').click()`);
     await app.until(`${ovTitle} === 'Spec' && (document.querySelector('.wk .wk-ov .wk-ovi .wk-md')?.textContent ?? '').includes('The spec, in brief')`);
-    assert.equal(await app.run(`document.querySelector('.wk .wk-ov > .wk-sum')?.textContent`), "Spec overview, for the test");
+    assert.equal(await app.run(`document.querySelector('.wk .wk-ov > .wk-dh > .wk-sum')?.textContent`), "Spec overview, for the test");
     assert.deepEqual(await app.run(text(".wk .wk-ov .wk-ovs .wk-sr .wk-srn")), ["Hosting"]);
     // A count leaves the overview page out.
-    assert.equal(await app.run(`document.querySelector('.wk .wk-bar .wk-bc')?.textContent.trim()`), "1 doc");
+    assert.equal(await app.run(ovHolds), "1 doc");
     const specMore = await more(app);
     assert.ok(["Move folder", "Edit the overview", "History of the overview", "New doc here"].every((l) => specMore.some((i) => i.label === l)), q(specMore));
     await more(app, "New doc here");

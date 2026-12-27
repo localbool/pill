@@ -1,7 +1,7 @@
 // Unified UX Stage 3 wave U6-W2 (UNIFIED_SPEC 7.9; section 9 slices Wiki 4, 5, 6, 7 and 9; A5, A8, A19, B9, R16),
 // read with no page:
-//   Wiki 4  the bar on the body's edges and the 264px list; the "Changed" line leaves the bar under 840px of pane, the
-//           list goes behind "Docs" under 720px;
+//   Wiki 4  the bar on the body's edges and the 264px list; the bar names the doc once its heading is scrolled out of
+//           sight; the list goes behind "Docs" under 720px of pane, "Edit" into "More" under 480px;
 //   Wiki 5  "On this doc" a 200px column in the margin from 1520px of pane, the reading column not moving; else a menu;
 //   Wiki 6  the phone: the list a root, a page a pushed screen with its title in the bar alone, "Edit" first under
 //           "More", "About this doc" at its end, Back one place at a time (ruling 51);
@@ -67,7 +67,7 @@ function rule(selector, within = top) {
   assert.equal(at.length, 1, `one rule for ${selector}, found ${at.length}`);
   return at[0][at[0].length - 1];
 }
-/** The bodies of every at-rule block with this exact head (`@container wiki (max-width:839.98px)`), joined: a sheet may
+/** The bodies of every at-rule block with this exact head (`@container wiki (max-width:719.98px)`), joined: a sheet may
  *  open the same `@media` more than once (wiki.css's one-line coarse block for the code header's buttons, then the last). */
 function block(head) {
   const bodies = [];
@@ -111,27 +111,33 @@ test("Wiki 4: the bar stands on the body's edges: its first part as wide as the 
   has(rule(".wk .wk-nav"), "padding-inline", "16px 8px");
   has(rule(".wk .wk-app"), "grid-template-columns", "var(--wk-nav) minmax(0,1fr)");
   assert.match(flat, /\.wk\{--wk-nav:264px;/);
-  // The page part: its name, "Changed … by …", "On this doc", "Edit" and "More".
-  assert.match(wiki, /class="wk-bn"/);
-  assert.match(wiki, /<p class="wk-bc">\s*Changed <span class="num">/);
+  // The page part: its name, "On this doc", "Edit" and "More". The name alone gives way, and keeps its room and its
+  // words while the pane's own heading is on show (wiki-bar-title.test.mjs drives it).
+  assert.match(wiki, /<p class="wk-bn" aria-hidden="true" title=\{barName\(\)\} data-off=\{headSeen\(\) \? "" : undefined\}>/);
+  has(rule(".wk .wk-bn"), "flex", "1 1 0");
+  has(rule(".wk .wk-bn[data-off]"), "visibility", "hidden");
+  // When it was written and who by is under the summary, never in the bar; the dot is the stylesheet's.
+  assert.doesNotMatch(wiki + flat, /wk-bc\b/);
+  assert.match(wiki, /<p class="wk-dm" data-find-skip="">/);
+  has(rule(".wk .wk-dma:not(:last-child)::after"), "content", '"\\00B7"');
   assert.match(wiki, /class="wk-btn sec wk-edit"[^\n]*onClick=\{\(\) => setMode\("edit"\)\}>\s*Edit\s*</);
   // Named for the bar's page, which holds the last page while the next one loads (contact-wikis locks barPage).
   assert.match(wiki, /label=\{`More for \$\{str\(barPage\(\)\?\.title\)\}`\}/);
 });
 
-test("Wiki 4: under 840px of pane the Changed line leaves the bar; under 720px the list goes behind Docs", () => {
-  assert.equal(W.CHANGED_MIN, 840);
+test("Wiki 4: under 720px of pane the list goes behind Docs; under 480px Edit goes into More", () => {
+  assert.equal(W.EDIT_MIN, 480);
   assert.equal(W.LIST_MIN, 720);
-  has(rule(".wk .wk-bc", block("@container wiki (max-width:839.98px)")), "display", "none");
+  assert.doesNotMatch(flat, /max-width:839\.98px/);
   const narrow = block("@container wiki (max-width:719.98px)");
   has(rule(".wk>*", narrow), "--wk-nav", "0px");
   has(rule(".wk>.wk-app", narrow), "grid-template-columns", "minmax(0,1fr)");
   // Measured on the Wiki's own pane, not the window.
-  assert.deepEqual(W.wikiLayout(841), { changed: true, list: true, tocColumn: false });
-  assert.deepEqual(W.wikiLayout(839), { changed: false, list: true, tocColumn: false });
-  assert.deepEqual(W.wikiLayout(720), { changed: false, list: true, tocColumn: false });
-  assert.deepEqual(W.wikiLayout(719), { changed: false, list: false, tocColumn: false });
-  assert.deepEqual(W.wikiLayout(0), { changed: true, list: true, tocColumn: true }, "not measured yet reads as wide");
+  assert.deepEqual(W.wikiLayout(720), { edit: true, list: true, tocColumn: false });
+  assert.deepEqual(W.wikiLayout(719), { edit: true, list: false, tocColumn: false });
+  assert.deepEqual(W.wikiLayout(480), { edit: true, list: false, tocColumn: false });
+  assert.deepEqual(W.wikiLayout(479), { edit: false, list: false, tocColumn: false });
+  assert.deepEqual(W.wikiLayout(0), { edit: true, list: true, tocColumn: true }, "not measured yet reads as wide");
   assert.match(wiki, /new ResizeObserver\(\(\[e\]\) => e && setPaneW\(/);
   assert.match(wiki, /const narrow = \(\) => !phone\(\) && !layout\(\)\.list;/);
   // "Docs": an icon button, the list in the kit's sheet, Hive Review at its foot.
@@ -251,24 +257,25 @@ test("Wiki 6: the list is a root, its name alone in the bar with Hive Review and
   has(rule(".wk.wk-ph .wk-pushn"), "font", "var(--u-t-bar)");
   has(rule(".wk.wk-ph .wk-pushn"), "text-overflow", "ellipsis");
   // A page's body does not say its title again on the phone: the bar's name carries the title and its focus.
-  assert.match(wiki, /<Show when=\{!props\.phone\}>\s*<Trail scope=\{props\.scope\} path=\{slug\(\)\} \/>\s*<h2 id="wk-dt"/);
+  assert.match(wiki, /<Show when=\{!props\.phone\}>\s*<Trail scope=\{props\.scope\} path=\{slug\(\)\} \/>\s*<PaneHead id="wk-dt"/);
   assert.match(wiki, /<h1 class="wk-pushn" id=\{making\(\) \? undefined : folder\(\) !== null \? "wk-ovt" : "wk-dt"\}/);
-  assert.match(folderSrc, /<Show when=\{!props\.phone\}>\s*<header class="wk-dh">/);
+  // A sub-wiki's: the header holds the overview's summary alone there, and is left out where there is none.
+  assert.match(folderSrc, /<Show when=\{!props\.phone \|\| summary\(\)\}>\s*<header class="wk-dh">\s*<Show when=\{!props\.phone\}>\s*<Trail /);
   // The search field is 44px on the phone.
   assert.match(flat, /\.wk\.wk-ph \.wk-search input,[^{]*\{height:44px\}/);
 });
 
-test("Wiki 6: Edit is first under More on the phone, Show in the sub-wiki after the pin, About this doc at the end", () => {
+test("Wiki 6: Edit is first under More on the phone (and in a pane too narrow for it), Show in the sub-wiki after the pin, About this doc at the end", () => {
   const more = wiki.slice(wiki.indexOf("const moreItems"), wiki.indexOf("const onMore"));
   const order = ['value: "edit"', 'value: "history"', 'value: "pin"', 'value: "show"', 'value: "move"', 'value: "verify"', 'value: "flag"', 'value: "archive"'].map((v) => more.indexOf(v));
   assert.ok(order.every((i) => i >= 0), "every item is there");
   assert.deepEqual([...order].sort((a, b) => a - b), order, "in the spec's order");
-  assert.match(more, /if \(phone\(\) && !p\.archived\) items\.push\(\{ value: "edit", label: "Edit"/);
+  assert.match(more, /if \(\(phone\(\) \|\| !layout\(\)\.edit\) && !p\.archived\) items\.push\(\{ value: "edit", label: "Edit"/);
   assert.match(more, /label: "Move to", sub: fixed \? "Rules stays at the top" : undefined, disabled: off \|\| fixed/);
   assert.match(more, /if \(phone\(\) && folderOf\(s\)\) items\.push\(\{ value: "show", label: `Show in \$\{subName\(folderOf\(s\)\)\}`/);
   assert.match(wiki, /<h3 id="wk-abt">\{props\.title \?\? "About this doc"\}<\/h3>/);
   assert.match(wiki, /<Show when=\{props\.phone\}>\s*<About page=\{p\(\)\} rules=\{projectOnly\(props\.scope\)\} \/>/);
-  for (const dt of ["Place", "Changed", "Pinned"]) assert.match(wiki, new RegExp(`<dt>${dt}</dt>`));
+  for (const dt of ["Place", "Updated", "Updated by", "Pinned"]) assert.match(wiki, new RegExp(`<dt>${dt}</dt>`));
   assert.equal(W.placeWords("runbooks/recovery").shown, "Runbooks, Recovery");
 });
 
@@ -782,9 +789,9 @@ test("Review 2 folds: an archived overview stays reachable, its state sits under
   const more = W.subWikiMore({ folder: "runbooks", movable: false, overview: { archived: true, version: 3 }, online: true, history: false, about: false });
   assert.ok(more.some((l) => l !== "-" && l.label === "Unarchive the overview"));
   assert.ok(!more.some((l) => l !== "-" && l.label === "Write an overview"), "never a second overview over an archived one");
-  // M-b: under the sub-wiki's header, before its lead, as a quiet line.
+  // M-b: under the sub-wiki's header, which holds its lead, as a quiet line.
   assert.match(wiki, /status=\{\s*<Show when=\{overviewPage\(\)\}>\s*\{\(ov\) => \(\s*<div class="wk-ovst">/);
-  assert.match(folderSrc, /<\/header>\s*<\/Show>\s*\{props\.status\}\s*<Show when=\{str\(index\(\)\?\.summary\)\}>/);
+  assert.match(folderSrc, /<bdi>\{str\(index\(\)\?\.summary\)\}<\/bdi>[\s\S]{0,300}<\/header>\s*<\/Show>\s*\{props\.status\}/);
   assert.match(flat, /\.wk \.wk-ovst\{display:grid;grid-template-columns:minmax\(0,1fr\);gap:8px;min-width:0;margin:0 0 8px\}/);
   assert.match(flat, /\.wk \.wk-ovst>\.wk-note\{[^}]*background:none;color:var\(--u-text-2\)/);
   // M-c: the empty state waits for the copy.

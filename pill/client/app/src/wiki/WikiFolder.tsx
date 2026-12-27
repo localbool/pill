@@ -8,12 +8,12 @@
 // folds the middle ones into one "…" button that opens them as a menu. A page at the top has none; the phone draws
 // none (Back says it).
 //
-// The sub-wiki's screen: the trail, the name as the title, the overview page's summary, then "Sub-wikis" (rows 48px:
-// the name over what it holds and a chevron) and "Docs" (rows 48px: the title over the summary, the marks at the
-// end), then, under a 1px rule, the overview page's words. On the phone the bar names it, so the body starts with the
-// summary and no rule stands over the overview's words; rows are 56px.
+// The sub-wiki's screen: the trail, the name as the title, the overview page's summary and what it holds ("2 docs,
+// 1 sub-wiki"), then "Sub-wikis" (rows 48px: the name over what it holds and a chevron) and "Docs" (rows 48px: the
+// title over the summary, the marks at the end), then, under a 1px rule, the overview page's words. On the phone the
+// bar names it, so the body starts with the summary and no rule stands over the overview's words; rows are 56px.
 
-import { For, Show } from "solid-js";
+import { For, Show, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Menu } from "../kit/Menu";
@@ -25,6 +25,34 @@ import { WikiBody } from "./WikiBody";
 import { land } from "./WikiMove";
 import { FOLDER_INDEX, FRESHNESS_WORDS, PLAYBOOKS, folderIndex, freshness, holdsWords, isRules, listedPages, subName, trailOf, withoutTitle } from "./words";
 import type { Folder, FolderFacts, Freshness } from "./words";
+
+/** Hears of the pane's own heading: `drawn` as it is drawn, then false as it goes. */
+export type OnHead = (el: HTMLElement, drawn: boolean) => void;
+
+/**
+ * A pane's own heading, told to the bar, which names the doc only while this is out of sight. A component of its own, so
+ * its going is heard as the heading itself goes (a ref registers no cleanup: ref-scope.test.mjs). `id`: a doc's or a
+ * sub-wiki's name, which takes the focus as it opens; the editor's has none.
+ */
+export function PaneHead(props: { id?: string; class?: string; onHead: OnHead; children: JSX.Element }): JSX.Element {
+  let mine: HTMLElement | undefined;
+  onCleanup(() => {
+    if (mine) props.onHead(mine, false);
+  });
+  return (
+    <h2
+      id={props.id}
+      class={props.class}
+      tabindex={props.id ? "-1" : undefined}
+      ref={(el) => {
+        mine = el;
+        props.onHead(el, true);
+      }}
+    >
+      {props.children}
+    </h2>
+  );
+}
 
 /** A link that opens a sub-wiki's screen: an address (so a new tab opens it too), and in place. */
 export function FolderLink(props: { scope: WikiScope; folder: string; class?: string; children: JSX.Element; current?: boolean; title?: string; label?: string; onOpen?: () => void; id?: string }): JSX.Element {
@@ -159,6 +187,7 @@ export function SubWiki(props: {
   phone: boolean;
   /** The overview page's own state (its note, its history or About), drawn under the header. */
   status?: JSX.Element;
+  onHead: OnHead;
   onNew: (folder: string) => void;
   onCreate: (slug: string) => void;
   onPick: (slug: string) => void;
@@ -174,6 +203,12 @@ export function SubWiki(props: {
   const known = () =>
     !!props.folder || (projectOnly(props.scope) && props.path === PLAYBOOKS) || !props.path || !props.loaded() || props.pages().some((p) => p.slug === `${props.path}/${FOLDER_INDEX}`);
   const empty = () => !subs().length && !listed().length;
+  const summary = () => str(index()?.summary);
+  /** What it holds, as its rows are counted; empty at the top, and where it holds nothing (the empty state says so). */
+  const holds = () => {
+    const f = props.path ? props.facts.get(props.path) : undefined;
+    return f && (f.pages || f.folders) ? holdsWords(f) : "";
+  };
 
   return (
     <Show
@@ -188,20 +223,28 @@ export function SubWiki(props: {
       }
     >
       <article class="wk-doc wk-ov" aria-labelledby="wk-ovt">
-        <Show when={!props.phone}>
+        {/* The phone's bar holds the name and its Back the trail, so there the summary is the whole header. */}
+        <Show when={!props.phone || summary()}>
           <header class="wk-dh">
-            <Trail scope={props.scope} path={props.path} />
-            <h2 id="wk-ovt" tabindex="-1">
-              {name()}
-            </h2>
+            <Show when={!props.phone}>
+              <Trail scope={props.scope} path={props.path} />
+              <PaneHead id="wk-ovt" onHead={props.onHead}>
+                {name()}
+              </PaneHead>
+            </Show>
+            <Show when={summary()}>
+              <p class="wk-sum">
+                <bdi>{str(index()?.summary)}</bdi>
+              </p>
+            </Show>
+            <Show when={!props.phone && holds()}>
+              <p class="wk-dm num" data-find-skip="">
+                {holds()}
+              </p>
+            </Show>
           </header>
         </Show>
         {props.status}
-        <Show when={str(index()?.summary)}>
-          <p class="wk-sum">
-            <bdi>{str(index()!.summary)}</bdi>
-          </p>
-        </Show>
         {/* Only once the copy has caught up: a deep link never flashes "No docs here yet" while it loads (Review 2, M-c). */}
         <Show when={props.loaded() && empty() && props.path}>
           <div class="wk-empty wk-sempty">
