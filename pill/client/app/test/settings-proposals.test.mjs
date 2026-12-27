@@ -415,7 +415,9 @@ test("a page opened from far down another starts at its top, whatever its area; 
   try {
     for (const frame of ["desktop", "iPad", "phone"]) {
       await frameAs(frame);
-      // From one page to every other, each time from its foot.
+      // From one page to every other, each time from its foot. (Skills first: the frame before ended on General, far down,
+      // and the page already on show stays where it is.)
+      await open("skills", "Skills");
       let far = 0;
       for (const [path, title] of [["general", "General"], [`projects/${cobalt}`, "Cobalt"], [`projects/${notes}`, "Field notes"], ["agents", "Agents"], ["models", "Models"], ["models/prices", "Model prices"], ["notifications", "Notifications"], ["voice", "Voice"], ["places", "Places"], ["integrations", "Integrations"], ["updates", "Updates"], ["memory", "Memory"], ["devices", "Devices"], ["general", "General"]]) {
         await open(path, title);
