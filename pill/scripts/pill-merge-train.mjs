@@ -1912,7 +1912,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/integrations/telegram/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/integration_manifest.rs"]],
   ["pill/plugins/integrations/todoist/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_suggest.rs"]],
   ["pill/plugins/integrations/uber/pill-plugin.json", ["pill/crates/hub/tests/integration_subscriptions.rs"]],
-  ["pill/plugins/integrations/vdirsyncer/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
+  ["pill/plugins/integrations/vdirsyncer/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/wacli/", ["pill/crates/plugin/tests/tier_runtime.rs"]],
   ["pill/plugins/integrations/wacli/pill-plugin.json", ["pill/crates/hub/tests/integration_subscriptions.rs"]],
   ["pill/plugins/integrations/your-browser/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/a3b2_profiles.rs"]],
@@ -1942,6 +1942,9 @@ export const RUNTIME_READS_LEFT_TO_CI = Object.freeze([
   // is RUNTIME_READS'.
   ["pill/plugins", "*", "the built-in catalog, read whole"],
   ["pill/plugins/integrations", "*", "the built-in integrations, read whole"],
+  ["pill/client/app/src/settings/integrations/roster.gen.ts", ["pill/crates/hub/src/integrations.rs"], "written from every built-in's manifest, so as they are"],
+  // Joined with install.sh and install.ps1 alone, which COMPILED_IN_ELSEWHERE plans pill-release for.
+  ["pill/scripts", ["pill/crates/release/tests/cli.rs"], "the installers' folder"],
   // A root joined with a computed path or walked whole: no one file to plan it for.
   ["", ["crates/harness/tests/harness_contracts.rs", "crates/harness/tests/harness_smoke_live.rs", "pill/crates/node/tests/brand_guard.rs"], "the repository, walked or joined with a computed path"],
   ["pill", ["pill/crates/hub/tests/tools/telemetry.rs", "pill/crates/plugin/tests/schema_validation.rs"], "pill/, walked or joined with a computed path"],
