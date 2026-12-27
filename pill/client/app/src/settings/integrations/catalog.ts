@@ -278,6 +278,7 @@ export function toEntry(m: RawManifest): Entry | null {
     setup: m.auth ?? {},
     setupNote: m.setup_note,
     setupUrl: m.setup_url,
+    setupLabel: m.setup_label,
     setupSteps: (m.setup_steps ?? []).map((s) => s.text).filter(Boolean),
     setupStepItems: (m.setup_steps ?? []).filter((s) => !!s.text).map((s) => ({ text: s.text, ...(s.copy ? { copy: s.copy } : {}), ...(s.url ? { url: s.url } : {}) })),
     plugin: tier === "plugin",

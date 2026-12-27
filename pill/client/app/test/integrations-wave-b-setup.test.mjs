@@ -2300,11 +2300,25 @@ test("the same values and a new token: the hub skips the values, and the token i
 /** What a hub's catalog says of a shipped integration (`catalog_entry`, hub/src/integrations.rs): its manifest's own `profiles` among it, with nothing the roster works out. */
 function hubSays(id) {
   const m = JSON.parse(readFileSync(resolve(SRC, `../../../plugins/integrations/${id}/pill-plugin.json`), "utf8"));
-  return { id, manifest_id: m.id, name: m.name, display_name: m.display_name ?? null, summary_line: m.summary, category: m.category, subcategory: m.subcategory, is_builtin: true, official_remote_mcp: null, auth: m.auth, profiles: m.profiles, runtime: { mode: m.runtime.mode, command: m.runtime.command, tiers: m.runtime.capability_tiers, os_support: m.runtime.os_support }, setup_note: m.setup_note ?? null };
+  return { id, manifest_id: m.id, name: m.name, display_name: m.display_name ?? null, summary_line: m.summary, category: m.category, subcategory: m.subcategory, is_builtin: true, official_remote_mcp: null, auth: m.auth, profiles: m.profiles, runtime: { mode: m.runtime.mode, command: m.runtime.command, tiers: m.runtime.capability_tiers, os_support: m.runtime.os_support }, setup_note: m.setup_note ?? null, setup_url: m.setup_url ?? null, setup_label: m.setup_label ?? null };
 }
 const hubManifests = (id) => HUB.readCatalogAnswer({ entries: [hubSays(id)], node_capabilities: {} }).manifests;
 /** An integration's entry as a connected app has it: the hub's word laid over the bundled roster's. */
 const connected = (id) => C.toEntry(HUB.mergeManifests(BUNDLED_MANIFESTS, hubManifests(id))[0]);
+
+test("a setup page's label comes with its page: the hub's, else the roster's for that same page alone", () => {
+  const label = (says) => {
+    const { setup_url: _u, setup_label: _l, ...rest } = hubSays("proxmox");
+    const { manifests } = HUB.readCatalogAnswer({ entries: [{ ...rest, ...says }], node_capabilities: {} });
+    return C.toEntry(HUB.mergeManifests(BUNDLED_MANIFESTS, manifests)[0]).setupLabel;
+  };
+  const { setup_url: page, setup_label: named } = hubSays("proxmox");
+  assert.ok(page && named);
+  assert.equal(connected("proxmox").setupLabel, named);
+  assert.equal(label({ setup_url: page, setup_label: "Another guide" }), "Another guide", "the hub's word wins");
+  assert.equal(label({ setup_url: page }), named, "a hub from before labels, at the same page");
+  assert.equal(label({ setup_url: "https://example.com/other" }), undefined, "its own page is never called by the roster's label");
+});
 
 /**
  * A first sign-in of `entry` by `way`, tried once for each of `tries` (what is typed, the level picked, the secrets,

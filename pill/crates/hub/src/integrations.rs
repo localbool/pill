@@ -6381,6 +6381,7 @@ pub fn catalog_entry(entry: &Entry) -> Value {
         "upstream_repo": at("upstream_repo"),
         "icon": at("icon"),
         "setup_url": at("setup_url"),
+        "setup_label": at("setup_label"),
         "setup_note": at("setup_note"),
         "setup_steps": at("setup_steps"),
     })
@@ -12984,6 +12985,9 @@ pub(crate) mod tests {
         let manifest = &catalog.get("aws").unwrap().manifest;
         assert_eq!(aws["runtime"]["per_machine"], json!(manifest.runtime.per_machine()));
         assert_eq!(aws["runtime"]["proxy_opt_in"], json!(manifest.runtime.proxy_allowed()));
+        let proxmox = catalog_entry(catalog.get("proxmox").unwrap());
+        assert_eq!(proxmox["setup_label"], "Proxmox API token guide");
+        assert!(aws["setup_label"].is_null(), "a page its site says enough of has none");
         let docker = catalog_entry(catalog.get("docker").unwrap());
         assert!(docker["runtime"]["per_machine"].is_boolean() && docker["runtime"]["proxy_opt_in"].is_boolean());
         assert!(aws["install"]["version"].is_string());
@@ -12992,7 +12996,7 @@ pub(crate) mod tests {
         let notion = catalog_entry(catalog.get("notion").unwrap());
         assert!(notion["official_remote_mcp"].as_str().is_some_and(|url| url.starts_with("https://")), "{notion}");
         let keys: Vec<&str> = aws.as_object().unwrap().keys().map(String::as_str).collect();
-        for key in ["id", "manifest_id", "name", "display_name", "summary_line", "category", "subcategory", "aliases", "tags", "about", "instead", "auth", "install", "runtime", "profiles", "triggers", "quick_examples", "official_remote_mcp", "agent_managed_node", "is_builtin", "program", "tier", "license", "upstream_repo", "icon", "setup_url", "setup_note", "setup_steps"] {
+        for key in ["id", "manifest_id", "name", "display_name", "summary_line", "category", "subcategory", "aliases", "tags", "about", "instead", "auth", "install", "runtime", "profiles", "triggers", "quick_examples", "official_remote_mcp", "agent_managed_node", "is_builtin", "program", "tier", "license", "upstream_repo", "icon", "setup_url", "setup_label", "setup_note", "setup_steps"] {
             assert!(keys.contains(&key), "{key}");
         }
         assert_eq!(secret_names(catalog.get("aws").unwrap(), None), [("secret_access_key".to_owned(), "AWS_SECRET_ACCESS_KEY".to_owned()), ("session_token".to_owned(), "AWS_SESSION_TOKEN".to_owned())].into());

@@ -395,6 +395,25 @@ test("the setup page is linked only where the member connects to a brand, never 
   assert.ok(steps("kicad").includes("www.kicad.org"), "its page is in the step that opens it");
 });
 
+test("the setup page's link says what opens where the manifest names it, else its site", () => {
+  const link = (e, form) => byTag(guide(e, form), "a").filter((a) => a.props.class.includes("guide-u")).map((a) => words(a.kids));
+  const proxmox = byId("proxmox");
+  assert.deepEqual(link(proxmox), ["Proxmox API token guide"], "on its page");
+  assert.deepEqual(link(proxmox, formOf(waysOf(proxmox)[0])), ["Proxmox API token guide"], "on its sheet");
+  assert.deepEqual(link({ ...proxmox, setupLabel: undefined }), ["Open pve.proxmox.com"], "an older hub's, with no label");
+  assert.deepEqual(link(byId("contabo")), ["Open my.contabo.com"]);
+  // The whole address stays on hover, whatever the link says.
+  assert.equal(byTag(guide(proxmox), "a")[0].props.href, proxmox.setupUrl);
+  assert.equal(byTag(byTag(guide(proxmox), "a")[0].kids, "span")[0].props.title, proxmox.setupUrl);
+  // A label never makes a link of a tool's own page (the owner's rule).
+  assert.equal(byId("flighty").setupLabel, "Flighty token guide");
+  assert.deepEqual(link(byId("flighty")), []);
+  // A member's own plugin says where it goes first, whatever its label claims.
+  const own = { plugin: true, setupUrl: "https://www.example.com/keys", setupStepItems: [], setupLabel: "Your bank" };
+  assert.deepEqual(link(own), ["example.com · Your bank"]);
+  assert.deepEqual(link({ ...own, setupLabel: undefined }), ["Open example.com"]);
+});
+
 test("the sheet draws the guide over the fields, and never while listing ways, done, or with its machine gone", () => {
   const sheet = source(`${DIR}/SetupSheet.tsx`);
   assert.match(sheet, /const guide = \(\) => \(listing\(\) \|\| stage\(\) === "done" \|\| gone\(\)[^?]*\? "" : guideOnSheet\(e, wayOf\(provider\(\)\), /);

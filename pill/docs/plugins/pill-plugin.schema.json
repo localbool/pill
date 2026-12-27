@@ -6773,6 +6773,7 @@
           "about",
           "instead",
           "setup_url",
+          "setup_label",
           "setup_note",
           "setup_steps",
           "tips",
@@ -6841,6 +6842,13 @@
               "pattern": "^[.?!]$|^\\S.*[.?!]$"
             }
           ]
+        },
+        "setup_label": {
+          "description": "What the link to `setup_url` says, where its site alone does not tell what opens (\"Proxmox API token guide\"): a noun phrase of at most 40 characters. Left out, the link says \"Open \" and the page's site.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$"
         },
         "instead": {
           "description": "The entry this one is taken for. `says` is a sentence that stops before that entry's name (\"To give agents a browser of their own instead, use\"); the page and the sheet end it with the name, as the link to its page. `id` is another integration, never this one.",

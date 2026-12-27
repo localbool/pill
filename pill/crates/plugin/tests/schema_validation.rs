@@ -2351,6 +2351,11 @@ fn the_catalog_and_sign_in_contract_refuse_what_they_should() {
         m["about"] = json!("It starts with none of your sign-ins.");
         m["instead"] = json!({ "id": "dev.example.other", "says": "To use your own instead, use" });
     });
+    cases.valid("words for the setup page's link", template(), |m| m["setup_label"] = json!("Token guide"));
+    cases.refused("a setup link with nothing to say", template(), |m| m["setup_label"] = json!(""), "/setup_label", "minLength");
+    cases.refused("a setup link past 40 characters", template(), |m| m["setup_label"] = json!("x".repeat(41)), "/setup_label", "maxLength");
+    cases.refused("a setup link with a space at its end", template(), |m| m["setup_label"] = json!("Token guide "), "/setup_label", "pattern");
+    cases.refused("a setup link on two lines", template(), |m| m["setup_label"] = json!("Token\nguide"), "/setup_label", "pattern");
     cases.refused("an about with no stop", template(), |m| m["about"] = json!("It starts with none of your sign-ins"), "/about", "pattern");
     cases.refused("an about past 120 characters", template(), |m| m["about"] = json!(format!("{}.", "x".repeat(120))), "/about", "maxLength");
     cases.refused("an instead with no id", template(), |m| m["instead"] = json!({ "says": "Use" }), "/instead", "required");

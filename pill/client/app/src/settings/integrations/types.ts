@@ -201,6 +201,7 @@ export interface RawManifest {
   binary_name?: string;
   setup_note?: string;
   setup_url?: string;
+  setup_label?: string;
   setup_steps?: Array<{ text: string; copy?: string; url?: string }>;
   tips?: Array<{ title: string; text: string }>;
   /** The folder it was read from (the bundled roster's), which is its catalog id. */
@@ -311,6 +312,8 @@ export interface Entry {
   setupNote?: string;
   /** Its setup page, as written: checked where it is drawn (`setupHref`). */
   setupUrl?: string;
+  /** What the link to it says, where its site does not tell what opens. */
+  setupLabel?: string;
   setupSteps: string[];
   /** The same steps with what each gives to copy and the page it opens, for the sign-in sheet's numbered guide. */
   setupStepItems: SetupStepItem[];

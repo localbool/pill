@@ -797,6 +797,12 @@ fn only_what_pill_ships_may_say_it_is_built_in_or_wear_a_badge() {
     set(&mut no_setup, &["built_in"], json!(true));
     remove(&mut no_setup, &["setup_url"]);
     says(&wrong(no_setup), "setup_url");
+    let mut labelled = cli_manifest();
+    set(&mut labelled, &["setup_label"], json!("Token guide"));
+    assert_eq!(parse(labelled.clone()).check(None, false), Ok(()));
+    assert_eq!(parse(labelled.clone()).setup_label.as_deref(), Some("Token guide"));
+    remove(&mut labelled, &["setup_url"]);
+    says(&wrong(labelled), "give both or neither");
 }
 
 #[test]
@@ -828,6 +834,10 @@ fn the_header_is_checked() {
         (&["icon"], json!("/etc/icon.svg"), "not an SVG file in the package"),
         (&["icon"], json!("icon.png"), "not an SVG file in the package"),
         (&["setup_url"], json!("http://example.com"), "https://"),
+        (&["setup_label"], json!(" "), "setup_label is empty"),
+        (&["setup_label"], json!("Token guide "), "setup_label starts or ends with a space"),
+        (&["setup_label"], json!("x".repeat(41)), "setup_label is longer than 40"),
+        (&["setup_label"], json!("Token\nguide"), "setup_label is one line"),
         (&["license"], json!(""), "license is empty"),
         (&["license"], json!("MIT; rm -rf"), "SPDX"),
         (&["upstream_repo"], json!("git://github.com/x/y"), "upstream_repo"),
@@ -6843,6 +6853,7 @@ fn flighty_runs_vetted_mirror_over_stdio_read_only() {
     assert!(note.contains("never send it to Flighty support") && note.contains("no web sign-in or official API"), "{note}");
     assert!(!flighty.agent_hints.recommend_when.as_deref().unwrap().contains("connections"));
     assert_eq!(flighty.setup_url.as_deref(), Some("https://github.com/swiftyspiffy/flighty-mcp/blob/71e6c258e9485599c93b424d909f5642b1d7aee0/README.md#1-get-your-flighty-token"), "the token guide, pinned to the audited commit");
+    assert_eq!(flighty.setup_label.as_deref(), Some("Flighty token guide"));
     let jwt = regex::Regex::new(pasted.secrets[0].pattern.as_deref().unwrap()).unwrap();
     assert!(jwt.is_match("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln-_x"));
     for pasted in ["", "eyJ...", "Current token: a.b.c", "\"a.b.c\"", " a.b.c", "a.b.c ", "a.b", "a.b.c.d", "a.b.c\n"] {

@@ -1,10 +1,10 @@
 // Settings → Integrations: how an integration is set up, in its manifest's own words (`setup_note`, `setup_url`,
 // `setup_steps`). One flat panel, the same over the sign-in sheet's fields and on the page of one not connected yet: the
-// line, then its steps folded under a pill toggle beside the way to its page. That page is linked only where the member
-// connects to somebody's service (a brand's own page: Stripe, GitHub), never a tool's repository or manual (`guideLink`,
-// the owner's rule). An address is a link only where it is one to send a member to (`setupHref`); a step whose address is
-// not keeps its words. A sign-in with the member's own app
-// has its steps in its own body, beside the redirect address they need (SetupKinds.tsx): the sheet draws none here then
+// line, then its steps folded under a pill toggle beside the way to its page, by its `setup_label`, else its site. That
+// page is linked only where the member connects to somebody's service (a brand's own page: Stripe, GitHub), never a
+// tool's repository or manual (`guideLink`, the owner's rule). An address is a link only where it is one to send a
+// member to (`setupHref`); a step whose address is not keeps its words. A sign-in with the member's own app has its
+// steps in its own body, beside the redirect address they need (SetupKinds.tsx): the sheet draws none here then
 // (`hasInlineSetupGuide`).
 
 import { For, Show } from "solid-js";
@@ -17,7 +17,7 @@ import { caughtSteps, caughtWords } from "../oauthCapture";
 import { brokered, count, hubSignIn, linkLabel, pastesCode, setupHref } from "./catalog";
 import type { Entry, RawWay } from "./types";
 
-type Guided = Pick<Entry, "setupNote" | "setupUrl" | "setupStepItems"> & Partial<Pick<Entry, "plugin">> & Branded;
+type Guided = Pick<Entry, "setupNote" | "setupUrl" | "setupStepItems"> & Partial<Pick<Entry, "plugin" | "setupLabel">> & Branded;
 /** What says whose page a setup page is. Left out, nothing is known against it. */
 type Branded = Partial<Pick<Entry, "id" | "name" | "auth" | "runs">>;
 
@@ -59,8 +59,14 @@ export function guideOnSheet(e: Guided, way: RawWay, at: { working: boolean; bef
   return guided(e, formLinks) ? "whole" : "";
 }
 
-/** Where a link goes, by its site: "Open docs.stripe.com". */
-const openSays = (href: string): string => `Open ${linkLabel(href).host.replace(/^www\./, "")}`;
+/** Where a link goes: "docs.stripe.com". */
+const site = (href: string): string => linkLabel(href).host.replace(/^www\./, "");
+const openSays = (href: string): string => `Open ${site(href)}`;
+/**
+ * The setup page's link, in the manifest's words where it has some. A member's own plugin says its site first, so a
+ * label, however long, never hides where it goes.
+ */
+export const pageSays = (e: Partial<Pick<Entry, "plugin" | "setupLabel">>, href: string): string => (!e.setupLabel ? openSays(href) : e.plugin ? `${site(href)} · ${e.setupLabel}` : e.setupLabel);
 
 /** An address as a link, or "" where it is not safe or the form under the guide links to it already (`formLinks`). */
 function pageLink(url: string | undefined, formLinks: readonly string[]): string {
@@ -166,7 +172,7 @@ export function SetupGuide(props: { entry: Guided; formLinks?: readonly string[]
             <Show when={link()}>
               {(href) => (
                 <OutLink class="um-int-setup-guide-l um-int-setup-guide-u" href={href()}>
-                  <span title={href()}>{openSays(href())}</span>
+                  <span title={href()}>{pageSays(props.entry, href())}</span>
                 </OutLink>
               )}
             </Show>

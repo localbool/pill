@@ -77,6 +77,8 @@ pub const VAULT_TTL_DEFAULT_SECS: u64 = 3_600;
 /// The longest `display_name`, in characters: a noun phrase that still
 /// reads after "Add", "Remove" and "Let Atlas use".
 pub const DISPLAY_NAME_MOST: usize = 26;
+/// The longest `setup_label`, the words of the setup page's link.
+pub const SETUP_LABEL_MOST: usize = 40;
 /// The most `aliases`, and the longest one, in characters.
 pub const ALIASES_MOST: usize = 12;
 pub const ALIAS_MOST: usize = 32;
@@ -4394,6 +4396,10 @@ pub struct IntegrationManifest {
     pub instead: Option<IntegrationInstead>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_url: Option<String>,
+    /// What the link to `setup_url` says ("Proxmox API token guide"): at most
+    /// [`SETUP_LABEL_MOST`] characters. Left out, it names the page's site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_note: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -5262,8 +5268,8 @@ fn check_agent_managed_node(node: &AgentManagedNodeHint, wrong: &mut Vec<String>
     }
 }
 
-/// One line agents read: nonblank, no space or byte order mark at either
-/// end, at most `most` characters, and no newline or control character.
+/// One line agents or members read: nonblank, no space or byte order mark at
+/// either end, at most `most` characters, and no newline or control character.
 fn check_hint_line(field: &str, text: &str, most: usize, wrong: &mut Vec<String>) {
     if text.trim().is_empty() {
         wrong.push(format!("{field} is empty"));
@@ -5772,6 +5778,12 @@ impl IntegrationManifest {
             tips: &self.tips,
         }
         .check("integration", package_dir, allow_built_in, &mut wrong);
+        if let Some(label) = &self.setup_label {
+            check_hint_line("setup_label", label, SETUP_LABEL_MOST, &mut wrong);
+            if self.setup_url.is_none() {
+                wrong.push("setup_label names the page `setup_url` opens: give both or neither".into());
+            }
+        }
         if self.built_in && self.icon.as_deref().is_none_or(|icon| icon.trim().is_empty()) {
             wrong.push("a built-in integration names its icon (`icon`, an SVG file in the package)".into());
         }

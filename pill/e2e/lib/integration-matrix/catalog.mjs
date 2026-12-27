@@ -281,12 +281,13 @@ const ONE_CLICK_HINTS = [
   ["copy a key from a settings page", /\b(copy|paste|create) (an? |your )?(api |personal |access )?(key|token)\b/i],
 ];
 
-/** Words a manifest shows a member: its summary, about, setup note and steps, and every secret's and field's label and note. */
+/** Words a manifest shows a member: its summary, about, setup link, note and steps, and every secret's and field's label and note. */
 export function memberText(raw) {
   const parts = [];
   const push = (where, s) => typeof s === "string" && s.trim() && parts.push({ where, text: s });
   push("summary", raw.summary);
   push("about", raw.about);
+  push("setup_label", raw.setup_label);
   push("setup_note", raw.setup_note);
   for (const [i, s] of (raw.setup_steps ?? []).entries()) push(`setup_steps[${i}]`, typeof s === "string" ? s : (s?.text ?? s?.title ?? s?.body));
   const ways = raw.auth?.providers?.length ? raw.auth.providers : [raw.auth ?? {}];

@@ -249,7 +249,7 @@ export function accountFields(m) {
 
 function trim(m, folder) {
   const rt = m.runtime ?? {};
-  const out = pick(m, ["id", "name", "display_name", "summary", "about", "instead", "aliases", "tags", "category", "subcategory", "tier", "license", "upstream_repo", "binary_name", "setup_note", "setup_url", "setup_steps", "tips"]);
+  const out = pick(m, ["id", "name", "display_name", "summary", "about", "instead", "aliases", "tags", "category", "subcategory", "tier", "license", "upstream_repo", "binary_name", "setup_note", "setup_url", "setup_label", "setup_steps", "tips"]);
   out.folder = folder;
   out.runtime = pick(rt, ["mode", "command", "remote_mcp_url", "os_support", "execution_locality", "capability_tiers", "per_machine", "proxy_allowed", "proxy_opt_in", "proxy_max_tier"]);
   // How the program gets onto a machine, by its strategy alone: what "Version" says of it (`versionSays`).

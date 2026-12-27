@@ -111,6 +111,7 @@ export interface CatalogEntryWire {
   upstream_repo?: string | null;
   icon?: string | null;
   setup_url?: string | null;
+  setup_label?: string | null;
   setup_note?: string | null;
   setup_steps?: Array<{ text: string; copy?: string; url?: string }> | null;
   /**
@@ -189,6 +190,7 @@ export function manifestOfEntry(e: CatalogEntryWire): RawManifest | null {
     binary_name: opt(e.program),
     setup_note: opt(e.setup_note),
     setup_url: opt(e.setup_url),
+    setup_label: opt(e.setup_label),
     setup_steps: opt(e.setup_steps),
     runtime: {
       mode: rt.mode,
@@ -369,7 +371,8 @@ const slugOf = (m: RawManifest): string => m.folder || m.id.replace(/^dev\.pill\
  * flows (a hub from before Google Cloud signed in with a Google account still asks for its key), the hub's `auth` is
  * taken whole: nothing of the roster's flow is that hub's to run. A way's `permissions` (what each level lets agents do, in
  * words) a hub from before them leaves out are the roster's, for the way of the same id. `profiles.account_fields` is the
- * hub's where it says it (it refuses by that very list), else the roster's: a hub from before never says it.
+ * hub's where it says it (it refuses by that very list), else the roster's: a hub from before never says it. `setup_label` names
+ * the page `setup_url` opens, so the roster's is kept only where the hub's page is the same one.
  */
 export function mergeManifests(bundled: readonly RawManifest[], hub: readonly RawManifest[]): RawManifest[] {
   const base = new Map(bundled.map((m) => [slugOf(m), m]));
@@ -388,7 +391,9 @@ export function mergeManifests(bundled: readonly RawManifest[], hub: readonly Ra
     // A service of several hosted servers (Google Workspace's nine) names no one address in its manifest; the hub gives
     // its first server's (Gmail's), which is not where the service runs.
     if (b.tier === "official_remote_mcp" && !b.runtime?.remote_mcp_url) delete runtime.remote_mcp_url;
-    return { ...said(b), ...said(h), runtime, ...(auth ? { auth } : {}), ...(account ? { profiles: { ...(h.profiles ?? b.profiles), account_fields: account } } : {}) } as RawManifest;
+    const { setup_label: named, ...rest } = b;
+    const label = h.setup_label ?? (h.setup_url && h.setup_url !== b.setup_url ? undefined : named);
+    return { ...said(rest), ...said(h), ...(label ? { setup_label: label } : {}), runtime, ...(auth ? { auth } : {}), ...(account ? { profiles: { ...(h.profiles ?? b.profiles), account_fields: account } } : {}) } as RawManifest;
   });
 }
 
