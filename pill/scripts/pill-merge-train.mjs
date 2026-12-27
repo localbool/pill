@@ -1955,7 +1955,7 @@ export const RUNTIME_READS_LEFT_TO_CI = Object.freeze([
   ["pill/plugins/integrations", "*", "the built-in integrations, read whole"],
   ["pill/client/app/src/settings/integrations/roster.gen.ts", ["pill/crates/hub/src/integrations.rs"], "written from every built-in's manifest, so as they are"],
   // Joined with install.sh and install.ps1 alone, which COMPILED_IN_ELSEWHERE plans pill-release for.
-  ["pill/scripts", ["pill/crates/release/tests/cli.rs"], "the installers' folder"],
+  ["pill/scripts", ["pill/crates/release-sign/tests/console.rs", "pill/crates/release/tests/cli.rs"], "the installers' folder"],
   // A root joined with a computed path or walked whole: no one file to plan it for.
   ["", ["crates/harness/tests/harness_contracts.rs", "crates/harness/tests/harness_smoke_live.rs", "pill/crates/node/tests/brand_guard.rs"], "the repository, walked or joined with a computed path"],
   ["pill", ["pill/crates/hub/tests/tools/telemetry.rs", "pill/crates/plugin/tests/schema_validation.rs"], "pill/, walked or joined with a computed path"],
