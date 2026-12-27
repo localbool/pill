@@ -6,7 +6,9 @@
 //   - what the page starts with stands 10px to 16px under the deck: clear of it, and never pushed further than it needs;
 //   - a pane wide enough to hold the deck beside its column moves nothing;
 //   - under a status bar (24px, an iPad's; 59px, a phone's) and offline (the strip under the header) it holds the same;
-//   - a toast that goes, an Undo's on the phone too, moves nothing; the toast gone, each page is back where it was.
+//   - a toast that goes, an Undo's on the phone too, moves nothing; the toast gone, each page is back where it was;
+//   - Home at every reading width, and Settings' wide page (Integrations), beside the deck or under it;
+//   - a page already scrolled holds still as such a toast comes, grows and goes (kit/toastScrollHold.ts), frame by frame.
 //
 // TOAST_CLEAR_SHOTS=<dir> writes the pictures (Home, Inbox, Settings > General and the rest, each view, Dark and Light).
 //
@@ -17,7 +19,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openApp, PHONE_MAX } from "./browser.mjs";
+import { demoAtRest, openApp, PHONE_MAX } from "./browser.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const read = (p) => readFileSync(join(SRC, p), "utf8");
@@ -50,6 +52,11 @@ test("toast-clear.css: the pane decides, a toast that stays alone is read, and t
   assert.ok(eased.length >= 5, `the surfaces ease (${eased.length})`);
   for (const s of eased) assert.ok(still[1].includes(s.trim()), `${s} holds still with less motion`);
   assert.match(read("main.tsx"), /import "\.\/design\/toast-clear\.css";/);
+  // What a scrolled page holds still for is what is spaced here, the surfaces whose tabs or rail stand outside the
+  // scroller aside: one added here alone, or renamed, fails.
+  const spaced = css.match(/html\[data-u-toast-persistent="1"\] :is\((.*)\)\{--tc-pad:/)[1];
+  const outside = [".app.phn>.rail", ".mbi-page>.u-body>.mbi-body", ".ih-page>.u-body>.ih-body"];
+  assert.equal(read("kit/toastScrollHold.ts").match(/const SPACED = "([^"]+)"/)[1], spaced.split(/,(?![^(]*\))/).filter((s) => !outside.includes(s)).join(","));
 });
 
 /* ------------------------------------------------------------ the live app */
@@ -197,7 +204,7 @@ test("a mouse: Home, a project, the Inbox, its History and Settings start clear 
       for (const part of PARTS) await pass(app, v, "ink", settings(part), { shots: false });
     }
     await size(app, SHORT);
-    for (const mode of ["ink", "paper"]) for (const r of [LIST, PLIST, OVER, INBOX, HISTORY, GENERAL]) await pass(app, SHORT, mode, r);
+    for (const mode of ["ink", "paper"]) for (const r of [LIST, PLIST, OVER, PROJ, INBOX, HISTORY, GENERAL]) await pass(app, SHORT, mode, r);
     settled();
   } finally {
     await app.close();
@@ -210,7 +217,7 @@ test("a finger: the iPad's and the phone's pages start clear of Update ready, an
     await size(app, IPAD);
     for (const mode of ["ink", "paper"]) for (const r of [HOME, PROJ, INBOX, PINBOX, HISTORY, GENERAL, PSET]) await pass(app, IPAD, mode, r);
     await size(app, PHONE);
-    for (const mode of ["ink", "paper"]) for (const r of [LIST, PLIST, OVER, INBOX, PINBOX, HISTORY, GENERAL, PSET]) await pass(app, PHONE, mode, r);
+    for (const mode of ["ink", "paper"]) for (const r of [LIST, PLIST, OVER, PROJ, INBOX, PINBOX, HISTORY, GENERAL, PSET]) await pass(app, PHONE, mode, r);
     // A toast with an action, alone, stands under the phone's bar for its seven seconds: the page holds still under it.
     for (const r of [LIST, OVER, INBOX, HISTORY, GENERAL]) {
       const what = `phone Undo ${r.name}`;
@@ -303,6 +310,158 @@ test("a pop-out, Home's picked threads and less motion", { timeout: 15 * MINUTES
     settled();
   } finally {
     await app.close();
+  }
+});
+
+test("Home at every reading width, and Settings' wide page: the column's own margin decides", { timeout: 15 * MINUTES }, async (t) => {
+  // The reading width is Appearance's, which the hub offers by name.
+  const env = process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = J({ ...JSON.parse(env || "{}"), PILL_HUB_FEATURES: "appearance_customization" });
+  let app;
+  try {
+    app = await openApp({ width: 2056, height: 1100, hover: true, realistic: true, signal: t.signal });
+  } finally {
+    if (env === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = env;
+  }
+  const reads = (w) => app.run(`(localStorage.setItem('pill.appearance.device', ${J(J({ readingWidth: w }))}), true)`);
+  try {
+    // A 1593px pane at 2056; 2907px at 3440, where Full's column still runs to the deck and Wide's no longer does.
+    for (const [width, most] of [[2056, { narrow: false, default: false, wide: true, full: true }], [3440, { wide: false, full: true }]]) {
+      const v = { name: `reading-${width}`, width, height: 1100, finger: false };
+      await size(app, v);
+      for (const [w, shift] of Object.entries(most)) {
+        await reads(w);
+        await pass(app, v, "ink", { ...HOME, name: `home-${w}`, on: `${HOME.on} && (document.documentElement.dataset.uWidth ?? 'default') === ${J(w)}` }, { shift });
+      }
+      await reads("default");
+      const wide = width < 2500;
+      await pass(app, v, "ink", { ...settings("integrations"), on: `document.querySelector('.main.us-main .u-page[data-layout=wide] .um-int-root button')` }, { shift: wide });
+      await pass(app, v, "ink", GENERAL, { shift: false, shots: false });
+      await pass(app, v, "ink", HISTORY, { shift: wide, shots: false });
+    }
+    settled();
+  } finally {
+    await app.close();
+  }
+});
+
+/** The box a row is scrolled in. */
+const BOX = `((el) => { for (let e = el; e && !e.classList.contains('app'); e = e.parentElement) if (e.scrollHeight > e.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(e).overflowY)) return e; return null; })`;
+/**
+ * Scrolls the page's rows to `at` and follows one in the middle of the window from there, its top read on every frame:
+ * `worst`, the furthest it was from where it stood; `steps`, how many places it stood in; `lost`, drawn anew meanwhile;
+ * `within`, how far it moved from the page's own first row: rows between the two that changed, never the toast.
+ */
+const follow = (r, at) => `(() => {
+  const box = ${BOX}(document.querySelector(${J(r.first)}));
+  if (!box) return { at: null };
+  if (${at} !== null) box.scrollTop = ${at};
+  // One in the middle; Home's threads, drawn a window at a time, only where nothing else is in sight.
+  const seen = [...box.querySelectorAll('li, .us-row, .u-row, h2, h3')].filter((e) => { const b = e.getBoundingClientRect(); return b.height > 0 && b.top > innerHeight * 0.3 && b.top < innerHeight * 0.85; });
+  const row = seen.find((e) => !e.closest('.htl')) ?? seen[0];
+  if (window.__f) window.__f.on = false;
+  const head = document.querySelector(${J(r.first)});
+  const off = () => row.getBoundingClientRect().top - head.getBoundingClientRect().top;
+  const f = window.__f = { on: true, box, row, from: row?.getBoundingClientRect().top, apart: row ? off() : 0, within: 0, worst: 0, n: 0, places: new Set() };
+  const look = () => { if (!f.on || !row) return; f.n++; const y = row.getBoundingClientRect().top; f.within = Math.max(f.within, Math.abs(off() - f.apart)); f.worst = Math.max(f.worst, Math.abs(y - f.from)); f.places.add(Math.round(y)); requestAnimationFrame(look); };
+  requestAnimationFrame(look);
+  return { at: box.scrollTop, row: row ? row.textContent.trim().slice(0, 40) : null };
+})()`;
+const followed = `(() => { const f = window.__f; return { worst: Math.round(f.worst * 10) / 10, within: Math.round(f.within * 10) / 10, frames: f.n, steps: f.places.size, lost: !f.row?.isConnected, at: f.box.scrollTop, by: Math.round((f.row.getBoundingClientRect().top - f.from) * 10) / 10, h: parseFloat(document.documentElement.style.getPropertyValue('--u-toast-persistent-h')) || 0 }; })()`;
+
+test("a page already scrolled holds still as a toast that stays comes, grows and goes", { timeout: 20 * MINUTES }, async (t) => {
+  // Quiet: rows that come and go by themselves would move what is followed, and nothing here would be the toast's.
+  const app = await openApp({ width: 1440, height: 560, hover: true, realistic: true, quiet: true, signal: t.signal });
+  const desk = { name: "scrolled", width: 1440, height: 560, finger: false };
+  const phone = { name: "scrolled-phone", width: 390, height: 600, finger: true };
+  /** Past any page's end: the scroller stops at its own. */
+  const END = 1_000_000;
+  let n = 0;
+  /** Another version each time: one dismissed is never offered again. */
+  const update = async () => {
+    await app.run(`(__pill.showUpdate("9.0.${++n}"), true)`);
+    await app.until(`!!document.querySelector('.u-toast-card[data-update=ready]') && document.documentElement.dataset.uToastPersistent === '1'`, 10_000);
+    await wait(500);
+    await app.until(STILL, 10_000);
+  };
+  const looked = async (what, still = true) => {
+    const f = await app.run(followed);
+    console.log(`${what}: ${J(f)}`);
+    if (f.lost) problems.push(`${what}: the row was drawn anew`);
+    if (f.frames < 10) problems.push(`${what}: only ${f.frames} frames seen`);
+    if (still && f.worst > 1) problems.push(`${what}: the row moved ${f.worst}px (${f.within}px of it the page's own rows)`);
+    return f;
+  };
+  try {
+    // "Working now" gains and loses rows, and their second lines, as threads work.
+    await demoAtRest(app, { ms: 300_000 });
+    for (const [v, routes] of [[desk, [HOME, PROJ, INBOX, GENERAL]], [{ ...IPAD, name: "scrolled-tablet", height: 700 }, [HOME, GENERAL]], [phone, [OVER, PROJ, GENERAL]]]) {
+      await size(app, v);
+      for (const r of routes) {
+        const what = `${v.name} ${r.name}`;
+        await one(v, r, what).catch((e) => problems.push(`${what}: ${e.message}`));
+      }
+    }
+    settled();
+  } finally {
+    await app.close();
+  }
+
+  async function one(v, r, what) {
+    const fresh = async (at) => {
+      await open(app, v, "ink", r, what);
+      await app.run(`(document.querySelectorAll('.main.akn .akn-l h2 .fw[aria-expanded=false]').forEach((b) => b.click()), true)`);
+      await wait(300);
+      await app.run(`(document.querySelectorAll('.main.akn .akn-l .sa').forEach((b) => b.click()), true)`);
+      await wait(300);
+      const s = await app.run(follow(r, at));
+      if (at === END) assert.ok(s.at > 0, `${what}: scrolled to its end (${J(s)})`);
+      else assert.equal(s.at, at, `${what}: scrolled to ${at} (${J(s)})`);
+      assert.ok(s.row, `${what}: a row to follow`);
+      await wait(200);
+      return s.at;
+    };
+    await fresh(240);
+    await update();
+    const up1 = await looked(`${what} comes`);
+    const space = up1.at - 240;
+    if (space < 40) problems.push(`${what}: the space was not given (${space}px)`);
+    // A second that stays: the deck deepens.
+    await app.run(follow(r, null));
+    await app.run(`(__pill.toast({ id: "second-${n}", text: "Moving 12 threads", subtitle: "To another machine", action: { label: "View", run() {} }, duration: 0 }), true)`);
+    await app.until(`document.querySelectorAll('.u-toasts .u-toast-item:not([data-leaving])').length === 2`, 10_000);
+    await wait(500);
+    const up2 = await looked(`${what} grows`);
+    if (!(up2.h > up1.h)) problems.push(`${what}: the deck did not grow (${up1.h} -> ${up2.h})`);
+    if (up2.at - up1.at !== up2.h - up1.h) problems.push(`${what}: scrolled by ${up2.at - up1.at} for ${up2.h - up1.h} more`);
+    await app.run(follow(r, null));
+    await down(app);
+    const gone = await looked(`${what} goes`);
+    if (gone.at !== 240) problems.push(`${what}: left at ${gone.at}, not 240`);
+
+    // At the page's end, where the browser itself pulls a scroller in as the page grows shorter.
+    const end0 = await fresh(END);
+    await update();
+    await looked(`${what} comes at the end`);
+    await app.run(follow(r, null));
+    await down(app);
+    const end1 = await looked(`${what} goes at the end`);
+    if (Math.abs(end1.at - end0) > 1) problems.push(`${what}: left at ${end1.at}, not its end, ${end0}`);
+
+    // Scrolled by less than the space: it ends at the top, in one step.
+    await fresh(0);
+    await update();
+    await app.run(follow(r, 30));
+    await down(app);
+    const end = await looked(`${what} goes near the top`, false);
+    if (end.at !== 0 || end.steps > 2 || end.by !== 30 - space) problems.push(`${what}: near the top it ends at ${end.at}, moved ${end.by} (${30 - space}) in ${end.steps - 1} steps`);
+    // At the very top it eases, as ever.
+    await fresh(0);
+    await update();
+    const eased = await looked(`${what} comes at the top`, false);
+    if (eased.at !== 0 || eased.by !== space || eased.steps < 4) problems.push(`${what}: at the top, scrolled ${eased.at}, moved ${eased.by} (${space}) through ${eased.steps} places`);
+    await down(app);
   }
 });
 

@@ -2,26 +2,31 @@
    While one is up, Home, an overview, the Inbox, its History and Settings start under the deck: 12px clear of it, as an
    open ask (asks/ask-view.css) and the channel wizard (assistant/setup/setup.css) do. The deck keeps its place
    (unified.css); toasts that go move nothing, an Undo's on the phone neither, so only `data-u-toast-persistent` is read.
+   A page already scrolled holds still while the space comes and goes over it (kit/toastScrollHold.ts, which names the
+   surfaces here that scroll).
 
    `--tc-clear`: where a page may start again, from the window's top: the deck's own top as unified.css gives it (under
    the bar, or under the offline strip's foot), its height at rest (`--u-toast-persistent-h`, kit/Toast.tsx) and 12px.
    Each surface says what stands over its rows, `--tc-lead`, from the pane's top (`--tc-top`: under a status bar; under a
    pop-out's own bar). Offline, its rows start under the strip (`--u-sy-off-foot`) and `--tc-gap`. `--tc-pad` is what is
-   left to give. */
+   left to give. The deck's third place, under a file's second row of tools (`--u-dlv-tools-foot`), is left out: a file
+   shown so stands in place of these pages. */
 html[data-u-toast-persistent="1"]{--tc-clear:calc(max(calc(max(14px,var(--u-safe-t)) + var(--u-bar) + 14px),calc(var(--u-sy-off-foot,0px) + 14px)) + var(--u-toast-persistent-h,52px) + 12px);--tc-top:var(--u-safe-t)}
 html[data-u-at="phone"][data-u-toast-persistent="1"]{--tc-clear:calc(max(calc(max(12px,var(--u-safe-t)) + var(--u-bar) + 8px),calc(var(--u-sy-off-foot,0px) + 8px)) + var(--u-toast-persistent-h,52px) + 12px)}
 /* The lists run to the pane's own end, so they always start under the deck; a page with a centred column does while the
    pane (never the window: the sidebar is 180 to 560px) leaves less than 12px between the column and the deck, which is
-   356px wide and 16px in: Home's and a project's 768px with the 12px its rows hang past it, in a pane under 1560px;
-   Settings' 760px reading column under 1528px; History's 1200px under 1968px. */
+   356px wide and 16px in: a project's 768px with the 12px its rows hang past it, in a pane under 1560px; Settings' 760px
+   reading column under 1528px; its wide pages' 1200px (Integrations) and History's under 1968px. Home's column is as wide
+   as the member reads (Settings > Appearance), so its own margin says it. */
 html[data-u-toast-persistent="1"] .bd .app.r27.popout{--tc-top:36px}
 @media (any-hover:none),(pointer:coarse){html[data-u-toast-persistent="1"] .bd .app.r27.popout{--tc-top:48px}}
 html[data-u-toast-persistent="1"] :is(.home-th>.home-msgs,.main.pjo>.pj-gl,.main.akn>.mh+:not(.sy-off),.main.akn>.sy-off+*,.app.phn>.rail,.mbi-page>.u-body>.mbi-body,.ih-page>.u-body>.ih-body,.main.us-main .u-page>.u-body>.u-col){--tc-pad:calc(var(--tc-clear) - max(calc(var(--tc-top) + var(--tc-lead)),calc(var(--u-sy-off-foot,0px) + var(--tc-gap,0px))))}
 
 /* Home: its head (11px, a control, 10px and its rule) over the one scroller. It is no query container on any surface
-   (app.css), so the pane's width is read where a padding's `100%` is it: past 1560px the step goes under the rest. */
+   (app.css): the column's margin (`--th-x`, at every reading width) is read instead, and from 396px of it (the deck's
+   356 and 16, the rows' 12, and 12 clear) the step goes under the rest. */
 .bd .app.r27:not(.phn)>.home-th>.home-msgs{transition:padding-top var(--u-move) var(--u-ease)}
-html[data-u-toast-persistent="1"] .bd .app.r27:not(.phn)>.home-th>.home-msgs{--tc-lead:calc(22px + var(--u-tap));padding-top:max(10px,min(var(--tc-pad),calc((1560px - 100%) * 1000)))}
+html[data-u-toast-persistent="1"] .bd .app.r27:not(.phn)>.home-th>.home-msgs{--tc-lead:calc(22px + var(--u-tap));padding-top:max(10px,min(var(--tc-pad),calc((396px - var(--th-x)) * 1000)))}
 
 /* A project's page, and Home's overview on the phone (and in a pop-out as narrow): their head, then the one scroller. */
 .bd .app.r27>.main.pjo>.pj-gl{transition:padding-top var(--u-move) var(--u-ease)}
@@ -57,6 +62,9 @@ html[data-u-at="phone"][data-u-toast-persistent="1"] :is(.mbi-page>.u-body>.mbi-
 html[data-u-toast-persistent="1"] .main.us-main .u-page>.u-body>.u-col{--tc-lead:56px}
 @container pane (max-width:1527.98px){
   html[data-u-at="desk"][data-u-toast-persistent="1"] .main.us-main .u-page>.u-body>.u-col{padding-top:max(20px,var(--tc-pad))}
+}
+@container pane (max-width:1967.98px){
+  html[data-u-at="desk"][data-u-toast-persistent="1"] .main.us-main .u-page[data-layout="wide"]>.u-body>.u-col{padding-top:max(20px,var(--tc-pad))}
 }
 html[data-u-at="phone"][data-u-toast-persistent="1"] .main.us-main .u-page>.u-body>.u-col{--tc-lead:53px;padding-top:max(8px,var(--tc-pad))}
 
