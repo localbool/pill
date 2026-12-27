@@ -403,6 +403,39 @@ fn a_junction_holds_its_path_as_it_is() {
     assert_eq!(mount_point(&wide(&format!(r"C:\{}", "a".repeat(9000)))), None);
 }
 
+/// Where a path is by a drive's letter, that is where it begins: a letter alone,
+/// and no other word before a `:`.
+#[test]
+fn a_path_by_a_drives_letter_is_told_apart() {
+    let (own, given) = (["C:/own".to_owned()], ["D:/given.bundle".to_owned()]);
+    let told = |line, windows| before_elsewhere(line, &own, &given, windows);
+    for fine in [r"error: unable to create file C:\own\a\b", "error: 'C:/own' is x", "error: D:/given.bundle did not send", r"error: D:\given.bundle: gone", "error: app/[slug]/x", r"error: app\(shop)\x"] {
+        assert_eq!(told(fine, true), None, "{fine}");
+    }
+    for (line, before) in [
+        ("C:/hidden", ""),
+        (r"error: open C:\hidden\x", "error: open"),
+        (r"error: open 'C:\hidden\x'", "error: open"),
+        ("error: open (C:/hidden)", "error: open ("),
+        ("error: C:/own hidden/x", "error"),
+        (r"error: C:\own\..\hidden", "error"),
+        (r"error: \\hidden\share", "error"),
+        // No drive's: from the `/` on, and never in the midst of a letter.
+        ("error: \u{e9}:/hidden", "error: \u{e9}"),
+        ("error: \u{1f525}:/hidden", "error: \u{1f525}"),
+        ("error: \u{e9}C:/hidden", "error: \u{e9}C"),
+        ("fatal: unable to access 'http://example/x'", "fatal: unable to access 'http"),
+        ("fatal: file:///etc/passwd", "fatal: file"),
+        ("error: label:/hidden", "error: label"),
+        ("error: :/hidden", "error"),
+    ] {
+        assert_eq!(told(line, true), Some(before), "{line}");
+    }
+    // Elsewhere a letter and a `:` are none.
+    assert_eq!(told("error: C:/own/x", false), Some("error: C"));
+    assert_eq!(told(r"error: C:\hidden", false), None);
+}
+
 #[cfg(unix)]
 mod real_git {
     use super::super::testing::{git, good, name_a_pack_of, Hostile};
@@ -3030,13 +3063,35 @@ mod real_git {
         let (a, sub) = (own.join("a"), own.join("a/sub"));
         let git_dir = own.join("gd/.git");
         let found = Repo { git_dir: git_dir.clone(), common_dir: git_dir, work_tree: Some(sub.clone()) };
-        assert!(names_back(&found, &sub, Some(&own)).unwrap_err().contains("not known to be a checkout of"));
+        let held = Folder::open(&sub).unwrap();
+        assert!(names_back(&found, &held, Some(&own)).unwrap_err().contains("not known to be a checkout of"));
         std::fs::rename(&a, tmp.join("aside")).unwrap();
         symlink(&out, &a).unwrap();
-        assert!(names_back(&found, &sub, None).unwrap_err().contains("hidden"), "read, it is told");
-        for why in [names_back(&found, &sub, Some(&own)), may_check_out(&a, &own), may_check_out(&sub, &own)] {
+        assert!(names_back(&found, &held, None).unwrap_err().contains("hidden"), "read, it is told");
+        for why in [names_back(&found, &held, Some(&own)), may_check_out(&a, &own), may_check_out(&sub, &own)] {
             let why = why.unwrap_err();
             assert!(why.contains("is outside") && why.contains(REFUSED) && !why.contains("hidden"), "{why}");
+        }
+    }
+
+    /// A worktree elsewhere is named by its own repository, not the folder that
+    /// was held as a link to that worktree was put in its place.
+    #[test]
+    fn a_worktree_put_in_the_way_is_not_the_folder_named_back() {
+        let dir = Dir::new();
+        let (out, tree, own) = (repo(&dir.0, "out"), dir.0.join("tree"), dir.0.join("own"));
+        good(&out, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+        let found = find_repo(&tree).unwrap().unwrap();
+        assert_eq!(names_back(&found, &Folder::open(&tree).unwrap(), None), Ok(()));
+        std::fs::create_dir(&own).unwrap();
+        std::fs::copy(tree.join(".git"), own.join(".git")).unwrap();
+        let held = Folder::open(&own).unwrap();
+        for swapped in [false, true] {
+            if swapped {
+                std::fs::rename(&own, dir.0.join("aside")).unwrap();
+                symlink(&tree, &own).unwrap();
+            }
+            assert!(names_back(&found, &held, None).unwrap_err().contains("does not name it back"), "{swapped}");
         }
     }
 
@@ -3306,6 +3361,156 @@ mod real_git {
             std::fs::write(at.join(".git"), format!("gitdir: {to}\n")).unwrap();
             let why = find_repo(&at).unwrap_err();
             assert!(why.contains(&format!("not a git repository: {}", at.join(to).display())), "{why}");
+        }
+    }
+
+    /// Where the way was started again from the top, no link is on it any more:
+    /// one put there since, on the way or at its end, is refused.
+    #[test]
+    fn a_link_met_as_the_way_is_gone_again_is_refused() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        std::fs::create_dir(own.join("third")).unwrap();
+        repo(&own.join("third"), "sub");
+        symlink("third", own.join("vendor")).unwrap();
+        symlink("third/sub", own.join("last")).unwrap();
+        let run = hold(Path::new("git"), &own, &["log"]).unwrap();
+        let confined = run.confined.as_ref().unwrap();
+        let top = confined.work_tree.as_ref().unwrap();
+        for (path, link) in [("third/sub", None), ("vendor/sub", Some("vendor")), ("last", Some("last"))] {
+            assert_eq!(confined.nested_by(top, Path::new(path), false), Ok(()), "{path}");
+            let again = confined.nested_by(top, Path::new(path), true);
+            let why = link.map(|link| format!("{}: is the way to a repository a link in the working tree leads to, so {REFUSED}", own.join(link).display()));
+            assert_eq!(again.err(), why, "{path}");
+        }
+    }
+
+    /// Of git's words, those on another place are not told, nor what is said
+    /// beside them; all others are, as they are.
+    #[test]
+    fn what_git_says_of_another_place_is_not_told() {
+        let dir = Dir::new();
+        let own = dir.0.join("own");
+        std::fs::create_dir(&own).unwrap();
+        let (main, at) = (repo(&dir.0, "main"), own.join("tree"));
+        good(&main, &["worktree", "add", "-q", "--detach", at.to_str().unwrap()]);
+        let bundle = dir.0.join("given.bundle");
+        let held = hold_within(Path::new("git"), &own, &at, &["fetch", "--quiet", bundle.to_str().unwrap()]).unwrap();
+        let (own, main, at, bundle) = (own.display(), main.display(), at.display(), bundle.display());
+        for fine in [
+            String::new(),
+            "error: Your local changes to the following files would be overwritten by checkout:\n\ta/b.txt\n\t.git-x/c\nAborting".into(),
+            " ! [rejected]        feat/n -> feat/n  (non-fast-forward)\n   1c1b1f1e..2c1b1f1e  a/b -> origin/a/b".into(),
+            "error: cannot lock ref 'refs/heads/a': 'refs/heads/a/b' exists; cannot create 'refs/heads/a'".into(),
+            format!("fatal: Unable to create '{main}/.git/worktrees/tree/index.lock': File exists."),
+            format!("error: Unable to create '{main}/.git/packed-refs.lock': Permission denied"),
+            "error: The following untracked working tree files would be overwritten by checkout:\n\tapp/[slug]/page.tsx\n\tapp/(shop)/page.tsx\n\tapp/[...all]/{a}/b\nPlease move or remove them before you switch branches.".into(),
+            format!("error: unable to create file {at}/app/[slug]/page.tsx: Permission denied"),
+            format!("error: {bundle} did not send all necessary objects\nfatal: {bundle}: Permission denied"),
+            format!("fatal: could not open '{bundle}' for reading\nerror: {at}/with a name: gone\nfatal: in {own}"),
+        ] {
+            assert_eq!(held.told(&fine, &dir.0.join("own")), None, "{fine}");
+        }
+        for (said, told) in [
+            ("fatal: not a git repository: /hidden/worktrees/x".into(), "fatal: not a git repository"),
+            // As git says a `.git` file's that is no full path.
+            (format!("fatal: not a git repository: {at}/hidden"), "fatal: not a git repository"),
+            (format!("fatal: not a git repository: {at}/../../hidden"), "fatal: not a git repository"),
+            ("fatal: Unable to create '/hidden/.git/worktrees/x/index.lock': Permission denied".into(), "fatal: Unable to create"),
+            ("error: hidden is broken\nwarning: unable to access '/hidden/a': Permission denied\nhidden".into(), "warning: unable to access"),
+            (format!("fatal: 'a/b' is already used by worktree at '{own}-hidden'"), "fatal: 'a/b' is already used by worktree at"),
+            (format!("fatal: 'a/b' is already used by worktree at '{own} hidden/x'"), "fatal: 'a/b' is already used by worktree at"),
+            // (Nor is it more of the name of a file git was given, or after it.)
+            (format!("error: {bundle}-hidden did not"), "error"),
+            (format!("error: {bundle} is /hidden"), &*format!("error: {bundle} is")),
+            (format!("error: {bundle}:/hidden"), &*format!("error: {bundle}")),
+            ("error: x=/hidden (/hidden)".into(), "error: x="),
+            (format!("error: {own}/x and /hidden"), &*format!("error: {own}/x and")),
+            (format!("error: open {own}/../hidden"), "error: open"),
+            ("error: open ../hidden".into(), "error: open"),
+            ("error: open a/../../hidden".into(), "error: open a/"),
+        ] {
+            let said: String = said;
+            assert_eq!(held.told(&said, &dir.0.join("own")), Some(format!("{told} (a place that is not this repository's)")), "{said}");
+        }
+        // In no repository, there is none to be told of.
+        let held = hold_within(Path::new("git"), &dir.0, &dir.0, &["status"]).unwrap();
+        assert_eq!(held.told("fatal: not a git repository: '/dev/null/none'", &dir.0), None);
+    }
+
+    /// A `.git` this user may not enter is none to git, which looks further up.
+    /// (A nested one is refused: whose it is cannot be told.)
+    #[test]
+    fn a_git_folder_that_may_not_be_entered_is_passed_over() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        let (below, shut) = (own.join("mid/below"), own.join("mid/.git"));
+        std::fs::create_dir_all(&below).unwrap();
+        good(&own, &["init", "-q", "mid"]);
+        assert_eq!(find_repo(&below).unwrap().unwrap().work_tree, Some(own.join("mid")));
+        let some = good(&own, &["rev-parse", "HEAD"]);
+        good(&own, &["update-index", "--add", "--cacheinfo", &format!("160000,{},mid", some.trim())]);
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if shut.join("HEAD").symlink_metadata().is_ok() {
+            eprintln!("SKIPPED: this user may enter any folder");
+            return;
+        }
+        let (found, plain) = (find_repo(&below), good(&below, &["rev-parse", "--show-toplevel"]));
+        let nested = held(&own, &["status"]).map(drop);
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(found.unwrap().unwrap().work_tree.as_deref(), Some(&*own));
+        assert_eq!(Path::new(plain.trim()), own);
+        assert!(nested.unwrap_err().contains(REFUSED));
+    }
+
+    /// On a disk that takes one name for another (a Mac's: of another case, or
+    /// with its accents put otherwise), a repository is found by either, and
+    /// one in the working tree is looked at though the index has its other name.
+    #[test]
+    fn a_repository_is_found_by_any_name_its_disk_has_it_by() {
+        let dir = Dir::new();
+        // (As the disk has it, and as it is asked for. git on a Mac puts the
+        // accents of all it lists as in the second.)
+        for (n, (name, other)) in [("Vendor", "vendor"), ("e\u{301}te\u{301}", "\u{e9}t\u{e9}")].into_iter().enumerate() {
+            let tmp = dir.0.join(n.to_string());
+            std::fs::create_dir(&tmp).unwrap();
+            let top = repo(&tmp, name);
+            if !tmp.join(other).exists() {
+                eprintln!("SKIPPED: to this disk {name} is not {other}");
+                continue;
+            }
+            // As its own, by the name it has on the disk.
+            assert_eq!(top.canonicalize().unwrap(), top);
+            let asked = tmp.join(other);
+            assert_eq!(find_repo(&asked).unwrap().unwrap().work_tree.as_ref(), Some(&top));
+            for within in [&tmp, &top] {
+                assert!(hold_within(Path::new("git"), within, &asked, &["status"]).is_ok(), "{other} in {}", within.display());
+            }
+
+            let own = repo(&tmp, "own");
+            std::fs::create_dir(own.join("in")).unwrap();
+            let list = |path: &str| {
+                let some = good(&own, &["rev-parse", "HEAD"]);
+                good(&own, &["update-index", "--add", "--cacheinfo", &format!("160000,{},{path}", some.trim())]);
+                assert!(good(&own, &["-c", "core.quotePath=false", "ls-files"]).contains(path), "{path}");
+            };
+            // One of its own.
+            repo(&own.join("in"), name);
+            list(&format!("in/{other}"));
+            assert!(run(&own, &["status"]).0, "{other}");
+            let out = own.join("in").join(name).join(".git/refs/out");
+            symlink("/", &out).unwrap();
+            assert!(refused(&own, &["status"]).contains("leads out of"), "{other}: it is looked at");
+            std::fs::remove_file(out).unwrap();
+            // A submodule's, whose Git folder is in ours.
+            good(&own, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", top.to_str().unwrap(), &format!("sub/{name}")]);
+            good(&own, &["rm", "-q", "-r", "--cached", "sub"]);
+            list(&format!("sub/{other}"));
+            assert!(run(&own, &["status"]).0, "{other}: a submodule");
+            // A linked worktree's, whose record names it as the disk has it.
+            good(&own, &["worktree", "add", "-q", "--detach", &format!("tree/{name}")]);
+            list(&format!("tree/{other}"));
+            assert!(run(&own, &["status"]).0, "{other}: a worktree: {:?}", held(&own, &["status"]).err());
         }
     }
 }

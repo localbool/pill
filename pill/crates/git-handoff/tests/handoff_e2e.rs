@@ -1166,7 +1166,8 @@ fn a_shallow_publishers_hidden_parents_are_cut_off_on_a_shallow_receiver_alone_b
     sh(&tmp.0, &["clone", "-q", "--single-branch", &file_url(&bare), full.to_str().unwrap()]);
     assert!(!sh_ok(&full, &["cat-file", "-e", &format!("{p}^{{commit}}")]));
     let why = fetch_within(&git, &tmp, &cache, &bare, &full, &info, &bundle, BRIDGE_COMMITS_MOST).unwrap_err();
-    assert!(why.contains("could not be fetched"), "{why}");
+    // (All git says, the bundle it was given named and all.)
+    assert!(why.contains("could not be fetched") && why.contains("did not send all necessary objects") && !why.contains("a place that is not"), "{why}");
     assert_eq!(sh(&full, &["rev-parse", "--is-shallow-repository"]), "false");
     assert!(!full.join(".git/shallow").exists());
     assert!(!sh_ok(&full, &["rev-parse", "--verify", "--quiet", "refs/pill/handoffs/feat/h"]));
