@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use super::rig::{on_hub_stacks, Device, Scratch, PILL};
+use super::rig::{on_hub_stacks, put, Device, Scratch, PILL};
 use super::terminal::{Terminal, DARK};
 
 /// Where Pill is installed for the test: the programs, copied beside each
@@ -21,14 +21,14 @@ pub fn install(scratch: &Scratch, node: Option<&Path>) -> PathBuf {
     std::fs::create_dir_all(&bin).unwrap();
     let built = Path::new(PILL).parent().unwrap();
     for program in ["pill", "pill-hub", "pill-watchdog"] {
-        std::fs::copy(built.join(program), bin.join(program)).unwrap_or_else(|err| panic!("{program} is not built: {err}"));
+        put(built.join(program), bin.join(program));
     }
     if let Some(node) = node {
-        std::fs::copy(node, bin.join("pill-node")).unwrap();
+        put(node, bin.join("pill-node"));
     }
     // The hub looks for Tailscale on the PATH its unit gives it, which
     // starts here.
-    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tui/bin/tailscale"), bin.join("tailscale")).unwrap();
+    put(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tui/bin/tailscale"), bin.join("tailscale"));
     bin
 }
 

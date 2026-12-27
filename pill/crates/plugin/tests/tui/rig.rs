@@ -19,6 +19,21 @@ use tokio_tungstenite::tungstenite::Message;
 pub const PILL: &str = env!("CARGO_BIN_EXE_pill");
 pub const TAILNET: &str = "https://atlas.tail1a2b3.ts.net";
 
+/// Puts the program `from` at `at`, to be run from there. This process never
+/// has it open for writing: what another test starts just then would hold it
+/// so a moment longer, and a file held so cannot be run (`ETXTBSY`).
+#[track_caller]
+pub fn put(from: impl AsRef<Path>, at: impl AsRef<Path>) {
+    let (from, at) = (from.as_ref(), at.as_ref());
+    assert!(Command::new("/bin/cp").args([from, at]).status().unwrap().success(), "{} is not built, or not copied", from.display());
+}
+
+/// As [`put`], a program whose text is `script`.
+#[track_caller]
+pub fn put_script(script: &str, at: impl AsRef<Path>) {
+    assert!(Command::new("/bin/sh").args(["-c", r#"printf %s "$1" >"$0" && chmod 755 "$0""#]).arg(at.as_ref()).arg(script).status().unwrap().success());
+}
+
 /// A folder of the test's own, gone with it.
 pub struct Scratch(pub PathBuf);
 

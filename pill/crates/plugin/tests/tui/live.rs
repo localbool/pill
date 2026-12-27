@@ -3,7 +3,7 @@
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use super::rig::{on_hub_stacks, Device, Rig, Scratch, PILL, TAILNET};
+use super::rig::{on_hub_stacks, put, put_script, Device, Rig, Scratch, PILL, TAILNET};
 use super::terminal::{Look, Terminal, DARK, LIGHT};
 
 /// The code on the screen, once there is one that reads.
@@ -93,7 +93,7 @@ fn an_enter_typed_before_welcome_is_seen_starts_nothing() {
     // Alone, with no `pill-hub` beside it, a start says so and ends there.
     let scratch = Scratch::new("early");
     let pill = scratch.0.join("pill");
-    std::fs::copy(PILL, &pill).unwrap();
+    put(PILL, &pill);
     let slow = Look { answers: Some(Duration::from_millis(150)), ..DARK };
     for (look, before, during) in [(&DARK, "\r", ""), (&DARK, "\r\r\r", ""), (&slow, "\r", "\r"), (&slow, "", "\r\r")] {
         let mut terminal = Terminal::open_after(scratch.command(&pill, &["setup", "--from-installer"]), look, (80, 24), before);
@@ -205,7 +205,6 @@ esac
 
 #[test]
 fn leaving_in_the_middle_of_a_join_puts_the_node_that_ran_back() {
-    use std::os::unix::fs::PermissionsExt;
     // SAFETY: takes nothing and cannot fail.
     if unsafe { libc::geteuid() } == 0 {
         // Root's services are the whole machine's.
@@ -214,9 +213,8 @@ fn leaving_in_the_middle_of_a_join_puts_the_node_that_ran_back() {
     let scratch = Scratch::new("leave");
     let bin = scratch.0.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::copy(PILL, bin.join("pill")).unwrap();
-    std::fs::write(bin.join("pill-node"), NODE).unwrap();
-    std::fs::set_permissions(bin.join("pill-node"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    put(PILL, bin.join("pill"));
+    put_script(NODE, bin.join("pill-node"));
     let services = super::setup::Services(&scratch);
     let pid = |file: &str| std::fs::read_to_string(scratch.home().join(file)).ok().and_then(|pid| pid.trim().parse::<i32>().ok());
     // SAFETY: asks whether there is such a process, and nothing more.
@@ -259,7 +257,6 @@ fn leaving_in_the_middle_of_a_join_puts_the_node_that_ran_back() {
 
 #[test]
 fn a_joined_node_that_may_not_outlive_the_login_says_what_would_have_it_so() {
-    use std::os::unix::fs::PermissionsExt;
     // SAFETY: takes nothing and cannot fail.
     if unsafe { libc::geteuid() } == 0 {
         // Root's services are the whole machine's, and end with no login.
@@ -268,9 +265,8 @@ fn a_joined_node_that_may_not_outlive_the_login_says_what_would_have_it_so() {
     let scratch = Scratch::new("linger");
     let bin = scratch.0.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::copy(PILL, bin.join("pill")).unwrap();
-    std::fs::write(bin.join("pill-node"), NODE).unwrap();
-    std::fs::set_permissions(bin.join("pill-node"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    put(PILL, bin.join("pill"));
+    put_script(NODE, bin.join("pill-node"));
     let services = super::setup::Services(&scratch);
     let state = scratch.home().join(".systemd");
     std::fs::create_dir_all(&state).unwrap();
