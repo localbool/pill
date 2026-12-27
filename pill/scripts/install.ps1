@@ -542,6 +542,7 @@ yubikey-web-backup release-sign.pill.dev 1 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEo
     $next = Join-Path $share ".$dir.new.$PID"; $old = Join-Path $share ".$dir.old.$PID"; $dest = Join-Path $share $dir
     Copy-Item -LiteralPath $from -Destination $next -Recurse
     if ($dir -eq 'cua' -and -not $onWindows) {
+      # cua-cursor-theme: only a release with a cua-driver before 0.87.0 has it.
       foreach ($b in 'cua-driver', 'cua-cursor-theme') { $p = Join-Path $next $b; if (Test-Path -LiteralPath $p) { & chmod 755 $p } }
     }
     if (Test-Path -LiteralPath $dest) { Move-Item -LiteralPath $dest -Destination $old }

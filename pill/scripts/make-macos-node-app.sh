@@ -5,8 +5,8 @@
 #
 #   pill/scripts/make-macos-node-app.sh <bin-dir> <out-dir> --version <v>
 #
-#   <bin-dir>   build-release.sh's bin/<arch>/: pill-node, cua/cua-driver and
-#               cua/cua-cursor-theme (required); pill-shim, pill-zoho-cliq,
+#   <bin-dir>   build-release.sh's bin/<arch>/: pill-node and
+#               cua/cua-driver (required); pill-shim, pill-zoho-cliq,
 #               pill-dropbox-sign, pill-quickbooks, pill-printenv, pill-vm-krun,
 #               pill-vm-darwin, pill-vm-net and lib/libkrun.1.dylib when
 #               there (the node's helpers, beside it as in Pill.app)
@@ -29,7 +29,7 @@
 #                                    pill-dropbox-sign, pill-quickbooks,
 #                                    pill-printenv) and the Isolated VM's programs
 #   Contents/Frameworks/libkrun.1.dylib
-#   Contents/Helpers/cua-driver, cua-cursor-theme
+#   Contents/Helpers/cua-driver
 #   Contents/Resources/LICENSE-cua-driver, THIRD_PARTY_NOTICES-cua-driver.md,
 #                    LICENSES-pill-vm-net.txt, LICENSE-libkrun, NOTICE-libkrun
 #
@@ -69,7 +69,7 @@ icon="$pill/desktop/icons/icon.icns"
 [ -f "$template" ] || { echo "make-macos-node-app.sh: no Info.plist at $template" >&2; exit 1; }
 [ -f "$names" ] || { echo "make-macos-node-app.sh: no InfoPlist.strings at $names" >&2; exit 1; }
 [ -f "$icon" ] || { echo "make-macos-node-app.sh: no icon at $icon" >&2; exit 1; }
-for f in pill-node cua/cua-driver cua/cua-cursor-theme; do
+for f in pill-node cua/cua-driver; do
   [ -f "$bin_dir/$f" ] || { echo "make-macos-node-app.sh: $bin_dir has no $f: PillNode.app carries the node and Cua Driver" >&2; exit 1; }
 done
 
@@ -97,16 +97,14 @@ if [ -f "$bin_dir/lib/libkrun.1.dylib" ]; then
   mkdir -p "$new/Contents/Frameworks"
   cp -p "$bin_dir/lib/libkrun.1.dylib" "$new/Contents/Frameworks/libkrun.1.dylib"
 fi
-for f in cua-driver cua-cursor-theme; do
-  cp -p "$bin_dir/cua/$f" "$new/Contents/Helpers/$f"
-done
+cp -p "$bin_dir/cua/cua-driver" "$new/Contents/Helpers/cua-driver"
 cp "$pill/packaging/cua-driver.LICENSE" "$new/Contents/Resources/LICENSE-cua-driver"
 cp "$pill/packaging/cua-driver.THIRD_PARTY_NOTICES.md" "$new/Contents/Resources/THIRD_PARTY_NOTICES-cua-driver.md"
 
 # Fixed modes: programs and folders 0755, the rest 0644.
 find "$new" -type d -exec chmod 0755 {} +
 find "$new" -type f -exec chmod 0644 {} +
-for f in MacOS/pill-node MacOS/pill-shim MacOS/pill-zoho-cliq MacOS/pill-dropbox-sign MacOS/pill-quickbooks MacOS/pill-printenv MacOS/pill-vm-krun MacOS/pill-vm-darwin MacOS/pill-vm-net Helpers/cua-driver Helpers/cua-cursor-theme Frameworks/libkrun.1.dylib; do
+for f in MacOS/pill-node MacOS/pill-shim MacOS/pill-zoho-cliq MacOS/pill-dropbox-sign MacOS/pill-quickbooks MacOS/pill-printenv MacOS/pill-vm-krun MacOS/pill-vm-darwin MacOS/pill-vm-net Helpers/cua-driver Frameworks/libkrun.1.dylib; do
   [ ! -f "$new/Contents/$f" ] || chmod 0755 "$new/Contents/$f"
 done
 

@@ -903,7 +903,6 @@ fn runtime_files(version: &str) -> Vec<(&'static str, Vec<u8>)> {
         ("lib/LICENSE-libkrun", format!("libkrun licence {version}").into_bytes()),
         ("lib/NOTICE-libkrun", format!("libkrun notice {version}").into_bytes()),
         ("cua/cua-driver", format!("cua-driver {version}").into_bytes()),
-        ("cua/cua-cursor-theme", format!("cursor {version}").into_bytes()),
         ("cua/LICENSE-cua-driver", format!("cua licence {version}").into_bytes()),
         ("cua/THIRD_PARTY_NOTICES-cua-driver.md", format!("cua notices {version}").into_bytes()),
         // Never the node's to install.
@@ -942,7 +941,6 @@ const RUNTIME: &[&str] = &[
     "lib/LICENSE-libkrun",
     "lib/NOTICE-libkrun",
     "cua/cua-driver",
-    "cua/cua-cursor-theme",
     "cua/LICENSE-cua-driver",
     "cua/THIRD_PARTY_NOTICES-cua-driver.md",
 ];
@@ -1075,12 +1073,67 @@ async fn a_rollback_removes_the_runtime_files_the_update_added_and_puts_back_the
     for name in RUNTIME {
         assert!(!exists(&update::runtime_target(&install.dir, &format!("{name}.prev"))), "{name}.prev");
     }
-    for name in ["pill-vm-krun", "pill-vm-darwin", "LICENSES-pill-vm-net.txt", "lib/libkrun.so.1", "lib/libkrun.1.dylib", "lib/LICENSE-libkrun", "lib/NOTICE-libkrun", "cua/cua-cursor-theme", "cua/LICENSE-cua-driver", "cua/THIRD_PARTY_NOTICES-cua-driver.md"] {
+    for name in ["pill-vm-krun", "pill-vm-darwin", "LICENSES-pill-vm-net.txt", "lib/libkrun.so.1", "lib/libkrun.1.dylib", "lib/LICENSE-libkrun", "lib/NOTICE-libkrun", "cua/LICENSE-cua-driver", "cua/THIRD_PARTY_NOTICES-cua-driver.md"] {
         assert!(!exists(&target(&install, name)), "{name} was added, and is removed");
     }
     assert!(incoming_left(&install).is_empty());
     let outcome = update::take_outcome(&install.data).unwrap();
     assert_eq!((outcome.id.as_str(), outcome.state), ("u41", NodeUpdateState::RolledBack));
+}
+
+/// [`runtime_files`] of a release whose cua-driver is before 0.87.0: it has
+/// its cursor helper beside it, which later ones do not.
+fn older_runtime_files(version: &str) -> Vec<(&'static str, Vec<u8>)> {
+    let mut files = runtime_files(version);
+    files.push(("cua/cua-cursor-theme", format!("cursor {version}").into_bytes()));
+    files
+}
+
+/// A node whose Cua Driver came with its cursor helper takes a release that
+/// has none: the helper is no part of the update, so a rollback finds the old
+/// driver's own still beside it.
+#[tokio::test]
+async fn an_update_without_the_cursor_helper_leaves_the_old_drivers_for_a_rollback() {
+    let rel = release(NEW, 1, &runtime_files(NEW));
+    for (id, rolls_back) in [("u46", true), ("u47", false)] {
+        let (install, relay) = runtime_setup(&format!("update-runtime-cursor-{id}"), &rel).await;
+        let theme = target(&install, "cua/cua-cursor-theme");
+        std::fs::write(&theme, b"the old cursor helper").unwrap();
+        let (said, plan) = run(&install.ctx(&relay), &order(id, NEW, &rel, signed(&rel.manifest, "primary"), path(&rel))).await;
+        assert!(plan.is_some(), "a release without it is whole: {said:?}");
+        let pending = update::read_pending(&install.data).unwrap();
+        assert!(!pending.binaries.iter().any(|name| name.contains("cursor")), "{:?}", pending.binaries);
+        assert_eq!(file(&install, "cua/cua-driver").unwrap(), format!("cua-driver {NEW}").into_bytes());
+        assert!(matches!(update::on_start(&install.data, NEW), Boot::Trial(_)));
+        if rolls_back {
+            assert!(update::trial_expired(&install.data, id, NEW).is_some());
+            assert_eq!(file(&install, "cua/cua-driver").unwrap(), b"the old cua-driver");
+        } else {
+            assert!(update::welcomed(&install.data, NEW, None).is_some());
+            assert_eq!(file(&install, "cua/cua-driver").unwrap(), format!("cua-driver {NEW}").into_bytes());
+        }
+        assert_eq!(std::fs::read(&theme).unwrap(), b"the old cursor helper", "the pair is whole again (rolled back: {rolls_back})");
+        assert!(!exists(&theme.with_file_name("cua-cursor-theme.prev")) && incoming_left(&install).is_empty());
+    }
+}
+
+/// An older release installed over a newer one (Beta left for Stable) brings
+/// its driver's cursor helper to a node that has none, and a rollback takes
+/// it away again.
+#[tokio::test]
+async fn an_older_release_brings_its_drivers_cursor_helper() {
+    let rel = release(NEW, 1, &older_runtime_files(NEW));
+    let (install, relay) = runtime_setup("update-runtime-older", &rel).await;
+    let theme = target(&install, "cua/cua-cursor-theme");
+    let (_, plan) = run(&install.ctx(&relay), &order("u48", NEW, &rel, signed(&rel.manifest, "primary"), path(&rel))).await;
+    assert!(plan.is_some());
+    assert_eq!(std::fs::read(&theme).unwrap(), format!("cursor {NEW}").into_bytes());
+    assert_eq!(mode(&theme), 0o755);
+    assert!(update::read_pending(&install.data).unwrap().added.contains(&"cua/cua-cursor-theme".to_owned()));
+    assert!(matches!(update::on_start(&install.data, NEW), Boot::Trial(_)));
+    assert!(update::trial_expired(&install.data, "u48", NEW).is_some());
+    assert!(!exists(&theme), "added, and removed");
+    assert_eq!(file(&install, "cua/cua-driver").unwrap(), b"the old cua-driver");
 }
 
 #[tokio::test]
@@ -1125,7 +1178,7 @@ async fn a_runtime_swap_cut_short_removes_what_it_added_and_what_it_brought_in()
     assert_eq!(install.read("pill-node").unwrap(), old_node);
     assert_eq!(install.read("pill-shim").unwrap(), b"the old shim");
     assert_eq!(file(&install, "cua/cua-driver").unwrap(), b"the old cua-driver");
-    for name in ["pill-vm-krun", "lib/libkrun.so.1", "cua/cua-cursor-theme", "cua/THIRD_PARTY_NOTICES-cua-driver.md"] {
+    for name in ["pill-vm-krun", "lib/libkrun.so.1", "cua/THIRD_PARTY_NOTICES-cua-driver.md"] {
         assert!(!exists(&target(&install, name)), "{name}");
     }
     assert!(incoming_left(&install).is_empty(), "{:?}", incoming_left(&install));

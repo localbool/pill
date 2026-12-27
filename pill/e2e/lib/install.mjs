@@ -18,7 +18,7 @@ export const INSTALL_PS1 = join(PILL_ROOT, "scripts/install.ps1");
 export const CHECK_KEYS = join(PILL_ROOT, "scripts/check-install-keys.sh");
 export const BINARIES = ["pill", "pill-hub", "pill-node", "pill-gateway", "pill-watchdog", "pill-shim", "pill-sendblue", "pill-linq", "pill-zoho-cliq", "pill-dropbox-sign", "pill-quickbooks", "pill-printenv", "pill-photon", "pill-whatsapp", "pill-telegram", "pill-sandbox-boat", "pill-sandbox-instabox", "pill-sandbox-daytona", "pill-sandbox-e2b", "pill-sandbox-boxd", "pill-sandbox-sprites", "pill-sandbox-modal", "pill-sandbox-blaxel", "pill-sandbox-morph"];
 /** Cua Driver: a release's cua/ folder, installed to share/pill/cua/, never beside the binaries. */
-export const CUA = ["cua-driver", "cua-cursor-theme"];
+export const CUA = ["cua-driver"];
 
 /** The pill-release under test: PILL_RELEASE_BIN, beside the binaries, or pill/target/release. */
 export function locateReleaseBin(env = process.env, binDir = null) {
@@ -249,7 +249,6 @@ export const CASES = {
     }
     if (!existsSync(join(t.home, ".local", "share", "pill", "cua", "LICENSE-cua-driver"))) throw new Error("cua/LICENSE-cua-driver was not installed");
     if (readFileSync(theirs, "utf8") !== "#!/bin/sh\necho their own cua-driver\n") throw new Error("the person's own cua-driver on PATH was overwritten");
-    if (t.installed().includes("cua-cursor-theme")) throw new Error("cua-cursor-theme was installed on PATH");
     const seq = t.seq();
     if (seq !== `1 ${sha256(m.channelManifest)}`) throw new Error(`manifest_seq records ${seq}`);
     const again = m.install(kind, t.env(m.base));

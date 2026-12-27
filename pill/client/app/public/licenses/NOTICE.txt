@@ -146,26 +146,25 @@ keeps its own license. pill/docs/licenses.md has the full inventory. In short:
   pill/docs/licenses.md.
 
 -------------------------------------------------------------------------------
-Cua Driver (cua-driver and cua-cursor-theme, built-in computer use)
+Cua Driver (cua-driver, built-in computer use)
 -------------------------------------------------------------------------------
 
 Release builds and the desktop app ship Cua Driver (https://github.com/trycua/cua,
 the cua-driver-rs release pinned in pill/packaging/cua-driver.json), unmodified:
-the upstream binaries cua-driver and cua-cursor-theme, each checked against the
-pinned SHA-256, in a folder of pill's own (cua/ in release tarballs, installed
-to share/pill/cua; Contents/Helpers in Pill.app; /usr/lib/pill in the Linux
-packages). On macOS they
-are re-signed with pill.dev's Developer ID; their code is not changed. They are
-separate programs pill-node runs, never linked into pill. Cua Driver is
+the upstream binary cua-driver, checked against the pinned SHA-256, in a folder
+of pill's own (cua/ in release tarballs, installed to share/pill/cua;
+Contents/Helpers in Pill.app; /usr/lib/pill in the Linux packages). On macOS it
+is re-signed with pill.dev's Developer ID; its code is not changed. It is a
+separate program pill-node runs, never linked into pill. Cua Driver is
 licensed under the MIT License; its license (LICENSE-cua-driver) and
 upstream's third-party notice, verbatim (THIRD_PARTY_NOTICES-cua-driver.md,
 also in pill/packaging/), are shipped with it (cua/ in tarballs;
 Contents/Resources in Pill.app; /usr/share/doc/pill in the Linux packages).
-That notice covers what upstream's binaries contain besides Cua Driver's own
+That notice covers what upstream's binary contains besides Cua Driver's own
 code, each under its own license, with its license text or where to find it:
 
   - code from MIT-licensed projects (trope-cua, Interface-Agent, yabai,
-    QuickJS-ng, rquickjs, T3 Code);
+    T3 Code);
   - the Inter typeface, version 4.001 (SIL Open Font License 1.1), embedded
     in the agent cursor's session badge;
   - on Linux only, Wayland client bindings generated from protocol
@@ -185,8 +184,7 @@ https://github.com/trycua/cua (libs/cua-driver/rust).
 
 Upstream's release archives also hold cua_driver_node_runtime.node (a Node.js
 runtime under the MPL-2.0, with libffi under the MIT License); pill.dev does
-not extract or ship it: only cua-driver and cua-cursor-theme are taken from
-the archive.
+not extract or ship it: only cua-driver is taken from the archive.
 
   Copyright (c) 2025 Cua AI, Inc.
 

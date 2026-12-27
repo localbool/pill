@@ -212,6 +212,9 @@ const RUNTIME: &[(&str, u32)] = &[
     ("lib/LICENSE-libkrun", 0o644),
     ("lib/NOTICE-libkrun", 0o644),
     ("cua/cua-driver", 0o755),
+    // Beside a cua-driver before 0.87.0 alone, whose releases carry it: taken
+    // when an older release is installed over a newer (Beta left for Stable).
+    // A release without it leaves the one here, for a rollback to its driver.
     ("cua/cua-cursor-theme", 0o755),
     ("cua/LICENSE-cua-driver", 0o644),
     ("cua/THIRD_PARTY_NOTICES-cua-driver.md", 0o644),

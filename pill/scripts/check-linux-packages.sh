@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks the desktop app's Linux packages as Tauri wrote them: the .deb, the
 # .rpm and the .AppImage each hold the app, every sidecar, libkrun and its
-# notices, Cua Driver in /usr/lib/pill (cua-driver and cua-cursor-theme,
+# notices, Cua Driver in /usr/lib/pill (cua-driver,
 # executable; never in /usr/bin, where a person's own cua-driver may be) with
 # its licence and notices in /usr/share/doc/pill, and (the .deb and .rpm) the
 # AppArmor profile and the scripts that load and unload it; neither asks for
@@ -38,7 +38,7 @@ rpm="$(one "$bundle"/rpm/*.rpm)"
 appimage="$(one "$bundle"/appimage/*.AppImage)"
 sidecars=(pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph pill-vm-krun pill-vm-net)
 # Cua Driver: Pill's own copy beside libkrun, and its licence and notices.
-cua_progs=(/usr/lib/pill/cua-driver /usr/lib/pill/cua-cursor-theme)
+cua_progs=(/usr/lib/pill/cua-driver)
 cua_docs=(/usr/share/doc/pill/LICENSE-cua-driver /usr/share/doc/pill/THIRD_PARTY_NOTICES-cua-driver.md)
 # pill.dev's own licence and notices, and pill-vm-net's (tauri.linux.conf.json).
 license_docs=(/usr/share/doc/pill/LICENSE /usr/share/doc/pill/NOTICE /usr/share/doc/pill/THIRD_PARTY_NOTICES.md /usr/share/doc/pill/LICENSES-pill-vm-net.txt)

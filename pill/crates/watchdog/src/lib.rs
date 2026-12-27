@@ -456,7 +456,7 @@ pub const BINARIES: &[&str] = &["pill", "pill-hub", "pill-node", "pill-gateway",
 /// plugins go where `PILL_HUB_APP` and `PILL_HUB_PLUGINS` say, when set
 /// ([`OVERRIDES`]), else where the hub would look for them first
 /// ([`default_place`]); else to `../share/pill/`, where `install.sh` puts
-/// them. `cua` is Cua Driver (`cua-driver`, `cua-cursor-theme`, its licence
+/// them. `cua` is Cua Driver (`cua-driver`, its licence
 /// and notices), bundled for computer use: a folder of Pill's own, swapped
 /// and rolled back whole with the rest, never a program on `PATH` beside a
 /// person's own `cua-driver`.
@@ -4316,7 +4316,9 @@ mod tests {
     #[cfg(unix)]
     /// Cua Driver's folder is installed, upgraded and rolled back whole,
     /// where pill-node looks for it: `../share/pill/cua/`, or `cua/` beside
-    /// the programs when an install keeps it there.
+    /// the programs when an install keeps it there. A driver before 0.87.0
+    /// has `cua-cursor-theme` beside it, a later one does not: it goes with
+    /// the old folder, and is back with it.
     #[test]
     fn cua_driver_is_installed_upgraded_and_rolled_back_with_the_release() {
         use std::os::unix::fs::PermissionsExt;
@@ -4324,7 +4326,8 @@ mod tests {
         let (install, staged) = staged_release(&dir);
         let stage_cua = |staged: &Path, version: &str| {
             fs::create_dir_all(staged.join("cua")).unwrap();
-            for name in ["cua-driver", "cua-cursor-theme"] {
+            let names: &[&str] = if version == "0.87.0" { &["cua-driver"] } else { &["cua-driver", "cua-cursor-theme"] };
+            for name in names {
                 fs::write(staged.join("cua").join(name), format!("{name} {version}")).unwrap();
                 fs::set_permissions(staged.join("cua").join(name), fs::Permissions::from_mode(0o755)).unwrap();
             }
@@ -4353,12 +4356,13 @@ mod tests {
         let next = install.join(".staging-3");
         fs::create_dir_all(&next).unwrap();
         fs::write(next.join("pill-hub"), "newer hub").unwrap();
-        stage_cua(&next, "0.74.0");
+        stage_cua(&next, "0.87.0");
         let planned = plan_with_overrides(&install, &next, None, None, None).unwrap();
         assert!(planned.contains(&("cua".to_owned(), "../share/pill/cua".to_owned())), "where it is now: {planned:?}");
         let (swapped, added) = swap_planned(&install, &next, planned, |_, _| Ok(())).unwrap();
-        assert_eq!(fs::read_to_string(&driver).unwrap(), "cua-driver 0.74.0");
-        assert_eq!(fs::read_to_string(dir.join("share/pill/cua/cua-cursor-theme")).unwrap(), "cua-cursor-theme 0.74.0", "the pair moves together");
+        assert_eq!(fs::read_to_string(&driver).unwrap(), "cua-driver 0.87.0");
+        assert!(!dir.join("share/pill/cua/cua-cursor-theme").exists(), "nothing of the old driver's is left beside the new one");
+        assert_eq!(fs::read_to_string(dir.join("share/pill/cua.prev/cua-cursor-theme")).unwrap(), "cua-cursor-theme 0.73.7", "kept with it");
         assert_eq!(fs::read_to_string(dir.join("share/pill/cua.prev/cua-driver")).unwrap(), "cua-driver 0.73.7", "the old one kept for a rollback");
         unswap(&install, &swapped, &added).unwrap();
         assert_eq!(fs::read_to_string(&driver).unwrap(), "cua-driver 0.73.7", "rolled back whole");
@@ -4369,7 +4373,7 @@ mod tests {
         let (install, staged) = staged_release(&flat);
         fs::create_dir_all(install.join("cua")).unwrap();
         fs::write(install.join("cua/cua-driver"), "old").unwrap();
-        stage_cua(&staged, "0.74.0");
+        stage_cua(&staged, "0.87.0");
         let planned = plan_with_overrides(&install, &staged, None, None, None).unwrap();
         assert!(planned.contains(&("cua".to_owned(), "cua".to_owned())), "{planned:?}");
         let _ = fs::remove_dir_all(&dir);

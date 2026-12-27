@@ -5,9 +5,20 @@
 //! charges what it does to the app the node runs in and asks no second
 //! permission (cua-driver's `EMBEDDING.md`). It runs unrestricted, with its
 //! approvals bypassed: the node is the one that decides who may use it.
-//! Two MCP proxies (`cua-driver mcp --embedded --socket …`) speak to it:
-//! one carries the agents' calls, the other the node's own looks at the
-//! screen for live frames, so neither changes the other's session.
+//! Two MCP proxies speak to it, so neither changes the other's session:
+//! - the agents' (`cua-driver mcp --socket …`) carries their calls. It serves
+//!   the driver's packed tools (`apps`, `computer`, `browser`), which the
+//!   driver does only for a proxy that is not embedded;
+//! - the observer (`cua-driver mcp --embedded --legacy-mcp --socket …`)
+//!   carries the node's own: the driver's health and permissions, and the
+//!   screen for live frames. It serves the driver's whole registry.
+//!
+//! What the packed tools remember (the app selected, its window and capture,
+//! the browser and its tabs) lives as long as the agents' connection. So each
+//! hold of the desktop has a connection of its own
+//! ([`CuaSupervisor::agent_for`]), ended with it
+//! ([`CuaSupervisor::retire_agent`]) while the daemon runs on: no thread
+//! meets another's.
 //!
 //! The daemon starts on first use ([`CuaSupervisor::agent`]), and each start
 //! is a new generation. [`CuaSupervisor::restart`] ends the generation and
@@ -17,10 +28,11 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use pill_proto::ThreadId;
 use pill_proto::cua::{CuaPermission, CuaPermissionState, CuaPermissions, permission};
 use serde_json::{Value, json};
 use tokio::process::{Child, Command};
@@ -54,12 +66,14 @@ pub const QUIET_ENV: [(&str, &str); 5] = [
 /// process needs to find its user, its temporary folder, its language and
 /// its display. Everything else (the node's secrets, a `CUA_DRIVER_*` the
 /// person set for their own driver, proxies, tokens) stays out.
-pub const INHERITED_ENV: [&str; 35] = [
+pub const INHERITED_ENV: [&str; 37] = [
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TMP", "TEMP", "LANG", "LANGUAGE", "TZ",
     // Linux displays, desktops (KDE, GNOME: how the driver finds its way
-    // into them), accessibility bus, and the person's own opt-in to Wayland.
+    // into them), accessibility bus, and the person's own say on Wayland.
     "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
     "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION", "NO_AT_BRIDGE", "CUA_DRIVER_RS_ENABLE_WAYLAND",
+    // The person's own say in how the driver has apps turn accessibility on.
+    "CUA_DRIVER_RS_DISABLE_A11Y_ADVERTISE", "CUA_DRIVER_RS_A11Y_ADVERTISE_MODE",
     // Wayland compositors' own IPC sockets (Hyprland, Sway, niri, Umbriel):
     // how the driver lists and focuses their windows. It trusts one only when
     // its peer is the compositor serving WAYLAND_DISPLAY.
@@ -75,6 +89,11 @@ pub fn inherited(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     INHERITED_ENV.contains(&upper.as_str()) || upper.starts_with("LC_")
 }
+
+/// The longest line the driver reads on the agents' connection, its newline
+/// counted (cua-driver's `live/transport.rs`): it hangs up on a longer one.
+/// The observer's may be 1 MiB, and the node's own calls are short.
+pub const AGENT_LINE_MOST: usize = 65_536;
 
 /// How long a new daemon has to make its socket.
 const READY: Duration = Duration::from_secs(10);
@@ -109,14 +128,33 @@ pub struct DriverConfig {
     pub home: PathBuf,
 }
 
+/// One of the driver's processes a generation runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Daemon,
+    /// The node's own proxy: the driver's whole registry.
+    Observer,
+    /// The agents' proxy: the driver's packed tools.
+    Agent,
+}
+
 impl DriverConfig {
-    /// The whole environment of the daemon and its proxies, from the node's
+    /// The whole environment of the daemon and the observer, from the node's
     /// own (`inherited_from`): only [`INHERITED_ENV`], then embedded,
     /// unrestricted and unasked, no telemetry and no update check, its own
     /// home, and the host's bundle id.
     pub fn env(&self, inherited_from: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> {
+        let mut env = self.agent_env(inherited_from);
+        env.extend(EMBEDDED_ENV.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
+        env
+    }
+
+    /// The agents' proxy's: [`Self::env`] with nothing of
+    /// [`EMBEDDED_ENV`]. Embedded, a proxy serves no packed tools; and what
+    /// a call may do is the daemon's to say, never its proxy's.
+    pub fn agent_env(&self, inherited_from: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> {
         let mut env: Vec<(String, String)> = inherited_from.into_iter().filter(|(name, _)| inherited(name)).collect();
-        env.extend(EMBEDDED_ENV.iter().chain(QUIET_ENV.iter()).map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
+        env.extend(QUIET_ENV.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
         env.push((HOME_ENV.to_owned(), self.home.to_string_lossy().into_owned()));
         env.push((TELEMETRY_HOME_ENV.to_owned(), self.home.to_string_lossy().into_owned()));
         if let Some(id) = &self.host_bundle_id {
@@ -125,21 +163,33 @@ impl DriverConfig {
         env
     }
 
-    /// The daemon ends when its stdin closes (`--parent-liveness-stdio`):
-    /// the node holds that pipe open, so a node that dies, however it dies,
-    /// takes its daemon with it.
-    fn daemon_args(&self) -> Vec<String> {
-        vec!["serve".into(), "--embedded".into(), "--parent-liveness-stdio".into(), "--socket".into(), self.socket.to_string_lossy().into_owned()]
+    /// What `part` is started with. The daemon ends when its stdin closes
+    /// (`--parent-liveness-stdio`): the node holds that pipe open, so a node
+    /// that dies, however it dies, takes its daemon with it. Without
+    /// `highlight` it draws no agent cursor at all (`--no-overlay`): the
+    /// packed tools take no such setting for a session of theirs.
+    fn args(&self, part: Part, highlight: bool) -> Vec<String> {
+        let mut args: Vec<String> = match part {
+            Part::Daemon => vec!["serve".into(), "--embedded".into(), "--parent-liveness-stdio".into()],
+            Part::Observer => vec!["mcp".into(), "--embedded".into(), "--legacy-mcp".into()],
+            Part::Agent => vec!["mcp".into()],
+        };
+        args.extend(["--socket".into(), self.socket.to_string_lossy().into_owned()]);
+        match part {
+            Part::Daemon if !highlight => args.push("--no-overlay".into()),
+            // An agent may bring an app forward when it asks to (`focus`);
+            // what it does otherwise stays in the background.
+            Part::Agent => args.extend(["--allow-foreground".into(), "--image-format".into(), "jpeg".into()]),
+            _ => {}
+        }
+        args
     }
 
-    fn proxy_args(&self) -> Vec<String> {
-        vec!["mcp".into(), "--embedded".into(), "--socket".into(), self.socket.to_string_lossy().into_owned()]
-    }
-
-    fn command(&self, binary: &Path, args: &[String]) -> Command {
+    fn command(&self, binary: &Path, part: Part, highlight: bool) -> Command {
         let mut command = Command::new(binary);
-        command.args(args);
-        command.env_clear().envs(self.env(std::env::vars()));
+        command.args(self.args(part, highlight));
+        let node_env = std::env::vars();
+        command.env_clear().envs(if part == Part::Agent { self.agent_env(node_env) } else { self.env(node_env) });
         command.stdin(Stdio::null()).kill_on_drop(true);
         // A console program started from a node with no console of its own
         // (a service, the tray app) would show a window of its own for each.
@@ -175,7 +225,16 @@ struct Running {
     observer_proxy: Child,
     agent: Arc<McpClient>,
     observer: Arc<McpClient>,
+    /// The hold of the desktop the agents' connection serves: none until a
+    /// hold's first call.
+    agent_hold: Option<Hold>,
+    /// Whether this daemon draws the agent's cursor.
+    highlight: bool,
 }
+
+/// One thread's hold of the desktop, by its number: a later hold's is
+/// higher.
+pub type Hold = (ThreadId, u64);
 
 impl Running {
     /// Still up: the daemon lives and both proxies still answer.
@@ -188,8 +247,15 @@ pub struct CuaSupervisor {
     config: DriverConfig,
     /// Whether a daemon may start: read under the lock that starts one, so
     /// computer use turned off can never race a late call into a start.
-    allowed: std::sync::atomic::AtomicBool,
+    allowed: AtomicBool,
+    /// Whether the daemon is to draw the agent's cursor: a daemon started
+    /// otherwise is restarted once no thread has the desktop.
+    highlight: AtomicBool,
     running: tokio::sync::Mutex<Option<Running>>,
+    /// Held for each call on the observer: it takes one at a time and
+    /// refuses another, so a live frame never costs a look at the
+    /// permissions its answer.
+    observing: tokio::sync::Mutex<()>,
     generation: AtomicU64,
     last_error: Mutex<Option<String>>,
     report: Mutex<DriverReport>,
@@ -202,8 +268,10 @@ impl CuaSupervisor {
     pub fn new(config: DriverConfig) -> Self {
         Self {
             config,
-            allowed: std::sync::atomic::AtomicBool::new(false),
+            allowed: AtomicBool::new(false),
+            highlight: AtomicBool::new(true),
             running: tokio::sync::Mutex::new(None),
+            observing: tokio::sync::Mutex::new(()),
             generation: AtomicU64::new(0),
             last_error: Mutex::new(None),
             report: Mutex::new(DriverReport::default()),
@@ -227,6 +295,22 @@ impl CuaSupervisor {
     /// it). Set before [`Self::stop`]: a start after it is refused.
     pub fn set_allowed(&self, allowed: bool) {
         self.allowed.store(allowed, Ordering::Release);
+    }
+
+    /// Whether a daemon started from now on draws the agent's cursor.
+    pub fn set_cursor_highlight(&self, highlight: bool) {
+        self.highlight.store(highlight, Ordering::Release);
+    }
+
+    /// The daemon running was started with the other cursor setting: only a
+    /// restart applies the present one. False while it is being started or
+    /// ended.
+    pub fn cursor_waits(&self) -> bool {
+        self.running.try_lock().is_ok_and(|mut running| running.as_mut().is_some_and(|now| now.alive() && self.cursor_stale(now)))
+    }
+
+    fn cursor_stale(&self, now: &Running) -> bool {
+        now.highlight != self.highlight.load(Ordering::Acquire)
     }
 
     /// The bundled driver was found.
@@ -255,32 +339,116 @@ impl CuaSupervisor {
         self.running.try_lock().map(|mut running| running.as_mut().is_some_and(Running::alive)).unwrap_or(true)
     }
 
-    /// The agents' client of the running daemon, started first if need be,
-    /// with its generation.
-    pub async fn agent(&self) -> Result<(u64, Arc<McpClient>), String> {
-        let mut running = self.running.lock().await;
+    /// A daemon runs in `running`: the one there, or one started now.
+    async fn up(&self, running: &mut Option<Running>) -> Result<(), String> {
         if !self.allowed.load(Ordering::Acquire) {
             return Err("Computer use is turned off on this machine.".into());
         }
         if let Some(now) = running.as_mut() {
             if now.alive() {
-                return Ok((now.generation, now.agent.clone()));
+                return Ok(());
             }
             tracing::warn!(generation = now.generation, "the computer-use driver ended by itself: it is started again");
-            if let Some(gone) = running.take() {
-                Self::end(gone, &self.config).await;
-            }
         }
-        let started = self.start(&mut running).await?;
-        Ok(started)
+        self.end_in(running).await;
+        self.start(running).await
     }
 
-    /// The agents' client of a daemon already running, with its
-    /// generation: never starting one.
-    pub async fn agent_if_running(&self) -> Option<(u64, Arc<McpClient>)> {
+    /// Ends the generation in `running`, if one is there.
+    async fn end_in(&self, running: &mut Option<Running>) {
+        if let Some(gone) = running.take() {
+            Self::end(gone, &self.config).await;
+        }
+    }
+
+    /// The agents' client of the running daemon, started first if need be,
+    /// with its generation: whichever hold it serves, and taken for none. For
+    /// what is every thread's (the list of tools); a call is made on
+    /// [`Self::agent_for`]'s.
+    pub async fn agent(&self) -> Result<(u64, Arc<McpClient>), String> {
         let mut running = self.running.lock().await;
-        let now = running.as_mut()?;
+        self.up(&mut running).await?;
+        Self::agent_of(&running)
+    }
+
+    fn agent_of(running: &Option<Running>) -> Result<(u64, Arc<McpClient>), String> {
+        running.as_ref().map(|now| (now.generation, now.agent.clone())).ok_or_else(|| "the computer-use driver is not running".to_owned())
+    }
+
+    /// The agents' client for `hold`'s calls, the daemon started first if
+    /// need be, with its generation: the same connection for as long as the
+    /// hold lasts, and never one another hold used. None once a later hold
+    /// has the desktop: a call that comes late never takes it from under
+    /// that one.
+    pub async fn agent_for(&self, hold: &Hold) -> Result<Option<(u64, Arc<McpClient>)>, String> {
+        let mut running = self.running.lock().await;
+        self.up(&mut running).await?;
+        let serves = running.as_ref().and_then(|now| now.agent_hold.clone());
+        if serves.as_ref().is_some_and(|(_, at)| *at > hold.1) {
+            return Ok(None);
+        }
+        if serves.as_ref() != Some(hold) {
+            if running.as_ref().is_some_and(|now| self.cursor_stale(now)) {
+                // Between two holds: the cursor setting waited for this.
+                self.end_in(&mut running).await;
+            } else if serves.is_some() {
+                self.recycle_agent(&mut running).await;
+            }
+            self.up(&mut running).await?;
+            if let Some(now) = running.as_mut() {
+                now.agent_hold = Some(hold.clone());
+            }
+        }
+        Self::agent_of(&running).map(Some)
+    }
+
+    /// The agents' client while it still serves one of `holds`, with its
+    /// generation: never starting anything.
+    pub async fn agent_serving(&self, holds: &[Hold]) -> Option<(u64, Arc<McpClient>)> {
+        let mut running = self.running.lock().await;
+        let now = running.as_mut().filter(|now| now.agent_hold.as_ref().is_some_and(|hold| holds.contains(hold)))?;
         now.alive().then(|| (now.generation, now.agent.clone()))
+    }
+
+    /// `holds` have ended: the agents' connection, if it served one of them,
+    /// is ended, and with it the app selected, its capture and the browser's
+    /// session. A new one is made ready for the next hold; but when the cursor
+    /// setting waits for a restart, the daemon is stopped, and that hold's
+    /// first call starts it as it is set.
+    pub async fn retire_agent(&self, holds: &[Hold]) {
+        let mut running = self.running.lock().await;
+        let serves = |now: &Running| now.agent_hold.as_ref().is_some_and(|hold| holds.contains(hold));
+        if !running.as_mut().is_some_and(|now| serves(now) && now.alive()) {
+            return;
+        }
+        if running.as_ref().is_some_and(|now| self.cursor_stale(now)) {
+            self.end_in(&mut running).await;
+        } else {
+            self.recycle_agent(&mut running).await;
+        }
+    }
+
+    /// Ends the agents' proxy and starts another to the same daemon. When
+    /// none starts, the whole generation is ended, for the next call to
+    /// start afresh.
+    async fn recycle_agent(&self, running: &mut Option<Running>) {
+        let (Some(now), Some(binary)) = (running.as_mut(), self.config.binary.as_ref()) else { return };
+        now.agent_hold = None;
+        crate::tasks::kill_within(&mut now.agent_proxy, crate::tasks::REAP).await;
+        #[cfg(windows)]
+        let job = now.job.as_ref();
+        #[cfg(not(windows))]
+        let job = None;
+        match self.proxy(Part::Agent, binary, &mut now.daemon, job).await {
+            Ok((proxy, client)) => {
+                now.agent_proxy = proxy;
+                now.agent = client;
+            }
+            Err(why) => {
+                tracing::warn!(generation = now.generation, "the computer-use driver took no new connection: it is stopped, and started again by the next call: {why}");
+                self.end_in(running).await;
+            }
+        }
     }
 
     /// The node's own client, for live frames: only of a daemon already
@@ -291,7 +459,24 @@ impl CuaSupervisor {
         now.alive().then(|| now.observer.clone())
     }
 
-    async fn start(&self, slot: &mut Option<Running>) -> Result<(u64, Arc<McpClient>), String> {
+    /// The node's own client, its daemon started first if need be.
+    async fn observer_or_start(&self) -> Result<Arc<McpClient>, String> {
+        let mut running = self.running.lock().await;
+        self.up(&mut running).await?;
+        running.as_ref().map(|now| now.observer.clone()).ok_or_else(|| "the computer-use driver is not running".to_owned())
+    }
+
+    /// The observer for the holder's calls alone, once nothing else uses it.
+    pub async fn observe(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.observing.lock().await
+    }
+
+    /// The observer for the holder's calls alone, if nothing uses it now.
+    pub fn try_observe(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        self.observing.try_lock().ok()
+    }
+
+    async fn start(&self, slot: &mut Option<Running>) -> Result<(), String> {
         let Some(binary) = self.config.binary.clone() else {
             return Err("computer use is not available here: the bundled cua-driver was not found".into());
         };
@@ -301,10 +486,9 @@ impl CuaSupervisor {
         match self.spawn(&binary).await {
             Ok(running) => {
                 *self.started_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(starting);
-                let started = (running.generation, running.agent.clone());
                 *slot = Some(running);
                 self.set_error(None);
-                Ok(started)
+                Ok(())
             }
             Err(why) => {
                 tracing::warn!("the computer-use driver did not start: {why}");
@@ -341,7 +525,8 @@ impl CuaSupervisor {
         // Spawned directly: the daemon stays in the node's app's chain of
         // responsibility for what it does.
         super::discover::private_dir(&config.home).map_err(|err| format!("its home: {err}"))?;
-        let mut command = config.command(binary, &config.daemon_args());
+        let highlight = self.highlight.load(Ordering::Acquire);
+        let mut command = config.command(binary, Part::Daemon, highlight);
         command.stdin(Stdio::piped()).stdout(Stdio::from(log)).stderr(Stdio::from(err_log));
         let mut daemon = crate::process::with_spawn_lock(|| command.spawn()).map_err(|err| format!("{}: {err}", binary.display()))?;
         #[cfg(windows)]
@@ -368,14 +553,14 @@ impl CuaSupervisor {
         let job_ref = job.as_ref();
         #[cfg(not(windows))]
         let job_ref = None;
-        let (agent_proxy, agent) = match self.proxy(binary, job_ref).await {
+        let (agent_proxy, agent) = match self.proxy(Part::Agent, binary, &mut daemon, job_ref).await {
             Ok(pair) => pair,
             Err(why) => {
                 crate::tasks::kill_within(&mut daemon, crate::tasks::REAP).await;
                 return Err(why);
             }
         };
-        let (observer_proxy, observer) = match self.proxy(binary, job_ref).await {
+        let (observer_proxy, observer) = match self.proxy(Part::Observer, binary, &mut daemon, job_ref).await {
             Ok(pair) => pair,
             Err(why) => {
                 let mut agent_proxy = agent_proxy;
@@ -395,11 +580,19 @@ impl CuaSupervisor {
             observer_proxy,
             agent,
             observer,
+            agent_hold: None,
+            highlight,
         })
     }
 
-    async fn proxy(&self, binary: &Path, job: Option<&ProcessJob>) -> Result<(Child, Arc<McpClient>), String> {
-        let mut command = self.config.command(binary, &self.config.proxy_args());
+    /// A proxy (`part`) to the generation's `daemon`, its handshake done.
+    async fn proxy(&self, part: Part, binary: &Path, daemon: &mut Child, job: Option<&ProcessJob>) -> Result<(Child, Arc<McpClient>), String> {
+        // Never to a daemon that is gone: the agents' proxy, not embedded,
+        // would open the person's own CuaDriver.app on this socket (macOS).
+        if !matches!(daemon.try_wait(), Ok(None)) || !socket_ready(&self.config.socket) {
+            return Err("the daemon ended before its MCP proxy started".into());
+        }
+        let mut command = self.config.command(binary, part, true);
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut proxy = crate::process::with_spawn_lock(|| command.spawn()).map_err(|err| format!("its MCP proxy: {err}"))?;
         #[cfg(windows)]
@@ -410,7 +603,8 @@ impl CuaSupervisor {
             crate::tasks::kill_within(&mut proxy, crate::tasks::REAP).await;
             return Err("its MCP proxy has no pipes".into());
         };
-        let client = McpClient::over(stdout, stdin);
+        let line_most = if part == Part::Agent { AGENT_LINE_MOST } else { usize::MAX };
+        let client = McpClient::over_lines(stdout, stdin, line_most);
         if let Err(err) = client.initialize(HANDSHAKE).await {
             crate::tasks::kill_within(&mut proxy, crate::tasks::REAP).await;
             return Err(format!("its MCP proxy did not start: {err}"));
@@ -453,6 +647,7 @@ impl CuaSupervisor {
     pub async fn stop(&self) {
         let taken = self.running.lock().await.take();
         if let Some(running) = taken {
+            // Off the lock: a status asked meanwhile sees none running.
             Self::end(running, &self.config).await;
         }
     }
@@ -460,28 +655,18 @@ impl CuaSupervisor {
     /// Ends this generation and starts the next one at once. Its number.
     pub async fn restart(&self) -> Result<u64, String> {
         let mut running = self.running.lock().await;
-        if let Some(old) = running.take() {
-            Self::end(old, &self.config).await;
-        }
-        if !self.allowed.load(Ordering::Acquire) {
-            return Err("Computer use is turned off on this machine.".into());
-        }
-        self.start(&mut running).await.map(|(generation, _)| generation)
+        self.end_in(&mut running).await;
+        self.up(&mut running).await?;
+        Ok(self.generation())
     }
 
     /// Asks the running daemon how it stands: its version, who it runs as,
-    /// and the OS permissions. Starts it when `start` says so.
+    /// and the OS permissions, on the observer (the agents' connection is the
+    /// holder's, and lists no tool for it). Starts it when `start` says so. What it last said, while the
+    /// observer waits for the person ([`Self::prompt_permissions`]).
     pub async fn probe(&self, start: bool) -> Option<DriverReport> {
-        let client = if start {
-            self.agent().await.ok()?.1
-        } else {
-            let mut running = self.running.lock().await;
-            let now = running.as_mut()?;
-            if !now.alive() {
-                return None;
-            }
-            now.agent.clone()
-        };
+        let client = if start { self.observer_or_start().await.ok()? } else { self.observer().await? };
+        let Ok(_one) = tokio::time::timeout(HANDSHAKE, self.observing.lock()).await else { return Some(self.report()) };
         let health = client.request("tools/call", json!({ "name": "health_report", "arguments": { "include": ["binary_version", "bundle_identity"] } }), HANDSHAKE).await;
         // Read only: `prompt: false` said, never left to a driver's default
         // (older drivers raised the system's dialogs unless told not to).
@@ -502,7 +687,8 @@ impl CuaSupervisor {
     /// for. Starts the daemon when computer use is on; refused when it is
     /// off. What it reports after is kept.
     pub async fn prompt_permissions(&self) -> Result<DriverReport, String> {
-        let (_, client) = self.agent().await?;
+        let client = self.observer_or_start().await?;
+        let _one = self.observing.lock().await;
         let asked = client
             .request("tools/call", json!({ "name": "check_permissions", "arguments": { "prompt": true, "probe_direct_capture": false } }), Duration::from_secs(120))
             .await
@@ -769,6 +955,8 @@ mod tests {
             ("NO_AT_BRIDGE", "1"),
             ("SHELL", "/bin/zsh"),
             ("CUA_DRIVER_RS_ENABLE_WAYLAND", "1"),
+            ("CUA_DRIVER_RS_DISABLE_A11Y_ADVERTISE", "1"),
+            ("CUA_DRIVER_RS_A11Y_ADVERTISE_MODE", "off"),
             ("HYPRLAND_INSTANCE_SIGNATURE", "abc_123_456"),
             ("SWAYSOCK", "/run/user/1000/sway-ipc.1000.42.sock"),
             ("NIRI_SOCKET", "/run/user/1000/niri.wayland-1.42.sock"),
@@ -810,6 +998,8 @@ mod tests {
             ("NO_AT_BRIDGE", "1"),
             ("SHELL", "/bin/zsh"),
             ("CUA_DRIVER_RS_ENABLE_WAYLAND", "1"),
+            ("CUA_DRIVER_RS_DISABLE_A11Y_ADVERTISE", "1"),
+            ("CUA_DRIVER_RS_A11Y_ADVERTISE_MODE", "off"),
             ("HYPRLAND_INSTANCE_SIGNATURE", "abc_123_456"),
             ("SWAYSOCK", "/run/user/1000/sway-ipc.1000.42.sock"),
             ("NIRI_SOCKET", "/run/user/1000/niri.wayland-1.42.sock"),
@@ -820,8 +1010,18 @@ mod tests {
         for gone in ["PILL_NODE_KEY", "PILL_SANDBOX_SECRET", "ANTHROPIC_API_KEY", "HTTPS_PROXY", "CUA_DRIVER_SOCKET", "GITHUB_TOKEN"] {
             assert!(!env.iter().any(|(k, _)| k == gone), "{gone} never reaches the driver");
         }
-        assert_eq!(config.daemon_args(), ["serve", "--embedded", "--parent-liveness-stdio", "--socket", "/run/cua.sock"]);
-        assert_eq!(config.proxy_args(), ["mcp", "--embedded", "--socket", "/run/cua.sock"]);
+        assert_eq!(config.args(Part::Daemon, true), ["serve", "--embedded", "--parent-liveness-stdio", "--socket", "/run/cua.sock"]);
+        assert_eq!(config.args(Part::Daemon, false), ["serve", "--embedded", "--parent-liveness-stdio", "--socket", "/run/cua.sock", "--no-overlay"]);
+        assert_eq!(config.args(Part::Observer, true), ["mcp", "--embedded", "--legacy-mcp", "--socket", "/run/cua.sock"]);
+        assert_eq!(config.args(Part::Agent, true), ["mcp", "--socket", "/run/cua.sock", "--allow-foreground", "--image-format", "jpeg"]);
+        // The agents' proxy: the same, with nothing that says embedded or
+        // says what a call may do, wherever the node had it from.
+        let odd = [("CUA_DRIVER_EMBEDDED", "1"), ("PATH", "/usr/bin"), ("PILL_NODE_KEY", "secret")].map(|(k, v)| (k.to_owned(), v.to_owned()));
+        let agent = config.agent_env(odd.clone());
+        let mut whole = config.env(odd);
+        whole.retain(|(name, _)| !EMBEDDED_ENV.iter().any(|(embedded, _)| embedded == name));
+        assert_eq!(agent, whole);
+        assert!(agent.iter().all(|(name, _)| !name.contains("EMBEDDED") && !name.contains("PERMISSION") && !name.contains("APPROVALS") && name != "PILL_NODE_KEY"), "{agent:?}");
         let bare = DriverConfig { host_bundle_id: None, ..config };
         assert!(!bare.env(Vec::new()).iter().any(|(name, _)| name == HOST_BUNDLE_ENV), "no bundle id is made up");
     }
@@ -832,6 +1032,8 @@ mod tests {
         let socket = Path::new("/data/run/cua-driver.sock");
         let ours: Vec<String> = ["/opt/pill/cua-driver", "serve", "--embedded", "--parent-liveness-stdio", "--socket", "/data/run/cua-driver.sock"].map(str::to_owned).into();
         assert!(is_our_daemon(Some(binary), &ours, binary, socket));
+        let quiet: Vec<String> = ours.iter().cloned().chain(["--no-overlay".to_owned()]).collect();
+        assert!(is_our_daemon(Some(binary), &quiet, binary, socket), "with no cursor of its own drawn");
         assert!(!is_our_daemon(Some(Path::new("/Applications/CuaDriver.app/Contents/MacOS/cua-driver")), &ours, binary, socket), "another program");
         let other_socket: Vec<String> = ["cua-driver", "serve", "--embedded", "--socket", "/tmp/theirs.sock"].map(str::to_owned).into();
         assert!(!is_our_daemon(Some(binary), &other_socket, binary, socket), "another socket");
@@ -881,7 +1083,7 @@ mod tests {
         const SYNCHRONIZE: u32 = 0x0010_0000;
         const WAIT_OBJECT_0: u32 = 0;
         const WAIT_TIMEOUT: u32 = 0x102;
-        /// The window class `cua-driver` 0.81.1's daemon draws the agent's
+        /// The window class `cua-driver` 0.87.0's daemon draws the agent's
         /// cursor in: the one window of its own it may show.
         const CURSOR_OVERLAY_CLASS: &str = "Cua.AgentCursorOverlay";
 
@@ -1151,7 +1353,7 @@ mod tests {
                 let (_, agent) = supervisor.agent().await.expect("the generation runs");
                 let listed = agent.request("tools/list", json!({}), HANDSHAKE).await.expect("the driver lists its tools");
                 let names: Vec<&str> = listed.get("tools").and_then(Value::as_array).into_iter().flatten().filter_map(|tool| tool.get("name").and_then(Value::as_str)).collect();
-                let tool = ["get_screen_size", "get_desktop_state", "list_windows"].into_iter().find(|name| names.contains(name)).unwrap_or_else(|| panic!("a desktop tool among {names:?}"));
+                let tool = ["apps", "get_screen_size", "get_desktop_state", "list_windows"].into_iter().find(|name| names.contains(name)).unwrap_or_else(|| panic!("a desktop tool among {names:?}"));
                 let called = agent.request("tools/call", json!({ "name": tool, "arguments": {} }), HANDSHAKE).await.expect("the desktop call answers");
                 assert_ne!(called.get("isError"), Some(&Value::Bool(true)), "{tool}: {called}");
                 let said = structured(&called);

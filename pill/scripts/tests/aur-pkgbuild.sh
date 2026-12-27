@@ -148,7 +148,7 @@ stand_in_deb() { # <file> <gz|zst> [with-class] [cua-in-bin] [cua-link] [no-data
   for f in $(sed -n 's/^sidecars=(\(.*\))$/\1/p' "$here/check-linux-packages.sh") pill-desktop; do
     printf '#!/bin/sh\necho %s\n' "$f" >"$root/files/usr/bin/$f"
   done
-  for f in cua-driver cua-cursor-theme; do printf '#!/bin/sh\necho %s\n' "$f" >"$root/files/usr/lib/pill/$f"; done
+  printf '#!/bin/sh\necho cua-driver\n' >"$root/files/usr/lib/pill/cua-driver"
   chmod 755 "$root/files/usr/bin"/* "$root/files/usr/lib/pill"/*
   echo krun >"$root/files/usr/lib/pill/libkrun.so.1"
   echo '<!doctype html>' >"$root/files/usr/lib/Pill/app/index.html"
@@ -193,7 +193,7 @@ holds_package() { # <package> <arch>
   # A release has the sidecars of its day: which, its .deb says (below).
   for f in pill-desktop pill-hub pill-node pill-vm-krun; do holds "  ... /usr/bin/$f" [ -f "$root/usr/bin/$f" ]; done
   holds "  ... every program in /usr/bin is 755" [ -z "$(find "$root/usr/bin" -mindepth 1 ! \( -type f -perm 755 \))" ]
-  for f in cua-driver cua-cursor-theme; do holds "  ... /usr/lib/pill/$f, 755" [ "$(stat -c %a "$root/usr/lib/pill/$f")" = 755 ]; done
+  holds "  ... /usr/lib/pill/cua-driver, 755" [ "$(stat -c %a "$root/usr/lib/pill/cua-driver")" = 755 ]
   holds "  ... /usr/lib/pill/libkrun.so.1, readable" [ "$(stat -c %a "$root/usr/lib/pill/libkrun.so.1")" = 644 ]
   holds "  ... no /usr/bin/cua-driver" [ -z "$(find "$root/usr/bin" -name cua-driver)" ]
   for f in usr/lib/Pill/app/index.html etc/apparmor.d/pill-vm-krun usr/share/icons/hicolor/32x32/apps/pill-desktop.png; do holds "  ... /$f" [ -s "$root/$f" ]; done

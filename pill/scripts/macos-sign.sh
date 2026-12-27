@@ -28,14 +28,13 @@
 # program signed, or `none` for no entitlements at all. Ad hoc, no program
 # gets entitlements (and no hardened runtime), so its bytes stay the same.
 #
-# Cua Driver (cua-driver and cua-cursor-theme, bundled from trycua/cua:
+# Cua Driver (cua-driver, bundled from trycua/cua:
 # pill/packaging/cua-driver.json) comes Developer ID signed by Cua, with the
 # hardened runtime. With an identity it is re-signed as Pill's
-# (dev.pill.cua-driver, dev.pill.cua-cursor-theme), cua-driver with
-# pill/packaging/cua-driver.entitlements, so Pill.app's nested code is all
+# (dev.pill.cua-driver) with pill/packaging/cua-driver.entitlements, so Pill.app's nested code is all
 # one team's before the app is signed and notarized. That plist holds
 # exactly the two keys upstream signs cua-driver with (codesign -d
-# --entitlements on its release binary; cua-cursor-theme has none):
+# --entitlements on its release binary):
 # com.apple.security.automation.apple-events, without which the hardened
 # runtime denies it Apple Events (driving apps by AppleScript), and
 # com.apple.security.device.screen-capture, kept to match upstream: it is
@@ -49,9 +48,8 @@
 #
 #   pill/scripts/macos-sign.sh --cua-in <Pill.app>
 #
-# signs Pill.app's Contents/Helpers/cua-driver and cua-cursor-theme (where
-# the desktop app carries them: tauri.macos.conf.json), and fails when
-# either is missing: a release's app always carries Cua Driver.
+# signs Pill.app's Contents/Helpers/cua-driver (where the desktop app
+# carries it: tauri.macos.conf.json), and fails when it is missing: a release's app always carries Cua Driver.
 #
 #   pill/scripts/macos-sign.sh --node-app <PillNode.app>
 #
@@ -136,10 +134,8 @@ fi
 if [ "$1" = --cua-in ]; then
   [ "$#" -eq 2 ] || { echo "usage: macos-sign.sh --cua-in <app>" >&2; exit 2; }
   [ -d "$2/Contents" ] || { echo "macos-sign.sh: $2 is not an app bundle" >&2; exit 1; }
-  for f in cua-driver cua-cursor-theme; do
-    [ -f "$2/Contents/Helpers/$f" ] || { echo "macos-sign.sh: $2 has no Contents/Helpers/$f: the desktop app bundles Cua Driver (pill/scripts/sync-cua-driver.sh --fetch --out-dir pill/desktop/cua)" >&2; exit 1; }
-  done
-  set -- "$2/Contents/Helpers/cua-driver" "$2/Contents/Helpers/cua-cursor-theme"
+  [ -f "$2/Contents/Helpers/cua-driver" ] || { echo "macos-sign.sh: $2 has no Contents/Helpers/cua-driver: the desktop app bundles Cua Driver (pill/scripts/sync-cua-driver.sh --fetch --out-dir pill/desktop/cua)" >&2; exit 1; }
+  set -- "$2/Contents/Helpers/cua-driver"
 fi
 
 identity="${PILL_MACOS_SIGN_IDENTITY:--}"
@@ -190,7 +186,7 @@ entitlements_of() {
 }
 
 # Whether a program is Cua Driver's (bundled, Developer ID signed upstream).
-is_cua() { case "$(basename "${1%.exe}")" in cua-driver | cua-cursor-theme) return 0 ;; *) return 1 ;; esac; }
+is_cua() { [ "$(basename "${1%.exe}")" = cua-driver ]; }
 
 # A signed program's entitlements as XML: `-d --entitlements - --xml`, else
 # the older `:-` form for a codesign without --xml. When both fail it says

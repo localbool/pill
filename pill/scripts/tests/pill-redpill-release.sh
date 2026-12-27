@@ -346,7 +346,7 @@ case "$1" in
       # files, less FAKE_LINUX_MISSING's (what a build that may leave them
       # out did not build).
       mkdir -p "$box/s/$top/cua"; printf 'MIT' >"$box/s/$top/cua/LICENSE-cua-driver"
-      for b in pill pill-hub pill-node pill-shim pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-net lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt; do
+      for b in pill pill-hub pill-node pill-shim pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv cua/cua-driver pill-vm-krun pill-vm-net lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt; do
         case " ${FAKE_LINUX_MISSING:-} " in *" $b "*) continue ;; esac
         mkdir -p "$(dirname "$box/s/$top/$b")"; printf bin >"$box/s/$top/$b"
       done
@@ -470,7 +470,7 @@ chmod 0600 "$key"
 # A Linux one carries pill-shim, pill-zoho-cliq, pill-dropbox-sign and
 # pill-quickbooks too, a macOS one
 # PillNode.app (less <missing>). Each carries Cua Driver in cua/ (its
-# licence always there, cua-driver and cua-cursor-theme less <missing>) and
+# licence always there, cua-driver less <missing>) and
 # the Isolated VM's helpers of its target with their licence and notice
 # files (pill/scripts/package.sh's, less <missing>).
 mkdist() { # dir version os-arch app [missing]
@@ -480,9 +480,9 @@ mkdist() { # dir version os-arch app [missing]
   mkdir -p "$tmp/stage/$top/app" "$tmp/stage/$top/cua" "$1"
   printf 'MIT' >"$tmp/stage/$top/cua/LICENSE-cua-driver"
   case "$3" in
-    linux-*) bs+=(pill-shim pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-net lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt) ;;
-    macos-aarch64 | macos-universal) bs+=(cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-darwin pill-vm-net lib/libkrun.1.dylib lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt) ;;
-    macos-x86_64) bs+=(cua/cua-driver cua/cua-cursor-theme pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt) ;;
+    linux-*) bs+=(pill-shim pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv cua/cua-driver pill-vm-krun pill-vm-net lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt) ;;
+    macos-aarch64 | macos-universal) bs+=(cua/cua-driver pill-vm-krun pill-vm-darwin pill-vm-net lib/libkrun.1.dylib lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt) ;;
+    macos-x86_64) bs+=(cua/cua-driver pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt) ;;
   esac
   for b in "${bs[@]}"; do
     [ "$b" != "${5:-}" ] || continue
@@ -491,7 +491,7 @@ mkdist() { # dir version os-arch app [missing]
   done
   case "$3" in macos-*)
     if [ "${5:-}" != PillNode.app ]; then
-      for f in Info.plist MacOS/pill-node Helpers/cua-driver Helpers/cua-cursor-theme; do
+      for f in Info.plist MacOS/pill-node Helpers/cua-driver; do
         mkdir -p "$(dirname "$tmp/stage/$top/PillNode.app/Contents/$f")"
         printf 'x' >"$tmp/stage/$top/PillNode.app/Contents/$f"
       done
@@ -745,11 +745,11 @@ exits "a web app built as <version>+<sha12> is taken" 0 run --version 0.1.1-redp
 says "  ... and said" "$tmp/out" "a web app built as 0.1.1-redpill.2+0123456789ab"
 rm -rf "$tmp/nostamp"; mkdist "$tmp/nostamp" 0.1.1-redpill.2 linux-x86_64 ""
 exits "a web app that says no version is refused" 1 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/nostamp" --key "$key" --dry-run
-# Cua Driver (cua/cua-driver, cua/cua-cursor-theme) and the Isolated VM's
+# Cua Driver (cua/cua-driver) and the Isolated VM's
 # helpers, which a build may leave out under PILL_PACKAGE_ALLOW_MISSING=1:
 # required of every tarball but an --allow-missing dry run's (never a ship),
 # so a cloud build that tolerated a failed Cua or VM stage is not signed.
-for missing in cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-net lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt; do
+for missing in cua/cua-driver pill-vm-krun pill-vm-net lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt; do
   rm -rf "$tmp/nodist"; mkdist "$tmp/nodist" 0.1.1-redpill.2 linux-x86_64 0.1.1-redpill.2 "$missing"
   : >"$log"
   exits "a Linux tarball with no $missing is refused" 1 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/nodist" --key "$key" --dry-run
@@ -872,12 +872,12 @@ says "  ... naming it" "$tmp/err" "has no LICENSES-pill-vm-net.txt"
 # The helpers check is the script's own list, package.sh's per target.
 tarball_helpers_of() { bash -c '. "$1"; tarball_helpers "$2"' _ "$script" "$1" | tr '\n' ' '; }
 holds "tarball_helpers: Linux carries libkrun's and pill-vm-net's licence and notice files" \
-  test "$(tarball_helpers_of pill-v1-linux-x86_64)" = "cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-net lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt "
+  test "$(tarball_helpers_of pill-v1-linux-x86_64)" = "cua/cua-driver pill-vm-krun pill-vm-net lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt "
 holds "  ... macOS aarch64 the same, beside its dylib" \
-  test "$(tarball_helpers_of pill-v1-macos-aarch64)" = "cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-darwin pill-vm-net lib/libkrun.1.dylib lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt "
+  test "$(tarball_helpers_of pill-v1-macos-aarch64)" = "cua/cua-driver pill-vm-krun pill-vm-darwin pill-vm-net lib/libkrun.1.dylib lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt "
 holds "  ... macOS universal the same" test "$(tarball_helpers_of pill-v1-macos-universal)" = "$(tarball_helpers_of pill-v1-macos-aarch64)"
 holds "  ... macOS x86_64 no libkrun's, pill-vm-net's alone" \
-  test "$(tarball_helpers_of pill-v1-macos-x86_64)" = "cua/cua-driver cua/cua-cursor-theme pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt "
+  test "$(tarball_helpers_of pill-v1-macos-x86_64)" = "cua/cua-driver pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt "
 holds "  ... Windows none" test -z "$(tarball_helpers_of pill-v1-windows-x86_64)"
 
 # ------------------------------------- --allow-missing: a dry run's alone
@@ -915,7 +915,7 @@ run_missing() { # missing args...: run, the builder leaving out <missing>
   (export FAKE_LINUX_MISSING="$m"; run "$@")
 }
 : >"$log"
-exits "an --allow-missing dry-run build that left out Cua Driver and the VM's helpers is taken" 0 run_missing "cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-net lib/libkrun.so.1" \
+exits "an --allow-missing dry-run build that left out Cua Driver and the VM's helpers is taken" 0 run_missing "cua/cua-driver pill-vm-krun pill-vm-net lib/libkrun.so.1" \
   --version 0.1.1-redpill.2 --changelog "$feed" --key "$key" --allow-dirty --build --allow-missing --dry-run
 says "  ... saying they were not required" "$tmp/out" "Cua Driver and the VM's helpers not required (--allow-missing dry run)"
 for missing in cua/cua-driver pill-vm-krun lib/libkrun.so.1; do
@@ -1143,12 +1143,12 @@ for a in ${FAKE_MAC_OUT-$want}; do
   # Cua Driver and the VM's helpers as package.sh packs them for the arch,
   # unless PILL_PACKAGE_ALLOW_MISSING=1 lets a build leave them out (as a
   # dry run's does when FAKE_MAC_DROP_HELPERS=1).
-  helpers="cua/cua-driver cua/cua-cursor-theme pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt"
+  helpers="cua/cua-driver pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt"
   [ "$a" = x86_64 ] || helpers="$helpers pill-vm-krun lib/libkrun.1.dylib lib/LICENSE-libkrun lib/NOTICE-libkrun"
   if [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] && [ "${FAKE_MAC_DROP_HELPERS:-0}" = 1 ]; then helpers=""; fi
   mkdir -p "$out/stage/$top/cua"; printf 'MIT' >"$out/stage/$top/cua/LICENSE-cua-driver"
   for b in pill pill-hub pill-node $helpers; do mkdir -p "$(dirname "$out/stage/$top/$b")"; printf 'bin' >"$out/stage/$top/$b"; done
-  for f in Info.plist MacOS/pill-node Helpers/cua-driver Helpers/cua-cursor-theme; do
+  for f in Info.plist MacOS/pill-node Helpers/cua-driver; do
     mkdir -p "$(dirname "$out/stage/$top/PillNode.app/Contents/$f")"
     printf 'x' >"$out/stage/$top/PillNode.app/Contents/$f"
   done

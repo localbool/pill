@@ -1255,13 +1255,13 @@ the image carries `kernel-source.json` and `rootfs-source.json`.
 ## Cua Driver (built-in computer use)
 
 Release tarballs and the desktop app ship [Cua Driver](https://github.com/trycua/cua)
-(`cua-driver` and `cua-cursor-theme`), the `cua-driver-rs` release of
+(`cua-driver`), the `cua-driver-rs` release of
 [trycua/cua](https://github.com/trycua/cua) pinned in
 `pill/packaging/cua-driver.json` (version, asset, size and SHA-256 for each
 target, checked before a byte ships by `pill/scripts/sync-cua-driver.sh`).
-The binaries are upstream's, unmodified; on macOS they are re-signed with
-pill.dev's Developer ID (`pill/scripts/macos-sign.sh`). They are separate
-programs that `pill-node` runs, not linked into pill.dev.
+The binary is upstream's, unmodified; on macOS it is re-signed with
+pill.dev's Developer ID (`pill/scripts/macos-sign.sh`). It is a separate
+program that `pill-node` runs, not linked into pill.dev.
 
 Cua Driver is licensed under the [MIT License](https://github.com/trycua/cua/blob/main/LICENSE.md):
 
@@ -1270,7 +1270,7 @@ Cua Driver is licensed under the [MIT License](https://github.com/trycua/cua/blo
 Its license is kept at `pill/packaging/cua-driver.LICENSE` and shipped as
 `LICENSE-cua-driver` (`cua/` in tarballs, installed to `share/pill/cua/`;
 `Pill.app/Contents/Resources`; `/usr/share/doc/pill` in the Linux packages).
-The programs themselves go in a folder of pill.dev's own (`share/pill/cua/`,
+The program itself goes in a folder of pill.dev's own (`share/pill/cua/`,
 `Pill.app/Contents/Helpers`, `/usr/lib/pill`), never on `PATH`.
 
 Upstream's third-party notice is kept verbatim at
@@ -1281,7 +1281,7 @@ with its license text or where to find it:
 
 | Component | License | In |
 | --- | --- | --- |
-| Code from trope-cua, Interface-Agent, yabai, QuickJS-ng, rquickjs, T3 Code | MIT | per target (see upstream notice) |
+| Code from trope-cua, Interface-Agent, yabai, T3 Code | MIT | per target (see upstream notice) |
 | [Inter](https://github.com/rsms/inter) typeface 4.001 (the agent cursor's session badge) | OFL-1.1 | all targets |
 | Wayland client bindings from `virtual-keyboard-unstable-v1` | MIT | Linux |
 | Wayland client bindings from [`hyprland-toplevel-export-v1`](https://github.com/hyprwm/hyprland-protocols) | BSD-3-Clause | Linux |
@@ -1303,8 +1303,7 @@ definitions included, is the matching `cua-driver-rs-v<version>` tag of
 
 Upstream's release archives also hold `cua_driver_node_runtime.node`, a
 Node.js runtime under the MPL-2.0 that includes libffi (MIT). pill.dev does
-not extract or ship it: only `cua-driver` and `cua-cursor-theme` are taken
-from the archive.
+not extract or ship it: only `cua-driver` is taken from the archive.
 
 `pill/scripts/sync-cua-driver.sh --update` fails when upstream's licence or
 notices change at a new release, until a person has read the change
