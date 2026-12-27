@@ -265,7 +265,7 @@ test("--no-check-release leaves the manifest alone", async () => {
 // --------------------------------------------------------- this machine
 
 const HOST_NETWORK = "probe.host-network:local-tls-or-offline";
-const LOCAL_ERRORS = ["DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "ERR_TLS_CERT_ALTNAME_INVALID", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH", "ECONNREFUSED", "ERR_NETWORK"];
+const LOCAL_ERRORS = ["DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "ERR_TLS_CERT_ALTNAME_INVALID", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH", "ECONNREFUSED", "ERR_NETWORK"];
 const CF_FETCH_FAILED = async () => {
   throw new Error("cf exited 1: fetch failed");
 };
@@ -352,6 +352,56 @@ test("Cloudflare answering while every surface fails is an outage, not this mach
     assert.ok(found(r).includes("P0 relay.healthz:unreachable"));
     assert.ok(!found(r).includes(`P2 ${HOST_NETWORK}`));
   }
+});
+
+/** How `cf` 1.4.0 says it: as JSON, and as text. A refusal has a status; getting no answer has none. */
+const cfError = (error) => `cf exited 1: \n${JSON.stringify({ error })}\n`;
+const CF_REFUSED = [
+  cfError({ kind: "api", message: "Authentication error", status: 403, errors: [{ code: 10000, message: "Authentication error" }], messages: [] }),
+  cfError({ kind: "api", message: "Cloudflare API request failed", status: 503, errors: [], messages: [] }),
+  cfError({ status: 429, errors: [], messages: [], kind: "api", message: "Cloudflare API rate limit reached" }),
+  'cf exited 1: APIError 403 "Authentication error"',
+  "cf exited 1: APIError\n  [10000] Authentication error\n  403 Forbidden · HTTP /accounts/x/workers\n",
+];
+const CF_NO_ANSWER = [
+  cfError({ kind: "transport", message: "getaddrinfo ENOTFOUND api.cloudflare.com" }),
+  cfError({ kind: "api", message: "Cloudflare API request failed", errors: [], messages: [] }),
+  cfError({ kind: "command", message: "gave up after 403 ms" }),
+  "cf exited 1: APIError\n  fetch failed after 500 ms\n  Envelope Error\n",
+  "cf timed out",
+];
+
+test("Cloudflare refusing by cf is an answer: with every surface gone it is an outage, told on its first run", async () => {
+  for (const message of CF_REFUSED) {
+    const more = { cf: true, runCf: () => Promise.reject(new Error(message)) };
+    const r = await named(() => "ENOTFOUND", more);
+    assert.ok(found(r).includes("P0 relay.healthz:unreachable"), message);
+    assert.ok(found(r).includes("P2 cloudflare.access:unavailable"), message);
+    assert.ok(!found(r).includes(`P2 ${HOST_NETWORK}`), message);
+    assert.equal(r.checks.at(-1).detail, "1 of 6 hosts answered");
+    assert.equal((await gatedRuns()(() => "ENOTFOUND", more)).highest_severity, "P0", message);
+  }
+});
+
+test("cf failing with no answer from Cloudflare is not one, whatever number it names", async () => {
+  for (const message of CF_NO_ANSWER) {
+    assert.deepEqual(found(await named(() => "ENOTFOUND", { cf: true, runCf: () => Promise.reject(new Error(message)) })), [`P2 ${HOST_NETWORK}`], message);
+  }
+});
+
+test("no host answering is skipped with why: too few asked, or not by local errors alone", async () => {
+  const reason = async (origins, code) => {
+    const r = await named(() => code, { origins });
+    assert.equal(r.highest_severity, "P0");
+    return r.skipped.find((s) => s.check === "probe.host-network");
+  };
+  const all = (at) => Object.fromEntries(Object.keys(ORIGINS).map((name) => [name, at(name)]));
+  const one = all(() => ORIGINS.relay);
+  const two = all((name) => (name === "app" ? ORIGINS.app : ORIGINS.relay));
+  const few = (n) => ({ check: "probe.host-network", reason: `no host answered, but only ${n} asked: under 3 may be one outage`, expected: true });
+  assert.deepEqual(await reason(one, "ENOTFOUND"), few(1));
+  assert.deepEqual(await reason(two, "ENOTFOUND"), few(2));
+  for (const origins of [one, {}]) assert.equal((await reason(origins, "ECONNRESET")).reason, "no host answered, and not by local errors alone");
 });
 
 test("a failure of another kind, or too few hosts, is told as it was", async () => {
@@ -443,7 +493,7 @@ test("no deployment listed holds the app's domain: alignment is not known, and t
   result("pages/projects/pill-app/deployments", [deployment(COMMIT, { aliases: null })]);
   const r = await probeCf();
   assert.deepEqual(found(r), ["P2 cloudflare.access:unavailable"]);
-  assert.deepEqual(r.skipped, [{ check: "cloudflare.pill-app-release", reason: "no deployment listed is the one app.pill.link is on" }]);
+  assert.deepEqual(r.skipped, [{ check: "cloudflare.pill-app-release", reason: "no deployment listed is the one app.pill.link is on", expected: true }]);
 });
 
 test("a failed newest deployment of either project is P1, in whatever order they are listed", async () => {
@@ -457,7 +507,7 @@ test("the release not known: alignment is skipped, not guessed", async () => {
   hosts.releases["GET /channels/stable.json"] = { status: 404, headers: {} };
   const r = await probeCf();
   assert.deepEqual(found(r), ["P1 releases.stable:status"]);
-  assert.deepEqual(r.skipped, [{ check: "cloudflare.pill-app-release", reason: "the stable release is not known" }]);
+  assert.deepEqual(r.skipped, [{ check: "cloudflare.pill-app-release", reason: "the stable release is not known", expected: true }]);
 });
 
 for (const [name, worker, wanted] of [
@@ -597,8 +647,9 @@ test("usage by cf with no one account to read is skipped with why, and no query 
   const other = "fedcba9876543210".repeat(2);
   for (const [accounts, reason] of [
     [[], /: cf lists no account$/],
-    [() => "null", /: cf lists no account$/],
-    [[{ name: "Pill" }], /: cf lists no account$/],
+    [() => "null", /: cf listed accounts in an unexpected shape$/],
+    [[{ name: "Pill" }], /: cf listed accounts in an unexpected shape$/],
+    ...[{ result: [{ id: ACCOUNT }] }, { success: false, errors: [] }, "x", 7, [null], [{ id: 7 }], [{ id: "" }], [{ id: ACCOUNT }, { name: "Pill" }]].map((odd) => [() => JSON.stringify(odd), /: cf listed accounts in an unexpected shape$/]),
     [[{ id: ACCOUNT }, { id: other }], /: cf lists more than one account, and CLOUDFLARE_ACCOUNT_ID names none$/],
     [() => "not json", /: cf could not list accounts: its answer is not JSON$/],
     [() => Promise.reject(new Error("cf timed out")), /: cf could not list accounts: cf timed out$/],
@@ -689,7 +740,10 @@ test("usage by cf: an answer with no rows is not usage read, so it neither alert
   await step({ durableObjectsInvocations: failing });
   assert.equal((await step({ durableObjectsInvocations: failing })).alert.kind, "alert");
   for (const sql of [{ durableObjectsInvocations: [] }, { workersInvocations: [] }, { workersInvocations: [], durableObjectsInvocations: [] }]) {
+    const told = structuredClone(state);
     const { r, alert } = await step(sql);
+    // Each on its own: a third such run in a row is told, as the gate's tests have it.
+    state = told;
     assert.deepEqual([found(r), alert], [[], null]);
     assert.deepEqual(r.skipped, [{ check: "cloudflare.usage", reason: "usage could not be read: cf sql query answered no rows" }]);
   }
@@ -713,6 +767,7 @@ test("clean leaves words alone and takes out addresses, tokens, long ids and lin
   assert.equal(clean(DOWNLOAD), DOWNLOAD);
   assert.equal(clean("Bearer abc.def me@example.com token=xyz"), "Bearer [secret] [email] token=[secret]");
   assert.equal(clean(`/accounts/${"0123456789abcdef".repeat(2)}/x https://app.pill.link/#k=1&t=2`), "/accounts/[opaque]/x https://app.pill.link/#[fragment]");
+  assert.equal(clean("GET /: UNABLE_TO_GET_ISSUER_CERT_LOCALLY"), "GET /: UNABLE_TO_GET_ISSUER_CERT_LOCALLY");
   assert.equal(clean("é ".repeat(300)).length, 201);
 });
 
@@ -848,6 +903,106 @@ test("gate: logging that Cloudflare no longer speaks of is not logging turned of
   assert.deepEqual((await step({ enabled: false })).recovered.map((f) => f.id), ["cloudflare.relay-worker:logging"]);
 });
 
+const DARK = "cloudflare.usage:skipped";
+/** The gate over real runs with `--cf`, five minutes apart: `step(cf, more)`. */
+function gatedCf() {
+  let state = { version: 1, findings: {} };
+  let at = NOW;
+  return async (runCf, more = {}) => {
+    const r = await probe({ cf: true, runCf, now: at, ...more });
+    const said = gate(structuredClone(state), r, { now: at, cooldownMs: 6 * HOUR });
+    state = JSON.parse(JSON.stringify(said.state));
+    at += 5 * MINUTE;
+    return said.alert;
+  };
+}
+const noRows = cfWith({ workersInvocations: [] });
+
+test("gate: a check skipped on three runs in a row is one P2, quiet for the cooldown, and its end is told once", async () => {
+  const step = gatedCf();
+  assert.equal(await step(noRows), null);
+  assert.equal(await step(noRows), null);
+  const alert = await step(noRows);
+  assert.deepEqual([alert.kind, alert.highest_severity, alert.new], ["alert", "P2", [DARK]]);
+  assert.deepEqual(alert.anomalies, [{ id: DARK, severity: "P2", detail: "skipped: usage could not be read: cf sql query answered no rows", strikes: 3, first_seen: "2026-12-27T15:00:00.000Z" }]);
+  assert.equal(await step(noRows), null);
+  const over = await step(cfWith());
+  assert.deepEqual([over.kind, over.recovered.map((f) => f.id)], ["recovered", [DARK]]);
+  for (const cf of [cfWith(), noRows, noRows]) assert.equal(await step(cf), null);
+  assert.deepEqual((await step(noRows)).new, [DARK]);
+});
+
+test("gate: skipped runs that are not in a row are never told, however the run between them went", async () => {
+  const failing = [row("pill-link", "success", 1000, 1), row("pill-link", "internalError", 1000, 1)];
+  const cutOff = cfWith((args) => JSON.stringify({ data: args[4].includes("workersInvocations") ? SQL_WELL.workersInvocations : SQL_WELL.durableObjectsInvocations, rows_before_limit_at_least: 101 }));
+  for (const between of [cfWith(), cfWith({ workersInvocations: failing }), cutOff]) {
+    const step = gatedCf();
+    for (const cf of [noRows, noRows, between, noRows, noRows]) assert.equal(await step(cf), null);
+  }
+});
+
+test("gate: usage a token may not read is told too, once it stays unread", async () => {
+  analytics({}, 403);
+  const step = gatedCf();
+  for (let n = 0; n < 2; n++) assert.equal(await step(noCf, { env: TOKENS }), null);
+  assert.match((await step(noCf, { env: TOKENS })).anomalies[0].detail, /the token may not read analytics$/);
+});
+
+test("gate: a skip that another check tells the cause of is not told beside it", async () => {
+  const dark = (alert) => (alert ? [...alert.new, ...alert.pending] : []).filter((id) => id.endsWith(":skipped"));
+  // Cloudflare refusing all, the release not known, and a page that is down, so its script is not asked for.
+  const refuse = async () => {
+    throw new Error("cf exited 1: no");
+  };
+  const lists = async (args) => (args.includes("sql") || args.includes("accounts") ? cfWith()(args) : refuse());
+  hosts.releases["GET /channels/stable.json"] = { status: 503, headers: {} };
+  hosts.app["GET /"] = { status: 503, headers: {} };
+  const step = gatedCf();
+  const seen = [];
+  for (let n = 0; n < 5; n++) {
+    const alert = await step(lists);
+    assert.deepEqual(dark(alert), []);
+    seen.push(...(alert?.new ?? []));
+  }
+  assert.deepEqual(seen.toSorted(), ["app.root:status", "cloudflare.access:unavailable", "releases.stable:status"]);
+  // `cf` signed out: usage goes with the rest, and that is one finding. Usage alone still unread after it is another.
+  hosts = production();
+  const out = gatedCf();
+  const told = [];
+  for (let n = 0; n < 5; n++) told.push(...((await out(refuse))?.new ?? []));
+  assert.deepEqual(told, ["cloudflare.access:unavailable"]);
+  for (let n = 0; n < 3; n++) told.push(...((await out(noRows))?.new ?? []));
+  assert.deepEqual(told, ["cloudflare.access:unavailable", DARK]);
+});
+
+test("gate: a skip that is well, or of what was not asked for, is never told", async () => {
+  // No --cf: nothing of Cloudflare's is there to be skipped. No release asked for: there is none to compare with.
+  for (const more of [{ cf: false }, { release: false }]) {
+    const step = gatedCf();
+    for (let n = 0; n < 5; n++) assert.equal(await step(cfWith(), more), null);
+  }
+  // This machine's own check, where no host answered but not by its network: the surfaces are told, and not it.
+  const step = gatedRuns();
+  const seen = [];
+  for (let n = 0; n < 5; n++) {
+    const alert = await step(() => "ECONNRESET");
+    seen.push(...(alert ? [...alert.new, ...alert.pending] : []));
+  }
+  assert.ok(seen.includes("relay.healthz:unreachable"));
+  assert.deepEqual(seen.filter((id) => id.endsWith(":skipped") || id.startsWith("probe.")), []);
+});
+
+test("gate: runs blind by this machine's network neither count as skipped nor end the count", async () => {
+  const step = gatedRuns();
+  const cf = (runCf) => ({ cf: true, runCf });
+  assert.equal(await step(() => null, cf(noRows)), null);
+  assert.equal(await step(() => null, cf(noRows)), null);
+  assert.equal(await step(() => "ENOTFOUND", cf(CF_FETCH_FAILED)), null);
+  assert.deepEqual((await step(() => "ENOTFOUND", cf(CF_FETCH_FAILED))).new, [HOST_NETWORK]);
+  const alert = await step(() => null, cf(noRows));
+  assert.deepEqual([alert.new, alert.anomalies[0].strikes, alert.recovered.map((f) => f.id)], [[DARK], 3, [HOST_NETWORK]]);
+});
+
 test("gate: an alert is never read as a skip by the routine", () => {
   const alert = gated()(0, [["P0", "relay.healthz:status"]]);
   assert.ok(!("skip" in alert) && !("trigger" in alert));
@@ -862,6 +1017,10 @@ test("state: kept whole, read back, and started afresh when it does not read", (
     saveState(path, state);
     assert.deepEqual(loadState(path), state);
     assert.deepEqual(readdirSync(join(dir, "deep")), ["state.json"]);
+    // What went dark is a finding like any other, so a state kept before there was such a thing still reads, and the reverse.
+    const dark = { version: 1, findings: { [DARK]: { severity: "P2", strikes: 2 } } };
+    saveState(path, dark);
+    assert.deepEqual(loadState(path), dark);
     for (const bad of ["", "{", "null", '{"version":2,"findings":{}}', '{"version":1,"findings":{"a":{}}}']) {
       writeFileSync(path, bad);
       const said = [];

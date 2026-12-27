@@ -12,7 +12,8 @@
 //                    and CLOUDFLARE_ACCOUNT_ID over Cloudflare's API, else by the `cf` CLI. `cf` is asked too for what the
 //                    API does not list, but not for usage. So a host needs `cf` signed in, or a token that may read Account
 //                    Analytics, Pages and Workers Scripts. `cf` reads the usage of CLOUDFLARE_ACCOUNT_ID, or without it of
-//                    the one account it lists. Usage that may not be read is listed under `skipped`
+//                    the one account it lists. Usage that may not be read is listed under `skipped`, and
+//                    told by --gate if it stays so
 //   --origin         where a surface is reached instead: relay, downloads, app, secrets, releases or cloudflare (the tests).
 //                    What it must answer stays production's
 //
@@ -30,6 +31,8 @@
 // job and has nothing to tell; an alert whose state could not be read or kept says so in `state_error`. A P0 is told on its
 // first run, a P1 or P2 on its second in a row. What was told is not told again until the cooldown has passed or it got
 // worse; its end is told once. A finding whose check could not run is kept as it was: not seen is not recovered.
+// A check skipped on three runs in a row is itself a P2, `<check>:skipped`, over once the check runs, whatever it finds. Not
+// so a skip marked `expected`: another check tells of its cause, or what it needs was not asked for.
 // --deadline-ms bounds the whole run, under the 30 s a gate has by default.
 //
 // The probe id is a well-formed hub id nobody has, and is only ever asked for by HEAD: the relay counts no pairing visit for
@@ -68,6 +71,7 @@ const LOCAL_ERRORS = new Set([
   "DEPTH_ZERO_SELF_SIGNED_CERT",
   "SELF_SIGNED_CERT_IN_CHAIN",
   "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
   "ERR_TLS_CERT_ALTNAME_INVALID",
   "ENOTFOUND",
   "EAI_AGAIN",
@@ -90,7 +94,7 @@ export function clean(text, most = 200) {
     .replace(/[^\s@"'<>]+@[^\s@"'<>]+/g, "[email]")
     .replace(/#\S*/g, "#[fragment]")
     .replace(/\b(bearer\s+|token\s*[:=]\s*)\S+/gi, "$1[secret]")
-    .replace(/[A-Za-z0-9_-]{32,}/g, (run) => (run === PROBE_ID ? run : "[opaque]"))
+    .replace(/[A-Za-z0-9_-]{32,}/g, (run) => (run === PROBE_ID || LOCAL_ERRORS.has(run) ? run : "[opaque]"))
     .trim();
   return said.length > most ? `${said.slice(0, most)}…` : said;
 }
@@ -103,13 +107,14 @@ export function clean(text, most = 200) {
  */
 class Check {
   constructor(surface, name) {
-    Object.assign(this, { id: `${surface}.${name}`, surface, name, latency_ms: null, detail: "", anomalies: [], partial: false, skipped: null });
+    Object.assign(this, { id: `${surface}.${name}`, surface, name, latency_ms: null, detail: "", anomalies: [], partial: false, skipped: null, expected: false });
   }
   fail(severity, code, detail) {
     this.anomalies.push({ severity, code, detail: clean(detail) });
   }
-  skip(reason) {
-    this.skipped = clean(reason);
+  /** `expected`: nothing goes dark by it, as another check tells of its cause or what it needs was not asked for. */
+  skip(reason, { expected = false } = {}) {
+    Object.assign(this, { skipped: clean(reason), expected });
     return this;
   }
   get status() {
@@ -324,7 +329,7 @@ async function pageChecks(ctx, surface, verify, asset) {
     script = entryScript(a.text, `${ctx.origins[surface]}/`);
     if (!script) c.fail("P0", "entry-script", "the page names no hashed module script in assets/");
   });
-  if (!script) return [root, new Check(surface, "entry-script").skip("the page named no script to ask for")];
+  if (!script) return [root, new Check(surface, "entry-script").skip("the page named no script to ask for", { expected: true })];
   const entry = await probe(ctx, surface, "entry-script", script.pathname, { method: "HEAD" }, (c, a) => {
     // Pages answers a path it does not have with the page itself, 200.
     headers(c, a, "P0", { "content-type": has("javascript") });
@@ -403,6 +408,20 @@ const runCf = (args, { timeout, signal }) =>
     });
   });
 
+/**
+ * Whether `cf` failed by what Cloudflare answered, which has a status: `{"error":{"kind":"api","status":403,…}}`, or as text
+ * `APIError`, the status next or at the start of a later line. Getting no answer has none.
+ */
+function cfAnswered(message) {
+  const said = /\{"error":.*\}/.exec(message)?.[0];
+  if (!said) return /\bAPIError\b(?:\s+|[^]*?\n\W*)[1-5]\d\d\b/.test(message);
+  try {
+    return Number.isInteger(JSON.parse(said).error?.status);
+  } catch {
+    return false;
+  }
+}
+
 /** Lists from Cloudflare: over its API with a token and account, and by the CLI without them or where the API lists nothing. */
 function cloudflare(ctx) {
   const { token, account } = ctx;
@@ -414,8 +433,16 @@ function cloudflare(ctx) {
     return result;
   };
   const byCli = async (args) => {
-    const answer = JSON.parse(await ctx.runCf(["--profile", ctx.cfProfile, ...args], { timeout: ctx.timeoutMs, signal: ctx.deadline }));
-    ctx.tries.push({ host: new URL(ctx.origins.cloudflare).hostname, error: null });
+    const answered = () => ctx.tries.push({ host: new URL(ctx.origins.cloudflare).hostname, error: null });
+    let said;
+    try {
+      said = await ctx.runCf(["--profile", ctx.cfProfile, ...args], { timeout: ctx.timeoutMs, signal: ctx.deadline });
+    } catch (e) {
+      if (cfAnswered(e.message)) answered();
+      throw e;
+    }
+    const answer = JSON.parse(said);
+    answered();
     return answer;
   };
   const list = async (path, args) => {
@@ -451,7 +478,7 @@ async function asked(name, refused, look) {
     const reason = e instanceof SyntaxError ? "Cloudflare's answer is not JSON" : e.message;
     refused.push(`${name}: ${reason}`);
     check.anomalies = [];
-    check.skip(reason);
+    check.skip(reason, { expected: true });
   }
   check.latency_ms = Math.round(performance.now() - started);
   return check;
@@ -477,7 +504,7 @@ async function cloudflareChecks(ctx, released) {
     }),
     asked("pill-app-release", refused, async (c) => {
       const release = await released;
-      if (!release) return c.skip("the stable release is not known");
+      if (!release) return c.skip("the stable release is not known", { expected: true });
       const list = newestFirst(await app, "pill-app deployments");
       // The one the domain is on, which after a rollback is not the newest.
       const live = list.find((d) => d.aliases?.includes(ORIGINS.app));
@@ -507,6 +534,8 @@ async function cloudflareChecks(ctx, released) {
   ]);
   const access = new Check("cloudflare", "access");
   if (refused.length) access.fail("P2", "unavailable", refused.join("; "));
+  // Nothing at all read of Cloudflare: `access` tells of the usage too.
+  if (checks.every((c) => c.skipped)) checks.at(-1).expected = true;
   return [access, ...checks];
 }
 
@@ -568,10 +597,10 @@ async function usageAccount(ctx, from) {
   } catch (e) {
     throw new Error(`cf could not list accounts: ${e instanceof SyntaxError ? "its answer is not JSON" : e.message}`);
   }
-  if (listed?.length > 1) throw new Error("cf lists more than one account, and CLOUDFLARE_ACCOUNT_ID names none");
-  const id = listed?.[0]?.id;
-  if (typeof id !== "string" || !id) throw new Error("cf lists no account");
-  return id;
+  if (!Array.isArray(listed) || listed.some((one) => typeof one?.id !== "string" || !one.id)) throw new Error("cf listed accounts in an unexpected shape");
+  if (listed.length > 1) throw new Error("cf lists more than one account, and CLOUDFLARE_ACCOUNT_ID names none");
+  if (!listed.length) throw new Error("cf lists no account");
+  return listed[0].id;
 }
 
 async function usageByCli(ctx, check, from) {
@@ -627,7 +656,7 @@ async function usageByApi(ctx, check) {
     // Said below, by its status.
   }
   const errors = Array.isArray(body?.errors) ? body.errors : [];
-  // A token that may deploy but not read analytics is a choice, not a fault.
+  // A token that may deploy but not read analytics is no fault of Cloudflare's; that usage stays unread is for the gate to tell.
   if ([401, 403].includes(answer.status) || errors.some((e) => e?.extensions?.code === "authz" || /not authorized|authentication/i.test(e?.message))) {
     check.skip("the token may not read analytics");
     return;
@@ -677,13 +706,15 @@ function hostNetwork(ctx, checks) {
   const answered = new Set(ctx.tries.filter((t) => t.error === null).map((t) => t.host)).size;
   check.detail = `${answered} of ${hosts} hosts answered`;
   if (answered) return check;
-  if (hosts < LOCAL_HOSTS_LEAST || !ctx.tries.every((t) => LOCAL_ERRORS.has(t.error))) return check.skip("no host answered, and not by local errors alone");
+  // Either way each surface tells its own failure.
+  if (!ctx.tries.every((t) => LOCAL_ERRORS.has(t.error))) return check.skip("no host answered, and not by local errors alone", { expected: true });
+  if (hosts < LOCAL_HOSTS_LEAST) return check.skip(`no host answered, but only ${hosts} asked: under ${LOCAL_HOSTS_LEAST} may be one outage`, { expected: true });
   const errors = [...new Set(ctx.tries.map((t) => t.error))].sort().join(", ");
   check.fail("P2", "local-tls-or-offline", `none of ${hosts} hosts answered (${errors}): this machine is offline or its TLS is intercepted`);
   for (const blind of checks) {
     blind.anomalies = [];
     blind.partial = true;
-    if (!blind.skipped) blind.skip(`not looked at: this machine's network (${errors})`);
+    blind.skip(blind.skipped ?? `not looked at: this machine's network (${errors})`, { expected: true });
   }
   return check;
 }
@@ -723,7 +754,7 @@ function report(checks, now) {
   const anomalies = checks
     .flatMap((c) => c.anomalies.map((a) => ({ id: `${c.id}:${a.code}`, severity: a.severity, surface: c.surface, check: c.id, detail: a.detail })))
     .sort((a, b) => RANK[b.severity] - RANK[a.severity] || a.id.localeCompare(b.id));
-  const skipped = checks.filter((c) => c.skipped).map((c) => ({ check: c.id, reason: c.skipped }));
+  const skipped = checks.filter((c) => c.skipped).map((c) => ({ check: c.id, reason: c.skipped, ...(c.expected && { expected: true }) }));
   const passed = checks.filter((c) => c.status === "pass").length;
   const failed = checks.filter((c) => c.status === "fail").length;
   return {
@@ -755,7 +786,10 @@ export function table(r) {
 
 const STATE_VERSION = 1;
 const freshState = () => ({ version: STATE_VERSION, findings: {} });
-const strikesFor = (severity) => (severity === "P0" ? 1 : 2);
+/** A check skipped on this many runs in a row, and nothing telling why, has gone dark. */
+const SKIPS_MOST = 3;
+const SKIPPED = ":skipped";
+const strikesFor = (id, severity) => (id.endsWith(SKIPPED) ? SKIPS_MOST : severity === "P0" ? 1 : 2);
 
 /**
  * What a run has to say given what was said before: `{state, alert}`, `alert` null for nothing. A finding is kept in `state`
@@ -764,20 +798,24 @@ const strikesFor = (severity) => (severity === "P0" ? 1 : 2);
 export function gate(before, r, { now, cooldownMs }) {
   const was = before.findings;
   const findings = {};
-  for (const a of r.anomalies) {
+  const dark = r.skipped.filter((s) => !s.expected).map((s) => ({ id: s.check + SKIPPED, severity: "P2", detail: `skipped: ${s.reason}` }));
+  const all = [...r.anomalies, ...dark];
+  for (const a of all) {
     const old = was[a.id];
     findings[a.id] = { ...old, severity: a.severity, detail: a.detail, strikes: (old?.strikes ?? 0) + 1, first_seen: old?.first_seen ?? r.checked_at };
   }
   const recovered = [];
-  const looked = new Map(r.checks.map((c) => [c.id, c.status !== "skip" && !c.partial]));
+  const ran = new Set(r.checks.filter((c) => c.status !== "skip").map((c) => c.id));
+  const looked = new Set(r.checks.filter((c) => ran.has(c.id) && !c.partial).map((c) => c.id));
   for (const [id, old] of Object.entries(was)) {
     if (findings[id]) continue;
-    if (!looked.get(id.slice(0, id.indexOf(":")))) findings[id] = old;
+    // One that looked at only part is still no longer skipped.
+    if (!(id.endsWith(SKIPPED) ? ran : looked).has(id.slice(0, id.indexOf(":")))) findings[id] = old;
     else if (old.alerted_at) recovered.push({ id, severity: old.alerted_severity, first_seen: old.first_seen });
   }
 
-  const seen = r.anomalies.map((a) => a.id);
-  const due = seen.filter((id) => findings[id].alerted_at || findings[id].strikes >= strikesFor(findings[id].severity));
+  const seen = all.map((a) => a.id);
+  const due = seen.filter((id) => findings[id].alerted_at || findings[id].strikes >= strikesFor(id, findings[id].severity));
   const news = due.filter((id) => {
     const f = findings[id];
     return !f.alerted_at || worse(f.severity, f.alerted_severity) || now - Date.parse(f.alerted_at) >= cooldownMs;
