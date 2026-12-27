@@ -12,6 +12,7 @@ import { builtInHelpers, errorJargon, execRootCause, fakeField, fakeSecret, inst
 import { gateBreaches, noteLine, secretEchoes, verdict } from "../lib/integration-matrix/verdict.mjs";
 import { profileState, stateOf } from "../integration-connect-matrix.mjs";
 import { renderMarkdown } from "../lib/integration-matrix/render.mjs";
+import { CELLS, CUTS, OFFER_SLOW_MS, addFaults, manifests, markdown, offerDrawn, offerLost, offerTimed, owedOn, sticksOut } from "../integration-connect-ui-matrix.mjs";
 import { INSTALL_TIMEOUT_S, VERSION_TIMEOUT_MS, main, parseArgs } from "../integration-connect-matrix.mjs";
 import { saidAt } from "../../client/app/test/product-features.mjs";
 
@@ -564,4 +565,118 @@ test("Telegram is tried as a hub offers it: its sign-in in the app where the hub
   const aws = manifest("aws");
   assert.equal(offeredAuth(aws.auth), aws.auth);
   assert.equal(describe("aws", aws).provider, aws.auth.providers[0].id);
+});
+
+test("Tier 2: a page owes its Connect wherever a machine can keep it, and the note only where none can", () => {
+  const [linux, mac] = [{ linux: true }, { linux: false }];
+  const child = (parent) => ({ linux: false, under: { id: "p", name: "P", linux: parent } });
+  assert.equal(owedOn(linux, "linux"), "connect");
+  assert.equal(owedOn(mac, "linux"), "note", "macOS only, with no Mac");
+  assert.equal(owedOn(mac, "macos"), "connect", "macOS only, with one");
+  assert.equal(owedOn(child(true), "linux"), "connect", "its page is its parent's, which Linux runs");
+  assert.equal(owedOn(child(false), "linux"), "note");
+  assert.equal(owedOn(child(true), "macos"), "connect");
+  for (const phase of ["linux", "macos"]) for (const m of [linux, mac, child(true)]) assert.equal(owedOn(m, phase, true), "", "connected already: neither");
+  // Every shipped one, so a page a machine can keep is never let off with the note.
+  for (const m of manifests()) {
+    assert.equal(owedOn(m, "macos"), "connect", m.id);
+    assert.equal(owedOn(m, "linux"), m.linux || m.under?.linux ? "connect" : "note", m.id);
+  }
+});
+
+test("Tier 2: what a page owes reaches its wait: the early note is no answer where Connect is owed", async () => {
+  // The note at once, Connect at the third look.
+  const page = () => {
+    let looks = 0;
+    const document = { querySelector: (q) => (q === (looks >= 3 ? ".us-page .um-int-connect" : ".us-page .um-int-stuck") ? {} : null) };
+    return {
+      until: async (x) => {
+        for (let i = 0; i < 5; i++) {
+          looks++;
+          const v = new Function("document", `return ${x}`)(document);
+          if (v) return v;
+        }
+        throw new Error("not in time");
+      },
+      looks: () => looks,
+    };
+  };
+  const [owed, none] = [page(), page()];
+  const got = await offerDrawn(owed, owedOn({ linux: true }, "linux"));
+  assert.deepEqual([got.drawn, got.noted, owed.looks()], [true, true, 3]);
+  const note = await offerDrawn(none, owedOn({ linux: false }, "linux"));
+  assert.deepEqual([note.drawn, note.noted, none.looks()], [true, false, 1]);
+});
+
+test("Tier 2: a Connect drawn late, or after the note that no machine is connected, is timed and noted once", () => {
+  const rec = () => ({ checks: {}, ux: [], findings: [] });
+  const prompt = rec();
+  offerTimed(prompt, { drawn: true, ms: 300, noted: false }, "opened");
+  offerTimed(prompt, { drawn: true, ms: OFFER_SLOW_MS, noted: false }, "opened");
+  assert.deepEqual([prompt.checks.offerMs, prompt.ux], [OFFER_SLOW_MS, []], "timed, nothing to say");
+  const noted = rec();
+  offerTimed(noted, { drawn: true, ms: 2_200, noted: true }, "opened");
+  assert.deepEqual(noted.ux.map((u) => [u.code, u.what]), [["connect-late", "opened, its page first said no machine that can keep it is connected, then drew Connect, 2200ms in"]], "however soon");
+  // The longest of a record's waits, in one note.
+  offerTimed(noted, { drawn: true, ms: OFFER_SLOW_MS + 1, noted: false }, "after esc");
+  offerTimed(noted, { drawn: true, ms: 900, noted: true }, "after x");
+  assert.equal(noted.checks.offerMs, OFFER_SLOW_MS + 1);
+  assert.deepEqual(noted.ux.map((u) => u.what), [`after esc, its page was slow to draw Connect, ${OFFER_SLOW_MS + 1}ms in`]);
+  // Never drawn: the finding says it, no note beside it.
+  const never = rec();
+  offerTimed(never, { drawn: false, ms: 20_050, noted: true }, "opened");
+  assert.deepEqual([never.checks.offerMs, never.ux], [20_050, []]);
+  // Said in the report, and no finding.
+  const md = markdown({ cells: [], records: [{ id: "aws", kind: "keys", cell: "phone-dark", phase: "linux", ...noted }], all: [] });
+  assert.match(md, /P1: 0 · P2: 0 · UX notes: 1/);
+  assert.match(md, /- \*\*connect-late\*\* \(1\)\n {2}- aws@phone-dark: after esc, /);
+});
+
+test("Tier 2: after a close, the note is no answer where Connect is owed", () => {
+  const stuck = "AWS needs a machine that is connected. None is.";
+  const connectBtn = { label: "Connect", disabled: false };
+  assert.equal(offerLost({ connectBtn, stuck: "" }, "connect"), "");
+  assert.equal(offerLost({ connectBtn: null, stuck }, "connect"), `after the close its page offers no Connect: "${stuck}"`);
+  assert.equal(offerLost({ connectBtn: null, stuck: "" }, "connect"), "after the close its page offers no Connect");
+  assert.equal(offerLost({ connectBtn: null, stuck }, "note"), "", "none can keep it: the note is right");
+  assert.equal(offerLost({ connectBtn: null, stuck: "" }, "note"), "after the close its page offers no Connect");
+});
+
+test("Tier 2: overflows of two elements are two lines in the report and two findings of a record", () => {
+  const wide = (first, n) => ({ sev: "P2", code: "content-overflow", what: `${n} element(s) stick out of the sheet, first: ${first} 'x'`, first });
+  const rec = (cell, ...faults) => {
+    const r = { id: "aws", kind: "keys", cell, phase: "linux", checks: {}, findings: [], ux: [] };
+    for (const [state, f] of faults) addFaults(r, { faults: [f] }, state);
+    return r;
+  };
+  const lines = (records) => markdown({ cells: [], records, all: [] }).split("\n").filter((l) => l.startsWith("  - `aws`"));
+  const [chips, button] = ["um-int-chips", "u-btn pri"];
+  const two = lines([rec(CELLS[0], ["idle", wide(chips, 2)]), rec(CELLS[1], ["idle", wide(button, 1)]), rec(CELLS[2], ["idle", wide(chips, 3)])]);
+  assert.deepEqual(two, [
+    `  - \`aws\` (keys) [idle] 2 element(s) stick out of the sheet, first: ${chips} 'x' (${CELLS[0]}; measured 2 ways, all in the JSON) — ${CELLS[0]}, ${CELLS[2]}`,
+    `  - \`aws\` (keys) [idle] 1 element(s) stick out of the sheet, first: ${button} 'x' — ${CELLS[1]}`,
+  ]);
+  // In one record: the button's, found later, is not lost behind the chips'; the chips' own is kept once.
+  const one = rec(CELLS[0], ["idle", wide(chips, 2)], ["challenge", wide(chips, 5)], ["challenge", wide(button, 1)]);
+  assert.deepEqual(one.findings.map((f) => [f.first, f.state]), [[chips, "idle"], [button, "challenge"]]);
+});
+
+test("Tier 2: only a box that cuts off on purpose hides an overflow; what any other cuts off is lost, and said", () => {
+  const sheet = { left: 0, right: 390 };
+  const seen = (style, is = "", at = [16, 492]) => {
+    const body = { parentElement: null };
+    const box = { parentElement: body, style: { overflowX: "hidden", ...style }, matches: (q) => q.split(", ").includes(is), getBoundingClientRect: () => ({ left: 16, right: 374 }) };
+    const e = { parentElement: box, style: {}, getBoundingClientRect: () => ({ left: at[0], right: at[1] }) };
+    return sticksOut(e, sheet, body, CUTS, (n) => ({ position: "static", overflowX: "visible", display: "block", transform: "none", textOverflow: "clip", ...n.style }));
+  };
+  assert.equal(seen({}), true, "Review 1's case: 16..492 in a 16..374 box");
+  assert.equal(seen({ overflowX: "clip" }), true);
+  assert.equal(seen({}, "", [-90, 200]), true, "past the start edge");
+  assert.equal(seen({ textOverflow: "ellipsis" }), false, "shortened text");
+  assert.equal(seen({ textOverflow: "ellipsis", overflowX: "visible" }), true, "an ellipsis shortens nothing in a box that cuts nothing off");
+  for (const is of CUTS.split(", ")) assert.equal(seen({}, is), false, is);
+  assert.equal(seen({}, "", [16, 374]), false, "inside the sheet");
+  // The app's own names, still boxes that cut off: renamed there alone, each would be a false overflow.
+  const css = readFileSync(join(PILL_ROOT, "client/app/src/design/unified.css"), "utf8");
+  for (const c of ["u-setup-bar", "u-sr"]) assert.match(css, new RegExp(`^\\.${c} \\{[^}]*overflow: hidden`, "m"), c);
 });

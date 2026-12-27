@@ -13,7 +13,7 @@ import { SKIP_MESSAGE, TRIGGER_PATHS, changedPaths, decide, main, matchTrigger, 
 import { heldBack, trackOf, unifiedUnder } from "../lib/integration-matrix/catalog.mjs";
 import { builtInHelpers } from "../lib/integration-matrix/probes.mjs";
 import { UNWAIVABLE, checkDist, distDigest, expectedBuiltIns, gateReport, installersOf, isUnwaivable, judgeTier, newBreachLines, parseWaivers, readBinManifest, receiptProblems, releaseManifest, stageBins, tier1Coverage, tierBreaches } from "../lib/integration-matrix/gate-verdict.mjs";
-import { AT_REST, CELLS, CHALLENGE_MS, DRAWN_MS, MEASURED, OPTIONS_LOST, OPTIONS_MS, OPTIONS_RETRY_MS, OPTIONS_TRIES, REST_FRAMES, STUB, UNANSWERED, WAITS, blockedSince, challengeShown, challengeTimes, childOffers, chooseChild, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, offerDrawn, openConnect, openingAt, optionsIn, optionsNeverCame, optionsWait, refusalChecks, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, sticksOut, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
+import { AT_REST, CELLS, CHALLENGE_MS, CUTS, DRAWN_MS, MEASURED, OPTIONS_LOST, OPTIONS_MS, OPTIONS_RETRY_MS, OPTIONS_TRIES, REST_FRAMES, STUB, UNANSWERED, WAITS, blockedSince, challengeShown, challengeTimes, childOffers, chooseChild, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, offerDrawn, openConnect, openingAt, optionsIn, optionsNeverCame, optionsWait, refusalChecks, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, sticksOut, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const GATE = resolve(here, "../scripts/release-connect-matrix-gate.sh");
@@ -1286,24 +1286,27 @@ test("Tier 2: a page that says no machine is connected before its machines are i
     return new Function("document", `return ${x}`)({ querySelector: (q) => (q === `.us-page .${now}` ? {} : null) });
   });
   const took = async (app, owes) => {
-    const t0 = Date.now();
-    return [await offerDrawn(app, owes), Date.now() - t0];
+    const { drawn, ms, noted } = await offerDrawn(app, owes);
+    return [drawn, ms, noted];
   };
   const [note, connect] = ["um-int-stuck", "um-int-connect"];
   // As traced on a crowded machine: the note at 1042 ms, Connect in its place at 3243 ms.
-  assert.deepEqual(await took(page([1_050, note], [3_250, connect]), "connect"), [true, 3_250], "never the note before it");
-  assert.deepEqual(await took(page([1_050, note], [15_000, connect]), "connect"), [true, 15_000], "past the 4 s it was given");
-  assert.deepEqual(await took(page([0, connect]), "connect"), [true, 0], "on time: nothing waited");
+  assert.deepEqual(await took(page([1_050, note], [3_250, connect]), "connect"), [true, 3_250, true], "never the note before it");
+  assert.deepEqual(await took(page([1_050, note], [15_000, connect]), "connect"), [true, 15_000, true], "past the 4 s it was given");
+  assert.deepEqual(await took(page([0, connect]), "connect"), [true, 0, false], "on time: nothing waited");
   // A note that stands is the page's answer: given up on in bounded time, for the P1 to say so.
   const stands = page([0, note]);
-  assert.equal(await offerDrawn(stands, "connect"), false);
-  assert.deepEqual(stands.waited, [DRAWN_MS]);
+  assert.deepEqual(await took(stands, "connect"), [false, DRAWN_MS + 50, true]);
+  assert.deepEqual(stands.waited, [DRAWN_MS, DRAWN_MS], "the note seen at once, then Connect waited for");
+  // The note late too: both waits share the one bound.
+  assert.deepEqual((await took(page([15_000, note]), "connect")).slice(1), [DRAWN_MS + 50, true]);
+  assert.deepEqual(await took(page(), "connect"), [false, DRAWN_MS + 50, false], "neither ever drawn");
   // Where no machine can keep it the note is what is owed, and a Connect it should not offer is read too.
-  assert.deepEqual(await took(page([500, note]), "note"), [true, 500]);
-  assert.deepEqual(await took(page([500, connect]), "note"), [true, 500]);
+  assert.deepEqual(await took(page([500, note]), "note"), [true, 500, false]);
+  assert.deepEqual(await took(page([500, connect]), "note"), [true, 500, false]);
   // Connected already: neither is ever drawn, and neither is waited for.
   const connected = page();
-  assert.equal(await offerDrawn(connected, ""), true);
+  assert.deepEqual(await took(connected, ""), [true, 0, false]);
   assert.deepEqual(connected.waited, []);
 });
 
@@ -1329,13 +1332,13 @@ test("Tier 2: what a box in the sheet cuts off does not stick out of it; what ca
   const out = (...boxes) => {
     const body = { parentElement: null, style: { overflowX: "auto" }, getBoundingClientRect: () => ({ left: 0, right: 390 }) };
     let e = body;
-    for (const [left, right, style = {}] of boxes) e = { parentElement: e, style, getBoundingClientRect: () => ({ left, right }) };
-    return sticksOut(e, sheet, body, (n) => ({ position: "static", overflowX: "visible", display: "block", transform: "none", ...n.style }));
+    for (const [left, right, { is, ...style } = {}] of boxes) e = { parentElement: e, style, matches: (q) => q.split(", ").includes(is), getBoundingClientRect: () => ({ left, right }) };
+    return sticksOut(e, sheet, body, CUTS, (n) => ({ position: "static", overflowX: "visible", display: "block", transform: "none", ...n.style }));
   };
-  const hides = { overflowX: "hidden" };
+  const hides = { overflowX: "hidden", is: ".u-setup-bar" };
   // SetupWait's bar: its run goes from -100% to 278% of itself, inside a track that cuts it off.
   for (const [l, r] of [[-110, 16], [150, 276], [366, 492], [500, 626]]) assert.equal(out([16, 374, hides], [l, r]), false, `the run at ${l}`);
-  assert.equal(out([16, 374, { overflowX: "clip" }], [366, 492]), false);
+  assert.equal(out([16, 374, { ...hides, overflowX: "clip" }], [366, 492]), false);
   assert.equal(out([16, 374, hides], [16, 374], [366, 492]), false, "cut off by a box further out");
   // Real overflow, still said.
   assert.equal(out([16, 374], [16, 492]), true, "nothing cuts it off");
@@ -1552,12 +1555,12 @@ test("Tier 2: the report tells a refusal check from an opening, and gives each r
 test("Tier 2: a layout fault measured another way in every cell is one line a manifest; any other reason keeps its own", () => {
   const cells = CELLS.map((cell, i) => [cell, i]);
   const fault = (code, what, state = "idle") => ({ sev: "P2", code, what, state });
-  const wide = (i) => fault("content-overflow", `${i + 1} element(s) stick out of the sheet, first: um-int-f${i} 'Region ${i}'`);
+  const wide = (i) => ({ ...fault("content-overflow", `${i + 1} element(s) stick out of the sheet, first: um-int-f 'Region ${i}'`), first: "um-int-f" });
   const records = Array.from({ length: 40 }, (_, k) => cells.map(([cell, i]) => ({ id: `m${String(k).padStart(2, "0")}`, kind: "keys", cell, phase: "linux", findings: [wide(i)], ux: [] }))).flat();
   const lines = (md) => md.split("\n").filter((l) => l.startsWith("  - `m"));
   const each = lines(markdown({ cells: [], records, all: [] }));
   assert.equal(each.length, 40, "not one a cell: 240");
-  assert.equal(each[0], `  - \`m00\` (keys) [idle] 1 element(s) stick out of the sheet, first: um-int-f0 'Region 0' (${CELLS[0]}; measured 6 ways, all in the JSON) — ${CELLS.join(", ")}`);
+  assert.equal(each[0], `  - \`m00\` (keys) [idle] 1 element(s) stick out of the sheet, first: um-int-f 'Region 0' (${CELLS[0]}; measured 6 ways, all in the JSON) — ${CELLS.join(", ")}`);
   // Measured the same everywhere, nothing is added; in two states, a line each.
   const same = markdown({ cells: [], records: cells.map(([cell]) => ({ id: "m", kind: "keys", cell, phase: "linux", findings: [wide(0), fault("content-overflow", "3 element(s)", "challenge")], ux: [] })), all: [] });
   assert.equal(lines(same).length, 2);

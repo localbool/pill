@@ -292,11 +292,17 @@ not load are tried again from the sheet, as a person would, until they do: the
 retries stop as soon as they load (an `options-retried` note). They are given up
 on only once both 3 tries and 30 s are spent: an `options-not-loaded`, a P1, and
 that built-in's remaining refusal checks are skipped in that cell (a
-`refusals-skipped` note). A finding with several reasons has a line for each,
-with the cells it holds in; a layout fault, whose reason is a measurement that
-differs by cell, has one line for them all. A failed gate prints why beside
-every new Tier 1 breach (a redirect's HTTP status and `Location`), so the job's
-own log says it when `gate.json` is gone with its sandbox.
+`refusals-skipped` note). Options still loading after 15 s, with no fault to try
+again from, are neither: the sheet is read as it stands (`optionsLate` in the
+JSON). A page that draws its Connect late, or first says no machine is
+connected, is a `connect-late` note; one that never draws it is a `no-connect`,
+a P1 (after a close, a `page-after-close`, a P2). A finding with several reasons
+has a line for each, with the cells it holds in; a layout fault, whose reason is
+a measurement that differs by cell, has one line for them all (a
+`content-overflow`, one for each element first to stick out). A failed gate
+prints why beside every new Tier 1 breach (a redirect's HTTP status and
+`Location`), so the job's own log says it when `gate.json` is gone with its
+sandbox.
 
 When every change is inside built-ins' own folders (or is a document the
 programs never read), only those are tried, with any that sign in with them or
