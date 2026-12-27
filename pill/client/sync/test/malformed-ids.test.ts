@@ -14,7 +14,7 @@ import { isItemId, isProjectId, isThreadId, isTypedId, rowId, ulid } from "../sr
 import { Line, PROTOCOL_STABLE, PROTOCOL_WAIT_FIRST } from "../src/line.js";
 import { startLocal } from "../src/local.js";
 import { until } from "./hub.js";
-import { sleep } from "./util.js";
+import { AT_ONCE, KEEP_NOTHING, sleep } from "./util.js";
 
 const THREAD = "thr_01M9D36J8FN91HZWKXSJH465TX";
 const THREAD_2 = "thr_01MA9QHWDY5C135SNKBC0J2TW6";
@@ -155,7 +155,7 @@ test("reads by id send only ids the hub reads; none at all is answered on the de
 
 test("a thread that is no thread is never opened, and its window says so; a project that is no project is Home", async () => {
   const { hub, socket } = fakeHub();
-  const { pill, engine, close } = await startLocal({ url: "ws://127.0.0.1:9/feed", token: "t", socket, waitFirst: 20, waitMost: 200, dialMost: 1_000, healthz: null });
+  const { pill, engine, close } = await startLocal({ url: "ws://127.0.0.1:9/feed", token: "t", socket, waitFirst: 20, waitMost: 200, dialMost: 1_000, healthz: null, closeGrace: AT_ONCE }, KEEP_NOTHING);
   try {
     await until(() => engine.welcomes >= 1 && pill.status.line === "open", 5_000, "the welcome");
     await sleep(50);

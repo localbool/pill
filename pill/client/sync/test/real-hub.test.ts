@@ -16,7 +16,7 @@ import type { Row } from "../src/frames.js";
 import type { Window } from "../src/protocol.js";
 import { until } from "./hub.js";
 import { RealHub, StandInNode } from "./real.js";
-import { sleep } from "./util.js";
+import { AT_ONCE, KEEP_NOTHING, sleep } from "./util.js";
 
 const quick = { waitFirst: 20, waitMost: 200, dialMost: 1_000 };
 
@@ -175,7 +175,7 @@ test("pieces through the real hub: a thread opened in the middle of a node's tur
     const thread = hub.rows("thread")[0]!.id as string;
     node = await StandInNode.start(hub);
     const { token } = hub.device("A test device");
-    const { pill, engine, close } = await startLocal({ url: hub.url, token, ...quick });
+    const { pill, engine, close } = await startLocal({ url: hub.url, token, ...quick, closeGrace: AT_ONCE }, KEEP_NOTHING);
     try {
       await pill.until((s) => s.caughtUp);
       // A message starts a turn on the node, and the node streams it: its

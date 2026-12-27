@@ -2,7 +2,8 @@
 // never take its first piece away (the turn read would go from under the reader, and a view at its end would move as
 // every piece came). `more` and older pages move the view's start back; the run's bound on screen, a run read afresh,
 // and a jump to the latest start it again from the run's last pieces. Driven without a hub: the line's sends are kept,
-// the hub's frames read in by hand, and the windows the engine posts to the page read back.
+// the hub's frames read in by hand, and the windows the engine posts to the page read back, each whole (`hydrateAfter`: a
+// first window cut to its newest pieces is `switching.test.ts`'s).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -27,7 +28,7 @@ function rig(bounds = BOUNDS) {
     if (msg.op !== "values") return;
     for (const v of msg.values ?? []) if (v.sub === 1 && v.value && typeof v.value === "object" && "pieces" in (v.value as object)) windows.push(v.value as Window);
   };
-  const engine = new Engine({ url: "ws://127.0.0.1:1/", token: "t", post, offline: true, locks: null, saveEvery: 60_000, bounds });
+  const engine = new Engine({ url: "ws://127.0.0.1:1/", token: "t", post, offline: true, locks: null, saveEvery: 60_000, bounds, hydrateAfter: 0 });
   // `down`: the line drops what is sent (`send` says false), as a line gone between its drop and its close does.
   const line = { down: false };
   (engine.line as unknown as { send(f: ClientFrame): boolean }).send = (f) => {

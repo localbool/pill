@@ -9,7 +9,7 @@ import { startLocal } from "../src/local.js";
 import type { Piece } from "../src/frames.js";
 import type { Window } from "../src/protocol.js";
 import { StandIn, until } from "./hub.js";
-import { sleep } from "./util.js";
+import { AT_ONCE, KEEP_NOTHING, sleep } from "./util.js";
 
 const quick = { waitFirst: 20, waitMost: 200, dialMost: 1_000 };
 
@@ -34,7 +34,7 @@ test("a thread opened in the middle of a turn has every piece once and in order;
     const project = (await hub.ask("project", { name: "A launch" })).id as string;
     const thread = (await hub.ask("thread", { project, title: "Writing the plan" })).id as string;
     await hub.ask("say", { thread, count: 300, per_block: 25 });
-    const { pill, engine, close } = await startLocal({ url: hub.url, token: hub.token, ...quick });
+    const { pill, engine, close } = await startLocal({ url: hub.url, token: hub.token, ...quick, closeGrace: AT_ONCE }, KEEP_NOTHING);
     try {
       await pill.until((s) => s.caughtUp);
       // The turn goes on: a piece every 2 ms, 600 of them, in one block.

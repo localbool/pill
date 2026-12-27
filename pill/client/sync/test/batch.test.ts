@@ -11,6 +11,7 @@ import { Engine } from "../src/engine.js";
 import { startLocal } from "../src/local.js";
 import type { Picks, ToPage, ToWorker } from "../src/protocol.js";
 import { StandIn, until } from "./hub.js";
+import { KEEP_NOTHING } from "./util.js";
 
 const quick = { waitFirst: 20, waitMost: 200, dialMost: 1_000 };
 
@@ -22,7 +23,7 @@ function recorded(): { pill: Pill; sent: ToWorker[]; deliver(m: ToPage): void } 
     postMessage: (m) => sent.push(m as ToWorker),
     addEventListener: (_t, fn) => (listener = fn),
   };
-  const pill = new Pill(port);
+  const pill = new Pill(port, KEEP_NOTHING);
   return { pill, sent, deliver: (m) => listener?.({ data: m } as MessageEvent) };
 }
 

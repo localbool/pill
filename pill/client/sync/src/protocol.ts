@@ -218,6 +218,11 @@ export type ToWorker =
    * `null` back at the live end. The engine's front cut never lets go of pieces from there on (`Engine.window`).
    */
   | { op: "reading"; sub: number; seq: number | null }
+  /**
+   * Nothing on the page shows this thread for now, though it is still watched: its view goes back to that of a watch just
+   * made (the live tail, its own limit, no reader), and is sent (`Engine.putToRest`).
+   */
+  | { op: "rest"; sub: number }
   /** Puts piece `seq` of a thread on screen (`Engine.jumpTo`). */
   | { op: "jump"; thread: string; seq: number; limit?: number }
   /** Of a window jumped to: newer pieces after it (`Engine.moreNewer`). */
