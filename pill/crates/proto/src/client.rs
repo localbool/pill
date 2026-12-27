@@ -1897,7 +1897,16 @@ pub struct PlaceHealth {
     /// When its last heartbeat came, while it is connected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beat_at: Option<Millis>,
-    /// For a Fix, while it is away.
+    /// Away only while it restarts into its update: `up` is false, and it
+    /// is no fault. Left out when false, as from a hub from before it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub updating: bool,
+    /// Paired before the hub started, and not back yet in the moments after
+    /// it: `up` is false, and it is no fault. Left out when false, as from a
+    /// hub from before it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reconnecting: bool,
+    /// For a Fix, while it is away for no such reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagnostic: Option<Diagnostic>,
 }

@@ -3176,6 +3176,21 @@ function RolesRow(props: { project: string }): JSX.Element {
 
 const hhmm = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 
+/**
+ * A machine's state from its health row. Restarting into its update, or not back yet just after the hub started, is no
+ * fault; an older hub says neither, so a machine that is not up is offline.
+ */
+function placeState(x: Row): "up" | "updating" | "reconnecting" | "offline" {
+  return x.up ? "up" : x.updating ? "updating" : x.reconnecting ? "reconnecting" : "offline";
+}
+
+/** A machine's state in the panel, in a word or two. */
+function placeWords(x: Row): string {
+  const state = placeState(x);
+  if (state !== "offline") return { up: "Up", updating: "Updating", reconnecting: "Reconnecting" }[state];
+  return x.away_since ? `Offline since ${hhmm(Number(x.away_since))}` : "Offline";
+}
+
 /** What is wrong, in a few words beside the mark: the first harness not working, else the first place away. The panel says why. */
 export function fault(h: Row | null | undefined, line: LinkWord = "Connected"): string {
   // The device's last health row is kept while the line is down: what it says is not now.
@@ -3184,7 +3199,7 @@ export function fault(h: Row | null | undefined, line: LinkWord = "Connected"): 
   if (!h || h.well !== false) return "";
   const harness = ((h.harnesses as Row[] | undefined) ?? []).find((x) => !x.working);
   if (harness) return `${harnessName(str(harness.name))} not working`;
-  const away = ((h.places as Row[] | undefined) ?? []).find((x) => !x.up);
+  const away = ((h.places as Row[] | undefined) ?? []).find((x) => placeState(x) === "offline");
   if (away) return `${str(away.name)} offline`;
   const recall = (h.recall ?? {}) as Row;
   if (str(recall.state) === "error") return recall.answering === false ? "Memory not answering" : `Memory ${lagWords(Number(recall.behind_s ?? 0))} behind`;
@@ -3328,10 +3343,10 @@ export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; 
           <ul>
             <For each={places()}>
               {(x) => (
-                <li class={x.up ? "hl" : "hl bad hfl"}>
+                <li class={placeState(x) === "offline" ? "hl bad hfl" : "hl"} data-updating={placeState(x) === "updating" ? "" : undefined} data-reconnecting={placeState(x) === "reconnecting" ? "" : undefined}>
                   <span class="n">{str(x.name)}</span>
-                  <span class="v">{x.up ? "Up" : x.away_since ? `Offline since ${hhmm(Number(x.away_since))}` : "Offline"}</span>
-                  <Show when={!x.up}>
+                  <span class="v">{placeWords(x)}</span>
+                  <Show when={placeState(x) === "offline"}>
                     <FixButton
                       subject={str(x.name) || "this machine"}
                       onFix={props.onFix}

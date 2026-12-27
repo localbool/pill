@@ -5,6 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { SYNC_FRAMES, load } from "./ts.mjs";
 
 const { soon } = await load("board/soon");
@@ -509,4 +510,39 @@ test("channel paths: a level over 32 characters is refused by its length", () =>
   // Every level's characters come before any level's length: a long level ahead of a bad one is refused by the rule.
   assert.equal(pathProblem(`${at(33)}/dev hub`), PATH_RULE);
   assert.equal(pathProblem(`dev hub/${at(33)}`), PATH_RULE);
+});
+
+// Health's one fault in words (shell/Sidebar.tsx `fault`, waves/active #79272): a machine restarting into its update, or
+// not back yet just after the hub started, is never the one it names. The function alone, off its source: the module
+// draws the whole sidebar.
+const { lineFault } = await load("shell/link");
+const { lagWords } = await load("shell/lag");
+const fault = (() => {
+  const side = readFileSync(new URL("../src/shell/Sidebar.tsx", import.meta.url), "utf8");
+  const from = side.indexOf("function placeState("), to = side.indexOf("/** What a Fix opens with:");
+  assert.ok(from > 0 && to > from, "fault and what it reads stand together");
+  const js = ts.transpileModule(side.slice(from, to), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace("export function fault", "function fault");
+  const str = (v) => (typeof v === "string" ? v : "");
+  return new Function("lineFault", "lagWords", "harnessName", "str", "hhmm", `${js}\nreturn fault;`)(lineFault, lagWords, (n) => n, str, String);
+})();
+
+test("health's fault names a machine that is offline, never one updating or reconnecting", () => {
+  const hub = { kind: "hub", name: "hub", up: true };
+  const updating = { kind: "node", name: "Laptop", up: false, updating: true, away_since: 5 };
+  const reconnecting = { kind: "node", name: "Desk", up: false, reconnecting: true };
+  const offline = { kind: "node", name: "Home server", up: false, away_since: 5 };
+  const health = (well, places, more = {}) => ({ well, places: [hub, ...places], harnesses: [], recall: { known: true, state: "ok" }, ...more });
+  const memory = { recall: { known: true, state: "error", answering: false } };
+
+  assert.equal(fault(health(true, [updating])), "", "updating alone");
+  assert.equal(fault(health(true, [reconnecting])), "", "reconnecting alone");
+  for (const calm of [updating, reconnecting]) {
+    assert.equal(fault(health(false, [calm], memory)), "Memory not answering", `${calm.name} beside Memory`);
+    assert.equal(fault(health(false, [calm, offline])), "Home server offline", `${calm.name} beside one offline`);
+    assert.equal(fault(health(false, [calm], { harnesses: [{ name: "codex", working: false }] })), "codex not working", `${calm.name} beside a harness`);
+  }
+  // An older hub says neither: a machine that is not up is offline, as before.
+  assert.equal(fault(health(false, [{ kind: "node", name: "Laptop", up: false }])), "Laptop offline");
+  // The line down says so before any row.
+  assert.equal(fault(health(false, [offline]), "Offline"), "Hub offline");
 });
