@@ -16,6 +16,7 @@ const src = (p) => readFileSync(resolve(HERE, "../src", p), "utf8");
 const code = (p) => src(p).replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
 
 const W = await load("secret-form/vaultWords");
+const F = await load("secret-form/VaultUnlockForm", { "./bits": "const Ic = () => null;", "@pill/sync/vault": 'import { KIND_NAMES, kindOf } from "../../../sync/src/vault";', "@pill/sync/secretIntake": "class SecretIntakeError extends Error {}" });
 const [L, U, Q, O, R] = await loadMany(["asks/vaultLocked", "asks/vaultUnlock", "asks/quick", "asks/ownParts", "asks/rowAnswer"]);
 
 test("a new password: 8 bytes to 1,024, never blank, never trimmed", () => {
@@ -30,6 +31,24 @@ test("a new password: 8 bytes to 1,024, never blank, never trimmed", () => {
   assert.equal(W.confirmProblem("12345678", ""), "Required");
   assert.equal(W.confirmProblem("12345678", "12345678 "), "Passwords don't match");
   assert.equal(W.confirmProblem("12345678", "12345678"), "");
+});
+
+test("who asks for an unlock is one line of what is seen, as on a card's share; nothing seen is no row", () => {
+  const facts = (requester, more = {}) => Object.fromEntries(F.unlockFacts({ what: "Check in", target: "airline.example.com", requester, ...more }));
+  assert.deepEqual(facts("Trip planner"), { "Used on": "airline.example.com", Reason: "Check in", "Asked by": "Trip planner" });
+  assert.equal(facts("Trip \u202eplanner\u200b\n ")["Asked by"], "Trip planner");
+  assert.equal([...facts("x".repeat(500))["Asked by"]].length, 80);
+  for (const none of ["", "  ", "\u200b\u2060", undefined]) assert.ok(!("Asked by" in facts(none)), JSON.stringify(none));
+  assert.deepEqual(Object.keys(facts("Atlas", { action: "card_fill", amount: 4200 })), ["Merchant", "For", "Asked by"]);
+});
+
+test("the link's page: one shape under the band for every vault form, and no focus ring, as in the app", () => {
+  assert.match(code("design/vault-password.css"), /\.vf-page\[data-vault\] \.vf-band \+ \.vf-card \{\s*border-start-start-radius: 0;\s*border-start-end-radius: 0;/);
+  assert.ok(!/border-start-start-radius|--vf-room/.test(code("design/card-share.css")), "said once");
+  assert.match(code("design/vault-password.css"), /\.vf-page\[data-vault\]:not\(\.phn\) \{\s*grid-template-rows: var\(--vf-room\) auto auto;/, "where the page connected");
+  assert.match(code("design/vault-password.css"), /\.vf-card \.vpf-copy\.u-btn:focus-visible \{\s*background-color:/, "the recovery key's Copy says where the keyboard is, as no ring does");
+  const sheets = [...src("secret-form/standalone.tsx").matchAll(/^import "([^"]+\.css)";/gm)].map((m) => m[1]);
+  assert.equal(sheets.at(-1), "../design/no-focus-outline.css", "last, over every sheet's ring");
 });
 
 test("a refusal is read from the hub's own words, as its source has them", () => {

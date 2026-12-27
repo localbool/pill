@@ -68,9 +68,10 @@ textarea.vf-in.u-input {
   color: var(--u-text);
   font-weight: 600;
 }
-/* On the `/secret` card a field is the control's own tone: the brand steps off it to the card's. */
+/* On the `/secret` card a field is the control's own tone: the brand steps off it to the page's, as the band's chips do
+   (the card's own is too near a field's in Light). */
 .vf-card .vf-brand.u-chip {
-  background: var(--u-panel);
+  background: var(--u-ground);
 }
 .vf-ok.u-ic {
   width: 16px;

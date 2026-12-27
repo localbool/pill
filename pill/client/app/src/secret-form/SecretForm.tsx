@@ -31,7 +31,7 @@ import { shortHub } from "../home/relayLink";
 import type { SecretLinkParts } from "../home/relayLink";
 import { TypedSecretFields } from "./TypedSecretFields";
 import type { TypedSecretHandle } from "./TypedSecretFields";
-import { assistantOf } from "./assistant";
+import { assistantNameOf, assistantOf } from "./assistant";
 import type { FormAssistant } from "./assistant";
 import { CardApproveDone, CardApproveForm } from "./CardApproveForm";
 import { shareHandled } from "./cardShareWords";
@@ -234,8 +234,9 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
   );
 
   /** The assistant by name, where the secret goes to it or went: a link that is no good, or not asked yet, is a hub's. A
-   *  share answered elsewhere while its form was open is still the assistant's: who asks never changes under the reader. */
-  const to = () => (state().at === "form" || state().at === "done" || (share() && state().at === "fault") ? assistant().name : null);
+   *  share or an unlock that ended while its form was open is still the assistant's: who asks never changes under the
+   *  reader. */
+  const to = () => (state().at === "form" || state().at === "done" || ((share() || vault()) && state().at === "fault") ? assistant().name : null);
 
   /**
    * The card's head: where the secret goes, and the hub it is sealed to. The page's own, over whatever card stands under
@@ -274,8 +275,9 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
             when={sent()}
             fallback={
               <>
-                {/* A link that is no good sends nothing: whose it was is all there is to say. */}
-                <span class="vf-band-k">{state().at === "fault" || share() ? "Request from" : "Send to"}</span>
+                {/* A link that is no good sends nothing: whose it was is all there is to say. Nor does an unlock send anything
+                    to the assistant: the Vault password goes to the hub, and to nobody else. */}
+                <span class="vf-band-k">{state().at === "fault" || share() || vault() ? "Request from" : "Send to"}</span>
                 <span class="vf-band-t">{to() ?? <HubName />}</span>
               </>
             }
@@ -446,11 +448,9 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
               <p class="vf-what">{spec.what}</p>
             </Show>
             <dl class="vf-kv">
-              {/* Its own word for who asks: marked as the hub's, whoever it says it is. */}
+              {/* Its own word for who asks: one line of what is seen, marked as the hub's, whoever it says it is. */}
               <Row k="Requested by">
-                <Show when={spec.requester}>
-                  <span>{spec.requester}</span>
-                </Show>
+                <Show when={assistantNameOf(spec.requester)}>{(who) => <span>{who()}</span>}</Show>
                 <span class="u-chip">
                   <Ic i="i-server" class="u-ic" />
                   Hub

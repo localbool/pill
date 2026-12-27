@@ -13,6 +13,8 @@ import "../design/unified.css";
 import "../design/vault.css";
 import "../design/vault-password.css";
 import "../design/card-share.css";
+// Last, as in the app: no focus rings but Windows' High Contrast's. Where the keyboard is, is a tone (vault-password.css).
+import "../design/no-focus-outline.css";
 
 // First, before anything is drawn: the fragment's key and token leave the address bar and the tab's history.
 const parts = takeSecretLink(location, (url) => history.replaceState(null, "", url), { defaultRelay: "https://pill.link" });

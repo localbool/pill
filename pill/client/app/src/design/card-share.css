@@ -2,16 +2,6 @@
    secret form's page (vault.css, vault-password.css, loaded before it). `.cs-` is its own. Tokens only; surfaces part by
    flat tone steps: no border, no rule, no ring, no shadow. */
 
-/* The band and the card under it are one shape: no corner opens between them. (Over the link's page's own window corners,
-   vault-password.css.) */
-.vf-page[data-share] .vf-band + .vf-card.vf-card {
-  border-start-start-radius: 0;
-  border-start-end-radius: 0;
-}
-/* The card stands where it stood while the page was connecting: nothing jumps as the terms come. */
-.vf-page[data-share]:not(.phn) {
-  grid-template-rows: var(--vf-room) auto auto;
-}
 /* The link's terms: one step on the card, a label and its value a row, every value on one edge. */
 .cs-kv {
   display: grid;

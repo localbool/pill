@@ -90,11 +90,12 @@ test("the /secret page says where the secret goes: sent to the assistant its hub
   assert.ok(!/\bsaveWord\b|Saved|Hub vault|Claims/.test(form), "nothing is said to be saved, or claimed");
   assert.match(form, /sendWord\(kind, assistant\(\)\.name\)/);
   // Named by the hub, the assistant is the band's title; else the hub is. Sent, it is the page's.
-  assert.match(form, /const to = \(\) => \(state\(\)\.at === "form" \|\| state\(\)\.at === "done" \|\| \(share\(\) && state\(\)\.at === "fault"\) \? assistant\(\)\.name : null\);/);
+  assert.match(form, /const to = \(\) => \(state\(\)\.at === "form" \|\| state\(\)\.at === "done" \|\| \(\(share\(\) \|\| vault\(\)\) && state\(\)\.at === "fault"\) \? assistant\(\)\.name : null\);/);
   assert.match(form, /<span class="vf-band-t">\{to\(\) \?\? <HubName \/>\}<\/span>/);
   assert.match(form, /<h1 class="vf-band-t" id="vf-h">\s*Sent to \{to\(\) \?\? <HubName \/>\}\s*<\/h1>/, "sent: whom it went to is the page's title");
-  // Nothing is sent to be kept by a card's share (PC-2 N3d), nor by a link that is no good: each is a request from it.
-  assert.match(form, /state\(\)\.at === "fault" \|\| share\(\) \? "Request from" : "Send to"/);
+  // Nothing is sent to be kept by a card's share (PC-2 N3d), nor by a link that is no good, and the Vault password goes to
+  // the hub, never to the assistant: each is a request from it.
+  assert.match(form, /state\(\)\.at === "fault" \|\| share\(\) \|\| vault\(\) \? "Request from" : "Send to"/);
   // Under an assistant's name the hub is still named, by the id checked against its key.
   assert.match(form, /<span class="u-chip vf-self">\s*<Show when=\{to\(\) && hub\(\)\?\.id\} fallback="Self-hosted">\s*<HubName \/>/);
   assert.match(form, /<span class="vf-hub" title=\{hub\(\)\?\.id \|\| undefined\}>/);
@@ -110,8 +111,8 @@ test("the /secret page says where the secret goes: sent to the assistant its hub
   assert.match(form, /<main class="vf-main">\s*<Band \/>\s*\{body\(\)\}\s*<\/main>/);
   assert.equal(form.split("<Band />").length, 2);
   assert.match(form, /const Band = \(\) => \(\s*<Show when=\{hub\(\)\}>/, "in every state: nothing but a link not read yet is without it");
-  // Who asks is the hub's own word, marked as the hub's.
-  assert.match(form, /<Row k="Requested by">\s*<Show when=\{spec\.requester\}>\s*<span>\{spec\.requester\}<\/span>\s*<\/Show>\s*<span class="u-chip">\s*<Ic i="i-server" class="u-ic" \/>\s*Hub\s*<\/span>/);
+  // Who asks is the hub's own word: one line of what is seen, marked as the hub's.
+  assert.match(form, /<Row k="Requested by">\s*<Show when=\{assistantNameOf\(spec\.requester\)\}>\{\(who\) => <span>\{who\(\)\}<\/span>\}<\/Show>\s*<span class="u-chip">\s*<Ic i="i-server" class="u-ic" \/>\s*Hub\s*<\/span>/);
   // The hub named is the link's own, set only once its id is checked against its key.
   assert.ok(form.indexOf("await verifiedSecretLink(") < form.indexOf("setHub({"), "checked before it is shown");
   // Sealed end to end is said of a hub reached through a relay alone: a direct link has no tunnel (`relaySocket`).
