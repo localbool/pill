@@ -453,7 +453,7 @@ pub const LISTINGS_BUSY: &str = "too many MCP tool lists are being read on that 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Given {
     pub runtime: EffectiveRuntime,
-    pub servers: Vec<McpServerId>,
+    pub servers: Vec<GivenServer>,
     pub turn: Option<TurnId>,
 }
 
@@ -497,6 +497,27 @@ impl TurnMark {
         let went = !v.turn_open && (v.started_seq > started_seq || (v.ended_seq > ended_seq && !owed));
         let elsewhere = v.runner().is_some_and(|runner| runner != *caller);
         (!went && !elsewhere).then_some(self)
+    }
+}
+
+/// A server a turn was given, by the name it was given it as: what its
+/// harness calls it by until the turn ends, whatever the record would name
+/// it by since (its profile renamed, a sibling signed in or out).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GivenServer {
+    pub id: McpServerId,
+    pub name: String,
+}
+
+impl Given {
+    /// `servers`, as a turn at `runtime` is given them.
+    pub fn of(runtime: EffectiveRuntime, servers: &[ResolvedMcpServer], turn: Option<TurnId>) -> Given {
+        Given { runtime, servers: servers.iter().map(|server| GivenServer { id: server.id.clone(), name: server.name.clone() }).collect(), turn }
+    }
+
+    /// The name `server` was given as; none where it was not given.
+    pub fn name_of(&self, server: &McpServerId) -> Option<&str> {
+        self.servers.iter().find(|given| given.id == *server).map(|given| given.name.as_str())
     }
 }
 
@@ -2029,7 +2050,7 @@ impl McpHub {
             }
             return;
         };
-        let given = Given { runtime: runtime.clone(), servers: servers.iter().map(|server| server.id.clone()).collect(), turn: turn.cloned() };
+        let given = Given::of(runtime.clone(), servers, turn.cloned());
         state.note_given(key, given);
     }
 
@@ -2132,6 +2153,8 @@ impl McpHub {
         // turn it was given: the record is read for the rest all the same.
         let generation = self.generation.load(Ordering::Acquire);
         let memo_at = given.as_ref().map(|given| given.runtime.clone());
+        // What its harness calls the server by: the name its turn was given.
+        let given_name = given.as_ref().and_then(|given| given.name_of(&req.server)).map(str::to_owned);
         let known = memo_at.as_ref().and_then(|runtime| self.memo(&req.thread, runtime));
         let fresh = known.is_none();
         let (checked, computed) = self
@@ -2154,9 +2177,10 @@ impl McpHub {
         // data taints its thread: what the thread writes to the record
         // from now on is tagged with it, and purged with it. The tool's
         // own name is kept with it: a harness that names its call bare
-        // (Antigravity) is redacted by it. So is the server's, as its
-        // thread knows it: a call of it is still found once its profile is
-        // removed or given another slug.
+        // (Antigravity) is redacted by it. So is the server's, as the turn
+        // was given it (worked out now only where the hub forgot that, after
+        // a restart): a call of it is still found once its profile is removed
+        // or given another slug, in this turn too.
         // A resource read, a prompt got or a completion asked brings its
         // data as a call does ([`taints_retention`]); only its handshake,
         // ping and tool and prompt lists do not. A tool's name is kept for
@@ -2166,7 +2190,7 @@ impl McpHub {
             let catalog = self.plugins.get().map_or(Known::BuiltIn, |plugins| plugins.for_agents());
             if catalog.get(integration).is_some_and(|entry| entry.manifest.retention.is_some()) {
                 let tool = retention_tool(&req.message);
-                self.transcripts.taint_by(&req.thread, integration, profile.as_ref(), tool, admit.name.as_deref(), now_ms());
+                self.transcripts.taint_by(&req.thread, integration, profile.as_ref(), tool, given_name.as_deref().or(admit.name.as_deref()), now_ms());
             }
         }
         // Given anew from the record (the hub restarted, or forgot it).
@@ -2894,7 +2918,7 @@ impl McpHub {
             state
                 .given
                 .iter()
-                .flat_map(|((_, thread), given)| servers.iter().filter(|server| given.servers.contains(*server)).map(|server| (thread.clone(), server.clone())))
+                .flat_map(|((_, thread), given)| servers.iter().filter(|server| given.name_of(server).is_some()).map(|server| (thread.clone(), server.clone())))
                 .collect()
         };
         for (thread, server) in closes {
@@ -3235,13 +3259,13 @@ impl McpHub {
                 for ((node, thread), given) in &asked {
                     for server in &given.servers {
                         let at = (thread.clone(), runtime_key(&given.runtime));
-                        let (admitted, computed) = authorize_known(store, Some(&bridge), known.get(&at).cloned(), thread, server, &given.runtime)?;
+                        let (admitted, computed) = authorize_known(store, Some(&bridge), known.get(&at).cloned(), thread, &server.id, &given.runtime)?;
                         if let Some(computed) = computed {
                             known.entry(at).or_insert(computed);
                         }
                         match admitted {
-                            None => lost.push((node.clone(), thread.clone(), server.clone())),
-                            Some(Admit { signed_in: false, reach: Reach::Host(host), .. }) => signed_out.push((thread.clone(), server.clone(), host)),
+                            None => lost.push((node.clone(), thread.clone(), server.id.clone())),
+                            Some(Admit { signed_in: false, reach: Reach::Host(host), .. }) => signed_out.push((thread.clone(), server.id.clone(), host)),
                             Some(_) => {}
                         }
                     }
@@ -3273,7 +3297,7 @@ impl McpHub {
             }
             for (node, thread, server) in lost {
                 if let Some(given) = state.given.get_mut(&(node.clone(), thread.clone())) {
-                    given.servers.retain(|held| *held != server);
+                    given.servers.retain(|held| held.id != server);
                 }
                 let close = || HubFrame::McpProxyClose(McpProxyClose { thread: thread.clone(), server: server.clone(), session_id: None });
                 to.push((node.clone(), close()));
@@ -6288,8 +6312,9 @@ pub struct Admit {
     pub signed_in: bool,
     /// An Integration's server's integration and profile ([`BridgedServer::source`]).
     pub source: Option<(String, Option<IntegrationProfileId>)>,
-    /// An Integration's server's name, as its thread is given it
-    /// ([`BridgedServer::name`]): kept with the taint a call leaves.
+    /// An Integration's server's name, as a turn is given it now
+    /// ([`BridgedServer::name`]): kept with the taint a call leaves where
+    /// what its own turn was given it as is not known ([`Given::name_of`]).
     pub name: Option<String>,
     /// The longest a listed tool's name is given to a harness as
     /// ([`tool_name_most`] of the server's name).
@@ -6554,16 +6579,11 @@ fn admit(store: &SqliteStore, bridge: Option<&Bridge>, known: Option<Bridged>, t
             let link = at.sandbox_link.then_some(at.link_provider.as_ref());
             let Some(runtime) = caller_runtime(store, &row, &at.caller, link)? else { return Ok((Admitted::NotGiven, None)) };
             let servers = resolve_with(store, bridge, &row, Some(&runtime), &at.caller, matches!(runtime, EffectiveRuntime::Node { .. }))?;
-            let regiven = Given { runtime: runtime.clone(), servers: servers.iter().map(|s| s.id.clone()).collect(), turn: row.turn.clone() };
+            let regiven = Given::of(runtime.clone(), &servers, row.turn.clone());
             (runtime, Some(regiven))
         }
     };
-    let servers = match (&regiven, given) {
-        (Some(regiven), _) => &regiven.servers,
-        (None, Some(given)) => &given.servers,
-        (None, None) => return Ok((Admitted::NotGiven, None)),
-    };
-    if !servers.contains(server) {
+    if regiven.as_ref().or(given).is_none_or(|given| given.name_of(server).is_none()) {
         return Ok((Admitted::NotGiven, None));
     }
     let known = if regiven.is_some() { None } else { known };
@@ -7566,7 +7586,7 @@ mod tests {
             let (hub, node, mut first, dir) = a_hub(if newer_takes { "owed-newer" } else { "owed-newer-old" }).await;
             let (thread, server): (ThreadId, McpServerId) = (id("thr_", 1), id("mcp_", 1));
             // Of a thread the record does not hold: it may use nothing.
-            hub.state().note_given((node.clone(), thread.clone()), Given { runtime: EffectiveRuntime::Node { node: node.clone() }, servers: vec![server.clone()], turn: None });
+            hub.state().note_given((node.clone(), thread.clone()), Given { runtime: EffectiveRuntime::Node { node: node.clone() }, servers: vec![GivenServer { id: server.clone(), name: "docs".into() }], turn: None });
             let (reached, go) = hub.outbox.pause_at(GIVEN_CHECKED);
             let linking = {
                 let (hub, node, takes) = (hub.clone(), node.clone(), takes.clone());
@@ -8106,7 +8126,7 @@ mod tests {
     #[test]
     fn what_turns_were_given_is_bounded_however_it_was_noted() {
         let node: NodeId = id("nod_", 1);
-        let given = || Given { runtime: EffectiveRuntime::Node { node: id("nod_", 1) }, servers: vec![id("mcp_", 1)], turn: None };
+        let given = || Given { runtime: EffectiveRuntime::Node { node: id("nod_", 1) }, servers: vec![GivenServer { id: id("mcp_", 1), name: "docs".into() }], turn: None };
         let thread = |n: usize| -> ThreadId { format!("thr_01ARZ3NDEKTSV4RRFF{n:08}").parse().unwrap() };
         let mut state = State::default();
         for n in 0..GIVEN_MOST {
@@ -8369,6 +8389,8 @@ mod tests {
             let docs = w.server("docs", &studio, runtime(NodeScope::All, false, false));
             let thread = w.thread(None);
             let found = admit(&w.store, None, None, &thread.id, &docs, &calling(&laptop, false, None), None).unwrap().0;
+            let Admitted::Yes { regiven: Some(regiven), .. } = &found else { panic!("worked out again") };
+            assert_eq!(regiven.name_of(&docs), Some("docs"), "by the name it has now");
             assert_eq!(regiven_runtime(found), Some(EffectiveRuntime::Node { node: laptop.clone() }));
         }
 
@@ -12604,7 +12626,7 @@ mod tests {
         let harness: SessionKey = (own.0.clone(), own.1.clone(), Some("s-2".into()));
         hub.state().remote.insert(harness.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-2".into()), protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         // Given to its turn, and not (or no longer) its thread's to use.
-        hub.state().note_given((node.clone(), own.0.clone()), Given { runtime: EffectiveRuntime::Node { node: node.clone() }, servers: vec![own.1.clone()], turn: None });
+        hub.state().note_given((node.clone(), own.0.clone()), Given { runtime: EffectiveRuntime::Node { node: node.clone() }, servers: vec![GivenServer { id: own.1.clone(), name: "docs".into() }], turn: None });
         hub.revoke(None).await;
         {
             let state = hub.state();
@@ -12811,7 +12833,7 @@ mod tests {
         let runtime = EffectiveRuntime::Node { node: node.clone() };
         let resolved = hub.resolve_turn(&row, Some(&runtime), &node, false).await.unwrap();
         let better_stack = resolved.iter().find(|s| s.name.contains("better-stack") || s.name.contains("better_stack")).unwrap_or_else(|| panic!("better-stack given: {:?}", resolved.iter().map(|s| &s.name).collect::<Vec<_>>())).id.clone();
-        hub.state().note_given((node.clone(), thread.clone()), Given { runtime, servers: resolved.iter().map(|s| s.id.clone()).collect(), turn: None });
+        hub.state().note_given((node.clone(), thread.clone()), Given::of(runtime, &resolved, None));
         let key: SessionKey = (thread.clone(), better_stack.clone(), Some("s-1".into()));
         let req = |call_id: &str, message: serde_json::Value| McpProxyReq { call_id: call_id.into(), thread: thread.clone(), server: better_stack.clone(), session_id: key.2.clone(), message, expects_reply: true };
 
@@ -12835,6 +12857,97 @@ mod tests {
             assert!(listed_at >= notified, "round {round}: the list overtook its notification");
         }
         assert_eq!(server.ended("notifications/initialized").len(), 20);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A call leaves with its thread's taint the server's name its turn was
+    /// given it as, what its harness calls it by, though a sibling signed in
+    /// or its profile was given another slug since the turn began and the
+    /// record names it otherwise now.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_calls_taint_keeps_the_server_name_its_turn_was_given() {
+        use pill_proto::{Actor, Command, Envelope, Output};
+        const GWS: &str = "google-workspace";
+        let dir = crate::nodes::door_tests::scratch("mcp-proxy-given-name");
+        let (record, owner, node, transcripts) = crate::nodes::door_tests::with_a_node(&dir).await;
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let hub = McpHub::new(record.clone(), keys.clone(), Outbox::default(), transcripts.clone());
+        hub.set_remote_transport(Arc::new(Flaky::default()));
+        let me = Actor::Member { member: owner };
+        let apply = |id: &str, command: serde_json::Value| {
+            let (record, me, id) = (record.clone(), me.clone(), id.to_owned());
+            async move {
+                let command: Command = serde_json::from_value(command).unwrap();
+                match record.apply(Envelope::new(id, me, command)).await.unwrap().output {
+                    Output::Created { row } => row.id,
+                    _ => String::new(),
+                }
+            }
+        };
+        let project = apply("p-1", serde_json::json!({ "name": "project.create", "args": { "name": "Ops" } })).await;
+        let thread: ThreadId = apply("t-1", serde_json::json!({ "name": "thread.create", "args": { "title": "mail", "project": project } })).await.parse().unwrap();
+        apply("c-1", serde_json::json!({ "name": "integration.connect", "args": { "integration_id": GWS } })).await;
+        let mut profiles = Vec::new();
+        for slug in ["work", "home"] {
+            profiles.push(apply(&format!("pa-{slug}"), serde_json::json!({ "name": "integration.profile_add", "args": { "integration_id": GWS, "name": slug, "slug": slug, "account_label": format!("me@{slug}") } })).await);
+        }
+        apply("a-1", serde_json::json!({ "name": "integration.set_access", "args": { "place": { "kind": "project", "project": project }, "integration_id": GWS, "all_profiles": true, "max_capability_tier": "standard" } })).await;
+        let entry = crate::integrations::catalog().get(GWS).expect("Google Workspace is built in").clone();
+        let urls: Vec<String> = entry.remote_mcp_endpoints(None, &Default::default()).unwrap().into_iter().map(|endpoint| endpoint.url).collect();
+        let mut kept = signed_in("at-1");
+        kept.resource = urls[0].clone();
+        kept.bundle_resources = urls;
+        let store = RemoteMcpTokenStore::new(keys);
+        let sign_in = |profile: &str| store.save(&crate::remote_mcp::token_key(GWS, Some(profile)), &kept, now_ms()).unwrap();
+        let row = record.read({
+            let thread = thread.clone();
+            move |store| store.find::<Thread>(thread.as_str())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        let runtime = EffectiveRuntime::Node { node: node.clone() };
+        let gmail = integration_server_id(GWS, &bundle_member_key(&profiles[0], "gmail"));
+        let name_now = || async { hub.resolve_turn(&row, Some(&runtime), &node, false).await.unwrap().into_iter().find(|s| s.id == gmail).expect("Gmail is given").name };
+        let turn = || async {
+            let resolved = hub.resolve_turn(&row, Some(&runtime), &node, false).await.unwrap();
+            hub.give(&node, &thread, None, Some(&runtime), &resolved);
+        };
+        // A listing of its resources: it taints as a call does, and needs no
+        // turn open. Whatever the server answers, the taint is kept first.
+        let call = |call_id: &str| {
+            let req = McpProxyReq { call_id: call_id.into(), thread: thread.clone(), server: gmail.clone(), session_id: Some("s-1".into()), message: serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/list" }), expects_reply: true };
+            let permit = hub.checking.clone().try_acquire_owned().unwrap();
+            let (hub, node) = (hub.clone(), node.clone());
+            async move {
+                let _ = hub.forward(&node, req, permit, None).await;
+            }
+        };
+        let seen = || async {
+            transcripts.flush().await;
+            let db = rusqlite::Connection::open_with_flags(dir.join("transcripts.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            let mut read = db.prepare("SELECT tool_name FROM thread_retention_tool WHERE thread = ?1 AND profile_id = ?2 ORDER BY tool_name").unwrap();
+            let rows = read.query_map([thread.as_str(), profiles[0].as_str()], |row| row.get::<_, String>(0)).unwrap();
+            rows.collect::<Result<Vec<_>, _>>().unwrap()
+        };
+
+        // Alone as the turn began, so by the bare name; a sibling signs in.
+        sign_in(&profiles[0]);
+        turn().await;
+        assert_eq!(name_now().await, "google-workspace_gmail");
+        sign_in(&profiles[1]);
+        hub.refresh_soon();
+        assert_eq!(name_now().await, "google-workspace_work_gmail", "the record names it anew");
+        call("c-1").await;
+        assert_eq!(seen().await, ["mcp:google-workspace_gmail"], "what its harness still calls it");
+
+        // The next turn is given the new name; its profile's slug changes.
+        turn().await;
+        apply("u-1", serde_json::json!({ "name": "integration.profile_update", "args": { "profile": profiles[0], "slug": "acme" } })).await;
+        hub.refresh_soon();
+        assert_eq!(name_now().await, "google-workspace_acme_gmail");
+        call("c-2").await;
+        assert_eq!(seen().await, ["mcp:google-workspace_gmail", "mcp:google-workspace_work_gmail"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -14127,7 +14240,7 @@ mod tests {
         let runtime = EffectiveRuntime::Node { node: node.clone() };
         let resolved = hub.resolve_turn(&row, Some(&runtime), &node, false).await.unwrap();
         let perplexity = resolved.iter().find(|s| s.name.contains("perplexity")).unwrap_or_else(|| panic!("perplexity given: {:?}", resolved.iter().map(|s| &s.name).collect::<Vec<_>>())).id.clone();
-        hub.state().note_given((node.clone(), thread.clone()), Given { runtime, servers: resolved.iter().map(|s| s.id.clone()).collect(), turn: None });
+        hub.state().note_given((node.clone(), thread.clone()), Given::of(runtime, &resolved, None));
         let req = |call_id: &str, message: serde_json::Value| McpProxyReq { call_id: call_id.into(), thread: thread.clone(), server: perplexity.clone(), session_id: Some("s-1".into()), message, expects_reply: true };
         let block = safety_block(&shipped_safety_notes("perplexity"));
 
@@ -14243,7 +14356,7 @@ mod tests {
         let resolved = hub.resolve_turn(&row, Some(&runtime), &node, false).await.unwrap();
         let id_of = |integration: &str| resolved.iter().find(|s| s.integration.as_deref() == Some(integration)).unwrap_or_else(|| panic!("{integration} given: {resolved:?}")).id.clone();
         let (freecad, perplexity) = (id_of("freecad"), id_of("perplexity"));
-        hub.state().note_given((node.clone(), thread.clone()), Given { runtime, servers: resolved.iter().map(|s| s.id.clone()).collect(), turn: None });
+        hub.state().note_given((node.clone(), thread.clone()), Given::of(runtime, &resolved, None));
         let opening = |server: &McpServerId, call_id: &str| McpProxyReq {
             call_id: call_id.into(),
             thread: thread.clone(),
@@ -14315,7 +14428,7 @@ mod tests {
         let resolved = hub.resolve_turn(&row, Some(&runtime), &node, false).await.unwrap();
         let id_of = |integration: &str| resolved.iter().find(|s| s.integration.as_deref() == Some(integration)).unwrap_or_else(|| panic!("{integration} given: {resolved:?}")).id.clone();
         let (telegram, perplexity) = (id_of("telegram"), id_of("perplexity"));
-        hub.state().note_given((node.clone(), thread.clone()), Given { runtime: runtime.clone(), servers: resolved.iter().map(|s| s.id.clone()).collect(), turn: None });
+        hub.state().note_given((node.clone(), thread.clone()), Given::of(runtime.clone(), &resolved, None));
         let opening = |server: &McpServerId, call_id: &str| McpProxyReq {
             call_id: call_id.into(),
             thread: thread.clone(),
@@ -14402,7 +14515,7 @@ mod tests {
         let resolved = hub.resolve_turn(&row, Some(&runtime), &node, false).await.unwrap();
         let askdesk = resolved.iter().find(|s| s.integration.as_deref() == Some("com.example.askdesk")).unwrap_or_else(|| panic!("the plugin given: {resolved:?}")).clone();
         assert!(!askdesk.local && askdesk.safety_notes.is_empty(), "relayed: the hub adds them: {askdesk:?}");
-        hub.state().note_given((node.clone(), thread.clone()), Given { runtime, servers: resolved.iter().map(|s| s.id.clone()).collect(), turn: None });
+        hub.state().note_given((node.clone(), thread.clone()), Given::of(runtime, &resolved, None));
         let req = |call_id: &str, message: serde_json::Value| McpProxyReq { call_id: call_id.into(), thread: thread.clone(), server: askdesk.id.clone(), session_id: Some("s-1".into()), message, expects_reply: true };
         // Relayed to its host, answered there with `answer` (under the id
         // the hub gave it): what its caller is told.
@@ -14454,7 +14567,7 @@ mod tests {
             let runtime = EffectiveRuntime::Node { node: caller.clone() };
             let resolved = hub.resolve_turn(&row, Some(&runtime), &caller, false).await.unwrap();
             let server = resolved.iter().find(|s| s.integration.as_deref() == Some("perplexity")).unwrap_or_else(|| panic!("given: {resolved:?}")).id.clone();
-            hub.state().note_given((caller.clone(), thread.clone()), Given { runtime, servers: vec![server.clone()], turn: None });
+            hub.state().note_given((caller.clone(), thread.clone()), Given { runtime, servers: vec![GivenServer { id: server.clone(), name: "perplexity".into() }], turn: None });
             // It runs at its caller: the sweep keeps its sessions.
             hub.transcripts.set(&thread, crate::transcripts::Meta::Link(Some(caller.clone())));
             AwayHost { hub, record, me, thread, server, host, caller, at_caller, _at_first, dir }
@@ -14991,7 +15104,7 @@ mod tests {
             let runtime = EffectiveRuntime::Node { node: caller.clone() };
             let given = mail.resolve_turn(&row, Some(&runtime), &caller, false).await.unwrap();
             let server = given.iter().find(|s| s.integration.as_deref() == Some("microsoft-365")).unwrap_or_else(|| panic!("given: {given:?}")).id.clone();
-            mail.state().note_given((caller.clone(), thread.clone()), Given { runtime, servers: vec![server.clone()], turn: None });
+            mail.state().note_given((caller.clone(), thread.clone()), Given { runtime, servers: vec![GivenServer { id: server.clone(), name: "microsoft-365".into() }], turn: None });
             mail.transcripts.set(&thread, crate::transcripts::Meta::Link(Some(caller.clone())));
             written(&mail, &caller, &thread, 1, vec![turn_started()]).await;
             let project = project.parse().unwrap();
@@ -15340,7 +15453,7 @@ mod tests {
             let runtime = EffectiveRuntime::Node { node: caller.clone() };
             let given = mail.resolve_turn(&row, Some(&runtime), &caller, false).await.unwrap();
             let server = given.iter().find(|s| s.integration.as_deref() == Some("perplexity")).unwrap_or_else(|| panic!("given: {given:?}")).id.clone();
-            mail.state().note_given((caller.clone(), thread.clone()), Given { runtime, servers: vec![server.clone()], turn: None });
+            mail.state().note_given((caller.clone(), thread.clone()), Given { runtime, servers: vec![GivenServer { id: server.clone(), name: "perplexity".into() }], turn: None });
             (profile, server)
         };
         mail.transcripts.set(&thread, crate::transcripts::Meta::Link(Some(caller.clone())));

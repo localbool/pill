@@ -1071,6 +1071,13 @@ pub struct RetentionJob {
     /// The threads it reaches, each since when, found by its first stage.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub threads: Vec<RetentionThread>,
+    /// The actions its first stage redacted while they were under way: what
+    /// one's closing piece says of it, written since, goes with it at its
+    /// next pass. What told it was the integration's may be gone by then
+    /// (what it was given is deleted, a sibling's last call no longer
+    /// known).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub in_flight: Vec<RetentionBlock>,
     #[serde(default)]
     pub done: RetentionStages,
     #[serde(default)]
@@ -1110,6 +1117,13 @@ pub struct RetentionJob {
 
 fn is_zero(n: &u32) -> bool {
     *n == 0
+}
+
+/// One action of a thread, by the block its pieces are of (never 0).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetentionBlock {
+    pub thread: ThreadId,
+    pub block: u64,
 }
 
 /// Which actions a redaction reads, by when they were written: after
@@ -1253,6 +1267,7 @@ fn widen(kept: &mut RetentionThread, more: &RetentionThread) {
 struct Seen {
     /// Since when it called any.
     since: Millis,
+    /// By [`seen_name`].
     names: HashMap<String, SeenName>,
 }
 
@@ -1262,9 +1277,9 @@ struct Seen {
 struct SeenName {
     /// When it was first seen.
     first: Millis,
-    /// For a server's name a sibling of the purged profile was called by
-    /// too: up to when it may be the sibling's that had it before, and from
-    /// when on the one's that had it after. None: no sibling did.
+    /// For a name a sibling of the purged profile was called by too: up to
+    /// when it may be the sibling's that had it before, and from when on the
+    /// one's that had it after. None: no sibling did.
     after: Option<Millis>,
     until: Option<Millis>,
 }
@@ -1274,7 +1289,7 @@ impl Seen {
     /// ([`SEEN_SERVER`]), or a bare tool's ([`bare_name`]).
     fn named(&self, tool: &str) -> Option<&SeenName> {
         match crate::retention::server_called(tool) {
-            Some(server) => self.names.get(&format!("{SEEN_SERVER}{server}")),
+            Some(server) => self.names.get(&format!("{SEEN_SERVER}{}", crate::retention::plain_server(server))),
             None => self.names.get(tool).filter(|_| bare_name(tool)),
         }
     }
@@ -1283,7 +1298,15 @@ impl Seen {
 impl SeenName {
     /// Whether an action by it at `at` is one.
     fn takes(&self, at: Millis) -> bool {
-        at.saturating_add(SEEN_SKEW_MS) >= self.first && self.after.is_none_or(|after| at > after) && self.until.is_none_or(|until| at < until)
+        self.takes_within(at, at)
+    }
+
+    /// Whether an action by it at a time not known, only that it was between
+    /// `began` and `ended`, is one: only where no time there may be a
+    /// sibling's, so past the one before it as it began and short of the one
+    /// after it as it ended.
+    fn takes_within(&self, began: Millis, ended: Millis) -> bool {
+        ended.saturating_add(SEEN_SKEW_MS) >= self.first && self.after.is_none_or(|after| began > after) && self.until.is_none_or(|until| ended < until)
     }
 }
 
@@ -1291,6 +1314,17 @@ impl SeenName {
 /// by, kept among the names of its tools (`thread_retention_tool`): never
 /// a bare tool's name ([`bare_name`]).
 const SEEN_SERVER: &str = "mcp:";
+
+/// A name kept of a thread's calls (`thread_retention_tool`), as calls are
+/// matched to it: a server's in any case and with a harness's `_` for a `-`
+/// ([`crate::retention::plain_server`]), kept as the hub gave it; a tool's
+/// as it is.
+fn seen_name(kept: String) -> String {
+    match kept.strip_prefix(SEEN_SERVER) {
+        Some(server) => format!("{SEEN_SERVER}{}", crate::retention::plain_server(server)),
+        None => kept,
+    }
+}
 
 /// How far a node's clock may lead the hub's: an action's first piece may
 /// say a time a little before the hub saw its call.
@@ -3671,12 +3705,10 @@ impl Transcripts {
     }
 
     /// [`Self::taint`], called at `server` (its MCP server's name, as the
-    /// record gives it to the thread at the call): kept as the tool's is, so
-    /// a purge takes the thread's calls by it also once its profile is gone
-    /// or has another slug and that name can be worked out from nothing the
-    /// record holds. A turn's harness calls by the name its turn was given:
-    /// where a profile was renamed, or a sibling signed in or out, since
-    /// that turn began, the name kept is the new one, not the call's.
+    /// call's turn was given it, [`crate::mcp_proxy::Given`]): kept as the
+    /// tool's is, so a purge takes the thread's calls by it also once its
+    /// profile is gone or has another slug and that name can be worked out
+    /// from nothing the record holds.
     pub fn taint_by(&self, thread: &ThreadId, integration: &str, profile: Option<&IntegrationProfileId>, tool: Option<&str>, server: Option<&str>, at: Millis) {
         if self.inner.shared.is_forgotten(thread) {
             return;
@@ -6478,11 +6510,13 @@ impl Writer {
     /// `mcp__` of one of its servers, an `integration_exec` run of it, a
     /// `codemode` run naming one: [`RetentionOrder::matcher`]); by a name a
     /// thread that called it was seen to call it by (a harness that names
-    /// tools bare; its server's, whatever its profile is now); a `codemode`
-    /// run in such a thread since it did; or a subagent any step of which is
-    /// one of those. Then every thread it reaches is owed a session purge,
-    /// and the order's job is kept with them. Running it again changes
-    /// nothing.
+    /// tools bare; its server's, whatever its profile is now); for the whole
+    /// integration, a `codemode` run in such a thread since it did (for one
+    /// profile, only one whose script or steps say so); or a subagent any
+    /// step of which is one of those. One the order's job redacted while it
+    /// was under way ([`RetentionJob::in_flight`]) goes whole. Then every
+    /// thread it reaches is owed a session purge, and the order's job is
+    /// kept with them. Running it again changes nothing.
     fn redact_retention(&mut self, order: &RetentionOrder) -> rusqlite::Result<Redacted> {
         let mut done = RetentionRedacted::default();
         let mut flushed = said::Flushed::default();
@@ -6490,18 +6524,18 @@ impl Writer {
         let (scope, span) = (&order.scope, order.span);
         // The names each thread called it by, and since when.
         let mut observed: HashMap<i64, Seen> = HashMap::new();
-        // For one profile's purge: the servers' names its siblings were
-        // seen called by in the same thread, which sibling, since when.
+        // For one profile's purge: the names (servers' and bare tools') its
+        // siblings were seen called by in the same thread, which sibling,
+        // since when.
         let mut siblings: Vec<(i64, String, String, String, Millis)> = Vec::new();
         {
             let mut stmt = self.conn.prepare_cached("SELECT t.id, r.thread, r.profile_id, r.tool_name, r.at FROM thread_retention_tool r JOIN thread t ON t.thread = r.thread WHERE r.integration_id = ?1")?;
             let rows = stmt.query_map([scope.integration_id.as_str()], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, i64>(4)?)))?;
             for row in rows {
                 let (t, thread, profile, tool, at) = row?;
+                let tool = seen_name(tool);
                 if !scope.takes_profile(&profile) {
-                    if tool.starts_with(SEEN_SERVER) {
-                        siblings.push((t, thread, profile, tool, at));
-                    }
+                    siblings.push((t, thread, profile, tool, at));
                     continue;
                 }
                 let seen = observed.entry(t).or_insert_with(|| Seen { since: at, names: HashMap::new() });
@@ -6510,8 +6544,9 @@ impl Writer {
                 name.first = name.first.min(at);
             }
         }
-        // A server's name a sibling was called by too (the bare name, of a
-        // profile alone where the thread is, each in its turn). Seen of the
+        // A name a sibling was called by too (a server's bare name, of a
+        // profile alone where the thread is, each in its turn; or the same
+        // tool of both, by a harness that names it bare). Seen of the
         // sibling later: the sibling's from then on. Seen of it before: this
         // profile's only once the sibling was done with it, by its last call
         // there. When each name was first seen is all that is kept of it, so
@@ -6553,7 +6588,7 @@ impl Writer {
         // Each thread's earliest matched action.
         let mut since: BTreeMap<i64, Millis> = BTreeMap::new();
         for (t, seq, block, at, body) in candidates {
-            let Ok(Body { entry: Some(EntryBody::Action { tool_id, label, output, subagent, .. }), .. }) = serde_json::from_str::<Body>(&body) else { continue };
+            let Ok(Body { entry: Some(EntryBody::Action { tool_id, label, output, subagent, inner_tools, .. }), .. }) = serde_json::from_str::<Body>(&body) else { continue };
             if matched.iter().any(|(mt, mb, ms)| *mt == t && *mb == block && (block != 0 || *ms == seq)) {
                 continue;
             }
@@ -6561,9 +6596,9 @@ impl Writer {
             // Done before: taken again only for what it left (a detail
             // written after it).
             let hit = if label == REDACTED_ACTION_LABEL && output.is_none() {
-                self.has_detail(t, block, seq)? && self.retention_hit(order, &tool_id, subagent.is_some(), observed.get(&t), at, (t, block, seq))?
+                self.has_detail(t, block, seq)? && self.retention_hit(order, (&tool_id, &inner_tools), subagent.is_some(), observed.get(&t), at, (t, block, seq))?
             } else {
-                self.retention_hit(order, &tool_id, subagent.is_some(), observed.get(&t), at, (t, block, seq))?
+                self.retention_hit(order, (&tool_id, &inner_tools), subagent.is_some(), observed.get(&t), at, (t, block, seq))?
             };
             if hit {
                 matched.push((t, block, seq));
@@ -6571,19 +6606,33 @@ impl Writer {
                 *first = (*first).min(at);
             }
         }
+        // What this very purge redacted while it was under way, whole: its
+        // first pass found it, and owed its thread's session a purge, then.
+        for left in order.job.iter().flat_map(|job| &job.in_flight) {
+            let t: Option<i64> = self.conn.prepare_cached("SELECT id FROM thread WHERE thread = ?1")?.query_row([left.thread.as_str()], |row| row.get(0)).optional()?;
+            let (Some(t), block) = (t, left.block as i64) else { continue };
+            if block != 0 && !matched.iter().any(|(mt, mb, _)| *mt == t && *mb == block) {
+                matched.push((t, block, 0));
+            }
+        }
         let mut threads: Vec<i64> = Vec::new();
+        // Those of them still under way.
+        let mut in_flight: Vec<(i64, i64)> = Vec::new();
         for (t, block, seq) in matched {
-            let pieces: Vec<(i64, String)> = {
+            let pieces: Vec<(i64, bool, String)> = {
                 let mut stmt = if block != 0 {
-                    self.conn.prepare_cached("SELECT seq, body FROM piece WHERE t = ?1 AND block = ?2")?
+                    self.conn.prepare_cached("SELECT seq, open, body FROM piece WHERE t = ?1 AND block = ?2 ORDER BY seq")?
                 } else {
-                    self.conn.prepare_cached("SELECT seq, body FROM piece WHERE t = ?1 AND seq = ?2")?
+                    self.conn.prepare_cached("SELECT seq, open, body FROM piece WHERE t = ?1 AND seq = ?2")?
                 };
-                let rows = stmt.query_map(params![t, if block != 0 { block } else { seq }], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                let rows = stmt.query_map(params![t, if block != 0 { block } else { seq }], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
                 rows.collect::<rusqlite::Result<_>>()?
             };
+            if block != 0 && pieces.last().is_some_and(|(_, open, _)| *open) {
+                in_flight.push((t, block));
+            }
             let mut changed = false;
-            for (seq, body) in pieces {
+            for (seq, _, body) in pieces {
                 let Ok(Body { entry: Some(EntryBody::Action { label, state, output, job, subagent, category, mut tool_id, visibility, integration, mut inner_tools, inner_calls, created_entities }), turn, retract }) = serde_json::from_str::<Body>(&body) else { continue };
                 let retitled = tool_id.iter_mut().chain(&mut inner_tools).fold(false, |changed, id| scrub_tool_id(id) | changed);
                 // A Code Mode call's steps say what its script touched (their
@@ -6712,6 +6761,14 @@ impl Writer {
                 match job.threads.iter_mut().find(|kept| kept.thread == owed.thread) {
                     Some(kept) => widen(kept, owed),
                     None => job.threads.push(owed.clone()),
+                }
+            }
+            for (t, block) in in_flight {
+                let name: Option<String> = self.conn.prepare_cached("SELECT thread FROM thread WHERE id = ?1")?.query_row([t], |row| row.get(0)).optional()?;
+                let Some(thread) = name.and_then(|name| ThreadId::parse(&name).ok()) else { continue };
+                let left = RetentionBlock { thread, block: block as u64 };
+                if !job.in_flight.contains(&left) {
+                    job.in_flight.push(left);
                 }
             }
             job.done.transcripts = true;
@@ -6960,10 +7017,21 @@ impl Writer {
         Ok(first.unwrap_or(at))
     }
 
+    /// When the action of block `block` (or, in no block, a piece at `at`)
+    /// of thread `t` last said anything: its newest piece's time.
+    fn action_ended(&self, t: i64, block: i64, at: Millis) -> rusqlite::Result<Millis> {
+        if block == 0 {
+            return Ok(at);
+        }
+        let last: Option<Millis> = self.conn.prepare_cached("SELECT MAX(at) FROM piece WHERE t = ?1 AND block = ?2")?.query_row([t, block], |row| row.get(0))?;
+        Ok(last.unwrap_or(at))
+    }
+
     /// Whether one action is a call of `order`'s integration
     /// ([`Self::redact_retention`]): `seen`, the names its thread called it
-    /// by and since when.
-    fn retention_hit(&self, order: &RetentionOrder, tool_id: &str, subagent: bool, seen: Option<&Seen>, at: Millis, (t, block, seq): (i64, i64, i64)) -> rusqlite::Result<bool> {
+    /// by and since when; `inner_tools`, those its entry says a Code Mode
+    /// run's script called.
+    fn retention_hit(&self, order: &RetentionOrder, (tool_id, inner_tools): (&str, &[String]), subagent: bool, seen: Option<&Seen>, at: Millis, (t, block, seq): (i64, i64, i64)) -> rusqlite::Result<bool> {
         // A name the thread was seen calling it by, from when it was first
         // seen (a node's clock leads the hub's by a little): a tool's bare
         // name, never one that says what it is (Pill's own), which is
@@ -6983,6 +7051,20 @@ impl Writer {
         if called(tool_id, None, at)? {
             return Ok(true);
         }
+        // A tool a Code Mode run's script called: when is not said, only that
+        // it was within the run, any time of which may have been a sibling's
+        // that had the name before, or has it since.
+        let stepped = |tool: &str| -> rusqlite::Result<bool> {
+            let Some(name) = seen.and_then(|seen| seen.named(tool)) else { return Ok(false) };
+            Ok(name.takes_within(self.action_began(t, block, at)?, self.action_ended(t, block, at)?))
+        };
+        // By its entry, which names tools past the steps kept whole beside it
+        // and where a node that restarted kept none.
+        for tool in inner_tools {
+            if (order.matcher)(tool, None) || stepped(tool)? {
+                return Ok(true);
+            }
+        }
         let given = subagent || matches!(tool_id, "integration_exec" | "agent") || script_tool(tool_id) || pill_proto::tool_run::is_run(tool_id);
         if !given {
             return Ok(!tool_id.is_empty() && (order.matcher)(tool_id, None));
@@ -6992,21 +7074,31 @@ impl Writer {
         if !tool_id.is_empty() && (order.matcher)(tool_id, input) {
             return Ok(true);
         }
-        // A Code Mode run (any harness's) in a thread that called it, since
-        // it did: what its script reached is not said in its name. A run
-        // begun before is taken by its closing piece, which says when it
-        // ended, so no step of one needs matching by a name seen.
-        if pill_proto::transcript::is_code_mode_call(tool_id, input) && seen.is_some_and(|seen| at.saturating_add(SEEN_SKEW_MS) >= seen.since) {
+        // For the whole integration: a Code Mode run (any harness's) in a
+        // thread that called it, since it did, as what its script reached is
+        // not said in its name. A run begun before is taken by its closing
+        // piece, which says when it ended. For one profile, a run may be a
+        // sibling's, or nobody's: only what it says it called tells.
+        let whole = order.scope.profile_id.is_none();
+        if whole && pill_proto::transcript::is_code_mode_call(tool_id, input) && seen.is_some_and(|seen| at.saturating_add(SEEN_SKEW_MS) >= seen.since) {
             return Ok(true);
         }
+        let Some(detail) = detail else { return Ok(false) };
         // A Code Mode run any step of which called it.
-        if detail.as_ref().is_some_and(|detail| detail.code_mode_calls.iter().any(|call| (order.matcher)(&call.tool_id, call.input.as_ref()) || order.scope.takes_unread(&call.tool_id, call.input.as_ref(), call.integration.as_deref()))) {
-            return Ok(true);
+        for call in &detail.code_mode_calls {
+            if (order.matcher)(&call.tool_id, call.input.as_ref()) || order.scope.takes_unread(&call.tool_id, call.input.as_ref(), call.integration.as_deref()) || stepped(&call.tool_id)? {
+                return Ok(true);
+            }
         }
-        // A subagent any step of which called it.
-        for item in detail.iter().flat_map(|detail| &detail.subagent_trace) {
+        // A subagent any step of which called it (one that says no time, by
+        // the run's end too).
+        for item in &detail.subagent_trace {
             let tool = item.tool.as_deref().unwrap_or_default().trim();
-            if !tool.is_empty() && ((order.matcher)(tool, item.input.as_ref()) || order.scope.takes_unread(tool, item.input.as_ref(), item.integration.as_deref()) || called(tool, Some(item.at), item.at.max(at))?) {
+            if tool.is_empty() {
+                continue;
+            }
+            let ran = if item.at == 0 { self.action_ended(t, block, at)? } else { item.at.max(at) };
+            if (order.matcher)(tool, item.input.as_ref()) || order.scope.takes_unread(tool, item.input.as_ref(), item.integration.as_deref()) || called(tool, Some(item.at), ran)? {
                 return Ok(true);
             }
         }
@@ -17162,6 +17254,7 @@ mod tests {
                     documents: true,
                     sweep: false,
                     threads: Vec::new(),
+                    in_flight: Vec::new(),
                     done: RetentionStages::default(),
                     attempts: 0,
                     reconciled: false,
@@ -17315,6 +17408,359 @@ mod tests {
             EntryFrame { at, ..called(thread, seq, "mcp__gws__search", label, serde_json::json!({ "q": label }), label) }
         }
 
+        /// The piece `frame`'s action opens with, still running.
+        fn opening(frame: &EntryFrame, seq: u64, at: Millis) -> EntryFrame {
+            let mut open = EntryFrame { seq, at, open: true, ..frame.clone() };
+            if let Some(EntryBody::Action { state, output, .. }) = open.entry.as_mut() {
+                (*state, *output) = (ActionState::Running, None);
+            }
+            open
+        }
+
+        /// A call of a server's tool `tool` by its bare name, at `at`.
+        fn bare_tool(thread: &ThreadId, seq: u64, label: &str, tool: &str, at: Millis) -> EntryFrame {
+            EntryFrame { at, ..called(thread, seq, tool, label, serde_json::json!({ "q": label }), label) }
+        }
+
+        /// A subagent at `at` whose one step called `tool` at `ran`.
+        fn helper(thread: &ThreadId, seq: u64, label: &str, tool: &str, ran: Millis, at: Millis) -> EntryFrame {
+            let mut frame = EntryFrame { at, ..called(thread, seq, "agent", label, serde_json::json!({ "prompt": label }), label) };
+            if let Some(detail) = frame.detail.as_mut() {
+                detail.subagent_trace = vec![SubagentTraceItem { subagent_id: None, at: ran, kind: SubagentTraceKind::ToolCall, call_id: Some("c1".into()), label: None, tool: Some(tool.into()), text: None, input: None, is_error: false, status: None, category: None, visibility: None, integration: None }];
+            }
+            frame
+        }
+
+        /// A Code Mode run at `at` of the script `code`, whose steps called
+        /// `steps`.
+        fn ran_code(thread: &ThreadId, seq: u64, label: &str, code: &str, steps: &[&str], at: Millis) -> EntryFrame {
+            let mut frame = EntryFrame { at, ..called(thread, seq, "codemode", label, serde_json::json!({ "code": code }), label) };
+            if let Some(detail) = frame.detail.as_mut() {
+                detail.code_mode_calls = steps.iter().map(|tool| pill_proto::wire::CodeModeCallDetail { id: "s1".into(), tool_id: (*tool).into(), label: "A step".into(), ok: Some(true), ..Default::default() }).collect();
+            }
+            frame
+        }
+
+        /// A purge of `order` as kept before it runs.
+        fn kept_job(id: &str, order: &RetentionOrder) -> RetentionJob {
+            RetentionJob {
+                id: id.into(),
+                scope: order.scope.clone(),
+                matcher: serde_json::Value::Null,
+                span: order.span,
+                documents: false,
+                sweep: false,
+                threads: Vec::new(),
+                in_flight: Vec::new(),
+                done: RetentionStages::default(),
+                attempts: 0,
+                reconciled: false,
+                due_at: 0,
+                created_at: 1,
+                page_blobs: Vec::new(),
+                kept_files: Vec::new(),
+                let_go_attempts: 0,
+                triggers: None,
+            }
+        }
+
+        /// Two profiles whose harness names the same tool bare, in one
+        /// thread, with nobody signed out: one's purge takes its own calls
+        /// before the other's first, and a subagent's; never a call or a
+        /// subagent's step that is, or may be, the other's. The whole
+        /// integration's takes every one.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_profiles_redaction_leaves_a_siblings_calls_by_the_same_bare_tool() {
+            let dir = scratch("retention-bare-siblings");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let (thread, shared): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
+            let (work, home): (IntegrationProfileId, IntegrationProfileId) = (ids.id(1), ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            let (t1, t2, t3) = (1_000, 10 * SEEN_SKEW_MS, 20 * SEEN_SKEW_MS);
+            store.taint_by(&thread, "gws", Some(&work), Some("search"), Some("gws_work"), t1);
+            store.taint_by(&thread, "gws", Some(&home), Some("search"), Some("gws_home"), t2);
+            // A subagent begun as only Work had called it, one step of which
+            // Home made; one whose step says no time, ended since.
+            let long = EntryFrame { block: 5, ..helper(&thread, 6, "Home's helper", "search", t2, t2 + 1_000) };
+            let untimed = EntryFrame { block: 7, ..helper(&thread, 8, "Anyone's helper", "search", 0, t2 + 1_000) };
+            hand(
+                &store,
+                &node,
+                vec![
+                    bare_tool(&thread, 1, "Work's", "search", t1),
+                    helper(&thread, 2, "Work's helper", "search", t1 + 10, t1 + 20),
+                    bare_tool(&thread, 3, "Home's", "search", t2),
+                    bare_tool(&thread, 4, "Nobody's", "read", t2),
+                    opening(&long, 5, t1 + 30),
+                    long,
+                    opening(&untimed, 7, t1 + 40),
+                    untimed,
+                ],
+            )
+            .await;
+            // Home before Work, and since: no call is told apart.
+            for (profile, at) in [(&home, t1), (&work, t2), (&home, t3)] {
+                store.taint_by(&shared, "gws", Some(profile), Some("search"), None, at);
+            }
+            hand(&store, &node, vec![bare_tool(&shared, 1, "Home's", "search", t1), bare_tool(&shared, 2, "Work's", "search", t2), helper(&shared, 3, "Home's helper", "search", t3, t3)]).await;
+            store.flush().await;
+            let done = store.redact_retention(of_profile(&work)).await.unwrap();
+            assert_eq!(done.blocks, 2, "{done:?}");
+            // The rest are not redacted whole: from Work's first call on
+            // their words go, their tool says them.
+            assert_eq!(settled_labels(&store, &thread), [REDACTED_ACTION_LABEL, REDACTED_ACTION_LABEL, "search", "read", "agent", "agent"]);
+            assert_eq!(settled_labels(&store, &shared), ["Home's", "search", "agent"]);
+            // The whole integration's: every one by its names, whosever.
+            let none: RetentionMatch = Arc::new(|_: &str, _: Option<&serde_json::Value>| false);
+            assert_eq!(store.redact_retention(order(none, RetentionSpan::default())).await.unwrap().blocks, 6);
+            assert_eq!(settled_labels(&store, &thread), [REDACTED_ACTION_LABEL, REDACTED_ACTION_LABEL, REDACTED_ACTION_LABEL, "read", REDACTED_ACTION_LABEL, REDACTED_ACTION_LABEL]);
+            assert_eq!(settled_labels(&store, &shared), [REDACTED_ACTION_LABEL; 3]);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// One profile's purge takes a Code Mode run by what it touched: its
+        /// script, or a step, by a name of the profile's (one only its thread
+        /// was seen calling it by too, its slug changed since); never a
+        /// sibling's run, one that called nothing of it, nor one still at
+        /// work as the name passed to a sibling. The whole integration's
+        /// takes them all.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_profiles_redaction_takes_a_code_mode_run_only_by_what_it_touched() {
+            let dir = scratch("retention-code-mode-siblings");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let (thread, passed): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
+            let (work, home): (IntegrationProfileId, IntegrationProfileId) = (ids.id(1), ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            let (t1, t2) = (1_000, 10 * SEEN_SKEW_MS);
+            // Called as `gws_work`; its slug is `acme` now.
+            store.taint_by(&thread, "gws", Some(&work), Some("search"), Some("gws_work"), t1);
+            store.taint_by(&thread, "gws", Some(&home), Some("search"), Some("gws_home"), t1);
+            hand(
+                &store,
+                &node,
+                vec![
+                    ran_code(&thread, 1, "Nobody's", "await tools.read({})", &["read"], t1),
+                    ran_code(&thread, 2, "Home's by a step", "await run()", &["mcp__gws_home__search"], t1),
+                    ran_code(&thread, 3, "Home's by its script", "integration_exec({ integration: 'gws', profile: 'home' })", &[], t1),
+                    ran_code(&thread, 4, "Work's by a name gone", "await run()", &["read", "mcp__gws_work__search"], t1),
+                    ran_code(&thread, 5, "Work's by its step", "await run()", &["mcp__gws_acme__search"], t1),
+                    ran_code(&thread, 6, "Work's by its script", "integration_exec({ integration: 'gws', profile: 'acme' })", &[], t1),
+                    ran_code(&thread, 7, "Either's by a bare step", "await run()", &["search"], t1),
+                ],
+            )
+            .await;
+            store.taint_by(&passed, "gws", Some(&work), None, Some("gws"), t1);
+            store.taint_by(&passed, "gws", Some(&home), None, Some("gws"), t2);
+            let across = EntryFrame { block: 2, ..ran_code(&passed, 3, "Across", "await run()", &["mcp__gws__search"], t2 + 1_000) };
+            hand(&store, &node, vec![ran_code(&passed, 1, "Work's", "await run()", &["mcp__gws__search"], t1), opening(&across, 2, t1 + 10), across]).await;
+            store.flush().await;
+
+            let mut entry = crate::integrations::catalog().iter().next().expect("a built-in").clone();
+            entry.id = "gws".into();
+            let catalog = crate::integrations::Catalog::of([entry.clone()]);
+            let profile = crate::retention::ProfileRef { id: work.clone(), slug: "acme".into(), name: "Acme".into() };
+            let own = || RetentionOrder { matcher: crate::retention::Matcher::new(&entry, Some(&profile), false, &catalog).into_match(), ..of_profile(&work) };
+            let done = store.redact_retention(own()).await.unwrap();
+            assert_eq!(done.blocks, 4, "{done:?}");
+            // The rest lose their words alone, their tool says them.
+            assert_eq!(settled_labels(&store, &thread), ["codemode", "codemode", "codemode", REDACTED_ACTION_LABEL, REDACTED_ACTION_LABEL, REDACTED_ACTION_LABEL, "codemode"]);
+            assert_eq!(settled_labels(&store, &passed), [REDACTED_ACTION_LABEL, "codemode"]);
+            assert_eq!(store.redact_retention(own()).await.unwrap().blocks, 0, "again, nothing");
+            let none: RetentionMatch = Arc::new(|_: &str, _: Option<&serde_json::Value>| false);
+            assert_eq!(store.redact_retention(order(none, RetentionSpan::default())).await.unwrap().blocks, 5);
+            assert_eq!(settled_labels(&store, &thread), [REDACTED_ACTION_LABEL; 7]);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A Code Mode run says when it began and ended, never when a step
+        /// ran: one a step of which called a name three profiles had in turn
+        /// is the middle one's only where it both began and ended while the
+        /// name was; one that reaches into either sibling's turn stays.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_profiles_redaction_leaves_a_code_mode_run_that_spans_either_handover_of_its_name() {
+            let dir = scratch("retention-code-mode-handovers");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let thread: ThreadId = ids.id(1);
+            let [before, work, since]: [IntegrationProfileId; 3] = [ids.id(1), ids.id(1), ids.id(1)];
+            let (store, _out, _marks) = store(&dir, &node);
+            let (t1, t2, t3) = (1_000, 10 * SEEN_SKEW_MS, 20 * SEEN_SKEW_MS);
+            for (profile, at) in [(&before, t1), (&work, t2), (&since, t3)] {
+                store.taint_by(&thread, "gws", Some(profile), None, Some("gws"), at);
+            }
+            let runs = [(t1 + 10, t2 + 1_000), (t2, t2 + 1_000), (t2 + 10, t3 + 1_000), (t1 + 20, t3 + 1_000)];
+            let mut frames = Vec::new();
+            for (at, (began, ended)) in runs.into_iter().enumerate() {
+                let block = 2 * at as u64 + 1;
+                let run = EntryFrame { block, ..ran_code(&thread, block + 1, "A run", "await run()", &["mcp__gws__search"], ended) };
+                frames.extend([opening(&run, block, began), run]);
+            }
+            hand(&store, &node, frames).await;
+            store.flush().await;
+            assert_eq!(store.redact_retention(of_profile(&work)).await.unwrap().blocks, 1);
+            assert_eq!(settled_labels(&store, &thread), ["codemode", REDACTED_ACTION_LABEL, "codemode", "codemode"]);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A Code Mode run is told by the tools its entry names too: a node
+        /// keeps only its first steps whole, and none where it restarted
+        /// under it. A sibling's, and one that named nothing of it, stay.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_profiles_redaction_takes_a_code_mode_run_by_the_tools_its_entry_names() {
+            let dir = scratch("retention-code-mode-inner-tools");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let thread: ThreadId = ids.id(1);
+            let (work, home): (IntegrationProfileId, IntegrationProfileId) = (ids.id(1), ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            // Called as `gws_work`; its slug is `acme` now.
+            for (profile, server) in [(&work, "gws_work"), (&home, "gws_home")] {
+                store.taint_by(&thread, "gws", Some(profile), None, Some(server), 1_000);
+            }
+            let named = |seq: u64, tool: &str, steps: Option<&[&str]>| {
+                let mut run = ran_code(&thread, seq, "A run", "await run()", steps.unwrap_or_default(), 1_000);
+                if let Some(EntryBody::Action { inner_tools, .. }) = run.entry.as_mut() {
+                    *inner_tools = vec!["read".into(), tool.into()];
+                }
+                if steps.is_none() {
+                    run.detail = None;
+                }
+                run
+            };
+            let own = "mcp:gws_work:search";
+            let frames = vec![
+                named(1, own, Some(&["read"])),
+                named(2, own, Some(&[])),
+                named(3, own, None),
+                named(4, "mcp:gws_acme:search", None),
+                named(5, "mcp:gws_home:search", Some(&["read"])),
+                named(6, "mcp:gws_home:search", None),
+                named(7, "integration_exec", None),
+            ];
+            hand(&store, &node, frames).await;
+            store.flush().await;
+            let matcher: RetentionMatch = Arc::new(|tool: &str, _: Option<&serde_json::Value>| tool.starts_with("mcp:gws_acme:"));
+            let purge = || RetentionOrder { matcher: matcher.clone(), ..of_profile(&work) };
+            assert_eq!(store.redact_retention(purge()).await.unwrap().blocks, 4);
+            let mut labels = vec![REDACTED_ACTION_LABEL; 4];
+            labels.extend(["codemode"; 3]);
+            assert_eq!(settled_labels(&store, &thread), labels);
+            assert_eq!(store.redact_retention(purge()).await.unwrap().blocks, 0, "again, nothing");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A purge's second pass takes the closing pieces of the calls its
+        /// first redacted under way, though the thread's session was cleared
+        /// between them (so a sibling long done with the name looks recent)
+        /// and what a run was given is gone; once, then nothing. Another
+        /// integration's call redacted so, closed since, is not its to take:
+        /// neither its words, its thread nor that thread's session.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_second_pass_takes_the_late_closing_piece_of_what_the_first_redacted_under_way() {
+            let dir = scratch("retention-in-flight");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let (thread, other): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
+            let (work, home): (IntegrationProfileId, IntegrationProfileId) = (ids.id(1), ids.id(1));
+            let (first, last) = {
+                let (store, _out, _marks) = store(&dir, &node);
+                let (t1, t2) = (1_000, 10 * SEEN_SKEW_MS);
+                store.taint_by(&thread, "gws", Some(&home), None, Some("gws"), t1);
+                store.taint_by(&thread, "gws", Some(&work), None, Some("gws"), t2);
+                for thread in [&thread, &other] {
+                    store.taint_by(thread, "slack", None, None, Some("slack"), t2);
+                }
+                let closing = |thread: &ThreadId, seq: u64, block: u64, tool: &str, label: &str| EntryFrame { block, at: t2 + 10_000, ..called(thread, seq, tool, label, serde_json::json!({ "q": label }), label) };
+                let call = closing(&thread, 5, 1, "mcp__gws__search", "Work's late");
+                // Its closing piece says nothing of what it was given.
+                let mut exec = closing(&thread, 6, 2, "integration_exec", "Work's late run");
+                let exec_opening = EntryFrame { detail: Some(ActionDetail { input: Some(serde_json::json!({ "integration": "gws", "profile": "work" })), ..ActionDetail::default() }), ..opening(&exec, 2, t2) };
+                if let Some(detail) = exec.detail.as_mut() {
+                    detail.input = None;
+                }
+                let (posted, elsewhere) = (closing(&thread, 7, 3, "mcp__slack__post", "Slack's late"), closing(&other, 2, 1, "mcp__slack__post", "Slack's late too"));
+                hand(&store, &node, vec![opening(&call, 1, t2), exec_opening, opening(&posted, 3, t2), bare_call(&thread, 4, "Work's done", t2)]).await;
+                hand(&store, &node, vec![opening(&elsewhere, 1, t2)]).await;
+                store.flush().await;
+
+                let slack: RetentionMatch = Arc::new(|tool: &str, _: Option<&serde_json::Value>| tool.starts_with("mcp__slack__"));
+                let slack = RetentionOrder { scope: RetentionScope { integration_id: "slack".into(), profile_id: None, include_bare: true }, ..order(slack, RetentionSpan::default()) };
+                assert_eq!(store.redact_retention(slack).await.unwrap().blocks, 2);
+                let own = |job: Option<RetentionJob>| {
+                    let exec: RetentionMatch = Arc::new(|tool: &str, input: Option<&serde_json::Value>| tool == "integration_exec" && input.is_some_and(|input| input["profile"] == "work"));
+                    RetentionOrder { matcher: exec, job, ..of_profile(&work) }
+                };
+                let pass = store.redact_retention(own(Some(kept_job("rtn_work", &own(None))))).await.unwrap();
+                assert_eq!(pass.blocks, 3, "{pass:?}");
+                let first = pass.job.expect("its job");
+                assert_eq!(first.in_flight, [1, 2].map(|block| RetentionBlock { thread: thread.clone(), block }), "the one that ended is not among them");
+
+                for thread in [&thread, &other] {
+                    store.session_cleared(thread, t2 + 60_000, false);
+                    assert!(!store.session_purge_owed(thread));
+                }
+                hand(&store, &node, vec![call, exec, posted]).await;
+                hand(&store, &node, vec![elsewhere]).await;
+                store.flush().await;
+                assert_eq!(settled_labels(&store, &thread), [REDACTED_ACTION_LABEL, "Work's late", "Work's late run", "Slack's late"]);
+                // A purge that redacted neither can tell neither: their words
+                // go, as any other call's do.
+                assert_eq!(store.redact_retention(own(None)).await.unwrap().blocks, 0);
+                assert_eq!(settled_labels(&store, &thread), [REDACTED_ACTION_LABEL, "mcp__gws__search", "integration_exec", "mcp__slack__post"]);
+
+                let again = store.redact_retention(own(Some(first.clone()))).await.unwrap();
+                assert_eq!((again.blocks, again.pieces, again.details), (2, 2, 2), "{again:?}");
+                assert_eq!(again.threads, vec![thread.clone()]);
+                assert!(again.purge.iter().all(|reached| reached.thread == thread), "{again:?}");
+                assert_eq!(settled_labels(&store, &thread), [REDACTED_ACTION_LABEL, REDACTED_ACTION_LABEL, REDACTED_ACTION_LABEL, "mcp__slack__post"]);
+                assert_eq!(settled_labels(&store, &other), ["Slack's late too"]);
+                assert!(!store.session_purge_owed(&other), "another's thread owes nothing");
+                let once_more = store.redact_retention(own(again.job.clone())).await.unwrap();
+                assert_eq!((once_more.blocks, once_more.pieces, once_more.details, once_more.threads.len()), (0, 0, 0, 0), "{once_more:?}");
+                store.flush().await;
+                (first, once_more.job.expect("its job"))
+            };
+            assert_eq!(first.in_flight, last.in_flight);
+            let (store, _out, _marks) = store(&dir, &node);
+            assert_eq!(store.retention_jobs().iter().map(|job| job.in_flight.clone()).collect::<Vec<_>>(), [first.in_flight], "kept across a restart");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A server's name a thread was seen calling is met in any case and
+        /// with a harness's `_` for a `-`, however it was kept: by a call of
+        /// it, and by a sibling's of the same name.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_server_name_seen_is_met_in_any_case_and_with_an_underscore_for_a_dash() {
+            let dir = scratch("retention-server-name-plain");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let (thread, shared): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
+            let (work, home): (IntegrationProfileId, IntegrationProfileId) = (ids.id(1), ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            let (t1, t2) = (1_000, 10 * SEEN_SKEW_MS);
+            let by = |thread: &ThreadId, seq: u64, tool: &str, label: &str, at: Millis| EntryFrame { at, ..called(thread, seq, tool, label, serde_json::json!({ "q": label }), label) };
+            // Kept under both spellings: seen since the earlier.
+            store.taint_by(&thread, "gws", Some(&work), None, Some("Better-Stack"), t2);
+            store.taint_by(&thread, "gws", Some(&work), None, Some("better_stack"), t1);
+            store.taint_by(&thread, "gws", Some(&home), None, Some("BETTER_STACK"), t2);
+            hand(
+                &store,
+                &node,
+                vec![by(&thread, 1, "mcp__better_stack__query", "Work's", t1), by(&thread, 2, "mcp:BETTER-Stack:query", "Work's too", t1 + 10), by(&thread, 3, "mcp__better-stack__query", "Home's", t2), by(&thread, 4, "mcp__better_stacks__query", "Another's", t1)],
+            )
+            .await;
+            store.taint_by(&shared, "gws", Some(&home), None, Some("better_stack"), t2 - SEEN_SKEW_MS);
+            store.taint_by(&shared, "gws", Some(&work), None, Some("better-stack"), t2);
+            hand(&store, &node, vec![by(&shared, 1, "mcp__better-stack__query", "Either's", t2)]).await;
+            store.flush().await;
+            assert_eq!(store.redact_retention(of_profile(&work)).await.unwrap().blocks, 2);
+            assert_eq!(settled_labels(&store, &thread), [REDACTED_ACTION_LABEL, REDACTED_ACTION_LABEL, "mcp__better-stack__query", "mcp__better_stacks__query"]);
+            assert_eq!(settled_labels(&store, &shared), ["mcp__better-stack__query"]);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
         /// One profile's purge takes no call by a server's name a sibling
         /// had before it and called by again since: whose each is cannot be
         /// told, and what is redacted never comes back. Its own call by that
@@ -17374,7 +17820,7 @@ mod tests {
             let dir = scratch("retention-server-name-long");
             let mut ids = IdGen::new();
             let node: NodeId = ids.id(1);
-            let (thread, cleared): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
+            let (thread, cleared, near): (ThreadId, ThreadId, ThreadId) = (ids.id(1), ids.id(1), ids.id(1));
             let (work, home): (IntegrationProfileId, IntegrationProfileId) = (ids.id(1), ids.id(1));
             let (store, _out, _marks) = store(&dir, &node);
             let (t1, t2) = (1_000, 10 * SEEN_SKEW_MS);
@@ -17386,13 +17832,6 @@ mod tests {
             for thread in [&thread, &cleared] {
                 store.taint_by(thread, "gws", Some(&work), None, Some("gws"), t2);
             }
-            let opening = |frame: &EntryFrame, seq: u64, at: Millis| {
-                let mut open = EntryFrame { seq, at, open: true, ..frame.clone() };
-                if let Some(EntryBody::Action { state, output, .. }) = open.entry.as_mut() {
-                    (*state, *output) = (ActionState::Running, None);
-                }
-                open
-            };
             let long = EntryFrame { block: 1, ..bare_call(&thread, 3, "Home's long", t2 + 1_000) };
             let mut helper = EntryFrame { block: 2, at: t2 + 1_000, ..called(&thread, 4, "agent", "Home's helper", serde_json::json!({ "prompt": "find it" }), "found") };
             if let Some(detail) = helper.detail.as_mut() {
@@ -17400,12 +17839,25 @@ mod tests {
             }
             hand(&store, &node, vec![opening(&long, 1, t1), opening(&helper, 2, t1), long, helper, bare_call(&thread, 5, "Work's", t2)]).await;
             hand(&store, &node, vec![bare_call(&cleared, 1, "Home's", t1), bare_call(&cleared, 2, "Work's", t2)]).await;
+            // The sibling last called a little more than the skew before this
+            // one first did. A call begun up to the skew after that may be
+            // the sibling's, though within the skew of this one's first too;
+            // one begun later is this one's.
+            let last = t2 - SEEN_SKEW_MS - SEEN_SKEW_MS / 2;
+            let after = last + SEEN_SKEW_MS;
+            store.taint_by(&near, "gws", Some(&home), None, Some("gws"), last);
+            store.taint_by(&near, "gws", Some(&work), None, Some("gws"), t2);
+            assert!(t2 - SEEN_SKEW_MS < after && after < t2, "within the skew of its first call: `after` alone leaves one");
+            let ended = |seq: u64, block: u64, label: &str| EntryFrame { block, ..bare_call(&near, seq, label, t2 + 1_000) };
+            let (its, own) = (ended(3, 1, "Home's late"), ended(4, 2, "Work's early"));
+            hand(&store, &node, vec![opening(&its, 1, after), opening(&own, 2, after + 1), its, own]).await;
             store.flush().await;
-            assert_eq!(store.redact_retention(of_profile(&work)).await.unwrap().blocks, 2);
+            assert_eq!(store.redact_retention(of_profile(&work)).await.unwrap().blocks, 3);
             // The sibling's, ended within Work's window, are not redacted
             // whole: their words go, their tool says them.
             assert_eq!(settled_labels(&store, &thread), ["mcp__gws__search", "agent", REDACTED_ACTION_LABEL]);
             assert_eq!(settled_labels(&store, &cleared), ["Home's", REDACTED_ACTION_LABEL]);
+            assert_eq!(settled_labels(&store, &near), ["mcp__gws__search", REDACTED_ACTION_LABEL]);
             let _ = std::fs::remove_dir_all(&dir);
         }
 

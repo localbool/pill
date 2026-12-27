@@ -164,25 +164,49 @@ pub fn bare_for(profile: &ProfileRef, profiles: usize) -> bool {
 /// ([`RetentionJob::matcher`]), so a replay matches as the first run did
 /// even once the integration's entry is gone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "KeptMatcher")]
 pub struct Matcher {
     integration_id: String,
     /// Server names taken whole: the bare one and its bundle's members
     /// (for a profile, only with `include_bare`), a profile's own and its
-    /// members (for the whole integration, each profile's it held); each as
+    /// members (for the whole integration, each profile's it held). For one
+    /// profile of a bundle, its members' alone ([`given_names`]). Each as
     /// the hub names it now and as it did before names were held to 40
     /// characters (cut at 64), and as either is named where another
     /// server's name met it (`_` and its id's last 6).
+    /// Compared as [`same_server`] does, in any order.
     exact: Vec<String>,
     /// Taken by its start, for the whole integration: `<base>_`, any
     /// profile's server or member.
     prefix: Option<String>,
     /// Other integrations' server names under that start, never taken.
     excluded: Vec<String>,
-    /// For one profile: the names a run may give it.
+    /// For one profile: the names a run may give it (its id, slug and name).
     profile: Option<Vec<String>>,
     /// For one profile: a run that named none, or the default, is taken.
     #[serde(default)]
     include_bare: bool,
+}
+
+/// A [`Matcher`] as it is kept with its purge, by this hub or an older one.
+#[derive(Deserialize)]
+struct KeptMatcher {
+    integration_id: String,
+    exact: Vec<String>,
+    prefix: Option<String>,
+    excluded: Vec<String>,
+    profile: Option<Vec<String>>,
+    #[serde(default)]
+    include_bare: bool,
+}
+
+impl From<KeptMatcher> for Matcher {
+    fn from(kept: KeptMatcher) -> Matcher {
+        let KeptMatcher { integration_id, exact, prefix, excluded, profile, include_bare } = kept;
+        let mut matcher = Matcher { integration_id, exact, prefix, excluded, profile, include_bare };
+        matcher.forget_memberless();
+        matcher
+    }
 }
 
 impl Matcher {
@@ -192,15 +216,19 @@ impl Matcher {
         let base = integration_server_name(&entry.id, None, false);
         let include_bare = profile.is_none() || include_bare;
         let names = |named: Vec<(String, bool)>| named.into_iter().map(|(name, _)| name);
-        let mut exact: Vec<String> = if include_bare { names(server_names(entry, None, false, None)).collect() } else { Vec::new() };
+        let mut exact: Vec<String> = match profile {
+            None => names(server_names(entry, None, false, None)).collect(),
+            Some(_) if include_bare => names(given_names(entry, None, false, None)).collect(),
+            Some(_) => Vec::new(),
+        };
         let prefix = match profile {
             None => Some(format!("{base}_")),
             Some(profile) => {
-                exact.extend(names(server_names(entry, Some(&profile.slug), true, Some(profile.id.as_str()))));
+                exact.extend(names(given_names(entry, Some(&profile.slug), true, Some(profile.id.as_str()))));
                 // Named as a lone profile (or the default) is, by the bare
                 // name, where another's met it: its own id's tail names it
                 // apart from its siblings'.
-                exact.extend(server_names(entry, None, false, Some(profile.id.as_str())).into_iter().filter_map(|(name, apart)| apart.then_some(name)));
+                exact.extend(given_names(entry, None, false, Some(profile.id.as_str())).into_iter().filter_map(|(name, apart)| apart.then_some(name)));
                 None
             }
         };
@@ -211,7 +239,8 @@ impl Matcher {
             .iter()
             .filter(|other| other.id != entry.id)
             .flat_map(|other| [integration_server_name(&other.id, None, false), legacy_integration_server_name(&other.id, None, false)])
-            .filter(|name| name.starts_with(&under))
+            // One a harness's `_` for a `-` would put under it too.
+            .filter(|name| name.get(..under.len()).is_some_and(|start| same_server(start, &under)))
             .collect();
         excluded.sort();
         excluded.dedup();
@@ -265,6 +294,28 @@ impl Matcher {
         self.exact.extend(more);
         self.exact.sort();
         self.exact.dedup();
+    }
+
+    /// Lets go of a bundle's profile's name with no member after it, which an
+    /// older hub kept among [`Self::exact`]: never a server's ([`given_names`]),
+    /// but a sibling's own once `-` reads as `_`, or as it is (`calendar`'s
+    /// is the default profile's Calendar server). Kept where this profile's
+    /// own calls go by the bare name and its slug is a member's: that member's.
+    fn forget_memberless(&mut self) {
+        let Some(slug) = self.profile.as_ref().and_then(|names| names.get(1)) else { return };
+        let (now, before) = (integration_server_name(&self.integration_id, Some(slug), true), legacy_integration_server_name(&self.integration_id, Some(slug), true));
+        // The name as it was, cut at 64, is no member's of its own: cut again
+        // for its last part and given it back, it is the same name.
+        let holds = |member: &str| {
+            let (now, then) = (bundle_member_name(&now, member), legacy_bundle_member_name(&before, member));
+            self.exact.iter().any(|name| *name == now || (*name == then && *name != before))
+        };
+        // Told by a member's name of any length but 6: a lone server's own may
+        // end in its id's last 6 (named apart), as `sheets` would.
+        let bundle = self.exact.iter().filter_map(|name| name.rsplit_once('_')).any(|(_, last)| last.len() != 6 && holds(last));
+        if bundle && !(self.include_bare && holds(slug)) {
+            self.exact.retain(|name| *name != now && *name != before);
+        }
     }
 
     /// Whether an action with `tool_id`, given `input`, is a call of it.
@@ -354,38 +405,108 @@ impl Matcher {
         if named("integration").as_deref() != Some(self.integration_id.as_str()) {
             return false;
         }
-        match (&self.profile, named("profile")) {
+        self.profile_named(named("profile").as_deref())
+    }
+
+    /// Whether a run of the integration that named the profile `named`
+    /// (lowercase) is one of what it matches.
+    fn profile_named(&self, named: Option<&str>) -> bool {
+        match (&self.profile, named) {
             (None, _) => true,
             // None named (its route, or its only one), or the default: it
             // may have been this one only if this one was the bare one.
             (Some(_), None) => self.include_bare,
             (Some(_), Some(named)) if named.is_empty() || named == DEFAULT_PROFILE => self.include_bare,
-            (Some(names), Some(named)) => names.contains(&named),
+            (Some(names), Some(named)) => names.iter().any(|name| name == named),
         }
     }
 
     /// A `codemode` run's code: whether it names one of its servers, or
-    /// runs `integration_exec` of it.
+    /// runs `integration_exec` of it (for one profile, as that profile: a
+    /// sibling's run stays, and so does one whose profile the code works
+    /// out, which its steps alone say).
     fn code(&self, code: &str) -> bool {
         let code = code.to_lowercase();
         let words: Vec<&str> = code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).filter(|word| !word.is_empty()).collect();
-        let named = words.iter().any(|word| self.server(word) || word.split("__").any(|part| self.server(part)));
-        named || (code.contains("integration_exec") && code.contains(&self.integration_id))
-    }
-
-    fn server(&self, server: &str) -> bool {
-        // Sorted as it was made, and kept so on disk.
-        if self.exact.binary_search_by(|name| name.as_str().cmp(server)).is_ok() {
+        let id = self.integration_id.as_str();
+        // The integration's id given a run is no server's name, though the
+        // bare server's is the same word: for one profile, whose run it is
+        // is read below.
+        let given = if self.profile.is_some() { said(&code, "integration").into_iter().filter(|named| *named == Some(id)).count() } else { 0 };
+        let named = words.iter().any(|word| *word != id && (self.server(word) || word.split("__").any(|part| self.server(part)))) || (self.server(id) && words.iter().filter(|word| **word == id).count() > given);
+        if named || !code.contains("integration_exec") || !code.contains(id) {
+            return named;
+        }
+        if self.profile.is_none() {
             return true;
         }
-        let Some(prefix) = &self.prefix else { return false };
-        server.starts_with(prefix.as_str()) && !self.excluded.iter().any(|other| server == other || server.strip_prefix(other.as_str()).is_some_and(|rest| rest.starts_with('_')))
+        // Each run by what is said after it, up to the next; where none says
+        // the integration there (its arguments made before it), by the whole.
+        let runs: Vec<&str> = code.split("integration_exec").skip(1).filter(|run| run.contains(id)).collect();
+        let runs = if runs.is_empty() { vec![code.as_str()] } else { runs };
+        runs.into_iter().any(|run| {
+            let profiles = said(run, "profile");
+            if profiles.is_empty() { self.profile_named(None) } else { profiles.into_iter().flatten().any(|named| self.profile_named(Some(named))) }
+        })
+    }
+
+    /// Whether `server`, as a harness names it, is one of its servers
+    /// ([`same_server`]). A name just as the hub gave it wins; one that may
+    /// be another integration's (`acme-tools`, called `acme_tools`, beside
+    /// `acme`'s own `acme_<slug>`) is that one's. The `_` after `<base>` is
+    /// the hub's own and never read from a `-`: `acme-notes` is a server
+    /// somebody added by hand.
+    fn server(&self, server: &str) -> bool {
+        let server = server.trim();
+        if self.exact.iter().any(|name| name == server) {
+            return true;
+        }
+        if self.excluded.iter().any(|other| same_server(server, other) || named_under(server, other)) {
+            return false;
+        }
+        self.exact.iter().any(|name| same_server(server, name)) || self.prefix.as_deref().is_some_and(|prefix| named_under(server, prefix.strip_suffix('_').unwrap_or(prefix)))
     }
 
     /// As the transcript store takes it.
     pub fn into_match(self) -> crate::transcripts::RetentionMatch {
         Arc::new(move |tool_id: &str, input: Option<&Value>| self.matches(tool_id, input))
     }
+}
+
+/// A server's name as every harness's spelling of it reads: in lowercase,
+/// `_` for each `-` (one that allows no `-` in a server's name says
+/// `better_stack`), as a node matches it.
+pub(crate) fn plain_server(name: &str) -> String {
+    name.trim().to_ascii_lowercase().replace('-', "_")
+}
+
+/// Whether `a` and `b` are one server's name ([`plain_server`]), neither
+/// needing to be plain: a matcher kept on disk holds names as the hub gave
+/// them.
+fn same_server(a: &str, b: &str) -> bool {
+    let plain = |byte: u8| if byte == b'-' { b'_' } else { byte.to_ascii_lowercase() };
+    a.len() == b.len() && a.bytes().zip(b.bytes()).all(|(a, b)| plain(a) == plain(b))
+}
+
+/// Whether `server` is `<base>_` and more ([`same_server`]), the `_` its own.
+fn named_under(server: &str, base: &str) -> bool {
+    server.as_bytes().get(base.len()) == Some(&b'_') && server.get(..base.len()).is_some_and(|start| same_server(start, base))
+}
+
+/// Each `key` a script says (an argument's or a variable's), by the string
+/// it is given there; none for one given anything else.
+fn said<'a>(code: &'a str, key: &str) -> Vec<Option<&'a str>> {
+    let within = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '-');
+    code.match_indices(key)
+        .filter(|(at, _)| !code[..*at].ends_with(within) && !code[at + key.len()..].starts_with(within))
+        .map(|(at, _)| {
+            // The key's own closing quote, and those of a script in a string.
+            let rest = code[at + key.len()..].trim_start_matches(['\\', '"', '\'', '`']).trim_start();
+            let rest = rest.strip_prefix([':', '='])?.trim_start().trim_start_matches('\\');
+            let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\'' | '`'))?;
+            rest[1..].split(quote).next().map(|named| named.trim_end_matches('\\').trim())
+        })
+        .collect()
 }
 
 /// The server an MCP tool's name calls (`mcp:<server>:<tool>`, or
@@ -405,10 +526,10 @@ pub(crate) fn server_called(tool_id: &str) -> Option<&str> {
 /// its servers' ids are worked out from, [`integration_server_id`]), each
 /// also as it is named apart where another server's name met it, now
 /// ([`deduped_server_name`]) and before ([`legacy_deduped_server_name`]).
-/// Each with whether it is named apart so (`true`): only that server's.
+/// A bundle's own, with no member after it, is among them though no server
+/// has it ([`given_names`]). Each with whether it is named apart so (`true`): only that server's.
 fn server_names(entry: &Entry, slug: Option<&str>, many: bool, key: Option<&str>) -> Vec<(String, bool)> {
     let (name, legacy) = (integration_server_name(&entry.id, slug, many), legacy_integration_server_name(&entry.id, slug, many));
-    let members = &entry.manifest.runtime.remote_mcp_servers;
     let mut out = vec![(name.clone(), false), (legacy.clone(), false)];
     if let Some(key) = key {
         // A `stdio_mcp` server has one id more for each level that pins its
@@ -419,7 +540,26 @@ fn server_names(entry: &Entry, slug: Option<&str>, many: bool, key: Option<&str>
             out.push((legacy_deduped_server_name(&legacy, &id), true));
         }
     }
-    for member in members.iter().map(|member| member.id.as_str()) {
+    out.extend(member_names(entry, slug, many, key));
+    out
+}
+
+/// Of [`server_names`], those a server is (or was) really given: a bundle's
+/// servers are its members, never the bundle itself. For one profile's
+/// purge, as the name no server has can be a sibling's server's: `work-gmail`'s
+/// `<base>_work-gmail`, where a harness says `_` for `-`, is `work`'s Gmail.
+fn given_names(entry: &Entry, slug: Option<&str>, many: bool, key: Option<&str>) -> Vec<(String, bool)> {
+    if entry.manifest.runtime.remote_mcp_servers.is_empty() {
+        return server_names(entry, slug, many, key);
+    }
+    member_names(entry, slug, many, key)
+}
+
+/// Of [`server_names`], its bundle's members'.
+fn member_names(entry: &Entry, slug: Option<&str>, many: bool, key: Option<&str>) -> Vec<(String, bool)> {
+    let (name, legacy) = (integration_server_name(&entry.id, slug, many), legacy_integration_server_name(&entry.id, slug, many));
+    let mut out = Vec::new();
+    for member in entry.manifest.runtime.remote_mcp_servers.iter().map(|member| member.id.as_str()) {
         let (now, before) = (bundle_member_name(&name, member), legacy_bundle_member_name(&legacy, member));
         if let Some(key) = key {
             let id = integration_server_id(&entry.id, &bundle_member_key(key, member));
@@ -866,6 +1006,7 @@ pub fn new_job(way: &WayIn, scope: &Scope, matcher: &Matcher, span: RetentionSpa
         sweep,
         threads: Vec::new(),
         done: Default::default(),
+        in_flight: Vec::new(),
         attempts: 0,
         // A sweep's purge is a pass of its own; a disconnect's runs once more
         // a while after it (`RECONCILE_AFTER_MS`).
