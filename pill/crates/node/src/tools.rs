@@ -239,10 +239,10 @@ use pill_proto::tool_run::{run_shape, ArgsAt, Unwrapped, NEEDS_NAME};
 /// name a hub serves, [`pill_proto::tool_run::served`]): for a [`TOOL_RUN`]
 /// call in any shape the hub reads (`arguments` for `args`, a prefixed or
 /// dotted name, `tool_run` of `tool_run` at most three deep, a call written
-/// into `name`), the tool it names and that tool's arguments; for one the
-/// hub refuses, `tool_run` itself; for any other, its own. What a call
-/// waits for, is sent again with, and is said to be late as is the tool it
-/// runs.
+/// into `name`, `args` sent as the JSON text of an object), the tool it
+/// names and that tool's arguments; for one the hub refuses, `tool_run`
+/// itself; for any other, its own. What a call waits for, is sent again
+/// with, and is said to be late as is the tool it runs.
 pub fn runs<'a>(tool: &'a str, arguments: &'a Value) -> Unwrapped<'a> {
     pill_proto::tool_run::unwrap(tool, arguments, &pill_proto::tool_run::served)
 }
@@ -1972,8 +1972,9 @@ fn wait_left(tool: &str, arguments: &Value, elapsed: Duration) -> Option<(&'stat
 /// A [`TOOL_RUN`] call of one ([`runs`], in any shape) asks the same of the
 /// arguments it runs with, where they sit: its `args`, its `arguments`, or
 /// a `tool_run` of `tool_run`'s. One whose arguments sit in no object
-/// (written into its `name`) is sent again in the canonical shape,
-/// `{"name": <tool>, "args": {...}}`, which every hub reads the same.
+/// (written into its `name`, or sent as JSON text) is sent again in the
+/// canonical shape, `{"name": <tool>, "args": {...}}`, which every hub reads
+/// the same.
 fn replayed(mut frame: ToolCallFrame, elapsed: Duration) -> ToolCallFrame {
     let ((name, left), tool, at, arguments) = {
         let run = runs(&frame.tool, &frame.arguments);
@@ -4140,22 +4141,29 @@ mod tests {
         assert_eq!(tool_of(&json!({ "kind": "mcp", "server": "other", "tool": TOOL_RUN, "input": { "name": "item_file" } })).as_deref(), None);
     }
 
-    /// The hub refuses `args` given as JSON text (`tools::unwrapped`), and
-    /// the node never reads it as an object either: both read only an
-    /// object, so what the node waits for is what the hub runs.
+    /// Wave 23D: the hub runs `args` given as the JSON text of an object as
+    /// that object (`tools::unwrapped`), and the node reads them so too: it
+    /// waits as long, and sends a long poll again in the canonical shape with
+    /// the `wait` it has left. Any other text is refused by both.
     #[test]
-    fn args_as_json_text_are_never_read_as_the_tools_arguments() {
+    fn args_as_json_text_are_read_as_the_hub_reads_them() {
         let settings = Duration::from_millis(DEFAULT_WAIT_MS);
         let text = json!({ "name": "board_task_claim", "args": "{\"ready\":\"x/\",\"wait\":120}" });
+        let run = runs(TOOL_RUN, &text);
+        assert_eq!((run.tool.as_ref(), run.arguments.as_ref()), ("board_task_claim", &json!({ "ready": "x/", "wait": 120 })));
+        assert_eq!(wait_for(TOOL_RUN, &text, settings), Duration::from_secs(120) + LONG_POLL_GRACE);
+        let thread: ThreadId = pill_proto::IdGen::new().id(1);
+        let frame = |arguments: Value| ToolCallFrame { call: "c1".into(), thread: thread.clone(), tool: TOOL_RUN.into(), arguments, at: 7 };
+        let again = json!({ "name": "board_task_claim", "args": { "ready": "x/", "wait": 90 } });
+        assert_eq!(replayed(frame(text), Duration::from_secs(30)), frame(again));
         // Refused by the hub at once: read as `tool_run` itself.
+        let text = json!({ "name": "board_task_claim", "args": "[{\"ready\":\"x/\",\"wait\":120}]" });
         let run = runs(TOOL_RUN, &text);
         assert_eq!((run.tool.as_ref(), run.arguments.as_ref()), (TOOL_RUN, &text));
         assert!(matches!(run.shape, pill_proto::tool_run::Shape::Refused(_)));
         // Not a long poll the node waits on: the hub refuses it at once.
         assert_eq!(wait_for(TOOL_RUN, &text, settings), settings);
-        let thread: ThreadId = pill_proto::IdGen::new().id(1);
-        let frame = ToolCallFrame { call: "c1".into(), thread, tool: TOOL_RUN.into(), arguments: text.clone(), at: 7 };
-        assert_eq!(replayed(frame.clone(), Duration::from_secs(30)), frame);
+        assert_eq!(replayed(frame(text.clone()), Duration::from_secs(30)), frame(text));
     }
 
     /// Hill-Climb Wave 5A-Node: every `tool_run` shape the hub runs
@@ -4191,9 +4199,11 @@ mod tests {
             (TOOL_RUN, json!({ "name": "pill.consult_model", "arguments": { "prompt": "p", "blocking": false } }), settings),
             (TOOL_RUN, json!({ "name": "board_task_claim", "arguments": { "seq": 4, "wait": 120 } }), settings),
             (TOOL_RUN, json!({ "name": "board_read", "arguments": { "wait": 0 } }), settings),
-            // Refused by the hub at once: four deep, `args` as text, no name.
+            // Its arguments as the JSON text of an object.
+            (TOOL_RUN, json!({ "name": "board_read", "arguments": "{\"wait\": 120}" }), long),
+            // Refused by the hub at once: four deep, `args` as other text, no name.
             (TOOL_RUN, json!({ "name": TOOL_RUN, "args": { "name": TOOL_RUN, "args": { "name": TOOL_RUN, "args": { "name": "board_read", "args": { "wait": 120 } } } } }), settings),
-            (TOOL_RUN, json!({ "name": "board_read", "arguments": "{\"wait\": 120}" }), settings),
+            (TOOL_RUN, json!({ "name": "board_read", "arguments": "{\"wait\": 120} and on" }), settings),
             (TOOL_RUN, json!({ "arguments": { "wait": 120 } }), settings),
             (TOOL_RUN, json!({ "name": "no_such_tool\", \"args\": {\"wait\": 120}" }), settings),
         ] {
@@ -4232,6 +4242,9 @@ mod tests {
             // Written into `name`: the canonical shape.
             (TOOL_RUN, json!({ "name": "board_read\", \"args\": {\"channel\": \"ops/\", \"wait\": 120}}" }), json!({ "name": "board_read", "args": { "channel": "ops/", "wait": 75 } })),
             (TOOL_RUN, json!({ "name": TOOL_RUN, "args": { "name": "mcp__pill__board_read','arguments':{'wait':120}" } }), json!({ "name": "board_read", "args": { "wait": 75 } })),
+            // Sent as JSON text, at either level: the canonical shape too.
+            (TOOL_RUN, json!({ "name": "board_read", "arguments": "{\"channel\": \"ops/\", \"wait\": 120}" }), json!({ "name": "board_read", "args": { "channel": "ops/", "wait": 75 } })),
+            (TOOL_RUN, json!({ "name": TOOL_RUN, "args": "{\"name\": \"board_read\", \"args\": {\"wait\": 120}}" }), json!({ "name": "board_read", "args": { "wait": 75 } })),
         ] {
             assert_eq!(replayed(frame(tool, sent.clone()), secs(45)), frame(tool, again), "{tool} {sent}");
             // Once its wait is gone, 0: the hub answers at once.
@@ -4244,7 +4257,7 @@ mod tests {
         for (tool, sent) in [
             (TOOL_RUN, json!({ "name": "board_task_claim", "arguments": { "seq": 4, "wait": 60 } })),
             (TOOL_RUN, json!({ "name": "recall_ask", "arguments": { "wait": 60 } })),
-            (TOOL_RUN, json!({ "name": "board_read", "arguments": "{\"wait\": 60}" })),
+            (TOOL_RUN, json!({ "name": "board_read", "arguments": "[{\"wait\": 60}]" })),
             (TOOL_RUN, json!({ "name": TOOL_RUN, "args": { "name": TOOL_RUN, "args": { "name": TOOL_RUN, "args": { "name": "board_read", "args": { "wait": 60 } } } } })),
             (TOOL_RUN, json!({ "name": "no_such_tool\", \"args\": {\"wait\": 60}" })),
             ("board_read", json!({ "wait": 0 })),
@@ -4273,9 +4286,10 @@ mod tests {
             (TOOL_RUN, json!({ "name": "pill.consult_model", "arguments": { "prompt": "p" } }), CallKind::MayRun),
             (TOOL_RUN, json!({ "name": "pill_search_tools", "arguments": { "query": "q" } }), CallKind::Reads),
             ("call_tool", json!({ "name": "wiki_read", "arguments": { "slug": "s" } }), CallKind::Reads),
+            (TOOL_RUN, json!({ "name": "item_file", "arguments": "{\"title\": \"x\"}" }), CallKind::Command),
             // Refused by the hub at once: nothing was done.
             (TOOL_RUN, json!({ "name": TOOL_RUN, "args": { "name": TOOL_RUN, "args": { "name": TOOL_RUN, "args": { "name": "item_file" } } } }), CallKind::Reads),
-            (TOOL_RUN, json!({ "name": "item_file", "arguments": "{\"title\": \"x\"}" }), CallKind::Reads),
+            (TOOL_RUN, json!({ "name": "item_file", "arguments": "{\"title\": \"x\"" }), CallKind::Reads),
         ] {
             assert_eq!(kind(name, args.clone()), wanted, "{name} {args}");
         }
@@ -4288,6 +4302,7 @@ mod tests {
         assert_eq!(keyed("pill_call_tool", json!({ "name": "item_file", "args": { "idempotency_key": "k" } })), through(true));
         assert_eq!(keyed(TOOL_RUN, json!({ "name": TOOL_RUN, "args": { "name": "item_file", "arguments": { "idempotency_key": "k" } } })), through(true));
         assert_eq!(keyed(TOOL_RUN, json!({ "name": "item_file\", \"args\": {\"idempotency_key\": \"k\"}" })), through(true));
+        assert_eq!(keyed(TOOL_RUN, json!({ "name": "item_file", "args": "{\"idempotency_key\": \"k\"}" })), through(true));
         assert_eq!(keyed(TOOL_RUN, json!({ "name": "mcp__pill__item_file", "arguments": { "idempotency_key": " " } })), through(false));
         // A key beside `tool_run`'s own name is not the tool's: the hub never reads it.
         assert_eq!(keyed(TOOL_RUN, json!({ "name": "item_file", "idempotency_key": "k", "args": {} })), through(false));

@@ -10,8 +10,9 @@
 //! (`mcp__pill__wiki_read`, `mcp_pill_wiki_read`, `pill.wiki_read`,
 //! `pill:wiki_read`), `.` for `_`, `tool_run` of
 //! `tool_run` (at most [`RUN_DEPTH`] deep), and the whole call written into
-//! `name` (`board_post", "args": {...}`). Each is read as it was meant and
-//! never guessed past that: `args` as JSON text are refused, never parsed.
+//! `name` (`board_post", "args": {...}`), and `args` as the JSON text of
+//! their object ([`args_text`], Wave 23D). Each is read as it was meant and
+//! never guessed past that.
 //!
 //! Pure: nothing here knows the hub or the node. A caller says which names
 //! are tools (`known`), as its own list says them; a node, which is not
@@ -227,14 +228,52 @@ fn args_key(arguments: &Value) -> Option<&'static str> {
     ["args", "arguments"].into_iter().find(|key| arguments.get(key).is_some_and(|args| !args.is_null()))
 }
 
+/// The object `text` is the JSON of, for `args` sent as text: read once, and
+/// only a whole object. None for a list, a scalar, an object written as text
+/// twice over, no JSON, or anything after it.
+pub fn args_text(text: &str) -> Option<serde_json::Map<String, Value>> {
+    match serde_json::from_str(text) {
+        Ok(Value::Object(args)) => Some(args),
+        _ => None,
+    }
+}
+
+/// Whether one `tool_run` level's arguments were sent as text.
+fn sent_as_text(arguments: &Value) -> bool {
+    args_key(arguments).is_some_and(|key| arguments[key].is_string())
+}
+
+/// `run`, what a `tool_run` was given, with arguments sent as text
+/// ([`args_text`]) put in as the object they are, at each level of it: for
+/// what cuts a call's strings, so a long one still says what it ran.
+pub fn args_as_objects(mut run: &mut Value) {
+    for _ in 0..RUN_DEPTH {
+        let Some(key) = args_key(run) else { return };
+        let nested = run.get("name").and_then(Value::as_str).is_some_and(is_run);
+        let args = &mut run[key];
+        if let Some(object) = args.as_str().and_then(args_text) {
+            *args = Value::Object(object);
+        }
+        if !nested {
+            return;
+        }
+        run = args;
+    }
+}
+
+/// That `args` sent for `name` as text are not taken, never quoting them.
+pub fn text_refused(name: &str) -> String {
+    format!("`tool_run`'s `args` for `{name}` must be a JSON object, not a JSON string: send the arguments themselves")
+}
+
 /// A `tool_run` call's arguments as `args`, or `arguments` where a model
-/// sent that: an object, none (or `null`) being `{}`. Only an object, never
-/// JSON text parsed.
+/// sent that: an object, or the JSON text of one ([`args_text`]), none (or
+/// `null`) being `{}`.
 fn run_args(arguments: &Value, name: &str) -> Result<Value, String> {
     match args_key(arguments).and_then(|key| arguments.get(key)) {
         None => Ok(json!({})),
         Some(Value::Object(args)) => Ok(Value::Object(args.clone())),
-        Some(Value::String(_)) => Err(format!("`tool_run`'s `args` for `{name}` must be a JSON object, not a JSON string: send the arguments themselves")),
+        Some(Value::String(text)) => args_text(text).map(Value::Object).ok_or_else(|| text_refused(name)),
         Some(_) => Err(format!("`tool_run`'s `args` for `{name}` must be a JSON object of its arguments")),
     }
 }
@@ -306,12 +345,13 @@ fn no_name(arguments: &Value, known: &dyn Fn(&str) -> bool) -> String {
 
 /// What one `tool_run` level runs: the tool its `name` names (as
 /// [`normalized_name`] reads it), its arguments ([`run_args`]) and the key
-/// they were under (None: none were given, or they were read out of
-/// `name`). A `name` with a `"` or `'` in it is a call written into the
+/// they were under (None: none were given, or they were read out of `name`
+/// or of text). A `name` with a `"` or `'` in it is a call written into the
 /// name (`board_post", "args": {...}`, `record_rows','arguments':{...}`):
 /// the tool is what comes before the first quote, and when it is a tool and
 /// no `args` were given, its arguments are the first JSON object after
-/// `"args":` or `"arguments":` (either quote) in the rest. Anything else
+/// `"args":` or `"arguments":` (either quote) in the rest; with `args` sent
+/// as text beside it, neither is guessed at: refused. Anything else
 /// there is told the shape of the call; one with no `name` is told the keys
 /// it came with too ([`no_name`]).
 fn target(arguments: &Value, known: &dyn Fn(&str) -> bool) -> Result<(String, Value, Option<&'static str>), String> {
@@ -323,12 +363,15 @@ fn target(arguments: &Value, known: &dyn Fn(&str) -> bool) -> Result<(String, Va
     let Some((head, tail)) = raw.split_once(['"', '\'']) else {
         let name = normalized_name(raw, known);
         let args = run_args(arguments, &name)?;
-        return Ok((name, args, key));
+        return Ok((name, args, key.filter(|_| !sent_as_text(arguments))));
     };
     let head = normalized_name(head.trim().trim_end_matches([',', ':', '{', ' ']), known);
     let shape = |tool: Option<&str>| format!("`tool_run`'s `name` is the tool's name alone, its arguments the object `args`: {}", run_shape(tool));
     if head.is_empty() || !known(&head) {
         return Err(shape(None));
+    }
+    if sent_as_text(arguments) {
+        return Err(text_refused(&head));
     }
     let given = run_args(arguments, &head)?;
     if given.as_object().is_some_and(|args| !args.is_empty()) {
@@ -365,8 +408,10 @@ pub enum Shape {
     /// (1 to [`RUN_DEPTH`]). `canonical`: one `tool_run`, named exactly
     /// that, with the tool's exact name and its arguments as `args` (or
     /// none), as a node from before every shape was read reads it
-    /// ([`legacy_reads`]).
-    ToolRun { depth: usize, canonical: bool },
+    /// ([`legacy_reads`]). `text`: the arguments of some level were sent as
+    /// JSON text ([`args_text`]), which a node that does not say
+    /// [`crate::wire::TOOL_RUN_TEXT_ARGS_FEATURE`] reads as refused.
+    ToolRun { depth: usize, canonical: bool, text: bool },
     /// Through [`TOOL_RUN`] with no tool or arguments that read: why. The
     /// hub refuses it at once and runs nothing.
     Refused(String),
@@ -383,7 +428,7 @@ pub enum ArgsAt {
     /// `tool_run` level).
     Under(Vec<&'static str>),
     /// In no object of the call: none were given (`{}`), or they were read
-    /// out of a `name` they were written into.
+    /// out of a `name` they were written into, or of JSON text.
     Written,
 }
 
@@ -408,7 +453,8 @@ impl Unwrapped<'_> {
 
 /// A call of `tool` with `arguments` as it is run: a [`TOOL_RUN`] call (or
 /// one by a name meaning it, [`RUN_NAMES`]) is the call of the tool it names
-/// with its `args` (an object; none is `{}`; `arguments` read as `args`),
+/// with its `args` (an object, or its JSON text; none is `{}`; `arguments`
+/// read as `args`),
 /// unwrapped again where that tool is `tool_run` itself, at most
 /// [`RUN_DEPTH`] deep. One naming [`TOOL_FIND`] (or [`FIND_NAMES`]), by its
 /// own name or through `tool_run`, is a `tool_find` call. Any other call is
@@ -426,12 +472,13 @@ pub fn unwrap<'a>(tool: &'a str, arguments: &'a Value, known: &dyn Fn(&str) -> b
     }
     let mut level: Cow<'a, Value> = Cow::Borrowed(arguments);
     let mut path: Vec<&'static str> = Vec::new();
-    let mut written = false;
+    let (mut written, mut text) = (false, false);
     for depth in 1..=RUN_DEPTH {
         let (name, args, key) = match target(&level, known) {
             Ok(target) => target,
             Err(why) => return refused(why),
         };
+        text |= sent_as_text(&level);
         match key {
             Some(key) if !written => path.push(key),
             _ => written = true,
@@ -442,12 +489,12 @@ pub fn unwrap<'a>(tool: &'a str, arguments: &'a Value, known: &dyn Fn(&str) -> b
         }
         let at = if written { ArgsAt::Written } else { ArgsAt::Under(path) };
         let name = if FIND_NAMES.contains(&name.as_str()) { TOOL_FIND.to_owned() } else { name };
-        let canonical = depth == 1 && {
+        let canonical = depth == 1 && !text && {
             let (old_tool, old_args) = legacy_reads(tool, arguments);
             let empty = json!({});
             old_tool == name && (if old_args.is_null() { &empty } else { old_args }) == &args
         };
-        return Unwrapped { tool: Cow::Owned(name), arguments: Cow::Owned(args), shape: Shape::ToolRun { depth, canonical }, at };
+        return Unwrapped { tool: Cow::Owned(name), arguments: Cow::Owned(args), shape: Shape::ToolRun { depth, canonical, text }, at };
     }
     refused(format!("`tool_run` runs `tool_run` at most {RUN_DEPTH} deep: name the tool itself, {}", run_shape(None)))
 }
@@ -472,7 +519,12 @@ mod tests {
     }
 
     fn through(depth: usize, canonical: bool) -> Shape {
-        Shape::ToolRun { depth, canonical }
+        Shape::ToolRun { depth, canonical, text: false }
+    }
+
+    /// Reached with arguments sent as JSON text.
+    fn as_text(depth: usize) -> Shape {
+        Shape::ToolRun { depth, canonical: false, text: true }
     }
 
     fn under(path: &[&'static str]) -> ArgsAt {
@@ -586,12 +638,70 @@ mod tests {
 
     #[test]
     fn args_that_are_no_object_are_refused() {
-        for wrong in [json!({}), json!({ "name": "" }), json!({ "name": "  " }), json!({ "name": 3 }), json!({ "name": "wiki_read", "args": [1] }), json!({ "name": "wiki_read", "args": "{\"slug\":\"a\"}" }), json!({ "name": "wiki_read", "arguments": 4 })] {
+        for wrong in [json!({}), json!({ "name": "" }), json!({ "name": "  " }), json!({ "name": 3 }), json!({ "name": "wiki_read", "args": [1] }), json!({ "name": "wiki_read", "arguments": 4 })] {
             let (tool, args, shape, at) = of(TOOL_RUN, wrong.clone());
             assert_eq!((tool.as_str(), &args, &at), (TOOL_RUN, &wrong, &ArgsAt::Own), "{wrong}");
             assert!(matches!(shape, Shape::Refused(_)), "{wrong}");
         }
-        assert!(matches!(of(TOOL_RUN, json!({ "name": "wiki_read", "args": "x" })).2, Shape::Refused(why) if why.contains("not a JSON string")));
+    }
+
+    /// Wave 23D: `args` (or `arguments`) as the JSON text of an object are
+    /// that object, for a read and a write alike, at any level.
+    #[test]
+    fn args_as_the_text_of_an_object_are_that_object() {
+        for (name, args) in [("board_read", json!({ "thread": 7, "wait": 5 })), ("board_post", json!({ "channel": "c", "body": "a \"b\" {c}" })), ("wiki_index", json!({}))] {
+            for key in ["args", "arguments"] {
+                for text in [args.to_string(), format!(" \n{args:#}\n ")] {
+                    assert_eq!(of(TOOL_RUN, json!({ "name": name, key: text })), (name.into(), args.clone(), as_text(1), ArgsAt::Written), "{name} {key}");
+                }
+            }
+        }
+        // What is text inside them stays text.
+        let inner = json!({ "body": "{\"a\":1}" });
+        assert_eq!(of(TOOL_RUN, json!({ "name": "board_post", "args": inner.to_string() })).1, inner);
+        // Each level read once: the outer's text, the inner's, or both.
+        let wait = json!({ "wait": 9 });
+        let level = |args: Value| json!({ "name": "board_read", "args": args });
+        for args in [json!(level(wait.clone()).to_string()), level(json!(wait.to_string())), json!(level(json!(wait.to_string())).to_string())] {
+            assert_eq!(of(TOOL_RUN, json!({ "name": TOOL_RUN, "args": args })), ("board_read".into(), wait.clone(), as_text(2), ArgsAt::Written), "{args}");
+        }
+        // `tool_find` too.
+        assert_eq!(of(TOOL_RUN, json!({ "name": "search_tools", "args": "{\"query\":\"q\"}" })).0, TOOL_FIND);
+    }
+
+    /// Any other text is refused as it was, and never quoted; so is text
+    /// beside a call written into `name`, which says its arguments twice.
+    #[test]
+    fn text_that_is_no_one_object_is_refused_and_never_quoted() {
+        let object = json!({ "slug": "zephyrine" }).to_string();
+        let twice = json!(object).to_string();
+        for text in ["", "  ", "zephyrine", "[\"zephyrine\"]", "\"zephyrine\"", "42", "true", "null", twice.as_str(), "{\"slug\":\"zephyrine\"", "{'slug':'zephyrine'}", &format!("{object} zephyrine"), &format!("{object}{object}"), &format!("{object}}}")] {
+            for (name, key) in [("wiki_read", "args"), ("board_post", "arguments")] {
+                let why = refusal(json!({ "name": name, key: text }));
+                assert_eq!(why, text_refused(name), "{text}");
+                assert!(!why.contains("zephyrine"));
+            }
+        }
+        for name in ["wiki_read\", \"args\": {broken", "wiki_read\", \"args\": {\"slug\": \"zephyrine\"}", "wiki_read\""] {
+            assert_eq!(refusal(json!({ "name": name, "args": object })), text_refused("wiki_read"), "{name}");
+        }
+        // `args` first, as ever: `arguments` never stands in for bad text.
+        assert_eq!(refusal(json!({ "name": "wiki_read", "args": "", "arguments": { "slug": "a" } })), text_refused("wiki_read"));
+    }
+
+    #[test]
+    fn args_as_objects_puts_in_each_levels_text() {
+        let exec = json!({ "integration": "gws", "q": "{\"a\":1}" });
+        let mut run = json!({ "name": "pill:tool_run", "note": "{}", "arguments": json!({ "name": "integration_exec", "args": exec.to_string() }).to_string() });
+        args_as_objects(&mut run);
+        assert_eq!(run, json!({ "name": "pill:tool_run", "note": "{}", "arguments": { "name": "integration_exec", "args": exec } }));
+        // Another tool's own `args` are its data; text of no object, and a
+        // run with none, are let be.
+        for same in [json!({ "name": "integration_exec", "args": { "args": "{}" } }), json!({ "name": "wiki_read", "args": "[1]" }), json!({ "name": TOOL_RUN, "args": "x" }), json!({ "name": TOOL_RUN }), json!("{}"), Value::Null] {
+            let mut run = same.clone();
+            args_as_objects(&mut run);
+            assert_eq!(run, same);
+        }
     }
 
     /// Why a `tool_run` with these arguments is refused, nothing of it run.

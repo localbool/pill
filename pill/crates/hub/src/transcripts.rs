@@ -1971,6 +1971,11 @@ fn scrub_args(map: &mut serde_json::Map<String, serde_json::Value>, run: bool) -
             continue;
         }
         let nested = run && matches!(key.as_str(), "args" | "arguments");
+        // Sent as text, they are the object they say: its ids are kept too.
+        if let Some(object) = value.as_str().filter(|_| nested).and_then(pill_proto::tool_run::args_text) {
+            *value = serde_json::Value::Object(object);
+            changed = true;
+        }
         changed |= match value.as_object_mut().filter(|_| nested) {
             Some(inner) => scrub_args(inner, inner_run),
             None => scrub_value(value),
@@ -15074,6 +15079,17 @@ mod tests {
             assert_eq!(
                 scrubbed(j!({ "kind": "unknown", "name": "tool_run", "input": { "name": "ask_raise", "arguments": { "title": "zephyrine?" } } }), "ask_raise"),
                 j!({ "kind": "unknown", "name": "tool_run", "input": { "name": "ask_raise", "arguments": { "title": r } } })
+            );
+            // Its arguments sent as text: scrubbed as the object they are, so
+            // the integration's ids stay; other text goes whole.
+            let text = j!({ "integration": "aws", "profile": "work", "args": ["zephyrine"] }).to_string();
+            assert_eq!(
+                scrubbed(j!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "name": "integration_exec", "args": text } }), "integration_exec"),
+                j!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "name": "integration_exec", "args": { "integration": "aws", "profile": "work", "args": [r] } } })
+            );
+            assert_eq!(
+                scrubbed(j!({ "kind": "unknown", "name": "tool_run", "input": { "name": "integration_exec", "args": "{\"integration\": zephyrine" } }), "tool_run"),
+                j!({ "kind": "unknown", "name": "tool_run", "input": { "name": "integration_exec", "args": r } })
             );
             // An `unknown` call of another tool: its name kept, its input not.
             assert_eq!(

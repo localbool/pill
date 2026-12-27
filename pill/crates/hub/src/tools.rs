@@ -5765,13 +5765,23 @@ enum Via {
     BadToolRun(String),
 }
 
+/// Whether a call's `wait` is more than nothing, written as a number or as
+/// the text of one (`"30"`), as the hub reads either.
+fn asks_to_wait(args: &Value) -> bool {
+    match args.get("wait") {
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n > 0.0),
+        Some(Value::String(s)) => s.trim().parse::<f64>().is_ok_and(|n| n > 0.0),
+        _ => false,
+    }
+}
+
 /// Whether the node waits on a call of `tool` with `args` longer than its
 /// default (`node::tools::wait_for`): `recall_ask`, `channel_send`,
 /// `integration_exec` (its `timeout_s`), a blocking `consult_model` or
-/// `thread_ask_peer`, and a `board_read` or `board_task_claim` (one naming
-/// no task) that asks to `wait`.
+/// `thread_ask_peer`, a `git_remote_refs`, and a `board_read` or
+/// `board_task_claim` (one naming no task) that asks to `wait`.
 fn waits_long(tool: &str, args: &Value) -> bool {
-    let wait = args.get("wait").and_then(Value::as_u64).is_some_and(|wait| wait > 0);
+    let wait = asks_to_wait(args);
     let blocking = args.get("blocking").and_then(Value::as_bool);
     match tool {
         crate::integrations::git_forge::SNAPSHOT_TOOL | crate::integrations::git_forge::REFRESH_TOOL => true,
@@ -5779,6 +5789,7 @@ fn waits_long(tool: &str, args: &Value) -> bool {
         crate::file_save::ATTACHMENT_SAVE | crate::file_save::FILES_SAVE_FROM_NODE | crate::file_save::WIKI_ASSET_SAVE | crate::deliverables::SAVE => true,
         "consult_model" => blocking != Some(false),
         crate::ops::WAIT => true,
+        crate::git_handoff::REMOTE_REFS => true,
         "job_start" => job_waits(args),
         "thread_ask_peer" => blocking == Some(true) || (wait && blocking != Some(false)),
         "board_read" => wait,
@@ -5798,9 +5809,22 @@ fn waits_long(tool: &str, args: &Value) -> bool {
 /// is told the canonical shape instead; and `tool_run` of `tool_run`, which
 /// that node takes for a read and so would never warn may still be done
 /// when it answers late, runs only reads (`reads`). A node that says the
-/// feature reads every shape as the hub does, and is held to none of this.
-fn held_back(shape: &Shape, tool: &str, args: &Value, reads: &dyn Fn(&str) -> bool) -> Option<String> {
-    let Shape::ToolRun { depth, canonical } = *shape else { return None };
+/// feature is held to none of this.
+///
+/// Either, unless it says [`pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE`],
+/// reads a call whose `args` are JSON text as refused: only a read that does
+/// not wait long runs so for it, anything else refused as the text it is.
+fn held_back(shape: &Shape, tool: &str, args: &Value, reads: &dyn Fn(&str) -> bool, node: NodeReads) -> Option<String> {
+    let Shape::ToolRun { depth, canonical, text } = *shape else { return None };
+    if node == NodeReads::EveryShape {
+        return None;
+    }
+    if text && (waits_long(tool, args) || !reads(tool)) {
+        return Some(pill_proto::tool_run::text_refused(tool));
+    }
+    if node == NodeReads::ObjectArgs {
+        return None;
+    }
     if !canonical && waits_long(tool, args) {
         return Some(format!(
             "`{tool}` may wait long, and `tool_run` runs a call that waits only in its own shape on this thread's machine (update Pill on that machine to run any shape), one `tool_run` with the tool's exact name and `args` (not `arguments`): {}",
@@ -5814,12 +5838,16 @@ fn held_back(shape: &Shape, tool: &str, args: &Value, reads: &dyn Fn(&str) -> bo
 }
 
 /// Whether a call's node reads every `tool_run` shape the hub runs
-/// ([`pill_proto::wire::TOOL_RUN_SHAPES_FEATURE`]): what [`unwrapped`]
+/// ([`pill_proto::wire::TOOL_RUN_SHAPES_FEATURE`],
+/// [`pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE`]): what [`unwrapped`]
 /// holds back for one that does not ([`held_back`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NodeReads {
     /// Every shape, as [`pill_proto::tool_run::unwrap`] reads it.
     EveryShape,
+    /// Every shape but `args` sent as JSON text: a node from before
+    /// Hill-Climb Wave 23D.
+    ObjectArgs,
     /// Only the canonical shape ([`pill_proto::tool_run::legacy_reads`]):
     /// a node or a cloud sandbox's link from before Hill-Climb Wave 5A-Node
     /// (as [`crate::nodes::Nodes::says_now`] reads each: a node's features
@@ -5836,7 +5864,7 @@ enum NodeReads {
 /// record's command) is the real tool's. One naming [`TOOL_FIND`] (or
 /// [`FIND_NAMES`]), by its own name or through `tool_run`, is a `tool_find`
 /// call. `known` says which names are tools, for [`normalized_name`];
-/// for a node that reads only the canonical shape (`node`), `reads` says
+/// for a node that does not read every shape (`node`), `reads` says
 /// which are reads that change nothing, for [`held_back`], which says why a
 /// call it unwraps is not run.
 fn unwrapped(mut frame: ToolCallFrame, known: &dyn Fn(&str) -> bool, reads: &dyn Fn(&str) -> bool, node: NodeReads) -> (ToolCallFrame, Via) {
@@ -5873,11 +5901,9 @@ fn unwrapped(mut frame: ToolCallFrame, known: &dyn Fn(&str) -> bool, reads: &dyn
         frame.arguments = arguments;
         return (frame, Via::Direct);
     }
-    if node == NodeReads::Canonical {
-        if let Some(why) = held_back(&shape, &tool, &arguments, reads) {
-            frame.tool = TOOL_RUN.into();
-            return (frame, Via::BadToolRun(why));
-        }
+    if let Some(why) = held_back(&shape, &tool, &arguments, reads, node) {
+        frame.tool = TOOL_RUN.into();
+        return (frame, Via::BadToolRun(why));
     }
     frame.tool = tool;
     frame.arguments = arguments;
@@ -5991,11 +6017,6 @@ const CALL_LOG_KEPT: usize = 64;
 /// (`wait_for_peer`), so a node that waits only on `blocking: true` does
 /// not give it up first.
 pub fn long_poll(tool: &str, arguments: &Value) -> bool {
-    let waits = || match arguments.get("wait") {
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n > 0.0),
-        Some(Value::String(s)) => s.trim().parse::<f64>().is_ok_and(|n| n > 0.0),
-        _ => false,
-    };
     match tool {
         "recall_ask" => true,
         // A `wait` with no `blocking` asks a blocking question
@@ -6026,8 +6047,8 @@ pub fn long_poll(tool: &str, arguments: &Value) -> bool {
         // A branch bundled, carried and fetched (a bridge built first, a
         // first fetch of origin into the hub's cache) may take minutes.
         crate::git_handoff::PUBLISH | crate::git_handoff::FETCH | crate::git_handoff::PUSH | crate::git_handoff::DELETE | crate::git_handoff::REMOTE_REFS | crate::git_handoff::GIT_FETCH | crate::git_handoff::GIT_TAG => true,
-        "board_read" => waits(),
-        "board_task_claim" => waits() && arguments.get("seq").is_none_or(Value::is_null),
+        "board_read" => asks_to_wait(arguments),
+        "board_task_claim" => asks_to_wait(arguments) && arguments.get("seq").is_none_or(Value::is_null),
         _ => false,
     }
 }
@@ -7445,7 +7466,9 @@ impl Tools {
         // read before `kept` is taken, so the nodes' locks are never taken
         // under it.
         let node_reads = match self.way.places.nodes.get() {
-            Some(nodes) if nodes.says_now(&node, pill_proto::wire::TOOL_RUN_SHAPES_FEATURE) => NodeReads::EveryShape,
+            Some(nodes) if nodes.says_now(&node, pill_proto::wire::TOOL_RUN_SHAPES_FEATURE) => {
+                if nodes.says_now(&node, pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE) { NodeReads::EveryShape } else { NodeReads::ObjectArgs }
+            }
             _ => NodeReads::Canonical,
         };
         // Whether its node shows a picture beside the text
@@ -7466,7 +7489,7 @@ impl Tools {
         }
         // A `tool_run` call is the call of the tool it names from here on:
         // stopped, kept, logged and recorded as that tool's. Held to the
-        // canonical shape where the node reads no other ([`held_back`]).
+        // shapes its node reads ([`held_back`]).
         let (frame, via) = unwrapped(frame, &|name: &str| self.known_tool(name), &|name: &str| name != TOOL_FIND && self.stoppable(name), node_reads);
         let stoppable = self.stoppable(&frame.tool);
         let tool_of_call = frame.tool.clone();
@@ -13427,9 +13450,10 @@ mod tests {
     }
 
     /// Whether a name is a read that changes nothing, as the hub's
-    /// `stoppable` says it for the hub's whole list.
+    /// `stoppable` says it for the hub's whole list, its own reads
+    /// ([`stoppable_hub_tool`]) among them.
     fn reads(name: &str) -> bool {
-        read_tools(None).iter().chain(sandbox_read_tools().iter()).any(|(tool, read)| tool.name == name && !pill_proto::reads::READS_THAT_WRITE.contains(read))
+        (name != TOOL_FIND && stoppable_hub_tool(name)) || read_tools(None).iter().chain(sandbox_read_tools().iter()).any(|(tool, read)| tool.name == name && !pill_proto::reads::READS_THAT_WRITE.contains(read))
     }
 
     /// A call unwrapped for a node of today's, which reads every shape.
@@ -13454,9 +13478,11 @@ mod tests {
         // No args: `{}`.
         assert_eq!(unwrap_call(TOOL_RUN, json!({ "name": "wiki_index" })).0.arguments, json!({}));
         assert_eq!(unwrap_call(TOOL_RUN, json!({ "name": "wiki_index", "args": null })).0.arguments, json!({}));
-        // Args as JSON text are refused, never parsed: the node waits for
-        // and sends again what the hub runs, and reads only an object.
-        let (_, via) = unwrap_call(TOOL_RUN, json!({ "name": "board_task_claim", "args": "{\"ready\":\"x/\",\"wait\":120}" }));
+        // Args as the JSON text of an object: that object, for a command as
+        // for a read; any other text is refused, never quoted.
+        let (inner, via) = unwrap_call(TOOL_RUN, json!({ "name": "board_task_claim", "args": "{\"ready\":\"x/\",\"wait\":120}" }));
+        assert_eq!((inner.tool.as_str(), &inner.arguments, via), ("board_task_claim", &json!({ "ready": "x/", "wait": 120 }), Via::ToolRun));
+        let (_, via) = unwrap_call(TOOL_RUN, json!({ "name": "board_task_claim", "args": "[\"x/\"]" }));
         assert_eq!(via, Via::BadToolRun("`tool_run`'s `args` for `board_task_claim` must be a JSON object, not a JSON string: send the arguments themselves".into()));
         for wrong in [json!({}), json!({ "name": "" }), json!({ "name": 3 }), json!({ "name": "wiki_read", "args": [1] }), json!({ "name": "wiki_read", "args": "not json" }), json!({ "name": "wiki_read", "args": "" })] {
             let (same, via) = unwrap_call(TOOL_RUN, wrong.clone());
@@ -13597,6 +13623,49 @@ mod tests {
         runs(TOOL_RUN, json!({ "name": "mcp__pill__board_post", "arguments": { "channel": "x", "body": "b" } }), "board_post");
     }
 
+    /// Wave 23D: a node that does not say `tool_run_text_args` takes a call
+    /// whose `args` are JSON text for a refused one, so it would give a long
+    /// wait up early and never warn that a late command may still be done:
+    /// for it only a read that does not wait long runs so, the rest told to
+    /// send the object. A node of today's runs every one.
+    #[test]
+    fn text_args_run_for_an_older_node_only_where_it_reads_them_harmlessly() {
+        for (name, args, harmless) in [
+            ("job_output", json!({ "job": "job_01", "max_bytes": 8192 }), true),
+            ("board_read", json!({ "channel": "x" }), true),
+            ("board_read", json!({ "channel": "x", "wait": 0 }), true),
+            ("board_read", json!({ "channel": "x", "wait": "0" }), true),
+            ("branch_list", json!({}), true),
+            ("board_read", json!({ "channel": "x", "wait": 30 }), false),
+            ("board_read", json!({ "channel": "x", "wait": "30" }), false),
+            ("recall_ask", json!({ "question": "q" }), false),
+            ("git_remote_refs", json!({ "repo": "pill" }), false),
+            ("board_post", json!({ "channel": "x", "body": "b" }), false),
+            ("channel_send", json!({ "text": "hi" }), false),
+        ] {
+            let sent = json!({ "name": name, "args": args.to_string() });
+            let (inner, via) = unwrap_call(TOOL_RUN, sent.clone());
+            assert_eq!((inner.tool.as_str(), &inner.arguments, via), (name, &args, Via::ToolRun), "today's node");
+            for node in [NodeReads::ObjectArgs, NodeReads::Canonical] {
+                let (frame, via) = unwrapped(frame(TOOL_RUN, sent.clone()), &known, &reads, node);
+                if harmless {
+                    assert_eq!((frame.tool.as_str(), &frame.arguments, via), (name, &args, Via::ToolRun), "{node:?}");
+                } else {
+                    assert_eq!((frame.tool.as_str(), &frame.arguments, via), (TOOL_RUN, &sent, Via::BadToolRun(pill_proto::tool_run::text_refused(name))), "{node:?}");
+                }
+            }
+            // The object itself runs for one that reads every other shape.
+            let (_, via) = unwrapped(frame(TOOL_RUN, json!({ "name": name, "arguments": args })), &known, &reads, NodeReads::ObjectArgs);
+            assert_eq!(via, Via::ToolRun, "{name}");
+        }
+        // Every read the hub lets in as a long poll is one it holds back so.
+        for tool in all_registered().iter().map(|tool| tool.name.as_str()).filter(|name| reads(name)) {
+            for args in [json!({}), json!({ "wait": 30 }), json!({ "wait": "30" })] {
+                assert!(!long_poll(tool, &args) || waits_long(tool, &args), "{tool} {args}");
+            }
+        }
+    }
+
     /// A call written into `tool_run`'s `name`: the tool before the first
     /// `"`, its arguments the first JSON value after `"args":` (what follows
     /// let be) when none were given; anything else told the call's shape.
@@ -13660,6 +13729,10 @@ mod tests {
             (TOOL_RUN, json!({ "name": "record_rows','arguments':{'collection':'items'}}" })),
             (TOOL_RUN, json!({ "name": TOOL_RUN, "args": { "name": TOOL_RUN, "args": { "name": TOOL_RUN, "args": { "name": "wiki_index" } } } })),
             (TOOL_RUN, json!({ "name": "wiki_read", "args": "{}" })),
+            (TOOL_RUN, json!({ "name": "board_task_claim", "arguments": "{\"ready\":\"x/\",\"wait\":60}" })),
+            (TOOL_RUN, json!({ "name": TOOL_RUN, "args": "{\"name\":\"board_post\",\"args\":{\"channel\":\"x\",\"body\":\"b\"}}" })),
+            (TOOL_RUN, json!({ "name": "wiki_read", "args": "[1]" })),
+            (TOOL_RUN, json!({ "name": "wiki_read\", \"args\": {broken", "args": "{}" })),
             (TOOL_RUN, json!({ "name": "pill_search_tools", "args": { "query": "q" } })),
             // Antigravity CLI's eager `mcp_pill_`, and `pill:`, on the tool
             // run and on `tool_run` itself.
