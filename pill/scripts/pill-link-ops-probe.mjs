@@ -18,6 +18,10 @@
 // Severities are the runbook's: P0 a surface down, a broken redirect, a CSP or security header lost, downloads isolation
 // breached, request logging on; P1 the app behind the stable release, a failed deployment, usage or errors high; P2 drift.
 //
+// When every host asked fails as it does on a machine that is offline or whose TLS is intercepted (a captive portal, a
+// proxy), that is one P2, `probe.host-network:local-tls-or-offline`, and every other check is skipped. One answer from any
+// host, or one failure of another kind such as a timeout, and each failure is told as what it is.
+//
 // Exit, without --gate: 0 all well, 2 any P0, 1 only P1 or P2, 64 a wrong argument.
 //
 // --gate is for a routine's gate in `output` mode, where any exit but 0 is a broken gate, not a finding: it exits 0 with
@@ -57,6 +61,22 @@ const BUDGET_SHARE = 0.7;
 /** An error rate is told from this share of requests on, and never on fewer errors than this. */
 const ERROR_SHARE = 0.01;
 const ERRORS_LEAST = 100;
+
+/** What `fetch` fails with when the trouble may be this machine's own network. One host failing so proves nothing: see `hostNetwork`. */
+const LOCAL_ERRORS = new Set([
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "ECONNREFUSED",
+  "ERR_NETWORK",
+]);
+/** Fewer hosts than this failing alike may be one outage. */
+const LOCAL_HOSTS_LEAST = 3;
 
 const RANK = { P0: 3, P1: 2, P2: 1 };
 const worse = (a, b) => (RANK[a] ?? 0) > (RANK[b] ?? 0);
@@ -113,19 +133,22 @@ async function readBody(res) {
   return Buffer.concat(parts).toString("utf8");
 }
 
-/** Asks once, and once more if it did not answer or answered 5xx, so one dropped connection is not an outage. */
+/** Asks once, and once more if it did not answer or answered 5xx, so one dropped connection is not an outage. Each try is kept in `ctx.tries`. */
 async function ask(ctx, url, init = {}) {
+  const host = new URL(url).hostname;
   for (let last = false; ; last = true) {
     const started = performance.now();
     const signal = AbortSignal.any([AbortSignal.timeout(ctx.timeoutMs), ctx.deadline]);
     let answer;
     try {
       const res = await fetch(url, { redirect: "manual", ...init, headers: { "User-Agent": "pill-link-ops-probe", ...init.headers }, signal });
+      ctx.tries.push({ host, error: null });
       const text = init.method === "HEAD" ? "" : await readBody(res);
       answer = { status: res.status, headers: res.headers, text, ms: Math.round(performance.now() - started) };
       if (res.status < 500) return answer;
     } catch (e) {
       answer = { error: why(e), ms: Math.round(performance.now() - started) };
+      ctx.tries.push({ host, error: answer.error });
     }
     if (last || ctx.deadline.aborted) return answer;
     await new Promise((done) => setTimeout(done, RETRY_AFTER_MS));
@@ -389,7 +412,11 @@ function cloudflare(ctx) {
     if (!Array.isArray(result) || !result.length) throw new Error("Cloudflare's API lists nothing");
     return result;
   };
-  const byCli = async (args) => JSON.parse(await ctx.runCf(["--profile", ctx.cfProfile, ...args], { timeout: ctx.timeoutMs, signal: ctx.deadline }));
+  const byCli = async (args) => {
+    const answer = JSON.parse(await ctx.runCf(["--profile", ctx.cfProfile, ...args], { timeout: ctx.timeoutMs, signal: ctx.deadline }));
+    ctx.tries.push({ host: new URL(ctx.origins.cloudflare).hostname, error: null });
+    return answer;
+  };
   const list = async (path, args) => {
     if (!token || !account) return byCli(args);
     let refused;
@@ -616,6 +643,30 @@ function judge(check) {
   check.detail = `${check.usage.worker_requests} worker, ${check.usage.do_requests} DO requests, ${check.usage.do_gb_seconds} GB-s in a day`;
 }
 
+// --------------------------------------------------------- this machine
+
+/**
+ * Whether it was this machine's network that failed and not what it asked: no try at any host was answered, and each failed
+ * with one of `LOCAL_ERRORS`. Then no check saw its surface, so each is skipped and this one alone says why. It is in every
+ * report, as `gate` ends a finding only when its check looked again.
+ */
+function hostNetwork(ctx, checks) {
+  const check = new Check("probe", "host-network");
+  const hosts = new Set(ctx.tries.map((t) => t.host)).size;
+  const answered = new Set(ctx.tries.filter((t) => t.error === null).map((t) => t.host)).size;
+  check.detail = `${answered} of ${hosts} hosts answered`;
+  if (answered) return check;
+  if (hosts < LOCAL_HOSTS_LEAST || !ctx.tries.every((t) => LOCAL_ERRORS.has(t.error))) return check.skip("no host answered, and not by local errors alone");
+  const errors = [...new Set(ctx.tries.map((t) => t.error))].sort().join(", ");
+  check.fail("P2", "local-tls-or-offline", `none of ${hosts} hosts answered (${errors}): this machine is offline or its TLS is intercepted`);
+  for (const blind of checks) {
+    blind.anomalies = [];
+    blind.partial = true;
+    if (!blind.skipped) blind.skip(`not looked at: this machine's network (${errors})`);
+  }
+  return check;
+}
+
 // ---------------------------------------------------------------- report
 
 /** Runs every check asked for. */
@@ -629,6 +680,7 @@ export async function run({ origins = {}, timeoutMs = 10_000, deadlineMs = 25_00
     token: env.CLOUDFLARE_API_TOKEN,
     account: env.CLOUDFLARE_ACCOUNT_ID,
     now,
+    tries: [],
   };
   const stable = release ? releaseCheck(ctx) : Promise.resolve({ check: null, release: null });
   const checks = (
@@ -643,7 +695,7 @@ export async function run({ origins = {}, timeoutMs = 10_000, deadlineMs = 25_00
   )
     .flat()
     .filter(Boolean);
-  return report(checks, now);
+  return report([...checks, hostNetwork(ctx, checks)], now);
 }
 
 function report(checks, now) {

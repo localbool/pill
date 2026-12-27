@@ -147,10 +147,11 @@ test("every surface well: ok, nothing found, exit 0", async () => {
   assert.equal(r.highest_severity, null);
   assert.equal(exitFor(r), 0);
   assert.equal(r.checked_at, "2026-12-27T15:00:00.000Z");
-  assert.equal(r.checks.length, 18);
-  assert.ok(r.checks.every((c) => c.status === "pass" && Number.isInteger(c.latency_ms)));
-  assert.deepEqual(new Set(r.checks.map((c) => c.surface)), new Set(["relay", "downloads", "app", "secrets", "releases"]));
-  assert.match(table(r), /^STATUS +MS +CHECK +DETAIL\npass +\d+ +relay\.healthz +200\n[\s\S]*\nOK {2}18 passed, 0 failed, 0 skipped/);
+  assert.equal(r.checks.length, 19);
+  assert.ok(r.checks.every((c) => c.status === "pass" && Number.isInteger(c.latency_ms) === (c.surface !== "probe")));
+  assert.equal(r.checks.at(-1).id, "probe.host-network");
+  assert.deepEqual(new Set(r.checks.map((c) => c.surface)), new Set(["relay", "downloads", "app", "secrets", "releases", "probe"]));
+  assert.match(table(r), /^STATUS +MS +CHECK +DETAIL\npass +\d+ +relay\.healthz +200\n[\s\S]*\nOK {2}19 passed, 0 failed, 0 skipped/);
 });
 
 test("only reads, and asks for the probe id by HEAD alone, so no visit is counted and no Durable Object woken", async () => {
@@ -259,6 +260,160 @@ test("--no-check-release leaves the manifest alone", async () => {
   const r = await probe({ release: false });
   assert.equal(r.ok, true);
   assert.ok(asked.every((a) => a.host !== "releases"));
+});
+
+// --------------------------------------------------------- this machine
+
+const HOST_NETWORK = "probe.host-network:local-tls-or-offline";
+const LOCAL_ERRORS = ["DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "ERR_TLS_CERT_ALTNAME_INVALID", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH", "ECONNREFUSED", "ERR_NETWORK"];
+const CF_FETCH_FAILED = async () => {
+  throw new Error("cf exited 1: fetch failed");
+};
+
+/**
+ * A run at production's own addresses, as the loopback ones are all one host. `fails(surface, nth try at it)` names the error
+ * `fetch` gives, or nothing, and then the stand-in answers. The wait before a second try is left out.
+ */
+async function named(fails, more = {}) {
+  const { fetch: real, setTimeout: wait } = globalThis;
+  const tries = {};
+  globalThis.setTimeout = (then, ms, ...args) => wait(then, ms === 500 ? 0 : ms, ...args);
+  globalThis.fetch = async (url, init) => {
+    const [surface, origin] = Object.entries(ORIGINS).find(([, at]) => new URL(url).origin === at);
+    const code = fails(surface, (tries[surface] = (tries[surface] ?? 0) + 1));
+    if (code) throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error(code), { code }) });
+    return real(String(url).replace(origin, origins[surface]), init);
+  };
+  try {
+    return await run({ env: {}, now: NOW, ...more });
+  } finally {
+    Object.assign(globalThis, { fetch: real, setTimeout: wait });
+  }
+}
+
+/** The gate over such runs, five minutes apart. */
+function gatedRuns() {
+  let state = { version: 1, findings: {} };
+  let at = NOW;
+  return async (fails, more) => {
+    const r = await named(fails, { now: at, ...more });
+    const said = gate(structuredClone(state), r, { now: at, cooldownMs: 6 * HOUR });
+    state = JSON.parse(JSON.stringify(said.state));
+    at += 5 * MINUTE;
+    return said.alert;
+  };
+}
+
+test("every host failing by this machine's own network is one P2, and no surface is called down", async () => {
+  for (const code of LOCAL_ERRORS) {
+    const r = await named(() => code);
+    assert.deepEqual(found(r), [`P2 ${HOST_NETWORK}`], code);
+    assert.equal(r.anomalies[0].detail, `none of 5 hosts answered (${code}): this machine is offline or its TLS is intercepted`);
+    assert.equal(exitFor(r), 1);
+    const others = r.checks.filter((c) => c.id !== "probe.host-network");
+    assert.ok(others.length >= 16 && others.every((c) => c.status === "skip" && c.partial), code);
+  }
+  assert.deepEqual(asked, []);
+});
+
+test("different local errors at different hosts are the same one P2, naming each", async () => {
+  const r = await named((surface) => (surface === "relay" ? "ENOTFOUND" : "ECONNREFUSED"));
+  assert.deepEqual(found(r), [`P2 ${HOST_NETWORK}`]);
+  assert.match(r.anomalies[0].detail, /\(ECONNREFUSED, ENOTFOUND\)/);
+});
+
+test("Cloudflare failing with every host adds nothing to the one P2, by cf or by its API", async () => {
+  for (const more of [{ runCf: CF_FETCH_FAILED }, { runCf: noCf, env: TOKENS }]) {
+    assert.deepEqual(found(await named(() => "DEPTH_ZERO_SELF_SIGNED_CERT", { cf: true, ...more })), [`P2 ${HOST_NETWORK}`]);
+  }
+});
+
+test("one host answering, whichever and whatever it says, leaves every other failure as it is", async () => {
+  for (const up of ["relay", "downloads", "app", "secrets", "releases"]) {
+    const r = await named((surface) => (surface === up ? null : "DEPTH_ZERO_SELF_SIGNED_CERT"));
+    assert.equal(r.highest_severity, "P0", up);
+    assert.ok(!found(r).includes(`P2 ${HOST_NETWORK}`), up);
+    assert.equal(r.checks.at(-1).detail, "1 of 5 hosts answered");
+  }
+  hosts.releases["GET /channels/stable.json"] = { status: 503, headers: {} };
+  assert.equal((await named((surface) => (surface === "releases" ? null : "ENOTFOUND"))).highest_severity, "P0");
+});
+
+test("a single answer among the tries is enough: the network was there", async () => {
+  hosts.releases["GET /channels/stable.json"] = { status: 503, headers: {} };
+  const r = await named((surface, nth) => (surface === "releases" && nth === 1 ? null : "ENOTFOUND"));
+  assert.ok(found(r).includes("P0 relay.healthz:unreachable"));
+  assert.ok(!found(r).includes(`P2 ${HOST_NETWORK}`));
+});
+
+test("Cloudflare answering while every surface fails is an outage, not this machine", async () => {
+  for (const more of [{ runCf: cfWith() }, { runCf: noCf, env: TOKENS }]) {
+    const r = await named((surface) => (surface === "cloudflare" ? null : "ECONNREFUSED"), { cf: true, ...more });
+    assert.ok(found(r).includes("P0 relay.healthz:unreachable"));
+    assert.ok(!found(r).includes(`P2 ${HOST_NETWORK}`));
+  }
+});
+
+test("a failure of another kind, or too few hosts, is told as it was", async () => {
+  for (const code of ["ECONNRESET", "CERT_HAS_EXPIRED", "UND_ERR_CONNECT_TIMEOUT"]) {
+    const r = await named((surface) => (surface === "secrets" ? code : "ENOTFOUND"));
+    assert.ok(found(r).includes("P0 relay.healthz:unreachable"), code);
+    assert.ok(!found(r).includes(`P2 ${HOST_NETWORK}`), code);
+  }
+  const closed = Object.fromEntries(Object.keys(ORIGINS).map((name) => [name, "https://pill.link"]));
+  assert.equal((await named(() => "ENOTFOUND", { origins: closed })).highest_severity, "P0");
+});
+
+test("gate: this machine's network is quiet on its first run, told as one P2 on its second, and its end once", async () => {
+  for (const code of ["DEPTH_ZERO_SELF_SIGNED_CERT", "ENOTFOUND"]) {
+    const step = gatedRuns();
+    const cf = { cf: true, runCf: CF_FETCH_FAILED };
+    assert.equal(await step(() => code, cf), null);
+    const alert = await step(() => code, cf);
+    assert.deepEqual([alert.kind, alert.highest_severity, alert.new, alert.pending], ["alert", "P2", [HOST_NETWORK], []]);
+    assert.equal(alert.anomalies.length, 1);
+    assert.equal(await step(() => code, cf), null);
+    const over = await step(() => null);
+    assert.deepEqual([over.kind, over.recovered.map((f) => f.id)], ["recovered", [HOST_NETWORK]]);
+    assert.equal(await step(() => null), null);
+  }
+});
+
+test("gate: a blip of this machine's network that is over by the next run is never told", async () => {
+  const step = gatedRuns();
+  for (const code of ["DEPTH_ZERO_SELF_SIGNED_CERT", null, "ENOTFOUND", null]) assert.equal(await step(() => code), null);
+});
+
+test("gate: one host's TLS failing while the others answer is a P0 on its first run", async () => {
+  const alert = await gatedRuns()((surface) => (surface === "relay" ? "DEPTH_ZERO_SELF_SIGNED_CERT" : null));
+  assert.equal(alert.highest_severity, "P0");
+  assert.ok(alert.new.includes("relay.healthz:unreachable"));
+  assert.ok(alert.anomalies.every((a) => a.id.startsWith("relay.")));
+});
+
+test("gate: what was told stays open through a blip of this machine's network, and ends only when seen well", async () => {
+  const step = gatedRuns();
+  header("app", "GET /", "content-security-policy", null);
+  const relayDown = (surface) => (surface === "relay" ? "ECONNREFUSED" : null);
+  const first = await step(relayDown);
+  assert.ok(first.new.includes("app.root:csp") && first.new.includes("relay.healthz:unreachable"));
+  assert.equal(await step(() => "DEPTH_ZERO_SELF_SIGNED_CERT"), null);
+  // Still there after it: known already, so nothing new to say.
+  assert.equal(await step(relayDown), null);
+  assert.equal(await step(() => "ENOTFOUND"), null);
+  hosts = production();
+  const over = await step(() => null);
+  assert.equal(over.kind, "recovered");
+  assert.deepEqual(over.recovered.map((f) => f.id).sort(), first.new.toSorted());
+});
+
+test("gate: hosts failing by more than local errors do not end what was told of this machine's network", async () => {
+  const step = gatedRuns();
+  await step(() => "ENOTFOUND");
+  assert.equal((await step(() => "ENOTFOUND")).highest_severity, "P2");
+  const outage = await step(() => "ECONNRESET");
+  assert.equal(outage.highest_severity, "P0");
+  assert.deepEqual(outage.recovered, []);
 });
 
 // ------------------------------------------------------------ Cloudflare
