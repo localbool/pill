@@ -11437,12 +11437,7 @@ fn dispatch_with(ctx: &mut Ctx, project: &Project, scope: &ReactionScope, lines:
         return Ok(Dispatched::Coalesced(why, None));
     }
     if periodic {
-        let retried = retried_periodic(ctx, &project.id)?;
-        let opened = open_periodic_now(ctx, project, retried.as_ref())?;
-        let row: Project = ctx.need(project.id.as_str())?;
-        let ready = ready_now(ctx, &project.id)?;
-        let told = periodic_digest(ctx, &row, &opened, &ready, None)?;
-        return Ok(Dispatched::Opened(open_periodic_thread(ctx, project, &opened, told, lines, &ready)?));
+        return Ok(Dispatched::Opened(open_periodic_here(ctx, project, lines, true)?));
     }
     if let Some(at) = last_check_in_at(ctx, &project.id)? {
         if ctx.now.saturating_sub(at) < project.check_in_policy.event_coalesce_ms() {
@@ -11491,6 +11486,21 @@ fn retried_from(pending: &PendingPeriodic, opened: crate::check_in::OpenedPeriod
     crate::check_in::OpenedPeriodic { since: pending.since, since_at: pending.since_at, horizon_since: kept.or(opened.horizon_since) }
 }
 
+/// Opens the project's periodic check-in with what is read in this very
+/// change, `lines` after it: its digest ([`periodic_digest`]) or, not
+/// `counted`, the little said without one ([`told_uncounted`]). A digest
+/// reads the whole project, seconds of it on a large one, and holds up every
+/// commit meanwhile: where one is prepared beside the writer
+/// ([`CheckInSweep::prepares`]), none is ever counted here.
+fn open_periodic_here(ctx: &mut Ctx, project: &Project, lines: &[&str], counted: bool) -> R<ThreadId> {
+    let retried = retried_periodic(ctx, &project.id)?;
+    let opened = open_periodic_now(ctx, project, retried.as_ref())?;
+    let row: Project = ctx.need(project.id.as_str())?;
+    let ready = ready_now(ctx, &project.id)?;
+    let told = if counted { periodic_digest(ctx, &row, &opened, &ready, None)? } else { told_uncounted(ctx, &row, &opened, &ready)? };
+    open_periodic_thread(ctx, project, &opened, told, lines, &ready)
+}
+
 /// The project's ledger and its stalled claims as a periodic check-in
 /// opening leaves them, written; what it opened from.
 fn open_periodic_now(ctx: &mut Ctx, project: &Project, retried: Option<&PendingPeriodic>) -> R<crate::check_in::OpenedPeriodic> {
@@ -11528,10 +11538,10 @@ struct PeriodicTold {
 }
 
 /// What a periodic check-in is told of its project before its standing
-/// line: the digest, or, where it could not be counted, what is ready, the
-/// asks to refresh, then the Horizon check it opened with; and what the
-/// project keeps of it ([`PeriodicTold`]). Reads only. `row` is the project
-/// as the check-in opening leaves it.
+/// line: the digest, or, where it could not be counted, what is said without
+/// one ([`told_uncounted`]); and what the project keeps of it
+/// ([`PeriodicTold`]). Reads only. `row` is the project as the check-in
+/// opening leaves it.
 fn periodic_digest(ctx: &Ctx, row: &Project, opened: &crate::check_in::OpenedPeriodic, ready: &[Item], counted: Option<&HashSet<ItemId>>) -> R<PeriodicTold> {
     // Its Horizon check is the one this check-in opened with: the row's own
     // was stamped just now.
@@ -11553,15 +11563,22 @@ fn periodic_digest(ctx: &Ctx, row: &Project, opened: &crate::check_in::OpenedPer
         }
         Err(why) => {
             eprintln!("pill-record: the check-in digest of {} was not counted ({why:?}); telling what is ready instead", row.id);
-            let mut lines: Vec<String> = ready_summary(ctx, &row.id, ready)?.into_iter().collect();
-            // Named here too, as they may be all that woke it: unnamed, they
-            // would wake it again on every beat.
-            let (line, refreshed) = crate::check_in::refresh_alone(ctx, row)?;
-            lines.extend(line);
-            lines.extend(horizon.map(|elapsed| crate::check_in::horizon_line(elapsed).trim_start().to_owned()));
-            PeriodicTold { lines, at_work: row.check_in_at_work.clone(), refreshed }
+            told_uncounted(ctx, row, opened, ready)?
         }
     })
+}
+
+/// What a periodic check-in is told with no digest: what is ready, the asks
+/// to refresh, then the Horizon check it opened with. A few short reads, as
+/// an event's check-in makes, so the writer may make them itself.
+fn told_uncounted(ctx: &Ctx, row: &Project, opened: &crate::check_in::OpenedPeriodic, ready: &[Item]) -> R<PeriodicTold> {
+    let mut lines: Vec<String> = ready_summary(ctx, &row.id, ready)?.into_iter().collect();
+    // Named here too, as they may be all that woke it: unnamed, they would
+    // wake it again on every beat.
+    let (line, refreshed) = crate::check_in::refresh_alone(ctx, row)?;
+    lines.extend(line);
+    lines.extend(opened.horizon_since.map(|at| crate::check_in::horizon_line(ctx.now.saturating_sub(at)).trim_start().to_owned()));
+    Ok(PeriodicTold { lines, at_work: row.check_in_at_work.clone(), refreshed })
 }
 
 /// Opens the project's periodic check-in, told `told` ([`periodic_digest`])
@@ -12352,7 +12369,9 @@ const PASSED_OVER_FOR_MS: Millis = 10_000;
 const PREPARED_FOR_MS: Millis = 60_000;
 
 /// How many times a check-in is prepared for nothing (its project changed
-/// meanwhile, or it could not be read) before it is counted on the writer.
+/// meanwhile, or it could not be read) before it opens without its digest
+/// ([`told_uncounted`]): no project waits for good, and none has its digest
+/// counted on the writer.
 const PREPARED_TRIES: u32 = 5;
 
 /// Where the sweep of the projects' check-ins ([`check_in_with_hives`])
@@ -12365,8 +12384,8 @@ pub(crate) struct CheckInSweep {
     pub(crate) most: usize,
     pub(crate) budget: Option<Duration>,
     /// Whether a periodic check-in's digest is prepared beside the writer
-    /// ([`prepare_check_in`]). Without it (nobody to prepare one), it is
-    /// counted in the tick.
+    /// ([`prepare_check_in`]), and so never counted in a tick. Without it
+    /// (nobody to prepare one), it is.
     pub(crate) prepares: bool,
     /// The project the last tick stopped after, when it did not reach them
     /// all.
@@ -12377,8 +12396,8 @@ pub(crate) struct CheckInSweep {
     /// The projects marked for a check-in that waits for the backoff after
     /// empty ones to end, and when: let be as those passed over are.
     backed_off: HashMap<ProjectId, Millis>,
-    /// The check-ins being prepared: when each was asked for, and how many
-    /// times it was for nothing.
+    /// The check-ins being prepared: when each was asked for (long ago, once
+    /// it could not be), and how many times it was for nothing.
     asked: HashMap<ProjectId, (Millis, u32)>,
     wanted: Vec<ProjectId>,
     prepared: HashMap<ProjectId, PreparedCheckIn>,
@@ -12519,6 +12538,8 @@ fn digest_basis(project: &Project) -> Project {
     basis.dispatch_pending = false;
     basis.check_in = None;
     basis.check_in_shown.clear();
+    // Scored as an event's check-in ends its turn, whenever that is.
+    basis.check_in_scorecards.clear();
     basis.recent_sandbox_failures.clear();
     basis.micro_check_in_marks = Default::default();
     basis
@@ -12586,8 +12607,13 @@ const WORDS_WIPED: &[EventKind] = &[EventKind::BoardDeleted, EventKind::Retentio
 /// Whether an event written since `project`'s check-in was prepared means it
 /// must be prepared again: a wall moved ([`WALLS_MOVED`]), or words it may
 /// quote were wiped ([`WORDS_WIPED`]; another project's board is never
-/// quoted in it).
+/// quoted in it). A hidden hub worker removed (`hidden`, said of no other
+/// thread: the hub clears old check-ins away all day) moves no wall, and no
+/// digest names one.
 fn voids_prepared(project: &ProjectId, kind: EventKind, detail: &serde_json::Value) -> bool {
+    if kind == EventKind::ThreadRemoved && detail["hidden"] == true {
+        return false;
+    }
     WALLS_MOVED.contains(&kind) || (WORDS_WIPED.contains(&kind) && (kind != EventKind::BoardDeleted || detail["project"] == project.as_str()))
 }
 
@@ -12597,36 +12623,45 @@ fn voids_prepared(project: &ProjectId, kind: EventKind, detail: &serde_json::Val
 /// wall and every word it may quote ([`voids_prepared`]). Work that moved on
 /// since does not void it: what came meanwhile keeps the project's mark
 /// ([`open_prepared`]), and an item it names that moved on refuses what is
-/// no longer so.
-fn still_stands(ctx: &Ctx, project: &Project, prepared: &PreparedCheckIn) -> R<bool> {
-    if !(0..=PREPARED_FOR_MS).contains(&ctx.now.saturating_sub(prepared.at)) || digest_basis(project) != prepared.basis {
-        return Ok(false);
+/// no longer so. Else the first of these found not to stand, in a word for
+/// the hub's log: `stale`, `basis` (the project's row), `hive`, `grants`,
+/// `rules`, `retried` or `event:<kind>`.
+fn still_stands(ctx: &Ctx, project: &Project, prepared: &PreparedCheckIn) -> R<Result<(), String>> {
+    let fell = |why: &str| Ok(Err(why.to_owned()));
+    if !(0..=PREPARED_FOR_MS).contains(&ctx.now.saturating_sub(prepared.at)) {
+        return fell("stale");
+    }
+    if digest_basis(project) != prepared.basis {
+        return fell("basis");
     }
     if may::project_role(ctx, &project.id, ProjectRole::Hive)?.is_none_or(|role| role.id != prepared.hive) {
-        return Ok(false);
+        return fell("hive");
     }
-    if crate::board::grants(ctx.conn, &project.id)? != prepared.grants || crate::check_in::rules_page(ctx, &project.id)? != prepared.rules {
-        return Ok(false);
+    if crate::board::grants(ctx.conn, &project.id)? != prepared.grants {
+        return fell("grants");
+    }
+    if crate::check_in::rules_page(ctx, &project.id)? != prepared.rules {
+        return fell("rules");
     }
     // One that failed meanwhile is retried, not followed.
     if retried_periodic(ctx, &project.id)? != prepared.retried {
-        return Ok(false);
+        return fell("retried");
     }
-    if ctx.events.iter().any(|event| voids_prepared(&project.id, event.kind, &event.detail)) {
-        return Ok(false);
+    if let Some(event) = ctx.events.iter().find(|event| voids_prepared(&project.id, event.kind, &event.detail)) {
+        return fell(&format!("event:{}", event.kind.as_str()));
     }
     let kinds: Vec<String> = WALLS_MOVED.iter().chain(WORDS_WIPED).map(|kind| format!("'{}'", kind.as_str())).collect();
     // `+kind`: read from the few events since, by their revision.
     let mut stmt = ctx.conn.prepare_cached(&format!("SELECT kind, detail FROM events WHERE rev > ? AND +kind IN ({})", kinds.join(", ")))?;
     let mut rows = stmt.query([prepared.rev.0 as i64])?;
     while let Some(row) = rows.next()? {
-        let kind = EventKind::parse(&row.get::<_, String>(0)?);
+        let named: String = row.get(0)?;
         let detail: serde_json::Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
-        if kind.is_none_or(|kind| voids_prepared(&project.id, kind, &detail)) {
-            return Ok(false);
+        if EventKind::parse(&named).is_none_or(|kind| voids_prepared(&project.id, kind, &detail)) {
+            return fell(&format!("event:{named}"));
         }
     }
-    Ok(true)
+    Ok(Ok(()))
 }
 
 /// Opens the check-in `prepared`, in one change with all that says it may
@@ -12668,7 +12703,9 @@ fn open_prepared(ctx: &mut Ctx, project: &Project, prepared: PreparedCheckIn) ->
 /// Where check-ins are prepared beside the writer ([`CheckInSweep`]), one due
 /// is asked for here and opens on the tick after it is ready, if all it was
 /// counted from still stands ([`still_stands`]); until it opens nothing is
-/// written, and the beat stays due. Whether the project had to be weighed.
+/// written, and the beat stays due. One prepared for nothing
+/// [`PREPARED_TRIES`] times opens without its digest, never counted here.
+/// Whether the project had to be weighed.
 fn periodic_beat(ctx: &mut Ctx, mut project: Project, every: Millis, sweep: &mut CheckInSweep) -> R<(Project, bool)> {
     let Some(last) = project.hive_beat_at else {
         // A project made before check-ins: counted from a point in the
@@ -12703,12 +12740,23 @@ fn periodic_beat(ctx: &mut Ctx, mut project: Project, every: Millis, sweep: &mut
     }
     // Asked for before and not opened yet: for nothing, unless what came of
     // it opens here.
-    let tries = sweep.asked.remove(&project.id).map_or(0, |(_, tries)| tries + 1);
+    let asked = sweep.asked.remove(&project.id);
+    let tries = asked.map_or(0, |(_, tries)| tries + 1);
+    // Why the last one was for nothing, for the hub's log.
+    let mut why = if asked.is_some_and(|(at, _)| at == Millis::MIN) { "not prepared" } else { "not back in time" }.to_owned();
     if let Some(prepared) = sweep.prepared.remove(&project.id) {
-        if would_open(ctx, &project)? && still_stands(ctx, &project, &prepared)? {
-            let thread = open_prepared(ctx, &project, prepared)?;
-            let detail = json!({ "thread": thread, "opened": true, "coalesced": null });
-            return Ok((beaten(ctx, &project.id, detail)?, true));
+        if would_open(ctx, &project)? {
+            match still_stands(ctx, &project, &prepared)? {
+                Ok(()) => {
+                    let thread = open_prepared(ctx, &project, prepared)?;
+                    let detail = json!({ "thread": thread, "opened": true, "coalesced": null });
+                    return Ok((beaten(ctx, &project.id, detail)?, true));
+                }
+                Err(fell) => {
+                    eprintln!("pill-record: the check-in prepared for {} no longer stands ({fell}), {tries} of {PREPARED_TRIES} tries", project.id);
+                    why = fell;
+                }
+            }
         }
     }
     // What the hub may start itself is started first: a backstop for
@@ -12731,10 +12779,22 @@ fn periodic_beat(ctx: &mut Ctx, mut project: Project, every: Millis, sweep: &mut
         sweep.passed.insert(project.id.clone(), ctx.now);
         return Ok((project, true));
     }
-    if sweep.prepares && tries < PREPARED_TRIES && would_open(ctx, &project)? {
-        sweep.ask(&project.id, ctx.now, tries);
-        return Ok((project, true));
+    if sweep.prepares && would_open(ctx, &project)? {
+        if tries < PREPARED_TRIES {
+            sweep.ask(&project.id, ctx.now, tries);
+            return Ok((project, true));
+        }
+        sweep.settled(&project.id);
+        eprintln!(
+            "pill-record: the check-in of {} was prepared for nothing {tries} times (last: {why}); it opens without its digest, which its Hive may read with project_check_in_state",
+            project.id
+        );
+        let thread = open_periodic_here(ctx, &project, &[CHECK_IN_LINE], false)?;
+        let detail = json!({ "thread": thread, "opened": true, "coalesced": null });
+        return Ok((beaten(ctx, &project.id, detail)?, true));
     }
+    // Nobody prepares one, or none opens now: counted into one under way, or
+    // passed over ([`would_open`] says when, as [`dispatch_with`] does).
     sweep.settled(&project.id);
     let whole = ReactionScope::Project { project: project.id.clone() };
     let detail = match dispatch(ctx, &project, &whole, &[CHECK_IN_LINE], true)? {

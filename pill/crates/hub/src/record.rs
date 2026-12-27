@@ -1633,8 +1633,37 @@ fn spawn_readers(path: &Path, count: usize, name: &str, registry_nudge_ms: pill_
 struct Beside {
     keeper: Option<LogKeeper>,
     snapshots: Snapshots,
-    /// The projects whose check-ins the ticks want prepared.
-    wanted: std_mpsc::Sender<pill_proto::ProjectId>,
+    check_ins: CheckInsWanted,
+}
+
+/// The projects whose check-ins the ticks want prepared, sent to whoever
+/// prepares them ([`prepare_check_ins`]). A tick asks again for one that is
+/// long in coming; one asked for and not yet back is not asked for twice, so
+/// a slow one never has more of its own waiting behind it, ahead of every
+/// other project's. The writer's alone: it asks, and hears what came.
+struct CheckInsWanted {
+    to: std_mpsc::Sender<pill_proto::ProjectId>,
+    /// Those sent, until what came of each is back ([`Job::Prepared`]).
+    out: std::cell::RefCell<std::collections::HashSet<pill_proto::ProjectId>>,
+}
+
+impl CheckInsWanted {
+    fn new(to: std_mpsc::Sender<pill_proto::ProjectId>) -> CheckInsWanted {
+        CheckInsWanted { to, out: Default::default() }
+    }
+
+    fn ask(&self, project: pill_proto::ProjectId) {
+        let mut out = self.out.borrow_mut();
+        // Nobody left to prepare it: not kept as if somebody were.
+        if !out.contains(&project) && self.to.send(project.clone()).is_ok() {
+            out.insert(project);
+        }
+    }
+
+    /// What came of `project`'s is back, a check-in or none.
+    fn back(&self, project: &pill_proto::ProjectId) {
+        self.out.borrow_mut().remove(project);
+    }
 }
 
 impl Beside {
@@ -1647,7 +1676,7 @@ impl Beside {
         });
         // Without it the log grows, but the record works: said, never fatal.
         let keeper = keeper.map_err(|err| eprintln!("pill-hub: the record's log is not kept small: {err}")).ok();
-        Beside { keeper, snapshots, wanted }
+        Beside { keeper, snapshots, check_ins: CheckInsWanted::new(wanted) }
     }
 
     /// Asks for a pass over the log when it is past its size, and waits for
@@ -1662,7 +1691,9 @@ impl Beside {
 /// Counts the periodic check-ins the ticks want (`wanted`), one at a time,
 /// on a reader and a thread of their own: a digest that takes seconds holds
 /// up neither a commit nor any other read. Each goes back to the writer
-/// ([`Job::Prepared`]), whose next tick weighs it again and opens it.
+/// ([`Job::Prepared`]), whose next tick weighs it again and opens it. Every
+/// one asked for is answered, one whose count panicked too: nobody else
+/// counts them.
 fn prepare_check_ins(
     path: &Path,
     wanted: std_mpsc::Receiver<pill_proto::ProjectId>,
@@ -1671,9 +1702,13 @@ fn prepare_check_ins(
     snapshots: Snapshots,
     registry_nudge_ms: pill_proto::Millis,
 ) -> Result<(), RecordError> {
-    let store = SqliteStore::open_reader(path)
-        .map_err(|err| RecordError::Open(format!("{}: {err}", path.display())))?
-        .with_registry_nudge_ms(registry_nudge_ms);
+    let path = path.to_path_buf();
+    let open = move || {
+        SqliteStore::open_reader(&path)
+            .map_err(|err| RecordError::Open(format!("{}: {err}", path.display())))
+            .map(|store| store.with_registry_nudge_ms(registry_nudge_ms))
+    };
+    let mut store = open()?;
     std::thread::Builder::new()
         .name("pill-record-check-in".into())
         .spawn(move || {
@@ -1681,13 +1716,25 @@ fn prepare_check_ins(
                 let began = Instant::now();
                 let of = ReadOf::Named("check_in.prepare");
                 let held = snapshots.hold(of, Pool::CheckIn, Duration::ZERO, began);
-                let prepared = store.prepare_check_in(&project, clock.now());
+                let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.prepare_check_in(&project, clock.now())));
                 drop(held);
                 say(slow_job("check_in.prepare", began.elapsed(), &format!("project={project}")));
-                let prepared = prepared.unwrap_or_else(|err| {
-                    eprintln!("pill-hub: the check-in of {project} was not prepared: {err}");
-                    None
-                });
+                let prepared = match prepared {
+                    Ok(Ok(prepared)) => prepared,
+                    Ok(Err(err)) => {
+                        eprintln!("pill-hub: the check-in of {project} was not prepared: {err}");
+                        None
+                    }
+                    Err(_) => {
+                        eprintln!("pill-hub: the check-in of {project} was not prepared: its count panicked");
+                        // The read it was in is open still: a reader anew.
+                        match open() {
+                            Ok(anew) => store = anew,
+                            Err(err) => eprintln!("pill-hub: the check-ins' reader was not opened again: {err}"),
+                        }
+                        None
+                    }
+                };
                 // The record's last handle gone: nobody opens it.
                 let Some(tx) = tx.upgrade() else { return };
                 if tx.send(Job::Prepared(project, prepared.map(Box::new))).is_err() {
@@ -2020,6 +2067,7 @@ fn run(
             // Opened by a tick of its own, as any tick runs: after what
             // waits already, never frozen or demoted.
             Next::Other(Job::Prepared(project, prepared)) => {
+                beside.check_ins.back(&project);
                 store.offer_check_in(project, prepared.map(|prepared| *prepared));
                 queue.push(Job::Tick);
             }
@@ -2038,7 +2086,7 @@ fn run(
                         tell(appended);
                         say(slow_tick(took, events, &timing));
                         for project in store.take_check_ins_wanted() {
-                            let _ = beside.wanted.send(project);
+                            beside.check_ins.ask(project);
                         }
                         for line in beside.snapshots.long(Instant::now()) {
                             say(Some(line));
@@ -2578,6 +2626,32 @@ mod tests {
         let stopped = tokio::time::timeout(Duration::from_secs(10), async { while revision.changed().await.is_ok() {} }).await;
         assert!(stopped.is_ok(), "nothing beside the writer keeps it running");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A check-in asked for again while one of the same project waits or is
+    /// being prepared is not asked for twice; once that one is back it may
+    /// be, and another project's is never held back by it.
+    #[test]
+    fn a_check_in_still_being_prepared_is_not_asked_for_twice() {
+        let (to, asked) = std_mpsc::channel();
+        let wanted = CheckInsWanted::new(to);
+        let (slow, other) = (ProjectId::parse("prj_01M9AY0THZ1VVE8GSQJFM0RH71").unwrap(), ProjectId::parse("prj_01M9FXH4PFWE2K5RFJWBD7XA8K").unwrap());
+        wanted.ask(slow.clone());
+        wanted.ask(slow.clone());
+        wanted.ask(other.clone());
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [slow.clone(), other.clone()], "each once while it waits");
+        // Taken up by now, and still not back.
+        wanted.ask(slow.clone());
+        assert!(asked.try_recv().is_err(), "nor while it is prepared");
+        wanted.back(&slow);
+        wanted.ask(slow.clone());
+        wanted.ask(other);
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [slow.clone()], "asked for again once it is back, the other still out");
+        // Nobody prepares any more: nothing is kept as on its way.
+        wanted.back(&slow);
+        drop(asked);
+        wanted.ask(slow.clone());
+        assert!(!wanted.out.borrow().contains(&slow));
     }
 
     /// Eight readers, unless said otherwise, or two where the process may
