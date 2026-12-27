@@ -20,11 +20,11 @@ import { current, refocus, useAs } from "./Assistant";
 import type { Ctx } from "./Assistant";
 import { act, auditOf, heldBlob, readAttachment } from "./data";
 import type { AssistantData } from "./data";
-import { BUNDLE_OPTIONS, EXPIRY_OPTIONS, HANDLE_FIELD, POLICY_MODES, TIER_NAME, accessArg, capsOf, capsSaver, handleRefusal, hm, left, minutesOf, modeName, normalHandle, privacyNote, seedFineTune, targetWords, tierOf, when } from "./logic";
+import { BUNDLE_OPTIONS, EXPIRY_OPTIONS, HANDLE_FIELD, POLICY_MODES, TIER_NAME, accessArg, capsOf, capsSaver, handleRefusal, hm, left, minutesOf, modeName, normalHandle, privacyNote, seedFineTune, targetGone, targetWords, tierOf, when } from "./logic";
 import type { CapKey, CapValue, Caps, CapsSaver, Choice, Tier, UnknownMode } from "./logic";
 import { AccessChoice, Badge, DoNow, PLACES_WORDS, Pending, Pic, Sel, WhereItRuns, approveWord, expiryWord, groupLine, heldButton, heldWarning, nameShown, noHandleWords, partWordOf, placesReady, preapprovedLine, say, sayWithUndo, useLive } from "./parts";
 import { shownAddress } from "../settings/channelPlugins";
-import { LOST_TARGET } from "../thread/lostTarget";
+import { openSystem } from "../settings/Settings";
 import { GROUP_FALLBACK_NAME, GROUP_MEMBER_NAME_MOST, sameHandle, waitingGroupPeople as groupPeople } from "../chat/group";
 
 export const SENDERS = "new-senders";
@@ -67,19 +67,21 @@ const holderOf = (contacts: Row[], r: Row): Row | undefined => {
   const at = isGroup(r) ? str((r.conversation as Row).key) : str((r.from as Row | undefined)?.address);
   return at ? contacts.find((c) => ((c.addresses as Row[] | undefined) ?? []).some((a) => str(a.channel) === str(r.line) && sameHandle(str(a.address), at))) : undefined;
 };
-/** Whether any of what a request holds came by SMS, which anyone can send in someone's name. */
-const smsIn = (r: Row) => held(r).some((m) => m.transport === "basic");
 /**
  * Who a person who is waiting may be: a pre-approval of their name alone, of a plain handle (one kept with no kind)
- * written as theirs, or of the very number an SMS came from. One with any other handle is that handle's owner's, though
- * the request still names it from before the handle was given: none.
+ * written as theirs, or of the very handle they wrote from (by SMS, or while where it runs is gone), a username being
+ * the one the channel vouched for. One with any other handle is that handle's owner's, though the request still names
+ * it from before the handle was given: none.
  */
 const claimOf = (d: AssistantData, r: Row): Row | undefined => {
   const p = r.maybe && !r.match_dismissed ? d.preapprovals().find((x) => str(x.id) === str(r.maybe)) : undefined;
   const h = p?.handle as Row | undefined;
   const from = r.from as Row | undefined;
-  return !h || (sameHandle(str(h.address), str(from?.address)) && (str(h.kind) === "handle" || (str(h.kind) === str(from?.kind) && smsIn(r)))) ? p : undefined;
+  const theirs = () => sameHandle(str(h!.address), str(from?.address)) && (str(h!.kind) === "handle" || str(h!.kind) === str(from?.kind));
+  const vouched = () => str(h!.kind) === "username" && !!str(r.from_handle) && plainName(h!.address) === plainName(r.from_handle);
+  return !h || theirs() || vouched() ? p : undefined;
 };
+const plainName = (v: unknown) => str(v).trim().replace(/^@/, "").toLowerCase();
 /** What a sender writes from, in words: two people may have the same handle, one as a username and one as an ID. */
 const KIND_WORDS: Record<string, string> = { phone: "phone number", email: "email address", username: "username", user_id: "account ID", device: "device" };
 const kindOf = (r: Row) => KIND_WORDS[str((r.from as Row | undefined)?.kind)] ?? "handle";
@@ -218,7 +220,15 @@ function Request(props: { r: Row }): JSX.Element {
   const [replying, setReplying] = createSignal(false);
   const [reply, setReply] = createSignal("");
   const [sending, setSending] = createSignal(false);
-  const [notThem, setNotThem] = createSignal(false, { ownedWrite: true });
+  /** The match Not them was just said of, on this request: another found since is shown. */
+  const [notThem, setNotThem] = createSignal("", { ownedWrite: true });
+  const matchKey = () => `${id()} ${str(claim()?.id)}`;
+  const shown = () => !!claim() && notThem() !== matchKey();
+  // Once it is gone the hub's word is what counts: offered again (they wrote from the handle itself), it is shown.
+  createEffect(
+    () => !claim(),
+    (gone) => void (gone && setNotThem("")),
+  );
   const [why, setWhy] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const id = () => str(props.r.id);
@@ -250,23 +260,45 @@ function Request(props: { r: Row }): JSX.Element {
     const h = claim()?.handle as Row | undefined;
     return str(h?.kind) === "handle" ? str(h?.address) : "";
   };
+  /** The handle a pre-approval names them by, where neither a plain one's facts nor an SMS's words say it. The very one
+   * they wrote from is "this phone number": the page's head says it, and the hub may keep the two written apart. */
+  const claimHandle = () => {
+    const at = claimPlain() || bySms() ? "" : shownAddress(matched()?.handle as Row | undefined);
+    return at && sameHandle(at, str((props.r.from as Row | undefined)?.address)) ? `this ${kindOf(props.r)}` : at;
+  };
   /** Where a pre-approval runs whoever is confirmed as them, in words; "" when Places names it no more. */
   const claimRuns = () => targetWords(str(claim()?.runs_at), ctx.groups(), ctx.d.places(), ctx.d.nodes(), ctx.localNode());
-  /** `confirm`: as the pre-approved person, who gets the pre-approval's own access and place. The hub ignores the ones
-   * chosen here, so neither is asked for nor said. */
+  /** That place is gone, so nothing would answer them there: another is chosen before Yes. Not said until the machines
+   * and places are all read. */
+  const claimGone = () => targetGone(str(claim()?.runs_at), ctx.groups(), ctx.d.places(), ctx.d.nodes());
+  const claimUnread = () => placesLoading() || (claimGone() && !ctx.d.placesRead());
+  const claimLost = () => claimGone() && !claimUnread();
+  const [moved, setMoved] = createSignal({ of: "", to: "" });
+  /** The place chosen instead, for the match shown. */
+  const movedTo = () => (moved().of === matchKey() && !targetGone(moved().to, ctx.groups(), ctx.d.places(), ctx.d.nodes()) ? moved().to : "");
+  /** `confirm`: as the pre-approved person, who gets the pre-approval's own access and place (or the one chosen where its
+   * own is gone), never the ones chosen below: the hub ignores that access, and that place is not sent. */
   const approve = async (confirm = false) => {
     const dr = draft();
-    if (!ready()) return;
-    if (!confirm && !dr.runs) return void setWhy(PLACES_WORDS.unset);
-    setBusy(true);
-    setWhy("");
     // Confirmed, they are who was pre-approved: by that name where the line gave none, as one let in unasked is named.
     const pre = confirm ? claim() : undefined;
+    if (!ready() || (confirm && (!pre || claimUnread()))) return;
+    const to = pre && claimLost() ? movedTo() : "";
+    if (pre ? claimLost() && !to : !dr.runs) return void setWhy(PLACES_WORDS.unset);
+    setBusy(true);
+    setWhy("");
+    const request = id();
     const named = isGroup(props.r) ? groupNamed().trim() : pre && !str(props.r.name) ? str(pre.name_hint) : "";
     const whom = named || name();
     const tier = pre ? (str(pre.tier) as Tier) : dr.tier;
     const messages = shownIds();
-    const out = await act("assistant.contact.approve", { request: id(), access: accessArg(dr.tier, dr.caps), ...(dr.runs ? { runs_at: dr.runs } : {}), ...(named ? { name: named } : {}), ...(confirm ? { confirm_preapproval: true } : {}), ...(messages.length ? { messages } : {}) });
+    // In one step, so Undo takes it all back. A hub from before that drops the place: there the pre-approval itself is
+    // moved first, and confirmed where it runs now.
+    if (pre && to && !hasFeature("preapproval_new_place")) {
+      const put = await act("assistant.contact.update_preapproval", { preapproval: str(pre.id), runs_at: to });
+      if (!put.ok) return setBusy(false), void setWhy(put.reason);
+    }
+    const out = await act("assistant.contact.approve", { request, access: accessArg(dr.tier, dr.caps), ...((pre ? to : dr.runs) ? { runs_at: pre ? to : dr.runs } : {}), ...(named ? { name: named } : {}), ...(pre ? { confirm_preapproval: true, preapproval: str(pre.id) } : {}), ...(messages.length ? { messages } : {}) });
     setBusy(false);
     if (!out.ok) return void setWhy(out.reason);
     leave(`${whom} approved as ${TIER_NAME[tier]}`, auditOf(out));
@@ -301,10 +333,11 @@ function Request(props: { r: Row }): JSX.Element {
     leave(`Blocked ${whom}`, auditOf(out));
   };
   const dismiss = async () => {
-    setNotThem(true);
+    const no = matchKey();
+    setNotThem(no);
     const out = await act("assistant.request.dismiss_match", { request: id() });
     if (!out.ok) {
-      setNotThem(false);
+      setNotThem((was) => (was === no ? "" : was));
       setWhy(out.reason);
     }
   };
@@ -351,6 +384,7 @@ function Request(props: { r: Row }): JSX.Element {
       value={draft().runs}
       groups={ctx.groups()}
       loading={placesLoading()}
+      unread={!ctx.d.placesRead()}
       row={row}
       onPick={(v) => void (setDraft((d) => ({ ...d, runs: v })), setWhy(""))}
     />
@@ -384,23 +418,29 @@ function Request(props: { r: Row }): JSX.Element {
               <span>{groupLine(ctx.label(str(props.r.line)), peopleIn(props.r, ctx.line(str(props.r.line))))}</span>
             </Show>
             {/* A plain handle is said in the banner under this, with its kind: never bare here as well. */}
-            <Show when={str(props.r.name) && !isGroup(props.r) && from() && !(claimPlain() && !notThem())}>
+            <Show when={str(props.r.name) && !isGroup(props.r) && from() && !(claimPlain() && shown())}>
               <span><bdi>{from()}</bdi></span>
             </Show>
             <span class="num"><bdi>{when(Number(props.r.last_seen))}</bdi></span>
           </div>
         </div>
       </div>
-      <Show when={claim() && !notThem()}>
+      <Show when={shown()}>
         <div class="ads">
           <div class="aflag" role="group" aria-label={`Could be ${preName(matched()!)}`}>
             <Ic i="i-shield" class="ic" />
             <div>
               <b>Could be {preName(matched()!)}.</b>{" "}
               <Show when={!matched()!.handle}>You pre-approved them by name only. </Show>
+              <Show when={claimHandle()}>You pre-approved <bdi>{claimHandle()}</bdi>. </Show>
               <Show when={matched()!.handle && bySms()}>{came()} by SMS from their number. Anyone can send an SMS in their name. </Show>
               Yes gives them {TIER_NAME[str(matched()!.tier) as Tier]} access{bySms() && str(matched()!.tier) !== "read_only" ? " and lets in their later SMS" : ""}.
-              <Show when={claimPlain() || !placesLoading()}>
+              {/* Last, over the control that answers it: gone once another is chosen, and no other word moves. */}
+              <Show when={claimLost() && !movedTo()}>
+                {" "}
+                The place chosen for them<Show when={claimRuns()}>, <bdi>{claimRuns()}</bdi>,</Show> is no longer available.
+              </Show>
+              <Show when={claimPlain() || !claimUnread()}>
                 <dl>
                   <Show when={claimPlain()}>
                     <div>
@@ -413,16 +453,39 @@ function Request(props: { r: Row }): JSX.Element {
                     </div>
                   </Show>
                   {/* The pre-approval's own place, said as Yes's: Where it runs, below, is Approve's. */}
-                  <Show when={!placesLoading()}>
+                  <Show when={!claimUnread()}>
                     <div>
                       <dt>If yes, runs on</dt>
-                      <dd class={{ alost: !claimRuns() }}><bdi>{claimRuns() || LOST_TARGET}</bdi></dd>
+                      <dd>
+                        <Show when={claimLost()} fallback={<bdi>{claimRuns()}</bdi>}>
+                          <Show
+                            when={ready()}
+                            fallback={
+                              <button type="button" class="btn" onClick={() => openSystem("Places")}>
+                                {PLACES_WORDS.add}
+                                <Ic i="i-open" class="ic" />
+                              </button>
+                            }
+                          >
+                            <Sel
+                              value={movedTo()}
+                              options={[]}
+                              groups={ctx.groups().map((g) => ({ label: g.name, options: g.items.map((t) => ({ value: t.value, name: t.full })) }))}
+                              placeholder={movedTo() ? undefined : PLACES_WORDS.another}
+                              fault
+                              label="If yes, runs on"
+                              disabled={busy()}
+                              onChange={(v) => void (setMoved({ of: matchKey(), to: v }), setWhy(""))}
+                            />
+                          </Show>
+                        </Show>
+                      </dd>
                     </div>
                   </Show>
                 </dl>
               </Show>
               <div class="aacts">
-                <button type="button" class="btn" disabled={busy() || !ready()} onClick={() => void approve(true)}>
+                <button type="button" class="btn" disabled={busy() || !ready() || claimUnread() || (claimLost() && !movedTo())} onClick={() => void approve(true)}>
                   Yes, it's {preName(matched()!)}
                 </button>
                 <button type="button" class="btn" onClick={() => void dismiss()}>
@@ -794,7 +857,7 @@ function Preapproved(props: { p: Row }): JSX.Element {
         />
       </div>
       <div class="ads" data-sec="place">
-        <WhereItRuns name={`place-${id()}`} value={str(props.p.runs_at) || null} groups={ctx.groups()} places={ctx.d.places()} nodes={ctx.d.nodes()} localNode={ctx.localNode()} loading={!ctx.d.workspace()} live onPick={(v) => update({ runs_at: v })} />
+        <WhereItRuns name={`place-${id()}`} value={str(props.p.runs_at) || null} groups={ctx.groups()} places={ctx.d.places()} nodes={ctx.d.nodes()} localNode={ctx.localNode()} loading={!ctx.d.workspace()} unread={!ctx.d.placesRead()} live onPick={(v) => update({ runs_at: v })} />
       </div>
       <div class="ads">
         <h3>Expires</h3>

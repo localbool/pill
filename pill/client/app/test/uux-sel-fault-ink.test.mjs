@@ -349,8 +349,6 @@ const EXEMPT = new Map([
   // A fixed choice is disabled: it says the muted ink on purpose, fault or not.
   [".sel.pd-sel.pd-sel[data-fixed]>select:disabled", { why: "a fixed select's muted ink" }],
   [".s10g .hx-sel[data-fixed] select:disabled", { why: "a fixed harness select's muted ink" }],
-  // The assistant's wiring select (assistant/parts.tsx, class "asel") never passes `fault`: checked below.
-  [".apd .awir .sel.pd-sel.asel>select", { why: "the assistant's wiring select, which never waits on a fault", cls: "asel" }],
   // Settings' model and harness pages (`.u-set-models`: Auth.tsx, Harnesses.tsx, PillRouter.tsx) and a harness's API
   // provider (class "hx-sel", Auth.tsx) pass no `fault` today: checked below. One that starts to
   // must say the fault ink at its own weight (a `[data-fault]` rule in `--u-fault`, which this guard lets through).
@@ -545,7 +543,7 @@ test("the exempt selects never pass fault, wherever they are drawn", () => {
   assert.deepEqual(bad, [], `if this select can wait on a fault, raise its fault rule too:\n${bad.join("\n")}`);
 });
 
-test("a fault passed at an exempt select is caught: Harnesses.tsx, Auth.tsx, the assistant, Inbox history, LChoice, one hop down", () => {
+test("a fault passed at an exempt select is caught: Harnesses.tsx, Auth.tsx, Inbox history, LChoice, one hop down", () => {
   const caught = (edits) => {
     const tsx = new Map(TSX);
     for (const [f, edit] of Object.entries(edits)) tsx.set(f, edit(tsx.get(f) ?? ""));
@@ -558,7 +556,6 @@ test("a fault passed at an exempt select is caught: Harnesses.tsx, Auth.tsx, the
   };
   const add = (jsx) => (src) => src + `\nexport function Probe() {\n  return ${jsx};\n}\n`;
   assert.ok(caught({ "settings/Auth.tsx": onTag("Select", "hx-sel") }).some((b) => b.startsWith("settings/Auth.tsx")), "Auth.tsx's hx-sel");
-  assert.ok(caught({ "assistant/parts.tsx": onTag("Select", "asel") }).some((b) => b.includes('"asel"')), "the assistant's asel");
   assert.ok(caught({ "asks/InboxHistory.tsx": onTag("Select") }).some((b) => b.includes('"ih-sel"')), "Inbox history's ih-sel");
   assert.ok(caught({ "settings/Auth.tsx": onTag("SelectIn") }).length, "a SelectIn");
   assert.ok(caught({ "settings/PillRouter.tsx": add(`<div class="u-set-models"><div class="stf"><Select value="" options={[]} fault onChange={() => {}} /></div></div>`) }).length, "a direct <Select fault> in .u-set-models .stf");
@@ -581,7 +578,7 @@ test("a fault passed at an exempt select is caught: Harnesses.tsx, Auth.tsx, the
   );
   // A forwarder that sets an exempt class itself: its caller's tag does not say the class, and is caught by it all the
   // same, one forwarder down or two, whichever comes first in the source.
-  for (const cls of ["asel", "hx-sel", "ih-sel"]) {
+  for (const cls of ["hx-sel", "ih-sel"]) {
     const inner = `export function ProbeInner(props) {\n  return <Select class="${cls}" value="" options={[]} fault={props.fault} onChange={() => {}} />;\n}\n`;
     const outer = `export function ProbeOuter(props) {\n  return <ProbeInner fault={props.fault} />;\n}\n`;
     const wrap = (src) => ({ "probe/Wrap.tsx": () => src });

@@ -95,6 +95,7 @@ async fn assistant_threads(hub: &Hub, owner: &MemberId) -> (ThreadId, ThreadId) 
         name: Some("Maya".into()),
         contact: None,
         confirm_preapproval: false,
+        preapproval: None,
         messages: Vec::new(),
         change_access: false,
     };

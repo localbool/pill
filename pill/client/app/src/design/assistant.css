@@ -155,8 +155,13 @@
 .aflag dt{color:var(--text-2)}
 .aflag dd{min-width:0;margin:0;overflow-wrap:anywhere}
 .aflag dd>span{white-space:nowrap}
-.aflag dd.alost{color:var(--fault)}
+/* A place chosen there (Requests.tsx `claimLost`): a control on the flag, as its buttons are, its label level with it. */
+.aflag .sel.pd-sel.asel>select{background:var(--surf)}
+.aflag dl:has(:is(.asel,.btn)){row-gap:8px}
+.aflag dt:has(+dd :is(.asel,.btn)){align-self:center}
 .aflag dl+.aacts{margin-top:12px}
+/* Under a finger that control and the buttons are 36px drawn in 44px: the clear 4px of each is part of the 12 between. */
+@media (pointer:coarse){.aflag dl:has(:is(.asel,.btn))+.aacts{margin-top:4px}}
 .asafe{display:grid;grid-template-columns:18px minmax(0,1fr);gap:10px;align-items:start;margin-top:12px;padding:12px 14px;border-radius:12px;background:var(--step);text-wrap:pretty}
 .asafe .ic,.aflag .ic{width:18px;height:18px;margin-top:1px}
 .arpo{display:grid;gap:8px;margin-top:12px}
@@ -382,7 +387,7 @@
 .apd .ainp:focus-visible{background:color-mix(in srgb,var(--text) 9%,var(--fld));outline:2px solid var(--text);outline-offset:1px}
 /* The wiring select's words' room and chevron by the words' own direction (logical), as the capabilities' below, so
    right to left (a `dir` attribute or a CSS `direction`) the chevron sits in the 32px at the start-side end. */
-.apd .awir .sel.pd-sel.asel>select{--fld:var(--step);width:100%;height:36px;padding-block:0;padding-inline:14px 32px;border:0;border-radius:999px;background:var(--fld);color:var(--text);font:var(--t-ui);field-sizing:fixed}
+.apd .awir .sel.pd-sel.asel>select{--fld:var(--step);width:100%;height:36px;padding-block:0;padding-inline:14px 32px;border:0;border-radius:999px;background:var(--fld);font:var(--t-ui);field-sizing:fixed}
 .apd .awir .sel.pd-sel.asel>.ic{inset-inline:auto 12px}
 /* Hover and focus as the fields have them: a deeper step, never r5c-polish's dimming (opacity .84). */
 .apd :is(.awir,.acapl) .sel.pd-sel.asel>select:hover:not(:disabled){background-color:color-mix(in srgb,var(--text) 5%,var(--fld));opacity:1}

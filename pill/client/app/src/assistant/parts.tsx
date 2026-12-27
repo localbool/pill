@@ -117,6 +117,8 @@ export function Sel(props: {
   placeholder?: string;
   /** A saved value no longer offered, kept as a disabled option so it is still said. */
   missing?: { value: string; name: string };
+  /** Something is off until it is chosen: its placeholder is in the fault colour (`Select`'s `fault`, ruling 47). */
+  fault?: boolean;
 }): JSX.Element {
   let arrowed = false;
   let waiting: string | null = null;
@@ -137,6 +139,7 @@ export function Sel(props: {
       groups={props.groups}
       placeholder={props.placeholder}
       missing={props.missing}
+      fault={props.fault}
       onKeyDown={(e) => {
         if (e.key.startsWith("Arrow") || e.key === "Home" || e.key === "End" || e.key === "PageUp" || e.key === "PageDown") arrowed = true;
         else if (e.key === "Enter" && waiting !== null) void send(e.currentTarget, waiting);
@@ -321,6 +324,8 @@ export const PLACES_WORDS = {
   failed: "Places did not load.",
   none: "Add a sandbox provider or a machine in Places first.",
   choose: "Choose",
+  another: "Choose another",
+  add: "Add a place",
   manage: "Manage in Places",
   unset: "Choose where it runs.",
 } as const;
@@ -525,13 +530,14 @@ function HiveMindChoice(props: { value: HiveMind; who: string; onPick: (v: HiveM
  * to offer, what to add first. `placesReady` tells the callers when Approve and Pre-approve may act. `compact` (the
  * Pre-approve sheet): the heading and "Manage in Places" share one row, no line under the heading, the picker full width.
  */
-export function WhereItRuns(props: { name: string; value: string | null; groups: TargetGroup[]; onPick: (v: string) => Commit; heading?: string; disabled?: boolean; live?: boolean; loading?: boolean; failed?: boolean; onRetry?: () => void; /** One row of the phone's foot: its name, the picker, and at most one line under it. */ row?: boolean; /** The heading and Manage in Places on one row, the picker full width under them. */ compact?: boolean; /** The places and nodes, to name a saved place Places no longer offers (`live` only). */ places?: readonly Row[]; nodes?: readonly Row[]; /** The hub's own machine, by node id (`machineLabel`). */ localNode?: string | null }): JSX.Element {
-  const state = () => placesState(props.groups.length, props.loading, props.failed);
+export function WhereItRuns(props: { name: string; value: string | null; groups: TargetGroup[]; onPick: (v: string) => Commit; heading?: string; disabled?: boolean; live?: boolean; loading?: boolean; /** The machines and places are not all read yet: a saved place not found, or none to offer, is still loading, never said to be gone. */ unread?: boolean; failed?: boolean; onRetry?: () => void; /** One row of the phone's foot: its name, the picker, and at most one line under it. */ row?: boolean; /** The heading and Manage in Places on one row, the picker full width under them. */ compact?: boolean; /** The places and nodes, to name a saved place Places no longer offers (`live` only). */ places?: readonly Row[]; nodes?: readonly Row[]; /** The hub's own machine, by node id (`machineLabel`). */ localNode?: string | null }): JSX.Element {
+  const lost = () => (props.live ? missingTarget(props.value, props.groups, props.places, props.nodes, props.localNode) : undefined);
+  const state = () => placesState(props.groups.length, props.loading || (!!props.unread && (!props.groups.length || !!lost())), props.failed);
   const id = `${props.name}-sel`;
   const known = () => !!props.value && props.groups.some((g) => g.items.some((t) => t.value === props.value));
   // A stored place Places no longer offers: where it is changed at once (`live`), kept and said (its node's name, else
   // "No longer available") until another is picked; elsewhere it reads "Choose", never a blank.
-  const missing = () => (props.live && state() === "ready" ? missingTarget(props.value, props.groups, props.places, props.nodes, props.localNode) : undefined);
+  const missing = () => (state() === "ready" ? lost() : undefined);
   const manage = () => (
     <button type="button" class="btn ghost amng" onClick={() => openSystem("Places")}>
       {PLACES_WORDS.manage}

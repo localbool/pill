@@ -241,6 +241,7 @@ fn contact_conversation(w: &mut World) -> ThreadId {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            preapproval: None,
             messages: Vec::new(),
             change_access: false,
         }),

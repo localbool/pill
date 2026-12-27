@@ -180,6 +180,7 @@ async fn contact(hub: &Hub, owner: &MemberId, place: &pill_proto::PlaceId, name:
         name: Some(name.into()),
         contact: None,
         confirm_preapproval: false,
+        preapproval: None,
         messages: Vec::new(),
         change_access: false,
     };
