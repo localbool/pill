@@ -1076,3 +1076,65 @@ fn no_lease_outlasts_the_longest_one() {
     let held = w.item(&item).claim.expect("claimed");
     assert_eq!((held.thread, held.lease_until), (filer, w.now + MAX_ITEM_LEASE_MS));
 }
+
+/// A claim's holder is named in a refusal only to a caller that sees it,
+/// as its reads of the item name one: once the holder is moved behind a
+/// sealed wall, still holding its claim, a claim, a renewal, a close, a
+/// drop and a thread started on the item all say only that another thread
+/// holds it, its state left out too, and still not to retry. A peer it
+/// sees, and the member, are told who.
+#[test]
+fn a_claims_holder_is_named_only_to_a_caller_that_sees_it() {
+    let mut w = World::new();
+    let (text, _, other) = setup(&mut w);
+    let launch = w.item(&text).project.expect("in a project");
+    // In a workspace role: a project's own role stays in its project.
+    let editor = w.role("Editor", |_| {});
+    let writer = w.thread_in(&launch, &editor, "Visiting writer");
+    let secret = w.project("The merger");
+    let vault: CompartmentId = made(&w.ok(w.member(), serde_json::from_value(serde_json::json!({ "name": "compartment.create", "args": { "name": "Vault", "sealed": true } })).unwrap()));
+    w.ok(w.member(), serde_json::from_value(serde_json::json!({ "name": "project.set_compartment", "args": { "project": secret, "compartment": vault } })).unwrap());
+    w.ok(World::agent(&writer), claim(&text, None));
+    let held = w.item(&text).claim.expect("claimed");
+    let (until, epoch) = (held.lease_until, held.epoch);
+    let mut started = new_thread(Some(&launch), "Takes it");
+    started.parent = Some(ThreadParent { thread: other.clone(), parent_as: ParentAs::Helper });
+    started.claim_item = Some(text.clone());
+    let close = |epoch: Option<u64>| -> Command { serde_json::from_value(serde_json::json!({ "name": "item.close", "args": { "item": text, "epoch": epoch, "proof": { "kind": "manual", "note": "Done" } } })).unwrap() };
+    let drop: Command = serde_json::from_value(serde_json::json!({ "name": "item.drop", "args": { "item": text, "note": "No longer needed" } })).unwrap();
+
+    for seen in [true, false] {
+        if !seen {
+            w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: writer.clone(), project: Some(secret.clone()) }));
+            assert_eq!(w.item(&text).claim.as_ref(), Some(&held), "the premise: it holds its claim still, behind the wall");
+        }
+        let who = if seen { writer.to_string() } else { "another thread".to_owned() };
+        let only = if seen { format!("{writer}, which holds the claim,") } else { "the thread that holds the claim".to_owned() };
+        let taken = if seen {
+            format!("{text} is claimed by {writer} (idle, dispatched manual) until {until}. Do not retry; take another item or thread_ask_peer {writer}")
+        } else {
+            format!("{text} is claimed by another thread until {until}. Do not retry; take another item")
+        };
+        let renewing = format!("not allowed: only {only} or its helper renews it; naming a thread or leaving `thread` out does not change that");
+        let stale = format!("a stale run: {who} holds this item now (claim {epoch}); newer work is never overwritten");
+        let over = format!("a stale run: claim 1 of this item is over; {who} holds it now (claim {epoch})");
+        for (what, command, words) in [
+            ("claim", claim(&text, None), &taken),
+            ("start a thread on it", Command::ThreadCreate(started.clone()), &taken),
+            ("renew", renew(&text, None), &renewing),
+            ("close", close(None), &stale),
+            ("close an earlier claim", close(Some(1)), &over),
+            ("drop", drop.clone(), &stale),
+        ] {
+            let refused = w.refused(World::agent(&other), command);
+            assert_eq!(refused.to_string(), *words, "{what}, seen: {seen}");
+            assert_eq!(serde_json::to_string(&refused).unwrap().contains(writer.as_str()), seen, "{what}, seen: {seen}: {refused:?}");
+        }
+        // The member is told who, whichever side it is on.
+        let refused = w.refused(w.member(), claim(&text, Some(&other)));
+        assert!(matches!(&refused, Rejected::ClaimConflict { holder, .. } if *holder == writer), "{refused:?}");
+        let refused = w.refused(w.member(), renew(&text, Some(&other)));
+        assert_eq!(refused.to_string(), format!("{writer} holds the claim"));
+        assert_eq!(w.item(&text).claim.as_ref(), Some(&held), "the holder's claim is untouched");
+    }
+}
