@@ -604,9 +604,60 @@ async fn a_late_try_leaves_an_ask_made_since_the_agent_took_the_link_in() {
     }
 }
 
+/// #80465 Minor 2: a yes to a newer ask, not used yet as the hub's late try
+/// takes the link down: what was asked by the time the member spoke ends with
+/// it, that yes does not. The agent's call on it is never passed over in
+/// silence, and puts the card out as soon as it says to. So for *Keep in-app
+/// only*, and for a yes taken back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_try_leaves_a_newer_yes_not_used_yet() {
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-late-try-newer-yes", clock.clone()).await;
+    for undone in [false, true] {
+        let atlas = project(&s, if undone { "Undone" } else { "Kept" }).await;
+        let worker = thread(&s, Some(&atlas), "Worker").await;
+        let yes = asked(&s, &worker, "card_create", stat("Payroll")).await;
+        answer(&s, &yes, "allow_once").await;
+        let made = call(&s, &worker, "card_create", merge(stat("Payroll"), json!({ "approval": yes }))).await.unwrap();
+        let card = made["card"]["id"].as_str().unwrap().to_owned();
+        clock.advance(1_000);
+        let older = asked(&s, &worker, "card_update", json!({ "card": card, "expires_in_days": 30 })).await;
+        let keep = asked(&s, &worker, "card_update", json!({ "card": card, "expires_in_days": 60 })).await;
+        clock.advance(1_000);
+        let db = take_downs_refused(&s.hub.config);
+        if undone {
+            take_back(&s, &yes).await;
+        } else {
+            answer(&s, &keep, "in_app_only").await;
+        }
+        tried_and_failed(&s);
+        assert!(is_public(&s, &card), "the first try failed");
+        clock.advance(1_000);
+        let longer = json!({ "card": card, "no_expiry": true });
+        let newer = asked(&s, &worker, "card_update", longer.clone()).await;
+        answer(&s, &newer, "allow_once").await;
+        db.execute_batch("DROP TRIGGER refused").unwrap();
+        none_tried_again(&s);
+        assert!(!is_public(&s, &card), "down at a later try (undone: {undone})");
+        assert_eq!(ask_row(&s, &older).await.state, pill_proto::ask::AskState::Withdrawn, "asked before he spoke");
+        assert!(spent(&s, &older).await && !spent(&s, &newer).await, "undone: {undone}");
+        let down = kept_card(&s, &card).version;
+        let on_it = merge(longer, json!({ "approval": newer }));
+        let told = call(&s, &worker, "card_update", on_it.clone()).await.unwrap_err();
+        assert!(told.contains("is not used yet") && told.contains("`visibility: public_link`"), "{told}");
+        assert_eq!(kept_card(&s, &card).version, down, "nothing changed");
+        assert!(!spent(&s, &newer).await);
+        call(&s, &worker, "card_update", merge(on_it, json!({ "visibility": "public_link" }))).await.unwrap();
+        assert!(is_public(&s, &card) && spent(&s, &newer).await);
+        assert_eq!(kept_card(&s, &card).expires_at, None, "on the terms he allowed");
+    }
+}
+
 /// #79709 Minor 3: an *Always* whose place among those blanket approval
-/// stands on could not be told as it turned it on is looked at again, with no
-/// other answer to set that off: taken back meanwhile, it goes off.
+/// stands on could not be told as it turned it on is to be looked at again,
+/// by a try of its own, before any other answer sets one off. Taken back
+/// meanwhile, that answer's own try fails too and waits beside it: once both
+/// are carried out, neither the link nor blanket approval is left on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_always_not_checked_as_it_was_kept_is_checked_again() {
     let s = start("cards-always-unchecked").await;
@@ -629,10 +680,10 @@ async fn an_always_not_checked_as_it_was_kept_is_checked_again() {
     .unwrap();
     let made = call(&s, &worker, "card_create", merge(stat("Plan"), json!({ "approval": ask }))).await.unwrap();
     let card = made["card"]["id"].as_str().unwrap().to_owned();
-    tried_and_failed(&s);
+    assert_eq!(pill_hub::cards::tries_waiting(&s.hub.way), 1, "its own, with no answer heard since");
     assert!(is_public(&s, &card) && blanket_on(&s, &atlas).await, "made, and turned on");
     take_back(&s, &ask).await;
-    heard().await;
+    wait("the answer's own try, beside it", SOON, || (pill_hub::cards::tries_waiting(&s.hub.way) == 2).then_some(()));
     assert!(is_public(&s, &card) && blanket_on(&s, &atlas).await, "nothing carried out yet");
     db.execute_batch(&format!("DROP TRIGGER unread; UPDATE card_approval SET used_by = CAST(used_by AS TEXT) WHERE ask = '{ask}'; UPDATE card_approval SET always_given = NULL WHERE ask = '{early}'")).unwrap();
     none_tried_again(&s);
@@ -1731,19 +1782,18 @@ async fn stopped_with_blanket_left_on(s: Started, project: &ProjectId, worker: &
 }
 
 /// #79709 Minor 1: a hub that starts while the approvals about cards cannot
-/// be listed (one damaged card, of any project) turns off a blanket approval
-/// taken back all the same, and lists them again later.
+/// be listed (one whose id is not read, of any project) turns off a blanket
+/// approval taken back all the same, and lists them again later.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn blanket_approval_taken_back_goes_off_at_a_start_that_cannot_list_the_approvals() {
     let clock = std::sync::Arc::new(ManualClock::at(T0));
     let s = start_on("cards-start-unlisted", clock.clone()).await;
     let (atlas, borealis) = (project(&s, "Atlas").await, project(&s, "Borealis").await);
     let (worker, other) = (thread(&s, Some(&atlas), "Worker").await, thread(&s, Some(&borealis), "Other").await);
-    let damaged = allowed_once(&s, &other).await;
+    let unread = allowed_once(&s, &other).await;
     let (_scratch, config, owner, card) = stopped_with_blanket_left_on(s, &atlas, &worker).await;
     let db = cards_db(&config);
-    let of_damaged = format!("WHERE id = (SELECT used_by FROM card_approval WHERE ask = '{damaged}')");
-    db.execute_batch(&format!("CREATE TABLE whole AS SELECT body FROM card {of_damaged}; UPDATE card SET body = 'damaged' {of_damaged}")).unwrap();
+    assert_eq!(db.execute("UPDATE card_approval SET ask = CAST(ask AS BLOB) WHERE ask = ?1", [&unread]).unwrap(), 1);
     let cards = pill_hub::cards::Cards::open(&config.data.join("cards"), None, None, clock.clone()).unwrap();
     assert!(cards.store().asked_about_cards().is_err() && cards.store().always_in(Some(&atlas)).is_ok(), "the premise");
     drop(cards);
@@ -1752,9 +1802,33 @@ async fn blanket_approval_taken_back_goes_off_at_a_start_that_cannot_list_the_ap
     blanket_turns(&s, &atlas, false).await;
     tried_and_failed(&s);
     assert!(is_public(&s, &card), "its link waits for the list");
-    db.execute_batch(&format!("UPDATE card SET body = (SELECT body FROM whole) {of_damaged}")).unwrap();
+    db.execute_batch("UPDATE card_approval SET ask = CAST(ask AS TEXT) WHERE typeof(ask) = 'blob'").unwrap();
     none_tried_again(&s);
     assert!(!is_public(&s, &card));
+}
+
+/// #80465 Minor 1: one damaged card, of any project, holds up no other's
+/// answer: what the hub missed while it was stopped is carried out at its
+/// start, with nothing left to try again. Mended, that card is as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_damaged_card_holds_up_no_other_answer_at_a_start() {
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-start-damaged", clock.clone()).await;
+    let (atlas, borealis) = (project(&s, "Atlas").await, project(&s, "Borealis").await);
+    let (worker, other) = (thread(&s, Some(&atlas), "Worker").await, thread(&s, Some(&borealis), "Other").await);
+    allowed_once(&s, &other).await;
+    let early = kept_titled(&s, "Early");
+    let (_scratch, config, owner, card) = stopped_with_blanket_left_on(s, &atlas, &worker).await;
+    let db = cards_db(&config);
+    db.execute_batch(&format!("CREATE TABLE whole AS SELECT body FROM card WHERE id = '{early}'; UPDATE card SET body = 'damaged' WHERE id = '{early}'")).unwrap();
+    let hub = Hub::start(config, clock).await.unwrap();
+    let s = Started { _scratch, hub, owner };
+    blanket_turns(&s, &atlas, false).await;
+    wait("the link, down", SOON, || (!is_public(&s, &card)).then_some(()));
+    heard().await;
+    assert_eq!(pill_hub::cards::tries_waiting(&s.hub.way), 0, "nothing left to try again");
+    db.execute_batch(&format!("UPDATE card SET body = (SELECT body FROM whole) WHERE id = '{early}'")).unwrap();
+    assert!(is_public(&s, &early), "what he allowed stands");
 }
 
 /// #79709 Minor 2: while a project's blanket approval cannot be turned off,
