@@ -36,7 +36,7 @@ mod integration_sessions;
 pub(crate) mod item;
 mod notifications;
 mod outward;
-mod sidebar_page;
+pub(crate) mod sidebar_page;
 pub(crate) mod vault;
 pub(crate) mod decision;
 pub(crate) mod assistant_note;
@@ -769,6 +769,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::SidebarPageReportError(a) => sidebar_page::report_error(ctx, a),
         C::SidebarPageStoreSet(a) => sidebar_page::store_set(ctx, a),
         C::SidebarPageDatasetPut(a) => sidebar_page::dataset_put(ctx, a),
+        C::SidebarPageSetBadge(a) => sidebar_page::set_badge(ctx, a),
         C::HubSidebarPageCalled(a) => sidebar_page::called(ctx, a),
         C::DeliverableRegister(a) => deliverable::register(ctx, a),
         C::DeliverableCommitRevision(a) => deliverable::commit_revision(ctx, a),

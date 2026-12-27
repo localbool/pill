@@ -153,6 +153,17 @@ pub(super) struct ContextRead {
     cross: Option<pill_record::CrossProjectPulse>,
 }
 
+/// How long `thread`'s turn waits for a part of its optional context: `most`,
+/// but for a test's thread that waits it out (`prep_gate::wait_out`).
+#[cfg_attr(not(test), allow(unused_variables))]
+fn context_wait(thread: &ThreadId, most: Duration) -> Duration {
+    #[cfg(test)]
+    if prep_gate::waits_out(thread) {
+        return prep_gate::WAITED_OUT;
+    }
+    most
+}
+
 /// [`turn_context_read`] of `read` on the shared readers, a few at once
 /// (`room`, [`PULSES_AT_ONCE`]), waited for at most
 /// [`TURN_CONTEXT_RUN_BUDGET`] in all.
@@ -162,7 +173,7 @@ async fn bounded_context_read<T: Send + 'static>(record: &Record, room: Arc<toki
     let bounded = async {
         let Ok(room) = room.acquire_owned().await else { return Err(crate::record::RecordError::Stopped) };
         record
-            .read_within_wait(TURN_CONTEXT_READ_BUDGET, move |store| {
+            .read_within_wait(context_wait(thread, TURN_CONTEXT_READ_BUDGET), move |store| {
                 // Its room is its reader's: given back once the read is over,
                 // though nobody waits for it any more.
                 let _room = room;
@@ -172,7 +183,7 @@ async fn bounded_context_read<T: Send + 'static>(record: &Record, room: Arc<toki
             })
             .await
     };
-    match tokio::time::timeout(TURN_CONTEXT_RUN_BUDGET, bounded).await {
+    match tokio::time::timeout(context_wait(thread, TURN_CONTEXT_RUN_BUDGET), bounded).await {
         Ok(read) => turn_context_read(thread, what, read),
         Err(_) => {
             eprintln!("pill-hub: turn context read not done after {} ms for {thread}; proceeding without {what}", TURN_CONTEXT_RUN_BUDGET.as_millis());
@@ -204,7 +215,7 @@ async fn read_context(record: Record, room: Arc<tokio::sync::Semaphore>, transcr
         // What its other conversations said a moment ago is on disk before
         // it is read, so it is told however recent. Never waited for long.
         if crate::assistant_pulse::may_be_told(&row, on_assistant) {
-            let _ = tokio::time::timeout(PULSE_FLUSH_MOST, transcripts.flush()).await;
+            let _ = tokio::time::timeout(context_wait(&row.id, PULSE_FLUSH_MOST), transcripts.flush()).await;
         }
         bounded_context_read(&record, room.clone(), &row.id, "its project pulse and relevance", move |store| {
             let current = |thread: &mut Thread| as_a_reader_sees(&transcripts, thread);
@@ -694,7 +705,8 @@ impl TurnHops {
 
 /// For tests alone: holds what a thread's turn is prepared with on its
 /// reader once it is read, as a slow read would be, until let go; its
-/// pulse's read the same; and fails looks at its row.
+/// pulse's read the same; fails looks at its row; and has its turns wait
+/// their optional context out.
 #[cfg(test)]
 pub(crate) mod prep_gate {
     use std::collections::HashMap;
@@ -714,6 +726,12 @@ pub(crate) mod prep_gate {
 
     static GATES: Mutex<Option<HashMap<String, Gate>>> = Mutex::new(None);
     static UNREADABLE: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
+    static WAIT_OUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// How long a turn that waits its context out waits for each part of it:
+    /// its flush and its read together under what a turn is prepared in
+    /// (`PREP_MOST`).
+    pub(super) const WAITED_OUT: Duration = Duration::from_secs(10);
 
     pub(crate) struct Held {
         name: String,
@@ -742,6 +760,17 @@ pub(crate) mod prep_gate {
     /// How many looks at `thread`'s row are still to fail.
     pub(crate) fn unreadable_left(thread: &pill_proto::ThreadId) -> usize {
         UNREADABLE.lock().unwrap().as_ref().and_then(|left| left.get(thread.as_str()).copied()).unwrap_or(0)
+    }
+
+    /// From here on `thread`'s turns wait their optional context out, where
+    /// a hub's would go without it past its budget: for a test of what that
+    /// context says, which a machine slow for a moment would else fail.
+    pub(crate) fn wait_out(thread: &pill_proto::ThreadId) {
+        WAIT_OUT.lock().unwrap().push(thread.to_string());
+    }
+
+    pub(super) fn waits_out(thread: &pill_proto::ThreadId) -> bool {
+        WAIT_OUT.lock().unwrap().iter().any(|kept| kept == thread.as_str())
     }
 
     pub(super) fn fails(thread: &pill_proto::ThreadId) -> bool {

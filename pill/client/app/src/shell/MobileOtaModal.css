@@ -1,0 +1,47 @@
+/* The app's own update, ready to swap in (`MobileOtaModal.tsx`): the kit's sheet, held by its tone alone. No hairline
+   and no shadow: the scrim and one tone step part it from the page. It holds a title and its two buttons, so it is no
+   wider and no taller than they need. */
+html[data-u-at] .u-sheet.u-sheet-in.mota {
+  width: min(336px, calc(100% - 32px));
+  box-shadow: none;
+}
+html[data-u-at="phone"] .u-sheet.u-sheet-in.mota {
+  width: 100%;
+}
+html[data-u-at] .mota > .u-sheet-h {
+  min-height: 0;
+  padding: 20px 20px 0;
+}
+html[data-u-at="phone"] .mota > .u-sheet-h {
+  padding: 12px 16px 0;
+}
+/* Empty but for why Update did not take: no room of its own. */
+html[data-u-at] .mota > .u-sheet-b {
+  padding-block: 0;
+}
+/* The pair fills the window on a tablet, one width each, so Update now, Updating and Try again never move them. A
+   finger's button is painted 36 in its 44 (settings2.css's pills, the kit's too): 4 of the room round them is their own. */
+html[data-u-at] .mota > .u-sheet-f {
+  padding: 16px 20px;
+}
+html:not([data-u-at="phone"]) .mota > .u-sheet-f > .u-btn {
+  flex: 1 1 0;
+  justify-content: center;
+  min-width: 0;
+}
+html[data-u-at="phone"] .mota > .u-sheet-f {
+  padding: 16px 16px 4px;
+}
+.mota .mota-said {
+  align-items: center;
+  padding-top: 8px;
+  color: var(--u-text);
+}
+.mota .mota-said > .u-ic {
+  flex: none;
+  margin-top: 0;
+}
+/* The same in Settings, on a line of its own under the buttons. */
+.us-acts > .mota-wait {
+  flex-basis: 100%;
+}

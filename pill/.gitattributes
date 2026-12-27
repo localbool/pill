@@ -9,3 +9,4 @@
 # build, and `npm run build` under CI) refuses it until that is committed.
 client/app/src/settings/integrations/roster.gen.ts merge=union linguist-generated=true
 client/app/src/settings/integrations/icons.gen.ts merge=union linguist-generated=true
+client/app/src/views/brandIcons.gen.ts merge=union linguist-generated=true

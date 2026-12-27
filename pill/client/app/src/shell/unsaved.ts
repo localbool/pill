@@ -6,12 +6,18 @@
 // update reloads the page by itself only when there is none of these; else
 // the "Update ready" banner waits for the person.
 
-const holds = new Set<symbol>();
+/**
+ * What a reload would throw away: a file or a message still on its way out, which ends by itself; a message that could
+ * not be sent, which waits for the person (Retry, Edit, Cancel); or words and edits not saved.
+ */
+export type Unsaved = "sending" | "unsent" | "edit";
 
-/** Something on screen a reload would lose: held until the returned function is called. */
-export function holdReload(): () => void {
+const holds = new Map<symbol, () => Unsaved>();
+
+/** Something on screen a reload would lose: held until the returned function is called. `what` is asked each time. */
+export function holdReload(what: () => Unsaved = () => "edit"): () => void {
   const key = Symbol("unsaved");
-  holds.add(key);
+  holds.set(key, what);
   return () => void holds.delete(key);
 }
 
@@ -57,7 +63,18 @@ if (typeof document !== "undefined") {
 
 /** Whether a reload now would lose something. */
 export function unsaved(): boolean {
-  if (holds.size) return true;
+  return holds.size > 0 || editing();
+}
+
+/** What a reload now would lose: none, one kind, or several. */
+export function unsavedKinds(): ReadonlySet<Unsaved> {
+  const kinds = new Set([...holds.values()].map((what) => what()));
+  if (editing()) kinds.add("edit");
+  return kinds;
+}
+
+/** Words typed into a field of the page and not kept, or a part of it that says so. */
+function editing(): boolean {
   if (typeof document === "undefined") return false;
   if (document.querySelector("[data-unsaved]")) return true;
   for (const el of typed) {

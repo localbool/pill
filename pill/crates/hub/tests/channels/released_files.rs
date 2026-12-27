@@ -394,6 +394,37 @@ impl Remote {
         words
     }
 
+    /// The node takes a thread's turn, as a real one does, and what waited
+    /// behind its message is steered into it: everything the thread was
+    /// told, nothing waiting on it any more and each of `files` sent.
+    async fn delivered(&mut self, thread: &ThreadId, files: &[&str]) -> Vec<String> {
+        let deadline = tokio::time::Instant::now() + QUICK;
+        let turn = loop {
+            let turn = self.frames.iter().find_map(|frame| match frame {
+                HubFrame::StartTurn(turn) if &turn.thread == thread => Some(turn.id.clone()),
+                _ => None,
+            });
+            if let Some(turn) = turn {
+                break turn;
+            }
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let frame = self.node.next(left).await.unwrap_or_else(|why| panic!("no turn for {thread}: {why}"));
+            self.frames.push(frame);
+        };
+        self.node.applied(&turn).await;
+        loop {
+            let told = self.told(thread).await;
+            let (row, _) = self.client.thread(thread.as_str());
+            let waiting = row["queued"].as_array().map_or(0, Vec::len);
+            // Off the queue as the record steers it, on its way to the node
+            // until its frame comes.
+            if waiting == 0 && files.iter().all(|file| told.iter().any(|words| words.contains(&format!("\"{file}\"")))) {
+                return told;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "{waiting} still wait on {thread}, told {told:?}: {}", row["queued"]);
+        }
+    }
+
     async fn close(self) {
         drop(self.client);
         self.node.close().await;
@@ -508,7 +539,7 @@ async fn a_contact_run_in_a_vm_on_a_remote_hub_has_their_files_fetched_for_their
     // opened: it is there. (A released held message still says its files
     // were not opened when it was released, before they are fetched: the
     // record's words, `reduce::assistant::release`.)
-    let told = r.told(&talk).await;
+    let told = r.delivered(&talk, &["now-notes.txt"]).await;
     live_never_unopened(&told, &["now-notes.txt"]);
     r.close().await;
 }
@@ -562,7 +593,7 @@ async fn a_bound_group_run_in_a_vm_on_a_remote_hub_has_its_files_fetched_once_ap
     let work: ThreadId = work.parse().unwrap();
     // Refused by the staging grant: on no message of that thread.
     r.refused(&work, &named(&kept, "mine-notes.txt").id, "his file in the group, for a thread of work").await;
-    let told = r.told(&talk).await;
+    let told = r.delivered(&talk, &["mine-notes.txt", "hers-notes.txt"]).await;
     live_never_unopened(&told, &["mine-notes.txt", "hers-notes.txt"]);
 
     // Blocked: nothing more of it is fetched, though the owner's own file

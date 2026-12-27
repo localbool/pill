@@ -282,6 +282,15 @@ impl Ops {
             self.node.stand.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out })).await;
         }
     }
+
+    /// The record has the job running, as its node said: a stop that comes
+    /// before ends it where it waits, never sent to the node.
+    fn wait_job_running(&mut self, job: &JobId) {
+        wait("the job, running in the record", QUICK, || {
+            let rows = self.client.get("rows", json!({ "kind": "job" }));
+            rows.as_array()?.iter().map(|r| &r["row"]).any(|row| row["id"] == job.as_str() && row["state"] == "running").then_some(())
+        });
+    }
 }
 
 /// 1. A question that does not block, waited on: the answer comes back
@@ -438,6 +447,7 @@ async fn op_cancel_stops_a_running_job_and_says_an_ended_one_as_it_ended() {
     o.run(&asker, "Build it").await;
     let job = o.job(&asker, "sleep 1000").await;
     o.says(&job, vec![JobOutKind::Started]).await;
+    o.wait_job_running(&job);
     let cancel = o.call(&asker, "op_cancel", json!({ "id": job, "reason": "not needed" })).await;
     o.node.take("the stop, sent to the node", QUICK, |frame| matches!(frame, HubFrame::StopJob(stop) if stop.job == job).then_some(())).await;
     o.says(&job, vec![JobOutKind::Ended { exit_code: None, stopped: true }]).await;
@@ -778,6 +788,7 @@ async fn cancel_held(o: &mut Ops) -> (ThreadId, JobId, String) {
     o.run(&asker, "Build it").await;
     let job = o.job(&asker, "sleep 1000").await;
     o.says(&job, vec![JobOutKind::Started]).await;
+    o.wait_job_running(&job);
     let cancel = o.call(&asker, "op_cancel", json!({ "id": job, "reason": "not needed" })).await;
     o.node.take("the stop, sent to the node", QUICK, |frame| matches!(frame, HubFrame::StopJob(stop) if stop.job == job).then_some(())).await;
     (asker, job, cancel)

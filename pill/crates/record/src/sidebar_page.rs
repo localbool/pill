@@ -290,9 +290,11 @@ fn status_order(status: SidebarPageStatus) -> u8 {
     }
 }
 
-/// A page as a list gives it: what tells it apart, no history.
+/// A page as a list gives it: what tells it apart, no history, and its
+/// badge and its own icon where it has them (an SVG by its kind alone: its
+/// text is `sidebar_page.read`'s to give).
 fn listed(page: &SidebarPage) -> Value {
-    json!({
+    let mut said = json!({
         "id": page.id,
         "project": page.project,
         "deliverable": page.deliverable,
@@ -307,7 +309,16 @@ fn listed(page: &SidebarPage) -> Value {
         "last_good_version": page.last_good_version,
         "actions": page.actions.iter().map(|a| a.name.clone()).collect::<Vec<_>>(),
         "updated_at": page.updated_at,
-    })
+    });
+    if let Some(badge) = &page.badge {
+        said["badge"] = json!(badge);
+    }
+    match &page.icon_custom {
+        Some(SidebarPageCustomIcon::Svg { .. }) => said["icon_custom"] = json!({ "kind": "svg" }),
+        Some(own) => said["icon_custom"] = json!(own),
+        None => {}
+    }
+    said
 }
 
 /// `sidebar_page.list`.

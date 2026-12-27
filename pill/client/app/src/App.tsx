@@ -50,6 +50,7 @@ import { hasDraft } from "./drafts";
 import { Composer, VaultPicker, mayAutoFocusPointer } from "./thread/Composer";
 import { UpdateBanner } from "./shell/Update";
 import { UpdatingHub } from "./shell/Updating";
+import { confirmMobileOtaBoot } from "./shell/mobileOtaBoot";
 import { exposeSplitHooks, focusOtherSplitPane, isSplitShortcut, mini, paneFocusKey, splitShown, toggleSplitPane } from "./shell/splitPane";
 import { PriorityDialog } from "./outcome/Priority";
 import { CopyToast } from "./CopyId";
@@ -112,13 +113,14 @@ const ReviewHost = host(() => import("./review/Review"), "ReviewHost");
 const DeliverableOverlayHost = host(() => import("./deliverables/DeliverableOverlay"), "DeliverableOverlayHost");
 const SharedSurfaceHost = host(() => import("./deliverables/sharedSurface"), "SharedSurfaceHost");
 const WhatsNewHost = host(() => import("./shell/WhatsNew"), "WhatsNewHost");
+const MobileOtaHost = host(() => import("./shell/MobileOtaModal"), "MobileOtaHost");
 const SplitWorkspace = host(() => import("./shell/SplitWorkspace"), "SplitWorkspace");
 const MiniActivityPill = host(() => import("./shell/MiniActivityPill"), "MiniActivityPill");
 const LaunchLayer = host(() => import("./craft/LaunchLayer"), "LaunchLayer");
 const ShipHost = host(() => import("./craft/ShipLayer"), "ShipHost");
 // A review build's own, in no other.
 const ReviewBar = later(() => import("./craft/ReviewBar"), "ReviewBar", nothing);
-const SOON = [ThreadPane, SplitWorkspace, Search, GoTo, EntityHoverHost, ContextMenuHost, SharedSurfaceHost, DeliverableOverlayHost, ReviewHost, DismissHost, AskCard, NoticeView, MiniActivityPill, WhatsNewHost, OnboardingHost, NewProjectHost, VaultAddHost, VaultPicker, LaunchLayer, ShipHost, DeliverablePage, Wiki, WikiMoveDialog, HiveReviewModal, Runs, RolesScreen, SettingsHost, SettingsPlace, SettingsSide];
+const SOON = [ThreadPane, SplitWorkspace, Search, GoTo, EntityHoverHost, ContextMenuHost, SharedSurfaceHost, DeliverableOverlayHost, ReviewHost, DismissHost, AskCard, NoticeView, MiniActivityPill, WhatsNewHost, MobileOtaHost, OnboardingHost, NewProjectHost, VaultAddHost, VaultPicker, LaunchLayer, ShipHost, DeliverablePage, Wiki, WikiMoveDialog, HiveReviewModal, Runs, RolesScreen, SettingsHost, SettingsPlace, SettingsSide];
 /** What the first wave draws at an address: the screen, and what stands on it or beside it from the first paint. */
 const FIRST: Partial<Record<Screen["kind"], readonly Part[]>> = {
   // A split put back as it was, its second pane beside the first.
@@ -672,6 +674,8 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
     }),
   );
   onSettled(() => startPressTint());
+  // The iOS / Android app: these screens started, so an update just swapped in is kept.
+  onSettled(() => confirmMobileOtaBoot());
   // Where the desktop shell tells this window to go (a pop-out asked again on another route, "Open in main").
   onSettled(() => usePopoutNavigation((hash) => go(parseHash(hash), { under: null })));
   // ⌘N (Ctrl+N off Apple devices): a new thread, a new discussion in a project (shell/newShortcut.ts).
@@ -922,6 +926,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
           <Show when={!pop}>
             <UpdateBanner />
             <WhatsNewHost />
+            <MobileOtaHost paused={() => sync().gate || appLocked()} />
           </Show>
           <UpdatingHub />
           <CopyToast />

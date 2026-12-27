@@ -6,7 +6,9 @@
 //! and WebP are kept, found by their first bytes, never by what the sender
 //! says, and none larger than [`PICTURE_MOST`].
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use pill_proto::PICTURE_MOST;
 use sha2::{Digest, Sha256};
@@ -14,6 +16,9 @@ use sha2::{Digest, Sha256};
 #[derive(Clone, Debug)]
 pub struct Pictures {
     dir: PathBuf,
+    /// Those kept for commands the record has not answered yet, and for how
+    /// many ([`Pictures::put_for_now`]): each new with them, and none's yet.
+    in_doubt: Arc<Mutex<HashMap<String, usize>>>,
 }
 
 /// A picture as it is kept: its type and its bytes.
@@ -26,7 +31,7 @@ pub struct Picture {
 impl Pictures {
     /// Pictures kept under `dir`, made when the first one is kept.
     pub fn new(dir: PathBuf) -> Pictures {
-        Pictures { dir }
+        Pictures { dir, in_doubt: Arc::default() }
     }
 
     /// Where a picture is kept.
@@ -66,6 +71,48 @@ impl Pictures {
 
     /// Keeps a picture and says where it is and what it is.
     pub fn put(&self, bytes: &[u8]) -> Result<(String, &'static str), String> {
+        let mut in_doubt = self.in_doubt();
+        let kept = self.write(bytes)?;
+        in_doubt.remove(&kept.0);
+        Ok(kept)
+    }
+
+    /// Keeps a picture for a command the record is about to be told, so a
+    /// client that hears of it finds it at once: whether it is new, and to
+    /// be let go of again should the record refuse ([`Pictures::settle`]).
+    /// Nothing here is ever swept, so one a refused command left would stay.
+    pub fn put_for_now(&self, bytes: &[u8]) -> Result<bool, String> {
+        let mut in_doubt = self.in_doubt();
+        let (at, _) = Pictures::check(bytes)?;
+        if !in_doubt.contains_key(&at) && self.path(&at).is_some_and(|path| path.exists()) {
+            return Ok(false);
+        }
+        self.write(bytes)?;
+        *in_doubt.entry(at).or_default() += 1;
+        Ok(true)
+    }
+
+    /// The record's answer to a command a picture was kept for: taken, it
+    /// stays; refused, it goes, unless another command took it or kept it
+    /// meanwhile, or still waits on it.
+    pub fn settle(&self, at: &str, taken: bool) {
+        let mut in_doubt = self.in_doubt();
+        let Some(waiting) = in_doubt.get_mut(at) else { return };
+        *waiting = waiting.saturating_sub(1);
+        if !taken && *waiting > 0 {
+            return;
+        }
+        in_doubt.remove(at);
+        if let (false, Some(path)) = (taken, self.path(at)) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    fn in_doubt(&self) -> MutexGuard<'_, HashMap<String, usize>> {
+        self.in_doubt.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write(&self, bytes: &[u8]) -> Result<(String, &'static str), String> {
         let (at, kind) = Pictures::check(bytes)?;
         let path = self.path(&at).expect("a name of our own is well formed");
         if path.exists() {
@@ -189,6 +236,44 @@ mod tests {
         ] {
             assert_eq!(Pictures::kind_of(bytes), Some(kind));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A picture kept for a command the record then refuses goes again; one
+    /// that was there, that another command took or kept, or that another
+    /// still waits on, stays.
+    #[test]
+    fn a_picture_kept_for_now_goes_with_a_refusal_and_no_other_way() {
+        let dir = std::env::temp_dir().join(format!("pill-pictures-doubt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pictures = Pictures::new(dir.clone());
+        let at = Pictures::at_of(PIXEL);
+        let there = || pictures.get(&at).is_some();
+        // Refused: gone, by a clone of the store too (they share what is in doubt).
+        assert!(pictures.clone().put_for_now(PIXEL).unwrap() && there());
+        pictures.settle(&at, false);
+        assert!(!there());
+        // Two at once: the first refusal leaves it for the second, the last takes it.
+        assert!(pictures.put_for_now(PIXEL).unwrap() && pictures.put_for_now(PIXEL).unwrap());
+        pictures.settle(&at, false);
+        assert!(there());
+        pictures.settle(&at, false);
+        assert!(!there());
+        // Two at once, one taken: it stays whatever becomes of the other.
+        assert!(pictures.put_for_now(PIXEL).unwrap() && pictures.put_for_now(PIXEL).unwrap());
+        pictures.settle(&at, true);
+        pictures.settle(&at, false);
+        assert!(there());
+        // There already: nothing new, and nothing to let go of.
+        assert!(!pictures.put_for_now(PIXEL).unwrap());
+        pictures.settle(&at, false);
+        assert!(there());
+        // Uploaded outright while a command waits on it: kept.
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(pictures.put_for_now(PIXEL).unwrap());
+        pictures.put(PIXEL).unwrap();
+        pictures.settle(&at, false);
+        assert!(there());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

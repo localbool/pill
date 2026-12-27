@@ -187,10 +187,13 @@ export const WARM_ROOT = "/workspace";
 export const MERGE_HOLD_PREFIX = "merge-queue:";
 export const ROSTER_PATH = "pill/client/app/src/settings/integrations/roster.gen.ts";
 export const ICONS_PATH = "pill/client/app/src/settings/integrations/icons.gen.ts";
+export const BRANDS_PATH = "pill/client/app/src/views/brandIcons.gen.ts";
 /** Every file ROSTER_GEN writes: a conflict only among these is resolved by running it again. */
-export const GENERATED_PATHS = Object.freeze([ROSTER_PATH, ICONS_PATH]);
+export const GENERATED_PATHS = Object.freeze([ROSTER_PATH, ICONS_PATH, BRANDS_PATH]);
 export const ROSTER_GEN = "pill/client/app/tools/gen-integrations-roster.mjs";
 export const INTEGRATIONS_PREFIX = "pill/plugins/integrations/";
+/** The marks of the brands no integration carries, which ROSTER_GEN reads too. */
+export const BRAND_ICONS_PREFIX = "pill/client/app/brand-icons/";
 /** The desktop shell's workspace, and the script that writes the git-ignored files its build.rs wants. */
 export const DESKTOP_WORKSPACE = "pill/desktop/Cargo.toml";
 export const DESKTOP_PLACEHOLDERS = "pill/desktop/scripts/placeholders.sh";
@@ -1101,9 +1104,9 @@ export function squashMessage(git, onto, sha) {
   return `${subjects[0]}\n\n${subjects.map((s) => `* ${s}`).join("\n")}`;
 }
 
-/** Whether a change is the integrations' to check and regenerate: a manifest under them, or the roster generator itself. */
+/** Whether a change is the integrations' to check and regenerate: a manifest under them, a brand's mark, or the roster generator itself. */
 export function touchesIntegrations(files) {
-  return files.some((f) => f.startsWith(INTEGRATIONS_PREFIX) || f === ROSTER_GEN);
+  return files.some((f) => f.startsWith(INTEGRATIONS_PREFIX) || f.startsWith(BRAND_ICONS_PREFIX) || f === ROSTER_GEN);
 }
 
 // ---------------------------------------------------------------------------
@@ -1866,6 +1869,8 @@ export const RUNTIME_READS = Object.freeze([
   [".github/workflows/ci.yml", ["crates/harness/tests/harness_contracts.rs"]],
   [".github/workflows/harness-smoke.yml", ["crates/harness/tests/harness_contracts.rs"]],
   [".github/workflows/release.yml", ["crates/harness/tests/harness_contracts.rs"]],
+  // The brands with no integration, held to the marks drawn for them.
+  ["pill/client/app/brand-icons/", ["pill/crates/proto/src/page_icon.rs"]],
   ["pill/client/app/src/onboarding/data.ts", ["pill/crates/hub/tests/walls/local_key_gate.rs"]],
   ["pill/client/app/src/route.ts", ["pill/crates/hub/src/sidebar_page_smoke.rs"]],
   ["pill/client/app/src/settings/briefs.ts", ["pill/crates/plugin/tests/schema_validation.rs"]],

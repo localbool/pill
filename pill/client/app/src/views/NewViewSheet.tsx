@@ -6,7 +6,7 @@ import type { JSX } from "@solidjs/web";
 import { Sheet } from "../kit/Sheet";
 import { Btn } from "../kit/Button";
 import { discussBrief } from "../route";
-import { ViewIcon } from "./SidebarSlot";
+import { ViewIcon } from "./ViewIcon";
 import { STARTERS, newViewBrief, type Starter } from "./briefs";
 
 /** The shapes, each a press to its brief: in the sheet, and in All views while it is empty. */

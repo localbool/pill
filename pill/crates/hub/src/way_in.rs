@@ -318,6 +318,8 @@ struct Settled {
     held: Option<Handed>,
     /// A sidebar page's bytes, written once the record took them.
     staged: Option<crate::sidebar_pages::Staged>,
+    /// A View's icon read from a file, kept as the record is told.
+    page_icon: Option<Vec<u8>>,
     promotion: Option<Promotion>,
     /// The asks it answers, held until the record took (or refused) it.
     answering: Vec<tokio::sync::OwnedMutexGuard<()>>,
@@ -3491,6 +3493,10 @@ impl WayIn {
         // read as it is into `html` first, so it is linted, checked against
         // `expected_sha256` and staged exactly as inline `html` would be.
         Box::pin(self.read_sidebar_page_path(&envelope.actor, &mut envelope.command)).await?;
+        // A View's own icon, once its sender may touch the page: its file
+        // read, its picture found, its brand one there is, its SVG written
+        // again from its shapes alone.
+        let page_icon = Box::pin(self.settle_page_icon(&envelope.actor, &mut envelope.command)).await?;
         // So is a sidebar page's: its bundle linted, its scripts and its
         // datasets checked and hashed off the runtime, the record given
         // their hashes alone; the bytes are written once it took them.
@@ -3667,6 +3673,7 @@ impl WayIn {
             envelope,
             held,
             staged,
+            page_icon,
             promotion,
             answering,
             told_again_as,
@@ -3693,7 +3700,7 @@ impl WayIn {
     /// answered (or refused), up to what `beside` does. Call only through
     /// `record_and_after`.
     async fn record_and_after_unboxed(&self, settled: Settled) -> Result<Taken, Rejected> {
-        let Settled { envelope, held, staged, promotion, answering, told_again_as, may_drop, named_before, removing, rotated_from, direct_applied, minted, forked, rewinding, ask_kept, promoted_now } = settled;
+        let Settled { envelope, held, staged, page_icon, promotion, answering, told_again_as, may_drop, named_before, removing, rotated_from, direct_applied, minted, forked, rewinding, ask_kept, promoted_now } = settled;
         // What the ask an update changes shows of the files kept for asks,
         // before it: what it no longer shows after is noted to be let go.
         // On the heap, as `keep_ask_media` is (`future_sizes`).
@@ -3705,6 +3712,12 @@ impl WayIn {
         let holding = built_on_heap(|| hold_named(&envelope.command)).await;
         let (id, actor, mut command) = (envelope.id.to_string(), envelope.actor.clone(), envelope.command.clone());
         let again = told_again_as.map(|told| Envelope { command: told, ..envelope.clone() });
+        // A View's icon read from a file: kept now, so whoever hears of it
+        // finds it, and let go of below if the record refuses it.
+        let page_icon = match page_icon {
+            Some(bytes) => built_on_heap(|| self.keep_page_icon(bytes)).await?,
+            None => None,
+        };
         // One of them gone already: refused here, never told to the record,
         // and what was kept for the command is let go of below.
         let mut applied = match built_on_heap(|| self.named_still_kept(&id, &command)).await {
@@ -3729,6 +3742,13 @@ impl WayIn {
         if let (Some(again), Err(Rejected::IdReused { .. })) = (again, &applied) {
             command = again.command.clone();
             applied = self.record.apply(again).await;
+        }
+        // A `Rejected::Failed` keeps it, as a fork's copy: the record may have
+        // taken it and lost only its answer.
+        if let Some(at) = page_icon {
+            let taken = !matches!(&applied, Err(why) if !matches!(why, Rejected::Failed { .. }));
+            let pictures = self.pictures.clone();
+            tokio::task::spawn_blocking(move || pictures.settle(&at, taken)).await.map_err(failed)?;
         }
         // Acted on first on the member's direct word, then refused: what the
         // hub did stands with no line of it in the record, so it is said here.
@@ -4942,6 +4962,99 @@ impl WayIn {
         let html = String::from_utf8(bytes).map_err(|_| Rejected::invalid(format!("{} is not UTF-8 text: a View's `index.html` is", path.trim())))?;
         up.html = Some(html);
         Ok(())
+    }
+
+    /// The icon of its own a View or a pin is sent (`custom_icon`), made the
+    /// one the record keeps: a brand is one there is a mark for
+    /// ([`crate::sidebar_pages::brand_icons`]); a picture is one this hub
+    /// keeps; an SVG is written again from its shapes alone
+    /// ([`pill_proto::page_icon_svg`]). A `file` is read from the calling
+    /// thread's own machine, as a View's `path` is
+    /// ([`crate::files::Files::thread_file`]), and becomes one of those two:
+    /// an SVG by its name or its first tag, else a picture by its bytes
+    /// (`picture_upload` is a Hive's; this is any thread's that makes Views).
+    ///
+    /// Nothing is read, looked for or kept for one who may not touch the
+    /// page: the record is asked first, and refuses in its own words, a
+    /// contact's conversation among them. A new picture's bytes are handed
+    /// back, kept only as the record is told ([`WayIn::record_and_after`]),
+    /// so no refusal leaves one behind. Every other command is left as it is.
+    async fn settle_page_icon(&self, actor: &Actor, command: &mut Command) -> Result<Option<Vec<u8>>, Rejected> {
+        use pill_proto::SidebarPageCustomIconInput as Input;
+        if !matches!(command, Command::SidebarPageUpsert(up) if up.custom_icon.is_some()) && !matches!(command, Command::SidebarPageUpdateMeta(meta) if meta.custom_icon.is_some()) {
+            return Ok(None);
+        }
+        // The names alone: a bundle (at most 2 MiB) is not copied to be asked of.
+        let asked = match &*command {
+            Command::SidebarPageUpsert(up) => {
+                let (page, project, home, deliverable, wiki_page) = (up.page.clone(), up.project.clone(), up.home, up.deliverable.clone(), up.wiki_page.clone());
+                Command::SidebarPageUpsert(pill_proto::SidebarPageUpsert { page, project, home, deliverable, wiki_page, ..Default::default() })
+            }
+            other => other.clone(),
+        };
+        let who = actor.clone();
+        match self.record.read(move |store| Ok(store.sidebar_page_icon_target(&who, &asked))).await.map_err(failed)? {
+            Ok(()) => {}
+            Err(pill_record::StoreError::Refused(refused)) => return Err(*refused),
+            Err(why) => return Err(failed(why)),
+        }
+        let (Command::SidebarPageUpsert(pill_proto::SidebarPageUpsert { custom_icon: Some(sent), .. }) | Command::SidebarPageUpdateMeta(pill_proto::SidebarPageUpdateMeta { custom_icon: Some(sent), .. })) = command else {
+            return Ok(None);
+        };
+        if let Input::File { path } = sent {
+            let path = path.trim().to_owned();
+            if path.is_empty() {
+                return Err(Rejected::invalid("name the icon's file in `path`"));
+            }
+            let Actor::Thread { thread } = actor else {
+                return Err(Rejected::invalid("an icon's `file` is read from a thread's own folder: send a `picture` or an `svg`"));
+            };
+            let files = self.files.get().ok_or_else(|| Rejected::invalid("this hub reads no files on its machines yet: send the icon as an `svg`, or a brand"))?;
+            // One named an SVG is read no further than an SVG icon may go.
+            let most = if path.to_ascii_lowercase().ends_with(".svg") { pill_proto::PAGE_ICON_SVG_MOST as u64 } else { pill_proto::PICTURE_MOST };
+            let (name, bytes) = files.thread_file(&self.record, thread, &path, false, most).await.map_err(|why| Rejected::invalid(format!("{path} could not be read: {why}")))?;
+            if !crate::sidebar_pages::is_svg_file(&name, &bytes) {
+                let (at, _) = crate::pictures::Pictures::check(&bytes).map_err(|why| Rejected::invalid(format!("{path}: {why}, or an SVG")))?;
+                *sent = Input::Picture { at };
+                return Ok(Some(bytes));
+            }
+            let svg = String::from_utf8(bytes).map_err(|_| Rejected::invalid(format!("{path} is not UTF-8 text: an SVG is")))?;
+            *sent = Input::Svg { svg };
+        }
+        match sent {
+            Input::Brand { brand } => {
+                let slug = pill_proto::page_icon_brand(brand).map_err(Rejected::invalid)?;
+                if crate::sidebar_pages::brand_icons().binary_search(&slug.as_str()).is_err() {
+                    return Err(Rejected::invalid(format!("there is no brand icon `{slug}`: `sidebar_page_guide` lists them (`brand_icons`). Send its mark as a `file` instead, or leave `custom_icon` out")));
+                }
+                *brand = slug;
+            }
+            Input::Picture { at } => {
+                let named = at.trim().to_owned();
+                *at = named.clone();
+                let pictures = self.pictures.clone();
+                if tokio::task::spawn_blocking(move || pictures.get(&named)).await.map_err(failed)?.is_none() {
+                    return Err(Rejected::invalid("no picture is kept there: send the `file` itself, or the `at` that `picture_upload` answered"));
+                }
+            }
+            Input::Svg { svg } => *svg = pill_proto::page_icon_svg(svg).map_err(Rejected::invalid)?,
+            Input::File { .. } | Input::None => {}
+        }
+        Ok(None)
+    }
+
+    /// Keeps the picture a View's icon was read as, for the command about to
+    /// be told: where it is kept, when it is new and may have to go again
+    /// ([`crate::pictures::Pictures::settle`]).
+    async fn keep_page_icon(&self, bytes: Vec<u8>) -> Result<Option<String>, Rejected> {
+        let pictures = self.pictures.clone();
+        tokio::task::spawn_blocking(move || {
+            let new = pictures.put_for_now(&bytes)?;
+            Ok::<_, String>(new.then(|| crate::pictures::Pictures::at_of(&bytes)))
+        })
+        .await
+        .map_err(failed)?
+        .map_err(Rejected::invalid)
     }
 
     /// A picture sent with `wiki.asset_upload` is kept by the hub

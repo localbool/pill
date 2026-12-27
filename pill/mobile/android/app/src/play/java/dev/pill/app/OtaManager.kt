@@ -170,7 +170,7 @@ internal interface OtaFetcher {
  * says so, and goes back when it does not start. What touches Android's own classes is in [PillOta]; this runs the same on
  * a JVM, where its tests do. `OtaManager.swift` is iOS's. Wiki: architecture/mobile-app/signed-ui-ota.
  *
- * A bundle just put in must call `otaConfirmBoot` within 12 seconds. Until it does, `bootPending` is on disk: the timer goes
+ * A bundle just put in must call `otaConfirmBoot` within 30 seconds. Until it does, `bootPending` is on disk: the timer goes
  * back while the app lives, and the next launch does when it did not.
  */
 internal class OtaManager(
@@ -564,7 +564,11 @@ internal class OtaManager(
     }
 
     companion object {
-        const val BOOT_WINDOW_MS = 12_000L
+        /**
+         * Room for the page's sync engine to fail to open (12 seconds, `START_TIMEOUT_MS`), the one reload the page tries
+         * by itself, and a second try: the page says it started only once its screens are drawn. iOS's is the same.
+         */
+        const val BOOT_WINDOW_MS = 30_000L
         const val SETTLE_MS = 2_000L
         const val CHECK_EVERY_S = 5 * 60L
         const val MAX_BUNDLE = 150L shl 20

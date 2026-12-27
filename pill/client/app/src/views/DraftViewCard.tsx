@@ -8,7 +8,7 @@ import type { JSX } from "@solidjs/web";
 import { Btn } from "../kit/Button";
 import { toast } from "../kit/Toast";
 import { ICON_NAMES } from "../sidebar-pages/icons";
-import { ViewIcon } from "./SidebarSlot";
+import { ViewIcon } from "./ViewIcon";
 import { draftCanPin, draftWord, iconOf, offerOf, titleOf, type ViewOffer, type ViewRow } from "./model";
 import { openView, useViews, useWikiDocState, useWikiSlugs, wikiDocBlocksPin } from "./data";
 import { hideView, pinView } from "./commands";
@@ -51,7 +51,7 @@ function OfferCard(props: { view: ViewRow; offer: ViewOffer }): JSX.Element {
     <Show when={!later()}>
       <section class="vwo" data-view={props.view.id} aria-labelledby={tid()}>
         <span class="vwo-ic" aria-hidden="true">
-          <ViewIcon name={iconOf(props.view, ICON_NAMES)} />
+          <ViewIcon name={iconOf(props.view, ICON_NAMES)} own={props.view.own} />
         </span>
         <span class="vwo-t">
           <span class="vwo-h">
@@ -124,7 +124,7 @@ function DraftCard(props: { view: ViewRow }): JSX.Element {
   return (
     <section class="vwd" data-view={props.view.id} aria-labelledby={tid()}>
       <span class="vwd-ic" aria-hidden="true">
-        <ViewIcon name={iconOf(props.view, ICON_NAMES)} />
+        <ViewIcon name={iconOf(props.view, ICON_NAMES)} own={props.view.own} />
       </span>
       <span class="vwd-t">
         <span class="vwd-n one" id={tid()}>

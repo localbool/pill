@@ -44,7 +44,7 @@ import type { OpenTarget } from "../sidebar-pages/types";
 import { KIT_VERSION } from "../sidebar-pages/types";
 import { viewDiscussion } from "./discuss";
 import { ICON_NAMES } from "../sidebar-pages/icons";
-import { ViewIcon } from "./SidebarSlot";
+import { ViewIcon, viewBadges } from "./ViewIcon";
 import { makeHost, notApproved, readOnlyHost } from "./viewHost";
 import { DataAge, useDatasets } from "./DataAge";
 import { ViewSwitcher } from "./ViewSwitcher";
@@ -52,6 +52,7 @@ import { makeOverlays } from "./HostOverlays";
 import { HistorySheet } from "./HistorySheet";
 import { AboutSheet } from "./AboutSheet";
 import { RenameSheet } from "./RenameSheet";
+import "./icon-choice.css";
 import { MoveSheet } from "./MoveSheet";
 import { DataSourcesSheet } from "./DataSourcesSheet";
 import { SetupHost } from "../settings/integrations/SetupSheet";
@@ -254,6 +255,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     mutation: overlays.mutation,
     open: openTarget,
     discuss: (b) => discussBrief(viewDiscussion(untrack(v), b)),
+    badge: { offered: () => untrack(() => hasFeature("sidebar_view_badges")), now: () => untrack(() => ({ badge: v().badge, rev: v().rev })) },
     needsApproval: (a) => setAsked(a),
     onStop: (s) => stops.push(s),
     onContracts: (c) => (contracts = c),
@@ -706,8 +708,8 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
       backLabel={placeLabel(backTarget() ?? viewsPlace(v().project ?? null), liveNames)}
       titleEnd={
         <>
-          <span class="vw-bar-ic" aria-hidden="true">
-            <ViewIcon name={iconOf(v(), ICON_NAMES)} />
+          <span class={viewBadges() ? "vw-bar-ic is-own" : "vw-bar-ic"} aria-hidden="true">
+            <ViewIcon name={iconOf(v(), ICON_NAMES)} own={v().own} />
           </span>
           <Show when={viewsV2()}>
             <ViewSwitcher id={v().id} project={v().project ?? null} />

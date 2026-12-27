@@ -103,6 +103,7 @@ pub mod mention;
 pub mod node_files;
 pub mod oauth_page;
 pub mod outward;
+pub mod page_icon;
 pub mod decision;
 pub mod session_format;
 pub mod sidebar_page;
@@ -179,6 +180,7 @@ pub use media_render::{CostFigure, MediaCostEstimate, MediaEstimateArgs, MediaPr
 pub use decision::*;
 pub use composer::*;
 pub use skills_mcp::*;
+pub use page_icon::*;
 pub use sidebar_page::*;
 pub use integrations::*;
 pub use agent_browser::*;

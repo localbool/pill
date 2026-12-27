@@ -8,7 +8,7 @@
 // never reads or sends the sidebar model at all. A test holds this file to it (`sidebar-views-s4-host.test.mjs`): no
 // import of the views list, no `postMessage` of its own (the runtime's channel is the only wire into the frame).
 
-import type { HostApi, MenuItem, ConfirmOpts, SelectOpts, OpenTarget, DataQuery, DiscussBrief } from "../sidebar-pages/types";
+import type { BadgeOpts, HostApi, MenuItem, ConfirmOpts, SelectOpts, OpenTarget, DataQuery, DiscussBrief } from "../sidebar-pages/types";
 import { read, send, the } from "../sync";
 import { toast } from "../kit/Toast";
 import { saveFileData } from "../files/download";
@@ -40,6 +40,11 @@ export interface HostDeps {
    * View's project with the brief above the composer, never sent. Left out, a View that asks is told the host offers none.
    */
   discuss?(brief: DiscussBrief): void;
+  /**
+   * This View's own status badge (`pill.badge`): whether the hub keeps them now, and the one it keeps for this View (as
+   * its row has it). Left out, or not offered, a View that sets one is told the host offers none.
+   */
+  badge?: { offered(): boolean; now(): { badge: BadgeOpts | null; rev: number } };
   /** An action its machine's owner has not approved yet was asked to run: the host shows its approval prompt. */
   needsApproval?(action: string): void;
   /** Stops every feed when the View is let go. */
@@ -216,6 +221,60 @@ export function userActive(): boolean {
   return !ua || ua.isActive === true;
 }
 
+/** A badge as one word, so two that say the same are alike; none (or nothing to say) is "". */
+export function badgeSaid(b: BadgeOpts | null | undefined): string {
+  if (!b || (!b.count && !b.icon)) return "";
+  return JSON.stringify([b.tone ?? "attention", b.count || 0, b.icon ?? "", (b.label ?? "").trim()]);
+}
+
+/**
+ * `pill.badge` for one View: sent through its bridge, so it goes as the View itself, to its own row alone.
+ *
+ * One at a time, the newest last: the hub answers a View's calls side by side, so two under way at once could land in
+ * either order. Set again while one is under way, only the newest waits, and every caller hears how that one went.
+ *
+ * The hub notes every call a View makes, so one that says what the badge says already (a View that sets it on every
+ * poll) is not sent. What it says already is told by the row's revision: once the row has come as far as the last
+ * change sent (`revision`, as the hub answered it), the row says it, whoever changed it since; until then, what was
+ * sent does. After one that failed, which may have landed or not, the next is always sent.
+ */
+export function badgeHost(d: HostDeps["badge"], call: (tool: string, args: Record<string, unknown>) => Promise<unknown>): () => HostApi["badge"] {
+  if (!d) return () => undefined;
+  let sent: { said: string; rev: number } | null = null;
+  let unsure = false;
+  let last: Promise<unknown> = Promise.resolve();
+  let next: { badge: BadgeOpts | null; done: Promise<null> } | null = null;
+  const go = async (badge: BadgeOpts | null): Promise<null> => {
+    const said = badgeSaid(badge);
+    const row = d.now();
+    if (!unsure && said === (sent && row.rev < sent.rev ? sent.said : badgeSaid(row.badge))) return null;
+    unsure = true;
+    const answer = (await call("sidebar_page.badge_set", badge ? { badge } : {})) as { revision?: unknown } | null | undefined;
+    // Without its revision there is no telling when the row has it: the next is sent.
+    const rev = Number(answer?.revision);
+    sent = Number.isFinite(rev) ? { said, rev } : null;
+    unsure = !sent;
+    return null;
+  };
+  const put = (badge: BadgeOpts | null): Promise<null> => {
+    if (next) {
+      next.badge = badge;
+      return next.done;
+    }
+    const mine = { badge, done: Promise.resolve(null) as Promise<null> };
+    next = mine;
+    mine.done = last.then(() => {
+      next = null;
+      return go(mine.badge);
+    });
+    last = mine.done.catch(() => {});
+    return mine.done;
+  };
+  const api: HostApi["badge"] = { set: (badge) => put(badge), clear: () => put(null) };
+  // Asked at each call: the hub may be updated, or another one, while the View stays open.
+  return () => (d.offered() ? api : undefined);
+}
+
 /** The host for one mounted View. */
 export function makeHost(d: HostDeps): HostApi {
   const page = () => d.view().id;
@@ -324,8 +383,12 @@ export function makeHost(d: HostDeps): HostApi {
   });
   keep(() => contracts.close());
   d.onContracts?.(contracts);
+  const badge = badgeHost(d.badge, call);
 
   return {
+    get badge() {
+      return badge();
+    },
     ...(d.auth ? { auth: d.auth } : {}),
     call: (tool, args) => call(tool, args),
     data: {

@@ -2040,7 +2040,7 @@ html[data-u-at="phone"] dialog.u-sheet[data-out][data-settled] > .u-sheet-in {
   white-space: nowrap;
   cursor: pointer;
 }
-.u-menu-i > .u-ic {
+.u-menu-i > :is(.u-ic, .u-menu-mark) {
   width: 16px;
   height: 16px;
   color: var(--u-text-2);
@@ -2051,12 +2051,13 @@ html[data-u-at="phone"] dialog.u-sheet[data-out][data-settled] > .u-sheet-in {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* In a menu whose items carry icons, one without (a danger line: "Delete view") keeps the label column. */
-.u-menu:has(.u-menu-i > .u-ic:not(.u-menu-c)) .u-menu-i:not(:has(> .u-ic:not(.u-menu-c))) > .u-menu-l {
+/* In a menu whose items carry icons, one without (a danger line: "Delete view") keeps the label column; one with
+   a drawn mark (`.u-menu-mark`) is on it already. */
+.u-menu:has(.u-menu-i > .u-ic:not(.u-menu-c)) .u-menu-i:not(:has(> :is(.u-ic:not(.u-menu-c), .u-menu-mark))) > .u-menu-l {
   padding-inline-start: 24px;
 }
 /* The phone's sheet of a menu: its icons are 16px with a 12px gap. */
-.u-menu.u-menu-sheet:has(.u-menu-i > .u-ic:not(.u-menu-c)) .u-menu-i:not(:has(> .u-ic:not(.u-menu-c))) > .u-menu-l {
+.u-menu.u-menu-sheet:has(.u-menu-i > .u-ic:not(.u-menu-c)) .u-menu-i:not(:has(> :is(.u-ic:not(.u-menu-c), .u-menu-mark))) > .u-menu-l {
   padding-inline-start: 28px;
 }
 /* Held off the page by its tone and its shadow, never a hairline (rul_01MACWFTBZBF11Q0BDW97AMY11). Windows' forced
@@ -2123,7 +2124,7 @@ dialog.u-sheet.u-menu-sheet .u-sheet-b {
   padding: 0 16px;
   border-radius: 0;
 }
-.u-menu-rows .u-menu-i > .u-ic {
+.u-menu-rows .u-menu-i > :is(.u-ic, .u-menu-mark) {
   width: var(--u-ic);
   height: var(--u-ic);
 }

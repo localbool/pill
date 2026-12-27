@@ -16,6 +16,7 @@ import { plainReason } from "../attach/format";
 import type { InlineCarried, PendingNote, PendingRef } from "../attach/format";
 import { DIRECT_UPLOAD_MIN, UploadStopped, inTurn, pieceBytes, uploadFile } from "../attach/transfer";
 import { holdReload } from "../shell/unsaved";
+import type { Unsaved } from "../shell/unsaved";
 import { announce } from "../shell/Announcer";
 import { attChip, flat, isChip, serialize, spliceDictated } from "./composerModel";
 import type { Chip, Value } from "./composerModel";
@@ -491,6 +492,9 @@ export const takeEditBack = (key: string): void => {
   editBacks.set(next);
 };
 
+/** What its hold on a reload is for: on its way, or failed and waiting for Retry, Edit or Cancel. */
+const heldAs = (item: OutgoingSend) => (): Unsaved => (item.phase() === "error" ? "unsent" : "sending");
+
 /** A message waiting on its files: drawn at once, sent as soon as they are all kept and nothing sent before it waits. */
 export function sendWhenUploaded(input: OutgoingInput): OutgoingSend {
   const phase = cell<Phase>("uploading");
@@ -498,7 +502,7 @@ export function sendWhenUploaded(input: OutgoingInput): OutgoingSend {
   const sendFailed = cell(false);
   for (const h of input.handles) h.owner = "outgoing";
   const item: OutgoingSend = { ...input, id: `ups_${++seq}`, at: Date.now(), phase: phase.get, error: error.get, sendFailed: sendFailed.get };
-  const st: Inner = { item, setPhase: phase.set, setError: error.set, setSendFailed: sendFailed.set, unlisten: [], release: holdReload(), warned: false };
+  const st: Inner = { item, setPhase: phase.set, setError: error.set, setSendFailed: sendFailed.set, unlisten: [], release: holdReload(heldAs(item)), warned: false };
   st.unlisten = input.handles.map((h) => h.listen(() => settleUploads(item.id)));
   if (input.dictation) st.unlisten.push(input.dictation.handle.listen(() => settleUploads(item.id)));
   inner.set(item.id, st);
@@ -616,7 +620,7 @@ async function dispatchNow(id: string): Promise<void> {
   }
   st.setPhase("sending");
   st.setError(null);
-  if (!st.release) st.release = holdReload();
+  if (!st.release) st.release = holdReload(heldAs(item));
   let why: string | null;
   const then: Array<() => void> = [];
   try {
@@ -650,7 +654,7 @@ export function retryOutgoing(id: string): void {
   if (d?.state() === "error") d.retry();
   st.setError(null);
   st.setSendFailed(false);
-  if (!st.release) st.release = holdReload();
+  if (!st.release) st.release = holdReload(heldAs(st.item));
   st.setPhase("uploading");
   settleUploads(id);
 }

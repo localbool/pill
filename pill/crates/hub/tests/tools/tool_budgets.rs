@@ -646,7 +646,9 @@ mod budget {
         // Publish from a file (itm_01MAEJND48VMEW87H25EBHDE8D, 2026-12-22,
         // boat.dev job_01MAF510WQ6FBV8TRJHGXDHTES): `path` and
         // `expected_sha256`, one line each, measured 2542 B.
-        ("sidebar_page_upsert", 2560), // 2542
+        // `custom_icon` (a brand, a file, an SVG or a picture), offered by a
+        // hub that draws it (`Catalog::without_view_badges`). Was 2560.
+        ("sidebar_page_upsert", 3072), // 3039
         // Deliverable outcome linking (#44641, 2026-12-21, boat.dev
         // job_01MACNQ96NNCC4JR5HEPM2TJAC): `outcome`'s one line (link, or
         // move with `deliverable`), measured 2125 B. Was under 2 KB. Step 4
@@ -867,7 +869,9 @@ fn a_worker_is_offered_its_tier_within_its_budget() {
     // 224 since a thread's live subscriptions (`integration_subscribe`,
     // `integration_unsubscribe`, `integration_subscriptions`; +3; deferred,
     // never core, listed by a hub that offers them alone).
-    assert!(worker.len() <= 224, "{} worker tools", worker.len());
+    // 225 since a View's status badge (`sidebar_page_badge_set`; deferred,
+    // never core, listed by a hub that offers `sidebar_view_badges` alone).
+    assert!(worker.len() <= 225, "{} worker tools", worker.len());
     assert!(WORKER_TOOLS.contains(&"project_check_in_state") && worker_names_of(&worker).contains("project_check_in_state"));
     for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }] {
         assert!(allowed("project_check_in_state", &caller) && !listed("project_check_in_state", &caller), "deferred for {caller:?}");
@@ -1406,9 +1410,18 @@ mod ceilings {
     // 604_500 -> 606_500.
     // Dismissal-note attachments (`AskWithdraw`'s `note_files` and `note_refs`,
     // #65003): adds ~1_500 B across all 5 tiers.
-    pub const WORKER_BYTES: usize = 232_500;
-    pub const WRITER_TOOLS: usize = 231;
-    pub const WRITER_BYTES: usize = 239_000;
+    // A View's status badge and its own icon (`sidebar_page_badge_set`, +1 to
+    // every tier through `WORKER_TOOLS`, deferred, never core; `custom_icon`
+    // on `sidebar_page_upsert` and `sidebar_page_update_meta`; only on a hub
+    // that offers `sidebar_view_badges`, counted here as the most there is):
+    // worker 225, writer 232, Hive 355, home 557, owner 600. Measured worker
+    // 232_776 B, writer 239_625 B, Hive 393_938 B, home 568_927 B, owner
+    // 613_632 B (`job_01MASH3S7Q5ZDD3ZN48T0V1HDV`), each ceiling to the next
+    // 500 B: 232_500 -> 233_000, 239_000 -> 240_000, 392_000 -> 394_000,
+    // 567_000 -> 569_000, 612_000 -> 614_000.
+    pub const WORKER_BYTES: usize = 233_000;
+    pub const WRITER_TOOLS: usize = 232;
+    pub const WRITER_BYTES: usize = 240_000;
     // `thread_set_auto_settle` (+1 through the Hive's `thread_` prefix; never
     // a worker's or a writer's; deferred, never core, under 1 KB as sent).
     // WB-3F `wiki_split` (`wiki_` prefix, never a worker's, never core):
@@ -1463,8 +1476,9 @@ mod ceilings {
     // `when`'s `integration_trigger` in the three routine tools (#76430):
     // measured 391_859 B (`job_01MAS7M0QDX4DTX7X0Y07WHBWB`); ceiling rises to
     // the next 500 B (389_500 -> 392_000). No worker or writer has them.
-    pub const HIVE_TOOLS: usize = 354;
-    pub const HIVE_BYTES: usize = 392_000;
+    // A View's status badge (+1, see the worker's note): Hive 355.
+    pub const HIVE_TOOLS: usize = 355;
+    pub const HIVE_BYTES: usize = 394_000;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
     // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
@@ -1624,10 +1638,12 @@ mod ceilings {
     // The routine tools' `integration_trigger` (see the Hive's note): home
     // 566_848 B, owner 611_553 B, each to the next 500 B (563_500 -> 567_000,
     // 608_000 -> 612_000).
-    pub const HOME_TOOLS: usize = 556;
-    pub const HOME_BYTES: usize = 567_000;
-    pub const OWNER_TOOLS: usize = 599;
-    pub const OWNER_BYTES: usize = 612_000;
+    // A View's status badge (+1, see the worker's note): home 557, owner 600.
+    // Rebased onto main `053cba86`: home measured 569_029 B -> next 500 B (569_500).
+    pub const HOME_TOOLS: usize = 557;
+    pub const HOME_BYTES: usize = 569_500;
+    pub const OWNER_TOOLS: usize = 600;
+    pub const OWNER_BYTES: usize = 614_000;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its

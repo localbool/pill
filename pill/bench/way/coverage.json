@@ -3882,6 +3882,12 @@
         "A1.sidebar.view-signins"
       ]
     },
+    "sidebar_page_badge_set": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Offered only where the hub draws Views' badges (`sidebar_view_badges` is Redpill), so a bench world on the public track refuses it. To be mapped to a scenario when the feature is Stable."
+    },
     "sidebar_page_call": {
       "kind": "read",
       "core": null,

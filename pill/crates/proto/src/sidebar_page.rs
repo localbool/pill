@@ -33,6 +33,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::deliverable::DeliverableSource;
+use crate::page_icon::{SidebarPageCustomIcon, SidebarPageCustomIconInput};
 use crate::ids::{DeliverableId, MemberId, Millis, NodeId, ProjectId, SidebarPageEntryId, SidebarPageId, ThreadId, WikiPageId};
 use crate::rank::Rank;
 use crate::rows::Revision;
@@ -141,13 +142,17 @@ pub const SIDEBAR_PAGE_CONSOLE_LINE_MOST: usize = 500;
 pub const SIDEBAR_PAGES_MOST: i64 = 200;
 /// The longest note a version carries, in characters.
 pub const SIDEBAR_PAGE_NOTE_MOST: usize = 200;
+/// The most a page's badge counts to. A sidebar says `99+` past 99.
+pub const SIDEBAR_PAGE_BADGE_COUNT_MOST: u32 = 999_999;
+/// The longest label a page's badge carries, in characters.
+pub const SIDEBAR_PAGE_BADGE_LABEL_MOST: usize = 80;
 /// The key a page's diagnostics are kept under.
 pub const SIDEBAR_PAGE_DIAGNOSTICS_KEY: &str = "diagnostics";
 
 /// What a page sends as itself ([`crate::Actor::Page`], "via page"),
 /// never as the member viewing it: a message to a thread, a thread or a
-/// discussion started, a board post, reply or reaction, and the outcome
-/// verbs agents send too. Every other command a page
+/// discussion started, a board post, reply or reaction, the outcome
+/// verbs agents send too, and its own badge. Every other command a page
 /// sends goes as the member, or is refused (`sidebar_page_bridge`).
 pub const SIDEBAR_PAGE_SENDS: &[&str] = &[
     "thread.send",
@@ -162,6 +167,7 @@ pub const SIDEBAR_PAGE_SENDS: &[&str] = &[
     "outcome.park",
     "outcome.resume",
     "ask.raise",
+    "sidebar_page.badge_set",
 ];
 
 /// The icons a page may wear: a curated set of stroke icons the host draws.
@@ -236,6 +242,33 @@ impl SidebarPageStatus {
             SidebarPageStatus::Archived => "archived",
         }
     }
+}
+
+/// How loud a page's badge is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarPageBadgeTone {
+    /// Something waits on the owner: a filled pill, as the Inbox's.
+    #[default]
+    Attention,
+    /// A quiet total: plain digits, as the Wiki's.
+    Neutral,
+}
+
+/// A page's status badge, at the end of its row on the sidebar.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SidebarPageBadge {
+    #[serde(default)]
+    pub tone: SidebarPageBadgeTone,
+    /// At most 999999; drawn as `99+` past 99.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    /// One of the guide's `icons`, in an `attention` badge alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// What it counts, for its tooltip and screen readers: at most 80 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// What an action's script runs in.
@@ -461,6 +494,13 @@ pub struct SidebarPage {
     pub title: String,
     /// One of [`SIDEBAR_PAGE_ICONS`].
     pub icon: String,
+    /// Its own icon, drawn in place of `icon`: a brand's mark, a picture or
+    /// an SVG. `icon` stays beside it for whatever does not read this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_custom: Option<SidebarPageCustomIcon>,
+    /// Its status badge; none on a pin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<SidebarPageBadge>,
     #[serde(default)]
     pub layout: SidebarPageLayout,
     pub rank: Rank,
@@ -844,6 +884,9 @@ pub struct SidebarPageUpsert {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// Over `icon`: a `brand` (`github`), a `file` (`path`, an SVG or picture), an `svg`, a kept `picture` (`at`); `none` drops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_icon: Option<SidebarPageCustomIconInput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<SidebarPageLayout>,
     /// One pre-bundled `index.html`, 2 MiB at most.
@@ -895,6 +938,9 @@ pub struct SidebarPageUpdateMeta {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// Over `icon`: a `brand` (`github`), a `file` (`path`, an SVG or picture), an `svg`, a kept `picture` (`at`); `none` drops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_icon: Option<SidebarPageCustomIconInput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<SidebarPageLayout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -965,6 +1011,15 @@ pub struct SidebarPageStoreSet {
     // would put the type's after them, past what a tool's schema keeps.
     #[serde(default, skip_serializing_if = "SidebarPageStoreScope::is_page")]
     pub scope: SidebarPageStoreScope,
+}
+
+/// `sidebar_page.badge_set`: a View's status badge set, or cleared.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SidebarPageSetBadge {
+    pub page: SidebarPageId,
+    /// Left out: cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<SidebarPageBadge>,
 }
 
 /// `sidebar_page.dataset_put`: fill a page's named dataset, or say an attempt failed.
@@ -1333,6 +1388,34 @@ pub fn sidebar_page_icon(text: &str) -> Result<String, String> {
     } else {
         Err(format!("`{icon}` is not one of the page icons: {}", SIDEBAR_PAGE_ICONS.join(", ")))
     }
+}
+
+/// A page's badge, checked, as it is kept; none where it says nothing (no
+/// count, or 0, and no icon), which clears it. A `neutral` badge is digits
+/// alone; an `attention` one digits, an icon or both. Its label is one line,
+/// without [`is_invisible`] characters.
+pub fn sidebar_page_badge(badge: &SidebarPageBadge) -> Result<Option<SidebarPageBadge>, String> {
+    let icon = badge.icon.as_deref().map(sidebar_page_icon).transpose()?;
+    if icon.is_some() && badge.tone == SidebarPageBadgeTone::Neutral {
+        return Err("a `neutral` badge is a count alone: leave out its `icon`, or make it `attention`".into());
+    }
+    if badge.count.is_some_and(|count| count > SIDEBAR_PAGE_BADGE_COUNT_MOST) {
+        return Err(format!("a badge counts to {SIDEBAR_PAGE_BADGE_COUNT_MOST} at most"));
+    }
+    let label = badge.label.as_deref().map(str::trim).unwrap_or_default();
+    if label.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
+        return Err("a badge's `label` is one line of plain text".into());
+    }
+    let label: String = label.chars().filter(|c| !is_invisible(*c)).collect();
+    let label = label.trim();
+    if label.chars().count() > SIDEBAR_PAGE_BADGE_LABEL_MOST {
+        return Err(format!("a badge's `label` holds at most {SIDEBAR_PAGE_BADGE_LABEL_MOST} characters"));
+    }
+    let count = badge.count.filter(|count| *count > 0);
+    if count.is_none() && icon.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(SidebarPageBadge { tone: badge.tone, count, icon, label: (!label.is_empty()).then(|| label.to_owned()) }))
 }
 
 /// The label a pinned deliverable wears when none is said: its name on one
@@ -2798,6 +2881,8 @@ mod tests {
             slug: "a".into(),
             title: "A".into(),
             icon: SIDEBAR_PAGE_ICON_DEFAULT.into(),
+            icon_custom: None,
+            badge: None,
             layout: SidebarPageLayout::Wide,
             rank: crate::rank::Rank::first(),
             status: SidebarPageStatus::Pinned,
@@ -2972,6 +3057,8 @@ mod tests {
             slug: "board".into(),
             title: "Board".into(),
             icon: "kanban".into(),
+            icon_custom: None,
+            badge: None,
             layout: SidebarPageLayout::Wide,
             rank: Rank::first(),
             status: SidebarPageStatus::Pinned,
@@ -2991,6 +3078,52 @@ mod tests {
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         }
+    }
+
+    #[test]
+    fn a_badge_is_a_count_an_icon_or_both_and_nothing_clears_it() {
+        use SidebarPageBadgeTone::{Attention, Neutral};
+        let badge = |tone, count, icon: Option<&str>| SidebarPageBadge { tone, count, icon: icon.map(str::to_owned), label: None };
+        for kept in [badge(Attention, Some(1), None), badge(Attention, None, Some("inbox")), badge(Attention, Some(SIDEBAR_PAGE_BADGE_COUNT_MOST), Some("bug")), badge(Neutral, Some(12), None)] {
+            assert_eq!(sidebar_page_badge(&kept), Ok(Some(kept.clone())));
+        }
+        for cleared in [badge(Attention, None, None), badge(Attention, Some(0), None), badge(Neutral, Some(0), None), badge(Neutral, None, None)] {
+            assert_eq!(sidebar_page_badge(&cleared), Ok(None), "{cleared:?}");
+        }
+        // Nothing left to count: the icon alone stays.
+        assert_eq!(sidebar_page_badge(&badge(Attention, Some(0), Some("inbox"))), Ok(Some(badge(Attention, None, Some("inbox")))));
+        for refused in [badge(Neutral, Some(3), Some("inbox")), badge(Neutral, None, Some("inbox")), badge(Attention, Some(SIDEBAR_PAGE_BADGE_COUNT_MOST + 1), None), badge(Attention, Some(1), Some("rocket")), badge(Attention, Some(1), Some("github"))] {
+            assert!(sidebar_page_badge(&refused).is_err(), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn a_badges_label_is_one_short_plain_line() {
+        let with = |label: &str| sidebar_page_badge(&SidebarPageBadge { count: Some(2), label: Some(label.into()), ..Default::default() }).map(|kept| kept.unwrap().label);
+        assert_eq!(with("  2 pull requests to decide "), Ok(Some("2 pull requests to decide".into())));
+        assert_eq!(with("   "), Ok(None));
+        assert_eq!(with("safe\u{202E}txt"), Ok(Some("safetxt".into())), "nothing that turns the words after it round");
+        assert_eq!(with(&"é".repeat(80)), Ok(Some("é".repeat(80))));
+        for refused in ["two\nlines", "two\rlines", "a\tb", "a\u{0}b", "a\u{2028}b", &"a".repeat(81)] {
+            assert!(with(refused).is_err(), "{refused:?}");
+        }
+    }
+
+    /// A row from before badges and icons of a page's own reads as it was,
+    /// and one with neither says neither.
+    #[test]
+    fn a_page_with_no_badge_or_icon_of_its_own_is_written_as_before() {
+        let plain = serde_json::to_value(view()).unwrap();
+        assert!(plain.get("badge").is_none() && plain.get("icon_custom").is_none(), "{plain}");
+        assert_eq!(serde_json::from_value::<SidebarPage>(plain).unwrap(), view());
+        let worn = SidebarPage {
+            badge: Some(SidebarPageBadge { count: Some(4), ..Default::default() }),
+            icon_custom: Some(SidebarPageCustomIcon::Brand { brand: "github".into() }),
+            ..view()
+        };
+        let text = serde_json::to_value(&worn).unwrap();
+        assert_eq!((&text["badge"], &text["icon_custom"], &text["icon"]), (&serde_json::json!({ "tone": "attention", "count": 4 }), &serde_json::json!({ "kind": "brand", "brand": "github" }), &serde_json::json!("kanban")));
+        assert_eq!(serde_json::from_value::<SidebarPage>(text).unwrap(), worn);
     }
 
     #[test]

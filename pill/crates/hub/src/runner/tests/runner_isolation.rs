@@ -4421,6 +4421,7 @@ async fn an_assistants_turn_is_told_its_other_chats_and_again_when_its_node_refu
     let (hub, owner, dir) = hub_that_runs("assistant-pulse").await;
     let node = StandIn::connect(&hub, &owner, 1).await;
     let talks = talks(&hub, &owner, &node.node).await;
+    dispatch::prep_gate::wait_out(&talks.mine);
     hub.settle().await;
     let context = |thread: &ThreadId| node.last_start(thread).expect("started").message.context.unwrap_or_default();
     kept(&hub, &node, &talks.rae, "the ferry leaves at nine", Some(133)).await;
@@ -4448,10 +4449,19 @@ async fn an_assistants_turn_is_told_its_other_chats_and_again_when_its_node_refu
     hub.record.hub("end-1".to_owned(), Command::HubTurnEnd(TurnEnd { thread: talks.mine.clone(), turn, how: HowEnded::Completed, reason: None })).await.unwrap();
     kept(&hub, &node, &talks.rae, "make it ten", Some(133)).await;
     say(&hub, &owner, &talks.mine, "and now?").await;
-    node.started(&talks.mine, before + 3).await;
+    let start = node.started(&talks.mine, before + 3).await;
     let told = context(&talks.mine);
     assert!(told.contains(crate::assistant_pulse::DELTA_HEAD) && told.contains("make it ten"), "{told}");
     assert!(!told.contains("leaves at nine"), "{told}");
+
+    // That one refused too: what came since is told again. Its harness holds
+    // the whole by now, so only what was noted as told says so.
+    node.answers(&hub, &start, Some("not now"));
+    node.caught_up(&hub).await;
+    say(&hub, &owner, &talks.mine, "now then?").await;
+    node.started(&talks.mine, before + 4).await;
+    let told = context(&talks.mine);
+    assert!(told.contains(crate::assistant_pulse::DELTA_HEAD) && told.contains("make it ten") && !told.contains("leaves at nine"), "what is new, told again: {told}");
 
     // Home's thread, with all of it going on: nothing.
     let home = resting_thread(&hub, &owner, "Home").await;
@@ -4523,6 +4533,7 @@ async fn a_contact_walled_off_as_a_turn_is_placed_is_in_nothing_it_is_handed() {
     let (hub, owner, dir) = hub_that_runs("assistant-walls-placed").await;
     let node = StandIn::connect(&hub, &owner, 1).await;
     let talks = talks(&hub, &owner, &node.node).await;
+    dispatch::prep_gate::wait_out(&talks.tara);
     hub.settle().await;
     let write = WikiWrite { contact: Some(talks.raes.clone()), slug: "canary-page".into(), title: Some("canary-page".into()), summary: Some("canary-wiki".into()), body: "canary-wiki".into(), ..Default::default() };
     applied_as(&hub, "wiki", &owner, Command::WikiWrite(write)).await;
@@ -4583,6 +4594,7 @@ async fn an_assistants_turn_cut_or_failed_unwritten_is_told_its_other_chats_agai
     let (hub, owner, dir) = hub_that_runs("assistant-pulse-cut").await;
     let node = StandIn::connect(&hub, &owner, 1).await;
     let talks = talks(&hub, &owner, &node.node).await;
+    dispatch::prep_gate::wait_out(&talks.mine);
     hub.settle().await;
     let mine = &talks.mine;
     let context = || node.last_start(mine).expect("started").message.context.unwrap_or_default();

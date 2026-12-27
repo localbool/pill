@@ -899,8 +899,8 @@ const VALID: Record<string, Gen<Json>> = {
   "sidebar_page.unarchive": from(["v1", "v9"]).map((page): Json => ({ page })),
   "sidebar_page.delete": from(["v1", "v9"]).map((page): Json => ({ page })),
   "sidebar_page.update_meta": gen
-    .tuple(from(["v1", "v2", "v9"]), maybe(pword), maybe(from<Json>(["table", "nope"])), maybe(from<Json>(["v1", "v2", "v9"])), maybe(gen.bool()))
-    .map(([page, title, icon, before, home]): Json => withFields({ page, title, icon, before, home })),
+    .tuple(from(["v1", "v2", "v9"]), maybe(pword), maybe(from<Json>(["table", "nope"])), maybe(from<Json>(["v1", "v2", "v9"])), maybe(gen.bool()), maybe(from<Json>([{ kind: "brand", brand: "x" }, { kind: "none" }, { kind: "file", path: "a.svg" }, "x"])))
+    .map(([page, title, icon, before, home, custom_icon]): Json => withFields({ page, title, icon, before, home, custom_icon })),
   "wiki.pin": gen.tuple(from(["rules", "guide", "nope"]), gen.bool()).map(([slug, pinned]): Json => ({ project: "p1", slug, pinned })),
   "wiki.archive": from(["rules", "guide", " guide "]).map((slug): Json => ({ project: "p1", slug })),
   "wiki.unarchive": from(["rules", "guide"]).map((slug): Json => ({ project: "p1", slug })),

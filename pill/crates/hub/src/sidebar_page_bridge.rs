@@ -74,8 +74,8 @@ pub enum Scope {
 ///
 /// None of them speaks as the member to an agent, or carries an authority a
 /// thread would be refused or asked for: a Page's message to a thread, the
-/// threads and discussions it starts, its board posts and its outcome
-/// verbs go as the Page itself (`Actor::Page`, "via page"), never as a
+/// threads and discussions it starts, its board posts, its outcome verbs
+/// and its own badge go as the Page itself (`Actor::Page`, "via page"), never as a
 /// member turn; a pinned wiki page, the rules, and an item a thread or
 /// another member holds, are refused here ([`hold`]).
 pub const COMMANDS: &[(&str, Scope)] = &[
@@ -93,6 +93,7 @@ pub const COMMANDS: &[(&str, Scope)] = &[
     ("outcome.park", Scope::Outcome),
     ("outcome.resume", Scope::Outcome),
     ("ask.raise", Scope::Ask),
+    ("sidebar_page.badge_set", Scope::OwnPage),
     // Sent as the member viewing the page.
     ("wiki.write", Scope::Project),
     ("wiki.flag_stale", Scope::Project),

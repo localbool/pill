@@ -602,7 +602,7 @@ fn a_bridge_call_is_noted_on_the_page_with_its_provenance() {
 
 /// A page's metadata left as it is.
 fn meta(page: &SidebarPageId) -> SidebarPageUpdateMeta {
-    SidebarPageUpdateMeta { page: page.clone(), title: None, icon: None, layout: None, slug: None, project: None, home: false, before: None, after: None }
+    SidebarPageUpdateMeta { page: page.clone(), title: None, icon: None, custom_icon: None, layout: None, slug: None, project: None, home: false, before: None, after: None }
 }
 
 /// A command's arguments with its project named.
@@ -3828,4 +3828,147 @@ fn a_contacts_wiki_doc_renamed_never_touches_a_project_docs_pin() {
     );
     assert!(pin_updates(&renamed).is_empty());
     assert_eq!(page(&w, &pinned), before);
+}
+
+// ---- Status badges, and icons of a page's own ----
+
+fn set_badge(page: &SidebarPageId, badge: Option<SidebarPageBadge>) -> Command {
+    Command::SidebarPageSetBadge(SidebarPageSetBadge { page: page.clone(), badge })
+}
+
+fn count(count: u32) -> SidebarPageBadge {
+    SidebarPageBadge { count: Some(count), ..Default::default() }
+}
+
+#[test]
+fn a_view_wears_a_badge_until_it_is_cleared_and_nothing_else_of_it_changes() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let worker = w.thread(Some(&launch), "Triages");
+    let me = World::agent(&worker);
+    let (id, ..) = page_of(&w.ok(me.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "prs", 1))));
+    let made = page(&w, &id);
+    assert_eq!(made.badge, None);
+
+    w.now += 60_000;
+    let set = w.ok(me.clone(), set_badge(&id, Some(SidebarPageBadge { label: Some(" Pull requests to decide ".into()), icon: Some("git-pull-request".into()), ..count(4) })));
+    let told = events_of(&set.events, EventKind::SidebarPageBadgeSet);
+    assert_eq!(told.len(), 1);
+    assert_eq!((&told[0].detail["badge"]["count"], &told[0].detail["project"]), (&json!(4), &json!(launch)));
+    let now = page(&w, &id);
+    assert_eq!(now.badge, Some(SidebarPageBadge { label: Some("Pull requests to decide".into()), icon: Some("git-pull-request".into()), ..count(4) }));
+    // A badge is no edit of the View: its version, its history and when it
+    // was last updated stay.
+    assert_eq!(SidebarPage { badge: None, rev: made.rev, ..now.clone() }, made);
+
+    // The same again, spaces and all: nothing written, nobody told.
+    let same = w.ok(me.clone(), set_badge(&id, now.badge.clone()));
+    assert!(same.events.is_empty() && page(&w, &id).rev == now.rev);
+    // A new version keeps it; a list gives it.
+    w.ok(me.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "prs", 2)));
+    assert_eq!(page(&w, &id).badge, now.badge);
+    let listed = w.store.sidebar_page_list(&me, &SidebarPageListArgs::default()).unwrap();
+    assert_eq!(listed["pages"][0]["badge"]["count"], 4, "{listed}");
+
+    // Down to nothing: cleared by 0, or by none; cleared again, nothing said.
+    w.ok(w.member(), set_badge(&id, Some(count(1))));
+    assert_eq!(events_of(&w.ok(me.clone(), set_badge(&id, Some(count(0)))).events, EventKind::SidebarPageBadgeSet)[0].detail["badge"], json!(null));
+    assert_eq!(page(&w, &id).badge, None);
+    assert!(w.ok(me.clone(), set_badge(&id, None)).events.is_empty());
+    let listed = w.store.sidebar_page_list(&me, &SidebarPageListArgs::default()).unwrap();
+    assert!(listed["pages"][0].get("badge").is_none(), "{listed}");
+
+    for bad in [SidebarPageBadge { tone: SidebarPageBadgeTone::Neutral, icon: Some("inbox".into()), ..count(2) }, SidebarPageBadge { icon: Some("github".into()), ..count(2) }, count(1_000_000), SidebarPageBadge { label: Some("two\nlines".into()), ..count(2) }] {
+        assert!(matches!(w.refused(me.clone(), set_badge(&id, Some(bad.clone()))), Rejected::Invalid { .. }), "{bad:?}");
+    }
+    assert_eq!(page(&w, &id).badge, None);
+}
+
+/// A badge is set by whoever may change the View, and by the View itself:
+/// its own alone. Any other View, across a wall or not, is not there to it;
+/// a pin wears none.
+#[test]
+fn a_badge_is_its_own_views_and_never_a_pins() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let other = w.project("Other");
+    let member = w.member();
+    let (ours, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "ours", 1))));
+    let (beside, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "beside", 2))));
+    let (theirs, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(publish(Some(&other), "theirs", 3))));
+
+    // Another project's thread.
+    let elsewhere = w.thread(Some(&other), "Elsewhere");
+    assert!(not_found(&w.refused(World::agent(&elsewhere), set_badge(&ours, Some(count(3)))), RowKind::SidebarPage));
+
+    // The View itself.
+    let view = Actor::Page { page: ours.clone(), member: w.owner.clone() };
+    let set = w.ok(view.clone(), set_badge(&ours, Some(count(3))));
+    assert_eq!(events_of(&set.events, EventKind::SidebarPageBadgeSet)[0].detail["by"]["page"], json!(ours));
+    for not_its_own in [&beside, &theirs] {
+        assert!(not_found(&w.refused(view.clone(), set_badge(not_its_own, Some(count(3)))), RowKind::SidebarPage));
+        assert_eq!(page(&w, not_its_own).badge, None);
+    }
+    // Nothing else of itself is the View's to change.
+    assert!(matches!(w.refused(view.clone(), Command::SidebarPageUpdateMeta(SidebarPageUpdateMeta { title: Some("Mine".into()), ..meta(&ours) })), Rejected::NotAllowed { .. }));
+    // Hidden, it runs nothing and sets nothing; its badge is kept for when it is back.
+    w.ok(member.clone(), Command::SidebarPageArchive(SidebarPageOn { page: ours.clone() }));
+    assert!(not_found(&w.refused(view, set_badge(&ours, None)), RowKind::SidebarPage));
+    assert_eq!(page(&w, &ours).badge, Some(count(3)));
+
+    let forecast = deliverable(&mut w, Some(&launch), "Forecast.xlsx", SHEET);
+    let (pinned, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(pin(Some(&launch), &forecast))));
+    assert!(says(&w.refused(member, set_badge(&pinned, Some(count(3)))), "does not support a badge"));
+}
+
+#[test]
+fn a_page_wears_an_icon_of_its_own_beside_its_standard_one() {
+    use SidebarPageCustomIconInput as Input;
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let worker = w.thread(Some(&launch), "Builds");
+    let me = World::agent(&worker);
+    let github = || Input::Brand { brand: "github".into() };
+    let (id, ..) = page_of(&w.ok(me.clone(), Command::SidebarPageUpsert(SidebarPageUpsert { custom_icon: Some(github()), ..publish(Some(&launch), "prs", 1) })));
+    let made = page(&w, &id);
+    assert_eq!((made.icon.as_str(), &made.icon_custom), ("kanban", &Some(SidebarPageCustomIcon::Brand { brand: "github".into() })));
+
+    let wear = |own: Input| Command::SidebarPageUpdateMeta(SidebarPageUpdateMeta { custom_icon: Some(own), ..meta(&id) });
+    // An SVG is kept as its shapes alone.
+    let drawn = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><!-- mine --><path id=\"a\" d=\"M4 4h16\" stroke=\"currentcolor\"/></svg>";
+    w.ok(me.clone(), wear(Input::Svg { svg: drawn.into() }));
+    let Some(SidebarPageCustomIcon::Svg { svg }) = page(&w, &id).icon_custom else { panic!("an SVG") };
+    assert_eq!(svg, "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M4 4h16\" stroke=\"currentColor\"/></svg>");
+    // A list says there is one, never its text.
+    let listed = w.store.sidebar_page_list(&me, &SidebarPageListArgs::default()).unwrap();
+    assert_eq!(listed["pages"][0]["icon_custom"], json!({ "kind": "svg" }), "{listed}");
+    // A rename, or a publish that says nothing of it, leaves it.
+    w.ok(me.clone(), Command::SidebarPageUpdateMeta(SidebarPageUpdateMeta { title: Some("Open PRs".into()), icon: Some("table".into()), ..meta(&id) }));
+    w.ok(me.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "prs", 2)));
+    assert!(matches!(page(&w, &id).icon_custom, Some(SidebarPageCustomIcon::Svg { .. })));
+    // Another icon is no new version.
+    let version = page(&w, &id).version;
+    w.ok(me.clone(), wear(Input::Picture { at: blob(9) }));
+    assert_eq!((page(&w, &id).version, page(&w, &id).icon_custom), (version, Some(SidebarPageCustomIcon::Picture { at: blob(9) })));
+    // Let go: the standard one again.
+    w.ok(me.clone(), wear(Input::None));
+    assert_eq!((page(&w, &id).icon_custom, page(&w, &id).icon.as_str()), (None, "kanban"));
+
+    // What the hub never settled, or could never draw, is refused.
+    for bad in [
+        Input::File { path: "icon.svg".into() },
+        Input::Brand { brand: "Not A Slug".into() },
+        Input::Picture { at: "https://example.com/a.png".into() },
+        Input::Svg { svg: "<svg onload=\"alert(1)\"><path d=\"M0 0\"/></svg>".into() },
+    ] {
+        assert!(matches!(w.refused(me.clone(), wear(bad.clone())), Rejected::Invalid { .. }), "{bad:?}");
+    }
+    assert_eq!(page(&w, &id).icon_custom, None);
+
+    // A pin takes one too, as it is made and after.
+    let forecast = deliverable(&mut w, Some(&launch), "Forecast.xlsx", SHEET);
+    let (pinned, ..) = page_of(&w.ok(me.clone(), Command::SidebarPageUpsert(SidebarPageUpsert { custom_icon: Some(github()), ..pin(Some(&launch), &forecast) })));
+    assert!(page(&w, &pinned).icon_custom.is_some());
+    w.ok(me, Command::SidebarPageUpdateMeta(SidebarPageUpdateMeta { custom_icon: Some(Input::None), ..meta(&pinned) }));
+    assert_eq!(page(&w, &pinned).icon_custom, None);
 }

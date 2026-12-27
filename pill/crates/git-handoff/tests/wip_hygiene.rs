@@ -35,10 +35,15 @@ impl Drop for Dir {
 
 const OWNER: (&str, &str) = ("Pill Owner", "owner@pill.invalid");
 
+/// No upkeep left running behind a command: it would pack a repository's
+/// loose objects and remove their folders while a test reads them.
+const NO_UPKEEP: [&str; 4] = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+
 /// Runs git as a person called `who` would, its output's first line.
 fn sh_as(who: (&str, &str), committer: (&str, &str), dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(["-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", "-c", "protocol.file.allow=always"])
+        .args(NO_UPKEEP)
         .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -56,6 +61,13 @@ fn sh_as(who: (&str, &str), committer: (&str, &str), dir: &Path, args: &[&str]) 
 
 fn sh(dir: &Path, args: &[&str]) -> String {
     sh_as(OWNER, OWNER, dir, args)
+}
+
+/// A bare repository at `at` to push to. Its own config says it does no
+/// upkeep after a push: git hands the other side none of a push's `-c`.
+fn init_bare(at: &Path) {
+    sh(at.parent().unwrap(), &["init", "-q", "--bare", "-b", "main", at.to_str().unwrap()]);
+    sh(at, &["config", "receive.autogc", "false"]);
 }
 
 /// A commit of `file` by `author`, committed by `committer`.
@@ -93,7 +105,7 @@ impl World {
     fn new(what: &str) -> World {
         let tmp = Dir::new(what);
         let bare = tmp.at("origin.git");
-        sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+        init_bare(&bare);
         let dev = tmp.at("dev");
         sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
         sh(&dev, &["checkout", "-q", "-b", "main"]);

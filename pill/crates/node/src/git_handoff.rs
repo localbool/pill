@@ -1118,8 +1118,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// No upkeep left running behind a command: it would pack a repository's
+    /// loose objects and remove their folders while a test reads them.
+    const NO_UPKEEP: [&str; 4] = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+
     fn sh(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git").args(["-c", "user.name=T", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"]).args(args).current_dir(dir).output().unwrap();
+        let out = std::process::Command::new("git").args(["-c", "user.name=T", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"]).args(NO_UPKEEP).args(args).current_dir(dir).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }
@@ -1265,7 +1269,9 @@ mod tests {
         // Same base commit in both: same tree, author, dates.
         let env_commit = |repo: &Path| {
             let out = std::process::Command::new("git")
-                .args(["-c", "user.name=T", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "--amend", "-m", "base", "--date=2000-01-01T00:00:00Z"])
+                .args(["-c", "user.name=T", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false"])
+                .args(NO_UPKEEP)
+                .args(["commit", "-q", "--amend", "-m", "base", "--date=2000-01-01T00:00:00Z"])
                 .env("GIT_COMMITTER_DATE", "2000-01-01T00:00:00Z")
                 .current_dir(repo)
                 .output()

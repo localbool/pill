@@ -3049,6 +3049,18 @@ pub(crate) fn held_queued_id(request: &RequestId, message: &str) -> String {
 /// ([`held_queued_id`]).
 pub(crate) const HELD: &str = "held:";
 
+/// The id the word that a released held message's file has been opened is
+/// queued under, when it waits as a message of its own (its message taken
+/// by a turn already, or being taken by one).
+fn opened_held_id(request: &RequestId, message: &str, part: u32) -> String {
+    format!("{OPENED}{request}:{message}:{part}")
+}
+
+/// How the id of an opened file's own place in the queue starts
+/// ([`opened_held_id`]). Never [`HELD`]: no file joins it, so it waits for
+/// nothing and is steered in, in its turn, as any message of a line is.
+pub(crate) const OPENED: &str = "opened:";
+
 pub(crate) fn set_tier(ctx: &mut Ctx, a: &ContactSetTier) -> R<Output> {
     owner_side(ctx, "changing a contact's access")?;
     let mut contact: Contact = need_reached(ctx, a.contact.as_str(), |ctx, c| open_contact_on(ctx.conn, c))?;
@@ -3506,7 +3518,7 @@ pub(crate) fn attached(ctx: &mut Ctx, a: &AssistantAttached) -> R<Output> {
         }
         None => {
             let opened = QueuedMessage {
-                id: format!("{id}:{}", a.part),
+                id: opened_held_id(&request.id, &a.message, a.part),
                 text,
                 by,
                 at: ctx.now,

@@ -4718,6 +4718,14 @@ impl SqliteStore {
         refusable(crate::sidebar_page::for_call(&self.conn, actor, page))
     }
 
+    /// Whether `actor` reaches the page or the sidebar an upsert or an
+    /// `update_meta` names (`reduce::sidebar_page::icon_target`): refused in
+    /// the record's own words, before the hub reads or keeps anything for
+    /// the page's icon.
+    pub fn sidebar_page_icon_target(&self, actor: &Actor, command: &Command) -> Result<(), StoreError> {
+        self.reading_as(actor, |ctx| reduce::sidebar_page::icon_target(ctx, command))
+    }
+
     /// Every blob a sidebar page or one of its datasets names: what the
     /// hub keeps when it collects the rest.
     pub fn sidebar_page_blobs(&self) -> Result<std::collections::HashSet<String>, StoreError> {

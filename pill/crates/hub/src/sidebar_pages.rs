@@ -679,7 +679,7 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
     match name {
         "sidebar_page.guide" => {
             let _: pill_proto::SidebarPageGuideArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
-            Ok(guide())
+            Ok(guide(with.way.is_none_or(|way| way.offers_feature(VIEW_BADGES_FEATURE))))
         }
         "sidebar_page.list" => {
             let asked: SidebarPageListArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
@@ -806,14 +806,43 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
     }
 }
 
-/// `sidebar_page.guide`: how to build a page, whole.
-fn guide() -> Value {
+/// Views' badges and icons of their own (`pill_proto::features`): where the
+/// hub does not offer them no screen draws either, so neither the guide nor
+/// a tool says anything of them.
+pub const VIEW_BADGES_FEATURE: &str = "sidebar_view_badges";
+
+/// The brands a View's icon may be, sorted: each built-in integration's own
+/// mark, by its folder, and the few no integration carries
+/// ([`pill_proto::PAGE_ICON_BRAND_EXTRAS`]). Read from what this hub was
+/// built with, so a new integration's is here with no list to keep.
+pub fn brand_icons() -> &'static [&'static str] {
+    static BRANDS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    BRANDS.get_or_init(|| {
+        let mut brands: Vec<&'static str> = crate::integrations::built_in_folders().chain(pill_proto::PAGE_ICON_BRAND_EXTRAS.iter().copied()).collect();
+        brands.sort_unstable();
+        brands.dedup();
+        brands
+    })
+}
+
+/// Whether an icon's file is an SVG: by its name, or by how its text begins
+/// (a byte order mark and space passed over). Anything else is held to be a
+/// picture, by its bytes ([`crate::pictures::Pictures::check`]).
+pub fn is_svg_file(name: &str, bytes: &[u8]) -> bool {
+    let named = name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("svg"));
+    let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes).trim_ascii_start();
+    named || text.starts_with(b"<svg") || text.starts_with(b"<?xml")
+}
+
+/// `sidebar_page.guide`: how to build a page, whole (`badges`: whether this
+/// hub offers Views' badges and icons of their own).
+fn guide(badges: bool) -> Value {
     let rules: Vec<Value> = crate::sidebar_page_lint::RULES
         .iter()
         .map(|rule| json!({ "rule": rule, "fix": crate::sidebar_page_lint::fix_of(rule) }))
         .collect();
-    json!({
-        "guide": guide_text(),
+    let mut said = json!({
+        "guide": guide_said(badges),
         "kit": pill_proto::SIDEBAR_PAGE_KIT_VERSION,
         "icons": pill_proto::SIDEBAR_PAGE_ICONS,
         "layouts": ["reading", "wide", "full"],
@@ -832,7 +861,39 @@ fn guide() -> Value {
             "versions_kept": pill_proto::SIDEBAR_PAGE_VERSIONS_KEPT,
         },
         "lint_rules": rules,
-    })
+    });
+    if badges {
+        said["brand_icons"] = json!(brand_icons());
+    }
+    said
+}
+
+/// What [`GUIDE`] says of badges and icons of a View's own, beside the
+/// section `Icons and badges`: each written there once, and left out with
+/// it where the hub does not offer them.
+const BADGES_SAID: [&str; 3] = [
+    "- `pill.badge?.set({ count?, tone?, icon?, label? })` and `pill.badge?.clear()`:",
+    "interface Badge {",
+    "  badge: {\n    set(badge: Badge): Promise<null>;\n    clear(): Promise<null>;\n  };",
+];
+
+/// The guide as this hub gives it: whole, or without a word of badges and
+/// icons of a View's own.
+fn guide_said(badges: bool) -> String {
+    let whole = guide_text();
+    if badges {
+        return whole;
+    }
+    let mut said = match whole.split_once("## Icons and badges\n") {
+        Some((before, rest)) => format!("{before}## {}", rest.split_once("\n## ").map_or("", |(_, after)| after)),
+        None => whole,
+    };
+    for part in BADGES_SAID {
+        if let Some((before, rest)) = said.split_once(part) {
+            said = format!("{before}{}", rest.split_once('\n').map_or("", |(_, after)| after));
+        }
+    }
+    said.replace(", `sidebar_page.badge_set`", "")
 }
 
 /// The guide whole: [`GUIDE`] with what `pill.call` carries written in
@@ -892,6 +953,17 @@ A View is a small tool the member's agents build on demand and pin to a project'
 ## Publish
 `sidebar_page_upsert` with `slug` (kebab-case, unique on its sidebar), `title` (the sidebar label: at most 24 characters, no "Dashboard" suffix, no project name), `icon` (one of `icons`), `layout` (`reading` 760px for forms, `wide` 960px for dashboards and trackers, the default; `full` only for Kanban boards and dense grids) and `html`: one pre-bundled `index.html`, 2 MiB at most, every asset inlined as a `data:` URI, every script and style inline. Publishing the bundle you built and tested? Send its `path` instead (relative, in your folder; absolute, any file your thread may read; a job's pulled file too): it is read byte for byte, never retyped, and `expected_sha256` (its sha256) refuses any other bundle. The same `slug` (or `page`) publishes a new version; it goes live at once. It is linted first: a problem refuses the publish and says the line, the rule and the fix. Rename, re-icon, move or reorder with `sidebar_page_update_meta`; hide with `sidebar_page_archive`; bring back an older version with `sidebar_page_revert` (a new version; history is kept). After a member reports a broken View, read `sidebar_page_diagnostics`, then `sidebar_page_read` with `html: true`, fix and publish again.
 
+## Icons and badges
+- A View's icon leads its row on the sidebar. Pick one that says what the View is for, the first of these that fits:
+  - It is about one outside service or platform (GitHub, X, Linear, Slack, Stripe): that brand's mark, `custom_icon: { kind: "brand", brand: "github" }`, any of `brand_icons`.
+  - It is general work (a board, a budget, a calendar): the standard `icon` that fits, alone.
+  - The member asks for one of their own, or no other fits: a file in your folder, one you have or made, `custom_icon: { kind: "file", path: "icon.svg" }`. A square SVG (under 8 KiB, only shapes and plain paints; `currentColor` follows Dark and Light), PNG, JPEG, GIF or WebP (1 MiB at most). `{ kind: "svg", svg }` sends the SVG's text itself.
+- Say the standard `icon` too: it stands in wherever the other cannot be drawn. `custom_icon: { kind: "none" }` goes back to it. Change either later with `sidebar_page_update_meta`; pinned deliverables and wiki docs take them too.
+- A badge says how much waits in the View without opening it, at the end of its row there and in All views, nowhere else. `sidebar_page_badge_set` sets it from an agent or a routine (`badge: { count: 4, label: "Pull requests to decide" }`), `pill.badge?.set` from the View itself; it stays until it is set again.
+  - `attention` (the default), a filled pill, only for what waits on the member: a `count`, one of `icons`, or both. Count down as they decide, and clear it at 0 (`count: 0`, or `badge` left out).
+  - `neutral`, plain digits, for a total worth seeing that asks nothing.
+  - Leave it off when nothing is worth counting. Past 99 it reads `99+`; `label` says what is counted, in its tooltip and to a screen reader. A pin has none.
+
 ## The canvas
 - The host draws the title bar, the menu and the skeleton; your page starts below them. No `<h1>` (start at `<h2>`), no back button.
 - Wrap content in `<main class="u-page">` (it owns the `--u-gutter`). One vertical scroll: no `100vh`, no `position: fixed`. Put buttons that must stay reachable in `<div class="u-actionbar">`; the host keeps it above the keyboard and safe areas (`--u-kb`, `--u-safe-b`).
@@ -922,6 +994,7 @@ Loaded for you; never link a stylesheet or a font. Colors, type, sizes and radii
 - A `<form>` handles its own `submit` and calls `e.preventDefault()` first: the sandbox never navigates, so a form left to submit does nothing.
 - Host overlays: `pill.menu(items)` (1 to 40 `{ id, label, danger?, disabled? }`; answers the id chosen or null), `pill.confirm({ title, body?, confirm?, danger? })` (answers true or false), `pill.toast(message, { label }?)`, `pill.select({ title?, options: [{ id, label }], multiple? })`, `pill.open({ kind, id })` to open a thread, item, outcome or wiki page in Pill.
 - `pill.clipboard.write(text)` copies (answers true once copied): the frame's origin is opaque, so `navigator.clipboard` always refuses (the lint refuses it too). Call it from the member's own tap, click or key handler: a copy with no user activation behind it (on load, from a timer or a subscription) copies nothing and answers false.
+- `pill.badge?.set({ count?, tone?, icon?, label? })` and `pill.badge?.clear()`: this View's own badge on the sidebar, as Icons and badges says. Set it whenever what waits changes (a set that changes nothing sends nothing). Always write `pill.badge?.set({ … }).catch(() => {})` and `pill.badge?.clear().catch(() => {})`: an app from before badges has no `pill.badge`, and without the `?.` the View would stop there, before `pill.ready()`; and it is refused on a View not pinned yet, in a preview of an earlier version, in a workspace that asks before commands, and by a hub from before badges.
 - `pill.route.get()`, `pill.route.set(params)`, `pill.route.subscribe(cb)`: query parameters in the page's URL.
 - `pill.ready()`; errors are reported for you. A refused call rejects with an `Error` whose `code` says why (`bad_args`, `unsupported`); a `subscribe` without a callback throws `TypeError` at once, and the publish's smoke check refuses a page that throws or leaves a rejection unhandled as it starts.
 
@@ -944,6 +1017,7 @@ interface AuthStatus { connected: boolean; provider: string; scope: AuthScope; k
 type ContractResult = { ok: true; data: Json; rev: string | null } | { ok: false; code: "unavailable" | "unsupported" | "invalid" | "conflict" | "confirmation_required" | "denied" | "rate_limited" | "unknown_outcome"; retryAfterMs?: number };
 interface DataQuery { filter?: Record<string, Json>; sort?: string | string[]; limit?: number; fields?: string[] } // limit 1 to 10000; fields 1 to 64 keys of a whole row
 interface MenuItem { id: string; label: string; danger?: boolean; disabled?: boolean }
+interface Badge { count?: number; tone?: "attention" | "neutral"; icon?: string; label?: string } // count 0 to 999999; label 1 to 80 characters
 interface ChartSpec { type?: "bar" | "stacked-bar" | "line" | "sparkline"; labels?: string[]; series: { name: string; values: (number | null)[]; emphasis?: "primary" | "muted" }[]; renderer?: "svg" | "canvas"; height?: number; unit?: string; decimals?: number; label?: string }
 interface ChartHandle { update(spec: ChartSpec): void; select(index: number | null): void; destroy(): void }
 interface Column { key: string; label: string; prio?: 1 | 2 | 3; num?: boolean; width?: string; decimals?: number }
@@ -1001,6 +1075,10 @@ declare const pill: {
   confirm(opts: { title: string; body?: string; confirm?: string; confirmLabel?: string; danger?: boolean }): Promise<boolean>;
   select(opts: { title?: string; options: { id: string; label: string }[]; multiple?: boolean }): Promise<Json>;
   toast(message: string, action?: { label: string }): Promise<Json>;
+  badge: {
+    set(badge: Badge): Promise<null>;
+    clear(): Promise<null>;
+  };
   discuss(brief: { title: string; subject?: string; kind?: string; facts?: [string, string][]; instruction?: string; prompt?: string; context?: string }): Promise<null>; // in a tap or a key press only: opens a new discussion with Hive on this View's project, the brief prefilled; the member sends it. `context` is accepted but never carried: put what matters in `facts` and `instruction`, which the member sees
   charts: {
     bar(el: Element, spec: ChartSpec): ChartHandle;
@@ -1074,6 +1152,53 @@ mod tests {
             assert!(guide.contains(said), "clipboard: {said}");
         }
         assert!(!guide.to_lowercase().contains("sidebar page "), "a View, never a sidebar page");
+    }
+
+    /// Where the hub offers badges and icons of a View's own, the guide says
+    /// how to pick an icon and when to badge; elsewhere not a word of
+    /// either, and the rest just as it was.
+    #[test]
+    fn the_guide_says_badges_and_icons_only_where_they_are_offered() {
+        let (on, off) = (guide(true), guide(false));
+        let (text, less) = (on["guide"].as_str().unwrap(), off["guide"].as_str().unwrap());
+        for said in ["`custom_icon: { kind: \"brand\", brand: \"github\" }`", "the standard `icon` that fits", "`custom_icon: { kind: \"file\", path: \"icon.svg\" }`", "`sidebar_page_badge_set`", "`pill.badge?.set({ … }).catch(() => {})`", "`pill.badge?.clear().catch(() => {})`", "clear it at 0"] {
+            assert!(text.contains(said), "{said}");
+        }
+        for part in BADGES_SAID {
+            assert_eq!(GUIDE.matches(part).count(), 1, "{part}");
+        }
+        // An older app has no `pill.badge` at all: never taught without `?.`.
+        assert!(!text.contains("pill.badge."), "a View that calls `pill.badge.` stops in an app from before badges");
+        for word in ["badge", "Badge", "custom_icon", "brand_icons"] {
+            assert!(!serde_json::to_string(&off).unwrap().contains(word), "{word}");
+        }
+        for kept in ["## Publish\n", "## The canvas\n", "- `pill.route.get()`", "interface ChartSpec {", "  discuss(brief:", "`ask.raise`, `wiki.write`"] {
+            assert!(less.contains(kept) && text.contains(kept.trim_end_matches("`wiki.write`").trim_end_matches(", ")), "{kept}");
+        }
+        assert!(less.len() < text.len());
+    }
+
+    /// Every brand is one the app draws: each integration's folder and the
+    /// extras, once each, sorted, and none that is no slug.
+    #[test]
+    fn the_brands_are_the_integrations_and_the_extras() {
+        let brands = brand_icons();
+        assert!(brands.windows(2).all(|pair| pair[0] < pair[1]));
+        for brand in ["github", "x", "linear", "slack", "stripe", "youtube", "notion"] {
+            assert!(brands.binary_search(&brand).is_ok(), "{brand}");
+        }
+        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
+        for brand in brands {
+            assert_eq!(pill_proto::page_icon_brand(brand).as_deref(), Ok(*brand));
+            assert!(pill_proto::PAGE_ICON_BRAND_EXTRAS.contains(brand) != plugins.join(brand).join("icon.svg").is_file(), "{brand} has one mark");
+        }
+    }
+
+    #[test]
+    fn an_icons_file_is_an_svg_by_its_name_or_its_words() {
+        assert!(is_svg_file("mark.SVG", b"anything"));
+        assert!(is_svg_file("mark", b"\xef\xbb\xbf \n<svg/>") && is_svg_file("mark.txt", b"<?xml version=\"1.0\"?><svg/>"));
+        assert!(!is_svg_file("mark.png", b"\x89PNG\r\n\x1a\n") && !is_svg_file("svg", b"<html>"));
     }
 
     /// The guide's `record.rows` names exactly the collections the bridge
@@ -1319,6 +1444,7 @@ mod tests {
                 page: "spg_01JD0000000000000000000001".parse().unwrap(),
                 title: Some(title.into()),
                 icon: None,
+                custom_icon: None,
                 layout: None,
                 slug: None,
                 project: None,
@@ -1602,7 +1728,7 @@ mod tests {
 
     #[test]
     fn the_guide_names_every_rule_icon_and_api() {
-        let guide = guide();
+        let guide = guide(true);
         let text = guide["guide"].as_str().unwrap();
         for rule in guide["lint_rules"].as_array().unwrap() {
             assert!(text.contains(rule["rule"].as_str().unwrap()), "{rule}");

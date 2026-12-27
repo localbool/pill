@@ -938,6 +938,7 @@ impl Hub {
             let snippets = way.offers_feature(pill_proto::composer::SYNCED_SNIPPETS_FEATURE);
             let appearance = way.offers_feature(pill_proto::ui_prefs::APPEARANCE_FEATURE);
             let subscriptions = way.offers_feature(integrations::subscriptions::FEATURE);
+            let view_badges = way.offers_feature(sidebar_pages::VIEW_BADGES_FEATURE);
             move |catalog: tools::Catalog| {
                 // Nothing of the Vault password is said where it is not offered.
                 let catalog = if vault_password { catalog } else { catalog.without_vault_password() };
@@ -949,6 +950,8 @@ impl Hub {
                 let catalog = if snippets { catalog } else { catalog.without_synced_snippets() };
                 // Nor of how the app looks, where no screen sets or draws it.
                 let catalog = if appearance { catalog } else { catalog.without_appearance() };
+                // Nor of Views' badges and icons of their own, which no screen draws.
+                let catalog = if view_badges { catalog } else { catalog.without_view_badges() };
                 // Nor are the tools of live subscriptions, where they are not.
                 if subscriptions { catalog } else { catalog.without_integration_subscriptions() }
             }

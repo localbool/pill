@@ -10,10 +10,12 @@ import { Ic } from "../../ui";
 import { LRow } from "../DetailParts";
 import { entryOf, TIER_WORD, tierChip, toolSays } from "./catalog";
 import { INTEGRATION_ICONS } from "./icons.gen";
-import type { IconNode } from "./icons.gen";
+import { IconGlyph } from "./iconGlyph";
 import { parsePluginIcon } from "./iconParse";
 import type { PluginIconDef } from "./iconParse";
 import type { Entry, Fact, Health, Level, RawWay, Tier } from "./types";
+
+export { IconGlyph };
 
 /**
  * The tier, as a chip: Custom, and only Custom. Open source is the rule and says nothing, unless `always`; a vendor's
@@ -60,45 +62,11 @@ const OWN_ICONS: Readonly<Record<IconKind | "blank", string>> = {
   blank: "i-blank",
 };
 
-/** One shape, drawn as the element it names: nothing is ever set as HTML. */
-function Shape(props: { node: IconNode }): JSX.Element {
-  const a = props.node[1];
-  switch (props.node[0]) {
-    case "path":
-      return <path {...a} />;
-    case "rect":
-      return <rect {...a} />;
-    case "circle":
-      return <circle {...a} />;
-    case "ellipse":
-      return <ellipse {...a} />;
-    case "line":
-      return <line {...a} />;
-    case "polyline":
-      return <polyline {...a} />;
-    case "polygon":
-      return <polygon {...a} />;
-  }
-}
-
 /**
  * The mark a row leads with: a custom plugin's own (`svg`, its kept `icon_svg`, where it reads), else a built-in's own
  * (`id`, its catalog id). None: it wears the icon of its `kind` (`OWN_ICONS`).
  */
 const markOf = (id: string | undefined, kind?: IconKind, svg?: string): PluginIconDef | undefined => parsePluginIcon(svg) ?? (kind || !id ? undefined : INTEGRATION_ICONS[id]);
-
-/**
- * An icon's shapes as one `<svg>`, each in its own paint (a brand's colour, or the text's for `currentColor`), on its own
- * grid (`viewBox`, 24 when it says none). Never given `.ic`, whose fill and stroke would wipe a brand's colours. Nothing
- * is ever set as HTML. Decoration: what it stands beside says what it is.
- */
-export function IconGlyph(props: { def: PluginIconDef; class?: string }): JSX.Element {
-  return (
-    <svg class={props.class} viewBox={props.def.viewBox ?? "0 0 24 24"} aria-hidden="true" {...props.def.attrs}>
-      <For each={props.def.nodes}>{(n) => <Shape node={n} />}</For>
-    </svg>
-  );
-}
 
 /**
  * An integration's icon on a soft tile: a brand's own full-colour mark as it is, a monochrome one in the text's colour

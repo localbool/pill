@@ -8,6 +8,8 @@
 // `archived` is "Hidden" on screen, `draft` is a suggestion the member has not pinned yet. Spec: wiki
 // `architecture/sidebar-pages` (sections 3 and 4).
 
+import { ICON_NAMES } from "../sidebar-pages/icons";
+
 /** The icons a View's row may wear: the kit's 24 strokes (`sidebar-pages/icons.ts`), the record's allowlist. */
 export const VIEW_ICON_DEFAULT = "layout-dashboard";
 /** A pinned Deliverable's row icon when its View row names none of its own. */
@@ -65,6 +67,17 @@ export interface ViewContractSlot {
   fallback: "none" | "member_store" | "project_store" | null;
 }
 
+/** A View's or a pin's own icon, in place of the kit's: a brand's mark, a picture the hub keeps, or an SVG. */
+export type ViewOwnIcon = { kind: "brand"; brand: string } | { kind: "picture"; at: string } | { kind: "svg"; svg: string };
+
+/** A View's status badge: what waits on the member (`attention`), or a quiet total (`neutral`, never with an icon). */
+export interface ViewBadge {
+  tone: "attention" | "neutral";
+  count?: number;
+  icon?: string;
+  label?: string;
+}
+
 /** One row of the sidebar as the screens read it: a View, a pinned Deliverable (`deliverable` set) or a pinned Wiki doc (`wiki_page` set). */
 export interface ViewRow {
   id: string;
@@ -74,6 +87,10 @@ export interface ViewRow {
   slug: string;
   title: string;
   icon: string;
+  /** Its own icon, drawn in place of `icon` where the hub keeps those. */
+  own: ViewOwnIcon | null;
+  /** Its status badge; never on a pin. */
+  badge: ViewBadge | null;
   layout: ViewLayout;
   rank: string;
   status: ViewStatus;
@@ -106,6 +123,44 @@ const arr = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? (v.fi
 /** The datasets a list of actions fills, by name. */
 const filledBy = (actions: unknown): string[] => arr(actions).map((a) => s(a.dataset)).filter(Boolean);
 
+/** The icon of its own a row keeps (`icon_custom`), if this app knows its kind. */
+export function ownIconOf(v: unknown): ViewOwnIcon | null {
+  const o = v && typeof v === "object" ? (v as Record<string, unknown>) : null;
+  if (o?.kind === "brand" && s(o.brand)) return { kind: "brand", brand: s(o.brand) };
+  if (o?.kind === "picture" && s(o.at)) return { kind: "picture", at: s(o.at) };
+  if (o?.kind === "svg" && s(o.svg)) return { kind: "svg", svg: s(o.svg) };
+  return null;
+}
+
+/** The badge a row keeps, if it says anything: a count above 0, or one of the kit's icons in an `attention` one. */
+export function badgeOf(v: unknown): ViewBadge | null {
+  const o = v && typeof v === "object" ? (v as Record<string, unknown>) : null;
+  if (!o) return null;
+  const tone = o.tone === "neutral" ? "neutral" : "attention";
+  const count = Math.floor(n(o.count));
+  const icon = tone === "attention" && (ICON_NAMES as readonly string[]).includes(s(o.icon)) ? s(o.icon) : "";
+  if (count < 1 && !icon) return null;
+  return { tone, ...(count >= 1 ? { count } : {}), ...(icon ? { icon } : {}), ...(s(o.label) ? { label: s(o.label) } : {}) };
+}
+
+/** A badge's count as drawn: `1` to `99`, then `99+`; nothing for an icon alone. */
+export const badgeCount = (b: ViewBadge): string => (!b.count ? "" : b.count > 99 ? "99+" : String(b.count));
+
+/** What a badge says beyond its count, to a screen reader: its label, or for an icon with nothing beside it, the icon's name. */
+export const badgeWords = (b: ViewBadge): string => b.label ?? (b.count ? "" : iconWords(b.icon ?? ""));
+
+/** An icon's name as a person reads it: `git-pull-request` is "Git pull request". */
+export const iconWords = (name: string): string => {
+  const w = name.replace(/-/g, " ");
+  return w.charAt(0).toUpperCase() + w.slice(1);
+};
+
+/** What Rename sends for the icon of its own a row had and the one chosen now: nothing for no change. */
+export function ownIconChange(was: ViewOwnIcon | null, now: ViewOwnIcon | null): ViewOwnIcon | { kind: "none" } | null {
+  if (JSON.stringify(was) === JSON.stringify(now)) return null;
+  return now ?? { kind: "none" };
+}
+
 /** A synced `sidebar_page` row as the screens read it; null for anything that is not one. */
 export function viewOf(row: Loose): ViewRow | null {
   if (!row || typeof row !== "object") return null;
@@ -121,6 +176,8 @@ export function viewOf(row: Loose): ViewRow | null {
     slug: s(row.slug),
     title: s(row.title),
     icon: s(row.icon),
+    own: ownIconOf(row.icon_custom),
+    badge: row.deliverable || row.wiki_page ? null : badgeOf(row.badge),
     layout: layout === "reading" || layout === "full" ? layout : "wide",
     rank: s(row.rank),
     status: status === "draft" || status === "archived" ? status : "pinned",

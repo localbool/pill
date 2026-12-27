@@ -30,12 +30,18 @@ struct Started {
 }
 
 async fn start(name: &str, t0: i64) -> Started {
+    start_with(name, t0, None).await
+}
+
+/// A hub told which product features to offer (`PILL_HUB_FEATURES`).
+async fn start_with(name: &str, t0: i64, features: Option<&str>) -> Started {
     let scratch = Scratch::new(name);
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
     let clock = std::sync::Arc::new(ManualClock::at(t0));
     let mut config = Config::at(&data);
     config.tick_ms = 50;
+    config.features_override = features.map(str::to_owned);
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let hub = Hub::start(config, clock).await.unwrap();
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
@@ -1679,4 +1685,266 @@ async fn a_worker_publishes_a_view_from_its_tested_file_byte_for_byte() {
 /// What a refusal says, in words.
 fn said_of(refused: &Value) -> String {
     refused["error"].as_str().map(str::to_owned).unwrap_or_else(|| refused.to_string())
+}
+
+/// A View's own icon, from its thread to the record: a brand there is, a
+/// file read in the thread's folder (an SVG kept as its shapes alone, a
+/// picture kept as an icon's is), a picture the hub keeps, or an SVG said
+/// outright; and none that is not there, runs anything or is no icon. The
+/// member has no folder to read a file from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_gives_its_view_a_brand_a_file_or_an_svg_and_nothing_that_runs() {
+    use pill_hub::pictures::{base64_encode, Pictures};
+    use pill_proto::wire::{FilePiece, NodeFrame};
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, .. } = start_with("sidebar-pages-icon", t0, Some("sidebar_view_badges")).await;
+    let node_id: NodeId = IdGen::new().id(1);
+    let key = "the-key-this-node-was-given";
+    member.done("node.pair", json!({ "id": node_id, "name": "the studio", "public_key": pill_hub::keys::digest(key) }));
+    let project = member.created("project.create", json!({ "name": "Open source" }));
+    let worker = ThreadId::parse(&member.created("thread.create", json!({ "project": project, "title": "Triages", "folder": "/work/triage" }))).unwrap();
+    let (mut node, _) = StandIn::welcomed(&format!("ws://{}", hub.node_address()), node_id.as_str(), key).await;
+    wait("the node, connected", SOON, || (member.get("nodes", json!({}))["nodes"][0]["connected"] == true).then_some(()));
+    let mut client = as_thread(&hub, &worker, t0);
+    let own = || {
+        let record = hub.record.clone();
+        async move { record.read(|store| store.all::<SidebarPage>()).await.unwrap().remove(0).icon_custom }
+    };
+
+    let guide = read(&mut client, "sidebar_page.guide", json!({}));
+    let brands: Vec<&str> = guide["brand_icons"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(brands.contains(&"github") && brands.contains(&"x"), "{brands:?}");
+
+    let made = command(&mut client, "sidebar_page.upsert", json!({ "slug": "prs", "title": "Open PRs", "icon": "git-pull-request", "custom_icon": { "kind": "brand", "brand": "github" }, "html": PAGE }));
+    let page = id_in(&made, "spg_");
+    assert_eq!(own().await, Some(SidebarPageCustomIcon::Brand { brand: "github".into() }));
+
+    // Refused before any machine is asked, and nothing of the View changes.
+    for (icon, why) in [
+        (json!({ "kind": "brand", "brand": "no-such-brand" }), "there is no brand icon"),
+        (json!({ "kind": "picture", "at": format!("sha256:{}", "ab".repeat(32)) }), "no picture is kept there"),
+        (json!({ "kind": "svg", "svg": "<svg><script>alert(1)</script></svg>" }), "is not a shape an icon draws"),
+        (json!({ "kind": "svg", "svg": "<svg onload='alert(1)'><path d='M0 0'/></svg>" }), "may not carry"),
+        (json!({ "kind": "file", "path": "../../etc/passwd" }), "climb"),
+        (json!({ "kind": "file", "path": " " }), "name the icon's file"),
+    ] {
+        let refused = command_refused(&mut client, "sidebar_page.update_meta", json!({ "page": page, "custom_icon": icon }));
+        assert!(refused.contains(why), "{icon}: {refused}");
+    }
+    let refused = command_refused(&mut member, "sidebar_page.update_meta", json!({ "page": page, "custom_icon": { "kind": "file", "path": "icon.svg" } }));
+    assert!(refused.contains("read from a thread's own folder"), "{refused}");
+    assert_eq!(own().await, Some(SidebarPageCustomIcon::Brand { brand: "github".into() }));
+
+    let socket = hub.config.socket.clone();
+    let wear = |path: &str| {
+        let (socket, token) = (socket.clone(), hub.tokens.for_thread(&worker, t0).unwrap());
+        let args = json!({ "page": page, "custom_icon": { "kind": "file", "path": path } });
+        tokio::task::spawn_blocking(move || Client::connect(&socket, json!({ "kind": "thread", "token": token })).cmd("sidebar_page.update_meta", args))
+    };
+    async fn serve(node: &mut StandIn, bytes: &[u8], size: u64) -> String {
+        let order = node.until("the icon's file, read on the node", read_order).await;
+        node.send(&NodeFrame::FilePiece(FilePiece { id: order.id.clone(), path: order.path.clone(), size, base64: Some(base64_encode(bytes)), length: bytes.len() as u64, ..FilePiece::default() })).await;
+        order.path
+    }
+
+    // An SVG file: in its folder, kept as its shapes.
+    let pending = wear("art/mark.svg");
+    let drawn = b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"><title>Mark</title><path d=\"M2 2h12v12z\" fill=\"#0A66C2\"/></svg>";
+    assert_eq!(serve(&mut node, drawn, drawn.len() as u64).await, "/work/triage/art/mark.svg");
+    pending.await.unwrap().expect("an SVG file");
+    assert_eq!(own().await, Some(SidebarPageCustomIcon::Svg { svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"><path d=\"M2 2h12v12z\" fill=\"#0A66C2\"/></svg>".into() }));
+
+    // A picture: kept by its hash, whatever its name says.
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend([7u8; 40]);
+    let pending = wear("art/mark.bin");
+    serve(&mut node, &png, png.len() as u64).await;
+    pending.await.unwrap().expect("a picture file");
+    let at = Pictures::at_of(&png);
+    assert_eq!(own().await, Some(SidebarPageCustomIcon::Picture { at: at.clone() }));
+    // Kept now, so named outright too.
+    command(&mut client, "sidebar_page.update_meta", json!({ "page": page, "custom_icon": { "kind": "none" } }));
+    assert_eq!(own().await, None);
+    command(&mut client, "sidebar_page.update_meta", json!({ "page": page, "custom_icon": { "kind": "picture", "at": at } }));
+
+    // Files that are no icon: one that runs, one that is neither, one too large.
+    for (path, bytes, size, why) in [
+        ("art/evil.svg", &b"<svg><image href=\"https://example.com/a.png\"/></svg>"[..], None, "is not a shape an icon draws"),
+        ("notes.txt", &b"hello"[..], None, "a picture is a PNG"),
+        ("art/huge.png", &png[..], Some(PICTURE_MOST + 1), "over the"),
+    ] {
+        let pending = wear(path);
+        serve(&mut node, bytes, size.unwrap_or(bytes.len() as u64)).await;
+        let refused = said_of(&pending.await.unwrap().unwrap_err());
+        assert!(refused.contains(why), "{path}: {refused}");
+    }
+    assert_eq!(own().await, Some(SidebarPageCustomIcon::Picture { at }));
+}
+
+/// A View sets its own badge through its bridge, as itself; never another
+/// View's, never one that says nothing it may say. An agent sets it with a
+/// tool of its own. On a hub that does not offer badges the guide says
+/// nothing of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_view_badges_its_own_row_alone_through_its_bridge() {
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, owner } = start_with("sidebar-pages-badge", t0, Some("sidebar_view_badges")).await;
+    let project = member.created("project.create", json!({ "name": "Open source" }));
+    let worker = ThreadId::parse(&member.created("thread.create", json!({ "project": project, "title": "Triages" }))).unwrap();
+    let mut client = as_thread(&hub, &worker, t0);
+    let mut view = |slug: &str| SidebarPageId::parse(&id_in(&command(&mut client, "sidebar_page.upsert", json!({ "slug": slug, "title": slug, "html": PAGE })), "spg_")).unwrap();
+    let (prs, other) = (view("prs"), view("other"));
+    let badge_of = |page: &SidebarPageId| {
+        let (record, page) = (hub.record.clone(), page.clone());
+        async move { record.read(move |store| store.find::<SidebarPage>(page.as_str())).await.unwrap().unwrap().badge }
+    };
+    let call = |args: Value| json!({ "page": prs, "version": 1, "tool": "sidebar_page.badge_set", "args": args });
+
+    let set = read(&mut member, "sidebar_page.call", call(json!({ "badge": { "count": 4, "label": "Pull requests to decide" } })));
+    assert_eq!(set["via"], "via page \"prs\" v1", "{set}");
+    assert_eq!(badge_of(&prs).await, Some(SidebarPageBadge { count: Some(4), label: Some("Pull requests to decide".into()), ..Default::default() }));
+    let events = hub.record.read({ let page = prs.clone(); move |store| store.events_of(&RowRef::new(RowKind::SidebarPage, page.to_string()), EventKind::SidebarPageBadgeSet) }).await.unwrap();
+    assert_eq!((events.len(), &events[0].detail["by"]), (1, &json!({ "kind": "page", "page": prs, "member": owner })), "as the View, never as him");
+
+    // Another View is not there to it, and a badge it may not wear is refused.
+    let why = read_refused(&mut member, "sidebar_page.call", call(json!({ "page": other, "badge": { "count": 9 } })));
+    assert!(why.contains(other.as_str()) && badge_of(&other).await.is_none(), "{why}");
+    let why = read_refused(&mut member, "sidebar_page.call", call(json!({ "badge": { "count": 2, "tone": "neutral", "icon": "inbox" } })));
+    assert!(why.contains("a count alone"), "{why}");
+    // Nor may it give itself another name or icon.
+    let why = read_refused(&mut member, "sidebar_page.call", json!({ "page": prs, "version": 1, "tool": "sidebar_page.update_meta", "args": { "page": prs, "custom_icon": { "kind": "brand", "brand": "github" } } }));
+    assert!(why.contains("does not send"), "{why}");
+
+    read(&mut member, "sidebar_page.call", call(json!({})));
+    assert_eq!(badge_of(&prs).await, None, "cleared");
+    command(&mut client, "sidebar_page.badge_set", json!({ "page": prs, "badge": { "count": 12, "tone": "neutral" } }));
+    assert_eq!(badge_of(&prs).await, Some(SidebarPageBadge { tone: SidebarPageBadgeTone::Neutral, count: Some(12), ..Default::default() }));
+
+    let Started { _scratch: _other, hub: plain, member: mut plain_member, .. } = start("sidebar-pages-no-badge", t0).await;
+    let guide = read(&mut plain_member, "sidebar_page.guide", json!({}));
+    assert!(guide.get("brand_icons").is_none() && !guide.to_string().contains("badge"), "a public hub says nothing of badges");
+    drop(plain);
+}
+
+/// Nothing is read, looked for or kept for a View's icon before its sender
+/// may touch the View, and nothing a refused command brought is left: a
+/// worker of another project hears of the View alone, as one not there,
+/// whatever icon it names; a contact's conversation is refused outright; and
+/// a picture read for a change the record then refuses goes again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_icon_is_read_and_kept_only_for_one_who_may_change_the_view() {
+    use pill_hub::pictures::{base64_encode, Pictures};
+    use pill_proto::wire::{FilePiece, NodeFrame};
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, owner } = start_with("sidebar-pages-icon-walls", t0, Some("sidebar_view_badges")).await;
+    let node_id: NodeId = IdGen::new().id(1);
+    let key = "the-key-this-node-was-given";
+    member.done("node.pair", json!({ "id": node_id, "name": "the studio", "public_key": pill_hub::keys::digest(key) }));
+    let project = member.created("project.create", json!({ "name": "Open source" }));
+    let elsewhere = member.created("project.create", json!({ "name": "Elsewhere" }));
+    let mut worker_of = |project: &str, folder: &str| ThreadId::parse(&member.created("thread.create", json!({ "project": project, "title": "Triages", "folder": folder }))).unwrap();
+    let (worker, stranger) = (worker_of(&project, "/work/triage"), worker_of(&elsewhere, "/work/elsewhere"));
+    let (mut node, _) = StandIn::welcomed(&format!("ws://{}", hub.node_address()), node_id.as_str(), key).await;
+    wait("the node, connected", SOON, || (member.get("nodes", json!({}))["nodes"][0]["connected"] == true).then_some(()));
+    let mut client = as_thread(&hub, &worker, t0);
+    let mut publish = |slug: &str| id_in(&command(&mut client, "sidebar_page.upsert", json!({ "slug": slug, "title": slug, "html": PAGE })), "spg_");
+    let (page, _other) = (publish("prs"), publish("taken"));
+    let pictures = Pictures::new(hub.config.data.join("pictures"));
+    let picture = |fill: u8| [&b"\x89PNG\r\n\x1a\n"[..], &[fill; 40]].concat();
+    let kept = pictures.put(&picture(1)).unwrap().0;
+    let send = |thread: &ThreadId, name: &'static str, args: Value| {
+        let (way, actor) = (hub.way.clone(), Actor::Thread { thread: thread.clone() });
+        tokio::spawn(async move { way.send(actor, None, name, args, vec![]).await.map(|_| ()).map_err(|why| format!("{why:?}")) })
+    };
+
+    // Not its View: the same words for a picture kept and one not, and no
+    // machine asked for a file.
+    let mut said = Vec::new();
+    for icon in [json!({ "kind": "picture", "at": kept }), json!({ "kind": "picture", "at": Pictures::at_of(&picture(2)) }), json!({ "kind": "file", "path": "mark.png" }), json!({ "kind": "brand", "brand": "no-such-brand" })] {
+        for name in ["sidebar_page.update_meta", "sidebar_page.upsert"] {
+            said.push(send(&stranger, name, json!({ "page": page, "custom_icon": icon })).await.unwrap().unwrap_err());
+        }
+    }
+    assert!(said.iter().all(|why| why == &said[0] && why.contains("NotFound") && why.contains(&page)), "{said:?}");
+    // Nor a sidebar that is not its own.
+    let why = send(&stranger, "sidebar_page.upsert", json!({ "project": project, "slug": "mine", "title": "Mine", "html": PAGE, "custom_icon": { "kind": "file", "path": "mark.png" } })).await.unwrap().unwrap_err();
+    assert!(why.contains("its own project"), "{why}");
+
+    // A contact's conversation, on a machine of its own: refused before its file is read.
+    let maya = member.created("contact.add", json!({ "name": "Maya" }));
+    let theirs: ThreadCreate = serde_json::from_value(json!({ "title": "Maya", "folder": "/work/maya", "origin": { "kind": "channel", "channel": "imessage", "contact": maya } })).unwrap();
+    let contact: ThreadId = made(&apply(&hub, "maya", Actor::Hub, Command::ThreadCreate(theirs)).await);
+    for args in [json!({ "page": page, "custom_icon": { "kind": "file", "path": "mark.png" } }), json!({ "page": page, "custom_icon": { "kind": "picture", "at": kept } })] {
+        let why = send(&contact, "sidebar_page.update_meta", args).await.unwrap().unwrap_err();
+        assert!(why.contains("a contact's conversation makes and reads no sidebar pages"), "{why}");
+    }
+    let until = std::time::Instant::now() + Duration::from_millis(800);
+    while std::time::Instant::now() < until {
+        if let Ok(frame) = node.next(Duration::from_millis(200)).await {
+            assert!(read_order(&frame).is_none(), "no machine is asked for a file: {frame:?}");
+        }
+    }
+
+    // Its own View, a picture read, then refused for a slug that is taken:
+    // the picture goes again. Sent rightly, it stays, there as the row says so.
+    let new = picture(3);
+    let at = Pictures::at_of(&new);
+    for (slug, taken) in [("taken", false), ("prs-2", true)] {
+        let sent = send(&worker, "sidebar_page.update_meta", json!({ "page": page, "slug": slug, "custom_icon": { "kind": "file", "path": "mark.png" } }));
+        let order = node.until("the icon's file, read on the node", read_order).await;
+        node.send(&NodeFrame::FilePiece(FilePiece { id: order.id.clone(), path: order.path.clone(), size: new.len() as u64, base64: Some(base64_encode(&new)), length: new.len() as u64, ..FilePiece::default() })).await;
+        let answer = sent.await.unwrap();
+        assert_eq!((answer.is_ok(), pictures.get(&at).is_some()), (taken, taken), "{slug}: {answer:?}");
+    }
+    let row = { let id = SidebarPageId::parse(&page).unwrap(); hub.record.read(move |store| store.find::<SidebarPage>(id.as_str())).await.unwrap().unwrap() };
+    assert_eq!((row.icon_custom, row.slug.as_str()), (Some(SidebarPageCustomIcon::Picture { at }), "prs-2"));
+    assert!(pictures.get(&kept).is_some());
+    drop(owner);
+}
+
+/// A thread kept in an Isolated VM, and one in a cloud sandbox, sets the
+/// badge of its own project's View as any worker does (it runs nothing);
+/// another project's is not there to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_contained_thread_badges_its_own_projects_view_alone() {
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, owner } = start_with("sidebar-pages-badge-contained", t0, Some("sidebar_view_badges")).await;
+    let me = Actor::Member { member: owner.clone() };
+    let node = member.created("node.pair", json!({ "name": "Studio", "public_key": format!("sha256:{}", "c".repeat(64)) }));
+    let provider: SandboxProviderAdd = serde_json::from_value(json!({ "kind": "integrated", "plugin": "boat.dev", "credential": "boat-api-key" })).unwrap();
+    apply(&hub, "provider", me.clone(), Command::SandboxProviderAdd(provider)).await;
+    let provider = hub.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers[0].id.clone();
+    let (project, elsewhere) = (member.created("project.create", json!({ "name": "Open source" })), member.created("project.create", json!({ "name": "Elsewhere" })));
+    let mut view = |project: &str| id_in(&command(&mut member, "sidebar_page.upsert", json!({ "project": project, "slug": "prs", "title": "Open PRs", "html": PAGE })), "spg_");
+    let (own, other) = (view(&project), view(&elsewhere));
+    let badge_of = |page: &str| {
+        let (record, page) = (hub.record.clone(), page.to_owned());
+        async move { record.read(move |store| store.find::<SidebarPage>(&page)).await.unwrap().unwrap().badge }
+    };
+    for (count, kind, target) in [(3, "vm", format!("vm:{node}")), (5, "sandbox", format!("sandbox:{provider}"))] {
+        // Aimed at its sandbox from the start: one given a place has none of its own.
+        let made_in = if kind == "sandbox" { json!({ "project": project, "title": kind, "target": target }) } else { json!({ "project": project, "title": kind }) };
+        let made_in: ThreadCreate = serde_json::from_value(made_in).unwrap();
+        let thread: ThreadId = made(&apply(&hub, kind, me.clone(), Command::ThreadCreate(made_in)).await);
+        let begun = TurnBegun { thread: thread.clone(), person_waiting: false, node: (kind == "vm").then(|| NodeId::parse(&node).unwrap()), sandbox_provider: (kind == "sandbox").then(|| provider.clone()), sandbox_workspace: None, in_vm: kind == "vm" };
+        apply(&hub, &format!("{kind}-begun"), Actor::Hub, Command::HubTurnBegun(begun)).await;
+        let (row, kept) = {
+            let id = thread.clone();
+            hub.record
+                .read(move |store| {
+                    let row = store.find::<Thread>(id.as_str())?.unwrap();
+                    let kept = store.thread_kept(&row)?;
+                    Ok((row, kept))
+                })
+                .await
+                .unwrap()
+        };
+        let expected = if kind == "vm" { pill_record::Kept::Vm } else { pill_record::Kept::Sandbox };
+        assert_eq!(kept, Some(expected), "kept off the machine as {target} is: {row:?}");
+        let send = |page: &str| hub.way.send(Actor::Thread { thread: thread.clone() }, None, "sidebar_page.badge_set", json!({ "page": page, "badge": { "count": count } }), vec![]);
+        send(&own).await.unwrap_or_else(|why| panic!("{kind}: {why:?}"));
+        assert_eq!(badge_of(&own).await.and_then(|badge| badge.count), Some(count), "{kind}");
+        let why = format!("{:?}", send(&other).await.unwrap_err());
+        assert!(why.contains("NotFound") && why.contains(&other) && badge_of(&other).await.is_none(), "{kind}: {why}");
+    }
 }

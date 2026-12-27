@@ -12,6 +12,7 @@
 import { ULID_BODY } from "../ids";
 import { send } from "../sync";
 import { plainWords } from "../shell/refusals";
+import type { ViewOwnIcon } from "./model";
 
 export type Done = { ok: true; output?: unknown } | { ok: false; why: string };
 
@@ -55,7 +56,7 @@ export const hideView = (page: string) => act("sidebar_page.archive", { page });
 export const deleteView = (page: string) => act("sidebar_page.delete", { page });
 export const revertView = (page: string, version?: number) => act("sidebar_page.revert", { page, ...(version ? { version } : {}) });
 export const approveAction = (page: string, action: string) => act("sidebar_page.action_approve", { page, action });
-export const renameView = (page: string, patch: { title?: string; icon?: string }) => act("sidebar_page.update_meta", { page, ...patch });
+export const renameView = (page: string, patch: { title?: string; icon?: string; custom_icon?: ViewOwnIcon | { kind: "none" } }) => act("sidebar_page.update_meta", { page, ...patch });
 export const moveView = (page: string, project: string | null) => act("sidebar_page.update_meta", { page, ...scopeArgs(project) });
 export const reorderView = (step: { page: string; before?: string; after?: string }) => act("sidebar_page.update_meta", step);
 

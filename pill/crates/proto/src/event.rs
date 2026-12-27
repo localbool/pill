@@ -159,6 +159,8 @@ event_kinds! {
     SidebarPageStoreSet => "sidebar_page.store_set",
     /// A page's dataset was filled, or an attempt failed: `{page, name, state, bytes, by}`.
     SidebarPageDatasetPut => "sidebar_page.dataset_put",
+    /// A page's status badge was set, or cleared (`badge` null): `{page, project, badge, by}`.
+    SidebarPageBadgeSet => "sidebar_page.badge_set",
     /// A page sent a command through its bridge as the member viewing it: `{page, version, title, tool, command, via, by}`.
     SidebarPageCalled => "sidebar_page.called",
     /// A deliverable was registered: `{deliverable, project, thread, source, media_type, by}`; or one there already linked or moved to an outcome: `{deliverable, project, outcome, linked: true, by}`.

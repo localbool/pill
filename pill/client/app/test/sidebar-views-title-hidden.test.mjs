@@ -106,7 +106,9 @@ test("Rename's Save: hidden-only refused, a typed emoji refused, an icon-only ch
   assert.deepEqual(M.renameOf(" Cash\u200B  flow ", "Money", "table"), { send: { title: "Cash flow", icon: "table" } });
   assert.deepEqual(M.renameOf("Cash flow", "Money", null), { send: { title: "Cash flow" } });
   const src = readFileSync(new URL("../src/views/RenameSheet.tsx", import.meta.url), "utf8");
-  assert.match(src, /renameOf\(title\(\), props\.view\.title, i\)/, "the sheet saves through renameOf");
+  // Against the title the sheet opened on, never the row's now: an agent's rename meanwhile is not put back by a save.
+  assert.match(src, /const was = untrack\(\(\) => \(\{[^\n]*\btitle: props\.view\.title\b/, "the title is kept as the sheet opens");
+  assert.match(src, /renameOf\(title\(\), was\.title, i\)/, "the sheet saves through renameOf");
 });
 
 test("Back to <View> says the shown title, and View for a title of hidden characters only", async () => {

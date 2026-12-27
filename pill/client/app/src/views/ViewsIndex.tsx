@@ -23,7 +23,7 @@ import { backTarget, liveNames, placeLabel } from "../shell/backLabel";
 import { listBack, rootBack } from "../shell/wideBack";
 import { Ic, now, str } from "../ui";
 import { ICON_NAMES } from "../sidebar-pages/icons";
-import { ViewIcon } from "./SidebarSlot";
+import { ViewBadge, ViewIcon, viewBadges } from "./ViewIcon";
 import { RenameSheet } from "./RenameSheet";
 import { MoveSheet } from "./MoveSheet";
 import { newViewBrief } from "./briefs";
@@ -34,6 +34,7 @@ import type { Done } from "./commands";
 import { openView, useViewsLoaded, useWikiDocState, useWikiSlugs, viewPlace, wikiDocBlocksPin } from "./data";
 import { takeUpdate, stockUpdateToast, useStockUpdates } from "./stockUpdates";
 import { allIn, freshnessOf, groupsOf, iconOf, isPin, isWikiPin, kindOf, kindWord, pinnedIn, reorderOf, stepOf, titleOf, viewCap, viewMatches, wikiPinMenu, type ViewGroup, type ViewKind, type ViewRow } from "./model";
+import "./icon-choice.css";
 
 const GROUP_TITLE: Record<ViewGroup, string> = { sidebar: "On the sidebar", more: "More pinned", draft: "Suggested", archived: "Hidden" };
 const KINDS: ReadonlyArray<{ value: ViewKind; name: string }> = [
@@ -255,7 +256,7 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
                         <li class="vw-lrow vw-irow">
                           <button type="button" class="vw-open" data-row={v().id} aria-keyshortcuts={v().status === "pinned" ? "Alt+ArrowUp Alt+ArrowDown" : undefined} onClick={() => open(v())} onKeyDown={(e) => onKey(e, v())}>
                             <span class="vw-lead" aria-hidden="true">
-                              <ViewIcon name={iconOf(v(), ICON_NAMES)} />
+                              <ViewIcon name={iconOf(v(), ICON_NAMES)} own={v().own} />
                             </span>
                             <span class="vw-lt">
                               <span class="vw-ln">{titleOf(v())}</span>
@@ -269,6 +270,11 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
                             <Show when={updates(v())}>
                               {/* A phone's row has no room for more: an older date beside it would take a second line. */}
                               <span class="u-chip vw-up">{phone() ? "Update" : "Update available"}</span>
+                            </Show>
+                            <Show when={viewBadges()}>
+                              <span class="vw-bslot">
+                                <ViewBadge badge={v().badge} />
+                              </span>
                             </Show>
                           </button>
                           <span class="vw-le">

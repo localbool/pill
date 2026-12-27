@@ -11,8 +11,8 @@ import { plainWayOf } from "../../../sync/src/plainWay";
 import { SAFE_ID, isNotificationLink, parseDeepLink } from "./deepLink";
 import { FALLBACK_TITLE, computePushKeyId } from "./pushCrypto";
 import { CLIENT_MSG_ID, MOST_REPLIES, REPLY_HUB_ID, checkReplies, replyChannel } from "./quickReply";
-import { VAULT_KEY } from "./web";
-import type { BiometricKind, DeepLinkTarget, FileSaveResult, IntentAction, LocalNotice, OauthCaptureEvent, OauthCaptureRequest, OauthCaptureStarted, PendingAppIntent, PendingShare, PermissionState, PlatformBridge, PushRegistration, QrScanFault, QuickAnswer, QuickReply, SelectionAction, SelectionActions, ShareDestination, SharePayload, ShareTargets, Unlisten } from "./types";
+import { VAULT_KEY, otaOff } from "./web";
+import type { BiometricKind, DeepLinkTarget, FileSaveResult, IntentAction, LocalNotice, OauthCaptureEvent, OauthCaptureRequest, OauthCaptureStarted, OtaStagedInfo, OtaState, PendingAppIntent, PendingShare, PermissionState, PlatformBridge, PushRegistration, QrScanFault, QuickAnswer, QuickReply, SelectionAction, SelectionActions, ShareDestination, SharePayload, ShareTargets, Unlisten } from "./types";
 import { QrScanError } from "./types";
 
 /** A listener's handle as Capacitor returns it. */
@@ -383,6 +383,50 @@ export function base64Of(bytes: Uint8Array): string {
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
+}
+
+// ------------------------------------------------------------------------------------------- the signed UI update
+
+/** A version as a release names it (`1.0.2-redpill.3+abc`), and nothing else. */
+const OTA_VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]{1,64})?$/;
+/** The most of a release's notes kept (the hub's own cap is far under it). */
+const OTA_NOTES_MOST = 64 * 1024;
+const otaVersion = (v: unknown): string => (typeof v === "string" && OTA_VERSION.test(v) ? v : "");
+const otaNumber = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+const otaWords = (v: unknown, most: number): string | null => (typeof v === "string" && v.trim() ? v.trim().slice(0, most) : null);
+
+/** A staged update from native code, checked; null when it names no version. */
+function otaStagedOf(v: unknown): OtaStagedInfo | null {
+  if (!isObj(v)) return null;
+  const version = otaVersion(v.version);
+  if (!version) return null;
+  return {
+    version,
+    commit: otaWords(v.commit, 64) ?? "",
+    manifestSeq: otaNumber(v.manifestSeq) ?? 0,
+    headline: otaWords(v.headline, 200),
+    notes: otaWords(v.notes, OTA_NOTES_MOST),
+    publishedAt: otaNumber(v.publishedAt) ?? 0,
+  };
+}
+
+/** The signed UI update's state from native code, checked; null when it is not one (an app without the method). */
+export function otaStateOf(v: unknown): OtaState | null {
+  if (!isObj(v) || typeof v.enabled !== "boolean") return null;
+  if (!v.enabled) return otaOff();
+  return {
+    enabled: true,
+    channel: v.channel === "stable" || v.channel === "redpill" ? v.channel : null,
+    nativeVersion: otaVersion(v.nativeVersion),
+    bundledVersion: otaVersion(v.bundledVersion),
+    activeVersion: otaVersion(v.activeVersion),
+    usingOta: v.usingOta === true,
+    checking: v.checking === true,
+    staged: otaStagedOf(v.staged),
+    lastCheckedAt: otaNumber(v.lastCheckedAt),
+    lastError: otaWords(v.lastError, 200),
+    rolledBackFrom: otaVersion(v.rolledBackFrom) || null,
+  };
 }
 
 function listen(plugin: PillNativePlugin | null, event: string, fn: (data: Record<string, unknown>) => void): Unlisten {
@@ -762,6 +806,29 @@ export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePl
         // A shell from before `ground` reads the two it knows and leaves the rest.
         await call("setAppearance", { mode, followsSystem: followsSystem === true, ...(ground && /^#[0-9a-f]{6}$/i.test(ground) ? { ground } : {}) });
       },
+    },
+    // The signed UI update. An app from before it refuses each call, read as an app that takes none.
+    async otaGetState() {
+      return otaStateOf(await call("otaGetState")) ?? otaOff();
+    },
+    async otaCheckNow() {
+      // A look that was refused still leaves a state to show (the version that runs, why it failed): that is read.
+      return otaStateOf(await call("otaCheckNow")) ?? otaStateOf(await call("otaGetState")) ?? otaOff();
+    },
+    async otaApplyStaged() {
+      return { applied: (await call("otaApplyStaged"))?.applied === true };
+    },
+    async otaConfirmBoot() {
+      return { confirmed: (await call("otaConfirmBoot"))?.confirmed === true };
+    },
+    async otaRollbackToBundled() {
+      return { rolledBack: (await call("otaRollbackToBundled"))?.rolledBack === true };
+    },
+    onOtaStateChanged(cb) {
+      return listen(plugin, "otaStateChanged", (d) => {
+        const state = otaStateOf(d);
+        if (state) cb(state);
+      });
     },
   };
 }

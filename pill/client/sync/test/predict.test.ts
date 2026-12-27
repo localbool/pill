@@ -1759,6 +1759,14 @@ test("Views: hidden, pinned, deleted, renamed, moved and reordered among every V
   // A keycap is refused as the hub refuses it: emoji read in the title as said, its enclosing mark (U+20E3) one.
   for (const title of ["Step 1\uFE0F\u20E3", "Step 1\u20E3", "#\uFE0F\u20E3 tags", "Notes \u00A9\uFE0F"]) assert.equal(fold(c, [cmd("sidebar_page.update_meta", { page: "v1", title })]).size, 0, J(title));
   assert.equal(fold(c, [cmd("sidebar_page.update_meta", { page: "v1", icon: "rocket" })]).size, 0);
+  // An icon of its own is drawn as it is chosen, its standard one kept beside it; a `file` is the hub's to read.
+  const own = (custom_icon: Json) => cmd("sidebar_page.update_meta", { page: "v1", custom_icon });
+  const github = { kind: "brand", brand: "github" };
+  assert.deepEqual(v("v1", [own(github)])!.icon_custom, github);
+  assert.equal(v("v1", [own(github)])!.icon, "table");
+  assert.deepEqual(v("v1", [own({ kind: "picture", at: "sha256:ab", extra: 1 })])!.icon_custom, { kind: "picture", at: "sha256:ab" }, "nothing but what the row keeps");
+  assert.equal("icon_custom" in v("v1", [own(github), own({ kind: "none" })])!, false, "let go, the row says none");
+  for (const waits of [{ kind: "file", path: "icon.svg" }, { kind: "brand" }, "github"] as Json[]) assert.equal(fold(c, [own(waits)]).size, 0, JSON.stringify(waits));
   // Put before the archived one: between its neighbours, whatever their status.
   const r = v("v3", [cmd("sidebar_page.update_meta", { page: "v3", before: "v2" })])!.rank as string;
   assert.ok(r > "V00000" && r < "V00001", r);

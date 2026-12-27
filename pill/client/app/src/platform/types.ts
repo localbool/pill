@@ -309,6 +309,36 @@ export interface OauthCaptureEvent {
   detail?: string;
 }
 
+/** A signed UI update downloaded, checked and unpacked on the device, waiting to be swapped in. */
+export interface OtaStagedInfo {
+  version: string;
+  commit: string;
+  manifestSeq: number;
+  headline: string | null;
+  notes: string | null;
+  publishedAt: number;
+}
+
+/**
+ * How the iOS / Android app's own screens stand (the signed in-app UI update): what runs, what came with the app, and
+ * what is staged. `enabled` false: this app takes none (the web, the desktop app, F-Droid's, an app from before it).
+ */
+export interface OtaState {
+  enabled: boolean;
+  channel: "stable" | "redpill" | null;
+  nativeVersion: string;
+  bundledVersion: string;
+  activeVersion: string;
+  usingOta: boolean;
+  /** Looking for an update, or downloading and checking one. */
+  checking: boolean;
+  staged: OtaStagedInfo | null;
+  lastCheckedAt: number | null;
+  lastError: string | null;
+  /** The version that failed its first start and was taken back. */
+  rolledBackFrom: string | null;
+}
+
 /** What the screens ask of the device. Every method resolves (never rejects) with a plain "no" where unsupported. */
 export interface PlatformBridge {
   readonly kind: PlatformKind;
@@ -496,4 +526,15 @@ export interface PlatformBridge {
   appearance?: {
     setMode(mode: "ink" | "paper", followsSystem?: boolean, ground?: string): Promise<void>;
   };
+
+  otaGetState(): Promise<OtaState>;
+  /** Looks now, and stages what it finds: the state once that ends. */
+  otaCheckNow(): Promise<OtaState>;
+  /** Swaps the staged screens in and loads them: `applied` true, and this page is about to go. */
+  otaApplyStaged(): Promise<{ applied: boolean }>;
+  /** These screens started: without it the app takes a new update back after 30 seconds. */
+  otaConfirmBoot(): Promise<{ confirmed: boolean }>;
+  /** Back to the screens that came with the app, loaded at once. */
+  otaRollbackToBundled(): Promise<{ rolledBack: boolean }>;
+  onOtaStateChanged(cb: (state: OtaState) => void): Unlisten;
 }

@@ -1378,6 +1378,7 @@ const CURATED: &[(&str, &str)] = &[
     ("sidebar_page_revert", "Revert a View"),
     ("sidebar_page_store_set", "Update a View's store"),
     ("sidebar_page_dataset_put", "Update a View's data"),
+    ("sidebar_page_badge_set", "Set a View's badge"),
     ("sidebar_page_guide", "Read the View guide"),
     ("sidebar_page_list", "List Views"),
     ("sidebar_page_read", "Read a View"),
@@ -2595,6 +2596,7 @@ pub const WORKER_TOOLS: &[&str] = &[
     "sidebar_page_store_get",
     "sidebar_page_store_set",
     "sidebar_page_dataset_put",
+    "sidebar_page_badge_set",
     "sidebar_page_action_preflight",
     // Pill's built-in workflow guides, read on demand
     // (`crate::workflow_guides`): never core, found with `tool_find`.
@@ -3300,6 +3302,14 @@ pub const VAULT_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"thi
 /// and refused with [`SNIPPETS_NOT_OFFERED`] however a thread sends them
 /// (`WayIn::apply`), as `record_rows` of `snippets` is (`crate::reads`).
 pub const SNIPPET_TOOLS: &[&str] = &["snippet_save", "snippet_remove"];
+
+/// The tool that sets a View's badge, a thread's only on a hub that offers
+/// them ([`Catalog::without_view_badges`]).
+const VIEW_BADGE_TOOL: &str = "sidebar_page_badge_set";
+/// The tools that give a View its icon.
+const VIEW_ICON_TOOLS: [&str; 2] = ["sidebar_page_upsert", "sidebar_page_update_meta"];
+/// What both say of an icon of the View's own.
+const VIEW_ICON_SAID: &str = " Pick a fitting icon: a service's brand or your own file (`custom_icon`), else a standard `icon`.";
 
 /// Why a thread is refused snippets on a hub that does not offer them.
 pub const SNIPPETS_NOT_OFFERED: &str = "this hub does not offer prompt snippets";
@@ -6776,6 +6786,26 @@ impl Catalog {
         self
     }
 
+    /// The tools of a hub that does not offer Views' badges and icons of
+    /// their own ([`crate::sidebar_pages::VIEW_BADGES_FEATURE`]):
+    /// `sidebar_page_badge_set` is neither listed, found nor run, and the
+    /// two that take an icon say nothing of one of the View's own.
+    pub fn without_view_badges(mut self) -> Catalog {
+        for list in [&mut self.list, &mut self.sandbox_list] {
+            list.retain(|tool| tool.name != VIEW_BADGE_TOOL);
+            for tool in list.iter_mut().filter(|tool| VIEW_ICON_TOOLS.contains(&tool.name.as_str())) {
+                tool.description = tool.description.replace(VIEW_ICON_SAID, "");
+                without_properties(&mut tool.input, &["custom_icon"]);
+                // The definitions it alone used go with it.
+                tool.input = compact_schema(std::mem::take(&mut tool.input));
+            }
+        }
+        self.commands.remove(VIEW_BADGE_TOOL);
+        self.schemas.remove(VIEW_BADGE_TOOL);
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The catalog of a hub that does not offer pill.link cards
     /// ([`WayIn::cards_enabled`]): no card tool ([`crate::cards::is_agent_tool`])
     /// is in it, so none is listed, found or known by name, and no other
@@ -9437,6 +9467,32 @@ mod tests {
         }
     }
 
+    /// Where Views' badges and icons are not offered no tool says a word of
+    /// them; the rest of each tool is as it was.
+    #[test]
+    fn view_badges_and_icons_are_in_no_tool_until_they_are_offered() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_view_badges());
+        assert_ne!(on.digest, off.digest);
+        assert_eq!(on.list.len(), off.list.len() + 1);
+        assert!(on.list.iter().any(|tool| tool.name == VIEW_BADGE_TOOL) && !off.list.iter().any(|tool| tool.name == VIEW_BADGE_TOOL));
+        assert!(!off.commands.contains_key(VIEW_BADGE_TOOL) && !off.schemas.contains_key(VIEW_BADGE_TOOL));
+        let mut differ = Vec::new();
+        for without in &off.list {
+            let with = on.list.iter().find(|tool| tool.name == without.name).unwrap();
+            if with != without {
+                assert!(with.description.contains(VIEW_ICON_SAID) && with.input["properties"].get("custom_icon").is_some(), "{}", with.name);
+                assert_eq!(with.description.replace(VIEW_ICON_SAID, ""), without.description);
+                let said = serde_json::to_string(without).unwrap();
+                for word in ["custom_icon", "brand", "badge", "SVG"] {
+                    assert!(!said.contains(word), "{} says `{word}`: {said}", without.name);
+                }
+                differ.push(without.name.as_str());
+            }
+        }
+        differ.sort_unstable();
+        assert_eq!(differ, ["sidebar_page_update_meta", "sidebar_page_upsert"]);
+    }
+
     /// MCP tool parity Wave 1: every integration management tool, setup
     /// tool and read is offered once, never in any tier's core list (found
     /// with `tool_find`), never to a project's Hive or worker yet; answering
@@ -11862,6 +11918,7 @@ mod tests {
             "sidebar_page_store_get",
             "sidebar_page_store_set",
             "sidebar_page_dataset_put",
+            "sidebar_page_badge_set",
             "sidebar_page_action_preflight",
             "sidebar_page_contract_store_list",
             "sidebar_page_contract_store_upsert",
@@ -15113,6 +15170,7 @@ mod tests {
                 "sidebar_page_store_get",
                 "sidebar_page_store_set",
                 "sidebar_page_dataset_put",
+                "sidebar_page_badge_set",
                 "sidebar_page_action_preflight",
                 "sidebar_page_contract_store_list",
                 "sidebar_page_contract_store_upsert",

@@ -306,7 +306,7 @@ export function planUuxWrite(base, result, { grow = false, missingModes = [], pa
 }
 
 /** The flags that walk one area alone, of a demo of its own (main). */
-const ONE_AREA = ["--wave-b-only", "--terminal-only", "--permissions-only"];
+const ONE_AREA = ["--wave-b-only", "--terminal-only", "--permissions-only", "--mobile-ota-only"];
 
 /** The UUX debt said, per rule, every run: its entries and views by width, and how many findings they took. */
 export function uuxSummary(debt, seen) {
@@ -3366,6 +3366,69 @@ async function whatsNewViews(app, vp, findings, shot) {
   return n;
 }
 
+// The iOS / Android app's signed UI update (shell/MobileOtaModal.tsx, settings/MobileOtaSection.tsx), put up by hand over
+// the web's app (`showMobileOta`): the window as it comes up, after a refused swap (the web takes none), and Settings'
+// Mobile app with its three actions, then as Reset asks before it loses a message.
+const OTA_MOCK = { channel: "redpill", nativeVersion: "1.0.2", bundledVersion: "1.0.2-redpill.1", activeVersion: "1.0.2-redpill.2", usingOta: true, lastCheckedAt: 1, staged: { version: "1.0.2-redpill.3", commit: "abc", manifestSeq: 7, publishedAt: 1, headline: "A faster Inbox", notes: "- **Inbox opens at once**\n- **Search finds files by name**" } };
+async function mobileOtaViews(app, vp, findings, shot) {
+  let n = 0;
+  const audit = async (name, slug, at) => {
+    n++;
+    await sleep(450);
+    await auditView(app, name, vp, findings, shot && `${shot}-${slug}`, at);
+  };
+  const missing = (view, detail) => findings.push({ view: `${view} [${vp} ${MODE}]`, rule: "missing-view", detail });
+  const inTime = (expr) => app.until(expr, 5_000).then(() => true, () => false);
+  await app.run(`window.__pill.go({ project: null, screen: { kind: "none" } })`);
+  await app.run(`(window.__pill.showMobileOta(${JSON.stringify(OTA_MOCK)}), true)`);
+  if (await inTime(`!!document.querySelector('.u-sheet.mota .mota-go')`)) {
+    await audit("App update, ready", "ready", { hash: AT.home.hash, el: ".u-sheet.mota" });
+    await app.run(`(document.querySelector('.mota-go').click(), true)`);
+    if (await inTime(`!!document.querySelector('.mota [role=alert]')`)) await audit("App update, refused", "refused", { hash: AT.home.hash, el: ".u-sheet.mota" });
+    else missing("App update, refused", "a refused swap said nothing");
+    await app.run(`(document.querySelector('.mota-no').click(), true)`);
+    await sleep(250);
+    if (await openSettings(app, "updates", "Updates")) {
+      if (await inTime(`!!document.querySelector('[data-mobile-ota] [data-ota=reset]')`)) {
+        await audit("Settings > Updates, Mobile app", "settings", AT.settings("Updates", "updates"));
+        await app.run(`(window.__let = window.__pill.update.hold(() => "unsent"), document.querySelector('[data-ota=reset]').click(), true)`);
+        if (await inTime(`!!document.querySelector('[data-ota=reset-anyway]')`)) await audit("Settings > Updates, Mobile app, Reset asks", "reset-asks", AT.settings("Updates", "updates"));
+        else missing("Settings > Updates, Mobile app, Reset asks", "Reset did not ask");
+        await app.run(`(window.__let(), true)`);
+      }
+      else missing("Settings > Updates, Mobile app", "the section is not drawn");
+    }
+  } else missing("App update, ready", "the window did not come up");
+  await app.run(`(window.__pill.showMobileOta(null), true)`);
+  return n;
+}
+
+/** The same alone (`--mobile-ota-only`), on a demo of its own, in every mode: a quick look at the wave that draws it. */
+async function mobileOtaWalk(findings) {
+  const app = guarded(await openApp({ hover: true }), 10_000);
+  TOUCHED = false;
+  let n = 0;
+  try {
+    await stillCapsules(app);
+    const base = await app.run("location.origin + location.pathname");
+    for (const mode of modes) {
+      MODE = mode;
+      clearModeShots(mode, "09o-mobile-ota-");
+      await app.send("Page.navigate", { url: `${base}?mode=${mode}` });
+      await app.until(`typeof __pill !== "undefined" && document.documentElement.dataset.mode === ${JSON.stringify(mode)} && !!document.querySelector(".col, .main")`, 30_000);
+      for (const [w, h, slug] of [[834, 1194, "09o-mobile-ota-834"], [390, 844, "09o-mobile-ota-390"]]) {
+        await setViewport(app, w, h);
+        n += await mobileOtaViews(app, vpOf(w, h), findings, shotsDir && slug);
+      }
+    }
+  } catch (e) {
+    missingView(findings, "Mobile app update", `the walk stopped: ${String(e?.message ?? e).slice(0, 300)}`, null);
+  } finally {
+    await app.close();
+  }
+  return n;
+}
+
 // New project's sheet (project/NewProject.tsx) from the rail's +, over Home: just opened, named, its icon picker (a
 // popover on the desktop frame, a sheet on the phone) and Hive's model picker over it, each audited as it rests, with
 // the modal as the surface. A part that does not open is a finding. With capsules on, the ring they are chosen from
@@ -3943,7 +4006,7 @@ async function viewsPages(app, project, vp, findings, shot) {
       const roles = lis.findIndex((li) => li.querySelector('.row .one')?.textContent.trim() === 'Roles');
       const heads = [...document.querySelectorAll('.col h2, .col h3')].map((h) => h.textContent.trim()).filter((w) => /^Views$/i.test(w));
       const rows = [...ul.querySelectorAll('li.vw-li:not(.vw-all) > .vw-row')];
-      return { rows: rows.length, all: !!ul.querySelector('li.vw-all'), afterRoles: roles < 0 || firstView > roles, heads: heads.length, badges: rows.filter((r) => r.querySelector('.rc, .np, .mk, .dft')).length };
+      return { rows: rows.length, all: !!ul.querySelector('li.vw-all'), afterRoles: roles < 0 || firstView > roles, heads: heads.length, badges: rows.filter((r) => r.querySelector('.mk, .dft, :is(.rc, .np):not(.vw-badge)')).length, summed: !!ul.querySelector('li.vw-all :is(.rc, .np)') };
     })()`))
     .catch(() => null);
   if (!slot) findings.push({ view, rule: "missing-view", detail: "no pinned View in the project's sidebar" });
@@ -3953,7 +4016,8 @@ async function viewsPages(app, project, vp, findings, shot) {
     if (!slot.afterRoles) findings.push({ view, rule: "views-order", detail: "the pinned rows are not after Roles" });
     // The open one past the fold takes the cap's last place, never a row of its own (#23868).
     if (slot.rows > cap) findings.push({ view, rule: "views-cap", detail: `${slot.rows} pinned rows drawn (cap ${cap}, the open one included)` });
-    if (slot.badges) findings.push({ view, rule: "views-badge", detail: `${slot.badges} pinned rows carry a count or a mark` });
+    if (slot.badges) findings.push({ view, rule: "views-badge", detail: `${slot.badges} pinned rows carry a count or a mark that is not the View's own badge` });
+    if (slot.summed) findings.push({ view, rule: "views-badge", detail: "a count on All views: a badge is its own row's alone" });
   }
   await app.run(`window.__pill.go({ project: ${JSON.stringify(project)}, screen: { kind: "views" } })`);
   n++;
@@ -4695,9 +4759,14 @@ async function main() {
     return report(findings, await waveBWalk(findings), { partial: true });
   }
   // The demo's hub is told to offer Inbox History, a project's folders by machine, folder access, Routines' new parts,
-  // the redesigned Roles and Appearance by name (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted
+  // the redesigned Roles, Appearance and Views' badges and icons by name (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted
   // by its address offers it or not, and is walked as it is.
-  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy,routines_ux_v2,roles_ux_v2,appearance_customization", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
+  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy,routines_ux_v2,roles_ux_v2,appearance_customization,sidebar_view_badges", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
+  // --mobile-ota-only: the iOS / Android app's own update alone (mobileOtaWalk).
+  if (args.includes("--mobile-ota-only")) {
+    const findings = [];
+    return report(findings, await mobileOtaWalk(findings), { partial: true });
+  }
   // --permissions-only: the setup guide's Permissions step alone (permissionsWalk).
   if (args.includes("--permissions-only")) {
     const findings = [];
@@ -5494,6 +5563,10 @@ async function main() {
     // 7. What's New at the desktop's, an iPad's (834) and a phone's widths.
     for (const [w, h, slug] of [[1440, 900, "09n-whats-new-1440"], [834, 1112, "09n-whats-new-834"], [390, 844, "09n-whats-new-390"]]) {
       checked += await whatsNewViews(app, await at(w, h), findings, slug);
+    }
+    // 7a. The iOS / Android app's own update at an iPad's (834) and a phone's widths, the only ones it is drawn at.
+    for (const [w, h, slug] of [[834, 1194, "09o-mobile-ota-834"], [390, 844, "09o-mobile-ota-390"]]) {
+      checked += await mobileOtaViews(app, await at(w, h), findings, slug);
     }
     // 7b. New project's sheet and its pickers at the desktop's, an iPad's (834x1194) and a phone's widths.
     for (const [w, h, slug] of [[1440, 900, "09p-new-project-1440"], [834, 1194, "09p-new-project-834"], [390, 844, "09p-new-project-390"]]) {
