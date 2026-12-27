@@ -841,10 +841,11 @@ mod tests {
         let mut request = run_in(&f);
         request.env.insert(GUEST_INSTALL_ENV.into(), format!("{}\n{there}", here.display()));
         assert!(h.prepare(request.clone()).is_err(), "with nothing to start it by");
-        request.env.insert(install::EXECUTABLE_ENV.into(), "/data/engine/vm-launch/codex-security".into());
+        let program = f.data.join("engine/vm-launch/codex-security").display().to_string();
+        request.env.insert(install::EXECUTABLE_ENV.into(), program.clone());
         let (ready, install, _) = h.prepare(request.clone()).unwrap();
         assert!(install.codex.starts_with(there) && install.plugin.root.starts_with(there));
-        assert_eq!(ready.env["CODEX_EXECUTABLE"], "/data/engine/vm-launch/codex-security");
+        assert_eq!(ready.env["CODEX_EXECUTABLE"], program);
         let config = config_of(&ready);
         let told = Value::Object(config.clone()).to_string();
         assert!(told.contains(there) && !told.contains(f.dir.path().to_str().unwrap()), "{told}");

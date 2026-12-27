@@ -5337,18 +5337,11 @@ impl Inner {
                     let stable_key = key.clone();
                     let chat = chat_id.to_owned();
                     tokio::task::spawn_blocking(move || {
-                        // A run's own folder is one, never a link its agent put
-                        // there to another.
-                        if own.as_ref().is_some_and(|own| !own.symlink_metadata().is_ok_and(|meta| meta.is_dir())) {
-                            return Err(EngineError::Other("The run has no folder of generated images".into()));
+                        let path = std::path::Path::new(&path);
+                        match own {
+                            Some(own) => uploads.import_own_generated_image(&chat, path, &own, &stable_key),
+                            None => uploads.import_chat_generated_image(&chat, path, &engines, &stable_key),
                         }
-                        let root = own.unwrap_or(engines);
-                        uploads.import_chat_generated_image(
-                            &chat,
-                            std::path::Path::new(&path),
-                            &root,
-                            &stable_key,
-                        )
                     })
                     .await
                     .unwrap_or_else(|err| Err(EngineError::Other(err.to_string())))
@@ -14552,7 +14545,7 @@ mod tests {
         std::fs::create_dir_all(&others).unwrap();
         std::fs::copy(root.join("run").join("p.png"), others.join("p.png")).unwrap();
         #[allow(unused_mut)]
-        let mut refused = vec![(root.clone(), others.join("p.png")), (root.clone(), root.join("..").join("..").join("other").join("generated_images").join("p.png")), (dir.path().join("none"), others.join("p.png"))];
+        let mut refused = vec![("generated_images".into(), root.join("run").join("p.png")), (root.clone(), others.join("p.png")), (root.clone(), root.join("..").join("..").join("other").join("generated_images").join("p.png")), (dir.path().join("none"), others.join("p.png"))];
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
