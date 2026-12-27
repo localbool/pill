@@ -1237,8 +1237,9 @@ export class Pill {
    * screen at once (the terminal's output is sent again from the start of its node's window a little after, the wait
    * growing while it keeps lagging); output that was still on its way from before is not passed on. Besides the hub's
    * events, this client says `resubscribing` as it asks to watch one again on its own (output from then until it is
-   * watched is what was missed, not what is said now), `resubscribed` once it is, and `gone` (it can't be: watched no
-   * longer).
+   * watched is what was missed, not what is said now), `reconnecting` each time that is refused for now (its machine
+   * offline while the line was down, say: asked again later), `resubscribed` once it is watched, and `gone` (it can't
+   * be: watched no longer).
    * An event of a kind this client does not know is `unknown`.
    */
   onTerminalEvent(fn: (event: TerminalEvent) => void): () => void {

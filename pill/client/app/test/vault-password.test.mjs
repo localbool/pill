@@ -123,6 +123,24 @@ test("nothing answers what the Vault password answers in passing: no tick, no sw
   }
 });
 
+test("whoever says whether a Vault password is on can take it back, once, in any order: read at once each time", () => {
+  const under = L.vaultLockedBy(() => false);
+  const says = () => true;
+  const one = L.vaultLockedBy(says);
+  const two = L.vaultLockedBy(says);
+  assert.equal(L.vaultLockOn(), true);
+  one();
+  one();
+  assert.equal(L.vaultLockOn(), true, "the same words said twice are two sayings");
+  two();
+  assert.equal(L.vaultLockOn(), false);
+  const last = L.vaultLockedBy(says);
+  under();
+  assert.equal(L.vaultLockOn(), true);
+  last();
+  assert.equal(L.vaultLockOn(), false);
+});
+
 test("with no Vault password on, a purchase on a vault card is answered as it always was", () => {
   const a = ask(part(SPEND));
   assert.equal(L.isLockedSpendPart(a.parts[0]), false);
